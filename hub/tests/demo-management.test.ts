@@ -7,12 +7,8 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '../src/engine.js';
-import type {
-  EngineOptions,
-  HubEngine,
-  ManagementReply,
-  ManagementRequest,
-} from '../shared/types.js';
+import type { EngineOptions, HubEngine } from '../src/engine-types.js';
+import type { ManagementReply, ManagementRequest } from '../shared/types.js';
 import { DemoPLC, demoRoms } from '../src/protocol/demo-plc.js';
 import { demoPresets } from '../src/protocol/demo-presets.js';
 
@@ -391,6 +387,89 @@ test('the demo offers another PLC’s tank and follows its monitoring state', as
   assert.equal(rule().actual, false);
 });
 
+test('the demo discovers and follows a temperature sensor on another PLC', async (t) => {
+  const { engine } = await fixture(t);
+  const from = 'fcplcn-demo-garage';
+  const meteoId = from + '/temp-garage';
+  const path = '/controllers/thermostats';
+  const catalogue = async () => record(await service(engine, path));
+  const available = (data: Data) => (data.remoteMeteo as Data[]).find(({ id }) => id === meteoId);
+  await until(async () => available(await catalogue())?.temperatureC === 12.3);
+  const initial = await catalogue();
+  assert.deepEqual(available(initial), {
+    id: meteoId,
+    name: 'Воздух в гараже',
+    deviceName: 'Гараж',
+    temperatureC: 12.3,
+  });
+  assert.ok(!(initial.remoteMeteo as Data[]).some(({ id }) => String(id).startsWith(living + '/')));
+  const current = items(initial)[0];
+  const saved = await service(engine, path, {
+    baseRevision: initial.revision,
+    enabled: true,
+    items: [
+      {
+        id: current.id,
+        name: current.name,
+        relayId: current.relayId,
+        inputId: current.inputId,
+        mode: current.mode,
+        setpointC: current.setpointC,
+        hysteresisC: current.hysteresisC,
+        meteoId,
+      },
+    ],
+  });
+  assert.equal(saved.status, 200);
+  await until(async () => items(await catalogue())[0].temperatureC === 12.3);
+  assert.equal(items(await catalogue())[0].sensorName, 'Гараж · Воздух в гараже');
+  const backup = record(await service(engine, '/config/backup'));
+  assert.equal(items((backup.controllers as Record<string, Data>).thermostats)[0].meteoId, meteoId);
+  await engine.forgetDevice!(from);
+  await until(async () => items(await catalogue())[0].sensorAvailable === false);
+  const missing = items(await catalogue())[0];
+  assert.equal(missing.meteoId, meteoId);
+  assert.equal(missing.temperatureC, null);
+  assert.equal(missing.actual, false);
+});
+
+test('the virtual PLC forces a running remote thermostat off when its request expires', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-demo-remote-meteo-'));
+  const preset = demoPresets(product, demoRoms)[0];
+  const meteoId = 'fcplcn-demo-garage/temp-garage';
+  const thermostat = (preset.controllers.thermostats.items as Data[])[0];
+  thermostat.enabled = true;
+  thermostat.meteoId = meteoId;
+  const plc = new DemoPLC(preset, directory, () => {});
+  t.after(async () => {
+    await plc.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const { controllers } = plc.fixture;
+  const state = () => controllers.snapshot().thermostats.items[0];
+  controllers.advanceThermostatTime(61_000);
+  const reading = {
+    id: meteoId,
+    name: 'Воздух в гараже',
+    deviceName: 'Гараж',
+    temperatureC: 12.3,
+    validForMs: 3000,
+  };
+  controllers.setRemoteMeteo([reading], 1000);
+  assert.equal(state().temperatureC, 12.3);
+  assert.equal(state().actual, true);
+  controllers.advanceThermostatTime(2100);
+  assert.equal(state().temperatureC, null);
+  assert.equal(state().sensorAvailable, false);
+  assert.equal(state().actual, false, 'Loss of fresh data overrides the minimum ON interval');
+  controllers.setRemoteMeteo([reading], 3000);
+  assert.equal(state().actual, false, 'A late reply cannot restart the thermostat');
+  controllers.setRemoteMeteo([reading], 0);
+  assert.equal(state().temperatureC, 12.3);
+  assert.equal(state().holdReason, 'minimum_off');
+  assert.equal(state().actual, false, 'Fresh data still observes minimum OFF after recovery');
+});
+
 test('demo supports CRC-valid OneWire and iButton enrollment without touching an armed guard', async (t) => {
   const { engine } = await fixture(t);
   assert.equal(
@@ -494,7 +573,7 @@ test('demo management rejects wrong boot, expired envelopes and stale sequences 
 test('ordinary firmware fixtures keep authentication required when private demo transport is absent', async (t) => {
   const require = createRequire(import.meta.url);
   const { createMock } = require(
-    fileURLToPath(new URL('../firmware/base/tests/browser/ui_test.cjs', import.meta.url)),
+    fileURLToPath(new URL('../firmware/base/simulator/service.cjs', import.meta.url)),
   ) as { createMock(): { server: import('node:http').Server } };
   const mock = createMock();
   await new Promise<void>((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
@@ -508,4 +587,63 @@ test('ordinary firmware fixtures keep authentication required when private demo 
     headers: { 'x-fcplcn-management-token': 'not-a-private-demo-token' },
   });
   assert.equal(response.status, 401);
+});
+
+test('demo physical buttons toggle a named local or remote light through the configured path', async (t) => {
+  const { engine } = await fixture(t);
+  const garage = 'fcplcn-demo-garage';
+  assert.ok(engine.demoButtonPress);
+  const actual = (deviceId: string, item: string) => {
+    const data = engine.snapshot().devices.find(({ id }) => id === deviceId)?.controllers
+      .lights?.data;
+    return data ? items(data).find(({ id }) => id === item)?.actual : undefined;
+  };
+  const path = '/controllers/buttons';
+  await until(async () => {
+    const current = record(await service(engine, path));
+    return (current.targets as Data[]).some(
+      ({ deviceId, kind, itemId, name }) =>
+        deviceId === garage && kind === 'lights' && itemId === 'light-garage' && name === 'Гараж',
+    );
+  });
+  const revision = record(await service(engine, path)).revision;
+  const saved = await service(engine, path, {
+    baseRevision: revision,
+    enabled: true,
+    items: [
+      {
+        id: 'local-button',
+        name: 'В гостиной',
+        inputId: 'in-0/15',
+        targetDeviceId: '',
+        targetKind: 'lights',
+        targetItemId: 'light-main',
+      },
+      {
+        id: 'remote-button',
+        name: 'Свет гаража',
+        inputId: 'in-0/16',
+        targetDeviceId: garage,
+        targetKind: 'lights',
+        targetItemId: 'light-garage',
+      },
+    ],
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(actual(living, 'light-main'), true);
+  assert.equal(actual(garage, 'light-garage'), true);
+  assert.equal((await engine.demoButtonPress(living, 'in-0/15')).status, 200);
+  await until(() => actual(living, 'light-main') === false);
+  assert.equal(actual(garage, 'light-garage'), true);
+  assert.equal((await engine.demoButtonPress(living, 'in-0/16')).status, 200);
+  await until(() => actual(garage, 'light-garage') === false);
+  assert.equal(actual(living, 'light-main'), false);
+  await until(() =>
+    engine
+      .snapshot()
+      .commands.some(
+        (row) =>
+          row.deviceId === garage && row.itemId === 'light-garage' && row.status === 'applied',
+      ),
+  );
 });

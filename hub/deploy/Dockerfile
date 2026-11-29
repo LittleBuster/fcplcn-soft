@@ -7,8 +7,8 @@ COPY hub/package.json hub/package-lock.json ./
 RUN npm ci
 COPY config/product.json /app/config/product.json
 COPY firmware/base/web /app/firmware/base/web
-COPY firmware/base/tests/browser/*.cjs /app/firmware/base/tests/browser/
-COPY firmware/base/tests/browser/simulator-inputs.js /app/firmware/base/tests/browser/
+COPY firmware/base/simulator/*.cjs /app/firmware/base/simulator/
+COPY firmware/base/simulator/simulator-inputs.js /app/firmware/base/simulator/
 COPY hub/tsconfig*.json hub/vite.config.ts ./
 COPY hub/server ./server
 COPY hub/src ./src

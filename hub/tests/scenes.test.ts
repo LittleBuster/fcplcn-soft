@@ -5,15 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type {
-  CommandView,
-  DeviceView,
-  EngineSnapshot,
-  HubEngine,
-  SceneAction,
-  SceneRun,
-  WritableControllerKind,
-} from '../shared/types.js';
+import type { EngineSnapshot, HubEngine } from '../src/engine-types.js';
+import type { CommandView, DeviceView, SceneAction, SceneRun, WritableControllerKind } from '../shared/types.js';
 import { Scenes } from '../server/scenes.js';
 import { currentActivity, withActivity } from '../server/activity-context.js';
 import { ActivityJournal } from '../server/activity-journal.js';
@@ -122,6 +115,39 @@ async function idle(scenes: Scenes): Promise<SceneRun> {
   }
   assert.fail('Scene did not complete');
 }
+
+test('forgetting a PLC removes its actions and pauses only affected schedules', async (t) => {
+  const engine = new FakeEngine(),
+    path = directory();
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const scenes = new Scenes(engine, { directory: path });
+  const remainingAction = action('other-contactor', 'fcplcn-b');
+  const mixed = scenes.update('prepare', 1, [action(), remainingAction], { schedule });
+  const unrelated = scenes.create('Полив', '', [remainingAction], schedule);
+  const manual = scenes.create('Кнопка', '', [action()]);
+
+  scenes.forgetDevice('fcplcn-a');
+  const definitions = scenes.snapshot().definitions;
+  scenes.forgetDevice('fcplcn-a');
+  assert.deepEqual(scenes.snapshot().definitions, definitions);
+  assert.deepEqual(definitions.find((scene) => scene.id === mixed.id), {
+    ...mixed,
+    revision: mixed.revision + 1,
+    actions: [remainingAction],
+    schedule: { ...mixed.schedule, paused: true },
+  });
+  assert.deepEqual(definitions.find((scene) => scene.id === unrelated.id), unrelated);
+  assert.deepEqual(definitions.find((scene) => scene.id === manual.id), {
+    ...manual,
+    revision: manual.revision + 1,
+    actions: [],
+  });
+  assert.equal(engine.calls.length, 0);
+  await scenes.stop();
+  const reloaded = new Scenes(engine, { directory: path });
+  assert.deepEqual(reloaded.snapshot().definitions, definitions);
+  await reloaded.stop();
+});
 
 test('exact legacy builtin descriptions migrate without changing actions or accepting arbitrary edits', async () => {
   const engine = new FakeEngine(),

@@ -1,6 +1,7 @@
 /** @file Страница PLC: его оборудование, имя, помещение и иллюстрация. */
 
-import { useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
+import { useRef, useState } from 'preact/hooks';
 import type { ControllerKind, DeviceView } from '../../../shared/types.js';
 import {
   DEFAULT_DEVICE_ILLUSTRATION,
@@ -38,6 +39,7 @@ export function DeviceDetail({
   onRename,
   controlsBlocked = false,
   onConfigure,
+  unlinkAction,
   onSecurityTouch,
 }: {
   device: DeviceView;
@@ -55,10 +57,12 @@ export function DeviceDetail({
   ) => Promise<void>;
   controlsBlocked?: boolean;
   onConfigure?: () => void;
+  unlinkAction?: ComponentChildren;
   onSecurityTouch?: (deviceId: string) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [artEditing, setArtEditing] = useState(false);
+  const artTrigger = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState(device.name);
   const [room, setRoom] = useState(device.room);
   const [saving, setSaving] = useState(false);
@@ -103,10 +107,13 @@ export function DeviceDetail({
           </button>
           {canConfigure ? (
             <button
+              ref={artTrigger}
+              type="button"
               class="button secondary small"
               data-edit-illustration={device.id}
+              aria-haspopup="dialog"
               onClick={() => {
-                setArtEditing(!artEditing);
+                setArtEditing(true);
                 setEditing(false);
               }}
             >
@@ -120,17 +127,18 @@ export function DeviceDetail({
               Настроить PLC
             </button>
           ) : null}
+          {unlinkAction}
         </div>
       </section>
       {artEditing && canConfigure ? (
         <IllustrationPicker
           key={device.id}
           value={device.illustrationId}
-          onCancel={() => setArtEditing(false)}
-          onSave={async (id) => {
-            await onRename(device.id, device.name || device.id, device.room, id);
+          onClose={() => {
             setArtEditing(false);
+            artTrigger.current?.focus({ preventScroll: true });
           }}
+          onSave={(id) => onRename(device.id, device.name || device.id, device.room, id)}
         />
       ) : null}
       {editing && canConfigure ? (

@@ -14,7 +14,7 @@
     "build:web": "vite build && node scripts/package-web.mjs",
     "build": "npm run typecheck && npm run build:server && npm run build:web",
     "start": "node --env-file-if-exists=.env dist/cloud/server/main.js",
-    "test": "npm run build:server && node --test --test-concurrency=1 dist/cloud/tests/*.test.js",
+    "test": "tsc -p tsconfig.test.json && node scripts/copy-server.mjs dist-test && node --test --test-concurrency=1 dist-test/cloud/tests/*.test.js",
     "test:browser": "node tests/browser.cjs",
     "check": "npm run build && npm test && npm run test:browser"
   },

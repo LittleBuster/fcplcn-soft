@@ -10,6 +10,8 @@ services:
         FCPLCN_NODE_RUNTIME_IMAGE: ${FCPLCN_NODE_RUNTIME_IMAGE:-node:24.22.3-bookworm-slim}
     restart: unless-stopped
     init: true
+    # Keep the node UID for hub-data and create broker account files with the broker's GID.
+    user: '1000:1883'
     environment:
       FCPLCN_HUB_MODE: mqtt
       FCPLCN_HUB_HOST: 0.0.0.0
@@ -18,12 +20,15 @@ services:
       FCPLCN_HUB_MQTT_URL: mqtt://broker:1883
       FCPLCN_HUB_MQTT_USERNAME: ${FCPLCN_HUB_MQTT_USERNAME:-fcplcn-hub}
       FCPLCN_HUB_MQTT_PASSWORD: ${FCPLCN_HUB_MQTT_PASSWORD:?Set FCPLCN_HUB_MQTT_PASSWORD in hub/.env}
+      FCPLCN_HUB_MQTT_AUTH_DIR: /mosquitto/auth
+      FCPLCN_HUB_MQTT_PUBLISHED_PORT: ${FCPLCN_MQTT_PORT:-1883}
       FCPLCN_HUB_DATABASE_PASSWORD: ${FCPLCN_HUB_DATABASE_PASSWORD:?Set FCPLCN_HUB_DATABASE_PASSWORD in hub/.env}
       FCPLCN_HUB_DATA_DIR: /var/lib/fcplcn
     ports:
-      - '${FCPLCN_HUB_BIND:-0.0.0.0}:${FCPLCN_HUB_PORT:-3000}:3000'
+      - '${FCPLCN_HUB_BIND:-0.0.0.0}:${FCPLCN_HUB_PORT:-80}:3000'
     volumes:
       - hub-data:/var/lib/fcplcn
+      - ${FCPLCN_HUB_BROKER_AUTH_DIR:-./runtime/broker}:/mosquitto/auth
     networks: [default, database]
     depends_on:
       broker:
@@ -77,13 +82,16 @@ services:
     image: eclipse-mosquitto:2.0.23
     restart: unless-stopped
     user: '1883:1883'
-    entrypoint: [/usr/sbin/mosquitto]
+    entrypoint: [/bin/sh, /mosquitto/config/run-broker.sh]
     command: [-c, /mosquitto/config/mosquitto.conf]
+    environment:
+      FCPLCN_HUB_MQTT_USERNAME: ${FCPLCN_HUB_MQTT_USERNAME:-fcplcn-hub}
     ports:
       - '${FCPLCN_MQTT_BIND:-0.0.0.0}:${FCPLCN_MQTT_PORT:-1883}:1883'
     volumes:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-      - ${FCPLCN_HUB_BROKER_AUTH_DIR:-./runtime/broker}:/mosquitto/auth:ro
+      - ./run-broker.sh:/mosquitto/config/run-broker.sh:ro
+      - ${FCPLCN_HUB_BROKER_AUTH_DIR:-./runtime/broker}:/mosquitto/auth
       - broker-data:/mosquitto/data
     healthcheck:
       test: [CMD, nc, -z, '127.0.0.1', '1883']

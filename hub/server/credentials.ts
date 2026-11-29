@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import type { HubDatabase } from './database.js';
+import { applyHubMigrations } from './migrations.js';
 
 interface Credentials {
   version: 1;
@@ -224,13 +225,7 @@ export class PostgresCredentialStore extends Account {
     const path = join(directory, 'credentials.json');
     const { account, binding } = await database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646331)');
-      await sql.query(`CREATE TABLE IF NOT EXISTS hub_accounts (
-        id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-        username text NOT NULL,
-        salt text NOT NULL CHECK (salt ~ '^[a-f0-9]{32}$'),
-        password_hash text NOT NULL CHECK (password_hash ~ '^[a-f0-9]{64}$'),
-        session_binding text NOT NULL CHECK (session_binding ~ '^[a-f0-9]{64}$')
-      )`);
+      await applyHubMigrations(sql, 'accounts');
       const found = await sql.query<{
         username: string;
         salt: string;

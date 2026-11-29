@@ -510,6 +510,45 @@ ControllerResult update_tanks_locked(const cJSON* request, std::string& error)
     return SocketResult::Ok;
 }
 
+/** @brief Apply a confirmed permission under the shared controller and settings locks. */
+ControllerResult set_tank_enabled_locked(
+    std::size_t i, bool enabled, std::string& error, std::int64_t deadline)
+{
+    const auto module = index(ControllerKind::Tanks);
+    if (deadline_expired(deadline))
+        return expired(error);
+    auto& runtime = runtimes[module][i];
+    if (configurations[module].boardId != board_profile_active().id)
+        return unavailable(error, "Бак относится к другой плате");
+    if (enabled && configurations[module].items[i].enabled && !runtime.inhibited
+        && state_storage_healthy()) {
+        error.clear();
+        return SocketResult::Ok;
+    }
+    if (!tank_off(configurations[module].items[i], runtime)) {
+        runtime.inhibited = true;
+        runtime.inhibitError = "Выключение выходов бака не подтверждено";
+        return unavailable(error, runtime.inhibitError.c_str());
+    }
+    if (deadline_expired(deadline)) {
+        runtime.inhibited = true;
+        runtime.inhibitError = "Срок команды истёк до сохранения; удерживается OFF";
+        return expired(error);
+    }
+    auto next = configurations;
+    next[module].items[i].enabled = enabled;
+    if (save_states(next) != ESP_OK) {
+        runtime.inhibited = true;
+        runtime.inhibitError = "Не удалось сохранить мониторинг бака";
+        error = runtime.inhibitError;
+        return SocketResult::StorageError;
+    }
+    configurations = std::move(next);
+    runtime = Runtime{};
+    error.clear();
+    return SocketResult::Ok;
+}
+
 /** @brief Persist a row permission without energizing either output from the command callback.
  * @param id Tank identifier.
  * @param enabled Monitoring permission.
@@ -534,40 +573,9 @@ ControllerResult tank_enabled_command(
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Контроллер бака недоступен");
     const auto module = index(ControllerKind::Tanks);
-    for (std::size_t i = 0; i < configurations[module].items.size(); ++i) {
-        if (configurations[module].items[i].id != id)
-            continue;
-        auto& runtime = runtimes[module][i];
-        if (configurations[module].boardId != board_profile_active().id)
-            return unavailable(error, "Бак относится к другой плате");
-        if (enabled && configurations[module].items[i].enabled && !runtime.inhibited
-            && state_storage_healthy()) {
-            error.clear();
-            return SocketResult::Ok;
-        }
-        if (!tank_off(configurations[module].items[i], runtime)) {
-            runtime.inhibited = true;
-            runtime.inhibitError = "Выключение выходов бака не подтверждено";
-            return unavailable(error, runtime.inhibitError.c_str());
-        }
-        if (deadline_expired(deadline)) {
-            runtime.inhibited = true;
-            runtime.inhibitError = "Срок команды истёк до сохранения; удерживается OFF";
-            return expired(error);
-        }
-        auto next = configurations;
-        next[module].items[i].enabled = enabled;
-        if (save_states(next) != ESP_OK) {
-            runtime.inhibited = true;
-            runtime.inhibitError = "Не удалось сохранить мониторинг бака";
-            error = runtime.inhibitError;
-            return SocketResult::StorageError;
-        }
-        configurations = std::move(next);
-        runtime = Runtime{};
-        error.clear();
-        return SocketResult::Ok;
-    }
+    for (std::size_t i = 0; i < configurations[module].items.size(); ++i)
+        if (configurations[module].items[i].id == id)
+            return set_tank_enabled_locked(i, enabled, error, deadline);
     error = "Неизвестный бак";
     return SocketResult::NotFound;
 }

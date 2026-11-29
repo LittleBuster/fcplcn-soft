@@ -161,6 +161,16 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void) {
     );
   }
 
+  function acceptUnlinkedDevice(deviceId: string) {
+    cancelActive();
+    setSnapshot((current) =>
+      current
+        ? { ...current, devices: current.devices.filter((device) => device.id !== deviceId) }
+        : current,
+    );
+    void refresh();
+  }
+
   return {
     snapshot,
     setSnapshot,
@@ -170,6 +180,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void) {
     sceneVersion,
     refresh,
     acceptPultSettings,
+    acceptUnlinkedDevice,
   };
 }
 

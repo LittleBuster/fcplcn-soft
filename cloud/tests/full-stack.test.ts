@@ -7,13 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import type {
-  EngineOptions,
-  HubEngine,
-  HubSnapshot,
-  SceneDefinition,
-  ScenesSnapshot,
-} from '../../hub/shared/types.js';
+import type { EngineOptions, HubEngine } from '../../hub/src/engine-types.js';
+import type { HubSnapshot, SceneDefinition, ScenesSnapshot } from '../../hub/shared/types.js';
 import { HubControl } from '../../hub/server/control.js';
 import { Scenes } from '../../hub/server/scenes.js';
 import { HubCloudStore } from '../../hub/server/cloud/store.js';
@@ -24,6 +19,7 @@ import { CloudDatabase } from '../server/db.js';
 import { loadCloudConfig } from '../server/config.js';
 import { BrokerAdmin } from '../server/broker.js';
 import { CloudBridge } from '../server/bridge.js';
+import { CloudHubRepository } from '../server/storage/hubs.js';
 import { CloudArtifacts, type ArtifactView } from '../server/artifacts.js';
 import { createCloudServer } from '../server/http.js';
 import type { CloudSession, HomeView } from '../shared/api.js';
@@ -78,22 +74,13 @@ test(
       publicCa: config.publicMqttCa,
     };
     const broker = new BrokerAdmin(brokerOptions);
+    const hubRepository = new CloudHubRepository(db);
     const bridge = new CloudBridge({
       ...brokerOptions,
       requestTimeoutMs: 8000,
       staleAfterMs: 1200,
-      authorizeHub: async (id) =>
-        Boolean(
-          (await db.query('SELECT 1 FROM cloud_hubs WHERE id=$1 AND revoked_at IS NULL', [id]))
-            .rowCount,
-        ),
-      onSnapshot: async (id, view) => {
-        if (view.snapshot)
-          await db.query(
-            'UPDATE cloud_hubs SET snapshot=$2,last_seen_at=now(),snapshot_at=now() WHERE id=$1 AND revoked_at IS NULL',
-            [id, JSON.stringify(view.snapshot)],
-          );
-      },
+      authorizeHub: (id) => hubRepository.authorized(id),
+      onSnapshot: (id, view) => hubRepository.saveSnapshot(id, view),
     });
     const server = createCloudServer({
       config,
@@ -101,6 +88,8 @@ test(
       product,
       bridge,
       broker,
+      mqttReady: () => broker.isReady && bridge.isReady,
+      hubRepository,
       artifacts: new CloudArtifacts(cloudDir),
       webDir: cloudDir,
       portalDir: cloudDir,
@@ -127,10 +116,17 @@ test(
       await rm(directory, { recursive: true, force: true });
     });
     await adminDb.query(`CREATE SCHEMA ${schema}`);
-    await db.migrate(await readFile(resolve('server/migrations/001_initial.sql'), 'utf8'));
-    await Promise.all([broker.start(), bridge.start()]);
+    await db.migrate();
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
     const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+    assert.equal((await fetch(origin + '/health')).status, 200);
+    assert.equal((await fetch(origin + '/ready')).status, 503);
+    await broker.start();
+    assert.equal(broker.isReady, true);
+    assert.equal((await fetch(origin + '/ready')).status, 503);
+    await bridge.start();
+    assert.equal(bridge.isReady, true);
+    assert.equal((await fetch(origin + '/ready')).status, 200);
     function client() {
       let cookie = '',
         csrf = '';
@@ -528,6 +524,9 @@ test(
     assert.ok(
       (await db.query('SELECT revoked_at FROM cloud_hubs WHERE id=$1', [hubId])).rows[0].revoked_at,
     );
+    await bridge.stop();
+    assert.equal((await fetch(origin + '/ready')).status, 503);
+    assert.equal((await fetch(origin + '/health')).status, 200);
     t.diagnostic(
       'Viewer/tenant isolation, private-data boundaries, offline no-replay and individual hub revocation succeeded',
     );

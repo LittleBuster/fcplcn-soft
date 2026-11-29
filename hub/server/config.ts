@@ -2,7 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { hostname } from 'node:os';
-import type { EngineOptions, Product } from '../shared/types.js';
+import type { EngineOptions } from '../src/engine-types.js';
+import type { Product } from '../shared/types.js';
 
 export interface HubConfig {
   host: string;
@@ -14,6 +15,8 @@ export interface HubConfig {
   databaseUrl?: string;
   mqttUsername?: string;
   mqttPassword?: string;
+  mqttAuthDirectory?: string;
+  mqttPublishedPort?: number;
   clientId: string;
 }
 
@@ -70,6 +73,11 @@ export function loadConfig(
   const url = new URL(brokerUrl);
   if (!['mqtt:', 'mqtts:'].includes(url.protocol) || url.hash || url.search || url.pathname !== '')
     throw new Error('Адрес брокера должен иметь вид mqtt://host:1883 или mqtts://host:8883');
+  const mqttPublishedPort = Number(
+    env.FCPLCN_HUB_MQTT_PUBLISHED_PORT || url.port || (url.protocol === 'mqtts:' ? 8883 : 1883),
+  );
+  if (!Number.isInteger(mqttPublishedPort) || mqttPublishedPort < 1 || mqttPublishedPort > 65535)
+    throw new Error('Внешний порт MQTT: 1–65535');
   return {
     host,
     port,
@@ -80,6 +88,8 @@ export function loadConfig(
     dataDir: resolve(env.FCPLCN_HUB_DATA_DIR || './data'),
     mqttUsername: env.FCPLCN_HUB_MQTT_USERNAME || undefined,
     mqttPassword: env.FCPLCN_HUB_MQTT_PASSWORD || undefined,
+    mqttAuthDirectory: mode === 'mqtt' ? env.FCPLCN_HUB_MQTT_AUTH_DIR || undefined : undefined,
+    mqttPublishedPort,
     clientId: `fcplcn-hub-${hostname()
       .replace(/[^a-zA-Z0-9_-]/g, '-')
       .slice(0, 40)}`,
@@ -100,6 +110,7 @@ export function engineOptions(
     clientId: config.clientId,
     staleAfterMs: 45_000,
     commandTimeoutMs: 8_000,
+    deviceRegistryDataDir: config.dataDir,
     demoDataDir: config.mode === 'demo' ? config.dataDir : undefined,
     ...storage,
   };

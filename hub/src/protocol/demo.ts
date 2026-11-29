@@ -1,18 +1,20 @@
 /** @file Virtual PLCs share the tested local web-service, I/O, persistence and controller model. */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import type { DiscoveredPlc } from '../../shared/plc-discovery.js';
 import type {
   ControllerKind,
   ManagementReply,
   ManagementRequest,
   Product,
 } from '../../shared/types.js';
-import { HubRegistry, type CommandPacket } from './registry.js';
-import { DemoPLC, demoRoms, demoKeys } from './demo-plc.js';
-import { demoPresets } from './demo-presets.js';
+import { EngineError, HubRegistry, type CommandPacket } from './registry.js';
+import { DemoPLC, demoBoard, demoRoms, demoKeys } from './demo-plc.js';
+import { demoEntryPreset, demoPresets, type DemoPreset } from './demo-presets.js';
 import { remoteTankReference } from '../../shared/irrigation.js';
+import { remoteMeteoReference, REMOTE_TEMPERATURE_TOPIC } from '../../shared/remote-temperature.js';
 
 type RemoteTank = Parameters<
   DemoPLC['fixture']['controllers']['setRemoteIrrigationTanks']
@@ -20,6 +22,11 @@ type RemoteTank = Parameters<
 interface WaterRound {
   sequence: number;
   rows: Map<string, RemoteTank>;
+}
+type RemoteMeteo = Parameters<DemoPLC['fixture']['controllers']['setRemoteMeteo']>[0][number];
+interface MeteoRound {
+  sequence: number;
+  rows: Map<string, RemoteMeteo>;
 }
 
 /** @brief Start an isolated object; no operation is sent to real MQTT, GPIO or network configuration. */
@@ -29,7 +36,11 @@ export function createDemo(
   options: { dataDir?: string } = {},
 ): {
   command(topic: string, payload: string): void;
+  discover(): DiscoveredPlc[];
+  enroll(deviceId?: string): string;
+  forget(deviceId: string): Promise<void>;
   securityTouch(deviceId: string, keyId?: string): Promise<{ status: number; data: unknown }>;
+  buttonPress(deviceId: string, inputId: string): Promise<{ status: number; data: unknown }>;
   service(
     deviceId: string,
     request: ManagementRequest,
@@ -40,15 +51,22 @@ export function createDemo(
   const directory = options.dataDir
     ? join(options.dataDir, 'demo-plcs')
     : mkdtempSync(join(tmpdir(), 'fcplcn-hub-demo-'));
+  const entry = demoEntryPreset(product);
+  const entryMarker = join(directory, 'entry-enrolled');
+  const presets = [...demoPresets(product, demoRoms, demoKeys), entry];
+  const unlinkMarker = (id: string) => join(directory, `${id}-unlinked`);
   const devices: DemoPLC[] = [];
+  const retiring = new Map<string, Promise<void>>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const waterRounds = new Map<DemoPLC, WaterRound>();
+  const meteoRounds = new Map<DemoPLC, MeteoRound>();
   let waterSequence = 0;
+  let meteoSequence = 0;
   let waterPollAt = 0;
   let stopped = false;
 
   function publish(device: DemoPLC): void {
-    if (stopped) return;
+    if (stopped || !devices.includes(device)) return;
     const up = device.uptimeMs();
     registry.receive(
       product.id + '/' + device.preset.id + '/system/status',
@@ -126,22 +144,79 @@ export function createDemo(
       publish(device);
     }
   }
-  try {
-    for (const preset of demoPresets(product, demoRoms, demoKeys)) {
-      const device = new DemoPLC(
-        preset,
-        join(directory, preset.id),
-        () => publish(device),
-        (event) =>
+
+  function exchangeTemperatureReports(): void {
+    for (const device of devices)
+      registry.receive(
+        `${product.id}/${device.preset.id}/${REMOTE_TEMPERATURE_TOPIC}/source`,
+        JSON.stringify({
+          bootId: device.bootId,
+          uptimeMs: device.uptimeMs(),
+          items: device.fixture.controllers.thermostatMeteoSource(),
+        }),
+      );
+    for (const device of devices) {
+      const controllers = device.fixture.controllers;
+      const requested = controllers.exportSettings().thermostats.items;
+      const sources = Array.isArray(requested)
+        ? [...new Set(requested.map(({ meteoId }) => meteoId).filter(remoteMeteoReference))]
+        : [];
+      const started = performance.now();
+      const round = { sequence: ++meteoSequence, rows: new Map<string, RemoteMeteo>() };
+      meteoRounds.set(device, round);
+      registry.receive(
+        `${product.id}/${device.preset.id}/${REMOTE_TEMPERATURE_TOPIC}/request`,
+        JSON.stringify({ bootId: device.bootId, sequence: round.sequence, sources }),
+      );
+      meteoRounds.delete(device);
+      controllers.setRemoteMeteo([...round.rows.values()], performance.now() - started);
+      publish(device);
+    }
+  }
+
+  function addDevice(preset: DemoPreset, markEnrollment = false): void {
+    const device = new DemoPLC(
+      preset,
+      join(directory, preset.id),
+      () => publish(device),
+      (event) => {
+        if (devices.includes(device)) {
           registry.receive(
             `${product.id}/${preset.id}/controllers/security/event`,
             JSON.stringify(event),
-          ),
-      );
-      devices.push(device);
-      publish(device);
-      if (registry.snapshot().devices.find((entry) => entry.id === preset.id)?.name === preset.id)
-        registry.rename(preset.id, preset.name, preset.room);
+          );
+        }
+      },
+      (event) => {
+        if (!stopped && devices.includes(device))
+          registry.receive(
+            `${product.id}/${preset.id}/controllers/buttons/press`,
+            JSON.stringify(event),
+          );
+      },
+    );
+    try {
+      if (markEnrollment) {
+        if (preset === entry) writeFileSync(entryMarker, '', { mode: 0o600, flush: true });
+        else rmSync(unlinkMarker(preset.id), { force: true });
+      }
+    } catch (error) {
+      void device.stop();
+      throw error;
+    }
+    devices.push(device);
+    registry.permitDevice(preset.id);
+    publish(device);
+    if (registry.snapshot().devices.find((entry) => entry.id === preset.id)?.name === preset.id)
+      registry.rename(preset.id, preset.name, preset.room);
+  }
+
+  try {
+    for (const preset of presets) {
+      const enrolled =
+        preset === entry ? existsSync(entryMarker) : !existsSync(unlinkMarker(preset.id));
+      if (enrolled) addDevice(preset);
+      else registry.forgetDevice(preset.id);
     }
   } catch (error) {
     for (const device of devices) void device.stop();
@@ -153,14 +228,83 @@ export function createDemo(
     const now = performance.now();
     if (now >= waterPollAt) {
       exchangeTankReports();
+      exchangeTemperatureReports();
+      for (const device of devices)
+        device.requestButtonTargets((payload) =>
+          registry.receive(
+            `${product.id}/${device.preset.id}/controllers/buttons/catalogue/request`,
+            payload,
+          ),
+        );
       waterPollAt = now + 1000;
     }
   }, 500).unref();
   return {
+    discover() {
+      return presets.flatMap(({ id, name }, index) =>
+        devices.some((device) => device.preset.id === id) || retiring.has(id)
+          ? []
+          : [{ deviceId: id, name, ip: `192.0.2.${37 + index}`, ...demoBoard }],
+      );
+    },
+    enroll(deviceId = entry.id) {
+      if (stopped) throw new EngineError('Демонстрация остановлена', 503);
+      const preset = presets.find(({ id }) => id === deviceId);
+      if (!preset) throw new EngineError('Виртуальный PLC не найден', 404);
+      if (retiring.has(deviceId)) throw new EngineError('Виртуальный PLC ещё отключается');
+      if (!devices.some((device) => device.preset.id === deviceId)) addDevice(preset, true);
+      return deviceId;
+    },
+    async forget(deviceId) {
+      const index = devices.findIndex((device) => device.preset.id === deviceId);
+      if (index === -1) return retiring.get(deviceId);
+      const device = devices[index];
+      if (device.preset === entry) rmSync(entryMarker, { force: true });
+      else writeFileSync(unlinkMarker(deviceId), '', { mode: 0o600, flush: true });
+      devices.splice(index, 1);
+      waterRounds.delete(device);
+      meteoRounds.delete(device);
+      registry.forgetDevice(deviceId);
+      const pending = device.retire();
+      retiring.set(deviceId, pending);
+      try {
+        await pending;
+      } finally {
+        retiring.delete(deviceId);
+      }
+    },
     command(topic, payload) {
       if (stopped) throw new Error('Demo stopped');
       const parts = topic.split('/');
       const device = devices.find((entry) => entry.preset.id === parts[1]);
+      if (
+        device &&
+        parts[2] === 'controllers' &&
+        parts[3] === 'buttons' &&
+        parts[4] === 'catalogue'
+      ) {
+        device.receiveButtonTargets(JSON.parse(payload));
+        return;
+      }
+      if (device && parts[2] === REMOTE_TEMPERATURE_TOPIC && parts[3] === 'reply') {
+        const round = meteoRounds.get(device);
+        const reply = JSON.parse(payload);
+        const id = `${reply.source}/${reply.id}`;
+        if (
+          round &&
+          reply.bootId === device.bootId &&
+          reply.sequence === round.sequence &&
+          !round.rows.has(id)
+        )
+          round.rows.set(id, {
+            id,
+            name: reply.name,
+            deviceName: reply.sourceName,
+            temperatureC: reply.temperatureC,
+            validForMs: reply.validForMs,
+          });
+        return;
+      }
       if (parts[2] === 'irrigation-water' && parts[3] === 'reply') {
         const round = device && waterRounds.get(device);
         const reply = JSON.parse(payload);
@@ -192,7 +336,7 @@ export function createDemo(
       const packet = JSON.parse(payload) as CommandPacket;
       const timer = setTimeout(() => {
         timers.delete(timer);
-        if (stopped) return;
+        if (stopped || !devices.includes(device)) return;
         void (async () => {
           let result: Pick<ManagementReply, 'status' | 'data'>;
           try {
@@ -205,7 +349,7 @@ export function createDemo(
               },
             };
           }
-          if (stopped) return;
+          if (stopped || !devices.includes(device)) return;
           device.sequences[kind as keyof typeof device.sequences] = packet.sequence;
           registry.receive(
             topic.replace(/\/set$/, '/ack'),
@@ -236,13 +380,18 @@ export function createDemo(
       if (!device || stopped) return { status: 503, data: { error: 'Виртуальный PLC недоступен' } };
       return device.securityTouch(keyId);
     },
+    async buttonPress(deviceId, inputId) {
+      const device = devices.find((entry) => entry.preset.id === deviceId);
+      if (!device || stopped) return { status: 503, data: { error: 'Виртуальный PLC недоступен' } };
+      return device.buttonPress(inputId);
+    },
     async stop() {
       if (stopped) return;
       stopped = true;
       clearInterval(interval);
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
-      await Promise.all(devices.map((device) => device.stop()));
+      await Promise.all([...devices.map((device) => device.stop()), ...retiring.values()]);
       if (temporary) rmSync(directory, { recursive: true, force: true });
     },
   };

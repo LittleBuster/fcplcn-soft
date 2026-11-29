@@ -25,20 +25,21 @@ while [ "$#" -gt 0 ]; do
     --show-setup-key) mode=show-key ;;
     --help|-h)
       printf '%s\n' 'Usage: cloud/deploy/setup.sh cloud.example.com [--renew-cert]' \
+        '       cloud/deploy/setup.sh PUBLIC_IP [--renew-cert]' \
         '       cloud/deploy/setup.sh --show-setup-key' \
         'Optional: FCPLCN_PROJECT and FCPLCN_RUNTIME_DIR.'
       exit 0 ;;
     --*) printf '%s\n' 'Unknown setup option.' >&2; exit 1 ;;
     *)
       if [ -n "$domain" ] && [ "$domain" != "$1" ]; then
-        printf '%s\n' 'Specify one public DNS name.' >&2; exit 1
+        printf '%s\n' 'Specify one public DNS name or IP address.' >&2; exit 1
       fi
       domain=$1 ;;
   esac
   shift
 done
 if [ "$mode" = setup ] && [ -z "$domain" ]; then
-  printf '%s\n' 'Specify the public DNS name: cloud/deploy/setup.sh cloud.example.com' >&2
+  printf '%s\n' 'Specify a public DNS name or IP address: cloud/deploy/setup.sh cloud.example.com' >&2
   exit 1
 fi
 command -v docker >/dev/null 2>&1 || { printf '%s\n' 'Docker with Compose is required.' >&2; exit 1; }

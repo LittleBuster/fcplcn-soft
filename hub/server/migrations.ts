@@ -1,0 +1,19 @@
+/** @file PostgreSQL schema resources shared by startup and deployment schema checks. */
+import { readFile } from 'node:fs/promises';
+import type { HubSql } from './database.js';
+
+const migrations = {
+  accounts: ['001_accounts.sql'],
+  activity: ['002_activity.sql'],
+  scenes: ['003_scene_journal.sql'],
+  telegram: ['004_telegram.sql'],
+  meteo: ['005_meteo.sql', '006_meteo_sensor_names.sql'],
+};
+
+/** Apply the store's idempotent migrations under its existing startup lock and transaction. */
+export async function applyHubMigrations(sql: HubSql, store: keyof typeof migrations) {
+  for (const file of migrations[store]) {
+    const migration = await readFile(new URL(`./migrations/${file}`, import.meta.url), 'utf8');
+    await sql.query(migration);
+  }
+}

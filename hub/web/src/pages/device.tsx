@@ -3,8 +3,9 @@ import type { HubSnapshot, DeviceView } from '../../../shared/types.js';
 import type { HubNavigation } from '../hooks/use-hub-navigation';
 import type { HubCommands } from '../hooks/use-hub-commands';
 import { DeviceDetail } from '../components';
+import { DeviceUnlink } from '../components/device-unlink';
 import { PLCSettings } from '../plc-settings';
-import { canConfigure, canControl, canManageSecurity } from '../portal';
+import { canConfigure, canControl, canManageSecurity, portal } from '../portal';
 import type { Notice } from '../app/types';
 
 interface DevicePageProps {
@@ -15,6 +16,7 @@ interface DevicePageProps {
   brokerConnected: boolean;
   clearNotice: () => void;
   onNotice: (notice: Notice | null) => void;
+  onUnlinked: (deviceId: string, cleanupPending: boolean) => void;
 }
 
 /** Сохраняет ключ и положение вложенного редактора между обновлениями снимка. */
@@ -26,6 +28,7 @@ export function DevicePage({
   brokerConnected,
   clearNotice,
   onNotice,
+  onUnlinked,
 }: DevicePageProps) {
   const { configuringId, setConfiguringId, filter, setFilter } = navigation;
   const { pending, sceneStarting, command, rename, securityTouch } = commands;
@@ -59,6 +62,7 @@ export function DevicePage({
         snapshot.mode === 'demo' && canControl && canManageSecurity ? securityTouch : undefined
       }
       controlsBlocked={!canControl || sceneStarting || Boolean(snapshot.scenes.activeRun)}
+      unlinkAction={!portal ? <DeviceUnlink device={selected} onUnlinked={onUnlinked} /> : null}
       onConfigure={
         canConfigure
           ? () => {

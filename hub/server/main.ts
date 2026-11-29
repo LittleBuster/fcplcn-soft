@@ -11,6 +11,7 @@ import { SceneScheduler } from './scheduler.js';
 import { TelegramStore } from './telegram/store.js';
 import { PostgresTelegramStore } from './telegram/postgres-store.js';
 import { TelegramBot } from './telegram/bot.js';
+import { createTelegramMeteoChart } from './telegram/meteo.js';
 import { HubControl } from './control.js';
 import { HubCloudStore } from './cloud/store.js';
 import { HubCloud } from './cloud/uplink.js';
@@ -19,14 +20,9 @@ import { CredentialStore, PostgresCredentialStore } from './credentials.js';
 import { HubDatabase } from './database.js';
 import { ActivityJournal } from './activity-journal.js';
 import { currentActivity } from './activity-context.js';
-import {
-  MeteoHistoryStore,
-  type MeteoHistoryBackend,
-  type ReadMeteoHistory,
-} from './meteo-history.js';
+import { MeteoHistoryStore, type MeteoHistoryBackend } from './meteo-history.js';
 import { PostgresMeteoHistoryStore } from './meteo-postgres.js';
-import { itemName, rows } from '../shared/telegram-controller-status.js';
-import { renderMeteoChart } from './meteo-chart.js';
+import { createMeteoHistoryQuery } from './meteo-query.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -79,11 +75,15 @@ async function startHub(
   journal?: ActivityJournal,
 ): Promise<void> {
   const store = new LabelStore(config.dataDir);
+  let labels = store.load();
   let meteoWriteError = false;
   const engine = createEngine(
     engineOptions(config, product, {
-      labels: store.load(),
-      onLabelsChanged: (labels) => store.save(labels),
+      labels,
+      onLabelsChanged: (next) => {
+        store.save(next);
+        labels = next;
+      },
       activity: {
         context: currentActivity,
         ...(journal && {
@@ -113,24 +113,13 @@ async function startHub(
       console.error('Не удалось создать демонстрационную историю метеодатчиков.');
     }
   }
-  const readMeteoHistory: ReadMeteoHistory = async (deviceId, sensorId, period) => {
-    if (!history)
-      throw Object.assign(new Error('История метеодатчиков недоступна'), { statusCode: 503 });
-    const device = engine.snapshot().devices.find(({ id }) => id === deviceId);
-    const sensor = rows(device?.controllers.meteo?.data.items).find(({ id }) => id === sensorId);
-    if (!device || !sensor)
-      throw Object.assign(new Error('Метеодатчик не найден'), { statusCode: 404 });
-    try {
-      return {
-        deviceName: device.name || device.id,
-        sensorName: itemName(sensor),
-        period,
-        points: await history.read(deviceId, sensorId, period),
-      };
-    } catch {
-      throw Object.assign(new Error('История метеодатчиков недоступна'), { statusCode: 503 });
-    }
-  };
+  const readMeteoHistory = history
+    ? createMeteoHistoryQuery(
+        history,
+        (deviceId) => engine.snapshot().devices.find(({ id }) => id === deviceId),
+        (deviceId) => labels[deviceId]?.name,
+      )
+    : undefined;
   let manualBusy = false;
   let scenes: Scenes;
   let scheduler: SceneScheduler;
@@ -158,24 +147,9 @@ async function startHub(
       runScene: (id, signal) => controls.startScene(id, undefined, signal),
       houseStatus: () => controls.houseSecurity?.snapshot(),
       service: (deviceId, method, path, body) => controls.service(deviceId, method, path, body),
-      ...(history && {
-        async meteoChart(deviceId, sensorId, period) {
-          const data = await readMeteoHistory(deviceId, sensorId, period);
-          if (
-            !data.points.some((point) => point.temperatureC !== null || point.humidityPct !== null)
-          )
-            return null;
-          return {
-            photo: await renderMeteoChart(data),
-            caption: `📈 ${data.sensorName} · ${period === 'day' ? '24 часа' : '7 дней'}\nПочасовые средние · ${data.deviceName}`,
-          };
-        },
-      }),
+      meteoChart: readMeteoHistory && createTelegramMeteoChart(readMeteoHistory),
       async setSceneSchedule(id, revision, enabled) {
-        await controls.dispatch('PUT', `/scenes/${id}/schedule`, {
-          baseRevision: revision,
-          enabled,
-        });
+        await controls.setSceneSchedule(id, revision, enabled);
       },
     },
     { productName: product.name },
@@ -225,8 +199,12 @@ async function startHub(
     control: controls,
     cloud,
     telegram,
-    meteoHistory: history ? readMeteoHistory : undefined,
+    meteoHistory: readMeteoHistory,
     connectionOutages: journal?.readConnectionOutages.bind(journal),
+    clearDeviceHistory: async (deviceId) => {
+      await history?.forgetDevice(deviceId);
+      await journal?.forgetDevice(deviceId);
+    },
     onControlReady: (value) => {
       controls = value;
     },

@@ -31,65 +31,55 @@ export function PultNetworkSummary({
   const online = connected
     ? snapshot.devices.filter((device) => device.online && device.status === 'online').length
     : 0;
-  const content = (
-    <>
-      <span class="pult-summary-icon">
-        <Icon name="wifi" />
-      </span>
-      <span class="pult-network-content">
-        <span class="pult-summary-label">Устройства</span>
-        <strong id={countId}>
-          {online}
-          <span class="pult-summary-total"> / {snapshot.devices.length}</span>
-        </strong>
-        <small id={statusId}>
-          {!connected
-            ? 'Управление недоступно'
-            : online === snapshot.devices.length && online > 0
-              ? 'Все устройства на связи'
-              : 'На связи с хабом'}
-        </small>
-        {!portal && (
-          <span class="pult-network-action">
-            Графики связи <Icon name="arrow" />
-          </span>
-        )}
-      </span>
-    </>
-  );
-
-  if (portal) {
-    return (
-      <section class="pult-summary-card pult-summary-network" aria-label="Связь с устройствами">
-        {content}
-      </section>
-    );
-  }
-
   return (
     <>
-      <button
-        ref={trigger}
-        type="button"
-        class="pult-summary-card pult-summary-network pult-network-trigger"
-        aria-label="Графики связи"
-        aria-describedby={`${countId} ${statusId}`}
-        aria-haspopup="dialog"
-        onClick={() => setOpen(true)}
+      <section
+        class={`pult-summary-card pult-summary-network${portal ? '' : ' pult-summary-with-chart'}`}
+        aria-label="Связь с устройствами"
       >
-        {content}
-      </button>
+        <span class="pult-summary-icon">
+          <Icon name="wifi" />
+        </span>
+        <span class="pult-network-content">
+          <span class="pult-summary-label">Устройства</span>
+          <strong id={countId}>
+            {online}
+            <span class="pult-summary-total"> / {snapshot.devices.length}</span>
+          </strong>
+          <small id={statusId}>
+            {!connected
+              ? 'Управление недоступно'
+              : online === snapshot.devices.length && online > 0
+                ? 'Все устройства на связи'
+                : 'На связи с хабом'}
+          </small>
+        </span>
+        {!portal && (
+          <button
+            ref={trigger}
+            type="button"
+            class="button secondary small pult-network-trigger"
+            aria-label="Графики связи"
+            aria-describedby={`${countId} ${statusId}`}
+            aria-haspopup="dialog"
+            title="Графики связи"
+            onClick={() => setOpen(true)}
+          >
+            <Icon name="activity" />
+          </button>
+        )}
+      </section>
       {open && (
         <dialog
           ref={dialog}
-          class="pult-network-dialog"
+          class="pult-summary-dialog pult-network-dialog"
           aria-labelledby={titleId}
           onClose={() => {
             setOpen(false);
             trigger.current?.focus({ preventScroll: true });
           }}
         >
-          <header class="pult-network-dialog-header">
+          <header class="pult-summary-dialog-header">
             <h2 id={titleId}>
               <Icon name="activity" />
               Графики связи

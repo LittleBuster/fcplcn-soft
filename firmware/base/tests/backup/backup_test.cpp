@@ -7,6 +7,7 @@
 #include "test_platform.h"
 #include "cJSON.h"
 #include "meteo_fake.h"
+#include "modbus_meteo_fake.h"
 #include "ibutton_fake.h"
 #include "config/state_journal.h"
 #include "esp_timer.h"
@@ -99,6 +100,7 @@ void boot(bool fresh = false, unsigned suffix = 0x112233)
     auth_test_reset();
     settings_store_test_reset();
     meteo_fake::reset();
+    modbus_meteo_fake::reset();
     ibutton_fake::reset();
     backup_test::clear_pending();
     if (fresh)
@@ -1076,6 +1078,117 @@ void configure_thermostats(const std::string& rows, bool enabled = true, bool ar
     if (arm)
         for (const auto* row = items->child; row; row = row->next)
             set_thermostat_enabled(text(row, "id"), true);
+}
+
+void modbus_meteo_clone()
+{
+    source();
+    const Json current(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
+    REQUIRE(current);
+    auto request = parse(R"({
+        "enabled":true,
+        "rs485":{"baudRate":38400,"parity":"none","stopBits":2},
+        "items":[
+          {"id":"warehouse","name":"Склад","portId":"rs485","sensorType":"modbus_rtu","address":"",
+           "modbus":{"address":23,"channel":1,"function":3,"temperatureRegister":65535,
+                     "temperatureScale":0.01,"humidityRegister":24,"humidityScale":0.1}},
+          {"id":"supply","name":"Подача","portId":"rs485","sensorType":"modbus_rtu","address":"",
+           "modbus":{"address":23,"channel":247,"function":4,"temperatureRegister":4,
+                     "temperatureScale":0.125,"humidityRegister":null,"humidityScale":1}}
+        ]
+    })");
+    cJSON_AddNumberToObject(
+        request.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Meteo, request.get(), error) == ControllerResult::Ok);
+    configure_thermostats(R"([{"id":"supply-heat","name":"Нагрев","relayId":"rly-0/5",
+        "meteoId":"supply","mode":"heating","setpointC":22,"hysteresisC":2}])");
+    modbus_meteo_fake::reading("warehouse", {true, 18, 42, esp_timer_get_time() / 1000, ""});
+    modbus_meteo_fake::reading("supply", {true, 15, {}, esp_timer_get_time() / 1000, ""});
+
+    const auto saved = document();
+    REQUIRE(cJSON_GetNumberValue(field(saved.get(), "version")) == 11);
+    const auto* controllers = field(saved.get(), "controllers");
+    const auto* meteo = field(controllers, "meteo");
+    REQUIRE(cJSON_GetNumberValue(field(field(meteo, "rs485"), "baudRate")) == 38400);
+    const auto* items = field(meteo, "items");
+    const auto* first = cJSON_GetArrayItem(items, 0);
+    const auto* second = cJSON_GetArrayItem(items, 1);
+    REQUIRE(first && second && !field(first, "temperatureC") && !field(first, "humidityPct"));
+    REQUIRE(cJSON_GetNumberValue(field(field(first, "modbus"), "temperatureRegister")) == 65535);
+    REQUIRE(cJSON_GetNumberValue(field(field(second, "modbus"), "channel")) == 247);
+    REQUIRE(cJSON_IsNull(field(field(second, "modbus"), "humidityRegister")));
+    const auto sectionIndex = static_cast<std::size_t>(SettingsSection::Controllers);
+    const auto stored = snapshot().sections[sectionIndex];
+    REQUIRE(stored.size() > 10 && std::string(stored.begin(), stored.begin() + 8) == "FCCTRL12");
+
+    boot();
+    const auto original = document();
+    REQUIRE(print(field(original.get(), "controllers")) == print(controllers));
+    const auto configured = modbus_meteo_fake::configured();
+    REQUIRE(configured.size() == 2 && configured[1].binding.channel == 247);
+
+    boot(true, 0x445566);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    REQUIRE(!modbus_meteo_fake::enabled());  // Import remains staged until reboot.
+    boot(false, 0x445566);
+    const auto restored = document();
+    REQUIRE(cJSON_GetNumberValue(field(restored.get(), "version")) == 11);
+    REQUIRE(print(field(restored.get(), "controllers")) == print(controllers));
+    REQUIRE(modbus_meteo_same_bus(modbus_meteo_fake::bus(),
+                                  {38400, fcplcn::modbus_rtu::Parity::None, 2}));
+    const auto bindings = modbus_meteo_fake::configured();
+    REQUIRE(bindings.size() == 2 && bindings[0].binding == configured[0].binding
+            && bindings[1].binding == configured[1].binding);
+    REQUIRE(!backup_test::relay(4));  // The persisted thermostat must wait for a new sample.
+}
+
+void standalone_buttons_clone()
+{
+    source();
+    const auto preceding = document();
+    REQUIRE(field(preceding.get(), "version")->valueint == 10);
+    const Json current(controller_status_json(ControllerKind::Buttons), cJSON_Delete);
+    REQUIRE(current);
+    auto request = parse(R"({
+        "enabled":true,
+        "items":[
+          {"id":"scene","name":"Коридор","inputId":"in-0/3","targetDeviceId":"",
+           "targetKind":"sockets","targetItemId":"hall"},
+          {"id":"remote","name":"Гараж","inputId":"in-0/4","targetDeviceId":"fcplcn-garage",
+           "targetKind":"lights","targetItemId":"lamp"}
+        ]
+    })");
+    cJSON_AddNumberToObject(
+        request.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Buttons, request.get(), error) == ControllerResult::Ok);
+    const auto saved = document();
+    REQUIRE(field(saved.get(), "version")->valueint == 12);
+    const auto* controllers = field(saved.get(), "controllers");
+    const auto* buttons = field(controllers, "buttons");
+    REQUIRE(cJSON_IsTrue(field(buttons, "enabled")) && !field(buttons, "targets"));
+    REQUIRE(!field(field(controllers, "meteo"), "rs485"));
+    const auto sectionIndex = static_cast<std::size_t>(SettingsSection::Controllers);
+    const auto stored = snapshot().sections[sectionIndex];
+    REQUIRE(stored.size() > 10 && std::string(stored.begin(), stored.begin() + 8) == "FCCTRL13");
+
+    boot();
+    const auto original = document();
+    REQUIRE(print(field(original.get(), "controllers")) == print(controllers));
+    REQUIRE(backup_test::relay(0));  // Buttons do not change the existing journal state schema.
+    boot(true, 0x445566);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto restored = document();
+    REQUIRE(print(field(restored.get(), "controllers")) == print(controllers));
+    REQUIRE(backup_test::relay(0));
+    REQUIRE(!controller_buttons_take_press("boot-clone"));
+    REQUIRE(restore(preceding.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto fallback = document();
+    REQUIRE(field(fallback.get(), "version")->valueint == 10);
+    REQUIRE(!field(field(fallback.get(), "controllers"), "buttons"));
 }
 
 std::string thermostat_items()
@@ -2377,6 +2490,8 @@ int main(int argc, char** argv)
         {"legacy_v1", legacy_v1},
         {"legacy_conflict", legacy_conflict},
         {"meteo_clone", meteo_clone},
+        {"modbus_meteo_clone", modbus_meteo_clone},
+        {"standalone_buttons_clone", standalone_buttons_clone},
         {"meteo_rejection", meteo_rejection},
         {"legacy_v2_storage", legacy_v2_storage},
         {"legacy_v2_backup", legacy_v2_backup},

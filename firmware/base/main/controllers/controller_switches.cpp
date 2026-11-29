@@ -323,6 +323,7 @@ void worker_step()
     irrigation_step_locked();
     thermostats_step_locked();
     security_step_locked();
+    buttons_step_locked();
 }
 
 /**

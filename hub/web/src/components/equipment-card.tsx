@@ -13,6 +13,56 @@ import { Icon, type IconName } from '../icons';
 import { number, temperature, text, type Row } from '../model';
 import type { CommandAction, ConfigureIrrigation } from './types';
 
+export function SecurityZoneCard({
+  device,
+  module,
+  item,
+  connected,
+}: {
+  device: DeviceView;
+  module: ControllerView;
+  item: Row;
+  connected: boolean;
+}) {
+  const id = text(item.id);
+  const name = text(item.name, id);
+  const motion = item.sensorType === 'motion';
+  const fresh = connected && device.online && device.status === 'online' && module.fresh;
+  const known = fresh && item.available === true && typeof item.active === 'boolean';
+  const active = known && item.active === true;
+  const latched =
+    fresh && module.data.enabled === true && module.data.armed === true && item.latched === true;
+  const state = active || latched ? 'alarm' : known ? 'normal' : 'unknown';
+  const caption = !fresh
+    ? 'Нет свежих данных'
+    : active
+      ? 'Сработка'
+      : latched
+        ? 'Сработал ранее'
+        : known
+          ? 'Норма'
+          : 'Нет данных входа';
+
+  return (
+    <article
+      class={`equipment-card tone-security state-${state}`}
+      data-item-id={id}
+      data-controller-kind="security"
+    >
+      <div class="equipment-visual" role="group" aria-label={`${name}: ${caption}`}>
+        <Icon name={motion ? 'motion' : 'door'} className="equipment-icon" />
+        <span class="equipment-state">{caption}</span>
+      </div>
+      <div class="equipment-copy">
+        <h3>{name}</h3>
+        <span class="port-label">{text(item.inputId)}</span>
+        <p>{motion ? 'Датчик движения' : 'Геркон двери / окна'}</p>
+        {fresh && text(item.error) ? <p class="inline-error">{text(item.error)}</p> : null}
+      </div>
+    </article>
+  );
+}
+
 /** Показывает собственную иконку канала; активное состояние требует свежего подтверждения PLC. */
 export function ItemCard({
   device,
@@ -35,6 +85,9 @@ export function ItemCard({
   onCommand: CommandAction;
   configureIrrigation?: ConfigureIrrigation;
 }) {
+  if (kind === 'security') {
+    return <SecurityZoneCard device={device} module={module} item={item} connected={connected} />;
+  }
   if (kind === 'tanks' || kind === 'irrigation') {
     const Card = kind === 'tanks' ? TankCard : IrrigationCard;
     return (
@@ -57,10 +110,12 @@ export function ItemCard({
 
   // Тип канала определяет иконку и смысл значения, но не заменяет проверку свежести.
   const sensor = kind === 'meteo';
+  const humidity = number(item.humidityPct);
+  const withHumidity = sensor && (item.sensorType === 'dht22' || humidity !== null);
+  const modbus = sensor && item.sensorType === 'modbus_rtu';
   const thermostat = kind === 'thermostats';
-  const zone = kind === 'security';
   const known = fresh && item.available === true;
-  const active = known && (zone ? item.active === true : sensor ? true : item.actual === true);
+  const active = known && (sensor || item.actual === true);
   const icon: IconName =
     kind === 'lights'
       ? 'light'
@@ -70,20 +125,15 @@ export function ItemCard({
           ? item.mode === 'cooling'
             ? 'cooling'
             : 'heating'
-          : zone
-            ? item.sensorType === 'motion'
-              ? 'motion'
-              : 'door'
-            : item.sensorType === 'dht22'
-              ? 'weather'
-              : 'thermometer';
-  const state = !fresh || !known ? 'unknown' : zone && active ? 'alarm' : active ? 'on' : 'off';
+          : withHumidity
+            ? 'weather'
+            : 'thermometer';
+  const state = !known ? 'unknown' : active ? 'on' : 'off';
   const value = thermostat ? item.enabled === true : item.actual === true;
 
   // Кнопка доступна только при свежем состоянии и отсутствии конкурирующей операции.
   const canCommand =
     !sensor &&
-    !zone &&
     fresh &&
     enabled &&
     !pending &&
@@ -91,31 +141,25 @@ export function ItemCard({
     (thermostat ? typeof item.enabled === 'boolean' : known && typeof item.actual === 'boolean');
   const caption = !fresh
     ? 'Нет свежих данных'
-    : zone
-      ? !known
-        ? 'Нет данных входа'
-        : active
-          ? 'Тревога'
-          : 'Норма'
-      : sensor
-        ? known
-          ? item.sensorType === 'dht22'
-            ? 'Температура и влажность'
-            : 'Температура'
-          : 'Датчик недоступен'
-        : thermostat
-          ? value
-            ? item.actual === true
-              ? item.mode === 'cooling'
-                ? 'Охлаждение'
-                : 'Нагрев'
-              : 'Поддержание'
-            : 'Выключен'
-          : !known
-            ? 'Выход недоступен'
-            : active
-              ? 'Включено'
-              : 'Выключено';
+    : sensor
+      ? known
+        ? withHumidity
+          ? 'Температура и влажность'
+          : 'Температура'
+        : 'Датчик недоступен'
+      : thermostat
+        ? value
+          ? item.actual === true
+            ? item.mode === 'cooling'
+              ? 'Охлаждение'
+              : 'Нагрев'
+            : 'Поддержание'
+          : 'Выключен'
+        : !known
+          ? 'Выход недоступен'
+          : active
+            ? 'Включено'
+            : 'Выключено';
   const art = (
     <>
       <Icon name={icon} className="equipment-icon" />
@@ -125,9 +169,9 @@ export function ItemCard({
           <span>°C</span>
         </div>
       ) : null}
-      {sensor && number(item.humidityPct) !== null && known ? (
+      {sensor && humidity !== null && known ? (
         <div class="humidity">
-          Влажность <b>{number(item.humidityPct)?.toLocaleString('ru-RU')} %</b>
+          Влажность <b>{humidity.toLocaleString('ru-RU')} %</b>
         </div>
       ) : null}
       <span class="equipment-state">{pending ? 'Ожидаем подтверждения…' : caption}</span>
@@ -140,7 +184,7 @@ export function ItemCard({
       data-item-id={id}
       data-controller-kind={kind}
     >
-      {sensor || zone ? (
+      {sensor ? (
         <div class="equipment-visual" role="group" aria-label={`${name}: ${caption}`}>
           {art}
         </div>
@@ -168,7 +212,7 @@ export function ItemCard({
       <div class="equipment-copy">
         <h3>{name}</h3>
         <span class="port-label">
-          {text(zone ? item.inputId : sensor ? item.portId : item.relayId)}
+          {modbus ? 'RS-485' : text(sensor ? item.portId : item.relayId)}
         </span>
         {thermostat ? (
           <div class="thermo-target">
@@ -181,21 +225,19 @@ export function ItemCard({
           </div>
         ) : null}
         <p>
-          {zone
-            ? item.sensorType === 'motion'
-              ? 'Датчик движения'
-              : 'Геркон двери / окна'
-            : sensor
-              ? item.sensorType === 'dht22'
-                ? 'DHT22'
+          {sensor
+            ? item.sensorType === 'dht22'
+              ? 'DHT22'
+              : modbus
+                ? 'Modbus RTU'
                 : 'DS18B20 · OneWire'
-              : thermostat
-                ? item.mode === 'cooling'
-                  ? 'Автономное охлаждение'
-                  : 'Автономный нагрев'
-                : text(item.inputId)
-                  ? `Кнопка ${text(item.inputId)}`
-                  : 'Управление из веба и хаба'}
+            : thermostat
+              ? item.mode === 'cooling'
+                ? 'Автономное охлаждение'
+                : 'Автономный нагрев'
+              : text(item.inputId)
+                ? `Кнопка ${text(item.inputId)}`
+                : 'Управление из веба и хаба'}
         </p>
         {sensor ? <MeteoHistoryButton deviceId={device.id} sensorId={id} name={name} /> : null}
         {fresh && text(item.error) ? <p class="inline-error">{text(item.error)}</p> : null}

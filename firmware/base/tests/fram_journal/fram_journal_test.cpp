@@ -111,6 +111,26 @@ void roundtrip()
     }));
 }
 
+void optional_extension()
+{
+    reset();
+    const StateJournalPayload payload{1, 2, 3};
+    REQUIRE(state_journal_save(key(1), payload, nullptr, 0x8045) == ESP_OK);
+    expect_payload(key(1), payload);
+    StateJournalPayload loaded;
+    std::uint16_t extension = 0;
+    REQUIRE(state_journal_load(key(1), loaded, &extension) == ESP_OK && extension == 0x8045);
+    const auto intact = memory;
+    memory[40 + payload.size() + 4] ^= 0x01;
+    REQUIRE(state_journal_load(key(1), loaded, &extension) == ESP_OK && extension == 0);
+    REQUIRE(loaded == payload);
+    memory = intact;
+    REQUIRE(state_journal_save(key(1), payload) == ESP_OK);
+    REQUIRE(state_journal_save(key(1), payload) == ESP_OK);  // Legacy writer reuses the first slot.
+    REQUIRE(state_journal_load(key(1), loaded, &extension) == ESP_OK && extension == 0);
+    REQUIRE(loaded == payload);
+}
+
 void key_miss()
 {
     reset();
@@ -306,6 +326,7 @@ int main(int argc, char** argv)
     const std::vector<std::pair<std::string, std::function<void()>>> tests{
         {"blank", blank},
         {"roundtrip", roundtrip},
+        {"optional_extension", optional_extension},
         {"key_miss", key_miss},
         {"corruption", corruption},
         {"power_cuts", power_cuts},

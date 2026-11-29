@@ -1,28 +1,69 @@
 /** @file Каталог иллюстраций: поиск, категории, выбранный вариант и сохранение. */
 
 .illustration-picker {
-  margin-top: 16px;
-  padding: 24px;
-  min-width: 0;
+  --illustration-padding: clamp(14px, 3vw, 24px);
+  width: min(1100px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 64px #0007;
 }
 
-.illustration-heading {
+.illustration-picker[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.illustration-picker::backdrop {
+  background: #070c15b8;
+}
+
+html:has(.illustration-picker:modal) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+.illustration-heading,
+.illustration-content,
+.illustration-actions {
+  padding-inline: var(--illustration-padding);
+}
+
+.illustration-heading,
+.illustration-summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
+  gap: 16px;
 }
 
-.illustration-heading h3 {
-  margin-top: 8px;
-  font-size: 20px;
+.illustration-heading {
+  flex: none;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--line);
 }
 
-.illustration-heading p {
-  margin-top: 10px;
+.illustration-heading h2 {
+  font-size: clamp(17px, 4vw, 24px);
+}
+
+.illustration-content {
+  min-height: 0;
+  padding-block: var(--illustration-padding);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.illustration-summary p {
   color: var(--muted);
   line-height: 1.6;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .illustration-preview {
@@ -166,12 +207,18 @@
 }
 
 .illustration-actions {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
-  margin-top: 22px;
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.illustration-save-error {
+  flex-basis: 100%;
 }
 
 .illustration-actions > span {
@@ -183,11 +230,7 @@
 /* Адаптивная компоновка: (max-width: 600px) */
 
 @media (max-width: 600px) {
-  .illustration-picker {
-    padding: 17px;
-  }
-
-  .illustration-heading {
+  .illustration-summary {
     flex-direction: column;
     align-items: stretch;
     gap: 15px;

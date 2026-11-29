@@ -1,8 +1,10 @@
 /** @file Same-origin web and API server for local PLC supervision. */
+import { dispatchHubRoute } from './control-routes.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import type { HubEngine, Product } from '../shared/types.js';
+import type { HubEngine } from '../src/engine-types.js';
+import type { Product } from '../shared/types.js';
 import { Sessions } from './auth.js';
 import { CredentialStore, type HubCredentials } from './credentials.js';
 import { isLoopback, type HubConfig } from './config.js';
@@ -13,8 +15,10 @@ import { HubControl, type TelegramAPI } from './control.js';
 export type { TelegramAPI } from './control.js';
 import type { CloudMethod, HubCloudView } from '../shared/cloud.js';
 import { TelegramAPIError } from './telegram/client.js';
-import type { ReadMeteoHistory } from './meteo-history.js';
+import type { ReadMeteoHistory } from './meteo-query.js';
 import { withActivity } from './activity-context.js';
+import { PlcMqttAccounts, PlcMqttError } from './plc-mqtt.js';
+import { PlcDiscovery, PlcDiscoveryError } from './plc-discovery.js';
 import {
   connectionFleetHistory,
   connectionHistory,
@@ -106,6 +110,7 @@ export interface ServerOptions {
   credentials?: HubCredentials;
   meteoHistory?: ReadMeteoHistory;
   connectionOutages?: ReadConnectionOutages;
+  clearDeviceHistory?: (deviceId: string) => Promise<void>;
 }
 
 export function createHubServer({
@@ -124,10 +129,29 @@ export function createHubServer({
   credentials,
   meteoHistory,
   connectionOutages,
+  clearDeviceHistory,
 }: ServerOptions) {
   const sessions = new Sessions(
     credentials || new CredentialStore(config.dataDir, config.password),
   );
+  const mqttPort = config.mqttPublishedPort || 1883;
+  const plcMqtt =
+    config.mode === 'demo'
+      ? new PlcMqttAccounts({
+          mode: 'demo',
+          directory: config.dataDir,
+          hubUser: config.mqttUsername || 'fcplcn-hub',
+          port: mqttPort,
+        })
+      : config.mqttAuthDirectory && config.mqttUsername
+        ? new PlcMqttAccounts({
+            mode: 'broker',
+            directory: config.mqttAuthDirectory,
+            brokerUrl: config.brokerUrl,
+            hubUser: config.mqttUsername,
+            port: mqttPort,
+          })
+        : undefined;
   const scenes = suppliedScenes || new Scenes(engine);
   const controls =
     suppliedControl ||
@@ -142,6 +166,19 @@ export function createHubServer({
       onBusy: onManualCommandBusy,
     });
   onControlReady?.(controls);
+  const discovery = new PlcDiscovery({
+    engine,
+    product,
+    demo: config.mode === 'demo',
+    accounts: plcMqtt,
+    mqttPort,
+    control: controls,
+    clearAutomation: (deviceId) => {
+      scenes.forgetDevice(deviceId);
+      controls.houseSecurity?.forgetDevice(deviceId);
+    },
+    clearDeviceHistory,
+  });
   const directory = resolve(webDir);
   const plcDirectory = resolve(plcDir || resolve(directory, '../plc'));
   const session = (request: IncomingMessage, response: ServerResponse) => ({
@@ -257,6 +294,59 @@ export function createHubServer({
           await body(request);
           sessions.logout(request, response);
           reply(response, 200, { ok: true });
+          return;
+        }
+        if (method === 'POST' && path === '/api/v1/plc-discovery/scan') {
+          reply(response, 200, await discovery.scan(await body(request), request.headers.host));
+          return;
+        }
+        if (method === 'POST' && path === '/api/v1/plc-discovery/add') {
+          reply(response, 202, await discovery.add(await body(request), request.headers.host));
+          return;
+        }
+        const unlinkPlc = /^\/api\/v1\/devices\/([^/]+)\/unlink$/.exec(path);
+        if (method === 'POST' && unlinkPlc) {
+          reply(response, 200, await discovery.unlink(unlinkPlc[1], await body(request)));
+          return;
+        }
+        if (path === '/api/v1/plc-mqtt' && method === 'GET') {
+          reply(
+            response,
+            200,
+            plcMqtt
+              ? await plcMqtt.snapshot()
+              : {
+                  enabled: false,
+                  port: mqttPort,
+                  accounts: [],
+                  shared: null,
+                },
+          );
+          return;
+        }
+        if (
+          method === 'POST' &&
+          [
+            '/api/v1/plc-mqtt',
+            '/api/v1/plc-mqtt/shared',
+            '/api/v1/plc-mqtt/shared/disable',
+          ].includes(path)
+        ) {
+          if (!plcMqtt)
+            throw new PlcMqttError(
+              503,
+              'Этой настройкой управляет локальный Mosquitto из Docker Compose.',
+            );
+          const input = await body(request);
+          if (path === '/api/v1/plc-mqtt/shared/disable') {
+            if (Object.keys(input).length)
+              throw new PlcMqttError(400, 'Для отключения общего доступа параметры не нужны.');
+            reply(response, 200, await plcMqtt.disableShared());
+          } else if (path === '/api/v1/plc-mqtt/shared') {
+            reply(response, 200, await plcMqtt.saveShared(input));
+          } else {
+            reply(response, 200, await plcMqtt.issue(input));
+          }
           return;
         }
         if (method === 'GET' && path === '/api/v1/account') {
@@ -375,7 +465,9 @@ export function createHubServer({
           const result = await withActivity(
             { actor: { source: 'web', name: sessions.account().username } },
             () =>
-              controls.dispatch(method as CloudMethod, relative, payload, { signal: abort.signal }),
+              dispatchHubRoute(controls, method as CloudMethod, relative, payload, {
+                signal: abort.signal,
+              }),
           );
           if (!response.destroyed) reply(response, result.status, result.data);
         } finally {
@@ -417,14 +509,21 @@ export function createHubServer({
       if (!response.headersSent)
         reply(response, status, {
           error:
-            status < 500 || error instanceof TelegramAPIError
+            status < 500 ||
+            error instanceof TelegramAPIError ||
+            error instanceof PlcMqttError ||
+            error instanceof PlcDiscoveryError
               ? failure.message
               : 'Не удалось выполнить запрос',
         });
       else response.destroy();
     }
   });
-  server.once('close', () => controls.close());
+  const retryCleanup = setInterval(() => void discovery.retryCleanups(), 15_000).unref();
+  server.once('close', () => {
+    clearInterval(retryCleanup);
+    controls.close();
+  });
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 5_000;

@@ -11,6 +11,7 @@ import shutil
 import tempfile
 
 from .common import DeploymentError, atomic_json, docker_prefix, read_json
+from .cloud_endpoint import endpoint_ip, https_origin, url_host, wait_for_cloud_https
 from .sources import default_image
 
 HELPER_IMAGE = "alpine:3.23"
@@ -78,13 +79,18 @@ class Stack:
             for name in HUB_DATABASE_CREDENTIALS:
                 environment.pop(name, None)
         else:
+            endpoint = self.metadata["domain"]
+            ip = endpoint_ip(endpoint)
+            environment["FCPLCN_PUBLIC_HOST"] = url_host(endpoint)
+            environment["FCPLCN_CADDY_TLS_POLICY"] = "ip_tls" if ip is not None else "dns_tls"
             environment["FCPLCN_CLOUD_HTTP_PORT"] = str(ports.get("http", 80))
             environment["FCPLCN_CLOUD_HTTPS_PORT"] = str(ports.get("https", 443))
             environment["FCPLCN_CLOUD_MQTT_PORT"] = str(ports.get("mqtt", 8883))
-            if ports.get("https", 443) != 443:
-                environment["FCPLCN_CLOUD_PUBLIC_ORIGIN"] = (
-                    f"https://{self.metadata['domain']}:{ports['https']}"
-                )
+            origin = https_origin(endpoint, ports.get("https", 443))
+            if ip is not None or ports.get("https", 443) != 443:
+                environment["FCPLCN_CLOUD_PUBLIC_ORIGIN"] = origin
+            else:
+                environment.setdefault("FCPLCN_CLOUD_PUBLIC_ORIGIN", origin)
         if extra:
             environment.update(extra)
         return environment
@@ -105,17 +111,40 @@ class Stack:
     def output(self, arguments, *, override=True):
         return self.runner.output(self.command(arguments, override=override), env=self.environment())
 
+    def _can_add_acme_http_port(self):
+        if self.role != "cloud":
+            return False
+        ports = self.metadata.get("ports", {})
+        return ports.get("https", 443) != 443 and 80 not in (
+            ports.get("http", 80), ports.get("https", 443), ports.get("mqtt", 8883),
+        )
+
+    def prepare_acme_http_port(self):
+        """Try a temporary Docker bind before mapping the ACME port for this installation."""
+        if not self._can_add_acme_http_port():
+            return
+        # A failed first install may have recorded a port that is now in use.
+        self.metadata.pop("acmeHttpPort", None)
+        probe = self.runner.run(self.prefix + ["run", "--rm", "--pull", "never", "--publish", "80:80",
+                                                "--entrypoint", "/bin/true", self.record["imageId"]],
+                                label="Проверка доступности порта 80 для ACME", check=False)
+        if probe.returncode == 0:
+            self.metadata["acmeHttpPort"] = 80
+
     def write_override(self):
         services = {name: {"image": image_id}
                     for name, image_id in self.record.get("serviceImages", {}).items()}
         services[self.role] = {"image": self.record.get("imageId", self.record["image"])}
         if self.role == "hub":
-            services.setdefault("broker", {})["volumes"] = [
-                f"{self.state / 'runtime/broker'}:/mosquitto/auth:ro",
-            ]
-            services["broker-setup"] = {"volumes": [
-                f"{self.state / 'runtime/broker'}:/mosquitto/auth",
-            ]}
+            auth_mount = f"{self.state / 'runtime/broker'}:/mosquitto/auth"
+            web_accounts = (self.source / "hub/deploy/run-broker.sh").is_file()
+            if web_accounts:
+                services["hub"]["volumes"] = [auth_mount]
+            broker_mount = auth_mount if web_accounts else f"{auth_mount}:ro"
+            services.setdefault("broker", {})["volumes"] = [broker_mount]
+            services["broker-setup"] = {"volumes": [auth_mount]}
+        elif self.metadata.get("acmeHttpPort") == 80 and self._can_add_acme_http_port():
+            services.setdefault("caddy", {})["ports"] = ["80:80"]
         path = self.release / "installer.compose.json"
         value = {"services": services}
         if not path.exists() or read_json(path) != value:
@@ -330,10 +359,14 @@ class Stack:
     def stop(self):
         self.compose(["stop", "--timeout", "60"], label="Остановка служб для согласованной копии")
 
-    def start(self):
+    def start(self, *, verify_https=False):
         pull = ["--pull", "never"] if self.record.get("serviceImages") else []
         self.compose(["up", "--detach", "--no-build", *pull, "--wait", "--wait-timeout", "180"],
                      label="Запуск и проверка готовности FCPLCn")
+        endpoint = self.metadata.get("domain", "")
+        if self.role == "cloud" and (verify_https or endpoint_ip(endpoint) is not None):
+            port = self.metadata.get("ports", {}).get("https", 443)
+            wait_for_cloud_https(self.environment()["FCPLCN_CLOUD_PUBLIC_ORIGIN"], port)
 
     def prepare_archive_helper(self):
         available = self.runner.run(self.prefix + ["image", "inspect", HELPER_IMAGE], check=False)

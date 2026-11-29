@@ -9,6 +9,68 @@ import type { CommandView } from '../shared/types.js';
 
 const url = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
 
+test('PostgreSQL purges the selected PLC journal', { skip: !url }, async () => {
+  if (!url) return;
+  const schema = 'activity_test_' + randomBytes(8).toString('hex');
+  const admin = new HubDatabase(url);
+  const database = new HubDatabase(url, { schema });
+  const at = '2026-11-27T17:00:00.000Z';
+  const command = (deviceId: string): CommandView => ({
+    id: randomUUID(),
+    deviceId,
+    controller: 'lights',
+    itemId: 'entrance',
+    value: true,
+    sequence: 1,
+    status: 'applied',
+    createdAt: at,
+    completedAt: at,
+    error: null,
+  });
+  const outage = (deviceId: string): DeviceOutage => ({
+    id: randomUUID(),
+    deviceId,
+    deviceName: deviceId,
+    offlineAt: at,
+    onlineAt: null,
+    reason: 'timeout',
+  });
+  const forgotten = command('fcplcn-garage');
+  const retained = command('fcplcn-house');
+  const retainedOutage = outage(retained.deviceId);
+  let journal: ActivityJournal | undefined;
+  try {
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    journal = await ActivityJournal.open(database);
+    await journal.commandStarted(retained);
+    journal.outageChanged(retainedOutage);
+    await journal.commandStarted(command(forgotten.deviceId));
+    const finalWrite = journal.commandFinished(forgotten);
+    journal.outageChanged(outage(forgotten.deviceId));
+    await journal.forgetDevice(forgotten.deviceId);
+    await finalWrite;
+    await journal.forgetDevice(forgotten.deviceId);
+    await journal.close();
+
+    journal = await ActivityJournal.open(database);
+    assert.deepEqual(journal.commands, [retained]);
+    assert.deepEqual(journal.outages, [retainedOutage]);
+    const freshCommand = command(forgotten.deviceId);
+    await journal.commandStarted(freshCommand);
+    await journal.close();
+    journal = await ActivityJournal.open(database);
+    assert.deepEqual(
+      journal.commands.filter(({ deviceId }) => deviceId === forgotten.deviceId),
+      [freshCommand],
+    );
+  } finally {
+    await journal?.close();
+    await database.close();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.close();
+  }
+});
+
 test(
   'PostgreSQL preserves PLC confirmations and closes a pre-restart outage',
   { skip: !url },

@@ -1,6 +1,33 @@
-{$FCPLCN_DOMAIN} {
+{
+	# HTTPS clients connecting to an IP normally send no SNI.
+	default_sni {$FCPLCN_DOMAIN}
+	# The host's published HTTPS port may differ from this container's :443.
+	auto_https disable_redirects
+}
+
+(dns_tls) {
+}
+
+(ip_tls) {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			profile shortlived
+		}
+	}
+}
+
+http://{$FCPLCN_PUBLIC_HOST} {
+	# Caddy handles active HTTP-01 challenges before running the redirect.
+	redir {$FCPLCN_CLOUD_PUBLIC_ORIGIN}{uri} 308
+}
+
+https://{$FCPLCN_PUBLIC_HOST} {
+	import {$FCPLCN_CADDY_TLS_POLICY:dns_tls}
 	encode zstd gzip
 	header {
+		# Advertise the published QUIC port rather than the container port.
+		Alt-Svc "h3=\":{$FCPLCN_CLOUD_HTTPS_PORT}\"; ma=2592000"
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "same-origin"

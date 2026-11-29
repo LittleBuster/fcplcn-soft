@@ -7,7 +7,6 @@ namespace {
 constexpr std::size_t kMaxCatalogueTanks = 96;
 constexpr std::int64_t kWaterGrantUs = 3'000'000;
 constexpr std::int64_t kCatalogueGraceUs = 15'000'000;
-constexpr std::string_view kDevicePrefix = "fcplcn-";
 
 struct RemoteTank {
     std::string id, name, deviceName;
@@ -24,20 +23,6 @@ std::int64_t request_at = -1;
 std::uint64_t water_generation = 0;
 std::vector<std::string> requested_sources;
 std::vector<RemoteTank> catalogue;
-
-/** @brief Check a complete FCPLCn device identifier.
- * @param id Candidate device ID from a binding or a reply.
- * @return True for the hub's bounded device-ID alphabet and prefix.
- */
-bool device_identifier(std::string_view id)
-{
-    return id.size() > kDevicePrefix.size() && id.size() <= kRemoteTankDeviceIdBytes
-           && id.substr(0, kDevicePrefix.size()) == kDevicePrefix
-           && std::all_of(id.begin() + kDevicePrefix.size(), id.end(), [](unsigned char c) {
-                  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-                         || c == '_' || c == '-';
-              });
-}
 
 /** @brief Choose an existing row or one old, unbound row when the catalogue is full.
  * @param id Remote tank key.
@@ -67,17 +52,6 @@ RemoteTank* catalogue_slot(std::string_view id)
     return oldest == catalogue.end() ? nullptr : &*oldest;
 }
 }  // namespace
-
-/** @brief Validate a qualified remote tank reference; the separator is forbidden in local IDs.
- * @param id Candidate reference.
- * @return True for a valid FCPLCn device ID slash a valid tank ID.
- */
-bool remote_tank_id(std::string_view id)
-{
-    const auto slash = id.find('/');
-    return slash != std::string_view::npos && device_identifier(id.substr(0, slash))
-           && valid_id(id.substr(slash + 1));
-}
 
 /** @brief Read a remote water grant with both its hard deadline and continuity token.
  * @param id Qualified configuration reference.
@@ -161,7 +135,7 @@ cJSON* irrigation_water_request(std::string_view bootId, std::int64_t nowUs)
     {
         std::lock_guard<std::mutex> lock(controller_mutex);
         for (const auto& rule : configurations[index(ControllerKind::Irrigation)].items)
-            if (remote_tank_id(rule.tankId)
+            if (remote_item_id(rule.tankId)
                 && std::find(sources.begin(), sources.end(), rule.tankId) == sources.end())
                 sources.push_back(rule.tankId);
     }
@@ -258,8 +232,8 @@ bool irrigation_water_receive(std::string_view payload,
     std::string source, id, name, source_name;
     if (!cJSON_IsString(boot) || bootId != boot->valuestring || !cJSON_IsNumber(sequence)
         || (!cJSON_IsBool(water) && !cJSON_IsNull(water))
-        || !text_field(root.get(), "source", source, kRemoteTankDeviceIdBytes) || source == ownId
-        || !device_identifier(source) || !text_field(root.get(), "id", id, kSocketMaxIdBytes)
+        || !text_field(root.get(), "source", source, kRemoteDeviceIdBytes) || source == ownId
+        || !remote_device_id(source) || !text_field(root.get(), "id", id, kSocketMaxIdBytes)
         || !valid_id(id) || !text_field(root.get(), "name", name, kSocketMaxNameBytes)
         || !valid_name(name)
         || !text_field(root.get(), "sourceName", source_name, kSocketMaxNameBytes)

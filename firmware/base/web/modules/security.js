@@ -434,18 +434,29 @@ export function createSecurityUI(context) {
         saved && ['inputId', 'sensorType', 'entryDelay'].every((key) => saved[key] === item[key]);
     const known =
       entry.fresh && bound && saved.available === true && typeof saved.active === 'boolean';
-    const phase = !bound
+    const active = known && saved.active;
+    const latched =
+      entry.fresh &&
+      bound &&
+      entry.snapshot.enabled === true &&
+      entry.snapshot.armed === true &&
+      saved.latched === true;
+    const zoneState = active || latched ? 'alarm' : known ? 'normal' : 'unknown';
+    card.dataset.securityZoneState = zoneState;
+    const caption = !bound
       ? 'Назначение не сохранено'
-      : !known
-        ? 'Нет данных'
-        : saved.active
-          ? 'Тревога'
-          : 'Норма';
+      : active
+        ? 'Сработка'
+        : latched
+          ? 'Сработал ранее'
+          : known
+            ? 'Норма'
+            : 'Нет данных';
     context.renderControllerVisual(card.querySelector('[data-security-visual]'), {
       icon: item.sensorType === 'motion' ? 'motion' : 'door',
       tone: 'security',
-      state: !known ? 'unknown' : saved.active ? 'error' : 'on',
-      caption: phase,
+      state: zoneState === 'alarm' ? 'error' : zoneState === 'normal' ? 'on' : 'unknown',
+      caption,
       number: `#${entry.draft.findIndex((row) => row.id === item.id) + 1}`,
       detail:
         item.sensorType === 'reed'

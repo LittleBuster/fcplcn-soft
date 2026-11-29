@@ -19,6 +19,11 @@ async function checkCloudSettings({ page, base, artifacts }) {
     status: { state: 'disabled', error: null, lastConnectedAt: null, lastPublishedAt: null },
   };
   const saves = [];
+  const expectedUrls = [
+    'https://192.0.2.10',
+    'https://[2001:db8::10]:10443',
+    'https://cloud.example.test:8443',
+  ];
   const route = async (request) => {
     const url = request.request().url(),
       method = request.request().method();
@@ -26,7 +31,7 @@ async function checkCloudSettings({ page, base, artifacts }) {
       const body = request.request().postDataJSON();
       saves.push({ url, body });
       if (url === endpoint + '/pair') {
-        assert.equal(body.url, 'https://cloud.example.test');
+        assert.equal(body.url, expectedUrls.shift());
         assert.equal(body.code, 'ABCD-1234-EFGH-5678');
         model.config = {
           revision: 2,
@@ -74,14 +79,24 @@ async function checkCloudSettings({ page, base, artifacts }) {
     const panel = page.locator('[data-cloud-settings]');
     await expect(panel.getByRole('heading', { name: 'Привязать хаб' })).toBeVisible();
     assert.equal(await page.locator('.scene-cards .scene-card').count(), 0);
-    await panel.getByLabel('Адрес облака', { exact: true }).fill('https://cloud.example.test');
+    const address = panel.getByLabel('Адрес облака', { exact: true });
+    const port = panel.getByLabel('Порт HTTPS', { exact: true });
+    const code = panel.getByLabel('Код привязки', { exact: true });
+    const pair = panel.getByRole('button', { name: 'Привязать к облаку' });
+    const disconnect = async () => {
+      page.once('dialog', (dialog) => dialog.accept());
+      await panel.getByRole('button', { name: 'Удалить привязку' }).click();
+      await expect(panel.getByText('Не настроена', { exact: true })).toBeVisible();
+    };
+    await expect(port).toHaveValue('443');
+    await address.fill('192.0.2.10');
     await panel.getByLabel('Название хаба', { exact: true }).fill('Домашний хаб');
-    await panel.getByLabel('Код привязки', { exact: true }).fill('ABCD-1234-EFGH-5678');
+    await code.fill('ABCD-1234-EFGH-5678');
     await page.waitForTimeout(2200);
     await expect(panel.getByLabel('Название хаба', { exact: true })).toHaveValue('Домашний хаб');
-    await panel.getByRole('button', { name: 'Привязать к облаку' }).click();
+    await pair.click();
     await expect(panel.locator('.cloud-state')).toContainText('Подключаемся');
-    await expect(panel.getByLabel('Код привязки', { exact: true })).toHaveValue('');
+    await expect(code).toHaveValue('');
     model.status = {
       state: 'online',
       error: null,
@@ -98,17 +113,37 @@ async function checkCloudSettings({ page, base, artifacts }) {
     );
     await panel.getByRole('button', { name: 'Выключить подключение' }).click();
     await expect(panel.locator('.cloud-state')).toContainText('Облако выключено');
-    page.once('dialog', (dialog) => dialog.accept());
-    await panel.getByRole('button', { name: 'Удалить привязку' }).click();
-    await expect(panel.getByText('Не настроена', { exact: true })).toBeVisible();
+    await disconnect();
     assert.equal(saves.length, 3);
     assert.equal(
       saves.filter((entry) => entry.url.endsWith('/pair')).length,
       1,
       'A pairing request is never retried by polling',
     );
+
+    await expect(port).toHaveValue('443');
+    await address.fill('2001:db8::10');
+    await port.fill('10443');
+    await code.fill('ABCD-1234-EFGH-5678');
+    await pair.click();
+    await expect(panel.getByText('Хаб зарегистрирован')).toBeVisible();
+    await page.locator('[data-nav="overview"]').click();
+    await page.locator('[data-nav="cloud"]').click();
+    await expect(address).toHaveValue('[2001:db8::10]');
+    await expect(port).toHaveValue('10443');
+    await disconnect();
+
+    await address.fill('https://cloud.example.test:8443');
+    await code.fill('ABCD-1234-EFGH-5678');
+    await expect(address).toHaveValue('cloud.example.test');
+    await expect(port).toHaveValue('8443');
+    await pair.click();
+    await expect(panel.getByText('Хаб зарегистрирован')).toBeVisible();
+    assert.deepEqual(expectedUrls, []);
+    await disconnect();
+
     console.log(
-      'FCPLCn local cloud settings browser passed: explicit pairing, draft preservation, live status, private credentials, disable/unpair and mobile layout.',
+      'FCPLCn local cloud settings browser passed: default HTTPS port, IPv6, pasted URL, explicit pairing, draft preservation, live status, disable/unpair and mobile layout.',
     );
   } finally {
     await page.unroute(endpoint, route);

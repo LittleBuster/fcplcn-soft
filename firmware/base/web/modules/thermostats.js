@@ -11,12 +11,23 @@ export function createThermostatsUI(context) {
   const dirty = (...args) => context.dirty(...args);
   const errorMessage = (...args) => context.errorMessage(...args);
   const hardwareElement = (...args) => context.hardwareElement(...args);
-  const meteoOptions = (...args) => context.meteoOptions(...args);
   const otherPortClaims = (...args) => context.otherPortClaims(...args);
   const ownerLabel = (...args) => context.ownerLabel(...args);
   const renderControllers = (...args) => context.renderControllers(...args);
   const renderControllerVisual = (...args) => context.renderControllerVisual(...args);
   const setThermostatEnabled = (...args) => context.setThermostatEnabled(...args);
+
+  const isRemoteMeteo = (id) =>
+    typeof id === 'string' && /^fcplcn-[A-Za-z0-9_-]{1,97}\/[A-Za-z0-9_-]{1,32}$/.test(id);
+
+  function remoteSources(model) {
+    return (model.remoteMeteo || []).filter(
+      (source) =>
+        isRemoteMeteo(source?.id) &&
+        typeof source.name === 'string' &&
+        typeof source.deviceName === 'string',
+    );
+  }
 
   function thermostatNumber(value) {
     return typeof value === 'number'
@@ -179,30 +190,46 @@ export function createThermostatsUI(context) {
    */
   function renderThermostatCard(card, model, item, claims) {
     const meteo = controllers.find((entry) => entry.isMeteo);
-    const sources = meteo.snapshot?.items || [];
-    const sourceOptions = sources.map((source) => ({
-      id: source.id,
-      label: `${source.name} · ${source.portId} · ${source.sensorType === 'onewire' ? `DS18B20 ${source.address}` : 'DHT22'}`,
-      disabled: false,
-    }));
-    const source = sources.find((entry) => entry.id === item.meteoId);
+    const local = meteo.snapshot?.items || [];
+    const remote = remoteSources(model);
+    const sourceOptions = [
+      ...local.map((source) => ({
+        id: source.id,
+        label:
+          source.sensorType === 'modbus_rtu'
+            ? `${source.name} · RS-485 · адрес ${source.modbus.address} · канал ${source.modbus.channel}`
+            : `${source.name} · ${source.portId} · ${source.sensorType === 'onewire' ? `DS18B20 ${source.address}` : 'DHT22'}`,
+        group: 'На этом контроллере',
+        disabled: false,
+      })),
+      ...remote.map((source) => ({
+        id: source.id,
+        label: `${source.name} · ${source.deviceName}`,
+        group: 'На других контроллерах',
+        disabled: false,
+      })),
+    ];
+    const remoteSelected = isRemoteMeteo(item.meteoId);
+    const source = (remoteSelected ? remote : local).find(({ id }) => id === item.meteoId);
     if (item.meteoId && !source)
       sourceOptions.push({
         id: item.meteoId,
         label: `${item.meteoId} · источник не найден`,
+        group: remoteSelected ? 'На других контроллерах' : 'На этом контроллере',
         disabled: true,
       });
-    meteoOptions(
+    context.groupedOptions(
       card.querySelector('[data-thermostat-field="meteoId"]'),
       sourceOptions,
       item.meteoId,
       'Выберите датчик «Метео»',
     );
-    card.querySelector('[data-thermostat-source-hint]').textContent =
-      item.meteoId && !source
+    card.querySelector('[data-thermostat-source-hint]').textContent = remoteSelected
+      ? `${source ? 'Датчик другого PLC.' : 'Датчик другого PLC сейчас недоступен.'} Без свежих показаний термостат выключает реле.`
+      : item.meteoId && !source
         ? 'Источник удалён или недоступен. Привязка сохранена; выберите существующий датчик для восстановления автоматики.'
-        : !sources.length
-          ? 'Сначала добавьте и сохраните датчик во вкладке «Метео».'
+        : !sourceOptions.length
+          ? 'Добавьте датчик во вкладке «Метео» или подключите контроллер с датчиком к общему хабу.'
           : 'Один источник температуры можно выбрать для нескольких термостатов.';
     controllerOptions(
       card.querySelector('[data-thermostat-field="relayId"]'),
@@ -274,10 +301,12 @@ export function createThermostatsUI(context) {
       Number.isFinite(saved.temperatureC);
     const sourceKnown =
       (!saved || saved.meteoId !== item.meteoId) &&
-      meteo.fresh &&
-      meteo.snapshot?.enabled === true &&
-      source?.available === true &&
-      Number.isFinite(source.temperatureC);
+      (remoteSelected
+        ? model.fresh && Number.isFinite(source?.temperatureC)
+        : meteo.fresh &&
+          meteo.snapshot?.enabled === true &&
+          source?.available === true &&
+          Number.isFinite(source.temperatureC));
     const temperature = sensorKnown ? saved.temperatureC : sourceKnown ? source.temperatureC : null;
     card.querySelector('[data-thermostat-temperature]').textContent = Number.isFinite(temperature)
       ? `${temperature.toFixed(1)} °C`
@@ -375,7 +404,8 @@ export function createThermostatsUI(context) {
   }
 
   function validateThermostatSettings(model, items, claims) {
-    const sources = controllers.find((entry) => entry.isMeteo).snapshot?.items || [];
+    const local = controllers.find((entry) => entry.isMeteo).snapshot?.items || [];
+    const sources = new Set([...local, ...remoteSources(model)].map(({ id }) => id));
     for (const item of items) {
       if (!thermostatParametersValid(item))
         throw new Error('Проверьте режим, уставку −55…125 °C и гистерезис 1…20 °C.');
@@ -384,11 +414,7 @@ export function createThermostatsUI(context) {
       if (item.inputId && !model.snapshot.ports.inputs.includes(item.inputId))
         throw new Error('Выберите доступный вход кнопки или «Без входа».');
       const previous = model.snapshot.items.find((entry) => entry.id === item.id);
-      if (
-        !item.meteoId ||
-        (!sources.some((source) => source.id === item.meteoId) &&
-          previous?.meteoId !== item.meteoId)
-      )
+      if (!item.meteoId || (!sources.has(item.meteoId) && previous?.meteoId !== item.meteoId))
         throw new Error('Выберите сохранённый источник температуры из «Метео».');
       for (const portId of [item.relayId, item.inputId].filter(Boolean))
         claims.push({ portId, controllerId: model.id, ownerId: item.id, name: item.name });

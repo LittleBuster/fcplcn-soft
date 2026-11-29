@@ -2,12 +2,8 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { rows } from '../shared/telegram-controller-status.js';
-import type {
-  MeteoHistory,
-  MeteoHistoryPeriod,
-  MeteoHistoryPoint,
-} from '../shared/meteo-history.js';
+import { rows, text } from '../shared/controller-items.js';
+import type { MeteoHistoryPeriod, MeteoHistoryPoint } from '../shared/meteo-history.js';
 import type { DeviceView } from '../shared/types.js';
 
 const minuteMs = 60_000;
@@ -24,17 +20,15 @@ export interface MeteoHistoryBackend {
     sensorId: string,
     period: MeteoHistoryPeriod,
   ): MeteoHistoryPoint[] | Promise<MeteoHistoryPoint[]>;
+  /** Return the name or identifier of a sensor with readings in the retention window. */
+  readSensorName(deviceId: string, sensorId: string): string | null | Promise<string | null>;
+  forgetDevice(deviceId: string): void | Promise<void>;
   close(): void | Promise<void>;
 }
 
-export type ReadMeteoHistory = (
-  deviceId: string,
-  sensorId: string,
-  period: MeteoHistoryPeriod,
-) => Promise<MeteoHistory>;
-
 interface MeteoSample {
   id: string;
+  name: string | null;
   hour: number;
   minute: number;
   bootId: string;
@@ -67,6 +61,7 @@ export function meteoSamples(data: Record<string, unknown>, receivedAt: string):
     const time = receivedMs - age;
     samples.push({
       id,
+      name: text(item.name) || null,
       hour: currentHour(time),
       minute: Math.floor(time / minuteMs),
       bootId,
@@ -106,6 +101,7 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
   private readonly upsert: StatementSync;
   private readonly query: StatementSync;
   private readonly removeOld: StatementSync;
+  private readonly removeDevice: StatementSync;
   private readonly cleanup: ReturnType<typeof setInterval>;
 
   constructor(
@@ -136,7 +132,7 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
         CREATE INDEX IF NOT EXISTS meteo_hourly_retention ON meteo_hourly(hour);
       `);
       this.latest = this.db.prepare(`
-        SELECT last_minute, boot_id, sample_uptime FROM meteo_hourly
+        SELECT hour, last_minute, boot_id, sample_uptime FROM meteo_hourly
         WHERE device_id = ? AND sensor_id = ? ORDER BY hour DESC LIMIT 1
       `);
       this.upsert = this.db.prepare(`
@@ -158,6 +154,7 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
         ORDER BY hour
       `);
       this.removeOld = this.db.prepare('DELETE FROM meteo_hourly WHERE hour < ?');
+      this.removeDevice = this.db.prepare('DELETE FROM meteo_hourly WHERE device_id = ?');
       this.prune();
     } catch (error) {
       this.db.close();
@@ -174,6 +171,10 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
 
   private prune(): void {
     this.removeOld.run(meteoHistoryRange('week', this.now()).start);
+  }
+
+  forgetDevice(deviceId: string): void {
+    this.removeDevice.run(deviceId);
   }
 
   close(): void {
@@ -214,6 +215,12 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
       .all(deviceId, sensorId, start, end)
       .map(({ hour, temperature, humidity }) => ({ hour, temperature, humidity }));
     return meteoHistoryPoints(start, count, records);
+  }
+
+  readSensorName(deviceId: string, sensorId: string): string | null {
+    const latest = this.latest.get(deviceId, sensorId);
+    const { start, end } = meteoHistoryRange('week', this.now());
+    return latest && inRange(latest.hour, start, end) ? sensorId : null;
   }
 
   /** Seed earlier hours for a new demo sensor. Its samples live in a separate SQLite file. */

@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { canonicalBoardId, legacyBoardId } = require('./board_profiles_mock.cjs');
+const { canonicalBoardId, legacyBoardId } = require('../../simulator/board_profiles_mock.cjs');
 
 async function checkSockets({ browser, createMock, artifacts }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-sockets-ui-'));

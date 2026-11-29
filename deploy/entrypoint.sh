@@ -34,10 +34,11 @@ HELP
     if [ "$action" = install ]; then
         cat <<'HELP'
   --domain NAME          Публичный домен облака.
+  --ip ADDRESS           Публичный IPv4 или IPv6 облака вместо домена.
   --project NAME         Имя проекта Docker Compose.
-  --http-port N          Внешний HTTP-порт.
-  --https-port N         Внешний HTTPS-порт облака.
-  --mqtt-port N          Внешний MQTT-порт.
+  --http-port N          Внешний HTTP-порт новой установки (80).
+  --https-port N         Внешний HTTPS-порт новой установки облака (443).
+  --mqtt-port N          Внешний MQTT-порт (hub 1883, cloud 8883 с TLS).
 HELP
     fi
     printf '\nОбслуживание: ./deploy/manage.sh --help\nДокументация: deploy/README.md\n'

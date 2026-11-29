@@ -153,7 +153,7 @@ async function checkThermostats({ browser, createMock, artifacts }) {
   }
   try {
     await login();
-    assert.equal(await page.locator('[data-controller-id]').count(), 7);
+    assert.equal(await page.locator('[data-controller-id]').count(), 8);
     assert.deepEqual(settings(), { enabled: false, items: [] });
     assert.equal(
       (
@@ -811,6 +811,45 @@ async function checkThermostats({ browser, createMock, artifacts }) {
     } finally {
       legacy.controllers.close();
     }
+    const remoteId = 'fcplcn-garage/outside';
+    const remote = {
+      id: remoteId,
+      name: 'Воздух на улице',
+      deviceName: 'Гараж',
+      temperatureC: 18,
+      validForMs: 3000,
+    };
+    mock.controllers.setRemoteMeteo([remote]);
+    await field(heat, 'meteoId')
+      .locator('optgroup[label="На других контроллерах"]')
+      .waitFor({ state: 'attached' });
+    assert.equal(
+      await field(heat, 'meteoId').locator(`option[value="${remoteId}"]`).textContent(),
+      'Воздух на улице · Гараж',
+    );
+    await field(heat, 'meteoId').selectOption(remoteId);
+    await save();
+    assert.equal(settings().items.find(({ id }) => id === heat).meteoId, remoteId);
+    mock.controllers.advanceThermostatTime(60001);
+    mock.controllers.setRemoteMeteo([remote]);
+    await page.waitForFunction(
+      (id) =>
+        document
+          .querySelector(`[data-thermostat-id="${id}"] [data-thermostat-temperature]`)
+          ?.textContent.includes('18.0'),
+      heat,
+    );
+    assert.equal(state(heat).actual, true);
+    mock.controllers.advanceThermostatTime(3100);
+    await page.waitForFunction(
+      (id) =>
+        document
+          .querySelector(`[data-thermostat-id="${id}"] [data-thermostat-status]`)
+          ?.textContent.includes('Датчик недоступен'),
+      heat,
+    );
+    assert.equal(state(heat).actual, false);
+    assert.equal(await field(heat, 'meteoId').inputValue(), remoteId);
     assert.deepEqual(errors, []);
     console.log(
       'FCPLCn thermostat browser checks passed: large SVG controls before settings, keyboard and confirmed pending state, heating/cooling illustrations and readings, shared saved sources/exclusive outputs, integer H1..20, heating/cooling boundaries and band hold, fresh/fault/source-change OFF, drafts, dangling repair, demand without writes, v5 flags/input persistence, v4/v3 migration and mobile.',

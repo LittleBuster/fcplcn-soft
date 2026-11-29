@@ -2,6 +2,9 @@
  * @file controllers.js
  * @brief Controller resource claims, configuration and confirmed runtime state.
  */
+import { meteoSettings, validMeteoItem } from './meteo.js';
+import { buttonCatalogue, buttonsSettings, validButtonItem } from './buttons.js';
+
 export function createControllersUI(context) {
   const { controllers, state } = context;
   let noticeTimer = null;
@@ -62,6 +65,7 @@ export function createControllersUI(context) {
 
   /** @brief Build a settings-only DTO; runtime readings and thermostat enabled flags stay out. */
   function controllerSettings(items, model) {
+    if (model?.isButtons) return buttonsSettings(items);
     if (model?.isSecurity)
       return items.map(({ id, name, inputId, sensorType, entryDelay }) => ({
         id,
@@ -70,14 +74,7 @@ export function createControllersUI(context) {
         sensorType,
         entryDelay,
       }));
-    if (model?.isMeteo)
-      return items.map((item) => ({
-        id: item.id,
-        name: item.name,
-        portId: item.portId,
-        sensorType: item.sensorType,
-        address: item.address,
-      }));
+    if (model?.isMeteo) return meteoSettings(items);
     if (model?.isIrrigation)
       return items.map(({ id, name, relayId, tankId = '', days, startTime, durationMinutes }) => ({
         id,
@@ -178,36 +175,38 @@ export function createControllersUI(context) {
           item &&
           /^[a-zA-Z0-9_-]{1,32}$/.test(item.id) &&
           typeof item.name === 'string' &&
-          (model.isMeteo
-            ? typeof item.portId === 'string' &&
-              ['dht22', 'onewire'].includes(item.sensorType) &&
-              typeof item.address === 'string'
-            : model.isIrrigation
-              ? context.irrigationParametersValid(item) && typeof item.enabled === 'boolean'
-              : model.isTank
-                ? typeof item.pumpRelayId === 'string' &&
-                  typeof item.valveRelayId === 'string' &&
-                  Array.isArray(item.levelInputs) &&
-                  item.levelInputs.length >= 1 &&
-                  item.levelInputs.length <= 3 &&
-                  item.levelInputs.every((id) => typeof id === 'string') &&
-                  Number.isInteger(item.fillLevel) &&
-                  typeof item.enabled === 'boolean'
-                : model.isThermostat
-                  ? typeof item.meteoId === 'string' &&
-                    typeof item.relayId === 'string' &&
-                    typeof item.inputId === 'string' &&
-                    typeof item.enabled === 'boolean' &&
-                    ['heating', 'cooling'].includes(item.mode) &&
-                    Number.isFinite(item.setpointC) &&
-                    Number.isFinite(item.hysteresisC)
-                  : typeof item.relayId === 'string' && typeof item.inputId === 'string'),
+          (model.isButtons
+            ? validButtonItem(item)
+            : model.isMeteo
+              ? validMeteoItem(item)
+              : model.isIrrigation
+                ? context.irrigationParametersValid(item) && typeof item.enabled === 'boolean'
+                : model.isTank
+                  ? typeof item.pumpRelayId === 'string' &&
+                    typeof item.valveRelayId === 'string' &&
+                    Array.isArray(item.levelInputs) &&
+                    item.levelInputs.length >= 1 &&
+                    item.levelInputs.length <= 3 &&
+                    item.levelInputs.every((id) => typeof id === 'string') &&
+                    Number.isInteger(item.fillLevel) &&
+                    typeof item.enabled === 'boolean'
+                  : model.isThermostat
+                    ? typeof item.meteoId === 'string' &&
+                      typeof item.relayId === 'string' &&
+                      typeof item.inputId === 'string' &&
+                      typeof item.enabled === 'boolean' &&
+                      ['heating', 'cooling'].includes(item.mode) &&
+                      Number.isFinite(item.setpointC) &&
+                      Number.isFinite(item.hysteresisC)
+                    : typeof item.relayId === 'string' && typeof item.inputId === 'string'),
       ) ||
       new Set(snapshot.items.map((item) => item.id)).size !== snapshot.items.length ||
-      (model.isMeteo
-        ? !Array.isArray(snapshot.ports?.sensors)
-        : !Array.isArray(snapshot.ports?.relays) ||
-          (!model.isIrrigation && !Array.isArray(snapshot.ports?.inputs)))
+      (model.isButtons
+        ? !Array.isArray(snapshot.ports?.inputs)
+        : model.isMeteo
+          ? !Array.isArray(snapshot.ports?.sensors)
+          : !Array.isArray(snapshot.ports?.relays) ||
+            (!model.isIrrigation && !Array.isArray(snapshot.ports?.inputs)))
     ) {
       throw new Error('Контроллер вернул неверный формат настроек.');
     }
@@ -223,6 +222,8 @@ export function createControllersUI(context) {
     model.loaded = true;
     model.fresh = true;
     model.uncertain.clear();
+    if (model.isButtons && Array.isArray(snapshot.targets))
+      model.buttonTargets = buttonCatalogue(snapshot.targets);
     const itemsKey = controllerItemsKey(snapshot.items, model);
     if (replaceDraft || !state.dirty.has(model.dirtyKey)) {
       model.draft = controllerSettings(snapshot.items, model);
@@ -245,17 +246,17 @@ export function createControllersUI(context) {
 
   function acceptControllersSnapshot(snapshot, replaceIds = []) {
     const supported = controllers.filter(
-      (model) => !model.isIrrigation || snapshot?.irrigation !== undefined,
+      (model) => !(model.isIrrigation || model.isButtons) || snapshot?.[model.id] !== undefined,
     );
-    const irrigation = controllers.find((model) => model.isIrrigation);
-    if (irrigation) {
-      const missing = !supported.includes(irrigation);
-      document.querySelector('[data-controller-id="irrigation"]').hidden = missing;
+    for (const model of controllers.filter((entry) => entry.isIrrigation || entry.isButtons)) {
+      const missing = !supported.includes(model);
+      document.querySelector(`[data-controller-id="${model.id}"]`).hidden = missing;
       if (missing) {
-        irrigation.loaded = irrigation.fresh = false;
-        irrigation.snapshot = null;
-        irrigation.remoteTanks = [];
-        if (state.controllersView === irrigation.id) state.controllersView = '';
+        model.loaded = model.fresh = false;
+        model.snapshot = null;
+        if (model.isIrrigation) model.remoteTanks = [];
+        if (model.isButtons) model.buttonTargets = [];
+        if (state.controllersView === model.id) state.controllersView = '';
       }
     }
     for (const model of supported) validateControllerSnapshot(snapshot?.[model.id], model);
@@ -328,14 +329,16 @@ export function createControllersUI(context) {
           add(port, model.id, item.id, item.name);
         add(item.relayId, model.id, item.id, item.name);
         add(item.inputId, model.id, item.id, item.name);
-        add(item.portId, model.id, item.id, item.name, item.sensorType, item.address);
+        if (item.sensorType !== 'modbus_rtu')
+          add(item.portId, model.id, item.id, item.name, item.sensorType, item.address);
       }
       for (const item of model.draft) {
         for (const port of [item.pumpRelayId, item.valveRelayId, ...(item.levelInputs || [])])
           add(port, model.id, item.id, item.name);
         add(item.relayId, model.id, item.id, item.name);
         add(item.inputId, model.id, item.id, item.name);
-        add(item.portId, model.id, item.id, item.name, item.sensorType, item.address);
+        if (item.sensorType !== 'modbus_rtu')
+          add(item.portId, model.id, item.id, item.name, item.sensorType, item.address);
       }
     }
     return Array.from(claims.values());
@@ -354,7 +357,16 @@ export function createControllersUI(context) {
     return `${title}: ${claim.name}`;
   }
 
-  function controllerOptions(select, ids, selected, model, itemId, claims, optional = false) {
+  function controllerOptions(
+    select,
+    ids,
+    selected,
+    model,
+    itemId,
+    claims,
+    optional = false,
+    placeholder = '',
+  ) {
     const ports = ids.filter((id) => typeof id === 'string');
     const options = ports.map((id) => {
       const owners = otherPortClaims(id, model, itemId, claims);
@@ -364,9 +376,10 @@ export function createControllersUI(context) {
         disabled: owners.length > 0,
       };
     });
-    const signature = JSON.stringify([options, selected, optional]);
+    const first = placeholder || (optional ? 'Без входа' : 'Выберите реле');
+    const signature = JSON.stringify([options, selected, first]);
     if (select.dataset.options !== signature) {
-      select.replaceChildren(new Option(optional ? 'Без входа' : 'Выберите реле', ''));
+      select.replaceChildren(new Option(first, ''));
       for (const entry of options) {
         const option = new Option(entry.label, entry.id);
         option.disabled = entry.disabled;
@@ -516,15 +529,17 @@ export function createControllersUI(context) {
     warning.hidden = !warning.textContent;
     const relays = snapshot?.ports.relays || [];
     const inputs = snapshot?.ports.inputs || [];
-    const freeBinding = model.isSecurity
-      ? inputs.find((id) => !claims.some((claim) => claim.portId === id))
-      : model.isIrrigation
-        ? context.newIrrigationBinding(model, claims)
-        : model.isTank
-          ? context.newTankBinding(model, claims)
-          : model.isMeteo
-            ? newMeteoBinding(model, claims)
-            : relays.find((id) => !claims.some((claim) => claim.portId === id));
+    const freeBinding = model.isButtons
+      ? context.newButtonBinding(model, claims)
+      : model.isSecurity
+        ? inputs.find((id) => !claims.some((claim) => claim.portId === id))
+        : model.isIrrigation
+          ? context.newIrrigationBinding(model, claims)
+          : model.isTank
+            ? context.newTankBinding(model, claims)
+            : model.isMeteo
+              ? newMeteoBinding(model, claims)
+              : relays.find((id) => !claims.some((claim) => claim.portId === id));
     byId(`${model.id}-add`).disabled =
       !model.loaded || state.controllersBusy || model.draft.length >= 16 || !freeBinding;
     byId(`${model.id}-save`).disabled =
@@ -566,7 +581,9 @@ export function createControllersUI(context) {
                 ? context.createTankCard(model, item)
                 : model.isIrrigation
                   ? context.createIrrigationCard(model, item)
-                  : createControllerCard(model, item);
+                  : model.isButtons
+                    ? context.createButtonCard(model, item)
+                    : createControllerCard(model, item);
         container.append(card);
       }
       retained.add(item.id);
@@ -593,6 +610,10 @@ export function createControllersUI(context) {
       }
       if (model.isIrrigation) {
         context.renderIrrigationCard(card, model, item, claims);
+        continue;
+      }
+      if (model.isButtons) {
+        context.renderButtonCard(card, model, item, claims);
         continue;
       }
       if (model.isTank) {
@@ -706,21 +727,23 @@ export function createControllersUI(context) {
       state.controllersTimer = window.setTimeout(pollControllers, delay);
   }
 
-  async function refreshRemoteTanks(sessionVersion, generation) {
-    if (state.controllersView !== 'irrigation') return;
-    const model = controllers.find((entry) => entry.isIrrigation);
+  async function refreshRemoteCatalogue(sessionVersion, generation) {
+    const view = state.controllersView;
+    if (view !== 'irrigation' && view !== 'thermostats' && view !== 'buttons') return;
+    const model = controllers.find((entry) => entry.id === view);
     if (!model?.loaded) return;
-    // The aggregate controller snapshot keeps the port claims. Remote tank names and
-    // identities use a separate read so they do not enlarge ordinary controller polling.
-    const reply = await api('/controllers/irrigation', {}, false).catch(() => null);
+    // Remote catalogues are only needed in the open editor.
+    const reply = await api(`/controllers/${view}`, {}, false).catch(() => null);
     if (
-      reply &&
       controllersActive() &&
-      state.controllersView === 'irrigation' &&
+      state.controllersView === view &&
       sessionVersion === state.sessionVersion &&
       generation === state.controllersGeneration
     ) {
-      model.remoteTanks = Array.isArray(reply.remoteTanks) ? reply.remoteTanks : [];
+      if (view === 'thermostats')
+        model.remoteMeteo = Array.isArray(reply?.remoteMeteo) ? reply.remoteMeteo : [];
+      else if (view === 'buttons') model.buttonTargets = buttonCatalogue(reply?.targets);
+      else if (reply) model.remoteTanks = Array.isArray(reply.remoteTanks) ? reply.remoteTanks : [];
       renderControllers();
     }
   }
@@ -738,7 +761,7 @@ export function createControllersUI(context) {
           sessionVersion === state.sessionVersion
         ) {
           acceptControllersSnapshot(snapshot);
-          if (!state.controllersBusy) await refreshRemoteTanks(sessionVersion, generation);
+          if (!state.controllersBusy) await refreshRemoteCatalogue(sessionVersion, generation);
           if (!state.controllersBusy) await pollMeteoScan(sessionVersion, generation);
         }
       } catch (error) {
@@ -900,7 +923,7 @@ export function createControllersUI(context) {
     const snapshot = await api('/controllers');
     if (state.authenticated && sessionVersion === state.sessionVersion) {
       acceptControllersSnapshot(snapshot, replaceIds);
-      await refreshRemoteTanks(sessionVersion, generation);
+      await refreshRemoteCatalogue(sessionVersion, generation);
     }
   }
 
@@ -922,7 +945,7 @@ export function createControllersUI(context) {
         model,
         target
           ? `Модуль «${model.title}» включён.`
-          : `Модуль «${model.title}» выключен.${model.isMeteo ? '' : ' Все его выходы выключаются.'}`,
+          : `Модуль «${model.title}» выключен.${model.isMeteo || model.isButtons ? '' : ' Все его выходы выключаются.'}`,
         'success',
       );
     });
@@ -958,6 +981,8 @@ export function createControllersUI(context) {
         validateMeteoSettings(model, items, claims);
       } else if (model.isIrrigation) {
         context.validateIrrigationSettings(model, items, claims);
+      } else if (model.isButtons) {
+        context.validateButtonsSettings(model, items, claims);
       } else if (model.isTank) {
         context.validateTankSettings(model, items, claims);
       } else if (model.isThermostat) {
@@ -1018,6 +1043,8 @@ export function createControllersUI(context) {
         noticeKind: '',
         ...(model.isSecurity ? { common: null, scan: null } : {}),
         ...(model.isIrrigation ? { remoteTanks: [] } : {}),
+        ...(model.isButtons ? { buttonTargets: [] } : {}),
+        ...(model.isThermostat ? { remoteMeteo: [] } : {}),
       });
       model.errors.clear();
       model.uncertain.clear();

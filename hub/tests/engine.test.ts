@@ -1,8 +1,12 @@
 /** @file Registry regressions for replay protection, freshness and honest command outcomes. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ActivityActor, DeviceOutage } from '../shared/activity.js';
-import type { CommandView, EngineOptions } from '../shared/types.js';
+import type { EngineOptions } from '../src/engine-types.js';
+import type { CommandView } from '../shared/types.js';
 import { createEngine } from '../src/engine.js';
 import { HubRegistry } from '../src/protocol/registry.js';
 
@@ -97,6 +101,79 @@ test('retained snapshots display state without authorizing operative commands', 
     assert.equal(f.registry.snapshot().devices[0].controllers.sockets!.fresh, true);
   } finally {
     f.registry.close();
+  }
+});
+
+test('an explicitly removed PLC stays hidden until re-enrollment and a fresh heartbeat', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-plc-visibility-'));
+  const f = fixture({
+    deviceRegistryDataDir: directory,
+    labels: { [id]: { name: 'Тестовый PLC', room: '' } },
+  });
+  let rebooted: ReturnType<typeof fixture> | undefined;
+  const unrelatedDevice = 'fcplcn-unrelated';
+  try {
+    f.live();
+    const generation = f.registry.snapshot().devices[0].connectionGeneration!;
+    const pending = f.registry.command(id, 'sockets', 'socket-1', true);
+    const oldHistory = f.registry.snapshot().commands;
+    const oldOutage: DeviceOutage = {
+      id: 'old-outage',
+      deviceId: id,
+      deviceName: 'Тестовый PLC',
+      offlineAt: new Date(1000).toISOString(),
+      onlineAt: null,
+      reason: 'availability',
+    };
+    f.advance(36_000);
+    f.registry.checkOutages();
+    assert.equal(f.registry.snapshot().outages!.length, 1);
+    f.registry.forgetDevice(id);
+    assert.equal((await pending).status, 'unknown');
+    f.receive('system/status', heartbeat(2));
+    f.receive('controllers/sockets/status', sockets(), true);
+    assert.deepEqual(f.registry.snapshot().devices, []);
+    assert.deepEqual(f.registry.snapshot().commands, []);
+    assert.deepEqual(f.registry.snapshot().outages, []);
+
+    const unrelatedCommand = { ...oldHistory[0], deviceId: unrelatedDevice };
+    const unrelatedOutage = { ...oldOutage, id: 'unrelated-outage', deviceId: unrelatedDevice };
+    rebooted = fixture({
+      ...f.options,
+      activity: {
+        commands: [...oldHistory, unrelatedCommand],
+        outages: [oldOutage, unrelatedOutage],
+      },
+    });
+    assert.equal(rebooted.registry.isDeviceForgotten(id), true);
+    assert.deepEqual(rebooted.registry.pendingDeviceCleanups(), [id]);
+    assert.deepEqual(rebooted.registry.snapshot().commands, [unrelatedCommand]);
+    assert.deepEqual(rebooted.registry.snapshot().outages, [unrelatedOutage]);
+    rebooted.receive('system/status', heartbeat(2));
+    assert.deepEqual(rebooted.registry.snapshot().devices, []);
+
+    f.registry.completeDeviceCleanup(id);
+    assert.equal(f.registry.isDeviceForgotten(id), true);
+    assert.deepEqual(f.registry.pendingDeviceCleanups(), []);
+    rebooted.registry.close();
+    rebooted = fixture(f.options);
+    assert.equal(rebooted.registry.isDeviceForgotten(id), true);
+    assert.deepEqual(rebooted.registry.pendingDeviceCleanups(), []);
+    f.registry.permitDevice(id);
+    f.registry.receive(`fcplcn/${id}/availability`, 'online');
+    f.receive('controllers/sockets/status', sockets());
+    f.receive('system/status', heartbeat(3), true);
+    f.receive('system/status', { ...heartbeat(3), schemaVersion: 2 });
+    assert.deepEqual(f.registry.snapshot().devices, []);
+    f.receive('system/status', heartbeat(3));
+    assert.equal(f.registry.snapshot().devices[0].online, true);
+    assert.equal(f.registry.snapshot().devices[0].name, 'Тестовый PLC');
+    assert.ok(f.registry.snapshot().devices[0].connectionGeneration! > generation);
+    assert.equal(f.registry.snapshot().devices[0].controllers.sockets, undefined);
+  } finally {
+    f.registry.close();
+    rebooted?.registry.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -590,5 +667,42 @@ test('demo starts without a broker and updates actual output only with simulated
     );
   } finally {
     await engine.stop();
+  }
+});
+
+test('demo PLCs can be removed and found again with their saved configuration', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-demo-enrollment-'));
+  const options: EngineOptions = {
+    ...settings(),
+    mode: 'demo',
+    commandTimeoutMs: 10_000,
+    demoDataDir: directory,
+  };
+  let engine = createEngine(options);
+  const living = 'fcplcn-demo-living';
+  const entry = 'fcplcn-demo-entry';
+  const findLiving = () => engine.snapshot().devices.find((device) => device.id === living);
+  try {
+    await engine.start();
+    assert.deepEqual(engine.discoverDemoDevices!().map(({ deviceId }) => deviceId), [entry]);
+    assert.equal((await engine.command(living, 'lights', 'light-main', false)).status, 'applied');
+    await engine.forgetDevice!(living);
+    assert.equal(findLiving(), undefined);
+    assert.deepEqual(engine.discoverDemoDevices!().map(({ deviceId }) => deviceId), [living, entry]);
+
+    await engine.stop();
+    engine = createEngine(options);
+    await engine.start();
+    assert.equal(findLiving(), undefined);
+    assert.equal(engine.enrollDemoDevice!(living), living);
+    const lights = findLiving()!.controllers.lights!.data.items as Record<string, unknown>[];
+    assert.equal(lights.find(({ id }) => id === 'light-main')?.actual, false);
+    assert.equal(engine.enrollDemoDevice!(), entry);
+    assert.deepEqual(engine.discoverDemoDevices!(), []);
+    await engine.forgetDevice!(entry);
+    assert.deepEqual(engine.discoverDemoDevices!().map(({ deviceId }) => deviceId), [entry]);
+  } finally {
+    await engine.stop();
+    rmSync(directory, { recursive: true, force: true });
   }
 });

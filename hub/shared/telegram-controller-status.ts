@@ -1,6 +1,9 @@
 /** @file Present confirmed PLC telemetry in the Telegram menu and its preview. */
+import { isRecord, itemName, rows, text } from './controller-items.js';
 import { irrigationDays, irrigationRuleState, remoteTankReference } from './irrigation.js';
 import type { ControllerKind, ControllerView, DeviceView } from './types.js';
+
+export { itemName, rows, text } from './controller-items.js';
 
 type Row = Record<string, unknown>;
 
@@ -17,21 +20,10 @@ const minimumCycle: Record<string, string> = {
   minimum_off: 'Минимальная пауза',
 };
 
-const object = (value: unknown): value is Row =>
-  Boolean(value && typeof value === 'object' && !Array.isArray(value));
-export const rows = (value: unknown): Row[] => (Array.isArray(value) ? value.filter(object) : []);
-export const text = (value: unknown, fallback = '') =>
-  typeof value === 'string'
-    ? value
-        .replace(/[\x00-\x1f\x7f]/g, ' ')
-        .trim()
-        .slice(0, 96) || fallback
-    : fallback;
 const numeric = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 export const reading = (value: unknown, unit = ' °C') =>
   numeric(value) ? value.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + unit : '—';
-export const itemName = (item: Row) => text(item.name, text(item.id, 'Без имени'));
 
 const state = (value: unknown, on: string, off: string) =>
   value === true ? on : value === false ? off : 'нет данных';
@@ -83,13 +75,12 @@ export function controllerItemStatusLines(
   if (!fresh) return [`⚫ ${name}`, 'Состояние: данные устарели'];
   if (!moduleEnabled) return [`⚪ ${name}`, 'Состояние: модуль выключен'];
   switch (kind) {
-    case 'security':
-      return item.available !== true || typeof item.active !== 'boolean'
-        ? [`⚫ ${name}`, 'Состояние: недоступно']
-        : [
-            `${item.active ? '🔴' : '🟢'} ${name}`,
-            `Состояние: ${item.active ? 'сработка' : 'норма'}`,
-          ];
+    case 'security': {
+      const known = item.available === true && typeof item.active === 'boolean';
+      if (known && item.active) return [`🔴 ${name}`, 'Состояние: сработка'];
+      if (item.latched === true) return [`🔴 ${name}`, 'Сработал ранее'];
+      return known ? [`🟢 ${name}`, 'Состояние: норма'] : [`⚫ ${name}`, 'Состояние: недоступно'];
+    }
     case 'meteo':
       return [
         `${item.available === true ? '🌡' : '⚫'} ${name}`,
@@ -159,8 +150,8 @@ export function controllerItemDetails(
       break;
     case 'meteo':
       info.push(
-        `Датчик: ${item.sensorType === 'onewire' ? 'DS18B20 / OneWire' : item.sensorType === 'dht22' ? 'DHT22' : text(item.sensorType, '—')}`,
-        `Порт: ${text(item.portId, 'не назначен')}`,
+        `Датчик: ${item.sensorType === 'onewire' ? 'DS18B20 / OneWire' : item.sensorType === 'dht22' ? 'DHT22' : item.sensorType === 'modbus_rtu' ? 'Modbus RTU' : text(item.sensorType, '—')}`,
+        `Порт: ${item.sensorType === 'modbus_rtu' ? 'RS-485' : text(item.portId, 'не назначен')}`,
       );
       if (live && item.available === true && numeric(item.ageMs) && item.ageMs >= 0)
         info.push(`Возраст показания на момент получения: ${reading(item.ageMs / 1000, ' с')}`);
@@ -289,7 +280,7 @@ export function controllerModuleDetails(
     const reader = data.reader;
     lines.push(
       data.readerPortId
-        ? `Считыватель iButton: ${state(object(reader) ? reader.available : null, 'на связи', 'недоступен')}`
+        ? `Считыватель iButton: ${state(isRecord(reader) ? reader.available : null, 'на связи', 'недоступен')}`
         : 'Считыватель iButton: не назначен',
     );
   }
@@ -328,6 +319,7 @@ export const telegramSettingLabels = {
   setpointC: '🌡️ Уставка',
   mode: '🎚️ Режим',
   hysteresisC: '↕️ Гистерезис',
+  meteoId: '🌡️ Датчик температуры',
   fillLevel: '💧 Уровень закрытия крана',
   days: '📅 Дни полива',
   startTime: '🕒 Время старта',

@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { legacyBoardId } = require('./board_profiles_mock.cjs');
+const { legacyBoardId } = require('../../simulator/board_profiles_mock.cjs');
 
 async function checkControllers({ browser, createMock, artifacts }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-controllers-ui-'));
@@ -88,7 +88,7 @@ async function checkControllers({ browser, createMock, artifacts }) {
     await page.locator('#app-view').waitFor({ state: 'visible' });
     await page.locator('#tab-controllers').click();
     await page.locator('#lights-tile-enabled').waitFor();
-    assert.equal(await page.locator('[data-controller-id]').count(), 7);
+    assert.equal(await page.locator('[data-controller-id]').count(), 8);
     const initial = await (await context.request.get(`${url}/api/v1/controllers`)).json();
     assert.equal(initial.resources.length, 40);
     assert.equal(
@@ -211,7 +211,7 @@ async function checkControllers({ browser, createMock, artifacts }) {
     const beforeRejectedDraft = mock.lights.exportSettings();
     await page.locator('#lights-save').click();
     await page
-      .locator('#lights-notice')
+      .locator('#action-toast')
       .getByText(/Порт.*(?:занят|назначен)/)
       .waitFor();
     assert.deepEqual(

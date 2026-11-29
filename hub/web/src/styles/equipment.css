@@ -93,10 +93,19 @@ button.equipment-visual:not(:disabled):hover {
   font-weight: 550;
 }
 
-.state-on .equipment-visual {
+.state-on .equipment-visual,
+.tone-security.state-normal .equipment-visual {
   color: var(--green);
   border-color: #3d665a;
   background: radial-gradient(ellipse at 50% 35%, #71d3a40f, transparent 65%), #121e2a;
+}
+
+.tone-security.state-normal {
+  border-color: #579b80;
+}
+
+.tone-security.state-normal .equipment-state {
+  color: var(--green);
 }
 
 .tone-lights.state-on .equipment-visual {
@@ -126,6 +135,10 @@ button.equipment-visual:not(:disabled):hover {
 .tone-thermostats .equipment-icon {
   width: 48px;
   height: 48px;
+}
+
+.tone-security.state-alarm {
+  border-color: #af586c;
 }
 
 .state-alarm .equipment-visual {

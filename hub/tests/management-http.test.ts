@@ -5,7 +5,8 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { HubEngine, ManagementReply, Product } from '../shared/types.js';
+import type { HubEngine } from '../src/engine-types.js';
+import type { ManagementReply, Product } from '../shared/types.js';
 import { loadConfig } from '../server/config.js';
 import { createHubServer } from '../server/http.js';
 

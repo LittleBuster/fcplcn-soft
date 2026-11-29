@@ -1,0 +1,167 @@
+/** @file Проверяет модели плат при поиске, подтверждение владельца и подключение PLC. */
+'use strict';
+const assert = require('node:assert/strict');
+const { expect } = require('@playwright/test');
+
+async function checkNewDevices({ page, base, expectHttpError }) {
+  const address = '192.168.50.10';
+  const device = {
+    deviceId: 'fcplcn-browser-entry',
+    name: 'PLC Прихожая',
+    ip: '192.168.50.70',
+    boardId: 'fcplc-080806-3v1',
+    boardName: 'FCPLC-080806-3v1',
+  };
+  const factory = {
+    deviceId: 'fcplcn-browser-new',
+    name: 'Новый PLC',
+    ip: '192.168.50.71',
+    boardId: 'fcplcn-161608-1v0',
+    boardName: 'FCPLCN-161608-1v0',
+  };
+  const offline = { deviceId: 'fcplcn-browser-known', name: 'PLC без связи', ip: '192.168.50.72' };
+  const legacy = { deviceId: 'fcplcn-browser-legacy', name: 'PLC без модели', ip: '192.168.50.73' };
+  const scanEndpoint = base + '/api/v1/plc-discovery/scan';
+  const addEndpoint = base + '/api/v1/plc-discovery/add';
+  const overviewEndpoint = base + '/api/v1/overview';
+  const scanBodies = [];
+  const addBodies = [];
+  const accepted = new Set([offline.deviceId]);
+  const online = new Set();
+  const failMessage = 'Логин или пароль PLC не подошёл.';
+  const scan = async (route) => {
+    const body = route.request().postDataJSON();
+    scanBodies.push(body);
+    await route.fulfill({
+      json: body.address
+        ? { address, subnet: '192.168.50.0/24', devices: [device, factory, offline, legacy] }
+        : { address: null, subnet: null, devices: [] },
+    });
+  };
+  const add = async (route) => {
+    const body = route.request().postDataJSON();
+    addBodies.push(body);
+    if (body.deviceId === device.deviceId && !body.password) {
+      await route.fulfill({ status: 403, json: { error: failMessage } });
+      return;
+    }
+    accepted.add(body.deviceId);
+    await route.fulfill({ status: 202, json: { deviceId: body.deviceId } });
+  };
+  const overview = async (route) => {
+    if (!accepted.size) return route.continue();
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    for (const candidate of [device, factory, offline]) {
+      if (accepted.has(candidate.deviceId)) {
+        snapshot.devices.push({
+          ...snapshot.devices[0],
+          id: candidate.deviceId,
+          name: candidate.name,
+          online: online.has(candidate.deviceId),
+        });
+      }
+    }
+    await route.fulfill({ response, json: snapshot });
+  };
+  const viewport = page.viewportSize();
+  await page.route(scanEndpoint, scan);
+  await page.route(addEndpoint, add);
+  await page.route(overviewEndpoint, overview);
+  try {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.locator('[data-nav="devices"]').click();
+    const main = page.locator('main');
+    await expect(main.locator(`[data-device-id="${offline.deviceId}"]`)).toBeVisible();
+    const search = async () => {
+      await main.getByRole('button', { name: 'Новые устройства', exact: true }).click();
+      await expect(main.getByRole('heading', { name: 'Укажите локальный IP хаба' })).toBeVisible();
+      await main.getByRole('textbox', { name: 'IP хаба в локальной сети' }).fill(address);
+      await main.getByRole('button', { name: 'Искать PLC' }).click();
+    };
+    await search();
+    const cardFor = (candidate) => main.getByRole('article').filter({ hasText: candidate.deviceId });
+    const card = cardFor(device);
+    const factoryCard = cardFor(factory);
+    for (const [candidate, relayCount] of [
+      [device, 8],
+      [factory, 16],
+    ]) {
+      const result = cardFor(candidate);
+      await expect(result.getByRole('heading', { name: candidate.name, exact: true })).toBeVisible();
+      await expect(result.getByText(candidate.boardName, { exact: true })).toBeVisible();
+      await expect(result.getByText(candidate.deviceId, { exact: true })).toBeVisible();
+      await expect(result.getByText(candidate.ip, { exact: true })).toBeVisible();
+      const illustration = result.locator(`svg[data-board-art="${candidate.boardId}"]`);
+      await expect(illustration).toBeVisible();
+      await expect(illustration.locator('.plc-board-relay')).toHaveCount(relayCount);
+    }
+    const legacyCard = cardFor(legacy);
+    await expect(legacyCard.getByText('Модель платы не передана', { exact: true })).toBeVisible();
+    await expect(legacyCard.locator('svg.board-art')).toBeVisible();
+    await expect(legacyCard.locator('svg[data-board-art]')).toHaveCount(0);
+    await expect(cardFor(offline)).toHaveCount(0);
+    assert.deepEqual(scanBodies, [{}, { address }]);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
+      false,
+    );
+    await factoryCard.getByRole('button', { name: 'Добавить' }).click();
+    await expect(main.getByRole('status')).toContainText(`Ждём подключения ${factory.name}`);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    assert.deepEqual(addBodies, [{ ip: factory.ip, deviceId: factory.deviceId }]);
+    online.add(factory.deviceId);
+    await expect(main.locator(`[data-device-id="${factory.deviceId}"]`)).toBeVisible();
+
+    await search();
+    const dialog = page.getByRole('dialog', { name: `Подключить ${device.name}` });
+    const confirm = dialog.getByRole('button', { name: 'Подключить PLC' });
+    const clearDefaultError = expectHttpError(addEndpoint, 403);
+    try {
+      await card.getByRole('button', { name: 'Добавить' }).click();
+      await expect(dialog.getByRole('textbox', { name: 'Логин PLC' })).toHaveValue('admin');
+      await expect(dialog.getByText(device.boardName, { exact: true })).toBeVisible();
+    } finally {
+      clearDefaultError();
+    }
+    const clearCredentialError = expectHttpError(addEndpoint, 403);
+    try {
+      await confirm.click();
+      await expect(dialog.getByRole('alert')).toHaveText(failMessage);
+    } finally {
+      clearCredentialError();
+    }
+    const password = dialog.getByLabel('Пароль PLC');
+    await password.fill('fixture-plc-password');
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+    await expect(main.getByRole('status')).toContainText('Ждём подключения');
+    assert.deepEqual(addBodies, [
+      { ip: factory.ip, deviceId: factory.deviceId },
+      { ip: device.ip, deviceId: device.deviceId },
+      { ip: device.ip, deviceId: device.deviceId, username: 'admin', password: '' },
+      {
+        ip: device.ip,
+        deviceId: device.deviceId,
+        username: 'admin',
+        password: 'fixture-plc-password',
+      },
+    ]);
+    await expect(page.locator('[data-nav="new-devices"]')).toHaveClass(/active/);
+    online.add(device.deviceId);
+    await expect(page.locator('[data-nav="devices"]')).toHaveClass(/active/);
+    await expect(main.locator(`[data-device-id="${device.deviceId}"]`)).toBeVisible();
+    await page.unroute(overviewEndpoint, overview);
+    await expect(main.locator(`[data-device-id="${device.deviceId}"]`)).toHaveCount(0);
+    console.log(
+      'FCPLCn new device browser flow passed: distinct board models, legacy fallback, local address, enrollment, and narrow layout.',
+    );
+  } finally {
+    await page.unroute(scanEndpoint, scan);
+    await page.unroute(addEndpoint, add);
+    await page.unroute(overviewEndpoint, overview);
+    if (viewport) await page.setViewportSize(viewport);
+  }
+}
+
+module.exports = { checkNewDevices };

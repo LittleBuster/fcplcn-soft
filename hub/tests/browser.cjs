@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
-const { chromium } = require('@playwright/test');
+const { chromium, expect } = require('@playwright/test');
 
 async function run() {
   if (process.env.FCPLCN_HUB_BROWSER_SECURITY_ONLY === '1')
@@ -30,6 +30,7 @@ async function run() {
       FCPLCN_HUB_MODE: 'demo',
       FCPLCN_HUB_PASSWORD: '',
       FCPLCN_HUB_DATA_DIR: directory,
+      FCPLCN_HUB_MQTT_PUBLISHED_PORT: '18883',
     },
     [],
   );
@@ -184,6 +185,53 @@ async function run() {
         .data.triggered,
       false,
     );
+    await expect(door).toHaveClass(/\bstate-normal\b/);
+    await expect(door.locator('.equipment-state')).toHaveText('Норма');
+    await expect(door).toHaveCSS('border-top-color', 'rgb(87, 155, 128)');
+    const overviewUrl = base + '/api/v1/overview';
+    let armed = false;
+    let observation = { available: true, active: true };
+    const updateDoor = async (route) => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      const guard = snapshot.devices.find(({ id }) => id === 'fcplcn-demo-garage').controllers
+        .security.data;
+      guard.armed = armed;
+      guard.phase = armed ? 'armed' : 'disarmed';
+      Object.assign(
+        guard.items.find(({ id }) => id === 'zone-door'),
+        observation,
+      );
+      await route.fulfill({ response, json: snapshot });
+    };
+    await page.route(overviewUrl, updateDoor);
+    try {
+      await expect(door).toHaveClass(/\bstate-alarm\b/);
+      await expect(door.locator('.equipment-state')).toHaveText('Сработка');
+      await expect(door).toHaveCSS('border-top-color', 'rgb(175, 88, 108)');
+      await expect(shield).toHaveAttribute('aria-pressed', 'false');
+      observation = { available: false, active: null };
+      await expect(door).toHaveClass(/\bstate-unknown\b/);
+      await expect(door.locator('.equipment-state')).toHaveText('Нет данных входа');
+      await expect(door).toHaveCSS('border-top-color', 'rgb(48, 65, 88)');
+      observation = { available: true, active: false };
+      await expect(door).toHaveClass(/\bstate-normal\b/);
+      await expect(door.locator('.equipment-state')).toHaveText('Норма');
+      armed = true;
+      observation = { available: true, active: true, latched: true };
+      await expect(door.locator('.equipment-state')).toHaveText('Сработка');
+      await expect(shield).toHaveAttribute('aria-pressed', 'true');
+      observation = { available: true, active: false, latched: true };
+      await expect(door.locator('.equipment-state')).toHaveText('Сработал ранее');
+      await expect(door).toHaveClass(/\bstate-alarm\b/);
+      await expect(door).toHaveCSS('border-top-color', 'rgb(175, 88, 108)');
+      armed = false;
+      await expect(door.locator('.equipment-state')).toHaveText('Норма');
+      await expect(door).toHaveClass(/\bstate-normal\b/);
+      await expect(shield).toHaveAttribute('aria-pressed', 'false');
+    } finally {
+      await page.unroute(overviewUrl, updateDoor);
+    }
     await page.locator('[data-nav="activity"]').click();
     assert.ok((await page.locator('.command-row').count()) >= 5);
     await screenshot('hub-journal-mobile');
@@ -201,6 +249,9 @@ async function run() {
       expectHttpError,
     });
     await require('./cloud.browser.cjs').checkCloudSettings({ page, base, artifacts });
+    await require('./plc-mqtt.browser.cjs').checkPlcMqtt({ page, base });
+    await require('./new-devices.browser.cjs').checkNewDevices({ page, base, expectHttpError });
+    await require('./device-unlink.browser.cjs').checkDeviceUnlink({ page, base, expectHttpError });
     await require('./management.browser.cjs').checkManagement({ page, context, base, artifacts });
     await require('./firmware.browser.cjs').checkHubFirmware({
       page,

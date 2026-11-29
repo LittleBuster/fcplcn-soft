@@ -19,6 +19,53 @@
   gap: 8px;
 }
 
+.button.secondary.device-unlink-button {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 42%, var(--line));
+}
+
+.button.secondary.device-unlink-button:hover {
+  background: color-mix(in srgb, var(--red) 14%, var(--panel));
+}
+
+.device-unlink-dialog {
+  width: min(460px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 64px #0007;
+}
+
+.device-unlink-dialog::backdrop {
+  background: #070c15b8;
+}
+
+.device-unlink-dialog form {
+  display: grid;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.device-unlink-dialog h2 {
+  font-size: 20px;
+}
+
+.device-unlink-dialog p {
+  line-height: 1.5;
+}
+
+.device-unlink-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 8px;
+}
+
 .plc-settings-heading {
   display: flex;
   align-items: center;

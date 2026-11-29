@@ -129,6 +129,17 @@ export function createCoreUI(context) {
       isTank: true,
     },
     {
+      id: 'buttons',
+      data: 'button',
+      title: 'Кнопки',
+      singular: 'Кнопка',
+      object: 'кнопку',
+      empty: 'Кнопки ещё не добавлены',
+      dirtyKey: 'buttons',
+      isButtons: true,
+      buttonTargets: [],
+    },
+    {
       id: 'security',
       data: 'security',
       title: 'Охрана',
@@ -300,6 +311,7 @@ export function createCoreUI(context) {
         tone: '',
       };
     if (model.isIrrigation) return { name: 'irrigation', tone: 'sensor' };
+    if (model.isButtons) return { name: 'push-button', tone: '' };
     if (model.isTank) return { name: 'tank', tone: 'sensor' };
     if (model.isThermostat) return { name: item?.mode || 'probe', tone: item?.mode || '' };
     return { name: model.id === 'lights' ? 'light' : 'plug', tone: '' };
@@ -360,6 +372,7 @@ export function createCoreUI(context) {
       'security',
       'security-alarm',
       'irrigation',
+      'push-button',
       'door',
       'motion',
     ];
@@ -390,6 +403,32 @@ export function createCoreUI(context) {
     }
   }
 
+  /** @brief Render a native picker with optional groups without disturbing unchanged options. */
+  function groupedOptions(select, entries, selected, placeholder) {
+    const signature = JSON.stringify([entries, placeholder]);
+    if (select.dataset.options !== signature) {
+      select.replaceChildren(new Option(placeholder, ''));
+      const groups = new Map();
+      for (const entry of entries) {
+        const option = new Option(entry.label, entry.id);
+        option.disabled = Boolean(entry.disabled);
+        if (!entry.group) {
+          select.add(option);
+          continue;
+        }
+        if (!groups.has(entry.group)) {
+          const group = document.createElement('optgroup');
+          group.label = entry.group;
+          select.append(group);
+          groups.set(entry.group, group);
+        }
+        groups.get(entry.group).append(option);
+      }
+      select.dataset.options = signature;
+    }
+    if (select.value !== selected) select.value = selected;
+  }
+
   return {
     byId,
     productName,
@@ -410,6 +449,7 @@ export function createCoreUI(context) {
     i2cAddress,
     errorMessage,
     hardwareElement,
+    groupedOptions,
     iconHeading,
     controllerIcon,
     createControllerVisual,

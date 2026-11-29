@@ -1,9 +1,9 @@
 /**
  * @file controller_states.cpp
  * @brief state-memory operative states bound to the exact durable controller configuration.
- * @details Flash holds configuration and a unique identity. Only user switch states and
- * thermostat, tank and irrigation permissions enter this journal; derived relay demand is always
- * RAM-only.
+ * @details Flash holds configuration and a unique identity. The journal keeps user switch states,
+ * thermostat, tank and irrigation permissions, and the current guard cycle's alarm state.
+ * Derived relay demand is always RAM-only.
  */
 #include "controllers/controller_internal.h"
 #include "hardware/state_memory.h"
@@ -32,6 +32,10 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
     if (record.size() < offset + key.size() + 5
         || !((std::equal(kControllerMagic.begin(), kControllerMagic.end(), record.begin())
               && record[8] == kControllerStorageVersion)
+             || (std::equal(kRs485Magic.begin(), kRs485Magic.end(), record.begin())
+                 && record[8] == kRs485StorageVersion)
+             || (std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), record.begin())
+                 && record[8] == kButtonsStorageVersion)
              || (std::equal(kV10Magic.begin(), kV10Magic.end(), record.begin()) && record[8] == 10)
              || (std::equal(kV9Magic.begin(), kV9Magic.end(), record.begin()) && record[8] == 9)
              || (std::equal(kV8Magic.begin(), kV8Magic.end(), record.begin()) && record[8] == 8))
@@ -61,7 +65,7 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
 StateJournalPayload encode_states(const Configurations& configs)
 {
     StateJournalPayload payload{4};
-    for (std::size_t module = 0; module < kControllerCount; ++module) {
+    for (std::size_t module = 0; module < kOperativeControllerCount; ++module) {
         if (module == index(ControllerKind::Security)) {
             payload.push_back(2);
             payload.push_back(configs[module].armed);
@@ -92,8 +96,9 @@ esp_err_t apply_states(const StateJournalPayload& payload,
                        Configurations& configs,
                        std::uint8_t recordVersion)
 {
-    // FCCTRL08 introduced the four-module journal. Each subsequent version
-    // appends one module and increments both versions together.
+    // FCCTRL12 and FCCTRL13 change only configuration bytes; their operative layout is v11.
+    if (recordVersion == kRs485StorageVersion || recordVersion == kButtonsStorageVersion)
+        recordVersion = kControllerStorageVersion;
     if (payload.empty() || recordVersion < 8 || recordVersion > kControllerStorageVersion
         || payload[0] != recordVersion - 7)
         return ESP_ERR_INVALID_RESPONSE;
@@ -140,6 +145,7 @@ void clear_states(Configurations& configs)
     for (auto& config : configs) {
         config.armed = false;
         config.triggered = false;
+        config.securityLatchedZones = 0;
         for (auto& item : config.items) {
             item.state = false;
             item.enabled = false;
@@ -178,10 +184,15 @@ void activate_state_record(const SettingsBytes& record)
 esp_err_t load_states(Configurations& configs)
 {
     StateJournalPayload payload;
-    auto result =
-        active_key_valid ? state_journal_load(active_key, payload) : ESP_ERR_INVALID_STATE;
-    if (result == ESP_OK)
+    std::uint16_t latched = 0;
+    auto result = active_key_valid ? state_journal_load(active_key, payload, &latched)
+                                   : ESP_ERR_INVALID_STATE;
+    if (result == ESP_OK) {
         result = apply_states(payload, configs, active_version);
+        auto& security = configs[index(ControllerKind::Security)];
+        if (result == ESP_OK && security.armed && (latched >> security.items.size()) == 0)
+            security.securityLatchedZones = latched;
+    }
     storage_error = result == ESP_OK ? "" : "Состояния памяти недоступны или повреждены";
     storage_available = result == ESP_OK;
     storage_result = result;
@@ -195,7 +206,7 @@ esp_err_t load_states(Configurations& configs)
  */
 bool state_storage_healthy()
 {
-    return active_key_valid && active_version == kControllerStorageVersion && storage_error.empty();
+    return active_key_valid && active_version >= kControllerStorageVersion && storage_error.empty();
 }
 
 /**
@@ -208,18 +219,25 @@ bool state_storage_healthy()
  */
 esp_err_t save_states(const Configurations& configs)
 {
-    if (!active_key_valid || active_version != kControllerStorageVersion) {
+    if (!active_key_valid || active_version < kControllerStorageVersion) {
         storage_error = "Состояния памяти не привязаны к сохранённой конфигурации";
         storage_result = ESP_ERR_INVALID_STATE;
         return ESP_ERR_INVALID_STATE;
     }
-    const auto result = state_journal_save(active_key, encode_states(configs));
+    const auto result =
+        state_journal_save(active_key,
+                           encode_states(configs),
+                           nullptr,
+                           configs[index(ControllerKind::Security)].securityLatchedZones);
     storage_available = result == ESP_OK;
     storage_result = result;
     if (result == ESP_OK)
         storage_error.clear();
     else {
-        state_journal_save(active_key, encode_states(configurations));
+        state_journal_save(active_key,
+                           encode_states(configurations),
+                           nullptr,
+                           configurations[index(ControllerKind::Security)].securityLatchedZones);
         storage_error = "Не удалось подтвердить сохранение состояний в памяти";
     }
     return result;
@@ -287,6 +305,26 @@ void reset_state_storage()
     storage_available = false;
     storage_result = ESP_ERR_INVALID_STATE;
 }
+
+/**
+ * @brief Stage replacement states while preserving the current committed configuration.
+ * @param[in] replacement New controller record owning the state payload.
+ * @param[in] current Previously committed record, possibly empty or legacy.
+ * @param[in] latchedZones Confirmed guard-cycle bits for a live config save, zero on import.
+ * @return ESP_OK if the new state slot is verified, otherwise a record or transport error.
+ */
+esp_err_t stage_states(const SettingsBytes& replacement,
+                       const SettingsBytes& current,
+                       std::uint16_t latchedZones)
+{
+    Configurations parsed;
+    StateJournalKey key{}, protectedKey{};
+    if (decode_record(replacement, parsed) != ESP_OK || !state_record_key(replacement, key))
+        return ESP_ERR_INVALID_RESPONSE;
+    const bool protect = state_record_key(current, protectedKey);
+    return state_journal_save(
+        key, encode_states(parsed), protect ? &protectedKey : nullptr, latchedZones);
+}
 }  // namespace fcplcn::controllers::detail
 
 /** @endcond */
@@ -323,12 +361,14 @@ cJSON* controllers_probe_state_storage_json()
     const bool available = result == ESP_OK;
     storage_available = available;
     if (available && active_key_valid) {
-        result = state_journal_load(active_key, payload);
+        std::uint16_t latched = 0;
+        result = state_journal_load(active_key, payload, &latched);
         auto checked = configurations;
         if (result == ESP_OK)
             result = apply_states(payload, checked, active_version);
-        if (result == ESP_OK && active_version == kControllerStorageVersion
-            && payload != encode_states(configurations))
+        if (result == ESP_OK && active_version >= kControllerStorageVersion
+            && (payload != encode_states(configurations)
+                || latched != configurations[index(ControllerKind::Security)].securityLatchedZones))
             result = ESP_ERR_INVALID_RESPONSE;
     } else if (available)
         result = ESP_ERR_INVALID_STATE;
@@ -361,12 +401,7 @@ cJSON* controllers_probe_state_storage_json()
 esp_err_t controllers_prepare_restore_states(const SettingsBytes& replacement,
                                              const SettingsBytes& current)
 {
-    Configurations parsed;
-    StateJournalKey key{}, protected_key{};
-    if (decode_record(replacement, parsed) != ESP_OK || !state_record_key(replacement, key))
-        return ESP_ERR_INVALID_RESPONSE;
-    const bool protect = state_record_key(current, protected_key);
-    return state_journal_save(key, encode_states(parsed), protect ? &protected_key : nullptr);
+    return stage_states(replacement, current, 0);
 }
 
 /**
@@ -409,6 +444,9 @@ cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& erro
         return nullptr;
     for (std::size_t module = 0; module < kControllerCount; ++module) {
         const auto kind = static_cast<ControllerKind>(module);
+        if (kind == ControllerKind::Buttons && !parsed[module].enabled
+            && parsed[module].items.empty())
+            continue;
         Json object(backup_module_json(parsed[module], kind), cJSON_Delete);
         if (!object || !cJSON_AddItemToObject(root.get(), controller_id(kind), object.get()))
             return nullptr;

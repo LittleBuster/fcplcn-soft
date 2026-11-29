@@ -12,30 +12,10 @@ import {
   meteoSamples,
   type MeteoHistoryBackend,
 } from './meteo-history.js';
+import { applyHubMigrations } from './migrations.js';
 
 const migration = 'meteo-history-sqlite-v1';
 const maxPendingFrames = 128;
-const schema = `
-  CREATE TABLE IF NOT EXISTS hub_meteo_hourly (
-    device_id TEXT NOT NULL,
-    sensor_id TEXT NOT NULL,
-    hour BIGINT NOT NULL,
-    last_minute BIGINT NOT NULL,
-    boot_id TEXT NOT NULL,
-    sample_uptime BIGINT NOT NULL,
-    temperature_sum DOUBLE PRECISION NOT NULL,
-    temperature_count INTEGER NOT NULL CHECK (temperature_count > 0),
-    humidity_sum DOUBLE PRECISION NOT NULL,
-    humidity_count INTEGER NOT NULL CHECK (humidity_count BETWEEN 0 AND temperature_count),
-    PRIMARY KEY (device_id, sensor_id, hour)
-  );
-  CREATE INDEX IF NOT EXISTS hub_meteo_hourly_retention ON hub_meteo_hourly(hour);
-  CREATE TABLE IF NOT EXISTS hub_meteo_migrations (
-    name TEXT PRIMARY KEY,
-    imported_at TIMESTAMPTZ NOT NULL DEFAULT now()
-  );
-`;
-
 const legacyRows = `
   SELECT device_id, sensor_id, hour, last_minute, boot_id, sample_uptime, temperature_sum,
     temperature_count, humidity_sum, humidity_count
@@ -60,10 +40,10 @@ const importRows = `
 const addSample = `
   INSERT INTO hub_meteo_hourly (
     device_id, sensor_id, hour, last_minute, boot_id, sample_uptime, temperature_sum,
-    temperature_count, humidity_sum, humidity_count
+    temperature_count, humidity_sum, humidity_count, sensor_name
   )
   SELECT $1, $2, $3, $4, $5, $6, $7, 1, coalesce($8::double precision, 0),
-    CASE WHEN $8 IS NULL THEN 0 ELSE 1 END
+    CASE WHEN $8 IS NULL THEN 0 ELSE 1 END, $9
   WHERE NOT EXISTS (
     SELECT 1 FROM (
       SELECT last_minute, boot_id, sample_uptime
@@ -80,7 +60,8 @@ const addSample = `
     temperature_sum = hub_meteo_hourly.temperature_sum + excluded.temperature_sum,
     temperature_count = hub_meteo_hourly.temperature_count + excluded.temperature_count,
     humidity_sum = hub_meteo_hourly.humidity_sum + excluded.humidity_sum,
-    humidity_count = hub_meteo_hourly.humidity_count + excluded.humidity_count
+    humidity_count = hub_meteo_hourly.humidity_count + excluded.humidity_count,
+    sensor_name = coalesce(excluded.sensor_name, hub_meteo_hourly.sensor_name)
   WHERE excluded.last_minute > hub_meteo_hourly.last_minute
 `;
 
@@ -155,7 +136,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     const cutoff = meteoHistoryRange('week', now()).start;
     await database.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(884061)');
-      await client.query(schema);
+      await applyHubMigrations(client, 'meteo');
       const migrated = await client.query('SELECT 1 FROM hub_meteo_migrations WHERE name = $1', [
         migration,
       ]);
@@ -194,7 +175,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     await previous?.catch(() => {});
     await this.database.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(884062, hashtext($1))', [deviceId]);
-      for (const { id, hour, minute, bootId, uptime, temperatureC, humidity } of samples) {
+      for (const { id, name, hour, minute, bootId, uptime, temperatureC, humidity } of samples) {
         await client.query(addSample, [
           deviceId,
           id,
@@ -204,6 +185,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
           uptime,
           temperatureC,
           humidity,
+          name,
         ]);
       }
     });
@@ -223,6 +205,22 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
       [deviceId, sensorId, start, end],
     );
     return meteoHistoryPoints(start, count, rows);
+  }
+
+  async readSensorName(deviceId: string, sensorId: string): Promise<string | null> {
+    const { start, end } = meteoHistoryRange('week', this.now());
+    const { rows } = await this.database.query<{ name: string }>(
+      `SELECT coalesce(sensor_name, sensor_id) AS name FROM hub_meteo_hourly
+       WHERE device_id = $1 AND sensor_id = $2 AND hour BETWEEN $3 AND $4
+       ORDER BY sensor_name IS NULL, hour DESC LIMIT 1`,
+      [deviceId, sensorId, start, end],
+    );
+    return rows[0]?.name ?? null;
+  }
+
+  async forgetDevice(deviceId: string): Promise<void> {
+    await this.pending.get(deviceId)?.catch(() => {});
+    await this.database.query('DELETE FROM hub_meteo_hourly WHERE device_id = $1', [deviceId]);
   }
 
   async close() {

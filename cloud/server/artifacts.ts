@@ -19,7 +19,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import { CloudError, uuid } from './errors.js';
-import { inspectFirmwareImage } from '../../hub/server/cloud/image.js';
+import { inspectFirmwareImage } from '../../hub/shared/node/firmware-image.js';
 
 export interface ArtifactView {
   id: string;

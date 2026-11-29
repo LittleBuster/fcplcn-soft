@@ -1,15 +1,17 @@
 /** @file Единственное изменяющее действие дома и последующее чтение подтверждённых данных. */
-import { useState } from 'preact/hooks';
-import type { CloudAction, Notice } from '../app/types';
+import { useRef, useState } from 'preact/hooks';
+import type { CloudAction, CloudLifetime, Notice } from '../app/types';
 import { api } from '../api';
 import { failure } from '../lib/presentation';
 
 /** Ошибка остаётся видимой и передаётся форме; успешное действие перечитывает дом. */
 export function useCloudActions(
+  lifetime: CloudLifetime,
   refresh: () => Promise<void>,
   onNotice: (notice: Notice | null) => void,
 ) {
-  const [busy, setBusy] = useState(false);
+  const pending = useRef<number | null>(null);
+  const [busyGeneration, setBusyGeneration] = useState<number | null>(null);
 
   const act: CloudAction = async <T>(
     path: string,
@@ -17,21 +19,30 @@ export function useCloudActions(
     method?: string,
     success?: string,
   ) => {
-    if (busy) return;
-    setBusy(true);
+    const generation = lifetime.generation.current;
+    const current = () => lifetime.mounted.current && lifetime.generation.current === generation;
+    if (pending.current === generation) return;
+    pending.current = generation;
+    setBusyGeneration(generation);
     onNotice(null);
     try {
       const result = await api<T>(path, body, method);
-      if (success) onNotice({ kind: 'success', text: success });
+      if (!current()) return;
       await refresh();
+      if (!current()) return;
+      if (success) onNotice({ kind: 'success', text: success });
       return result;
     } catch (error) {
+      if (!current()) return;
       onNotice({ kind: 'error', text: failure(error) });
       throw error;
     } finally {
-      setBusy(false);
+      if (pending.current === generation) {
+        pending.current = null;
+        if (lifetime.mounted.current) setBusyGeneration(null);
+      }
     }
   };
 
-  return { busy, act };
+  return { busy: busyGeneration === lifetime.generation.current, act };
 }

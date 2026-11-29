@@ -1,7 +1,7 @@
 /** @file PostgreSQL-backed cloud auth, home isolation and private operation authorization. */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,9 +12,11 @@ import type { CloudActor, CloudHubView, CloudMethod } from '../../hub/shared/clo
 import { CloudDatabase } from '../server/db.js';
 import { createCloudServer } from '../server/http.js';
 import { CloudBridgeError } from '../server/bridge.js';
+import { CloudHubRepository } from '../server/storage/hubs.js';
 import type { CloudConfig } from '../server/config.js';
 import { totp } from '../server/totp.js';
 import type { CloudSession, HomeView } from '../shared/api.js';
+import { deferred } from './deferred.js';
 
 const databaseUrl = process.env.FCPLCN_CLOUD_TEST_DATABASE_URL;
 const options = { skip: !databaseUrl, timeout: 30000 };
@@ -97,6 +99,41 @@ test(
       (await f.db.query('SELECT status FROM cloud_audit WHERE id=$1', [intentId])).rows[0].status,
       'unknown',
     );
+  },
+);
+
+test(
+  'a failed audit update preserves the PLC acknowledgement and retries only the journal write',
+  options,
+  async (t) => {
+    const f = await fixture(t),
+      home = await f.home();
+    await f.claim(home.id);
+    await f.db.query(
+      "ALTER TABLE cloud_audit ADD CONSTRAINT reject_confirmed CHECK (status <> 'confirmed') NOT VALID",
+    );
+    const path = `/api/v1/homes/${home.id}/hub/devices/fcplcn-test/commands`;
+    const before = f.requests.length;
+    const reply = await f.owner.call(path, {
+      controller: 'sockets',
+      itemId: 'outlet',
+      value: true,
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(f.requests.length, before + 1);
+    const status = async () =>
+      (
+        await f.db.query('SELECT status FROM cloud_audit WHERE home_id=$1 AND operation=$2', [
+          home.id,
+          'POST /devices/fcplcn-test/commands',
+        ])
+      ).rows[0]?.status;
+    assert.equal(await status(), 'pending');
+    await f.db.query('ALTER TABLE cloud_audit DROP CONSTRAINT reject_confirmed');
+    for (let attempt = 0; attempt < 60 && (await status()) === 'pending'; attempt++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await status(), 'confirmed');
+    assert.equal(f.requests.length, before + 1);
   },
 );
 
@@ -229,6 +266,8 @@ async function fixture(t: TestContext, defaultAdmin = false) {
     credentials = new Map<string, string>(),
     requests: { hubId: string; method: CloudMethod; path: string; actor: CloudActor }[] = [];
   let duringRequest: (() => Promise<void>) | null = null;
+  let duringBrokerProvision: ((id: string) => Promise<void>) | undefined;
+  let duringBrokerRevoke: ((id: string) => Promise<void>) | undefined;
   const bridge = {
     snapshot: (id: string) =>
       views.get(id) || { online: false, sessionId: null, lastSeenAt: null, snapshot: null },
@@ -256,9 +295,11 @@ async function fixture(t: TestContext, defaultAdmin = false) {
     async provision(id: string) {
       const password = randomBytes(32).toString('base64url');
       credentials.set(id, password);
+      await duringBrokerProvision?.(id);
       return { username: id, password, brokerUrl: config.publicBrokerUrl };
     },
     async revoke(id: string) {
+      await duringBrokerRevoke?.(id);
       credentials.delete(id);
     },
   };
@@ -386,6 +427,12 @@ async function fixture(t: TestContext, defaultAdmin = false) {
     duringRequest(callback: () => Promise<void>) {
       duringRequest = callback;
     },
+    duringBrokerProvision(callback?: (id: string) => Promise<void>) {
+      duringBrokerProvision = callback;
+    },
+    duringBrokerRevoke(callback?: (id: string) => Promise<void>) {
+      duringBrokerRevoke = callback;
+    },
     config,
     async restart() {
       server.closeAllConnections();
@@ -472,14 +519,117 @@ test(
     );
     assert.equal(
       (
-        await f
-          .client()
-          .call('/api/v1/auth/login', {
-            username: 'another-owner',
-            password: 'New-owner-password-123',
-          })
+        await f.client().call('/api/v1/auth/login', {
+          username: 'another-owner',
+          password: 'New-owner-password-123',
+        })
       ).status,
       200,
+    );
+  },
+);
+test(
+  'failed reservations and revocations reconcile without holding home locks or reusing a code',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const ownerId = f.ownerSession.user!.id;
+    const { code } = await f.server.pairing.create(ownerId, home.id);
+    const claim = { code, installationId: 'test_installation_retry' };
+    const provisioned = deferred<string>();
+    const release = deferred<void>();
+    t.after(() => release.resolve());
+    f.duringBrokerProvision(async (id) => {
+      provisioned.resolve(id);
+      await release.promise;
+      throw new Error('Broker acknowledgement was lost');
+    });
+    f.duringBrokerRevoke(async () => {
+      throw new Error('Broker is unavailable');
+    });
+    const first = assert.rejects(f.server.pairing.claim(claim), /acknowledgement/);
+    const abandoned = await provisioned.promise;
+    await f.db.query('SELECT id FROM cloud_homes WHERE id=$1 FOR UPDATE NOWAIT', [home.id]);
+    assert.equal(await f.server.pairing.authorized(abandoned), false);
+    assert.equal(await f.server.pairing.active(home.id), null);
+    await assert.rejects(f.server.pairing.claim(claim), /уже привязан/);
+    release.resolve();
+    await first;
+    assert.equal(f.credentials.has(abandoned), true, 'External cleanup requires a retry');
+    assert.deepEqual(
+      (await f.db.query('SELECT broker_state FROM cloud_hubs WHERE id=$1', [abandoned])).rows,
+      [{ broker_state: 'revoking' }],
+    );
+    f.duringBrokerProvision();
+    const paired = await f.server.pairing.claim(claim);
+    assert.notEqual(paired.hubId, abandoned);
+    await assert.rejects(f.server.pairing.claim(claim), /использован/);
+
+    const snapshots = new CloudHubRepository(f.db);
+    const receivedAt = '2026-01-01T12:30:10.000Z';
+    await snapshots.saveSnapshot(paired.hubId, {
+      online: true,
+      snapshot: snapshot(),
+      sessionId: 'test',
+      lastSeenAt: receivedAt,
+    });
+    await snapshots.saveSnapshot(paired.hubId, {
+      online: true,
+      snapshot: snapshot(),
+      sessionId: 'test',
+      lastSeenAt: '2026-01-01T12:30:00.000Z',
+    });
+    assert.equal(
+      (
+        await f.db.query('SELECT snapshot_at FROM cloud_hubs WHERE id=$1', [paired.hubId])
+      ).rows[0].snapshot_at.toISOString(),
+      receivedAt,
+    );
+    const cached = (await f.owner
+      .call(`/api/v1/homes/${home.id}/hub/overview`)
+      .then((response) => response.json())) as HubSnapshot;
+    assert.deepEqual(cached.cloud, { online: false, lastSeenAt: receivedAt });
+
+    await f.server.pairing.revoke(ownerId, home.id, paired.hubId);
+    assert.equal(f.credentials.has(paired.hubId), true);
+    assert.equal(await f.server.pairing.authorized(paired.hubId), false);
+    assert.equal(await f.server.pairing.cached(home.id), null);
+    await snapshots.saveSnapshot(paired.hubId, {
+      online: true,
+      snapshot: snapshot(),
+      sessionId: 'test',
+      lastSeenAt: '2026-01-01T12:31:00.000Z',
+    });
+    assert.equal(
+      (await f.db.query('SELECT snapshot FROM cloud_hubs WHERE id=$1', [paired.hubId])).rows[0]
+        .snapshot,
+      null,
+    );
+    const interrupted = randomUUID();
+    await f.db.query(
+      "INSERT INTO cloud_hubs(id,home_id,name,installation_id,broker_state) VALUES($1,$2,$3,$4,'provisioning')",
+      [interrupted, home.id, 'Хаб после сбоя', 'interrupted_installation'],
+    );
+    f.credentials.set(interrupted, 'fixture');
+    await f.restart();
+    f.duringBrokerRevoke();
+    await f.server.pairing.reconcilePending({ recoverProvisioning: true });
+    assert.equal(f.credentials.size, 0);
+    assert.deepEqual(
+      (await f.db.query('SELECT DISTINCT broker_state FROM cloud_hubs WHERE home_id=$1', [home.id]))
+        .rows,
+      [{ broker_state: 'revoked' }],
+    );
+    await f.server.pairing.revoke(ownerId, home.id, paired.hubId);
+    assert.deepEqual(
+      (
+        await f.db.query(
+          "SELECT status FROM cloud_audit WHERE target=$1 AND operation='hub.revoke'",
+          [paired.hubId],
+        )
+      ).rows,
+      [{ status: 'applied' }],
     );
   },
 );
@@ -540,12 +690,10 @@ test(
     );
     assert.equal(
       (
-        await f
-          .client()
-          .call('/api/v1/auth/login', {
-            email: 'member@example.test',
-            password: 'Member-password-123',
-          })
+        await f.client().call('/api/v1/auth/login', {
+          email: 'member@example.test',
+          password: 'Member-password-123',
+        })
       ).status,
       200,
       'Legacy email login remains available after an independent username is chosen',
@@ -575,12 +723,10 @@ test(
     );
     assert.equal(
       (
-        await f
-          .client()
-          .call('/api/v1/auth/login', {
-            username: 'owner@example.test',
-            password: 'Owner-password-123',
-          })
+        await f.client().call('/api/v1/auth/login', {
+          username: 'owner@example.test',
+          password: 'Owner-password-123',
+        })
       ).status,
       200,
     );
@@ -641,13 +787,11 @@ test(
     );
     assert.equal(
       (
-        await f
-          .client()
-          .call('/api/v1/auth/login', {
-            username: 'secure-admin',
-            password: '',
-            totp: totp(secret),
-          })
+        await f.client().call('/api/v1/auth/login', {
+          username: 'secure-admin',
+          password: '',
+          totp: totp(secret),
+        })
       ).status,
       200,
     );

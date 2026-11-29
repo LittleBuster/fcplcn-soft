@@ -1,45 +1,38 @@
 /** @file One-use, expiring home claims and individually revocable hub identities. */
 import { createPublicKey, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { CloudBrokerCredentials, CloudHubView } from '../../hub/shared/cloud.js';
 import type { CloudDatabase } from './db.js';
 import { CloudError, label, only, uuid } from './errors.js';
+import { CloudHubRepository } from './storage/hubs.js';
 import { digest } from './totp.js';
 import type { CloudHomes } from './users.js';
 import type { HubView } from '../shared/api.js';
 
-export interface BrokerCredentials {
-  username: string;
-  password: string;
-  brokerUrl: string;
-  ca?: string;
-}
 export interface HubProvisioner {
-  provision(hubId: string): Promise<BrokerCredentials>;
+  provision(hubId: string): Promise<CloudBrokerCredentials>;
   revoke(hubId: string): Promise<unknown>;
 }
-export interface LiveHub {
-  online: boolean;
-  sessionId: string | null;
-  lastSeenAt: string | null;
-  snapshot: unknown;
-}
 export class CloudPairing {
+  private readonly provisioning = new Set<string>();
+  private readonly cleaning = new Map<string, Promise<void>>();
+  private reconciliation: Promise<void> | null = null;
+
   constructor(
     readonly db: CloudDatabase,
     readonly homes: CloudHomes,
     readonly provisioner: HubProvisioner,
-    readonly live: (id: string) => LiveHub,
+    readonly live: (id: string) => Pick<CloudHubView, 'online' | 'lastSeenAt'>,
     readonly disconnectHub: (id: string) => void,
+    private readonly hubsStore = new CloudHubRepository(db),
   ) {}
   async create(actor: string, homeId: string) {
-    await this.homes.membership(actor, homeId, true);
     const code = randomBytes(10).toString('hex').toUpperCase();
-    const row = (
-      await this.db.query(
-        "INSERT INTO cloud_pair_codes(code_hash,home_id,created_by,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes') RETURNING expires_at",
-        [digest(code), homeId, actor],
-      )
-    ).rows[0];
-    return { code: code.match(/.{1,4}/g)!.join('-'), expiresAt: row.expires_at.toISOString() };
+    const expiresAt = await this.db.transaction(async (sql) => {
+      await this.hubsStore.lockHome(sql, homeId);
+      await this.homes.membership(actor, homeId, true, sql);
+      return this.hubsStore.createCode(sql, digest(code), homeId, actor);
+    });
+    return { code: code.match(/.{1,4}/g)!.join('-'), expiresAt: expiresAt.toISOString() };
   }
   async claim(input: Record<string, unknown>) {
     if (
@@ -60,79 +53,50 @@ export class CloudPairing {
         throw new CloudError('Некорректный открытый ключ хаба');
       }
     }
-    const normalized = input.code.replaceAll('-', '').toUpperCase();
-    let provisioned: string | null = null;
+    const codeHash = digest(input.code.replaceAll('-', '').toUpperCase());
+    const hubId = randomUUID();
+    const installationId = input.installationId;
+    this.provisioning.add(hubId);
     try {
-      return await this.db.transaction(async (sql) => {
-        let pair = (
-          await sql.query(
-            'SELECT * FROM cloud_pair_codes WHERE code_hash=$1 AND used_at IS NULL AND expires_at>now()',
-            [digest(normalized)],
-          )
-        ).rows[0];
-        if (!pair) throw new CloudError('Код привязки неверен, использован или истёк', 404);
-        await sql.query('SELECT id FROM cloud_homes WHERE id=$1 FOR UPDATE', [pair.home_id]);
-        pair = (
-          await sql.query(
-            'SELECT * FROM cloud_pair_codes WHERE code_hash=$1 AND used_at IS NULL AND expires_at>now() FOR UPDATE',
-            [digest(normalized)],
-          )
-        ).rows[0];
-        if (!pair) throw new CloudError('Код привязки неверен, использован или истёк', 404);
-        if (
-          !(
-            await sql.query(
-              "SELECT 1 FROM cloud_members WHERE home_id=$1 AND user_id=$2 AND role='owner'",
-              [pair.home_id, pair.created_by],
-            )
-          ).rowCount
-        )
-          throw new CloudError('Код привязки отозван', 404);
-        if (
-          (
-            await sql.query(
-              'SELECT 1 FROM cloud_hubs WHERE (home_id=$1 OR installation_id=$2) AND revoked_at IS NULL',
-              [pair.home_id, input.installationId],
-            )
-          ).rowCount
-        )
-          throw new CloudError(
-            'Дом или этот хаб уже привязан. Сначала отзовите прежнее подключение.',
-            409,
-          );
-        const hubId = randomUUID();
-        await sql.query(
-          'INSERT INTO cloud_hubs(id,home_id,name,installation_id,public_key) VALUES($1,$2,$3,$4,$5)',
-          [
-            hubId,
-            pair.home_id,
-            input.name || 'FCPLCn Хаб',
-            input.installationId,
-            input.publicKey || null,
-          ],
-        );
-        const broker = await this.provisioner.provision(hubId);
-        provisioned = hubId;
-        await sql.query('UPDATE cloud_hubs SET broker_secret_hash=$2 WHERE id=$1', [
-          hubId,
-          digest(broker.password),
-        ]);
-        await sql.query('UPDATE cloud_pair_codes SET used_at=now() WHERE code_hash=$1', [
-          digest(normalized),
-        ]);
-        return { protocolVersion: 1, hubId, homeId: pair.home_id as string, broker };
+      const homeId = await this.db.transaction(async (sql) => {
+        const pair = await this.hubsStore.lockValidPairCode(sql, codeHash);
+        await this.hubsStore.reserve(sql, {
+          id: hubId,
+          homeId: pair.home_id,
+          name: String(input.name || 'FCPLCn Хаб'),
+          installationId,
+          publicKey: input.publicKey ? String(input.publicKey) : null,
+        });
+        return pair.home_id;
       });
+
+      const broker = await this.provisioner.provision(hubId);
+      const secretHash = digest(broker.password);
+      try {
+        await this.db.transaction(async (sql) => {
+          const pair = await this.hubsStore.lockValidPairCode(sql, codeHash, homeId);
+          await this.hubsStore.activate(sql, hubId, codeHash, secretHash);
+          await this.homes.audit(homeId, pair.created_by, 'hub.claim', hubId, 'applied', null, sql);
+        });
+      } catch (error) {
+        // A lost COMMIT response does not necessarily mean PostgreSQL rolled back activation.
+        if (!(await this.hubsStore.activationCommitted(hubId, secretHash).catch(() => false)))
+          throw error;
+      }
+      return { protocolVersion: 1, hubId, homeId, broker };
     } catch (error) {
-      if (provisioned) await this.provisioner.revoke(provisioned).catch(() => {});
+      this.provisioning.delete(hubId);
+      await this.hubsStore
+        .abandonReservation(hubId)
+        .then(() => this.cleanBroker(hubId))
+        .catch(() => {});
       throw error;
+    } finally {
+      this.provisioning.delete(hubId);
     }
   }
-  async authorized(hubId: string): Promise<boolean> {
-    if (!uuid(hubId)) return false;
-    return Boolean(
-      (await this.db.query('SELECT 1 FROM cloud_hubs WHERE id=$1 AND revoked_at IS NULL', [hubId]))
-        .rowCount,
-    );
+  authorized(hubId: string): Promise<boolean> {
+    return this.hubsStore.authorized(hubId);
   }
   async disconnect(input: Record<string, unknown>, authorization: unknown): Promise<void> {
     if (
@@ -143,44 +107,28 @@ export class CloudPairing {
       !/^Bearer [A-Za-z0-9_-]{32,128}$/.test(authorization)
     )
       throw new CloudError('Необходима индивидуальная авторизация хаба', 401);
-    const row = (
-      await this.db.query(
-        'SELECT broker_secret_hash,home_id FROM cloud_hubs WHERE id=$1 AND installation_id=$2',
-        [input.hubId, input.installationId],
-      )
-    ).rows[0];
+    const hubId = input.hubId;
+    const installationId = input.installationId;
     const hash = digest(authorization.slice(7));
-    if (
-      !row?.broker_secret_hash ||
-      row.broker_secret_hash.length !== hash.length ||
-      !timingSafeEqual(Buffer.from(row.broker_secret_hash), Buffer.from(hash))
-    )
-      throw new CloudError('Необходима индивидуальная авторизация хаба', 401);
-    await this.db.query(
-      'UPDATE cloud_hubs SET revoked_at=coalesce(revoked_at,now()),snapshot=NULL WHERE id=$1',
-      [input.hubId],
-    );
-    this.disconnectHub(input.hubId);
-    await this.provisioner.revoke(input.hubId);
-    await this.homes.audit(row.home_id, null, 'hub.disconnect', input.hubId, 'applied');
+    await this.db.transaction(async (sql) => {
+      const row = await this.hubsStore.hubForDisconnect(sql, hubId, installationId);
+      if (
+        !row?.broker_secret_hash ||
+        row.broker_secret_hash.length !== hash.length ||
+        !timingSafeEqual(Buffer.from(row.broker_secret_hash), Buffer.from(hash))
+      )
+        throw new CloudError('Необходима индивидуальная авторизация хаба', 401);
+      if (await this.hubsStore.retire(sql, hubId))
+        await this.homes.audit(row.home_id, null, 'hub.disconnect', hubId, 'applied', null, sql);
+    });
+    this.disconnectHub(hubId);
+    await this.cleanBroker(hubId).catch(() => {});
   }
-  async active(homeId: string): Promise<string | null> {
-    return (
-      (
-        await this.db.query(
-          'SELECT id FROM cloud_hubs WHERE home_id=$1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1',
-          [homeId],
-        )
-      ).rows[0]?.id || null
-    );
+  active(homeId: string): Promise<string | null> {
+    return this.hubsStore.active(homeId);
   }
   async hubs(homeId: string): Promise<HubView[]> {
-    return (
-      await this.db.query(
-        'SELECT id,home_id,name,revoked_at,last_seen_at FROM cloud_hubs WHERE home_id=$1 ORDER BY created_at DESC',
-        [homeId],
-      )
-    ).rows.map((row) => {
+    return (await this.hubsStore.hubs(homeId)).map((row) => {
       const live = this.live(row.id);
       return {
         id: row.id,
@@ -193,33 +141,46 @@ export class CloudPairing {
     });
   }
   async revoke(actor: string, homeId: string, hubId: string): Promise<void> {
-    await this.homes.membership(actor, homeId, true);
     if (!uuid(hubId)) throw new CloudError('Хаб не найден', 404);
-    const result = await this.db.query(
-      'UPDATE cloud_hubs SET revoked_at=coalesce(revoked_at,now()),snapshot=NULL WHERE id=$1 AND home_id=$2 RETURNING id',
-      [hubId, homeId],
-    );
-    if (!result.rowCount) throw new CloudError('Хаб не найден', 404);
+    await this.db.transaction(async (sql) => {
+      await this.hubsStore.lockHome(sql, homeId);
+      await this.homes.membership(actor, homeId, true, sql);
+      if (!(await this.hubsStore.homeHubExists(sql, hubId, homeId)))
+        throw new CloudError('Хаб не найден', 404);
+      if (await this.hubsStore.retire(sql, hubId))
+        await this.homes.audit(homeId, actor, 'hub.revoke', hubId, 'applied', null, sql);
+    });
     this.disconnectHub(hubId);
-    await this.provisioner.revoke(hubId);
-    await this.homes.audit(homeId, actor, 'hub.revoke', hubId, 'applied');
+    // PostgreSQL has already revoked access. Retry broker cleanup if its reply is lost.
+    await this.cleanBroker(hubId).catch(() => {});
   }
-  async saveSnapshot(id: string, snapshot: unknown): Promise<void> {
-    // Only public snapshots belong in PostgreSQL; private RPC replies never call this method.
-    if (Buffer.byteLength(JSON.stringify(snapshot)) > 2 * 1024 * 1024) return;
-    await this.db.query(
-      'UPDATE cloud_hubs SET snapshot=$2,snapshot_at=now(),last_seen_at=now() WHERE id=$1 AND revoked_at IS NULL',
-      [id, JSON.stringify(snapshot)],
-    );
+  cached(homeId: string) {
+    return this.hubsStore.cached(homeId);
   }
-  async cached(homeId: string): Promise<unknown | null> {
-    return (
-      (
-        await this.db.query(
-          'SELECT snapshot FROM cloud_hubs WHERE home_id=$1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1',
-          [homeId],
-        )
-      ).rows[0]?.snapshot || null
-    );
+
+  reconcilePending({ recoverProvisioning = false } = {}): Promise<void> {
+    this.reconciliation ??= this.reconcile(recoverProvisioning).finally(() => {
+      this.reconciliation = null;
+    });
+    return this.reconciliation;
+  }
+
+  private async reconcile(recoverProvisioning: boolean): Promise<void> {
+    await this.hubsStore.retireAbandonedReservations([...this.provisioning], recoverProvisioning);
+    const candidates = await this.hubsStore.cleanupCandidates();
+    await Promise.allSettled(candidates.map((id) => this.cleanBroker(id)));
+  }
+
+  private cleanBroker(id: string): Promise<void> {
+    if (this.provisioning.has(id)) return Promise.resolve();
+    const existing = this.cleaning.get(id);
+    if (existing) return existing;
+    const cleanup = (async () => {
+      if (!(await this.hubsStore.beginCleanup(id))) return;
+      await this.provisioner.revoke(id);
+      await this.hubsStore.finishCleanup(id);
+    })().finally(() => this.cleaning.delete(id));
+    this.cleaning.set(id, cleanup);
+    return cleanup;
   }
 }

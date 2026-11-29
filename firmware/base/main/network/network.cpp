@@ -15,6 +15,7 @@
 #include "network/socket_mqtt.h"
 #include "controllers/security_sync.h"
 #include "controllers/irrigation_water.h"
+#include "controllers/thermostat_temperature.h"
 #include "network/mqtt_telemetry.h"
 #include "network/management_mqtt.h"
 #include "network/management_routes.h"
@@ -65,6 +66,9 @@ constexpr uint32_t kSocketSubscribeFailed = 16U;
 constexpr uint32_t kSocketSubscribed = 32U;
 constexpr uint32_t kMqttRetry = 64U;
 constexpr int64_t kHeartbeatUs = 10'000'000;
+constexpr int64_t kButtonCatalogueIntervalMs = 3'000;
+constexpr int64_t kButtonCatalogueReplyMs = 2'000;
+constexpr std::size_t kButtonCatalogueMaxBytes = 32 * 1024;
 
 SemaphoreHandle_t state_mutex = nullptr;
 TaskHandle_t manager_task = nullptr;
@@ -103,6 +107,12 @@ std::string irrigation_ack_topic;
 std::string irrigation_water_request_topic;
 std::string irrigation_water_reply_topic;
 std::string irrigation_water_source_topic;
+std::string thermostat_temperature_request_topic;
+std::string thermostat_temperature_reply_topic;
+std::string thermostat_temperature_source_topic;
+std::string button_press_topic;
+std::string button_catalogue_request_topic;
+std::string button_catalogue_topic;
 std::string management_request_topic;
 std::string management_reply_topic;
 std::string boot_id;
@@ -113,11 +123,16 @@ std::mutex management_queue_mutex;
 std::atomic<std::uint64_t> management_generation{1};
 ManagementProtocol management_protocol;
 ManagementFragments management_fragments;
+std::mutex button_catalogue_mutex;
+ManagementFragments button_catalogue_fragments;
+std::uint32_t button_catalogue_sequence = 0;
+int64_t button_catalogue_requested_at = 0;
+std::atomic<std::uint32_t> button_connection_generation{0};
 std::uint64_t management_fragment_generation = 0;
 TaskHandle_t management_task = nullptr;
 TaskHandle_t management_restart_task = nullptr;
 TaskHandle_t security_event_task = nullptr;
-TaskHandle_t irrigation_water_task = nullptr;
+TaskHandle_t remote_sources_task = nullptr;
 std::atomic<bool> management_restart_pending{false};
 
 /** @brief One owned request from exactly one MQTT connection generation. */
@@ -133,6 +148,8 @@ struct Status {
     bool eth_link = false;
     bool mqtt_connected = false;
     bool irrigation_water_subscribed = false;
+    bool thermostat_temperature_subscribed = false;
+    bool button_catalogue_subscribed = false;
     bool socket_commands_ready = false;
     bool socket_subscription_failed = false;
     std::string wifi_error;
@@ -697,6 +714,37 @@ void receive_management_fragment(esp_mqtt_event_handle_t event, bool first)
         xTaskNotifyGive(management_task);
 }
 
+void button_mqtt_connection(bool connected)
+{
+    std::lock_guard<std::mutex> lock(button_catalogue_mutex);
+    ++button_connection_generation;
+    button_catalogue_requested_at = 0;
+    button_catalogue_fragments.reset();
+    controller_buttons_mqtt_connection(connected);
+}
+
+void receive_button_catalogue(esp_mqtt_event_handle_t event)
+{
+    std::lock_guard<std::mutex> lock(button_catalogue_mutex);
+    const auto now = esp_timer_get_time() / 1000;
+    if (button_catalogue_requested_at == 0
+        || now - button_catalogue_requested_at > kButtonCatalogueReplyMs || event->data == nullptr
+        || event->data_len <= 0 || event->total_data_len <= 0
+        || static_cast<std::size_t>(event->total_data_len) > kButtonCatalogueMaxBytes
+        || event->current_data_offset < 0) {
+        button_catalogue_fragments.reset();
+        return;
+    }
+    std::string payload;
+    if (button_catalogue_fragments.append(std::string_view(event->data, event->data_len),
+                                          event->current_data_offset,
+                                          event->total_data_len,
+                                          event->retain,
+                                          now,
+                                          payload))
+        controller_buttons_receive_catalogue(payload, false, boot_id, button_catalogue_sequence);
+}
+
 /**
  * @brief Observe MQTT lifecycle and route private payloads to their dedicated bounded worker.
  * @param[in] id MQTT event identifier.
@@ -711,10 +759,14 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         cancel_management();
         security_sync_connection(true, boot_id);
         irrigation_water_connection(true);
+        thermostat_temperature_connection(true);
+        button_mqtt_connection(true);
         {
             StateLock lock;
             status.mqtt_connected = true;
             status.irrigation_water_subscribed = false;
+            status.thermostat_temperature_subscribed = false;
+            status.button_catalogue_subscribed = false;
             status.socket_commands_ready = false;
             status.socket_subscription_failed = false;
             status.mqtt_error.clear();
@@ -723,11 +775,13 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
     } else if (id == MQTT_EVENT_SUBSCRIBED) {
         const bool failed = event->error_handle != nullptr
                             && event->error_handle->error_type == MQTT_ERROR_TYPE_SUBSCRIBE_FAILED;
-        // The SDK exposes one return code per filter. The single optional subscription
-        // is independent of the multi-filter command subscription and its readiness.
-        if (event->data_len == 1) {
+        // The SDK exposes each optional filter's SUBACK reason code in request order.
+        if (event->data_len == 3 && event->data != nullptr) {
             StateLock lock;
-            status.irrigation_water_subscribed = !failed;
+            status.irrigation_water_subscribed = static_cast<std::uint8_t>(event->data[0]) < 0x80;
+            status.thermostat_temperature_subscribed =
+                static_cast<std::uint8_t>(event->data[1]) < 0x80;
+            status.button_catalogue_subscribed = static_cast<std::uint8_t>(event->data[2]) < 0x80;
             return;
         }
         {
@@ -767,11 +821,35 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
                                          esp_timer_get_time());
             return;
         }
+        if (matches(thermostat_temperature_reply_topic)) {
+            if (event->current_data_offset == 0 && event->data != nullptr && event->data_len > 0
+                && event->data_len == event->total_data_len
+                && static_cast<std::size_t>(event->data_len) <= kThermostatTemperatureReplyMaxBytes)
+                thermostat_temperature_receive(std::string_view(event->data, event->data_len),
+                                               event->retain,
+                                               device_id(),
+                                               boot_id,
+                                               esp_timer_get_time());
+            return;
+        }
+        if (matches(button_catalogue_topic)) {
+            receive_button_catalogue(event);
+            return;
+        }
         if (matches(management_request_topic)) {
             receive_management_fragment(event, event->current_data_offset == 0);
             return;
         }
         if (event->current_data_offset > 0 && (event->topic == nullptr || event->topic_len == 0)) {
+            bool in_button_catalogue;
+            {
+                std::lock_guard<std::mutex> lock(button_catalogue_mutex);
+                in_button_catalogue = button_catalogue_fragments.active();
+            }
+            if (in_button_catalogue) {
+                receive_button_catalogue(event);
+                return;
+            }
             receive_management_fragment(event, false);
             return;
         }
@@ -820,20 +898,28 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         cancel_management();
         security_sync_connection(false, boot_id);
         irrigation_water_connection(false);
+        thermostat_temperature_connection(false);
+        button_mqtt_connection(false);
         notify_manager(kMqttRetry);
         StateLock lock;
         status.mqtt_connected = false;
         status.irrigation_water_subscribed = false;
+        status.thermostat_temperature_subscribed = false;
+        status.button_catalogue_subscribed = false;
         status.socket_commands_ready = false;
         status.socket_subscription_failed = false;
     } else if (id == MQTT_EVENT_ERROR) {
         cancel_management();
         security_sync_connection(false, boot_id);
         irrigation_water_connection(false);
+        thermostat_temperature_connection(false);
+        button_mqtt_connection(false);
         notify_manager(kMqttRetry);
         StateLock lock;
         status.mqtt_connected = false;
         status.irrigation_water_subscribed = false;
+        status.thermostat_temperature_subscribed = false;
+        status.button_catalogue_subscribed = false;
         status.socket_commands_ready = false;
         status.socket_subscription_failed = false;
         status.mqtt_error = "Local MQTT connection failed";
@@ -856,6 +942,8 @@ void apply_mqtt(const LinuxConfig& cfg)
     cancel_management();
     security_sync_connection(false, boot_id);
     irrigation_water_connection(false);
+    thermostat_temperature_connection(false);
+    button_mqtt_connection(false);
     std::lock_guard<std::mutex> lifecycle(mqtt_lifecycle_mutex);
     // Stop/destroy may wait for MQTT's worker: never call them from an MQTT/HTTP callback.
     auto client = mqtt_client.exchange(nullptr);
@@ -872,6 +960,8 @@ void apply_mqtt(const LinuxConfig& cfg)
         StateLock lock;
         status.mqtt_connected = false;
         status.irrigation_water_subscribed = false;
+        status.thermostat_temperature_subscribed = false;
+        status.button_catalogue_subscribed = false;
         status.socket_commands_ready = false;
         status.socket_subscription_failed = false;
         status.mqtt_error.clear();
@@ -945,6 +1035,7 @@ void publish_heartbeat()
     cJSON_AddNumberToObject(heartbeat.get(), "sequence", ++heartbeat_sequence);
     cJSON_AddNumberToObject(heartbeat.get(), "schemaVersion", 1);
     cJSON_AddNumberToObject(heartbeat.get(), "managementVersion", 1);
+    cJSON_AddNumberToObject(heartbeat.get(), "buttonCommandVersion", 1);
     cJSON_AddNumberToObject(heartbeat.get(), "managementSequence", management_protocol.sequence());
     cJSON_AddNumberToObject(heartbeat.get(), "uptimeSec", esp_timer_get_time() / 1'000'000);
     cJSON_AddNumberToObject(heartbeat.get(), "configRevision", config_get().revision);
@@ -1106,15 +1197,15 @@ void security_event_worker(void*)
     }
 }
 
-/** @brief Publish one private water packet on the current connection with no offline queue.
+/** @brief Publish one private remote-source packet on the current connection with no offline queue.
  * @param client Stable client handle protected by mqtt_lifecycle_mutex.
  * @param topic Topic owned by this PLC.
  * @param packet Borrowed JSON measurement or request.
  * @return True when the direct QoS-0 publish succeeds.
  */
-bool publish_water_packet(esp_mqtt_client_handle_t client,
-                          const std::string& topic,
-                          const cJSON* packet)
+bool publish_remote_source_packet(esp_mqtt_client_handle_t client,
+                                  const std::string& topic,
+                                  const cJSON* packet)
 {
     if (!packet)
         return false;
@@ -1126,37 +1217,107 @@ bool publish_water_packet(esp_mqtt_client_handle_t client,
     return result >= 0;
 }
 
-/** @brief Exchange fresh water observations and catalogue challenges once per second.
+void publish_button_press()
+{
+    const auto generation = button_connection_generation.load();
+    {
+        StateLock lock;
+        if (!status.mqtt_connected || !status.socket_commands_ready)
+            return;
+    }
+    Json event(controller_buttons_take_press(boot_id), cJSON_Delete);
+    if (!event)
+        return;
+    const auto pressed_at = static_cast<int64_t>(
+        cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(event.get(), "uptimeMs")));
+    std::lock_guard<std::mutex> lifecycle(mqtt_lifecycle_mutex);
+    const auto client = mqtt_client.load();
+    {
+        StateLock lock;
+        if (!client || !status.mqtt_connected || !status.socket_commands_ready)
+            return;
+    }
+    const auto age = esp_timer_get_time() / 1000 - pressed_at;
+    if (generation == button_connection_generation.load() && age >= 0 && age <= 1'000)
+        publish_remote_source_packet(client, button_press_topic, event.get());
+}
+
+void request_button_catalogue(esp_mqtt_client_handle_t client, int64_t now)
+{
+    Json request(cJSON_CreateObject(), cJSON_Delete);
+    if (!request || !cJSON_AddStringToObject(request.get(), "bootId", boot_id.c_str()))
+        return;
+    {
+        std::lock_guard<std::mutex> lock(button_catalogue_mutex);
+        if ((button_catalogue_requested_at != 0
+             && now - button_catalogue_requested_at < kButtonCatalogueIntervalMs)
+            || button_catalogue_sequence == UINT32_MAX
+            || !cJSON_AddNumberToObject(request.get(), "sequence", button_catalogue_sequence + 1))
+            return;
+        ++button_catalogue_sequence;
+        button_catalogue_requested_at = now;
+        button_catalogue_fragments.reset();
+    }
+    publish_remote_source_packet(client, button_catalogue_request_topic, request.get());
+}
+
+/** @brief Exchange fresh local observations and remote-source challenges once per second.
  * @note Direct MQTT sends are isolated from autonomous controller and security-event workers.
  */
-void irrigation_water_worker(void*)
+void remote_sources_worker(void*)
 {
     bool advertised_tanks = false;
+    bool advertised_temperatures = false;
+    int64_t next_refresh = 0;
     while (true) {
-        pause_ms(1000);
+        pause_ms(50);
+        publish_button_press();
+        const auto now = esp_timer_get_time() / 1000;
+        if (now < next_refresh)
+            continue;
+        next_refresh = now + 1000;
         std::lock_guard<std::mutex> lifecycle(mqtt_lifecycle_mutex);
         const auto client = mqtt_client.load();
-        bool catalogue_ready;
+        bool water_ready, temperature_ready, buttons_ready;
         {
             StateLock lock;
             if (!client || !status.mqtt_connected || !status.socket_commands_ready)
                 continue;
-            catalogue_ready = status.irrigation_water_subscribed;
+            water_ready = status.irrigation_water_subscribed;
+            temperature_ready = status.thermostat_temperature_subscribed;
+            buttons_ready = status.button_catalogue_subscribed;
         }
-        // Prepare each message immediately before sending. QoS0 publish does not replay a
-        // missed source observation or challenge when the broker next becomes available.
-        if (catalogue_ready) {
+        // QoS 0 sends are prepared immediately and never queued for the next connection.
+        if (water_ready) {
             Json request(irrigation_water_request(boot_id, esp_timer_get_time()), cJSON_Delete);
-            publish_water_packet(client, irrigation_water_request_topic, request.get());
+            publish_remote_source_packet(client, irrigation_water_request_topic, request.get());
         }
-        Json source(irrigation_water_source(boot_id), cJSON_Delete);
-        if (!source)
-            continue;
-        const bool has_tanks =
-            cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(source.get(), "items")) > 0;
-        if ((has_tanks || advertised_tanks)
-            && publish_water_packet(client, irrigation_water_source_topic, source.get()))
-            advertised_tanks = has_tanks;
+        if (temperature_ready) {
+            Json request(thermostat_temperature_request(boot_id, esp_timer_get_time()),
+                         cJSON_Delete);
+            publish_remote_source_packet(
+                client, thermostat_temperature_request_topic, request.get());
+        }
+        if (buttons_ready)
+            request_button_catalogue(client, now);
+        const auto report = [client](const std::string& topic, Json source, bool& advertised) {
+            if (!source)
+                return;
+            const bool has_items =
+                cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(source.get(), "items")) > 0;
+            if ((has_items || advertised)
+                && publish_remote_source_packet(client, topic, source.get()))
+                advertised = has_items;
+        };
+        report(irrigation_water_source_topic,
+               Json(irrigation_water_source(boot_id), cJSON_Delete),
+               advertised_tanks);
+        // A rejected optional subscription also indicates that old brokers do not grant
+        // this source topic. Avoid repeated sends to those brokers.
+        if (temperature_ready)
+            report(thermostat_temperature_source_topic,
+                   Json(thermostat_temperature_source(boot_id), cJSON_Delete),
+                   advertised_temperatures);
     }
 }
 
@@ -1282,9 +1443,11 @@ void network_manager(void*)
             esp_mqtt5_subscribe_property_config_t optional{};
             optional.retain_as_published_flag = true;
             optional.retain_handle = 2;
+            const esp_mqtt_topic_t sources[] = {{irrigation_water_reply_topic.c_str(), 0},
+                                                {thermostat_temperature_reply_topic.c_str(), 0},
+                                                {button_catalogue_topic.c_str(), 0}};
             if (client && esp_mqtt5_client_set_subscribe_property(client, &optional) == ESP_OK)
-                static_cast<void>(esp_mqtt_client_subscribe_single(
-                    client, irrigation_water_reply_topic.c_str(), 0));
+                static_cast<void>(esp_mqtt_client_subscribe_multiple(client, sources, 3));
         }
         if (mqtt_retry_at != 0 && now >= mqtt_retry_at) {
             bool connected;
@@ -1490,8 +1653,17 @@ esp_err_t network_init()
     irrigation_water_request_topic = "fcplcn/" + device_id() + "/irrigation-water/request";
     irrigation_water_reply_topic = "fcplcn/" + device_id() + "/irrigation-water/reply";
     irrigation_water_source_topic = "fcplcn/" + device_id() + "/irrigation-water/source";
+    thermostat_temperature_request_topic =
+        "fcplcn/" + device_id() + "/thermostat-temperature/request";
+    thermostat_temperature_reply_topic = "fcplcn/" + device_id() + "/thermostat-temperature/reply";
+    thermostat_temperature_source_topic =
+        "fcplcn/" + device_id() + "/thermostat-temperature/source";
     management_request_topic = "fcplcn/" + device_id() + "/management/request";
     management_reply_topic = "fcplcn/" + device_id() + "/management/reply";
+    const auto button_topic = "fcplcn/" + device_id() + "/controllers/buttons/";
+    button_press_topic = button_topic + "press";
+    button_catalogue_topic = button_topic + "catalogue";
+    button_catalogue_request_topic = button_catalogue_topic + "/request";
     char boot[24];
     std::snprintf(boot,
                   sizeof(boot),
@@ -1508,7 +1680,7 @@ esp_err_t network_init()
         != pdPASS)
         return ESP_ERR_NO_MEM;
     if (xTaskCreate(
-            irrigation_water_worker, "fcplcn_water_tx", 4096, nullptr, 3, &irrigation_water_task)
+            remote_sources_worker, "fcplcn_source_tx", 4096, nullptr, 3, &remote_sources_task)
         != pdPASS)
         return ESP_ERR_NO_MEM;
     if (xTaskCreate(network_manager, "fcplcn_network", 8192, nullptr, 5, &manager_task) != pdPASS) {

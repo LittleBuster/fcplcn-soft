@@ -10,11 +10,39 @@ import './cloud.css';
 const date = (value: string | null) =>
   value ? new Date(value).toLocaleString('ru-RU') : 'Ещё не подключался';
 
+const DEFAULT_HTTPS_PORT = '443';
+
+function parseAddress(input: string) {
+  const address = input.trim();
+  const scheme = /^[a-z][a-z\d+.-]*:\/\//i.exec(address)?.[0];
+  const authority = scheme ? address.slice(scheme.length) : address;
+  const bareIpv6 =
+    !scheme && !address.startsWith('[') && address.indexOf(':') !== address.lastIndexOf(':');
+  const target = new URL(scheme ? address : `https://${bareIpv6 ? `[${address}]` : address}`);
+  if (
+    !['https:', 'http:'].includes(target.protocol) ||
+    target.username ||
+    target.password ||
+    target.search ||
+    target.hash ||
+    target.pathname !== '/'
+  )
+    throw new Error('Укажите корневой адрес облака.');
+  // URL normalizes explicit standard ports away. Keep them if a full address was pasted.
+  const explicitPort = bareIpv6 ? undefined : /:(\d+)\/?$/.exec(authority)?.[1];
+  if (explicitPort && Number(explicitPort) === 0) throw new Error('Укажите порт от 1 до 65535.');
+  return { target, port: explicitPort ? String(Number(explicitPort)) : undefined };
+}
+
+const editableAddress = (url: URL) =>
+  url.protocol === 'http:' ? `http://${url.hostname}` : url.hostname;
+
 /** Показывает живой статус облака отдельно от редактируемых полей привязки. */
 export function CloudPanel() {
   // Живой статус соединения не заменяет несохранённые поля привязки.
   const [view, setView] = useState<HubCloudView | null>(null);
-  const [url, setUrl] = useState('');
+  const [address, setAddress] = useState('');
+  const [port, setPort] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -25,6 +53,14 @@ export function CloudPanel() {
   const loading = useRef(false);
   const dirty = useRef(false);
   const version = useRef(0);
+  const portValue =
+    port ?? (address.trim().toLowerCase().startsWith('http://') ? '80' : DEFAULT_HTTPS_PORT);
+
+  function setEndpoint(origin: string) {
+    const url = origin ? new URL(origin) : null;
+    setAddress(url ? editableAddress(url) : '');
+    setPort(url?.port || null);
+  }
 
   /** Обновляет статус без параллельных опросов и не затирает несохранённые URL и имя. */
   async function load(signal?: AbortSignal) {
@@ -36,7 +72,7 @@ export function CloudPanel() {
       if (!mounted.current || signal?.aborted || generation !== version.current) return;
       setView(next);
       if (!dirty.current) {
-        setUrl(next.config.url);
+        setEndpoint(next.config.url);
         setName(next.config.name);
       }
       setError('');
@@ -74,7 +110,7 @@ export function CloudPanel() {
       const next = await api<HubCloudView>(path, { method: 'POST', ...jsonBody(body) });
       if (!mounted.current) return;
       setView(next);
-      setUrl(next.config.url);
+      setEndpoint(next.config.url);
       setName(next.config.name);
       setCode('');
       dirty.current = false;
@@ -135,9 +171,21 @@ export function CloudPanel() {
           class="panel cloud-card"
           onSubmit={(event) => {
             event.preventDefault();
+            let url: string;
+            try {
+              const { target, port: explicitPort } = parseAddress(address);
+              const httpsPort = Number(explicitPort ?? portValue);
+              if (!Number.isInteger(httpsPort) || httpsPort < 1 || httpsPort > 65535)
+                throw new Error();
+              target.port = String(httpsPort);
+              url = target.origin;
+            } catch {
+              setError('Укажите IP-адрес или DNS-имя облака и корректный порт.');
+              return;
+            }
             void mutate(
               '/cloud/pair',
-              { url: url.trim(), code: code.trim(), name: name.trim() },
+              { url, code: code.trim(), name: name.trim() },
               'Хаб привязан. Ожидаем защищённое соединение с облаком.',
             );
           }}
@@ -147,20 +195,47 @@ export function CloudPanel() {
             Привязать хаб
           </h2>
           <p>Создайте дом в облачной панели, получите одноразовый код и введите его здесь.</p>
-          <label>
-            Адрес облака
-            <input
-              type="url"
-              placeholder="https://cloud.example.ru"
-              value={url}
-              onInput={(event) => {
-                dirty.current = true;
-                setUrl(event.currentTarget.value);
-              }}
-              required
-              disabled={busy}
-            />
-          </label>
+          <div class="cloud-endpoint">
+            <label>
+              Адрес облака
+              <input
+                placeholder="IP-адрес или DNS-имя"
+                value={address}
+                onInput={(event) => {
+                  dirty.current = true;
+                  setAddress(event.currentTarget.value);
+                }}
+                onBlur={(event) => {
+                  try {
+                    const { target, port: explicitPort } = parseAddress(event.currentTarget.value);
+                    if (explicitPort) {
+                      setAddress(editableAddress(target));
+                      setPort(explicitPort);
+                    }
+                  } catch {} // Leave incomplete addresses editable until submission.
+                }}
+                maxLength={512}
+                required
+                disabled={busy}
+              />
+            </label>
+            <label>
+              Порт HTTPS
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                inputMode="numeric"
+                value={portValue}
+                onInput={(event) => {
+                  dirty.current = true;
+                  setPort(event.currentTarget.value);
+                }}
+                required
+                disabled={busy}
+              />
+            </label>
+          </div>
           <label>
             Название хаба
             <input
@@ -186,7 +261,7 @@ export function CloudPanel() {
               disabled={busy}
             />
           </label>
-          <button class="button" disabled={busy || !url.trim() || !code.trim()}>
+          <button class="button" disabled={busy || !address.trim() || !code.trim()}>
             <Icon name={busy ? 'refresh' : 'cloud'} />
             {busy ? 'Подключаем…' : 'Привязать к облаку'}
           </button>

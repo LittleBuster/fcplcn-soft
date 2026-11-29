@@ -22,7 +22,7 @@ interface Model {
 }
 const require = createRequire(import.meta.url);
 const { createFirmwareMock, inspectImage } = require(
-  fileURLToPath(new URL('../firmware/base/tests/browser/firmware_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../firmware/base/simulator/firmware_mock.cjs', import.meta.url)),
 ) as { createFirmwareMock(options?: Data): Model; inspectImage(bytes: Buffer): Data };
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 

@@ -769,7 +769,7 @@ void hardware_io_init()
             state.ready = state.error == ESP_OK;
         }
         if (board.rs485.has_value()) {
-            // Safe electrical idle only; no UART/fieldbus protocol is started.
+            // Keep the port in electrical idle until the RTU client configures it.
             const auto& rs485 = *board.rs485;
             esp_err_t error = configure_gpio(rs485.directionGpio, GPIO_MODE_OUTPUT, false);
             if (error == ESP_OK)

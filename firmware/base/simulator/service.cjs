@@ -1,0 +1,849 @@
+/** @file Serve the PLC web UI against an isolated simulated device. */
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { createHardwareMock } = require('./hardware_mock.cjs');
+const { fixedUtcOffsetMinutes } = require('./irrigation_mock.cjs');
+const { createControllersMock } = require('./controllers_mock.cjs');
+const { createStaticAssets } = require('./static_assets.cjs');
+const { createFirmwareMock } = require('./firmware_mock.cjs');
+const {
+  verifier,
+  verifyPassword,
+  validateBackup,
+  backupControllers,
+  text: validText,
+} = require('./backup_mock.cjs');
+const {
+  canonicalBoardId,
+  legacyBoardId,
+  normalizeBoardId,
+  framProfile,
+  eepromBoardId,
+  eepromBoardProfile,
+} = require('./board_profiles_mock.cjs');
+
+const repository = path.resolve(__dirname, '../../..');
+const assets = path.join(repository, 'firmware/base/web');
+const product = JSON.parse(fs.readFileSync(path.join(repository, 'config/product.json'), 'utf8'));
+const defaultProfiles = [
+  {
+    boardId: canonicalBoardId,
+    boardName: 'FCPLCN-161608-1v0',
+    legacyIds: [legacyBoardId],
+    mcu: 'ESP32-S3-WROOM-1U N16R8',
+    flashBytes: 16 * 1024 * 1024,
+    psramBytes: 8 * 1024 * 1024,
+    fram: { ...framProfile },
+    stateMemory: { type: 'fram', ...framProfile, pageSizeBytes: 0, writeCycleTimeoutMs: 0 },
+    capabilities: {
+      ethernet: true,
+      relays: 16,
+      inputs: 16,
+      i2cBuses: 2,
+      sensorPorts: 8,
+      rs485: true,
+      fram: true,
+      stateMemory: true,
+      eeprom: false,
+    },
+    driversImplemented: {
+      ethernet: true,
+      relays: true,
+      inputs: true,
+      leds: true,
+      sensorPorts: true,
+      rs485: true,
+      fram: true,
+      stateMemory: true,
+      eeprom: false,
+    },
+  },
+  eepromBoardProfile,
+];
+/**
+ * @brief Create one isolated simulated PLC and its HTTP server.
+ * @note Interactive mode only adds desktop controls; all network and GPIO actions remain virtual.
+ */
+function createMock({
+  interactive = false,
+  profiles = defaultProfiles,
+  boardId = canonicalBoardId,
+  statePath,
+  deviceId,
+  mac = 'AA:BB:CC:11:22:33',
+  managementToken,
+  initialBackup,
+  initialFirmware,
+  sessionNow = Date.now,
+} = {}) {
+  const registry = JSON.parse(JSON.stringify(profiles));
+  const account = verifier('admin', '');
+  const identity = deviceId || (interactive ? 'fcplcn-simulator' : 'fcplcn-test');
+  let session = '';
+  // Only the desktop simulator needs concurrent browser sessions. Keep the ordinary
+  // fixture's deterministic session unchanged; production auth remains C++-owned.
+  const simulatorSessions = new Map();
+  const sessionLifetimeMs = 8 * 60 * 60 * 1000;
+  const requestToken = (request) =>
+    String(request.headers.cookie || '')
+      .split(';')
+      .map((cookie) => cookie.trim())
+      .find((cookie) => cookie.startsWith('session='))
+      ?.slice('session='.length) || '';
+  function expireSimulatorSessions() {
+    const now = sessionNow();
+    for (const [token, entry] of simulatorSessions)
+      if (now >= entry.expiresAt) simulatorSessions.delete(token);
+    return now;
+  }
+  function revokeSessions() {
+    session = '';
+    simulatorSessions.clear();
+  }
+  function createSimulatorSession(previous) {
+    const now = expireSimulatorSessions();
+    // A browser re-login rotates its own token, leaving other browsers signed in.
+    simulatorSessions.delete(previous);
+    if (simulatorSessions.size >= 4) {
+      const oldest = [...simulatorSessions].sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+      simulatorSessions.delete(oldest[0]);
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    simulatorSessions.set(token, { expiresAt: now + sessionLifetimeMs, lastUsed: now });
+    return token;
+  }
+  function simulatorAuthenticated(token) {
+    const now = expireSimulatorSessions();
+    const entry = simulatorSessions.get(token);
+    if (!entry) return false;
+    entry.lastUsed = now;
+    return true;
+  }
+  let rebootCount = 0;
+  let rebootRequests = 0;
+  let configRequests = 0;
+  let rebootTimer;
+  let lastConfigPatch;
+  let lastConfigResponse;
+  let timeRequests = 0;
+  let backupRequests = 0;
+  let restoreRequests = 0;
+  let restorePending = false;
+  let bootTime = Date.now();
+  let clockOffset = 0;
+  let clockSource = 'ntp';
+  let chipTemperatureC = 43.5;
+  const firmware = createFirmwareMock({
+    product: product.name,
+    version: interactive ? '0.1.0-base-sim' : '0.1.0-base',
+    initial: initialFirmware,
+  });
+  const faults = {
+    sta: '',
+    ethernet: '',
+    linux: '',
+    registry: '',
+    config: '',
+    reboot: '',
+    restore: '',
+  };
+  const passwords = { 'wifi.ap': '', 'wifi.sta': '', linux: '' };
+  const config = {
+    revision: 1,
+    device: { name: 'FCPLCn' },
+    hardware: { boardId },
+    wifi: {
+      enabled: true,
+      ap: {
+        enabled: true,
+        ssid: 'FCPLCn-A1B2C3',
+        passwordSet: false,
+        channel: 1,
+        ip: '192.168.4.1',
+        netmask: '255.255.255.0',
+      },
+      sta: { enabled: false, ssid: '', passwordSet: false },
+    },
+    ethernet: {
+      enabled: true,
+      dhcp: true,
+      ip: '192.168.1.50',
+      netmask: '255.255.255.0',
+      gateway: '192.168.1.1',
+      dns: '192.168.1.1',
+    },
+    linux: { host: '', port: 1883, username: '', passwordSet: false },
+    time: { timezone: 'UTC-7', ntpEnabled: true, ntpServer: 'pool.ntp.org' },
+    user: { username: account.username },
+  };
+  let activeBoardId = config.hardware.boardId;
+
+  function merge(target, patch, secrets, prefix = '') {
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === 'baseRevision' && !prefix) continue;
+      if (key === 'password' && Object.hasOwn(secrets, prefix) && typeof value === 'string') {
+        target.passwordSet = value.length > 0;
+        secrets[prefix] = value;
+        continue;
+      }
+      if (
+        !Object.hasOwn(target, key) ||
+        key === 'passwordSet' ||
+        typeof value !== typeof target[key] ||
+        value === null ||
+        Array.isArray(value)
+      ) {
+        throw Object.assign(new Error('Неизвестное поле или неверный тип настройки'), {
+          status: 400,
+        });
+      }
+      if (typeof value === 'object')
+        merge(target[key], value, secrets, prefix ? `${prefix}.${key}` : key);
+      else target[key] = value;
+    }
+  }
+
+  const localOffsetMinutes = () => fixedUtcOffsetMinutes(config.time.timezone);
+  function localTime(unixTime) {
+    const minutes = localOffsetMinutes() || 0;
+    return (
+      new Date(unixTime * 1000 + minutes * 60000).toISOString().slice(0, 19).replace('T', ' ') +
+      (minutes ? ` UTC${minutes >= 0 ? '+' : '-'}${Math.abs(minutes) / 60}` : ' UTC')
+    );
+  }
+
+  const unixTime = () => (interactive ? Math.floor((Date.now() + clockOffset) / 1000) : 1794480000);
+  const hardware = createHardwareMock({
+    interactive,
+    unixTime,
+    localTime,
+    profile: () => registry.find((item) => item.boardId === activeBoardId),
+  });
+  const controllers = createControllersMock({
+    deviceId: identity,
+    hardware,
+    statePath,
+    irrigationClock: () => (unixTime() + localOffsetMinutes() * 60) * 1000,
+    boardId: activeBoardId,
+    hasRs485: () =>
+      registry.find((item) => item.boardId === activeBoardId)?.driversImplemented?.rs485 === true,
+    uptimeMs: () => Math.max(0, Date.now() - bootTime),
+    normalizeId: (id) => normalizeBoardId(id, registry),
+  });
+  const { sockets, lights, meteo, thermostats, security } = controllers.modules;
+  hardware.setStateStorageSource(() => controllers.exportSettings());
+
+  /** @brief Export saved settings and secrets; UI drafts never enter this document. */
+  function backupDocument() {
+    const settings = JSON.parse(JSON.stringify(config));
+    delete settings.revision;
+    delete settings.user;
+    for (const [target, key] of [
+      [settings.wifi.ap, 'wifi.ap'],
+      [settings.wifi.sta, 'wifi.sta'],
+      [settings.linux, 'linux'],
+    ]) {
+      delete target.passwordSet;
+      target.password = passwords[key];
+    }
+    const savedControllers = controllers.exportSettings();
+    return {
+      format: 'fcplcn-config',
+      version: savedControllers.buttons ? 12 : savedControllers.meteo.rs485 ? 11 : 10,
+      product: product.name,
+      boardId: config.hardware.boardId,
+      sourceDeviceId: identity,
+      config: settings,
+      user: { ...account },
+      controllers: savedControllers,
+    };
+  }
+
+  /** @brief Finish an already-staged restore and invalidate the simulated session on reboot. */
+  function applyBackup(document) {
+    const restored = JSON.parse(JSON.stringify(document.config));
+    for (const [target, key] of [
+      [restored.wifi.ap, 'wifi.ap'],
+      [restored.wifi.sta, 'wifi.sta'],
+      [restored.linux, 'linux'],
+    ]) {
+      passwords[key] = target.password;
+      target.passwordSet = Boolean(target.password);
+      delete target.password;
+    }
+    restored.revision = config.revision + 1;
+    restored.user = { username: document.user.username };
+    for (const key of Object.keys(config)) delete config[key];
+    Object.assign(config, restored);
+    Object.assign(account, document.user);
+    controllers.applyRestore();
+    activeBoardId = config.hardware.boardId;
+    bootTime = Date.now();
+    hardware.reboot();
+    controllers.reboot();
+    revokeSessions();
+    restorePending = false;
+    rebootTimer = undefined;
+  }
+
+  // The LAN hub demo reuses this model with a private loopback transport. Ordinary browser
+  // fixtures retain their normal login behavior and never enable this transport implicitly.
+  if (initialBackup) {
+    const issue = validateBackup(initialBackup, activeBoardId, controllers, registry);
+    if (issue) {
+      controllers.close();
+      throw new Error(issue.error);
+    }
+    applyBackup(JSON.parse(JSON.stringify(initialBackup)));
+  }
+
+  const staticAssets = createStaticAssets({
+    directory: assets,
+    productPath: path.join(repository, 'config/product.json'),
+    extras: interactive
+      ? {
+          'simulator-inputs.js': fs.readFileSync(
+            path.join(__dirname, 'simulator-inputs.js'),
+            'utf8',
+          ),
+        }
+      : {},
+    transform(file, source) {
+      let data = source;
+      if (interactive && file === 'index.html') {
+        data = data
+          .toString()
+          .replace(
+            '<div class="shell">',
+            `<div class="shell"><aside class="notice warning simulator-banner" role="note"><strong>Симулятор FCPLCn на компьютере.</strong> GPIO, реле, входы, I²C, RTC, сети, MQTT и перезапуск имитируются. Найденные I²C-адреса — демонстрационные. ${statePath ? 'Настройки и состояния контроллеров сохраняются между запусками; остальные настройки — до остановки симулятора.' : 'Настройки сохраняются до остановки симулятора.'} Оборудование и настройки Mac не изменяются.</aside>`,
+          );
+        data = data.replace(
+          '</body>',
+          '<section class="shell notice" aria-label="Охрана симулятора"><strong>Охрана — только демонстрация</strong><p id="simulator-security-status">После входа здесь доступны контакты iButton и датчики.</p><div id="simulator-security-keys" class="button-row"></div><div id="simulator-security-zones" class="button-row"></div></section><section id="simulator-input-tools" class="shell notice simulator-buttons" aria-label="Кнопки симулятора"><strong>Кнопки симулятора — только демонстрация</strong><p id="simulator-input-status">После входа здесь появятся виртуальные кнопки для назначенных цифровых входов.</p><div id="simulator-input-buttons" class="button-row"></div></section><section class="shell notice" aria-label="Температуры симулятора"><strong>Температура — только демонстрация</strong><p id="simulator-temperature-status">Сохраните метеоточку, чтобы менять виртуальную температуру и наблюдать автономную работу термостата.</p><div id="simulator-temperatures"></div></section><section class="shell notice" aria-label="Вода в баках симулятора"><strong>Баки — только демонстрация</strong><p id="simulator-tanks-status">Сохраните бак и назначьте входы, чтобы менять виртуальные уровни воды.</p><div id="simulator-tanks"></div></section><script src="/simulator-inputs.js" defer></script></body>',
+        );
+      }
+      if (interactive && file === 'style.css')
+        data = data.toString() + '\n.simulator-banner { margin-top: 20px; }\n';
+      return data;
+    },
+  });
+
+  const server = http.createServer(async (request, response) => {
+    const json = (data, status = 200) => {
+      response.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      response.end(JSON.stringify(data));
+    };
+    try {
+      const simulatorRequest = interactive && request.url.startsWith('/__simulator/');
+      if (!request.url.startsWith('/api/v1/') && !simulatorRequest) {
+        if (request.url === '/favicon.ico') {
+          response.writeHead(204);
+          response.end();
+          return;
+        }
+        staticAssets.serve(request, response);
+        return;
+      }
+      const chunks = [];
+      let bodyBytes = 0;
+      for await (const chunk of request) {
+        bodyBytes += chunk.length;
+        if (
+          bodyBytes >
+          (request.url === '/api/v1/config/restore'
+            ? 32768
+            : request.url === '/api/v1/firmware/chunk'
+              ? 24 * 1024
+              : 8192)
+        )
+          return json({ error: 'Слишком большой запрос' }, 413);
+        chunks.push(chunk);
+      }
+      let data;
+      try {
+        const body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+        data = body ? JSON.parse(body) : {};
+      } catch (_) {
+        return json({ error: 'Некорректный JSON' }, 400);
+      }
+      if (request.url === '/api/v1/discovery' && request.method === 'GET') {
+        const profile = registry.find(({ boardId }) => boardId === activeBoardId);
+        return json({
+          protocol: 1,
+          product: product.name,
+          deviceId: identity,
+          name: config.device.name,
+          boardId: activeBoardId,
+          boardName: profile?.boardName,
+          configured: Boolean(config.linux.host),
+        });
+      }
+      if (request.url === '/api/v1/login' && request.method === 'POST') {
+        if (data.username !== account.username || !verifyPassword(account, data.password)) {
+          return json({ error: 'Неверный логин или пароль' }, 401);
+        }
+        const token = interactive
+          ? createSimulatorSession(requestToken(request))
+          : (session = 'fcplcn-ui-test-session');
+        response.setHeader('Set-Cookie', `session=${token}; HttpOnly; SameSite=Strict; Path=/`);
+        return json({ ok: true, username: account.username });
+      }
+      const trustedManagement =
+        typeof managementToken === 'string' &&
+        managementToken.length >= 32 &&
+        request.headers['x-fcplcn-management-token'] === managementToken;
+      if (
+        !trustedManagement &&
+        !(interactive
+          ? simulatorAuthenticated(requestToken(request))
+          : session &&
+            String(request.headers.cookie || '')
+              .split(';')
+              .some((cookie) => cookie.trim() === `session=${session}`))
+      ) {
+        return json({ error: 'Требуется вход' }, 401);
+      }
+      if (restorePending && request.method === 'POST')
+        return json({ error: 'Восстановление принято, ожидается перезагрузка' }, 503);
+      if (request.url === '/api/v1/firmware' || request.url.startsWith('/api/v1/firmware/')) {
+        if (request.method === 'POST' && rebootTimer)
+          return json({ error: 'Перезагрузка уже запланирована' }, 409);
+        const result = firmware.route(request.method, request.url.slice('/api/v1'.length), data);
+        if (result.status === 200 && request.url === '/api/v1/firmware/finish') {
+          rebootCount++;
+          rebootTimer = setTimeout(() => {
+            bootTime = Date.now();
+            activeBoardId = config.hardware.boardId;
+            firmware.reboot();
+            hardware.reboot();
+            controllers.reboot();
+            revokeSessions();
+            rebootTimer = undefined;
+          }, 1000).unref();
+        }
+        return json(result.data, result.status);
+      }
+      if (
+        request.method === 'POST' &&
+        ['receiving', 'ready'].includes(firmware.snapshot().state) &&
+        request.url !== '/api/v1/logout'
+      )
+        return json({ error: 'Дождитесь завершения обновления прошивки' }, 409);
+      if (simulatorRequest && request.url === '/__simulator/security' && request.method === 'GET')
+        return json(controllers.securityDemo());
+      if (simulatorRequest && request.url === '/__simulator/ibutton' && request.method === 'POST') {
+        const result = await controllers.simulateIbutton(data);
+        return json(result.data, result.status);
+      }
+      if (
+        simulatorRequest &&
+        request.url === '/__simulator/security-zone' &&
+        request.method === 'POST'
+      ) {
+        const result = await controllers.simulateSecurityZone(data);
+        return json(result.data, result.status);
+      }
+      if (simulatorRequest && request.url === '/__simulator/tanks' && request.method === 'GET')
+        return json({ tanks: controllers.simulatedTanks() });
+      if (simulatorRequest && request.url === '/__simulator/tank' && request.method === 'POST') {
+        const result = controllers.simulateTankLevel(data);
+        return json(result.data, result.status);
+      }
+      if (simulatorRequest && request.url === '/__simulator/inputs' && request.method === 'GET')
+        return json({ inputs: controllers.simulatedInputs() });
+      if (simulatorRequest && request.url === '/__simulator/input' && request.method === 'POST') {
+        const result = controllers.simulateInput(data);
+        return json(result.data, result.status);
+      }
+      if (
+        simulatorRequest &&
+        request.url === '/__simulator/temperatures' &&
+        request.method === 'GET'
+      )
+        return json({ temperatures: controllers.simulatedTemperatures() });
+      if (
+        simulatorRequest &&
+        request.url === '/__simulator/temperature' &&
+        request.method === 'POST'
+      ) {
+        const result = controllers.simulateTemperature(data);
+        return json(result.data, result.status);
+      }
+      if (request.url === '/api/v1/config' && request.method === 'GET') return json(config);
+      if (request.url === '/api/v1/config/backup' && request.method === 'GET') {
+        backupRequests++;
+        return json(backupDocument());
+      }
+      if (request.url === '/api/v1/config/restore' && request.method === 'POST') {
+        restoreRequests++;
+        if (data.baseRevision !== config.revision)
+          return json({ error: 'Конфигурация изменена. Обновите настройки.' }, 409);
+        const error = validateBackup(data.document, activeBoardId, controllers, registry);
+        if (error) return json({ error: error.error }, error.status);
+        if (faults.restore || rebootTimer)
+          return json({ error: faults.restore || 'Перезагрузка уже запланирована' }, 503);
+        const document = JSON.parse(JSON.stringify(data.document));
+        document.boardId = activeBoardId;
+        document.config.hardware.boardId = activeBoardId;
+        restorePending = true;
+        try {
+          await controllers.stageRestore(backupControllers(document));
+        } catch (error) {
+          restorePending = false;
+          return json({ error: error.message }, 503);
+        }
+        rebootCount++;
+        rebootTimer = setTimeout(() => applyBackup(document), 1000).unref();
+        return json({ ok: true, rebootRequired: true });
+      }
+      if (request.url === '/api/v1/controllers' && request.method === 'GET') {
+        const result = controllers.get();
+        return json(result.data, result.status);
+      }
+      const controllerRoute =
+        /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons)(\/(?:state|scan|enabled|armed))?$/.exec(
+          request.url,
+        );
+      if (controllerRoute) {
+        if (controllerRoute[2] === '/armed') {
+          if (controllerRoute[1] !== 'security' || request.method !== 'POST')
+            return json({ error: 'Not found' }, 404);
+          const result = await security.armed(data);
+          return json(result.data, result.status);
+        }
+        const module = controllers.modules[controllerRoute[1]];
+        if (controllerRoute[2] === '/enabled') {
+          if (
+            !['thermostats', 'tanks', 'irrigation'].includes(controllerRoute[1]) ||
+            request.method !== 'POST'
+          )
+            return json({ error: 'Not found' }, 404);
+          const result = await module.enabled(data);
+          return json(result.data, result.status);
+        }
+        if (controllerRoute[2] === '/scan') {
+          if (!['meteo', 'security'].includes(controllerRoute[1]) || request.method !== 'POST')
+            return json({ error: 'Not found' }, 404);
+          const result = await module.scan(data);
+          return json(result.data, result.status);
+        }
+        if (
+          ['meteo', 'thermostats', 'tanks', 'irrigation', 'buttons'].includes(controllerRoute[1]) &&
+          controllerRoute[2]
+        )
+          return json({ error: 'Not found' }, 404);
+        const result =
+          controllerRoute[2] && request.method === 'POST'
+            ? await module.state(data)
+            : request.method === 'POST'
+              ? await module.save(data)
+              : module.get();
+        return json(result.data, result.status);
+      }
+      if (request.url === '/api/v1/hardware' && request.method === 'GET') {
+        const result = await hardware.get();
+        return json(result.data, result.status);
+      }
+      if (request.url === '/api/v1/hardware/relay' && request.method === 'POST') {
+        const result = await controllers.relay(data);
+        return json(result.data, result.status);
+      }
+      if (request.url === '/api/v1/hardware/scan' && request.method === 'POST')
+        return json(hardware.scan());
+      if (request.url === '/api/v1/board-profiles' && request.method === 'GET') {
+        return faults.registry ? json({ error: faults.registry }, 503) : json(registry);
+      }
+      if (request.url === '/api/v1/status' && request.method === 'GET') {
+        const unixTime = interactive ? Math.floor((Date.now() + clockOffset) / 1000) : 1794480000;
+        const staConnected =
+          interactive &&
+          config.wifi.enabled &&
+          config.wifi.sta.enabled &&
+          Boolean(config.wifi.sta.ssid) &&
+          !faults.sta;
+        const ethernetUp = config.ethernet.enabled && !faults.ethernet;
+        return json({
+          product,
+          firmwareVersion: firmware.snapshot().version,
+          uptimeSec: interactive ? Math.floor((Date.now() - bootTime) / 1000) : 150,
+          device: { name: config.device.name, id: identity, mac },
+          hardware: {
+            ...registry.find((profile) => profile.boardId === activeBoardId),
+            boardId: activeBoardId,
+            configuredBoardId: config.hardware.boardId,
+            rebootRequired: config.hardware.boardId !== activeBoardId,
+          },
+          system: {
+            chipTemperatureC:
+              interactive && Number.isFinite(chipTemperatureC)
+                ? Number(
+                    (chipTemperatureC + Math.sin((Date.now() - bootTime) / 45000) * 1.2).toFixed(1),
+                  )
+                : chipTemperatureC,
+          },
+          stateStorage: hardware.stateStorageSnapshot(),
+          wifi: {
+            enabled: config.wifi.enabled,
+            ap: {
+              enabled: config.wifi.enabled && config.wifi.ap.enabled,
+              ssid: config.wifi.ap.ssid,
+              ip: config.wifi.ap.ip,
+              clients: 1,
+            },
+            sta: {
+              enabled: config.wifi.enabled && config.wifi.sta.enabled,
+              connected: staConnected,
+              ssid: config.wifi.sta.ssid,
+              ip: staConnected ? '192.168.1.51' : '',
+              rssi: staConnected ? -48 : null,
+              error: faults.sta,
+            },
+          },
+          ethernet: {
+            ...config.ethernet,
+            linkUp: ethernetUp,
+            mac: 'AA:BB:CC:11:22:34',
+            error: faults.ethernet,
+          },
+          time: {
+            unixTime,
+            localTime: interactive ? localTime(unixTime) : '12.11.2026 12:00:00',
+            valid: true,
+            source: interactive ? clockSource : 'manual',
+            externalRtcPresent: true,
+            externalRtcValid: hardware.snapshot().rtc.valid,
+            externalRtcModel: 'DS3231MZ+',
+          },
+          linux: {
+            ...config.linux,
+            connected:
+              interactive &&
+              Boolean(config.linux.host) &&
+              (ethernetUp || staConnected) &&
+              !faults.linux,
+            error: faults.linux,
+          },
+        });
+      }
+      if (request.url === '/api/v1/config' && request.method === 'POST') {
+        configRequests++;
+        if (
+          !data ||
+          typeof data !== 'object' ||
+          Array.isArray(data) ||
+          Object.keys(data).some(
+            (key) =>
+              !['baseRevision', 'device', 'hardware', 'wifi', 'ethernet', 'linux', 'time'].includes(
+                key,
+              ),
+          )
+        ) {
+          return json({ error: 'Неизвестное поле настройки' }, 400);
+        }
+        if (data.baseRevision !== config.revision)
+          return json({ error: 'Конфигурация изменена. Обновите настройки.' }, 409);
+        if (
+          'hardware' in data &&
+          (!data.hardware ||
+            typeof data.hardware !== 'object' ||
+            Array.isArray(data.hardware) ||
+            ('boardId' in data.hardware && typeof data.hardware.boardId !== 'string'))
+        ) {
+          return json({ error: 'Некорректный аппаратный профиль.' }, 400);
+        }
+        if (
+          'device' in data &&
+          (!data.device ||
+            Object.keys(data.device).some((key) => key !== 'name') ||
+            !validText(data.device.name, 64, true))
+        ) {
+          return json({ error: 'Некорректное имя устройства' }, 400);
+        }
+        const proposed = JSON.parse(JSON.stringify(config));
+        const nextPasswords = { ...passwords };
+        const patch = JSON.parse(JSON.stringify(data));
+        if (patch.hardware?.boardId)
+          patch.hardware.boardId =
+            normalizeBoardId(patch.hardware.boardId, registry) || patch.hardware.boardId;
+        merge(proposed, patch, nextPasswords);
+        if (!registry.some((profile) => profile.boardId === proposed.hardware.boardId))
+          return json({ error: 'Неизвестный аппаратный профиль.' }, 400);
+        if (
+          !proposed.ethernet.enabled &&
+          !(proposed.wifi.enabled && (proposed.wifi.ap.enabled || proposed.wifi.sta.enabled))
+        ) {
+          return json({ error: 'Оставьте включённым хотя бы один сетевой интерфейс.' }, 400);
+        }
+        if (faults.config) return json({ error: faults.config }, 500);
+        const changed =
+          JSON.stringify(proposed) !== JSON.stringify(config) ||
+          JSON.stringify(nextPasswords) !== JSON.stringify(passwords);
+        const hardwareChanged = proposed.hardware.boardId !== config.hardware.boardId;
+        lastConfigPatch = data;
+        if (changed) {
+          merge(config, patch, passwords);
+          config.revision++;
+        }
+        lastConfigResponse = {
+          ok: true,
+          revision: config.revision,
+          networkRestart:
+            changed && !hardwareChanged && Boolean(data.wifi || data.ethernet || data.linux),
+          rebootRequired: config.hardware.boardId !== activeBoardId,
+        };
+        return json(lastConfigResponse);
+      }
+      if (request.url === '/api/v1/user' && request.method === 'POST') {
+        if (!verifyPassword(account, data.currentPassword))
+          return json({ error: 'Неверный текущий пароль' }, 403);
+        if (
+          !validText(data.username, 64, true) ||
+          ('newPassword' in data &&
+            (typeof data.newPassword !== 'string' ||
+              Buffer.byteLength(data.newPassword) > 128 ||
+              data.newPassword.includes('\0') ||
+              Buffer.from(data.newPassword).toString() !== data.newPassword))
+        ) {
+          return json({ error: 'Некорректный логин или пароль' }, 400);
+        }
+        account.username = data.username;
+        config.user.username = data.username;
+        if ('newPassword' in data)
+          Object.assign(account, verifier(data.username, data.newPassword));
+        revokeSessions();
+        return json({ ok: true, reauthenticate: true });
+      }
+      if (request.url === '/api/v1/time' && request.method === 'POST') {
+        if (interactive) {
+          if (
+            !Number.isInteger(data.unixTime) ||
+            data.unixTime < 1704067200 ||
+            data.unixTime > 4102444799
+          )
+            return json({ error: 'Некорректное время' }, 400);
+          if (data.timezone !== config.time.timezone)
+            return json({ error: 'Часовой пояс изменился. Обновите настройки.' }, 409);
+          clockOffset = data.unixTime * 1000 - Date.now();
+          clockSource = 'manual';
+        }
+        assert.equal(data.timezone, config.time.timezone);
+        assert.equal(Number.isInteger(data.unixTime), true);
+        timeRequests++;
+        return json({ ok: true, revision: config.revision });
+      }
+      if (request.url === '/api/v1/reboot' && request.method === 'POST') {
+        rebootRequests++;
+        if (faults.reboot) return json({ error: faults.reboot }, 500);
+        rebootCount++;
+        if (!interactive) {
+          hardware.reboot();
+          controllers.reboot();
+        }
+        if (interactive && !rebootTimer)
+          rebootTimer = setTimeout(() => {
+            bootTime = Date.now();
+            activeBoardId = config.hardware.boardId;
+            hardware.reboot();
+            controllers.reboot();
+            firmware.reboot();
+            revokeSessions();
+            rebootTimer = undefined;
+          }, 1000).unref();
+        return json({ ok: true });
+      }
+      if (request.url === '/api/v1/logout' && request.method === 'POST') {
+        if (interactive) {
+          simulatorSessions.delete(requestToken(request));
+          response.setHeader(
+            'Set-Cookie',
+            'session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+          );
+        } else session = '';
+        return json({ ok: true });
+      }
+      return json({ error: 'Not found' }, 404);
+    } catch (error) {
+      json({ error: error.message }, error.status || 500);
+    }
+  });
+  server.once('close', () => {
+    if (rebootTimer) clearTimeout(rebootTimer);
+    controllers.close();
+  });
+  return {
+    server,
+    config,
+    firmware,
+    setFaults(value) {
+      Object.assign(faults, value);
+    },
+    setChipTemperature(value) {
+      chipTemperatureC = value;
+    },
+    hardware,
+    controllers,
+    sockets,
+    lights,
+    meteo,
+    thermostats,
+    security,
+    setHardwareFaults(value) {
+      hardware.setFaults(value);
+    },
+    setHardwareInputs(value) {
+      hardware.setInputs(value);
+    },
+    setSocketsFaults(value) {
+      sockets.setFaults(value);
+    },
+    setLightsFaults(value) {
+      lights.setFaults(value);
+    },
+    setMeteoFault(portId, error) {
+      controllers.setMeteoFault(portId, error);
+    },
+    setMeteoTemperature(id, temperatureC, options) {
+      controllers.setMeteoTemperature(id, temperatureC, options);
+    },
+    get activeBoardId() {
+      return activeBoardId;
+    },
+    get lastConfigPatch() {
+      return lastConfigPatch;
+    },
+    get lastConfigResponse() {
+      return lastConfigResponse;
+    },
+    get configRequests() {
+      return configRequests;
+    },
+    get rebootRequests() {
+      return rebootRequests;
+    },
+    get rebootCount() {
+      return rebootCount;
+    },
+    get timeRequests() {
+      return timeRequests;
+    },
+    get backupRequests() {
+      return backupRequests;
+    },
+    get restoreRequests() {
+      return restoreRequests;
+    },
+    get restorePending() {
+      return restorePending;
+    },
+  };
+}
+
+module.exports = { createMock, defaultProfiles };

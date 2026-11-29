@@ -20,9 +20,8 @@ async function checkControllerNotices({ browser, createMock, artifacts }) {
   await page.clock.install();
   await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${mock.server.address().port}`;
-  const notices = page.locator(
-    ':is(#sockets-notice, #lights-notice, #meteo-notice, #thermostats-notice):visible',
-  );
+  const toast = page.locator('#action-toast');
+  const toastText = toast.locator('#action-toast-text');
   async function login() {
     await page.locator('#login-form button').click();
     await page.locator('#app-view').waitFor({ state: 'visible' });
@@ -37,9 +36,9 @@ async function checkControllerNotices({ browser, createMock, artifacts }) {
     );
     await page.locator(`#${id}-tile-enabled`).click();
     assert.equal((await response).status(), status);
-    await page.locator(`#${id}-notice`).waitFor({ state: 'visible' });
-    assert.equal(await notices.count(), 1, 'Only the latest controller action is visible');
-    return page.locator(`#${id}-notice`).textContent();
+    await toast.waitFor({ state: 'visible' });
+    assert.equal(await page.locator(`#${id}-notice`).isVisible(), false);
+    return toastText.textContent();
   }
   async function advance(milliseconds) {
     await page.clock.fastForward(milliseconds);
@@ -56,43 +55,56 @@ async function checkControllerNotices({ browser, createMock, artifacts }) {
     await login();
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
 
+    const anchor = page.locator('#tab-controllers');
+    const before = await anchor.boundingBox();
+    const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
     assert.match(await toggleModule('sockets'), /Розетки/);
+    assert.deepEqual(await anchor.boundingBox(), before, 'Showing feedback preserves layout');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), pageHeight);
+    const fixed = await toast.evaluate((element) => ({
+      bottom: innerHeight - element.getBoundingClientRect().bottom,
+      position: getComputedStyle(element).position,
+    }));
+    assert.deepEqual(fixed, { bottom: 16, position: 'fixed' });
     await page.clock.fastForward(2500);
     assert.match(await toggleModule('lights'), /Свет/);
-    assert.equal(await page.locator('#sockets-notice').isVisible(), false);
     await page.clock.fastForward(1600);
-    assert.equal(
-      await page.locator('#lights-notice').isVisible(),
-      true,
-      'An older notification timer cannot dismiss the newer acknowledgement',
-    );
+    assert.match(await toastText.textContent(), /Свет/);
     await page.clock.fastForward(2500);
-    assert.equal(await notices.count(), 0, 'Successful acknowledgements expire after four seconds');
+    assert.equal(
+      await toast.isVisible(),
+      false,
+      'Successful acknowledgements expire after four seconds',
+    );
 
     assert.match(await toggleModule('thermostats'), /Термостат/);
     await page.locator('#thermostats-open').click();
-    assert.equal(await notices.count(), 1);
+    assert.match(await toastText.textContent(), /Термостат/);
     await page.locator('#thermostats-back').click();
-    assert.equal(
-      await notices.count(),
-      1,
-      'Returning to the module list cannot reveal older banners',
-    );
+    assert.match(await toastText.textContent(), /Термостат/);
     await advance(4500);
-    assert.equal(await notices.count(), 0, 'Polling cannot resurrect an expired acknowledgement');
+    assert.equal(
+      await toast.isVisible(),
+      false,
+      'Polling cannot resurrect an expired acknowledgement',
+    );
 
     mock.setLightsFaults({ save: 'Test controller save failed' });
     assert.match(await toggleModule('lights', 503), /Test controller save failed/);
     await advance(5000);
+    assert.match(await toastText.textContent(), /Test controller save failed/);
+    await toast.getByRole('button', { name: 'Закрыть уведомление' }).click();
+    await page.locator('#thermostats-open').click();
+    await page.locator('#thermostats-back').click();
+    await advance(2000);
     assert.equal(
-      await notices.count(),
-      1,
-      'Action errors remain visible until a subsequent action',
+      await toast.isVisible(),
+      false,
+      'Navigation and polling cannot restore a dismissed error',
     );
-    assert.equal(await page.locator('#lights-notice').isVisible(), true);
+    assert.match(await toggleModule('lights', 503), /Test controller save failed/);
     mock.setLightsFaults({ save: '' });
     assert.match(await toggleModule('sockets'), /Розетки/);
-    assert.equal(await page.locator('#lights-notice').isVisible(), false);
     if (artifacts)
       await page.screenshot({
         path: path.join(artifacts, 'controller-notices.png'),
@@ -104,19 +116,23 @@ async function checkControllerNotices({ browser, createMock, artifacts }) {
     await page.locator('#logout').click();
     await page.locator('#login-view').waitFor({ state: 'visible' });
     await login();
-    assert.equal(await notices.count(), 0, 'A new session starts without previous action messages');
+    assert.equal(
+      await toast.isVisible(),
+      false,
+      'A new session starts without previous action messages',
+    );
     assert.match(await toggleModule('lights'), /Свет/);
     await page.clock.fastForward(1600);
     assert.equal(
-      await page.locator('#lights-notice').isVisible(),
+      await toast.isVisible(),
       true,
       'A timer from the prior session cannot clear a new acknowledgement',
     );
     await advance(2500);
-    assert.equal(await notices.count(), 0);
+    assert.equal(await toast.isVisible(), false);
     assert.deepEqual(errors, []);
     console.log(
-      'FCPLCn controller notice checks passed: one current banner across modules, four-second success expiry, replacement timer isolation, persistent errors, polling/navigation and logout/login isolation.',
+      'FCPLCn controller notice checks passed: fixed bottom placement, stable layout, expiry, replacement, dismissal, polling and session isolation.',
     );
   } finally {
     await context.close();

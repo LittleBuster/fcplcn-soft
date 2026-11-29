@@ -43,16 +43,30 @@ case "$password" in
 '*|*"$carriage_return"*) fail 'MQTT passwords cannot contain line breaks.' ;;
 esac
 
-mkdir -p "$auth_dir"
-chmod 750 "$auth_dir"
-chown 1883:1883 "$auth_dir"
-mkdir "$auth_dir/.setup-lock" || fail 'Another broker account setup is running; retry after it finishes.'
+if [ "${2:-}" != --locked ]; then
+    mkdir -p "$auth_dir"
+    if [ "$(stat -c '%u:%g' "$auth_dir")" != '1883:1883' ]; then
+        chown 1883:1883 "$auth_dir"
+    fi
+    chmod 2770 "$auth_dir"
+    lock_file="$auth_dir/.accounts.lock"
+    touch "$lock_file"
+    chown 1883:1883 "$lock_file"
+    chmod 660 "$lock_file"
+    # Keep flock alive for the duration of the update on Docker Desktop bind mounts.
+    flock -xn "$lock_file" /bin/sh "$0" "$operation" --locked || \
+        fail 'Could not update the MQTT account. Retry if another setup is running.'
+    exit 0
+fi
+if [ -f "$auth_dir/passwords" ] &&
+    grep -q "^# fcplcn-shared-account:$username:" "$auth_dir/passwords"; then
+    fail 'This username is reserved for the shared PLC account.'
+fi
 hash_file=""
 next_file=""
 acl_file=""
 cleanup() {
     rm -f "$hash_file" "$next_file" ${acl_file:+"$acl_file"}
-    rmdir "$auth_dir/.setup-lock" 2>/dev/null || :
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -80,13 +94,19 @@ pattern write fcplcn/%u/system/status
 pattern write fcplcn/%u/controllers/+/status
 pattern write fcplcn/%u/controllers/+/ack
 pattern write fcplcn/%u/controllers/security/event
+pattern write fcplcn/%u/controllers/buttons/press
+pattern write fcplcn/%u/controllers/buttons/catalogue/request
 pattern write fcplcn/%u/management/reply
 pattern write fcplcn/%u/irrigation-water/source
 pattern write fcplcn/%u/irrigation-water/request
+pattern write fcplcn/%u/thermostat-temperature/source
+pattern write fcplcn/%u/thermostat-temperature/request
 pattern read fcplcn/%u/controllers/+/set
 pattern read fcplcn/%u/controllers/security/hub
+pattern read fcplcn/%u/controllers/buttons/catalogue
 pattern read fcplcn/%u/management/request
 pattern read fcplcn/%u/irrigation-water/reply
+pattern read fcplcn/%u/thermostat-temperature/reply
 
 # The single local hub coordinates all PLCs.
 user $hub_user
@@ -95,16 +115,22 @@ topic read fcplcn/+/system/status
 topic read fcplcn/+/controllers/+/status
 topic read fcplcn/+/controllers/+/ack
 topic read fcplcn/+/controllers/security/event
+topic read fcplcn/+/controllers/buttons/press
+topic read fcplcn/+/controllers/buttons/catalogue/request
 topic read fcplcn/+/management/reply
 topic read fcplcn/+/irrigation-water/source
 topic read fcplcn/+/irrigation-water/request
+topic read fcplcn/+/thermostat-temperature/source
+topic read fcplcn/+/thermostat-temperature/request
 topic write fcplcn/+/controllers/+/set
 topic write fcplcn/+/controllers/security/hub
+topic write fcplcn/+/controllers/buttons/catalogue
 topic write fcplcn/+/management/request
 topic write fcplcn/+/irrigation-water/reply
+topic write fcplcn/+/thermostat-temperature/reply
 EOF
     chmod 640 "$acl_file"
     chown 1883:1883 "$acl_file"
     mv "$acl_file" "$auth_dir/acl"
 fi
-printf 'MQTT account ready: %s. Restart the broker if it is already running.\n' "$username"
+printf 'MQTT account ready: %s.\n' "$username"

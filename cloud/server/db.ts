@@ -1,6 +1,6 @@
 /** @file Parameterized PostgreSQL storage and transactional migrations for isolated homes. */
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 
 export interface SQL {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -43,11 +43,16 @@ export class CloudDatabase {
     }
   }
   async migrate(sql?: string): Promise<void> {
-    const source =
-      sql || (await readFile(new URL('./migrations/001_initial.sql', import.meta.url), 'utf8'));
+    const directory = new URL('./migrations/', import.meta.url);
+    const files = (await readdir(directory)).filter((name) => /^\d+_.+\.sql$/.test(name)).sort();
+    const sources = await Promise.all(
+      files.map((name, index) =>
+        index === 0 && sql ? sql : readFile(new URL(name, directory), 'utf8'),
+      ),
+    );
     await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(646321)');
-      await client.query(source);
+      for (const source of sources) await client.query(source);
     });
   }
   close(): Promise<void> {

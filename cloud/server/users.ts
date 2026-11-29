@@ -272,9 +272,10 @@ export class CloudHomes {
     target: string,
     status: string,
     detail: string | null = null,
+    sql: SQL = this.db,
   ): Promise<string> {
     const id = randomUUID();
-    await this.db.query(
+    await sql.query(
       'INSERT INTO cloud_audit(id,home_id,actor_id,operation,target,status,detail) VALUES($1,$2,$3,$4,$5,$6,$7)',
       [
         id,

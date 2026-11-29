@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { matchesEtag } = require('./static_assets.cjs');
+const { matchesEtag } = require('../../simulator/static_assets.cjs');
 
 /** @brief Exercise byte-level HTTP results without a fetch client's automatic decompression. */
 async function checkStaticAssets({ createMock }) {

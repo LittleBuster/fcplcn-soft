@@ -59,7 +59,7 @@ services:
     environment:
       FCPLCN_CLOUD_HOST: 0.0.0.0
       FCPLCN_CLOUD_PORT: '4100'
-      FCPLCN_CLOUD_PUBLIC_ORIGIN: ${FCPLCN_CLOUD_PUBLIC_ORIGIN:-https://${FCPLCN_DOMAIN}}
+      FCPLCN_CLOUD_PUBLIC_ORIGIN: &public_origin ${FCPLCN_CLOUD_PUBLIC_ORIGIN:-https://${FCPLCN_PUBLIC_HOST:-${FCPLCN_DOMAIN}}${FCPLCN_CLOUD_HTTPS_PORT:+:${FCPLCN_CLOUD_HTTPS_PORT}}}
       FCPLCN_CLOUD_DATA_DIR: /var/lib/fcplcn
       FCPLCN_CLOUD_DATABASE_URL_FILE: /run/fcplcn/cloud/database-url
       FCPLCN_CLOUD_MASTER_KEY_FILE: /run/fcplcn/cloud/master-key
@@ -68,7 +68,7 @@ services:
       FCPLCN_CLOUD_MQTT_USERNAME_FILE: /run/fcplcn/cloud/mqtt-username
       FCPLCN_CLOUD_MQTT_PASSWORD_FILE: /run/fcplcn/cloud/mqtt-password
       FCPLCN_CLOUD_MQTT_CA: /run/fcplcn/cloud/broker-ca.crt
-      FCPLCN_CLOUD_PUBLIC_MQTT_URL: mqtts://${FCPLCN_DOMAIN}:${FCPLCN_CLOUD_MQTT_PORT:-8883}
+      FCPLCN_CLOUD_PUBLIC_MQTT_URL: mqtts://${FCPLCN_PUBLIC_HOST:-${FCPLCN_DOMAIN}}:${FCPLCN_CLOUD_MQTT_PORT:-8883}
       FCPLCN_CLOUD_PUBLIC_MQTT_CA: /run/fcplcn/cloud/broker-ca.crt
       NODE_OPTIONS: --max-old-space-size=384
     volumes:
@@ -86,7 +86,7 @@ services:
         - node
         - -e
         # node:http preserves Host; fetch replaces it with the loopback address.
-        - require('node:http').get('http://127.0.0.1:4100/health',{headers:{Host:new URL(process.env.FCPLCN_CLOUD_PUBLIC_ORIGIN).host}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))
+        - require('node:http').get('http://127.0.0.1:4100/ready',{headers:{Host:new URL(process.env.FCPLCN_CLOUD_PUBLIC_ORIGIN).host}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))
       interval: 15s
       timeout: 5s
       retries: 10
@@ -102,6 +102,10 @@ services:
     restart: unless-stopped
     environment:
       FCPLCN_DOMAIN: ${FCPLCN_DOMAIN}
+      FCPLCN_PUBLIC_HOST: ${FCPLCN_PUBLIC_HOST:-${FCPLCN_DOMAIN}}
+      FCPLCN_CADDY_TLS_POLICY: ${FCPLCN_CADDY_TLS_POLICY:-dns_tls}
+      FCPLCN_CLOUD_PUBLIC_ORIGIN: *public_origin
+      FCPLCN_CLOUD_HTTPS_PORT: ${FCPLCN_CLOUD_HTTPS_PORT:-443}
     ports:
       - '${FCPLCN_CLOUD_HTTP_PORT:-80}:80'
       - '${FCPLCN_CLOUD_HTTPS_PORT:-443}:443'

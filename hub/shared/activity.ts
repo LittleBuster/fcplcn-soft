@@ -1,6 +1,4 @@
 /** @file Hub activity identities and controller connection intervals. */
-import type { CommandView } from './types.js';
-
 export interface ActivityActor {
   source: 'web' | 'cloud' | 'telegram' | 'schedule' | 'key' | 'system';
   name: string;
@@ -32,13 +30,4 @@ export interface ConnectionHistory {
 
 export interface ConnectionFleetHistory extends ConnectionHistory {
   devices: { id: string; name: string; online: boolean | null }[];
-}
-
-export interface EngineActivityHooks {
-  commands?: CommandView[];
-  outages?: DeviceOutage[];
-  context?(): ActivityContext | undefined;
-  commandStarted?(command: CommandView): Promise<void>;
-  commandFinished?(command: CommandView): Promise<void>;
-  outageChanged?(outage: DeviceOutage): void;
 }

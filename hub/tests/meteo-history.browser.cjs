@@ -26,15 +26,56 @@ async function checkMeteoHistory({ page, base }) {
     .getByRole('button', { name: 'График' });
   const dialog = page.getByRole('dialog', { name: 'Воздух в гостиной' });
   async function checkTrace(series, pointCount, missingHour) {
-    const markers = series.locator('circle');
-    await expect(markers).toHaveCount(pointCount - 1);
-    const coordinates = await markers.evaluateAll((points) =>
-      points.map((point) => `${point.getAttribute('cx')} ${point.getAttribute('cy')}`),
-    );
-    const segments = coordinates.map(
-      (point, index) => `${index === 0 || index === missingHour ? 'M' : 'L'}${point}`,
-    );
-    await expect(series.locator('.meteo-history-trace')).toHaveAttribute('d', segments.join(' '));
+    await expect(series.locator('circle')).toHaveCount(pointCount - 1);
+    await expect
+      .poll(() =>
+        series.evaluate((figure, gapIndex) => {
+          const segments = Array.from(figure.querySelectorAll('circle'), (point, index) => {
+            const command = index === 0 || index === gapIndex ? 'M' : 'L';
+            return `${command}${point.getAttribute('cx')} ${point.getAttribute('cy')}`;
+          });
+          return (
+            figure.querySelector('.meteo-history-trace')?.getAttribute('d') === segments.join(' ')
+          );
+        }, missingHour),
+      )
+      .toBe(true);
+  }
+  async function checkWideLayout(size) {
+    await page.setViewportSize(size);
+    await expect
+      .poll(
+        () =>
+          dialog.evaluate((element) => {
+            const bounds = element.getBoundingClientRect();
+            const plots = Array.from(element.querySelectorAll('[data-history-series] svg'));
+            return {
+              wide: bounds.width >= 900 && bounds.left >= 0 && bounds.right <= innerWidth,
+              fits:
+                element.scrollWidth <= element.clientWidth + 1 &&
+                element.scrollHeight <= element.clientHeight + 1 &&
+                bounds.top >= 0 &&
+                bounds.bottom <= innerHeight,
+              plotsFit:
+                plots.length === 2 &&
+                plots.every((plot) => {
+                  const chart = plot.getBoundingClientRect();
+                  return (
+                    chart.width > 0 &&
+                    chart.height > 0 &&
+                    chart.left >= bounds.left &&
+                    chart.right <= bounds.right &&
+                    chart.top >= bounds.top &&
+                    chart.bottom <= bounds.bottom
+                  );
+                }),
+            };
+          }),
+        {
+          message: `Temperature and humidity fit without vertical scrolling at ${size.width}×${size.height}`,
+        },
+      )
+      .toEqual({ wide: true, fits: true, plotsFit: true });
   }
   await page.route(endpoint, respond);
   try {
@@ -47,6 +88,8 @@ async function checkMeteoHistory({ page, base }) {
     const humidity = dialog.locator('[data-history-series="humidityPct"]');
     await expect(temperature.getByRole('img')).toBeVisible();
     await expect(humidity).toBeVisible();
+    await checkWideLayout({ width: 1440, height: 900 });
+    await checkWideLayout({ width: 1024, height: 768 });
     await checkTrace(temperature, 24, 8);
     await checkTrace(humidity, 24, 9);
     await expect(temperature.locator('[data-history-hour="2026-11-24T08:00:00.000Z"]')).toHaveCount(

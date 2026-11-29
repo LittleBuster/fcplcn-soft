@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HubRegistry } from '../src/protocol/registry.js';
 import { createEngine } from '../src/engine.js';
-import type { EngineOptions } from '../shared/types.js';
+import type { EngineOptions } from '../src/engine-types.js';
 import type {
   SecurityCommandFence,
   SecurityLeasePacket,

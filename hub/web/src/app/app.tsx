@@ -7,6 +7,7 @@ import { useHubCommands } from '../hooks/use-hub-commands';
 import { useHubScenes } from '../hooks/use-hub-scenes';
 import { usePortalHeight } from '../hooks/use-portal-height';
 import { DevicesPage } from '../pages/devices';
+import { NewDevicesPage } from '../pages/new-devices';
 import { PultPage } from '../pages/pult';
 import { ScenesPanel } from '../scenes';
 import { DevicePage } from '../pages/device';
@@ -112,6 +113,16 @@ export function App() {
         <TelegramPanel snapshot={snapshot} />
       ) : view === 'cloud' ? (
         <CloudPanel />
+      ) : view === 'new-devices' && !portal ? (
+        <NewDevicesPage
+          devices={devices}
+          refreshOverview={refresh}
+          onConnected={() => {
+            navigation.setQuery('');
+            navigation.setRoom('all');
+            navigate('devices');
+          }}
+        />
       ) : view === 'account' && !portal ? (
         <AccountPanel
           onChanged={(username) => {
@@ -151,6 +162,18 @@ export function App() {
           brokerConnected={brokerConnected}
           clearNotice={clearNotice}
           onNotice={notices.setNotice}
+          onUnlinked={(deviceId, cleanupPending) => {
+            data.acceptUnlinkedDevice(deviceId);
+            navigate('new-devices');
+            notices.setNotice(
+              cleanupPending
+                ? {
+                    tone: 'warning',
+                    text: 'Контроллер удалён из хаба. Хаб завершит очистку перед следующим добавлением.',
+                  }
+                : { tone: 'success', text: 'Контроллер удалён из хаба.' },
+            );
+          }}
         />
       ) : view === 'activity' ? (
         <ActivityPage snapshot={snapshot} />

@@ -1,12 +1,7 @@
 /** @file Shared LAN hub contracts; operative control loops remain on each PLC. */
 import type { DeviceIllustrationId } from './device-art.js';
 import type { PultSettingsView } from './pult.js';
-import type { ActivityActor, DeviceOutage, EngineActivityHooks } from './activity.js';
-import type {
-  SecurityCommandFence,
-  SecurityLeaseInput,
-  SecurityTouchEvent,
-} from './security-sync.js';
+import type { ActivityActor, DeviceOutage } from './activity.js';
 export type {
   SecurityCommandFence,
   SecurityLeaseInput,
@@ -95,14 +90,11 @@ export interface CommandView {
   error: string | null;
 }
 
-export interface EngineSnapshot {
+export interface HubSnapshot {
   broker: { connected: boolean; error: string | null };
   devices: DeviceView[];
   commands: CommandView[];
   outages?: DeviceOutage[];
-}
-
-export interface HubSnapshot extends EngineSnapshot {
   product: Product;
   mode: 'demo' | 'mqtt';
   now: string;
@@ -111,6 +103,8 @@ export interface HubSnapshot extends EngineSnapshot {
   pult?: PultSettingsView;
   /** Present in cloud portal snapshots, including cached snapshots of an offline hub. */
   cloud?: { online: boolean; lastSeenAt: string | null };
+  /** The uplink omitted part of the snapshot to stay within the packet size limit. */
+  cloudTruncated?: boolean;
 }
 
 export interface HouseSecurityDeviceView {
@@ -219,46 +213,4 @@ export interface SessionView {
   requiresLogin: boolean;
   product: Product;
   mode: 'demo' | 'mqtt';
-}
-
-export interface HubEngine {
-  start(): Promise<void>;
-  stop(): Promise<void>;
-  snapshot(): EngineSnapshot;
-  command(
-    deviceId: string,
-    controller: WritableControllerKind,
-    itemId: string,
-    value: boolean,
-    timeoutMs?: number,
-    fence?: SecurityCommandFence,
-  ): Promise<CommandView>;
-  sendSecurityLease?(deviceId: string, input: SecurityLeaseInput): Promise<SecurityCommandFence>;
-  onSecurityTouch?(handler: (event: SecurityTouchEvent) => void): () => void;
-  demoSecurityTouch?(deviceId: string, keyId?: string): Promise<{ status: number; data: unknown }>;
-  rename(deviceId: string, name: string, room: string, illustrationId?: DeviceIllustrationId): void;
-  service?(
-    deviceId: string,
-    method: 'GET' | 'POST',
-    path: string,
-    body?: Record<string, unknown>,
-    signal?: AbortSignal,
-    timeoutMs?: number,
-  ): Promise<ManagementReply>;
-}
-
-export interface EngineOptions {
-  product: Product;
-  mode: 'demo' | 'mqtt';
-  brokerUrl: string;
-  username?: string;
-  password?: string;
-  clientId: string;
-  staleAfterMs: number;
-  commandTimeoutMs: number;
-  labels: Record<string, DeviceLabel>;
-  onLabelsChanged(labels: Record<string, DeviceLabel>): void;
-  onMeteo?(deviceId: string, data: Record<string, unknown>, receivedAt: string): void;
-  activity?: EngineActivityHooks;
-  demoDataDir?: string;
 }

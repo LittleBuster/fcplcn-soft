@@ -4,5 +4,5 @@
  */
 'use strict';
 // Compatibility for tools that imported the original single-module fixture.
-const { createControllersMock } = require('./controllers_mock.cjs');
+const { createControllersMock } = require('../../simulator/controllers_mock.cjs');
 module.exports = { createSocketsMock: (options) => createControllersMock(options).modules.sockets };

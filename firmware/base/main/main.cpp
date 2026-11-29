@@ -13,6 +13,7 @@
 #include "config/config.h"
 #include "hardware/hardware_io.h"
 #include "sensors/meteo_sensors.h"
+#include "sensors/modbus_meteo.h"
 #include "network/network.h"
 #include "product_identity.h"
 #include "time/rtc_clock.h"
@@ -111,6 +112,7 @@ extern "C" void app_main()
     require_boot("authentication", auth_init());
     hardware_io_init();
     service_result("meteo", meteo_sensors_init());
+    service_result("modbus_meteo", modbus_meteo_init());
     const auto controls = controllers_init();
     service_result("controllers", controls);
     rtc_clock_init();

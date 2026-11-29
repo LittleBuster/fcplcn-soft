@@ -1,8 +1,69 @@
 /**
  * @file meteo_mock.cjs
- * @brief Provide deterministic virtual DHT22 and DS18B20 discovery and freshness behavior.
+ * @brief Provide deterministic virtual DHT22, DS18B20 and Modbus RTU sensor readings.
  */
 'use strict';
+
+const defaultRs485 = Object.freeze({ baudRate: 9600, parity: 'even', stopBits: 1 });
+// Two virtual meters expose temperature and humidity pairs at 0/1 and 2/3.
+const modbusRegisters = new Map([
+  [1, [215, 455, 228, 470]],
+  [7, [217, 406, 229, 421]],
+]);
+const modbusKeys = [
+  'address',
+  'channel',
+  'function',
+  'temperatureRegister',
+  'temperatureScale',
+  'humidityRegister',
+  'humidityScale',
+];
+
+const hasFields = (value, fields) =>
+  value !== null &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === fields.length &&
+  fields.every((field) => Object.hasOwn(value, field));
+const integer = (value, minimum, maximum) =>
+  Number.isInteger(value) && value >= minimum && value <= maximum;
+const validScale = (value) => Number.isFinite(value) && value > 0 && value <= 1000;
+const validRegister = (value) => integer(value, 0, 65535);
+
+/** @brief Match the firmware's shared UART settings and register layout. */
+function validRs485(value) {
+  return (
+    hasFields(value, ['baudRate', 'parity', 'stopBits']) &&
+    integer(value.baudRate, 1200, 115200) &&
+    ['even', 'odd', 'none'].includes(value.parity) &&
+    [1, 2].includes(value.stopBits)
+  );
+}
+
+function validModbusSource(value) {
+  return (
+    hasFields(value, modbusKeys) &&
+    integer(value.address, 1, 247) &&
+    integer(value.channel, 1, 247) &&
+    [3, 4].includes(value.function) &&
+    validRegister(value.temperatureRegister) &&
+    validScale(value.temperatureScale) &&
+    (value.humidityRegister === null || validRegister(value.humidityRegister)) &&
+    validScale(value.humidityScale)
+  );
+}
+
+/** @brief Include serial settings in persistence/backup only when in use. */
+function usesRs485(module) {
+  return (
+    module.items.some((item) => item.sensorType === 'modbus_rtu') ||
+    Boolean(
+      module.rs485 &&
+      Object.keys(defaultRs485).some((key) => module.rs485[key] !== defaultRs485[key]),
+    )
+  );
+}
 
 function crc8(bytes) {
   let crc = 0;
@@ -30,13 +91,27 @@ function demoRoms(portId) {
   });
 }
 /** @brief Create queued virtual scans and timestamped samples, without emulating physical timing. */
-function createMeteoMock({ sensors, dhtClaimed }) {
+function createMeteoMock({ sensors, dhtClaimed, hasRs485, uptimeMs }) {
   const scans = new Map(),
     faults = new Map();
   const sources = new Map(),
     overrides = new Map();
   let generation = 0;
-  const signature = (item) => `${item.portId}/${item.sensorType}/${item.address}`;
+  let bus = defaultRs485;
+  let enabled = false;
+  function signature(item) {
+    const physical = `${item.portId}/${item.sensorType}/${item.address}`;
+    return item.sensorType === 'modbus_rtu'
+      ? JSON.stringify([
+          physical,
+          enabled,
+          bus.baudRate,
+          bus.parity,
+          bus.stopBits,
+          ...modbusKeys.map((key) => item.modbus[key]),
+        ])
+      : physical;
+  }
   function devices(portId) {
     const scan = scans.get(portId);
     if (!scan?.complete || scan.error) return [];
@@ -81,6 +156,40 @@ function createMeteoMock({ sensors, dhtClaimed }) {
   }
   function reading(item, enabled) {
     const error = !enabled ? 'Модуль выключен' : faults.get(item.portId) || null;
+    if (item.sensorType === 'modbus_rtu') {
+      const source = sources.get(item.id);
+      const mapping = item.modbus;
+      const sinceBinding = source ? Date.now() - source.configuredAt : 0;
+      const registers = modbusRegisters.get(mapping.address);
+      const rawTemperature = registers?.[mapping.temperatureRegister];
+      const rawHumidity = registers?.[mapping.humidityRegister];
+      const humidity = rawHumidity === undefined ? null : rawHumidity * mapping.humidityScale;
+      const issue =
+        error ||
+        (!hasRs485()
+          ? 'RS-485 недоступен на этой плате'
+          : !registers
+            ? 'Устройство Modbus не ответило'
+            : sinceBinding < 250
+              ? 'Ожидаем измерение'
+              : rawTemperature === undefined
+                ? 'Регистр температуры Modbus недоступен'
+                : null);
+      const humidityIssue =
+        mapping.humidityRegister !== null &&
+        (humidity === null || humidity > 100) &&
+        'Влажность Modbus вне диапазона или недоступна';
+      const ageMs = issue ? null : Math.min(uptimeMs(), (sinceBinding - 250) % 1000);
+      return {
+        available: !issue,
+        error: issue || humidityIssue || null,
+        temperatureC: issue ? null : rawTemperature * mapping.temperatureScale,
+        humidityPct: issue || humidityIssue ? null : humidity,
+        ageMs,
+        sampledAtUptimeMs: ageMs === null ? null : uptimeMs() - ageMs,
+        devices: [],
+      };
+    }
     if (item.sensorType === 'dht22')
       return {
         available: !error,
@@ -125,6 +234,8 @@ function createMeteoMock({ sensors, dhtClaimed }) {
       else readFailures.delete(id);
     },
     configure(module) {
+      bus = module.rs485 || defaultRs485;
+      enabled = module.enabled;
       for (const id of sources.keys())
         if (!module.items.some((item) => item.id === id)) sources.delete(id);
       for (const item of module.items) {
@@ -134,6 +245,7 @@ function createMeteoMock({ sensors, dhtClaimed }) {
             generation: ++generation,
             sequence: 0,
             sampledAt: Date.now(),
+            configuredAt: Date.now(),
           });
         if (module.enabled && item.sensorType === 'onewire') scan({ portId: item.portId });
       }
@@ -180,4 +292,12 @@ function createMeteoMock({ sensors, dhtClaimed }) {
     },
   };
 }
-module.exports = { createMeteoMock, validRom, demoRoms };
+module.exports = {
+  createMeteoMock,
+  validRom,
+  demoRoms,
+  defaultRs485,
+  usesRs485,
+  validModbusSource,
+  validRs485,
+};

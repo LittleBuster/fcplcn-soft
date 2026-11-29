@@ -6,22 +6,16 @@ COPY cloud/package.json cloud/package-lock.json ./cloud/
 RUN npm --prefix hub ci && npm --prefix cloud ci
 COPY config/product.json ./config/product.json
 COPY firmware/base/web ./firmware/base/web
-COPY firmware/base/tests/browser/*.cjs ./firmware/base/tests/browser/
-COPY firmware/base/tests/browser/simulator-inputs.js ./firmware/base/tests/browser/
-COPY hub/tsconfig*.json hub/vite.config.ts ./hub/
-COPY hub/server ./hub/server
-COPY hub/src ./hub/src
+COPY hub/vite.config.ts ./hub/
 COPY hub/shared ./hub/shared
 COPY hub/web ./hub/web
-COPY hub/scripts ./hub/scripts
-COPY hub/tests ./hub/tests
+COPY hub/scripts/copy-plc-web.mjs ./hub/scripts/
 COPY cloud/tsconfig*.json cloud/vite.config.ts ./cloud/
 COPY cloud/server ./cloud/server
 COPY cloud/shared ./cloud/shared
 COPY cloud/web ./cloud/web
 COPY cloud/scripts ./cloud/scripts
-COPY cloud/tests ./cloud/tests
-RUN npm --prefix hub run build && npm --prefix cloud run build \
+RUN npm --prefix hub run build:web && npm --prefix cloud run build \
     && npm --prefix cloud prune --omit=dev
 
 FROM node:24.22.3-bookworm-slim AS runtime

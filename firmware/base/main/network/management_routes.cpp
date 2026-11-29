@@ -109,6 +109,8 @@ bool controller_path(std::string_view path, ControllerKind& kind, std::string_vi
         kind = ControllerKind::Tanks;
     else if (name == "security")
         kind = ControllerKind::Security;
+    else if (name == "buttons")
+        kind = ControllerKind::Buttons;
     else
         return false;
     return true;

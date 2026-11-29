@@ -34,6 +34,15 @@
           <path d="M58 66C49 35 31 31 16 42m54 24c9-31 27-35 42-24M64 57V29" />
           <path d="M14 49l-3 7m103-7 3 7M64 16v5M35 25l-3-4m61 4 3-4" />
         </symbol>
+        <symbol id="icon-push-button" viewBox="0 0 24 24">
+          <rect x="4" y="11" width="16" height="8" rx="2" />
+          <path d="M8 11V8h8v3M8 19v3m8-3v3M12 2v2M6 4l1 2m11-2-1 2" />
+        </symbol>
+        <symbol id="visual-push-button" viewBox="0 0 128 128">
+          <rect class="visual-soft" x="20" y="66" width="88" height="36" rx="10" />
+          <path d="M44 66V48h40v18m-44 36v13m48-13v13M64 15v13M33 26l8 10m54-10-8 10" />
+          <path d="M32 83h64" />
+        </symbol>
         <symbol id="icon-tank" viewBox="0 0 24 24">
           <ellipse cx="12" cy="5" rx="8" ry="3" />
           <path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0" />
@@ -429,6 +438,28 @@
                     >Настроить Ethernet <span aria-hidden="true">→</span></span
                   >
                 </button>
+                <button
+                  id="network-open-rs485"
+                  class="network-card"
+                  data-network-target="rs485"
+                  type="button"
+                  hidden
+                >
+                  <span class="network-card-heading">
+                    <svg class="ui-icon network-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <use href="#icon-link"></use>
+                    </svg>
+                    <span class="badge state-unknown">Modbus RTU</span>
+                  </span>
+                  <span class="network-card-title"
+                    >RS-485<span class="dirty-mark" data-dirty="rs485" hidden> •</span></span
+                  >
+                  <span class="network-card-summary">Общая шина внешних датчиков</span>
+                  <span id="network-rs485-details" class="network-card-details"></span>
+                  <span class="network-card-link"
+                    >Настроить RS-485 <span aria-hidden="true">→</span></span
+                  >
+                </button>
               </div>
             </div>
             <section
@@ -634,6 +665,58 @@
                 </aside>
               </div>
             </section>
+
+            <section
+              id="panel-rs485"
+              class="network-detail"
+              aria-labelledby="network-rs485-title"
+              data-network-view="rs485"
+              hidden
+            >
+              <button class="text-button network-back" data-network-back type="button"
+                >← Назад к сети</button
+              >
+              <div class="content-grid">
+                <form id="rs485-form" class="card config-form">
+                  <h2 id="network-rs485-title" tabindex="-1" data-card-icon="link"
+                    >RS-485 · Modbus RTU</h2
+                  >
+                  <p class="muted"
+                    >Скорость, чётность и стоп-биты должны совпадать у всех модулей на шине. В
+                    каждом символе 8 бит данных.</p
+                  >
+                  <fieldset id="rs485-fields" disabled>
+                    <label for="rs485-baud-rate">Скорость, бод</label>
+                    <input
+                      id="rs485-baud-rate"
+                      type="number"
+                      min="1200"
+                      max="115200"
+                      step="1"
+                      required
+                    />
+                    <label for="rs485-parity">Чётность</label>
+                    <select id="rs485-parity">
+                      <option value="even">Чётная</option>
+                      <option value="odd">Нечётная</option>
+                      <option value="none">Без контроля</option>
+                    </select>
+                    <label for="rs485-stop-bits">Стоп-биты</label>
+                    <select id="rs485-stop-bits">
+                      <option value="1">1</option>
+                      <option value="2">2</option>
+                    </select>
+                  </fieldset>
+                  <div class="form-actions">
+                    <span class="save-state" data-save-state="rs485"></span>
+                    <button id="rs485-save" class="button primary" type="submit" disabled
+                      >Сохранить RS-485</button
+                    >
+                  </div>
+                  <p id="rs485-notice" class="notice" role="status" hidden></p>
+                </form>
+              </div>
+            </section>
           </section>
 
           <section
@@ -648,7 +731,7 @@
               <form id="hub-form" class="card config-form" data-config="hub">
                 <h2 data-card-icon="hub">Подключение к хабу</h2>
                 <p class="muted"
-                  >Локальный хаб управляет домом и обменивается данными с PLC по MQTT.</p
+                  >Укажите IP-адрес или имя локального хаба. Порт MQTT по умолчанию — 1883.</p
                 >
                 <label for="linux-host">Адрес хаба</label>
                 <input
@@ -664,6 +747,7 @@
                   min="1"
                   max="65535"
                   value="1883"
+                  placeholder="1883"
                   inputmode="numeric"
                 />
                 <label for="linux-username">Пользователь MQTT</label>
@@ -867,6 +951,8 @@
             ><p id="tanks-notice" class="notice" role="status" hidden></p>
             <p id="security-error" class="notice error" role="alert" hidden></p
             ><p id="security-notice" class="notice" role="status" hidden></p>
+            <p id="buttons-error" class="notice error" role="alert" hidden></p>
+            <p id="buttons-notice" class="notice" role="status" hidden></p>
             <div id="controllers-list-view">
               <div class="controllers-heading"
                 ><div
@@ -1097,6 +1183,45 @@
                         ><span class="module-switch-thumb"></span></span></button
                   ></div>
                 </article>
+                <article class="controller-tile" data-controller-id="buttons" hidden>
+                  <button
+                    id="buttons-open"
+                    class="controller-open"
+                    type="button"
+                    aria-label="Открыть контроллер Кнопки"
+                  >
+                    <svg
+                      class="ui-icon tile-icon"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                      focusable="false"
+                    >
+                      <use href="#icon-push-button"></use>
+                    </svg>
+                    <span class="controller-title">Кнопки</span>
+                    <span class="controller-description"
+                      >Физические кнопки для устройств этого или другого PLC.</span
+                    >
+                    <span class="controller-open-link"
+                      >Настроить <span aria-hidden="true">→</span></span
+                    >
+                  </button>
+                  <div class="controller-tile-footer">
+                    <span id="buttons-tile-status" class="badge state-unknown">Загрузка…</span>
+                    <button
+                      id="buttons-tile-enabled"
+                      class="module-toggle"
+                      type="button"
+                      aria-label="Включить модуль Кнопки"
+                      aria-pressed="mixed"
+                      disabled
+                    >
+                      <span class="module-switch-track" aria-hidden="true"
+                        ><span class="module-switch-thumb"></span
+                      ></span>
+                    </button>
+                  </div>
+                </article>
                 <article class="controller-tile" data-controller-id="security">
                   <button
                     id="security-open"
@@ -1263,7 +1388,7 @@
                     >← Назад к контроллерам</button
                   ><h2 id="meteo-page-title" tabindex="-1" data-card-icon="weather">Метео</h2
                   ><p class="muted"
-                    >Выберите порт, тип и конкретный датчик для каждого места измерения.</p
+                    >Выберите подключение и настройте источник измерения на каждой карточке.</p
                   ></div
                 >
                 <div class="module-control"
@@ -1289,7 +1414,7 @@
                 актуальные настройки перед повторным сохранением.</p
               >
               <p id="meteo-resource-warning" class="notice warning" role="status" hidden></p>
-              <form id="meteo-form">
+              <form id="meteo-form" novalidate>
                 <div class="sockets-toolbar"
                   ><span id="meteo-count" class="muted">0 из 16</span
                   ><div class="button-row"
@@ -1302,7 +1427,7 @@
                 >
                 <div id="meteo-empty" class="card sockets-empty"
                   ><h3 data-card-icon="weather">Датчики ещё не добавлены</h3
-                  ><p class="muted">Добавьте датчик и выберите порт для подключения.</p></div
+                  ><p class="muted">Добавьте карточку и выберите подключение.</p></div
                 >
                 <div id="meteo-items" class="socket-grid"></div>
                 <div class="socket-save-bar"
@@ -1516,6 +1641,73 @@
                 >Полив прекращается, если нижний датчик бака высох или данные об уровне недоступны.
                 Следующий запуск возможен по расписанию.</p
               >
+            </div>
+
+            <div id="buttons-view" hidden>
+              <div class="socket-page-heading">
+                <div>
+                  <button id="buttons-back" class="text-button" type="button"
+                    >← Назад к контроллерам</button
+                  >
+                  <h2 id="buttons-page-title" tabindex="-1" data-card-icon="push-button">Кнопки</h2>
+                  <p class="muted"
+                    >Выберите вход этого PLC, к которому подключена кнопка. Устройство назначения
+                    может находиться на другом PLC.</p
+                  >
+                </div>
+                <div class="module-control">
+                  <span id="buttons-module-status" class="muted">Загрузка…</span>
+                  <button
+                    id="buttons-enabled"
+                    class="module-toggle"
+                    type="button"
+                    aria-label="Включить модуль Кнопки"
+                    aria-pressed="mixed"
+                    disabled
+                  >
+                    <span class="module-switch-track" aria-hidden="true"
+                      ><span class="module-switch-thumb"></span
+                    ></span>
+                  </button>
+                </div>
+              </div>
+              <p class="hint socket-page-hint"
+                >Нажатие переключает свет и розетки. Для термостата, бака или правила полива оно
+                включает либо выключает автоматику. Для управления другим PLC нужна связь с
+                хабом.</p
+              >
+              <p id="buttons-conflict" class="notice warning" role="status" hidden
+                >Сохранённые настройки изменились. Загрузите актуальные настройки перед повторным
+                сохранением.</p
+              >
+              <p id="buttons-resource-warning" class="notice warning" role="status" hidden></p>
+              <form id="buttons-form">
+                <div class="sockets-toolbar">
+                  <span id="buttons-count" class="muted">0 из 16</span>
+                  <div class="button-row">
+                    <button id="buttons-reload" class="text-button" type="button"
+                      >Загрузить сохранённые</button
+                    >
+                    <button id="buttons-add" class="button secondary" type="button" disabled
+                      >+ Добавить кнопку</button
+                    >
+                  </div>
+                </div>
+                <div id="buttons-empty" class="card sockets-empty">
+                  <h3 data-card-icon="push-button">Кнопки ещё не добавлены</h3>
+                  <p class="muted">Добавьте кнопку, чтобы настроить вход и назначение.</p>
+                </div>
+                <div id="buttons-items" class="socket-grid"></div>
+                <div class="socket-save-bar">
+                  <div>
+                    <span class="save-state" data-save-state="buttons"></span>
+                    <p id="buttons-revision" class="hint"></p>
+                  </div>
+                  <button id="buttons-save" class="button primary" type="submit" disabled
+                    >Сохранить настройки</button
+                  >
+                </div>
+              </form>
             </div>
 
             <div id="security-view" hidden>
@@ -1862,6 +2054,7 @@
                       ><div><dt>Охрана</dt><dd id="config-backup-security">—</dd></div>
                       <div><dt>Правил полива</dt><dd id="config-backup-irrigation">—</dd></div>
                       <div><dt>Баков</dt><dd id="config-backup-tanks">—</dd></div>
+                      <div><dt>Кнопок</dt><dd id="config-backup-buttons">—</dd></div>
                     </dl>
                     <p
                       id="config-backup-profile-warning"
@@ -1945,6 +2138,10 @@
         </section>
       </main>
       <footer><span>__PRODUCT_NAME__</span><span id="footer-revision"></span></footer>
+    </div>
+    <div id="action-toast" class="notice action-toast" hidden>
+      <span id="action-toast-text" role="status" aria-live="polite" aria-atomic="true"></span>
+      <button type="button" aria-label="Закрыть уведомление">×</button>
     </div>
   </body>
 </html>

@@ -7,8 +7,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { demoRoms, validRom } = require('./meteo_mock.cjs');
-const { legacyBoardId } = require('./board_profiles_mock.cjs');
+const { demoRoms, validRom } = require('../../simulator/meteo_mock.cjs');
+const { legacyBoardId } = require('../../simulator/board_profiles_mock.cjs');
 
 async function checkMeteo({ browser, createMock, artifacts }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-meteo-ui-'));
@@ -95,7 +95,7 @@ async function checkMeteo({ browser, createMock, artifacts }) {
   const editItems = () => mock.meteo.exportSettings().items;
   try {
     await login();
-    assert.equal(await page.locator('[data-controller-id]').count(), 7);
+    assert.equal(await page.locator('[data-controller-id]').count(), 8);
     assert.deepEqual(mock.meteo.exportSettings(), { enabled: false, items: [] });
     const enable = response();
     await page.locator('#meteo-tile-enabled').click();

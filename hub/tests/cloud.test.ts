@@ -1,15 +1,17 @@
 /** @file Private cloud enrollment state, application permissions and common maintenance guards. */
+import { dispatchHubRoute } from '../server/control-routes.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { HubCloudStore, checkedCloudOrigin } from '../server/cloud/store.js';
+import { HubCloudStore, checkedClaim, checkedCloudOrigin } from '../server/cloud/store.js';
 import { HubCloud } from '../server/cloud/uplink.js';
 import { HubControl } from '../server/control.js';
 import { Scenes } from '../server/scenes.js';
 import { cloudPermitted, cloudRoute } from '../shared/cloud.js';
-import type { HubEngine, EngineSnapshot, CommandView } from '../shared/types.js';
+import type { HubEngine, EngineSnapshot } from '../src/engine-types.js';
+import type { CommandView } from '../shared/types.js';
 
 const claim = {
   protocolVersion: 1,
@@ -22,6 +24,32 @@ const claim = {
   },
 };
 const temporary = () => mkdtempSync(join(tmpdir(), 'fcplcn-hub-cloud-'));
+
+test('Cloud pairing persists HTTPS and MQTT/TLS addresses with IPv4 and IPv6 literals', () => {
+  for (const address of ['203.0.113.42', '[2001:db8::42]']) {
+    const directory = temporary();
+    try {
+      const origin = `https://${address}:8443`;
+      const brokerUrl = `mqtts://${address}:8883`;
+      const paired = { ...claim, broker: { ...claim.broker, brokerUrl } };
+      const store = new HubCloudStore(directory);
+      store.pair(`${origin}/`, paired, 'Дом');
+      const restored = new HubCloudStore(directory);
+      assert.equal(restored.error, null);
+      assert.equal(restored.privateConfig().url, origin);
+      assert.equal(restored.privateConfig().claim?.broker.brokerUrl, brokerUrl);
+      assert.throws(() => checkedCloudOrigin(`http://${address}:8080`));
+      assert.throws(() =>
+        checkedClaim({
+          ...paired,
+          broker: { ...paired.broker, brokerUrl: `mqtt://${address}:1883` },
+        }),
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
 
 test('Cloud credentials are private, identity is durable and disabled defaults do not contact a server', async () => {
   const directory = temporary();
@@ -96,6 +124,12 @@ test('Remote role allowlist does not expose private services or maintenance to a
   assert.equal(cloudPermitted(owner, 'GET', '/pult/settings'), true);
   assert.equal(cloudPermitted(owner, 'PUT', '/pult/settings'), true);
   assert.equal(cloudPermitted(owner, 'PUT', '/scenes/scene-test/schedule'), true);
+  assert.equal(cloudPermitted(owner, 'GET', '/plc-mqtt'), false);
+  assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt'), false);
+  assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt/shared'), false);
+  assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt/shared/disable'), false);
+  assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/scan'), false);
+  assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/add'), false);
   for (const actor of [viewer, operator]) {
     assert.equal(cloudPermitted(actor, 'GET', '/pult/settings'), false);
     assert.equal(cloudPermitted(actor, 'PUT', '/pult/settings'), false);
@@ -204,7 +238,8 @@ test('The local authority inspects live scene security and reserves maintenance 
   });
   try {
     await assert.rejects(
-      control.dispatch(
+      dispatchHubRoute(
+        control,
         'POST',
         '/scenes/' + custom.id + '/run',
         {},

@@ -8,6 +8,8 @@ async function checkPultSettings({ page, context, base }) {
   const endpoint = base + '/api/v1/pult/settings';
   const overviewEndpoint = base + '/api/v1/overview';
   const card = page.locator('[data-pult-temperature]');
+  const reading = card.locator('[data-pult-temperature-value]');
+  const historyButton = card.getByRole('button', { name: 'График', exact: true });
   const editor = page.locator('[data-pult-temperature-settings]');
   const deviceField = editor.locator('[data-pult-temperature-device]');
   const sensorField = editor.locator('[data-pult-temperature-sensor]');
@@ -62,9 +64,54 @@ async function checkPultSettings({ page, context, base }) {
     await expect(card).toContainText(candidate.device.name);
     await expect(card).toContainText(candidate.item.name);
   }
+  async function expectHistory(candidate) {
+    const routePattern = `${base}/api/v1/devices/*/meteo/*/history?*`;
+    const respond = (route) =>
+      route.fulfill({
+        json: {
+          deviceName: candidate.device.name,
+          sensorName: candidate.item.name,
+          period: 'day',
+          points: Array.from({ length: 24 }, (_, index) => ({
+            hour: new Date(Date.UTC(2026, 10, 24, index)).toISOString(),
+            temperatureC: 19 + index / 10,
+            humidityPct: null,
+          })),
+        },
+      });
+    await page.route(routePattern, respond);
+    try {
+      await expect(historyButton).toBeVisible();
+      await expect(historyButton.locator('svg[data-icon="activity"]')).toBeVisible();
+      await expect(historyButton).toHaveText('');
+      await expect(historyButton).toHaveCSS('position', 'absolute');
+      await expect(reading).toHaveCSS('font-size', readingFontSize);
+      const target = await historyButton.boundingBox();
+      assert.ok(
+        target && target.width >= 44 && target.height >= 44,
+        'Graph icon retains a touch target',
+      );
+      const request = page.waitForRequest((value) => /\/meteo\/[^/]+\/history\?/.test(value.url()));
+      await historyButton.click();
+      const url = new URL((await request).url());
+      assert.equal(
+        url.pathname,
+        `/api/v1/devices/${encodeURIComponent(candidate.device.id)}/meteo/${encodeURIComponent(candidate.item.id)}/history`,
+      );
+      assert.equal(url.searchParams.get('period'), 'day');
+      const dialog = page.getByRole('dialog', { name: candidate.item.name, exact: true });
+      await expect(dialog.getByRole('img')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await page.unroute(routePattern, respond);
+    }
+  }
 
   assert.equal((await readSettings()).temperatureSource, null);
-  await expect(card.locator('strong')).toHaveText('—');
+  await expect(reading).toHaveText('—');
+  const readingFontSize = await reading.evaluate((element) => getComputedStyle(element).fontSize);
+  await expect(historyButton).toHaveCount(0);
   await open();
   await choose(primary);
   await refresh();
@@ -96,6 +143,7 @@ async function checkPultSettings({ page, context, base }) {
     isSource(await save(), primary);
     await editor.waitFor({ state: 'hidden' });
     await expectSelected(primary);
+    await expectHistory(primary);
     releaseOld();
     await pendingOld;
     await expect(
@@ -171,6 +219,7 @@ async function checkPultSettings({ page, context, base }) {
       await expectSelected(primary);
       isSource(await readSettings(), primary);
     }
+    await expectHistory(primary);
   } finally {
     await page.unroute(overviewEndpoint, unavailable);
   }
@@ -184,6 +233,7 @@ async function checkPultSettings({ page, context, base }) {
   assert.equal(cleared.temperatureSource, null);
   await editor.waitFor({ state: 'hidden' });
   await expect(card.locator('strong')).toHaveText('—');
+  await expect(historyButton).toHaveCount(0);
   assert.equal((await readSettings()).temperatureSource, null);
   console.log(
     'FCPLCn pult settings passed: explicit source, reload, preserved/cancelled drafts, CAS conflict, stale/offline/missing source and clearing without fallback.',

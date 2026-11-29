@@ -1,5 +1,3 @@
-import { remoteTankReference, validIrrigationTelemetry } from '../../shared/irrigation.js';
-import { validTankTelemetry } from '../../shared/tanks.js';
 /** @file Bounded MQTT registry, freshness checks and confirmed command correlation. */
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -9,6 +7,7 @@ import {
   type DeviceIllustrationId,
 } from '../../shared/device-art.js';
 import type { DeviceOutage } from '../../shared/activity.js';
+import type { EngineOptions, EngineSnapshot } from '../engine-types.js';
 import {
   controllerKinds,
   type CommandView,
@@ -16,29 +15,45 @@ import {
   type ControllerView,
   type DeviceLabel,
   type DeviceView,
-  type EngineOptions,
-  type EngineSnapshot,
   type WritableControllerKind,
 } from '../../shared/types.js';
-import {
-  SECURITY_LEASE_MS,
-  isSecurityCommandFence,
-  isSecurityLeaseInput,
-  isSecurityTouchPacket,
-  type SecurityCommandFence,
-  type SecurityLeaseInput,
-  type SecurityLeasePacket,
-  type SecurityTouchEvent,
+import type {
+  SecurityCommandFence,
+  SecurityLeaseInput,
+  SecurityTouchEvent,
 } from '../../shared/security-sync.js';
+import { validIrrigationTelemetry } from '../../shared/irrigation.js';
+import { validTankTelemetry } from '../../shared/tanks.js';
+import { DeviceVisibility } from './device-visibility.js';
+import { RemoteWaterDirectory } from './remote-water.js';
+import { RemoteTemperatureDirectory } from './remote-temperature.js';
+import { REMOTE_TEMPERATURE_TOPIC } from '../../shared/remote-temperature.js';
+import { SecurityLeases } from './security-leases.js';
+import {
+  ButtonRouting,
+  buttonTargetValue,
+  buttonTopics,
+  type ButtonTargetKind,
+} from './buttons.js';
+import {
+  EngineError,
+  MAX_SEQUENCE,
+  heartbeatUptime,
+  identifier,
+  integer,
+  object,
+  reservedKeys,
+  text,
+  type Device,
+  type Observation,
+  type RegistryTransport,
+} from './registry-state.js';
+
+export { EngineError, type RegistryTransport } from './registry-state.js';
 
 const MAX_DEVICES = 256;
 const MAX_ACTIVITY_ENTRIES = 100;
 const MAX_MESSAGE_BYTES = 65_536;
-const MAX_SEQUENCE = 0xffff_ffff;
-const MAX_REMOTE_TANKS = 96;
-const WATER_FRESH_MS = 2000;
-const REMOTE_REQUEST_MIN_INTERVAL_MS = 500;
-const reservedKeys = new Set(['__proto__', 'prototype', 'constructor']);
 const sequenceFields: Record<WritableControllerKind, string> = {
   sockets: 'socketCommandSequence',
   lights: 'lightCommandSequence',
@@ -52,56 +67,9 @@ export interface CommandPacket extends Partial<SecurityCommandFence> {
   bootId: string;
   id: string;
   value: boolean;
+  expected?: boolean;
   sequence: number;
   expiresAtUptimeMs: number;
-}
-
-export interface RegistryTransport {
-  /** Publish once; implementations must never queue or retransmit an offline command. */
-  publish(topic: string, payload: string, expirySeconds: number): Promise<void>;
-}
-
-interface Observation {
-  data: Record<string, unknown>;
-  at: number;
-  wall: string;
-  live: boolean;
-  epoch: number;
-}
-
-interface WaterSource {
-  id: string;
-  name: string;
-  water: boolean | null;
-}
-
-interface WaterReport {
-  bootId: string;
-  uptimeMs: number;
-  at: number;
-  sampleAgeMs: number;
-  generation: number;
-  items: WaterSource[];
-}
-
-interface Device {
-  id: string;
-  heartbeat?: Observation;
-  controllers: Map<ControllerKind, Observation>;
-  availability: 'online' | 'offline' | 'unknown';
-  retiredBoots: Set<string>;
-  sequences: Map<WritableControllerKind, { bootId: string; value: number }>;
-  securityLeaseSequence: number;
-  connectionGeneration: number;
-  securityEvent?: { bootId: string; sequence: number };
-  waterReport?: WaterReport;
-  waterRequest?: { bootId: string; sequence: number; at: number };
-}
-interface IssuedSecurityLease {
-  packet: SecurityLeasePacket;
-  at: number;
-  uptime: number;
-  epoch: number;
 }
 
 interface Pending {
@@ -112,61 +80,6 @@ interface Pending {
   recorded?: Promise<void>;
   resolve(result: CommandView): void;
   timer: ReturnType<typeof setTimeout>;
-}
-
-/** @brief An operational refusal that the local HTTP API may report without a stack trace. */
-export class EngineError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode = 409,
-  ) {
-    super(message);
-    this.name = 'EngineError';
-  }
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function integer(value: unknown, maximum = Number.MAX_SAFE_INTEGER): value is number {
-  return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= maximum;
-}
-
-function text(value: unknown, maximum: number): value is string {
-  return (
-    typeof value === 'string' &&
-    Buffer.byteLength(value) <= maximum &&
-    !/[\x00-\x1f\x7f]/.test(value)
-  );
-}
-
-function identifier(value: unknown, maximum: number): value is string {
-  return text(value, maximum) && /^[a-zA-Z0-9_-]+$/.test(value) && !reservedKeys.has(value);
-}
-
-function waterSource(value: unknown): value is WaterSource {
-  return (
-    object(value) &&
-    identifier(value.id, 32) &&
-    text(value.name, 64) &&
-    (value.water === null || typeof value.water === 'boolean')
-  );
-}
-
-function wireLabel(label: string): string {
-  let byteCount = 0;
-  let result = '';
-  for (const char of label) {
-    byteCount += Buffer.byteLength(char);
-    if (byteCount > 64) break;
-    result += char;
-  }
-  return result;
-}
-
-function heartbeatUptime(heartbeat: Observation, at: number): number {
-  return (heartbeat.data.uptimeSec as number) * 1000 + Math.floor(at - heartbeat.at);
 }
 
 /** @brief Parse bounded JSON and reject poison keys and excessive nesting before publication. */
@@ -220,14 +133,18 @@ export class HubRegistry {
   private readonly history: CommandView[];
   private readonly outages: DeviceOutage[];
   private readonly openOutages = new Map<string, DeviceOutage>();
-  private readonly activityWrites = new Set<Promise<void>>();
+  private readonly activityWrites = new Map<Promise<void>, string>();
   private readonly pending = new Map<string, Pending>();
   private labels: Record<string, DeviceLabel>;
   private connected = false;
   private brokerError: string | null = null;
   private epoch = 0;
-  private readonly securityLeases = new Map<string, IssuedSecurityLease[]>();
-  private readonly securityListeners = new Set<(event: SecurityTouchEvent) => void>();
+  private nextDeviceGeneration = 1;
+  private readonly visibility: DeviceVisibility;
+  private readonly security: SecurityLeases;
+  private readonly water: RemoteWaterDirectory;
+  private readonly temperatures: RemoteTemperatureDirectory;
+  private readonly buttons: ButtonRouting;
 
   constructor(
     private readonly options: EngineOptions,
@@ -235,18 +152,98 @@ export class HubRegistry {
     private readonly now: () => number = () => performance.now(),
     private readonly wallNow: () => string = () => new Date().toISOString(),
   ) {
+    this.visibility = new DeviceVisibility(
+      options.product.id,
+      options.mode === 'mqtt' ? options.deviceRegistryDataDir : undefined,
+    );
+    this.security = new SecurityLeases({
+      productId: options.product.id,
+      transport,
+      devices: this.devices,
+      connected: () => this.connected,
+      epoch: () => this.epoch,
+      now,
+      view: (device) => this.deviceView(device),
+    });
+    const remote = {
+      productId: options.product.id,
+      transport,
+      devices: this.devices,
+      now,
+      liveHeartbeat: (device: Device, at: number) => this.liveHeartbeat(device, at),
+      label: (id: string) => this.labels[id]?.name,
+    };
+    this.water = new RemoteWaterDirectory(remote);
+    this.temperatures = new RemoteTemperatureDirectory(remote);
+    this.buttons = new ButtonRouting({
+      ...remote,
+      controller: (device, kind) => this.controllerView(device, kind, now()),
+      dispatch: (target, kind, item, expected, source, input) =>
+        this.command(target, kind, item, !expected, 2000, undefined, {
+          expected,
+          kind,
+          source,
+          input,
+        }),
+    });
     this.labels = structuredClone(options.labels);
-    this.history = structuredClone(options.activity?.commands ?? []).slice(0, MAX_ACTIVITY_ENTRIES);
-    this.outages = structuredClone(options.activity?.outages ?? []);
+    const visible = ({ deviceId }: { deviceId: string }) => !this.visibility.get(deviceId);
+    this.history = structuredClone(options.activity?.commands ?? [])
+      .filter(visible)
+      .slice(0, MAX_ACTIVITY_ENTRIES);
+    this.outages = structuredClone(options.activity?.outages ?? []).filter(visible);
     for (const outage of this.outages)
       if (outage.onlineAt === null) this.openOutages.set(outage.deviceId, outage);
+  }
+
+  forgetDevice(id: string): void {
+    if (!identifier(id, 104) || !id.startsWith(`${this.options.product.id}-`)) {
+      throw new EngineError('Некорректный идентификатор PLC', 400);
+    }
+    this.visibility.set(id, 'cleanup-pending');
+    const device = this.devices.get(id);
+    if (device) {
+      this.nextDeviceGeneration = Math.max(
+        this.nextDeviceGeneration,
+        device.connectionGeneration + 1,
+      );
+      this.devices.delete(id);
+    }
+    this.water.forget(id);
+    this.temperatures.forget(id);
+    this.buttons.forget(id);
+    this.security.invalidate(id, true);
+    this.finishDevice(id, 'PLC удалён из хаба; результат команды неизвестен');
+    this.openOutages.delete(id);
+    for (const entries of [this.history, this.outages]) {
+      for (let index = entries.length - 1; index >= 0; index--) {
+        if (entries[index].deviceId === id) entries.splice(index, 1);
+      }
+    }
+  }
+
+  isDeviceForgotten(id: string): boolean {
+    const state = this.visibility.get(id);
+    return state === 'cleanup-pending' || state === 'cleanup-complete';
+  }
+
+  permitDevice(id: string): void {
+    if (this.isDeviceForgotten(id)) this.visibility.set(id, 'awaiting-heartbeat');
+  }
+
+  pendingDeviceCleanups(): string[] {
+    return this.visibility.pendingCleanups();
+  }
+
+  completeDeviceCleanup(id: string): void {
+    if (this.visibility.get(id) === 'cleanup-pending') this.visibility.set(id, 'cleanup-complete');
   }
 
   /** @brief Invalidate freshness and outstanding work whenever the MQTT connection is lost. */
   setConnection(connected: boolean, error: string | null = null): void {
     if (this.connected !== connected) {
       this.epoch++;
-      this.securityLeases.clear();
+      this.security.invalidateAll();
       for (const device of this.devices.values()) device.connectionGeneration++;
       if (!connected) this.finishAll('Связь с брокером потеряна; результат команды неизвестен');
     }
@@ -265,6 +262,9 @@ export class HubRegistry {
     )
       return;
     const id = parts[1];
+    const heartbeat = parts.length === 4 && parts[2] === 'system' && parts[3] === 'status';
+    const visibility = this.visibility.get(id);
+    if (visibility && (visibility !== 'awaiting-heartbeat' || retained || !heartbeat)) return;
     if (parts.length === 3 && parts[2] === 'availability') {
       const value = typeof payload === 'string' ? payload : Buffer.from(payload).toString('utf8');
       if (value !== 'online' && value !== 'offline') return;
@@ -275,24 +275,35 @@ export class HubRegistry {
       if (value === 'offline') {
         if (!retained && device.heartbeat?.live && device.heartbeat.epoch === this.epoch)
           this.openOutage(device, 'availability');
-        this.securityLeases.delete(id);
+        this.security.invalidate(id);
         if (device.heartbeat) device.heartbeat.live = false;
         for (const observation of device.controllers.values()) observation.live = false;
         this.finishDevice(id, 'PLC отключён; результат команды неизвестен');
       }
       return;
     }
-    if (parts.length === 4 && parts[2] === 'irrigation-water') {
+    if (
+      parts.length === 4 &&
+      (parts[2] === 'irrigation-water' || parts[2] === REMOTE_TEMPERATURE_TOPIC)
+    ) {
       if (retained || Buffer.byteLength(payload) > 4096) return;
       const data = decode(payload);
       if (!data) return;
-      if (parts[3] === 'source') this.receiveWaterReport(id, data);
-      if (parts[3] === 'request') this.replyToWaterRequest(id, data);
+      const directory = parts[2] === 'irrigation-water' ? this.water : this.temperatures;
+      if (parts[3] === 'source') directory.report(id, data);
+      if (parts[3] === 'request') directory.reply(id, data);
+      return;
+    }
+    const route = parts.slice(2).join('/');
+    if (buttonTopics.includes(route)) {
+      if (retained || Buffer.byteLength(payload) > 512) return;
+      const data = decode(payload);
+      if (data) this.buttons.receive(id, route, data);
       return;
     }
     const data = decode(payload);
     if (!data) return;
-    if (parts.length === 4 && parts[2] === 'system' && parts[3] === 'status') {
+    if (heartbeat) {
       this.heartbeat(id, data, retained);
       return;
     }
@@ -304,7 +315,7 @@ export class HubRegistry {
       return;
     const kind = parts[3] as ControllerKind;
     if (kind === 'security' && parts[4] === 'event') {
-      this.securityTouch(id, data, retained);
+      this.security.receiveTouch(id, data, retained);
       return;
     }
     if (parts[4] === 'ack' && kind !== 'meteo') this.acknowledge(id, kind, data, retained);
@@ -320,120 +331,6 @@ export class HubRegistry {
       device.availability !== 'offline'
       ? heartbeat
       : undefined;
-  }
-
-  private receiveWaterReport(id: string, data: Record<string, unknown>): void {
-    const device = this.devices.get(id);
-    const at = this.now();
-    const heartbeat = device && this.liveHeartbeat(device, at);
-    if (
-      !device ||
-      !heartbeat ||
-      !identifier(data.bootId, 96) ||
-      heartbeat.data.bootId !== data.bootId ||
-      !integer(data.uptimeMs) ||
-      !Array.isArray(data.items) ||
-      data.items.length > 16 ||
-      !data.items.every(waterSource) ||
-      new Set(data.items.map((item) => item.id)).size !== data.items.length
-    )
-      return;
-    const previous = device.waterReport;
-    if (previous?.bootId === data.bootId && data.uptimeMs <= previous.uptimeMs) return;
-    // Coarse PLC heartbeat uptime decoded at arrival gives a lower bound on actual sample age.
-    const uptimeFloor = heartbeatUptime(heartbeat, at);
-    if (Math.abs(uptimeFloor - data.uptimeMs) > WATER_FRESH_MS) return;
-    device.waterReport = {
-      bootId: data.bootId,
-      uptimeMs: data.uptimeMs,
-      at,
-      sampleAgeMs: Math.max(0, uptimeFloor - data.uptimeMs),
-      generation: device.connectionGeneration,
-      items: data.items.map(({ id, name, water }) => ({ id, name, water })),
-    };
-  }
-
-  /** Use legacy tank status for names alone. Only the live source protocol can authorize water. */
-  private waterSources(device: Device, at: number): WaterSource[] {
-    const report = device.waterReport;
-    const heartbeat = this.liveHeartbeat(device, at);
-    if (report && report.bootId === device.heartbeat?.data.bootId) {
-      const fresh =
-        heartbeat &&
-        report.generation === device.connectionGeneration &&
-        Math.max(
-          at - report.at + report.sampleAgeMs,
-          heartbeatUptime(heartbeat, at) - report.uptimeMs,
-        ) < WATER_FRESH_MS;
-      return fresh ? report.items : report.items.map((item) => ({ ...item, water: null }));
-    }
-    const catalogue = device.controllers.get('tanks')?.data.items;
-    return Array.isArray(catalogue)
-      ? catalogue.filter(object).map((item) => ({
-          id: item.id as string,
-          name: item.name as string,
-          water: null,
-        }))
-      : [];
-  }
-
-  private replyToWaterRequest(id: string, data: Record<string, unknown>): void {
-    const target = this.devices.get(id);
-    const at = this.now();
-    const heartbeat = target && this.liveHeartbeat(target, at);
-    if (
-      !target ||
-      !heartbeat ||
-      heartbeat.data.bootId !== data.bootId ||
-      !identifier(data.bootId, 96) ||
-      !integer(data.sequence, MAX_SEQUENCE) ||
-      data.sequence < 1
-    )
-      return;
-    const requested = data.sources === undefined ? [] : data.sources;
-    if (!Array.isArray(requested) || requested.length > 16) return;
-    const preferred = requested.map(remoteTankReference);
-    if (preferred.some((reference) => !reference)) return;
-    const previous = target.waterRequest;
-    if (
-      previous?.bootId === data.bootId &&
-      (data.sequence <= previous.sequence || at - previous.at < REMOTE_REQUEST_MIN_INTERVAL_MS)
-    )
-      return;
-    target.waterRequest = { bootId: data.bootId, sequence: data.sequence, at };
-
-    const sent = new Set<string>();
-    const topic = `${this.options.product.id}/${id}/irrigation-water/reply`;
-    const send = (source: string, item: WaterSource) => {
-      const key = `${source}/${item.id}`;
-      if (sent.has(key) || sent.size >= MAX_REMOTE_TANKS) return;
-      sent.add(key);
-      const label = this.labels[source]?.name;
-      const payload = JSON.stringify({
-        bootId: data.bootId,
-        sequence: data.sequence,
-        source,
-        sourceName: wireLabel(text(label, 128) && label ? label : source),
-        id: item.id,
-        name: wireLabel(item.name || item.id),
-        water: item.water,
-      });
-      // The PLC also checks its own request deadline. Never queue or retry a reply.
-      void this.transport.publish(topic, payload, 1).catch(() => {});
-    };
-
-    for (const reference of preferred) {
-      if (!reference || reference.deviceId === id) continue;
-      const { deviceId, tankId } = reference;
-      const source = this.devices.get(deviceId);
-      const item = source && this.waterSources(source, at).find((row) => row.id === tankId);
-      send(deviceId, item ?? { id: tankId, name: tankId, water: null });
-    }
-    for (const source of this.devices.values()) {
-      if (sent.size >= MAX_REMOTE_TANKS) break;
-      if (source.id === id) continue;
-      for (const item of this.waterSources(source, at)) send(source.id, item);
-    }
   }
 
   /** @brief Return detached display values, always recalculating freshness from monotonic time. */
@@ -501,148 +398,12 @@ export class HubRegistry {
     this.options.activity?.outageChanged?.({ ...outage });
   }
 
-  /** @brief Register a synchronous observer of already validated, authorized source events. */
   onSecurityTouch(handler: (event: SecurityTouchEvent) => void): () => void {
-    this.securityListeners.add(handler);
-    return () => {
-      this.securityListeners.delete(handler);
-    };
+    return this.security.onTouch(handler);
   }
 
-  /** @brief Issue short authority once; reconnect clears evidence without reusing an old sequence. */
-  async sendSecurityLease(
-    deviceId: string,
-    input: SecurityLeaseInput,
-  ): Promise<SecurityCommandFence> {
-    if (!isSecurityLeaseInput(input)) throw new EngineError('Некорректная сессия охраны', 400);
-    const device = this.devices.get(deviceId);
-    if (!device) throw new EngineError('PLC не найден', 404);
-    const view = this.deviceView(device);
-    if (!view.online || !view.controllers.security?.fresh)
-      throw new EngineError('Нет свежего канала охраны PLC', 503);
-    if (device.securityLeaseSequence >= MAX_SEQUENCE)
-      throw new EngineError('Исчерпан счётчик сессии охраны');
-    const at = this.now(),
-      uptime = this.deviceUptime(device, at);
-    if (!Number.isSafeInteger(uptime) || uptime > Number.MAX_SAFE_INTEGER - 5000)
-      throw new EngineError('Некорректные системные часы PLC', 503);
-    const packet: SecurityLeasePacket = {
-      schemaVersion: 1,
-      bootId: view.bootId!,
-      hubEpoch: input.hubEpoch,
-      modeRevision: input.modeRevision,
-      leaseSequence: ++device.securityLeaseSequence,
-      expiresAtUptimeMs: uptime + SECURITY_LEASE_MS,
-      touchArmed: input.touchArmed,
-      busy: input.busy,
-    };
-    const issued = { packet, at, uptime, epoch: this.epoch };
-    const recent = (this.securityLeases.get(deviceId) || []).filter(
-      (row) => at - row.at < SECURITY_LEASE_MS,
-    );
-    recent.push(issued);
-    this.securityLeases.set(deviceId, recent.slice(-16));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        this.transport.publish(
-          `${this.options.product.id}/${deviceId}/controllers/security/hub`,
-          JSON.stringify(packet),
-          4,
-        ),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () => reject(new EngineError('Отправка сессии охраны не подтверждена', 503)),
-            1000,
-          ).unref();
-        }),
-      ]);
-      if (!this.connected || issued.epoch !== this.epoch)
-        throw new EngineError('Сессия охраны прервана', 503);
-    } catch (error) {
-      const rows = this.securityLeases.get(deviceId);
-      if (rows)
-        this.securityLeases.set(
-          deviceId,
-          rows.filter((row) => row !== issued),
-        );
-      throw error;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-    return {
-      hubEpoch: packet.hubEpoch,
-      modeRevision: packet.modeRevision,
-      leaseSequence: packet.leaseSequence,
-    };
-  }
-
-  private deviceUptime(device: Device, at = this.now()): number {
-    const heartbeat = device.heartbeat!;
-    const controller = device.controllers.get('security');
-    return Math.max(
-      heartbeatUptime(heartbeat, at),
-      controller?.live &&
-        controller.epoch === this.epoch &&
-        controller.data.bootId === heartbeat.data.bootId
-        ? (controller.data.uptimeMs as number) + Math.floor(at - controller.at)
-        : 0,
-    );
-  }
-
-  /** @brief Recent leases absorb pulse races, while latest mode/target and monotonic source sequence remain authoritative. */
-  private securityTouch(deviceId: string, data: Record<string, unknown>, retained: boolean): void {
-    if (retained || !isSecurityTouchPacket(data)) return;
-    const device = this.devices.get(deviceId);
-    if (
-      !device ||
-      !this.deviceView(device).online ||
-      !this.deviceView(device).controllers.security?.fresh ||
-      data.bootId !== device.heartbeat?.data.bootId
-    )
-      return;
-    const rows = this.securityLeases.get(deviceId),
-      latest = rows?.at(-1),
-      now = this.now();
-    const issued = rows?.find(
-      (row) =>
-        row.packet.leaseSequence === data.leaseSequence && row.packet.hubEpoch === data.hubEpoch,
-    );
-    // A delayed status packet may carry a newer sequence but an old sampled clock.
-    // The locally issued lease anchor keeps that packet from making a queued touch young again.
-    const uptime = issued
-      ? Math.max(this.deviceUptime(device, now), issued.uptime + Math.floor(now - issued.at))
-      : 0;
-    if (
-      !latest ||
-      !issued ||
-      issued.epoch !== this.epoch ||
-      now - issued.at >= SECURITY_LEASE_MS ||
-      now - latest.at >= SECURITY_LEASE_MS ||
-      data.hubEpoch !== latest.packet.hubEpoch ||
-      data.modeRevision !== latest.packet.modeRevision ||
-      data.modeRevision !== issued.packet.modeRevision ||
-      data.value !== latest.packet.touchArmed ||
-      data.value !== issued.packet.touchArmed ||
-      data.eventAtUptimeMs < issued.uptime ||
-      data.eventAtUptimeMs > issued.packet.expiresAtUptimeMs ||
-      uptime > issued.packet.expiresAtUptimeMs ||
-      data.eventAtUptimeMs > uptime + 1000 ||
-      uptime - data.eventAtUptimeMs > 1500 ||
-      (device.securityEvent?.bootId === data.bootId &&
-        data.eventSequence <= device.securityEvent.sequence)
-    )
-      return;
-    device.securityEvent = { bootId: data.bootId, sequence: data.eventSequence };
-    if (latest.packet.busy || issued.packet.busy) return;
-    const event: SecurityTouchEvent = { ...data, deviceId };
-    for (const listener of this.securityListeners) {
-      try {
-        listener(structuredClone(event));
-      } catch {
-        /* One observer cannot replay a consumed source event. */
-      }
-    }
+  sendSecurityLease(deviceId: string, input: SecurityLeaseInput): Promise<SecurityCommandFence> {
+    return this.security.sendLease(deviceId, input);
   }
 
   /** @brief Persist hub-owned presentation; legacy renames retain the selected illustration. */
@@ -680,6 +441,7 @@ export class HubRegistry {
     value: boolean,
     budgetMs?: number,
     fence?: SecurityCommandFence,
+    button?: { expected: boolean; kind: ButtonTargetKind; source: string; input: string },
   ): Promise<CommandView> {
     const timeoutMs =
       budgetMs === undefined
@@ -707,7 +469,7 @@ export class HubRegistry {
     if (this.pending.has(pendingKey))
       throw new EngineError('Предыдущая команда ещё ожидает подтверждения');
     const heartbeat = device.heartbeat!;
-    const leaseDeadline = this.commandLeaseDeadline(device, kind, fence);
+    const leaseDeadline = this.security.commandDeadline(device, kind, fence);
     const bootId = heartbeat.data.bootId as string;
     const last = device.sequences.get(kind);
     const heartbeatSequence = heartbeat.data[sequenceFields[kind]] as number;
@@ -733,6 +495,7 @@ export class HubRegistry {
       value,
       sequence,
       expiresAtUptimeMs: Math.min(deadline, leaseDeadline),
+      ...(button && heartbeat.data.buttonCommandVersion === 1 && { expected: button.expected }),
       ...(fence
         ? {
             hubEpoch: fence.hubEpoch,
@@ -755,7 +518,15 @@ export class HubRegistry {
       completedAt: null,
       error: null,
       deviceName: view.name,
-      ...(context && { actor: { ...context.actor } }),
+      ...(button
+        ? {
+            actor: {
+              source: 'system',
+              name: `Кнопка · ${this.labels[button.source]?.name || button.source}`,
+              id: `${button.source}/${button.input}`,
+            },
+          }
+        : context && { actor: { ...context.actor } }),
       ...(context?.sceneRunId && { sceneRunId: context.sceneRunId }),
     };
     device.sequences.set(kind, { bootId, value: sequence });
@@ -820,6 +591,11 @@ export class HubRegistry {
             if (remaining < (budgetMs === undefined ? 1 : 250))
               throw new EngineError('Срок ожидания истёк до отправки команды', 408);
             const current = this.commandTarget(device, kind, itemId, value);
+            if (
+              button &&
+              buttonTargetValue(button.kind, current.module, itemId) !== button.expected
+            )
+              throw new EngineError('Состояние устройства изменилось после нажатия кнопки');
             const latest = device.heartbeat!;
             const latestSequence = latest.data[sequenceFields[kind]];
             if (
@@ -829,8 +605,10 @@ export class HubRegistry {
               (current.module.data.commandSequence as number) >= sequence
             )
               throw new EngineError('Состояние PLC изменилось до отправки команды');
-            this.commandLeaseDeadline(device, kind, fence);
-            const uptime = fence ? this.deviceUptime(device) : heartbeatUptime(latest, this.now());
+            this.security.commandDeadline(device, kind, fence);
+            const uptime = fence
+              ? this.security.uptime(device)
+              : heartbeatUptime(latest, this.now());
             if (uptime >= packet.expiresAtUptimeMs)
               throw new EngineError('Срок команды истёк до отправки', 408);
             send(remaining);
@@ -890,44 +668,18 @@ export class HubRegistry {
     return { view, module };
   }
 
-  private commandLeaseDeadline(
-    device: Device,
-    kind: WritableControllerKind,
-    fence?: SecurityCommandFence,
-  ): number {
-    if (fence === undefined) return Number.MAX_SAFE_INTEGER;
-    if (kind !== 'security' || !isSecurityCommandFence(fence))
-      throw new EngineError('Некорректный барьер команды охраны', 400);
-    const rows = this.securityLeases.get(device.id);
-    const issued = rows?.find(
-      (row) =>
-        row.packet.leaseSequence === fence.leaseSequence && row.packet.hubEpoch === fence.hubEpoch,
-    );
-    const latest = rows?.at(-1);
-    if (
-      !issued ||
-      !latest ||
-      issued.epoch !== this.epoch ||
-      issued.packet.bootId !== device.heartbeat?.data.bootId ||
-      fence.modeRevision !== issued.packet.modeRevision ||
-      fence.hubEpoch !== latest.packet.hubEpoch ||
-      fence.modeRevision !== latest.packet.modeRevision ||
-      fence.leaseSequence !== latest.packet.leaseSequence ||
-      this.now() - issued.at >= SECURITY_LEASE_MS ||
-      issued.packet.expiresAtUptimeMs - this.deviceUptime(device) < 250
-    )
-      throw new EngineError('Сессия команды охраны устарела', 409);
-    return issued.packet.expiresAtUptimeMs;
-  }
-
   /** @brief Stop all outstanding waits without claiming that physical actions were undone. */
   close(): void {
     this.finishAll('Хаб остановлен; результат команды неизвестен');
     this.setConnection(false);
   }
 
-  async flushActivity(): Promise<void> {
-    await Promise.all(this.activityWrites);
+  async flushActivity(deviceId?: string): Promise<void> {
+    await Promise.all(
+      [...this.activityWrites]
+        .filter(([, id]) => deviceId === undefined || id === deviceId)
+        .map(([write]) => write),
+    );
   }
 
   private device(id: string): Device | undefined {
@@ -939,8 +691,7 @@ export class HubRegistry {
         availability: 'unknown',
         retiredBoots: new Set(),
         sequences: new Map(),
-        securityLeaseSequence: 0,
-        connectionGeneration: 1,
+        connectionGeneration: this.nextDeviceGeneration,
       };
       this.devices.set(id, device);
     }
@@ -964,6 +715,15 @@ export class HubRegistry {
       if ((kind === 'tanks' || kind === 'irrigation') && data[key] === undefined) continue; // Optional modules on older firmware.
       if (!integer(data[key], MAX_SEQUENCE)) return;
     }
+    if (this.visibility.get(id) === 'awaiting-heartbeat') {
+      if (this.devices.size >= MAX_DEVICES) return;
+      try {
+        this.visibility.set(id);
+      } catch {
+        // Keep the PLC hidden until the re-enrollment can be saved.
+        return;
+      }
+    }
     const device = this.device(id);
     if (!device || device.retiredBoots.has(data.bootId)) return;
     const previous = device.heartbeat;
@@ -985,8 +745,7 @@ export class HubRegistry {
           device.retiredBoots.delete(device.retiredBoots.values().next().value!);
       }
       device.sequences.clear();
-      this.securityLeases.delete(id);
-      device.securityEvent = undefined;
+      this.security.invalidate(id, true);
       for (const observation of device.controllers.values())
         if (observation.data.bootId !== data.bootId) observation.live = false;
       this.finishDevice(id, 'PLC перезапущен; результат предыдущей команды неизвестен');
@@ -1078,32 +837,37 @@ export class HubRegistry {
     );
   }
 
+  private controllerView(
+    device: Device,
+    kind: ControllerKind,
+    at: number,
+  ): ControllerView | undefined {
+    const observation = device.controllers.get(kind);
+    if (!observation) return;
+    return {
+      kind,
+      receivedAt: observation.wall,
+      fresh:
+        observation.live &&
+        observation.epoch === this.epoch &&
+        this.liveHeartbeat(device, at)?.data.bootId === observation.data.bootId &&
+        at - observation.at <= this.options.staleAfterMs,
+      data: observation.data,
+    };
+  }
+
   private deviceView(device: Device): DeviceView {
     const heartbeat = device.heartbeat;
     const at = this.now();
     const live = Boolean(this.liveHeartbeat(device, at));
     const controllers: Partial<Record<ControllerKind, ControllerView>> = {};
-    for (const [kind, observation] of device.controllers) {
-      controllers[kind] = {
-        kind,
-        receivedAt: observation.wall,
-        fresh:
-          live &&
-          observation.live &&
-          observation.epoch === this.epoch &&
-          observation.data.bootId === heartbeat?.data.bootId &&
-          this.now() - observation.at <= this.options.staleAfterMs,
-        data: structuredClone(observation.data),
-      };
+    for (const kind of device.controllers.keys()) {
+      controllers[kind] = structuredClone(this.controllerView(device, kind, at)!);
       if (kind === 'irrigation') {
         const rows = controllers[kind]!.data.items as Record<string, unknown>[];
         for (const row of rows) {
-          const reference = remoteTankReference(row.tankId);
-          if (!reference) continue;
-          const source = this.devices.get(reference.deviceId);
-          const item =
-            source && this.waterSources(source, at).find(({ id }) => id === reference.tankId);
-          row.tankSourceLabel = `${this.labels[reference.deviceId]?.name || reference.deviceId} · ${item?.name || reference.tankId}`;
+          const label = this.water.sourceLabel(row.tankId, at);
+          if (label) row.tankSourceLabel = label;
         }
       }
     }
@@ -1176,7 +940,7 @@ export class HubRegistry {
       .catch(() => {})
       .then(() => finished(result))
       .catch(() => {});
-    this.activityWrites.add(write);
+    this.activityWrites.set(write, result.deviceId);
     void write.then(() => this.activityWrites.delete(write));
     // Report a PLC acknowledgement promptly even if the database stalls after dispatch.
     const remaining = pending.deadline - this.now();

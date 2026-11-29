@@ -12,9 +12,6 @@ html[data-fcplcn-hub-embedded='true'] .shell {
 html[data-fcplcn-hub-embedded='true'] .header {
   margin-bottom: 20px;
 }
-html[data-fcplcn-notice-relay='true'] [data-fcplcn-action-notice] {
-  display: none !important;
-}
 @media (max-width: 600px) {
   html[data-fcplcn-hub-embedded='true'] .shell {
     padding: 14px;

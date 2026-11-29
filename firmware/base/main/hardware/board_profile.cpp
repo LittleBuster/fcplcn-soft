@@ -151,8 +151,7 @@ const BoardProfile kCurrentBoard = [] {
     board.sensorPorts = kSensorPorts;
     board.sensorPortCount = count(kSensorPorts);
     // ADM2687E half duplex; buffered logic, DE and /RE share direction GPIO.
-    // Register the wiring only: the RS485 protocol driver is not implemented.
-    board.rs485 = BoardRs485{1, 8, 47, 48, true, false};
+    board.rs485 = BoardRs485{1, 8, 47, 48, true, true};
     board.usbVbusSenseGpio = 21;
     board.namedGpios = kNamedGpios;
     board.namedGpioCount = count(kNamedGpios);

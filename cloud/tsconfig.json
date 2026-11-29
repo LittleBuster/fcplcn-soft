@@ -13,5 +13,5 @@
     "jsxImportSource": "preact",
     "types": ["node", "vite/client"]
   },
-  "include": ["server", "shared", "tests/**/*.ts", "web", "vite.config.ts"]
+  "include": ["server", "shared", "web", "vite.config.ts"]
 }

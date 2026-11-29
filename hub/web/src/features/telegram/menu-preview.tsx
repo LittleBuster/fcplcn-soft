@@ -28,7 +28,7 @@ const emojis: Record<ControllerKind, string> = {
 
 type Field = keyof typeof telegramSettingLabels;
 const settings: Partial<Record<ControllerKind, Field[]>> = {
-  thermostats: ['setpointC', 'mode', 'hysteresisC'],
+  thermostats: ['setpointC', 'mode', 'hysteresisC', 'meteoId'],
   tanks: ['fillLevel'],
   irrigation: ['days', 'startTime', 'durationMinutes', 'tankId'],
 };
@@ -284,6 +284,17 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
               }),
             ),
           ];
+        } else if (field === 'meteoId') {
+          options = devices.flatMap((source) =>
+            rows(source.controllers.meteo?.data.items).map((sensor) => {
+              const value =
+                source.id === device.id
+                  ? itemName(sensor)
+                  : `${itemName(sensor)} · ${deviceName(source)}`;
+              return { label: `🌡 ${value}`, value };
+            }),
+          );
+          if (!options.length) lines.push('Датчики температуры не найдены.');
         } else if (field === 'mode') {
           options = [
             { label: '🔥 Нагрев', value: 'Нагрев' },

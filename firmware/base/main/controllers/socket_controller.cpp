@@ -314,6 +314,8 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
         return update_security_locked(request, error);
     if (kind == ControllerKind::Thermostats)
         return update_thermostats_locked(request, error);
+    if (kind == ControllerKind::Buttons)
+        return update_buttons_locked(request, error);
     const auto module = index(kind);
     const auto& config = configurations[module];
     const auto* revision = cJSON_GetObjectItemCaseSensitive(request, "baseRevision");
@@ -437,18 +439,23 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Copy one module's config, confirmed state and cached diagnostics under one lock.
  * @param kind Module to inspect.
- * @param includeRemoteTanks Include the bounded private catalogue in an irrigation snapshot.
+ * @param includeRemoteSources Include the bounded private remote sensor or tank catalogue.
  * @return Owned JSON snapshot, or nullptr for an invalid kind/allocation failure.
  * @endcond
  */
-cJSON* controller_status_json(ControllerKind kind, bool includeRemoteTanks)
+cJSON* controller_status_json(ControllerKind kind, bool includeRemoteSources)
 {
     if (!valid_kind(kind))
         return nullptr;
     std::lock_guard<std::mutex> lock(controller_mutex);
+    if (kind == ControllerKind::Buttons)
+        return buttons_status_locked(includeRemoteSources);
     Json result(status_locked(kind), cJSON_Delete);
-    if (result && kind == ControllerKind::Irrigation && includeRemoteTanks
+    if (result && kind == ControllerKind::Irrigation && includeRemoteSources
         && !add_remote_tanks(result.get()))
+        return nullptr;
+    if (result && kind == ControllerKind::Thermostats && includeRemoteSources
+        && !add_remote_meteo(result.get()))
         return nullptr;
     return result.release();
 }
@@ -469,7 +476,9 @@ cJSON* controllers_status_json()
         return nullptr;
     for (std::size_t module = 0; module < kControllerCount; ++module) {
         const auto kind = static_cast<ControllerKind>(module);
-        Json snapshot(status_locked(kind), cJSON_Delete);
+        Json snapshot(kind == ControllerKind::Buttons ? buttons_status_locked(false)
+                                                       : status_locked(kind),
+                      cJSON_Delete);
         if (!snapshot || !cJSON_AddItemToObject(root.get(), controller_id(kind), snapshot.get()))
             return nullptr;
         snapshot.release();
@@ -668,6 +677,7 @@ void socket_controller_test_reset()
     service_error.clear();
     reset_state_storage();
     reset_security_runtime();
+    reset_buttons_delivery();
     security_sync_test_reset();
 }
 #endif

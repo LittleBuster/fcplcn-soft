@@ -4,6 +4,8 @@ import type { HubNavigation } from '../hooks/use-hub-navigation';
 import { DeviceCard, Empty, CommandLog } from '../components';
 import { Icon } from '../icons';
 import { metrics } from '../model';
+import { portal } from '../portal';
+import { PlcMqttSettings } from '../features/plc-mqtt/settings';
 
 interface DevicesPageProps {
   snapshot: HubSnapshot;
@@ -14,6 +16,7 @@ interface DevicesPageProps {
 export function DevicesPage({ snapshot, navigation }: DevicesPageProps) {
   const { view, room, setRoom, query, setQuery, openDevice, navigate } = navigation;
   const devices = snapshot.devices;
+  const showMqttSettings = view === 'devices' && !portal;
   const totals = metrics(snapshot);
   const rooms = [...new Set(devices.map((device) => device.room).filter(Boolean))].sort((a, b) =>
     a.localeCompare(b, 'ru'),
@@ -82,7 +85,16 @@ export function DevicesPage({ snapshot, navigation }: DevicesPageProps) {
             <Icon name="plc" />
             {view === 'overview' ? 'Ваши контроллеры' : 'Устройства в сети'}
           </h2>
-          <span class="section-meta">{devices.length} PLC</span>
+          <div class="plc-mqtt-toolbar">
+            <span class="section-meta">{devices.length} PLC</span>
+            {showMqttSettings && (
+              <button class="button secondary small" onClick={() => navigate('new-devices')}>
+                <Icon name="search" />
+                Новые устройства
+              </button>
+            )}
+            {showMqttSettings && <PlcMqttSettings devices={devices} />}
+          </div>
         </div>
         <div class="device-filters">
           <label class="search-field">
@@ -115,7 +127,11 @@ export function DevicesPage({ snapshot, navigation }: DevicesPageProps) {
         <Empty
           icon="plc"
           title="Добавим первый контроллер?"
-          detail="Укажите адрес MQTT-брокера хаба во вкладке «Хаб» на PLC. Контроллер появится здесь автоматически после подключения."
+          detail={
+            showMqttSettings
+              ? 'Откройте «Новые устройства», чтобы найти PLC в локальной сети и подключить его к хабу.'
+              : 'Укажите адрес MQTT-брокера хаба во вкладке «Хаб» на PLC. Контроллер появится здесь автоматически после подключения.'
+          }
         />
       ) : !visibleDevices.length ? (
         <Empty

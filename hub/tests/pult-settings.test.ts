@@ -1,10 +1,12 @@
 /** @file Durable summary preferences, concurrent editors and unavailable sensor identity. */
+import { dispatchHubRoute } from '../server/control-routes.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DeviceView, EngineSnapshot, HubEngine, Product } from '../shared/types.js';
+import type { EngineSnapshot, HubEngine } from '../src/engine-types.js';
+import type { DeviceView, Product } from '../shared/types.js';
 import type { PultSettingsView } from '../shared/pult.js';
 import { PultSettings, PultSettingsStore } from '../server/pult-settings.js';
 import { HubControl } from '../server/control.js';
@@ -208,11 +210,11 @@ test('HubControl shares the preference in overview and dispatch without issuing 
   const scenes = new Scenes(engine);
   const control = new HubControl({ engine, scenes, product, mode: 'demo', dataDir: f.directory });
   t.after(() => control.close());
-  assert.deepEqual(await control.dispatch('GET', '/pult/settings'), {
+  assert.deepEqual(await dispatchHubRoute(control, 'GET', '/pult/settings'), {
     status: 200,
     data: { revision: 0, temperatureSource: null },
   });
-  const result = await control.dispatch('PUT', '/pult/settings', {
+  const result = await dispatchHubRoute(control, 'PUT', '/pult/settings', {
     baseRevision: 0,
     temperatureSource: selection,
   });

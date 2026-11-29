@@ -1,6 +1,8 @@
 /** @file Edit operational PLC settings through the private, revision-checked hub service. */
 import { irrigationDays, remoteTankReference } from '../../shared/irrigation.js';
-import type { ControllerKind, DeviceView, EngineSnapshot } from '../../shared/types.js';
+import { remoteMeteoReference } from '../../shared/remote-temperature.js';
+import type { EngineSnapshot } from '../../src/engine-types.js';
+import type { ControllerKind, DeviceView } from '../../shared/types.js';
 
 type Row = Record<string, unknown>;
 
@@ -26,6 +28,7 @@ export type TelegramControllerSettingsTarget = ModuleTarget & { itemId: string }
 export type TelegramControllerSetting =
   | { kind: 'thermostats'; field: 'setpointC' | 'hysteresisC'; value: number }
   | { kind: 'thermostats'; field: 'mode'; value: 'heating' | 'cooling' }
+  | { kind: 'thermostats'; field: 'meteoId'; value: string }
   | { kind: 'tanks'; field: 'fillLevel'; value: number }
   | { kind: 'irrigation'; field: 'days'; value: number[] }
   | { kind: 'irrigation'; field: 'startTime' | 'tankId'; value: string }
@@ -142,7 +145,11 @@ async function writeModule(
     ...commonSettings(kind, module.data),
     baseRevision: module.revision,
     enabled,
-    items: items.map((item) => settingsRow(item, ['id', 'name', ...settingsFields[kind]])),
+    items: items.map((item) => {
+      const fields = ['id', 'name', ...settingsFields[kind]];
+      if (kind === 'meteo' && item.sensorType === 'modbus_rtu') fields.push('modbus');
+      return settingsRow(item, fields);
+    }),
   };
   const device = currentDevice(actions, module.connection, kind, permitted);
   if (device.management?.busy) throw new Error('PLC занят. Обновите меню и попробуйте снова.');
@@ -151,7 +158,7 @@ async function writeModule(
     throw new Error(statusError(result.data, 'PLC не подтвердил сохранение. Обновите меню.'));
 }
 
-function tankLabel(value: unknown, fallback: string): string {
+function sourceLabel(value: unknown, fallback: string): string {
   return typeof value === 'string'
     ? value
         .replace(/[\x00-\x1f\x7f]/g, ' ')
@@ -175,7 +182,7 @@ async function irrigationTanks(
   const results = new Map<string, string>([['', 'Без бака']]);
   for (const item of local.items)
     if (typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(item.id))
-      results.set(item.id, tankLabel(item.name, item.id));
+      results.set(item.id, sourceLabel(item.name, item.id));
   const remote = irrigation.data.remoteTanks;
   if (Array.isArray(remote)) {
     for (const item of remote.slice(0, 96)) {
@@ -184,7 +191,7 @@ async function irrigationTanks(
       if (reference && reference.deviceId !== irrigation.connection.deviceId)
         results.set(
           item.id,
-          `${tankLabel(item.name, reference.tankId)} · ${tankLabel(item.deviceName, reference.deviceId)}`,
+          `${sourceLabel(item.name, reference.tankId)} · ${sourceLabel(item.deviceName, reference.deviceId)}`,
         );
     }
   }
@@ -200,6 +207,49 @@ export async function readTelegramIrrigationTanks(
   if (!module.items.some((item) => item.id === target.itemId))
     throw new Error('Правило полива удалено. Обновите меню.');
   return irrigationTanks(actions, module, permitted);
+}
+
+async function thermostatSensors(
+  actions: TelegramControllerSettingsActions,
+  thermostat: ModuleSettings,
+  permitted: () => boolean,
+): Promise<{ id: string; label: string }[]> {
+  const local = await readModule(
+    actions,
+    { ...thermostat.connection, revision: undefined },
+    'meteo',
+    permitted,
+    'thermostats',
+  );
+  const results = new Map<string, string>();
+  for (const item of local.items)
+    if (typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(item.id))
+      results.set(item.id, sourceLabel(item.name, item.id));
+
+  const remote = thermostat.data.remoteMeteo;
+  if (Array.isArray(remote)) {
+    for (const item of remote.slice(0, 96)) {
+      if (!record(item) || typeof item.id !== 'string') continue;
+      const reference = remoteMeteoReference(item.id);
+      if (reference && reference.deviceId !== thermostat.connection.deviceId)
+        results.set(
+          item.id,
+          `${sourceLabel(item.name, reference.meteoId)} · ${sourceLabel(item.deviceName, reference.deviceId)}`,
+        );
+    }
+  }
+  return [...results].map(([id, label]) => ({ id, label }));
+}
+
+export async function readTelegramThermostatSensors(
+  actions: TelegramControllerSettingsActions,
+  target: TelegramControllerSettingsTarget,
+  permitted: () => boolean,
+): Promise<{ id: string; label: string }[]> {
+  const module = await readModule(actions, target, 'thermostats', permitted);
+  if (!module.items.some((item) => item.id === target.itemId))
+    throw new Error('Термостат удалён. Обновите меню.');
+  return thermostatSensors(actions, module, permitted);
 }
 
 function settingValue(setting: TelegramControllerSetting, item: Row): unknown {
@@ -234,6 +284,7 @@ function settingValue(setting: TelegramControllerSetting, item: Row): unknown {
       if (integer(value, 1, 1440)) return value;
       throw new Error('Длительность от 1 до 1440 минут, целым числом.');
     case 'tankId':
+    case 'meteoId':
       return value;
   }
 }
@@ -256,6 +307,11 @@ export async function updateTelegramControllerSetting(
     !(await irrigationTanks(actions, module, permitted)).some(({ id }) => id === value)
   )
     throw new Error('Этого бака сейчас нет в каталоге. Обновите список.');
+  if (
+    field === 'meteoId' &&
+    !(await thermostatSensors(actions, module, permitted)).some(({ id }) => id === value)
+  )
+    throw new Error('Этого датчика сейчас нет в каталоге. Обновите список.');
   await writeModule(
     actions,
     kind,

@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -17,9 +18,10 @@ from unittest.mock import patch
 DEPLOY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEPLOY))
 from lib.backups import load_backup, make_backup, restore_backup, validate_archive
+from lib.cloud_endpoint import normalize_endpoint, wait_for_cloud_https
 from lib.common import DOCKER_ENVIRONMENT, DeploymentError, atomic_json, deployment_lock, docker_prefix, host_platform, point_release, read_json
 from lib.docker import HUB_DATABASE_CREDENTIALS, Stack
-from lib.lifecycle import deploy, initial_metadata, operate, renew_certificates, rollback, validate_identity
+from lib.lifecycle import deploy, initial_metadata, operate, renew_certificates, rollback, selected_ports, validate_identity
 from lib.sources import default_image, github_repository, prepare_source, schema_digest, tree_digest
 
 spec = importlib.util.spec_from_file_location("fcplcn_cli", DEPLOY / "fcplcn.py")
@@ -183,7 +185,19 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(command[command.index("--project-name") + 1], "test")
         override = read_json(self.stack.release / "installer.compose.json")
         self.assertIn(str(self.state / "runtime/broker"), override["services"]["broker"]["volumes"][0])
+        self.assertTrue(override["services"]["broker"]["volumes"][0].endswith(":ro"))
+        self.assertNotIn("volumes", override["services"]["hub"])
         self.assertEqual(self.stack.environment()["FCPLCN_HUB_PORT"], "3100")
+
+    def test_web_mqtt_accounts_share_the_same_auth_directory_as_the_broker(self):
+        wrapper = self.stack.source / "hub/deploy/run-broker.sh"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.touch()
+        self.stack.write_override()
+        services = read_json(self.stack.release / "installer.compose.json")["services"]
+        expected = [f"{self.state / 'runtime/broker'}:/mosquitto/auth"]
+        for name in ("hub", "broker", "broker-setup"):
+            self.assertEqual(services[name]["volumes"], expected)
 
     def test_arm64_runtime_uses_node24_without_broker_architecture_override(self):
         self.stack.prepare_image(image="custom/hub:arm64", source_build=True)
@@ -551,6 +565,95 @@ class LifecycleTests(unittest.TestCase):
         for domain in ("localhost", "a..example.com", "a-.example.com", "https://example.com"):
             with self.assertRaises(DeploymentError):
                 initial_metadata(self.args("cloud", "install", "--domain", domain), "linux/arm64")
+
+    def test_new_hub_uses_standard_http_and_retains_existing_ports(self):
+        metadata = initial_metadata(self.args("hub", "install"), "linux/arm64")
+        stack = Stack(self.runner, self.state, metadata, self.record)
+        self.assertEqual(stack.environment()["FCPLCN_HUB_PORT"], "80")
+        self.assertEqual(stack.environment()["FCPLCN_MQTT_PORT"], "1883")
+        update = self.args("hub", "update")
+        self.assertEqual(selected_ports(update, {})["http"], 3000)
+        self.assertEqual(selected_ports(update, {"http": 3100, "mqtt": 1890})["http"], 3100)
+
+    def test_new_cloud_ports_and_existing_bindings(self):
+        args = self.args("cloud", "install", "--domain", "cloud.example.com")
+        metadata = initial_metadata(args, "linux/arm64")
+        self.assertEqual(metadata["ports"], {"http": 80, "https": 443, "mqtt": 8883})
+        environment = Stack(self.runner, self.state, metadata, self.record).environment()
+        self.assertEqual(environment["FCPLCN_CLOUD_PUBLIC_ORIGIN"], "https://cloud.example.com")
+        self.assertEqual(environment["FCPLCN_CLOUD_HTTP_PORT"], "80")
+        self.assertEqual(environment["FCPLCN_CLOUD_HTTPS_PORT"], "443")
+        update = self.args("cloud", "update")
+        existing = {"http": 8080, "https": 8443, "mqtt": 18883}
+        self.assertEqual(selected_ports(update, existing), existing)
+        self.assertEqual(selected_ports(update, {"mqtt": 18883}), {"http": 80, "https": 443, "mqtt": 18883})
+        custom = self.args("cloud", "install", "--http-port", "8080", "--https-port", "8443")
+        self.assertEqual(selected_ports(custom), {"http": 8080, "https": 8443, "mqtt": 8883})
+        collision = self.args("cloud", "install", "--http-port", "443")
+        with self.assertRaisesRegex(DeploymentError, "разные TCP-порты"):
+            selected_ports(collision)
+
+    def test_ip_install_canonicalizes_the_address_and_uses_the_ip_tls_policy(self):
+        variants = (
+            ("1.1.1.1", "1.1.1.1", "1.1.1.1"),
+            ("[2606:4700:0000:0000:0000:0000:0000:1111]", "2606:4700::1111", "[2606:4700::1111]"),
+        )
+        for entered, endpoint, host in variants:
+            with self.subTest(entered=entered):
+                args = self.args("cloud", "install", "--ip", entered, "--https-port", "8443")
+                metadata = initial_metadata(args, "linux/arm64")
+                self.assertEqual(metadata["domain"], endpoint)
+                with patch("lib.lifecycle.host_platform", return_value="linux/arm64"):
+                    validate_identity(args, metadata)
+                stack = Stack(self.runner, self.state, metadata, self.record)
+                environment = stack.environment()
+                self.assertEqual(environment["FCPLCN_DOMAIN"], endpoint)
+                self.assertEqual(environment["FCPLCN_PUBLIC_HOST"], host)
+                self.assertEqual(environment["FCPLCN_CADDY_TLS_POLICY"], "ip_tls")
+                self.assertEqual(environment["FCPLCN_CLOUD_PUBLIC_ORIGIN"], f"https://{host}:8443")
+                with patch("lib.docker.wait_for_cloud_https") as wait:
+                    stack.start()
+                self.assertIn("--wait", self.runner.calls[-1][0])
+                wait.assert_called_once_with(f"https://{host}:8443", 8443)
+
+    def test_cloud_dns_keeps_the_default_certificate_policy(self):
+        args = self.args("cloud", "install", "--domain", "Cloud.Example.com")
+        stack = Stack(self.runner, self.state, initial_metadata(args, "linux/arm64"), self.record)
+        self.assertEqual(stack.environment()["FCPLCN_PUBLIC_HOST"], "cloud.example.com")
+        self.assertEqual(stack.environment()["FCPLCN_CADDY_TLS_POLICY"], "dns_tls")
+        with patch("lib.docker.wait_for_cloud_https") as wait:
+            stack.start()
+        wait.assert_not_called()
+        with patch("lib.docker.wait_for_cloud_https") as wait:
+            stack.start(verify_https=True)
+        wait.assert_called_once_with("https://cloud.example.com", 443)
+
+    def test_dns_https_readiness_uses_public_sni_and_published_port(self):
+        with patch("lib.cloud_endpoint.socket.create_connection") as connect, \
+             patch("lib.cloud_endpoint.ssl.create_default_context") as ssl_context, \
+             patch("lib.cloud_endpoint.http.client.HTTPResponse") as response:
+            response.return_value.__enter__.return_value.status = 200
+            wait_for_cloud_https("https://cloud.example.com:8443", 2443, timeout=0)
+        connect.assert_called_once_with(("127.0.0.1", 2443), timeout=3)
+        wrap = ssl_context.return_value.wrap_socket
+        self.assertEqual(wrap.call_args.kwargs["server_hostname"], "cloud.example.com")
+        request = wrap.return_value.__enter__.return_value.sendall.call_args.args[0]
+        self.assertIn(b"Host: cloud.example.com:8443\r\n", request)
+
+    def test_cloud_rejects_addresses_ineligible_for_public_ip_certificates(self):
+        for address in ("127.0.0.1", "192.168.1.50", "100.64.0.1", "224.0.0.1", "203.0.113.50",
+                        "::1", "ff02::1", "[2606:4700::1111%eth0]", "::ffff:1.1.1.1", "[::1]:443"):
+            with self.subTest(address=address), self.assertRaises(DeploymentError):
+                normalize_endpoint(address)
+
+    def test_cloud_ip_readiness_checks_certificate_identity_even_on_loopback(self):
+        with patch("lib.cloud_endpoint.socket.create_connection") as connect, \
+             patch("lib.cloud_endpoint.ssl.create_default_context") as ssl_context:
+            ssl_context.return_value.wrap_socket.side_effect = ssl.SSLCertVerificationError("bad IP SAN")
+            with self.assertRaisesRegex(DeploymentError, "доверенного сертификата"):
+                wait_for_cloud_https("https://1.1.1.1:8443", 8443, timeout=0)
+        connect.assert_called_once_with(("127.0.0.1", 8443), timeout=3)
+        self.assertEqual(ssl_context.return_value.wrap_socket.call_args.kwargs["server_hostname"], "1.1.1.1")
 
     def test_partial_stop_failure_still_recovers_old_services(self):
         self.runner.fail = lambda arguments: "stop" in arguments

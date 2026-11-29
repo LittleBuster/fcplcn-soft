@@ -30,10 +30,11 @@ async function run() {
   const { totp } = await module('cloud/dist/cloud/server/totp.js');
   const { CloudArtifacts } = await module('cloud/dist/cloud/server/artifacts.js');
   const { CloudFirmwareInstaller } = await module('hub/dist/server/cloud/firmware.js');
-  const { cloudAppImage } = await module('cloud/dist/hub/tests/cloud-fixtures.js');
+  const { cloudAppImage } = await module('hub/dist/tests/cloud-fixtures.js');
   const { createEngine } = await module('hub/dist/src/engine.js');
   const { Scenes } = await module('hub/dist/server/scenes.js');
   const { HubControl } = await module('hub/dist/server/control.js');
+  const { dispatchHubRoute } = await module('hub/dist/server/control-routes.js');
   const { LabelStore } = await module('hub/dist/server/storage.js');
   const product = JSON.parse(await fs.readFile(path.join(root, 'config/product.json'), 'utf8'));
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fcplcn-cloud-browser-'));
@@ -92,7 +93,7 @@ async function run() {
       async request(id, method, route, body, actor) {
         assert.equal(id, linkedId);
         try {
-          return await control.dispatch(method, route, body, { actor });
+          return await dispatchHubRoute(control, method, route, body, { actor });
         } catch (error) {
           return { status: error.statusCode || 503, data: { error: error.message } };
         }
@@ -525,6 +526,69 @@ async function run() {
       ),
       'Another home is not disclosed to the observer',
     );
+    const third = await request('/homes', { name: 'Тестовый дом' }).then((reply) => reply.json());
+    const homeSelect = page.locator('#selected-home');
+    for (const action of [
+      {
+        section: 'connection',
+        endpoint: 'pairing',
+        button: 'Получить код привязки',
+        secret: '.pair-code code',
+        field: 'code',
+      },
+      {
+        section: 'access',
+        endpoint: 'invites',
+        button: 'Создать приглашение',
+        secret: '.secret-card input[readonly]',
+        field: 'url',
+      },
+    ]) {
+      const source = `${base}/api/v1/homes/${second.id}/${action.endpoint}`;
+      const destination = `${base}/api/v1/homes/${third.id}/${action.endpoint}`;
+      const ready = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const open = async (id) => {
+        await homeSelect.selectOption(id);
+        await page.locator(`[data-cloud-nav="${action.section}"]`).click();
+      };
+      const button = page.getByRole('button', { name: action.button });
+      const secret = page.locator(action.secret);
+      await page.route(source, async (route) => {
+        const result = await route.fetch();
+        ready.resolve();
+        await release.promise;
+        await route.fulfill({ response: result });
+      });
+      try {
+        await open(second.id);
+        await button.click();
+        await ready.promise;
+        await open(third.id);
+        await expect(button).toBeEnabled();
+        const saved = page.waitForResponse(destination);
+        await button.click();
+        const expected = (await (await saved).json())[action.field];
+        assert.ok(expected);
+        const showExpected = () =>
+          action.field === 'url'
+            ? expect(secret).toHaveValue(expected)
+            : expect(secret).toHaveText(expected);
+        await showExpected();
+        const stale = page.waitForResponse(source);
+        release.resolve();
+        await (await stale).finished();
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+        await showExpected();
+      } finally {
+        release.resolve();
+        await page.unroute(source);
+      }
+    }
+    await homeSelect.selectOption(homeId);
     await visitor.screenshot({
       path: path.join(artifacts, 'cloud-viewer-mobile.png'),
       fullPage: true,

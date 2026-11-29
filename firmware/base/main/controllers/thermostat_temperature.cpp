@@ -1,0 +1,279 @@
+/** @file Expiring temperature observations relayed by the local hub. */
+#include "controllers/thermostat_temperature.h"
+#include "controllers/controller_internal.h"
+
+namespace fcplcn::controllers::detail {
+namespace {
+constexpr std::size_t kMaxCatalogueSensors = 96;
+constexpr std::int64_t kTemperatureGrantMs = 3'000;
+constexpr std::int64_t kCatalogueGraceUs = 15'000'000;
+
+struct RemoteSensor {
+    std::string id, name, deviceName;
+    double temperature = 0.0;
+    bool available = false;
+    std::int64_t expiresUs = 0;
+    std::uint32_t sequence = 0;
+    std::uint64_t generation = 0;
+};
+
+std::mutex temperature_mutex;
+bool connected = false;
+std::uint32_t request_sequence = 0;
+std::int64_t request_at = -1;
+std::uint64_t observation_generation = 0;
+std::vector<std::string> requested_sources;
+std::vector<RemoteSensor> catalogue;
+
+bool valid_temperature(double value)
+{
+    return std::isfinite(value) && value >= -55 && value <= 125;
+}
+
+bool is_fresh(const RemoteSensor& sensor, std::int64_t now)
+{
+    return connected && sensor.available && now < sensor.expiresUs;
+}
+
+auto find_sensor(std::string_view id)
+{
+    return std::find_if(catalogue.begin(), catalogue.end(), [id](const auto& row) {
+        return row.id == id;
+    });
+}
+
+/** @pre Hold temperature_mutex. Prefer evicting old rows that are not actively bound. */
+RemoteSensor* catalogue_slot(std::string_view id)
+{
+    const auto current = find_sensor(id);
+    if (current != catalogue.end())
+        return &*current;
+    if (catalogue.size() < kMaxCatalogueSensors) {
+        catalogue.emplace_back();
+        return &catalogue.back();
+    }
+    auto oldest = catalogue.end();
+    for (auto it = catalogue.begin(); it != catalogue.end(); ++it) {
+        if (it->sequence == request_sequence
+            || std::find(requested_sources.begin(), requested_sources.end(), it->id)
+                   != requested_sources.end())
+            continue;
+        if (oldest == catalogue.end() || it->sequence < oldest->sequence)
+            oldest = it;
+    }
+    return oldest == catalogue.end() ? nullptr : &*oldest;
+}
+}  // namespace
+
+TemperatureSample remote_temperature_sample(std::string_view id)
+{
+    TemperatureSample result;
+    result.signature = id;
+    std::lock_guard<std::mutex> lock(temperature_mutex);
+    const auto row = find_sensor(id);
+    if (row != catalogue.end()) {
+        result.name = row->deviceName + " · " + row->name;
+        result.signature += ':' + std::to_string(row->generation);
+        if (is_fresh(*row, esp_timer_get_time())) {
+            result.available = true;
+            result.value = row->temperature;
+            result.expiresAtUs = row->expiresUs;
+            result.remoteSequence = row->sequence;
+            return result;
+        }
+    }
+    result.error = "Нет свежей температуры с другого PLC";
+    return result;
+}
+
+esp_err_t set_remote_temperature_relay(std::string_view sourceId,
+                                       const TemperatureSample& sample,
+                                       std::string_view relayId)
+{
+    // Serialize final ON authorization with invalidation on MQTT loss or a newer reply.
+    // Hardware also checks the hard deadline after waiting for its own I/O lock.
+    std::lock_guard<std::mutex> lock(temperature_mutex);
+    const auto row = find_sensor(sourceId);
+    if (row == catalogue.end() || row->sequence != sample.remoteSequence
+        || !is_fresh(*row, esp_timer_get_time()))
+        return ESP_ERR_TIMEOUT;
+    return hardware_io_set_relay_until(relayId, true, row->expiresUs);
+}
+
+bool add_remote_meteo(cJSON* root)
+{
+    auto* rows = cJSON_AddArrayToObject(root, "remoteMeteo");
+    if (!rows)
+        return false;
+    std::lock_guard<std::mutex> lock(temperature_mutex);
+    const auto now = esp_timer_get_time();
+    for (const auto& sensor : catalogue) {
+        if (now - sensor.expiresUs >= kCatalogueGraceUs)
+            continue;
+        Json row(cJSON_CreateObject(), cJSON_Delete);
+        if (!row || !cJSON_AddStringToObject(row.get(), "id", sensor.id.c_str())
+            || !cJSON_AddStringToObject(row.get(), "name", sensor.name.c_str())
+            || !cJSON_AddStringToObject(row.get(), "deviceName", sensor.deviceName.c_str())
+            || !(is_fresh(sensor, now)
+                     ? cJSON_AddNumberToObject(row.get(), "temperatureC", sensor.temperature)
+                     : cJSON_AddNullToObject(row.get(), "temperatureC"))
+            || !cJSON_AddItemToArray(rows, row.get()))
+            return false;
+        row.release();
+    }
+    return true;
+}
+}  // namespace fcplcn::controllers::detail
+
+using namespace fcplcn::controllers::detail;
+
+void thermostat_temperature_connection(bool ready)
+{
+    std::lock_guard<std::mutex> lock(temperature_mutex);
+    connected = ready;
+    request_at = -1;
+    catalogue.clear();
+    requested_sources.clear();
+}
+
+cJSON* thermostat_temperature_request(std::string_view bootId, std::int64_t nowUs)
+{
+    std::vector<std::string> sources;
+    {
+        std::lock_guard<std::mutex> lock(controller_mutex);
+        for (const auto& rule : configurations[index(ControllerKind::Thermostats)].items)
+            if (remote_item_id(rule.meteoId)
+                && std::find(sources.begin(), sources.end(), rule.meteoId) == sources.end())
+                sources.push_back(rule.meteoId);
+    }
+    std::lock_guard<std::mutex> lock(temperature_mutex);
+    if (!connected || nowUs < 0 || nowUs > INT64_MAX - kTemperatureGrantMs * 1'000
+        || request_sequence == UINT32_MAX)
+        return nullptr;
+    const std::string boot(bootId);
+    Json root(cJSON_CreateObject(), cJSON_Delete);
+    if (!root || !cJSON_AddStringToObject(root.get(), "bootId", boot.c_str())
+        || !cJSON_AddNumberToObject(root.get(), "sequence", request_sequence + 1))
+        return nullptr;
+    if (!sources.empty()) {
+        auto* priority = cJSON_AddArrayToObject(root.get(), "sources");
+        if (!priority)
+            return nullptr;
+        for (const auto& source : sources) {
+            Json row(cJSON_CreateString(source.c_str()), cJSON_Delete);
+            if (!row || !cJSON_AddItemToArray(priority, row.get()))
+                return nullptr;
+            row.release();
+        }
+    }
+    ++request_sequence;
+    request_at = nowUs;
+    requested_sources = std::move(sources);
+    catalogue.erase(std::remove_if(catalogue.begin(),
+                                   catalogue.end(),
+                                   [&](const auto& sensor) {
+                                       return nowUs - sensor.expiresUs >= kCatalogueGraceUs;
+                                   }),
+                    catalogue.end());
+    return root.release();
+}
+
+cJSON* thermostat_temperature_source(std::string_view bootId)
+{
+    std::lock_guard<std::mutex> lock(controller_mutex);
+    const std::string boot(bootId);
+    Json root(cJSON_CreateObject(), cJSON_Delete);
+    if (!root || !cJSON_AddStringToObject(root.get(), "bootId", boot.c_str())
+        || !cJSON_AddNumberToObject(root.get(), "uptimeMs", esp_timer_get_time() / 1'000))
+        return nullptr;
+    auto* items = cJSON_AddArrayToObject(root.get(), "items");
+    if (!items)
+        return nullptr;
+    for (const auto& meteo : configurations[index(ControllerKind::Meteo)].items) {
+        const auto sample = temperature_sample(meteo.id);
+        const auto remaining = (sample.expiresAtUs - esp_timer_get_time()) / 1'000;
+        // A failed acquisition must no longer authorize remote regulation. The optional
+        // cached fallback stays local to the PLC that owns the physical sensor.
+        const bool available = initialized && worker_error == ESP_OK && sample.available
+                               && !sample.cached && remaining > 0
+                               && valid_temperature(sample.value);
+        Json row(cJSON_CreateObject(), cJSON_Delete);
+        if (!row || !cJSON_AddStringToObject(row.get(), "id", meteo.id.c_str())
+            || !cJSON_AddStringToObject(row.get(), "name", meteo.name.c_str())
+            || !(available ? cJSON_AddNumberToObject(row.get(), "temperatureC", sample.value)
+                           : cJSON_AddNullToObject(row.get(), "temperatureC"))
+            || !cJSON_AddNumberToObject(
+                row.get(), "validForMs", available ? std::min(remaining, kMeteoStaleMs) : 0)
+            || !cJSON_AddItemToArray(items, row.get()))
+            return nullptr;
+        row.release();
+    }
+    return root.release();
+}
+
+bool thermostat_temperature_receive(std::string_view payload,
+                                    bool retained,
+                                    std::string_view ownId,
+                                    std::string_view bootId,
+                                    std::int64_t nowUs)
+{
+    if (retained || payload.empty() || payload.size() > kThermostatTemperatureReplyMaxBytes
+        || !supported_json_text(payload))
+        return false;
+    const std::string text(payload);
+    Json root(cJSON_ParseWithLengthOpts(text.c_str(), text.size() + 1, nullptr, true),
+              cJSON_Delete);
+    if (!root
+        || !settings_json_fields(root.get(),
+                                 {"bootId",
+                                  "sequence",
+                                  "source",
+                                  "sourceName",
+                                  "id",
+                                  "name",
+                                  "temperatureC",
+                                  "validForMs"}))
+        return false;
+    const auto* boot = cJSON_GetObjectItemCaseSensitive(root.get(), "bootId");
+    const auto* sequence = cJSON_GetObjectItemCaseSensitive(root.get(), "sequence");
+    const auto* temperature = cJSON_GetObjectItemCaseSensitive(root.get(), "temperatureC");
+    const auto* duration = cJSON_GetObjectItemCaseSensitive(root.get(), "validForMs");
+    std::string source, id, name, source_name;
+    const bool available =
+        cJSON_IsNumber(temperature) && valid_temperature(temperature->valuedouble);
+    if (!cJSON_IsString(boot) || bootId != boot->valuestring || !cJSON_IsNumber(sequence)
+        || (!available && !cJSON_IsNull(temperature)) || !cJSON_IsNumber(duration)
+        || !std::isfinite(duration->valuedouble)
+        || std::floor(duration->valuedouble) != duration->valuedouble
+        || (available ? duration->valuedouble < 1 || duration->valuedouble > kTemperatureGrantMs
+                      : duration->valuedouble != 0)
+        || !text_field(root.get(), "source", source, kRemoteDeviceIdBytes) || source == ownId
+        || !remote_device_id(source) || !text_field(root.get(), "id", id, kSocketMaxIdBytes)
+        || !valid_id(id) || !text_field(root.get(), "name", name, kSocketMaxNameBytes)
+        || !valid_name(name)
+        || !text_field(root.get(), "sourceName", source_name, kSocketMaxNameBytes)
+        || !valid_name(source_name))
+        return false;
+    id = source + '/' + id;
+    std::lock_guard<std::mutex> lock(temperature_mutex);
+    const auto validity_ms =
+        available ? static_cast<std::int64_t>(duration->valuedouble) : kTemperatureGrantMs;
+    if (!connected || request_at < 0 || nowUs < request_at
+        || nowUs - request_at >= validity_ms * 1'000 || sequence->valuedouble != request_sequence)
+        return false;
+    auto* row = catalogue_slot(id);
+    if (!row || (row->id == id && row->sequence == request_sequence))
+        return false;
+    const auto generation = row->id == id && available && is_fresh(*row, nowUs)
+                                ? row->generation
+                                : ++observation_generation;
+    *row = RemoteSensor{std::move(id),
+                        std::move(name),
+                        std::move(source_name),
+                        available ? temperature->valuedouble : 0,
+                        available,
+                        request_at + validity_ms * 1'000,
+                        request_sequence,
+                        generation};
+    return true;
+}

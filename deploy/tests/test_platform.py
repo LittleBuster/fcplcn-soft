@@ -45,18 +45,31 @@ if name == "uname":
 elif name == "dpkg" and args == ["--print-architecture"]:
     print(os.environ["FCPLCN_TEST_DPKG_ARCH"])
 elif name == "dpkg-query":
-    # A clean machine has no conflicting container runtime packages.
-    pass
+    if args[-1] == os.environ.get("FCPLCN_TEST_DOCKER_PACKAGE"):
+        print("installed")
+elif name == "apt-cache" and args[:1] == ["policy"]:
+    package = args[1]
+    candidates = json.loads(os.environ.get("FCPLCN_TEST_APT_CANDIDATES", "{}"))
+    if package == "docker-compose-plugin" and Path(os.environ["FCPLCN_TEST_REPOSITORY"]).exists():
+        candidates.setdefault(package, "5.8.1-1")
+    print(f"  Candidate: {candidates.get(package, '(none)')}")
 elif name == "root-command":
     # The privileged boundary is replaced wholesale for installation-path
     # checks. Repository contents are captured in the temporary test directory.
     if args and args[0] == "tee":
         Path(os.environ["FCPLCN_TEST_REPOSITORY"]).write_text(sys.stdin.read(), encoding="utf-8")
+    if args[:2] == ["apt-get", "install"] and set(args[2:]) & {"docker-compose", "docker-compose-v2", "docker-compose-plugin"}:
+        Path(os.environ["FCPLCN_TEST_COMPOSE_INSTALLED"]).touch()
 elif name == "sw_vers":
     print("26.1")
 elif name == "docker":
     if args[:3] == ["compose", "version", "--short"]:
-        print(os.environ.get("FCPLCN_TEST_COMPOSE", "2.39.1"))
+        version = os.environ.get("FCPLCN_TEST_COMPOSE", "2.39.1")
+        if version == "missing":
+            if not Path(os.environ["FCPLCN_TEST_COMPOSE_INSTALLED"]).exists():
+                sys.exit(1)
+            version = "2.39.1"
+        print(version)
     elif args[:2] == ["context", "show"]:
         print(os.environ.get("DOCKER_CONTEXT", "default"))
     elif args[:2] == ["context", "inspect"]:
@@ -91,8 +104,8 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.home = self.directory / "home"
         self.home.mkdir()
         commands = (
-            "uname", "dpkg", "dpkg-query", "root-command", "docker", "sudo", "curl", "brew", "apt", "apt-get",
-            "systemctl", "service", "hdiutil", "open", "sw_vers", "git",
+            "uname", "dpkg", "dpkg-query", "root-command", "docker", "sudo", "curl", "brew", "apt", "apt-get", "apt-cache",
+            "systemctl", "service", "hdiutil", "open", "sw_vers", "git", "openssl", "tar",
         )
         for name in commands:
             command = self.bin / name
@@ -112,6 +125,7 @@ class PlatformBoundaryTests(unittest.TestCase):
             "FCPLCN_TEST_MACHINE": "x86_64",
             "FCPLCN_TEST_DPKG_ARCH": "amd64",
             "FCPLCN_TEST_REPOSITORY": str(self.directory / "docker.sources"),
+            "FCPLCN_TEST_COMPOSE_INSTALLED": str(self.directory / "compose-installed"),
             "FCPLCN_TEST_ROOT_COMMAND": str(self.bin / "root-command"),
             "FCPLCN_PYTHON": sys.executable,
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -325,6 +339,71 @@ fcplcn_linux_dependencies
                 # Every privileged command was captured; no actual package
                 # manager, downloader, daemon manager or sudo ran on this host.
                 self.assert_no_mutations()
+
+    def test_existing_docker_io_gets_compose_and_continues_bootstrap(self):
+        variants = (
+            ("debian", "trixie", "amd64", "docker-compose", "2.26.1-4", False),
+            ("debian", "trixie", "amd64", "docker-compose", "2.26.1-4", True),
+            ("debian", "trixie", "arm64", "docker-compose", "2.26.1-4", False),
+            ("ubuntu", "resolute", "arm64", "docker-compose-v2", "2.40.3+ds1-0ubuntu1", False),
+            ("debian", "bookworm", "arm64", "docker-compose-plugin", "1:1.29.2-3", False),
+        )
+        for base, codename, arch, package, candidate, missing_cli in variants:
+            with self.subTest(codename=codename, arch=arch, missing_cli=missing_cli):
+                identity = f"ID=armbian\nID_LIKE={base}" if arch == "arm64" else f"ID={base}"
+                self.release(f"{identity}\nVERSION_CODENAME={codename}\n")
+                needs_repo = package == "docker-compose-plugin"
+                self.calls_file.unlink(missing_ok=True)
+                for artifact in ("FCPLCN_TEST_COMPOSE_INSTALLED", "FCPLCN_TEST_REPOSITORY"):
+                    Path(self.environment[artifact]).unlink(missing_ok=True)
+                self.environment.update(
+                    FCPLCN_TEST_DPKG_ARCH=arch,
+                    FCPLCN_TEST_DOCKER_PACKAGE="docker.io",
+                    FCPLCN_TEST_COMPOSE="missing",
+                    FCPLCN_TEST_DOCKER_WITHOUT_CLI=str(int(missing_cli)),
+                    FCPLCN_TEST_APT_CANDIDATES=json.dumps({
+                        "docker-compose" if needs_repo else package: candidate,
+                    }),
+                )
+                result = self.shell(r'''
+command() {
+    if [ "$#" = 2 ] && [ "$1" = -v ] && [ "$2" = docker ] &&
+        [ "$FCPLCN_TEST_DOCKER_WITHOUT_CLI" = 1 ] && [ ! -f "$FCPLCN_TEST_COMPOSE_INSTALLED" ]; then
+        return 1
+    fi
+    builtin command "$@"
+}
+fcplcn_find_python() { return 0; }
+fcplcn_root_cmd() { "$FCPLCN_TEST_ROOT_COMMAND" "$@"; }
+fcplcn_bootstrap hub install 0
+''')
+                self.assert_success(result)
+                calls = self.calls()
+                docker_packages = [
+                    call for call in calls
+                    if call[:3] == ["root-command", "apt-get", "install"] and "python3" not in call
+                ]
+                expected = [
+                    "root-command", "apt-get", "install", "-y", "--no-remove", "--no-install-recommends", package,
+                ]
+                if missing_cli:
+                    expected.append("docker-cli")
+                self.assertEqual(docker_packages, [expected], calls)
+                self.assertEqual(calls[-1], ["docker", "compose", "version", "--short"])
+                repository = Path(self.environment["FCPLCN_TEST_REPOSITORY"])
+                self.assertEqual(repository.exists(), needs_repo)
+                if needs_repo:
+                    self.assertIn("Suites: bookworm", repository.read_text())
+
+    def test_existing_docker_io_and_compatible_compose_skip_package_install(self):
+        self.environment["FCPLCN_TEST_DOCKER_PACKAGE"] = "docker.io"
+        result = self.shell(r'''
+fcplcn_find_python() { return 0; }
+fcplcn_root_cmd() { "$FCPLCN_TEST_ROOT_COMMAND" "$@"; }
+fcplcn_bootstrap cloud install 0
+''')
+        self.assert_success(result)
+        self.assertFalse(any(call[0] == "root-command" for call in self.calls()), self.calls())
 
     def test_macos_apple_silicon_dry_run_never_installs_or_opens_desktop(self):
         self.environment.update(FCPLCN_TEST_SYSTEM="Darwin", FCPLCN_TEST_MACHINE="arm64")

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import mqtt from 'mqtt';
@@ -12,8 +13,10 @@ import { HubCloudStore } from '../../hub/server/cloud/store.js';
 import { HubCloud } from '../../hub/server/cloud/uplink.js';
 import { HubControl } from '../../hub/server/control.js';
 import { Scenes } from '../../hub/server/scenes.js';
-import type { CommandView, EngineSnapshot, HubEngine } from '../../hub/shared/types.js';
+import type { EngineSnapshot, HubEngine } from '../../hub/src/engine-types.js';
+import type { CommandView } from '../../hub/shared/types.js';
 import type { CloudRequest, CloudState } from '../../hub/shared/cloud.js';
+import { deferred } from './deferred.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check: () => boolean, timeout = 5000) {
@@ -23,23 +26,65 @@ async function until(check: () => boolean, timeout = 5000) {
     await sleep(20);
   }
 }
+function isolatedBroker() {
+  const env = process.env;
+  if (!env.FCPLCN_CLOUD_MQTT_URL) return null;
+  return {
+    brokerUrl: env.FCPLCN_CLOUD_MQTT_URL,
+    username: env.FCPLCN_CLOUD_MQTT_USERNAME!,
+    password: env.FCPLCN_CLOUD_MQTT_PASSWORD!,
+    ca: pem(env.FCPLCN_CLOUD_MQTT_CA),
+    publicBrokerUrl: env.FCPLCN_CLOUD_PUBLIC_MQTT_URL!,
+    publicCa: pem(env.FCPLCN_CLOUD_PUBLIC_MQTT_CA),
+  };
+}
+test('both cloud MQTT clients regain readiness after TLS reconnect', { timeout: 15000 }, async (t) => {
+  const options = isolatedBroker();
+  if (!options) {
+    t.skip('Set the isolated TLS/dynamic-security broker variables');
+    return;
+  }
+  const endpoint = new URL(options.brokerUrl);
+  const connections = new Set<Socket>();
+  const relay = createServer((socket) => {
+    const upstream = connect({
+      host: endpoint.hostname.replace(/^\[|\]$/g, ''),
+      port: Number(endpoint.port || 8883),
+    });
+    connections.add(socket);
+    upstream.on('error', () => socket.destroy());
+    upstream.on('close', () => socket.destroy());
+    socket.on('error', () => upstream.destroy());
+    socket.on('close', () => {
+      connections.delete(socket);
+      upstream.destroy();
+    });
+    socket.pipe(upstream).pipe(socket);
+  });
+  await new Promise<void>((resolve) => relay.listen(0, '127.0.0.1', resolve));
+  const brokerUrl = `mqtts://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+  const admin = new BrokerAdmin({ ...options, brokerUrl });
+  const bridge = new CloudBridge({ ...options, brokerUrl });
+  t.after(async () => {
+    await Promise.all([admin.stop(), bridge.stop()]);
+    for (const socket of connections) socket.destroy();
+    await new Promise<void>((resolve) => relay.close(() => resolve()));
+  });
+  await Promise.all([admin.start(), bridge.start()]);
+  assert.equal(admin.isReady && bridge.isReady, true);
+  for (const socket of connections) socket.destroy();
+  await until(() => !admin.isReady && !bridge.isReady);
+  await until(() => admin.isReady && bridge.isReady);
+});
 test(
   'TLS cloud↔hub RPC is scoped, correlated, deadline bounded and never replays across reconnect',
   { timeout: 30000 },
   async (t) => {
-    const env = process.env;
-    if (!env.FCPLCN_CLOUD_MQTT_URL) {
+    const options = isolatedBroker();
+    if (!options) {
       t.skip('Set the isolated TLS/dynamic-security broker variables');
       return;
     }
-    const options = {
-      brokerUrl: env.FCPLCN_CLOUD_MQTT_URL,
-      username: env.FCPLCN_CLOUD_MQTT_USERNAME!,
-      password: env.FCPLCN_CLOUD_MQTT_PASSWORD!,
-      ca: pem(env.FCPLCN_CLOUD_MQTT_CA),
-      publicBrokerUrl: env.FCPLCN_CLOUD_PUBLIC_MQTT_URL!,
-      publicCa: pem(env.FCPLCN_CLOUD_PUBLIC_MQTT_CA),
-    };
     const admin = new BrokerAdmin(options);
     t.after(() => admin.stop());
     await admin.start();
@@ -102,13 +147,23 @@ test(
               data: {
                 enabled: true,
                 revision: 1,
-                items: [{ id: 'socket-1', name: 'Розетка', available: true, actual: false }],
+                items: [
+                  {
+                    id: 'socket-1',
+                    name: 'Розетка',
+                    available: true,
+                    actual: false,
+                    debugContext: 'nested-internal-test-value',
+                  },
+                ],
               },
             },
           },
         },
       ],
     };
+    Object.assign(state.devices[0], { discoveryContext: 'device-internal-test-value' });
+    Object.assign(state, { auditContext: 'snapshot-internal-test-value' });
     const engine: HubEngine = {
       async start() {},
       async stop() {},
@@ -205,6 +260,12 @@ test(
       rmSync(directory, { recursive: true, force: true });
     });
     await until(() => bridge.snapshot(hubId).online && lastState !== null);
+    // Assert on the broker observer, before the cloud's receiver projects the frame again.
+    const firstState = lastState as unknown as CloudState;
+    assert.doesNotMatch(JSON.stringify(firstState), /internal-test-value/);
+    assert.deepEqual(firstState.snapshot.devices[0].controllers.sockets?.data.items, [
+      { id: 'socket-1', name: 'Розетка', available: true, actual: false },
+    ]);
     const actor = { userId: 'integration-owner', role: 'owner' as const };
     const result = await bridge.request(
       hubId,
@@ -308,6 +369,115 @@ test(
       bridge.request(hubId, 'GET', '/overview', undefined, actor),
       /связи|отозвано/,
     );
+  },
+);
+test(
+  'TLS snapshots expire in the admission queue and progress while persistence stalls',
+  { timeout: 30000 },
+  async (t) => {
+    const options = isolatedBroker();
+    if (!options) {
+      t.skip('Set the isolated TLS/dynamic-security broker variables');
+      return;
+    }
+    const admin = new BrokerAdmin(options);
+    const hubId = randomUUID();
+    const admission = deferred<boolean>();
+    const entered = deferred<void>();
+    const saving = deferred<void>();
+    const saved: string[] = [];
+    const staleAfterMs = 1000;
+    let checks = 0;
+    const bridge = new CloudBridge({
+      ...options,
+      staleAfterMs,
+      authorizeHub: async () => {
+        if (++checks !== 1) return true;
+        entered.resolve();
+        return admission.promise;
+      },
+      onSnapshot: async (_id, view) => {
+        saved.push(view.snapshot!.now);
+        if (saved.length === 1) await saving.promise;
+      },
+    });
+    let publisher: Awaited<ReturnType<typeof mqtt.connectAsync>> | undefined;
+    t.after(async () => {
+      admission.resolve(false);
+      saving.resolve();
+      await publisher?.endAsync(true);
+      await bridge.stop();
+      await admin.revoke(hubId).catch(() => {});
+      await admin.stop();
+    });
+    await Promise.all([admin.start(), bridge.start()]);
+    const credentials = await admin.provision(hubId);
+    publisher = await mqtt.connectAsync(credentials.brokerUrl, {
+      protocolVersion: 5,
+      clientId: hubId,
+      username: credentials.username,
+      password: credentials.password,
+      ca: credentials.ca,
+      rejectUnauthorized: true,
+      reconnectPeriod: 0,
+    });
+    publisher.on('error', () => {});
+    const atSequence = (sequence: number) =>
+      new Date(Date.UTC(2026, 0, 1, 0, 0, sequence)).toISOString();
+    function send(sessionId: string, sequence: number) {
+      const state: CloudState = {
+        version: 1,
+        hubId,
+        sessionId,
+        sequence,
+        uptimeMs: sequence,
+        requestSequence: 0,
+        snapshot: {
+          product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+          mode: 'demo',
+          now: atSequence(sequence),
+          broker: { connected: true, error: null },
+          devices: [],
+          commands: [],
+          scenes: { activeRun: null, runs: [], definitions: [] },
+        },
+      };
+      return publisher!.publishAsync(
+        'fcplcn-cloud/v1/hubs/' + hubId + '/state',
+        JSON.stringify(state),
+        { qos: 0, retain: false },
+      );
+    }
+    await send('first', 1);
+    await entered.promise;
+    for (let sequence = 2; sequence <= 30; sequence++) await send('first', sequence);
+    await sleep(staleAfterMs + 50);
+    admission.resolve(true);
+    await sleep(50);
+    assert.equal(bridge.snapshot(hubId).online, false);
+    assert.equal(checks, 1, 'Expired backlog never enters authorization');
+
+    const beforeReceive = Date.now();
+    await send('first', 31);
+    await until(() => saved.length === 1);
+    const received = bridge.snapshot(hubId);
+    assert.equal(received.online, true);
+    assert.ok(Date.parse(received.lastSeenAt!) >= beforeReceive);
+    for (let sequence = 32; sequence <= 60; sequence++) await send('second', sequence);
+    await send('first', 61);
+    await until(() => bridge.snapshot(hubId).snapshot?.now === atSequence(60));
+    assert.equal(bridge.snapshot(hubId).sessionId, 'second');
+    assert.deepEqual(saved, [atSequence(31)], 'The first database write is still held');
+    saving.resolve();
+    await until(() => saved.length === 2);
+    assert.deepEqual(saved, [atSequence(31), atSequence(60)]);
+
+    bridge.revoke(hubId);
+    await send('second', 62);
+    await sleep(30);
+    assert.equal(bridge.snapshot(hubId).snapshot, null);
+    await admin.revoke(hubId);
+    await admin.revoke(hubId);
   },
 );
 const pem = (value: string | undefined) =>

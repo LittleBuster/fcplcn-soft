@@ -387,7 +387,7 @@ async function checkHubFirmware({ page, context, base, artifacts, expectHttpErro
 /** @brief Run the identical upload workflow against the standalone PLC service UI. */
 async function checkLocalFirmware() {
   await checkImageHelpers();
-  const { createMock } = require('../../firmware/base/tests/browser/ui_test.cjs');
+  const { createMock } = require('../../firmware/base/simulator/service.cjs');
   const artifacts = path.join(repository, 'hub/.artifacts');
   await fs.mkdir(artifacts, { recursive: true });
   const mock = createMock();

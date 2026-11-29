@@ -44,9 +44,10 @@ export function App() {
     onError: setError,
   });
   const { notice, setNotice } = useNotice(data.selected);
-  const { busy, act } = useCloudActions(data.refresh, setNotice);
-  const connection = useConnectionDraft(data.selected, data.detail);
-  const access = useAccessDraft(data.selected);
+  const { busy, act } = useCloudActions(lifetime, data.refresh, setNotice);
+  const draftScope = `${auth.session?.user?.id ?? ''}/${data.selected}`;
+  const connection = useConnectionDraft(draftScope, data.detail);
+  const access = useAccessDraft(draftScope);
   const history = useCloudHistory(view, data.selected, setNotice);
   const portal = useHubPortal(data.selected, data.selectedRef);
   const invite = invitationToken();

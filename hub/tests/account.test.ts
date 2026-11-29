@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { HubEngine } from '../shared/types.js';
+import type { HubEngine } from '../src/engine-types.js';
 import { CredentialStore } from '../server/credentials.js';
 import { createHubServer } from '../server/http.js';
 import { loadConfig } from '../server/config.js';

@@ -20,6 +20,7 @@
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
 #include "sensors/meteo_sensors.h"
+#include "sensors/modbus_meteo.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -39,6 +40,11 @@ inline constexpr char kTag[] = "fcplcn_controllers";
 inline constexpr std::array<std::uint8_t, 8> kMagic{{'F', 'C', 'S', 'O', 'C', 'K', '0', '1'}};
 inline constexpr std::array<std::uint8_t, 8> kControllerMagic{
     {'F', 'C', 'C', 'T', 'R', 'L', '1', '1'}};
+inline constexpr std::array<std::uint8_t, 8> kRs485Magic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '2'}};
+inline constexpr std::uint8_t kRs485StorageVersion = 12;
+inline constexpr std::array<std::uint8_t, 8> kButtonsMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '3'}};
+inline constexpr std::uint8_t kButtonsStorageVersion = 13;
+inline constexpr std::string_view kRs485MeteoPort = "rs485";
 inline constexpr std::array<std::uint8_t, 8> kV10Magic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '0'}};
 inline constexpr std::array<std::uint8_t, 8> kV9Magic{{'F', 'C', 'C', 'T', 'R', 'L', '0', '9'}};
 inline constexpr std::array<std::uint8_t, 8> kV8Magic{{'F', 'C', 'C', 'T', 'R', 'L', '0', '8'}};
@@ -48,17 +54,16 @@ inline constexpr std::array<std::uint8_t, 8> kV5Magic{{'F', 'C', 'C', 'T', 'R', 
 inline constexpr std::array<std::uint8_t, 8> kV4Magic{{'F', 'C', 'C', 'T', 'R', 'L', '0', '4'}};
 inline constexpr std::array<std::uint8_t, 8> kV3Magic{{'F', 'C', 'C', 'T', 'R', 'L', '0', '3'}};
 inline constexpr std::array<std::uint8_t, 8> kV2Magic{{'F', 'C', 'C', 'T', 'R', 'L', '0', '2'}};
-inline constexpr std::size_t kRemoteTankDeviceIdBytes = 104;
-inline constexpr std::size_t kIrrigationTankIdBytes =
-    kRemoteTankDeviceIdBytes + 1 + kSocketMaxIdBytes;
-inline constexpr std::size_t kMaxBlobBytes =
-    5120 + 6 + kSocketMaxItems * (kRemoteTankDeviceIdBytes + 1);
+inline constexpr std::size_t kRemoteDeviceIdBytes = 104;
+inline constexpr std::size_t kRemoteItemIdBytes = kRemoteDeviceIdBytes + 1 + kSocketMaxIdBytes;
+inline constexpr std::size_t kMaxBlobBytes = kSettingsMaxBlobBytes;
 inline constexpr std::int64_t kDebounceUs = 50'000;
 inline constexpr std::int64_t kPressLockoutUs = 300'000;
 inline constexpr unsigned kPressConfirmSamples = 3;
 inline constexpr std::uint32_t kLegacyMaxDwellSeconds = 86'400;
 inline constexpr std::int64_t kRetryUs = 1'000'000;
-inline constexpr std::size_t kControllerCount = 7;
+inline constexpr std::size_t kOperativeControllerCount = 7;
+inline constexpr std::size_t kControllerCount = 8;
 inline constexpr std::size_t kRelayControllerCount = 2;
 inline constexpr std::int64_t kMeteoStaleMs = 15'000;
 
@@ -70,7 +75,7 @@ enum class ResourceKind { Relay, Input, Sensor };
 enum class ThermostatMode { Heating, Cooling };
 
 /** @brief Physical Meteo protocol represented internally as an enum. */
-enum class SensorProtocol { Dht22, OneWire };
+enum class SensorProtocol { Dht22, OneWire, ModbusRtu };
 
 /** @brief Normally-closed/open contact semantics, independent of the board's input polarity. */
 enum class SecuritySensorType { Reed, Motion };
@@ -98,7 +103,8 @@ struct Item {
     std::string id, name, relayId, inputId;
     std::string portId, address;
     SensorProtocol sensorType = SensorProtocol::Dht22;
-    std::string meteoId;
+    ModbusMeteoBinding modbus;
+    std::string meteoId;  ///< Local Meteo item ID or a qualified device/item reference.
     ThermostatMode mode = ThermostatMode::Heating;
     double setpointC = 22, hysteresisC = 1;
     bool state = false;
@@ -111,6 +117,8 @@ struct Item {
     std::string tankId;  ///< Empty, local tank ID, or remote device/tank ID.
     std::uint8_t daysMask = 0;
     std::uint16_t startMinute = 0, durationMinutes = 0;
+    std::string targetDeviceId, targetItemId;  ///< Standalone button action.
+    ControllerKind targetKind = ControllerKind::Lights;
 };
 
 /** @brief Persisted settings for one module, sharing the common board identity and commit bundle.
@@ -120,9 +128,11 @@ struct Configuration {
     bool enabled = false;
     std::string boardId;
     std::vector<Item> items;
+    ModbusMeteoBusConfig rs485;
     SecuritySettings security;
     bool armed = false;
     bool triggered = false;
+    std::uint16_t securityLatchedZones = 0;  ///< Confirmed state-memory bits in zone order.
 };
 
 /**
@@ -177,6 +187,16 @@ struct Runtime {
     std::string cachedSensorSignature;
     // Meteo physical binding edits require a sample strictly after this epoch.
     std::int64_t bindingChangedAtMs = -1;
+    std::uint32_t meteoBindingRevision = 0;
+};
+
+/** @brief Reading resolved from the configured local Meteo item, regardless of transport. */
+struct SelectedMeteoReading {
+    bool available = false;
+    double temperatureC = 0;
+    std::optional<double> humidityPct;
+    std::int64_t lastSuccessMs = -1;
+    std::string error;
 };
 
 /** @brief Physical switch snapshots with separate validity flags for relay and optional input. */
@@ -202,6 +222,7 @@ struct TemperatureSample {
     bool cached = false;
     double value = 0;
     std::int64_t expiresAtUs = 0;
+    std::uint32_t remoteSequence = 0;
     std::string name, signature, error;
 };
 
@@ -221,13 +242,16 @@ cJSON* irrigation_status_locked();
 void irrigation_step_locked();
 void irrigation_off_locked();
 int irrigation_tank_water(const std::string& id, std::int64_t& expiry);
-bool remote_tank_id(std::string_view id);
 int remote_tank_water(std::string_view id,
                       std::int64_t nowUs,
                       std::int64_t& expiry,
                       std::uint64_t& generation);
 bool add_remote_tanks(cJSON* root);
 ControllerResult update_irrigation_locked(const cJSON* request, std::string& error);
+ControllerResult set_irrigation_enabled_locked(std::size_t index,
+                                               bool enabled,
+                                               std::string& error,
+                                               std::int64_t deadlineUs = 0);
 
 bool parse_tank_item(const cJSON* json, Item& item, bool backup = false);
 cJSON* tank_item_json(const Item& item);
@@ -237,6 +261,19 @@ void tanks_off_locked();
 ControllerResult update_tanks_locked(const cJSON* request, std::string& error);
 ControllerResult tank_enabled_command(
     std::string_view id, bool enabled, std::string& error, bool limited, std::int64_t deadlineMs);
+ControllerResult set_tank_enabled_locked(std::size_t index,
+                                          bool enabled,
+                                          std::string& error,
+                                          std::int64_t deadlineUs = 0);
+
+bool buttons_target_kind(ControllerKind kind);
+bool parse_buttons_item(const cJSON* json, Item& item);
+cJSON* buttons_item_json(const Item& item);
+cJSON* buttons_status_locked(bool withTargets = true);
+ControllerResult update_buttons_locked(const cJSON* request, std::string& error);
+void buttons_step_locked();
+void reset_buttons_delivery();
+bool has_buttons_settings(const Configuration& config);
 
 const char* mode_id(ThermostatMode mode);
 
@@ -275,6 +312,10 @@ const char* controller_id(ControllerKind kind);
 Configurations defaults();
 
 bool valid_id(std::string_view value);
+
+bool remote_device_id(std::string_view id);
+
+bool remote_item_id(std::string_view id);
 
 bool valid_name(std::string_view text);
 
@@ -321,6 +362,10 @@ esp_err_t apply_states(const StateJournalPayload& payload,
 void clear_states(Configurations& configs);
 
 esp_err_t save_states(const Configurations& configs);
+
+esp_err_t stage_states(const SettingsBytes& replacement,
+                       const SettingsBytes& current,
+                       std::uint16_t latchedZones);
 
 esp_err_t load_states(Configurations& configs);
 
@@ -386,6 +431,14 @@ bool fresh_measurement(std::int64_t last, std::int64_t now);
 
 TemperatureSample temperature_sample(std::string_view id);
 
+TemperatureSample remote_temperature_sample(std::string_view id);
+
+esp_err_t set_remote_temperature_relay(std::string_view sourceId,
+                                       const TemperatureSample& sample,
+                                       std::string_view relayId);
+
+bool add_remote_meteo(cJSON* root);
+
 bool thermostat_binding(const Item& a, const Item& b);
 
 bool thermostat_input(const Item& item, HardwareIoChannelState& input, std::string& error);
@@ -414,6 +467,12 @@ bool parse_thermostat_item(const cJSON* json, Item& item, bool backup = false);
 ControllerResult update_thermostats_locked(const cJSON* request, std::string& error);
 
 bool parse_meteo_item(const cJSON* json, Item& item);
+bool parse_meteo_bus(const cJSON* json, ModbusMeteoBusConfig& config);
+bool add_meteo_bus(cJSON* root, const ModbusMeteoBusConfig& config);
+bool add_meteo_binding(cJSON* root, const Item& item);
+bool has_modbus_settings(const Configuration& config);
+SelectedMeteoReading read_meteo_item(const Item& item,
+                                     std::vector<MeteoDeviceReading>* devices = nullptr);
 
 ControllerResult update_meteo_locked(const cJSON* request, std::string& error);
 

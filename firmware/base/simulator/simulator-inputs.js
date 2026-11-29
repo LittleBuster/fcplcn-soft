@@ -32,8 +32,8 @@
         if (!response.ok) throw new Error(data.error || 'Кнопки симулятора недоступны');
         container.replaceChildren();
         status.textContent = data.inputs.length
-          ? 'Только симулятор: нажатие LOW, отпускание HIGH. Назначенные входы сами не изменяются.'
-          : 'Добавьте розетку, свет или термостат с входом кнопки, чтобы проверить нажатие. Без входа используется веб-переключатель.';
+          ? 'Нажмите или отпустите виртуальную кнопку. Привязанные входы сами не изменяются.'
+          : 'Назначьте цифровой вход в модуле «Кнопки», чтобы проверить нажатие.';
         for (const input of data.inputs) {
           const button = document.createElement('button');
           button.type = 'button';

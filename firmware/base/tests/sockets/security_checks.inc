@@ -385,27 +385,72 @@ void security_zones()
 {
     security_start();
     const auto flashWrites = socket_test::nvs_commits();
+    const auto stateWrites = socket_test::fram_commits();
+    for (const bool active : {true, false}) {
+        socket_test::input(0, active);   // An open NC reed contact is active.
+        socket_test::input(1, !active);  // A closed NO motion contact is active.
+        security_samples();
+        Json telemetry(controller_mqtt_status_json(ControllerKind::Security), cJSON_Delete);
+        REQUIRE(telemetry && !boolean(telemetry.get(), "armed"));
+        REQUIRE(!boolean(telemetry.get(), "triggered") && !socket_test::relay(15));
+        for (int index = 0; index < 2; ++index) {
+            const auto* zone = item(telemetry.get(), index);
+            REQUIRE(boolean(zone, "available") && cJSON_IsBool(field(zone, "active")));
+            REQUIRE(boolean(zone, "active") == active);
+            REQUIRE(!boolean(zone, "latched"));
+        }
+    }
+    REQUIRE(socket_test::fram_commits() == stateWrites);
     REQUIRE(security_arm(true) == SocketResult::Ok);
     REQUIRE(security_flag("armed") && !security_flag("triggered"));
     socket_test::input(0, true);
     security_samples(2);
     REQUIRE(!security_flag("triggered") && !socket_test::relay(15));
+    REQUIRE(!boolean(item(security_status().get()), "latched"));
     security_samples(1);
     REQUIRE(security_flag("triggered") && socket_test::relay(15));
     auto view = security_status();
     REQUIRE(boolean(item(view.get()), "active") && !boolean(item(view.get()), "closed"));
+    REQUIRE(boolean(item(view.get()), "latched") && !boolean(item(view.get(), 1), "latched"));
     socket_test::input(0, false);
     security_samples();
     REQUIRE(security_flag("triggered") && socket_test::relay(15));
+    socket_test::input(1, false);
+    security_samples();
+    Json telemetry(controller_mqtt_status_json(ControllerKind::Security), cJSON_Delete);
+    REQUIRE(telemetry && !boolean(item(telemetry.get()), "active"));
+    REQUIRE(boolean(item(telemetry.get()), "latched") && boolean(item(telemetry.get(), 1), "latched"));
+    const auto armedWrites = socket_test::fram_commits();
+    socket_test::input(1, true);
+    security_samples();
+    REQUIRE(socket_test::fram_commits() == armedWrites);
+    security_reboot();
+    view = security_status();
+    for (int index = 0; index < 2; ++index) {
+        REQUIRE(!boolean(item(view.get(), index), "active"));
+        REQUIRE(boolean(item(view.get(), index), "latched"));
+    }
+    socket_test::set_fram_present(false);
+    REQUIRE(security_arm(false) == SocketResult::StorageError);
+    REQUIRE(boolean(item(security_status().get()), "latched"));
+    socket_test::set_fram_present(true);
+    REQUIRE(security_arm(true) == SocketResult::Ok);
+    REQUIRE(boolean(item(security_status().get()), "latched"));
     REQUIRE(security_arm(false) == SocketResult::Ok);
     REQUIRE(!security_flag("armed") && !security_flag("triggered") && !socket_test::relay(15));
     REQUIRE(security_arm(true) == SocketResult::Ok);
+    view = security_status();
+    REQUIRE(!boolean(item(view.get()), "latched") && !boolean(item(view.get(), 1), "latched"));
     socket_test::input(1, false);
     security_samples();
     REQUIRE(security_flag("triggered") && socket_test::relay(15));
     view = security_status();
     REQUIRE(boolean(item(view.get(), 1), "active") && boolean(item(view.get(), 1), "closed"));
     REQUIRE(socket_test::nvs_commits() == flashWrites);
+    auto replacement = security_request(0, 0, false);
+    REQUIRE(security_update(replacement.get()) == SocketResult::Ok);
+    view = security_status();
+    REQUIRE(!boolean(view.get(), "armed") && !boolean(item(view.get(), 1), "latched"));
 }
 
 void security_keys()
@@ -447,9 +492,11 @@ void security_delays()
     security_samples();
     step(3'000'000);
     REQUIRE(security_phase() == "armed" && !security_flag("triggered"));
+    REQUIRE(!boolean(item(security_status().get()), "latched"));
     socket_test::input(0, true);
     security_samples();
     REQUIRE(security_phase() == "entry_delay" && !socket_test::relay(15));
+    REQUIRE(boolean(item(security_status().get()), "latched"));
     socket_test::input(0, false);
     security_samples();
     step(2'000'000);
@@ -487,6 +534,13 @@ void security_persistence()
     REQUIRE(security_flag("armed") && security_flag("triggered") && socket_test::relay(15));
     REQUIRE(security_phase() == "alarm");
     REQUIRE(socket_test::nvs_commits() == flashWrites);
+    auto unrelated = parse("{\"baseRevision\":"
+                           + std::to_string(module_revision(ControllerKind::Lights))
+                           + ",\"enabled\":true,\"items\":[]}");
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Lights, unrelated.get(), error) == SocketResult::Ok);
+    security_reboot();
+    REQUIRE(boolean(item(security_status().get(), 1), "latched"));
     REQUIRE(security_arm(false) == SocketResult::Ok);
     socket_test::erase_fram();
     security_reboot();
@@ -517,6 +571,7 @@ void security_faults()
     socket_test::input(0, false, false);
     step();
     REQUIRE(security_flag("triggered") && socket_test::relay(15));
+    REQUIRE(!boolean(item(security_status().get()), "latched"));
     socket_test::set_fram_present(false);
     REQUIRE(security_arm(false) == SocketResult::StorageError);
     REQUIRE(security_flag("inhibited") && security_flag("armed") && !socket_test::relay(15));

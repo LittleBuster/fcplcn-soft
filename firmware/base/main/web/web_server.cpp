@@ -324,6 +324,29 @@ esp_err_t auth_result(httpd_req_t* req, AuthResult result)
 }
 
 /**
+ * @brief Announce the identity of a PLC before a hub is configured.
+ * @param[in] req Borrowed request for the public, read-only discovery endpoint.
+ * @return SDK response-send result.
+ * @note Only identity, the active board profile and the presence of a saved MQTT host are public.
+ * Status and settings remain available through their existing authenticated endpoints.
+ */
+esp_err_t discovery(httpd_req_t* req)
+{
+    const auto config = config_get();
+    const auto& board = board_profile_active();
+    Json response(cJSON_CreateObject(), cJSON_Delete);
+    if (!response || !cJSON_AddNumberToObject(response.get(), "protocol", 1)
+        || !cJSON_AddStringToObject(response.get(), "product", FCPLCN_PRODUCT_NAME)
+        || !cJSON_AddStringToObject(response.get(), "deviceId", device_id().c_str())
+        || !cJSON_AddStringToObject(response.get(), "name", config.device.name.c_str())
+        || !cJSON_AddStringToObject(response.get(), "boardId", board.id)
+        || !cJSON_AddStringToObject(response.get(), "boardName", board.name)
+        || !cJSON_AddBoolToObject(response.get(), "configured", !config.linux.host.empty()))
+        return error(req, "500 Internal Server Error", "Недостаточно памяти");
+    return send_json(req, response.release());
+}
+
+/**
  * @brief Validate login credentials, issue a session cookie and return the account name.
  * @param[in] req Borrowed ESP-IDF request handled by the HTTP server task.
  * @return SDK response-send result, or ESP_OK when a guard/parser has already answered.
@@ -467,6 +490,8 @@ ControllerKind request_controller(httpd_req_t* req)
         return ControllerKind::Tanks;
     if (std::strncmp(req->uri, "/api/v1/controllers/security", 28) == 0)
         return ControllerKind::Security;
+    if (std::strncmp(req->uri, "/api/v1/controllers/buttons", 27) == 0)
+        return ControllerKind::Buttons;
     if (std::strncmp(req->uri, "/api/v1/controllers/thermostats", 31) == 0)
         return ControllerKind::Thermostats;
     if (std::strncmp(req->uri, "/api/v1/controllers/meteo", 25) == 0)
@@ -1103,6 +1128,7 @@ esp_err_t web_server_start()
         {"/app.js", HTTP_GET, asset},
         {"/style.css", HTTP_GET, asset},
         {"/modules/*", HTTP_GET, asset},
+        {"/api/v1/discovery", HTTP_GET, discovery},
         {"/api/v1/login", HTTP_POST, login},
         {"/api/v1/logout", HTTP_POST, logout},
         {"/api/v1/status", HTTP_GET, status},
@@ -1135,6 +1161,8 @@ esp_err_t web_server_start()
         {"/api/v1/controllers/thermostats/enabled", HTTP_POST, set_item_enabled},
         {"/api/v1/controllers/security", HTTP_GET, get_controller},
         {"/api/v1/controllers/security", HTTP_POST, configure_controller},
+        {"/api/v1/controllers/buttons", HTTP_GET, get_controller},
+        {"/api/v1/controllers/buttons", HTTP_POST, configure_controller},
         {"/api/v1/controllers/security/armed", HTTP_POST, set_security_armed},
         {"/api/v1/controllers/security/scan", HTTP_POST, scan_security_keys},
         {"/api/v1/user", HTTP_POST, change_user},

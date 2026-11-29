@@ -1,14 +1,18 @@
-/** @file Смещение плавающего уведомления к видимой области облачного портала. */
+/** @file Границы видимой части встроенной облачной панели. */
 import { useLayoutEffect, useState } from 'preact/hooks';
 import { portal } from '../portal';
 
-/** Полноразмерный iframe привязывает нижний край уведомления к окну пользователя. */
-export function useNoticeViewport(active: boolean): number {
-  const [bottom, setBottom] = useState(0);
+const zeroInsets = { top: 0, bottom: 0 };
+
+/** Учитывает прокрутку родительского окна панели, высота которой равна высоте содержимого. */
+export function usePortalViewport(active: boolean) {
+  const [insets, setInsets] = useState(zeroInsets);
 
   useLayoutEffect(() => {
-    setBottom(0);
-    if (!active || !portal) return;
+    if (!active || !portal) {
+      setInsets(zeroInsets);
+      return;
+    }
 
     // Portal documents are same-origin; an unexpected embedding must remain harmless.
     let frame: Element | null;
@@ -27,16 +31,14 @@ export function useNoticeViewport(active: boolean): number {
     const measure = () => {
       pending = 0;
       try {
-        const visibleBottom = viewport
-          ? viewport.offsetTop + viewport.height
-          : parentWindow.innerHeight;
-        const offset = Math.max(
-          0,
-          window.innerHeight + frame!.getBoundingClientRect().top - visibleBottom,
-        );
-        setBottom(offset);
+        const frameTop = frame!.getBoundingClientRect().top;
+        const visibleTop = viewport?.offsetTop ?? 0;
+        const visibleBottom = visibleTop + (viewport?.height ?? parentWindow.innerHeight);
+        const top = Math.max(0, visibleTop - frameTop);
+        const bottom = Math.max(0, window.innerHeight + frameTop - visibleBottom);
+        setInsets((last) => (last.top === top && last.bottom === bottom ? last : { top, bottom }));
       } catch {
-        setBottom(0);
+        setInsets(zeroInsets);
       }
     };
     const schedule = () => {
@@ -63,5 +65,5 @@ export function useNoticeViewport(active: boolean): number {
     };
   }, [active]);
 
-  return bottom;
+  return insets;
 }

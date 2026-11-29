@@ -16,6 +16,7 @@ idf_component_register(
         "network/management_mqtt.cpp"
         "network/management_routes.cpp"
         "sensors/meteo_sensors.cpp"
+        "sensors/modbus_meteo.cpp"
         "sensors/ibutton.cpp"
         "sensors/sensor_worker.cpp"
         "time/rtc_clock.cpp"

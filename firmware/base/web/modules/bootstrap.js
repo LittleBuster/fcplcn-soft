@@ -231,6 +231,11 @@ export function createBootstrapUI(context) {
         );
         return;
       }
+      if (state.activeTab === 'network' && state.networkView === 'rs485') {
+        if (!state.dirty.has('rs485') || window.confirm('Загрузить сохранённые параметры RS-485?'))
+          await context.loadRs485Settings(true);
+        return;
+      }
       if (
         state.dirty.size &&
         !window.confirm('Загрузить сохранённые настройки? Несохранённые изменения будут потеряны.')
@@ -323,6 +328,7 @@ export function createBootstrapUI(context) {
         state.controllersView = model.id;
         renderControllers();
         byId(`${model.id}-page-title`).focus();
+        if (model.isButtons) context.scheduleControllersPoll(0);
         if (model.isMeteo)
           for (const item of model.draft) {
             if (
@@ -344,39 +350,45 @@ export function createBootstrapUI(context) {
       byId(`${model.id}-add`).addEventListener('click', () => {
         if (!model.loaded || state.controllersBusy || model.draft.length >= 16) return;
         const claims = controllerClaims();
-        const binding = model.isSecurity
-          ? {
-              inputId: model.snapshot.ports.inputs.find(
-                (id) => !claims.some((claim) => claim.portId === id),
-              ),
-              sensorType: 'reed',
-              entryDelay: false,
-            }
-          : model.isIrrigation
-            ? context.newIrrigationBinding(model, claims)
-            : model.isTank
-              ? context.newTankBinding(model, claims)
-              : model.isMeteo
-                ? newMeteoBinding(model, claims)
-                : {
-                    relayId: model.snapshot.ports.relays.find(
-                      (id) => !claims.some((claim) => claim.portId === id),
-                    ),
-                    ...(model.isThermostat
-                      ? {
-                          meteoId: '',
-                          inputId: '',
-                          mode: 'heating',
-                          setpointC: 22,
-                          hysteresisC: 1,
-                        }
-                      : { inputId: '' }),
-                  };
+        const binding = model.isButtons
+          ? context.newButtonBinding(model, claims)
+          : model.isSecurity
+            ? {
+                inputId: model.snapshot.ports.inputs.find(
+                  (id) => !claims.some((claim) => claim.portId === id),
+                ),
+                sensorType: 'reed',
+                entryDelay: false,
+              }
+            : model.isIrrigation
+              ? context.newIrrigationBinding(model, claims)
+              : model.isTank
+                ? context.newTankBinding(model, claims)
+                : model.isMeteo
+                  ? newMeteoBinding(model, claims)
+                  : {
+                      relayId: model.snapshot.ports.relays.find(
+                        (id) => !claims.some((claim) => claim.portId === id),
+                      ),
+                      ...(model.isThermostat
+                        ? {
+                            meteoId: '',
+                            inputId: '',
+                            mode: 'heating',
+                            setpointC: 22,
+                            hysteresisC: 1,
+                          }
+                        : { inputId: '' }),
+                    };
         if (
           !binding ||
           (model.isSecurity
             ? !binding.inputId
-            : !model.isMeteo && !model.isTank && !model.isIrrigation && !binding.relayId)
+            : !model.isMeteo &&
+              !model.isTank &&
+              !model.isIrrigation &&
+              !model.isButtons &&
+              !binding.relayId)
         )
           return;
         const random = new Uint32Array(2);
@@ -388,7 +400,9 @@ export function createBootstrapUI(context) {
         const card = Array.from(byId(`${model.id}-items`).children).find(
           (element) => element.dataset[`${model.data}Id`] === id,
         );
-        card.querySelector(`[data-${model.data}-field="name"]`).focus();
+        card
+          .querySelector(`[data-${model.data}-field="${model.isMeteo ? 'source' : 'name'}"]`)
+          .focus();
         if (model.isMeteo && binding.sensorType === 'onewire') requestMeteoScan(binding.portId, id);
       });
       byId(`${model.id}-form`).addEventListener('submit', (event) => {
@@ -493,6 +507,7 @@ export function createBootstrapUI(context) {
       iconHeading(heading, heading.textContent, heading.dataset.cardIcon, heading.tagName === 'H3');
 
     context.initializeFirmwareUI();
+    context.bindRs485Settings();
     updateControls();
 
     const initialSessionVersion = state.sessionVersion;

@@ -2,7 +2,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { fixedUtcOffsetMinutes } = require('./irrigation_mock.cjs');
+const { fixedUtcOffsetMinutes } = require('../../simulator/irrigation_mock.cjs');
 
 async function checkIrrigation({ browser, createMock }) {
   assert.equal(fixedUtcOffsetMinutes('UTC-7'), 420);

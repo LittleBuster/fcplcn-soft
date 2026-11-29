@@ -187,6 +187,46 @@ h3 {
   background: var(--warning-bg);
   color: var(--warning);
 }
+html[data-fcplcn-notice-relay='true'] [data-fcplcn-action-notice] {
+  display: none !important;
+}
+.action-toast {
+  position: fixed;
+  z-index: 50;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  width: 440px;
+  max-width: calc(
+    100% - max(16px, env(safe-area-inset-left)) - max(16px, env(safe-area-inset-right))
+  );
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 6px 8px 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 36px #0005;
+}
+.action-toast > span {
+  min-width: 0;
+  max-height: min(220px, 40vh);
+  overflow: auto;
+}
+.action-toast > button {
+  flex: 0 0 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 24px;
+  cursor: pointer;
+}
+.action-toast > button:hover {
+  background: #ffffff0d;
+}
 .login-layout {
   display: grid;
   place-items: center;
@@ -436,6 +476,9 @@ button:focus-visible {
 .save-state {
   color: var(--warning);
   font-size: 0.82rem;
+}
+#rs485-notice {
+  margin: 14px 0 0;
 }
 .status-list {
   margin: 0;
@@ -1367,6 +1410,19 @@ button.controller-visual:disabled {
 .meteo-scan-status {
   overflow-wrap: anywhere;
 }
+.meteo-modbus-mapping {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.meteo-modbus-mapping summary {
+  padding: 12px 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+.meteo-modbus-mapping .hint {
+  margin-top: 0;
+}
 /* Readings wrap within narrow cards while numeric values keep their 30px scale. */
 .meteo-readings {
   display: grid;
@@ -1401,7 +1457,7 @@ button.controller-visual:disabled {
 .thermostat-thresholds {
   font-size: 0.8rem;
   line-height: 1.6;
-  margin: 18px 0 0;
+  margin: 18px 0 8px;
   padding: 12px;
 }
 .thermostat-parameters-row {
@@ -1508,6 +1564,12 @@ button.controller-visual[data-tone='security'][data-state='error']:not(:disabled
 .security-key-row code {
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+.security-zone-card[data-security-zone-state='normal'] {
+  border-color: #579b80;
+}
+.security-zone-card[data-security-zone-state='alarm'] {
+  border-color: #af586c;
 }
 .security-zone-card .checkbox-field {
   display: flex;

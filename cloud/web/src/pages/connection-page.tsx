@@ -117,7 +117,7 @@ export function ConnectionPage({
             <ol class="setup-steps">
               <li>Получите одноразовый код.</li>
               <li>Откройте локальную панель Linux-хаба.</li>
-              <li>В разделе «Облако» введите адрес этой панели и код.</li>
+              <li>В разделе «Облако» укажите IP-адрес или имя этого сервера и введите код.</li>
             </ol>
             <button
               class="button"
@@ -150,6 +150,9 @@ export function ConnectionPage({
               Адрес облака
               <input value={window.location.origin} readOnly />
             </label>
+            <p class="hint">
+              Можно вставить полный адрес в хаб. Порт из адреса подставится автоматически.
+            </p>
           </>
         ) : (
           <p>Привязкой и заменой хаба управляет владелец дома.</p>

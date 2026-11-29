@@ -21,16 +21,8 @@ import {
   type SettingEditor,
   type SettingsAction,
 } from './settings-menu.js';
-import type {
-  CommandView,
-  ControllerKind,
-  DeviceView,
-  EngineSnapshot,
-  HouseSecurityView,
-  SceneRun,
-  ScenesSnapshot,
-  WritableControllerKind,
-} from '../../shared/types.js';
+import type { EngineSnapshot } from '../../src/engine-types.js';
+import type { CommandView, ControllerKind, DeviceView, HouseSecurityView, SceneRun, ScenesSnapshot, WritableControllerKind } from '../../shared/types.js';
 import type { TelegramPhoto, TelegramReply } from './client.js';
 
 export interface TelegramActions {

@@ -7,6 +7,7 @@ import { HubControl } from '../server/control.js';
 import { Scenes } from '../server/scenes.js';
 import {
   readTelegramIrrigationTanks,
+  readTelegramThermostatSensors,
   updateTelegramControllerSetting,
   updateTelegramModuleEnabled,
   type TelegramControllerSettingsActions,
@@ -266,6 +267,57 @@ test('Telegram chooses local and remote tanks from the live catalogue and never 
           baseRevision: 10,
           enabled: true,
           items: [{ ...irrigation, tankId: remote }],
+        },
+      },
+    ],
+  );
+});
+
+test('Telegram selects a qualified temperature source without changing neighboring thermostats', async () => {
+  const f = fixture();
+  const remoteId = 'fcplcn-garage/inside';
+  f.settings.set('meteo', {
+    enabled: true,
+    revision: 1,
+    items: [{ id: 'inside', name: 'Комната' }],
+  });
+  f.settings.get('thermostats')!.remoteMeteo = [
+    { id: remoteId, name: 'Воздух', deviceName: 'Гараж', temperatureC: 10 },
+    { id: 'fcplcn-test/inside', name: 'Сам PLC', deviceName: 'Дом', temperatureC: 10 },
+  ];
+  assert.deepEqual(await readTelegramThermostatSensors(f.actions, target, permit), [
+    { id: 'inside', label: 'Комната' },
+    { id: remoteId, label: 'Воздух · Гараж' },
+  ]);
+  await assert.rejects(
+    updateTelegramControllerSetting(
+      f.actions,
+      target,
+      { kind: 'thermostats', field: 'meteoId', value: 'fcplcn-other/inside' },
+      permit,
+    ),
+    /нет в каталоге/,
+  );
+  assert.ok(f.calls.every(({ method }) => method === 'GET'));
+  await updateTelegramControllerSetting(
+    f.actions,
+    target,
+    { kind: 'thermostats', field: 'meteoId', value: remoteId },
+    permit,
+  );
+  assert.deepEqual(
+    f.calls.filter(({ method }) => method === 'POST'),
+    [
+      {
+        method: 'POST',
+        path: '/controllers/thermostats',
+        body: {
+          baseRevision: 10,
+          enabled: true,
+          items: [
+            { ...thermostat, meteoId: remoteId },
+            { ...thermostat, id: 'spare', name: 'Другой контур', relayId: 'rly-0/8' },
+          ],
         },
       },
     ],

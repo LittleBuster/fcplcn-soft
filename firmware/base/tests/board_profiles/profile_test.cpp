@@ -27,6 +27,10 @@ int main()
     CHECK(std::string_view(current->id) == "fcplcn-161608-1v0");
     CHECK(current->stateMemory->kind == BoardMemoryKind::Fram);
     CHECK(eeprom->stateMemory->kind == BoardMemoryKind::Eeprom24lc512);
+    CHECK(current->rs485 && current->rs485->driverImplemented);
+    CHECK(current->rs485->uart == 1 && current->rs485->txGpio == 8 && current->rs485->rxGpio == 47
+          && current->rs485->directionGpio == 48);
+    CHECK(!eeprom->rs485);
     CHECK(board_profile_find(kLegacyBoardProfileId) == current);
     CHECK(board_profile_canonical_id(kLegacyBoardProfileId) == kCurrentBoardProfileId);
     CHECK(board_profile_find("unknown-profile") == nullptr);

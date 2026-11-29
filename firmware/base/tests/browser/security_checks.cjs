@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { demoKeys } = require('./security_mock.cjs');
+const { demoKeys } = require('../../simulator/security_mock.cjs');
 
 /** @brief Drive the shipped alarm UI and verify outputs through an isolated virtual PLC. */
 async function checkSecurity({ browser, createMock, artifacts }) {
@@ -87,7 +87,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     await page.locator('#login-form button').click();
     await page.locator('#app-view').waitFor({ state: 'visible' });
     await page.locator('#tab-controllers').click();
-    assert.equal(await page.locator('[data-controller-id]').count(), 7);
+    assert.equal(await page.locator('[data-controller-id]').count(), 8);
     await toggleModule('#security-tile-enabled');
     assert.equal(alarm().phase, 'disarmed');
     assert.equal(alarm().readyToArm, false);
@@ -122,6 +122,41 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     await save();
     await toggleModule('#security-enabled');
     await settled(() => alarm().readyToArm);
+    const zoneState = () => alarm().items.find((item) => item.id === webOnlyZone);
+    assert.equal(
+      (await post('/__simulator/security-zone', { id: webOnlyZone, active: true })).status(),
+      200,
+    );
+    await settled(() => zoneState().available && zoneState().active);
+    assert.equal(zoneState().latched, false);
+    assert.equal(alarm().phase, 'disarmed');
+    assert.equal(alarm().triggered, false);
+    assert.equal(
+      alarm().sirenActual,
+      false,
+      'A disarmed zone still senses changes without sounding the siren',
+    );
+    await page.waitForFunction(
+      (id) =>
+        document.querySelector(`[data-security-id="${id}"] [data-security-visual]`)?.dataset
+          .state === 'error',
+      webOnlyZone,
+    );
+    assert.equal(
+      await row(webOnlyZone).locator('.controller-visual-caption').textContent(),
+      'Сработка',
+    );
+    assert.equal(
+      (await post('/__simulator/security-zone', { id: webOnlyZone, active: false })).status(),
+      200,
+    );
+    await settled(() => zoneState().available && !zoneState().active);
+    await page.waitForFunction(
+      (id) =>
+        document.querySelector(`[data-security-id="${id}"] [data-security-visual]`)?.dataset
+          .state === 'on',
+      webOnlyZone,
+    );
     await arm(true);
     assert.equal(alarm().readerPortId, '', 'Web arming does not require an iButton reader');
     await post('/__simulator/security-zone', { id: webOnlyZone, active: true });
@@ -137,7 +172,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     );
     assert.equal(
       await row(webOnlyZone).locator('.controller-visual-caption').textContent(),
-      'Тревога',
+      'Сработка',
     );
     const alarmColors = await visual().evaluate((node) => ({
       icon: getComputedStyle(node.querySelector('.controller-visual-icon')).color,
@@ -162,9 +197,25 @@ async function checkSecurity({ browser, createMock, artifacts }) {
       });
     }
     await page.setViewportSize({ width: 1280, height: 1000 });
-    await arm(false);
     await post('/__simulator/security-zone', { id: webOnlyZone, active: false });
-    await settled(() => alarm().items.every((item) => item.available && !item.active));
+    await settled(() => zoneState().available && !zoneState().active && zoneState().latched);
+    await page.waitForFunction((id) => {
+      const indicator = document.querySelector(`[data-security-id="${id}"] [data-security-visual]`);
+      return (
+        indicator?.dataset.state === 'error' &&
+        indicator.querySelector('.controller-visual-caption')?.textContent === 'Сработал ранее'
+      );
+    }, webOnlyZone);
+    assert.equal(alarm().sirenActual, true);
+    await arm(false);
+    assert.equal(zoneState().latched, false);
+    await page.waitForFunction((id) => {
+      const indicator = document.querySelector(`[data-security-id="${id}"] [data-security-visual]`);
+      return (
+        indicator?.dataset.state === 'on' &&
+        indicator.querySelector('.controller-visual-caption')?.textContent === 'Норма'
+      );
+    }, webOnlyZone);
     await page.locator('#security-siren').selectOption('');
     await save();
     await settled(() => alarm().readyToArm);
@@ -244,19 +295,29 @@ async function checkSecurity({ browser, createMock, artifacts }) {
       true,
       'Closing delayed entry does not cancel alarm countdown',
     );
+    const latchedIds = (snapshot) =>
+      snapshot.items.filter((item) => item.latched).map(({ id }) => id);
+    assert.deepEqual(latchedIds(alarm()), [reed]);
+    await post('/__simulator/security-zone', { id: motion, active: true });
+    await settled(() => alarm().items.find((item) => item.id === motion).latched);
+    await post('/__simulator/security-zone', { id: motion, active: false });
+    await settled(() => alarm().items.every((item) => item.available && !item.active));
     mock.controllers.reboot();
     assert.equal(alarm().armed, true);
     assert.equal(alarm().triggered, true);
     assert.equal(alarm().sirenActual, true, 'Latched alarm is restored at reboot');
+    assert.deepEqual(latchedIds(alarm()), [reed, motion]);
     const diskRestart = createMock({ statePath });
     try {
-      assert.equal(diskRestart.security.snapshot().armed, true);
-      assert.equal(diskRestart.security.snapshot().triggered, true);
+      const rebooted = diskRestart.security.snapshot();
+      assert.equal(rebooted.armed, true);
+      assert.equal(rebooted.triggered, true);
       assert.equal(
-        diskRestart.security.snapshot().sirenActual,
+        rebooted.sirenActual,
         true,
         'A new simulator process restores the durable alarm',
       );
+      assert.deepEqual(latchedIds(rebooted), [reed, motion]);
     } finally {
       diskRestart.controllers.close();
     }
@@ -267,6 +328,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     mock.controllers.advanceSecurityTime(200);
     await settled(() => !alarm().armed);
     assert.equal(alarm().sirenActual, false);
+    assert.deepEqual(latchedIds(alarm()), []);
     mock.controllers.advanceSecurityTime(10000);
     assert.equal(alarm().armed, false, 'Held authorized key never toggles repeatedly');
     await post('/__simulator/ibutton', { present: false });
@@ -282,6 +344,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     mock.controllers.advanceSecurityTime(200);
     await settled(() => alarm().armed);
     assert.equal(alarm().phase, 'armed', 'Known key arms after a released contact');
+    assert.deepEqual(latchedIds(alarm()), []);
     await post('/__simulator/security-zone', { id: reed, active: true });
     await settled(() => alarm().phase === 'entry_delay');
     assert.equal(alarm().triggered, true, 'Intrusion is durable before the entry grace expires');
@@ -306,7 +369,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
       await row(motion).locator('[data-security-visual] use').getAttribute('href'),
       '#visual-motion',
     );
-    assert.equal(await row(motion).locator('.controller-visual-caption').textContent(), 'Тревога');
+    assert.equal(await row(motion).locator('.controller-visual-caption').textContent(), 'Сработка');
     const motionAlarmColor = await row(motion)
       .locator('.controller-visual-icon')
       .evaluate((node) => getComputedStyle(node).color);
@@ -321,11 +384,13 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     assert.equal(alarm().phase, 'exit_delay');
     await post('/__simulator/security-zone', { id: reed, active: true });
     await settled(() => alarm().items.find((item) => item.id === reed).active);
+    assert.equal(alarm().items.find((item) => item.id === reed).latched, false);
     assert.equal(alarm().triggered, false, 'Exit grace tolerates active healthy zones');
     await post('/__simulator/security-zone', { id: reed, active: false });
     await settled(() => alarm().items.every((item) => item.available && !item.active));
     mock.controllers.advanceSecurityTime(2500);
     assert.equal(alarm().phase, 'armed');
+    assert.equal(alarm().items.find((item) => item.id === reed).latched, false);
     mock.controllers.reboot();
     assert.equal(alarm().phase, 'armed', 'Armed reboot does not create another free exit period');
     await arm(false);

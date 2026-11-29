@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import type { HubControl, DispatchResult } from '../control.js';
-import { inspectFirmwareImage } from './image.js';
+import { inspectFirmwareImage } from '../../shared/node/firmware-image.js';
 
 export interface CloudFirmwareOptions {
   control: Pick<HubControl, 'service' | 'snapshot' | 'overview' | 'holdMaintenance'>;

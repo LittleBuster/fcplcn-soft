@@ -18,12 +18,11 @@ export function useHomeData({ authenticated, lifetime, onError }: Options): Home
   const [detail, setDetail] = useState<HomeDetail | null>(null);
   const loading = useRef(false);
   const selectedRef = useRef(selected);
-  selectedRef.current = selected;
 
   async function refresh() {
     if (loading.current) return;
     loading.current = true;
-    const current = lifetime.generation.current;
+    let current = lifetime.generation.current;
     try {
       const list = await api<{ homes: HomeView[] }>('/homes');
       if (!lifetime.mounted.current || current !== lifetime.generation.current) return;
@@ -32,6 +31,8 @@ export function useHomeData({ authenticated, lifetime, onError }: Options): Home
         ? selectedRef.current
         : list.homes[0]?.id || '';
       if (id !== selectedRef.current) {
+        if (selectedRef.current) current = ++lifetime.generation.current;
+        selectedRef.current = id;
         setSelected(id);
         setDetail(null);
       }
@@ -64,7 +65,9 @@ export function useHomeData({ authenticated, lifetime, onError }: Options): Home
   }, [selected]);
 
   function selectHome(id: string) {
+    if (id === selectedRef.current) return;
     lifetime.generation.current++;
+    selectedRef.current = id;
     setSelected(id);
     setDetail(null);
   }
@@ -72,7 +75,10 @@ export function useHomeData({ authenticated, lifetime, onError }: Options): Home
   function clear(resetSelection = false) {
     setDetail(null);
     setHomes([]);
-    if (resetSelection) setSelected('');
+    if (resetSelection) {
+      selectedRef.current = '';
+      setSelected('');
+    }
   }
 
   return { homes, selected, selectedRef, detail, refresh, selectHome, clear };

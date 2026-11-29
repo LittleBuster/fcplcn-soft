@@ -9,7 +9,7 @@ on:
       - '.github/workflows/container-images.yml'
       - 'config/product.json'
       - 'firmware/base/web/**'
-      - 'firmware/base/tests/browser/**'
+      - 'firmware/base/simulator/**'
       - 'hub/**'
       - 'cloud/**'
   workflow_dispatch:

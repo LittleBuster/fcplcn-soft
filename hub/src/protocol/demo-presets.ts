@@ -5,10 +5,61 @@ export interface DemoPreset {
   id: string;
   name: string;
   room: string;
+  macSuffix: string;
   bootId: string;
   controllers: Record<ControllerKind, Record<string, unknown>>;
   temperatures: Record<string, number>;
   alarm?: boolean;
+}
+
+const module = (items: Record<string, unknown>[] = [], enabled = false) => ({
+  revision: 1,
+  enabled,
+  items,
+});
+const security = () => ({
+  revision: 1,
+  enabled: false,
+  sirenRelayId: '',
+  readerPortId: '',
+  exitDelaySeconds: 30,
+  entryDelaySeconds: 15,
+  keys: [],
+  items: [],
+  armed: false,
+  triggered: false,
+});
+const empty = () => ({
+  sockets: module(),
+  lights: module(),
+  meteo: module(),
+  thermostats: module(),
+  security: security(),
+  tanks: module(),
+  irrigation: module(),
+});
+const outlet = (id: string, name: string, relay: number, state: boolean) => ({
+  id,
+  name,
+  relayId: 'rly-0/' + relay,
+  inputId: '',
+  state,
+});
+
+/** @brief A virtual controller that becomes available through the local discovery screen. */
+export function demoEntryPreset(product: Product): DemoPreset {
+  return {
+    id: product.id + '-demo-entry',
+    name: 'Прихожая',
+    room: 'Первый этаж',
+    macSuffix: '34',
+    bootId: 'demo-entry-boot',
+    controllers: {
+      ...empty(),
+      lights: module([outlet('light-entry', 'Свет в прихожей', 1, false)], true),
+    },
+    temperatures: {},
+  };
 }
 
 /** @brief Keep the original three-room demonstration while using firmware-compatible settings. */
@@ -17,39 +68,6 @@ export function demoPresets(
   roms: (port: string) => string[],
   keys: readonly string[] = [],
 ): DemoPreset[] {
-  const module = (items: Record<string, unknown>[] = [], enabled = false) => ({
-    revision: 1,
-    enabled,
-    items,
-  });
-  const security = () => ({
-    revision: 1,
-    enabled: false,
-    sirenRelayId: '',
-    readerPortId: '',
-    exitDelaySeconds: 30,
-    entryDelaySeconds: 15,
-    keys: [],
-    items: [],
-    armed: false,
-    triggered: false,
-  });
-  const empty = () => ({
-    sockets: module(),
-    lights: module(),
-    meteo: module(),
-    thermostats: module(),
-    security: security(),
-    tanks: module(),
-    irrigation: module(),
-  });
-  const outlet = (id: string, name: string, relay: number, state: boolean) => ({
-    id,
-    name,
-    relayId: 'rly-0/' + relay,
-    inputId: '',
-    state,
-  });
   const dht = (id: string, name: string) => ({
     id,
     name,
@@ -86,6 +104,7 @@ export function demoPresets(
       id: product.id + '-demo-living',
       name: 'Гостиная',
       room: 'Первый этаж',
+      macSuffix: '31',
       bootId: 'demo-living-boot',
       controllers: {
         ...empty(),
@@ -115,6 +134,7 @@ export function demoPresets(
       id: product.id + '-demo-utility',
       name: 'Котельная',
       room: 'Технические помещения',
+      macSuffix: '32',
       bootId: 'demo-utility-boot',
       controllers: {
         ...empty(),
@@ -164,6 +184,7 @@ export function demoPresets(
       id: product.id + '-demo-garage',
       name: 'Гараж',
       room: 'Участок',
+      macSuffix: '33',
       bootId: 'demo-garage-boot',
       alarm: true,
       controllers: {

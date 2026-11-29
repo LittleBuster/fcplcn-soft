@@ -6,8 +6,32 @@
 const { performance } = require('node:perf_hooks');
 const { thermostatMinimumCycleSeconds } = require('./thermostat_policy.cjs');
 
+const localFreshMs = 15000;
+const remoteValidMs = 3000;
+const remoteCatalogueMs = 15000;
+const remoteMeteoReference = (id) =>
+  typeof id === 'string' ? /^(fcplcn-[A-Za-z0-9_-]{1,97})\/([A-Za-z0-9_-]{1,32})$/.exec(id) : null;
+
+function validTemperature(value) {
+  return Number.isFinite(value) && value >= -55 && value <= 125;
+}
+
+function publishableMeteo(observation) {
+  return (
+    observation?.enabled &&
+    !observation.readFailed &&
+    observation.available &&
+    observation.postChangeSample &&
+    validTemperature(observation.temperatureC) &&
+    Number.isFinite(observation.ageMs) &&
+    observation.ageMs >= 0 &&
+    observation.ageMs <= localFreshMs
+  );
+}
+
 /** @brief Evaluate local samples and confirmed outputs using a monotonic virtual runtime clock. */
 function createThermostatsMock({
+  deviceId,
   hardware,
   configuration,
   observation,
@@ -15,8 +39,77 @@ function createThermostatsMock({
   persistenceError,
 }) {
   const runtime = new Map();
+  let remoteMeteo = new Map();
+  let remoteSequence = 0;
+  let remoteGeneration = 0;
   let offset = 0;
   const now = () => performance.now() + offset;
+
+  function setRemoteMeteo(rows, elapsedMs = 0) {
+    const received = now();
+    const next = new Map();
+    const elapsed = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? elapsedMs : remoteCatalogueMs;
+    for (const row of rows) {
+      if (next.size >= 96) break;
+      const reference = remoteMeteoReference(row?.id);
+      if (
+        !reference ||
+        reference[1] === deviceId ||
+        next.has(row.id) ||
+        typeof row.name !== 'string' ||
+        typeof row.deviceName !== 'string'
+      )
+        continue;
+      const { id, name, deviceName: sourceName, temperatureC, validForMs } = row;
+      const ttl =
+        validTemperature(temperatureC) &&
+        Number.isInteger(validForMs) &&
+        validForMs > 0 &&
+        validForMs <= remoteValidMs
+          ? validForMs
+          : 0;
+      const catalogueUntil = received + (ttl || remoteValidMs) + remoteCatalogueMs - elapsed;
+      if (catalogueUntil <= received) continue;
+      const previous = remoteMeteo.get(id);
+      const contiguous =
+        previous &&
+        previous.temperatureC !== null &&
+        previous.validUntil > received &&
+        ttl > elapsed;
+      next.set(id, {
+        id,
+        name,
+        deviceName: sourceName,
+        temperatureC: ttl > elapsed ? temperatureC : null,
+        sequence: ++remoteSequence,
+        generation: contiguous ? previous.generation : ++remoteGeneration,
+        validUntil: received + ttl - elapsed,
+        catalogueUntil,
+      });
+    }
+    remoteMeteo = next;
+    step();
+  }
+
+  function sourceObservation(id, time) {
+    if (!remoteMeteoReference(id)) return observation(id);
+    const source = remoteMeteo.get(id);
+    if (!source || time >= source.catalogueUntil) return null;
+    const available = source.temperatureC !== null && time < source.validUntil;
+    return {
+      name: `${source.deviceName} · ${source.name}`,
+      remote: true,
+      available,
+      temperatureC: available ? source.temperatureC : null,
+      enabled: true,
+      readFailed: false,
+      ageMs: 0,
+      generation: source.generation,
+      sequence: source.sequence,
+      postChangeSample: available,
+    };
+  }
+
   function step() {
     const module = configuration(),
       time = now();
@@ -47,22 +140,16 @@ function createThermostatsMock({
         state.confirmed = relay.value;
         state.transitionAt = time;
       }
-      const source = observation(item.meteoId);
-      if (source && state.generation !== source.generation) {
+      const source = sourceObservation(item.meteoId, time);
+      const sourceChanged = source && state.generation !== source.generation;
+      if (sourceChanged) {
         state.state = false;
         state.waiting = false;
         state.blockedSequence = -1;
         state.generation = source.generation;
         state.cached = null;
       }
-      const directHealthy =
-        source?.enabled &&
-        !source.readFailed &&
-        source.available &&
-        source.postChangeSample &&
-        Number.isFinite(source.temperatureC) &&
-        Number.isFinite(source.ageMs) &&
-        source.ageMs <= 15000;
+      const directHealthy = publishableMeteo(source);
       if (directHealthy)
         state.cached = {
           temperatureC: source.temperatureC,
@@ -73,15 +160,23 @@ function createThermostatsMock({
         source?.enabled &&
         source?.readFailed &&
         state.cached &&
-        time - state.cached.sampleAt <= 15000 &&
+        time - state.cached.sampleAt <= localFreshMs &&
         time >= state.cached.sampleAt;
       state.usingCachedTemperature = Boolean(cachedHealthy);
       const sample = cachedHealthy ? state.cached : directHealthy ? source : null;
       state.temperatureC = sample?.temperatureC ?? null;
       state.holdReason = '';
       state.holdRemainingSeconds = 0;
+      // After a gap a new grant is a different source generation. Even if the next tick
+      // did not observe the gap, a relay that was ON must restart from confirmed OFF.
+      const recoveryOff = sourceChanged && source.remote && relay?.value === true;
       const forceOff =
-        !module.enabled || !item.enabled || inhibited(item.id) || !sample || !relayKnown;
+        !module.enabled ||
+        !item.enabled ||
+        inhibited(item.id) ||
+        !sample ||
+        !relayKnown ||
+        recoveryOff;
       if (forceOff) {
         state.state = false;
         state.waiting = true;
@@ -95,9 +190,11 @@ function createThermostatsMock({
               ? null
               : !relayKnown
                 ? 'Выход недоступен'
-                : !source
-                  ? 'Метеоточка удалена или недоступна'
-                  : 'Датчик недоступен или данные устарели';
+                : recoveryOff
+                  ? 'Ожидается новое измерение после восстановления'
+                  : !source
+                    ? 'Метеоточка удалена или недоступна'
+                    : 'Датчик недоступен или данные устарели';
       } else if (state.waiting && sample.sequence <= state.blockedSequence) {
         state.state = false;
         state.error = 'Ожидается новое измерение после восстановления';
@@ -137,6 +234,7 @@ function createThermostatsMock({
   }
   return {
     step,
+    setRemoteMeteo,
     /** @brief Advance only monotonic cycle protection for deterministic simulator checks. */
     advanceTime(milliseconds) {
       if (!Number.isFinite(milliseconds) || milliseconds < 0)
@@ -144,9 +242,10 @@ function createThermostatsMock({
       offset += milliseconds;
       step();
     },
-    snapshot() {
+    snapshot(includeRemote = true) {
       const module = configuration(),
-        io = hardware.snapshot();
+        io = hardware.snapshot(),
+        time = now();
       return {
         revision: module.revision,
         enabled: module.enabled,
@@ -155,7 +254,7 @@ function createThermostatsMock({
           inputs: io.inputs.map((input) => input.id),
         },
         items: module.items.map((item) => {
-          const source = observation(item.meteoId),
+          const source = sourceObservation(item.meteoId, time),
             state = runtime.get(item.id),
             relay = io.relays.find((channel) => channel.id === item.relayId);
           const sensorAvailable = Boolean(state && state.temperatureC !== null && !state.waiting);
@@ -187,6 +286,16 @@ function createThermostatsMock({
             error: state?.error || (!sensorAvailable && item.enabled ? 'Датчик недоступен' : null),
           };
         }),
+        ...(includeRemote && {
+          remoteMeteo: [...remoteMeteo.values()]
+            .filter(({ catalogueUntil }) => time < catalogueUntil)
+            .map(({ id, name, deviceName, temperatureC, validUntil }) => ({
+              id,
+              name,
+              deviceName,
+              temperatureC: time < validUntil ? temperatureC : null,
+            })),
+        }),
       };
     },
     reset() {
@@ -200,4 +309,19 @@ function createThermostatsMock({
     },
   };
 }
-module.exports = { createThermostatsMock };
+
+module.exports = {
+  createThermostatsMock,
+  remoteMeteoReference,
+  thermostatSource(item, observation) {
+    const validForMs = publishableMeteo(observation)
+      ? Math.max(0, Math.min(remoteValidMs, Math.floor(localFreshMs - observation.ageMs)))
+      : 0;
+    return {
+      id: item.id,
+      name: item.name,
+      temperatureC: validForMs ? observation.temperatureC : null,
+      validForMs,
+    };
+  },
+};

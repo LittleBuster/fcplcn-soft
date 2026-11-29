@@ -39,15 +39,17 @@ export function PageHeading({
         ? 'Журнал событий'
         : view === 'devices'
           ? 'Контроллеры'
-          : view === 'scenes'
-            ? 'Сценарии'
-            : view === 'telegram'
-              ? 'Telegram'
-              : view === 'cloud'
-                ? 'Облако'
-                : view === 'account'
-                  ? 'Учётная запись'
-                  : 'Мой дом';
+          : view === 'new-devices'
+            ? 'Новые устройства'
+            : view === 'scenes'
+              ? 'Сценарии'
+              : view === 'telegram'
+                ? 'Telegram'
+                : view === 'cloud'
+                  ? 'Облако'
+                  : view === 'account'
+                    ? 'Учётная запись'
+                    : 'Мой дом';
   const date = snapshot
     ? new Date(snapshot.now).toLocaleDateString('ru-RU', {
         day: 'numeric',
@@ -86,18 +88,20 @@ export function PageHeading({
                 ? 'Команды, запуски сценариев и история связи с контроллерами.'
                 : view === 'devices'
                   ? 'Все PLC вашего дома в одном месте.'
-                  : view === 'scenes'
-                    ? 'Мгновенные действия и запуск по выбранным дням и времени.'
-                    : view === 'telegram'
-                      ? 'Бот, доступ пользователей и управление домом в сообщениях.'
-                      : view === 'cloud'
-                        ? 'Связь с вашей облачной панелью FCPLCn.'
-                        : view === 'account'
-                          ? 'Логин и пароль для локального доступа к хабу.'
-                          : 'Ваш дом на связи. Управляйте привычными вещами.'}
+                  : view === 'new-devices'
+                    ? 'Поиск PLC в локальной сети и подключение к хабу.'
+                    : view === 'scenes'
+                      ? 'Мгновенные действия и запуск по выбранным дням и времени.'
+                      : view === 'telegram'
+                        ? 'Бот, доступ пользователей и управление домом в сообщениях.'
+                        : view === 'cloud'
+                          ? 'Связь с вашей облачной панелью FCPLCn.'
+                          : view === 'account'
+                            ? 'Логин и пароль для локального доступа к хабу.'
+                            : 'Ваш дом на связи. Управляйте привычными вещами.'}
         </p>
       </div>
-      {view !== 'telegram' && view !== 'cloud' && view !== 'account' ? (
+      {view !== 'telegram' && view !== 'cloud' && view !== 'account' && view !== 'new-devices' ? (
         <button
           class={`button secondary refresh-button ${refreshing ? 'refreshing' : ''}`}
           onClick={() => void refresh()}

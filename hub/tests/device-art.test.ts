@@ -1,4 +1,5 @@
 /** @file Device-card choices persist on the hub, remain optional for old clients and never alter a PLC. */
+import { dispatchHubRoute } from '../server/control-routes.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
@@ -10,7 +11,8 @@ import {
   isDeviceIllustrationId,
   type DeviceIllustrationId,
 } from '../shared/device-art.js';
-import type { DeviceLabel, EngineOptions, HubEngine } from '../shared/types.js';
+import type { EngineOptions, HubEngine } from '../src/engine-types.js';
+import type { DeviceLabel } from '../shared/types.js';
 import { LabelStore } from '../server/storage.js';
 import { HubRegistry } from '../src/protocol/registry.js';
 import { HubControl } from '../server/control.js';
@@ -201,7 +203,8 @@ test('the shared LAN/cloud PATCH authority allows owner catalog choices and reje
     const actor = { userId: 'owner', role: 'owner' as const, securityControl: true };
     assert.equal(
       (
-        await control.dispatch(
+        await dispatchHubRoute(
+          control,
           'PATCH',
           path,
           { name: 'Дом', room: 'Участок', illustrationId: 'house' },
@@ -211,15 +214,23 @@ test('the shared LAN/cloud PATCH authority allows owner catalog choices and reje
       200,
     );
     assert.equal(
-      (await control.dispatch('PATCH', path, { name: 'Новый дом', room: 'Участок' }, { actor }))
-        .status,
+      (
+        await dispatchHubRoute(
+          control,
+          'PATCH',
+          path,
+          { name: 'Новый дом', room: 'Участок' },
+          { actor },
+        )
+      ).status,
       200,
     );
     assert.equal(registry.snapshot().devices[0].illustrationId, 'house');
     const confirmed = saves;
     for (const illustrationId of [null, '<svg/>', '../house.svg', 'unknown', 1, {}])
       await assert.rejects(
-        control.dispatch(
+        dispatchHubRoute(
+          control,
           'PATCH',
           path,
           { name: 'Не сохранено', room: 'Дом', illustrationId },
@@ -229,7 +240,8 @@ test('the shared LAN/cloud PATCH authority allows owner catalog choices and reje
       );
     for (const role of ['operator', 'viewer'] as const)
       await assert.rejects(
-        control.dispatch(
+        dispatchHubRoute(
+          control,
           'PATCH',
           path,
           { name: 'Не сохранено', room: 'Дом', illustrationId: 'garage' },

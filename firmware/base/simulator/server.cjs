@@ -6,7 +6,7 @@
 
 // Serve the shipped UI with the same isolated API fixture used by browser tests.
 // This process never invokes ESP, Wi-Fi, Ethernet, MQTT, or system-clock tools.
-const { createMock } = require('../tests/browser/ui_test.cjs');
+const { createMock } = require('./service.cjs');
 const path = require('node:path');
 const os = require('node:os');
 const port = Number(process.env.FCPLCN_SIM_PORT || 4174);

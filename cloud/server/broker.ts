@@ -32,11 +32,19 @@ export class BrokerAdmin {
   private ready = false;
   private readonly pending = new Map<
     string,
-    { resolve(): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
+    {
+      resolve(): void;
+      reject(error: Error): void;
+      timer: ReturnType<typeof setTimeout>;
+      absent?: string;
+    }
   >();
   constructor(private readonly options: BrokerAdminOptions) {
     checkedBrokerUrl(options.brokerUrl, options.allowInsecureLoopback);
     checkedBrokerUrl(options.publicBrokerUrl, options.allowInsecureLoopback);
+  }
+  get isReady(): boolean {
+    return this.ready && this.client?.connected === true;
   }
   async start(): Promise<void> {
     if (this.client) return;
@@ -45,6 +53,7 @@ export class BrokerAdmin {
       clean: true,
       queueQoSZero: false,
       reconnectPeriod: 1000,
+      resubscribe: false, // The connect handler waits for this session's SUBACK.
       clientId: 'fcplcn-cloud-admin-' + randomUUID(),
       username: this.options.username,
       password: this.options.password,
@@ -54,8 +63,14 @@ export class BrokerAdmin {
       connectTimeout: 10000,
     });
     this.client = client;
-    client.on('message', (_topic, payload, packet) => {
-      if (packet.retain || payload.length > 65536) return;
+    client.on('message', (topic, payload, packet) => {
+      if (
+        this.client !== client ||
+        topic !== '$CONTROL/dynamic-security/v1/response' ||
+        packet.retain ||
+        payload.length > 65536
+      )
+        return;
       try {
         const response = JSON.parse(payload.toString()) as {
           responses?: { correlationData?: string; error?: string }[];
@@ -65,7 +80,8 @@ export class BrokerAdmin {
           if (!pending) continue;
           this.pending.delete(row.correlationData!);
           clearTimeout(pending.timer);
-          if (row.error) pending.reject(new Error('Брокер отклонил изменение прав подключения'));
+          if (row.error && row.error !== pending.absent)
+            pending.reject(new Error('Брокер отклонил изменение прав подключения'));
           else pending.resolve();
         }
       } catch {
@@ -73,6 +89,7 @@ export class BrokerAdmin {
       }
     });
     const disconnected = () => {
+      if (this.client !== client) return;
       this.ready = false;
       for (const row of this.pending.values()) {
         clearTimeout(row.timer);
@@ -88,7 +105,8 @@ export class BrokerAdmin {
         '$CONTROL/dynamic-security/v1/response',
         { qos: 0, rap: true, rh: 2 },
         (error, grants) => {
-          this.ready = !error && grants?.every((grant) => grant.qos <= 2) === true;
+          if (this.client === client && client.connected)
+            this.ready = !error && grants?.length === 1 && grants[0].qos <= 2;
         },
       );
     });
@@ -116,17 +134,19 @@ export class BrokerAdmin {
     this.pending.clear();
     if (client) await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
   }
-  private command(command: Record<string, unknown>): Promise<void> {
+  private command(command: Record<string, unknown>, absent?: string): Promise<void> {
     const client = this.client;
     if (!client?.connected || !this.ready)
       return Promise.reject(new Error('Облачный брокер недоступен'));
+    if (this.pending.size >= 128)
+      return Promise.reject(new Error('Служба управления брокером занята'));
     const id = randomUUID();
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Брокер не подтвердил изменение прав; результат неизвестен'));
       }, 8000);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, absent });
       client.publish(
         '$CONTROL/dynamic-security/v1',
         JSON.stringify({ commands: [{ ...command, correlationData: id }] }),
@@ -161,18 +181,13 @@ export class BrokerAdmin {
         { acltype: 'unsubscribeLiteral', topic: `${prefix}/request`, allow: true, priority: 1 },
       ],
     });
-    try {
-      await this.command({
-        command: 'createClient',
-        username: hubId,
-        password,
-        clientid: hubId,
-        roles: [{ rolename: role, priority: 1 }],
-      });
-    } catch (error) {
-      await this.command({ command: 'deleteRole', rolename: role }).catch(() => {});
-      throw error;
-    }
+    await this.command({
+      command: 'createClient',
+      username: hubId,
+      password,
+      clientid: hubId,
+      roles: [{ rolename: role, priority: 1 }],
+    });
     return {
       username: hubId,
       password,
@@ -182,6 +197,11 @@ export class BrokerAdmin {
   }
   async revoke(hubId: string): Promise<void> {
     if (!cloudHubId(hubId)) throw new Error('Некорректный идентификатор хаба');
-    await this.command({ command: 'disableClient', username: hubId });
+    // Either operation may already have applied when its acknowledgement was lost.
+    await this.command({ command: 'deleteClient', username: hubId }, 'Client not found');
+    await this.command(
+      { command: 'deleteRole', rolename: 'fcplcn-hub-' + hubId },
+      'Role not found',
+    );
   }
 }

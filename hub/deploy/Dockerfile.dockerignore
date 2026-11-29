@@ -15,10 +15,9 @@
 !firmware/
 !firmware/base/
 !firmware/base/web/**
-!firmware/base/tests/
-!firmware/base/tests/browser/
-!firmware/base/tests/browser/*.cjs
-!firmware/base/tests/browser/simulator-inputs.js
+!firmware/base/simulator/
+!firmware/base/simulator/*.cjs
+!firmware/base/simulator/simulator-inputs.js
 **/node_modules
 **/dist
 **/data

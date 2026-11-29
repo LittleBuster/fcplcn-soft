@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isIP } from 'node:net';
 
 process.umask(0o077);
 const root = '/state/private';
@@ -143,8 +144,23 @@ function initializeBroker(username, password) {
   chmodSync(file, 0o600);
 }
 
+/** Store the same endpoint for equivalent IPv6 spellings and preserve existing DNS names. */
+function publicEndpoint(value) {
+  const address = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
+  if (!address.includes('%') && isIP(address) === 6)
+    return new URL(`https://[${address}]`).hostname.slice(1, -1);
+  if (isIP(value) === 4) return value;
+  if (
+    /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(
+      value,
+    )
+  )
+    return value.toLowerCase();
+  throw new Error('Specify a public DNS name or a literal IP address.');
+}
+
 /** Keep the issuing CA stable; renew only the expiring server certificate or on explicit request. */
-function certificates(domain, renew) {
+function certificates(endpoint, renew) {
   const issuer = join(root, 'issuer');
   const tls = join(broker, 'tls');
   directory(issuer, 0, 0);
@@ -182,11 +198,12 @@ function certificates(domain, renew) {
     throw new Error('The broker CA is expiring. Plan an explicit CA migration and re-pair hubs.');
   const serverKey = join(tls, 'server.key');
   const serverCert = join(tls, 'server.crt');
+  const publicIP = Boolean(isIP(endpoint));
   let matches = false;
   if (existsSync(serverCert)) {
     const saved = new X509Certificate(readFileSync(serverCert));
     matches = Boolean(
-      saved.checkHost(domain) &&
+      (publicIP ? saved.checkIP(endpoint) : saved.checkHost(endpoint)) &&
       saved.checkHost('broker') &&
       saved.checkIP('127.0.0.1') &&
       saved.verify(certificate.publicKey),
@@ -210,7 +227,7 @@ function certificates(domain, renew) {
         '-nodes',
         '-sha256',
         '-subj',
-        `/CN=${domain}`,
+        `/CN=${endpoint}`,
         '-keyout',
         temporary + '.key',
         '-out',
@@ -218,7 +235,7 @@ function certificates(domain, renew) {
       ]);
       atomic(
         temporary + '.ext',
-        `basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:${domain},DNS:broker,DNS:localhost,IP:127.0.0.1,IP:::1\n`,
+        `basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${publicIP ? 'IP' : 'DNS'}:${endpoint},DNS:broker,DNS:localhost,IP:127.0.0.1,IP:::1\n`,
         0,
         0,
       );
@@ -265,22 +282,18 @@ function main() {
     process.stdout.write(readFileSync(path));
     return;
   }
-  const domain = (process.env.FCPLCN_SETUP_DOMAIN || '').toLowerCase();
+  const domain = publicEndpoint(process.env.FCPLCN_SETUP_DOMAIN || '');
   const project = process.env.FCPLCN_SETUP_PROJECT || '';
   const uid = Number(process.env.FCPLCN_SETUP_UID);
   const gid = Number(process.env.FCPLCN_SETUP_GID);
   if (
-    domain.length > 253 ||
-    !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
-      domain,
-    ) ||
     !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(project) ||
     !Number.isInteger(uid) ||
     uid < 0 ||
     !Number.isInteger(gid) ||
     gid < 0
   )
-    throw new Error('Specify a public DNS name and a valid deployment project.');
+    throw new Error('Specify a valid deployment project and owner.');
   const metadataFile = join(root, 'deployment.json');
   const existed = existsSync(metadataFile);
   if (existed) {
@@ -314,7 +327,12 @@ function main() {
     throw new Error('Database credentials do not match; existing data was preserved.');
   initializeBroker(username, password);
   certificates(domain, process.env.FCPLCN_SETUP_RENEW === '1');
-  const environment = `FCPLCN_PROJECT=${project}\nFCPLCN_DOMAIN=${domain}\n`;
+  const ipVersion = isIP(domain);
+  const publicHost = ipVersion === 6 ? `[${domain}]` : domain;
+  const ipEnvironment = ipVersion
+    ? `FCPLCN_PUBLIC_HOST=${publicHost}\nFCPLCN_CADDY_TLS_POLICY=ip_tls\n`
+    : '';
+  const environment = `FCPLCN_PROJECT=${project}\nFCPLCN_DOMAIN=${domain}\n${ipEnvironment}`;
   const environmentFile = join(host, '.env');
   if (existsSync(environmentFile) && readFileSync(environmentFile, 'utf8') !== environment)
     throw new Error('Existing Compose environment does not match; it was preserved.');

@@ -78,6 +78,16 @@ export function HubLayout({
             <Icon name="plc" />
             Контроллеры<span>{devices.length}</span>
           </button>
+          {!portal && (
+            <button
+              class={view === 'new-devices' ? 'nav-item active' : 'nav-item'}
+              onClick={() => navigate('new-devices')}
+              data-nav="new-devices"
+            >
+              <Icon name="search" />
+              Новые устройства
+            </button>
+          )}
           <button
             class={view === 'scenes' ? 'nav-item active' : 'nav-item'}
             onClick={() => navigate('scenes')}
@@ -159,15 +169,17 @@ export function HubLayout({
                     ? 'Журнал'
                     : view === 'devices'
                       ? 'Контроллеры'
-                      : view === 'scenes'
-                        ? 'Сценарии'
-                        : view === 'telegram'
-                          ? 'Telegram'
-                          : view === 'cloud'
-                            ? 'Облако'
-                            : view === 'account'
-                              ? 'Учётная запись'
-                              : 'Обзор'}
+                      : view === 'new-devices'
+                        ? 'Новые устройства'
+                        : view === 'scenes'
+                          ? 'Сценарии'
+                          : view === 'telegram'
+                            ? 'Telegram'
+                            : view === 'cloud'
+                              ? 'Облако'
+                              : view === 'account'
+                                ? 'Учётная запись'
+                                : 'Обзор'}
             </strong>
           </div>
           <div class="topbar-right">

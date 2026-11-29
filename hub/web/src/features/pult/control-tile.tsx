@@ -83,7 +83,7 @@ export function PultControlTile({
           ? item.mode === 'cooling'
             ? 'cooling'
             : 'heating'
-          : item.sensorType === 'dht22'
+          : hasHumidity
             ? 'weather'
             : 'thermometer';
   const diagnostic = fresh ? text(item.error) : '';

@@ -30,6 +30,145 @@
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
 
+namespace {
+
+/** @brief Read a required integer JSON field within a bounded protocol range.
+ * @param json Field value. @param low Minimum. @param high Maximum.
+ * @return The bounded integer, or -1 for invalid input.
+ */
+int meteo_integer(const cJSON* json, int low, int high)
+{
+    return cJSON_IsNumber(json) && std::isfinite(json->valuedouble) && json->valuedouble >= low
+                   && json->valuedouble <= high
+                   && std::floor(json->valuedouble) == json->valuedouble
+               ? json->valueint
+               : -1;
+}
+
+/** @brief Decode an RS-485 device address and its register mapping.
+ * @param json Complete Modbus binding. @param binding Validated destination.
+ * @return True for a supported address, channel, function and register map.
+ */
+bool parse_modbus_binding(const cJSON* json, ModbusMeteoBinding& binding)
+{
+    if (!settings_json_fields(json,
+                              {"address",
+                               "channel",
+                               "function",
+                               "temperatureRegister",
+                               "temperatureScale",
+                               "humidityRegister",
+                               "humidityScale"}))
+        return false;
+    const auto field = [json](const char* key) {
+        return cJSON_GetObjectItemCaseSensitive(json, key);
+    };
+    const int address = meteo_integer(field("address"), 1, 247);
+    const int channel = meteo_integer(field("channel"), 1, 247);
+    const int function = meteo_integer(field("function"), 3, 4);
+    const int temperature = meteo_integer(field("temperatureRegister"), 0, UINT16_MAX);
+    const auto* optional_humidity = field("humidityRegister");
+    const int humidity = meteo_integer(optional_humidity, 0, UINT16_MAX);
+    const auto* temperature_scale = field("temperatureScale");
+    const auto* humidity_scale = field("humidityScale");
+    if (address < 0 || channel < 0 || function < 0 || temperature < 0
+        || (humidity < 0 && !cJSON_IsNull(optional_humidity)) || !cJSON_IsNumber(temperature_scale)
+        || !cJSON_IsNumber(humidity_scale))
+        return false;
+    ModbusMeteoBinding candidate;
+    candidate.slaveAddress = address;
+    candidate.channel = channel;
+    candidate.function = function;
+    candidate.temperatureRegister = temperature;
+    candidate.temperatureScale = temperature_scale->valuedouble;
+    candidate.humidityRegister = humidity;
+    candidate.humidityScale = humidity_scale->valuedouble;
+    if (!modbus_meteo_valid_binding(candidate))
+        return false;
+    binding = candidate;
+    return true;
+}
+
+}  // namespace
+
+/** @brief Evaluate whether a Meteo configuration needs the RS-485 storage extension.
+ * @param config Complete Meteo configuration.
+ * @return True for a Modbus sensor or non-default bus settings.
+ */
+bool has_modbus_settings(const Configuration& config)
+{
+    return !modbus_meteo_same_bus(config.rs485, {})
+           || std::any_of(config.items.begin(), config.items.end(), [](const Item& item) {
+                  return item.sensorType == SensorProtocol::ModbusRtu;
+              });
+}
+
+/** @brief Decode complete bus-wide parameters for the local RS-485 port.
+ * @param json Bus settings object. @param config Validated destination.
+ * @return True for a supported baud rate, parity and stop-bit count.
+ */
+bool parse_meteo_bus(const cJSON* json, ModbusMeteoBusConfig& config)
+{
+    using fcplcn::modbus_rtu::Parity;
+    std::string parity;
+    if (!settings_json_fields(json, {"baudRate", "parity", "stopBits"})
+        || !text_field(json, "parity", parity, 4)
+        || (parity != "even" && parity != "odd" && parity != "none"))
+        return false;
+    const int baud =
+        meteo_integer(cJSON_GetObjectItemCaseSensitive(json, "baudRate"), 1200, 115200);
+    const int stop = meteo_integer(cJSON_GetObjectItemCaseSensitive(json, "stopBits"), 1, 2);
+    if (baud < 0 || stop < 0)
+        return false;
+    config = {static_cast<std::uint32_t>(baud),
+              parity == "even"  ? Parity::Even
+              : parity == "odd" ? Parity::Odd
+                                : Parity::None,
+              static_cast<std::uint8_t>(stop)};
+    return true;
+}
+
+/** @brief Append the saved serial configuration to the Meteo module.
+ * @param root Destination JSON object. @param config Validated serial settings.
+ * @return True when all fields could be allocated.
+ */
+bool add_meteo_bus(cJSON* root, const ModbusMeteoBusConfig& config)
+{
+    using fcplcn::modbus_rtu::Parity;
+    auto* json = cJSON_AddObjectToObject(root, "rs485");
+    const char* parity = config.parity == Parity::Even  ? "even"
+                         : config.parity == Parity::Odd ? "odd"
+                                                        : "none";
+    return json && cJSON_AddNumberToObject(json, "baudRate", config.baudRate)
+           && cJSON_AddStringToObject(json, "parity", parity)
+           && cJSON_AddNumberToObject(json, "stopBits", config.stopBits);
+}
+
+/** @brief Append a Meteo item's transport and physical binding.
+ * @param root Destination row. @param item Saved Meteo item.
+ * @return True when all fields could be allocated.
+ */
+bool add_meteo_binding(cJSON* root, const Item& item)
+{
+    if (!cJSON_AddStringToObject(root, "portId", item.portId.c_str())
+        || !cJSON_AddStringToObject(root, "sensorType", sensor_id(item.sensorType))
+        || !cJSON_AddStringToObject(root, "address", item.address.c_str()))
+        return false;
+    if (item.sensorType != SensorProtocol::ModbusRtu)
+        return true;
+    const auto& binding = item.modbus;
+    auto* json = cJSON_AddObjectToObject(root, "modbus");
+    return json && cJSON_AddNumberToObject(json, "address", binding.slaveAddress)
+           && cJSON_AddNumberToObject(json, "channel", binding.channel)
+           && cJSON_AddNumberToObject(json, "function", binding.function)
+           && cJSON_AddNumberToObject(json, "temperatureRegister", binding.temperatureRegister)
+           && cJSON_AddNumberToObject(json, "temperatureScale", binding.temperatureScale)
+           && (binding.humidityRegister < 0
+                   ? cJSON_AddNullToObject(json, "humidityRegister")
+                   : cJSON_AddNumberToObject(json, "humidityRegister", binding.humidityRegister))
+           && cJSON_AddNumberToObject(json, "humidityScale", binding.humidityScale);
+}
+
 /**
  * @brief Publish one acquisition configuration per distinct saved sensor port.
  * @pre The caller holds controller_mutex and has initialized the sensor service.
@@ -40,7 +179,12 @@ void apply_meteo_config()
 {
     const auto& config = configurations[index(ControllerKind::Meteo)];
     std::vector<MeteoSensorConfig> ports;
+    std::vector<ModbusMeteoConfig> modbus;
     for (const auto& item : config.items) {
+        if (item.sensorType == SensorProtocol::ModbusRtu) {
+            modbus.push_back({item.id, item.modbus});
+            continue;
+        }
         if (std::none_of(ports.begin(), ports.end(), [&](const auto& port) {
                 return port.portId == item.portId;
             }))
@@ -48,7 +192,9 @@ void apply_meteo_config()
                              item.sensorType == SensorProtocol::Dht22 ? MeteoSensorType::Dht22
                                                                       : MeteoSensorType::OneWire});
     }
-    meteo_sensors_configure(config.enabled && config.boardId == board_profile_active().id, ports);
+    const bool active = config.enabled && config.boardId == board_profile_active().id;
+    meteo_sensors_configure(active, ports);
+    modbus_meteo_configure(active, config.rs485, modbus);
 }
 
 /**
@@ -62,6 +208,46 @@ void apply_meteo_config()
 bool fresh_measurement(std::int64_t last, std::int64_t now)
 {
     return last >= 0 && last <= now && now - last <= kMeteoStaleMs;
+}
+
+/** @brief Resolve the saved sensor item through its corresponding acquisition cache.
+ * @param item Saved Meteo item.
+ * @param devices Optional OneWire inventory for the service page.
+ * @return Selected reading with acquisition time and an optional diagnostic.
+ */
+SelectedMeteoReading read_meteo_item(const Item& item, std::vector<MeteoDeviceReading>* devices)
+{
+    if (item.sensorType == SensorProtocol::ModbusRtu) {
+        auto reading = modbus_meteo_read(item.id);
+        return {reading.available,
+                reading.temperatureC,
+                reading.humidityPct,
+                reading.lastSuccessMs,
+                std::move(reading.error)};
+    }
+    auto reading = meteo_sensors_read(item.portId);
+    if (item.sensorType == SensorProtocol::Dht22)
+        return {reading.available && std::isfinite(reading.humidityPct),
+                reading.temperatureC,
+                reading.humidityPct,
+                reading.lastSuccessMs,
+                std::move(reading.error)};
+    SelectedMeteoReading selected;
+    const auto found =
+        std::find_if(reading.devices.begin(), reading.devices.end(), [&](const auto& device) {
+            return device.address == item.address;
+        });
+    if (found == reading.devices.end())
+        selected.error = "Выбранный DS18B20 не найден";
+    else {
+        selected.available = reading.available && found->available;
+        selected.temperatureC = found->temperatureC;
+        selected.lastSuccessMs = found->lastSuccessMs;
+        selected.error = found->error.empty() ? std::move(reading.error) : found->error;
+    }
+    if (devices)
+        *devices = std::move(reading.devices);
+    return selected;
 }
 
 /**
@@ -127,67 +313,47 @@ cJSON* meteo_status_locked()
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
     auto* ports = cJSON_AddObjectToObject(root.get(), "ports");
     auto* sensors = ports ? cJSON_AddArrayToObject(ports, "sensors") : nullptr;
-    if (!items || !sensors)
+    const bool rs485 = board.rs485 && board.rs485->driverImplemented;
+    if (!items || !sensors || !cJSON_AddBoolToObject(ports, "rs485", rs485)
+        || (rs485 && !add_meteo_bus(root.get(), config.rs485)))
         return nullptr;
     for (const auto& item : config.items) {
-        const auto reading = meteo_sensors_read(item.portId);
-        bool available = false;
-        double temperature = 0, humidity = 0;
-        std::int64_t last = reading.lastSuccessMs;
-        std::string error = reading.error;
-        if (item.sensorType == SensorProtocol::Dht22) {
-            available = enabled && reading.available && fresh_measurement(last, now)
-                        && std::isfinite(reading.temperatureC)
-                        && std::isfinite(reading.humidityPct);
-            temperature = reading.temperatureC;
-            humidity = reading.humidityPct;
-        } else {
-            last = -1;
-            const auto found = std::find_if(
-                reading.devices.begin(), reading.devices.end(), [&](const auto& device) {
-                    return device.address == item.address;
-                });
-            if (found != reading.devices.end()) {
-                last = found->lastSuccessMs;
-                temperature = found->temperatureC;
-                available = enabled && reading.available && found->available
-                            && fresh_measurement(last, now) && std::isfinite(temperature);
-                if (!found->error.empty())
-                    error = found->error;
-            } else
-                error = "Выбранный DS18B20 не найден";
-        }
+        std::vector<MeteoDeviceReading> devices;
+        auto reading = read_meteo_item(item, &devices);
+        const auto last = reading.lastSuccessMs;
+        bool available = enabled && reading.available && fresh_measurement(last, now)
+                         && std::isfinite(reading.temperatureC);
+        std::string error = std::move(reading.error);
         if (!service_error.empty()) {
             error = service_error;
             available = false;
         } else if (!enabled)
             error = "Модуль выключен";
-        else if (available)
+        else if (available && item.sensorType != SensorProtocol::ModbusRtu)
             error.clear();
-        else if (error.empty())
+        else if (!available && error.empty())
             error = "Нет свежего измерения";
         Json json(cJSON_CreateObject(), cJSON_Delete);
         if (!json || !cJSON_AddStringToObject(json.get(), "id", item.id.c_str())
             || !cJSON_AddStringToObject(json.get(), "name", item.name.c_str())
-            || !cJSON_AddStringToObject(json.get(), "portId", item.portId.c_str())
-            || !cJSON_AddStringToObject(json.get(), "sensorType", sensor_id(item.sensorType))
-            || !cJSON_AddStringToObject(json.get(), "address", item.address.c_str())
+            || !add_meteo_binding(json.get(), item)
             || !cJSON_AddBoolToObject(json.get(), "available", available)
             || !cJSON_AddStringToObject(json.get(), "error", error.c_str())
             || !add_age(json.get(), last, now)
-            || !(available ? cJSON_AddNumberToObject(json.get(), "temperatureC", temperature)
-                           : cJSON_AddNullToObject(json.get(), "temperatureC"))
-            || !(available && item.sensorType == SensorProtocol::Dht22
-                     ? cJSON_AddNumberToObject(json.get(), "humidityPct", humidity)
+            || !(available
+                     ? cJSON_AddNumberToObject(json.get(), "temperatureC", reading.temperatureC)
+                     : cJSON_AddNullToObject(json.get(), "temperatureC"))
+            || !(available && reading.humidityPct
+                     ? cJSON_AddNumberToObject(json.get(), "humidityPct", *reading.humidityPct)
                      : cJSON_AddNullToObject(json.get(), "humidityPct")))
             return nullptr;
-        auto* devices = cJSON_AddArrayToObject(json.get(), "devices");
-        if (!devices)
+        auto* inventory = cJSON_AddArrayToObject(json.get(), "devices");
+        if (!inventory)
             return nullptr;
         if (item.sensorType == SensorProtocol::OneWire)
-            for (const auto& device : reading.devices) {
+            for (const auto& device : devices) {
                 Json value(device_reading_json(device, enabled, now), cJSON_Delete);
-                if (!value || !cJSON_AddItemToArray(devices, value.get()))
+                if (!value || !cJSON_AddItemToArray(inventory, value.get()))
                     return nullptr;
                 value.release();
             }
@@ -218,11 +384,19 @@ cJSON* meteo_status_locked()
 bool parse_meteo_item(const cJSON* json, Item& item)
 {
     std::string type;
-    if (!settings_json_fields(json, {"id", "name", "portId", "sensorType", "address"})
+    if (!settings_json_fields(json, {"id", "name", "portId", "sensorType", "address"}, {"modbus"})
         || !text_field(json, "id", item.id, kSocketMaxIdBytes)
         || !text_field(json, "name", item.name, kSocketMaxNameBytes)
         || !text_field(json, "portId", item.portId, 32) || !text_field(json, "sensorType", type, 16)
-        || (type != "dht22" && type != "onewire") || !text_field(json, "address", item.address, 16))
+        || !text_field(json, "address", item.address, 16))
+        return false;
+    const auto* modbus = cJSON_GetObjectItemCaseSensitive(json, "modbus");
+    if (type == "modbus_rtu") {
+        item.sensorType = SensorProtocol::ModbusRtu;
+        return item.portId == kRs485MeteoPort && item.address.empty()
+               && parse_modbus_binding(modbus, item.modbus);
+    }
+    if (modbus || (type != "dht22" && type != "onewire"))
         return false;
     item.sensorType = type == "dht22" ? SensorProtocol::Dht22 : SensorProtocol::OneWire;
     return item.sensorType != SensorProtocol::OneWire || normalize_address(item.address);
@@ -245,7 +419,7 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     const auto* revision = cJSON_GetObjectItemCaseSensitive(request, "baseRevision");
     const auto* enabled = cJSON_GetObjectItemCaseSensitive(request, "enabled");
     const auto* items = cJSON_GetObjectItemCaseSensitive(request, "items");
-    if (!settings_json_fields(request, {"baseRevision", "enabled", "items"})
+    if (!settings_json_fields(request, {"baseRevision", "enabled", "items"}, {"rs485"})
         || !cJSON_IsNumber(revision) || !std::isfinite(revision->valuedouble)
         || revision->valuedouble < 1 || revision->valuedouble > UINT32_MAX
         || std::floor(revision->valuedouble) != revision->valuedouble || !cJSON_IsBool(enabled)
@@ -263,22 +437,31 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     replacement.boardId = board_profile_active().id;
     replacement.revision = config.revision;
     replacement.enabled = cJSON_IsTrue(enabled);
+    replacement.rs485 = config.rs485;
+    const auto* bus = cJSON_GetObjectItemCaseSensitive(request, "rs485");
+    if (bus && (!board_profile_active().rs485 || !parse_meteo_bus(bus, replacement.rs485))) {
+        error = "Проверьте параметры RS-485 и наличие порта на плате";
+        return SocketResult::InvalidInput;
+    }
     const cJSON* json;
     cJSON_ArrayForEach(json, items)
     {
         Item item;
         if (!parse_meteo_item(json, item)) {
-            error = "Некорректные поля датчика или ROM DS18B20";
+            error = "Некорректные поля датчика, привязка RS-485 или ROM DS18B20";
             return SocketResult::InvalidInput;
         }
         replacement.items.push_back(std::move(item));
     }
     if (!valid_configuration(replacement, true, ControllerKind::Meteo)) {
-        error = "Проверьте ID, имя, sensor-порт, тип и адрес датчика";
+        error = "Проверьте имя, тип и привязку датчика к DATA или RS-485";
         return SocketResult::InvalidInput;
     }
     if (resource_conflict(next, true)) {
-        error = "Конфликт sensor-порта: DHT22 занимает порт целиком, DS18B20 требуют разные ROM";
+        error =
+            sensor_conflict(next, kRs485MeteoPort)
+                ? "Этот адрес и канал RS-485 уже назначены другому датчику"
+                : "Конфликт sensor-порта: DHT22 занимает порт целиком, DS18B20 требуют разные ROM";
         return SocketResult::Conflict;
     }
     if (same_configuration(config, replacement)) {
@@ -296,16 +479,21 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     }
     std::vector<Runtime> next_runtime(replacement.items.size());
     const auto changed_at = esp_timer_get_time() / 1000;
+    const bool bus_changed = !modbus_meteo_same_bus(config.rs485, replacement.rs485);
     for (std::size_t i = 0; i < replacement.items.size(); ++i) {
+        const auto& item = replacement.items[i];
         bool unchanged = false;
         for (std::size_t j = 0; j < config.items.size(); ++j)
-            if (same_binding(replacement.items[i], config.items[j])) {
+            if (same_binding(item, config.items[j])
+                && (item.sensorType != SensorProtocol::ModbusRtu || !bus_changed)) {
                 next_runtime[i] = runtimes[module][j];
                 unchanged = true;
                 break;
             }
-        if (!unchanged)
+        if (!unchanged) {
             next_runtime[i].bindingChangedAtMs = changed_at;
+            next_runtime[i].meteoBindingRevision = replacement.revision;
+        }
     }
     configurations = std::move(next);
     runtimes[module] = std::move(next_runtime);

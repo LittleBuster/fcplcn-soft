@@ -1,5 +1,6 @@
 #include "controllers/socket_controller.h"
 #include "controllers/irrigation_water.h"
+#include "controllers/thermostat_temperature.h"
 #include "network/socket_mqtt.h"
 #include "controllers/security_sync.h"
 #include "hardware/hardware_io.h"
@@ -7,6 +8,7 @@
 #include "test_platform.h"
 #include "cJSON.h"
 #include "meteo_fake.h"
+#include "modbus_meteo_fake.h"
 #include "ibutton_fake.h"
 #include "platform/checksum.h"
 #include "esp_timer.h"
@@ -80,6 +82,7 @@ void start(const char* boardId = kDefaultBoardProfileId)
 {
     REQUIRE(board_profile_activate(boardId));
     meteo_fake::reset();
+    modbus_meteo_fake::reset();
     socket_test::reset();
     ibutton_fake::reset();
     REQUIRE(socket_controller_init() == ESP_OK);
@@ -1055,6 +1058,94 @@ SocketResult thermostat_update(const std::string& rows = "[" + thermostat_row() 
 bool demand(unsigned i = 0)
 {
     return module_state(ControllerKind::Thermostats, i);
+}
+
+void modbus_meteo_thermostat()
+{
+    start();
+    const auto rows = R"([
+        {"id":"warmer","name":"Тёплый датчик","portId":"rs485","sensorType":"modbus_rtu","address":"",
+         "modbus":{"address":7,"channel":1,"function":3,"temperatureRegister":5,"temperatureScale":0.1,
+                   "humidityRegister":6,"humidityScale":0.1}},
+        {"id":"colder","name":"Холодный датчик","portId":"rs485","sensorType":"modbus_rtu","address":"",
+         "modbus":{"address":7,"channel":2,"function":4,"temperatureRegister":11,"temperatureScale":1,
+                   "humidityRegister":null,"humidityScale":1}}])";
+    const auto configureBus = [&](unsigned baud) {
+        auto request =
+            parse("{\"baseRevision\":" + std::to_string(module_revision(ControllerKind::Meteo))
+                  + ",\"enabled\":true,\"rs485\":{\"baudRate\":" + std::to_string(baud)
+                  + ",\"parity\":\"even\",\"stopBits\":1},\"items\":" + rows + "}");
+        std::string error;
+        REQUIRE(controller_update(ControllerKind::Meteo, request.get(), error) == SocketResult::Ok);
+    };
+    configureBus(9600);
+    const auto configured = modbus_meteo_fake::configured();
+    REQUIRE(modbus_meteo_fake::enabled() && configured.size() == 2);
+    REQUIRE(configured[0].id == "warmer" && configured[1].id == "colder");
+    REQUIRE(configured[0].binding.slaveAddress == configured[1].binding.slaveAddress);
+    REQUIRE(configured[0].binding.channel == 1 && configured[1].binding.channel == 2);
+
+    auto rejected = parse(rows);
+    auto* duplicate =
+        cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(rejected.get(), 1), "modbus");
+    cJSON_ReplaceItemInObject(duplicate, "channel", cJSON_CreateNumber(1));
+    char* encoded = cJSON_PrintUnformatted(rejected.get());
+    REQUIRE(encoded);
+    const std::string duplicateRows(encoded);
+    cJSON_free(encoded);
+    REQUIRE(module_update(ControllerKind::Meteo, duplicateRows) == SocketResult::Conflict);
+    REQUIRE(thermostat_update("[" + thermostat_row("heat", "rly-0/1", "colder") + "]")
+            == SocketResult::Ok);
+
+    const auto publish = [&] {
+        const auto now = esp_timer_get_time() / 1000;
+        modbus_meteo_fake::reading("warmer", {true, 27, 43, now, ""});
+        modbus_meteo_fake::reading("colder", {true, 17, std::nullopt, now, ""});
+        socket_controller_test_step();
+    };
+    const auto warmThroughDwell = [&] {
+        for (unsigned second = 0; second < 62; ++second) {
+            socket_test::advance(1'000'000);
+            publish();
+        }
+        REQUIRE(demand() && socket_test::relay(0));
+    };
+    warmThroughDwell();
+    const auto meteo = module(ControllerKind::Meteo);
+    REQUIRE(cJSON_GetNumberValue(field(item(meteo.get()), "temperatureC")) == 27);
+    REQUIRE(cJSON_GetNumberValue(field(item(meteo.get()), "humidityPct")) == 43);
+    REQUIRE(cJSON_GetNumberValue(field(item(meteo.get(), 1), "temperatureC")) == 17);
+    REQUIRE(cJSON_IsNull(field(item(meteo.get(), 1), "humidityPct")));
+    auto thermostat = module(ControllerKind::Thermostats);
+    REQUIRE(boolean(item(thermostat.get()), "sensorAvailable"));
+    REQUIRE(cJSON_GetNumberValue(field(item(thermostat.get()), "temperatureC")) == 17);
+
+    step(15'100'000);
+    REQUIRE(!demand() && !socket_test::relay(0));
+    thermostat = module(ControllerKind::Thermostats);
+    REQUIRE(!boolean(item(thermostat.get()), "sensorAvailable"));
+
+    warmThroughDwell();
+    REQUIRE(demand() && socket_test::relay(0));
+    step(20'000);
+    configureBus(19200);
+    REQUIRE(modbus_meteo_fake::bus().baudRate == 19200);
+    step(20'000);
+    REQUIRE(!demand() && !socket_test::relay(0));
+    thermostat = module(ControllerKind::Thermostats);
+    REQUIRE(!boolean(item(thermostat.get()), "sensorAvailable"));  // Prior binding's sample.
+    publish();
+    thermostat = module(ControllerKind::Thermostats);
+    REQUIRE(boolean(item(thermostat.get()), "sensorAvailable"));
+    REQUIRE(!demand() && !socket_test::relay(0));  // Fresh data still honors OFF dwell.
+
+    modbus_meteo_fake::reset();
+    reboot();
+    REQUIRE(modbus_meteo_fake::bus().baudRate == 19200);
+    REQUIRE(modbus_meteo_fake::configured().size() == 2);
+    REQUIRE(!demand() && !socket_test::relay(0));
+    thermostat = module(ControllerKind::Thermostats);
+    REQUIRE(!boolean(item(thermostat.get()), "sensorAvailable"));
 }
 
 void raw_temperature(double value,
@@ -2370,6 +2461,8 @@ void tank_legacy_profile()
 }
 
 #include "irrigation_checks.inc"
+#include "thermostat_remote_checks.inc"
+#include "buttons_checks.inc"
 
 void tank_mqtt()
 {
@@ -2435,8 +2528,14 @@ int main(int argc, char** argv)
         {"meteo_basic", meteo_basic},
         {"meteo_resources", meteo_resources},
         {"meteo_readings", meteo_readings},
+        {"modbus_meteo_thermostat", modbus_meteo_thermostat},
+        {"standalone_buttons_local", standalone_buttons_local},
+        {"standalone_buttons_remote", standalone_buttons_remote},
+        {"standalone_buttons_mqtt_cas", standalone_buttons_mqtt_cas},
         {"meteo_scan", meteo_scan},
         {"thermostat_heating", thermostat_heating},
+        {"thermostat_remote_grant", thermostat_remote_grant},
+        {"thermostat_remote_storage", thermostat_remote_storage},
         {"thermostat_cooling_shared", thermostat_cooling_shared},
         {"thermostat_faults", thermostat_faults},
         {"thermostat_source_binding", thermostat_source_binding},

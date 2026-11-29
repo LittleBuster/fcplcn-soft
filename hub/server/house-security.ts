@@ -15,14 +15,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
-import type {
-  CommandView,
-  DeviceView,
-  EngineSnapshot,
-  HouseSecurityView,
-  HubEngine,
-  SceneRun,
-} from '../shared/types.js';
+import type { EngineSnapshot, HubEngine } from '../src/engine-types.js';
+import type { CommandView, DeviceView, HouseSecurityView, SceneRun } from '../shared/types.js';
 import type { SecurityTouchEvent } from '../shared/security-sync.js';
 import { Scenes } from './scenes.js';
 import { withActivity } from './activity-context.js';
@@ -38,6 +32,7 @@ interface StoredHouse {
   desiredArmed: boolean | null;
   revision: number;
   devices: KnownDevice[];
+  awaitingMode: string[];
   consumed: string[];
   lastEvent: HouseSecurityView['lastEvent'];
   lastRunId: string | null;
@@ -64,11 +59,14 @@ interface Options {
 }
 const MAX_DEVICES = 256,
   MAX_EVENTS = 1024,
+  MAX_STORE_BYTES = 1024 * 1024,
   MAX_REVISION = 0xffff_ffff;
 // A 4 s lease covers 1 s publish admission, 2.5 s ACK and a 250 ms watchdog margin.
 const SECURITY_COMMAND_TIMEOUT_MS = 2500;
 const object = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
+const validDeviceId = (value: unknown): value is string =>
+  typeof value === 'string' && /^fcplcn-[a-zA-Z0-9_-]{1,96}$/.test(value);
 const failure = (message: string, statusCode = 409) =>
   Object.assign(new Error(message), { statusCode });
 const readable = (value: unknown) =>
@@ -89,6 +87,7 @@ export class HouseSecurity {
     desiredArmed: null,
     revision: 0,
     devices: [],
+    awaitingMode: [],
     consumed: [],
     lastEvent: null,
     lastRunId: null,
@@ -120,7 +119,7 @@ export class HouseSecurity {
       this.load();
     }
     scenes.setHouseSecurity({
-      inventory: (snapshot) => this.inventory(snapshot),
+      inventory: (snapshot, trigger) => this.inventory(snapshot, trigger),
       accept: (run) => this.accept(run),
       command: (deviceId, value) => this.synchronize(deviceId, value),
       singleCommand: (deviceId, value) => this.commandSingle(deviceId, value),
@@ -139,21 +138,48 @@ export class HouseSecurity {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
   }
+  get hasPendingControl(): boolean {
+    return this.pending.size > 0 || this.leaseReservations.size > 0;
+  }
   get busy(): boolean {
     return Boolean(
       this.storageError ||
       this.stopped ||
-      this.pending.size ||
-      this.leaseReservations.size ||
+      this.hasPendingControl ||
       this.scenes.snapshot().activeRun ||
       this.options.isBusy?.(),
     );
   }
 
-  /** Every known PLC is retained, including one missing from the registry after hub restart. */
-  inventory(snapshot = this.engine.snapshot()): DeviceView[] {
+  forgetDevice(deviceId: string): void {
+    if (!validDeviceId(deviceId)) throw failure('Некорректный идентификатор PLC', 400);
+    if (this.pending.has(deviceId) || this.leaseReservations.has(deviceId))
+      throw failure('Дождитесь подтверждения охраны этого PLC');
+    const awaitingMode = this.store.awaitingMode.includes(deviceId);
+    if (awaitingMode && !this.store.devices.some((device) => device.deviceId === deviceId))
+      return;
+    const next: StoredHouse = {
+      ...this.store,
+      devices: this.store.devices.filter((device) => device.deviceId !== deviceId),
+      awaitingMode: awaitingMode ? this.store.awaitingMode : [...this.store.awaitingMode, deviceId],
+      consumed: this.store.consumed.filter((id) => !id.startsWith(`${deviceId}:`)),
+      lastEvent: this.store.lastEvent?.deviceId === deviceId ? null : this.store.lastEvent,
+    };
+    if (!this.commit(next)) throw failure(this.storageError!, 503);
+    this.runtime.delete(deviceId);
+  }
+
+  /** Retain known offline PLCs, and admit re-enrolled PLCs to a fresh manual mode first. */
+  inventory(
+    snapshot = this.engine.snapshot(),
+    trigger: 'manual' | 'schedule' = 'manual',
+  ): DeviceView[] {
     this.observe(snapshot);
-    return this.store.devices.map(
+    const knownDevices =
+      trigger === 'manual'
+        ? this.store.devices
+        : this.store.devices.filter((known) => !this.store.awaitingMode.includes(known.deviceId));
+    return knownDevices.map(
       (known) =>
         snapshot.devices.find((device) => device.id === known.deviceId) || {
           id: known.deviceId,
@@ -205,7 +231,7 @@ export class HouseSecurity {
               ? 'offline'
               : this.pending.has(known.deviceId)
                 ? 'pending'
-                : this.store.desiredArmed === null
+                : this.store.desiredArmed === null || this.store.awaitingMode.includes(known.deviceId)
                   ? 'unknown'
                   : actualArmed === this.store.desiredArmed && !state?.needs
                     ? 'confirmed'
@@ -329,6 +355,18 @@ export class HouseSecurity {
       ...this.store,
       revision: this.store.revision + 1,
       desiredArmed: run.sceneId === 'away',
+      awaitingMode:
+        run.trigger === 'schedule'
+          ? this.store.awaitingMode
+          : this.store.awaitingMode.filter(
+              (id) =>
+                !run.results.some(
+                  (result) =>
+                    result.source === 'security' &&
+                    result.deviceId === id &&
+                    result.status === 'pending',
+                ),
+            ),
       lastRunId: run.id,
       consumed: eventId
         ? [...this.store.consumed, eventId].slice(-MAX_EVENTS)
@@ -344,7 +382,8 @@ export class HouseSecurity {
         : this.store.lastEvent,
     };
     if (!this.commit(next)) throw failure(this.storageError!, 503);
-    for (const state of this.runtime.values()) {
+    for (const [deviceId, state] of this.runtime) {
+      if (next.awaitingMode.includes(deviceId)) continue;
       state.needs = true;
       state.reason = 'intent';
       state.attempts = 0;
@@ -402,6 +441,7 @@ export class HouseSecurity {
     )
       return;
     for (const device of snapshot.devices) {
+      if (this.store.awaitingMode.includes(device.id)) continue;
       const known = this.store.devices.find((row) => row.deviceId === device.id),
         state = this.runtime.get(device.id);
       if (
@@ -440,6 +480,7 @@ export class HouseSecurity {
     if (
       this.stopped ||
       this.storageError ||
+      this.store.awaitingMode.includes(deviceId) ||
       value !== this.store.desiredArmed ||
       !device?.online ||
       !device.bootId ||
@@ -570,7 +611,7 @@ export class HouseSecurity {
           live: false,
           bootId: null,
           connectionGeneration: null,
-          needs: this.store.desiredArmed !== null,
+          needs: this.store.desiredArmed !== null && !this.store.awaitingMode.includes(device.id),
           reason: 'recovery',
           attempts: 0,
           nextTry: 0,
@@ -599,7 +640,8 @@ export class HouseSecurity {
           state.bootId !== device!.bootId ||
           state.connectionGeneration !== (device!.connectionGeneration ?? 0))
       ) {
-        state.needs = this.store.desiredArmed !== null;
+        state.needs =
+          this.store.desiredArmed !== null && !this.store.awaitingMode.includes(known.deviceId);
         state.reason = 'recovery';
         state.attempts = 0;
         state.nextTry = 0;
@@ -625,9 +667,11 @@ export class HouseSecurity {
       temporary = '';
     try {
       if (this.file) {
+        const encoded = JSON.stringify(next, null, 2) + '\n';
+        if (Buffer.byteLength(encoded) > MAX_STORE_BYTES) throw new Error('Файл слишком большой');
         temporary = this.file + '.' + randomUUID() + '.tmp';
         descriptor = openSync(temporary, 'wx', 0o600);
-        writeFileSync(descriptor, JSON.stringify(next, null, 2) + '\n');
+        writeFileSync(descriptor, encoded);
         fsyncSync(descriptor);
         closeSync(descriptor);
         descriptor = undefined;
@@ -658,7 +702,7 @@ export class HouseSecurity {
     if (!this.file || !existsSync(this.file)) return;
     try {
       const stat = lstatSync(this.file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024)
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES)
         throw new Error('Некорректный файл');
       const value: unknown = JSON.parse(readFileSync(this.file, 'utf8'));
       if (
@@ -670,6 +714,10 @@ export class HouseSecurity {
         Number(value.revision) > MAX_REVISION ||
         !Array.isArray(value.devices) ||
         value.devices.length > MAX_DEVICES ||
+        (value.awaitingMode !== undefined &&
+          (!Array.isArray(value.awaitingMode) ||
+            !value.awaitingMode.every(validDeviceId) ||
+            new Set(value.awaitingMode).size !== value.awaitingMode.length)) ||
         !Array.isArray(value.consumed) ||
         value.consumed.length > MAX_EVENTS ||
         !value.consumed.every((id) => typeof id === 'string' && id.length <= 300)
@@ -679,8 +727,7 @@ export class HouseSecurity {
         !value.devices.every(
           (row) =>
             object(row) &&
-            typeof row.deviceId === 'string' &&
-            /^fcplcn-[a-zA-Z0-9_-]{1,96}$/.test(row.deviceId) &&
+            validDeviceId(row.deviceId) &&
             typeof row.name === 'string' &&
             Buffer.byteLength(row.name) <= 128 &&
             typeof row.configured === 'boolean' &&
@@ -701,7 +748,8 @@ export class HouseSecurity {
           typeof value.lastEvent.value !== 'boolean')
       )
         throw new Error('Некорректное событие');
-      this.store = value as unknown as StoredHouse;
+      const stored = value as unknown as StoredHouse;
+      this.store = { ...stored, awaitingMode: stored.awaitingMode ?? [] };
     } catch {
       this.storageError =
         'Не удалось прочитать house-security.json; общее управление остановлено, файл сохранён';

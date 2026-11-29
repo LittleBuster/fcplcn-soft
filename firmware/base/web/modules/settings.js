@@ -29,7 +29,7 @@ export function createSettingsUI(context) {
       const key = element.dataset.dirty;
       const isMarked =
         key === 'network'
-          ? state.dirty.has('wifi') || state.dirty.has('ethernet')
+          ? state.dirty.has('wifi') || state.dirty.has('ethernet') || state.dirty.has('rs485')
           : key === 'system'
             ? state.dirty.has('system') || state.dirty.has('hardware')
             : key === 'controllers'
@@ -39,6 +39,7 @@ export function createSettingsUI(context) {
                 state.dirty.has('thermostats') ||
                 state.dirty.has('tanks') ||
                 state.dirty.has('irrigation') ||
+                state.dirty.has('buttons') ||
                 state.dirty.has('security')
               : state.dirty.has(key);
       element.hidden = !isMarked;
@@ -440,6 +441,7 @@ export function createSettingsUI(context) {
     state.dirty.clear();
     state.formEdits.clear();
     state.sessionVersion++;
+    context.resetRs485Settings();
     context.resetFirmwareUI();
     clearBackupSelection();
     state.profiles = [];
@@ -473,6 +475,7 @@ export function createSettingsUI(context) {
   function showApp(config) {
     state.sessionVersion++;
     state.authenticated = true;
+    context.resetRs485Settings();
     state.profiles = [];
     state.profilesLoaded = false;
     state.hardwareStatus = null;
@@ -509,6 +512,7 @@ export function createSettingsUI(context) {
       panel.hidden = panel.dataset.panel !== tabName;
     updateHardwarePolling();
     updateControllersPolling();
+    if (tabName === 'network') context.loadRs485Settings();
     if (tabName === 'system') context.loadFirmwareStatus();
   }
 
@@ -518,6 +522,7 @@ export function createSettingsUI(context) {
     byId('network-list-view').hidden = view !== 'list';
     for (const page of document.querySelectorAll('[data-network-view]'))
       page.hidden = page.dataset.networkView !== view;
+    if (view === 'rs485') context.loadRs485Settings();
     if (focus) byId(view === 'list' ? `network-open-${previous}` : `network-${view}-title`).focus();
   }
 

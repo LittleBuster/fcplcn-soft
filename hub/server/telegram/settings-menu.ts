@@ -10,6 +10,7 @@ import {
 } from '../../shared/telegram-controller-status.js';
 import {
   readTelegramIrrigationTanks,
+  readTelegramThermostatSensors,
   updateTelegramControllerSetting,
   updateTelegramModuleEnabled,
   type TelegramControllerSetting,
@@ -47,7 +48,7 @@ export type SettingsAction =
 export type SettingField = TelegramControllerSetting['field'];
 
 const fields: Partial<Record<ControllerKind, readonly SettingField[]>> = {
-  thermostats: ['setpointC', 'mode', 'hysteresisC'],
+  thermostats: ['setpointC', 'mode', 'hysteresisC', 'meteoId'],
   tanks: ['fillLevel'],
   irrigation: ['days', 'startTime', 'durationMinutes', 'tankId'],
 };
@@ -160,7 +161,9 @@ export async function handleTelegramSettings(
       const choices =
         action.field === 'tankId'
           ? await readTelegramIrrigationTanks(actions, editor.target, permitted)
-          : undefined;
+          : action.field === 'meteoId'
+            ? await readTelegramThermostatSensors(actions, editor.target, permitted)
+            : undefined;
       editor.field = action.field;
       editor.choices = choices;
       editor.candidate = undefined;
@@ -199,7 +202,7 @@ export function renderTelegramSettings(
   const confirm = editor.candidate;
   if (confirm) {
     const selected =
-      confirm.field === 'tankId'
+      confirm.field === 'tankId' || confirm.field === 'meteoId'
         ? editor.choices?.find((choice) => choice.id === confirm.value)?.label
         : undefined;
     const label = selected || settingValueLabel(confirm);
@@ -231,20 +234,17 @@ export function renderTelegramSettings(
         add(label, { type: 'setting-value', value: { kind: 'tanks', field, value: index + 1 } }),
       ]);
     });
-  } else if (field === 'tankId') {
+  } else if (field === 'tankId' || field === 'meteoId') {
     const choices = editor.choices || [];
+    if (!choices.length && field === 'meteoId') lines.push('Датчики температуры не найдены.');
     for (const choice of choices.slice(editor.page * pageSize, (editor.page + 1) * pageSize)) {
-      keyboard.push([
-        add(
-          telegramTankChoiceLabel(choice.id, text(choice.label).slice(0, 72)) +
-            ' · ' +
-            tag(choice.id),
-          {
-            type: 'setting-value',
-            value: { kind: 'irrigation', field, value: choice.id },
-          },
-        ),
-      ]);
+      const label = text(choice.label).slice(0, 72);
+      const caption = field === 'tankId' ? telegramTankChoiceLabel(choice.id, label) : `🌡 ${label}`;
+      const value: TelegramControllerSetting =
+        field === 'tankId'
+          ? { kind: 'irrigation', field, value: choice.id }
+          : { kind: 'thermostats', field, value: choice.id };
+      keyboard.push([add(`${caption} · ${tag(choice.id)}`, { type: 'setting-value', value })]);
     }
     const pages = [];
     if (editor.page > 0)

@@ -1,15 +1,19 @@
 /** @file Exercise the real HTTP boundary: LAN authentication, origin checks and durable labels. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { request as httpRequest } from 'node:http';
-import type { HubEngine, Product } from '../shared/types.js';
+import type { HubEngine } from '../src/engine-types.js';
+import { createEngine } from '../src/engine.js';
+import type { PlcScanResult } from '../shared/plc-discovery.js';
+import type { Product } from '../shared/types.js';
 import { createHubServer } from '../server/http.js';
-import { loadConfig } from '../server/config.js';
+import { engineOptions, loadConfig } from '../server/config.js';
 import { LabelStore } from '../server/storage.js';
+import { PlcMqttAccounts } from '../server/plc-mqtt.js';
 
 const product: Product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 function fixtureEngine(): HubEngine {
@@ -40,6 +44,201 @@ test('LAN listener supports the default account and malformed broker settings fa
   const config = loadConfig({}, ['--demo']);
   assert.equal(config.host, '127.0.0.1');
   assert.equal(config.mode, 'demo');
+});
+
+test('Demo MQTT credentials survive reopening and use a separate store from the broker', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-demo-mqtt-'));
+  const brokerFile = join(directory, 'passwords');
+  const options = { mode: 'demo' as const, directory, hubUser: 'fcplcn-hub', port: 1883 };
+  const username = 'demo-plcs';
+  const password = 'demo-mqtt-test-password';
+  try {
+    await writeFile(brokerFile, 'broker account data\n');
+    const demo = new PlcMqttAccounts(options);
+    assert.deepEqual(await demo.snapshot(), {
+      enabled: true,
+      simulated: true,
+      port: 1883,
+      accounts: [],
+      shared: null,
+    });
+    assert.deepEqual(await demo.saveShared({ username, password }), { username });
+    const reopened = new PlcMqttAccounts(options);
+    await reopened.issue({ deviceId: 'fcplcn-test-removed', replace: false });
+    await reopened.issue({ deviceId: 'fcplcn-test-keep', replace: false });
+    await reopened.revokeIndividual('fcplcn-test-removed');
+    await reopened.revokeIndividual('fcplcn-test-removed');
+    const accounts = await reopened.snapshot();
+    assert.deepEqual(accounts.shared, { username });
+    assert.deepEqual(accounts.accounts, ['fcplcn-test-keep']);
+    const saved = await readFile(join(directory, 'plc-mqtt.demo.passwords'), 'utf8');
+    assert.ok(!saved.includes(password));
+    assert.equal(await readFile(brokerFile, 'utf8'), 'broker account data\n');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('Demo discovery moves an authorized PLC to the normal device list', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'fcplcn-demo-discovery-'));
+  const config = loadConfig({ FCPLCN_HUB_MODE: 'demo', FCPLCN_HUB_DATA_DIR: dataDir }, []);
+  const engine = createEngine(engineOptions(config, product, { labels: {}, onLabelsChanged() {} }));
+  const server = createHubServer({ config, engine, product, webDir: dataDir });
+  try {
+    await engine.start();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
+    const post = (path: string, data: unknown, cookie = '') =>
+      fetch(base + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+        body: JSON.stringify(data),
+      });
+    assert.equal((await post('/plc-discovery/scan', {})).status, 401);
+    const login = await post('/auth/login', { username: 'admin', password: '' });
+    const cookie = login.headers.get('set-cookie')!.split(';')[0];
+    const scan = await post('/plc-discovery/scan', {}, cookie);
+    assert.equal(scan.status, 200);
+    const { devices } = (await scan.json()) as PlcScanResult;
+    assert.equal(devices.length, 1);
+    const { deviceId, ip, boardId, boardName } = devices[0];
+    assert.equal(boardId, 'fcplcn-161608-1v0');
+    assert.equal(boardName, 'FCPLCN-161608-1v0');
+    assert.equal(engine.snapshot().devices.length, 3);
+    assert.equal(
+      (
+        await post(
+          '/plc-discovery/add',
+          { deviceId, ip, username: 'admin', password: 'wrong' },
+          cookie,
+        )
+      ).status,
+      403,
+    );
+    const added = await post('/plc-discovery/add', { deviceId, ip }, cookie);
+    assert.equal(added.status, 202);
+    assert.deepEqual(await added.json(), { deviceId });
+    assert.ok(engine.snapshot().devices.some((device) => device.id === deviceId && device.online));
+    await engine.stop();
+    assert.ok(engine.snapshot().devices.some((device) => device.id === deviceId && !device.online));
+    const remaining = (await (await post('/plc-discovery/scan', {}, cookie)).json()) as {
+      devices: unknown[];
+    };
+    assert.deepEqual(remaining.devices, []);
+  } finally {
+    if (server.listening) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    await engine.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Removing a PLC clears its MQTT settings before cleanup and supports an offline detach', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'fcplcn-unlink-http-'));
+  const config = loadConfig({ FCPLCN_HUB_DATA_DIR: dataDir }, []);
+  const onlineId = 'fcplcn-unlink-online';
+  const offlineId = 'fcplcn-unlink-offline';
+  const otherId = 'fcplcn-unlink-other';
+  const forgotten = new Set<string>();
+  const events: Array<[string, string, unknown?]> = [];
+  let brokerConnected = true;
+  let rejectConfig = true;
+  const engine: HubEngine = {
+    ...fixtureEngine(),
+    snapshot: () => ({
+      broker: { connected: brokerConnected, error: null },
+      commands: [],
+      devices: [onlineId, offlineId, otherId].filter((id) => !forgotten.has(id)).map((id) => ({
+        id,
+        name: id,
+        room: '',
+        boardId: 'fcplcn-161608-1v0',
+        firmwareVersion: 'test',
+        bootId: 'boot',
+        online: id !== offlineId && brokerConnected,
+        status: id !== offlineId && brokerConnected ? 'online' : 'offline',
+        lastSeenAt: new Date().toISOString(),
+        uptimeSec: 1,
+        controllers: {},
+      })),
+    }),
+    async service(id, method, path, payload) {
+      events.push([method, id, payload]);
+      const configuration = {
+        product: { name: product.name },
+        device: { id },
+        revision: 12,
+        linux: { host: '192.168.1.20', port: 1883 },
+      };
+      return {
+        schemaVersion: 1,
+        requestId: 'unlink-test',
+        bootId: 'boot',
+        sequence: 1,
+        status: method === 'POST' && rejectConfig ? 409 : 200,
+        data: path === '/status' ? configuration : { ok: !rejectConfig },
+      };
+    },
+    async forgetDevice(id) {
+      events.push(['forget', id]);
+      forgotten.add(id);
+    },
+    isDeviceForgotten: (id) => forgotten.has(id),
+    async clearRetainedDevice(id) {
+      events.push(['retained', id]);
+      if (!brokerConnected) throw new Error('broker disconnected');
+    },
+    completeDeviceCleanup: (id) => events.push(['complete', id]),
+  };
+  const server = createHubServer({
+    config, engine, product, webDir: dataDir,
+    clearDeviceHistory: async (id) => { events.push(['history', id]); },
+  });
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
+    let cookie = '';
+    const post = (route: string, data: unknown = {}) => fetch(base + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify(data),
+    });
+    assert.equal((await post(`/devices/${onlineId}/unlink`)).status, 401);
+    const login = await post('/auth/login', { username: 'admin', password: config.password });
+    cookie = login.headers.get('set-cookie')!.split(';')[0];
+    assert.equal((await post('/devices/fcplcn-missing/unlink')).status, 404);
+    const detach = (id: string) => post(`/devices/${id}/unlink`);
+    assert.equal((await detach(onlineId)).status, 409);
+    assert.deepEqual(events.map(([operation]) => operation), ['GET', 'POST']);
+    events.length = 0;
+    rejectConfig = false;
+    assert.deepEqual(await (await detach(onlineId)).json(), { ok: true });
+    assert.deepEqual(events, [
+      ['GET', onlineId, undefined],
+      ['POST', onlineId, { baseRevision: 12, linux: { host: '', username: '', password: '' } }],
+      ['forget', onlineId], ['history', onlineId], ['retained', onlineId], ['complete', onlineId],
+    ]);
+
+    events.length = 0;
+    brokerConnected = false;
+    assert.deepEqual(await (await detach(offlineId)).json(), { ok: true, cleanupPending: true });
+    assert.deepEqual(events, [
+      ['forget', offlineId], ['history', offlineId], ['retained', offlineId],
+    ]);
+    brokerConnected = true;
+    events.length = 0;
+    assert.deepEqual(await (await detach(offlineId)).json(), { ok: true });
+    assert.deepEqual(events, [
+      ['forget', offlineId], ['history', offlineId], ['retained', offlineId], ['complete', offlineId],
+    ]);
+    assert.deepEqual(engine.snapshot().devices.map(({ id }) => id), [otherId]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
 
 test('Hub labels survive a restart; invalid storage is reported instead of silently discarded', async () => {
@@ -80,6 +279,9 @@ test('Real HTTP requires login, rejects cross-origin writes and keeps an unconfi
   try {
     assert.equal((await fetch(base + '/')).status, 200);
     assert.equal((await fetch(base + '/api/v1/overview')).status, 401);
+    assert.equal((await fetch(base + '/api/v1/plc-mqtt')).status, 401);
+    assert.equal((await post('/api/v1/plc-mqtt/shared', {})).status, 401);
+    assert.equal((await post('/api/v1/plc-mqtt/shared/disable', {})).status, 401);
     assert.equal(
       ((await fetch(base + '/api/v1/session').then((r) => r.json())) as { authenticated: boolean })
         .authenticated,
@@ -108,6 +310,28 @@ test('Real HTTP requires login, rejects cross-origin writes and keeps an unconfi
     const cookie = login.headers.get('set-cookie')!;
     assert.match(cookie, /HttpOnly; SameSite=Strict/);
     const headers = { Cookie: cookie.split(';')[0] };
+    const discovery = await post('/api/v1/plc-discovery/scan', {}, headers);
+    assert.deepEqual(await discovery.json(), { address: null, subnet: null, devices: [] });
+    assert.equal(
+      (await post('/api/v1/plc-discovery/scan', { address: '203.0.113.12' }, headers)).status,
+      400,
+    );
+    const mqtt = await fetch(base + '/api/v1/plc-mqtt', { headers });
+    assert.deepEqual(await mqtt.json(), { enabled: false, port: 1883, accounts: [], shared: null });
+    assert.equal(mqtt.headers.get('cache-control'), 'no-store');
+    assert.equal(
+      (
+        await post(
+          '/api/v1/plc-mqtt',
+          { deviceId: 'fcplcn-test', replace: false },
+          {
+            ...headers,
+            Origin: 'http://foreign.local',
+          },
+        )
+      ).status,
+      403,
+    );
     const overview = await fetch(base + '/api/v1/overview', { headers });
     assert.equal(overview.status, 200);
     assert.equal(overview.headers.get('cache-control'), 'no-store');

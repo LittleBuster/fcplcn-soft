@@ -16,6 +16,7 @@ import { performance } from 'node:perf_hooks';
 import type { ControllerKind, ManagementReply, ManagementRequest } from '../../shared/types.js';
 import { controllerKinds } from '../../shared/types.js';
 import type { CommandPacket } from './registry.js';
+import type { ButtonTargetKind } from './buttons.js';
 import type { DemoPreset } from './demo-presets.js';
 import {
   isSecurityLeasePacket,
@@ -25,6 +26,20 @@ import {
 
 type Data = Record<string, unknown>;
 type Result = Pick<ManagementReply, 'status' | 'data'>;
+interface ButtonBinding {
+  id: string;
+  targetDeviceId: string;
+  targetKind: ButtonTargetKind;
+  targetItemId: string;
+}
+interface ButtonTarget {
+  deviceId: string;
+  name: string;
+  kind: ButtonTargetKind;
+  itemId: string;
+  itemName: string;
+}
+type ButtonPress = ButtonBinding & { bootId: string; sequence: number; uptimeMs: number };
 interface ModuleData extends Data {
   enabled: boolean;
   revision: number;
@@ -42,6 +57,22 @@ interface Fixture {
       rows: { id: string; name: string; deviceName: string; waterAvailable: boolean | null }[],
       ttlMs: number,
     ): void;
+    thermostatMeteoSource(): {
+      id: string;
+      name: string;
+      temperatureC: number | null;
+      validForMs: number;
+    }[];
+    setRemoteMeteo(
+      rows: {
+        id: string;
+        name: string;
+        deviceName: string;
+        temperatureC: number | null;
+        validForMs: number;
+      }[],
+      elapsedMs: number,
+    ): void;
     modules: Record<
       ControllerKind,
       {
@@ -50,9 +81,13 @@ interface Fixture {
         armed?(body: Data): Promise<Result>;
       }
     >;
+    advanceThermostatTime(milliseconds: number): void;
     advanceSecurityTime(milliseconds: number): void;
     simulateIbutton(body: Data): Promise<unknown>;
+    simulateInput(body: { id: string; pressed: boolean }): Result;
     simulateTankLevel(body: Data): Promise<unknown>;
+    setButtonPressHandler(handler: (item: ButtonBinding) => void): void;
+    setRemoteButtonTargets(rows: ButtonTarget[]): void;
     setSecurityTouchHandlers(handlers: {
       decide(key: Data): { value: boolean; busy: boolean } | undefined;
       observed(event: {
@@ -70,20 +105,23 @@ interface Fixture {
   setMeteoTemperature(id: string, value: number): void;
 }
 const require = createRequire(import.meta.url);
-const fixturePath = new URL('../../firmware/base/tests/browser/ui_test.cjs', import.meta.url);
-const { createMock } = require(fileURLToPath(fixturePath)) as {
+const fixturePath = new URL('../../firmware/base/simulator/service.cjs', import.meta.url);
+const { createMock, defaultProfiles } = require(fileURLToPath(fixturePath)) as {
   createMock(options: Data): Fixture;
+  defaultProfiles: readonly { boardId: string; boardName: string }[];
 };
+const { boardId, boardName } = defaultProfiles[0];
+export const demoBoard = { boardId, boardName };
 export const { demoRoms } = require(
-  fileURLToPath(new URL('../../firmware/base/tests/browser/meteo_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/base/simulator/meteo_mock.cjs', import.meta.url)),
 ) as { demoRoms(port: string): string[] };
 export const { demoKeys } = require(
-  fileURLToPath(new URL('../../firmware/base/tests/browser/security_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/base/simulator/security_mock.cjs', import.meta.url)),
 ) as { demoKeys: string[] };
 const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
 const route =
-  /^\/(?:status|config(?:\/(?:backup|restore))?|controllers(?:\/(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?)?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
+  /^\/(?:status|config(?:\/(?:backup|restore))?|controllers(?:\/(?:buttons|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
 
 /** @brief Own a single virtual PLC; management, automation and telemetry share these exact models. */
 export class DemoPLC {
@@ -106,12 +144,15 @@ export class DemoPLC {
   private listening: Promise<string> | null = null;
   private stopped = false;
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly activeCommands = new Set<Promise<Result>>();
   private lastRequest: { signature: string; response: Result } | null = null;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private readonly exposed = new Set<ControllerKind>();
   private securityLease: SecurityLeasePacket | null = null;
   private readonly retiredSecurityEpochs = new Set<string>();
   private securityEventSequence = 0;
+  private buttonPressSequence = 0;
+  private buttonCatalogueSequence = 0;
   private lastSecurityTouch: Data | null = null;
 
   constructor(
@@ -119,6 +160,7 @@ export class DemoPLC {
     directory: string,
     private readonly changed: () => void,
     private readonly securityEvent: (event: SecurityTouchPacket) => void = () => {},
+    private readonly buttonEvent: (event: ButtonPress) => void = () => {},
   ) {
     // A recreated demo PLC is a new boot even within the same engine instance.
     // Reusing a retired boot ID would correctly be rejected as stale telemetry.
@@ -148,7 +190,11 @@ export class DemoPLC {
         : preset.controllers;
       writeFileSync(
         controllerFile,
-        JSON.stringify({ version: 10, boardId: 'fcplcn-161608-1v0', controllers }),
+        JSON.stringify({
+          version: 'buttons' in controllers ? 11 : 10,
+          boardId: demoBoard.boardId,
+          controllers,
+        }),
         { mode: 0o600, flag: 'wx' },
       );
     }
@@ -156,9 +202,7 @@ export class DemoPLC {
       interactive: true,
       statePath: controllerFile,
       deviceId: preset.id,
-      mac:
-        'AA:BB:CC:11:22:' +
-        (preset.id.endsWith('living') ? '31' : preset.id.endsWith('utility') ? '32' : '33'),
+      mac: 'AA:BB:CC:11:22:' + preset.macSuffix,
       managementToken: this.token,
       initialBackup: stored?.backup,
       initialFirmware: stored?.firmware,
@@ -195,6 +239,18 @@ export class DemoPLC {
           });
       },
     });
+    this.fixture.controllers.setButtonPressHandler(
+      ({ id, targetDeviceId, targetKind, targetItemId }) =>
+        this.buttonEvent({
+          bootId: this.bootId,
+          sequence: ++this.buttonPressSequence,
+          uptimeMs: this.uptimeMs(),
+          id,
+          targetDeviceId,
+          targetKind,
+          targetItemId,
+        }),
+    );
     if (stored) this.fixture.config.revision = stored.revision;
     else this.fixture.config.device.name = preset.name;
     for (const [id, temperature] of Object.entries(preset.temperatures))
@@ -213,6 +269,36 @@ export class DemoPLC {
   }
   boardId(): string {
     return this.fixture.activeBoardId;
+  }
+
+  /** @brief Request fresh target choices through the same registry route as a physical PLC. */
+  requestButtonTargets(publish: (body: string) => void): void {
+    publish(JSON.stringify({ bootId: this.bootId, sequence: ++this.buttonCatalogueSequence }));
+  }
+
+  receiveButtonTargets(data: {
+    bootId?: string;
+    sequence?: number;
+    targets?: ButtonTarget[];
+  }): void {
+    if (
+      data.bootId === this.bootId &&
+      data.sequence === this.buttonCatalogueSequence &&
+      Array.isArray(data.targets)
+    )
+      this.fixture.controllers.setRemoteButtonTargets(data.targets);
+  }
+
+  /** @brief Pulse a virtual digital input and let the real simulator debounce it. */
+  async buttonPress(inputId: string): Promise<Result> {
+    if (this.stopped) return { status: 503, data: { error: 'Виртуальный PLC остановлен' } };
+    const pressed = this.fixture.controllers.simulateInput({ id: inputId, pressed: true });
+    if (pressed.status !== 200) return pressed;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (this.stopped) return { status: 503, data: { error: 'Виртуальный PLC остановлен' } };
+    const released = this.fixture.controllers.simulateInput({ id: inputId, pressed: false });
+    this.changed();
+    return released;
   }
 
   /** Accept exactly the short authority that a real PLC would hold in RAM. */
@@ -305,7 +391,15 @@ export class DemoPLC {
   }
 
   /** Run explicit SET through the fixture's shared resource and durability validators. */
-  async command(kind: ControllerKind, packet: CommandPacket): Promise<Result> {
+  command(kind: ControllerKind, packet: CommandPacket): Promise<Result> {
+    const pending = this.applyCommand(kind, packet);
+    this.activeCommands.add(pending);
+    const finished = () => this.activeCommands.delete(pending);
+    void pending.then(finished, finished);
+    return pending;
+  }
+
+  private async applyCommand(kind: ControllerKind, packet: CommandPacket): Promise<Result> {
     if (this.stopped) throw new Error('Demo stopped');
     if (packet.bootId !== this.bootId || packet.expiresAtUptimeMs <= this.uptimeMs())
       return { status: 409, data: { error: 'Команда устарела' } };
@@ -425,6 +519,8 @@ export class DemoPLC {
       this.securityLease = null;
       this.retiredSecurityEpochs.clear();
       this.securityEventSequence = 0;
+      this.buttonPressSequence = 0;
+      this.buttonCatalogueSequence = 0;
       for (const kind of [
         'sockets',
         'lights',
@@ -519,5 +615,10 @@ export class DemoPLC {
     if (this.fixture.server.listening)
       await new Promise<void>((resolve) => this.fixture.server.close(() => resolve()));
     else this.fixture.controllers.close();
+  }
+
+  async retire(): Promise<void> {
+    await Promise.allSettled([this.queue, ...this.activeCommands]);
+    await this.stop();
   }
 }

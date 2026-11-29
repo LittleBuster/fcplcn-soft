@@ -9,12 +9,15 @@ idf_component_register(
         "fram.cpp"
         "hardware_io.cpp"
         "meteo_codec.cpp"
+        "modbus_rtu.cpp"
+        "modbus_rtu_codec.cpp"
         "rtc_codec.cpp"
         "sensor_ports.cpp"
         "state_memory.cpp"
     INCLUDE_DIRS "."
     REQUIRES esp_eth
     PRIV_REQUIRES platform esp_driver_gpio esp_driver_i2c esp_driver_spi esp_driver_tsens
+                  esp_driver_uart esp_hal_uart
                   esp_timer espressif__cjson espressif__w5500 espressif__onewire_bus esp-idf-lib__dht
 )
 

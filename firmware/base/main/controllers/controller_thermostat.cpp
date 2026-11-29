@@ -31,7 +31,7 @@
 namespace fcplcn::controllers::detail {
 
 /**
- * @brief Resolve a Meteo reference to its selected, fresh physical measurement.
+ * @brief Resolve a local or remote Meteo reference to a fresh physical measurement.
  * @details Names are cosmetic. Port/protocol/ROM edits require a sample newer
  * than their binding epoch; absent/disabled/stale sources remain fault OFF.
  * expiresAtUs travels to the final hardware write, closing lock/I2C wait races.
@@ -44,6 +44,8 @@ namespace fcplcn::controllers::detail {
  */
 TemperatureSample temperature_sample(std::string_view id)
 {
+    if (remote_item_id(id))
+        return remote_temperature_sample(id);
     TemperatureSample sample;
     const auto module = index(ControllerKind::Meteo);
     const auto& config = configurations[module];
@@ -57,36 +59,23 @@ TemperatureSample temperature_sample(std::string_view id)
     }
     auto& cache = runtimes[module][static_cast<std::size_t>(found - config.items.begin())];
     sample.name = found->name;
-    sample.signature = found->portId + "|" + sensor_id(found->sensorType) + "|" + found->address;
+    const bool modbus = found->sensorType == SensorProtocol::ModbusRtu;
+    sample.signature =
+        modbus ? found->portId + "|" + found->id + "|" + std::to_string(cache.meteoBindingRevision)
+               : found->portId + "|" + sensor_id(found->sensorType) + "|" + found->address;
     if (!config.enabled || config.boardId != board_profile_active().id
-        || !known_sensor_port(found->portId)) {
+        || (modbus ? !board_profile_active().rs485 : !known_sensor_port(found->portId))) {
         cache.cachedTemperature = false;
         sample.error = "Источник Метео выключен или порт недоступен";
         return sample;
     }
-    const auto reading = meteo_sensors_read(found->portId);
+    auto reading = read_meteo_item(*found);
     const auto now = esp_timer_get_time() / 1000;
-    std::int64_t last = reading.lastSuccessMs;
-    sample.error = reading.error;
-    if (found->sensorType == SensorProtocol::Dht22) {
-        sample.value = reading.temperatureC;
-        sample.available = reading.available && fresh_measurement(last, now)
-                           && std::isfinite(sample.value) && std::isfinite(reading.humidityPct);
-    } else {
-        const auto device =
-            std::find_if(reading.devices.begin(), reading.devices.end(), [&](const auto& value) {
-                return value.address == found->address;
-            });
-        if (device != reading.devices.end()) {
-            last = device->lastSuccessMs;
-            sample.value = device->temperatureC;
-            sample.available =
-                device->available && fresh_measurement(last, now) && std::isfinite(sample.value);
-            if (!device->error.empty())
-                sample.error = device->error;
-        } else
-            sample.error = "Выбранный DS18B20 не найден";
-    }
+    const auto last = reading.lastSuccessMs;
+    sample.value = reading.temperatureC;
+    sample.available =
+        reading.available && fresh_measurement(last, now) && std::isfinite(sample.value);
+    sample.error = std::move(reading.error);
     if (last <= cache.bindingChangedAtMs)
         sample.available = false;
     if (sample.available) {
@@ -302,8 +291,9 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
  * @note Fixed 60-second minimum ON/OFF dwell starts at confirmed physical transitions. Disabled
  * permissions, stale/missing sources, output faults and restore staging bypass minimum ON for
  * safety OFF.
- * @note Optional button faults affect only toggling permission. Regulation depends on the local
- * sensor/output health, master/item flags and inhibit; its automatic demand is RAM-only.
+ * @note Optional button faults affect only toggling permission. Regulation depends on the
+ * selected source and local output health, master/item flags and inhibit; its automatic demand is
+ * RAM-only.
  */
 void thermostats_step_locked()
 {
@@ -424,9 +414,13 @@ void thermostats_step_locked()
         }
         if (relay.value != desired) {
             runtime.lastAttemptUs = now;
-            const auto result =
-                desired ? hardware_io_set_relay_until(item.relayId, true, sample.expiresAtUs)
-                        : hardware_io_set_relay(item.relayId, false);
+            esp_err_t result;
+            if (!desired)
+                result = hardware_io_set_relay(item.relayId, false);
+            else if (sample.remoteSequence)
+                result = set_remote_temperature_relay(item.meteoId, sample, item.relayId);
+            else
+                result = hardware_io_set_relay_until(item.relayId, true, sample.expiresAtUs);
             if (result != ESP_OK) {
                 runtime.thermostatDemand = false;
                 runtime.sensorHealthy = false;
@@ -574,7 +568,7 @@ bool parse_thermostat_item(const cJSON* json, Item& item, bool backup)
     if (!schema || (backup && (!cJSON_IsBool(enabled) || !cJSON_HasObjectItem(json, "inputId")))
         || !text_field(json, "id", item.id, kSocketMaxIdBytes)
         || !text_field(json, "name", item.name, kSocketMaxNameBytes)
-        || !text_field(json, "meteoId", item.meteoId, kSocketMaxIdBytes)
+        || !text_field(json, "meteoId", item.meteoId, kRemoteItemIdBytes)
         || !text_field(json, "relayId", item.relayId, 32)
         || !text_field(json, "inputId", item.inputId, 32, !backup)
         || !text_field(json, "mode", mode, 16) || (mode != "heating" && mode != "cooling")
@@ -650,7 +644,7 @@ ControllerResult update_thermostats_locked(const cJSON* request, std::string& er
             std::any_of(config.items.begin(), config.items.end(), [&](const auto& previous) {
                 return previous.id == item.id && previous.meteoId == item.meteoId;
             });
-        if (!exists && !retained) {
+        if (!exists && !retained && !remote_item_id(item.meteoId)) {
             error = "Выберите существующий источник Метео";
             return SocketResult::InvalidInput;
         }

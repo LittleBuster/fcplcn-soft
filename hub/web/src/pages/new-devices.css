@@ -1,0 +1,149 @@
+.new-devices-page,
+.new-devices-list {
+  display: grid;
+  gap: 16px;
+}
+
+.new-devices-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr));
+}
+
+.new-devices-actions,
+.new-device-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.new-devices-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 12px;
+  padding: 16px;
+}
+
+.new-devices-search label {
+  display: grid;
+  gap: 7px;
+  width: min(100%, 220px);
+}
+
+.new-devices-search .new-devices-note {
+  flex-basis: 100%;
+}
+
+.new-devices-note,
+.new-device-identity {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.new-device-card {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+}
+
+.new-device-picture {
+  min-width: 0;
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: radial-gradient(ellipse at center, #203447, #101925 82%);
+}
+
+.new-device-picture > svg {
+  display: block;
+  width: min(100%, 264px);
+  height: 100%;
+  max-height: 164px;
+}
+
+.new-device-picture > .board-art {
+  width: min(76%, 192px);
+}
+
+.new-device-heading {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+}
+
+.new-device-card h2,
+.new-device-card code,
+.new-device-model {
+  overflow-wrap: anywhere;
+}
+
+.new-device-card h2 {
+  font-size: 17px;
+}
+
+.new-device-card [role='status'] p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.new-device-model {
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.new-device-model.unknown {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.new-device-card > button {
+  align-self: end;
+  justify-self: start;
+}
+
+.new-device-card-header > .icon {
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
+}
+
+.new-device-dialog {
+  width: min(460px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 64px #0007;
+}
+
+.new-device-dialog::backdrop {
+  background: #070c15b8;
+}
+
+.new-device-dialog form {
+  display: grid;
+  gap: 14px;
+}
+
+.new-device-dialog label {
+  display: grid;
+  gap: 8px;
+}
+
+.new-device-dialog h2 {
+  font-size: 20px;
+}
+
+.new-device-dialog p {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}

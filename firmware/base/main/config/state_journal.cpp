@@ -22,7 +22,8 @@ constexpr std::array<std::uint8_t, 8> kMagic{{'F', 'C', 'F', 'R', 'A', 'M', '0',
 constexpr std::array<std::uint8_t, 8> kCommit{{'F', 'C', 'C', 'M', 'T', '0', '1', 0xa5}};
 constexpr std::array<std::uint8_t, 8> kInvalidCommit{};
 constexpr std::size_t kMaxRecordBytes = kHeaderBytes + kStateJournalMaxPayloadBytes + 4;
-static_assert(kMaxRecordBytes <= kCommitOffset);
+constexpr std::size_t kExtensionBytes = 6;  // Two bytes of data and their CRC32.
+static_assert(kMaxRecordBytes + kExtensionBytes <= kCommitOffset);
 
 /** @brief Independently validated metadata and bytes from one physical state memory slot. */
 struct Slot {
@@ -188,10 +189,13 @@ void abandon(std::uint16_t base)
  * @brief Load the newest CRC-checked committed snapshot for one configuration key.
  * @param[in] key Configuration identity requested by the caller.
  * @param[out] payload Replaced only after complete matching-record verification.
+ * @param[out] extension Optional auxiliary flags, zero for a legacy record or damaged extension.
  * @return ESP_OK, NOT_FOUND, INVALID_RESPONSE or a state memory read error.
  * @endcond
  */
-esp_err_t state_journal_load(const StateJournalKey& key, StateJournalPayload& payload)
+esp_err_t state_journal_load(const StateJournalKey& key,
+                             StateJournalPayload& payload,
+                             std::uint16_t* extension)
 {
     std::lock_guard<std::mutex> lock(journal_mutex);
     std::array<Slot, 2> slots;
@@ -208,6 +212,19 @@ esp_err_t state_journal_load(const StateJournalKey& key, StateJournalPayload& pa
     const auto& record = slots[selected];
     payload.assign(record.bytes.begin() + kHeaderBytes,
                    record.bytes.begin() + kHeaderBytes + record.payloadBytes);
+    if (extension != nullptr) {
+        std::array<std::uint8_t, 4 + kExtensionBytes> suffix{};
+        const auto crcOffset = kHeaderBytes + record.payloadBytes;
+        std::copy_n(record.bytes.begin() + crcOffset, 4, suffix.begin());
+        const auto found =
+            state_memory_read(static_cast<std::uint16_t>(selected * kSlotBytes + crcOffset + 4),
+                              suffix.data() + 4,
+                              kExtensionBytes);
+        const bool verified = found == ESP_OK
+                              && read_number(suffix.data() + 6, 4)
+                                     == fcplcn::util::crc32(suffix.data(), 6);
+        *extension = verified ? static_cast<std::uint16_t>(read_number(suffix.data() + 4, 2)) : 0;
+    }
     return finish(ESP_OK, record.generation);
 }
 
@@ -218,13 +235,15 @@ esp_err_t state_journal_load(const StateJournalKey& key, StateJournalPayload& pa
  * @param[in] key Configuration identity owning the replacement.
  * @param[in] payload Validated nonempty controller-state bytes, up to the public maximum.
  * @param[in] protectedKey Optional durable configuration identity whose newest slot survives.
+ * @param[in] extension Optional auxiliary flags bound to the same verified committed record.
  * @return ESP_OK after readback, or an argument, generation-exhaustion or state memory transaction
  * error.
  * @endcond
  */
 esp_err_t state_journal_save(const StateJournalKey& key,
                              const StateJournalPayload& payload,
-                             const StateJournalKey* protectedKey)
+                             const StateJournalKey* protectedKey,
+                             std::uint16_t extension)
 {
     std::lock_guard<std::mutex> lock(journal_mutex);
     if (payload.empty() || payload.size() > kStateJournalMaxPayloadBytes)
@@ -244,7 +263,7 @@ esp_err_t state_journal_save(const StateJournalKey& key,
         preserve = latest;
     const unsigned target = preserve < 0 ? 0 : 1U - static_cast<unsigned>(preserve);
     const auto base = static_cast<std::uint16_t>(target * kSlotBytes);
-    std::array<std::uint8_t, kMaxRecordBytes> bytes{};
+    std::array<std::uint8_t, kMaxRecordBytes + kExtensionBytes> bytes{};
     std::copy(kMagic.begin(), kMagic.end(), bytes.begin());
     write_number(bytes.data() + 8, 8, generation);
     std::copy(key.begin(), key.end(), bytes.begin() + 16);
@@ -252,14 +271,22 @@ esp_err_t state_journal_save(const StateJournalKey& key,
     std::copy(payload.begin(), payload.end(), bytes.begin() + kHeaderBytes);
     const auto checked = kHeaderBytes + payload.size();
     write_number(bytes.data() + checked, 4, fcplcn::util::crc32(bytes.data(), checked));
-    const auto record_bytes = checked + 4;
+    auto record_bytes = checked + 4;
+    if (extension != 0) {
+        // Bind the extension to the main CRC (including the generation) without changing the
+        // legacy length or CRC. An older writer can reuse this slot without restoring old flags.
+        write_number(bytes.data() + record_bytes, 2, extension);
+        write_number(
+            bytes.data() + record_bytes + 2, 4, fcplcn::util::crc32(bytes.data() + checked, 6));
+        record_bytes += kExtensionBytes;
+    }
     result = state_memory_write(base + kCommitOffset, kInvalidCommit.data(), kInvalidCommit.size());
     if (result != ESP_OK)
         return finish(result);
     result = state_memory_write(base, bytes.data(), record_bytes);
     if (result != ESP_OK)
         return finish(result);
-    std::array<std::uint8_t, kMaxRecordBytes> verified{};
+    std::array<std::uint8_t, kMaxRecordBytes + kExtensionBytes> verified{};
     result = state_memory_read(base, verified.data(), record_bytes);
     if (result != ESP_OK)
         return finish(result);

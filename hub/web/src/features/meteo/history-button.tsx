@@ -113,19 +113,24 @@ function MeteoHistoryDialog({
 }
 
 /** Open recorded readings even when the PLC is currently offline. */
-export function MeteoHistoryButton(sensor: SensorRef) {
+export function MeteoHistoryButton({
+  iconOnly = false,
+  ...sensor
+}: SensorRef & { iconOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   if (portal || !sensor.sensorId) return null;
   return (
     <>
       <button
         type="button"
-        class="button secondary small meteo-history-trigger"
+        class={`button secondary small meteo-history-trigger${iconOnly ? ' meteo-history-trigger-icon' : ''}`}
+        aria-label={iconOnly ? 'График' : undefined}
+        title={iconOnly ? 'График выбранного датчика' : undefined}
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
         <Icon name="activity" />
-        График
+        {!iconOnly && 'График'}
       </button>
       {open ? <MeteoHistoryDialog {...sensor} onClose={() => setOpen(false)} /> : null}
     </>

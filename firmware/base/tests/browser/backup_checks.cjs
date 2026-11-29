@@ -9,8 +9,8 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { canonicalBoardId, legacyBoardId } = require('./board_profiles_mock.cjs');
-const { demoRoms } = require('./meteo_mock.cjs');
+const { canonicalBoardId, legacyBoardId } = require('../../simulator/board_profiles_mock.cjs');
+const { demoRoms } = require('../../simulator/meteo_mock.cjs');
 
 async function checkBackup({ browser, createMock, artifacts }) {
   const source = createMock({

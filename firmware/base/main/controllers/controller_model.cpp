@@ -54,6 +54,8 @@ const char* mode_id(ThermostatMode mode)
  */
 const char* sensor_id(SensorProtocol type)
 {
+    if (type == SensorProtocol::ModbusRtu)
+        return "modbus_rtu";
     return type == SensorProtocol::Dht22 ? "dht22" : "onewire";
 }
 
@@ -96,7 +98,7 @@ bool valid_kind(ControllerKind kind)
 const char* controller_id(ControllerKind kind)
 {
     static constexpr const char* ids[] = {
-        "sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"};
+        "sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation", "buttons"};
     static_assert(std::size(ids) == kControllerCount);
     return ids[index(kind)];
 }
@@ -130,6 +132,26 @@ bool valid_id(std::string_view value)
             return false;
     }
     return true;
+}
+
+/** @brief Validate the device part of a qualified sensor or tank reference. */
+bool remote_device_id(std::string_view id)
+{
+    constexpr std::string_view prefix = "fcplcn-";
+    return id.size() > prefix.size() && id.size() <= kRemoteDeviceIdBytes
+           && id.substr(0, prefix.size()) == prefix
+           && std::all_of(id.begin() + prefix.size(), id.end(), [](unsigned char c) {
+                  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                         || c == '_' || c == '-';
+              });
+}
+
+/** @brief Validate an explicit device/item reference; the slash is forbidden in local IDs. */
+bool remote_item_id(std::string_view id)
+{
+    const auto slash = id.find('/');
+    return slash != std::string_view::npos && remote_device_id(id.substr(0, slash))
+           && valid_id(id.substr(slash + 1));
 }
 
 /**
@@ -227,6 +249,12 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
     if (config.revision == 0 || config.boardId.empty() || config.boardId.size() > 64
         || config.items.size() > (meteo ? kMeteoMaxItems : kSocketMaxItems))
         return false;
+    if (meteo && has_modbus_settings(config)) {
+        const auto* profile = board_profile_find(config.boardId);
+        if (profile == nullptr || !profile->rs485 || !profile->rs485->driverImplemented
+            || !modbus_meteo_valid_bus(config.rs485))
+            return false;
+    }
     if (kind == ControllerKind::Security) {
         const auto& security = config.security;
         if (security.sirenRelayId.size() > 32 || security.readerPortId.size() > 32
@@ -256,20 +284,28 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
         if (!valid_id(item.id) || !valid_name(item.name))
             return false;
         if (meteo) {
-            auto address = item.address;
             if (!item.relayId.empty() || !item.inputId.empty() || item.state || item.portId.empty()
-                || item.portId.size() > 32
-                || (item.sensorType != SensorProtocol::Dht22
-                    && item.sensorType != SensorProtocol::OneWire)
-                || (item.sensorType == SensorProtocol::Dht22
-                        ? !item.address.empty()
-                        : !normalize_address(address) || address != item.address)
-                || (check_ports && !known_sensor_port(item.portId)))
+                || item.portId.size() > 32)
                 return false;
+            if (item.sensorType == SensorProtocol::ModbusRtu) {
+                if (item.portId != kRs485MeteoPort || !item.address.empty()
+                    || !modbus_meteo_valid_binding(item.modbus))
+                    return false;
+            } else {
+                auto address = item.address;
+                if (item.portId == kRs485MeteoPort
+                    || (item.sensorType != SensorProtocol::Dht22
+                        && item.sensorType != SensorProtocol::OneWire)
+                    || (item.sensorType == SensorProtocol::Dht22
+                            ? !item.address.empty()
+                            : !normalize_address(address) || address != item.address)
+                    || (check_ports && !known_sensor_port(item.portId)))
+                    return false;
+            }
         } else if (kind == ControllerKind::Thermostats) {
             const auto tenth = std::round(item.setpointC * 10);
-            if (!valid_id(item.meteoId) || item.relayId.empty() || item.relayId.size() > 32
-                || item.inputId.size() > 32 || item.state
+            if ((!valid_id(item.meteoId) && !remote_item_id(item.meteoId)) || item.relayId.empty()
+                || item.relayId.size() > 32 || item.inputId.size() > 32 || item.state
                 || (item.mode != ThermostatMode::Heating && item.mode != ThermostatMode::Cooling)
                 || !std::isfinite(item.setpointC) || item.setpointC < -55 || item.setpointC > 125
                 || std::abs(item.setpointC * 10 - tenth) > 1e-7 || !std::isfinite(item.hysteresisC)
@@ -280,7 +316,7 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
                         || (!item.inputId.empty() && !known_port(item.inputId, false)))))
                 return false;
         } else if (kind == ControllerKind::Irrigation) {
-            if ((!item.tankId.empty() && !valid_id(item.tankId) && !remote_tank_id(item.tankId))
+            if ((!item.tankId.empty() && !valid_id(item.tankId) && !remote_item_id(item.tankId))
                 || item.relayId.empty() || item.relayId.size() > 32 || !item.daysMask
                 || item.daysMask > 127 || item.startMinute >= 1440 || !item.durationMinutes
                 || item.durationMinutes > 1440 || (check_ports && !known_port(item.relayId, true)))
@@ -312,6 +348,13 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
                 || item.inputId.empty() || item.inputId.size() > 32 || item.state || item.enabled
                 || (item.securityType != SecuritySensorType::Reed
                     && item.securityType != SecuritySensorType::Motion)
+                || (check_ports && !known_port(item.inputId, false)))
+                return false;
+        } else if (kind == ControllerKind::Buttons) {
+            if (!item.relayId.empty() || item.inputId.empty() || item.inputId.size() > 32
+                || item.state || item.enabled || !buttons_target_kind(item.targetKind)
+                || !valid_id(item.targetItemId)
+                || (!item.targetDeviceId.empty() && !remote_device_id(item.targetDeviceId))
                 || (check_ports && !known_port(item.inputId, false)))
                 return false;
         } else {
@@ -358,7 +401,8 @@ unsigned claim_count(const Configurations& configs, ResourceKind kind, std::stri
             }
             if ((kind == ResourceKind::Relay && item.relayId == id)
                 || (kind == ResourceKind::Input && item.inputId == id)
-                || (kind == ResourceKind::Sensor && item.portId == id))
+                || (kind == ResourceKind::Sensor && item.portId == id
+                    && item.sensorType != SensorProtocol::ModbusRtu))
                 ++count;
             if (kind == ResourceKind::Relay)
                 count += (item.pumpRelayId == id) + (item.valveRelayId == id);
@@ -372,13 +416,23 @@ unsigned claim_count(const Configurations& configs, ResourceKind kind, std::stri
  * @brief Check whether Meteo bindings may safely share one physical sensor port.
  * @param[in] configs Coherent borrowed configuration set.
  * @param[in] port Sensor-port identifier; an empty identifier cannot conflict.
- * @return True for any DHT22 sharing or a repeated DS18B20 ROM on that port.
+ * @return True for conflicting DATA assignments or repeated RS-485 addresses and channels.
  */
 bool sensor_conflict(const Configurations& configs, std::string_view port)
 {
     if (port.empty())
         return false;
     const auto& items = configs[index(ControllerKind::Meteo)].items;
+    if (port == kRs485MeteoPort) {
+        for (std::size_t i = 0; i < items.size(); ++i)
+            if (items[i].sensorType == SensorProtocol::ModbusRtu)
+                for (std::size_t j = i + 1; j < items.size(); ++j)
+                    if (items[j].sensorType == SensorProtocol::ModbusRtu
+                        && items[j].modbus.slaveAddress == items[i].modbus.slaveAddress
+                        && items[j].modbus.channel == items[i].modbus.channel)
+                        return true;
+        return false;
+    }
     if (configs[index(ControllerKind::Security)].security.readerPortId == port)
         for (const auto& item : items)
             if (item.portId == port)
@@ -411,7 +465,7 @@ bool resource_conflict(const Configurations& configs, bool include_inputs)
         return true;
     const auto& tanks = configs[index(ControllerKind::Tanks)].items;
     for (const auto& rule : configs[index(ControllerKind::Irrigation)].items)
-        if (!rule.tankId.empty() && !remote_tank_id(rule.tankId)
+        if (!rule.tankId.empty() && !remote_item_id(rule.tankId)
             && std::none_of(tanks.begin(), tanks.end(), [&](const auto& tank) {
                    return rule.tankId == tank.id;
                }))
@@ -481,11 +535,13 @@ bool same_binding(const Item& a, const Item& b)
 {
     return a.id == b.id && a.relayId == b.relayId && a.inputId == b.inputId && a.portId == b.portId
            && a.sensorType == b.sensorType && a.address == b.address && a.meteoId == b.meteoId
+           && (a.sensorType != SensorProtocol::ModbusRtu || a.modbus == b.modbus)
            && a.securityType == b.securityType && a.entryDelay == b.entryDelay
            && a.pumpRelayId == b.pumpRelayId && a.valveRelayId == b.valveRelayId
            && a.tankId == b.tankId && a.startMinute == b.startMinute && a.daysMask == b.daysMask
            && a.durationMinutes == b.durationMinutes && a.levelInputs == b.levelInputs
-           && a.fillLevel == b.fillLevel;
+           && a.fillLevel == b.fillLevel && a.targetDeviceId == b.targetDeviceId
+           && a.targetKind == b.targetKind && a.targetItemId == b.targetItemId;
 }
 
 /**
@@ -497,8 +553,8 @@ bool same_binding(const Item& a, const Item& b)
 bool same_configuration(const Configuration& a, const Configuration& b)
 {
     if (a.enabled != b.enabled || a.boardId != b.boardId || a.items.size() != b.items.size()
-        || a.armed != b.armed || a.triggered != b.triggered
-        || a.security.sirenRelayId != b.security.sirenRelayId
+        || !modbus_meteo_same_bus(a.rs485, b.rs485) || a.armed != b.armed
+        || a.triggered != b.triggered || a.security.sirenRelayId != b.security.sirenRelayId
         || a.security.readerPortId != b.security.readerPortId
         || a.security.entryDelaySeconds != b.security.entryDelaySeconds
         || a.security.exitDelaySeconds != b.security.exitDelaySeconds

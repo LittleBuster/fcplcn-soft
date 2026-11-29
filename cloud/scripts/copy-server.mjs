@@ -1,6 +1,8 @@
 /** @file Package the canonical identity and reviewed SQL alongside the compiled cloud service. */
 import { copyFile, cp, mkdir } from 'node:fs/promises';
-const destination = new URL('../dist/config/', import.meta.url);
+const directory = process.argv[2] === 'dist-test' ? 'dist-test' : 'dist';
+const output = new URL(`../${directory}/`, import.meta.url);
+const destination = new URL('config/', output);
 await mkdir(destination, { recursive: true });
 await copyFile(
   new URL('../../config/product.json', import.meta.url),
@@ -8,6 +10,6 @@ await copyFile(
 );
 await cp(
   new URL('../server/migrations/', import.meta.url),
-  new URL('../dist/cloud/server/migrations/', import.meta.url),
+  new URL('cloud/server/migrations/', output),
   { recursive: true },
 );

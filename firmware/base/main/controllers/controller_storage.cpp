@@ -89,6 +89,23 @@ public:
     }
 
     /**
+     * @brief Consume one IEEE binary64 scale in little-endian order.
+     * @param[out] value Decoded double, unchanged for a truncated record.
+     * @return True for a complete field; validation belongs to the schema.
+     */
+    bool real(double& value)
+    {
+        static_assert(sizeof(double) == sizeof(std::uint64_t)
+                      && std::numeric_limits<double>::is_iec559);
+        std::uint32_t low, high;
+        if (!number(low) || !number(high))
+            return false;
+        const auto bits = (std::uint64_t{high} << 32) | low;
+        std::memcpy(&value, &bits, sizeof(value));
+        return true;
+    }
+
+    /**
      * @brief Decode a length-prefixed string while rejecting oversized or embedded-NUL text.
      * @param[out] value Owned decoded string; it may contain rejected NUL bytes on failure.
      * @param[in] maximum Maximum allowed encoded byte length for this field.
@@ -153,6 +170,33 @@ void append_u16(std::vector<std::uint8_t>& bytes, std::uint16_t value)
     bytes.push_back(static_cast<std::uint8_t>(value >> 8));
 }
 
+/** @brief Append a portable IEEE binary64 scale.
+ * @param bytes Destination record. @param value Validated scale.
+ */
+void append_real(std::vector<std::uint8_t>& bytes, double value)
+{
+    std::uint64_t bits;
+    std::memcpy(&bits, &value, sizeof(value));
+    append_u32(bytes, static_cast<std::uint32_t>(bits));
+    append_u32(bytes, static_cast<std::uint32_t>(bits >> 32));
+}
+
+/** @brief Decode the FCCTRL12 binary extension for one Modbus channel.
+ * @param reader Bounded record reader. @param binding Destination mapping.
+ * @return True for a complete supported mapping.
+ */
+bool read_modbus_binding(Reader& reader, ModbusMeteoBinding& binding)
+{
+    std::uint32_t humidity;
+    if (!reader.byte(binding.slaveAddress) || !reader.byte(binding.channel)
+        || !reader.byte(binding.function) || !reader.small_number(binding.temperatureRegister)
+        || !reader.real(binding.temperatureScale) || !reader.number(humidity)
+        || (humidity != UINT32_MAX && humidity > UINT16_MAX) || !reader.real(binding.humidityScale))
+        return false;
+    binding.humidityRegister = humidity == UINT32_MAX ? -1 : static_cast<std::int32_t>(humidity);
+    return modbus_meteo_valid_binding(binding);
+}
+
 /**
  * @brief Append an 8-bit length followed by the exact string bytes.
  * @param[in,out] bytes Destination controller-record vector.
@@ -187,9 +231,13 @@ SettingsBytes encode_record(const Configurations& configs)
             return {};
     SettingsBytes bytes;
     bytes.reserve(kMaxBlobBytes);
-    bytes.insert(bytes.end(), kControllerMagic.begin(), kControllerMagic.end());
-    bytes.push_back(static_cast<std::uint8_t>(kControllerStorageVersion));
-    bytes.push_back(static_cast<std::uint8_t>(kControllerStorageVersion >> 8));
+    const bool with_buttons = has_buttons_settings(configs[index(ControllerKind::Buttons)]);
+    const bool extended = with_buttons || has_modbus_settings(configs[index(ControllerKind::Meteo)]);
+    const auto& magic = with_buttons ? kButtonsMagic : extended ? kRs485Magic : kControllerMagic;
+    bytes.insert(bytes.end(), magic.begin(), magic.end());
+    bytes.push_back(with_buttons ? kButtonsStorageVersion
+                                 : extended ? kRs485StorageVersion : kControllerStorageVersion);
+    bytes.push_back(0);
     StateJournalKey key{};
     do {
         esp_fill_random(key.data(), key.size());
@@ -198,11 +246,17 @@ SettingsBytes encode_record(const Configurations& configs)
     }));
     bytes.insert(bytes.end(), key.begin(), key.end());
     append_text(bytes, board_id);
-    for (std::size_t module = 0; module < kControllerCount; ++module) {
+    const auto module_count = with_buttons ? kControllerCount : kOperativeControllerCount;
+    for (std::size_t module = 0; module < module_count; ++module) {
         const auto& config = configs[module];
         append_u32(bytes, config.revision);
         bytes.push_back(config.enabled);
         bytes.push_back(static_cast<std::uint8_t>(config.items.size()));
+        if (extended && module == index(ControllerKind::Meteo)) {
+            append_u32(bytes, config.rs485.baudRate);
+            bytes.push_back(static_cast<std::uint8_t>(config.rs485.parity));
+            bytes.push_back(config.rs485.stopBits);
+        }
         if (module == index(ControllerKind::Security)) {
             append_text(bytes, config.security.sirenRelayId);
             append_text(bytes, config.security.readerPortId);
@@ -222,8 +276,20 @@ SettingsBytes encode_record(const Configurations& configs)
             append_text(bytes, item.name);
             if (module == index(ControllerKind::Meteo)) {
                 append_text(bytes, item.portId);
-                bytes.push_back(item.sensorType == SensorProtocol::Dht22 ? 1 : 2);
+                bytes.push_back(item.sensorType == SensorProtocol::Dht22     ? 1
+                                : item.sensorType == SensorProtocol::OneWire ? 2
+                                                                             : 3);
                 append_text(bytes, item.address);
+                if (item.sensorType == SensorProtocol::ModbusRtu) {
+                    const auto& binding = item.modbus;
+                    bytes.push_back(binding.slaveAddress);
+                    bytes.push_back(binding.channel);
+                    bytes.push_back(binding.function);
+                    append_u16(bytes, binding.temperatureRegister);
+                    append_real(bytes, binding.temperatureScale);
+                    append_u32(bytes, static_cast<std::uint32_t>(binding.humidityRegister));
+                    append_real(bytes, binding.humidityScale);
+                }
             } else if (module == index(ControllerKind::Thermostats)) {
                 append_text(bytes, item.meteoId);
                 append_text(bytes, item.relayId);
@@ -253,6 +319,11 @@ SettingsBytes encode_record(const Configurations& configs)
                 append_text(bytes, item.inputId);
                 bytes.push_back(item.securityType == SecuritySensorType::Reed ? 1 : 2);
                 bytes.push_back(item.entryDelay);
+            } else if (module == index(ControllerKind::Buttons)) {
+                append_text(bytes, item.inputId);
+                append_text(bytes, item.targetDeviceId);
+                append_text(bytes, item.targetItemId);
+                bytes.push_back(static_cast<std::uint8_t>(item.targetKind));
             } else {
                 append_text(bytes, item.relayId);
                 append_text(bytes, item.inputId);
@@ -282,7 +353,8 @@ esp_err_t save(const Configurations& configs)
     const auto previous_error = settings_store_get(SettingsSection::Controllers, previous);
     if (previous_error != ESP_OK && previous_error != ESP_ERR_NVS_NOT_FOUND)
         return previous_error;
-    const auto prepared = controllers_prepare_restore_states(bytes, previous);
+    const auto prepared = stage_states(
+        bytes, previous, configs[index(ControllerKind::Security)].securityLatchedZones);
     if (prepared != ESP_OK)
         return prepared;
     const auto result = settings_store_set(SettingsSection::Controllers, bytes);
@@ -389,16 +461,21 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     const bool version8 = std::equal(kV8Magic.begin(), kV8Magic.end(), bytes.begin());
     const bool version9 = std::equal(kV9Magic.begin(), kV9Magic.end(), bytes.begin());
     const bool version10 = std::equal(kV10Magic.begin(), kV10Magic.end(), bytes.begin());
-    const auto& magic = version10  ? kV10Magic
-                        : version2 ? kV2Magic
-                        : version3 ? kV3Magic
-                        : version4 ? kV4Magic
-                        : version5 ? kV5Magic
-                        : version6 ? kV6Magic
-                        : version7 ? kV7Magic
-                        : version8 ? kV8Magic
-                        : version9 ? kV9Magic
-                                   : kControllerMagic;
+    const bool with_buttons = std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), bytes.begin());
+    const bool extended =
+        with_buttons || std::equal(kRs485Magic.begin(), kRs485Magic.end(), bytes.begin());
+    const auto& magic = with_buttons ? kButtonsMagic
+                        : extended  ? kRs485Magic
+                        : version10 ? kV10Magic
+                        : version2  ? kV2Magic
+                        : version3  ? kV3Magic
+                        : version4  ? kV4Magic
+                        : version5  ? kV5Magic
+                        : version6  ? kV6Magic
+                        : version7  ? kV7Magic
+                        : version8  ? kV8Magic
+                        : version9  ? kV9Magic
+                                    : kControllerMagic;
     Reader reader(bytes, offset);
     for (const auto expected : magic) {
         std::uint8_t actual;
@@ -418,6 +495,8 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                    : version8  ? 8U
                    : version9  ? 9U
                    : version10 ? 10U
+                   : with_buttons ? kButtonsStorageVersion
+                   : extended  ? kRs485StorageVersion
                                : kControllerStorageVersion))
         return ESP_ERR_INVALID_RESPONSE;
     if (!version2 && !version3 && !version4 && !version5 && !version6 && !version7) {
@@ -444,7 +523,8 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                                            : legacy_four ? 4U
                                            : version10   ? 6U
                                            : version9    ? 5U
-                                                         : kControllerCount);
+                                           : with_buttons ? kControllerCount
+                                                          : kOperativeControllerCount);
          ++module) {
         auto& config = parsed[module];
         std::uint8_t enabled, count;
@@ -453,6 +533,15 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
             || !reader.byte(count) || count > kSocketMaxItems)
             return ESP_ERR_INVALID_RESPONSE;
         config.enabled = enabled != 0;
+        if (extended && module == index(ControllerKind::Meteo)) {
+            std::uint8_t parity;
+            if (!reader.number(config.rs485.baudRate) || !reader.byte(parity)
+                || !reader.byte(config.rs485.stopBits))
+                return ESP_ERR_INVALID_RESPONSE;
+            config.rs485.parity = static_cast<fcplcn::modbus_rtu::Parity>(parity);
+            if (!modbus_meteo_valid_bus(config.rs485))
+                return ESP_ERR_INVALID_RESPONSE;
+        }
         if (module == index(ControllerKind::Security)) {
             std::uint8_t key_count, armed, triggered;
             if (!reader.text(config.security.sirenRelayId, 32)
@@ -480,16 +569,21 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                 return ESP_ERR_INVALID_RESPONSE;
             if (module == index(ControllerKind::Meteo)) {
                 std::uint8_t type;
-                if (!reader.text(item.portId, 32) || !reader.byte(type) || (type != 1 && type != 2)
-                    || !reader.text(item.address, 16))
+                if (!reader.text(item.portId, 32) || !reader.byte(type) || type < 1
+                    || type > (extended ? 3 : 2) || !reader.text(item.address, 16))
                     return ESP_ERR_INVALID_RESPONSE;
-                item.sensorType = type == 1 ? SensorProtocol::Dht22 : SensorProtocol::OneWire;
+                item.sensorType = type == 1   ? SensorProtocol::Dht22
+                                  : type == 2 ? SensorProtocol::OneWire
+                                              : SensorProtocol::ModbusRtu;
                 if (type == 2 && !normalize_address(item.address))
+                    return ESP_ERR_INVALID_RESPONSE;
+                if (type == 3 && !read_modbus_binding(reader, item.modbus))
                     return ESP_ERR_INVALID_RESPONSE;
             } else if (module == index(ControllerKind::Thermostats)) {
                 std::uint8_t mode, hysteresis;
                 std::uint16_t setpoint;
-                if (!reader.text(item.meteoId, kSocketMaxIdBytes) || !reader.text(item.relayId, 32))
+                if (!reader.text(item.meteoId, kRemoteItemIdBytes)
+                    || !reader.text(item.relayId, 32))
                     return ESP_ERR_INVALID_RESPONSE;
                 if (version4)
                     item.enabled = true;
@@ -519,8 +613,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                 }
             } else if (module == index(ControllerKind::Irrigation)) {
                 std::uint8_t flag;
-                if (!reader.text(item.relayId, 32)
-                    || !reader.text(item.tankId, kIrrigationTankIdBytes)
+                if (!reader.text(item.relayId, 32) || !reader.text(item.tankId, kRemoteItemIdBytes)
                     || !reader.byte(item.daysMask) || !reader.small_number(item.startMinute)
                     || !reader.small_number(item.durationMinutes) || !reader.byte(flag) || flag > 1)
                     return ESP_ERR_INVALID_RESPONSE;
@@ -548,6 +641,13 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                 item.securityType =
                     type == 1 ? SecuritySensorType::Reed : SecuritySensorType::Motion;
                 item.entryDelay = delayed != 0;
+            } else if (module == index(ControllerKind::Buttons)) {
+                std::uint8_t kind;
+                if (!reader.text(item.inputId, 32)
+                    || !reader.text(item.targetDeviceId, kRemoteDeviceIdBytes)
+                    || !reader.text(item.targetItemId, kSocketMaxIdBytes) || !reader.byte(kind))
+                    return ESP_ERR_INVALID_RESPONSE;
+                item.targetKind = static_cast<ControllerKind>(kind);
             } else {
                 std::uint8_t state;
                 if (!reader.text(item.relayId, 32) || !reader.text(item.inputId, 32)
@@ -583,7 +683,7 @@ esp_err_t load(Configurations& result)
     if (error != ESP_OK || (error = decode_record(bytes, result)) != ESP_OK)
         return error;
     StateJournalKey key{};
-    if (bytes[8] != kControllerStorageVersion) {
+    if (bytes[8] < kControllerStorageVersion) {
         if (state_record_key(bytes, key)) {
             // Previous journaled formats keep frequent states outside flash; the NVS seed is
             // deliberately stale.
@@ -624,6 +724,9 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
+    if (kind == ControllerKind::Meteo && has_modbus_settings(config)
+        && !add_meteo_bus(root.get(), config.rs485))
+        return nullptr;
     if (kind == ControllerKind::Security) {
         if (!cJSON_AddStringToObject(
                 root.get(), "sirenRelayId", config.security.sirenRelayId.c_str())
@@ -653,11 +756,13 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
     if (!items)
         return nullptr;
     for (const auto& item : config.items) {
-        Json object(kind == ControllerKind::Irrigation ? irrigation_item_json(item)
+        Json object(kind == ControllerKind::Buttons ? buttons_item_json(item)
+                    : kind == ControllerKind::Irrigation ? irrigation_item_json(item)
                     : kind == ControllerKind::Tanks    ? tank_item_json(item)
                                                        : cJSON_CreateObject(),
                     cJSON_Delete);
-        if (kind == ControllerKind::Irrigation || kind == ControllerKind::Tanks) {
+        if (kind == ControllerKind::Buttons || kind == ControllerKind::Irrigation
+            || kind == ControllerKind::Tanks) {
             if (!object || !cJSON_AddItemToArray(items, object.get()))
                 return nullptr;
             object.release();
@@ -667,9 +772,7 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
             || !cJSON_AddStringToObject(object.get(), "name", item.name.c_str()))
             return nullptr;
         if (kind == ControllerKind::Meteo) {
-            if (!cJSON_AddStringToObject(object.get(), "portId", item.portId.c_str())
-                || !cJSON_AddStringToObject(object.get(), "sensorType", sensor_id(item.sensorType))
-                || !cJSON_AddStringToObject(object.get(), "address", item.address.c_str()))
+            if (!add_meteo_binding(object.get(), item))
                 return nullptr;
         } else if (kind == ControllerKind::Thermostats) {
             if (!cJSON_AddStringToObject(object.get(), "meteoId", item.meteoId.c_str())
@@ -721,8 +824,10 @@ bool parse_backup_module(const cJSON* json,
     }
     const auto* enabled = cJSON_GetObjectItemCaseSensitive(json, "enabled");
     const auto* items = cJSON_GetObjectItemCaseSensitive(json, "items");
-    if (!settings_json_fields(json, {"enabled", "items"}) || !cJSON_IsBool(enabled)
-        || !cJSON_IsArray(items)
+    if (!(kind == ControllerKind::Meteo
+              ? settings_json_fields(json, {"enabled", "items"}, {"rs485"})
+              : settings_json_fields(json, {"enabled", "items"}))
+        || !cJSON_IsBool(enabled) || !cJSON_IsArray(items)
         || cJSON_GetArraySize(items)
                > static_cast<int>(kind == ControllerKind::Meteo ? kMeteoMaxItems : kSocketMaxItems)
         || revision == 0) {
@@ -733,6 +838,11 @@ bool parse_backup_module(const cJSON* json,
     parsed.boardId = board_profile_active().id;
     parsed.revision = revision;
     parsed.enabled = cJSON_IsTrue(enabled);
+    const auto* bus = cJSON_GetObjectItemCaseSensitive(json, "rs485");
+    if (bus && (!board_profile_active().rs485 || !parse_meteo_bus(bus, parsed.rs485))) {
+        error = "Некорректные параметры RS-485 в резервной копии";
+        return false;
+    }
     const cJSON* object;
     cJSON_ArrayForEach(object, items)
     {
@@ -755,6 +865,11 @@ bool parse_backup_module(const cJSON* json,
         } else if (kind == ControllerKind::Thermostats) {
             if (!parse_thermostat_item(object, item, true)) {
                 error = "Некорректные поля термостата";
+                return false;
+            }
+        } else if (kind == ControllerKind::Buttons) {
+            if (!parse_buttons_item(object, item)) {
+                error = "Некорректные поля кнопки";
                 return false;
             }
         } else {
@@ -807,6 +922,9 @@ cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error)
         return nullptr;
     }
     for (std::size_t module = 0; module < kControllerCount; ++module) {
+        if (module == index(ControllerKind::Buttons) && !parsed[module].enabled
+            && parsed[module].items.empty())
+            continue;
         Json json(backup_module_json(parsed[module], static_cast<ControllerKind>(module)),
                   cJSON_Delete);
         if (!json
@@ -835,8 +953,8 @@ cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error)
  * @param irrigationRevision Target irrigation configuration revision.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  * @endcond
  */
@@ -849,11 +967,13 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                             std::string& error,
                                             std::uint32_t securityRevision,
                                             std::uint32_t tankRevision,
-                                            std::uint32_t irrigationRevision)
+                                            std::uint32_t irrigationRevision,
+                                            std::uint32_t buttonsRevision)
 {
     const bool has_security = cJSON_GetObjectItemCaseSensitive(json, "security") != nullptr;
     const bool has_tanks = cJSON_GetObjectItemCaseSensitive(json, "tanks") != nullptr;
     const bool has_irrigation = cJSON_HasObjectItem(json, "irrigation");
+    const bool has_buttons = cJSON_HasObjectItem(json, "buttons");
     if (!(has_irrigation ? settings_json_fields(json,
                                                 {"sockets",
                                                  "lights",
@@ -861,7 +981,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                                  "thermostats",
                                                  "security",
                                                  "tanks",
-                                                 "irrigation"})
+                                                 "irrigation"},
+                                                {"buttons"})
           : has_tanks
               ? settings_json_fields(
                     json, {"sockets", "lights", "meteo", "thermostats", "security", "tanks"})
@@ -879,9 +1000,14 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                                                  thermostatRevision,
                                                                  securityRevision,
                                                                  tankRevision,
-                                                                 irrigationRevision}};
+                                                                 irrigationRevision,
+                                                                 buttonsRevision}};
     for (std::size_t module = 0; module < kControllerCount; ++module) {
         const auto kind = static_cast<ControllerKind>(module);
+        if (kind == ControllerKind::Buttons && !has_buttons) {
+            parsed[module].revision = buttonsRevision;
+            continue;
+        }
         if (kind == ControllerKind::Irrigation && !has_irrigation) {
             parsed[module].revision = irrigationRevision;
             continue;
@@ -925,8 +1051,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param[out] error Failure diagnostic.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  * @endcond
  */
@@ -970,8 +1096,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param[out] error Failure diagnostic.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  * @endcond
  */
@@ -1015,8 +1141,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param irrigationRevision Target irrigation configuration revision.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  * @endcond
  */
@@ -1029,7 +1155,8 @@ bool controllers_backup_record(const cJSON* json,
                                std::string& error,
                                std::uint32_t securityRevision,
                                std::uint32_t tankRevision,
-                               std::uint32_t irrigationRevision)
+                               std::uint32_t irrigationRevision,
+                               std::uint32_t buttonsRevision)
 {
     return controllers_backup_prepare(json,
                                       socketRevision,
@@ -1040,7 +1167,8 @@ bool controllers_backup_record(const cJSON* json,
                                       error,
                                       securityRevision,
                                       tankRevision,
-                                      irrigationRevision)
+                                      irrigationRevision,
+                                      buttonsRevision)
            == SocketResult::Ok;
 }
 
@@ -1055,8 +1183,8 @@ bool controllers_backup_record(const cJSON* json,
  * @param[out] error Failure diagnostic.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  * @endcond
  */
@@ -1082,8 +1210,8 @@ bool controllers_backup_record(const cJSON* json,
  * @param[out] error Failure diagnostic.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  * @endcond
  */
@@ -1121,7 +1249,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
                                   std::string& error,
                                   std::uint32_t* securityRevision,
                                   std::uint32_t* tankRevision,
-                                  std::uint32_t* irrigationRevision)
+                                  std::uint32_t* irrigationRevision,
+                                  std::uint32_t* buttonsRevision)
 {
     Configurations parsed;
     if (decode_record(record, parsed) != ESP_OK) {
@@ -1138,6 +1267,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
         *irrigationRevision = parsed[6].revision;
     if (tankRevision)
         *tankRevision = parsed[5].revision;
+    if (buttonsRevision)
+        *buttonsRevision = parsed[index(ControllerKind::Buttons)].revision;
     return true;
 }
 

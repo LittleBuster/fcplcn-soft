@@ -179,6 +179,7 @@ void reads()
                              "/controllers/thermostats",
                              "/controllers/security",
                              "/controllers/tanks",
+                             "/controllers/buttons",
                              "/controllers/irrigation"}) {
         const auto result = f.call("GET", path);
         REQUIRE(status(result) == 200);
@@ -338,6 +339,27 @@ void controllers()
     REQUIRE(status(f.call(
                 "POST", "/controllers/irrigation/enabled", R"({"id":"garden","value":false})"))
             == 200);
+    REQUIRE(
+        status(f.configure("buttons",
+                           R"([{"id":"lamp-button","name":"Lamp button","inputId":"in-0/4",)"
+                           R"("targetDeviceId":"","targetKind":"lights","targetItemId":"lamp"}])"))
+        == 409);
+    REQUIRE(
+        status(f.configure("buttons",
+                           R"([{"id":"lamp-button","name":"Lamp button","inputId":"in-0/3",)"
+                           R"("targetDeviceId":"","targetKind":"lights","targetItemId":"lamp"}])"))
+        == 200);
+    const auto buttons = parse(f.call("GET", "/controllers/buttons").payload);
+    const auto* buttonsData = field(buttons.get(), "data");
+    REQUIRE(cJSON_GetArraySize(field(buttonsData, "items")) == 1);
+    REQUIRE(cJSON_GetArraySize(field(buttonsData, "targets")) == 5);
+    backup_test::input(2, true);
+    step();
+    backup_test::input(2, false);
+    step();
+    step();
+    step();
+    REQUIRE(!backup_test::relay(1));
     REQUIRE(status(f.configure("sockets", "[]")) == 200);
     REQUIRE(!backup_test::relay(0));
     REQUIRE(status(f.call("POST", "/controllers/sockets/state", R"({"id":"plug","value":true})"))

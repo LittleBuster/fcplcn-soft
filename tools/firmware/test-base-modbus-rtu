@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+FCPLCN_MODBUS_RTU_TOOLS="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+FCPLCN_MODBUS_RTU_SOURCE="$FCPLCN_MODBUS_RTU_TOOLS/../../firmware/base/tests/modbus_rtu"
+FCPLCN_MODBUS_RTU_BUILD="${FCPLCN_MODBUS_RTU_BUILD_DIR:-$HOME/esp/build/fcplcn/base-modbus-rtu}"
+export PATH="/opt/homebrew/bin:$PATH"
+cmake -S "$FCPLCN_MODBUS_RTU_SOURCE" -B "$FCPLCN_MODBUS_RTU_BUILD" -G Ninja
+cmake --build "$FCPLCN_MODBUS_RTU_BUILD" --parallel
+ctest --test-dir "$FCPLCN_MODBUS_RTU_BUILD" --output-on-failure "$@"

@@ -2,7 +2,7 @@
 import type { HubSnapshot } from '../../../shared/types.js';
 import type { Notice } from './types';
 import { Icon } from '../icons';
-import { useNoticeViewport } from '../hooks/use-notice-viewport';
+import { usePortalViewport } from '../hooks/use-portal-viewport';
 
 /** Устаревший снимок остаётся видимым, но не считается разрешением управлять PLC. */
 export function ConnectionNotice({
@@ -36,7 +36,7 @@ export function ActionNotice({
   notice: Notice | null;
   onDismiss: () => void;
 }) {
-  const bottom = useNoticeViewport(Boolean(notice));
+  const { bottom } = usePortalViewport(Boolean(notice));
   return notice ? (
     <div
       class={`notice action-notice ${notice.tone}`}

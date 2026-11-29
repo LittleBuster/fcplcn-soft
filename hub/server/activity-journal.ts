@@ -1,8 +1,8 @@
 /** @file Durable results of PLC commands and observed connection losses. */
-import { readFile } from 'node:fs/promises';
 import type { DeviceOutage } from '../shared/activity.js';
 import type { CommandView } from '../shared/types.js';
 import type { HubDatabase } from './database.js';
+import { applyHubMigrations } from './migrations.js';
 
 const recent = 100;
 const retryMs = 2000;
@@ -10,6 +10,7 @@ const maxQueued = 1024;
 export class ActivityJournal {
   private readonly queued = new Map<string, DeviceOutage>();
   private readonly pendingResults = new Map<string, CommandView>();
+  private readonly finalWrites = new Map<string, Set<Promise<void>>>();
   private readonly retry: ReturnType<typeof setInterval>;
   private draining: Promise<void> | undefined;
   private outageError = false;
@@ -24,13 +25,9 @@ export class ActivityJournal {
   }
 
   static async open(database: HubDatabase): Promise<ActivityJournal> {
-    const schema = await readFile(
-      new URL('./migrations/002_activity.sql', import.meta.url),
-      'utf8',
-    );
     const { commands, outages } = await database.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(884071)');
-      await client.query(schema);
+      await applyHubMigrations(client, 'activity');
       // A pending row is evidence of intent, never evidence of a physical result.
       await client.query(
         `UPDATE hub_command_journal SET entry = entry || jsonb_build_object(
@@ -67,6 +64,19 @@ export class ActivityJournal {
   }
 
   async commandFinished(command: CommandView): Promise<void> {
+    const writes = this.finalWrites.get(command.deviceId) ?? new Set<Promise<void>>();
+    this.finalWrites.set(command.deviceId, writes);
+    const write = this.recordResult(command);
+    writes.add(write);
+    try {
+      await write;
+    } finally {
+      writes.delete(write);
+      if (!writes.size) this.finalWrites.delete(command.deviceId);
+    }
+  }
+
+  private async recordResult(command: CommandView): Promise<void> {
     try {
       await this.saveResults([command]);
     } catch {
@@ -170,8 +180,25 @@ export class ActivityJournal {
     }
   }
 
+  async forgetDevice(deviceId: string): Promise<void> {
+    await Promise.all(this.finalWrites.get(deviceId) ?? []);
+    for (const [id, outage] of this.queued) {
+      if (outage.deviceId === deviceId) this.queued.delete(id);
+    }
+    for (const [id, result] of this.pendingResults) {
+      if (result.deviceId === deviceId) this.pendingResults.delete(id);
+    }
+    // A batch already sent may still be committing the selected controller's rows.
+    await this.draining;
+    await this.database.transaction(async (client) => {
+      await client.query("DELETE FROM hub_command_journal WHERE entry->>'deviceId' = $1", [deviceId]);
+      await client.query("DELETE FROM hub_device_outages WHERE entry->>'deviceId' = $1", [deviceId]);
+    });
+  }
+
   async close(): Promise<void> {
     clearInterval(this.retry);
+    await Promise.all([...this.finalWrites.values()].flatMap((writes) => [...writes]));
     await this.draining;
     await this.flush();
   }

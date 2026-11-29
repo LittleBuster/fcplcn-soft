@@ -36,6 +36,7 @@ struct SecurityZoneRuntime {
 /** @brief Volatile alarm timing, reader anti-replay baseline and explicit fault recovery state. */
 struct SecurityRuntime {
     std::vector<SecurityZoneRuntime> zones;
+    std::uint16_t latchedZones = 0;
     std::int64_t bootGraceUntilUs = 0;
     std::int64_t exitUntilUs = 0;
     std::int64_t entryUntilUs = 0;
@@ -192,25 +193,31 @@ std::string security_arm_block(bool allowActive)
 }
 
 /**
- * @brief Persist a latched alarm without writing the rarely changing flash configuration.
+ * @brief Persist the alarm and newly activated zones without writing flash configuration.
  * @param[in] nowUs Current monotonic uptime used to bound repeated failed state memory attempts.
  * @pre Hold controller_mutex and the outer settings writer guard.
  */
-void persist_security_alarm(std::int64_t nowUs)
+void persist_security_state(std::int64_t nowUs)
 {
     auto& config = security_configuration();
-    if (!security_runtime.pendingAlarm || config.triggered
+    const bool alarm = security_runtime.pendingAlarm && !config.triggered;
+    const auto latched = security_runtime.latchedZones;
+    if ((!alarm && latched == config.securityLatchedZones)
         || nowUs < security_runtime.persistenceRetryAtUs)
         return;
     Configurations next = configurations;
-    next[index(ControllerKind::Security)].triggered = true;
+    auto& replacement = next[index(ControllerKind::Security)];
+    replacement.triggered = config.triggered || alarm;
+    replacement.securityLatchedZones = latched;
     if (save_states(next) == ESP_OK) {
-        config.triggered = true;
+        config.triggered = replacement.triggered;
+        config.securityLatchedZones = latched;
         security_runtime.pendingAlarm = false;
         security_runtime.storageError.clear();
     } else {
         security_runtime.storageError =
-            "Тревога активна, но её сохранение в памяти состояний не подтверждено";
+            alarm ? "Тревога активна, но её сохранение в памяти состояний не подтверждено"
+                  : "Сохранение сработавших датчиков в памяти состояний не подтверждено";
         security_runtime.persistenceRetryAtUs = esp_timer_get_time() + kRetryUs;
     }
 }
@@ -228,7 +235,7 @@ void begin_security_entry(const std::string& reason, std::int64_t nowUs)
     security_runtime.alarmReason = reason;
     security_runtime.pendingAlarm = true;
     security_runtime.persistenceRetryAtUs = 0;
-    persist_security_alarm(nowUs);
+    persist_security_state(nowUs);
     security_runtime.entryUntilUs =
         security_configuration().triggered && !security_runtime.pendingAlarm
             ? esp_timer_get_time()
@@ -253,7 +260,7 @@ void trigger_security_alarm(const std::string& reason, std::int64_t nowUs)
     security_runtime.pendingAlarm = !security_configuration().triggered;
     security_runtime.entryUntilUs = 0;
     security_runtime.exitUntilUs = 0;
-    persist_security_alarm(nowUs);
+    persist_security_state(nowUs);
 }
 
 /**
@@ -423,6 +430,7 @@ bool normalize_security_address(std::string& address)
 void reset_security_runtime()
 {
     security_runtime = SecurityRuntime{};
+    security_runtime.latchedZones = security_configuration().securityLatchedZones;
     security_runtime.bootGraceUntilUs = esp_timer_get_time() + kSecuritySettleUs;
     security_runtime.zones.assign(security_configuration().items.size(), SecurityZoneRuntime{});
 }
@@ -492,8 +500,11 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
     if (changed) {
         Configurations next = configurations;
         auto& replacement = next[index(ControllerKind::Security)];
+        const bool startExit = armed && (!config.armed || security_runtime.disarmInhibited);
         replacement.armed = armed;
         replacement.triggered = armed && (config.triggered || security_runtime.pendingAlarm);
+        replacement.securityLatchedZones =
+            armed && config.armed ? security_runtime.latchedZones : 0;
         if (deadline_expired(deadlineUs))
             return expired(error);
         if (save_states(next) != ESP_OK) {
@@ -505,9 +516,10 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
             security_reader_barrier();
             return SocketResult::StorageError;
         }
-        const bool startExit = armed && (!config.armed || security_runtime.disarmInhibited);
         config.armed = replacement.armed;
         config.triggered = replacement.triggered;
+        config.securityLatchedZones = replacement.securityLatchedZones;
+        security_runtime.latchedZones = replacement.securityLatchedZones;
         security_runtime.pendingAlarm = false;
         if (startExit) {
             security_runtime.entryUntilUs = 0;
@@ -551,17 +563,22 @@ void security_step_locked()
         drive_security_siren(false, nowUs);
         return;
     }
-    if ((config.triggered || security_runtime.pendingAlarm) && security_runtime.entryUntilUs == 0) {
-        persist_security_alarm(nowUs);
-        drive_security_siren(true, nowUs);
-        return;
-    }
     if (security_runtime.exitUntilUs > nowUs) {
         drive_security_siren(false, nowUs);
         return;
     }
     const bool exitFinished = security_runtime.exitUntilUs != 0;
     security_runtime.exitUntilUs = 0;
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        const auto& zone = security_runtime.zones[i];
+        if (zone.available && zone.stable && security_active(config.items[i], zone.level))
+            security_runtime.latchedZones |= std::uint16_t{1} << i;
+    }
+    if ((config.triggered || security_runtime.pendingAlarm) && security_runtime.entryUntilUs == 0) {
+        persist_security_state(nowUs);
+        drive_security_siren(true, nowUs);
+        return;
+    }
     if (security_runtime.entryUntilUs && nowUs >= security_runtime.entryUntilUs)
         trigger_security_alarm("Истекла задержка входа", nowUs);
     for (std::size_t i = 0; i < config.items.size(); ++i) {
@@ -586,7 +603,7 @@ void security_step_locked()
     if (!config.security.sirenRelayId.empty() && nowUs >= security_runtime.bootGraceUntilUs
         && !security_siren_read(relay))
         trigger_security_alarm("Нет подтверждения реле сирены", nowUs);
-    persist_security_alarm(nowUs);
+    persist_security_state(nowUs);
     drive_security_siren((config.triggered || security_runtime.pendingAlarm)
                              && security_runtime.entryUntilUs == 0,
                          nowUs);
@@ -868,6 +885,8 @@ cJSON* security_status_locked()
         const auto observed =
             i < security_runtime.zones.size() ? security_runtime.zones[i] : SecurityZoneRuntime{};
         const bool available = observed.available && observed.stable;
+        const bool latched = config.enabled && config.armed
+                             && (security_runtime.latchedZones & (std::uint16_t{1} << i)) != 0;
         Json item(cJSON_CreateObject(), cJSON_Delete);
         if (!item || !cJSON_AddStringToObject(item.get(), "id", zone.id.c_str())
             || !cJSON_AddStringToObject(item.get(), "name", zone.name.c_str())
@@ -887,6 +906,7 @@ cJSON* security_status_locked()
             || !(available ? cJSON_AddBoolToObject(
                                  item.get(), "active", security_active(zone, observed.level))
                            : cJSON_AddNullToObject(item.get(), "active"))
+            || !cJSON_AddBoolToObject(item.get(), "latched", latched)
             || !cJSON_AddStringToObject(item.get(), "error", observed.error.c_str())
             || !cJSON_AddItemToArray(items, item.get()))
             return nullptr;

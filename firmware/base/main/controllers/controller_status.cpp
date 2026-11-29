@@ -50,6 +50,8 @@ cJSON* status_locked(ControllerKind kind)
         return meteo_status_locked();
     if (kind == ControllerKind::Thermostats)
         return thermostats_status_locked();
+    if (kind == ControllerKind::Buttons)
+        return buttons_status_locked();
     const auto module = index(kind);
     const auto& config = configurations[module];
     const auto& runtime = runtimes[module];

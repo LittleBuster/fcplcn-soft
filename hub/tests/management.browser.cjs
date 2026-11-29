@@ -5,6 +5,60 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 
+/** Update the shared bus from the embedded network tab without altering saved sensors. */
+async function checkEmbeddedRs485(frame, read, response) {
+  const route = '/controllers/meteo';
+  const settings = (items) =>
+    items.map(({ id, name, portId, sensorType, address, modbus }) => ({
+      id,
+      name,
+      portId,
+      sensorType,
+      address,
+      ...(modbus ? { modbus } : {}),
+    }));
+  const before = await read(route);
+  assert.equal(before.ports.rs485, true);
+  assert.ok(before.rs485);
+  const originalBindings = settings(before.items);
+  const changed = { baudRate: 19200, parity: 'odd', stopBits: 2 };
+  const baudRate = frame.locator('#rs485-baud-rate');
+  const parity = frame.locator('#rs485-parity');
+  const stopBits = frame.locator('#rs485-stop-bits');
+
+  await frame.locator('#tab-network').click();
+  await frame.locator('#network-open-rs485').click();
+  await expect(frame.locator('#rs485-form')).toBeVisible();
+  await expect(baudRate).toHaveValue(String(before.rs485.baudRate));
+  await expect(parity).toHaveValue(before.rs485.parity);
+  await expect(stopBits).toHaveValue(String(before.rs485.stopBits));
+
+  async function saveSerial(serial, previous) {
+    await baudRate.fill(String(serial.baudRate));
+    await parity.selectOption(serial.parity);
+    await stopBits.selectOption(String(serial.stopBits));
+    const pending = response(route);
+    await frame.locator('#rs485-save').click();
+    const reply = await pending;
+    assert.equal(reply.status(), 200, await reply.text());
+    assert.deepEqual(reply.request().postDataJSON(), {
+      baseRevision: previous.revision,
+      enabled: before.enabled,
+      items: originalBindings,
+      rs485: serial,
+    });
+    await expect(frame.locator('#rs485-save')).toBeDisabled();
+    const saved = await read(route);
+    assert.deepEqual(saved.rs485, serial);
+    assert.equal(saved.enabled, before.enabled);
+    assert.deepEqual(settings(saved.items), originalBindings);
+    return saved;
+  }
+
+  const saved = await saveSerial(changed, before);
+  await saveSerial(before.rs485, saved);
+}
+
 /** @brief Create, bind, operate and remove all controller types without direct PLC HTTP access. */
 async function checkManagement({ page, context, base, artifacts }) {
   const deviceId = 'fcplcn-demo-living';
@@ -33,7 +87,7 @@ async function checkManagement({ page, context, base, artifacts }) {
     page.waitForResponse(
       (reply) => reply.url() === service + route && reply.request().method() === method,
     );
-  const kinds = ['sockets', 'lights', 'meteo', 'thermostats', 'security', 'tanks'];
+  const kinds = ['sockets', 'lights', 'meteo', 'thermostats', 'security', 'tanks', 'buttons'];
   async function open(kind) {
     await frame.locator('#tab-controllers').click();
     for (const previous of kinds)
@@ -58,6 +112,7 @@ async function checkManagement({ page, context, base, artifacts }) {
     await frame.locator(`#${kind}-save`).click();
     const reply = await pending;
     assert.equal(reply.status(), 200, await reply.text());
+    return reply;
   }
   const prefix = (kind) =>
     ({
@@ -67,6 +122,7 @@ async function checkManagement({ page, context, base, artifacts }) {
       thermostats: 'thermostat',
       security: 'security',
       tanks: 'tank',
+      buttons: 'button',
     })[kind];
   const row = (kind, id) => frame.locator(`[data-${prefix(kind)}-id="${id}"]`);
   const field = (kind, id, name) => row(kind, id).locator(`[data-${prefix(kind)}-field="${name}"]`);
@@ -136,6 +192,66 @@ async function checkManagement({ page, context, base, artifacts }) {
   assert.equal(
     (await read('/controllers/meteo')).items.find((item) => item.id === oneWire).address,
     serial,
+  );
+  await checkEmbeddedRs485(frame, read, response);
+
+  await open('buttons');
+  const buttonsRoute = '/controllers/buttons';
+  const previousButtons = await read(buttonsRoute);
+  await enable('buttons');
+  const buttonName = 'Кнопка света в гараже';
+  const bindingId = await add('buttons', buttonName);
+  const garageId = 'fcplcn-demo-garage';
+  const buttonInput = 'in-0/13';
+  const targetId = 'light-garage';
+  const remoteTarget = `${garageId}/${targetId}`;
+  await field('buttons', bindingId, 'inputId').selectOption(buttonInput);
+  await expect(field('buttons', bindingId, 'targetDeviceId')).toHaveCount(0);
+  await field('buttons', bindingId, 'targetKind').selectOption('lights');
+  const targetPicker = field('buttons', bindingId, 'targetItemId');
+  await expect(
+    targetPicker.locator(`optgroup[label="На этом контроллере"] option[value="${light}"]`),
+  ).toHaveText('Свет через хаб');
+  await expect(
+    targetPicker.locator(
+      `optgroup[label="На других контроллерах"] option[value="${remoteTarget}"]`,
+    ),
+  ).toHaveText('Въездной свет · Гараж');
+  await targetPicker.selectOption(remoteTarget);
+  const expectedBinding = {
+    id: bindingId,
+    name: buttonName,
+    inputId: buttonInput,
+    targetDeviceId: garageId,
+    targetKind: 'lights',
+    targetItemId: targetId,
+  };
+  const savedButton = await save('buttons');
+  assert.deepEqual(
+    savedButton
+      .request()
+      .postDataJSON()
+      .items.find(({ id }) => id === bindingId),
+    expectedBinding,
+  );
+  const actualButton = (await read(buttonsRoute)).items.find(({ id }) => id === bindingId);
+  const buttonFields = Object.keys(expectedBinding).map((key) => [key, actualButton?.[key]]);
+  assert.deepEqual(Object.fromEntries(buttonFields), expectedBinding);
+  await expect(targetPicker).toHaveValue(remoteTarget);
+
+  await row('buttons', bindingId).locator('[data-button-remove]').click();
+  await save('buttons');
+  if (!previousButtons.enabled) {
+    const pendingDisable = response(buttonsRoute);
+    await frame.locator('#buttons-enabled').click();
+    assert.equal((await pendingDisable).status(), 200);
+    await expect(frame.locator('#buttons-enabled')).toHaveAttribute('aria-pressed', 'false');
+  }
+  const resetButtons = await read(buttonsRoute);
+  assert.equal(resetButtons.enabled, previousButtons.enabled);
+  assert.equal(
+    resetButtons.items.some(({ id }) => id === bindingId),
+    false,
   );
 
   await open('thermostats');
@@ -360,7 +476,7 @@ async function checkManagement({ page, context, base, artifacts }) {
   await expect(frame.locator('#login-form')).not.toBeVisible();
   await page.locator('[data-plc-settings-back]').click();
   console.log(
-    'FCPLCn hub PLC settings checks passed: complete embedded service UI, controller CRUD/port ownership, OneWire/iButton scans, thermostat parameters, security, system/profile, private backup, account change, preserved drafts and mobile layout.',
+    'FCPLCn hub PLC settings checks passed: complete embedded service UI, controller CRUD/port ownership, OneWire/iButton scans, RS-485 serial settings, remote button bindings, thermostat parameters, security, system/profile, private backup, account change, preserved drafts and mobile layout.',
   );
 }
 

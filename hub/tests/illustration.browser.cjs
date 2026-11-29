@@ -32,9 +32,22 @@ async function checkIllustration({
   try {
     await scope.locator('[data-nav="overview"]').click();
     await scope.locator(`[data-device-id="${deviceId}"]`).click();
-    await scope.locator(`[data-edit-illustration="${deviceId}"]`).click();
-    const picker = scope.locator('[data-illustration-picker]');
+    const trigger = scope.locator(`[data-edit-illustration="${deviceId}"]`);
+    const banner = scope.locator('.device-detail-banner');
+    const originalIllustration = await banner.getAttribute('data-device-illustration');
+    assert.ok(originalIllustration);
+    const picker = scope
+      .getByRole('dialog', { name: 'Картинка контроллера', exact: true })
+      .and(scope.locator('dialog:modal'));
+    await trigger.click();
     await expect(picker).toBeVisible();
+    await expect(picker.getByRole('button', { name: 'Закрыть', exact: true })).toBeInViewport();
+    await picker.locator('[data-illustration-option="boiler-room"]').click();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(banner).toHaveAttribute('data-device-illustration', originalIllustration);
+    await trigger.click();
     const options = picker.locator('[data-illustration-option]');
     await expect(options).toHaveCount(30);
     assert.deepEqual(
@@ -85,10 +98,8 @@ async function checkIllustration({
     const response = await pending;
     assert.equal(response.status(), 200);
     assert.equal(response.request().postDataJSON().illustrationId, 'garage');
-    await expect(scope.locator('.device-detail-banner')).toHaveAttribute(
-      'data-device-illustration',
-      'garage',
-    );
+    await expect(picker).toBeHidden();
+    await expect(banner).toHaveAttribute('data-device-illustration', 'garage');
     assert.equal(
       (await request('/overview').then((reply) => reply.json())).devices.find(
         (device) => device.id === deviceId,
@@ -117,13 +128,14 @@ async function checkIllustration({
     await page.waitForTimeout(2200);
     await expect(card).toHaveAttribute('data-device-illustration', 'garage');
     await card.click();
-    await scope.locator(`[data-edit-illustration="${deviceId}"]`).click();
-    await expect(scope.locator('[data-illustration-option="garage"]')).toHaveAttribute(
+    await trigger.click();
+    await expect(picker.locator('[data-illustration-option="garage"]')).toHaveAttribute(
       'aria-pressed',
       'true',
     );
     await page.setViewportSize({ width: 390, height: 900 });
-    await expect(scope.locator('[data-illustration-picker]')).toBeVisible();
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('button', { name: 'Отмена', exact: true })).toBeInViewport();
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
       false,
@@ -139,6 +151,9 @@ async function checkIllustration({
         path: path.join(artifacts, label + '-illustration-mobile.png'),
         fullPage: true,
       });
+    await picker.getByRole('button', { name: 'Отмена', exact: true }).click();
+    await expect(picker).toBeHidden();
+    await expect(trigger).toBeFocused();
     await scope.locator('[data-nav="overview"]').click();
     if (persisted)
       assert.equal(
@@ -147,7 +162,7 @@ async function checkIllustration({
         'A fresh label-store reader retains the illustration',
       );
     console.log(
-      `FCPLCn ${label} illustration checks passed: 30 distinct inline SVGs, filters/search, confirmed selection, name-only compatibility, persisted reload, polling and mobile layout.`,
+      `FCPLCn ${label} illustration checks passed: modal dismissal and focus, 30 distinct inline SVGs, filters/search, confirmed selection, name-only compatibility, persisted reload, polling and mobile layout.`,
     );
   } finally {
     page.off('request', imageRequest);

@@ -1,4 +1,5 @@
 /** @file Administrator Telegram settings and one shared control gate for web and bot actions. */
+import { dispatchHubRoute } from '../server/control-routes.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -243,7 +244,7 @@ test('Telegram edits a PLC schedule and controls a hub schedule through their no
     if (data.remoteTanks?.some(({ id }) => id === sourceId + '/tank-water')) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  await controls.dispatch('POST', '/scenes', {
+  await dispatchHubRoute(controls, 'POST', '/scenes', {
     name: 'Полив вечером',
     description: '',
     schedule: { enabled: true, days: [1, 3], time: '21:00', timeZone: 'Asia/Novosibirsk' },
@@ -265,7 +266,7 @@ test('Telegram edits a PLC schedule and controls a hub schedule through their no
       runScene: (id) => controls.runScene(id),
       service: (...args) => controls.service(...args),
       async setSceneSchedule(id, revision, enabled) {
-        await controls.dispatch('PUT', '/scenes/' + id + '/schedule', {
+        await dispatchHubRoute(controls, 'PUT', '/scenes/' + id + '/schedule', {
           baseRevision: revision,
           enabled,
         });

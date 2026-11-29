@@ -1,0 +1,91 @@
+/** @file Bounded Modbus RTU framing independent of the serial transport. */
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace fcplcn::modbus_rtu {
+
+inline constexpr std::size_t kMaxFrameBytes = 256;  ///< RTU ADU limit including address and CRC.
+
+/** @brief Standard coils, discrete inputs and register operations supported by the codec. */
+enum class Function : std::uint8_t {
+    ReadCoils = 0x01,  ///< Read bits in the coil address space.
+    ReadDiscreteInputs = 0x02,  ///< Read bits in the discrete-input address space.
+    ReadHoldingRegisters = 0x03,  ///< Read holding registers.
+    ReadInputRegisters = 0x04,  ///< Read input registers.
+    WriteSingleCoil = 0x05,  ///< Write one coil.
+    WriteSingleRegister = 0x06,  ///< Write one holding register.
+    WriteMultipleCoils = 0x0f,  ///< Write consecutive coils.
+    WriteMultipleRegisters = 0x10,  ///< Write consecutive holding registers.
+};
+
+/** @brief One unicast operation with a borrowed payload when writing. */
+struct Request {
+    std::uint8_t address = 0;  ///< Unicast server address, 1 through 247.
+    Function function = Function::ReadHoldingRegisters;  ///< Operation and address space.
+    std::uint16_t first = 0;  ///< Zero-based address in the function's address space.
+    std::uint16_t quantity = 0;  ///< Number of consecutive coils or registers.
+    /**
+     * @brief Borrowed wire data for writes only, with LSB-first coils and big-endian registers.
+     * @details A single write has quantity 1 and two bytes, including 0xff00/0x0000 for a coil.
+     */
+    const std::uint8_t* writeData = nullptr;
+    std::size_t writeSize = 0;  ///< Exact number of readable bytes in writeData.
+};
+
+/** @brief Fixed-capacity rolling receive buffer or complete RTU frame. */
+struct Frame {
+    std::array<std::uint8_t, kMaxFrameBytes> bytes{};  ///< Raw bytes in RTU wire order.
+    std::size_t size = 0;  ///< Number of populated bytes starting at offset zero.
+};
+
+/** @brief Result of validating one complete response against a request. */
+enum class ResponseStatus {
+    Ok,  ///< Response from the requested server with the expected data or echo.
+    Exception,  ///< Server returned a nonzero Modbus exception code.
+    InvalidRequest,  ///< Original operation is unsupported or has invalid arguments.
+    WrongSize,  ///< Received length is inconsistent with the expected ADU.
+    CrcMismatch,  ///< The transmitted checksum did not match the received bytes.
+    UnexpectedReply,  ///< Address, function, byte count, packed bits or echo failed validation.
+};
+
+/** @brief Decode result with a data view for successful replies. */
+struct Response {
+    ResponseStatus status = ResponseStatus::InvalidRequest;  ///< Outcome of validation.
+    std::uint8_t exception = 0;  ///< Server exception code, zero for any other outcome.
+    /**
+     * @brief Borrowed from the caller's frame and invalidated by changes to it.
+     * @details Reads point to packed coils or registers, writes to the four echoed bytes.
+     */
+    const std::uint8_t* data = nullptr;
+    std::size_t size = 0;  ///< Exact number of bytes at data, zero for errors.
+};
+
+/**
+ * @brief Return the RTU CRC16 (sent with its low byte first).
+ * @param[in] bytes Buffer of readable wire bytes, or nullptr only for size zero.
+ * @param[in] size Number of bytes preceding the CRC.
+ * @return Computed CRC in native byte order.
+ */
+std::uint16_t crc16(const std::uint8_t* bytes, std::size_t size);
+
+/**
+ * @brief Build a unicast request.
+ * @param[in] request Borrowed request with any write data outside the output frame.
+ * @param[out] frame Serialized ADU, with size cleared for an invalid request.
+ * @return True when the frame contains a complete request.
+ */
+bool encode_request(const Request& request, Frame& frame);
+
+/**
+ * @brief Validate one complete frame, including checksum, identity and payload.
+ * @param[in] request Original operation.
+ * @param[in] frame Borrowed completed reply.
+ * @return Decode result with exception code or valid data view when applicable.
+ */
+Response decode_response(const Request& request, const Frame& frame);
+
+}  // namespace fcplcn::modbus_rtu

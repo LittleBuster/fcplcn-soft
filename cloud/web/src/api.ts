@@ -40,6 +40,7 @@ export async function api<T>(
   method = body === undefined ? 'GET' : 'POST',
   signal?: AbortSignal,
 ): Promise<T> {
+  const requestToken = csrf;
   let response: Response;
   try {
     response = await fetch('/api/v1' + path, {
@@ -50,7 +51,7 @@ export async function api<T>(
       headers: {
         Accept: 'application/json',
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-        ...(method === 'GET' ? {} : { 'X-FCPLCN-CSRF': csrf }),
+        ...(method === 'GET' ? {} : { 'X-FCPLCN-CSRF': requestToken }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -62,7 +63,7 @@ export async function api<T>(
   const value = await response.json().catch(() => null);
   if (!response.ok) {
     // Одно событие переводит оболочку в форму входа и убирает старые данные дома.
-    if (response.status === 401 && csrf) {
+    if (response.status === 401 && requestToken && requestToken === csrf) {
       csrf = '';
       window.dispatchEvent(new Event('fcplcn:session-ended'));
     }

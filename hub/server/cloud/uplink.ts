@@ -1,4 +1,5 @@
 /** @file Outbound cloud uplink. PLC traffic and autonomous logic remain entirely local. */
+import { dispatchHubRoute } from '../control-routes.js';
 import mqtt, { type MqttClient } from 'mqtt';
 import { randomUUID, createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -9,17 +10,12 @@ import {
   cloudPermitted,
   type CloudReply,
   type CloudRequest,
-  type CloudState,
   type HubCloudView,
 } from '../../shared/cloud.js';
 import { HubControl } from '../control.js';
 import { HubCloudStore, HubCloudError, checkedCloudOrigin } from './store.js';
-import {
-  cloudActivityActor,
-  cloudActivityEntry,
-  cloudSceneActivity,
-  withActivity,
-} from '../activity-context.js';
+import { cloudActivityActor, withActivity } from '../activity-context.js';
+import { projectCloudState } from '../../shared/public-snapshot.js';
 
 interface Context {
   generation: number;
@@ -258,15 +254,14 @@ export class HubCloud {
       !context.sessionId
     )
       return;
-    const snapshot = structuredClone(this.control.overview());
+    const snapshot = this.control.overview();
     // Full history is fetched explicitly. Periodic WAN snapshots keep a bounded recent summary.
-    snapshot.commands = snapshot.commands.slice(0, 30).map(cloudActivityEntry);
+    snapshot.commands = snapshot.commands.slice(0, 30);
     snapshot.outages = snapshot.outages?.slice(0, 30);
-    snapshot.scenes = cloudSceneActivity(snapshot.scenes);
     snapshot.scenes.runs = snapshot.scenes.runs
       .slice(0, 5)
       .map((run) => ({ ...run, results: run.results.slice(0, 128) }));
-    const state: CloudState = {
+    const state = projectCloudState({
       version: 1,
       hubId: config.claim.hubId,
       sessionId: context.sessionId,
@@ -274,13 +269,14 @@ export class HubCloud {
       uptimeMs: this.uptime(),
       requestSequence: context.requestSequence,
       snapshot,
-    };
+    });
+    if (!state) return;
     let encoded = JSON.stringify(state);
     if (Buffer.byteLength(encoded) > CLOUD_MAX_PACKET) {
       state.snapshot.scenes.runs = [];
       state.snapshot.commands = [];
       state.snapshot.outages = [];
-      (state.snapshot as unknown as Record<string, unknown>).cloudTruncated = true;
+      state.snapshot.cloudTruncated = true;
       encoded = JSON.stringify(state);
     }
     if (Buffer.byteLength(encoded) > CLOUD_MAX_PACKET) {
@@ -358,7 +354,7 @@ export class HubCloud {
         const result = await withActivity(
           { actor: cloudActivityActor(request.actor.userId, request.actor.displayName) },
           () =>
-            this.control.dispatch(request.method, request.path, request.body || {}, {
+            dispatchHubRoute(this.control, request.method, request.path, request.body || {}, {
               actor: request.actor,
               signal,
               remainingMs: remaining,

@@ -1,7 +1,7 @@
 /** @file Durable run snapshots with ordered commits for parallel scene actions. */
-import { readFile } from 'node:fs/promises';
-import type { CommandView, SceneRun } from '../shared/types.js';
-import type { HubDatabase, HubSql } from './database.js';
+import type { CommandView, SceneRun } from '../../shared/types.js';
+import type { HubDatabase, HubSql } from '../database.js';
+import { applyHubMigrations } from '../migrations.js';
 
 const importId = 'scenes-json-runs-v1';
 export type RecordedSceneCommand = CommandView & {
@@ -22,13 +22,9 @@ export class PostgresSceneJournal {
   constructor(private readonly database: HubDatabase) {}
 
   async open(legacy: readonly SceneRun[], limit: number): Promise<unknown[]> {
-    const schema = await readFile(
-      new URL('./migrations/003_scene_journal.sql', import.meta.url),
-      'utf8',
-    );
     return this.database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646333)');
-      await sql.query(schema);
+      await applyHubMigrations(sql, 'scenes');
       const imported = await sql.query(
         'INSERT INTO hub_scene_journal_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING',
         [importId],

@@ -1,9 +1,12 @@
 /** @file Connect the autonomous-PLC registry to MQTT or an isolated demonstration object. */
 import mqtt, { type MqttClient } from 'mqtt';
-import type { EngineOptions, HubEngine, ManagementRequest } from '../shared/types.js';
-import { HubRegistry } from './protocol/registry.js';
-import { createDemo } from './protocol/demo.js';
+import type { EngineOptions, HubEngine } from './engine-types.js';
+import type { ManagementRequest } from '../shared/types.js';
+import { REMOTE_TEMPERATURE_TOPIC } from '../shared/remote-temperature.js';
+import { EngineError, HubRegistry } from './protocol/registry.js';
 import { ManagementClient, ManagementError } from './protocol/management.js';
+import { clearRetainedPlc } from './protocol/retained-plc.js';
+import { buttonTopics } from './protocol/buttons.js';
 
 /** @brief Create a hub that never connects a demonstration object to real equipment. */
 export function createEngine(options: EngineOptions): HubEngine {
@@ -12,6 +15,7 @@ export function createEngine(options: EngineOptions): HubEngine {
   let managementReady = false;
   let securityReady = false;
   let started = false;
+  let startGeneration = 0;
   let outageTimer: NodeJS.Timeout | undefined;
   const registry = new HubRegistry(options, {
     async publish(topic, payload, expirySeconds) {
@@ -41,6 +45,10 @@ export function createEngine(options: EngineOptions): HubEngine {
       ) => Promise<{ status: number; data: Record<string, unknown> | unknown[] }>)
     | undefined;
   let demoSecurityTouch: HubEngine['demoSecurityTouch'];
+  let demoButtonPress: HubEngine['demoButtonPress'];
+  let enrollDemo: HubEngine['enrollDemoDevice'];
+  let discoverDemo: HubEngine['discoverDemoDevices'];
+  let forgetDemo: HubEngine['forgetDevice'];
   const management = new ManagementClient(
     () => registry.snapshot(),
     async (deviceId, request, expiry) => {
@@ -78,18 +86,34 @@ export function createEngine(options: EngineOptions): HubEngine {
     async start() {
       if (started) return;
       started = true;
-      outageTimer = setInterval(() => registry.checkOutages(), 1000).unref();
+      const generation = ++startGeneration;
       if (options.mode === 'demo') {
-        registry.setConnection(true);
-        const demo = createDemo(registry, options.product, { dataDir: options.demoDataDir });
-        demoCommand = demo.command;
-        stopDemo = demo.stop;
-        demoService = demo.service;
-        demoSecurityTouch = demo.securityTouch;
-        managementReady = true;
-        securityReady = true;
+        try {
+          const { createDemo } = await import('./protocol/demo.js');
+          if (!started || generation !== startGeneration) return;
+          registry.setConnection(true);
+          const demo = createDemo(registry, options.product, { dataDir: options.demoDataDir });
+          demoCommand = demo.command;
+          stopDemo = demo.stop;
+          demoService = demo.service;
+          demoSecurityTouch = demo.securityTouch;
+          demoButtonPress = demo.buttonPress;
+          enrollDemo = demo.enroll;
+          discoverDemo = demo.discover;
+          forgetDemo = demo.forget;
+          managementReady = true;
+          securityReady = true;
+          outageTimer = setInterval(() => registry.checkOutages(), 1000).unref();
+        } catch (error) {
+          if (generation === startGeneration) {
+            started = false;
+            registry.close();
+          }
+          throw error;
+        }
         return;
       }
+      outageTimer = setInterval(() => registry.checkOutages(), 1000).unref();
       const active = mqtt.connect(options.brokerUrl, {
         protocolVersion: 5,
         clientId: options.clientId,
@@ -152,6 +176,9 @@ export function createEngine(options: EngineOptions): HubEngine {
           [
             `${options.product.id}/+/irrigation-water/source`,
             `${options.product.id}/+/irrigation-water/request`,
+            `${options.product.id}/+/${REMOTE_TEMPERATURE_TOPIC}/source`,
+            `${options.product.id}/+/${REMOTE_TEMPERATURE_TOPIC}/request`,
+            ...buttonTopics.map((topic) => `${options.product.id}/+/${topic}`),
           ],
           { qos: 0, rap: true, rh: 2 },
         );
@@ -168,7 +195,8 @@ export function createEngine(options: EngineOptions): HubEngine {
           management.receive(parts[1], payload, packet.retain);
         else {
           registry.receive(topic, payload, packet.retain);
-          if (parts[2] !== 'irrigation-water') management.observe();
+          if (parts[2] !== 'irrigation-water' && parts[2] !== REMOTE_TEMPERATURE_TOPIC)
+            management.observe();
         }
       });
       active.on('offline', () => {
@@ -207,6 +235,10 @@ export function createEngine(options: EngineOptions): HubEngine {
       stopDemo = undefined;
       demoService = undefined;
       demoSecurityTouch = undefined;
+      demoButtonPress = undefined;
+      enrollDemo = undefined;
+      discoverDemo = undefined;
+      forgetDemo = undefined;
       registry.close();
       const active = client;
       client = undefined;
@@ -231,6 +263,45 @@ export function createEngine(options: EngineOptions): HubEngine {
         ? registry.sendSecurityLease(deviceId, input)
         : Promise.reject(new Error('Канал iButton недоступен; проверьте права MQTT-брокера')),
     onSecurityTouch: (handler) => registry.onSecurityTouch(handler),
+    async forgetDevice(deviceId) {
+      if (options.mode === 'demo') {
+        if (!forgetDemo) throw new EngineError('Демонстрация недоступна', 503);
+        const pending = forgetDemo(deviceId);
+        management.observe();
+        await Promise.all([pending, registry.flushActivity(deviceId)]);
+        return;
+      }
+      registry.forgetDevice(deviceId);
+      management.observe();
+      await registry.flushActivity(deviceId);
+    },
+    isDeviceForgotten: (deviceId) => registry.isDeviceForgotten(deviceId),
+    permitDevice: (deviceId) => registry.permitDevice(deviceId),
+    ...(options.mode === 'mqtt' && {
+      pendingDeviceCleanups: () => registry.pendingDeviceCleanups(),
+      completeDeviceCleanup: (deviceId: string) => registry.completeDeviceCleanup(deviceId),
+    }),
+    async clearRetainedDevice(deviceId) {
+      if (options.mode === 'demo') return;
+      if (!registry.isDeviceForgotten(deviceId)) {
+        throw new EngineError('Сначала удалите PLC из хаба');
+      }
+      if (!client?.connected || client.disconnecting) {
+        throw new EngineError('Нет связи с MQTT-брокером', 503);
+      }
+      await clearRetainedPlc(options, deviceId);
+    },
+    ...(options.mode === 'demo' && {
+      demoButtonPress: (deviceId: string, inputId: string) => {
+        if (!demoButtonPress) throw new EngineError('Демонстрация недоступна', 503);
+        return demoButtonPress(deviceId, inputId);
+      },
+      discoverDemoDevices: () => discoverDemo?.() ?? [],
+      enrollDemoDevice: (deviceId?: string) => {
+        if (!enrollDemo) throw new EngineError('Демонстрация недоступна', 503);
+        return enrollDemo(deviceId);
+      },
+    }),
     demoSecurityTouch: (deviceId, keyId) =>
       options.mode === 'demo' && demoSecurityTouch
         ? demoSecurityTouch(deviceId, keyId)

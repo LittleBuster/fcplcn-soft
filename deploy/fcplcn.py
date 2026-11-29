@@ -8,7 +8,15 @@ from pathlib import Path
 import sys
 
 from lib.common import DeploymentError, Runner, default_state, deployment_lock
+from lib.cloud_endpoint import public_ip
 from lib.lifecycle import operate
+
+
+def ip_argument(value):
+    try:
+        return public_ip(value)
+    except DeploymentError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def parser():
@@ -18,13 +26,16 @@ def parser():
     command.add_argument("--dir", type=Path, help="Постоянный каталог установки вне исходников")
     command.add_argument("--repo", help="GitHub URL исходников; токены в URL не допускаются")
     command.add_argument("--ref", help="Ветка, тег или commit; по умолчанию main")
-    command.add_argument("--domain", help="Публичный DNS домен cloud")
+    endpoint = command.add_mutually_exclusive_group()
+    endpoint.add_argument("--domain", help="Публичное DNS-имя облака")
+    endpoint.add_argument("--ip", dest="domain", type=ip_argument, metavar="ADDRESS",
+                          help="Публичный IPv4 или IPv6 облака")
     command.add_argument("--project", help="Фиксированное имя Docker проекта")
     command.add_argument("--image", help="Готовый Docker образ приложения")
     command.add_argument("--source-build", action="store_true", help="Явно собрать приложение из исходников")
-    command.add_argument("--http-port", type=int, help="Внешний HTTP порт; hub 3000, cloud 80")
-    command.add_argument("--https-port", type=int, help="Внешний HTTPS порт cloud; по умолчанию 443")
-    command.add_argument("--mqtt-port", type=int, help="Внешний MQTT порт; hub 1883, cloud 8883")
+    command.add_argument("--http-port", type=int, help="Внешний HTTP-порт (по умолчанию 80 для новой установки)")
+    command.add_argument("--https-port", type=int, help="Внешний HTTPS-порт облака (по умолчанию 443)")
+    command.add_argument("--mqtt-port", type=int, help="Внешний MQTT-порт (hub 1883, cloud 8883 с TLS)")
     command.add_argument("--backup", type=Path, help="Каталог полной копии для restore")
     command.add_argument("--plc-id", help="deviceId для явного создания MQTT учётной записи PLC")
     command.add_argument("--follow", action="store_true", help="Следить за журналом служб")

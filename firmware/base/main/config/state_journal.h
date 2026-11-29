@@ -33,11 +33,14 @@ struct StateJournalStatus {
  * @brief Load the newest complete state memory snapshot belonging to one configuration.
  * @param[in] key Identity of the durable configuration whose states are requested.
  * @param[out] payload Replaced on success; unchanged for missing, corrupt or unreadable records.
+ * @param[out] extension Optional confirmed auxiliary flags, zero when absent or unreadable.
  * @return ESP_OK, NOT_FOUND for blank/unrelated valid slots, INVALID_RESPONSE for corruption,
  * or a state memory transport error.
  * @note Thread-safe. An intact matching slot survives corruption of the alternate slot.
  */
-esp_err_t state_journal_load(const StateJournalKey& key, StateJournalPayload& payload);
+esp_err_t state_journal_load(const StateJournalKey& key,
+                             StateJournalPayload& payload,
+                             std::uint16_t* extension = nullptr);
 
 /**
  * @brief Commit a verified state snapshot while preserving the prior authoritative slot.
@@ -45,13 +48,15 @@ esp_err_t state_journal_load(const StateJournalKey& key, StateJournalPayload& pa
  * @param[in] payload Nonempty opaque state bytes, bounded by kStateJournalMaxPayloadBytes.
  * @param[in] protectedKey Optional current durable configuration identity to preserve while
  * staging a different configuration before its flash commit; borrowed only during the call.
+ * @param[in] extension Optional auxiliary flags, committed with the payload outside its legacy CRC.
  * @return ESP_OK after payload and commit verification, or an argument, generation or I/O error.
  * @note Thread-safe. Failed commit verification is ambiguous: the caller must restore its prior
  * payload or retain a safe fault policy before acknowledging a failed state transaction.
  */
 esp_err_t state_journal_save(const StateJournalKey& key,
                              const StateJournalPayload& payload,
-                             const StateJournalKey* protectedKey = nullptr);
+                             const StateJournalKey* protectedKey = nullptr,
+                             std::uint16_t extension = 0);
 
 /**
  * @brief Copy the last journal operation's diagnostic snapshot.

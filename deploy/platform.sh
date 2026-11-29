@@ -91,9 +91,14 @@ fcplcn_require_local_docker() {
 }
 
 fcplcn_check_compose() {
-    local version major minor patch
+    local version
     version=$(fcplcn_docker_cmd compose version --short) ||
         { fcplcn_fail 'Требуется Docker Compose plugin (docker compose).'; return 1; }
+    fcplcn_validate_compose_version "$version"
+}
+
+fcplcn_validate_compose_version() {
+    local version=$1 major minor patch
     version=${version#v}
     major=${version%%.*}
     version=${version#*.}

@@ -109,6 +109,12 @@
   min-width: 0;
 }
 
+.cloud-endpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7rem;
+  gap: 12px;
+}
+
 .cloud-hint {
   font-size: 12px;
 }

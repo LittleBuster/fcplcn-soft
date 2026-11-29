@@ -15,6 +15,7 @@ import {
   type CloudRequest,
   type CloudState,
 } from '../../hub/shared/cloud.js';
+import { projectCloudState } from '../../hub/shared/public-snapshot.js';
 import { checkedBrokerUrl } from './broker.js';
 
 export interface CloudBridgeOptions {
@@ -44,6 +45,50 @@ interface Observation {
   counter: number;
   retired: Set<string>;
 }
+interface ReceivedState {
+  state: CloudState;
+  at: number;
+  wall: string;
+  generation: number;
+}
+interface ReceiveLane {
+  pending?: ReceivedState;
+  sessionId: string | null;
+  sequence: number;
+  retired: Set<string>;
+}
+interface SnapshotWrite {
+  latest?: CloudHubView;
+}
+// Each lane retains at most one packet being processed and its latest replacement.
+const ACTIVE_SNAPSHOT_LANES = 8;
+const RETIRED_SESSIONS = 64;
+
+function retireSession(sessions: Set<string>, id: string): void {
+  sessions.add(id);
+  if (sessions.size > RETIRED_SESSIONS) sessions.delete(sessions.values().next().value!);
+}
+
+function validState(hubId: string, value: unknown): value is CloudState {
+  return (
+    cloudObject(value) &&
+    value.version === 1 &&
+    value.hubId === hubId &&
+    typeof value.sessionId === 'string' &&
+    /^[a-zA-Z0-9_-]{1,96}$/.test(value.sessionId) &&
+    Number.isSafeInteger(value.sequence) &&
+    Number(value.sequence) >= 1 &&
+    Number.isSafeInteger(value.uptimeMs) &&
+    Number(value.uptimeMs) >= 0 &&
+    Number.isInteger(value.requestSequence) &&
+    Number(value.requestSequence) >= 0 &&
+    Number(value.requestSequence) <= 0xffffffff &&
+    cloudObject(value.snapshot) &&
+    Array.isArray(value.snapshot.devices) &&
+    cloudObject(value.snapshot.product) &&
+    value.snapshot.product.name === 'FCPLCn'
+  );
+}
 interface Entry {
   hubId: string;
   sessionId: string;
@@ -61,28 +106,20 @@ interface Entry {
   signal?: AbortSignal;
   cancel(): void;
 }
-/** Public snapshot DTO omits credentials even if a future producer accidentally attaches them. */
-function publicSnapshot(value: unknown): CloudState['snapshot'] {
-  const clean = (item: unknown): unknown => {
-    if (Array.isArray(item)) return item.map(clean);
-    if (!cloudObject(item)) return item;
-    return Object.fromEntries(
-      Object.entries(item)
-        .filter(([key]) => !/password|token|secret|credential|privatekey|^keys$/i.test(key))
-        .map(([key, child]) => [key, clean(child)]),
-    );
-  };
-  return clean(value) as CloudState['snapshot'];
-}
 export class CloudBridge {
   private client: MqttClient | null = null;
   private ready = false;
+  private generation = 0;
   private readonly observations = new Map<string, Observation>();
   private readonly queues = new Map<string, Entry[]>();
-  private readonly receiving = new Map<string, Promise<void>>();
+  private readonly receiving = new Map<string, ReceiveLane>();
+  private readonly persisting = new Map<string, SnapshotWrite>();
   private readonly revoked = new Set<string>();
   constructor(private readonly options: CloudBridgeOptions) {
     checkedBrokerUrl(options.brokerUrl, options.allowInsecureLoopback);
+  }
+  get isReady(): boolean {
+    return this.ready && this.client?.connected === true;
   }
   async start(): Promise<void> {
     if (this.client) return;
@@ -94,6 +131,7 @@ export class CloudBridge {
       clean: true,
       queueQoSZero: false,
       reconnectPeriod: 1000,
+      resubscribe: false, // The connect handler waits for this session's SUBACK.
       connectTimeout: 10000,
       rejectUnauthorized: true,
       ...(this.options.ca ? { ca: this.options.ca } : {}),
@@ -101,15 +139,14 @@ export class CloudBridge {
     });
     this.client = client;
     const disconnect = () => {
-      this.ready = false;
-      for (const id of this.queues.keys())
-        this.cancelHub(id, 'Связь с облачным брокером потеряна; команда не повторяется');
-      for (const row of this.observations.values()) row.at = -Infinity;
+      if (this.client === client)
+        this.invalidateLink('Связь с облачным брокером потеряна; команда не повторяется');
     };
     client.on('offline', disconnect);
     client.on('close', disconnect);
     client.on('error', () => {});
     client.on('connect', () => {
+      const generation = this.generation;
       client.subscribe(
         [
           `${CLOUD_TOPIC_PREFIX}/+/hello`,
@@ -118,35 +155,39 @@ export class CloudBridge {
         ],
         { qos: 0, rap: true, rh: 2 },
         (error, grants) => {
-          this.ready = !error && grants?.length === 3 && grants.every((row) => row.qos <= 2);
+          if (this.client === client && client.connected && this.generation === generation)
+            this.ready = !error && grants?.length === 3 && grants.every((row) => row.qos <= 2);
         },
       );
     });
     client.on('message', (topic, payload, packet) => {
-      if (packet.retain || payload.length > CLOUD_MAX_PACKET || !this.ready) return;
+      if (
+        this.client !== client ||
+        !this.ready ||
+        packet.retain ||
+        payload.length > CLOUD_MAX_PACKET
+      )
+        return;
+      const at = performance.now();
+      const wall = new Date().toISOString();
       const match = /^fcplcn-cloud\/v1\/hubs\/([a-zA-Z0-9_-]{1,80})\/(hello|state|reply)$/.exec(
         topic,
       );
       if (!match) return;
+      const [, hubId, kind] = match;
+      if (this.revoked.has(hubId)) return;
       let value: unknown;
       try {
         value = JSON.parse(payload.toString());
       } catch {
         return;
       }
-      if (match[2] === 'reply') {
-        this.reply(match[1], value);
+      if (kind === 'reply') {
+        this.reply(hubId, value);
         return;
       }
-      // Serialize authorization and state acceptance so an older async DB result cannot replace a newer boot.
-      const previous = this.receiving.get(match[1]) || Promise.resolve();
-      const next = previous
-        .then(() => this.observe(match[1], value))
-        .catch(() => {})
-        .finally(() => {
-          if (this.receiving.get(match[1]) === next) this.receiving.delete(match[1]);
-        });
-      this.receiving.set(match[1], next);
+      if (validState(hubId, value))
+        this.receive(hubId, { state: value, at, wall, generation: this.generation });
     });
     await new Promise<void>((resolve, reject) => {
       const until = Date.now() + 11000;
@@ -164,81 +205,160 @@ export class CloudBridge {
   async stop(): Promise<void> {
     const client = this.client;
     this.client = null;
-    this.ready = false;
-    for (const id of this.queues.keys()) this.cancelHub(id, 'Облачный канал остановлен');
+    this.invalidateLink('Облачный канал остановлен');
+    for (const work of this.persisting.values()) work.latest = undefined;
     if (client) await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
   }
   snapshot(hubId: string): CloudHubView {
     const row = this.observations.get(hubId);
     return {
-      online: Boolean(
-        this.ready &&
-        !this.revoked.has(hubId) &&
-        row &&
-        performance.now() - row.at <= (this.options.staleAfterMs ?? 15000),
-      ),
+      online: Boolean(this.liveObservation(hubId, row)),
       sessionId: row?.state.sessionId || null,
       lastSeenAt: row?.wall || null,
       snapshot: row ? structuredClone(row.state.snapshot) : null,
     };
   }
+  private liveObservation(hubId: string, row = this.observations.get(hubId)) {
+    return this.ready &&
+      !this.revoked.has(hubId) &&
+      row &&
+      performance.now() - row.at <= (this.options.staleAfterMs ?? 15000)
+      ? row
+      : undefined;
+  }
   revoke(hubId: string): void {
     this.revoked.add(hubId);
     this.observations.delete(hubId);
+    const receiving = this.receiving.get(hubId);
+    if (receiving) receiving.pending = undefined;
+    const persisting = this.persisting.get(hubId);
+    if (persisting) persisting.latest = undefined;
     this.cancelHub(hubId, 'Доступ хаба отозван');
   }
-  private async observe(hubId: string, value: unknown): Promise<void> {
-    if (
-      this.revoked.has(hubId) ||
-      !cloudObject(value) ||
-      value.version !== 1 ||
-      value.hubId !== hubId ||
-      typeof value.sessionId !== 'string' ||
-      !/^[a-zA-Z0-9_-]{1,96}$/.test(value.sessionId) ||
-      !Number.isSafeInteger(value.sequence) ||
-      Number(value.sequence) < 1 ||
-      !Number.isSafeInteger(value.uptimeMs) ||
-      Number(value.uptimeMs) < 0 ||
-      !Number.isInteger(value.requestSequence) ||
-      Number(value.requestSequence) < 0 ||
-      Number(value.requestSequence) > 0xffffffff ||
-      !cloudObject(value.snapshot) ||
-      !Array.isArray(value.snapshot.devices) ||
-      !cloudObject(value.snapshot.product) ||
-      value.snapshot.product.name !== 'FCPLCn'
-    )
-      return;
-    if (this.options.authorizeHub && !(await this.options.authorizeHub(hubId))) return;
-    if (!this.ready || this.revoked.has(hubId)) return;
+  private invalidateLink(message: string): void {
+    this.ready = false;
+    this.generation++;
+    for (const id of this.queues.keys()) this.cancelHub(id, message);
+    for (const row of this.observations.values()) row.at = -Infinity;
+    for (const lane of this.receiving.values()) {
+      lane.pending = undefined;
+      lane.sessionId = null;
+      lane.sequence = 0;
+      lane.retired.clear();
+    }
+  }
+  private receive(hubId: string, frame: ReceivedState): void {
+    const { sessionId, sequence } = frame.state;
     const previous = this.observations.get(hubId);
-    if (previous?.retired.has(value.sessionId)) return;
+    let lane = this.receiving.get(hubId);
     if (
-      previous?.state.sessionId === value.sessionId &&
-      Number(value.sequence) <= previous.state.sequence
+      previous?.retired.has(sessionId) ||
+      lane?.retired.has(sessionId) ||
+      (sessionId === previous?.state.sessionId && sequence <= previous.state.sequence) ||
+      (sessionId === lane?.sessionId && sequence <= lane.sequence)
     )
       return;
-    const retired = previous?.retired || new Set<string>();
-    if (previous && previous.state.sessionId !== value.sessionId) {
-      retired.add(previous.state.sessionId);
-      if (retired.size > 64) retired.delete(retired.values().next().value!);
+    if (previous && previous.state.sessionId !== sessionId) {
+      retireSession(previous.retired, previous.state.sessionId);
+      previous.at = -Infinity;
       this.cancelHub(hubId, 'Хаб переподключился; прежняя команда не повторяется');
     }
-    const state = { ...value, snapshot: publicSnapshot(value.snapshot) } as unknown as CloudState;
+    if (lane) {
+      if (lane.sessionId && lane.sessionId !== sessionId)
+        retireSession(lane.retired, lane.sessionId);
+      lane.sessionId = sessionId;
+      lane.sequence = sequence;
+      lane.pending = frame;
+      return;
+    }
+    if (this.receiving.size >= ACTIVE_SNAPSHOT_LANES) return;
+    lane = { sessionId, sequence, retired: new Set() };
+    this.receiving.set(hubId, lane);
+    void this.receiveLatest(hubId, lane, frame);
+  }
+  private async receiveLatest(
+    hubId: string,
+    lane: ReceiveLane,
+    first: ReceivedState,
+  ): Promise<void> {
+    let frame: ReceivedState | undefined = first;
+    while (frame) {
+      await this.observe(hubId, lane, frame).catch(() => {});
+      frame = lane.pending;
+      lane.pending = undefined;
+    }
+    this.receiving.delete(hubId);
+  }
+  private isFresh(hubId: string, lane: ReceiveLane, frame: ReceivedState): boolean {
+    return (
+      this.ready &&
+      this.generation === frame.generation &&
+      !this.revoked.has(hubId) &&
+      lane.sessionId === frame.state.sessionId &&
+      performance.now() - frame.at <= (this.options.staleAfterMs ?? 15000)
+    );
+  }
+  private async observe(hubId: string, lane: ReceiveLane, frame: ReceivedState): Promise<void> {
+    if (!this.isFresh(hubId, lane, frame)) return;
+    if (this.options.authorizeHub) {
+      const allowed = await this.options.authorizeHub(hubId).catch(() => false);
+      if (!allowed) {
+        const observation = this.observations.get(hubId);
+        if (observation && frame.generation === this.generation) {
+          observation.at = -Infinity;
+          this.cancelHub(hubId, 'Не удалось подтвердить доступ хаба; команда не повторяется');
+        }
+        return;
+      }
+    }
+    if (!this.isFresh(hubId, lane, frame)) return;
+    const state = projectCloudState(frame.state);
+    if (!state || !this.isFresh(hubId, lane, frame)) return;
+    const previous = this.observations.get(hubId);
+    const retired = previous?.retired ?? new Set<string>();
+    if (previous && previous.state.sessionId !== frame.state.sessionId)
+      retireSession(retired, previous.state.sessionId);
+    for (const session of lane.retired) retireSession(retired, session);
     this.observations.set(hubId, {
       state,
-      at: performance.now(),
-      wall: new Date().toISOString(),
+      at: frame.at,
+      wall: frame.wall,
       counter: Math.max(
-        previous?.state.sessionId === value.sessionId ? previous.counter : 0,
+        previous && previous.state.sessionId === state.sessionId ? previous.counter : 0,
         state.requestSequence,
       ),
       retired,
     });
-    try {
-      await this.options.onSnapshot?.(hubId, this.snapshot(hubId));
-    } catch {
-      /* Telemetry storage never becomes a command replay or blocks the uplink. */
+    if (this.options.onSnapshot)
+      this.queueStorage(hubId, {
+        online: true,
+        sessionId: state.sessionId,
+        lastSeenAt: frame.wall,
+        snapshot: state.snapshot,
+      });
+  }
+  private queueStorage(hubId: string, view: CloudHubView): void {
+    const worker = this.persisting.get(hubId);
+    if (worker) {
+      worker.latest = view;
+      return;
     }
+    if (this.persisting.size >= ACTIVE_SNAPSHOT_LANES) return;
+    const work = { latest: view };
+    this.persisting.set(hubId, work);
+    setImmediate(() => void this.storeLatest(hubId, work));
+  }
+  private async storeLatest(hubId: string, work: SnapshotWrite): Promise<void> {
+    while (work.latest) {
+      const view = work.latest;
+      work.latest = undefined;
+      try {
+        await this.options.onSnapshot?.(hubId, structuredClone(view));
+      } catch {
+        /* Storage failure cannot block live telemetry or dispatch. */
+      }
+    }
+    this.persisting.delete(hubId);
   }
   async request(
     hubId: string,
@@ -252,8 +372,8 @@ export class CloudBridge {
       throw new CloudBridgeError('Нет разрешения на эту операцию', 403);
     if (this.options.authorizeHub && !(await this.options.authorizeHub(hubId)))
       throw new CloudBridgeError('Подключение хаба отозвано', 403);
-    const view = this.snapshot(hubId);
-    if (!view.online || !view.sessionId || signal?.aborted)
+    const row = this.liveObservation(hubId);
+    if (!row || signal?.aborted)
       throw new CloudBridgeError('Нет свежей связи с хабом. Команда не отправлена');
     const queue = this.queues.get(hubId) || [];
     if (
@@ -266,7 +386,7 @@ export class CloudBridge {
     return new Promise((resolve, reject) => {
       const entry: Entry = {
         hubId,
-        sessionId: view.sessionId!,
+        sessionId: row.state.sessionId,
         id: randomUUID(),
         method,
         path,
@@ -309,13 +429,13 @@ export class CloudBridge {
     });
   }
   private dispatch(entry: Entry): void {
-    const row = this.observations.get(entry.hubId),
+    const row = this.liveObservation(entry.hubId),
       remaining = Math.floor(entry.expires - performance.now());
     if (
       !this.client?.connected ||
       !this.ready ||
-      !this.snapshot(entry.hubId).online ||
-      row?.state.sessionId !== entry.sessionId ||
+      !row ||
+      row.state.sessionId !== entry.sessionId ||
       remaining < 250
     ) {
       this.fail(entry, new CloudBridgeError('Хаб недоступен или срок запроса истёк до отправки'));

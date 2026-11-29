@@ -1,7 +1,8 @@
 /** @file Exercise private configuration RPC correlation, queue expiry and cancellation. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { EngineSnapshot, ManagementRequest, ManagementReply } from '../shared/types.js';
+import type { EngineSnapshot } from '../src/engine-types.js';
+import type { ManagementRequest, ManagementReply } from '../shared/types.js';
 import { ManagementClient, ManagementError } from '../src/protocol/management.js';
 
 function fixture(timeout = 1000) {

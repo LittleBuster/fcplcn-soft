@@ -6,7 +6,7 @@ import { validTankTelemetry } from '../shared/tanks.js';
 import { cloudPermitted, cloudRoute } from '../shared/cloud.js';
 import { serviceRoute } from '../src/protocol/management.js';
 import { HubRegistry } from '../src/protocol/registry.js';
-import type { EngineOptions } from '../shared/types.js';
+import type { EngineOptions } from '../src/engine-types.js';
 
 function tank(wet: (boolean | null)[], level: number | null, available = level !== null) {
   return {

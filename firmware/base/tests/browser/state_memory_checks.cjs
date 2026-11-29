@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { canonicalBoardId, eepromBoardId } = require('./board_profiles_mock.cjs');
+const { canonicalBoardId, eepromBoardId } = require('../../simulator/board_profiles_mock.cjs');
 
 /** @brief Select the physical EEPROM profile, reboot, and inspect its real UI contract. */
 async function checkStateMemory({ browser, createMock, artifacts }) {

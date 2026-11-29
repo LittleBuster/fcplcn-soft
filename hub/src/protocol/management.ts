@@ -1,7 +1,8 @@
 /** @file Bounded, private configuration RPC; no stored commands or automatic retries. */
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import type { EngineSnapshot, ManagementReply, ManagementRequest } from '../../shared/types.js';
+import type { EngineSnapshot } from '../engine-types.js';
+import type { ManagementReply, ManagementRequest } from '../../shared/types.js';
 
 const MAX_REQUEST = 40 * 1024;
 const MAX_REPLY = 64 * 1024;
@@ -34,12 +35,16 @@ export function serviceRoute(method: string, path: string): boolean {
   if (method === 'GET')
     return (
       reads.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation)$/.test(path)
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons)$/.test(
+        path,
+      )
     );
   return (
     method === 'POST' &&
     (writes.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation)$/.test(path) ||
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons)$/.test(
+        path,
+      ) ||
       /^\/controllers\/(sockets|lights)\/state$/.test(path) ||
       [
         '/controllers/thermostats/enabled',

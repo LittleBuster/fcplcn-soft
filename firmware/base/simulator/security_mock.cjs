@@ -122,9 +122,19 @@ function validateSecurity(module, ports, states = false) {
 }
 
 /** @brief Run a local alarm state machine with a controllable monotonic test clock. */
-function createSecurityMock({ hardware, configuration, commit, ports, faults, claim }) {
+function createSecurityMock({
+  hardware,
+  configuration,
+  savedLatchedZoneIds,
+  commit,
+  ports,
+  faults,
+  claim,
+}) {
   let touchHandlers = null;
   const filters = new Map();
+  const latchedZones = new Set(savedLatchedZoneIds());
+  let latchRetryAt = 0;
   let pendingEntry = false;
   let offset = 0,
     phase = 'disarmed',
@@ -144,8 +154,9 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
   let warmupUntil = now() + 300;
   const fail = (error, status = 400) => ({ status, data: { error } });
   function zoneRows(time = now()) {
+    const config = configuration();
     const observations = hardware.snapshot().inputs;
-    return configuration().items.map((item) => {
+    return config.items.map((item) => {
       const input = observations.find((row) => row.id === item.inputId);
       const available = input?.valid === true && typeof input.value === 'boolean';
       let filter = filters.get(item.id);
@@ -170,6 +181,7 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
         available: available && filter.level !== null,
         inputLevel: available ? input.value : null,
         closed: available ? !input.value : null,
+        latched: config.enabled && config.armed && !inhibited && latchedZones.has(item.id),
         active:
           available && filter.level !== null
             ? item.sensorType === 'reed'
@@ -184,9 +196,9 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
       };
     });
   }
-  function persistFlags(armed, triggered) {
+  function persistFlags(armed, triggered, zoneIds = [...latchedZones]) {
     if (faults.state) throw new Error(faults.state);
-    commit({ ...configuration(), armed, triggered });
+    commit({ ...configuration(), armed, triggered }, zoneIds);
   }
   function output() {
     const config = configuration();
@@ -232,6 +244,7 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
   function setArmed(data) {
     if (typeof data?.value !== 'boolean') return fail('Укажите value для постановки или снятия');
     const config = configuration();
+    const clearLatch = !data.value || !config.armed || inhibited;
     if (data.value) {
       const reason = blockReason();
       if (reason) return fail(reason, 409);
@@ -241,7 +254,7 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
       output();
     }
     try {
-      persistFlags(data.value, false);
+      persistFlags(data.value, false, clearLatch ? [] : [...latchedZones]);
     } catch (error) {
       lastError = data.value
         ? error.message
@@ -250,6 +263,10 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
     }
     inhibited = false;
     pendingEntry = false;
+    if (clearLatch) {
+      latchedZones.clear();
+      latchRetryAt = 0;
+    }
     lastError = '';
     alarmZone = '';
     phase = data.value ? (config.exitDelaySeconds ? 'exit_delay' : 'armed') : 'disarmed';
@@ -296,10 +313,26 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
     pollKey(time);
     const config = configuration();
     if (!config.enabled || !config.armed) {
+      latchedZones.clear();
       phase = 'disarmed';
       deadline = 0;
       output();
       return;
+    }
+    if (!inhibited && (phase !== 'exit_delay' || time >= deadline)) {
+      for (const row of rows) if (row.available && row.active) latchedZones.add(row.id);
+      if (
+        (config.triggered || phase === 'alarm') &&
+        latchedZones.size > savedLatchedZoneIds().length &&
+        time >= latchRetryAt
+      ) {
+        try {
+          persistFlags(true, true);
+        } catch (error) {
+          lastError = error.message;
+          latchRetryAt = time + 1000;
+        }
+      }
     }
     if ((config.triggered && !pendingEntry) || phase === 'alarm') {
       phase = 'alarm';
@@ -392,6 +425,9 @@ function createSecurityMock({ hardware, configuration, commit, ports, faults, cl
   function reset() {
     pendingEntry = false;
     filters.clear();
+    latchedZones.clear();
+    for (const id of savedLatchedZoneIds()) latchedZones.add(id);
+    latchRetryAt = 0;
     deadline = 0;
     alarmZone = '';
     inhibited = false;

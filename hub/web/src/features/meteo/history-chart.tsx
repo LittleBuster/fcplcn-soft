@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { MeteoHistoryPeriod, MeteoHistoryPoint } from '../../../../shared/meteo-history.js';
 
 type Metric = 'temperatureC' | 'humidityPct';
@@ -31,8 +32,27 @@ export function MeteoHistoryChart({
   metric: Metric;
   period: MeteoHistoryPeriod;
 }) {
+  const plot = useRef<SVGSVGElement>(null);
+  const [{ width, height }, setSize] = useState({ width: 530, height: 143 });
   const values = points.flatMap((point) => (point[metric] === null ? [] : [point[metric]]));
-  if (!values.length) return null;
+  const hasValues = values.length > 0;
+  useLayoutEffect(() => {
+    const svg = plot.current;
+    if (!svg) return;
+    // Measure in CSS pixels so a wider plot keeps the axis labels and markers proportional.
+    const resize = () => {
+      const { clientWidth: width, clientHeight: height } = svg;
+      if (!width || !height) return;
+      setSize((previous) =>
+        previous.width === width && previous.height === height ? previous : { width, height },
+      );
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [hasValues]);
+  if (!hasValues) return null;
 
   const { name, unit } = metrics[metric];
   const minimum = Math.min(...values);
@@ -41,17 +61,17 @@ export function MeteoHistoryChart({
   const middle = (minimum + maximum) / 2;
   const floor = middle - scale * 0.65;
   const ceiling = middle + scale * 0.65;
-  const left = 40;
-  const right = 509;
-  const top = 14;
-  const bottom = 113;
+  const left = 44;
+  const right = width - 24;
+  const top = 12;
+  const bottom = height - 26;
   const x = (index: number) => left + (index / Math.max(points.length - 1, 1)) * (right - left);
   const y = (value: number) => bottom - ((value - floor) / (ceiling - floor)) * (bottom - top);
   const verticalTicks = [ceiling, middle, floor];
   const horizontalTicks = [0, 1, 2, 3, 4].map((step) =>
     Math.round((step * (points.length - 1)) / 4),
   );
-  const radius = period === 'day' ? 2.8 : 1.05;
+  const radius = period === 'day' ? 3 : 1.25;
   const trace = points
     .map(({ [metric]: value }, index) => {
       if (value === null) return '';
@@ -69,7 +89,12 @@ export function MeteoHistoryChart({
           Минимум {formatValue(minimum)} {unit} · максимум {formatValue(maximum)} {unit}
         </span>
       </figcaption>
-      <svg viewBox="0 0 530 143" role="img" aria-label={`Почасовой график · ${name}, ${unit}`}>
+      <svg
+        ref={plot}
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={`Почасовой график · ${name}, ${unit}`}
+      >
         {verticalTicks.map((tick) => (
           <g key={tick}>
             <line x1={left} x2={right} y1={y(tick)} y2={y(tick)} />
@@ -81,7 +106,7 @@ export function MeteoHistoryChart({
         {horizontalTicks.map((index, step) => (
           <g key={step}>
             <line x1={x(index)} x2={x(index)} y1={top} y2={bottom} />
-            <text x={x(index)} y={137} text-anchor="middle">
+            <text x={x(index)} y={height - 6} text-anchor="middle">
               {tickFormats[period].format(new Date(points[index].hour))}
             </text>
           </g>

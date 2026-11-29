@@ -1,0 +1,132 @@
+.plc-mqtt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+}
+
+.plc-mqtt-dialog {
+  width: min(530px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 64px #0007;
+}
+
+.plc-mqtt-dialog::backdrop {
+  background: #070c15b8;
+}
+
+.plc-mqtt-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plc-mqtt-dialog > * + * {
+  margin-top: 16px;
+}
+
+.plc-mqtt-dialog h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: clamp(17px, 4vw, 22px);
+}
+
+.plc-mqtt-dialog h2 .icon {
+  color: var(--accent);
+}
+
+.plc-mqtt-dialog p {
+  line-height: 1.5;
+}
+
+.plc-mqtt-modes,
+.plc-mqtt-shared-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plc-mqtt-modes button {
+  flex: 1 0 auto;
+}
+
+.plc-mqtt-individual,
+.plc-mqtt-shared {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.plc-mqtt-shared > button {
+  justify-self: start;
+}
+
+.plc-mqtt-state code {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.plc-mqtt-form,
+.plc-mqtt-credentials,
+.plc-mqtt-dialog label {
+  display: grid;
+  gap: 8px;
+}
+
+.plc-mqtt-form > p {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plc-mqtt-form > button,
+.plc-mqtt-credentials > button {
+  justify-self: start;
+}
+
+.plc-mqtt-credentials {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--input);
+}
+
+.plc-mqtt-username {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.plc-mqtt-username code {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.plc-mqtt-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.plc-mqtt-accounts li,
+.plc-mqtt-accounts button {
+  max-width: 100%;
+}
+
+.plc-mqtt-accounts button {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

@@ -79,7 +79,7 @@ bool parse_irrigation_item(const cJSON* json, Item& item, bool backup)
         || !text_field(json, "id", item.id, kSocketMaxIdBytes)
         || !text_field(json, "name", item.name, kSocketMaxNameBytes)
         || !text_field(json, "relayId", item.relayId, 32)
-        || !text_field(json, "tankId", item.tankId, kIrrigationTankIdBytes, true))
+        || !text_field(json, "tankId", item.tankId, kRemoteItemIdBytes, true))
         return false;
     const auto* duration = cJSON_GetObjectItemCaseSensitive(json, "durationMinutes");
     const auto* days = cJSON_GetObjectItemCaseSensitive(json, "days");
@@ -193,7 +193,7 @@ void irrigation_step_locked()
         r.irrigationLastMinute = minute;
         if (due)
             r.irrigationLastDate = date;
-        const bool remote = remote_tank_id(rule.tankId);
+        const bool remote = remote_item_id(rule.tankId);
         std::uint64_t water_generation = 0;
         r.irrigationWater =
             remote ? remote_tank_water(rule.tankId, now, r.irrigationWaterExpiry, water_generation)
@@ -403,6 +403,61 @@ ControllerResult update_irrigation_locked(const cJSON* request, std::string& err
     return SocketResult::Ok;
 }
 
+/** @brief Apply a confirmed permission under the shared controller and settings locks. */
+ControllerResult set_irrigation_enabled_locked(
+    std::size_t i, bool enabled, std::string& error, std::int64_t deadline)
+{
+    const auto module = index(ControllerKind::Irrigation);
+    if (deadline_expired(deadline))
+        return expired(error);
+    auto& runtime = runtimes[module][i];
+    if (configurations[module].boardId != board_profile_active().id)
+        return unavailable(error, "Правило относится к другой плате");
+    if (enabled && configurations[module].items[i].enabled && !runtime.inhibited
+        && state_storage_healthy()) {
+        error.clear();
+        return SocketResult::Ok;
+    }
+    const auto& rule = configurations[module].items[i];
+    runtime.irrigationStopUs = 0;
+    bool sharedDemand = false;
+    for (std::size_t j = 0; j < configurations[module].items.size(); ++j)
+        if (j != i && configurations[module].items[j].relayId == rule.relayId
+            && valve_deadline(configurations[module].items[j], runtimes[module][j])
+                   > esp_timer_get_time())
+            sharedDemand = true;
+    if (!sharedDemand && !close_valve(rule.relayId)) {
+        runtime.inhibited = true;
+        runtime.inhibitError = "Закрытие крана не подтверждено";
+        return unavailable(error, runtime.inhibitError.c_str());
+    }
+    if (deadline_expired(deadline)) {
+        runtime.inhibited = true;
+        runtime.inhibitError = "Срок команды истёк до сохранения разрешения полива";
+        return expired(error);
+    }
+    // A repeated OFF must still confirm the physical safe state, but a
+    // confirmed, unchanged permission need not consume an EEPROM write cycle.
+    if (!enabled && !rule.enabled && !runtime.inhibited && state_storage_healthy()) {
+        error.clear();
+        return SocketResult::Ok;
+    }
+    auto next = configurations;
+    next[module].items[i].enabled = enabled;
+    if (save_states(next) != ESP_OK) {
+        runtime.inhibited = true;
+        runtime.inhibitError = "Не удалось сохранить разрешение полива";
+        error = runtime.inhibitError;
+        return SocketResult::StorageError;
+    }
+    configurations = std::move(next);
+    const auto previousDate = runtime.irrigationLastDate;
+    runtime = Runtime{};
+    runtime.irrigationLastDate = previousDate;
+    error.clear();
+    return SocketResult::Ok;
+}
+
 /** @brief Persist a row permission without energizing a valve from the command callback.
  * @param id Irrigation rule identifier.
  * @param enabled Schedule permission.
@@ -427,56 +482,9 @@ ControllerResult irrigation_enabled_command(
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Контроллер полива недоступен");
     const auto module = index(ControllerKind::Irrigation);
-    for (std::size_t i = 0; i < configurations[module].items.size(); ++i) {
-        if (configurations[module].items[i].id != id)
-            continue;
-        auto& runtime = runtimes[module][i];
-        if (configurations[module].boardId != board_profile_active().id)
-            return unavailable(error, "Правило относится к другой плате");
-        if (enabled && configurations[module].items[i].enabled && !runtime.inhibited
-            && state_storage_healthy()) {
-            error.clear();
-            return SocketResult::Ok;
-        }
-        const auto& rule = configurations[module].items[i];
-        runtime.irrigationStopUs = 0;
-        bool sharedDemand = false;
-        for (std::size_t j = 0; j < configurations[module].items.size(); ++j)
-            if (j != i && configurations[module].items[j].relayId == rule.relayId
-                && valve_deadline(configurations[module].items[j], runtimes[module][j])
-                       > esp_timer_get_time())
-                sharedDemand = true;
-        if (!sharedDemand && !close_valve(rule.relayId)) {
-            runtime.inhibited = true;
-            runtime.inhibitError = "Закрытие крана не подтверждено";
-            return unavailable(error, runtime.inhibitError.c_str());
-        }
-        if (deadline_expired(deadline)) {
-            runtime.inhibited = true;
-            runtime.inhibitError = "Срок команды истёк до сохранения разрешения полива";
-            return expired(error);
-        }
-        // A repeated OFF must still confirm the physical safe state, but a
-        // confirmed, unchanged permission need not consume an EEPROM write cycle.
-        if (!enabled && !rule.enabled && !runtime.inhibited && state_storage_healthy()) {
-            error.clear();
-            return SocketResult::Ok;
-        }
-        auto next = configurations;
-        next[module].items[i].enabled = enabled;
-        if (save_states(next) != ESP_OK) {
-            runtime.inhibited = true;
-            runtime.inhibitError = "Не удалось сохранить разрешение полива";
-            error = runtime.inhibitError;
-            return SocketResult::StorageError;
-        }
-        configurations = std::move(next);
-        const auto previousDate = runtime.irrigationLastDate;
-        runtime = Runtime{};
-        runtime.irrigationLastDate = previousDate;
-        error.clear();
-        return SocketResult::Ok;
-    }
+    for (std::size_t i = 0; i < configurations[module].items.size(); ++i)
+        if (configurations[module].items[i].id == id)
+            return set_irrigation_enabled_locked(i, enabled, error, deadline);
     error = "Неизвестное правило полива";
     return SocketResult::NotFound;
 }

@@ -4,50 +4,12 @@ import type { HubSnapshot } from '../../../../shared/types.js';
 import type { PultSettingsView } from '../../../../shared/pult.js';
 import { Icon } from '../../icons';
 import { deviceName, temperature, text } from '../../model';
-import { canConfigure } from '../../portal';
+import { canConfigure, portal } from '../../portal';
+import { MeteoHistoryButton } from '../meteo/history-button';
 import { pultAirReading, type PultEntry } from './model';
 import { PultNetworkSummary } from './network-summary';
+import { PultSecuritySummary } from './security-summary';
 import { TemperatureSettings } from './temperature-settings';
-
-/** Приоритет тревоги выше отсутствующей связи; неподтверждённые модули не выглядят снятыми. */
-function securitySummary(snapshot: HubSnapshot, connected: boolean) {
-  const modules = snapshot.devices.flatMap((device) => {
-    const module = device.controllers.security;
-    return module && module.data.enabled === true ? [{ device, module }] : [];
-  });
-  const fresh = modules.filter(
-    ({ device, module }) =>
-      connected && device.online && device.status === 'online' && module.fresh,
-  );
-  const alarms = fresh.filter(
-    ({ module }) => module.data.triggered === true || module.data.phase === 'alarm',
-  );
-  const entering = fresh.some(({ module }) => module.data.phase === 'entry_delay');
-  const exiting = fresh.some(({ module }) => module.data.phase === 'exit_delay');
-  const armed = fresh.filter(({ module }) => module.data.armed === true);
-  const disarmed = fresh.filter(({ module }) => module.data.armed === false);
-  const label = alarms.length
-    ? 'Тревога'
-    : !modules.length
-      ? 'Не настроена'
-      : fresh.length !== modules.length
-        ? 'Нет свежих данных'
-        : entering
-          ? 'Время на снятие'
-          : exiting
-            ? 'Постановка'
-            : armed.length === modules.length
-              ? 'Под охраной'
-              : disarmed.length === modules.length
-                ? 'Охрана снята'
-                : 'Разные режимы';
-  const detail = alarms.length
-    ? alarms.map(({ device }) => deviceName(device)).join(', ')
-    : !modules.length
-      ? 'Нет включённых модулей'
-      : `${fresh.length} из ${modules.length} PLC на связи`;
-  return { label, detail, alarm: alarms.length > 0 };
-}
 
 /** Показывает сводку без команд постановки и без запуска домашних сценариев. */
 export function PultSummary({
@@ -64,12 +26,12 @@ export function PultSummary({
   const [editing, setEditing] = useState(false);
   const [accepted, setAccepted] = useState<PultSettingsView | null>(null);
   const configureButton = useRef<HTMLButtonElement>(null);
-  const security = securitySummary(snapshot, connected);
   const settings =
     snapshot.pult && (!accepted || snapshot.pult.revision >= accepted.revision)
       ? snapshot.pult
       : accepted;
   const source = settings?.temperatureSource;
+  const historySource = portal ? null : source;
   const entry = source
     ? entries.find(
         (value) =>
@@ -79,8 +41,9 @@ export function PultSummary({
       )
     : undefined;
   const air = pultAirReading(entries, connected, source);
+  const sourceName = text(entry?.item.name, source?.itemName);
   const sourceLabel = source
-    ? `${entry ? deviceName(entry.device) : source.deviceName} · ${entry ? text(entry.item.name, source.itemName) : source.itemName}`
+    ? `${entry ? deviceName(entry.device) : source.deviceName} · ${sourceName}`
     : 'Выберите датчик';
   const closeSettings = () => {
     setEditing(false);
@@ -89,22 +52,9 @@ export function PultSummary({
   return (
     <>
       <div class="pult-summary">
+        <PultSecuritySummary snapshot={snapshot} connected={connected} />
         <section
-          class={`pult-summary-card pult-summary-security${security.alarm ? ' pult-summary-alarm' : ''}`}
-          data-pult-security
-          aria-label="Состояние охраны"
-        >
-          <span class="pult-summary-icon">
-            <Icon name={security.alarm ? 'alarm' : 'shield'} />
-          </span>
-          <div>
-            <span class="pult-summary-label">Охрана дома</span>
-            <strong>{security.label}</strong>
-            <small>{security.detail}</small>
-          </div>
-        </section>
-        <section
-          class="pult-summary-card pult-summary-climate"
+          class={`pult-summary-card pult-summary-climate${historySource ? ' pult-summary-with-chart' : ''}`}
           aria-label="Температура воздуха"
           data-pult-temperature
         >
@@ -142,6 +92,15 @@ export function PultSummary({
               </small>
             ) : null}
           </div>
+          {historySource && (
+            <MeteoHistoryButton
+              key={`${historySource.deviceId}/${historySource.itemId}`}
+              deviceId={historySource.deviceId}
+              sensorId={historySource.itemId}
+              name={sourceName}
+              iconOnly
+            />
+          )}
         </section>
         <PultNetworkSummary snapshot={snapshot} connected={connected} />
       </div>

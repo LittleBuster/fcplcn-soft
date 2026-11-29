@@ -1,7 +1,54 @@
 /**
  * @file meteo.js
- * @brief Meteo sensor cards, OneWire discovery and validation.
+ * @brief Meteo sensor cards for local ports and RS-485, with OneWire discovery.
  */
+const modbusPort = 'rs485';
+const isModbus = (item) => item.sensorType === 'modbus_rtu';
+const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+const validScale = (value) => Number.isFinite(value) && value > 0 && value <= 1000;
+
+export function meteoSettings(items) {
+  return items.map(({ id, name, portId, sensorType, address, modbus }) => ({
+    id,
+    name,
+    portId,
+    sensorType,
+    address,
+    ...(sensorType === 'modbus_rtu' && {
+      modbus: {
+        address: modbus.address,
+        channel: modbus.channel,
+        function: modbus.function,
+        temperatureRegister: modbus.temperatureRegister,
+        temperatureScale: modbus.temperatureScale,
+        humidityRegister: modbus.humidityRegister,
+        humidityScale: modbus.humidityScale,
+      },
+    }),
+  }));
+}
+
+function validModbus(mapping) {
+  return (
+    mapping &&
+    integerIn(mapping.address, 1, 247) &&
+    integerIn(mapping.channel, 1, 247) &&
+    [3, 4].includes(mapping.function) &&
+    integerIn(mapping.temperatureRegister, 0, 65535) &&
+    validScale(mapping.temperatureScale) &&
+    (mapping.humidityRegister === null || integerIn(mapping.humidityRegister, 0, 65535)) &&
+    validScale(mapping.humidityScale)
+  );
+}
+
+export function validMeteoItem(item) {
+  return isModbus(item)
+    ? item.portId === modbusPort && item.address === '' && validModbus(item.modbus)
+    : typeof item.portId === 'string' &&
+        ['dht22', 'onewire'].includes(item.sensorType) &&
+        typeof item.address === 'string';
+}
+
 export function createMeteoUI(context) {
   const { controllers, state } = context;
   const controllersActive = (...args) => context.controllersActive(...args);
@@ -37,7 +84,7 @@ export function createMeteoUI(context) {
     );
   }
 
-  function newMeteoBinding(model, claims) {
+  function newCpuBinding(model, claims) {
     const ports = model.snapshot?.ports.sensors || [];
     const free = ports.find((portId) => !claims.some((claim) => claim.portId === portId));
     if (free) return { portId: free, sensorType: 'dht22', address: '' };
@@ -48,18 +95,88 @@ export function createMeteoUI(context) {
     return shared ? { portId: shared, sensorType: 'onewire', address: '' } : null;
   }
 
-  function meteoOptions(select, entries, selected, placeholder) {
-    const signature = JSON.stringify([entries, selected, placeholder]);
-    if (select.dataset.options !== signature) {
-      select.replaceChildren(new Option(placeholder, ''));
-      for (const entry of entries) {
-        const option = new Option(entry.label, entry.id);
-        option.disabled = entry.disabled;
-        select.add(option);
+  function newModbusBinding(model, id) {
+    const draft = model.draft.find((item) => item.id === id);
+    const address = draft?.modbus?.address || 1;
+    const channels = new Set(
+      model.draft
+        .filter((item) => item.id !== id && isModbus(item) && item.modbus.address === address)
+        .map((item) => item.modbus.channel),
+    );
+    let channel = 1;
+    while (channels.has(channel)) ++channel;
+    return {
+      portId: modbusPort,
+      sensorType: 'modbus_rtu',
+      address: '',
+      modbus: {
+        address,
+        channel,
+        function: 4,
+        temperatureRegister: null,
+        temperatureScale: 0.1,
+        humidityRegister: null,
+        humidityScale: 0.1,
+      },
+    };
+  }
+
+  function newMeteoBinding(model, claims) {
+    return (
+      newCpuBinding(model, claims) ||
+      (model.snapshot?.ports.rs485 === true ? newModbusBinding(model) : null)
+    );
+  }
+
+  function createModbusFields(model, item) {
+    const config = hardwareElement('div', 'meteo-modbus-fields');
+    config.dataset.meteoModbus = '';
+    const mapping = hardwareElement('details', 'meteo-modbus-mapping');
+    mapping.dataset.meteoModbusMapping = '';
+    mapping.append(
+      hardwareElement('summary', '', 'Регистры Modbus'),
+      hardwareElement(
+        'p',
+        'hint',
+        'Укажите смещения регистров с нуля по инструкции модуля. Температура читается как знаковое 16-битное число, влажность — как беззнаковое. Значение умножается на коэффициент.',
+      ),
+    );
+    for (const [field, label, min, max, step, required] of [
+      ['address', 'Адрес модуля Modbus', 1, 247, '1', true],
+      ['channel', 'Логический канал', 1, 247, '1', true],
+      ['function', 'Функция чтения', 0, 0, null, true],
+      ['temperatureRegister', 'Регистр температуры', 0, 65535, '1', true],
+      ['temperatureScale', 'Коэффициент температуры', 0, 1000, 'any', true],
+      ['humidityRegister', 'Регистр влажности (необязательно)', 0, 65535, '1', false],
+      ['humidityScale', 'Коэффициент влажности', 0, 1000, 'any', true],
+    ]) {
+      const input = document.createElement(step === null ? 'select' : 'input');
+      input.id = `meteo-${item.id}-modbus-${field}`;
+      input.dataset.meteoModbusField = field;
+      input.required = required;
+      if (step === null) {
+        input.add(new Option('04 · Входные регистры', '4'));
+        input.add(new Option('03 · Регистры хранения', '3'));
+      } else {
+        input.type = 'number';
+        input.inputMode = step === 'any' ? 'decimal' : 'numeric';
+        input.min = min;
+        input.max = max;
+        input.step = step;
       }
-      select.dataset.options = signature;
+      const caption = hardwareElement('label', '', label);
+      caption.htmlFor = input.id;
+      input.addEventListener(step === null ? 'change' : 'input', () => {
+        const draft = model.draft.find((entry) => entry.id === item.id);
+        if (!draft?.modbus) return;
+        draft.modbus[field] = input.value === '' ? null : Number(input.value);
+        dirty(model.dirtyKey);
+        renderControllers();
+      });
+      (['address', 'channel'].includes(field) ? config : mapping).append(caption, input);
     }
-    if (select.value !== selected) select.value = selected;
+    config.append(mapping);
+    return config;
   }
 
   function createMeteoCard(model, item) {
@@ -80,9 +197,12 @@ export function createMeteoUI(context) {
     });
     heading.append(hardwareElement('span', 'socket-number'), remove);
     card.append(visual, heading);
+    const cpu = hardwareElement('div');
+    cpu.dataset.meteoCpu = '';
     const addressField = hardwareElement('div', 'meteo-address-field');
     addressField.dataset.meteoAddressField = '';
     for (const [field, label, tag] of [
+      ['source', 'Подключение', 'select'],
       ['name', 'Название', 'input'],
       ['sensorType', 'Тип датчика', 'select'],
       ['portId', 'Порт датчика', 'select'],
@@ -96,6 +216,10 @@ export function createMeteoUI(context) {
         input.required = true;
         input.autocomplete = 'off';
       }
+      if (field === 'source') {
+        input.add(new Option('CPU · Порт датчика', 'cpu'));
+        input.add(new Option('RS-485 · Modbus RTU', 'rs485'));
+      }
       if (field === 'sensorType') {
         input.add(new Option('DHT22', 'dht22'));
         input.add(new Option('OneWire · DS18B20', 'onewire'));
@@ -105,6 +229,24 @@ export function createMeteoUI(context) {
       input.addEventListener(field === 'name' ? 'input' : 'change', () => {
         const draft = model.draft.find((entry) => entry.id === item.id);
         if (!draft) return;
+        if (field === 'source') {
+          if (input.value === 'rs485') Object.assign(draft, newModbusBinding(model, draft.id));
+          else {
+            delete draft.modbus;
+            Object.assign(
+              draft,
+              newCpuBinding(model, context.controllerClaims()) || {
+                portId: '',
+                sensorType: 'dht22',
+                address: '',
+              },
+            );
+          }
+          dirty(model.dirtyKey);
+          renderControllers();
+          if (draft.sensorType === 'onewire') requestMeteoScan(draft.portId, draft.id);
+          return;
+        }
         const changed = draft[field] !== input.value;
         draft[field] = input.value;
         if (changed && ['sensorType', 'portId'].includes(field)) draft.address = '';
@@ -113,7 +255,10 @@ export function createMeteoUI(context) {
         if (changed && ['sensorType', 'portId'].includes(field) && draft.sensorType === 'onewire')
           requestMeteoScan(draft.portId, draft.id);
       });
-      (field === 'address' ? addressField : card).append(caption, input);
+      (field === 'address' ? addressField : ['source', 'name'].includes(field) ? card : cpu).append(
+        caption,
+        input,
+      );
     }
     const scan = hardwareElement('button', 'text-button meteo-scan', 'Найти датчики');
     scan.type = 'button';
@@ -126,7 +271,8 @@ export function createMeteoUI(context) {
     scanStatus.dataset.meteoScanStatus = '';
     scanStatus.setAttribute('role', 'status');
     addressField.append(scan, scanStatus);
-    card.append(addressField);
+    cpu.append(addressField);
+    card.append(cpu, createModbusFields(model, item));
     const readings = hardwareElement('div', 'meteo-readings');
     for (const [key, label] of [
       ['temperature', 'Температура'],
@@ -149,9 +295,7 @@ export function createMeteoUI(context) {
     return card;
   }
 
-  function renderMeteoCard(card, model, item, claims) {
-    const action = state.controllersAction;
-    const busy = state.controllersBusy && ['save', 'reload'].includes(action?.kind);
+  function renderCpuFields(card, model, item, claims, busy) {
     card.querySelector('[data-meteo-field="sensorType"]').value = item.sensorType;
     const ports = model.snapshot?.ports.sensors || [];
     const entries = ports.map((portId) => {
@@ -168,7 +312,7 @@ export function createMeteoUI(context) {
     });
     if (item.portId && !ports.includes(item.portId))
       entries.push({ id: item.portId, label: `${item.portId} · недоступен`, disabled: true });
-    meteoOptions(
+    context.groupedOptions(
       card.querySelector('[data-meteo-field="portId"]'),
       entries,
       item.portId,
@@ -204,7 +348,7 @@ export function createMeteoUI(context) {
           disabled: owners.length > 0,
         };
       });
-    meteoOptions(
+    context.groupedOptions(
       card.querySelector('[data-meteo-field="address"]'),
       serials,
       item.address,
@@ -234,10 +378,36 @@ export function createMeteoUI(context) {
               : 'Датчики не найдены. Проверьте подключение и повторите поиск.'
             : 'Найдите подключённые датчики, затем выберите конкретный DS18B20.';
     scanStatus.classList.toggle('error-text', Boolean(scan?.error));
-    for (const input of card.querySelectorAll('input, select')) input.disabled = busy;
+  }
+
+  function renderModbusFields(card, item) {
+    for (const input of card.querySelectorAll('[data-meteo-modbus-field]')) {
+      const value = item.modbus[input.dataset.meteoModbusField];
+      // Keep in-progress decimal text intact when it already represents the draft value.
+      if ((input.value === '' ? null : Number(input.value)) !== value) input.value = value ?? '';
+    }
+  }
+
+  function renderMeteoCard(card, model, item, claims) {
+    const action = state.controllersAction;
+    const busy = state.controllersBusy && ['save', 'reload'].includes(action?.kind);
+    const rs485 = isModbus(item);
+    const source = card.querySelector('[data-meteo-field="source"]');
+    source.value = rs485 ? 'rs485' : 'cpu';
+    source.options[1].disabled = model.snapshot?.ports.rs485 !== true;
+    card.querySelector('[data-meteo-cpu]').hidden = rs485;
+    card.querySelector('[data-meteo-modbus]').hidden = !rs485;
+    for (const input of card.querySelectorAll('input, select')) {
+      input.disabled =
+        busy || Boolean(input.closest(rs485 ? '[data-meteo-cpu]' : '[data-meteo-modbus]'));
+    }
+    if (rs485) renderModbusFields(card, item);
+    else renderCpuFields(card, model, item, claims, busy);
     const saved = model.snapshot?.items.find((entry) => entry.id === item.id);
     const bound =
-      saved && ['portId', 'sensorType', 'address'].every((field) => saved[field] === item[field]);
+      saved &&
+      ['portId', 'sensorType', 'address'].every((field) => saved[field] === item[field]) &&
+      (!rs485 || Object.keys(item.modbus).every((key) => saved.modbus?.[key] === item.modbus[key]));
     const age = bound && Number.isFinite(saved.ageMs) && saved.ageMs >= 0 ? saved.ageMs : null;
     const valid =
       model.fresh &&
@@ -261,7 +431,8 @@ export function createMeteoUI(context) {
     card
       .querySelector('[data-meteo-humidity]')
       .classList.toggle('has-value', Boolean(valid && Number.isFinite(saved.humidityPct)));
-    card.querySelector('.meteo-humidity').hidden = item.sensorType !== 'dht22';
+    const hasHumidity = rs485 ? item.modbus.humidityRegister !== null : item.sensorType === 'dht22';
+    card.querySelector('.meteo-humidity').hidden = !hasHumidity;
     const badge = card.querySelector('[data-meteo-status]');
     badge.textContent = !bound
       ? 'Привязка не сохранена'
@@ -286,17 +457,18 @@ export function createMeteoUI(context) {
               ? 'error'
               : 'unknown';
     renderControllerVisual(card.querySelector('[data-meteo-visual]'), {
-      icon: item.sensorType === 'onewire' ? 'onewire' : 'dht22',
+      icon: hasHumidity ? 'dht22' : 'onewire',
       tone: 'sensor',
       state: visualState,
       pending: false,
-      caption: item.sensorType === 'onewire' ? 'DS18B20' : 'DHT22',
+      caption: rs485 ? 'RS-485 · Modbus RTU' : item.sensorType === 'onewire' ? 'DS18B20' : 'DHT22',
       detail: '',
       number: `#${model.draft.findIndex((entry) => entry.id === item.id) + 1}`,
       label: `${item.name || 'Датчик'}: ${temperature}`,
     });
-    card.querySelector('.socket-binding-state').textContent =
-      item.sensorType === 'onewire'
+    card.querySelector('.socket-binding-state').textContent = rs485
+      ? `Modbus · адрес ${item.modbus.address ?? '—'} · канал ${item.modbus.channel ?? '—'}`
+      : item.sensorType === 'onewire'
         ? `DS18B20 · ${item.address || 'серийный номер не выбран'}`
         : 'DHT22 · температура и влажность';
     const error = card.querySelector('.field-error');
@@ -380,7 +552,21 @@ export function createMeteoUI(context) {
   }
 
   function validateMeteoSettings(model, items, claims) {
-    for (const item of items) {
+    const channels = new Set();
+    for (const item of items.filter(isModbus)) {
+      if (model.snapshot.ports.rs485 !== true) throw new Error('RS-485 недоступен на этой плате.');
+      if (!validMeteoItem(item))
+        throw new Error(
+          `«${item.name}»: проверьте адрес, канал и регистры Modbus. Коэффициенты от 0 до 1000, без нуля.`,
+        );
+      const { address, channel } = item.modbus;
+      const key = `${address}/${channel}`;
+      if (channels.has(key))
+        throw new Error(`Modbus: канал ${channel} по адресу ${address} уже добавлен.`);
+      channels.add(key);
+    }
+    const cpu = items.filter((item) => !isModbus(item));
+    for (const item of cpu) {
       if (!model.snapshot.ports.sensors.includes(item.portId))
         throw new Error('Выберите доступный порт для каждого датчика.');
       if (!['dht22', 'onewire'].includes(item.sensorType))
@@ -398,7 +584,7 @@ export function createMeteoUI(context) {
         address: item.address,
       });
     }
-    for (const item of items) {
+    for (const item of cpu) {
       const blockers = meteoPortBlockers(item.portId, item, model, claims);
       if (blockers.length)
         throw new Error(`Порт ${item.portId} занят: ${blockers.map(ownerLabel).join('; ')}.`);
@@ -418,7 +604,6 @@ export function createMeteoUI(context) {
     meteoPortBlockers,
     meteoAddressOwners,
     newMeteoBinding,
-    meteoOptions,
     createMeteoCard,
     renderMeteoCard,
     requestMeteoScan,

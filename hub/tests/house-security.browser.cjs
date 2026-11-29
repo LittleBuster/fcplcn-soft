@@ -92,7 +92,7 @@ async function checkHouseSecurity({
   label = 'hub',
   expect,
 }) {
-  const { demoKeys } = require('../../firmware/base/tests/browser/security_mock.cjs');
+  const { demoKeys } = require('../../firmware/base/simulator/security_mock.cjs');
   const ids = ['fcplcn-demo-living', 'fcplcn-demo-utility', 'fcplcn-demo-garage'];
   const overview = () => request('/overview').then((reply) => reply.json());
   const data = (snapshot, id, kind) =>

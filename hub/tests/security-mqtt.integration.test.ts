@@ -1,4 +1,4 @@
-/** @file Exercise per-PLC MQTT5 ACLs and the hub channels for iButton and irrigation. */
+/** @file Exercise per-PLC MQTT5 ACLs and the hub channels for security and remote sensors. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import net from 'node:net';
 import mqtt, { type IPublishPacket, type MqttClient } from 'mqtt';
 import { createEngine } from '../src/engine.js';
+import { REMOTE_TEMPERATURE_TOPIC } from '../shared/remote-temperature.js';
 import type {
   SecurityLeasePacket,
   SecurityTouchEvent,
@@ -35,7 +36,7 @@ const end = (client: MqttClient | undefined) =>
     : Promise.resolve();
 
 test(
-  'real broker scopes iButton and irrigation, rejects retained reports and retires reconnect authority',
+  'real broker scopes iButton and remote sensors, rejects retained reports and retires reconnect authority',
   { timeout: 25000 },
   async (t) => {
     const find = (name: string, paths: string[]) =>
@@ -93,10 +94,12 @@ test(
       outsider: MqttClient | undefined;
     const began = Date.now(),
       up = () => 100000 + Date.now() - began;
+    const temperatureTopic = REMOTE_TEMPERATURE_TOPIC;
     const leases: { body: SecurityLeasePacket; packet: IPublishPacket }[] = [],
       commands: Record<string, unknown>[] = [],
       events: SecurityTouchEvent[] = [],
-      tankReplies: { body: Record<string, unknown>; packet: IPublishPacket }[] = [];
+      tankReplies: { body: Record<string, unknown>; packet: IPublishPacket }[] = [],
+      temperatureReplies: { body: Record<string, unknown>; packet: IPublishPacket }[] = [];
     let heartbeatSequence = 0,
       commandSequence = 0;
     const engine = createEngine({
@@ -151,6 +154,8 @@ test(
       plc.on('message', (topic, bytes, packet) => {
         const data = JSON.parse(bytes.toString());
         if (topic.endsWith('/irrigation-water/reply')) tankReplies.push({ body: data, packet });
+        if (topic.endsWith('/' + temperatureTopic + '/reply'))
+          temperatureReplies.push({ body: data, packet });
         if (topic.endsWith('/hub')) leases.push({ body: data as SecurityLeasePacket, packet });
         if (topic.endsWith('/set')) {
           commands.push(data);
@@ -173,6 +178,7 @@ test(
           `fcplcn/${id}/controllers/security/hub`,
           `fcplcn/${id}/controllers/security/set`,
           `fcplcn/${id}/irrigation-water/reply`,
+          `fcplcn/${id}/${temperatureTopic}/reply`,
         ],
         { qos: 0, rap: true, rh: 2 },
       );
@@ -310,11 +316,48 @@ test(
       assert.equal(await requestTank(2), true);
       await report(false, false);
       assert.equal(await requestTank(3), false);
+
+      for (const topic of [
+        `fcplcn/${id}/${temperatureTopic}/source`,
+        `fcplcn/${id}/${temperatureTopic}/request`,
+        `fcplcn/${other}/${temperatureTopic}/reply`,
+      ])
+        await assert.rejects(outsider.publishAsync(topic, '{}', { qos: 1 }), /authorized/i);
+      const reportTemperature = (retain: boolean) =>
+        outsider!.publishAsync(
+          `fcplcn/${other}/${temperatureTopic}/source`,
+          JSON.stringify({
+            bootId: sourceBoot,
+            uptimeMs: up(),
+            items: [{ id: 'air', name: 'Воздух', temperatureC: 18.3, validForMs: 14_000 }],
+          }),
+          { qos: 1, retain },
+        );
+      const requestTemperature = async (sequence: number) => {
+        if (sequence > 1) await delay(525);
+        await plc!.publishAsync(
+          `fcplcn/${id}/${temperatureTopic}/request`,
+          JSON.stringify({ bootId, sequence, sources: [other + '/air'] }),
+          { qos: 1 },
+        );
+        const reply = () =>
+          temperatureReplies.find(({ body }) => body.sequence === sequence && body.source === other);
+        await until(() => Boolean(reply()));
+        assert.equal(reply()!.packet.retain, false);
+        assert.equal(reply()!.packet.qos, 0);
+        assert.ok(Number(reply()!.body.validForMs) <= 3000);
+        return reply()!.body.temperatureC;
+      };
+      await reportTemperature(true);
+      assert.equal(await requestTemperature(1), null, 'A retained temperature cannot drive a relay');
+      await reportTemperature(false);
+      assert.equal(await requestTemperature(2), 18.3);
       await outsider.publishAsync(`fcplcn/${other}/availability`, 'offline', { qos: 1 });
       await until(
         () => engine.snapshot().devices.find((device) => device.id === other)?.online === false,
       );
       assert.equal(await requestTank(4), null);
+      assert.equal(await requestTemperature(3), null);
       const fence = await engine.sendSecurityLease!(id, {
         hubEpoch: 'integration-hub-epoch',
         modeRevision: 0,

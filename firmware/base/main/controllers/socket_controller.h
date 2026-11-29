@@ -102,11 +102,32 @@ enum class ControllerKind : std::size_t {
     Security =
         4,  ///< Autonomous intrusion alarm with iButton access and durable armed/alarm flags.
     Tanks = 5,  ///< Local water-level monitoring and independent drain/fill automation.
-    Irrigation = 6  ///< Weekly watering rules and local tank interlock.
+    Irrigation = 6,  ///< Weekly watering rules and local tank interlock.
+    Buttons = 7  ///< Standalone digital inputs assigned to controller items.
 };
 
 /** @brief Generic name for the legacy-compatible operation result type. */
 using ControllerResult = SocketResult;
+
+/** @brief Reset ephemeral button delivery state on a broker connection change. */
+void controller_buttons_mqtt_connection(bool connected);
+
+/** @brief Take one live remote press. Caller owns the JSON; null means no queued press. */
+cJSON* controller_buttons_take_press(std::string_view bootId);
+
+/** @brief Accept a bounded, non-retained hub catalogue for the current PLC boot. */
+bool controller_buttons_receive_catalogue(std::string_view payload,
+                                          bool retained,
+                                          std::string_view bootId,
+                                          std::uint32_t expectedSequence);
+
+/** @brief Apply a remote button action only if the durable target state still matches. */
+ControllerResult controller_button_set_target_until(ControllerKind kind,
+                                                     std::string_view itemId,
+                                                     bool expected,
+                                                     bool value,
+                                                     std::int64_t expiresAtUptimeMs,
+                                                     std::string& error);
 
 /**
  * @brief Explicitly arm or disarm the local security controller.
@@ -164,7 +185,7 @@ esp_err_t controllers_init();
  * @param kind Module to inspect.
  * @return Owned JSON snapshot, or nullptr for an invalid kind/allocation failure.
  */
-cJSON* controller_status_json(ControllerKind kind, bool includeRemoteTanks = true);
+cJSON* controller_status_json(ControllerKind kind, bool includeRemoteSources = true);
 
 /**
  * @brief Capture all module snapshots and the resource-owner catalog atomically.
@@ -292,8 +313,8 @@ cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error);
  * @param[out] error Failure diagnostic.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  */
 bool controllers_backup_record(const cJSON* json,
@@ -312,8 +333,8 @@ bool controllers_backup_record(const cJSON* json,
  * @param[out] error Failure diagnostic.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  */
 bool controllers_backup_record(const cJSON* json,
@@ -337,8 +358,8 @@ bool controllers_backup_record(const cJSON* json,
  * @param irrigationRevision Target irrigation configuration revision.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  */
 bool controllers_backup_record(const cJSON* json,
@@ -350,7 +371,8 @@ bool controllers_backup_record(const cJSON* json,
                                std::string& error,
                                std::uint32_t securityRevision = 1,
                                std::uint32_t tankRevision = 1,
-                               std::uint32_t irrigationRevision = 1);
+                               std::uint32_t irrigationRevision = 1,
+                               std::uint32_t buttonsRevision = 1);
 
 /**
  * @brief Validate and encode controller backup JSON without live state or storage changes.
@@ -361,8 +383,8 @@ bool controllers_backup_record(const cJSON* json,
  * @param[out] error Failure diagnostic.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  */
 ControllerResult controllers_backup_prepare(const cJSON* json,
@@ -381,8 +403,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param[out] error Failure diagnostic.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  */
 ControllerResult controllers_backup_prepare(const cJSON* json,
@@ -406,8 +428,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param irrigationRevision Target irrigation configuration revision.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
- * fault-OFF configurations. New assignments still require a known source in
- * controller_update(). Missing modules in compatibility overloads are disabled
+ * fault-OFF configurations. New local assignments require a known source; qualified remote
+ * references can be saved while offline. Missing modules in compatibility overloads are disabled
  * and empty with initial revision 1; unknown fields/modules are rejected.
  */
 ControllerResult controllers_backup_prepare(const cJSON* json,
@@ -419,7 +441,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                             std::string& error,
                                             std::uint32_t securityRevision = 1,
                                             std::uint32_t tankRevision = 1,
-                                            std::uint32_t irrigationRevision = 1);
+                                            std::uint32_t irrigationRevision = 1,
+                                            std::uint32_t buttonsRevision = 1);
 
 /**
  * @brief Decode module revisions without taking module locks, doing I/O or changing storage.
@@ -473,7 +496,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
                                   std::string& error,
                                   std::uint32_t* securityRevision = nullptr,
                                   std::uint32_t* tankRevision = nullptr,
-                                  std::uint32_t* irrigationRevision = nullptr);
+                                  std::uint32_t* irrigationRevision = nullptr,
+                                  std::uint32_t* buttonsRevision = nullptr);
 
 /** @brief Compatibility initialization of the whole engine. @return controllers_init() result. */
 esp_err_t socket_controller_init();

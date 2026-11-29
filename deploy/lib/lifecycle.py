@@ -9,6 +9,7 @@ import shlex
 import sys
 
 from .backups import make_backup, restore_backup
+from .cloud_endpoint import choose_endpoint, https_origin, normalize_endpoint
 from .common import DeploymentError, atomic_json, docker_prefix, host_platform, point_release, read_json
 from .docker import HUB_DATABASE_VOLUME, Stack, installed_stack
 from .sources import prepare_source
@@ -31,24 +32,25 @@ def initial_metadata(args, architecture):
         raise DeploymentError("Имя Docker проекта: 1–40 строчных латинских букв, цифр, '_' или '-'.")
     domain = args.domain
     if args.role == "cloud" and not domain and sys.stdin.isatty() and not args.yes:
-        domain = input("Домен облака (например cloud.example.com): ").strip()
+        domain = choose_endpoint()
     if args.role == "cloud" and not domain:
-        raise DeploymentError("Для облака укажите --domain cloud.example.com.")
-    if domain and (len(domain) > 253 or not re.fullmatch(
-            r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", domain)):
-        raise DeploymentError("Укажите DNS имя без протокола, порта и пути.")
+        raise DeploymentError("Для облака укажите --domain NAME или --ip ADDRESS.")
     return {"version": 1, "role": args.role, "project": project, "platform": architecture,
-            "domain": (domain or "").lower(), "ports": selected_ports(args)}
+            "domain": normalize_endpoint(domain) if domain else "", "ports": selected_ports(args)}
 
 
 def selected_ports(args, previous=None):
     ports = dict(previous or {})
-    for name, default in (("http", 3000 if args.role == "hub" else 80),
-                          ("https", 443), ("mqtt", 1883 if args.role == "hub" else 8883)):
+    # Old hub installations without a recorded HTTP port were published on 3000.
+    http_default = 3000 if args.role == "hub" and previous is not None else 80
+    mqtt_default = 1883 if args.role == "hub" else 8883
+    for name, default in (("http", http_default), ("https", 443), ("mqtt", mqtt_default)):
         value = getattr(args, name + "_port", None)
         ports[name] = value if value is not None else ports.get(name, default)
         if not 1 <= ports[name] <= 65535:
             raise DeploymentError("Порт должен находиться в диапазоне 1–65535.")
+    if args.role == "cloud" and len({ports["http"], ports["https"], ports["mqtt"]}) != 3:
+        raise DeploymentError("Для HTTP, HTTPS и MQTT облака укажите разные TCP-порты.")
     return ports
 
 
@@ -57,8 +59,8 @@ def validate_identity(args, metadata):
         raise DeploymentError("Каталог принадлежит другому типу установки FCPLCn.")
     if args.project and args.project != metadata["project"]:
         raise DeploymentError("Имя проекта существующей установки менять нельзя.")
-    if args.domain and args.domain.lower() != metadata.get("domain", ""):
-        raise DeploymentError("Домен существующего облака менять этой командой нельзя.")
+    if args.domain and normalize_endpoint(args.domain) != metadata.get("domain", ""):
+        raise DeploymentError("Адрес существующего облака менять этой командой нельзя.")
     if metadata["platform"] != host_platform():
         raise DeploymentError("Архитектура установки отличается от текущей машины.")
 
@@ -117,7 +119,7 @@ def deploy(args, runner, state, checkout):
         old.start()
         return
     metadata = copy.deepcopy(existing_metadata or initial_metadata(args, host_platform()))
-    metadata["ports"] = selected_ports(args, metadata.get("ports"))
+    metadata["ports"] = selected_ports(args, metadata.get("ports", {}))
     if not existing_metadata:
         prefix = docker_prefix()
         suffixes = (["hub-data", "broker-data", HUB_DATABASE_VOLUME] if args.role == "hub" else
@@ -137,6 +139,8 @@ def deploy(args, runner, state, checkout):
         candidate.prepare_hub_database()
     # All downloads/builds finish before interrupting a running installation.
     candidate.prepare_image(image=args.image, source_build=args.source_build)
+    if not old and args.role == "cloud":
+        candidate.prepare_acme_http_port()
     if old:
         old_ids, new_ids = prepare_service_update(old, candidate)
         if (record["content"] == old.record["content"]
@@ -156,7 +160,10 @@ def deploy(args, runner, state, checkout):
     else:
         candidate.initialize()
     try:
-        candidate.start()
+        if not old and args.role == "cloud":
+            candidate.start(verify_https=True)
+        else:
+            candidate.start()
     except BaseException:
         try:
             candidate.stop()
@@ -176,8 +183,11 @@ def deploy(args, runner, state, checkout):
     publish(candidate, old)
     print(f"FCPLCn {args.role} запущен. Версия: {record['revision']}.")
     ports = metadata["ports"]
-    address = (f"http://<IP этого компьютера>:{ports['http']}" if args.role == "hub" else
-               f"https://{metadata['domain']}" + (f":{ports['https']}" if ports['https'] != 443 else ""))
+    if args.role == "hub":
+        port_suffix = f":{ports['http']}" if ports["http"] != 80 else ""
+        address = f"http://<IP этого компьютера>{port_suffix}"
+    else:
+        address = https_origin(metadata["domain"], ports["https"])
     print("Веб-интерфейс: " + address)
     if not old:
         print("Первый вход: admin, пароль пустой. Изменить учётную запись можно в веб-интерфейсе.")

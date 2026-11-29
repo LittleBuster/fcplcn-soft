@@ -4,16 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type {
-  HubEngine,
-  EngineSnapshot,
-  DeviceView,
-  CommandView,
-  WritableControllerKind,
-  SecurityCommandFence,
-  SecurityLeaseInput,
-  SecurityTouchEvent,
-} from '../shared/types.js';
+import type { HubEngine, EngineSnapshot } from '../src/engine-types.js';
+import type { DeviceView, CommandView, WritableControllerKind, SecurityCommandFence, SecurityLeaseInput, SecurityTouchEvent } from '../shared/types.js';
 import { Scenes } from '../server/scenes.js';
 import { HouseSecurity } from '../server/house-security.js';
 import { HubControl } from '../server/control.js';
@@ -342,6 +334,43 @@ test('durable inventory survives hub restart; recovery never repeats extra actio
   assert.equal(engine.calls.length, 1);
   assert.equal(engine.calls[0].controller, 'security');
   assert.equal(scenes.snapshot().runs.length, 1);
+});
+
+test('a re-enrolled PLC skips old house modes until a fresh manual mode targets it', async (t) => {
+  const f = fixture(t);
+  f.control.runScene('away');
+  await settled(f.scenes);
+  f.engine.state.devices.shift();
+  f.house.forgetDevice('fcplcn-a');
+  assert.deepEqual(f.house.snapshot().devices.map((row) => row.deviceId), ['fcplcn-b']);
+  f.control.close();
+  await f.scenes.stop();
+
+  const engine = new Engine();
+  engine.state.devices = [device('fcplcn-a', false), device('fcplcn-b', false)];
+  const scenes = new Scenes(engine, { directory: f.directory });
+  const house = new HouseSecurity(engine, scenes, { directory: f.directory, pulseMs: 100000 });
+  t.after(async () => {
+    house.stop();
+    await scenes.stop();
+  });
+  house.start();
+  await pending(() => !house.busy);
+  assert.deepEqual(engine.calls.map((call) => [call.deviceId, call.value]), [['fcplcn-b', true]]);
+  assert.equal(house.snapshot().devices.find((row) => row.deviceId === 'fcplcn-a')?.status, 'unknown');
+
+  scenes.run('home', 'schedule');
+  await settled(scenes);
+  assert.deepEqual(scenes.snapshot().runs[0].results.map((result) => result.deviceId), ['fcplcn-b']);
+  assert.deepEqual(engine.calls.map((call) => [call.deviceId, call.value]), [
+    ['fcplcn-b', true],
+    ['fcplcn-b', false],
+  ]);
+
+  scenes.run('away');
+  await settled(scenes);
+  assert.deepEqual(engine.calls.filter((call) => call.deviceId === 'fcplcn-a').map((call) => call.value), [true]);
+  assert.equal(house.snapshot().devices.find((row) => row.deviceId === 'fcplcn-a')?.status, 'confirmed');
 });
 
 test('unknown outcomes wait for a new fresh observation and confirm readback without blind resend', async (t) => {

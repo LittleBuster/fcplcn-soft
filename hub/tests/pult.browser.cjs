@@ -9,7 +9,8 @@ const { chromium, expect } = require('@playwright/test');
 
 /** View the same rolling connection history without leaving the current Pult filter. */
 async function checkConnectionHistory(page) {
-  const trigger = page.getByRole('button', { name: 'Графики связи', exact: true });
+  const summary = page.getByRole('region', { name: 'Связь с устройствами', exact: true });
+  const trigger = summary.getByRole('button', { name: 'Графики связи', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Графики связи', exact: true });
   const controller = dialog.getByLabel('Контроллер', { exact: true });
   const fleet = dialog.locator('.fleet-connection-history');
@@ -21,6 +22,19 @@ async function checkConnectionHistory(page) {
   const viewport = page.viewportSize();
 
   await expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+  await expect(trigger).toHaveAttribute('title', 'Графики связи');
+  await expect(trigger).toHaveText('');
+  await expect(trigger.locator('svg[data-icon="activity"]')).toBeVisible();
+  const card = await summary.boundingBox();
+  const icon = await trigger.boundingBox();
+  assert.ok(card && icon && icon.width >= 48 && icon.height >= 48, 'Chart icon has a touch target');
+  assert.ok(
+    icon.y >= card.y &&
+      icon.y - card.y < 12 &&
+      icon.x + icon.width <= card.x + card.width &&
+      card.x + card.width - icon.x - icon.width < 12,
+    'Chart icon is placed in the upper right corner of the device summary card',
+  );
   await trigger.tap();
   await expect(dialog).toBeVisible();
   await expect(controller.locator('option:checked')).toHaveText('Все контроллеры');
@@ -55,6 +69,75 @@ async function checkConnectionHistory(page) {
 
   assert.equal(page.url(), route);
   await expect(page.locator('[data-pult-filter="lights"]')).toHaveAttribute('aria-pressed', 'true');
+}
+
+/** Group zones from multiple PLCs and return to the current Pult equipment filter. */
+async function checkSecuritySensors(page, base) {
+  const endpoint = `${base}/api/v1/overview`;
+  const trigger = page.locator('[data-pult-security]');
+  const dialog = page.getByRole('dialog', { name: 'Датчики охраны', exact: true });
+  const filters = dialog.locator('[aria-label="Контроллеры охраны"]');
+  const garageGroup = dialog.locator('[data-security-device="fcplcn-demo-garage"]');
+  const livingGroup = dialog.locator('[data-security-device="fcplcn-demo-living"]');
+  const windowStatus = livingGroup.locator('[data-item-id="zone-door"]');
+  const originalUrl = page.url();
+  let active = false;
+  const addSecondSecurityModule = async (route) => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    const garage = snapshot.devices.find(({ id }) => id === 'fcplcn-demo-garage');
+    const living = snapshot.devices.find(({ id }) => id === 'fcplcn-demo-living');
+    const source = garage.controllers.security;
+    living.controllers.security = {
+      ...source,
+      data: {
+        ...source.data,
+        phase: 'disarmed',
+        armed: false,
+        triggered: false,
+        items: [
+          { id: 'zone-door', name: 'Окно гостиной', sensorType: 'reed', available: true, active },
+        ],
+      },
+    };
+    await route.fulfill({ response, json: snapshot });
+  };
+
+  await page.route(endpoint, addSecondSecurityModule);
+  try {
+    await trigger.tap();
+    await expect(dialog).toBeVisible();
+    const all = filters.getByRole('button', { name: 'Все', exact: true });
+    const garageFilter = filters.getByRole('button', { name: 'Гараж', exact: true });
+    const livingFilter = filters.getByRole('button', { name: 'Гостиная', exact: true });
+    await expect(filters.getByRole('button').first()).toHaveText('Все');
+    await expect(garageGroup.getByRole('heading', { name: 'Входная дверь' })).toBeVisible();
+    await expect(windowStatus.getByRole('heading', { name: 'Окно гостиной' })).toBeVisible();
+
+    await livingFilter.tap();
+    await expect(garageGroup).toBeHidden();
+    await expect(windowStatus.locator('.equipment-state')).toHaveText('Норма');
+    active = true;
+    await expect(windowStatus.locator('.equipment-state')).toHaveText('Сработка');
+    await expect(garageGroup).toBeHidden();
+
+    await garageFilter.tap();
+    await expect(garageGroup).toBeVisible();
+    await expect(livingGroup).toBeHidden();
+    await all.tap();
+    await expect(garageGroup).toBeVisible();
+    await expect(livingGroup).toBeVisible();
+    await dialog.getByRole('button', { name: 'Назад', exact: true }).tap();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(page.locator('[data-pult-filter="lights"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    assert.equal(page.url(), originalUrl);
+  } finally {
+    await page.unroute(endpoint, addSecondSecurityModule);
+  }
 }
 
 /** Render authoritative thermostat snapshots without moving its autonomous loop into the browser. */
@@ -277,6 +360,7 @@ async function checkPult() {
       ['lights'],
     );
     await checkConnectionHistory(page);
+    await checkSecuritySensors(page, base);
 
     const tile = tiles.first();
     const key = await tile.getAttribute('data-pult-tile');
@@ -414,7 +498,7 @@ async function checkPult() {
     await require('./pult-scenes.browser.cjs').checkPultScenes({ page, context, base });
     await require('./pult-wake.browser.cjs').checkPultWake({ browser, base });
     console.log(
-      'FCPLCn pult checks passed: deep link, room/type filters, connection charts, confirmed commands, stale blocking, tablet layouts, wake recovery.',
+      'FCPLCn pult checks passed: deep link, room/type filters, security sensors, connection charts, confirmed commands, stale blocking, tablet layouts, wake recovery.',
     );
   } finally {
     scheduler.stop();

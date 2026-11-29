@@ -46,6 +46,7 @@ test(
     writeFileSync(config, `listener ${port} 127.0.0.1\nallow_anonymous true\npersistence false\n`);
     let broker: ChildProcess | undefined;
     let plc: MqttClient | undefined;
+    let buttonBoard: MqttClient | undefined;
     const url = `mqtt://127.0.0.1:${port}`;
     const engine = createEngine({
       product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
@@ -117,8 +118,10 @@ test(
       await plc.publishAsync(`fcplcn/${id}/controllers/sockets/status`, status(), { retain: true });
       const published: Record<string, unknown>[] = [];
       let acknowledge = true;
-      await plc.subscribeAsync(`fcplcn/${id}/controllers/sockets/set`, { qos: 0, rap: true });
+      const commandTopic = `fcplcn/${id}/controllers/sockets/set`;
+      await plc.subscribeAsync(commandTopic, { qos: 0, rap: true, nl: true });
       plc.on('message', (topic, payload, packet) => {
+        if (packet.retain && payload.length === 0) return;
         const data = JSON.parse(payload.toString()) as Record<string, unknown>;
         published.push(data);
         assert.equal(packet.retain, false);
@@ -163,9 +166,104 @@ test(
             >[]
           )[0].actual === true,
       );
+
+      const buttonId = 'fcplcn-integration-z-button';
+      buttonBoard = await mqtt.connectAsync(url, {
+        protocolVersion: 5,
+        reconnectPeriod: 0,
+        clientId: buttonId,
+      });
+      const buttons = `fcplcn/${buttonId}/controllers/buttons`;
+      const buttonHeartbeat = {
+        ...JSON.parse(heartbeat(1)),
+        deviceId: buttonId,
+        bootId: 'button-boot',
+      };
+      await buttonBoard.publishAsync(
+        `fcplcn/${buttonId}/system/status`,
+        JSON.stringify(buttonHeartbeat),
+      );
+      await until(() => engine.snapshot().devices.some((row) => row.id === buttonId && row.online));
+      await buttonBoard.subscribeAsync(`${buttons}/catalogue`, { qos: 0, rap: true, rh: 2 });
+      let catalogue: unknown;
+      buttonBoard.on('message', (_topic, payload, packet) => {
+        assert.equal(packet.retain, false);
+        catalogue = JSON.parse(payload.toString());
+      });
+      await buttonBoard.publishAsync(
+        `${buttons}/catalogue/request`,
+        JSON.stringify({
+          bootId: buttonHeartbeat.bootId,
+          sequence: 1,
+        }),
+      );
+      await until(() => Boolean(catalogue));
+      assert.deepEqual(catalogue, {
+        bootId: buttonHeartbeat.bootId,
+        sequence: 1,
+        targets: [
+          {
+            deviceId: id,
+            name: id,
+            kind: 'sockets',
+            itemId: 'socket-1',
+            itemName: 'Тестовая розетка',
+          },
+        ],
+      });
+      const press = JSON.stringify({
+        bootId: buttonHeartbeat.bootId,
+        uptimeMs: 100_000,
+        sequence: 1,
+        id: 'switch',
+        targetDeviceId: id,
+        targetKind: 'sockets',
+        targetItemId: 'socket-1',
+      });
+      await buttonBoard.publishAsync(`${buttons}/press`, press, { qos: 1, retain: true });
+      await delay(75);
+      assert.equal(published.length, 1);
+      await buttonBoard.publishAsync(`${buttons}/press`, press);
+      await until(() =>
+        engine
+          .snapshot()
+          .commands.some(
+            (row) =>
+              row.actor?.id === `${buttonId}/switch` && row.status === 'applied' && !row.value,
+          ),
+      );
+      await buttonBoard.publishAsync(`${buttons}/press`, press);
+      await delay(75);
+      assert.equal(published.length, 2, 'A duplicate edge must not toggle a second time');
+
+      const diagnosticTopic = `fcplcn/${id}/diagnostic`;
+      await plc.publishAsync(diagnosticTopic, 'keep', { qos: 1, retain: true });
+      await plc.publishAsync(commandTopic, '{"value":true}', { qos: 1, retain: true });
+      await engine.forgetDevice!(id);
+      await engine.clearRetainedDevice!(id);
+      const audit = await mqtt.connectAsync(url, { protocolVersion: 5, reconnectPeriod: 0 });
+      try {
+        const retained: string[] = [];
+        audit.on('message', (topic, _payload, packet) => {
+          if (packet.retain) retained.push(topic);
+        });
+        await audit.subscribeAsync(`fcplcn/${id}/#`);
+        await until(() => retained.includes(diagnosticTopic));
+        await delay(75);
+        assert.deepEqual(retained, [diagnosticTopic], 'Removal clears telemetry and commands only');
+      } finally {
+        await end(audit);
+      }
+      engine.permitDevice!(id);
+      await plc.publishAsync(`fcplcn/${id}/system/status`, heartbeat(3), { retain: true });
+      await plc.publishAsync(`fcplcn/${id}/controllers/sockets/status`, status(true, 4), {
+        retain: true,
+      });
+      await until(() => engine.snapshot().devices[0]?.controllers.sockets?.fresh === true);
+
       acknowledge = false;
       const uncertain = engine.command(id, 'sockets', 'socket-1', false);
-      await until(() => published.length === 2);
+      await until(() => published.length === 3);
       await stopBroker();
       assert.equal((await uncertain).status, 'unknown');
       await until(() => !engine.snapshot().broker.connected);
@@ -173,7 +271,7 @@ test(
       await until(() => engine.snapshot().broker.connected);
       await delay(100);
       await assert.rejects(engine.command(id, 'sockets', 'socket-1', false), /свежих/);
-      assert.equal(published.length, 2, 'Old command was never queued for reconnect replay');
+      assert.equal(published.length, 3, 'Old command was never queued for reconnect replay');
       const stopping = engine.stop();
       await engine.start();
       await stopping;
@@ -186,6 +284,7 @@ test(
       );
     } finally {
       await engine.stop();
+      if (buttonBoard) await end(buttonBoard);
       if (plc) await end(plc);
       await stopBroker();
       rmSync(directory, { recursive: true, force: true });

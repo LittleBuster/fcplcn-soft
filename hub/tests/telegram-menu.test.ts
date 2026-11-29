@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatTelegramMessage } from '../shared/telegram-format.js';
-import type { CommandView, EngineSnapshot, SceneRun } from '../shared/types.js';
+import type { EngineSnapshot } from '../src/engine-types.js';
+import type { CommandView, SceneRun } from '../shared/types.js';
 import { TelegramMenu, type TelegramActions } from '../server/telegram/menu.js';
 import type { TelegramReply } from '../server/telegram/client.js';
 
