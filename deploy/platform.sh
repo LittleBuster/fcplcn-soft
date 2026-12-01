@@ -3,6 +3,7 @@
 
 fcplcn_platform_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$fcplcn_platform_dir/platform/linux.sh"
+. "$fcplcn_platform_dir/platform/arch.sh"
 . "$fcplcn_platform_dir/platform/macos.sh"
 
 fcplcn_note() { printf '%s\n' "$*"; }
@@ -23,10 +24,19 @@ fcplcn_detect_linux_base() {
     identity=$(fcplcn_os_value ID)
     related=" $(fcplcn_os_value ID_LIKE) "
     case "$identity:$related" in
+        arch:*|archarm:*|archlinux:*|*:*' arch '*|*:*' archarm '*|*:*' archlinux '*)
+            fcplcn_os_base=arch
+            return 0 ;;
         ubuntu:*|*:*' ubuntu '*) fcplcn_os_base=ubuntu ;;
         debian:*|*:*' debian '*) fcplcn_os_base=debian ;;
-        *) fcplcn_fail 'Автоустановка поддерживает Debian и Armbian на базе Debian/Ubuntu.'; return 1 ;;
+        opios:*|orangepi:*|orangepios:*|orangepi-os:*)
+            if command -v pacman >/dev/null 2>&1; then
+                fcplcn_os_base=arch
+                return 0
+            fi ;;
     esac
+    [ -n "$fcplcn_os_base" ] ||
+        { fcplcn_fail 'Автоустановка поддерживает Debian, Ubuntu, Armbian на их базе и Arch Linux / Orange Pi OS (Arch).'; return 1; }
     fcplcn_os_codename=$(fcplcn_os_value VERSION_CODENAME)
     if [ "$fcplcn_os_base" = ubuntu ]; then
         local ubuntu_codename
@@ -47,7 +57,10 @@ fcplcn_detect_platform() {
     case "$fcplcn_system" in
         Linux)
             fcplcn_detect_linux_base || return 1
-            if command -v dpkg >/dev/null 2>&1; then
+            if [ "$fcplcn_os_base" = arch ]; then
+                [ "$(getconf LONG_BIT)" = 64 ] ||
+                    { fcplcn_fail 'Для Arch требуется 64-битная пользовательская система.'; return 1; }
+            elif command -v dpkg >/dev/null 2>&1; then
                 fcplcn_arch=$(dpkg --print-architecture)
             fi ;;
         Darwin)
@@ -142,7 +155,7 @@ fcplcn_select_docker_access() {
         export FCPLCN_DOCKER_SUDO
         return 0
     fi
-    fcplcn_fail 'Docker недоступен. На Linux проверьте службу, cgroups и ядро Armbian; на Mac завершите первый запуск Docker Desktop.'
+    fcplcn_fail 'Docker недоступен. На Linux проверьте службу Docker, cgroups и поддержку контейнеров ядром. На Mac завершите первый запуск Docker Desktop.'
 }
 
 fcplcn_bootstrap() {
@@ -170,18 +183,20 @@ fcplcn_bootstrap() {
         fcplcn_require_local_docker || return 1
     fi
     if [ "$dry_run" = 1 ]; then
-        case "$action:$fcplcn_system" in
-            install:Linux) fcplcn_note 'План: проверить Python 3.10+, Git, Docker Engine и Compose; отсутствующие зависимости установить из apt и официального репозитория Docker.' ;;
-            install:Darwin) fcplcn_note 'План: проверить Python, Git и Docker; при необходимости установить Homebrew и Docker Desktop. Первый запуск Desktop подтверждается в его окне.' ;;
+        case "$action:$fcplcn_system:$fcplcn_os_base" in
+            install:Linux:arch) fcplcn_note 'План: проверить Python 3.10+, Git, Docker Engine и Compose. Недостающие зависимости установить через pacman.' ;;
+            install:Linux:*) fcplcn_note 'План: проверить Python 3.10+, Git, Docker Engine и Compose; отсутствующие зависимости установить из apt и официального репозитория Docker.' ;;
+            install:Darwin:*) fcplcn_note 'План: проверить Python, Git и Docker; при необходимости установить Homebrew и Docker Desktop. Первый запуск Desktop подтверждается в его окне.' ;;
             update:*) fcplcn_note 'План: получить образы выбранного компонента и создать копию перед перезапуском контейнеров.' ;;
         esac
         fcplcn_find_python || :
         return 0
     fi
     if [ "$action" = install ]; then
-        case "$fcplcn_system" in
-            Linux) fcplcn_linux_dependencies || return 1 ;;
-            Darwin) fcplcn_macos_dependencies || return 1 ;;
+        case "$fcplcn_system:$fcplcn_os_base" in
+            Linux:arch) fcplcn_arch_dependencies || return 1 ;;
+            Linux:*) fcplcn_linux_dependencies || return 1 ;;
+            Darwin:*) fcplcn_macos_dependencies || return 1 ;;
         esac
     fi
     fcplcn_find_python || { fcplcn_fail 'Требуется Python 3.10+. Для установки зависимостей используйте ./install.sh.'; return 1; }

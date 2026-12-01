@@ -39,6 +39,8 @@ cd fcplcn-soft
 | Debian 13 Trixie, x86-64                            | hub или cloud | `linux/amd64`, Node.js 24 | Docker Engine и Compose из официального apt-репозитория    |
 | Debian 13, ARM64                                    | hub или cloud | `linux/arm64`, Node.js 24 | Тот же установщик                                          |
 | Armbian, Orange Pi Zero 3, Allwinner H618, 1 ГБ RAM | hub           | `linux/arm64`, Node.js 24 | Только 64-битная ОС; готовый образ из GHCR                 |
+| Orange Pi OS (Arch), Arch Linux ARM, ARM64          | hub           | `linux/arm64`, Node.js 24 | Docker и Compose из настроенных репозиториев pacman        |
+| Arch Linux, x86-64                                 | hub или cloud | `linux/amd64`, Node.js 24 | Тот же установщик                                          |
 | macOS, Apple Silicon, включая M5                    | hub           | `linux/arm64`, Node.js 24 | Docker Desktop либо уже работающий локальный Docker engine |
 
 Поддерживаемые базы Armbian: Debian 12 Bookworm / 13 Trixie и Ubuntu
@@ -48,8 +50,9 @@ cd fcplcn-soft
 Установка Docker не исправляет несовместимое ядро платы.
 
 Целевая плата хаба — **Orange Pi Zero 3, Allwinner H618, 1 ГБ RAM**.
-Установите 64-битный Armbian. **32-битный ARM не поддерживается**: установщик
-отклоняет и 32-битный процессор, и 32-битный userspace на 64-битном ядре.
+Используйте 64-битный Armbian или Orange Pi OS (Arch) с рабочим Docker либо
+доступными репозиториями `pacman` и ядром с поддержкой контейнеров.
+Установщик проверяет 64-битную архитектуру ядра и пользовательской среды.
 Хаб, облако и среда разработки используют **Node.js 24**.
 
 На плате с 1 ГБ RAM используйте готовый образ из GitHub Container Registry:
@@ -65,7 +68,7 @@ cd fcplcn-soft
 
 ## Что установщик делает с системой
 
-На Linux устанавливает отсутствующие Git, Python 3.10+, curl, OpenSSL, tar,
+На Debian, Ubuntu и Armbian установщик добавляет отсутствующие Git, Python 3.10+, curl, OpenSSL, tar,
 корневые сертификаты и средства работы с apt-ключами. При отсутствии Docker
 добавляет его официальный подписанный репозиторий и устанавливает Engine,
 CLI, containerd, Buildx и Compose plugin. Служба Docker включается при загрузке.
@@ -75,6 +78,15 @@ CLI, containerd, Buildx и Compose plugin. Служба Docker включает�
 `docker-compose` из Debian или `docker-compose-v2` из Ubuntu. Если в системном
 репозитории нет подходящей версии, установщик берёт плагин из подписанного
 репозитория Docker и сохраняет установленный движок.
+На Arch отсутствующие зависимости устанавливаются из настроенных репозиториев
+через `pacman`. При первой установке используются пакеты `docker`,
+`docker-compose` и `docker-buildx`. Если Docker работает, а Compose отсутствует
+или устарел, установщик добавляет плагины к существующему движку.
+Для установки пакетов нужны доступные зеркала и актуальные базы `pacman`.
+У старых образов Orange Pi OS (Arch) встречались сбои репозитория производителя.
+Подготовка системы и зеркал выполняется средствами дистрибутива.
+[Отчёт в репозитории Orange Pi](https://github.com/orangepi-xunlong/linux-orangepi/issues/75)
+
 Требуется **Compose не ниже 2.24.4**. Пользователь автоматически не добавляется
 в группу `docker`: если к Linux-демону нужен `sudo`, установщик использует его
 для Docker-команд.
@@ -358,6 +370,10 @@ PostgreSQL, Mosquitto и Caddy. Версии служебных образов �
 того же коммита. На время копирования и перезапуска веб-сервисы недоступны,
 а автономная логика PLC остаётся на контроллерах.
 
+На Arch команда `./update.sh hub` использует установленный Docker и Compose.
+Обновление FCPLCn сохраняет настройки и постоянные хранилища по тем же правилам,
+что и на Armbian. Системные пакеты Arch обновляются отдельно.
+
 Если GitHub недоступен или один из нужных образов отсутствует, скрипт завершится,
 а текущая версия останется в работе. Обновление также останавливается до перезапуска,
 если меняется подключение существующего постоянного хранилища, основная версия
@@ -487,6 +503,7 @@ SD-карты и доступной памяти конкретного Orange P
 Источники для поддержки платформ:
 [Docker на Debian](https://docs.docker.com/engine/install/debian/),
 [Docker на Ubuntu](https://docs.docker.com/engine/install/ubuntu/),
+[Docker для Arch Linux ARM](https://archlinuxarm.org/packages/aarch64/docker),
 [Armbian: выбор образа](https://docs.armbian.com/getting-started/choosing-an-image/),
 [Docker Desktop на Mac](https://docs.docker.com/desktop/setup/install/mac-install/),
 [Docker Desktop: локальная сеть](https://docs.docker.com/desktop/troubleshoot-and-support/troubleshoot/topics/#containers-cant-reach-devices-on-my-local-network),

@@ -39,9 +39,17 @@ args = sys.argv[1:]
 with open(os.environ["FCPLCN_TEST_CALLS"], "a", encoding="utf-8") as log:
     log.write(json.dumps([name, *args]) + "\n")
 
+def docker_info():
+    started = Path(os.environ["FCPLCN_TEST_DOCKER_STARTED"])
+    if os.environ.get("FCPLCN_TEST_DOCKER_STOPPED") == "1" and not started.exists():
+        sys.exit(1)
+    print("FCPLCn test Docker is available")
+
 if name == "uname":
     print(os.environ["FCPLCN_TEST_SYSTEM"] if "-s" in args
           else os.environ["FCPLCN_TEST_MACHINE"])
+elif name == "getconf" and args == ["LONG_BIT"]:
+    print(os.environ.get("FCPLCN_TEST_LONG_BIT", "64"))
 elif name == "dpkg" and args == ["--print-architecture"]:
     print(os.environ["FCPLCN_TEST_DPKG_ARCH"])
 elif name == "dpkg-query":
@@ -58,8 +66,13 @@ elif name == "root-command":
     # checks. Repository contents are captured in the temporary test directory.
     if args and args[0] == "tee":
         Path(os.environ["FCPLCN_TEST_REPOSITORY"]).write_text(sys.stdin.read(), encoding="utf-8")
-    if args[:2] == ["apt-get", "install"] and set(args[2:]) & {"docker-compose", "docker-compose-v2", "docker-compose-plugin"}:
+    installing = args[:2] in (["apt-get", "install"], ["pacman", "-S"])
+    if installing and set(args[2:]) & {"docker-compose", "docker-compose-v2", "docker-compose-plugin"}:
         Path(os.environ["FCPLCN_TEST_COMPOSE_INSTALLED"]).touch()
+    if args[:3] == ["systemctl", "enable", "--now"] and args[-1] in ("docker", "docker.service"):
+        Path(os.environ["FCPLCN_TEST_DOCKER_STARTED"]).touch()
+    if args[:2] == ["docker", "info"]:
+        docker_info()
 elif name == "sw_vers":
     print("26.1")
 elif name == "docker":
@@ -78,7 +91,9 @@ elif name == "docker":
             print(endpoint)
         else:
             print(json.dumps([{"Name": "default", "Endpoints": {"docker": {"Host": endpoint}}}]))
-    elif args and args[0] in ("info", "version"):
+    elif args[:1] == ["info"]:
+        docker_info()
+    elif args[:1] == ["version"]:
         print("FCPLCn test Docker is available")
     else:
         # Unexpected Docker commands are intercepted instead of reaching the
@@ -104,7 +119,7 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.home = self.directory / "home"
         self.home.mkdir()
         commands = (
-            "uname", "dpkg", "dpkg-query", "root-command", "docker", "sudo", "curl", "brew", "apt", "apt-get", "apt-cache",
+            "uname", "getconf", "dpkg", "dpkg-query", "root-command", "docker", "sudo", "curl", "brew", "apt", "apt-get", "apt-cache", "pacman",
             "systemctl", "service", "hdiutil", "open", "sw_vers", "git", "openssl", "tar",
         )
         for name in commands:
@@ -126,6 +141,7 @@ class PlatformBoundaryTests(unittest.TestCase):
             "FCPLCN_TEST_DPKG_ARCH": "amd64",
             "FCPLCN_TEST_REPOSITORY": str(self.directory / "docker.sources"),
             "FCPLCN_TEST_COMPOSE_INSTALLED": str(self.directory / "compose-installed"),
+            "FCPLCN_TEST_DOCKER_STARTED": str(self.directory / "docker-started"),
             "FCPLCN_TEST_ROOT_COMMAND": str(self.bin / "root-command"),
             "FCPLCN_PYTHON": sys.executable,
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -185,13 +201,17 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def assert_no_mutations(self):
-        forbidden = {"sudo", "curl", "brew", "apt", "apt-get", "systemctl", "service", "hdiutil", "open", "git"}
+        forbidden = {"sudo", "curl", "brew", "apt", "apt-get", "pacman", "systemctl", "service", "hdiutil", "open", "git"}
         self.assertFalse([call for call in self.calls() if call[0] in forbidden], self.calls())
         allowed_docker = (("compose", "version"), ("context", "show"), ("context", "inspect"), ("info",), ("version",))
         self.assertFalse([
             call for call in self.calls()
             if call[0] == "docker" and not any(tuple(call[1:1 + len(prefix)]) == prefix for prefix in allowed_docker)
         ], self.calls())
+
+    def assert_no_debian_tools(self):
+        tools = {"apt", "apt-get", "apt-cache", "dpkg", "dpkg-query"}
+        self.assertFalse([call for call in self.calls() if tools.intersection(call[:2])], self.calls())
 
     def detected(self):
         result = self.shell(
@@ -302,6 +322,100 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.environment.update(FCPLCN_TEST_MACHINE="aarch64", FCPLCN_TEST_DPKG_ARCH="arm64")
         self.release('ID=armbian\nID_LIKE="ubuntu debian"\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n')
         self.assertEqual(self.detected()[2:], ["ubuntu", "noble"])
+        self.assert_no_mutations()
+
+    def test_arch_uses_uname_for_supported_architectures(self):
+        variants = (
+            ("ID=arch", "x86_64", "amd64"),
+            ("ID=archarm", "aarch64", "arm64"),
+            ('ID=orange-pi\nID_LIKE="arch linux"', "aarch64", "arm64"),
+            ("ID=opios", "aarch64", "arm64"),
+        )
+        for release, machine, architecture in variants:
+            with self.subTest(release=release, machine=machine):
+                # The dpkg double is deliberately present and reports a different architecture.
+                self.release(release + "\n")
+                self.environment.update(FCPLCN_TEST_MACHINE=machine, FCPLCN_TEST_DPKG_ARCH="armhf")
+                result = self.shell("fcplcn_bootstrap hub install 1")
+                self.assert_success(result)
+                self.assertIn(f"linux/{architecture}", result.stdout)
+                self.assertIn("pacman", result.stdout)
+        self.assert_no_debian_tools()
+        self.assert_no_mutations()
+
+    def test_arch_linux_arm_installs_prerequisites_and_enables_docker(self):
+        self.release("ID=archarm\nID_LIKE=arch\n")
+        self.environment.update(FCPLCN_TEST_MACHINE="aarch64", FCPLCN_TEST_COMPOSE="missing",
+                                FCPLCN_TEST_DOCKER_STOPPED="1")
+        result = self.shell(r'''
+command() {
+    if [[ $# == 2 && $1 == -v && $2 == docker ]] && [ ! -f "$FCPLCN_TEST_COMPOSE_INSTALLED" ]; then
+        return 1
+    fi
+    builtin command "$@"
+}
+fcplcn_find_python() { [ -f "$FCPLCN_TEST_COMPOSE_INSTALLED" ]; }
+fcplcn_root_cmd() { "$FCPLCN_TEST_ROOT_COMMAND" "$@"; }
+# Exercise the normal systemd path even on CI hosts without /run/systemd/system.
+[() {
+    if [[ $# == 3 && $1 == -d && $2 == /run/systemd/system ]]; then return 0; fi
+    builtin [ "$@"
+}
+fcplcn_bootstrap hub install 0
+''')
+        self.assert_success(result)
+        calls = self.calls()
+        installs = [call for call in calls if call[:2] == ["root-command", "pacman"]]
+        self.assertEqual(len(installs), 1, calls)
+        self.assertEqual(set(installs[0][2:]), {
+            "-S", "--needed", "--noconfirm", "ca-certificates", "curl", "git", "openssl", "python", "tar",
+            "docker", "docker-compose", "docker-buildx",
+        })
+        self.assertIn(["root-command", "systemctl", "enable", "--now", "docker"], calls)
+        self.assertIn(["docker", "compose", "version", "--short"], calls)
+        self.assert_no_debian_tools()
+
+    def test_existing_arch_docker_installs_compose_without_restarting_engine(self):
+        self.release("ID=archarm\nID_LIKE=arch\n")
+        self.environment.update(FCPLCN_TEST_MACHINE="aarch64", FCPLCN_TEST_COMPOSE="missing")
+        result = self.shell(r'''
+fcplcn_find_python() { return 0; }
+fcplcn_root_cmd() { "$FCPLCN_TEST_ROOT_COMMAND" "$@"; }
+fcplcn_bootstrap hub install 0
+''')
+        self.assert_success(result)
+        calls = self.calls()
+        self.assertEqual([call for call in calls if call[0] == "root-command"], [[
+            "root-command", "pacman", "-S", "--needed", "--noconfirm", "docker-compose", "docker-buildx",
+        ]], calls)
+        self.assertEqual(calls[-1], ["docker", "compose", "version", "--short"])
+        self.assert_no_debian_tools()
+
+    def test_arch_linux_arm_update_reuses_installed_dependencies(self):
+        self.release("ID=archarm\nID_LIKE=arch\n")
+        self.environment["FCPLCN_TEST_MACHINE"] = "aarch64"
+        result = self.shell(r'''
+fcplcn_find_python() { return 0; }
+fcplcn_root_cmd() { "$FCPLCN_TEST_ROOT_COMMAND" "$@"; }
+fcplcn_bootstrap hub update 0
+''')
+        self.assert_success(result)
+        self.assertIn("linux/arm64", result.stdout)
+        self.assertIn(["docker", "compose", "version", "--short"], self.calls())
+        self.assertFalse([call for call in self.calls() if call[0] == "root-command"], self.calls())
+        self.assert_no_debian_tools()
+        self.assert_no_mutations()
+
+    def test_32_bit_arch_linux_arm_is_rejected(self):
+        self.release("ID=archarm\nID_LIKE=arch\n")
+        variants = (("armv7l", "64", "armv7l"), ("aarch64", "32", "64-битная"))
+        for machine, bits, error in variants:
+            with self.subTest(machine=machine, bits=bits):
+                self.environment.update(FCPLCN_TEST_MACHINE=machine, FCPLCN_TEST_LONG_BIT=bits)
+                result = self.shell("fcplcn_bootstrap hub install 0")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(error, result.stderr)
+        self.assert_no_debian_tools()
         self.assert_no_mutations()
 
     def test_clean_linux_install_selects_matching_signed_docker_repository(self):
