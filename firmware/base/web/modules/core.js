@@ -140,6 +140,16 @@ export function createCoreUI(context) {
       buttonTargets: [],
     },
     {
+      id: 'leaks',
+      data: 'leak',
+      title: 'Защита от протечки',
+      singular: 'Зона',
+      object: 'зону защиты',
+      empty: 'Зоны защиты ещё не добавлены',
+      dirtyKey: 'leaks',
+      isLeaks: true,
+    },
+    {
       id: 'security',
       data: 'security',
       title: 'Охрана',
@@ -313,6 +323,7 @@ export function createCoreUI(context) {
     if (model.isIrrigation) return { name: 'irrigation', tone: 'sensor' };
     if (model.isButtons) return { name: 'push-button', tone: '' };
     if (model.isTank) return { name: 'tank', tone: 'sensor' };
+    if (model.isLeaks) return { name: 'leak', tone: 'sensor' };
     if (model.isThermostat) return { name: item?.mode || 'probe', tone: item?.mode || '' };
     return { name: model.id === 'lights' ? 'light' : 'plug', tone: '' };
   }
@@ -372,6 +383,7 @@ export function createCoreUI(context) {
       'security',
       'security-alarm',
       'irrigation',
+      'leak',
       'push-button',
       'door',
       'motion',

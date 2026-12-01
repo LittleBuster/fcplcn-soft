@@ -11,6 +11,7 @@ export const pultKinds = [
   'meteo',
   'tanks',
   'irrigation',
+  'leaks',
 ] as const;
 export type PultKind = (typeof pultKinds)[number];
 export type PultFilter = PultKind | 'all';
@@ -23,6 +24,7 @@ export const pultLabels: Record<PultFilter, string> = {
   meteo: 'Датчики',
   tanks: 'Баки',
   irrigation: 'Полив',
+  leaks: 'Протечки',
 };
 export const pultIcons: Record<PultFilter, IconName> = {
   all: 'home',
@@ -32,6 +34,7 @@ export const pultIcons: Record<PultFilter, IconName> = {
   meteo: 'weather',
   tanks: 'tank',
   irrigation: 'irrigation',
+  leaks: 'droplet',
 };
 
 export interface PultEntry {

@@ -647,3 +647,135 @@ test('demo physical buttons toggle a named local or remote light through the con
       ),
   );
 });
+
+test('demo leak protection publishes confirmed valve state through private management', async (t) => {
+  const { engine } = await fixture(t);
+  const deviceId = 'fcplcn-demo-utility';
+  const zoneId = 'leak-boiler';
+  const route = '/controllers/leaks';
+  assert.ok(engine.service);
+  const read = () => engine.service!(deviceId, 'GET', route);
+  const valve = (open: boolean, baseRevision?: unknown) =>
+    engine.service!(deviceId, 'POST', route + '/valve', {
+      id: zoneId,
+      open,
+      ...(baseRevision === undefined ? {} : { baseRevision }),
+    });
+  const view = () => engine.snapshot().devices.find(({ id }) => id === deviceId)?.controllers.leaks;
+  const current = record(await read());
+  assert.equal(items(current)[0].valveOpen, false);
+  assert.equal(items(current)[0].latched, false);
+  assert.equal(view()?.data.commandSequence, undefined);
+  await until(async () => items(record(await read()))[0].available === true);
+  assert.equal((await valve(true)).status, 400);
+  assert.equal((await valve(true, '1')).status, 400);
+  const opened = await valve(true, current.revision);
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  await until(() => items(view()!.data)[0].valveOpen === true);
+
+  const bindings = items(current).map(({ id, name, relayId, sensors }) => ({
+    id,
+    name,
+    relayId,
+    sensors: (sensors as Data[]).map(({ id, name, inputId, contact }) => ({
+      id,
+      name,
+      inputId,
+      contact,
+    })),
+  }));
+  const disabled = await engine.service(deviceId, 'POST', route, {
+    baseRevision: current.revision,
+    enabled: false,
+    items: bindings,
+  });
+  assert.equal(disabled.status, 200, JSON.stringify(disabled.data));
+  assert.equal(items(record(disabled))[0].valveOpen, false);
+  assert.equal((await valve(true, current.revision)).status, 409);
+  assert.equal((await valve(true, record(disabled).revision)).status, 503);
+
+  const enabled = await engine.service(deviceId, 'POST', route, {
+    baseRevision: record(disabled).revision,
+    enabled: true,
+    items: bindings,
+  });
+  assert.equal(enabled.status, 200);
+  assert.equal(items(record(enabled))[0].valveOpen, false);
+  assert.equal((await valve(false, current.revision)).status, 200);
+});
+
+test('a simulated PLC closes on water and preserves the sensor latch across a fresh boot', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-leak-plc-'));
+  const preset = demoPresets(product, demoRoms).find(({ id }) => id === 'fcplcn-demo-utility')!;
+  const plc = new DemoPLC(preset, directory, () => {});
+  let restored: DemoPLC | undefined;
+  t.after(async () => {
+    await plc.stop();
+    await restored?.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const route = '/controllers/leaks';
+  const zoneId = 'leak-boiler';
+  const sensor = 'leak-filter';
+  let sequence = 0;
+  const query = (device: DemoPLC, path: string = route, body?: Data) =>
+    device.service({
+      schemaVersion: 1,
+      requestId: 'leak-plc-' + ++sequence,
+      bootId: device.bootId,
+      sequence,
+      expiresAtUptimeMs: device.uptimeMs() + 5000,
+      method: body ? 'POST' : 'GET',
+      path,
+      body,
+    });
+  const valve = async (device: DemoPLC, open: boolean) =>
+    query(
+      device,
+      route + '/valve',
+      open
+        ? { id: zoneId, open, baseRevision: record(await query(device)).revision }
+        : { id: zoneId, open },
+    );
+  await new Promise((resolve) => setTimeout(resolve, 75));
+  assert.equal((await valve(plc, true)).status, 200);
+  assert.equal(
+    plc.fixture.controllers.simulateLeak({ id: zoneId, sensorId: sensor, wet: true }).status,
+    200,
+  );
+  const wet = items(record(await query(plc)))[0];
+  assert.equal(wet.valveOpen, false);
+  assert.equal(wet.latched, true);
+  assert.deepEqual(
+    (wet.sensors as Data[]).map(({ wet, latched }) => [wet, latched]),
+    [
+      [false, false],
+      [true, true],
+    ],
+  );
+  assert.equal((await valve(plc, true)).status, 503);
+  assert.equal(
+    plc.fixture.controllers.simulateLeak({ id: zoneId, sensorId: sensor, wet: false }).status,
+    200,
+  );
+  assert.equal((await valve(plc, false)).status, 200);
+  assert.equal(items(record(await query(plc)))[0].latched, true);
+  await plc.stop();
+
+  restored = new DemoPLC(preset, directory, () => {});
+  const rebooted = items(record(await query(restored)))[0];
+  assert.equal(rebooted.valveOpen, false);
+  assert.equal(rebooted.latched, true);
+  assert.deepEqual(
+    (rebooted.sensors as Data[]).map(({ wet }) => wet),
+    [false, false],
+  );
+  await new Promise((resolve) => setTimeout(resolve, 75));
+  assert.equal(items(record(await query(restored)))[0].valveOpen, false);
+  const reopened = await valve(restored, true);
+  assert.equal(reopened.status, 200, JSON.stringify(reopened.data));
+  assert.equal(items(record(reopened))[0].latched, false);
+  const backup = record(await query(restored, '/config/backup'));
+  assert.equal(backup.version, 13);
+  assert.equal('latched' in items((backup.controllers as Data).leaks as Data)[0], false);
+});

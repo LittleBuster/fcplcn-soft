@@ -30,6 +30,7 @@ std::map<std::string, Values> storage;
 std::map<nvs_handle_t, Handle> handles;
 nvs_handle_t next_handle = 1;
 bool commit_error = false, write_error = false, write_after_apply_error = false;
+bool off_write_error = false;
 unsigned commit_count = 0, fram_commit_count = 0;
 std::array<std::uint8_t, 8192> fram_bytes{};
 bool fram_present = true, fram_commit_error = false;
@@ -91,6 +92,7 @@ void reset()
     handles.clear();
     next_handle = 1;
     commit_error = write_error = write_after_apply_error = false;
+    off_write_error = false;
     relay_read_advance = relay_write_advance = commit_advance = 0;
     commit_count = fram_commit_count = 0;
     fram_bytes.fill(0xff);
@@ -153,6 +155,12 @@ void fail_write()
 {
     std::lock_guard<std::mutex> lock(mutex);
     write_error = true;
+}
+
+void fail_off_write()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    off_write_error = true;
 }
 
 void fail_write_after_apply()
@@ -324,6 +332,10 @@ esp_err_t hardware_io_set_relay(std::string_view id, bool on)
     }
     if (write_error) {
         write_error = false;
+        return ESP_FAIL;
+    }
+    if (!on && off_write_error) {
+        off_write_error = false;
         return ESP_FAIL;
     }
     if (!relays[i].valid)

@@ -1143,6 +1143,58 @@ void modbus_meteo_clone()
     REQUIRE(!backup_test::relay(4));  // The persisted thermostat must wait for a new sample.
 }
 
+/** @brief Backup v13 transfers leak wiring, but never a valve-open intent or alarm latches. */
+void leaks_clone()
+{
+    boot(true);
+    const auto old = document();
+    const auto rows =
+        R"([{"id":"water","name":"Вода","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Пол","inputId":"in-0/1","contact":"no"}]}])";
+    auto request =
+        parse(std::string("{\"baseRevision\":1,\"enabled\":true,\"items\":") + rows + "}");
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Leaks, request.get(), error) == ControllerResult::Ok);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    Json leak_state(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+    const auto open = parse("{\"id\":\"water\",\"open\":true,\"baseRevision\":"
+                            + std::to_string(field(leak_state.get(), "revision")->valueint) + "}");
+    REQUIRE(controller_leak_set_valve(open.get(), error) == ControllerResult::Ok);
+    REQUIRE(backup_test::relay(0));
+    backup_test::input(0, false);
+    step();
+    REQUIRE(!backup_test::relay(0));
+    Json current(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+    REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(field(current.get(), "items"), 0), "latched")));
+    const auto saved = document();
+    REQUIRE(field(saved.get(), "version")->valueint == 13);
+    const auto* leaks = field(field(saved.get(), "controllers"), "leaks");
+    REQUIRE(leaks);
+    const auto* row = cJSON_GetArrayItem(field(leaks, "items"), 0);
+    REQUIRE(!field(row, "valveOpen") && !field(row, "latched"));
+    REQUIRE(!field(cJSON_GetArrayItem(field(row, "sensors"), 0), "latched"));
+    const auto bytes = snapshot().sections[2];
+    REQUIRE(std::string(bytes.begin(), bytes.begin() + 8) == "FCCTRL14");
+    boot();
+    current.reset(controller_status_json(ControllerKind::Leaks));
+    REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(field(current.get(), "items"), 0), "latched")));
+    REQUIRE(!backup_test::relay(0));
+    boot(true, 0x445566);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto clone = document();
+    REQUIRE(print(field(field(clone.get(), "controllers"), "leaks")) == print(leaks));
+    current.reset(controller_status_json(ControllerKind::Leaks));
+    REQUIRE(cJSON_IsFalse(field(cJSON_GetArrayItem(field(current.get(), "items"), 0), "latched")));
+    REQUIRE(!backup_test::relay(0));
+    REQUIRE(restore(old.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    current.reset(controller_status_json(ControllerKind::Leaks));
+    REQUIRE(cJSON_GetArraySize(field(current.get(), "items")) == 0);
+    REQUIRE(cJSON_IsFalse(field(current.get(), "enabled")));
+    REQUIRE(!backup_test::relay(0));
+}
+
 void standalone_buttons_clone()
 {
     source();
@@ -1162,7 +1214,8 @@ void standalone_buttons_clone()
     cJSON_AddNumberToObject(
         request.get(), "baseRevision", field(current.get(), "revision")->valueint);
     std::string error;
-    REQUIRE(controller_update(ControllerKind::Buttons, request.get(), error) == ControllerResult::Ok);
+    REQUIRE(controller_update(ControllerKind::Buttons, request.get(), error)
+            == ControllerResult::Ok);
     const auto saved = document();
     REQUIRE(field(saved.get(), "version")->valueint == 12);
     const auto* controllers = field(saved.get(), "controllers");
@@ -2471,6 +2524,7 @@ int main(int argc, char** argv)
         {"tank_clone", tank_clone},
         {"legacy_v10_tank_storage", legacy_v10_tank_storage},
         {"irrigation_clone", irrigation_clone},
+        {"leaks_clone", leaks_clone},
         {"defaults", defaults},
         {"clone", clone},
         {"rejection", rejection},

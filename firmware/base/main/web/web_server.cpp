@@ -490,6 +490,8 @@ ControllerKind request_controller(httpd_req_t* req)
         return ControllerKind::Tanks;
     if (std::strncmp(req->uri, "/api/v1/controllers/security", 28) == 0)
         return ControllerKind::Security;
+    if (std::strncmp(req->uri, "/api/v1/controllers/leaks", 25) == 0)
+        return ControllerKind::Leaks;
     if (std::strncmp(req->uri, "/api/v1/controllers/buttons", 27) == 0)
         return ControllerKind::Buttons;
     if (std::strncmp(req->uri, "/api/v1/controllers/thermostats", 31) == 0)
@@ -587,6 +589,24 @@ esp_err_t set_controller_state(httpd_req_t* req)
     if (result != SocketResult::Ok)
         return socket_error(req, result, message);
     return controller_response(req, kind);
+}
+
+/**
+ * @brief Apply an authenticated explicit valve command.
+ * @param[in] req Borrowed authenticated HTTP request containing id/open and opening revision.
+ * @return Result of sending the controller state or error response.
+ */
+esp_err_t set_leak_valve(httpd_req_t* req)
+{
+    if (!require(req))
+        return ESP_OK;
+    auto body = read_json(req);
+    if (!body)
+        return ESP_OK;
+    std::string message;
+    const auto result = controller_leak_set_valve(body.get(), message);
+    return result == ControllerResult::Ok ? controller_response(req, ControllerKind::Leaks)
+                                          : socket_error(req, result, message);
 }
 
 /**
@@ -1161,6 +1181,9 @@ esp_err_t web_server_start()
         {"/api/v1/controllers/thermostats/enabled", HTTP_POST, set_item_enabled},
         {"/api/v1/controllers/security", HTTP_GET, get_controller},
         {"/api/v1/controllers/security", HTTP_POST, configure_controller},
+        {"/api/v1/controllers/leaks", HTTP_GET, get_controller},
+        {"/api/v1/controllers/leaks", HTTP_POST, configure_controller},
+        {"/api/v1/controllers/leaks/valve", HTTP_POST, set_leak_valve},
         {"/api/v1/controllers/buttons", HTTP_GET, get_controller},
         {"/api/v1/controllers/buttons", HTTP_POST, configure_controller},
         {"/api/v1/controllers/security/armed", HTTP_POST, set_security_armed},

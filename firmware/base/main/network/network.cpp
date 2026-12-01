@@ -102,6 +102,7 @@ std::string tank_status_topic;
 std::string tank_command_topic;
 std::string tank_ack_topic;
 std::string irrigation_status_topic;
+std::string leak_status_topic;
 std::string irrigation_command_topic;
 std::string irrigation_ack_topic;
 std::string irrigation_water_request_topic;
@@ -1095,6 +1096,7 @@ void publish_controller_status()
         ControllerKind::Security,
         ControllerKind::Tanks,
         ControllerKind::Irrigation,
+        ControllerKind::Leaks,
     }};
     const std::array<const std::string*, kMqttTelemetryChannelCount> topics{{
         &socket_status_topic,
@@ -1104,11 +1106,13 @@ void publish_controller_status()
         &security_status_topic,
         &tank_status_topic,
         &irrigation_status_topic,
+        &leak_status_topic,
     }};
     for (std::size_t index = 0; index < kinds.size(); ++index) {
         const auto kind = kinds[index];
-        Json snapshot(kind == ControllerKind::Meteo ? controller_status_json(kind)
-                                                    : controller_mqtt_status_json(kind),
+        Json snapshot((kind == ControllerKind::Meteo || kind == ControllerKind::Leaks)
+                          ? controller_status_json(kind, false)
+                          : controller_mqtt_status_json(kind),
                       cJSON_Delete);
         const auto channel = static_cast<MqttTelemetryChannel>(index);
         mqtt_telemetry_compact(channel, snapshot.get());
@@ -1648,6 +1652,7 @@ esp_err_t network_init()
     tank_command_topic = "fcplcn/" + device_id() + "/controllers/tanks/set";
     tank_ack_topic = "fcplcn/" + device_id() + "/controllers/tanks/ack";
     irrigation_status_topic = "fcplcn/" + device_id() + "/controllers/irrigation/status";
+    leak_status_topic = "fcplcn/" + device_id() + "/controllers/leaks/status";
     irrigation_command_topic = "fcplcn/" + device_id() + "/controllers/irrigation/set";
     irrigation_ack_topic = "fcplcn/" + device_id() + "/controllers/irrigation/ack";
     irrigation_water_request_topic = "fcplcn/" + device_id() + "/irrigation-water/request";

@@ -1,0 +1,49 @@
+.leak-card.pult-state-error,
+.leak-card.state-error {
+  border-color: #9c575e;
+  background-color: #40272b;
+}
+.leak-content {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+.leak-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.leak-heading > svg {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  color: #8bd1da;
+}
+.leak-heading h3,
+.leak-content p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.leak-sensors {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.875rem;
+}
+.leak-sensors li,
+.leak-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.leak-sensors li {
+  justify-content: space-between;
+}
+.leak-actions {
+  gap: 8px;
+}
+.pult-tile .leak-actions > .button {
+  min-height: 48px;
+}

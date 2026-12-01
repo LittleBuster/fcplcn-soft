@@ -2463,6 +2463,7 @@ void tank_legacy_profile()
 #include "irrigation_checks.inc"
 #include "thermostat_remote_checks.inc"
 #include "buttons_checks.inc"
+#include "leaks_checks.inc"
 
 void tank_mqtt()
 {
@@ -2504,6 +2505,15 @@ int main(int argc, char** argv)
         {"tank_validation", tank_validation},
         {"tank_legacy_profile", tank_legacy_profile},
         {"tank_mqtt", tank_mqtt},
+        {"leaks_trip", leaks_trip},
+        {"leaks_validation", leaks_validation},
+        {"leaks_nc", leaks_nc},
+        {"leaks_reboot", leaks_reboot},
+        {"leaks_faults", leaks_faults},
+        {"leaks_storage", leaks_storage},
+        {"leaks_claims", leaks_claims},
+        {"leaks_confirmation", leaks_confirmation},
+        {"leaks_revision", leaks_revision},
         {"defaults", defaults},
         {"persistence", persistence},
         {"edges", edges},

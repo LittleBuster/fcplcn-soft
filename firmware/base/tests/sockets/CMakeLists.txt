@@ -34,7 +34,7 @@ foreach(case irrigation_remote_grant irrigation_remote_reboot irrigation_no_tank
     add_test(NAME fcplcn_sockets_${case} COMMAND fcplcn_socket_tests ${case})
     set_tests_properties(fcplcn_sockets_${case} PROPERTIES TIMEOUT 30)
 endforeach()
-foreach(case legacy_buttons legacy_button_recovery legacy_thermostat_button legacy_security_zones legacy_security_recovery)
+foreach(case leaks_validation leaks_trip leaks_nc leaks_reboot leaks_faults leaks_storage leaks_claims leaks_confirmation leaks_revision legacy_buttons legacy_button_recovery legacy_thermostat_button legacy_security_zones legacy_security_recovery)
     add_test(NAME fcplcn_sockets_${case} COMMAND fcplcn_socket_tests ${case})
     set_tests_properties(fcplcn_sockets_${case} PROPERTIES TIMEOUT 30)
 endforeach()

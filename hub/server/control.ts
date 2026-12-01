@@ -210,11 +210,12 @@ export class HubControl {
     const login = path === '/login' && method === 'POST';
     if (!login && !serviceRoute(method, path)) throw fail('Метод настройки PLC не найден', 404);
     const mutating = method === 'POST' && !login;
+    const closingWater = mutating && path === '/controllers/leaks/valve' && payload?.open === false;
     if (mutating && this.maintenance && !options.maintenance)
       throw fail('Выполняется обслуживание прошивки PLC');
     if (mutating && this.uploads.has(deviceId) && !path.startsWith('/firmware/'))
       throw fail('Дождитесь завершения обновления прошивки PLC');
-    if (mutating && (this.options.scenes.snapshot().activeRun || this.manual))
+    if (mutating && !closingWater && (this.options.scenes.snapshot().activeRun || this.manual))
       throw fail('Дождитесь завершения сценария или текущей команды PLC');
     if (options.signal?.aborted) throw fail('Срок запроса истёк до отправки', 408);
     if (mutating) {

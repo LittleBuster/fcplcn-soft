@@ -35,14 +35,14 @@ export function serviceRoute(method: string, path: string): boolean {
   if (method === 'GET')
     return (
       reads.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons)$/.test(
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks)$/.test(
         path,
       )
     );
   return (
     method === 'POST' &&
     (writes.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons)$/.test(
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks)$/.test(
         path,
       ) ||
       /^\/controllers\/(sockets|lights)\/state$/.test(path) ||
@@ -50,6 +50,7 @@ export function serviceRoute(method: string, path: string): boolean {
         '/controllers/thermostats/enabled',
         '/controllers/tanks/enabled',
         '/controllers/irrigation/enabled',
+        '/controllers/leaks/valve',
       ].includes(path) ||
       path === '/controllers/security/armed' ||
       path === '/controllers/meteo/scan' ||

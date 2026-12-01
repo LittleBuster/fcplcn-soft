@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { TelegramContact, TelegramStoreView } from '../../shared/telegram.js';
 import type { HubDatabase, HubSql } from '../database.js';
 import { applyHubMigrations } from '../migrations.js';
+import { cancelRevokedTelegramAlerts } from './postgres-alerts.js';
 import {
   decodeTelegramState,
   defaultTelegramState,
@@ -15,6 +16,12 @@ import {
   type StoredChat,
   type StoredTelegram,
 } from './store.js';
+import {
+  isSealedTelegramToken,
+  openTelegramToken,
+  sealTelegramToken,
+  telegramTokenKey,
+} from './token-cipher.js';
 
 interface SettingsRow {
   revision: string;
@@ -26,11 +33,15 @@ interface SettingsRow {
   change_id: string;
 }
 
-function settingsValues(state: StoredTelegram, changeId: string): unknown[] {
+function settingsValues(
+  state: StoredTelegram,
+  changeId: string,
+  sealedToken: string | null,
+): unknown[] {
   return [
     state.config.revision,
     state.config.enabled,
-    state.config.token,
+    sealedToken,
     state.lastContact,
     state.cursor.tokenHash,
     state.cursor.updateId,
@@ -68,8 +79,10 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
 
   private constructor(
     private readonly database: HubDatabase,
+    private readonly directory: string,
     state: StoredTelegram,
     private changeId: string,
+    private sealedToken: string | null,
   ) {
     super(state);
   }
@@ -81,7 +94,13 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
       if (!(error instanceof TelegramStoreError)) throw error;
       // As with the standalone store, malformed records disable Telegram. A rolled-back
       // import leaves both the source file and PostgreSQL untouched for a later recovery.
-      const store = new PostgresTelegramStore(database, defaultTelegramState(), randomUUID());
+      const store = new PostgresTelegramStore(
+        database,
+        directory,
+        defaultTelegramState(),
+        randomUUID(),
+        null,
+      );
       store.storageError = telegramStorageError;
       return store;
     }
@@ -91,11 +110,17 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     return database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646332)');
       await applyHubMigrations(sql, 'telegram');
+      await applyHubMigrations(sql, 'telegramAlarms');
       const settings = await sql.query<SettingsRow>(
-        'SELECT * FROM hub_telegram_settings WHERE id = 1 FOR SHARE',
+        'SELECT * FROM hub_telegram_settings WHERE id = 1 FOR UPDATE',
       );
       const row = settings.rows[0];
       if (row) {
+        const existingCiphertext = isSealedTelegramToken(row.token) ? row.token : null;
+        const token =
+          existingCiphertext === null
+            ? row.token
+            : openTelegramToken(existingCiphertext, telegramTokenKey(directory, false));
         const users =
           await sql.query<StoredChat>(`SELECT chat_id AS "chatId", label, name, username,
           last_seen_at AS "lastSeenAt" FROM hub_telegram_users ORDER BY position, chat_id`);
@@ -104,25 +129,40 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
           config: {
             revision: Number(row.revision),
             enabled: row.enabled,
-            token: row.token,
+            token,
             chats: users.rows,
           },
           lastContact: row.last_contact,
           cursor: { tokenHash: row.token_hash, updateId: Number(row.update_id) },
         });
-        return new PostgresTelegramStore(database, existing, row.change_id);
+        let changeId = row.change_id,
+          sealedToken = existingCiphertext;
+        if (token !== null && sealedToken === null) {
+          // Guard old running stores against overwriting the migrated row with plaintext.
+          changeId = randomUUID();
+          sealedToken = sealTelegramToken(token, telegramTokenKey(directory, true));
+          await sql.query(
+            'UPDATE hub_telegram_settings SET token = $1, change_id = $2 WHERE id = 1',
+            [sealedToken, changeId],
+          );
+        }
+        return new PostgresTelegramStore(database, directory, existing, changeId, sealedToken);
       }
 
       const state = readTelegramFile(join(directory, 'telegram.json')) ?? defaultTelegramState();
       const changeId = randomUUID();
+      const sealedToken =
+        state.config.token === null
+          ? null
+          : sealTelegramToken(state.config.token, telegramTokenKey(directory, true));
       await sql.query(
         `INSERT INTO hub_telegram_settings
          (revision, enabled, token, last_contact, token_hash, update_id, change_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        settingsValues(state, changeId),
+        settingsValues(state, changeId, sealedToken),
       );
       await writeUsers(sql, state.config.chats);
-      return new PostgresTelegramStore(database, state, changeId);
+      return new PostgresTelegramStore(database, directory, state, changeId, sealedToken);
     });
   }
 
@@ -167,23 +207,40 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     this.serialized(next);
     const changeId = randomUUID();
     try {
+      const sealedToken = this.nextSealedToken(next.config.token);
       await this.database.transaction(async (sql) => {
         const result = await sql.query(
           `UPDATE hub_telegram_settings SET revision = $1, enabled = $2, token = $3,
            last_contact = $4, token_hash = $5, update_id = $6, change_id = $7
            WHERE id = 1 AND change_id = $8`,
-          [...settingsValues(next, changeId), this.changeId],
+          [...settingsValues(next, changeId, sealedToken), this.changeId],
         );
         if (result.rowCount !== 1) throw new Error('Telegram storage changed outside of this hub');
         if (JSON.stringify(next.config.chats) !== JSON.stringify(this.state.config.chats))
           await writeUsers(sql, next.config.chats);
+        const chatIds = next.config.chats.map(({ chatId }) => chatId);
+        const previousChatIds = this.state.config.chats.map(({ chatId }) => chatId);
+        if (
+          this.state.config.token !== next.config.token ||
+          JSON.stringify(previousChatIds) !== JSON.stringify(chatIds)
+        )
+          await cancelRevokedTelegramAlerts(sql, next.config.token, chatIds);
       });
       this.changeId = changeId;
+      this.sealedToken = sealedToken;
       this.state = next;
     } catch {
       // A failed or unacknowledged transaction must never allow a queued physical action.
       this.storageError = telegramStorageError;
       throw new TelegramStoreError(telegramStorageError, 503);
     }
+  }
+
+  private nextSealedToken(token: string | null): string | null {
+    if (token === this.state.config.token) return this.sealedToken;
+    if (token === null) return null;
+    const key = telegramTokenKey(this.directory, this.sealedToken === null);
+    if (this.sealedToken !== null) openTelegramToken(this.sealedToken, key);
+    return sealTelegramToken(token, key);
   }
 }

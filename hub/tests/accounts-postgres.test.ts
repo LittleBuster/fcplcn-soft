@@ -87,6 +87,14 @@ test(
       );
       const telegram = await PostgresTelegramStore.open(database, directory);
       assert.deepEqual(telegram.snapshot(), legacyTelegram.snapshot());
+      assert.equal(telegram.config().token, token);
+      const importedToken = (await database.query('SELECT token FROM hub_telegram_settings'))
+        .rows[0].token;
+      assert.notEqual(
+        importedToken,
+        token,
+        'legacy JSON is sealed before insertion into PostgreSQL',
+      );
       assert.equal(telegram.cursor(), 121);
       assert.equal(telegram.allowed(firstChat), true);
       assert.equal(telegram.allowed(secondChat), true);
@@ -124,7 +132,12 @@ test(
       assert.equal(reopenedTelegram.cursor(), 3);
       assert.deepEqual(reopenedTelegram.snapshot(), telegram.snapshot());
       assert.equal(reopenedTelegram.allowed(secondChat), false);
+      assert.equal(reopenedTelegram.config().token, nextToken);
       assert.equal(JSON.stringify(reopenedTelegram.snapshot()).includes(nextToken), false);
+      const replacedToken = (await database.query('SELECT token FROM hub_telegram_settings'))
+        .rows[0].token;
+      assert.notEqual(replacedToken, nextToken);
+      assert.notEqual(replacedToken, importedToken);
       assert.deepEqual(readFileSync(legacy.path), legacyCredentialsBytes);
       assert.deepEqual(readFileSync(legacyTelegram.path), legacyTelegramBytes);
 

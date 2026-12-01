@@ -10,6 +10,7 @@ set(FCPLCN_CONTROLLER_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/controller_thermostat.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/thermostat_temperature.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/controller_tank.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/controller_leaks.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/controller_irrigation.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/irrigation_water.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/controller_status.cpp"

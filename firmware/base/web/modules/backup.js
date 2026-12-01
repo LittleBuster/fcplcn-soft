@@ -4,6 +4,7 @@
  */
 import { validMeteoItem } from './meteo.js';
 import { validButtonItem } from './buttons.js';
+import { validLeakItem } from './leaks.js';
 
 export function createBackupUI(context) {
   const { backupSizeLimit, controllers, productName, state } = context;
@@ -105,7 +106,14 @@ export function createBackupUI(context) {
         'config-backup-buttons',
         buttons
           ? `${buttons.items.length} · модуль ${buttons.enabled ? 'включён' : 'выключен'}`
-          : '0 · модуль выключен (старая версия)',
+          : '0 · модуль выключен',
+      );
+      const leaks = document.version >= 13 ? document.controllers.leaks : null;
+      text(
+        'config-backup-leaks',
+        leaks
+          ? `${leaks.items.length} · модуль ${leaks.enabled ? 'включён' : 'выключен'}`
+          : '0 · модуль выключен',
       );
       const security = document.version >= 8 ? document.controllers.security : null;
       text(
@@ -147,6 +155,7 @@ export function createBackupUI(context) {
       'config-backup-security',
       'config-backup-tanks',
       'config-backup-buttons',
+      'config-backup-leaks',
     ])
       text(id, '');
     backupMessage('config-backup-profile-warning', '');
@@ -165,10 +174,10 @@ export function createBackupUI(context) {
       document.format !== 'fcplcn-config' ||
       !Number.isInteger(document.version) ||
       document.version < 1 ||
-      document.version > 12 ||
+      document.version > 13 ||
       document.product !== productName
     ) {
-      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–12.`);
+      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–13.`);
     }
     const config = document.config;
     if (
@@ -214,7 +223,10 @@ export function createBackupUI(context) {
         (model.isSecurity && document.version < 8) ||
         (model.isTank && document.version < 9) ||
         (model.isIrrigation && document.version < 10) ||
-        (model.isButtons && document.version < 12)
+        (model.isButtons &&
+          (document.version < 12 ||
+            (document.version >= 13 && document.controllers?.buttons === undefined))) ||
+        (model.isLeaks && document.version < 13)
       )
         continue;
       const module = document.controllers?.[model.id];
@@ -243,56 +255,61 @@ export function createBackupUI(context) {
         module.items.some(
           (item) =>
             !object(item) ||
-            (model.isButtons
-              ? typeof item.id !== 'string' ||
-                typeof item.name !== 'string' ||
-                !validButtonItem(item)
-              : model.isSecurity
-                ? !['id', 'name', 'inputId', 'sensorType'].every(
-                    (key) => typeof item[key] === 'string',
-                  ) ||
-                  !['reed', 'motion'].includes(item.sensorType) ||
-                  typeof item.entryDelay !== 'boolean'
-                : model.isIrrigation
-                  ? !context.irrigationParametersValid(item) ||
-                    typeof item.enabled !== 'boolean' ||
-                    typeof item.id !== 'string' ||
-                    typeof item.name !== 'string'
-                  : model.isTank
-                    ? !['id', 'name', 'pumpRelayId', 'valveRelayId'].every(
-                        (key) => typeof item[key] === 'string',
-                      ) ||
-                      !Array.isArray(item.levelInputs) ||
-                      item.levelInputs.length < 1 ||
-                      item.levelInputs.length > 3 ||
-                      item.levelInputs.some((id) => typeof id !== 'string') ||
-                      !Number.isInteger(item.fillLevel) ||
-                      item.fillLevel < 1 ||
-                      item.fillLevel > item.levelInputs.length ||
-                      typeof item.enabled !== 'boolean'
-                    : model.isMeteo
-                      ? !['id', 'name', 'portId', 'sensorType', 'address'].every(
+            (model.isLeaks
+              ? !validLeakItem(item)
+              : model.isButtons
+                ? typeof item.id !== 'string' ||
+                  typeof item.name !== 'string' ||
+                  !validButtonItem(item)
+                : model.isSecurity
+                  ? !['id', 'name', 'inputId', 'sensorType'].every(
+                      (key) => typeof item[key] === 'string',
+                    ) ||
+                    !['reed', 'motion'].includes(item.sensorType) ||
+                    typeof item.entryDelay !== 'boolean'
+                  : model.isIrrigation
+                    ? !context.irrigationParametersValid(item) ||
+                      typeof item.enabled !== 'boolean' ||
+                      typeof item.id !== 'string' ||
+                      typeof item.name !== 'string'
+                    : model.isTank
+                      ? !['id', 'name', 'pumpRelayId', 'valveRelayId'].every(
                           (key) => typeof item[key] === 'string',
                         ) ||
-                        !validMeteoItem(item) ||
-                        (item.sensorType === 'modbus_rtu' && document.version < 11) ||
-                        (item.sensorType === 'dht22' && item.address !== '') ||
-                        (item.sensorType === 'onewire' && !validMeteoAddress(item.address))
-                      : model.isThermostat
-                        ? !['id', 'name', 'meteoId', 'relayId', 'mode'].every(
+                        !Array.isArray(item.levelInputs) ||
+                        item.levelInputs.length < 1 ||
+                        item.levelInputs.length > 3 ||
+                        item.levelInputs.some((id) => typeof id !== 'string') ||
+                        !Number.isInteger(item.fillLevel) ||
+                        item.fillLevel < 1 ||
+                        item.fillLevel > item.levelInputs.length ||
+                        typeof item.enabled !== 'boolean'
+                      : model.isMeteo
+                        ? !['id', 'name', 'portId', 'sensorType', 'address'].every(
                             (key) => typeof item[key] === 'string',
                           ) ||
-                          !thermostatParametersValid(item) ||
-                          (document.version === 6 &&
-                            !['minOnSeconds', 'minOffSeconds'].every(
-                              (key) =>
-                                Number.isInteger(item[key]) && item[key] >= 0 && item[key] <= 86400,
-                            )) ||
-                          (document.version >= 5 &&
-                            (typeof item.inputId !== 'string' || typeof item.enabled !== 'boolean'))
-                        : !['id', 'name', 'relayId', 'inputId'].every(
-                            (key) => typeof item[key] === 'string',
-                          ) || typeof item.state !== 'boolean'),
+                          !validMeteoItem(item) ||
+                          (item.sensorType === 'modbus_rtu' && document.version < 11) ||
+                          (item.sensorType === 'dht22' && item.address !== '') ||
+                          (item.sensorType === 'onewire' && !validMeteoAddress(item.address))
+                        : model.isThermostat
+                          ? !['id', 'name', 'meteoId', 'relayId', 'mode'].every(
+                              (key) => typeof item[key] === 'string',
+                            ) ||
+                            !thermostatParametersValid(item) ||
+                            (document.version === 6 &&
+                              !['minOnSeconds', 'minOffSeconds'].every(
+                                (key) =>
+                                  Number.isInteger(item[key]) &&
+                                  item[key] >= 0 &&
+                                  item[key] <= 86400,
+                              )) ||
+                            (document.version >= 5 &&
+                              (typeof item.inputId !== 'string' ||
+                                typeof item.enabled !== 'boolean'))
+                          : !['id', 'name', 'relayId', 'inputId'].every(
+                              (key) => typeof item[key] === 'string',
+                            ) || typeof item.state !== 'boolean'),
         )
       ) {
         throw new Error(`В файле отсутствуют корректные настройки контроллера «${model.title}».`);

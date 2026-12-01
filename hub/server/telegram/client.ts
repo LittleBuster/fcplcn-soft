@@ -190,7 +190,7 @@ export class TelegramClient implements TelegramTransport {
         chat_id: chatId,
         text: reply.parse_mode ? reply.text : reply.text.slice(0, 4096),
         ...(reply.parse_mode && { parse_mode: reply.parse_mode }),
-        reply_markup: reply.reply_markup,
+        ...(Object.keys(reply.reply_markup).length && { reply_markup: reply.reply_markup }),
         link_preview_options: { is_disabled: true },
       },
       signal,

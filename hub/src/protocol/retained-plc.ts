@@ -15,7 +15,7 @@ export function clearRetainedPlc(options: EngineOptions, deviceId: string): Prom
     `${prefix}/system/status`,
     ...controllerKinds.map((kind) => `${prefix}/controllers/${kind}/status`),
     ...controllerKinds
-      .filter((kind) => kind !== 'meteo')
+      .filter((kind) => kind !== 'meteo' && kind !== 'leaks')
       .map((kind) => `${prefix}/controllers/${kind}/set`),
     `${prefix}/controllers/security/hub`,
     `${prefix}/management/request`,

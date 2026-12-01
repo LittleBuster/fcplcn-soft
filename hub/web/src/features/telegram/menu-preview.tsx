@@ -24,6 +24,7 @@ const emojis: Record<ControllerKind, string> = {
   security: '🛡',
   tanks: '🛢',
   irrigation: '💧',
+  leaks: '💧',
 };
 
 type Field = keyof typeof telegramSettingLabels;

@@ -90,6 +90,7 @@ const controllerFields: Record<ControllerKind, readonly string[]> = {
     'waterAvailable',
     'remainingSeconds',
   ],
+  leaks: ['relayId', 'latched', 'valveOpen'],
 };
 
 function projectItem(kind: ControllerKind, item: Record<string, unknown>) {
@@ -99,6 +100,10 @@ function projectItem(kind: ControllerKind, item: Record<string, unknown>) {
     if (Array.isArray(item.levelsWet)) result.levelsWet = publicValues(item.levelsWet);
   }
   if (kind === 'irrigation' && Array.isArray(item.days)) result.days = publicValues(item.days);
+  if (kind === 'leaks' && Array.isArray(item.sensors))
+    result.sensors = publicRows(item.sensors, (sensor) =>
+      publicFields(sensor, ['id', 'name', 'inputId', 'contact', 'wet', 'latched']),
+    );
   if (kind === 'meteo' && Array.isArray(item.devices))
     result.devices = publicRows(item.devices, (entry) => publicFields(entry, readingFields));
   return result;

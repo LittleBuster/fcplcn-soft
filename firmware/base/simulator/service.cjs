@@ -254,7 +254,13 @@ function createMock({
     const savedControllers = controllers.exportSettings();
     return {
       format: 'fcplcn-config',
-      version: savedControllers.buttons ? 12 : savedControllers.meteo.rs485 ? 11 : 10,
+      version: savedControllers.leaks
+        ? 13
+        : savedControllers.buttons
+          ? 12
+          : savedControllers.meteo.rs485
+            ? 11
+            : 10,
       product: product.name,
       boardId: config.hardware.boardId,
       sourceDeviceId: identity,
@@ -324,7 +330,7 @@ function createMock({
           );
         data = data.replace(
           '</body>',
-          '<section class="shell notice" aria-label="Охрана симулятора"><strong>Охрана — только демонстрация</strong><p id="simulator-security-status">После входа здесь доступны контакты iButton и датчики.</p><div id="simulator-security-keys" class="button-row"></div><div id="simulator-security-zones" class="button-row"></div></section><section id="simulator-input-tools" class="shell notice simulator-buttons" aria-label="Кнопки симулятора"><strong>Кнопки симулятора — только демонстрация</strong><p id="simulator-input-status">После входа здесь появятся виртуальные кнопки для назначенных цифровых входов.</p><div id="simulator-input-buttons" class="button-row"></div></section><section class="shell notice" aria-label="Температуры симулятора"><strong>Температура — только демонстрация</strong><p id="simulator-temperature-status">Сохраните метеоточку, чтобы менять виртуальную температуру и наблюдать автономную работу термостата.</p><div id="simulator-temperatures"></div></section><section class="shell notice" aria-label="Вода в баках симулятора"><strong>Баки — только демонстрация</strong><p id="simulator-tanks-status">Сохраните бак и назначьте входы, чтобы менять виртуальные уровни воды.</p><div id="simulator-tanks"></div></section><script src="/simulator-inputs.js" defer></script></body>',
+          '<section class="shell notice" aria-label="Охрана симулятора"><strong>Охрана — только демонстрация</strong><p id="simulator-security-status">После входа здесь доступны контакты iButton и датчики.</p><div id="simulator-security-keys" class="button-row"></div><div id="simulator-security-zones" class="button-row"></div></section><section id="simulator-input-tools" class="shell notice simulator-buttons" aria-label="Кнопки симулятора"><strong>Кнопки симулятора — только демонстрация</strong><p id="simulator-input-status">После входа здесь появятся виртуальные кнопки для назначенных цифровых входов.</p><div id="simulator-input-buttons" class="button-row"></div></section><section class="shell notice" aria-label="Температуры симулятора"><strong>Температура — только демонстрация</strong><p id="simulator-temperature-status">Сохраните метеоточку, чтобы менять виртуальную температуру и наблюдать автономную работу термостата.</p><div id="simulator-temperatures"></div></section><section class="shell notice" aria-label="Вода в баках симулятора"><strong>Баки — только демонстрация</strong><p id="simulator-tanks-status">Сохраните бак и назначьте входы, чтобы менять виртуальные уровни воды.</p><div id="simulator-tanks"></div></section><section class="shell notice" aria-label="Протечки симулятора"><strong>Протечки · симулятор</strong><p id="simulator-leaks-status">После входа здесь доступны виртуальные датчики протечки.</p><div id="simulator-leaks"></div></section><script src="/simulator-inputs.js" defer></script></body>',
         );
       }
       if (interactive && file === 'style.css')
@@ -457,6 +463,12 @@ function createMock({
         const result = controllers.simulateTankLevel(data);
         return json(result.data, result.status);
       }
+      if (simulatorRequest && request.url === '/__simulator/leaks' && request.method === 'GET')
+        return json({ leaks: controllers.simulatedLeaks() });
+      if (simulatorRequest && request.url === '/__simulator/leak' && request.method === 'POST') {
+        const result = controllers.simulateLeak(data);
+        return json(result.data, result.status);
+      }
       if (simulatorRequest && request.url === '/__simulator/inputs' && request.method === 'GET')
         return json({ inputs: controllers.simulatedInputs() });
       if (simulatorRequest && request.url === '/__simulator/input' && request.method === 'POST') {
@@ -509,7 +521,7 @@ function createMock({
         return json(result.data, result.status);
       }
       const controllerRoute =
-        /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons)(\/(?:state|scan|enabled|armed))?$/.exec(
+        /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks)(\/(?:state|scan|enabled|armed|valve))?$/.exec(
           request.url,
         );
       if (controllerRoute) {
@@ -520,6 +532,12 @@ function createMock({
           return json(result.data, result.status);
         }
         const module = controllers.modules[controllerRoute[1]];
+        if (controllerRoute[2] === '/valve') {
+          if (controllerRoute[1] !== 'leaks' || request.method !== 'POST')
+            return json({ error: 'Not found' }, 404);
+          const result = await module.valve(data);
+          return json(result.data, result.status);
+        }
         if (controllerRoute[2] === '/enabled') {
           if (
             !['thermostats', 'tanks', 'irrigation'].includes(controllerRoute[1]) ||
@@ -536,7 +554,9 @@ function createMock({
           return json(result.data, result.status);
         }
         if (
-          ['meteo', 'thermostats', 'tanks', 'irrigation', 'buttons'].includes(controllerRoute[1]) &&
+          ['meteo', 'thermostats', 'tanks', 'irrigation', 'buttons', 'leaks'].includes(
+            controllerRoute[1],
+          ) &&
           controllerRoute[2]
         )
           return json({ error: 'Not found' }, 404);

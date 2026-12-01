@@ -218,6 +218,53 @@ test('hourly history observes only live meteo packets from the current online PL
   }
 });
 
+test('security alarm observations require a live current boot and report a fresh all-clear', () => {
+  const observed: unknown[] = [];
+  const f = fixture({
+    labels: { [id]: { name: 'Гараж', room: '' } },
+    onSecurityAlarm: (deviceId, deviceName, data) =>
+      observed.push([deviceId, deviceName, data.phase]),
+  });
+  const topic = 'controllers/security/status';
+  const alarm = {
+    enabled: true,
+    armed: true,
+    triggered: true,
+    phase: 'alarm',
+    commandSequence: 4,
+    bootId: boot,
+    uptimeMs: 100_000,
+    items: [],
+  };
+  try {
+    f.receive('system/status', heartbeat(), true);
+    f.receive(topic, alarm, true);
+    assert.deepEqual(observed, []);
+
+    f.receive(topic, alarm);
+    assert.deepEqual(observed, []);
+    f.receive('system/status', heartbeat(2));
+    f.receive(topic, alarm, true);
+    assert.deepEqual(observed, [[id, 'Гараж', 'alarm']]);
+
+    f.receive(topic, {
+      ...alarm,
+      armed: false,
+      triggered: false,
+      phase: 'disarmed',
+      uptimeMs: 100_001,
+    });
+    f.receive('system/status', heartbeat(1, 'boot-b'));
+    f.receive(topic, alarm);
+    assert.deepEqual(observed, [
+      [id, 'Гараж', 'alarm'],
+      [id, 'Гараж', 'disarmed'],
+    ]);
+  } finally {
+    f.registry.close();
+  }
+});
+
 test('registry bounds the number of discovered devices', () => {
   const f = fixture();
   try {
@@ -684,11 +731,17 @@ test('demo PLCs can be removed and found again with their saved configuration', 
   const findLiving = () => engine.snapshot().devices.find((device) => device.id === living);
   try {
     await engine.start();
-    assert.deepEqual(engine.discoverDemoDevices!().map(({ deviceId }) => deviceId), [entry]);
+    assert.deepEqual(
+      engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
+      [entry],
+    );
     assert.equal((await engine.command(living, 'lights', 'light-main', false)).status, 'applied');
     await engine.forgetDevice!(living);
     assert.equal(findLiving(), undefined);
-    assert.deepEqual(engine.discoverDemoDevices!().map(({ deviceId }) => deviceId), [living, entry]);
+    assert.deepEqual(
+      engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
+      [living, entry],
+    );
 
     await engine.stop();
     engine = createEngine(options);
@@ -700,7 +753,10 @@ test('demo PLCs can be removed and found again with their saved configuration', 
     assert.equal(engine.enrollDemoDevice!(), entry);
     assert.deepEqual(engine.discoverDemoDevices!(), []);
     await engine.forgetDevice!(entry);
-    assert.deepEqual(engine.discoverDemoDevices!().map(({ deviceId }) => deviceId), [entry]);
+    assert.deepEqual(
+      engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
+      [entry],
+    );
   } finally {
     await engine.stop();
     rmSync(directory, { recursive: true, force: true });

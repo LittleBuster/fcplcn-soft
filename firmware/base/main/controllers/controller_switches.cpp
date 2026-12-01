@@ -242,6 +242,7 @@ void worker_step()
     if (!mutation) {
         if (settings_restore_pending()) {
             std::lock_guard<std::mutex> lock(controller_mutex);
+            leaks_off_locked();
             tanks_off_locked();
             irrigation_off_locked();
             const auto module = index(ControllerKind::Thermostats);
@@ -269,6 +270,7 @@ void worker_step()
     if (!initialized)
         return;
     if (worker_error != ESP_OK) {
+        leaks_off_locked();
         irrigation_off_locked();
         return;
     }
@@ -319,6 +321,7 @@ void worker_step()
             set_state_locked(static_cast<ControllerKind>(module), i, !item.state, error);
         }
     }
+    leaks_step_locked();
     tanks_step_locked();
     irrigation_step_locked();
     thermostats_step_locked();
@@ -374,12 +377,18 @@ esp_err_t apply_relay_recovery_policies()
         const auto* id = board.relays[i].name;
         const auto& tanks = configurations[index(ControllerKind::Tanks)].items;
         const auto& rules = configurations[index(ControllerKind::Irrigation)].items;
+        const auto& leaks = configurations[index(ControllerKind::Leaks)].items;
         const bool controlled =
-            std::any_of(rules.begin(),
-                        rules.end(),
-                        [&](const auto& rule) {
-                            return rule.relayId == id;
+            std::any_of(leaks.begin(),
+                        leaks.end(),
+                        [&](const auto& item) {
+                            return item.relayId == id;
                         })
+            || std::any_of(rules.begin(),
+                           rules.end(),
+                           [&](const auto& rule) {
+                               return rule.relayId == id;
+                           })
             || std::any_of(tanks.begin(),
                            tanks.end(),
                            [&](const auto& item) {

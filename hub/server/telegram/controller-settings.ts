@@ -50,6 +50,7 @@ const settingsFields: Record<ControllerKind, readonly string[]> = {
   security: ['inputId', 'sensorType', 'entryDelay'],
   tanks: ['pumpRelayId', 'valveRelayId', 'levelInputs', 'fillLevel'],
   irrigation: ['relayId', 'tankId', 'days', 'startTime', 'durationMinutes'],
+  leaks: ['relayId'],
 };
 const optionalBindings = new Set(['inputId', 'pumpRelayId', 'valveRelayId', 'tankId']);
 const record = (value: unknown): value is Row =>
@@ -148,7 +149,15 @@ async function writeModule(
     items: items.map((item) => {
       const fields = ['id', 'name', ...settingsFields[kind]];
       if (kind === 'meteo' && item.sensorType === 'modbus_rtu') fields.push('modbus');
-      return settingsRow(item, fields);
+      const settings = settingsRow(item, fields);
+      if (kind === 'leaks') {
+        if (!Array.isArray(item.sensors) || !item.sensors.every(record))
+          throw new Error('PLC вернул неполные настройки датчиков протечки.');
+        settings.sensors = item.sensors.map((sensor) =>
+          settingsRow(sensor, ['id', 'name', 'inputId', 'contact']),
+        );
+      }
+      return settings;
     }),
   };
   const device = currentDevice(actions, module.connection, kind, permitted);

@@ -109,6 +109,8 @@ bool controller_path(std::string_view path, ControllerKind& kind, std::string_vi
         kind = ControllerKind::Tanks;
     else if (name == "security")
         kind = ControllerKind::Security;
+    else if (name == "leaks")
+        kind = ControllerKind::Leaks;
     else if (name == "buttons")
         kind = ControllerKind::Buttons;
     else
@@ -257,6 +259,8 @@ controller_route(const ManagementRequest& request, ControllerKind kind, std::str
                            id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message)
                      : controller_set_state_until(
                            kind, id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message);
+    } else if (suffix == "/valve" && kind == ControllerKind::Leaks) {
+        result = controller_leak_set_valve_until(body, request.expiresAtUptimeMs, message);
     } else if (suffix == "/armed" && kind == ControllerKind::Security) {
         if (!settings_json_fields(body, {"value"}) || !cJSON_IsBool(value))
             return failure(400, "Укажите режим охраны true/false");

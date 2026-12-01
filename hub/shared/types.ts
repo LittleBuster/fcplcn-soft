@@ -15,9 +15,10 @@ export const controllerKinds = [
   'security',
   'tanks',
   'irrigation',
+  'leaks',
 ] as const;
 export type ControllerKind = (typeof controllerKinds)[number];
-export type WritableControllerKind = Exclude<ControllerKind, 'meteo'>;
+export type WritableControllerKind = Exclude<ControllerKind, 'meteo' | 'leaks'>;
 
 export interface Product {
   name: string;

@@ -34,6 +34,8 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
               && record[8] == kControllerStorageVersion)
              || (std::equal(kRs485Magic.begin(), kRs485Magic.end(), record.begin())
                  && record[8] == kRs485StorageVersion)
+             || (std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), record.begin())
+                 && record[8] == kLeaksStorageVersion)
              || (std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), record.begin())
                  && record[8] == kButtonsStorageVersion)
              || (std::equal(kV10Magic.begin(), kV10Magic.end(), record.begin()) && record[8] == 10)
@@ -64,7 +66,8 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
  */
 StateJournalPayload encode_states(const Configurations& configs)
 {
-    StateJournalPayload payload{4};
+    const bool leaks = has_leaks_settings(configs[index(ControllerKind::Leaks)]);
+    StateJournalPayload payload{static_cast<std::uint8_t>(leaks ? 5 : 4)};
     for (std::size_t module = 0; module < kOperativeControllerCount; ++module) {
         if (module == index(ControllerKind::Security)) {
             payload.push_back(2);
@@ -82,6 +85,15 @@ StateJournalPayload encode_states(const Configurations& configs)
                                       ? item.enabled
                                       : item.state);
     }
+    if (leaks) {
+        const auto& items = configs[index(ControllerKind::Leaks)].items;
+        payload.push_back(static_cast<std::uint8_t>(items.size()));
+        for (const auto& item : items) {
+            payload.push_back(static_cast<std::uint8_t>(item.leakSensors.size()));
+            for (const auto& sensor : item.leakSensors)
+                payload.push_back(sensor.latched);
+        }
+    }
     return payload;
 }
 
@@ -96,11 +108,12 @@ esp_err_t apply_states(const StateJournalPayload& payload,
                        Configurations& configs,
                        std::uint8_t recordVersion)
 {
-    // FCCTRL12 and FCCTRL13 change only configuration bytes; their operative layout is v11.
-    if (recordVersion == kRs485StorageVersion || recordVersion == kButtonsStorageVersion)
+    const bool leaks = recordVersion == kLeaksStorageVersion;
+    // FCCTRL12/13 retain v11 state layout; v14 appends only leak latches.
+    if (leaks || recordVersion == kRs485StorageVersion || recordVersion == kButtonsStorageVersion)
         recordVersion = kControllerStorageVersion;
     if (payload.empty() || recordVersion < 8 || recordVersion > kControllerStorageVersion
-        || payload[0] != recordVersion - 7)
+        || payload[0] != (leaks ? 5 : recordVersion - 7))
         return ESP_ERR_INVALID_RESPONSE;
     auto next = configs;
     std::size_t position = 1;
@@ -128,6 +141,20 @@ esp_err_t apply_states(const StateJournalPayload& payload,
               || module == index(ControllerKind::Tanks))
                  ? item.enabled
                  : item.state) = payload[position++] != 0;
+        }
+    }
+    if (leaks) {
+        auto& items = next[index(ControllerKind::Leaks)].items;
+        if (position >= payload.size() || payload[position++] != items.size())
+            return ESP_ERR_INVALID_RESPONSE;
+        for (auto& item : items) {
+            if (position >= payload.size() || payload[position++] != item.leakSensors.size())
+                return ESP_ERR_INVALID_RESPONSE;
+            for (auto& sensor : item.leakSensors) {
+                if (position >= payload.size() || payload[position] > 1)
+                    return ESP_ERR_INVALID_RESPONSE;
+                sensor.latched = payload[position++] != 0;
+            }
         }
     }
     if (position != payload.size())
@@ -444,6 +471,8 @@ cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& erro
         return nullptr;
     for (std::size_t module = 0; module < kControllerCount; ++module) {
         const auto kind = static_cast<ControllerKind>(module);
+        if (kind == ControllerKind::Leaks && !has_leaks_settings(parsed[module]))
+            continue;
         if (kind == ControllerKind::Buttons && !parsed[module].enabled
             && parsed[module].items.empty())
             continue;

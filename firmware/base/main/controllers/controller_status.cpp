@@ -40,6 +40,8 @@ namespace fcplcn::controllers::detail {
  */
 cJSON* status_locked(ControllerKind kind)
 {
+    if (kind == ControllerKind::Leaks)
+        return leaks_status_locked();
     if (kind == ControllerKind::Irrigation)
         return irrigation_status_locked();
     if (kind == ControllerKind::Tanks)
@@ -153,6 +155,12 @@ cJSON* resources_locked()
             for (const auto& item : configurations[module].items) {
                 if ((kind == ResourceKind::Relay && item.relayId == id)
                     || (kind == ResourceKind::Input && item.inputId == id)
+                    || (kind == ResourceKind::Input
+                        && std::any_of(item.leakSensors.begin(),
+                                       item.leakSensors.end(),
+                                       [&](const auto& sensor) {
+                                           return sensor.inputId == id;
+                                       }))
                     || (kind == ResourceKind::Sensor && item.portId == id)
                     || (kind == ResourceKind::Relay
                         && (item.pumpRelayId == id || item.valveRelayId == id))

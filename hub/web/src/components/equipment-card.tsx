@@ -7,6 +7,7 @@ import type {
   WritableControllerKind,
 } from '../../../shared/types.js';
 import { IrrigationCard } from './irrigation-card';
+import { LeakCard } from './leak-card';
 import { TankCard } from './tank-card';
 import { MeteoHistoryButton } from '../features/meteo/history-button';
 import { Icon, type IconName } from '../icons';
@@ -88,6 +89,16 @@ export function ItemCard({
   if (kind === 'security') {
     return <SecurityZoneCard device={device} module={module} item={item} connected={connected} />;
   }
+  if (kind === 'leaks')
+    return (
+      <LeakCard
+        device={device}
+        module={module}
+        item={item}
+        connected={connected}
+        controlsBlocked={controlsBlocked}
+      />
+    );
   if (kind === 'tanks' || kind === 'irrigation') {
     const Card = kind === 'tanks' ? TankCard : IrrigationCard;
     return (

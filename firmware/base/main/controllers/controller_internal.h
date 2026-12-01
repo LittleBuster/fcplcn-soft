@@ -42,7 +42,8 @@ inline constexpr std::array<std::uint8_t, 8> kControllerMagic{
     {'F', 'C', 'C', 'T', 'R', 'L', '1', '1'}};
 inline constexpr std::array<std::uint8_t, 8> kRs485Magic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '2'}};
 inline constexpr std::uint8_t kRs485StorageVersion = 12;
-inline constexpr std::array<std::uint8_t, 8> kButtonsMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '3'}};
+inline constexpr std::array<std::uint8_t, 8> kButtonsMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '1', '3'}};
 inline constexpr std::uint8_t kButtonsStorageVersion = 13;
 inline constexpr std::string_view kRs485MeteoPort = "rs485";
 inline constexpr std::array<std::uint8_t, 8> kV10Magic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '0'}};
@@ -63,7 +64,11 @@ inline constexpr unsigned kPressConfirmSamples = 3;
 inline constexpr std::uint32_t kLegacyMaxDwellSeconds = 86'400;
 inline constexpr std::int64_t kRetryUs = 1'000'000;
 inline constexpr std::size_t kOperativeControllerCount = 7;
-inline constexpr std::size_t kControllerCount = 8;
+inline constexpr std::size_t kControllerCount = 9;
+inline constexpr std::size_t kButtonsControllerCount = 8;
+inline constexpr std::array<std::uint8_t, 8> kLeaksMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '4'}};
+inline constexpr std::uint8_t kLeaksStorageVersion = 14;
+inline constexpr std::size_t kLeakMaxSensors = 16;
 inline constexpr std::size_t kRelayControllerCount = 2;
 inline constexpr std::int64_t kMeteoStaleMs = 15'000;
 
@@ -93,6 +98,13 @@ struct SecuritySettings {
     std::vector<SecurityKey> keys;
 };
 
+/** @brief Local leak contact configuration and state-memory alarm latch. */
+struct LeakSensor {
+    std::string id, name, inputId;
+    bool normallyClosed = false;
+    bool latched = false;
+};
+
 /**
  * @brief Persisted row shared by the versioned module codecs.
  * @details Fields are interpreted by ControllerKind. state is the durable static
@@ -101,6 +113,7 @@ struct SecuritySettings {
  */
 struct Item {
     std::string id, name, relayId, inputId;
+    std::vector<LeakSensor> leakSensors;
     std::string portId, address;
     SensorProtocol sensorType = SensorProtocol::Dht22;
     ModbusMeteoBinding modbus;
@@ -142,6 +155,12 @@ struct Configuration {
  * Neither thermostatDemand nor inhibit is restored as a saved ON at boot.
  */
 struct Runtime {
+    bool leakOpen = false;  ///< RAM-only human permission, always false after boot/fault.
+    bool leakLatchDirty = false;
+    std::array<std::uint32_t, kLeakMaxSensors> leakGeneration{};
+    std::array<std::int64_t, kLeakMaxSensors> leakSampleAt{};
+    std::int64_t leakDrySinceUs = -1;
+    unsigned leakDrySamples = 0;
     std::int64_t irrigationStopUs = 0;
     std::int64_t irrigationLastMinute = -1;
     int irrigationLastDate = -1;
@@ -236,6 +255,14 @@ extern bool initialized;
 extern esp_err_t worker_error;
 extern std::string service_error;
 
+bool has_leaks_settings(const Configuration& config);
+bool parse_leak_item(const cJSON* json, Item& item);
+cJSON* leak_item_json(const Item& item);
+cJSON* leaks_status_locked();
+ControllerResult update_leaks_locked(const cJSON* request, std::string& error);
+void leaks_step_locked();
+void leaks_off_locked();
+
 bool parse_irrigation_item(const cJSON* json, Item& item, bool backup = false);
 cJSON* irrigation_item_json(const Item& item);
 cJSON* irrigation_status_locked();
@@ -262,9 +289,9 @@ ControllerResult update_tanks_locked(const cJSON* request, std::string& error);
 ControllerResult tank_enabled_command(
     std::string_view id, bool enabled, std::string& error, bool limited, std::int64_t deadlineMs);
 ControllerResult set_tank_enabled_locked(std::size_t index,
-                                          bool enabled,
-                                          std::string& error,
-                                          std::int64_t deadlineUs = 0);
+                                         bool enabled,
+                                         std::string& error,
+                                         std::int64_t deadlineUs = 0);
 
 bool buttons_target_kind(ControllerKind kind);
 bool parse_buttons_item(const cJSON* json, Item& item);

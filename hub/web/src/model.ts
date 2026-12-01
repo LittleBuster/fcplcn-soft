@@ -12,6 +12,7 @@ export const titles: Record<ControllerKind, string> = {
   security: 'Охрана',
   tanks: 'Баки',
   irrigation: 'Полив',
+  leaks: 'Защита от протечек',
 };
 export const moduleIcons: Record<ControllerKind, IconName> = {
   sockets: 'socket',
@@ -21,6 +22,7 @@ export const moduleIcons: Record<ControllerKind, IconName> = {
   security: 'shield',
   tanks: 'tank',
   irrigation: 'irrigation',
+  leaks: 'droplet',
 };
 export const kinds: ControllerKind[] = [
   'sockets',
@@ -30,6 +32,7 @@ export const kinds: ControllerKind[] = [
   'security',
   'tanks',
   'irrigation',
+  'leaks',
 ];
 
 /** Принимает только строку; значения другого типа заменяются запасной подписью. */
@@ -108,6 +111,11 @@ export function metrics(snapshot: HubSnapshot) {
       const module = device.controllers[kind];
       if (!module?.fresh) continue;
       if (kind === 'security') alarms += module.data.phase === 'alarm' ? 1 : 0;
+      if (kind === 'leaks') {
+        const zones = rows(module.data.items);
+        alarms += zones.filter((zone) => zone.latched === true).length;
+        outputs += zones.filter((zone) => zone.valveOpen === true).length;
+      }
       if (kind === 'meteo')
         sensors += rows(module.data.items).filter(
           (item) => item.available === true && number(item.temperatureC) !== null,

@@ -1403,6 +1403,31 @@ button.controller-visual:disabled {
   margin-top: 12px;
   padding: 9px 11px;
 }
+.leak-card-status,
+.leak-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.leak-sensors {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0 12px;
+}
+.leak-sensor-fields {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.leak-sensor-fields legend {
+  padding: 0 5px;
+  color: var(--muted);
+}
+.leak-sensor-fields [data-leak-sensor-remove] {
+  margin-top: 10px;
+}
 .meteo-scan {
   min-height: 44px;
   margin-top: 8px;

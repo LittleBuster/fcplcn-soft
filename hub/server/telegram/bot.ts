@@ -5,6 +5,15 @@ import { TelegramAPIError, TelegramClient, type TelegramTransport } from './clie
 import { TelegramMenu, type TelegramActions } from './menu.js';
 import { type HubTelegramStore, telegramChatId } from './store.js';
 import { withActivity } from '../activity-context.js';
+import { rows, itemName, text } from '../../shared/controller-items.js';
+import {
+  alarmTokenHash,
+  DemoTelegramAlarmStore,
+  deviceAlarmSources,
+  type TelegramAlarmAudience,
+  type TelegramAlarmResult,
+  type TelegramAlarmStore,
+} from './alerts.js';
 export type { TelegramActions } from './menu.js';
 
 export interface TelegramBotOptions {
@@ -15,6 +24,7 @@ export interface TelegramBotOptions {
   backoffMs?: number;
   pollingTimeout?: number;
   settleMs?: number;
+  alarms?: TelegramAlarmStore;
 }
 interface Message {
   chatId: string;
@@ -27,8 +37,13 @@ interface Context {
   generation: number;
   revision: number;
   token: string;
+  tokenHash: string;
   abort: AbortController;
   transport: TelegramTransport;
+}
+interface Alarm {
+  id: string;
+  lines: string[];
 }
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -90,6 +105,13 @@ export class TelegramBot {
   private readonly now: () => number;
   private readonly factory: (token: string) => TelegramTransport;
   private readonly denied = new Map<string, number>();
+  private readonly alarms: TelegramAlarmStore;
+  private readonly observedAlarms = new Map<string, string>();
+  private alarmWrites: Promise<void> = Promise.resolve();
+  private alarmTask: Promise<void> | null = null;
+  private alarmTimer?: ReturnType<typeof setInterval>;
+  private acceptingAlarms = true;
+  private alarmStorageError = false;
   private status: TelegramRuntimeStatus = {
     state: 'disabled',
     botUsername: '',
@@ -106,20 +128,26 @@ export class TelegramBot {
     this.menu = new TelegramMenu(actions, options.settleMs, options.productName);
     this.now = options.now || Date.now;
     this.factory = options.transportFactory || ((token) => new TelegramClient(token));
+    this.alarms = options.alarms || new DemoTelegramAlarmStore();
   }
 
   start(): void {
+    this.acceptingAlarms = true;
+    this.alarmTimer ??= setInterval(() => void this.flushAlarms(), 2000).unref();
     this.reload();
   }
 
   /** @brief Invalidate old menus and queued work immediately when access or credentials change. */
   reload(): void {
+    if (!this.acceptingAlarms) return;
     this.context?.abort.abort();
     this.context = null;
     this.generation++;
     this.menu.clear();
     this.denied.clear();
     const config = this.store.config();
+    const audience = this.alarmAudience(config.token);
+    if (this.alarms.cancelRevoked) this.writeAlarms(() => this.alarms.cancelRevoked!(audience));
     this.status = {
       state: this.store.error ? 'error' : 'disabled',
       botUsername: '',
@@ -139,6 +167,7 @@ export class TelegramBot {
       generation: this.generation,
       revision: config.revision,
       token: config.token,
+      tokenHash: audience.tokenHash,
       abort: new AbortController(),
       transport,
     };
@@ -155,6 +184,9 @@ export class TelegramBot {
   }
 
   async stop(): Promise<void> {
+    this.acceptingAlarms = false;
+    clearInterval(this.alarmTimer);
+    this.alarmTimer = undefined;
     this.generation++;
     this.context?.abort.abort();
     this.context = null;
@@ -164,13 +196,171 @@ export class TelegramBot {
     this.task = null;
     this.status = { ...this.status, state: 'disabled', error: this.store.error };
     // Transport is required to honor its abort signal. The public HTTP transport always does.
-    await pending;
+    await Promise.all([pending, this.alarmWrites, this.alarmTask]);
   }
 
   snapshot(): TelegramRuntimeStatus {
     return this.store.error
       ? { ...this.status, state: 'error', error: this.store.error }
       : { ...this.status };
+  }
+
+  notifyLeaks(deviceId: string, deviceName: string, data: Record<string, unknown>) {
+    const active = rows(data.items)
+      .filter((item) => item.latched === true)
+      .map((item) => {
+        const sensors = rows(item.sensors).filter(
+          (sensor) => sensor.wet === true || sensor.latched === true,
+        );
+        const relay =
+          item.valveOpen === false ? 'Реле крана отключено' : 'Перекрытие воды не подтверждено';
+        return {
+          id: String(item.id),
+          lines: [itemName(item), ...sensors.map((sensor) => '💧 ' + itemName(sensor)), relay],
+        };
+      });
+    return this.notifyAlarms(`${deviceId}/leaks`, deviceName, '🚨 Обнаружена протечка', active);
+  }
+
+  async notifySecurityAlarm(deviceId: string, deviceName: string, data: Record<string, unknown>) {
+    const source = `${deviceId}/security`;
+    const phase = data.phase;
+    if (
+      data.enabled === false ||
+      data.armed === false ||
+      phase === 'disarmed' ||
+      phase === 'armed' ||
+      phase === 'entry_delay' ||
+      phase === 'exit_delay'
+    ) {
+      return this.notifyAlarms(source, deviceName, '🚨 Тревога охраны', []);
+    }
+    // The PLC can preserve a triggered marker during the entry delay. Its phase is authoritative.
+    if (
+      data.enabled !== true ||
+      data.armed !== true ||
+      data.triggered !== true ||
+      phase !== 'alarm' ||
+      data.pendingEntry === true
+    )
+      return;
+
+    const zones = rows(data.items).filter(
+      (zone) =>
+        zone.latched === true ||
+        (zone.available === true && zone.active === true) ||
+        (typeof data.alarmZoneId === 'string' && zone.id === data.alarmZoneId),
+    );
+    const reason = text(data.alarmReason);
+    const lines = [
+      ...(reason ? [`Причина тревоги: ${reason}`] : []),
+      ...zones.map((zone) =>
+        zone.available === true || zone.latched === true
+          ? `🔴 ${itemName(zone)}`
+          : `⚠️ ${itemName(zone)} · нет данных`,
+      ),
+    ];
+    return this.notifyAlarms(source, deviceName, '🚨 Тревога охраны', [{ id: 'alarm', lines }]);
+  }
+
+  private alarmAudience(
+    token: string | null,
+    tokenHash = alarmTokenHash(token),
+  ): TelegramAlarmAudience {
+    return { tokenHash, chatIds: token ? this.store.config().chats.map(({ chatId }) => chatId) : [] };
+  }
+
+  private reportAlarmStorageError() {
+    if (!this.alarmStorageError)
+      console.error('Не удалось записать или прочитать журнал тревог Telegram.');
+    this.alarmStorageError = true;
+  }
+
+  private writeAlarms(operation: () => Promise<void>): Promise<void> {
+    const next = this.alarmWrites.then(operation);
+    this.alarmWrites = next.catch(() => this.reportAlarmStorageError());
+    return this.alarmWrites;
+  }
+
+  async forgetDeviceAlarms(deviceId: string): Promise<void> {
+    const pending = this.alarmWrites.then(async () => {
+      await this.alarms.forgetDevice(deviceId);
+      for (const source of deviceAlarmSources(deviceId)) this.observedAlarms.delete(source);
+    });
+    this.alarmWrites = pending.catch(() => this.reportAlarmStorageError());
+    await pending;
+  }
+
+  /** Journal edges independently of Telegram connectivity. Resolving an alarm keeps its deliveries. */
+  private async notifyAlarms(source: string, deviceName: string, heading: string, active: Alarm[]) {
+    if (!this.acceptingAlarms) return;
+    const config = this.store.config();
+    const at = this.now();
+    const audience = this.alarmAudience(config.enabled && !this.store.error ? config.token : null);
+    const time = new Date(at).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+    const events = active.map(({ id, lines }) => ({
+      key: id,
+      message: formatTelegramMessage([
+        heading,
+        safeText(deviceName, 96),
+        `Время фиксации: ${time}`,
+        ...lines,
+      ]),
+    }));
+    const keys = JSON.stringify(events.map(({ key }) => key).sort());
+    await this.writeAlarms(async () => {
+      if (keys === this.observedAlarms.get(source)) return;
+      await this.alarms.observe(source, events, audience, at);
+      this.observedAlarms.set(source, keys);
+    });
+    await this.flushAlarms();
+  }
+
+  private async flushAlarms(): Promise<void> {
+    if (this.alarmTask) return this.alarmTask;
+    const context = this.context;
+    if (!context || this.status.state !== 'running' || !this.current(context)) return;
+    this.alarmTask = this.deliverAlarms(context)
+      .then(() => {
+        this.alarmStorageError = false;
+      })
+      .catch(() => this.reportAlarmStorageError())
+      .finally(() => {
+        this.alarmTask = null;
+      });
+    await this.alarmTask;
+  }
+
+  private async deliverAlarms(context: Context): Promise<void> {
+    const audience = this.alarmAudience(context.token, context.tokenHash);
+    const deliveries = await this.alarms.claim(audience, this.now());
+    const results = await Promise.allSettled(
+      deliveries.map(async (delivery) => {
+        let result: TelegramAlarmResult = this.now();
+        if (this.current(context) && this.store.allowed(delivery.chatId)) {
+          try {
+            await context.transport.send(
+              delivery.chatId,
+              { text: delivery.message, parse_mode: 'HTML', reply_markup: {} },
+              context.abort.signal,
+            );
+            result = 'delivered';
+          } catch (failure) {
+            if (this.current(context)) {
+              const code = failure instanceof TelegramAPIError ? failure.code : 0;
+              if (code === 408 || code === 429 || code < 400 || code >= 500) {
+                const retryAfter = failure instanceof TelegramAPIError ? failure.retryAfter : 0;
+                const backoff = 30 * 2 ** Math.min(5, delivery.attempts - 1);
+                result = this.now() + Math.max(backoff, retryAfter) * 1000;
+              } else result = 'failed';
+            }
+          }
+        }
+        await this.alarms.finish(delivery, result, this.now());
+      }),
+    );
+    if (results.some(({ status }) => status === 'rejected'))
+      throw new Error('Не удалось сохранить результат отправки тревоги.');
   }
 
   /** @brief Validate a saved token without sending anybody a message or modifying webhook state. */
@@ -317,6 +507,7 @@ export class TelegramBot {
             lastPollAt: new Date(this.now()).toISOString(),
             error: null,
           };
+          void this.flushAlarms();
         }
         const updates = await context.transport.updates(
           offset,
@@ -330,6 +521,7 @@ export class TelegramBot {
           lastPollAt: new Date(this.now()).toISOString(),
           error: null,
         };
+        void this.flushAlarms();
         failures = 0;
         for (const update of updates) {
           if (!this.current(context)) return;

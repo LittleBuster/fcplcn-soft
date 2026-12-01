@@ -103,8 +103,21 @@ enum class ControllerKind : std::size_t {
         4,  ///< Autonomous intrusion alarm with iButton access and durable armed/alarm flags.
     Tanks = 5,  ///< Local water-level monitoring and independent drain/fill automation.
     Irrigation = 6,  ///< Weekly watering rules and local tank interlock.
-    Buttons = 7  ///< Standalone digital inputs assigned to controller items.
+    Buttons = 7,  ///< Standalone digital inputs assigned to controller items.
+    Leaks = 8  ///< Local fail-closed leak protection; only explicit valve commands can open.
 };
+
+/**
+ * @brief Explicit human valve command; opening requires current settings and confirmed dry inputs.
+ * @param[in] request Exact id/open object with mandatory baseRevision for opening.
+ * @param[out] error Operation diagnostic, including the relay feedback after failed opening.
+ */
+SocketResult controller_leak_set_valve(const cJSON* request, std::string& error);
+
+/** @brief Explicit valve command within a monotonic management delivery deadline. */
+SocketResult controller_leak_set_valve_until(const cJSON* request,
+                                             std::int64_t expiresAtUptimeMs,
+                                             std::string& error);
 
 /** @brief Generic name for the legacy-compatible operation result type. */
 using ControllerResult = SocketResult;
@@ -123,11 +136,11 @@ bool controller_buttons_receive_catalogue(std::string_view payload,
 
 /** @brief Apply a remote button action only if the durable target state still matches. */
 ControllerResult controller_button_set_target_until(ControllerKind kind,
-                                                     std::string_view itemId,
-                                                     bool expected,
-                                                     bool value,
-                                                     std::int64_t expiresAtUptimeMs,
-                                                     std::string& error);
+                                                    std::string_view itemId,
+                                                    bool expected,
+                                                    bool value,
+                                                    std::int64_t expiresAtUptimeMs,
+                                                    std::string& error);
 
 /**
  * @brief Explicitly arm or disarm the local security controller.
@@ -372,7 +385,8 @@ bool controllers_backup_record(const cJSON* json,
                                std::uint32_t securityRevision = 1,
                                std::uint32_t tankRevision = 1,
                                std::uint32_t irrigationRevision = 1,
-                               std::uint32_t buttonsRevision = 1);
+                               std::uint32_t buttonsRevision = 1,
+                               std::uint32_t leaksRevision = 1);
 
 /**
  * @brief Validate and encode controller backup JSON without live state or storage changes.
@@ -442,7 +456,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                             std::uint32_t securityRevision = 1,
                                             std::uint32_t tankRevision = 1,
                                             std::uint32_t irrigationRevision = 1,
-                                            std::uint32_t buttonsRevision = 1);
+                                            std::uint32_t buttonsRevision = 1,
+                                            std::uint32_t leaksRevision = 1);
 
 /**
  * @brief Decode module revisions without taking module locks, doing I/O or changing storage.
@@ -497,7 +512,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
                                   std::uint32_t* securityRevision = nullptr,
                                   std::uint32_t* tankRevision = nullptr,
                                   std::uint32_t* irrigationRevision = nullptr,
-                                  std::uint32_t* buttonsRevision = nullptr);
+                                  std::uint32_t* buttonsRevision = nullptr,
+                                  std::uint32_t* leaksRevision = nullptr);
 
 /** @brief Compatibility initialization of the whole engine. @return controllers_init() result. */
 esp_err_t socket_controller_init();

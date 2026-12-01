@@ -1,6 +1,7 @@
 /** @file Present confirmed PLC telemetry in the Telegram menu and its preview. */
 import { isRecord, itemName, rows, text } from './controller-items.js';
 import { irrigationDays, irrigationRuleState, remoteTankReference } from './irrigation.js';
+import { leakStatus } from './leaks.js';
 import type { ControllerKind, ControllerView, DeviceView } from './types.js';
 
 export { itemName, rows, text } from './controller-items.js';
@@ -73,6 +74,14 @@ export function controllerItemStatusLines(
 ): [heading: string, ...details: string[]] {
   const name = itemName(item);
   if (!fresh) return [`⚫ ${name}`, 'Состояние: данные устарели'];
+  if (kind === 'leaks') {
+    const leak = leakStatus(item, fresh, moduleEnabled);
+    return [
+      `${leak.alarm ? '🚨' : '💧'} ${name}`,
+      leak.caption,
+      `Реле крана: ${state(item.valveOpen, 'включено', 'выключено')}`,
+    ];
+  }
   if (!moduleEnabled) return [`⚪ ${name}`, 'Состояние: модуль выключен'];
   switch (kind) {
     case 'security': {
@@ -147,6 +156,14 @@ export function controllerItemDetails(
       );
       if (item.inputId && live && typeof item.inputLevel === 'boolean')
         info.push(`Уровень входа: ${item.inputLevel ? 'HIGH' : 'LOW'}`);
+      break;
+    case 'leaks':
+      info.push(`Реле: ${text(item.relayId, 'не назначено')}`);
+      for (const sensor of rows(item.sensors)) {
+        const current = state(fresh ? sensor.wet : null, 'вода', 'сухо');
+        const remembered = fresh && sensor.latched === true && sensor.wet !== true;
+        info.push(`${itemName(sensor)}: ${current}${remembered ? ' · срабатывал' : ''}`);
+      }
       break;
     case 'meteo':
       info.push(

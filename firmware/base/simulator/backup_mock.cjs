@@ -160,7 +160,10 @@ function validSettings(config) {
 /** @brief Expand older backup versions with the same default module/mode migration as firmware. */
 function backupControllers(document) {
   return {
-    ...(document.version >= 12 ? { buttons: document.controllers.buttons } : {}),
+    ...(document.version >= 12 && document.controllers.buttons
+      ? { buttons: document.controllers.buttons }
+      : {}),
+    ...(document.version >= 13 ? { leaks: document.controllers.leaks } : {}),
     irrigation:
       document.version >= 10 ? document.controllers.irrigation : { enabled: false, items: [] },
     tanks: document.version >= 9 ? document.controllers.tanks : { enabled: false, items: [] },
@@ -192,7 +195,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
       ['sourceDeviceId'],
     ) ||
     document.format !== 'fcplcn-config' ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(document.version) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(document.version) ||
     document.product !== 'FCPLCn'
   ) {
     return { status: 400, error: 'Неподдерживаемый формат резервной копии' };
@@ -225,16 +228,18 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
                   'tanks',
                   'irrigation',
                   ...(document.version === 12 ? ['buttons'] : []),
+                  ...(document.version === 13 ? ['leaks'] : []),
                 ]
               : document.version >= 9
                 ? ['sockets', 'lights', 'meteo', 'thermostats', 'security', 'tanks']
                 : document.version >= 8
                   ? ['sockets', 'lights', 'meteo', 'thermostats', 'security']
                   : ['sockets', 'lights', 'meteo', 'thermostats'],
+      document.version === 13 ? ['buttons'] : [],
     ) ||
     (document.version === 11
       ? !object(meteo, ['enabled', 'items', 'rs485'])
-      : document.version === 12
+      : document.version >= 12
         ? !object(meteo, ['enabled', 'items'], ['rs485']) || (hasModbus && !meteo.rs485)
         : meteo?.rs485 !== undefined || hasModbus) ||
     (document.version === 4 &&

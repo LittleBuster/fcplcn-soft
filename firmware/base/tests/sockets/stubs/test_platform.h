@@ -12,6 +12,7 @@ void input(unsigned index, bool value, bool valid = true);
 void relay_valid(unsigned index, bool valid);
 void fail_commit();
 void fail_write();
+void fail_off_write();
 void fail_write_after_apply();
 void physical_relay(unsigned index, bool value);
 void advance_on_relay_read(std::int64_t us);

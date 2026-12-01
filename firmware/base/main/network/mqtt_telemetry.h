@@ -17,11 +17,12 @@ enum class MqttTelemetryChannel : std::size_t {
     Thermostats = 3,  ///< Autonomous demand, confirmed outputs and faults.
     Security = 4,  ///< Autonomous guard phase, zones and siren; credentials are redacted.
     Tanks = 5,  ///< Local water levels, monitoring permission and confirmed pump/valve outputs.
-    Irrigation = 6  ///< Local schedule permissions, water interlock and confirmed valve outputs.
+    Irrigation = 6,  ///< Local schedule permissions, water interlock and confirmed valve outputs.
+    Leaks = 7  ///< Read-only local leak protection, valve feedback and retained sensor alarms.
 };
 
 /** @brief Number of independent status slots, preserving the historical first five indexes. */
-inline constexpr std::size_t kMqttTelemetryChannelCount = 7;
+inline constexpr std::size_t kMqttTelemetryChannelCount = 8;
 
 /** @brief Maximum copied controller payload; oversized JSON is never queued or remembered. */
 inline constexpr std::size_t kMqttTelemetryMaxBytes = 32 * 1024;

@@ -87,7 +87,7 @@ export function cloudRoute(method: string, path: string): boolean {
     return (
       ['/overview', '/scenes', '/telegram', '/pult/settings'].includes(path) ||
       /^\/firmware\/jobs\/[a-zA-Z0-9_-]{1,96}$/.test(path) ||
-      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/(?:config(?:\/backup)?|status|board-profiles|hardware|controllers(?:\/(?:sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons))?|firmware)$/.test(
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/(?:config(?:\/backup)?|status|board-profiles|hardware|controllers(?:\/(?:sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks))?|firmware)$/.test(
         path,
       )
     );
@@ -96,7 +96,7 @@ export function cloudRoute(method: string, path: string): boolean {
       ['/scenes', '/telegram', '/telegram/test'].includes(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/security\/key$/.test(path) ||
       /^\/scenes\/[a-zA-Z0-9_-]{1,64}\/run$/.test(path) ||
-      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/(?:commands|firmware\/install|service\/(?:login|logout|config(?:\/restore)?|hardware\/(?:scan|relay)|controllers\/(?:(?:sockets|lights|meteo|thermostats|security|tanks)(?:\/(?:state|enabled|armed|scan))?|irrigation(?:\/enabled)?|buttons)|user|time|reboot|firmware\/(?:begin|chunk|finish|abort)))$/.test(
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/(?:commands|firmware\/install|service\/(?:login|logout|config(?:\/restore)?|hardware\/(?:scan|relay)|controllers\/(?:(?:sockets|lights|meteo|thermostats|security|tanks)(?:\/(?:state|enabled|armed|scan))?|irrigation(?:\/enabled)?|buttons|leaks(?:\/valve)?)|user|time|reboot|firmware\/(?:begin|chunk|finish|abort)))$/.test(
         path,
       )
     );
@@ -122,6 +122,8 @@ export function cloudPermitted(
   if (actor.role === 'owner') return true;
   if (method === 'GET') return path === '/overview' || path === '/scenes';
   if (actor.role !== 'operator') return false;
+  if (method === 'POST' && /\/service\/controllers\/leaks\/valve$/.test(path))
+    return body?.open === false;
   if (/\/security\/key$/.test(path)) return actor.securityControl === true;
   if (/\/commands$/.test(path))
     return body?.controller !== 'security' || actor.securityControl === true;

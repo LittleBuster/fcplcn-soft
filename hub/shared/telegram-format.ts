@@ -11,6 +11,7 @@ const headingLines = new Set([
   '🛡 Охрана',
   '🛢 Баки',
   '💧 Полив',
+  '💧 Защита от протечек',
   ...Object.values(telegramSettingLabels),
 ]);
 const codeFields = new Set(['Порт', 'ROM', 'Ваш Chat ID']);
@@ -30,9 +31,11 @@ const emphasisFields = new Set([
   'Вода по нижнему датчику',
   'Насос',
   'Кран',
+  'Реле крана',
   'Сирена',
   'Зоны на связи',
   'Сработавшие зоны',
+  'Причина тревоги',
   'Реле',
   'Датчик',
 ]);

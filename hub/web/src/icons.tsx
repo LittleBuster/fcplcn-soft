@@ -5,6 +5,7 @@ import type { ComponentChildren } from 'preact';
 export type IconName =
   | 'tank'
   | 'irrigation'
+  | 'droplet'
   | 'tablet'
   | 'home'
   | 'away'
@@ -45,6 +46,9 @@ export type IconName =
   | 'key';
 
 const drawings: Record<IconName, ComponentChildren> = {
+  droplet: (
+    <path d="M12 2c-2.8 4.3-7 8.3-7 12.4a7 7 0 0 0 14 0C19 10.3 14.8 6.3 12 2ZM8 15a4 4 0 0 0 4 4" />
+  ),
   irrigation: (
     <>
       <path d="M3 21h18M10 21v-3h4v3M9 18h6M12 15v-3M9 13c-1.5-4-4-6-7-5M15 13c1.5-4 4-6 7-5" />

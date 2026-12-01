@@ -350,36 +350,38 @@ export function createBootstrapUI(context) {
       byId(`${model.id}-add`).addEventListener('click', () => {
         if (!model.loaded || state.controllersBusy || model.draft.length >= 16) return;
         const claims = controllerClaims();
-        const binding = model.isButtons
-          ? context.newButtonBinding(model, claims)
-          : model.isSecurity
-            ? {
-                inputId: model.snapshot.ports.inputs.find(
-                  (id) => !claims.some((claim) => claim.portId === id),
-                ),
-                sensorType: 'reed',
-                entryDelay: false,
-              }
-            : model.isIrrigation
-              ? context.newIrrigationBinding(model, claims)
-              : model.isTank
-                ? context.newTankBinding(model, claims)
-                : model.isMeteo
-                  ? newMeteoBinding(model, claims)
-                  : {
-                      relayId: model.snapshot.ports.relays.find(
-                        (id) => !claims.some((claim) => claim.portId === id),
-                      ),
-                      ...(model.isThermostat
-                        ? {
-                            meteoId: '',
-                            inputId: '',
-                            mode: 'heating',
-                            setpointC: 22,
-                            hysteresisC: 1,
-                          }
-                        : { inputId: '' }),
-                    };
+        const binding = model.isLeaks
+          ? context.newLeakBinding(model, claims)
+          : model.isButtons
+            ? context.newButtonBinding(model, claims)
+            : model.isSecurity
+              ? {
+                  inputId: model.snapshot.ports.inputs.find(
+                    (id) => !claims.some((claim) => claim.portId === id),
+                  ),
+                  sensorType: 'reed',
+                  entryDelay: false,
+                }
+              : model.isIrrigation
+                ? context.newIrrigationBinding(model, claims)
+                : model.isTank
+                  ? context.newTankBinding(model, claims)
+                  : model.isMeteo
+                    ? newMeteoBinding(model, claims)
+                    : {
+                        relayId: model.snapshot.ports.relays.find(
+                          (id) => !claims.some((claim) => claim.portId === id),
+                        ),
+                        ...(model.isThermostat
+                          ? {
+                              meteoId: '',
+                              inputId: '',
+                              mode: 'heating',
+                              setpointC: 22,
+                              hysteresisC: 1,
+                            }
+                          : { inputId: '' }),
+                      };
         if (
           !binding ||
           (model.isSecurity

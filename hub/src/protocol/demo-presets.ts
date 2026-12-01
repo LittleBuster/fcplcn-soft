@@ -37,6 +37,7 @@ const empty = () => ({
   security: security(),
   tanks: module(),
   irrigation: module(),
+  leaks: module(),
 });
 const outlet = (id: string, name: string, relay: number, state: boolean) => ({
   id,
@@ -173,6 +174,20 @@ export function demoPresets(
               levelInputs: ['in-0/6', 'in-0/7'],
               fillLevel: 2,
               enabled: true,
+            },
+          ],
+          true,
+        ),
+        leaks: module(
+          [
+            {
+              id: 'leak-boiler',
+              name: 'Ввод воды в котельной',
+              relayId: 'rly-0/10',
+              sensors: [
+                { id: 'leak-plant', name: 'Под коллектором', inputId: 'in-0/10', contact: 'no' },
+                { id: 'leak-filter', name: 'Под фильтром', inputId: 'in-0/11', contact: 'nc' },
+              ],
             },
           ],
           true,

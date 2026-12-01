@@ -231,12 +231,20 @@ SettingsBytes encode_record(const Configurations& configs)
             return {};
     SettingsBytes bytes;
     bytes.reserve(kMaxBlobBytes);
-    const bool with_buttons = has_buttons_settings(configs[index(ControllerKind::Buttons)]);
-    const bool extended = with_buttons || has_modbus_settings(configs[index(ControllerKind::Meteo)]);
-    const auto& magic = with_buttons ? kButtonsMagic : extended ? kRs485Magic : kControllerMagic;
+    const bool with_leaks = has_leaks_settings(configs[index(ControllerKind::Leaks)]);
+    const bool with_buttons =
+        with_leaks || has_buttons_settings(configs[index(ControllerKind::Buttons)]);
+    const bool extended =
+        with_buttons || has_modbus_settings(configs[index(ControllerKind::Meteo)]);
+    const auto& magic = with_leaks     ? kLeaksMagic
+                        : with_buttons ? kButtonsMagic
+                        : extended     ? kRs485Magic
+                                       : kControllerMagic;
     bytes.insert(bytes.end(), magic.begin(), magic.end());
-    bytes.push_back(with_buttons ? kButtonsStorageVersion
-                                 : extended ? kRs485StorageVersion : kControllerStorageVersion);
+    bytes.push_back(with_leaks     ? kLeaksStorageVersion
+                    : with_buttons ? kButtonsStorageVersion
+                    : extended     ? kRs485StorageVersion
+                                   : kControllerStorageVersion);
     bytes.push_back(0);
     StateJournalKey key{};
     do {
@@ -246,7 +254,9 @@ SettingsBytes encode_record(const Configurations& configs)
     }));
     bytes.insert(bytes.end(), key.begin(), key.end());
     append_text(bytes, board_id);
-    const auto module_count = with_buttons ? kControllerCount : kOperativeControllerCount;
+    const auto module_count = with_leaks     ? kControllerCount
+                              : with_buttons ? kButtonsControllerCount
+                                             : kOperativeControllerCount;
     for (std::size_t module = 0; module < module_count; ++module) {
         const auto& config = configs[module];
         append_u32(bytes, config.revision);
@@ -319,6 +329,16 @@ SettingsBytes encode_record(const Configurations& configs)
                 append_text(bytes, item.inputId);
                 bytes.push_back(item.securityType == SecuritySensorType::Reed ? 1 : 2);
                 bytes.push_back(item.entryDelay);
+            } else if (module == index(ControllerKind::Leaks)) {
+                append_text(bytes, item.relayId);
+                bytes.push_back(static_cast<std::uint8_t>(item.leakSensors.size()));
+                for (const auto& sensor : item.leakSensors) {
+                    append_text(bytes, sensor.id);
+                    append_text(bytes, sensor.name);
+                    append_text(bytes, sensor.inputId);
+                    bytes.push_back(sensor.normallyClosed);
+                    bytes.push_back(sensor.latched);
+                }
             } else if (module == index(ControllerKind::Buttons)) {
                 append_text(bytes, item.inputId);
                 append_text(bytes, item.targetDeviceId);
@@ -461,21 +481,24 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     const bool version8 = std::equal(kV8Magic.begin(), kV8Magic.end(), bytes.begin());
     const bool version9 = std::equal(kV9Magic.begin(), kV9Magic.end(), bytes.begin());
     const bool version10 = std::equal(kV10Magic.begin(), kV10Magic.end(), bytes.begin());
-    const bool with_buttons = std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), bytes.begin());
+    const bool with_leaks = std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), bytes.begin());
+    const bool with_buttons =
+        with_leaks || std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), bytes.begin());
     const bool extended =
         with_buttons || std::equal(kRs485Magic.begin(), kRs485Magic.end(), bytes.begin());
-    const auto& magic = with_buttons ? kButtonsMagic
-                        : extended  ? kRs485Magic
-                        : version10 ? kV10Magic
-                        : version2  ? kV2Magic
-                        : version3  ? kV3Magic
-                        : version4  ? kV4Magic
-                        : version5  ? kV5Magic
-                        : version6  ? kV6Magic
-                        : version7  ? kV7Magic
-                        : version8  ? kV8Magic
-                        : version9  ? kV9Magic
-                                    : kControllerMagic;
+    const auto& magic = with_leaks     ? kLeaksMagic
+                        : with_buttons ? kButtonsMagic
+                        : extended     ? kRs485Magic
+                        : version10    ? kV10Magic
+                        : version2     ? kV2Magic
+                        : version3     ? kV3Magic
+                        : version4     ? kV4Magic
+                        : version5     ? kV5Magic
+                        : version6     ? kV6Magic
+                        : version7     ? kV7Magic
+                        : version8     ? kV8Magic
+                        : version9     ? kV9Magic
+                                       : kControllerMagic;
     Reader reader(bytes, offset);
     for (const auto expected : magic) {
         std::uint8_t actual;
@@ -486,18 +509,19 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     std::string board;
     if (!reader.byte(low) || !reader.byte(high)
         || (low | (static_cast<unsigned>(high) << 8))
-               != (version2    ? 2U
-                   : version3  ? 3U
-                   : version4  ? 4U
-                   : version5  ? 5U
-                   : version6  ? 6U
-                   : version7  ? 7U
-                   : version8  ? 8U
-                   : version9  ? 9U
-                   : version10 ? 10U
+               != (version2       ? 2U
+                   : version3     ? 3U
+                   : version4     ? 4U
+                   : version5     ? 5U
+                   : version6     ? 6U
+                   : version7     ? 7U
+                   : version8     ? 8U
+                   : version9     ? 9U
+                   : version10    ? 10U
+                   : with_leaks   ? kLeaksStorageVersion
                    : with_buttons ? kButtonsStorageVersion
-                   : extended  ? kRs485StorageVersion
-                               : kControllerStorageVersion))
+                   : extended     ? kRs485StorageVersion
+                                  : kControllerStorageVersion))
         return ESP_ERR_INVALID_RESPONSE;
     if (!version2 && !version3 && !version4 && !version5 && !version6 && !version7) {
         StateJournalKey key{};
@@ -518,12 +542,13 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     for (auto& config : parsed)
         config.boardId = canonical;
     const bool legacy_four = version4 || version5 || version6 || version7 || version8;
-    for (std::size_t module = 0; module < (version2      ? kRelayControllerCount
-                                           : version3    ? 3U
-                                           : legacy_four ? 4U
-                                           : version10   ? 6U
-                                           : version9    ? 5U
-                                           : with_buttons ? kControllerCount
+    for (std::size_t module = 0; module < (version2       ? kRelayControllerCount
+                                           : version3     ? 3U
+                                           : legacy_four  ? 4U
+                                           : version10    ? 6U
+                                           : version9     ? 5U
+                                           : with_leaks   ? kControllerCount
+                                           : with_buttons ? kButtonsControllerCount
                                                           : kOperativeControllerCount);
          ++module) {
         auto& config = parsed[module];
@@ -641,6 +666,23 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                 item.securityType =
                     type == 1 ? SecuritySensorType::Reed : SecuritySensorType::Motion;
                 item.entryDelay = delayed != 0;
+            } else if (module == index(ControllerKind::Leaks)) {
+                std::uint8_t count;
+                if (!reader.text(item.relayId, 32) || !reader.byte(count) || count < 1
+                    || count > kLeakMaxSensors)
+                    return ESP_ERR_INVALID_RESPONSE;
+                for (unsigned n = 0; n < count; ++n) {
+                    LeakSensor sensor;
+                    std::uint8_t contact, latched;
+                    if (!reader.text(sensor.id, kSocketMaxIdBytes)
+                        || !reader.text(sensor.name, kSocketMaxNameBytes)
+                        || !reader.text(sensor.inputId, 32) || !reader.byte(contact) || contact > 1
+                        || !reader.byte(latched) || latched > 1)
+                        return ESP_ERR_INVALID_RESPONSE;
+                    sensor.normallyClosed = contact != 0;
+                    sensor.latched = latched != 0;
+                    item.leakSensors.push_back(std::move(sensor));
+                }
             } else if (module == index(ControllerKind::Buttons)) {
                 std::uint8_t kind;
                 if (!reader.text(item.inputId, 32)
@@ -665,7 +707,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     // Existing duplicate inputs are not discarded even after a manual state
     // save migrated a legacy record to the current format. Relay conflicts are never executed.
     if (!reader.finished() || item_count(parsed) > kSocketMaxItems
-        || resource_conflict(parsed, false))
+        || resource_conflict(parsed, with_leaks))
         return ESP_ERR_INVALID_RESPONSE;
     result = std::move(parsed);
     return ESP_OK;
@@ -756,13 +798,14 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
     if (!items)
         return nullptr;
     for (const auto& item : config.items) {
-        Json object(kind == ControllerKind::Buttons ? buttons_item_json(item)
+        Json object(kind == ControllerKind::Leaks        ? leak_item_json(item)
+                    : kind == ControllerKind::Buttons    ? buttons_item_json(item)
                     : kind == ControllerKind::Irrigation ? irrigation_item_json(item)
-                    : kind == ControllerKind::Tanks    ? tank_item_json(item)
-                                                       : cJSON_CreateObject(),
+                    : kind == ControllerKind::Tanks      ? tank_item_json(item)
+                                                         : cJSON_CreateObject(),
                     cJSON_Delete);
-        if (kind == ControllerKind::Buttons || kind == ControllerKind::Irrigation
-            || kind == ControllerKind::Tanks) {
+        if (kind == ControllerKind::Leaks || kind == ControllerKind::Buttons
+            || kind == ControllerKind::Irrigation || kind == ControllerKind::Tanks) {
             if (!object || !cJSON_AddItemToArray(items, object.get()))
                 return nullptr;
             object.release();
@@ -867,6 +910,11 @@ bool parse_backup_module(const cJSON* json,
                 error = "Некорректные поля термостата";
                 return false;
             }
+        } else if (kind == ControllerKind::Leaks) {
+            if (!parse_leak_item(object, item)) {
+                error = "Некорректные поля защиты от протечки";
+                return false;
+            }
         } else if (kind == ControllerKind::Buttons) {
             if (!parse_buttons_item(object, item)) {
                 error = "Некорректные поля кнопки";
@@ -922,6 +970,8 @@ cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error)
         return nullptr;
     }
     for (std::size_t module = 0; module < kControllerCount; ++module) {
+        if (module == index(ControllerKind::Leaks) && !has_leaks_settings(parsed[module]))
+            continue;
         if (module == index(ControllerKind::Buttons) && !parsed[module].enabled
             && parsed[module].items.empty())
             continue;
@@ -968,12 +1018,14 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                             std::uint32_t securityRevision,
                                             std::uint32_t tankRevision,
                                             std::uint32_t irrigationRevision,
-                                            std::uint32_t buttonsRevision)
+                                            std::uint32_t buttonsRevision,
+                                            std::uint32_t leaksRevision)
 {
     const bool has_security = cJSON_GetObjectItemCaseSensitive(json, "security") != nullptr;
     const bool has_tanks = cJSON_GetObjectItemCaseSensitive(json, "tanks") != nullptr;
     const bool has_irrigation = cJSON_HasObjectItem(json, "irrigation");
     const bool has_buttons = cJSON_HasObjectItem(json, "buttons");
+    const bool has_leaks = cJSON_HasObjectItem(json, "leaks");
     if (!(has_irrigation ? settings_json_fields(json,
                                                 {"sockets",
                                                  "lights",
@@ -982,7 +1034,7 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                                  "security",
                                                  "tanks",
                                                  "irrigation"},
-                                                {"buttons"})
+                                                {"buttons", "leaks"})
           : has_tanks
               ? settings_json_fields(
                     json, {"sockets", "lights", "meteo", "thermostats", "security", "tanks"})
@@ -1001,9 +1053,14 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                                                  securityRevision,
                                                                  tankRevision,
                                                                  irrigationRevision,
-                                                                 buttonsRevision}};
+                                                                 buttonsRevision,
+                                                                 leaksRevision}};
     for (std::size_t module = 0; module < kControllerCount; ++module) {
         const auto kind = static_cast<ControllerKind>(module);
+        if (kind == ControllerKind::Leaks && !has_leaks) {
+            parsed[module].revision = leaksRevision;
+            continue;
+        }
         if (kind == ControllerKind::Buttons && !has_buttons) {
             parsed[module].revision = buttonsRevision;
             continue;
@@ -1156,7 +1213,8 @@ bool controllers_backup_record(const cJSON* json,
                                std::uint32_t securityRevision,
                                std::uint32_t tankRevision,
                                std::uint32_t irrigationRevision,
-                               std::uint32_t buttonsRevision)
+                               std::uint32_t buttonsRevision,
+                               std::uint32_t leaksRevision)
 {
     return controllers_backup_prepare(json,
                                       socketRevision,
@@ -1168,7 +1226,8 @@ bool controllers_backup_record(const cJSON* json,
                                       securityRevision,
                                       tankRevision,
                                       irrigationRevision,
-                                      buttonsRevision)
+                                      buttonsRevision,
+                                      leaksRevision)
            == SocketResult::Ok;
 }
 
@@ -1250,7 +1309,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
                                   std::uint32_t* securityRevision,
                                   std::uint32_t* tankRevision,
                                   std::uint32_t* irrigationRevision,
-                                  std::uint32_t* buttonsRevision)
+                                  std::uint32_t* buttonsRevision,
+                                  std::uint32_t* leaksRevision)
 {
     Configurations parsed;
     if (decode_record(record, parsed) != ESP_OK) {
@@ -1269,6 +1329,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
         *tankRevision = parsed[5].revision;
     if (buttonsRevision)
         *buttonsRevision = parsed[index(ControllerKind::Buttons)].revision;
+    if (leaksRevision)
+        *leaksRevision = parsed[index(ControllerKind::Leaks)].revision;
     return true;
 }
 

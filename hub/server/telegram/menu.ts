@@ -1,5 +1,6 @@
 /** @file Private reply-keyboard navigation over verified PLC states and explicit SET operations. */
 import { irrigationDays } from '../../shared/irrigation.js';
+import { leakStatus, validLeakRevision } from '../../shared/leaks.js';
 import { createHash } from 'node:crypto';
 import type { MeteoHistoryPeriod } from '../../shared/meteo-history.js';
 import {
@@ -22,7 +23,15 @@ import {
   type SettingsAction,
 } from './settings-menu.js';
 import type { EngineSnapshot } from '../../src/engine-types.js';
-import type { CommandView, ControllerKind, DeviceView, HouseSecurityView, SceneRun, ScenesSnapshot, WritableControllerKind } from '../../shared/types.js';
+import type {
+  CommandView,
+  ControllerKind,
+  DeviceView,
+  HouseSecurityView,
+  SceneRun,
+  ScenesSnapshot,
+  WritableControllerKind,
+} from '../../shared/types.js';
 import type { TelegramPhoto, TelegramReply } from './client.js';
 
 export interface TelegramActions {
@@ -63,6 +72,16 @@ type Action =
   | { type: 'page'; page: Page }
   | { type: 'scene'; id: string }
   | {
+      type: 'leak-valve';
+      deviceId: string;
+      itemId: string;
+      open: boolean;
+      confirmed?: boolean;
+      revision: number;
+      bootId: string | null;
+      connectionGeneration?: number;
+    }
+  | {
       type: 'set';
       deviceId: string;
       kind: WritableControllerKind;
@@ -85,6 +104,7 @@ interface Session {
   updated: number;
   lastRun?: string;
   editor?: SettingEditor;
+  confirmLeak?: boolean;
 }
 const kinds: ControllerKind[] = [
   'sockets',
@@ -94,6 +114,7 @@ const kinds: ControllerKind[] = [
   'security',
   'tanks',
   'irrigation',
+  'leaks',
 ];
 const titles: Record<ControllerKind, string> = {
   sockets: 'Розетки',
@@ -103,6 +124,7 @@ const titles: Record<ControllerKind, string> = {
   security: 'Охрана',
   tanks: 'Баки',
   irrigation: 'Полив',
+  leaks: 'Защита от протечек',
 };
 const icons: Record<ControllerKind, string> = {
   sockets: '🔌',
@@ -112,6 +134,7 @@ const icons: Record<ControllerKind, string> = {
   security: '🛡',
   tanks: '🛢',
   irrigation: '💧',
+  leaks: '💧',
 };
 const pageSize = 12;
 const home = (): Page => ({ view: 'home', page: 0 });
@@ -190,6 +213,7 @@ export class TelegramMenu {
     if (/^\/(?:start|menu)(?:@[A-Za-z0-9_]+)?(?:\s.*)?$/.test(input) || input === '🏠 Главное') {
       session.page = home();
       session.editor = undefined;
+      session.confirmLeak = false;
       return this.render(session);
     }
     if (input === '/id') return this.render(session, `Ваш Chat ID: ${chatId}`);
@@ -208,9 +232,62 @@ export class TelegramMenu {
         'Используйте актуальные кнопки меню. Старые команды не повторяются.',
       );
     }
+    session.confirmLeak = false;
     if (action.type === 'page') {
       session.page = action.page;
       session.editor = undefined;
+    } else if (action.type === 'leak-valve') {
+      try {
+        const snapshot = this.actions.snapshot();
+        const device = snapshot.devices.find(({ id }) => id === action.deviceId);
+        const module = device?.controllers.leaks;
+        const item = rows(module?.data.items).find(({ id }) => id === action.itemId);
+        if (
+          !this.actions.service ||
+          !permitted() ||
+          !snapshot.broker.connected ||
+          !device?.online ||
+          !device.management?.supported ||
+          !action.bootId ||
+          device.bootId !== action.bootId ||
+          device.connectionGeneration !== action.connectionGeneration ||
+          !module?.fresh ||
+          !item
+        )
+          throw new Error('Нет свежей связи с PLC. Обновите меню.');
+        if (
+          action.open &&
+          (!validLeakRevision(action.revision) || module.data.revision !== action.revision)
+        )
+          throw new Error('Настройки зоны изменились. Подтвердите открытие заново.');
+        if (action.open && !leakStatus(item, true, module.data.enabled === true).canOpen)
+          throw new Error('Открытие заблокировано. Проверьте датчики и кран.');
+        if (action.open && !action.confirmed) {
+          session.confirmLeak = true;
+          return this.render(
+            session,
+            'Подтвердите открытие воды после устранения причины протечки.',
+          );
+        }
+        session.actions.delete(input);
+        const result = await this.actions.service(device.id, 'POST', '/controllers/leaks/valve', {
+          id: action.itemId,
+          open: action.open,
+          ...(action.open ? { baseRevision: action.revision } : {}),
+        });
+        const data = result.data as Row | undefined;
+        if (result.status !== 200 || data?.ok !== true)
+          throw new Error(text(data?.error, 'PLC не подтвердил операцию.'));
+        const valveOpen = rows(data.items).find(({ id }) => id === action.itemId)?.valveOpen;
+        if (valveOpen !== action.open || (action.open && data.revision !== action.revision))
+          throw new Error('PLC не подтвердил состояние реле крана.');
+        notice = action.open
+          ? '✅ PLC подтвердил включение реле крана.'
+          : '✅ PLC подтвердил отключение реле крана.';
+      } catch (error) {
+        notice =
+          '⚠️ ' + text(error instanceof Error ? error.message : '', 'Команда не отправлена.');
+      }
     } else if (action.type === 'meteo-chart') {
       if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');
       try {
@@ -612,6 +689,39 @@ export class TelegramMenu {
             } else {
               const itemId = String(item.id);
               const suffix = ' · ' + stateTag(itemId);
+              if (
+                kind === 'leaks' &&
+                fresh &&
+                device.management?.supported &&
+                this.actions.service
+              ) {
+                keyboard.push([
+                  add('🔒 Перекрыть воду' + suffix, {
+                    type: 'leak-valve',
+                    ...target,
+                    itemId,
+                    open: false,
+                  }),
+                ]);
+                if (
+                  validLeakRevision(module?.data.revision) &&
+                  leakStatus(item, fresh, enabled).canOpen
+                )
+                  keyboard.push([
+                    add(
+                      (session.confirmLeak ? 'Подтвердить открытие воды' : '🔓 Открыть воду') +
+                        ' · ' +
+                        stateTag(itemId, String(revision)),
+                      {
+                        type: 'leak-valve',
+                        ...target,
+                        itemId,
+                        open: true,
+                        confirmed: session.confirmLeak,
+                      },
+                    ),
+                  ]);
+              }
               if (kind === 'meteo' && this.actions.meteoChart) {
                 const chart = { type: 'meteo-chart' as const, deviceId: device.id, itemId };
                 keyboard.push([

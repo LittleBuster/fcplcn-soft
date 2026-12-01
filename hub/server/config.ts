@@ -99,7 +99,10 @@ export function loadConfig(
 export function engineOptions(
   config: HubConfig,
   product: Product,
-  storage: Pick<EngineOptions, 'labels' | 'onLabelsChanged' | 'onMeteo' | 'activity'>,
+  storage: Pick<
+    EngineOptions,
+    'labels' | 'onLabelsChanged' | 'onMeteo' | 'onLeaks' | 'onSecurityAlarm' | 'activity'
+  >,
 ): EngineOptions {
   return {
     product,

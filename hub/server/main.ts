@@ -2,6 +2,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '../src/engine.js';
+import type { EngineOptions } from '../src/engine-types.js';
 import type { Product } from '../shared/types.js';
 import { engineOptions, loadConfig, type HubConfig } from './config.js';
 import { LabelStore } from './storage.js';
@@ -11,6 +12,7 @@ import { SceneScheduler } from './scheduler.js';
 import { TelegramStore } from './telegram/store.js';
 import { PostgresTelegramStore } from './telegram/postgres-store.js';
 import { TelegramBot } from './telegram/bot.js';
+import { PostgresTelegramAlarmStore } from './telegram/postgres-alerts.js';
 import { createTelegramMeteoChart } from './telegram/meteo.js';
 import { HubControl } from './control.js';
 import { HubCloudStore } from './cloud/store.js';
@@ -77,6 +79,8 @@ async function startHub(
   const store = new LabelStore(config.dataDir);
   let labels = store.load();
   let meteoWriteError = false;
+  let onLeaks: EngineOptions['onLeaks'];
+  let onSecurityAlarm: EngineOptions['onSecurityAlarm'];
   const engine = createEngine(
     engineOptions(config, product, {
       labels,
@@ -103,16 +107,10 @@ async function startHub(
           meteoWriteError = true;
         }
       },
+      onLeaks: (...arguments_) => onLeaks?.(...arguments_),
+      onSecurityAlarm: (...arguments_) => onSecurityAlarm?.(...arguments_),
     }),
   );
-  await engine.start();
-  if (history instanceof MeteoHistoryStore) {
-    try {
-      history.seedDemo(engine.snapshot().devices);
-    } catch {
-      console.error('Не удалось создать демонстрационную историю метеодатчиков.');
-    }
-  }
   const readMeteoHistory = history
     ? createMeteoHistoryQuery(
         history,
@@ -152,8 +150,27 @@ async function startHub(
         await controls.setSceneSchedule(id, revision, enabled);
       },
     },
-    { productName: product.name },
+    { productName: product.name, alarms: database && new PostgresTelegramAlarmStore(database) },
   );
+  onLeaks = (...arguments_) => {
+    void telegramBot.notifyLeaks(...arguments_).catch(() => {});
+  };
+  onSecurityAlarm = (...arguments_) => {
+    void telegramBot.notifySecurityAlarm(...arguments_).catch(() => {});
+  };
+  try {
+    await engine.start();
+  } catch (error) {
+    await Promise.all([telegramBot.stop(), engine.stop(), scenes.stop()]);
+    throw error;
+  }
+  if (history instanceof MeteoHistoryStore) {
+    try {
+      history.seedDemo(engine.snapshot().devices);
+    } catch {
+      console.error('Не удалось создать демонстрационную историю метеодатчиков.');
+    }
+  }
   const telegramView = () => ({ ...telegramStore.snapshot(), status: telegramBot.snapshot() });
   const telegram = {
     snapshot: telegramView,
@@ -204,6 +221,7 @@ async function startHub(
     clearDeviceHistory: async (deviceId) => {
       await history?.forgetDevice(deviceId);
       await journal?.forgetDevice(deviceId);
+      await telegramBot.forgetDeviceAlarms(deviceId);
     },
     onControlReady: (value) => {
       controls = value;
@@ -221,6 +239,7 @@ async function startHub(
   }).catch(async (error) => {
     await scenes.stop();
     await engine.stop();
+    await telegramBot.stop();
     throw error;
   });
   scheduler.start();

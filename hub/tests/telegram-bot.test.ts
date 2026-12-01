@@ -215,6 +215,65 @@ test('disabled configuration performs no network requests; token test never send
   }
 });
 
+test('security notifications require a full alarm and preserve the current chat keyboard', async () => {
+  const f = fixture();
+  const id = 'fcplcn-garage';
+  const name = 'Гараж & вход';
+  const alarm = {
+    enabled: true,
+    armed: true,
+    triggered: true,
+    phase: 'alarm',
+    alarmReason: 'Истекла задержка входа',
+    items: [
+      { id: 'door', name: 'Дверь <гаража>', latched: true, available: false },
+      { id: 'motion', name: 'Движение', available: true, active: true },
+      { id: 'gate', name: 'Ворота', available: true, active: false },
+    ],
+  };
+  try {
+    f.bot.start();
+    await until(() => f.bot.snapshot().state === 'running');
+    await f.bot.notifySecurityAlarm(id, name, {
+      ...alarm,
+      phase: 'entry_delay',
+      pendingEntry: true,
+    });
+    await f.bot.notifySecurityAlarm(id, name, { ...alarm, armed: false, phase: 'disarmed' });
+    assert.equal(f.transport.sent.length, 0);
+
+    await Promise.all([
+      f.bot.notifySecurityAlarm(id, name, alarm),
+      f.bot.notifySecurityAlarm(id, name, alarm),
+    ]);
+    assert.equal(f.transport.sent.length, 1);
+    const [{ chatId, reply }] = f.transport.sent;
+    assert.equal(chatId, '42');
+    assert.equal(reply.parse_mode, 'HTML');
+    assert.deepEqual(reply.reply_markup, {});
+    assert.match(reply.text, /Тревога охраны/);
+    assert.match(reply.text, /Гараж &amp; вход/);
+    assert.match(reply.text, /Истекла задержка входа/);
+    assert.match(reply.text, /Дверь &lt;гаража&gt;/);
+    assert.match(reply.text, /Движение/);
+    assert.doesNotMatch(reply.text, /Ворота/);
+
+    await f.bot.notifyLeaks(id, name, { items: [{ id: 'alarm', latched: true }] });
+    await f.bot.notifySecurityAlarm(id, name, { ...alarm, bootId: 'rebooted' });
+    assert.equal(f.transport.sent.length, 2, 'leaks and ongoing security alarms are independent');
+    await f.bot.notifySecurityAlarm(id, name, { ...alarm, armed: false, phase: 'disarmed' });
+    await f.bot.notifySecurityAlarm(id, name, {
+      ...alarm,
+      alarmReason: 'Нет подтверждения реле сирены',
+      items: [],
+    });
+    assert.equal(f.transport.sent.length, 3);
+    assert.match(f.transport.sent.at(-1)!.reply.text, /Нет подтверждения реле сирены/);
+  } finally {
+    await f.close();
+  }
+});
+
 test('private last-contact pairing is visible before authorization; groups and forged people cannot control', async () => {
   const f = fixture();
   try {

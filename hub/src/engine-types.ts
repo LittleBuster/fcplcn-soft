@@ -70,6 +70,9 @@ export interface EngineOptions {
   labels: Record<string, DeviceLabel>;
   onLabelsChanged(labels: Record<string, DeviceLabel>): void;
   onMeteo?(deviceId: string, data: Record<string, unknown>, receivedAt: string): void;
+  onLeaks?(deviceId: string, deviceName: string, data: Record<string, unknown>): void;
+  /** Current live security status, including all-clear observations. */
+  onSecurityAlarm?(deviceId: string, deviceName: string, data: Record<string, unknown>): void;
   activity?: EngineActivityHooks;
   demoDataDir?: string;
   deviceRegistryDataDir?: string;

@@ -314,3 +314,70 @@
   void refreshTanks();
   window.setInterval(refreshTanks, 1000);
 })();
+
+(() => {
+  const container = document.getElementById('simulator-leaks');
+  if (!container) return;
+  const status = document.getElementById('simulator-leaks-status');
+  let busy = false;
+  async function refresh() {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const response = await fetch('/__simulator/leaks');
+      if (response.status === 401) {
+        container.replaceChildren();
+        return;
+      }
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      container.replaceChildren();
+      status.textContent = data.leaks.length
+        ? 'Нажмите на датчик, чтобы имитировать появление воды или высыхание.'
+        : 'Сначала добавьте и сохраните зону протечки.';
+      for (const zone of data.leaks) {
+        const row = document.createElement('div');
+        row.className = 'button-row';
+        const label = document.createElement('strong');
+        label.textContent = zone.name;
+        row.append(label);
+        for (const sensor of zone.sensors) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'button secondary';
+          button.dataset.simulatorLeak = zone.id;
+          button.dataset.simulatorLeakSensor = sensor.id;
+          button.setAttribute('aria-pressed', String(sensor.wet === true));
+          button.textContent = `${sensor.name} · ${sensor.wet === null ? 'нет данных' : sensor.wet ? 'вода' : 'сухо'}`;
+          button.addEventListener('click', async () => {
+            if (busy) return;
+            busy = true;
+            button.disabled = true;
+            try {
+              const response = await fetch('/__simulator/leak', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: zone.id, sensorId: sensor.id, wet: !sensor.wet }),
+              });
+              const data = await response.json();
+              if (!response.ok) throw new Error(data.error);
+            } catch (error) {
+              status.textContent = error.message;
+            } finally {
+              busy = false;
+              void refresh();
+            }
+          });
+          row.append(button);
+        }
+        container.append(row);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      busy = false;
+    }
+  }
+  void refresh();
+  window.setInterval(refresh, 1000);
+})();

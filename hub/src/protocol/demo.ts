@@ -95,7 +95,9 @@ export function createDemo(
         JSON.stringify({
           ...data,
           commandSequence:
-            kind === 'meteo' ? undefined : device.sequences[kind as keyof typeof device.sequences],
+            kind === 'meteo' || kind === 'leaks'
+              ? undefined
+              : device.sequences[kind as keyof typeof device.sequences],
           bootId: device.bootId,
           uptimeMs: up,
         }),

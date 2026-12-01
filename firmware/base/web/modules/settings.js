@@ -40,6 +40,7 @@ export function createSettingsUI(context) {
                 state.dirty.has('tanks') ||
                 state.dirty.has('irrigation') ||
                 state.dirty.has('buttons') ||
+                state.dirty.has('leaks') ||
                 state.dirty.has('security')
               : state.dirty.has(key);
       element.hidden = !isMarked;

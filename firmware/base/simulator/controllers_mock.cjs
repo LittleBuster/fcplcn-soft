@@ -17,6 +17,7 @@ const {
 } = require('./meteo_mock.cjs');
 const { createIrrigationMock, isRemoteTank, validateIrrigation } = require('./irrigation_mock.cjs');
 const { createTanksMock, validateTank } = require('./tanks_mock.cjs');
+const { createLeaksMock, leakWet, validateLeaks } = require('./leaks_mock.cjs');
 const {
   createThermostatsMock,
   remoteMeteoReference,
@@ -50,7 +51,8 @@ function createControllersMock({
 }) {
   const actuatorIds = ['sockets', 'lights'],
     legacyIds = [...actuatorIds, 'meteo', 'thermostats', 'security', 'tanks', 'irrigation'],
-    ids = [...legacyIds, 'buttons'];
+    withButtonsIds = [...legacyIds, 'buttons'],
+    ids = [...withButtonsIds, 'leaks'];
   const ports = {
     relays: Array.from({ length: 16 }, (_, i) => `rly-0/${i + 1}`),
     inputs: Array.from({ length: 16 }, (_, i) => `in-0/${i + 1}`),
@@ -67,9 +69,11 @@ function createControllersMock({
       tanks: empty(),
       irrigation: empty(),
       buttons: empty(),
+      leaks: empty(),
     },
     stagedRestore;
   let securityLatchedZoneIds = [];
+  let leakLatchedSensors = {};
   let lockedInputs = new Set();
   const filters = new Map(),
     errors = new Map();
@@ -107,6 +111,13 @@ function createControllersMock({
     return run;
   }
   function validate(module, states = false, kind = 'sockets') {
+    if (kind === 'leaks') {
+      const { inputs, relays } = hardware.snapshot();
+      return validateLeaks(module, {
+        inputs: inputs.map(({ id }) => id),
+        relays: relays.map(({ id }) => id),
+      });
+    }
     if (kind === 'irrigation')
       return validateIrrigation(
         module,
@@ -241,7 +252,8 @@ function createControllersMock({
             item.portId === resource.id ||
             item.pumpRelayId === resource.id ||
             item.valveRelayId === resource.id ||
-            item.levelInputs?.includes(resource.id)
+            item.levelInputs?.includes(resource.id) ||
+            item.sensors?.some(({ inputId }) => inputId === resource.id)
           )
             owners.push({
               ownerController: moduleId,
@@ -289,19 +301,25 @@ function createControllersMock({
   }
 
   /** @brief Write a private temporary record before atomically replacing the durable bundle. */
-  function persist(bundle, latchedZoneIds = securityLatchedZoneIds) {
+  function persist(
+    bundle,
+    latchedZoneIds = securityLatchedZoneIds,
+    latchedSensors = leakLatchedSensors,
+  ) {
     if (!statePath) return;
     const target = path.resolve(statePath),
       temporary = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    const { buttons, ...previous } = bundle;
+    const { buttons, leaks, ...previous } = bundle;
     const withButtons = buttons.enabled || buttons.items.length > 0 || buttons.revision > 1;
+    const withLeaks = leaks.enabled || leaks.items.length > 0 || leaks.revision > 1;
     const record = {
-      version: withButtons ? 11 : 10,
+      version: withLeaks ? 12 : withButtons ? 11 : 10,
       boardId,
-      controllers: withButtons ? bundle : previous,
+      controllers: withLeaks ? bundle : withButtons ? { ...previous, buttons } : previous,
     };
     if (latchedZoneIds.length) record.securityLatchedZoneIds = latchedZoneIds;
+    if (Object.keys(latchedSensors).length) record.leakLatchedSensors = latchedSensors;
     if (conflict(bundle)) record.legacyConflicts = true;
     try {
       fs.writeFileSync(temporary, JSON.stringify(record, null, 2) + '\n', {
@@ -336,18 +354,20 @@ function createControllersMock({
     )
       settings = { ...clone(record.controllers), thermostats: empty() };
     else if (
-      [4, 5, 6, 7, 8, 9, 10, 11].includes(record.version) &&
+      [4, 5, 6, 7, 8, 9, 10, 11, 12].includes(record.version) &&
       record.controllers &&
       Object.keys(record.controllers).sort().join(',') ===
-        (record.version === 11
+        (record.version === 12
           ? ids.slice().sort().join(',')
-          : record.version === 10
-            ? legacyIds.slice().sort().join(',')
-            : record.version === 9
-              ? 'lights,meteo,security,sockets,tanks,thermostats'
-              : record.version === 8
-                ? 'lights,meteo,security,sockets,thermostats'
-                : 'lights,meteo,sockets,thermostats')
+          : record.version === 11
+            ? withButtonsIds.slice().sort().join(',')
+            : record.version === 10
+              ? legacyIds.slice().sort().join(',')
+              : record.version === 9
+                ? 'lights,meteo,security,sockets,tanks,thermostats'
+                : record.version === 8
+                  ? 'lights,meteo,security,sockets,thermostats'
+                  : 'lights,meteo,sockets,thermostats')
     ) {
       settings = clone(record.controllers);
       if (record.version === 4)
@@ -366,6 +386,7 @@ function createControllersMock({
     settings.tanks ||= empty();
     settings.irrigation ||= empty();
     settings.buttons ||= empty();
+    settings.leaks ||= empty();
     for (const id of ids)
       if (
         validate(settings[id], true, id) ||
@@ -384,6 +405,27 @@ function createControllersMock({
         throw new Error('Файл состояния симулятора имеет неверный формат');
       securityLatchedZoneIds = zoneIds;
     }
+    if (record.leakLatchedSensors !== undefined) {
+      const latches = record.leakLatchedSensors;
+      if (
+        !latches ||
+        typeof latches !== 'object' ||
+        Array.isArray(latches) ||
+        Object.entries(latches).some(
+          ([id, sensors]) =>
+            !Array.isArray(sensors) ||
+            !sensors.length ||
+            new Set(sensors).size !== sensors.length ||
+            !settings.leaks.items.some(
+              (zone) =>
+                zone.id === id &&
+                sensors.every((sensor) => zone.sensors.some(({ id }) => id === sensor)),
+            ),
+        )
+      )
+        throw new Error('Файл состояния протечек симулятора имеет неверный формат');
+      leakLatchedSensors = latches;
+    }
     for (const item of settings.irrigation.items) item.tankId ??= '';
     for (const item of settings.meteo.items) item.address = item.address.toLowerCase();
     const clashes = resources().filter((resource) => resource.conflict);
@@ -399,6 +441,7 @@ function createControllersMock({
         ...buttonIds.flatMap((id) => settings[id].items.map((item) => item.inputId)),
         ...settings.security.items.map((item) => item.inputId),
         ...settings.tanks.items.flatMap((item) => item.levelInputs),
+        ...settings.leaks.items.flatMap((zone) => zone.sensors.map(({ inputId }) => inputId)),
       ].filter(Boolean),
     );
     for (const id of lockedInputs)
@@ -419,6 +462,13 @@ function createControllersMock({
         if (settings.buttons.items.some((item) => item.inputId === id)) {
           const channel = hardware.snapshot().inputs.find((input) => input.id === id);
           hardware.setInputLevel(id, !channel.activeHigh);
+        }
+        const sensor = settings.leaks.items
+          .flatMap(({ sensors }) => sensors)
+          .find(({ inputId }) => inputId === id);
+        if (sensor) {
+          const input = hardware.snapshot().inputs.find((input) => input.id === id);
+          hardware.setInputLevel(id, input.activeHigh === (sensor.contact === 'nc'));
         }
       }
     }
@@ -455,6 +505,7 @@ function createControllersMock({
       }
   }
   function snapshot(id, includeTargets = true) {
+    if (id === 'leaks') return leaksDriver.snapshot();
     if (id === 'buttons') {
       const inputs = hardware.snapshot().inputs;
       const module = settings.buttons;
@@ -537,7 +588,8 @@ function createControllersMock({
     Object.fromEntries(
       ids
         .filter(
-          (id) => id !== 'buttons' || settings.buttons.enabled || settings.buttons.items.length,
+          (id) =>
+            !['buttons', 'leaks'].includes(id) || settings[id].enabled || settings[id].items.length,
         )
         .map((id) => [id, exportModule(id)]),
     );
@@ -720,6 +772,7 @@ function createControllersMock({
     securityDriver.step();
     tankDriver.step();
     irrigationDriver.step();
+    leaksDriver.step(now);
   }
   const meteoDriver = createMeteoMock({
     sensors: ports.sensors,
@@ -787,6 +840,17 @@ function createControllersMock({
     localClock: irrigationClock,
     inhibited: (id) => inhibitedIrrigation.has(id),
   });
+  const leaksDriver = createLeaksMock({
+    hardware,
+    configuration: () => settings.leaks,
+    resources,
+    suspended: () => Boolean(stagedRestore),
+    latches: () => leakLatchedSensors,
+    saveLatches(value) {
+      persist(settings, securityLatchedZoneIds, value);
+      leakLatchedSensors = value;
+    },
+  });
   meteoDriver.configure(settings.meteo);
   configureInputs();
   drive();
@@ -807,6 +871,7 @@ function createControllersMock({
         tanks: snapshot('tanks'),
         irrigation: irrigationDriver.snapshot(false),
         buttons: snapshot('buttons', false),
+        leaks: snapshot('leaks'),
         resources: resources(),
       };
     },
@@ -818,7 +883,9 @@ function createControllersMock({
       if (
         !data ||
         Object.keys(data).sort().join(',') !==
-          (Object.hasOwn(data, 'buttons') ? ids : legacyIds).slice().sort().join(',')
+          [...legacyIds, ...['buttons', 'leaks'].filter((id) => Object.hasOwn(data, id))]
+            .sort()
+            .join(',')
       )
         return 'Неполный набор контроллеров';
       for (const id of Object.keys(data))
@@ -831,7 +898,9 @@ function createControllersMock({
           return 'Некорректный контроллер';
       if (hasMissingTank(data.irrigation.items, data.tanks.items))
         return 'Бак правила полива отсутствует';
-      return conflict({ buttons: empty(), ...data }) ? 'Конфликт назначенных портов' : '';
+      return conflict({ buttons: empty(), leaks: empty(), ...data })
+        ? 'Конфликт назначенных портов'
+        : '';
     },
     stageRestore(data) {
       return exclusive(() => {
@@ -846,7 +915,10 @@ function createControllersMock({
         );
         for (const item of next.irrigation.items) item.tankId ??= '';
         for (const item of next.meteo.items) item.address = item.address.toLowerCase();
-        persist(next, []);
+        const closeError = leaksDriver.prepareConfig({ enabled: false, items: [] });
+        if (closeError) throw new Error(closeError);
+        persist(next, [], {});
+        leaksDriver.reset();
         thermostatDriver.reset();
         tankDriver.reset();
         irrigationDriver.reset();
@@ -858,6 +930,7 @@ function createControllersMock({
         settings = stagedRestore;
         stagedRestore = undefined;
         securityLatchedZoneIds = [];
+        leakLatchedSensors = {};
         filters.clear();
         errors.clear();
         inhibitedThermostats.clear();
@@ -881,6 +954,7 @@ function createControllersMock({
       }));
     },
     reboot() {
+      leaksDriver.reset();
       remoteButtonTargets = [];
       remoteButtonTargetsUntil = 0;
       irrigationDriver.setRemoteTanks([]);
@@ -937,6 +1011,8 @@ function createControllersMock({
       }
     },
     relay(data) {
+      if (settings.leaks.items.some((zone) => zone.relayId === data?.id))
+        return Promise.resolve(fail('Реле принадлежит защите от протечек', 409));
       if (settings.irrigation.items.some((rule) => rule.relayId === data?.id))
         return Promise.resolve(fail('Реле принадлежит поливу', 409));
       if (settings.security.sirenRelayId === data?.id)
@@ -952,6 +1028,32 @@ function createControllersMock({
       return hardware.relay(data);
     },
     simulatedInputs,
+    simulatedLeaks() {
+      const inputs = hardware.snapshot().inputs;
+      return settings.leaks.items.map(({ id, name, sensors }) => ({
+        id,
+        name,
+        sensors: sensors.map((sensor) => ({
+          id: sensor.id,
+          name: sensor.name,
+          wet: leakWet(
+            inputs.find(({ id }) => id === sensor.inputId),
+            sensor,
+          ),
+        })),
+      }));
+    },
+    simulateLeak(data) {
+      const zone = settings.leaks.items.find(({ id }) => id === data?.id);
+      const sensor = zone?.sensors.find(({ id }) => id === data.sensorId);
+      if (!sensor || typeof data.wet !== 'boolean') return fail('Некорректный датчик протечки');
+      const input = hardware.snapshot().inputs.find(({ id }) => id === sensor.inputId);
+      if (!input) return fail('Вход датчика недоступен', 404);
+      const closed = sensor.contact === 'nc' ? !data.wet : data.wet;
+      hardware.setInputLevel(sensor.inputId, input.activeHigh === closed);
+      leaksDriver.step();
+      return { status: 200, data: { ok: true, leaks: engine.simulatedLeaks() } };
+    },
     simulateInput(data) {
       if (!simulatedInputs().some(({ id }) => id === data?.id))
         return fail('Вход не назначен кнопке', 404);
@@ -964,6 +1066,7 @@ function createControllersMock({
     },
     close() {
       clearInterval(timer);
+      leaksDriver.reset();
       meteoDriver.reset();
       for (const id of lockedInputs) hardware.unlockInput(id);
     },
@@ -997,6 +1100,8 @@ function createControllersMock({
             return fail('Конфигурация контроллера изменена. Перезагрузите настройки.', 409);
           const error = validate(data, false, id);
           if (error) return fail(error);
+          if (id === 'leaks' && Object.keys(data).sort().join(',') !== 'baseRevision,enabled,items')
+            return fail('Некорректные поля защиты от протечек');
           if (id === 'irrigation' && hasMissingTank(data.items, settings.tanks.items))
             return fail('Бак не найден', 409);
           if (id === 'tanks' && hasMissingTank(settings.irrigation.items, data.items))
@@ -1039,6 +1144,12 @@ function createControllersMock({
                   targetDeviceId: item.targetDeviceId,
                   targetKind: item.targetKind,
                   targetItemId: item.targetItemId,
+                };
+              if (id === 'leaks')
+                return {
+                  ...item,
+                  name: item.name.trim(),
+                  sensors: item.sensors.map((sensor) => ({ ...sensor, name: sensor.name.trim() })),
                 };
               if (id === 'meteo')
                 return {
@@ -1116,8 +1227,24 @@ function createControllersMock({
             return fail('Нельзя подтвердить закрытие крана перед изменением правила', 503);
           }
           if (id === 'tanks') tankDriver.reset();
+          let nextLeakLatches = leakLatchedSensors;
+          const changeLeaks = id === 'leaks' && nextModule.revision !== settings.leaks.revision;
+          if (changeLeaks) {
+            const latchedInputs = leaksDriver.latchedInputs();
+            const closeError = leaksDriver.prepareConfig(nextModule);
+            if (closeError) return fail(closeError, 503);
+            nextLeakLatches = Object.fromEntries(
+              nextModule.items.flatMap((zone) => {
+                const latched = zone.sensors
+                  .filter(({ inputId }) => latchedInputs.has(inputId))
+                  .map(({ id }) => id)
+                  .sort();
+                return latched.length > 0 ? [[zone.id, latched]] : [];
+              }),
+            );
+          }
           try {
-            persist(next);
+            persist(next, securityLatchedZoneIds, nextLeakLatches);
           } catch (error) {
             if (id === 'irrigation') {
               for (const row of settings.irrigation.items) inhibitedIrrigation.add(row.id);
@@ -1134,6 +1261,7 @@ function createControllersMock({
             if (
               id !== 'meteo' &&
               id !== 'buttons' &&
+              id !== 'leaks' &&
               !nextModule.items.some((item) => item.id === old.id && item.relayId === old.relayId)
             )
               hardware.driveRelay(old.relayId, false);
@@ -1152,6 +1280,8 @@ function createControllersMock({
           }
           if (id === 'tanks') tankDriver.reset();
           settings = next;
+          leakLatchedSensors = nextLeakLatches;
+          if (changeLeaks) leaksDriver.reset();
           for (const itemId of inhibitedThermostats)
             if (!settings.thermostats.items.some((item) => item.id === itemId))
               inhibitedThermostats.delete(itemId);
@@ -1184,6 +1314,12 @@ function createControllersMock({
         });
       },
     };
+  engine.modules.leaks.valve = (data) =>
+    exclusive(() =>
+      stagedRestore && data?.open === true
+        ? fail('Перезагрузка после восстановления', 409)
+        : leaksDriver.valve(data),
+    );
   engine.modules.security = {
     snapshot: () => snapshot('security'),
     exportSettings: () => exportSettings().security,

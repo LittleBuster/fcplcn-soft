@@ -24,6 +24,7 @@ import type {
 } from '../../shared/security-sync.js';
 import { validIrrigationTelemetry } from '../../shared/irrigation.js';
 import { validTankTelemetry } from '../../shared/tanks.js';
+import { validLeakTelemetry } from '../../shared/leaks.js';
 import { DeviceVisibility } from './device-visibility.js';
 import { RemoteWaterDirectory } from './remote-water.js';
 import { RemoteTemperatureDirectory } from './remote-temperature.js';
@@ -318,7 +319,8 @@ export class HubRegistry {
       this.security.receiveTouch(id, data, retained);
       return;
     }
-    if (parts[4] === 'ack' && kind !== 'meteo') this.acknowledge(id, kind, data, retained);
+    if (parts[4] === 'ack' && kind !== 'meteo' && kind !== 'leaks')
+      this.acknowledge(id, kind, data, retained);
     else if (parts[4] === 'status') this.controller(id, kind, data, retained);
   }
 
@@ -737,6 +739,7 @@ export class HubRegistry {
     )
       return;
     const at = this.now();
+    const hadLiveBoot = this.liveHeartbeat(device, at)?.data.bootId === data.bootId;
     if (!retained) this.checkHeartbeatTimeout(device, at);
     if (previous && previous.data.bootId !== data.bootId) {
       if (!retained) {
@@ -761,6 +764,8 @@ export class HubRegistry {
     if (!retained) {
       device.availability = 'online';
       this.recoverOutage(id);
+      // The first live controller packet can arrive just before the heartbeat.
+      if (!hadLiveBoot) this.reportSecurityAlarm(device, at);
     }
   }
 
@@ -779,11 +784,12 @@ export class HubRegistry {
       data.items.some(
         (item) => !object(item) || !identifier(item.id, 32) || !text(item.name, 128),
       ) ||
-      (kind !== 'meteo' && !integer(data.commandSequence, MAX_SEQUENCE))
+      (kind !== 'meteo' && kind !== 'leaks' && !integer(data.commandSequence, MAX_SEQUENCE))
     )
       return;
     if (kind === 'tanks' && data.items.some((item) => !validTankTelemetry(item))) return;
     if (kind === 'irrigation' && data.items.some((item) => !validIrrigationTelemetry(item))) return;
+    if (kind === 'leaks' && data.items.some((item) => !validLeakTelemetry(item))) return;
     const device = this.device(id);
     if (!device || device.retiredBoots.has(data.bootId)) return;
     const previous = device.controllers.get(kind);
@@ -801,6 +807,13 @@ export class HubRegistry {
       epoch: this.epoch,
     };
     device.controllers.set(kind, observation);
+    if (kind === 'security') this.reportSecurityAlarm(device, observation.at);
+    if (
+      kind === 'leaks' &&
+      !retained &&
+      this.liveHeartbeat(device, observation.at)?.data.bootId === data.bootId
+    )
+      this.options.onLeaks?.(id, this.labels[id]?.name || id, observation.data);
     if (
       this.options.onMeteo &&
       kind === 'meteo' &&
@@ -809,6 +822,17 @@ export class HubRegistry {
       this.liveHeartbeat(device, observation.at)?.data.bootId === data.bootId
     )
       this.options.onMeteo(id, observation.data, observation.wall);
+  }
+
+  private reportSecurityAlarm(device: Device, at: number): void {
+    if (!this.options.onSecurityAlarm) return;
+    const security = this.controllerView(device, 'security', at);
+    if (security?.fresh)
+      this.options.onSecurityAlarm(
+        device.id,
+        this.labels[device.id]?.name || device.id,
+        security.data,
+      );
   }
 
   private acknowledge(

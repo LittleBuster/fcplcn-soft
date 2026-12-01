@@ -62,6 +62,7 @@ esp_err_t controllers_init()
             service_error = "Сохранённые контроллеры относятся к другой аппаратной плате";
         for (std::size_t module = 0; module < kControllerCount; ++module)
             runtimes[module].assign(configurations[module].items.size(), Runtime{});
+        leaks_off_locked();
         const auto policy_error = apply_relay_recovery_policies();
         if (policy_error != ESP_OK) {
             worker_error = policy_error;
@@ -101,7 +102,7 @@ controller_set_state(ControllerKind kind, std::string_view id, bool on, std::str
     }
     if (kind == ControllerKind::Meteo || kind == ControllerKind::Thermostats
         || kind == ControllerKind::Security || kind == ControllerKind::Tanks
-        || kind == ControllerKind::Irrigation) {
+        || kind == ControllerKind::Irrigation || kind == ControllerKind::Leaks) {
         error = "Этот контроллер не поддерживает ручное SET";
         return SocketResult::InvalidInput;
     }
@@ -146,7 +147,7 @@ ControllerResult controller_set_state_until(ControllerKind kind,
     }
     if (kind == ControllerKind::Meteo || kind == ControllerKind::Thermostats
         || kind == ControllerKind::Security || kind == ControllerKind::Tanks
-        || kind == ControllerKind::Irrigation) {
+        || kind == ControllerKind::Irrigation || kind == ControllerKind::Leaks) {
         error = "Этот контроллер не поддерживает ручное SET";
         return SocketResult::InvalidInput;
     }
@@ -244,6 +245,11 @@ ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::s
         error = "Реле принадлежит сирене охраны: ручное управление запрещено";
         return SocketResult::Conflict;
     }
+    for (const auto& item : configurations[index(ControllerKind::Leaks)].items)
+        if (relayId == item.relayId) {
+            error = "Реле принадлежит защите от протечки: используйте явную команду клапана";
+            return SocketResult::Conflict;
+        }
     for (const auto& rule : configurations[index(ControllerKind::Irrigation)].items)
         if (rule.relayId == relayId) {
             error = "Реле принадлежит автоматике полива";
@@ -304,6 +310,8 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
         return expired(error);
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Автономные контроллеры недоступны");
+    if (kind == ControllerKind::Leaks)
+        return update_leaks_locked(request, error);
     if (kind == ControllerKind::Irrigation)
         return update_irrigation_locked(request, error);
     if (kind == ControllerKind::Tanks)
@@ -477,7 +485,7 @@ cJSON* controllers_status_json()
     for (std::size_t module = 0; module < kControllerCount; ++module) {
         const auto kind = static_cast<ControllerKind>(module);
         Json snapshot(kind == ControllerKind::Buttons ? buttons_status_locked(false)
-                                                       : status_locked(kind),
+                                                      : status_locked(kind),
                       cJSON_Delete);
         if (!snapshot || !cJSON_AddItemToObject(root.get(), controller_id(kind), snapshot.get()))
             return nullptr;

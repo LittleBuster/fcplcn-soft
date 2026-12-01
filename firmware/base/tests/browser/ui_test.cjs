@@ -737,6 +737,10 @@ async function run() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
+    if (process.env.FCPLCN_UI_LEAKS_ONLY === '1') {
+      await require('./leaks_checks.cjs').checkLeaks({ browser, createMock });
+      return;
+    }
     if (process.env.FCPLCN_UI_BUTTONS_ONLY === '1') {
       await require('./buttons_checks.cjs').checkButtons({ browser, createMock });
       return;
@@ -1144,6 +1148,7 @@ async function run() {
     await require('./thermostats_checks.cjs').checkThermostats({ browser, createMock, artifacts });
     await require('./security_checks.cjs').checkSecurity({ browser, createMock, artifacts });
     await require('./tanks_checks.cjs').checkTanks({ browser, createMock, artifacts });
+    await require('./leaks_checks.cjs').checkLeaks({ browser, createMock });
     await require('./irrigation_checks.cjs').checkIrrigation({ browser, createMock });
     await require('./backup_checks.cjs').checkBackup({ browser, createMock, artifacts });
   } finally {

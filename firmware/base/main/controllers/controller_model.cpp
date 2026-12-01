@@ -97,8 +97,15 @@ bool valid_kind(ControllerKind kind)
  */
 const char* controller_id(ControllerKind kind)
 {
-    static constexpr const char* ids[] = {
-        "sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation", "buttons"};
+    static constexpr const char* ids[] = {"sockets",
+                                          "lights",
+                                          "meteo",
+                                          "thermostats",
+                                          "security",
+                                          "tanks",
+                                          "irrigation",
+                                          "buttons",
+                                          "leaks"};
     static_assert(std::size(ids) == kControllerCount);
     return ids[index(kind)];
 }
@@ -325,6 +332,28 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
                 if (config.items[j].relayId == item.relayId
                     && config.items[j].tankId != item.tankId)
                     return false;
+        } else if (kind == ControllerKind::Leaks) {
+            if (item.relayId.empty() || item.relayId.size() > 32 || !item.inputId.empty()
+                || item.state || item.enabled || item.leakSensors.empty()
+                || item.leakSensors.size() > kLeakMaxSensors
+                || (check_ports && !known_port(item.relayId, true)))
+                return false;
+            std::size_t total = 0;
+            for (const auto& row : config.items)
+                total += row.leakSensors.size();
+            if (total > kLeakMaxSensors)
+                return false;
+            for (std::size_t n = 0; n < item.leakSensors.size(); ++n) {
+                const auto& sensor = item.leakSensors[n];
+                if (!valid_id(sensor.id) || !valid_name(sensor.name) || sensor.inputId.empty()
+                    || sensor.inputId.size() > 32
+                    || (check_ports && !known_port(sensor.inputId, false)))
+                    return false;
+                for (std::size_t j = 0; j < n; ++j)
+                    if (item.leakSensors[j].id == sensor.id
+                        || item.leakSensors[j].inputId == sensor.inputId)
+                        return false;
+            }
         } else if (kind == ControllerKind::Tanks) {
             if (!item.relayId.empty() || !item.inputId.empty() || !item.portId.empty() || item.state
                 || item.levelInputs.empty() || item.levelInputs.size() > 3 || item.fillLevel < 1
@@ -406,8 +435,11 @@ unsigned claim_count(const Configurations& configs, ResourceKind kind, std::stri
                 ++count;
             if (kind == ResourceKind::Relay)
                 count += (item.pumpRelayId == id) + (item.valveRelayId == id);
-            if (kind == ResourceKind::Input)
+            if (kind == ResourceKind::Input) {
                 count += std::count(item.levelInputs.begin(), item.levelInputs.end(), id);
+                for (const auto& sensor : item.leakSensors)
+                    count += sensor.inputId == id;
+            }
         }
     return count + irrigation_owner;
 }
@@ -480,6 +512,10 @@ bool resource_conflict(const Configurations& configs, bool include_inputs)
                 if (claim_count(configs, ResourceKind::Relay, relay) > 1)
                     return true;
             if (include_inputs)
+                for (const auto& sensor : item.leakSensors)
+                    if (claim_count(configs, ResourceKind::Input, sensor.inputId) > 1)
+                        return true;
+            if (include_inputs)
                 for (const auto& input : item.levelInputs)
                     if (claim_count(configs, ResourceKind::Input, input) > 1)
                         return true;
@@ -498,6 +534,7 @@ std::size_t item_count(const Configurations& configs)
     for (std::size_t module = 0; module < kRelayControllerCount; ++module)
         result += configs[module].items.size();
     result += configs[index(ControllerKind::Thermostats)].items.size();
+    result += configs[index(ControllerKind::Leaks)].items.size();
     result += !configs[index(ControllerKind::Security)].security.sirenRelayId.empty();
     for (const auto& item : configs[index(ControllerKind::Tanks)].items)
         result += !item.pumpRelayId.empty() + !item.valveRelayId.empty();
@@ -533,6 +570,15 @@ bool module_input_conflict(const Configuration& config)
  */
 bool same_binding(const Item& a, const Item& b)
 {
+    if (a.leakSensors.size() != b.leakSensors.size())
+        return false;
+    for (std::size_t n = 0; n < a.leakSensors.size(); ++n) {
+        const auto& x = a.leakSensors[n];
+        const auto& y = b.leakSensors[n];
+        if (x.id != y.id || x.name != y.name || x.inputId != y.inputId
+            || x.normallyClosed != y.normallyClosed)
+            return false;
+    }
     return a.id == b.id && a.relayId == b.relayId && a.inputId == b.inputId && a.portId == b.portId
            && a.sensorType == b.sensorType && a.address == b.address && a.meteoId == b.meteoId
            && (a.sensorType != SensorProtocol::ModbusRtu || a.modbus == b.modbus)

@@ -85,6 +85,7 @@ interface Fixture {
     advanceSecurityTime(milliseconds: number): void;
     simulateIbutton(body: Data): Promise<unknown>;
     simulateInput(body: { id: string; pressed: boolean }): Result;
+    simulateLeak(body: { id: string; sensorId: string; wet: boolean }): Result;
     simulateTankLevel(body: Data): Promise<unknown>;
     setButtonPressHandler(handler: (item: ButtonBinding) => void): void;
     setRemoteButtonTargets(rows: ButtonTarget[]): void;
@@ -121,7 +122,7 @@ export const { demoKeys } = require(
 const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
 const route =
-  /^\/(?:status|config(?:\/(?:backup|restore))?|controllers(?:\/(?:buttons|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
+  /^\/(?:status|config(?:\/(?:backup|restore))?|controllers(?:\/(?:buttons|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
 
 /** @brief Own a single virtual PLC; management, automation and telemetry share these exact models. */
 export class DemoPLC {
@@ -188,12 +189,15 @@ export class DemoPLC {
             ),
           }
         : preset.controllers;
+      const withLeaks = 'leaks' in controllers;
       writeFileSync(
         controllerFile,
         JSON.stringify({
-          version: 'buttons' in controllers ? 11 : 10,
+          version: withLeaks ? 12 : 'buttons' in controllers ? 11 : 10,
           boardId: demoBoard.boardId,
-          controllers,
+          controllers: withLeaks
+            ? { buttons: { revision: 1, enabled: false, items: [] }, ...controllers }
+            : controllers,
         }),
         { mode: 0o600, flag: 'wx' },
       );
@@ -369,7 +373,13 @@ export class DemoPLC {
     for (const kind of controllerKinds) {
       const data = snapshot[kind];
       if (!data) continue;
-      if (kind === 'irrigation' || data.enabled || data.items.length || this.exposed.has(kind)) {
+      if (
+        kind === 'irrigation' ||
+        kind === 'leaks' ||
+        data.enabled ||
+        data.items.length ||
+        this.exposed.has(kind)
+      ) {
         this.exposed.add(kind);
         const clean = clone(data);
         if (kind === 'security') {

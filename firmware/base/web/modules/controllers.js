@@ -4,6 +4,7 @@
  */
 import { meteoSettings, validMeteoItem } from './meteo.js';
 import { buttonCatalogue, buttonsSettings, validButtonItem } from './buttons.js';
+import { leakSensorOwner, leakSettings, validLeakItem } from './leaks.js';
 
 export function createControllersUI(context) {
   const { controllers, state } = context;
@@ -65,6 +66,7 @@ export function createControllersUI(context) {
 
   /** @brief Build a settings-only DTO; runtime readings and thermostat enabled flags stay out. */
   function controllerSettings(items, model) {
+    if (model?.isLeaks) return leakSettings(items);
     if (model?.isButtons) return buttonsSettings(items);
     if (model?.isSecurity)
       return items.map(({ id, name, inputId, sensorType, entryDelay }) => ({
@@ -175,30 +177,32 @@ export function createControllersUI(context) {
           item &&
           /^[a-zA-Z0-9_-]{1,32}$/.test(item.id) &&
           typeof item.name === 'string' &&
-          (model.isButtons
-            ? validButtonItem(item)
-            : model.isMeteo
-              ? validMeteoItem(item)
-              : model.isIrrigation
-                ? context.irrigationParametersValid(item) && typeof item.enabled === 'boolean'
-                : model.isTank
-                  ? typeof item.pumpRelayId === 'string' &&
-                    typeof item.valveRelayId === 'string' &&
-                    Array.isArray(item.levelInputs) &&
-                    item.levelInputs.length >= 1 &&
-                    item.levelInputs.length <= 3 &&
-                    item.levelInputs.every((id) => typeof id === 'string') &&
-                    Number.isInteger(item.fillLevel) &&
-                    typeof item.enabled === 'boolean'
-                  : model.isThermostat
-                    ? typeof item.meteoId === 'string' &&
-                      typeof item.relayId === 'string' &&
-                      typeof item.inputId === 'string' &&
-                      typeof item.enabled === 'boolean' &&
-                      ['heating', 'cooling'].includes(item.mode) &&
-                      Number.isFinite(item.setpointC) &&
-                      Number.isFinite(item.hysteresisC)
-                    : typeof item.relayId === 'string' && typeof item.inputId === 'string'),
+          (model.isLeaks
+            ? validLeakItem(item)
+            : model.isButtons
+              ? validButtonItem(item)
+              : model.isMeteo
+                ? validMeteoItem(item)
+                : model.isIrrigation
+                  ? context.irrigationParametersValid(item) && typeof item.enabled === 'boolean'
+                  : model.isTank
+                    ? typeof item.pumpRelayId === 'string' &&
+                      typeof item.valveRelayId === 'string' &&
+                      Array.isArray(item.levelInputs) &&
+                      item.levelInputs.length >= 1 &&
+                      item.levelInputs.length <= 3 &&
+                      item.levelInputs.every((id) => typeof id === 'string') &&
+                      Number.isInteger(item.fillLevel) &&
+                      typeof item.enabled === 'boolean'
+                    : model.isThermostat
+                      ? typeof item.meteoId === 'string' &&
+                        typeof item.relayId === 'string' &&
+                        typeof item.inputId === 'string' &&
+                        typeof item.enabled === 'boolean' &&
+                        ['heating', 'cooling'].includes(item.mode) &&
+                        Number.isFinite(item.setpointC) &&
+                        Number.isFinite(item.hysteresisC)
+                      : typeof item.relayId === 'string' && typeof item.inputId === 'string'),
       ) ||
       new Set(snapshot.items.map((item) => item.id)).size !== snapshot.items.length ||
       (model.isButtons
@@ -245,10 +249,11 @@ export function createControllersUI(context) {
   }
 
   function acceptControllersSnapshot(snapshot, replaceIds = []) {
+    const optional = (model) => model.isIrrigation || model.isButtons || model.isLeaks;
     const supported = controllers.filter(
-      (model) => !(model.isIrrigation || model.isButtons) || snapshot?.[model.id] !== undefined,
+      (model) => !optional(model) || snapshot?.[model.id] !== undefined,
     );
-    for (const model of controllers.filter((entry) => entry.isIrrigation || entry.isButtons)) {
+    for (const model of controllers.filter(optional)) {
       const missing = !supported.includes(model);
       document.querySelector(`[data-controller-id="${model.id}"]`).hidden = missing;
       if (missing) {
@@ -314,7 +319,12 @@ export function createControllersUI(context) {
       const known = owner?.snapshot?.items.some(
         (item) =>
           item.id === resource.ownerId &&
-          [item.relayId, item.inputId, item.portId].includes(resource.id),
+          [
+            item.relayId,
+            item.inputId,
+            item.portId,
+            ...(owner.isLeaks ? item.sensors.map(({ inputId }) => inputId) : []),
+          ].includes(resource.id),
       );
       if (!known) add(resource.id, resource.ownerController, resource.ownerId, resource.ownerName);
     }
@@ -324,21 +334,16 @@ export function createControllersUI(context) {
           add(source?.sirenRelayId, model.id, 'siren', 'Сирена');
           add(source?.readerPortId, model.id, 'reader', 'Считыватель iButton');
         }
-      for (const item of model.snapshot?.items || []) {
+      for (const item of [...(model.snapshot?.items || []), ...model.draft]) {
         for (const port of [item.pumpRelayId, item.valveRelayId, ...(item.levelInputs || [])])
           add(port, model.id, item.id, item.name);
         add(item.relayId, model.id, item.id, item.name);
         add(item.inputId, model.id, item.id, item.name);
         if (item.sensorType !== 'modbus_rtu')
           add(item.portId, model.id, item.id, item.name, item.sensorType, item.address);
-      }
-      for (const item of model.draft) {
-        for (const port of [item.pumpRelayId, item.valveRelayId, ...(item.levelInputs || [])])
-          add(port, model.id, item.id, item.name);
-        add(item.relayId, model.id, item.id, item.name);
-        add(item.inputId, model.id, item.id, item.name);
-        if (item.sensorType !== 'modbus_rtu')
-          add(item.portId, model.id, item.id, item.name, item.sensorType, item.address);
+        if (model.isLeaks)
+          for (const sensor of item.sensors)
+            add(sensor.inputId, model.id, leakSensorOwner(item.id, sensor.id), sensor.name);
       }
     }
     return Array.from(claims.values());
@@ -468,6 +473,7 @@ export function createControllersUI(context) {
         item.pumpRelayId,
         item.valveRelayId,
         ...(item.levelInputs || []),
+        ...(model.isLeaks ? item.sensors.map(({ inputId }) => inputId) : []),
       ].some(
         (id) =>
           id &&
@@ -529,17 +535,19 @@ export function createControllersUI(context) {
     warning.hidden = !warning.textContent;
     const relays = snapshot?.ports.relays || [];
     const inputs = snapshot?.ports.inputs || [];
-    const freeBinding = model.isButtons
-      ? context.newButtonBinding(model, claims)
-      : model.isSecurity
-        ? inputs.find((id) => !claims.some((claim) => claim.portId === id))
-        : model.isIrrigation
-          ? context.newIrrigationBinding(model, claims)
-          : model.isTank
-            ? context.newTankBinding(model, claims)
-            : model.isMeteo
-              ? newMeteoBinding(model, claims)
-              : relays.find((id) => !claims.some((claim) => claim.portId === id));
+    const freeBinding = model.isLeaks
+      ? context.newLeakBinding(model, claims)
+      : model.isButtons
+        ? context.newButtonBinding(model, claims)
+        : model.isSecurity
+          ? inputs.find((id) => !claims.some((claim) => claim.portId === id))
+          : model.isIrrigation
+            ? context.newIrrigationBinding(model, claims)
+            : model.isTank
+              ? context.newTankBinding(model, claims)
+              : model.isMeteo
+                ? newMeteoBinding(model, claims)
+                : relays.find((id) => !claims.some((claim) => claim.portId === id));
     byId(`${model.id}-add`).disabled =
       !model.loaded || state.controllersBusy || model.draft.length >= 16 || !freeBinding;
     byId(`${model.id}-save`).disabled =
@@ -583,7 +591,9 @@ export function createControllersUI(context) {
                   ? context.createIrrigationCard(model, item)
                   : model.isButtons
                     ? context.createButtonCard(model, item)
-                    : createControllerCard(model, item);
+                    : model.isLeaks
+                      ? context.createLeakCard(model, item)
+                      : createControllerCard(model, item);
         container.append(card);
       }
       retained.add(item.id);
@@ -614,6 +624,10 @@ export function createControllersUI(context) {
       }
       if (model.isButtons) {
         context.renderButtonCard(card, model, item, claims);
+        continue;
+      }
+      if (model.isLeaks) {
+        context.renderLeakCard(card, model, item, claims);
         continue;
       }
       if (model.isTank) {
@@ -821,10 +835,11 @@ export function createControllersUI(context) {
           model.errors.set(id, error.message);
           model.uncertain.add(id);
         }
-        if (error.status === 409) model.conflict = true;
+        const conflict = error.status === 409 && !(model.isLeaks && kind === 'state');
+        if (conflict) model.conflict = true;
         controllerNotice(
           model,
-          error.status === 409
+          conflict
             ? `${error.message} Ваши правки сохранены на странице; проверьте назначения портов и загрузите актуальные настройки при необходимости.`
             : error.message,
           'error',
@@ -983,6 +998,8 @@ export function createControllersUI(context) {
         context.validateIrrigationSettings(model, items, claims);
       } else if (model.isButtons) {
         context.validateButtonsSettings(model, items, claims);
+      } else if (model.isLeaks) {
+        context.validateLeaksSettings(model, items, claims);
       } else if (model.isTank) {
         context.validateTankSettings(model, items, claims);
       } else if (model.isThermostat) {

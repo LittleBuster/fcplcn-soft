@@ -180,6 +180,7 @@ void reads()
                              "/controllers/security",
                              "/controllers/tanks",
                              "/controllers/buttons",
+                             "/controllers/leaks",
                              "/controllers/irrigation"}) {
         const auto result = f.call("GET", path);
         REQUIRE(status(result) == 200);
@@ -592,12 +593,59 @@ void generation()
     REQUIRE(config_update(body.get(), error, network) == ESP_ERR_INVALID_STATE);
     REQUIRE(backup_test::nvs_commits() == commits);
 }
+
+/** @brief Exercise explicit leak valve service through the production MQTT management envelope. */
+void leaks()
+{
+    Fixture f;
+    const auto rows =
+        R"([{"id":"water","name":"Вода","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Пол","inputId":"in-0/1","contact":"no"}]}])";
+    REQUIRE(status(f.configure("leaks", rows)) == 200);
+    const auto revision = f.revision("leaks");
+    const auto open = [&](const std::string& base_revision) {
+        return f.call("POST",
+                      "/controllers/leaks/valve",
+                      "{\"id\":\"water\",\"open\":true,\"baseRevision\":" + base_revision + "}");
+    };
+    REQUIRE(status(f.call("POST", "/controllers/leaks/valve", R"({"id":"water","open":true})"))
+            == 400);
+    for (const auto* invalid : {"0", "-1", "1.5", "4294967296", "true", "\"2\"", "null"})
+        REQUIRE(status(open(invalid)) == 400);
+    REQUIRE(status(open(std::to_string(revision - 1))) == 409);
+    REQUIRE(status(open(std::to_string(revision))) == 503);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    auto opened = open(std::to_string(revision));
+    REQUIRE(status(opened) == 200 && backup_test::relay(0));
+    auto value = parse(opened.payload);
+    const auto* data = field(value.get(), "data");
+    REQUIRE(cJSON_IsTrue(field(data, "ok")) && field(data, "ports"));
+    REQUIRE(status(f.call("POST", "/controllers/leaks/state", R"({"id":"water","value":true})"))
+            == 404);
+    REQUIRE(status(f.call("POST", "/hardware/relay", R"({"id":"rly-0/1","value":true})")) == 409);
+    REQUIRE(status(f.call(
+                "POST", "/controllers/leaks/valve", R"({"id":"water","open":false,"value":true})"))
+            == 400);
+    backup_test::input(0, false);
+    step();
+    REQUIRE(!backup_test::relay(0));
+    REQUIRE(status(open(std::to_string(revision))) == 503);
+    REQUIRE(status(f.call("POST", "/controllers/leaks/valve", R"({"id":"water","open":false})"))
+            == 200);
+    const auto read = f.call("GET", "/controllers/leaks");
+    REQUIRE(status(read) == 200);
+    value = parse(read.payload);
+    REQUIRE(cJSON_IsTrue(
+        field(cJSON_GetArrayItem(field(field(value.get(), "data"), "items"), 0), "latched")));
+}
+
 }  // namespace
 
 /** @brief Select one isolated native regression case for CTest. */
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {
+        {"leaks", leaks},
         {"reads", reads},
         {"validation", validation},
         {"replay", replay},

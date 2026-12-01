@@ -1,5 +1,6 @@
 /** @file Крупная touch-карточка канала: подтверждённое состояние, явная команда и переход к PLC. */
 import { IrrigationCard } from '../../components/irrigation-card';
+import { LeakCard } from '../../components/leak-card';
 import { TankCard } from '../../components/tank-card';
 import { Icon, type IconName } from '../../icons';
 import { deviceName, number, temperature, text } from '../../model';
@@ -38,6 +39,17 @@ export function PultControlTile({
   openDevice,
 }: PultControlTileProps) {
   const { device, module, item, kind } = entry;
+  if (kind === 'leaks')
+    return (
+      <LeakCard
+        device={device}
+        module={module}
+        item={item}
+        connected={connected}
+        controlsBlocked={controlsBlocked}
+        openDevice={openDevice}
+      />
+    );
   if (kind === 'tanks' || kind === 'irrigation') {
     const Card = kind === 'tanks' ? TankCard : IrrigationCard;
     return (

@@ -16,5 +16,6 @@
   "modules/firmware.js",
   "modules/bootstrap.js",
   "modules/tanks.js",
+  "modules/leaks.js",
   "modules/irrigation.js"
 ]

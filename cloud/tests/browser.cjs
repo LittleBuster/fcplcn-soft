@@ -8,6 +8,74 @@ const { randomBytes, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { chromium, expect } = require('@playwright/test');
 
+/** @brief Exercise a dry zone through the cloud owner portal and its embedded PLC editor. */
+async function checkLeaks({ page, portal, base, homeId, request }) {
+  const deviceId = 'fcplcn-demo-utility';
+  const id = 'leak-boiler';
+  const route = `/homes/${homeId}/hub/devices/${deviceId}/service/controllers/leaks`;
+  const valveUrl = `${base}/api/v1${route}/valve`;
+  const card = portal.locator(`[data-pult-tile="${deviceId}/leaks/${id}"]`);
+  await portal.locator('[data-nav="pult"]').click();
+  await portal.locator('[data-pult-filter="leaks"]').click();
+  await expect(card).toContainText('Ввод воды в котельной');
+  const sensors = card.getByRole('list', { name: 'Датчики протечки' });
+  await expect(sensors.getByRole('listitem')).toHaveCount(2);
+  await expect(sensors.getByText('Сухо', { exact: true })).toHaveCount(2);
+  await expect(card).toContainText('Реле крана · выключено');
+  const current = await request(route);
+  assert.equal(current.status(), 200, await current.text());
+  const baseRevision = (await current.json()).revision;
+
+  async function setValve(open) {
+    const pending = page.waitForResponse(
+      (reply) => reply.url() === valveUrl && reply.request().method() === 'POST',
+    );
+    const command = card.locator(`[data-leak-valve="${open ? 'open' : 'close'}"]`);
+    if (open) {
+      const confirmed = page.waitForEvent('dialog').then(async (dialog) => {
+        const message = dialog.message();
+        await dialog.accept();
+        return message;
+      });
+      const [, message] = await Promise.all([command.click(), confirmed]);
+      assert.match(message, /Открыть воду/);
+    } else await command.click();
+    const result = await pending;
+    assert.equal(result.status(), 200, await result.text());
+    assert.deepEqual(
+      result.request().postDataJSON(),
+      open ? { id, open, baseRevision } : { id, open },
+    );
+    const response = await result.json();
+    assert.equal(response.ok, true);
+    assert.equal(response.items.find((zone) => zone.id === id).valveOpen, open);
+    await expect(card).toContainText(`Реле крана · ${open ? 'включено' : 'выключено'}`);
+  }
+  await setValve(true);
+  await setValve(false);
+
+  await card.getByRole('button', { name: /Котельная.*Протечки/ }).click();
+  await portal.locator(`[data-plc-configure="${deviceId}"]`).click();
+  const editor = portal.frameLocator('[data-plc-settings-frame]');
+  await expect(editor.locator('#app-view')).toBeVisible();
+  await editor.locator('#tab-controllers').click();
+  await editor.locator('#leaks-open').click();
+  await expect(editor.locator('#leaks-page-title')).toHaveText('Защита от протечки');
+  const zone = editor.locator(`[data-leak-id="${id}"]`);
+  await expect(zone.locator('[data-leak-field="relayId"]')).toHaveValue('rly-0/10');
+  const contacts = zone.locator('[data-leak-sensor-field="contact"]');
+  await expect(contacts.nth(0)).toHaveValue('no');
+  await expect(contacts.nth(1)).toHaveValue('nc');
+  await expect(zone.locator('[data-leak-valve]')).toHaveText('Реле крана выключено');
+  const saved = await request(route);
+  assert.equal(saved.status(), 200, await saved.text());
+  assert.equal((await saved.json()).items.find((item) => item.id === id).valveOpen, false);
+  await portal.locator('[data-plc-settings-back]').click();
+  console.log(
+    'FCPLCn cloud leak browser passed: owner Pult card and confirmed open/close over the cloud API, NO/NC settings in the embedded PLC editor.',
+  );
+}
+
 async function run() {
   const root = path.resolve(__dirname, '../..');
   if (!process.env.FCPLCN_CLOUD_TEST_DATABASE_URL) {
@@ -47,6 +115,7 @@ async function run() {
   const illustrationOnly = process.env.FCPLCN_CLOUD_BROWSER_ILLUSTRATION_ONLY === '1';
   const securityOnly = process.env.FCPLCN_CLOUD_BROWSER_SECURITY_ONLY === '1';
   const noticesOnly = process.env.FCPLCN_CLOUD_BROWSER_NOTICES_ONLY === '1';
+  const leaksOnly = process.env.FCPLCN_CLOUD_BROWSER_LEAKS_ONLY === '1';
   let server, engine, scenes, control, installer, browser, page, securityHarness;
   try {
     await db.migrate();
@@ -267,13 +336,20 @@ async function run() {
     await page.locator('[data-cloud-nav="control"]').click();
     const portal = page.frameLocator('[data-hub-portal]');
     await portal.locator('[data-device-id="fcplcn-demo-living"]').waitFor();
-    if (!illustrationOnly && !securityOnly && !noticesOnly)
+    if (!illustrationOnly && !securityOnly && !noticesOnly && !leaksOnly)
       await require('./portal-resize.cjs').checkPortalResize({
         page,
         artifacts,
         deviceId: 'fcplcn-demo-living',
       });
     if (process.env.FCPLCN_CLOUD_BROWSER_RESIZE_ONLY === '1') {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(external, []);
+      return;
+    }
+    if (!illustrationOnly && !securityOnly && !noticesOnly)
+      await checkLeaks({ page, portal, base, homeId, request });
+    if (leaksOnly) {
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
       return;
