@@ -846,6 +846,62 @@ esp_err_t hardware_i2c_write(std::string_view busId,
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Receive a bounded raw I2C payload under the shared bus lock.
+ * @param busId Profile bus identifier.
+ * @param address Seven-bit slave address.
+ * @param[out] data Destination of at least length bytes.
+ * @param length Nonzero byte count up to 128.
+ * @return ESP_OK or the I2C/argument/state error.
+ * @endcond
+ */
+esp_err_t hardware_i2c_receive(std::string_view busId,
+                               std::uint8_t address,
+                               std::uint8_t* data,
+                               std::size_t length)
+{
+    if (!valid_transfer(address, 0, data, length))
+        return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(state_mutex);
+    auto* bus = find_bus(busId);
+    if (bus == nullptr)
+        return ESP_ERR_INVALID_STATE;
+    i2c_master_dev_handle_t device = nullptr;
+    const auto error = device_for(*bus, address, device);
+    if (error != ESP_OK)
+        return error;
+    return i2c_master_receive(device, data, length, kTransactionTimeoutMs);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Transmit a bounded raw I2C payload under the shared bus lock.
+ * @param busId Profile bus identifier.
+ * @param address Seven-bit slave address.
+ * @param data Borrowed source buffer.
+ * @param length Nonzero byte count up to 128.
+ * @return ESP_OK or the I2C/argument/state error.
+ * @endcond
+ */
+esp_err_t hardware_i2c_transmit(std::string_view busId,
+                                std::uint8_t address,
+                                const std::uint8_t* data,
+                                std::size_t length)
+{
+    if (!valid_transfer(address, 0, data, length))
+        return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(state_mutex);
+    auto* bus = find_bus(busId);
+    if (bus == nullptr)
+        return ESP_ERR_INVALID_STATE;
+    i2c_master_dev_handle_t device = nullptr;
+    const auto error = device_for(*bus, address, device);
+    if (error != ESP_OK)
+        return error;
+    return i2c_master_transmit(device, data, length, kTransactionTimeoutMs);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Send one address-only write-direction probe under the shared hardware lock.
  * @param busId Profile bus identifier.
  * @param address Seven-bit slave address 0x08..0x77.

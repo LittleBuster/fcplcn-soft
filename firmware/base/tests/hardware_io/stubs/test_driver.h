@@ -24,6 +24,7 @@ struct GpioCall {
 };
 
 void set_present(int bus, std::uint8_t address, bool present);
+void set_raw_device(int bus, std::uint8_t address);
 void input_levels(int bus, std::uint8_t address, std::uint16_t levels);
 void fail_next_read(int bus, std::uint8_t address);
 void fail_read_after(int bus, std::uint8_t address, int successfulReads);

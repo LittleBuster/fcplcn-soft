@@ -1,0 +1,243 @@
+#include "hardware/ads1115.h"
+#include "hardware/hardware_io.h"
+#include "hardware/pcf8575.h"
+
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <deque>
+#include <iostream>
+
+#include "freertos/task.h"
+
+namespace {
+using fcplcn::Ads1115;
+using fcplcn::Pcf8575;
+
+#define CHECK(expression)                                                                          \
+    do {                                                                                           \
+        if (!(expression)) {                                                                       \
+            std::cerr << __FILE__ << ':' << __LINE__ << ": " #expression << '\n';                  \
+            std::abort();                                                                          \
+        }                                                                                          \
+    } while (false)
+
+enum class Transfer { ReadRegister, WriteRegister, Receive, Transmit };
+
+struct Step {
+    Transfer transfer;
+    std::uint8_t address;
+    int reg;
+    std::array<std::uint8_t, 2> bytes;
+    esp_err_t result = ESP_OK;
+    std::int64_t elapsedUs = 0;
+};
+
+std::deque<Step> steps;
+std::int64_t clockUs = 0;
+
+Step consume(
+    Transfer transfer, std::string_view bus, std::uint8_t address, int reg, std::size_t length)
+{
+    CHECK(!steps.empty());
+    const auto next = steps.front();
+    steps.pop_front();
+    CHECK(bus == "isolated-sensors");
+    CHECK(length == next.bytes.size());
+    CHECK(transfer == next.transfer && address == next.address && reg == next.reg);
+    clockUs += next.elapsedUs;
+    return next;
+}
+
+void ads_signed()
+{
+    constexpr auto addr = std::uint8_t{0x4a};
+    steps = {
+        {Transfer::ReadRegister, addr, 1, {0x85, 0x83}},
+        {Transfer::WriteRegister, addr, 1, {0xeb, 0xe3}},
+        {Transfer::ReadRegister, addr, 1, {0x6b, 0xe3}},
+        {Transfer::ReadRegister, addr, 1, {0xeb, 0xe3}},
+        {Transfer::ReadRegister, addr, 0, {0x80, 0x00}},
+    };
+    const Ads1115 adc(addr);
+    Ads1115::Sample result;
+    const Ads1115::Options options{
+        Ads1115::Input::Single2, Ads1115::Range::Millivolts256, Ads1115::Rate::Sps860};
+    CHECK(adc.sample(options, result) == ESP_OK);
+    CHECK(result.counts == -32768 && std::abs(result.volts + 0.256F) < 0.000001F);
+    CHECK(clockUs >= 1000);
+}
+
+void ads_busy()
+{
+    constexpr auto addr = std::uint8_t{0x48};
+    steps = {
+        {Transfer::ReadRegister, addr, 1, {0x00, 0x83}},
+        {Transfer::WriteRegister, addr, 1, {0x19, 0x03}},
+        {Transfer::ReadRegister, addr, 1, {0x19, 0x03}},
+        {Transfer::ReadRegister, addr, 1, {0x99, 0x03}},
+        {Transfer::WriteRegister, addr, 1, {0x99, 0x03}},
+        {Transfer::ReadRegister, addr, 1, {0x99, 0x03}},
+        {Transfer::ReadRegister, addr, 0, {0x40, 0x00}},
+    };
+    const Ads1115 adc;
+    Ads1115::Sample result;
+    const Ads1115::Options options{
+        Ads1115::Input::Diff03, Ads1115::Range::Millivolts512, Ads1115::Rate::Sps8};
+    CHECK(adc.sample(options, result) == ESP_OK);
+    CHECK(result.counts == 16384 && std::abs(result.volts - 0.256F) < 0.000001F);
+}
+
+void ads_faults()
+{
+    const Ads1115 adc;
+    Ads1115::Sample result{123, 1.0F};
+    CHECK(Ads1115(0x20).sample({}, result) == ESP_ERR_INVALID_ARG);
+    CHECK(adc.sample({}, result, 0) == ESP_ERR_INVALID_ARG);
+    CHECK(adc.sample({static_cast<Ads1115::Input>(8)}, result) == ESP_ERR_INVALID_ARG);
+    constexpr auto addr = std::uint8_t{0x48};
+    steps = {{Transfer::ReadRegister, addr, 1, {}, ESP_ERR_NOT_FOUND}};
+    CHECK(adc.sample({}, result) == ESP_ERR_NOT_FOUND);
+    steps = {
+        {Transfer::ReadRegister, addr, 1, {0x85, 0x83}},
+        {Transfer::WriteRegister, addr, 1, {0xc3, 0x83}},
+        {Transfer::ReadRegister, addr, 1, {0xc5, 0x83}},
+    };
+    CHECK(adc.sample({}, result) == ESP_ERR_INVALID_RESPONSE);
+    steps = {
+        {Transfer::ReadRegister, addr, 1, {0x85, 0x83}},
+        {Transfer::WriteRegister, addr, 1, {0xc3, 0x83}},
+        {Transfer::ReadRegister, addr, 1, {0x43, 0x83}},
+    };
+    CHECK(adc.sample({}, result, 1) == ESP_ERR_TIMEOUT);
+    steps = {
+        {Transfer::ReadRegister, addr, 1, {0x85, 0x83}},
+        {Transfer::WriteRegister, addr, 1, {0xc3, 0x83}},
+        {Transfer::ReadRegister, addr, 1, {0xc3, 0x83}},
+        {Transfer::ReadRegister, addr, 0, {0x7f, 0xff}, ESP_OK, 1000},
+    };
+    CHECK(adc.sample({}, result, 1) == ESP_ERR_TIMEOUT);
+    CHECK(result.counts == 123 && result.volts == 1.0F);
+}
+
+void pcf_latch()
+{
+    constexpr auto addr = std::uint8_t{0x20};
+    const Pcf8575 port;
+    CHECK(port.update(1, 0) == ESP_ERR_INVALID_STATE);
+    steps = {
+        {Transfer::Transmit, addr, -1, {0xff, 0xff}},
+        {Transfer::Receive, addr, -1, {0x7f, 0x7e}},
+        {Transfer::Transmit, addr, -1, {0xfe, 0x7f}},
+        {Transfer::Transmit, addr, -1, {0xff, 0x7f}},
+    };
+    CHECK(port.initialize() == ESP_OK);
+    std::uint16_t levels = 0;
+    CHECK(port.read(levels) == ESP_OK && levels == 0x7e7f);
+    // Both instances own the same latch. Reading an externally low input did not change it.
+    CHECK(Pcf8575(addr).update(0x8001, 0x0000) == ESP_OK);
+    CHECK(port.update(0x0001, 0xffff) == ESP_OK);
+}
+
+void pcf_faults()
+{
+    constexpr auto addr = std::uint8_t{0x27};
+    steps = {
+        {Transfer::Transmit, addr, -1, {0xcd, 0xab}},
+        {Transfer::Transmit, addr, -1, {0x00, 0x00}, ESP_ERR_TIMEOUT},
+        {Transfer::Receive, addr, -1, {0x55, 0xaa}},
+        {Transfer::Transmit, addr, -1, {0xcd, 0xab}},
+        {Transfer::Receive, addr, -1, {}, ESP_ERR_NOT_FOUND},
+        {Transfer::Transmit, addr, -1, {0xff, 0xff}},
+    };
+    const Pcf8575 port(addr);
+    CHECK(Pcf8575(0x28).initialize() == ESP_ERR_INVALID_ARG);
+    CHECK(port.write(0xabcd) == ESP_OK);
+    CHECK(port.write(0) == ESP_ERR_TIMEOUT);
+    CHECK(port.update(0x0010, 0) == ESP_ERR_INVALID_STATE);
+    std::uint16_t levels = 0;
+    CHECK(port.read(levels) == ESP_OK && levels == 0xaa55);
+    CHECK(port.update(0x0010, 0) == ESP_ERR_INVALID_STATE);
+    CHECK(port.write(0xabcd) == ESP_OK);
+    CHECK(port.read(levels) == ESP_ERR_NOT_FOUND && levels == 0xaa55);
+    CHECK(port.update(0x0010, 0) == ESP_ERR_INVALID_STATE);
+    CHECK(port.initialize() == ESP_OK);
+}
+}  // namespace
+
+esp_err_t hardware_i2c_read(std::string_view bus,
+                            std::uint8_t address,
+                            std::uint8_t reg,
+                            std::uint8_t* data,
+                            std::size_t length)
+{
+    const auto step = consume(Transfer::ReadRegister, bus, address, reg, length);
+    if (step.result == ESP_OK) {
+        data[0] = step.bytes[0];
+        data[1] = step.bytes[1];
+    }
+    return step.result;
+}
+
+esp_err_t hardware_i2c_write(std::string_view bus,
+                             std::uint8_t address,
+                             std::uint8_t reg,
+                             const std::uint8_t* data,
+                             std::size_t length)
+{
+    const auto step = consume(Transfer::WriteRegister, bus, address, reg, length);
+    CHECK(data[0] == step.bytes[0] && data[1] == step.bytes[1]);
+    return step.result;
+}
+
+esp_err_t hardware_i2c_receive(std::string_view bus,
+                               std::uint8_t address,
+                               std::uint8_t* data,
+                               std::size_t length)
+{
+    const auto step = consume(Transfer::Receive, bus, address, -1, length);
+    if (step.result == ESP_OK) {
+        data[0] = step.bytes[0];
+        data[1] = step.bytes[1];
+    }
+    return step.result;
+}
+
+esp_err_t hardware_i2c_transmit(std::string_view bus,
+                                std::uint8_t address,
+                                const std::uint8_t* data,
+                                std::size_t length)
+{
+    const auto step = consume(Transfer::Transmit, bus, address, -1, length);
+    CHECK(data[0] == step.bytes[0] && data[1] == step.bytes[1]);
+    return step.result;
+}
+
+std::int64_t esp_timer_get_time()
+{
+    return clockUs;
+}
+
+void vTaskDelay(TickType_t ticks)
+{
+    clockUs += 1000LL * ticks;
+}
+
+int main(int argc, char** argv)
+{
+    CHECK(argc == 2);
+    const std::string_view name = argv[1];
+    if (name == "ads_signed")
+        ads_signed();
+    else if (name == "ads_busy")
+        ads_busy();
+    else if (name == "ads_faults")
+        ads_faults();
+    else if (name == "pcf_latch")
+        pcf_latch();
+    else if (name == "pcf_faults")
+        pcf_faults();
+    else
+        CHECK(false);
+    CHECK(steps.empty());
+}

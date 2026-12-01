@@ -36,6 +36,15 @@ enum class BoardSpiBus {
     Spi3  ///< ESP32 SPI3 peripheral.
 };
 
+/** @brief Wiring of a fitted SPI microSD socket. */
+struct BoardSdSpi {
+    BoardSpiBus spiBus;  ///< Hardware SPI bus selection.
+    int csGpio;  ///< Active-low chip-select GPIO.
+    int clockGpio;  ///< SPI clock GPIO.
+    int mosiGpio;  ///< SPI controller-to-card GPIO.
+    int misoGpio;  ///< SPI card-to-controller GPIO.
+};
+
 /** @brief W5500 wiring and SPI/reset timing policy. */
 struct BoardW5500 {
     bool present;  ///< Whether this peripheral is fitted.
@@ -192,6 +201,7 @@ struct BoardProfile {
     std::size_t namedGpioCount;  ///< Number of semantic-pin entries.
     std::optional<BoardRtc> rtc;  ///< Optional external RTC descriptor.
     std::optional<BoardStateMemory> stateMemory;  ///< Optional profile-selected state memory.
+    std::optional<BoardSdSpi> sdSpi;  ///< Optional fitted microSD socket.
 };
 
 /** @brief Resolve a registered canonical board ID or explicitly listed legacy alias.

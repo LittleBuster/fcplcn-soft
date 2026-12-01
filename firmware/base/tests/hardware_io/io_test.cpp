@@ -799,6 +799,33 @@ void probe_adapter()
     CHECK(io_test::max_parallel(0) == 1);
 }
 
+void raw_adapter()
+{
+    const std::array<std::uint8_t, 2> tx{0x78, 0x12};
+    std::array<std::uint8_t, 2> rx{};
+    CHECK(hardware_i2c_receive("isolated-sensors", 0x20, rx.data(), rx.size())
+          == ESP_ERR_INVALID_STATE);
+    hardware_io_init();
+    io_test::set_raw_device(1, 0x20);
+    const auto baseline = io_test::transfers().size();
+    CHECK(hardware_i2c_receive("isolated-sensors", 0x07, rx.data(), rx.size())
+          == ESP_ERR_INVALID_ARG);
+    CHECK(hardware_i2c_receive("isolated-sensors", 0x20, rx.data(), 129) == ESP_ERR_INVALID_ARG);
+    CHECK(hardware_i2c_transmit("isolated-sensors", 0x20, nullptr, tx.size())
+          == ESP_ERR_INVALID_ARG);
+    CHECK(hardware_i2c_transmit("missing", 0x20, tx.data(), tx.size()) == ESP_ERR_INVALID_STATE);
+    CHECK(io_test::transfers().size() == baseline);
+    CHECK(hardware_i2c_transmit("isolated-sensors", 0x20, tx.data(), tx.size()) == ESP_OK);
+    CHECK(hardware_i2c_receive("isolated-sensors", 0x20, rx.data(), rx.size()) == ESP_OK);
+    CHECK(rx == tx);
+    const auto history = io_test::transfers();
+    CHECK(history[baseline].operation == "raw-write" && history[baseline].bus == 1);
+    CHECK(history[baseline].data == std::vector<std::uint8_t>(tx.begin(), tx.end()));
+    CHECK(history[baseline + 1].operation == "raw-read" && history[baseline + 1].bus == 1);
+    io_test::fail_next_read(1, 0x20);
+    CHECK(hardware_i2c_receive("isolated-sensors", 0x20, rx.data(), rx.size()) == ESP_ERR_TIMEOUT);
+}
+
 void legacy_safe_init()
 {
     CHECK(board_profile_active().expanderResetGpio == -1);
@@ -977,6 +1004,8 @@ int main(int argc, char** argv)
         fram_concurrent();
     else if (name == "probe_adapter")
         probe_adapter();
+    else if (name == "raw_adapter")
+        raw_adapter();
     else if (name == "legacy_safe_init")
         legacy_safe_init();
     else if (name == "legacy_raw_inputs")

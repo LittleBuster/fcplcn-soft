@@ -148,6 +148,32 @@ esp_err_t hardware_i2c_write(std::string_view busId,
                              std::size_t length);
 
 /**
+ * @brief Receive bytes from a peripheral that has no register-address phase.
+ * @param busId Profile bus identifier.
+ * @param address Seven-bit address 0x08..0x77.
+ * @param[out] data Caller-owned buffer of at least length bytes.
+ * @param length Transfer size, 1..128 bytes.
+ * @return ESP_OK, argument/state error, or the bounded I2C transaction error.
+ */
+esp_err_t hardware_i2c_receive(std::string_view busId,
+                               std::uint8_t address,
+                               std::uint8_t* data,
+                               std::size_t length);
+
+/**
+ * @brief Transmit peripheral bytes as supplied, without a register prefix.
+ * @param busId Profile bus identifier.
+ * @param address Seven-bit address 0x08..0x77.
+ * @param data Borrowed source buffer, retained only for this call.
+ * @param length Transfer size, 1..128 bytes.
+ * @return ESP_OK, argument/state error, or the bounded I2C transaction error.
+ */
+esp_err_t hardware_i2c_transmit(std::string_view busId,
+                                std::uint8_t address,
+                                const std::uint8_t* data,
+                                std::size_t length);
+
+/**
  * @brief Send an address-only write-direction probe on a profile I2C bus.
  * @param busId Profile bus identifier.
  * @param address Seven-bit slave address 0x08..0x77.

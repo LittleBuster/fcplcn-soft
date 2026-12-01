@@ -2,6 +2,7 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "freertos/task.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -27,6 +28,7 @@ struct Device {
     std::uint16_t inputs = 0xffff, forcedGpioMask = 0, forcedGpioLevels = 0;
     std::size_t corruptOffset = 0;
     std::uint8_t corruptXor = 0;
+    bool raw = false;
 };
 
 std::array<std::array<Device, 128>, 2> devices;
@@ -142,6 +144,14 @@ std::uint8_t read_canonical(const Device& d, std::uint8_t reg)
 }  // namespace
 
 namespace io_test {
+void set_raw_device(int bus, std::uint8_t address)
+{
+    const std::lock_guard<std::mutex> lock(mutex);
+    auto& device = devices[bus][address];
+    device.present = true;
+    device.raw = true;
+}
+
 const std::vector<GpioCall>& gpio_calls()
 {
     return gpioHistory;
@@ -426,6 +436,17 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t handle,
 {
     Transaction transaction(handle->bus->index);
     std::lock_guard<std::mutex> l(mutex);
+    auto& d = devices[handle->bus->index][handle->address];
+    if (d.raw) {
+        history.push_back(
+            {"raw-write", handle->bus->index, handle->address, 0, {bytes, bytes + len}, timeout});
+        if (!d.present || d.failWrite) {
+            d.failWrite = false;
+            return ESP_ERR_TIMEOUT;
+        }
+        std::copy_n(bytes, len, d.regs.begin());
+        return ESP_OK;
+    }
     if (len < 2)
         return ESP_ERR_INVALID_ARG;
     const bool fram = handle->bus->index == 0 && handle->address == 0x50;
@@ -434,7 +455,6 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t handle,
     const auto first = fram ? 2U : 1U;
     const std::uint16_t offset =
         fram ? (static_cast<std::uint16_t>(bytes[0]) << 8) | bytes[1] : bytes[0];
-    auto& d = devices[handle->bus->index][handle->address];
     history.push_back({"write",
                        handle->bus->index,
                        handle->address,
@@ -491,6 +511,21 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t handle,
         d.nackRegister = -1;
         return ESP_ERR_TIMEOUT;
     }
+    return ESP_OK;
+}
+
+esp_err_t
+i2c_master_receive(i2c_master_dev_handle_t handle, std::uint8_t* out, std::size_t len, int timeout)
+{
+    Transaction transaction(handle->bus->index);
+    const std::lock_guard<std::mutex> lock(mutex);
+    auto& device = devices[handle->bus->index][handle->address];
+    history.push_back({"raw-read", handle->bus->index, handle->address, 0, {}, timeout});
+    if (!device.raw || !device.present || device.failRead) {
+        device.failRead = false;
+        return ESP_ERR_TIMEOUT;
+    }
+    std::copy_n(device.regs.begin(), len, out);
     return ESP_OK;
 }
 

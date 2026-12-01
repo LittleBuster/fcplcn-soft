@@ -279,6 +279,7 @@ const BoardProfile kFcplc080806Board = [] {
     // this profile requires the EEPROM wired to the same SDA/SCL as MCP and RTC.
     board.stateMemory = BoardStateMemory{
         BoardMemoryKind::Eeprom24lc512, "24LC512-I/SM", "io-expanders", 0x50, 65536, 128, 10};
+    board.sdSpi = BoardSdSpi{BoardSpiBus::Spi2, 14, 13, 11, 12};
     return board;
 }();
 

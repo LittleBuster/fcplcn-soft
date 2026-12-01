@@ -31,6 +31,11 @@ int main()
     CHECK(current->rs485->uart == 1 && current->rs485->txGpio == 8 && current->rs485->rxGpio == 47
           && current->rs485->directionGpio == 48);
     CHECK(!eeprom->rs485);
+    CHECK(!current->sdSpi);
+    CHECK(eeprom->sdSpi && !eeprom->w5500.present);
+    CHECK(eeprom->sdSpi->spiBus == BoardSpiBus::Spi2 && eeprom->sdSpi->csGpio == 14
+          && eeprom->sdSpi->clockGpio == 13 && eeprom->sdSpi->mosiGpio == 11
+          && eeprom->sdSpi->misoGpio == 12);
     CHECK(board_profile_find(kLegacyBoardProfileId) == current);
     CHECK(board_profile_canonical_id(kLegacyBoardProfileId) == kCurrentBoardProfileId);
     CHECK(board_profile_find("unknown-profile") == nullptr);

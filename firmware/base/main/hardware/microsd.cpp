@@ -1,0 +1,228 @@
+/**
+ * @file microsd.cpp
+ * @brief Explicit SDSPI and FatFs lifecycle for the fitted socket.
+ */
+#include "microsd.h"
+#include "board_profile.h"
+
+#include <array>
+#include <mutex>
+
+#include "diskio_impl.h"
+#include "diskio_sdmmc.h"
+#include "driver/gpio.h"
+#include "driver/sdspi_host.h"
+#include "driver/spi_master.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
+
+namespace fcplcn::microsd {
+namespace {
+constexpr std::size_t kMaxOpenFiles = 5;
+constexpr sdspi_dev_handle_t kNoDevice = -1;
+
+struct CardState {
+    spi_host_device_t host = SPI_HOST_MAX;
+    gpio_num_t select = GPIO_NUM_NC;
+    sdspi_dev_handle_t device = kNoDevice;
+    sdmmc_card_t card{};
+    BYTE drive = FF_DRV_NOT_USED;
+    bool vfsRegistered = false;
+    bool mounted = false;
+};
+
+std::mutex cardMutex;
+CardState state;
+
+/**
+ * @brief Build the numeric FatFs path for a registered physical drive.
+ * @param drive FatFs drive number from zero to nine.
+ * @return Null-terminated path suitable for f_mount().
+ */
+std::array<char, 3> drive_path(BYTE drive)
+{
+    return {static_cast<char>('0' + drive), ':', '\0'};
+}
+
+/**
+ * @brief Keep the active-low card select inactive once the card driver releases it.
+ * @param select GPIO assigned to the card select by the board profile.
+ * @return ESP_OK or the first GPIO failure.
+ */
+esp_err_t deselect(gpio_num_t select)
+{
+    const auto error = gpio_set_level(select, 1);
+    return error == ESP_OK ? gpio_set_direction(select, GPIO_MODE_OUTPUT) : error;
+}
+
+/**
+ * @brief Unwind completed lifecycle stages under the card lock.
+ * @details Release the FatFs volume before freeing its VFS object and detach
+ * the card by its SDSPI handle, which is distinct from the SPI controller ID.
+ * Keep ownership on a failed bus release so a later call can retry.
+ * @return ESP_OK or the first error during cleanup.
+ */
+esp_err_t release_card()
+{
+    esp_err_t error = ESP_OK;
+    if (state.vfsRegistered) {
+        const auto drive = drive_path(state.drive);
+        if (f_mount(nullptr, drive.data(), 0) != FR_OK)
+            return ESP_FAIL;
+        error = esp_vfs_fat_unregister_path(kMountPath);
+        state.vfsRegistered = false;
+        state.mounted = false;
+    }
+    if (state.drive != FF_DRV_NOT_USED) {
+        ff_diskio_unregister(state.drive);
+        state.drive = FF_DRV_NOT_USED;
+    }
+    if (state.device != kNoDevice) {
+        const auto detached = sdspi_host_remove_device(state.device);
+        if (detached != ESP_OK)
+            return error == ESP_OK ? detached : error;
+        state.device = kNoDevice;
+    }
+    if (state.host != SPI_HOST_MAX) {
+        const auto deselected = deselect(state.select);
+        const auto released = spi_bus_free(state.host);
+        if (released == ESP_OK) {
+            state.host = SPI_HOST_MAX;
+            state.select = GPIO_NUM_NC;
+        }
+        if (error == ESP_OK)
+            error = released == ESP_OK ? deselected : released;
+    }
+    return error;
+}
+
+/**
+ * @brief Initialize the registered socket and attach an SDSPI device.
+ * @param wiring Dedicated SPI socket wiring from the active board profile.
+ * @return ESP_OK or the first SPI, GPIO or card error.
+ */
+esp_err_t attach_card(const BoardSdSpi& wiring)
+{
+    const auto host = wiring.spiBus == BoardSpiBus::Spi2 ? SPI2_HOST : SPI3_HOST;
+    spi_bus_config_t bus{};
+    bus.mosi_io_num = wiring.mosiGpio;
+    bus.miso_io_num = wiring.misoGpio;
+    bus.sclk_io_num = wiring.clockGpio;
+    bus.quadwp_io_num = -1;
+    bus.quadhd_io_num = -1;
+    bus.data4_io_num = -1;
+    bus.data5_io_num = -1;
+    bus.data6_io_num = -1;
+    bus.data7_io_num = -1;
+    auto error = spi_bus_initialize(host, &bus, SPI_DMA_CH_AUTO);
+    if (error != ESP_OK)
+        return error;
+    state.host = host;
+    state.select = static_cast<gpio_num_t>(wiring.csGpio);
+
+    error = deselect(state.select);
+    if (error == ESP_OK)
+        error = sdspi_host_init();
+    if (error != ESP_OK)
+        return error;
+    sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+    slot.host_id = host;
+    slot.gpio_cs = state.select;
+    error = sdspi_host_init_device(&slot, &state.device);
+    if (error != ESP_OK)
+        return error;
+
+    sdmmc_host_t config = SDSPI_HOST_DEFAULT();
+    config.slot = state.device;
+    state.card = {};
+    return sdmmc_card_init(&config, &state.card);
+}
+
+/**
+ * @brief Register the already initialized card and verify its existing FAT file system.
+ * @return ESP_OK on success, a VFS error, or ESP_FAIL if the volume cannot be mounted.
+ */
+esp_err_t mount_fat()
+{
+    auto error = ff_diskio_get_drive(&state.drive);
+    if (error != ESP_OK)
+        return error;
+    ff_diskio_register_sdmmc(state.drive, &state.card);
+    const auto drive = drive_path(state.drive);
+    const esp_vfs_fat_conf_t config{kMountPath, drive.data(), kMaxOpenFiles};
+    FATFS* filesystem = nullptr;
+    error = esp_vfs_fat_register(&config, &filesystem);
+    if (error != ESP_OK)
+        return error;
+    state.vfsRegistered = true;
+    if (f_mount(filesystem, drive.data(), 1) != FR_OK)
+        return ESP_FAIL;
+    state.mounted = true;
+    return ESP_OK;
+}
+}  // namespace
+
+/**
+ * @brief Mount the fitted card on demand under exclusive ownership of its SPI host.
+ * @return ESP_OK on success, or a profile, concurrency or driver error.
+ */
+esp_err_t mount()
+{
+    const auto& board = board_profile_active();
+    if (!board.sdSpi || (board.w5500.present && board.w5500.spiBus == board.sdSpi->spiBus))
+        return ESP_ERR_NOT_SUPPORTED;
+
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return ESP_ERR_INVALID_STATE;
+    if (state.mounted)
+        return ESP_OK;
+    auto error = release_card();
+    if (error != ESP_OK)
+        return error;
+    error = attach_card(*board.sdSpi);
+    if (error == ESP_OK)
+        error = mount_fat();
+    if (error != ESP_OK)
+        release_card();
+    return error;
+}
+
+/**
+ * @brief Detach the filesystem and relinquish the owned hardware.
+ * @return ESP_OK on success, INVALID_STATE during concurrent use, or a cleanup error.
+ */
+esp_err_t unmount()
+{
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    return lock.owns_lock() ? release_card() : ESP_ERR_INVALID_STATE;
+}
+
+/**
+ * @brief Read the current mount state without holding up a task during a mount.
+ * @return True when mounted and without a concurrent lifecycle operation.
+ */
+bool is_mounted()
+{
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    return lock.owns_lock() && state.mounted;
+}
+
+/**
+ * @brief Read FatFs capacity while serializing against unmount.
+ * @param[out] result Filled on success only.
+ * @return ESP_OK, INVALID_STATE when unavailable, or a FAT error.
+ */
+esp_err_t info(FileSystemInfo& result)
+{
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !state.mounted)
+        return ESP_ERR_INVALID_STATE;
+    FileSystemInfo observed;
+    const auto error = esp_vfs_fat_info(kMountPath, &observed.totalBytes, &observed.freeBytes);
+    if (error == ESP_OK)
+        result = observed;
+    return error;
+}
+
+}  // namespace fcplcn::microsd

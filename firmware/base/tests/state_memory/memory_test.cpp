@@ -1,5 +1,6 @@
 #include "hardware/board_profile.h"
 #include "hardware/eeprom.h"
+#include "hardware/eeprom_24c02.h"
 #include "hardware/fram.h"
 #include "hardware/hardware_io.h"
 #include "hardware/state_memory.h"
@@ -34,6 +35,7 @@ struct Transfer {
 };
 
 std::array<std::uint8_t, 65536> bytes;
+std::array<std::uint8_t, fcplcn::kEeprom24c02Capacity> external_bytes;
 std::vector<Transfer> transfers;
 std::mutex bus_mutex;
 std::atomic<std::int64_t> now_us{1000000};
@@ -51,6 +53,50 @@ bool target(std::string_view bus, std::uint8_t address)
 {
     const auto& memory = *board_profile_active().stateMemory;
     return bus == memory.i2cBusId && address == memory.address;
+}
+
+bool external_target(std::string_view bus, std::uint8_t address)
+{
+    return bus == "isolated-sensors" && address == 0x50;
+}
+
+void eeprom24c02_pages()
+{
+    const std::array<std::uint8_t, 12> payload{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 6, payload.data(), payload.size()) == ESP_OK);
+    CHECK(writes == 3 && waits > 0);
+    CHECK(external_bytes[5] == 0xff && external_bytes[18] == 0xff);
+    std::array<std::uint8_t, fcplcn::kEeprom24c02Capacity> result{};
+    CHECK(fcplcn::eeprom_24c02_read(0x50, 0, result.data(), result.size()) == ESP_OK);
+    CHECK(std::equal(payload.begin(), payload.end(), result.begin() + 6));
+    CHECK(std::all_of(bytes.begin(), bytes.end(), [](auto byte) {
+        return byte == 0xff;
+    }));
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 6, payload.data(), payload.size()) == ESP_OK);
+    CHECK(writes == 3);
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 255, payload.data(), 1) == ESP_OK);
+    CHECK(external_bytes.back() == payload.front());
+}
+
+void eeprom24c02_errors()
+{
+    std::uint8_t value = 0x35;
+    CHECK(fcplcn::eeprom_24c02_read(0x50, 256, &value, 1) == ESP_ERR_INVALID_ARG);
+    CHECK(fcplcn::eeprom_24c02_read(0x50, 255, &value, 2) == ESP_ERR_INVALID_ARG);
+    CHECK(fcplcn::eeprom_24c02_read(0x58, 0, &value, 1) == ESP_ERR_INVALID_ARG);
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 0, nullptr, 1) == ESP_ERR_INVALID_ARG);
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 0, &value, 0) == ESP_ERR_INVALID_ARG);
+    CHECK(probes == 0 && reads == 0 && writes == 0);
+    ignore_write = true;
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 0, &value, 1) == ESP_ERR_INVALID_RESPONSE);
+    CHECK(writes == 1 && external_bytes[0] == 0xff);
+    probe_stuck = true;
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 0, &value, 1) == ESP_ERR_TIMEOUT);
+    CHECK(writes == 1);
+    probe_stuck = false;
+    fail_write = static_cast<int>(writes);
+    CHECK(fcplcn::eeprom_24c02_write(0x50, 0, &value, 1) == ESP_FAIL);
+    CHECK(writes == 2);
 }
 
 unsigned operation_count(char operation)
@@ -407,13 +453,45 @@ esp_err_t hardware_i2c_probe(std::string_view bus, std::uint8_t address, std::ui
 {
     CHECK(timeout > 0 && timeout <= 20);
     std::lock_guard<std::mutex> lock(bus_mutex);
-    CHECK(target(bus, address));
+    CHECK(target(bus, address) || external_target(bus, address));
     ++probes;
     transfers.push_back({'p', 0, {}, std::this_thread::get_id()});
     now_us += probe_elapsed_us;
     if (probe_error != ESP_OK)
         return probe_error;
     return probe_stuck || now_us < busy_until ? ESP_ERR_NOT_FOUND : ESP_OK;
+}
+
+esp_err_t hardware_i2c_read(std::string_view bus,
+                            std::uint8_t address,
+                            std::uint8_t reg,
+                            std::uint8_t* data,
+                            std::size_t length)
+{
+    const std::lock_guard<std::mutex> lock(bus_mutex);
+    CHECK(external_target(bus, address) && now_us >= busy_until);
+    CHECK(length <= 32 && length <= external_bytes.size() - reg);
+    ++reads;
+    std::copy_n(external_bytes.begin() + reg, length, data);
+    return ESP_OK;
+}
+
+esp_err_t hardware_i2c_write(std::string_view bus,
+                             std::uint8_t address,
+                             std::uint8_t reg,
+                             const std::uint8_t* data,
+                             std::size_t length)
+{
+    const std::lock_guard<std::mutex> lock(bus_mutex);
+    CHECK(external_target(bus, address) && now_us >= busy_until);
+    CHECK(length > 0 && length <= 8);
+    if (static_cast<int>(writes++) == fail_write)
+        return ESP_FAIL;
+    if (!ignore_write)
+        for (std::size_t i = 0; i < length; ++i)
+            external_bytes[(reg & ~std::size_t{7}) + (reg + i) % 8] = data[i];
+    busy_until = now_us + cycle_us;
+    return ESP_OK;
 }
 
 esp_err_t hardware_i2c_memory_read(std::string_view bus,
@@ -477,6 +555,7 @@ int main(int argc, char** argv)
 {
     CHECK(argc == 2);
     bytes.fill(0xff);
+    external_bytes.fill(0xff);
     const std::string name = argv[1];
     if (name == "fram_dispatch") {
         fram_dispatch();
@@ -502,6 +581,10 @@ int main(int argc, char** argv)
             eeprom_unchanged();
         else if (name == "eeprom_concurrent")
             eeprom_concurrent();
+        else if (name == "eeprom24c02_pages")
+            eeprom24c02_pages();
+        else if (name == "eeprom24c02_errors")
+            eeprom24c02_errors();
         else if (name == "journal_roundtrip")
             journal_roundtrip();
         else if (name == "journal_power_cut")

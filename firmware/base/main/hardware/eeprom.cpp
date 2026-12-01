@@ -12,16 +12,13 @@
 #include <mutex>
 
 #include "board_profile.h"
+#include "eeprom_ready.h"
 #include "hardware_io.h"
-#include "esp_rom_sys.h"
-#include "esp_timer.h"
 
 namespace {
 constexpr std::size_t kCapacityBytes = 65536;
 constexpr std::size_t kPageBytes = 128;
 constexpr std::size_t kChunkBytes = 32;
-constexpr std::uint32_t kPollPauseUs = 500;
-constexpr std::uint32_t kProbeTimeoutMs = 20;
 std::mutex memory_mutex;
 
 /**
@@ -43,36 +40,6 @@ esp_err_t validate(std::uint16_t offset, const void* data, std::size_t length)
     return ESP_OK;
 }
 
-/**
- * @brief Wait for a write-direction ACK with a finite per-cycle deadline.
- * @param memory Immutable active EEPROM descriptor.
- * @return ESP_OK when ready, ESP_ERR_TIMEOUT on persistent NACK, or the first bus error.
- * @pre Hold memory_mutex, never the hardware I2C mutex.
- * @details Only NACK is retried. Short polling pauses avoid dependence on the
- * FreeRTOS tick period; each probe and pause releases the shared I2C service.
- * One failing bus transaction can take its separate 20-ms I2C timeout; a normal
- * ACK/NACK returns on the ISR immediately. Two default RTOS ticks avoid spurious
- * probe timeouts at a tick boundary. A bus error is never polled again.
- * The profile bounds the retry window, not scheduler/shared-bus lock latency or
- * cancellation of an already-running I2C transaction. ACK after the deadline fails.
- */
-esp_err_t wait_ready(const BoardStateMemory& memory)
-{
-    const auto deadline = esp_timer_get_time() + memory.writeCycleTimeoutMs * 1000LL;
-    for (;;) {
-        if (esp_timer_get_time() >= deadline)
-            return ESP_ERR_TIMEOUT;
-        const auto result = hardware_i2c_probe(memory.i2cBusId, memory.address, kProbeTimeoutMs);
-        if (result != ESP_OK && result != ESP_ERR_NOT_FOUND)
-            return result;
-        if (esp_timer_get_time() > deadline)
-            return ESP_ERR_TIMEOUT;
-        if (result == ESP_OK)
-            return ESP_OK;
-        // The device programs autonomously. No shared hardware lock is held here.
-        esp_rom_delay_us(kPollPauseUs);
-    }
-}
 }  // namespace
 
 /**
@@ -91,7 +58,8 @@ esp_err_t eeprom_read(std::uint16_t offset, std::uint8_t* data, std::size_t leng
         return error;
     std::lock_guard<std::mutex> lock(memory_mutex);
     const auto& memory = *board_profile_active().stateMemory;
-    const auto ready = wait_ready(memory);
+    const auto ready = fcplcn::eeprom_detail::wait_ready(
+        memory.i2cBusId, memory.address, memory.writeCycleTimeoutMs);
     if (ready != ESP_OK)
         return ready;
     for (std::size_t done = 0; done < length;) {
@@ -124,7 +92,8 @@ esp_err_t eeprom_write(std::uint16_t offset, const std::uint8_t* data, std::size
         return error;
     std::lock_guard<std::mutex> lock(memory_mutex);
     const auto& memory = *board_profile_active().stateMemory;
-    auto result = wait_ready(memory);
+    auto result = fcplcn::eeprom_detail::wait_ready(
+        memory.i2cBusId, memory.address, memory.writeCycleTimeoutMs);
     if (result != ESP_OK)
         return result;
     std::array<std::uint8_t, kChunkBytes> existing{};
@@ -141,7 +110,8 @@ esp_err_t eeprom_write(std::uint16_t offset, const std::uint8_t* data, std::size
                 memory.i2cBusId, memory.address, address, data + done, count);
             if (result != ESP_OK)
                 return result;
-            result = wait_ready(memory);
+            result = fcplcn::eeprom_detail::wait_ready(
+                memory.i2cBusId, memory.address, memory.writeCycleTimeoutMs);
             if (result != ESP_OK)
                 return result;
             result = hardware_i2c_memory_read(

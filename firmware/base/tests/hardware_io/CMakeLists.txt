@@ -37,7 +37,7 @@ enable_testing()
 foreach(case fake_map boot_gpio legacy_boot_gpio recovery_button safe_init relay_rmw raw_inputs failures missing_recovery scans concurrent
              emi_reset emi_layout emi_fields emi_readback emi_repair_faults off_revocation
              failed_on recovery_visibility controller_policy json_stale
-             fram_transfer fram_bounds fram_failures fram_concurrent probe_adapter
+             fram_transfer fram_bounds fram_failures fram_concurrent probe_adapter raw_adapter
              legacy_safe_init legacy_raw_inputs legacy_repair legacy_missing_recovery reset_failure)
     add_test(NAME "fcplcn_io_${case}" COMMAND fcplcn_io_tests "${case}")
     set_tests_properties("fcplcn_io_${case}" PROPERTIES TIMEOUT 20)
