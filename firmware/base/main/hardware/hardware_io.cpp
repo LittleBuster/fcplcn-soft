@@ -91,6 +91,12 @@ struct GpioState {
     esp_err_t error = ESP_ERR_INVALID_STATE;
 };
 
+enum class ExpanderRead {
+    Poll,
+    BeforeWrite,
+    AfterWrite,
+};
+
 std::mutex state_mutex;
 bool initialized = false;
 bool reset_ready = false;
@@ -426,25 +432,46 @@ esp_err_t read_pcf8575(BusState& bus, std::uint8_t address, std::uint16_t& gpio)
  * @brief Update the cache only when actual output levels match the accepted image.
  * @param expander Profile binding and confirmed state to update on success.
  * @param expected_latch Previously accepted OFF/desired latch.
+ * @param reason Select polling, command preflight or verification of a full write.
  * @return ESP_OK or an I2C/state/verification error.
  * @pre Hold state_mutex.
  * @details The expected latch comes from RAM intent and is never learned from
- * the chip. For PCF8575, the only readback available is the pin level.
+ * the chip. For PCF8575, LOW on an input during polling requires a write to
+ * release the pin before accepting the observation. Command preflight checks
+ * outputs only. The ensuing full write already releases every input.
  */
-esp_err_t read_expander(ExpanderState& expander, std::uint16_t expected_latch)
+esp_err_t read_expander(ExpanderState& expander, std::uint16_t expected_latch, ExpanderRead reason)
 {
     const auto& profile = *expander.profile;
     auto* bus = find_bus(profile.i2cBusId);
     if (bus == nullptr)
         return ESP_ERR_INVALID_STATE;
+    const bool pcf = profile.kind == BoardIoExpanderKind::Pcf8575;
     std::uint16_t gpio = 0;
-    const auto error = profile.kind == BoardIoExpanderKind::Pcf8575
-                           ? read_pcf8575(*bus, profile.address, gpio)
-                           : read_mcp23017(*bus, profile, expected_latch, gpio);
+    auto error = pcf ? read_pcf8575(*bus, profile.address, gpio)
+                     : read_mcp23017(*bus, profile, expected_latch, gpio);
     if (error != ESP_OK)
         return error;
-    if ((gpio & profile.relayMask) != (expected_latch & profile.relayMask))
+    const auto outputs_match = [&](std::uint16_t levels) {
+        return ((levels ^ expected_latch) & profile.relayMask) == 0;
+    };
+    if (!outputs_match(gpio))
         return ESP_ERR_INVALID_RESPONSE;
+    if (pcf && reason == ExpanderRead::BeforeWrite)
+        return ESP_OK;
+    if (pcf && reason == ExpanderRead::Poll && (gpio & profile.inputMask) != profile.inputMask) {
+        // A PCF8575 read cannot distinguish a real LOW from a corrupted input
+        // latch. Release the inputs with the relay image we just verified.
+        const auto initial = gpio;
+        if ((error = write_expander_latch(*bus, profile, expected_latch)) != ESP_OK
+            || (error = read_pcf8575(*bus, profile.address, gpio)) != ESP_OK)
+            return error;
+        // HIGH -> untrusted LOW -> HIGH is an uncertain observation. Repair
+        // through the normal OFF-first path and notify input edge detectors.
+        const auto uncertain = expander.gpio & ~initial & gpio & profile.inputMask;
+        if (!outputs_match(gpio) || uncertain != 0)
+            return ESP_ERR_INVALID_RESPONSE;
+    }
     if (!expander.valid)
         ++expander.generation;
     expander.gpio = gpio;
@@ -533,13 +560,13 @@ esp_err_t initialize_expander(std::size_t index)
                      : configure_mcp23017(*bus, profile, off);
     if (error != ESP_OK)
         return error;
-    if ((error = read_expander(expander, off)) != ESP_OK)
+    if ((error = read_expander(expander, off, ExpanderRead::AfterWrite)) != ESP_OK)
         return error;
     if (expander.desired == off)
         return ESP_OK;
     if ((error = write_expander_latch(*bus, profile, expander.desired)) != ESP_OK)
         return error;
-    return read_expander(expander, expander.desired);
+    return read_expander(expander, expander.desired, ExpanderRead::AfterWrite);
 }
 
 /**
@@ -621,8 +648,22 @@ void worker_step()
         expander.lastAttemptUs = now;
         expander.repairNow = false;
         const bool was_valid = expander.valid;
-        const esp_err_t error =
-            was_valid ? read_expander(expander, expander.latch) : initialize_expander(i);
+        if (!was_valid && expander.profile->kind == BoardIoExpanderKind::Pcf8575) {
+            auto* bus = find_bus(expander.profile->i2cBusId);
+            if (bus && !bus->ready && bus->handle) {
+                // Retry a failed initial bus clear on the existing recovery
+                // cadence. IDF handles timeouts on already initialized buses.
+                bus->error = i2c_master_bus_reset(bus->handle);
+                bus->ready = bus->error == ESP_OK;
+                if (!bus->ready) {
+                    invalidate(expander, bus->error);
+                    continue;
+                }
+            }
+        }
+        const esp_err_t error = was_valid
+                                    ? read_expander(expander, expander.latch, ExpanderRead::Poll)
+                                    : initialize_expander(i);
         if (error != ESP_OK) {
             invalidate(expander, error);
             if (was_valid && error == ESP_ERR_INVALID_RESPONSE) {
@@ -1161,7 +1202,7 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
             return ESP_ERR_INVALID_STATE;
         // Read actual device state before RMW, so a hardware reset cannot turn an
         // old RAM latch into a command that re-enables unrelated relay outputs.
-        esp_err_t error = read_expander(expander, expander.latch);
+        esp_err_t error = read_expander(expander, expander.latch, ExpanderRead::BeforeWrite);
         if (error != ESP_OK) {
             invalidate(expander, error);
             expander.repairNow = error == ESP_ERR_INVALID_RESPONSE;
@@ -1186,7 +1227,7 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
         }
         error = write_expander_latch(*bus, *expander.profile, next);
         if (error == ESP_OK)
-            error = read_expander(expander, next);
+            error = read_expander(expander, next, ExpanderRead::AfterWrite);
         if (error != ESP_OK)
             invalidate(expander, error);
         else

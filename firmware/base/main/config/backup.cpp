@@ -129,6 +129,8 @@ bool valid_controller_fields(const cJSON* controllers, std::uint32_t version)
                 controllers,
                 {"sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"});
         case 14:
+        case 15:
+        case 16:
             return settings_json_fields(
                 controllers,
                 {"sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"},
@@ -170,6 +172,43 @@ bool backup_has_ntc(const cJSON* meteo)
     cJSON_ArrayForEach(item, get(meteo, "items"))
     {
         if (text(get(item, "sensorType"), "ntc10k"))
+            return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Detect RS-485 settings that require portable backup version 15.
+ * @param meteo Controller object containing the server settings and sensor rows.
+ * @return True when the server settings or a Modbus sensor model are present.
+ */
+bool backup_has_modbus_extension(const cJSON* meteo)
+{
+    if (get(meteo, "rs485Server"))
+        return true;
+    const cJSON* item;
+    cJSON_ArrayForEach(item, get(meteo, "items"))
+    {
+        if (get(get(item, "modbus"), "sensorModel"))
+            return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Detect direct RS-485 actuation fields requiring portable backup version 16.
+ * @param controllers Controller document with its optional button module.
+ * @return True for an explicit coil map or direct button binding.
+ */
+bool backup_has_modbus_control(const cJSON* controllers)
+{
+    const auto* server = get(get(controllers, "meteo"), "rs485Server");
+    if (get(server, "controls"))
+        return true;
+    const cJSON* item;
+    cJSON_ArrayForEach(item, get(get(controllers, "buttons"), "items"))
+    {
+        if (get(item, "rs485"))
             return true;
     }
     return false;
@@ -265,11 +304,13 @@ cJSON* backup_export_json(std::string& error)
     if (!root || !cJSON_AddStringToObject(root.get(), "format", "fcplcn-config")
         || !cJSON_AddNumberToObject(root.get(),
                                     "version",
-                                    backup_has_ntc(meteo)           ? 14
-                                    : get(controllers.get(), "leaks") ? 13
-                                    : buttons                       ? 12
-                                    : rs485                         ? 11
-                                                                    : 10)
+                                    backup_has_modbus_control(controllers.get()) ? 16
+                                    : backup_has_modbus_extension(meteo)         ? 15
+                                    : backup_has_ntc(meteo)                      ? 14
+                                    : get(controllers.get(), "leaks")            ? 13
+                                    : buttons                                    ? 12
+                                    : rs485                                      ? 11
+                                                                                 : 10)
         || !cJSON_AddStringToObject(root.get(), "product", FCPLCN_PRODUCT_NAME)
         || !cJSON_AddStringToObject(root.get(), "boardId", board_profile_active().id)
         || !cJSON_AddStringToObject(root.get(), "sourceDeviceId", device_id().c_str()))
@@ -314,7 +355,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error)
             {"sourceDeviceId"})
         || !text(get(document, "format"), "fcplcn-config")
         || !text(get(document, "product"), FCPLCN_PRODUCT_NAME)
-        || !integer(get(document, "version"), version) || (version < 1 || version > 14))
+        || !integer(get(document, "version"), version) || (version < 1 || version > 16))
         return invalid(error, "Неизвестный формат, продукт или версия резервной копии");
     if (get(document, "sourceDeviceId") != nullptr
         && (!cJSON_IsString(get(document, "sourceDeviceId"))
@@ -335,7 +376,11 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error)
         return invalid(error, "Неизвестный или отсутствующий контроллер в резервной копии");
     const auto* meteo = get(incoming_controllers, "meteo");
     const auto* rs485 = get(meteo, "rs485");
-    if ((version == 14) != backup_has_ntc(meteo))
+    if ((version == 16) != backup_has_modbus_control(incoming_controllers))
+        return invalid(error, "Проверьте управление RS-485 и версию резервной копии");
+    if (version < 16 && (version == 15) != backup_has_modbus_extension(meteo))
+        return invalid(error, "Проверьте сервер RS-485, датчики Modbus и версию резервной копии");
+    if (version < 15 && (version == 14) != backup_has_ntc(meteo))
         return invalid(error, "Проверьте датчики NTC-10K и версию резервной копии");
     if ((version == 11 && !rs485) || (version < 11 && rs485))
         return invalid(error, "Проверьте раздел RS-485 и версию резервной копии");

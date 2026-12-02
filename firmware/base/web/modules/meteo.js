@@ -3,14 +3,19 @@
  * @brief Meteo cards for local, analog and RS-485 sensors, with OneWire discovery.
  */
 const modbusPort = 'rs485';
+const fcplcnPreset = 'fcplcn';
+const fcplcnScale = 0.1;
+const fcplcnChannels = 32;
 const isModbus = (item) => item.sensorType === 'modbus_rtu';
 const isNtc = (item) => item.sensorType === 'ntc10k';
+const isModbusNtc = (item) => isModbus(item) && item.modbus?.sensorModel === 'ntc10k';
+const isFcplcnPreset = (item) => isModbus(item) && item.modbus?.sensorModel === fcplcnPreset;
 const defaultNtc = { beta: 3950, referenceMv: 1240 };
 const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const validScale = (value) => Number.isFinite(value) && value > 0 && value <= 1000;
 
 export function meteoSensorLabel(item) {
-  if (isNtc(item)) return 'NTC-10K';
+  if (isNtc(item) || isModbusNtc(item)) return 'NTC-10K';
   return item.sensorType === 'onewire' ? 'DS18B20' : 'DHT22';
 }
 
@@ -30,6 +35,7 @@ export function meteoSettings(items) {
         temperatureScale: modbus.temperatureScale,
         humidityRegister: modbus.humidityRegister,
         humidityScale: modbus.humidityScale,
+        ...(modbus.sensorModel !== undefined && { sensorModel: modbus.sensorModel }),
       },
     }),
     ...(sensorType === 'ntc10k' && {
@@ -38,7 +44,7 @@ export function meteoSettings(items) {
   }));
 }
 
-function validModbus(mapping) {
+export function validModbusMapping(mapping) {
   return (
     mapping &&
     integerIn(mapping.address, 1, 247) &&
@@ -47,13 +53,22 @@ function validModbus(mapping) {
     integerIn(mapping.temperatureRegister, 0, 65535) &&
     validScale(mapping.temperatureScale) &&
     (mapping.humidityRegister === null || integerIn(mapping.humidityRegister, 0, 65535)) &&
-    validScale(mapping.humidityScale)
+    validScale(mapping.humidityScale) &&
+    (mapping.sensorModel === undefined ||
+      (mapping.sensorModel === 'ntc10k' && mapping.humidityRegister === null) ||
+      (mapping.sensorModel === fcplcnPreset &&
+        mapping.channel <= fcplcnChannels &&
+        mapping.function === 4 &&
+        mapping.temperatureRegister === mapping.channel - 1 &&
+        mapping.temperatureScale === fcplcnScale &&
+        (mapping.humidityRegister === null || mapping.humidityRegister < fcplcnChannels) &&
+        mapping.humidityScale === fcplcnScale))
   );
 }
 
 export function validMeteoItem(item) {
   if (isModbus(item))
-    return item.portId === modbusPort && item.address === '' && validModbus(item.modbus);
+    return item.portId === modbusPort && item.address === '' && validModbusMapping(item.modbus);
   if (isNtc(item))
     return (
       typeof item.portId === 'string' &&
@@ -70,6 +85,7 @@ export function validMeteoItem(item) {
 
 export function createMeteoUI(context) {
   const { controllers, state } = context;
+  const fcplcnPresetLabel = `${context.productName} SERVER`;
   const controllersActive = (...args) => context.controllersActive(...args);
   const createControllerVisual = (...args) => context.createControllerVisual(...args);
   const dirty = (...args) => context.dirty(...args);
@@ -85,6 +101,8 @@ export function createMeteoUI(context) {
   const validMeteoAddress = (address) =>
     typeof address === 'string' && /^28[0-9a-f]{14}$/.test(address);
   const analogPorts = (model) => model.snapshot?.ports.analogInputs || [];
+  const modbusClient = (model) =>
+    model.snapshot?.ports.rs485 === true && model.snapshot.rs485Server?.enabled !== true;
   const meteoPorts = (model, item) =>
     isNtc(item) ? analogPorts(model) : model.snapshot?.ports.sensors || [];
 
@@ -152,23 +170,81 @@ export function createMeteoUI(context) {
     return (
       newCpuBinding(model, claims) ||
       newNtcBinding(model, claims) ||
-      (model.snapshot?.ports.rs485 === true ? newModbusBinding(model) : null)
+      (modbusClient(model) ? newModbusBinding(model) : null)
     );
   }
 
   function createModbusFields(model, item) {
     const config = hardwareElement('div', 'meteo-modbus-fields');
     config.dataset.meteoModbus = '';
-    const mapping = hardwareElement('details', 'meteo-modbus-mapping');
-    mapping.dataset.meteoModbusMapping = '';
-    mapping.append(
-      hardwareElement('summary', '', 'Регистры Modbus'),
+    const type = hardwareElement('select');
+    type.id = `meteo-${item.id}-modbus-sensor-model`;
+    type.dataset.meteoModbusSensorModel = '';
+    type.add(new Option('Универсальный Modbus RTU', ''));
+    type.add(new Option('NTC-10K', 'ntc10k'));
+    type.add(new Option(fcplcnPresetLabel, fcplcnPreset));
+    const caption = hardwareElement('label', '', 'Тип датчика');
+    caption.htmlFor = type.id;
+    config.append(caption, type);
+    type.addEventListener('change', () => {
+      const draft = model.draft.find((entry) => entry.id === item.id);
+      if (!draft?.modbus) return;
+      const { modbus } = draft;
+      if (type.value) modbus.sensorModel = type.value;
+      else delete modbus.sensorModel;
+      if (type.value === 'ntc10k') modbus.humidityRegister = null;
+      if (type.value === fcplcnPreset) {
+        const validTemperature = integerIn(modbus.temperatureRegister, 0, fcplcnChannels - 1);
+        const validHumidity = integerIn(modbus.humidityRegister, 0, fcplcnChannels - 1);
+        const channel = validTemperature ? modbus.temperatureRegister + 1 : modbus.channel;
+        modbus.channel = integerIn(channel, 1, fcplcnChannels) ? channel : null;
+        modbus.temperatureRegister = modbus.channel === null ? null : modbus.channel - 1;
+        modbus.temperatureScale = fcplcnScale;
+        modbus.humidityRegister = validHumidity ? modbus.humidityRegister : null;
+        modbus.humidityScale = fcplcnScale;
+        modbus.function = 4;
+      }
+      dirty(model.dirtyKey);
+      renderControllers();
+    });
+    const preset = hardwareElement('div');
+    preset.dataset.meteoFcplcnPreset = '';
+    for (const [field, label, empty] of [
+      ['temperature', 'Канал температуры', 'Выберите канал'],
+      ['humidity', 'Канал влажности', 'Без влажности'],
+    ]) {
+      const select = hardwareElement('select');
+      select.id = `meteo-${item.id}-fcplcn-${field}`;
+      select.dataset.meteoFcplcnChannel = field;
+      select.required = field === 'temperature';
+      select.add(new Option(empty, ''));
+      for (let channel = 1; channel <= fcplcnChannels; ++channel)
+        select.add(new Option(String(channel), String(channel)));
+      const caption = hardwareElement('label', '', label);
+      caption.htmlFor = select.id;
+      select.addEventListener('change', () => {
+        const draft = model.draft.find((entry) => entry.id === item.id);
+        if (!draft?.modbus || !isFcplcnPreset(draft)) return;
+        const channel = select.value === '' ? null : Number(select.value);
+        draft.modbus[`${field}Register`] = channel === null ? null : channel - 1;
+        if (field === 'temperature') draft.modbus.channel = channel;
+        dirty(model.dirtyKey);
+        renderControllers();
+      });
+      preset.append(caption, select);
+    }
+    preset.append(
       hardwareElement(
         'p',
         'hint',
-        'Укажите смещения регистров с нуля по инструкции модуля. Температура читается как знаковое 16-битное число, влажность — как беззнаковое. Значение умножается на коэффициент.',
+        'Выберите номера каналов температуры и влажности, назначенные на передающем ПЛК в «Сеть → RS-485».',
       ),
     );
+    const mapping = hardwareElement('details', 'meteo-modbus-mapping');
+    mapping.dataset.meteoModbusMapping = '';
+    const guide = hardwareElement('p', 'hint');
+    guide.dataset.meteoModbusGuide = '';
+    mapping.append(hardwareElement('summary', '', 'Регистры Modbus'), guide);
     for (const [field, label, min, max, step, required] of [
       ['address', 'Адрес модуля Modbus', 1, 247, '1', true],
       ['channel', 'Логический канал', 1, 247, '1', true],
@@ -203,7 +279,7 @@ export function createMeteoUI(context) {
       });
       (['address', 'channel'].includes(field) ? config : mapping).append(caption, input);
     }
-    config.append(mapping);
+    config.append(preset, mapping);
     return config;
   }
 
@@ -476,9 +552,38 @@ export function createMeteoUI(context) {
     scanStatus.classList.toggle('error-text', Boolean(scan?.error));
   }
 
-  function renderModbusFields(card, item) {
+  function renderModbusFields(card, model, item) {
+    const type = card.querySelector('[data-meteo-modbus-sensor-model]');
+    const fcplcn = isFcplcnPreset(item);
+    const supportsPreset = model.snapshot?.ports.rs485FcplcnPreset === true;
+    const presetOption = type.querySelector(`option[value="${fcplcnPreset}"]`);
+    presetOption.hidden = !supportsPreset && !fcplcn;
+    presetOption.disabled = !supportsPreset;
+    type.hidden = !model.snapshot?.rs485Server && !isModbusNtc(item) && !supportsPreset && !fcplcn;
+    type.disabled ||= type.hidden;
+    type.previousElementSibling.hidden = type.hidden;
+    type.value = item.modbus.sensorModel ?? '';
+    const preset = card.querySelector('[data-meteo-fcplcn-preset]');
+    preset.hidden = !fcplcn;
+    for (const select of preset.querySelectorAll('select')) {
+      const register = item.modbus[`${select.dataset.meteoFcplcnChannel}Register`];
+      select.value = register === null ? '' : String(register + 1);
+      select.disabled ||= preset.hidden;
+    }
+    card.querySelector('[data-meteo-modbus-mapping]').hidden = fcplcn;
+    card.querySelector('[data-meteo-modbus-guide]').textContent = isModbusNtc(item)
+      ? 'Укажите смещение регистра с нуля и коэффициент. Контроллер считывает готовую температуру в °C, которую передаёт модуль Modbus.'
+      : 'Укажите смещения регистров с нуля по инструкции модуля. Температура читается как знаковое 16-битное число, влажность — как беззнаковое. Значение умножается на коэффициент.';
     for (const input of card.querySelectorAll('[data-meteo-modbus-field]')) {
-      const value = item.modbus[input.dataset.meteoModbusField];
+      const field = input.dataset.meteoModbusField;
+      const humidity = field.startsWith('humidity');
+      const label = input.previousElementSibling;
+      input.hidden = (fcplcn && field === 'channel') || (humidity && isModbusNtc(item));
+      input.disabled ||= input.hidden || (fcplcn && field !== 'address');
+      label.hidden = input.hidden;
+      if (field === 'address')
+        label.textContent = fcplcn ? 'Адрес ПЛК на шине' : 'Адрес модуля Modbus';
+      const value = item.modbus[field];
       // Keep in-progress decimal text intact when it already represents the draft value.
       if ((input.value === '' ? null : Number(input.value)) !== value) input.value = value ?? '';
     }
@@ -491,21 +596,22 @@ export function createMeteoUI(context) {
     const ntc = isNtc(item);
     const source = card.querySelector('[data-meteo-field="source"]');
     source.value = rs485 ? 'rs485' : 'cpu';
-    source.options[1].disabled = model.snapshot?.ports.rs485 !== true;
+    source.options[1].disabled = !rs485 && !modbusClient(model);
     card.querySelector('[data-meteo-cpu]').hidden = rs485;
     card.querySelector('[data-meteo-modbus]').hidden = !rs485;
     for (const input of card.querySelectorAll('input, select')) {
       input.disabled =
         busy || Boolean(input.closest(rs485 ? '[data-meteo-cpu]' : '[data-meteo-modbus]'));
     }
-    if (rs485) renderModbusFields(card, item);
+    if (rs485) renderModbusFields(card, model, item);
     else renderCpuFields(card, model, item, claims, busy);
     const saved = model.snapshot?.items.find((entry) => entry.id === item.id);
     const bound =
       saved &&
       ['portId', 'sensorType', 'address'].every((field) => saved[field] === item[field]) &&
       (!rs485 ||
-        Object.keys(item.modbus).every((key) => saved.modbus?.[key] === item.modbus[key])) &&
+        (saved.modbus?.sensorModel === item.modbus.sensorModel &&
+          Object.keys(item.modbus).every((key) => saved.modbus?.[key] === item.modbus[key]))) &&
       (!ntc ||
         Object.keys(defaultNtc).every((key) => (saved.ntc || defaultNtc)[key] === item.ntc[key]));
     const age = bound && Number.isFinite(saved.ageMs) && saved.ageMs >= 0 ? saved.ageMs : null;
@@ -556,18 +662,22 @@ export function createMeteoUI(context) {
             : errorMessage(saved.error)
               ? 'error'
               : 'unknown';
+    const fcplcn = isFcplcnPreset(item);
+    const modbusNtc = isModbusNtc(item);
     renderControllerVisual(card.querySelector('[data-meteo-visual]'), {
-      icon: ntc ? 'ntc10k' : hasHumidity ? 'dht22' : 'onewire',
+      icon: ntc || isModbusNtc(item) ? 'ntc10k' : hasHumidity ? 'dht22' : 'onewire',
       tone: 'sensor',
       state: visualState,
       pending: false,
-      caption: rs485 ? 'RS-485 · Modbus RTU' : meteoSensorLabel(item),
+      caption: rs485
+        ? `RS-485 · ${fcplcn ? fcplcnPresetLabel : modbusNtc ? meteoSensorLabel(item) : 'Modbus RTU'}`
+        : meteoSensorLabel(item),
       detail: '',
       number: `#${model.draft.findIndex((entry) => entry.id === item.id) + 1}`,
       label: `${item.name || 'Датчик'}: ${temperature}`,
     });
     card.querySelector('.socket-binding-state').textContent = rs485
-      ? `Modbus · адрес ${item.modbus.address ?? '—'} · канал ${item.modbus.channel ?? '—'}`
+      ? `${fcplcn ? fcplcnPresetLabel : modbusNtc ? 'NTC-10K · Modbus' : 'Modbus'} · адрес ${item.modbus.address ?? '—'} · канал ${item.modbus.channel ?? '—'}${model.snapshot?.rs485Server?.enabled ? ' · опрос приостановлен (SERVER)' : ''}`
       : item.sensorType === 'onewire'
         ? `DS18B20 · ${item.address || 'серийный номер не выбран'}`
         : ntc
@@ -657,9 +767,13 @@ export function createMeteoUI(context) {
     const channels = new Set();
     for (const item of items.filter(isModbus)) {
       if (model.snapshot.ports.rs485 !== true) throw new Error('RS-485 недоступен на этой плате.');
+      if (isFcplcnPreset(item) && model.snapshot.ports.rs485FcplcnPreset !== true)
+        throw new Error(`Обновите прошивку ПЛК для работы с ${fcplcnPresetLabel}.`);
       if (!validMeteoItem(item))
         throw new Error(
-          `«${item.name}»: проверьте адрес, канал и регистры Modbus. Коэффициенты от 0 до 1000, без нуля.`,
+          isFcplcnPreset(item)
+            ? `«${item.name}»: проверьте адрес ПЛК от 1 до 247 и выберите канал температуры от 1 до 32.`
+            : `«${item.name}»: проверьте адрес, канал и регистры Modbus. Коэффициенты от 0 до 1000, без нуля.`,
         );
       const { address, channel } = item.modbus;
       const key = `${address}/${channel}`;

@@ -205,6 +205,23 @@ export function createDemo(
             JSON.stringify(event),
           );
       },
+      (request) => {
+        const servers = devices.filter(
+          (other) =>
+            other !== device && other.fixture.controllers.modbusAddress() === request.address,
+        );
+        if (stopped || !devices.includes(device) || servers.length !== 1)
+          return {
+            status: 503,
+            data: {
+              error:
+                servers.length > 1
+                  ? 'Адрес RS-485 занят несколькими ПЛК'
+                  : 'Устройство Modbus не ответило',
+            },
+          };
+        return servers[0].fixture.controllers.modbusCoil(request);
+      },
     );
     try {
       if (markEnrollment) {

@@ -12,6 +12,7 @@ for (const file of [
   'backup_mock.cjs',
   'board_profiles_mock.cjs',
   'meteo_mock.cjs',
+  'rs485_diagnostics_mock.cjs',
   'thermostats_mock.cjs',
   'tanks_mock.cjs',
   'leaks_mock.cjs',

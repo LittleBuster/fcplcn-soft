@@ -26,6 +26,12 @@ import {
 
 type Data = Record<string, unknown>;
 type Result = Pick<ManagementReply, 'status' | 'data'>;
+export interface DemoCoilRequest {
+  address: number;
+  channel: number;
+  bus: { baudRate: number; parity: string; stopBits: number };
+  value?: boolean;
+}
 interface ButtonBinding {
   id: string;
   targetDeviceId: string;
@@ -85,6 +91,8 @@ interface Fixture {
     advanceSecurityTime(milliseconds: number): void;
     simulateIbutton(body: Data): Promise<unknown>;
     simulateInput(body: { id: string; pressed: boolean }): Result;
+    modbusAddress(): number | null;
+    modbusCoil(request: DemoCoilRequest): Result;
     simulateLeak(body: { id: string; sensorId: string; wet: boolean }): Result;
     simulateTankLevel(body: Data): Promise<unknown>;
     setButtonPressHandler(handler: (item: ButtonBinding) => void): void;
@@ -127,6 +135,7 @@ const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
 const route =
   /^\/(?:status|config(?:\/(?:backup|restore))?|controllers(?:\/(?:buttons|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
+const rs485Service = new Set(['/network/rs485/diagnostics', '/network/rs485/probe']);
 
 /** @brief Own a single virtual PLC; management, automation and telemetry share these exact models. */
 export class DemoPLC {
@@ -166,6 +175,7 @@ export class DemoPLC {
     private readonly changed: () => void,
     private readonly securityEvent: (event: SecurityTouchPacket) => void = () => {},
     private readonly buttonEvent: (event: ButtonPress) => void = () => {},
+    exchangeRs485Coil?: (request: DemoCoilRequest) => Result,
   ) {
     // A recreated demo PLC is a new boot even within the same engine instance.
     // Reusing a retired boot ID would correctly be rejected as stale telemetry.
@@ -216,6 +226,7 @@ export class DemoPLC {
       managementToken: this.token,
       initialBackup: stored?.backup,
       initialFirmware: stored?.firmware,
+      exchangeRs485Coil,
     });
     this.fixture.controllers.setSecurityTouchHandlers({
       decide: () => {
@@ -451,7 +462,11 @@ export class DemoPLC {
     const operation = this.queue.then(async () => {
       const failed = (status: number, error: string): Result => ({ status, data: { error } });
       if (this.stopped) return failed(503, 'Виртуальный PLC остановлен');
-      if (request.schemaVersion !== 1 || !methods.has(request.method) || !route.test(request.path))
+      if (
+        request.schemaVersion !== 1 ||
+        !methods.has(request.method) ||
+        (!route.test(request.path) && !rs485Service.has(request.path))
+      )
         return failed(400, 'Неизвестный сервисный запрос');
       if (request.bootId !== this.bootId) return failed(409, 'PLC перезапущен');
       if (!Number.isSafeInteger(request.sequence) || request.sequence < 1)
@@ -496,7 +511,8 @@ export class DemoPLC {
             request.path === '/firmware/finish'
           )
             this.scheduleReboot();
-          else if (!request.path.startsWith('/firmware/')) await this.persist();
+          else if (!request.path.startsWith('/firmware/') && !rs485Service.has(request.path))
+            await this.persist();
         }
         if (result.status === 200 && request.path === '/status' && !Array.isArray(result.data))
           result.data.uptimeSec = Math.floor(this.uptimeMs() / 1000);

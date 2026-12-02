@@ -808,11 +808,12 @@ ControllerResult update_security_locked(const cJSON* request, std::string& error
 
 /**
  * @brief Build common guard settings, current phase, key permissions and debounced zone states.
+ * @param withKeys Include private key inventory and last key diagnostics.
  * @return Owned status object for authenticated web/MQTT reporting, or nullptr on allocation
  * failure.
  * @pre Hold controller_mutex; no output command or persistence is performed.
  */
-cJSON* security_status_locked()
+cJSON* security_status_locked(bool withKeys)
 {
     const auto& config = security_configuration();
     const auto& board = board_profile_active();
@@ -864,9 +865,11 @@ cJSON* security_status_locked()
         || !(sirenAvailable ? cJSON_AddBoolToObject(root.get(), "sirenActual", siren.value)
                             : cJSON_AddNullToObject(root.get(), "sirenActual"))
         || !cJSON_AddStringToObject(root.get(), "alarmReason", security_runtime.alarmReason.c_str())
-        || !cJSON_AddStringToObject(root.get(), "lastKeyName", security_runtime.lastKeyName.c_str())
-        || !cJSON_AddStringToObject(
-            root.get(), "lastKeyError", security_runtime.lastKeyError.c_str()))
+        || (withKeys
+            && (!cJSON_AddStringToObject(
+                    root.get(), "lastKeyName", security_runtime.lastKeyName.c_str())
+                || !cJSON_AddStringToObject(
+                    root.get(), "lastKeyError", security_runtime.lastKeyError.c_str()))))
         return nullptr;
     auto* error = !security_runtime.storageError.empty()  ? security_runtime.storageError.c_str()
                   : !security_runtime.outputError.empty() ? security_runtime.outputError.c_str()
@@ -875,13 +878,13 @@ cJSON* security_status_locked()
     if (!cJSON_AddStringToObject(root.get(), "error", error))
         return nullptr;
     auto* readerJson = cJSON_AddObjectToObject(root.get(), "reader");
-    auto* keys = cJSON_AddArrayToObject(root.get(), "keys");
+    auto* keys = withKeys ? cJSON_AddArrayToObject(root.get(), "keys") : nullptr;
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
     auto* ports = cJSON_AddObjectToObject(root.get(), "ports");
     auto* relays = ports ? cJSON_AddArrayToObject(ports, "relays") : nullptr;
     auto* inputs = ports ? cJSON_AddArrayToObject(ports, "inputs") : nullptr;
     auto* sensors = ports ? cJSON_AddArrayToObject(ports, "sensors") : nullptr;
-    if (!readerJson || !keys || !items || !relays || !inputs || !sensors
+    if (!readerJson || (withKeys && !keys) || !items || !relays || !inputs || !sensors
         || !cJSON_AddBoolToObject(
             readerJson, "available", security_reader_fresh(reader, nowUs / 1000))
         || !cJSON_AddBoolToObject(readerJson, "present", reader.present)
@@ -889,14 +892,16 @@ cJSON* security_status_locked()
         || !cJSON_AddNumberToObject(
             readerJson, "updatedAtUptimeMs", static_cast<double>(reader.updatedAtMs)))
         return nullptr;
-    for (const auto& key : config.security.keys) {
-        Json item(cJSON_CreateObject(), cJSON_Delete);
-        if (!item || !cJSON_AddStringToObject(item.get(), "id", key.id.c_str())
-            || !cJSON_AddStringToObject(item.get(), "name", key.name.c_str())
-            || !cJSON_AddStringToObject(item.get(), "address", key.address.c_str())
-            || !cJSON_AddItemToArray(keys, item.get()))
-            return nullptr;
-        item.release();
+    if (keys) {
+        for (const auto& key : config.security.keys) {
+            Json item(cJSON_CreateObject(), cJSON_Delete);
+            if (!item || !cJSON_AddStringToObject(item.get(), "id", key.id.c_str())
+                || !cJSON_AddStringToObject(item.get(), "name", key.name.c_str())
+                || !cJSON_AddStringToObject(item.get(), "address", key.address.c_str())
+                || !cJSON_AddItemToArray(keys, item.get()))
+                return nullptr;
+            item.release();
+        }
     }
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& zone = config.items[i];

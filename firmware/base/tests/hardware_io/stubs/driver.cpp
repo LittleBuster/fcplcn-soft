@@ -45,6 +45,7 @@ std::atomic<std::int64_t> timeUs{1000000};
 std::atomic<std::int64_t> nextReadElapsedUs{0};
 std::atomic<unsigned> workers{0}, busCount{0}, delayMs{0};
 std::array<std::atomic<unsigned>, 2> active{}, peak{};
+std::array<unsigned, 2> busResetFailures{}, busResetAttempts{};
 std::array<int, 64> gpioLevels{};
 int failedGpio = -1;
 
@@ -317,6 +318,18 @@ unsigned bus_creations()
     return busCount;
 }
 
+void set_bus_reset_failures(int bus, unsigned attempts)
+{
+    const std::lock_guard<std::mutex> lock(mutex);
+    busResetFailures[bus] = attempts;
+}
+
+unsigned bus_reset_attempts(int bus)
+{
+    const std::lock_guard<std::mutex> lock(mutex);
+    return busResetAttempts[bus];
+}
+
 void transfer_delay(unsigned value)
 {
     delayMs = value;
@@ -416,8 +429,15 @@ esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t* config, i2c_master_b
     return ESP_OK;
 }
 
-esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t)
+esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t bus)
 {
+    const std::lock_guard<std::mutex> lock(mutex);
+    ++busResetAttempts[bus->index];
+    auto& remaining = busResetFailures[bus->index];
+    if (remaining > 0) {
+        --remaining;
+        return ESP_ERR_TIMEOUT;
+    }
     return ESP_OK;
 }
 

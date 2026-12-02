@@ -446,6 +446,12 @@ async function run() {
       const plc = portal.frameLocator('[data-plc-settings-frame]');
       await plc.locator('#app-view').waitFor({ state: 'visible' });
       assert.equal(await portal.locator('.scene-cards .scene-card').count(), 0);
+      await plc.locator('#tab-network').click();
+      await plc.locator('#network-open-rs485').click();
+      await expect(plc.locator('#rs485-diagnostics-mode')).toHaveText('Активный режим CLIENT');
+      await plc.locator('#rs485-probe-address').fill('7');
+      await plc.locator('#rs485-probe-submit').click();
+      await expect(plc.locator('#rs485-probe-result')).toContainText('217 · 0x00D9');
       await plc.locator('#tab-system').click();
       await plc.locator('#device-name').fill('PLC через облако');
       const savedConfig = page.waitForResponse(

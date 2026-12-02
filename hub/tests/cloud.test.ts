@@ -130,10 +130,17 @@ test('Remote role allowlist does not expose private services or maintenance to a
   assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt/shared/disable'), false);
   assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/scan'), false);
   assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/add'), false);
+  const rs485 = '/devices/fcplcn-test/service/network/rs485';
+  assert.equal(cloudPermitted(owner, 'GET', rs485 + '/diagnostics'), true);
+  assert.equal(cloudPermitted(owner, 'POST', rs485 + '/probe'), true);
+  assert.equal(cloudRoute('POST', rs485 + '/diagnostics'), false);
+  assert.equal(cloudRoute('GET', rs485 + '/probe'), false);
   for (const actor of [viewer, operator]) {
     assert.equal(cloudPermitted(actor, 'GET', '/pult/settings'), false);
     assert.equal(cloudPermitted(actor, 'PUT', '/pult/settings'), false);
     assert.equal(cloudPermitted(actor, 'PUT', '/scenes/scene-test/schedule'), false);
+    assert.equal(cloudPermitted(actor, 'GET', rs485 + '/diagnostics'), false);
+    assert.equal(cloudPermitted(actor, 'POST', rs485 + '/probe'), false);
   }
   for (const path of [
     '/telegram',

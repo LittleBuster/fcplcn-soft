@@ -220,8 +220,8 @@ function createIrrigationMock({
       row.remainingSeconds = Math.max(0, Math.ceil((row.until - now) / 1000));
     }
   }
-  function snapshot(includeCatalogue = true) {
-    step();
+  function snapshot(includeCatalogue = true, refreshRuntime = true) {
+    if (refreshRuntime) step();
     const module = configuration();
     const remoteFresh = monotonicNow() < remoteExpiry;
     return {
@@ -237,9 +237,8 @@ function createIrrigationMock({
           }
         : {}),
       items: module.items.map((item) => {
-        const { actual, valveActual, waterAvailable, error, remainingSeconds } = runtime.get(
-          item.id,
-        );
+        const { actual, valveActual, waterAvailable, error, remainingSeconds } =
+          runtime.get(item.id) || {};
         return { ...item, actual, valveActual, waterAvailable, error, remainingSeconds };
       }),
     };

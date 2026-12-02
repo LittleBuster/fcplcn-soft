@@ -473,12 +473,66 @@ button:focus-visible {
   gap: 12px;
   margin-top: 24px;
 }
+
+.rs485-mode:not([hidden]),
+.rs485-server:not([hidden]),
+.rs485-channels-section:not([hidden]) {
+  display: grid;
+  gap: 8px;
+}
+
+.rs485-server {
+  margin-top: 12px;
+}
+
+.rs485-channels-section:not([hidden]) {
+  gap: 16px;
+  margin-top: 24px;
+}
+.rs485-channels-section .socket-page-heading {
+  align-items: center;
+}
+.rs485-channels-section .button {
+  margin-left: auto;
+}
 .save-state {
   color: var(--warning);
   font-size: 0.82rem;
 }
 #rs485-notice {
   margin: 14px 0 0;
+}
+.rs485-diagnostics {
+  margin-top: 20px;
+}
+.rs485-diagnostics summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.rs485-probe-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 8px 12px;
+  max-width: 520px;
+}
+.rs485-probe-form .button {
+  margin-top: 12px;
+}
+.rs485-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-top: 16px;
+}
+.rs485-table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.rs485-table-scroll :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
 }
 .status-list {
   margin: 0;

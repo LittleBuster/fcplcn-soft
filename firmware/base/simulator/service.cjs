@@ -11,7 +11,8 @@ const { fixedUtcOffsetMinutes } = require('./irrigation_mock.cjs');
 const { createControllersMock } = require('./controllers_mock.cjs');
 const { createStaticAssets } = require('./static_assets.cjs');
 const { createFirmwareMock } = require('./firmware_mock.cjs');
-const { usesNtc } = require('./meteo_mock.cjs');
+const { createRs485DiagnosticsMock } = require('./rs485_diagnostics_mock.cjs');
+const { usesModbusSensorModel, usesNtc, usesRs485Controls } = require('./meteo_mock.cjs');
 const {
   verifier,
   verifyPassword,
@@ -84,6 +85,7 @@ function createMock({
   initialBackup,
   initialFirmware,
   sessionNow = Date.now,
+  exchangeRs485Coil,
 } = {}) {
   const registry = JSON.parse(JSON.stringify(profiles));
   const account = verifier('admin', '');
@@ -142,6 +144,10 @@ function createMock({
   let clockOffset = 0;
   let clockSource = 'ntp';
   let chipTemperatureC = 43.5;
+  const readChipTemperature = () =>
+    interactive && Number.isFinite(chipTemperatureC)
+      ? Number((chipTemperatureC + Math.sin((Date.now() - bootTime) / 45000) * 1.2).toFixed(1))
+      : chipTemperatureC;
   const firmware = createFirmwareMock({
     product: product.name,
     version: interactive ? '0.1.0-base-sim' : '0.1.0-base',
@@ -238,9 +244,14 @@ function createMock({
     profile: activeProfile,
     hasRs485: () => activeProfile()?.driversImplemented?.rs485 === true,
     uptimeMs: () => Math.max(0, Date.now() - bootTime),
+    readChipTemperature,
+    exchangeRs485Coil,
     normalizeId: (id) => normalizeBoardId(id, registry),
   });
   const { sockets, lights, meteo, thermostats, security } = controllers.modules;
+  const rs485Diagnostics = createRs485DiagnosticsMock(controllers, () =>
+    Math.max(0, Date.now() - bootTime),
+  );
 
   /** @brief Export saved settings and secrets; UI drafts never enter this document. */
   function backupDocument() {
@@ -258,15 +269,19 @@ function createMock({
     const savedControllers = controllers.exportSettings();
     return {
       format: 'fcplcn-config',
-      version: usesNtc(savedControllers.meteo)
-        ? 14
-        : savedControllers.leaks
-          ? 13
-          : savedControllers.buttons
-            ? 12
-            : savedControllers.meteo.rs485
-              ? 11
-              : 10,
+      version: usesRs485Controls(savedControllers.meteo, savedControllers.buttons)
+        ? 16
+        : savedControllers.meteo.rs485Server || usesModbusSensorModel(savedControllers.meteo)
+          ? 15
+          : usesNtc(savedControllers.meteo)
+            ? 14
+            : savedControllers.leaks
+              ? 13
+              : savedControllers.buttons
+                ? 12
+                : savedControllers.meteo.rs485
+                  ? 11
+                  : 10,
       product: product.name,
       boardId: config.hardware.boardId,
       sourceDeviceId: identity,
@@ -374,7 +389,9 @@ function createMock({
             ? 32768
             : request.url === '/api/v1/firmware/chunk'
               ? 24 * 1024
-              : 8192)
+              : request.url === '/api/v1/controllers/meteo'
+                ? 12 * 1024
+                : 8192)
         )
           return json({ error: 'Слишком большой запрос' }, 413);
         chunks.push(chunk);
@@ -526,6 +543,17 @@ function createMock({
         const result = controllers.get();
         return json(result.data, result.status);
       }
+      if (
+        request.url === '/api/v1/network/rs485/diagnostics' ||
+        request.url === '/api/v1/network/rs485/probe'
+      ) {
+        const result = rs485Diagnostics.route(
+          request.method,
+          request.url.slice('/api/v1/network/rs485'.length),
+          data,
+        );
+        return json(result.data, result.status);
+      }
       const controllerRoute =
         /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks)(\/(?:state|scan|enabled|armed|valve))?$/.exec(
           request.url,
@@ -608,12 +636,7 @@ function createMock({
             rebootRequired: config.hardware.boardId !== activeBoardId,
           },
           system: {
-            chipTemperatureC:
-              interactive && Number.isFinite(chipTemperatureC)
-                ? Number(
-                    (chipTemperatureC + Math.sin((Date.now() - bootTime) / 45000) * 1.2).toFixed(1),
-                  )
-                : chipTemperatureC,
+            chipTemperatureC: readChipTemperature(),
           },
           stateStorage: hardware.stateStorageSnapshot(),
           wifi: {

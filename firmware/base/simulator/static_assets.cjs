@@ -74,12 +74,10 @@ function createStaticAssets({
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;')
       .replaceAll("'", '&#x27;');
+  const productText = { name: escape(product.name), fullName: escape(product.fullName) };
   const assets = new Map();
   for (const filename of [...filenames, ...Object.keys(extras)]) {
     let source = extras[filename] ?? fs.readFileSync(path.join(directory, filename), 'utf8');
-    source = source
-      .replaceAll('__PRODUCT_NAME__', escape(product.name))
-      .replaceAll('__PRODUCT_FULL_NAME__', escape(product.fullName));
     if (filename.endsWith('.js'))
       source = source.replace(
         /(from\s*['"])(\.[^'"]+\.js)(['"])/g,
@@ -87,6 +85,14 @@ function createStaticAssets({
       );
     if (filename === 'index.html')
       source = source
+        .replace(
+          /<title>[^<]*<\/title>/,
+          () => `<title>${productText.name} — ${productText.fullName}</title>`,
+        )
+        .replace(
+          /(data-product-text="(name|fullName)"\s*>)[^<]*/g,
+          (_match, marker, key) => marker + productText[key],
+        )
         .replace('href="/style.css"', `href="/style.css?v=${version}"`)
         .replace('src="/app.js"', `src="/app.js?v=${version}"`);
     const identity = Buffer.from(transform(filename, source));

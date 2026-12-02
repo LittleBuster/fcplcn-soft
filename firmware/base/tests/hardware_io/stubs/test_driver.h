@@ -55,6 +55,8 @@ void advance(std::uint32_t ms);
 void elapse_next_read_ms(std::uint32_t ms);
 unsigned worker_creations();
 unsigned bus_creations();
+void set_bus_reset_failures(int bus, unsigned attempts);
+unsigned bus_reset_attempts(int bus);
 void transfer_delay(unsigned milliseconds);
 unsigned max_parallel(int bus);
 }  // namespace io_test

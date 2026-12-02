@@ -196,6 +196,7 @@ esp_err_t controllers_init();
 /**
  * @brief Copy one module's config, confirmed state and cached diagnostics under one lock.
  * @param kind Module to inspect.
+ * @param includeRemoteSources Include private source catalogues needed by settings editors.
  * @return Owned JSON snapshot, or nullptr for an invalid kind/allocation failure.
  */
 cJSON* controller_status_json(ControllerKind kind, bool includeRemoteSources = true);

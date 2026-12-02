@@ -10,7 +10,7 @@ const {
 const crypto = require('node:crypto');
 const { emptySecurity } = require('./security_mock.cjs');
 const { normalizeBoardId } = require('./board_profiles_mock.cjs');
-const { usesNtc } = require('./meteo_mock.cjs');
+const { usesModbusSensorModel, usesNtc, usesRs485Controls } = require('./meteo_mock.cjs');
 
 function verifier(username, password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -200,7 +200,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
     document.format !== 'fcplcn-config' ||
     !Number.isInteger(document.version) ||
     document.version < 1 ||
-    document.version > 14 ||
+    document.version > 16 ||
     document.product !== 'FCPLCn'
   ) {
     return { status: 400, error: 'Неподдерживаемый формат резервной копии' };
@@ -215,7 +215,10 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
     Array.isArray(meteo?.items) && meteo.items.some((item) => item?.sensorType === 'modbus_rtu');
   if (
     !validSettings(document.config) ||
+    (document.version === 16) !== usesRs485Controls(meteo, document.controllers?.buttons) ||
     (document.version < 14 && usesNtc(meteo)) ||
+    (document.version < 15 && usesModbusSensorModel(meteo)) ||
+    (document.version === 15 && !meteo?.rs485Server && !usesModbusSensorModel(meteo)) ||
     !object(
       document.controllers,
       document.version === 1
@@ -241,12 +244,17 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
                 : document.version >= 8
                   ? ['sockets', 'lights', 'meteo', 'thermostats', 'security']
                   : ['sockets', 'lights', 'meteo', 'thermostats'],
-      document.version === 14 ? ['buttons', 'leaks'] : document.version === 13 ? ['buttons'] : [],
+      document.version >= 14 ? ['buttons', 'leaks'] : document.version === 13 ? ['buttons'] : [],
     ) ||
     (document.version === 11
       ? !object(meteo, ['enabled', 'items', 'rs485'])
       : document.version >= 12
-        ? !object(meteo, ['enabled', 'items'], ['rs485']) || (hasModbus && !meteo.rs485)
+        ? !object(
+            meteo,
+            ['enabled', 'items'],
+            document.version >= 15 ? ['rs485', 'rs485Server'] : ['rs485'],
+          ) ||
+          (hasModbus && !meteo.rs485)
         : meteo?.rs485 !== undefined || hasModbus) ||
     (document.version === 4 &&
       (!object(document.controllers.thermostats, ['enabled', 'items']) ||

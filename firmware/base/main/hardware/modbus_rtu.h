@@ -1,6 +1,6 @@
 /**
  * @file modbus_rtu.h
- * @brief Modbus RTU client on the active board's half-duplex RS-485 port.
+ * @brief Modbus RTU client and server on the active board's half-duplex RS-485 port.
  */
 #pragma once
 
@@ -24,6 +24,13 @@ struct ExchangeResult {
     std::optional<Response> reply{};
 };
 
+/** @brief Optional check that a queued command may still be transmitted after waiting for idle. */
+struct ExchangeGuard {
+    std::int64_t deadlineUs = 0;
+    bool (*current)(void* context) = nullptr;
+    void* context = nullptr;
+};
+
 /**
  * @brief Configure the active board's fitted port in receive mode. Sends no traffic.
  * @param[in] config Bus-wide settings: 8 data bits, 1200–115200 baud, 1 or 2 stop bits.
@@ -37,11 +44,35 @@ esp_err_t configure(const SerialConfig& config);
  * @param[in] request Function, remote address, register range and optional write bytes.
  * @param[out] received Owns the captured frame. The result's data view borrows this storage.
  * @param[in] responseTimeoutMs Deadline to receive the complete frame, 1–5000 ms after TX.
+ * @param[in] guard Optional deadline and binding check before transmission.
  * @return Transport error or the separately validated Modbus reply, including exceptions.
  * @note Concurrent calls return INVALID_STATE. Do not call from an ISR or while holding
  * a controller/I/O lock. No implicit writes, broadcast requests or automatic retries.
  */
-ExchangeResult
-exchange(const Request& request, Frame& received, std::uint32_t responseTimeoutMs = 500);
+ExchangeResult exchange(const Request& request,
+                        Frame& received,
+                        std::uint32_t responseTimeoutMs = 500,
+                        const ExchangeGuard& guard = {});
+
+/**
+ * @brief Listen for and handle at most one frame on the configured port.
+ * @param address This server's unicast address, from 1 through 247.
+ * @param registerCount Number of readable input registers starting at offset zero.
+ * @param reader Non-owning callback that fills one validated read range.
+ * @param context Borrowed callback context, valid until the call returns.
+ * @param listenTimeoutMs Wait for bus activity, 1–5000 ms. An active frame has
+ * a separate bounded receive budget based on the configured baud rate.
+ * @param coils Optional addressed output state and SET handlers.
+ * @return ESP_OK after replying or ignoring a frame, ESP_ERR_TIMEOUT with no
+ * complete frame, or a UART/configuration error.
+ * @note Runs on a background task without holding an application lock. The
+ * callback must not perform UART operations or wait for fresh measurements.
+ */
+esp_err_t serve_once(std::uint8_t address,
+                     std::uint16_t registerCount,
+                     InputRegistersReader reader,
+                     void* context,
+                     std::uint32_t listenTimeoutMs = 100,
+                     const ServerCoils& coils = {});
 
 }  // namespace fcplcn::modbus_rtu

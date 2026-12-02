@@ -94,6 +94,10 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
                  && record[8] == kRs485StorageVersion)
              || (std::equal(kNtcMagic.begin(), kNtcMagic.end(), record.begin())
                  && record[8] == kNtcStorageVersion)
+             || (std::equal(kModbusServerMagic.begin(), kModbusServerMagic.end(), record.begin())
+                 && record[8] == kModbusServerStorageVersion)
+             || (std::equal(kModbusControlMagic.begin(), kModbusControlMagic.end(), record.begin())
+                 && record[8] == kModbusControlStorageVersion)
              || (std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), record.begin())
                  && record[8] == kLeaksStorageVersion)
              || (std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), record.begin())
@@ -126,7 +130,9 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
  */
 StateJournalPayload encode_states(const Configurations& configs)
 {
-    const bool leaks = has_ntc_settings(configs[index(ControllerKind::Meteo)])
+    const auto& meteo = configs[index(ControllerKind::Meteo)];
+    const bool leaks = has_ntc_settings(meteo) || has_modbus_server_settings(meteo)
+                       || has_modbus_sensor_models(meteo) || has_rs485_control_settings(configs)
                        || has_leaks_settings(configs[index(ControllerKind::Leaks)]);
     StateJournalPayload payload{static_cast<std::uint8_t>(kPackedStateFlag | (leaks ? 5 : 4))};
     for (std::size_t module = 0; module < kOperativeControllerCount; ++module) {
@@ -171,9 +177,10 @@ esp_err_t apply_states(const StateJournalPayload& payload,
                        Configurations& configs,
                        std::uint8_t recordVersion)
 {
-    const bool leaks =
-        recordVersion == kLeaksStorageVersion || recordVersion == kNtcStorageVersion;
-    // FCCTRL12/13 retain v11 state layout. FCCTRL14/15 append the leak section.
+    const bool leaks = recordVersion == kLeaksStorageVersion || recordVersion == kNtcStorageVersion
+                       || recordVersion == kModbusServerStorageVersion
+                       || recordVersion == kModbusControlStorageVersion;
+    // FCCTRL12/13 retain v11 state layout. FCCTRL14 and later append the leak section.
     if (leaks || recordVersion == kRs485StorageVersion || recordVersion == kButtonsStorageVersion)
         recordVersion = kControllerStorageVersion;
     if (payload.empty() || recordVersion < 8 || recordVersion > kControllerStorageVersion)

@@ -7,10 +7,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { matchesEtag } = require('../../simulator/static_assets.cjs');
+const { createStaticAssets, matchesEtag } = require('../../simulator/static_assets.cjs');
 
 /** @brief Exercise byte-level HTTP results without a fetch client's automatic decompression. */
 async function checkStaticAssets({ createMock }) {
+  const repository = path.resolve(__dirname, '../../../..');
+  const web = path.join(repository, 'firmware/base/web');
+  const productPath = path.join(repository, 'config/product.json');
+  const product = JSON.parse(fs.readFileSync(productPath, 'utf8'));
+  const productTitle = `<title>${product.name} — ${product.fullName}</title>`;
+  const rawIndex = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
+  assert.ok(rawIndex.includes(productTitle), 'The source title is legible to static link previews');
+  assert.doesNotMatch(rawIndex, /__PRODUCT_(?:FULL_)?NAME__/);
   const mock = createMock();
   await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   const port = mock.server.address().port;
@@ -33,6 +41,7 @@ async function checkStaticAssets({ createMock }) {
     const index = await get('/', { 'Accept-Encoding': 'identity' });
     assert.equal(index.status, 200);
     assert.equal(index.headers['cache-control'], 'no-cache');
+    assert.ok(index.body.toString().includes(productTitle));
     assert.match(index.body.toString(), /<script type="module" src="\/app\.js\?v=[a-f0-9]{24}">/);
     const script = index.body.toString().match(/src="(\/app\.js\?v=[a-f0-9]{24})"/)[1];
     const version = script.split('=')[1];
@@ -71,19 +80,33 @@ async function checkStaticAssets({ createMock }) {
     assert.equal(matchesEtag('"a,*,b"', '"actual"'), false);
     assert.equal((await get('/api/v1/config')).headers['cache-control'], 'no-store');
 
-    const repository = path.resolve(__dirname, '../../../..');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-static-build-'));
     try {
+      const alternateProduct = path.join(directory, 'product.json');
+      fs.writeFileSync(
+        alternateProduct,
+        JSON.stringify({ name: 'A & B', fullName: '<Controller>' }),
+      );
+      const themed = createStaticAssets({ directory: web, productPath: alternateProduct });
+      let rendered;
+      themed.serve(
+        { method: 'GET', url: '/', headers: {} },
+        {
+          writeHead() {},
+          end(body) {
+            rendered = body.toString();
+          },
+        },
+      );
+      assert.ok(rendered.includes('<title>A &amp; B — &lt;Controller&gt;</title>'));
+      assert.match(rendered, /data-product-text="name">A &amp; B<\/h1>/);
+      assert.match(rendered, /data-product-text="fullName">&lt;Controller&gt;<\/p>/);
+
       const files = ['first.h', 'second.h'].map((name) => path.join(directory, name));
       for (const file of files) {
         const result = spawnSync(
           'python3',
-          [
-            path.join(repository, 'firmware/base/tools/embed_web.py'),
-            path.join(repository, 'firmware/base/web'),
-            path.join(repository, 'config/product.json'),
-            file,
-          ],
+          [path.join(repository, 'firmware/base/tools/embed_web.py'), web, productPath, file],
           { encoding: 'utf8' },
         );
         assert.equal(result.status, 0, result.stderr);

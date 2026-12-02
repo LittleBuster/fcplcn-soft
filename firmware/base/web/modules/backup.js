@@ -5,6 +5,7 @@
 import { validMeteoItem } from './meteo.js';
 import { validButtonItem } from './buttons.js';
 import { validLeakItem } from './leaks.js';
+import { validRs485Server } from './rs485-settings.js';
 import { validSecuritySensorType } from './security.js';
 
 export function createBackupUI(context) {
@@ -175,10 +176,10 @@ export function createBackupUI(context) {
       document.format !== 'fcplcn-config' ||
       !Number.isInteger(document.version) ||
       document.version < 1 ||
-      document.version > 14 ||
+      document.version > 16 ||
       document.product !== productName
     ) {
-      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–14.`);
+      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–16.`);
     }
     const config = document.config;
     if (
@@ -216,6 +217,13 @@ export function createBackupUI(context) {
         'В файле отсутствует веб-учётная запись или указан неподдерживаемый формат её защиты.',
       );
     }
+    const controlChannels = document.controllers?.meteo?.rs485Server?.controls;
+    const buttons = document.controllers?.buttons?.items;
+    const hasRs485Control =
+      controlChannels !== undefined ||
+      (Array.isArray(buttons) && buttons.some((item) => item?.rs485 !== undefined));
+    if ((document.version === 16) !== hasRs485Control)
+      throw new Error('Проверьте настройки управления по RS-485 и версию файла конфигурации.');
     for (const model of controllers) {
       if (
         (model.id === 'lights' && document.version === 1) ||
@@ -242,7 +250,13 @@ export function createBackupUI(context) {
           (('rs485' in module && (document.version < 11 || !object(module.rs485))) ||
             (!('rs485' in module) &&
               (document.version === 11 ||
-                module.items.some((item) => item?.sensorType === 'modbus_rtu'))))) ||
+                module.items.some((item) => item?.sensorType === 'modbus_rtu'))) ||
+            ('rs485Server' in module
+              ? document.version < 15 ||
+                (document.version < 16 && module.rs485Server?.controls !== undefined) ||
+                !validRs485Server(module.rs485Server, module.items)
+              : document.version === 15 &&
+                !module.items.some((item) => item?.modbus?.sensorModel !== undefined)))) ||
         (model.isSecurity &&
           (!Array.isArray(module.keys) ||
             module.keys.length > 16 ||
@@ -263,6 +277,7 @@ export function createBackupUI(context) {
               : model.isButtons
                 ? typeof item.id !== 'string' ||
                   typeof item.name !== 'string' ||
+                  (item.rs485 !== undefined && document.version < 16) ||
                   !validButtonItem(item)
                 : model.isSecurity
                   ? !['id', 'name', 'inputId', 'sensorType'].every(
@@ -293,6 +308,7 @@ export function createBackupUI(context) {
                           ) ||
                           !validMeteoItem(item) ||
                           (item.sensorType === 'modbus_rtu' && document.version < 11) ||
+                          (item.modbus?.sensorModel !== undefined && document.version < 15) ||
                           (item.sensorType === 'ntc10k' && document.version < 14) ||
                           (item.sensorType === 'dht22' && item.address !== '') ||
                           (item.sensorType === 'onewire' && !validMeteoAddress(item.address))

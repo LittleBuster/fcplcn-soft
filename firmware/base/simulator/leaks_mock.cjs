@@ -218,8 +218,8 @@ function createLeaksMock({ hardware, configuration, resources, latches, saveLatc
     flush();
   }
 
-  function snapshot() {
-    step();
+  function snapshot(refreshRuntime = true) {
+    if (refreshRuntime) step();
     const module = configuration();
     const io = hardware.snapshot();
     return {
@@ -232,13 +232,13 @@ function createLeaksMock({ hardware, configuration, resources, latches, saveLatc
           ...zone,
           sensors: zone.sensors.map((sensor, index) => ({
             ...sensor,
-            wet: row.wet[index],
-            latched: row.latched.has(sensor.id),
+            wet: row?.wet[index] ?? null,
+            latched: row?.latched.has(sensor.id) ?? false,
           })),
-          latched: row.latched.size > 0,
-          available: row.available && !saveError,
+          latched: Boolean(row?.latched.size),
+          available: Boolean(row?.available) && !saveError,
           valveOpen: relayLevel(zone.relayId, io.relays),
-          error: row.error || saveError || null,
+          error: row?.error || saveError || null,
         };
       }),
     };

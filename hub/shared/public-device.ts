@@ -48,7 +48,7 @@ const readingFields = [
 const controllerFields: Record<ControllerKind, readonly string[]> = {
   sockets: relayFields,
   lights: relayFields,
-  meteo: [...readingFields, 'portId', 'sensorType', 'humidityPct'],
+  meteo: [...readingFields, 'portId', 'sensorType', 'sensorModel', 'humidityPct'],
   thermostats: [
     ...relayFields,
     'meteoId',

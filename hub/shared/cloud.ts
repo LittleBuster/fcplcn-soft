@@ -87,6 +87,7 @@ export function cloudRoute(method: string, path: string): boolean {
     return (
       ['/overview', '/scenes', '/telegram', '/pult/settings'].includes(path) ||
       /^\/firmware\/jobs\/[a-zA-Z0-9_-]{1,96}$/.test(path) ||
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/diagnostics$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/(?:config(?:\/backup)?|status|board-profiles|hardware|controllers(?:\/(?:sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks))?|firmware)$/.test(
         path,
       )
@@ -96,6 +97,7 @@ export function cloudRoute(method: string, path: string): boolean {
       ['/scenes', '/telegram', '/telegram/test'].includes(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/security\/key$/.test(path) ||
       /^\/scenes\/[a-zA-Z0-9_-]{1,64}\/run$/.test(path) ||
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/probe$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/(?:commands|firmware\/install|service\/(?:login|logout|config(?:\/restore)?|hardware\/(?:scan|relay)|controllers\/(?:(?:sockets|lights|meteo|thermostats|security|tanks)(?:\/(?:state|enabled|armed|scan))?|irrigation(?:\/enabled)?|buttons|leaks(?:\/valve)?)|user|time|reboot|firmware\/(?:begin|chunk|finish|abort)))$/.test(
         path,
       )

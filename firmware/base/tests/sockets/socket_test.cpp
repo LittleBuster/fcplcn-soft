@@ -10,9 +10,11 @@
 #include "meteo_fake.h"
 #include "analog_inputs_fake.h"
 #include "modbus_meteo_fake.h"
+#include "chip_temperature_fake.h"
 #include "ibutton_fake.h"
 #include "platform/checksum.h"
 #include "esp_timer.h"
+#include <array>
 #include <functional>
 #include <atomic>
 #include <iostream>
@@ -1175,6 +1177,109 @@ void ntc_meteo()
     analog_fake::reading("sensA-0/1", {0.0F, esp_timer_get_time()});
     step();
     REQUIRE(!demand() && !socket_test::relay(0));
+}
+
+void modbus_meteo_server()
+{
+    start(kKinconyB8BoardProfileId);
+    auto meteo = module(ControllerKind::Meteo);
+    REQUIRE(boolean(field(meteo.get(), "ports"), "rs485CpuTemperature"));
+    const auto* defaults = field(meteo.get(), "rs485Server");
+    REQUIRE(!boolean(defaults, "enabled"));
+    REQUIRE(cJSON_GetNumberValue(field(defaults, "address")) == 1);
+
+    const auto local = meteo_row("room", "sens-0/1");
+    const auto ntc = R"({"id":"local-ntc","name":"NTC","portId":"sensA-0/1",
+                         "sensorType":"ntc10k","address":""})";
+    const auto remote = R"({"id":"remote","name":"Remote NTC","portId":"rs485",
+         "sensorType":"modbus_rtu","address":"",
+         "modbus":{"address":7,"channel":1,"function":4,"temperatureRegister":5,
+                   "temperatureScale":0.1,"humidityRegister":null,"humidityScale":0.1,
+                   "sensorModel":"ntc10k"}})";
+    const auto rows = "[" + local + "," + ntc + "," + remote + "]";
+    const std::string channels = R"([{"channel":1,"meteoId":"room","metric":"temperature"},
+            {"channel":3,"meteoId":"room","metric":"humidity"},
+            {"channel":2,"source":"cpu","metric":"temperature"},
+            {"channel":5,"source":"cpu","metric":"temperature"},
+            {"channel":32,"meteoId":"local-ntc","metric":"temperature"}])";
+    std::string error;
+    const auto saveServer = [&](const std::string& mapping, int address = 4) {
+        auto body = parse(
+            "{\"baseRevision\":" + std::to_string(module_revision(ControllerKind::Meteo))
+            + ",\"enabled\":true,\"rs485Server\":{\"enabled\":true,\"address\":"
+            + std::to_string(address) + ",\"channels\":" + mapping + "},\"items\":" + rows + "}");
+        return controller_update(ControllerKind::Meteo, body.get(), error);
+    };
+    REQUIRE(saveServer(channels, 0) == SocketResult::InvalidInput);
+    REQUIRE(saveServer(R"([{"channel":33,"meteoId":"room","metric":"temperature"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(saveServer(R"([{"channel":1,"meteoId":"local-ntc","metric":"humidity"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(saveServer(R"([{"channel":1,"meteoId":"remote","metric":"temperature"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(saveServer(R"([{"channel":1,"source":"cpu","metric":"humidity"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(saveServer(R"([{"channel":1,"source":"other","metric":"temperature"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(saveServer(R"([{"channel":1,"source":"cpu","meteoId":"room","metric":"temperature"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(saveServer(R"([{"channel":1,"meteoId":"room","metric":"temperature"},
+                           {"channel":1,"meteoId":"room","metric":"humidity"}])")
+            == SocketResult::InvalidInput);
+    if (saveServer(channels) != SocketResult::Ok)
+        throw std::runtime_error(error);
+    REQUIRE(!modbus_meteo_fake::enabled());
+    REQUIRE(modbus_meteo_fake::configured().size() == 1);
+    meteo = module(ControllerKind::Meteo);
+    REQUIRE(std::string(cJSON_GetStringValue(field(item(meteo.get(), 2), "sensorModel")))
+            == "ntc10k");
+
+    MeteoPortReading dht;
+    dht.available = true;
+    dht.temperatureC = -6.25;
+    dht.humidityPct = 54.34;
+    dht.lastSuccessMs = esp_timer_get_time() / 1000;
+    meteo_fake::reading("sens-0/1", dht);
+    std::array<std::uint16_t, 5> words{};
+    auto server = modbus_meteo_fake::server();
+    chip_temperature_fake::set(42.25F);
+    modbus_meteo_server_read_channels(server, 0, words.data(), words.size());
+    REQUIRE(words[0] == kModbusMeteoUnavailable);  // Sample predates this binding.
+    REQUIRE(words[1] == 423 && words[4] == 423 && chip_temperature_fake::reads() == 1);
+    step(10'000);
+    dht.lastSuccessMs = esp_timer_get_time() / 1000;
+    meteo_fake::reading("sens-0/1", dht);
+    analog_fake::reading("sensA-0/1", {1.24F, esp_timer_get_time()});
+    modbus_meteo_server_read_channels(server, 0, words.data(), words.size());
+    REQUIRE(words[0] == static_cast<std::uint16_t>(-63));
+    REQUIRE(words[1] == 423);
+    REQUIRE(words[2] == 543);
+    modbus_meteo_server_read_channels(server, 28, words.data(), 4);
+    REQUIRE(words[0] == kModbusMeteoUnavailable && words[3] == 250);
+    REQUIRE(chip_temperature_fake::reads() == 2);
+
+    step(15'100'000);
+    modbus_meteo_server_read_channels(server, 0, words.data(), words.size());
+    REQUIRE(words[0] == kModbusMeteoUnavailable && words[2] == kModbusMeteoUnavailable);
+    REQUIRE(module_update(ControllerKind::Meteo, rows, false) == SocketResult::Ok);
+    REQUIRE(modbus_meteo_fake::server() == server);
+    dht.lastSuccessMs = esp_timer_get_time() / 1000;
+    meteo_fake::reading("sens-0/1", dht);
+    modbus_meteo_server_read_channels(server, 0, words.data(), words.size());
+    REQUIRE(words[0] == kModbusMeteoUnavailable && words[2] == kModbusMeteoUnavailable);
+    REQUIRE(words[1] == 423 && words[4] == 423);
+    chip_temperature_fake::set(std::nullopt);
+    modbus_meteo_server_read_channels(server, 0, words.data(), words.size());
+    REQUIRE(words[1] == kModbusMeteoUnavailable && words[4] == kModbusMeteoUnavailable);
+    REQUIRE(chip_temperature_fake::reads() == 1);
+
+    REQUIRE(module_update(ControllerKind::Meteo, "[" + std::string(ntc) + "," + remote + "]")
+            == SocketResult::Ok);
+    server = modbus_meteo_fake::server();
+    REQUIRE(server.enabled && server.address == 4);
+    REQUIRE(server.channels.size() == 3 && server.channels[2].channel == 32);
+    REQUIRE(server.channels[0].source == ModbusMeteoSource::Cpu);
+    REQUIRE(server.channels[1].source == ModbusMeteoSource::Cpu);
 }
 
 void modbus_meteo_thermostat()
@@ -2610,6 +2715,105 @@ void tank_legacy_profile()
 #include "buttons_checks.inc"
 #include "leaks_checks.inc"
 
+void modbus_controller_server()
+{
+    setup_irrigation();
+    const std::string long_rule =
+        R"({"id":"long","name":"Long","relayId":"rly-0/4","days":[1],"startTime":"07:00","durationMinutes":1440})";
+    REQUIRE(module_update(irrigation, "[" + morning + "," + overlap + "," + long_rule + "]")
+            == ControllerResult::Ok);
+    std::string error;
+    REQUIRE(controller_irrigation_set_enabled("long", true, error) == ControllerResult::Ok);
+    configure(R"([{"id":"socket-1","name":"Socket","relayId":"rly-0/6","inputId":""}])");
+    REQUIRE(command(true) == ControllerResult::Ok);
+    REQUIRE(module_update(ControllerKind::Lights,
+                          R"([{"id":"lamp","name":"Lamp","relayId":"rly-0/7","inputId":""}])")
+            == ControllerResult::Ok);
+    const auto meteo_rows = "[" + meteo_row("room") + "]";
+    REQUIRE(module_update(ControllerKind::Meteo, meteo_rows) == ControllerResult::Ok);
+    REQUIRE(
+        thermostat_config("[" + thermostat_row("climate", "rly-0/8", "room", "cooling", 22.5) + "]")
+        == ControllerResult::Ok);
+    const auto zones = "[" + security_zone("door", "in-0/4", "reed", true) + "]";
+    REQUIRE(security_update(security_request(30, 15, true, zones).get()) == ControllerResult::Ok);
+    REQUIRE(
+        module_update(ControllerKind::Buttons, "[" + button_rule("key", 5, "lights", "lamp") + "]")
+        == ControllerResult::Ok);
+    const auto leak_zone =
+        R"([{"id":"leak","name":"Leak","relayId":"rly-0/5","sensors":[{"id":"floor","name":"Floor","inputId":"in-0/6","contact":"no"}]}])";
+    REQUIRE(module_update(ControllerKind::Leaks, leak_zone) == ControllerResult::Ok);
+    release_standalone_button(5);
+    socket_test::input(5, false);
+    controller_irrigation_test_clock(mondayStart);
+    step();
+    MeteoPortReading reading;
+    reading.available = true;
+    reading.temperatureC = -6.25;
+    reading.humidityPct = 50;
+    reading.lastSuccessMs = esp_timer_get_time() / 1000;
+    meteo_fake::reading("sens-0/1", reading);
+
+    const auto save = [&](const std::string& channels) {
+        const auto request = parse(
+            "{\"baseRevision\":" + std::to_string(module_revision(ControllerKind::Meteo))
+            + ",\"enabled\":true,\"items\":" + meteo_rows
+            + ",\"rs485Server\":{\"enabled\":true,\"address\":1,\"channels\":" + channels + "}}");
+        return controller_update(ControllerKind::Meteo, request.get(), error);
+    };
+    REQUIRE(save(R"([{"channel":1,"source":"security","itemId":"","metric":"lastKeyName"}])")
+            == ControllerResult::InvalidInput);
+    REQUIRE(save(R"([{"channel":1,"source":"security","itemId":"zone/key","metric":"latched"}])")
+            == ControllerResult::InvalidInput);
+    const std::string channels = R"([
+        {"channel":1,"source":"sockets","itemId":"","metric":"enabled"},
+        {"channel":2,"source":"sockets","itemId":"socket-1","metric":"actual"},
+        {"channel":3,"source":"sockets","itemId":"socket-1","metric":"inputLevel"},
+        {"channel":4,"source":"lights","itemId":"lamp","metric":"actual"},
+        {"channel":5,"source":"thermostats","itemId":"climate","metric":"setpointC"},
+        {"channel":6,"source":"thermostats","itemId":"climate","metric":"mode"},
+        {"channel":7,"source":"thermostats","itemId":"climate","metric":"temperatureC"},
+        {"channel":8,"source":"security","itemId":"","metric":"phase"},
+        {"channel":9,"source":"security","itemId":"","metric":"entryDelaySeconds"},
+        {"channel":10,"source":"security","itemId":"door","metric":"entryDelay"},
+        {"channel":11,"source":"tanks","itemId":"tank","metric":"levelPct"},
+        {"channel":12,"source":"tanks","itemId":"tank","metric":"level1Wet"},
+        {"channel":13,"source":"tanks","itemId":"tank","metric":"level3Wet"},
+        {"channel":14,"source":"irrigation","itemId":"morning","metric":"startMinute"},
+        {"channel":15,"source":"irrigation","itemId":"morning","metric":"daysMask"},
+        {"channel":16,"source":"irrigation","itemId":"long","metric":"remainingSeconds"},
+        {"channel":17,"source":"irrigation","itemId":"long","metric":"remainingMinutes"},
+        {"channel":18,"source":"buttons","itemId":"key","metric":"pressed"},
+        {"channel":19,"source":"leaks","itemId":"leak","metric":"valveOpen"},
+        {"channel":20,"source":"leaks","itemId":"leak/floor","metric":"wet"},
+        {"channel":21,"source":"leaks","itemId":"leak/floor","metric":"latched"},
+        {"channel":22,"source":"leaks","itemId":"leak/floor","metric":"available"},
+        {"channel":23,"source":"lights","itemId":"missing","metric":"actual"}
+    ])";
+    if (save(channels) != ControllerResult::Ok)
+        throw std::runtime_error(error);
+    const auto server = modbus_meteo_fake::server();
+    constexpr auto unknown = kModbusMeteoUnavailable;
+    const std::array<std::uint16_t, 24> expected{
+        1, 1,       unknown, 0,  225, 1,       static_cast<std::uint16_t>(-63),
+        0, 15,      1,       50, 1,   unknown, 420,
+        5, unknown, 1440,    0,  0,   1,       1,
+        1, unknown, unknown};
+    std::array<std::uint16_t, expected.size()> registers{};
+    modbus_meteo_server_read_channels(server, 0, registers.data(), registers.size());
+    for (std::size_t n = 0; n < registers.size(); ++n)
+        if (registers[n] != expected[n])
+            throw std::runtime_error("Register " + std::to_string(n) + " got "
+                                     + std::to_string(registers[n]) + ", expected "
+                                     + std::to_string(expected[n]));
+
+    REQUIRE(module_update(ControllerKind::Buttons, "[]") == ControllerResult::Ok);
+    REQUIRE(module_update(ControllerKind::Lights, "[]") == ControllerResult::Ok);
+    modbus_meteo_server_read_channels(server, 3, registers.data(), 3);
+    REQUIRE(registers[0] == unknown && registers[1] == 225 && registers[2] == 1);
+    reboot();
+    REQUIRE(modbus_meteo_fake::server() == server);
+}
+
 void tank_mqtt()
 {
     start();
@@ -2685,8 +2889,13 @@ int main(int argc, char** argv)
         {"meteo_resources", meteo_resources},
         {"meteo_readings", meteo_readings},
         {"modbus_meteo_thermostat", modbus_meteo_thermostat},
+        {"modbus_meteo_server", modbus_meteo_server},
+        {"modbus_controller_server", modbus_controller_server},
         {"standalone_buttons_local", standalone_buttons_local},
         {"standalone_buttons_remote", standalone_buttons_remote},
+        {"standalone_buttons_rs485", standalone_buttons_rs485},
+        {"modbus_coil_server", modbus_coil_server},
+        {"modbus_control_no_port", modbus_control_no_port},
         {"standalone_buttons_mqtt_cas", standalone_buttons_mqtt_cas},
         {"meteo_scan", meteo_scan},
         {"meteo_external_b8", meteo_external_b8},

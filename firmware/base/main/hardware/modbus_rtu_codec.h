@@ -88,4 +88,36 @@ bool encode_request(const Request& request, Frame& frame);
  */
 Response decode_response(const Request& request, const Frame& frame);
 
+/** @brief Fill a range of input registers, or return false to cancel the reply. */
+using InputRegistersReader = bool (*)(std::uint16_t first,
+                                      std::uint16_t* values,
+                                      std::size_t count,
+                                      void* context);
+
+inline constexpr std::uint8_t kCancelServerReply = 0xff;
+
+/** @brief Optional FC01/FC05 handlers using LSB-first coil bytes and Modbus exception codes. */
+struct ServerCoils {
+    std::uint16_t count = 0;
+    std::uint8_t (*read)(std::uint16_t first,
+                         std::uint8_t* packed,
+                         std::size_t count,
+                         void* context) = nullptr;
+    std::uint8_t (*write)(std::uint16_t offset, bool value, void* context) = nullptr;
+};
+
+/**
+ * @brief Respond to an addressed FC04 request, or FC01/FC05 when coils are configured.
+ * @return True for a normal or exception reply. False clears reply.size for an
+ * unaddressed, corrupt or canceled request.
+ * @pre The request and reply frames do not overlap.
+ */
+bool encode_server_reply(const Frame& request,
+                         std::uint8_t address,
+                         std::uint16_t registerCount,
+                         InputRegistersReader reader,
+                         void* context,
+                         Frame& reply,
+                         const ServerCoils& coils = {});
+
 }  // namespace fcplcn::modbus_rtu

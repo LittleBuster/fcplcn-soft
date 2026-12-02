@@ -20,12 +20,15 @@ def asset_version(web, product_path, filenames):
 def prepared_source(web, filename, product, version):
     """Version every local module edge so a browser cannot mix firmware releases."""
     source = (web / filename).read_text()
-    source = source.replace('__PRODUCT_NAME__', html.escape(product['name']))
-    source = source.replace('__PRODUCT_FULL_NAME__', html.escape(product['fullName']))
     if filename.endswith('.js'):
         source = re.sub(r'''(from\s*['"])(\.[^'"]+\.js)(['"])''',
                         lambda match: match[1] + match[2] + '?v=' + version + match[3], source)
     if filename == 'index.html':
+        product_text = {key: html.escape(product[key]) for key in ('name', 'fullName')}
+        title = f'<title>{product_text["name"]} — {product_text["fullName"]}</title>'
+        source = re.sub(r'<title>[^<]*</title>', lambda _: title, source, count=1)
+        source = re.sub(r'(data-product-text="(name|fullName)"\s*>)[^<]*',
+                        lambda match: match[1] + product_text[match[2]], source)
         source = source.replace('href="/style.css"', f'href="/style.css?v={version}"')
         source = source.replace('src="/app.js"', f'src="/app.js?v={version}"')
     return source.encode('utf-8')

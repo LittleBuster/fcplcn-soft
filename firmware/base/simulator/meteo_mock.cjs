@@ -4,12 +4,24 @@
  */
 'use strict';
 
+const {
+  validControllerBinding,
+  encodeControllerReading,
+} = require('../web/modules/rs485-controller-sources.js');
+const { validModbusMapping } = require('../web/modules/meteo.js');
+
 const defaultRs485 = Object.freeze({ baudRate: 9600, parity: 'even', stopBits: 1 });
+const defaultRs485Server = Object.freeze({
+  enabled: false,
+  address: 1,
+  channels: Object.freeze([]),
+});
 const defaultNtc = Object.freeze({ beta: 3950, referenceMv: 1240 });
+const unavailableRegister = 0x8000;
 // Two virtual meters expose temperature and humidity pairs at 0/1 and 2/3.
 const modbusRegisters = new Map([
   [1, [215, 455, 228, 470]],
-  [7, [217, 406, 229, 421]],
+  [7, [217, 406, 229, 421, unavailableRegister]],
 ]);
 const modbusKeys = [
   'address',
@@ -29,8 +41,10 @@ const hasFields = (value, fields) =>
   fields.every((field) => Object.hasOwn(value, field));
 const integer = (value, minimum, maximum) =>
   Number.isInteger(value) && value >= minimum && value <= maximum;
-const validScale = (value) => Number.isFinite(value) && value > 0 && value <= 1000;
-const validRegister = (value) => integer(value, 0, 65535);
+
+function readModbusRegister(address, registerOffset) {
+  return modbusRegisters.get(address)?.[registerOffset] ?? null;
+}
 
 /** @brief Match the firmware's shared UART settings and register layout. */
 function validRs485(value) {
@@ -44,14 +58,107 @@ function validRs485(value) {
 
 function validModbusSource(value) {
   return (
-    hasFields(value, modbusKeys) &&
+    (hasFields(value, modbusKeys) ||
+      (hasFields(value, [...modbusKeys, 'sensorModel']) &&
+        ['ntc10k', 'fcplcn'].includes(value.sensorModel))) &&
+    validModbusMapping(value)
+  );
+}
+
+function validServerBinding(binding, items) {
+  if (!binding || !integer(binding.channel, 1, 32)) return false;
+  const { source, meteoId, metric } = binding;
+  if (source === 'cpu')
+    return hasFields(binding, ['channel', 'source', 'metric']) && metric === 'temperature';
+  if ('source' in binding)
+    return (
+      hasFields(binding, ['channel', 'source', 'itemId', 'metric']) &&
+      validControllerBinding(binding)
+    );
+
+  const item = items.find((item) => item?.id === meteoId);
+  return (
+    hasFields(binding, ['channel', 'meteoId', 'metric']) &&
+    typeof meteoId === 'string' &&
+    ['dht22', 'onewire', 'ntc10k'].includes(item?.sensorType) &&
+    (metric === 'temperature' || (metric === 'humidity' && item.sensorType === 'dht22'))
+  );
+}
+
+function validRs485Server(value, items) {
+  const controls = value?.controls;
+  return (
+    (hasFields(value, ['enabled', 'address', 'channels']) ||
+      hasFields(value, ['enabled', 'address', 'channels', 'controls'])) &&
+    typeof value.enabled === 'boolean' &&
     integer(value.address, 1, 247) &&
-    integer(value.channel, 1, 247) &&
-    [3, 4].includes(value.function) &&
-    validRegister(value.temperatureRegister) &&
-    validScale(value.temperatureScale) &&
-    (value.humidityRegister === null || validRegister(value.humidityRegister)) &&
-    validScale(value.humidityScale)
+    Array.isArray(value.channels) &&
+    value.channels.length <= 32 &&
+    value.channels.every((binding) => validServerBinding(binding, items)) &&
+    new Set(value.channels.map(({ channel }) => channel)).size === value.channels.length &&
+    (controls === undefined ||
+      (Array.isArray(controls) &&
+        controls.length <= 32 &&
+        controls.every(
+          (binding) =>
+            hasFields(binding, ['channel', 'controller', 'itemId']) &&
+            integer(binding.channel, 1, 32) &&
+            ['lights', 'sockets', 'thermostats', 'tanks', 'irrigation'].includes(
+              binding.controller,
+            ) &&
+            typeof binding.itemId === 'string' &&
+            /^[a-zA-Z0-9_-]{1,32}$/.test(binding.itemId),
+        ) &&
+        new Set(controls.map(({ channel }) => channel)).size === controls.length))
+  );
+}
+
+function rs485ServerSettings(value, items) {
+  return {
+    enabled: value.enabled,
+    address: value.address,
+    channels: value.channels
+      .filter((binding) => validServerBinding(binding, items))
+      .map((binding) => ({ ...binding }))
+      .sort((a, b) => a.channel - b.channel),
+    ...(value.controls?.length && {
+      controls: value.controls
+        .map((binding) => ({ ...binding }))
+        .sort((a, b) => a.channel - b.channel),
+    }),
+  };
+}
+
+function usesRs485Server(value) {
+  return (
+    value.enabled ||
+    value.address !== defaultRs485Server.address ||
+    value.channels.length > 0 ||
+    Boolean(value.controls?.length)
+  );
+}
+
+/** @brief Match the firmware's signed tenths and unavailable value. */
+function encodeServerReading(value) {
+  if (!Number.isFinite(value)) return 0x8000;
+  const raw = Math.sign(value) * Math.round(Math.abs(value) * 10);
+  return raw > -32768 && raw <= 32767 ? raw & 0xffff : 0x8000;
+}
+
+function usesModbusSensorModel(module) {
+  return (
+    Array.isArray(module?.items) &&
+    module.items.some(
+      (item) => item?.sensorType === 'modbus_rtu' && item.modbus?.sensorModel !== undefined,
+    )
+  );
+}
+
+function usesRs485Controls(meteo, buttons) {
+  return Boolean(
+    (meteo?.rs485Server && Object.hasOwn(meteo.rs485Server, 'controls')) ||
+    (Array.isArray(buttons?.items) &&
+      buttons.items.some((item) => item && Object.hasOwn(item, 'rs485'))),
   );
 }
 
@@ -123,6 +230,7 @@ function createMeteoMock({
   dhtClaimed,
   hasRs485,
   uptimeMs,
+  readChipTemperature,
 }) {
   const scans = new Map(),
     faults = new Map();
@@ -130,6 +238,7 @@ function createMeteoMock({
     overrides = new Map();
   let generation = 0;
   let bus = defaultRs485;
+  let server = defaultRs485Server;
   let enabled = false;
   function signature(item) {
     const physical = `${item.portId}/${item.sensorType}/${item.address}`;
@@ -144,6 +253,8 @@ function createMeteoMock({
           bus.baudRate,
           bus.parity,
           bus.stopBits,
+          server.enabled,
+          item.modbus.sensorModel,
           ...modbusKeys.map((key) => item.modbus[key]),
         ])
       : physical;
@@ -217,30 +328,36 @@ function createMeteoMock({
       const source = sources.get(item.id);
       const mapping = item.modbus;
       const sinceBinding = source ? Date.now() - source.configuredAt : 0;
-      const registers = modbusRegisters.get(mapping.address);
-      const rawTemperature = registers?.[mapping.temperatureRegister];
-      const rawHumidity = registers?.[mapping.humidityRegister];
-      const humidity = rawHumidity === undefined ? null : rawHumidity * mapping.humidityScale;
+      const fcplcn = mapping.sensorModel === 'fcplcn';
+      const rawTemperature = readModbusRegister(mapping.address, mapping.temperatureRegister);
+      const rawHumidity = readModbusRegister(mapping.address, mapping.humidityRegister);
+      const signedTemperature = rawTemperature < 0x8000 ? rawTemperature : rawTemperature - 0x10000;
+      const temperature = signedTemperature * mapping.temperatureScale;
+      const humidity = rawHumidity === null ? null : rawHumidity * mapping.humidityScale;
       const issue =
         error ||
         (!hasRs485()
           ? 'RS-485 недоступен на этой плате'
-          : !registers
-            ? 'Устройство Modbus не ответило'
-            : sinceBinding < 250
-              ? 'Ожидаем измерение'
-              : rawTemperature === undefined
-                ? 'Регистр температуры Modbus недоступен'
-                : null);
+          : server.enabled
+            ? 'Опрос Modbus приостановлен (RS485-SERVER)'
+            : !modbusRegisters.has(mapping.address)
+              ? 'Устройство Modbus не ответило'
+              : sinceBinding < 250
+                ? 'Ожидаем измерение'
+                : rawTemperature === null || (fcplcn && rawTemperature === unavailableRegister)
+                  ? 'Регистр температуры Modbus недоступен'
+                  : temperature < -55 || temperature > 125
+                    ? 'Некорректная температура Modbus'
+                    : null);
       const humidityIssue =
         mapping.humidityRegister !== null &&
-        (humidity === null || humidity > 100) &&
+        (humidity === null || humidity > 100 || (fcplcn && rawHumidity === unavailableRegister)) &&
         'Влажность Modbus вне диапазона или недоступна';
       const ageMs = issue ? null : Math.min(uptimeMs(), (sinceBinding - 250) % 1000);
       return {
         available: !issue,
         error: issue || humidityIssue || null,
-        temperatureC: issue ? null : rawTemperature * mapping.temperatureScale,
+        temperatureC: issue ? null : temperature,
         humidityPct: issue || humidityIssue ? null : humidity,
         ageMs,
         sampledAtUptimeMs: ageMs === null ? null : uptimeMs() - ageMs,
@@ -292,6 +409,7 @@ function createMeteoMock({
     },
     configure(module) {
       bus = module.rs485 || defaultRs485;
+      server = module.rs485Server || defaultRs485Server;
       enabled = module.enabled;
       for (const id of sources.keys())
         if (!module.items.some((item) => item.id === id)) sources.delete(id);
@@ -306,6 +424,37 @@ function createMeteoMock({
           });
         if (module.enabled && item.sensorType === 'onewire') scan({ portId: item.portId });
       }
+    },
+    serverRegisters(module, { address, register, count } = {}, controllerSnapshot) {
+      if (
+        !hasRs485() ||
+        !server.enabled ||
+        address !== server.address ||
+        !integer(register, 0, 31) ||
+        !integer(count, 1, 32 - register)
+      )
+        return null;
+      const samples = new Map();
+      const controllerSamples = new Map();
+      let cpuWord;
+      return Array.from({ length: count }, (_, index) => {
+        const binding = server.channels.find(({ channel }) => channel === register + index + 1);
+        if (binding?.source === 'cpu')
+          return (cpuWord ??= encodeServerReading(readChipTemperature()));
+        if (binding?.source) {
+          if (!controllerSamples.has(binding.source))
+            controllerSamples.set(binding.source, controllerSnapshot(binding.source));
+          return encodeControllerReading(binding, controllerSamples.get(binding.source));
+        }
+        const item = binding && module.items.find(({ id }) => id === binding.meteoId);
+        if (!item || readFailures.has(item.id)) return 0x8000;
+        if (!samples.has(item.id)) samples.set(item.id, controlledReading(item, module.enabled));
+        const sample = samples.get(item.id);
+        const value = binding.metric === 'temperature' ? sample.temperatureC : sample.humidityPct;
+        if (!sample.available || !Number.isFinite(sample.ageMs) || sample.ageMs > 15000)
+          return 0x8000;
+        return encodeServerReading(value);
+      });
     },
     reading: controlledReading,
     observation(item, enabled) {
@@ -361,9 +510,16 @@ module.exports = {
   validRom,
   demoRoms,
   defaultRs485,
+  defaultRs485Server,
   usesRs485,
+  usesRs485Server,
+  rs485ServerSettings,
+  readModbusRegister,
+  usesModbusSensorModel,
+  usesRs485Controls,
   validModbusSource,
   validRs485,
+  validRs485Server,
   defaultNtc,
   usesNtc,
   validNtcSource,

@@ -15,6 +15,7 @@ const reads = new Set([
   '/controllers',
   '/config/backup',
   '/firmware',
+  '/network/rs485/diagnostics',
 ]);
 const writes = new Set([
   '/config',
@@ -28,6 +29,7 @@ const writes = new Set([
   '/firmware/chunk',
   '/firmware/finish',
   '/firmware/abort',
+  '/network/rs485/probe',
 ]);
 
 /** Keep the private service surface identical to the explicit PLC service API. */

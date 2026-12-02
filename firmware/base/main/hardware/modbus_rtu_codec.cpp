@@ -12,6 +12,7 @@ constexpr std::size_t kCrcBytes = 2;
 constexpr std::size_t kExceptionBytes = 5;
 constexpr std::size_t kWriteResponseBytes = 8;
 constexpr std::uint8_t kExceptionFlag = 0x80;
+constexpr std::uint16_t kMaxReadRegisters = 125;
 
 enum class Mode {
     Read,
@@ -41,7 +42,7 @@ Layout layout(const Request& request)
             return {Mode::Read, 2000, bits, true};
         case Function::ReadHoldingRegisters:
         case Function::ReadInputRegisters:
-            return {Mode::Read, 125, registers};
+            return {Mode::Read, kMaxReadRegisters, registers};
         case Function::WriteSingleCoil:
         case Function::WriteSingleRegister:
             return {Mode::WriteSingle, 1, 2};
@@ -120,6 +121,41 @@ void write_be16(std::uint8_t* output, std::uint16_t value)
     output[1] = static_cast<std::uint8_t>(value & 0xffU);
 }
 
+/**
+ * @brief Read one Modbus 16-bit field with the high byte first.
+ * @param[in] input Borrowed source with at least two readable bytes.
+ * @return Value in native byte order.
+ */
+std::uint16_t read_be16(const std::uint8_t* input)
+{
+    return (std::uint16_t{input[0]} << 8U) | input[1];
+}
+
+/**
+ * @brief Append the low and high CRC bytes and record the complete frame size.
+ * @param[in,out] frame Borrowed source and destination with room after its body.
+ * @param[in] bodyBytes Number of initialized bytes before the CRC.
+ */
+void append_crc(Frame& frame, std::size_t bodyBytes)
+{
+    const auto crc = crc16(frame.bytes.data(), bodyBytes);
+    frame.bytes[bodyBytes] = static_cast<std::uint8_t>(crc & 0xffU);
+    frame.bytes[bodyBytes + 1] = static_cast<std::uint8_t>(crc >> 8U);
+    frame.size = bodyBytes + kCrcBytes;
+}
+
+/**
+ * @brief Validate the transmitted CRC against the preceding bytes.
+ * @param[in] frame Complete ADU whose size has already been checked.
+ * @return True when the transmitted and computed checksums match.
+ */
+bool valid_crc(const Frame& frame)
+{
+    const auto bodyBytes = frame.size - kCrcBytes;
+    const auto crc = frame.bytes[bodyBytes] | (std::uint16_t{frame.bytes[bodyBytes + 1]} << 8U);
+    return crc16(frame.bytes.data(), bodyBytes) == crc;
+}
+
 }  // namespace
 
 /**
@@ -174,10 +210,7 @@ bool encode_request(const Request& request, Frame& frame)
         std::copy_n(request.writeData, form.dataBytes, bytes + bodyBytes);
         bodyBytes += form.dataBytes;
     }
-    const auto crc = crc16(bytes, bodyBytes);
-    bytes[bodyBytes] = static_cast<std::uint8_t>(crc & 0xffU);
-    bytes[bodyBytes + 1] = static_cast<std::uint8_t>(crc >> 8U);
-    frame.size = bodyBytes + kCrcBytes;
+    append_crc(frame, bodyBytes);
     return true;
 }
 
@@ -201,8 +234,7 @@ Response decode_response(const Request& request, const Frame& frame)
         return {ResponseStatus::WrongSize};
     const auto* bytes = frame.bytes.data();
     const auto bodyBytes = frame.size - kCrcBytes;
-    const auto crc = bytes[bodyBytes] | (std::uint16_t{bytes[bodyBytes + 1]} << 8U);
-    if (crc16(bytes, bodyBytes) != crc)
+    if (!valid_crc(frame))
         return {ResponseStatus::CrcMismatch};
     if (size == 0)
         return {ResponseStatus::UnexpectedReply};
@@ -216,7 +248,7 @@ Response decode_response(const Request& request, const Frame& frame)
             return {ResponseStatus::UnexpectedReply};
         return {ResponseStatus::Ok, 0, bytes + 3, form.dataBytes};
     }
-    const auto first = (std::uint16_t{bytes[2]} << 8U) | bytes[3];
+    const auto first = read_be16(bytes + 2);
     const bool matchesValue =
         form.mode == Mode::WriteSingle
             ? std::equal(request.writeData, request.writeData + 2, bytes + 4)
@@ -224,6 +256,99 @@ Response decode_response(const Request& request, const Frame& frame)
     if (first != request.first || !matchesValue)
         return {ResponseStatus::UnexpectedReply};
     return {ResponseStatus::Ok, 0, bytes + 2, 4};
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Validate a server request and construct its read or exception response.
+ * @param[in] request Complete, delimited ADU.
+ * @param[in] address Server's unicast address.
+ * @param[in] registerCount Number of consecutive input registers starting at zero.
+ * @param[in] reader Non-owning provider of register values.
+ * @param[in,out] context Borrowed opaque callback context.
+ * @param[out] reply Separate ADU storage, with size cleared when no reply should be sent.
+ * @param[in] coils Optional read and write handlers for assigned output channels.
+ * @return True if the reply contains a complete response or exception frame.
+ * @endcond
+ */
+bool encode_server_reply(const Frame& request,
+                         std::uint8_t address,
+                         std::uint16_t registerCount,
+                         InputRegistersReader reader,
+                         void* context,
+                         Frame& reply,
+                         const ServerCoils& coils)
+{
+    reply.size = 0;
+    if (address < 1 || address > 247 || registerCount == 0 || reader == nullptr
+        || request.size < kHeaderBytes + kCrcBytes || request.size > request.bytes.size()
+        || request.bytes[0] != address || (request.bytes[1] & kExceptionFlag) != 0
+        || !valid_crc(request))
+        return false;
+
+    constexpr std::size_t kRequestBytes = 8;
+    const auto* requestBytes = request.bytes.data();
+    const auto function = requestBytes[1];
+    const bool readRegisters = function == static_cast<std::uint8_t>(Function::ReadInputRegisters);
+    const bool readCoils = function == static_cast<std::uint8_t>(Function::ReadCoils)
+                           && coils.count != 0 && coils.read != nullptr;
+    const bool writeCoil = function == static_cast<std::uint8_t>(Function::WriteSingleCoil)
+                           && coils.count != 0 && coils.write != nullptr;
+    auto* response = reply.bytes.data();
+    response[0] = address;
+    response[1] = function;
+    std::size_t bodyBytes = 0;
+    std::uint8_t exception = 0;
+    if (!readRegisters && !readCoils && !writeCoil) {
+        exception = 1;  // Illegal function.
+    } else if (request.size != kRequestBytes) {
+        exception = 3;  // Illegal data value.
+    } else {
+        const auto first = read_be16(requestBytes + 2);
+        const auto field = read_be16(requestBytes + 4);
+        const auto limit = readRegisters ? registerCount : coils.count;
+        if (writeCoil) {
+            if (field != 0xff00 && field != 0x0000)
+                exception = 3;
+            else if (first >= limit)
+                exception = 2;
+            else {
+                exception = coils.write(first, field == 0xff00, context);
+                std::copy_n(requestBytes + 2, 4, response + 2);
+                bodyBytes = 6;
+            }
+        } else if (field == 0 || field > (readRegisters ? kMaxReadRegisters : 2000)) {
+            exception = 3;
+        } else if (std::uint32_t{first} + field > limit) {
+            exception = 2;
+        } else if (readRegisters) {
+            std::array<std::uint16_t, kMaxReadRegisters> values{};
+            if (!reader(first, values.data(), field, context))
+                return false;
+            response[2] = static_cast<std::uint8_t>(field * 2U);
+            for (std::size_t index = 0; index < field; ++index)
+                write_be16(response + 3 + 2 * index, values[index]);
+            bodyBytes = 3 + 2 * field;
+        } else {
+            const auto bytes = (field + 7U) / 8U;
+            std::fill_n(response + 3, bytes, 0);
+            exception = coils.read(first, response + 3, field, context);
+            if (exception == 0 && !zero_padding(response[2 + bytes], field))
+                exception = 4;
+            response[2] = static_cast<std::uint8_t>(bytes);
+            bodyBytes = 3 + bytes;
+        }
+    }
+
+    if (exception == kCancelServerReply)
+        return false;
+    if (exception != 0) {
+        response[1] = function | kExceptionFlag;
+        response[2] = exception;
+        bodyBytes = kHeaderBytes + 1;
+    }
+    append_crc(reply, bodyBytes);
+    return true;
 }
 
 }  // namespace fcplcn::modbus_rtu

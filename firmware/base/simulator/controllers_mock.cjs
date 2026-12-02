@@ -15,11 +15,15 @@ const {
   createMeteoMock,
   defaultNtc,
   defaultRs485,
+  defaultRs485Server,
+  rs485ServerSettings,
   usesRs485,
+  usesRs485Server,
   validModbusSource,
   validNtcSource,
   validRom,
   validRs485,
+  validRs485Server,
 } = require('./meteo_mock.cjs');
 const { createIrrigationMock, isRemoteTank, validateIrrigation } = require('./irrigation_mock.cjs');
 const { createTanksMock, validateTank } = require('./tanks_mock.cjs');
@@ -41,12 +45,25 @@ const {
 } = require('./thermostat_policy.cjs');
 
 const buttonTargets = ['lights', 'sockets', 'thermostats', 'tanks', 'irrigation'];
+const validButtonRs485 = (binding) =>
+  binding &&
+  Object.keys(binding).sort().join(',') === 'action,address,channel' &&
+  Number.isInteger(binding.address) &&
+  binding.address >= 1 &&
+  binding.address <= 247 &&
+  Number.isInteger(binding.channel) &&
+  binding.channel >= 1 &&
+  binding.channel <= 32 &&
+  ['on', 'off', 'toggle'].includes(binding.action);
 const sameButtonBinding = (a, b) =>
   a.id === b.id &&
   a.inputId === b.inputId &&
   a.targetDeviceId === b.targetDeviceId &&
   a.targetKind === b.targetKind &&
-  a.targetItemId === b.targetItemId;
+  a.targetItemId === b.targetItemId &&
+  a.rs485?.address === b.rs485?.address &&
+  a.rs485?.channel === b.rs485?.channel &&
+  a.rs485?.action === b.rs485?.action;
 
 // The mock has one durable store and operation queue for both controllers.
 /** @brief Own the shared virtual resource catalog, request queue, and durable controller bundle. */
@@ -60,6 +77,8 @@ function createControllersMock({
   profile = () => undefined,
   hasRs485 = () => boardId === canonicalBoardId,
   uptimeMs = () => Math.floor(process.uptime() * 1000),
+  readChipTemperature = () => null,
+  exchangeRs485Coil,
 }) {
   const actuatorIds = ['sockets', 'lights'],
     legacyIds = [...actuatorIds, 'meteo', 'thermostats', 'security', 'tanks', 'irrigation'],
@@ -193,6 +212,12 @@ function createControllersMock({
       return 'Некорректные настройки контроллера';
     if (kind === 'meteo' && 'rs485' in module && (!hasRs485() || !validRs485(module.rs485)))
       return 'Некорректные параметры линии RS-485';
+    if (
+      kind === 'meteo' &&
+      'rs485Server' in module &&
+      (!hasRs485() || !validRs485Server(module.rs485Server, module.items))
+    )
+      return 'Некорректная конфигурация RS485-SERVER';
     const seen = new Set();
     const modbusChannels = new Set();
     for (const item of module.items) {
@@ -224,13 +249,15 @@ function createControllersMock({
             !validLegacyThermostatDurations(item)
           : kind === 'buttons'
             ? !hardware.snapshot().inputs.some(({ id }) => id === item.inputId) ||
-              !buttonTargets.includes(item.targetKind) ||
-              typeof item.targetDeviceId !== 'string' ||
-              (item.targetDeviceId !== '' &&
-                (item.targetDeviceId === deviceId ||
-                  !/^fcplcn-[a-zA-Z0-9_-]{1,97}$/.test(item.targetDeviceId))) ||
-              typeof item.targetItemId !== 'string' ||
-              !/^[a-zA-Z0-9_-]{1,32}$/.test(item.targetItemId)
+              ('rs485' in item
+                ? !hasRs485() || !validButtonRs485(item.rs485)
+                : !buttonTargets.includes(item.targetKind) ||
+                  typeof item.targetDeviceId !== 'string' ||
+                  (item.targetDeviceId !== '' &&
+                    (item.targetDeviceId === deviceId ||
+                      !/^fcplcn-[a-zA-Z0-9_-]{1,97}$/.test(item.targetDeviceId))) ||
+                  typeof item.targetItemId !== 'string' ||
+                  !/^[a-zA-Z0-9_-]{1,32}$/.test(item.targetItemId))
             : kind === 'meteo'
               ? !validMeteoItem(item)
               : !ports.relays.includes(item.relayId) ||
@@ -266,7 +293,9 @@ function createControllersMock({
                 : kind === 'meteo'
                   ? ['id', 'name', 'portId', 'sensorType', 'address', 'modbus', 'ntc']
                   : kind === 'buttons'
-                    ? ['id', 'name', 'inputId', 'targetDeviceId', 'targetKind', 'targetItemId']
+                    ? 'rs485' in item
+                      ? ['id', 'name', 'inputId', 'rs485']
+                      : ['id', 'name', 'inputId', 'targetDeviceId', 'targetKind', 'targetItemId']
                     : ['id', 'name', 'relayId', 'inputId', 'state']
             ).includes(name),
         )
@@ -550,8 +579,27 @@ function createControllersMock({
         else errors.delete(key(id, item.id));
       }
   }
-  function snapshot(id, includeTargets = true) {
-    if (id === 'leaks') return leaksDriver.snapshot();
+  function rs485Objects() {
+    const catalogue = {};
+    for (const id of ids) {
+      if (id === 'meteo') continue;
+      const objects = [];
+      for (const item of settings[id].items) {
+        objects.push({
+          id: item.id,
+          name: item.name,
+          ...(id === 'tanks' && { levelCount: item.levelInputs.length }),
+        });
+        if (id === 'leaks')
+          for (const sensor of item.sensors)
+            objects.push({ id: `${item.id}/${sensor.id}`, name: `${item.name} · ${sensor.name}` });
+      }
+      catalogue[id] = objects;
+    }
+    return catalogue;
+  }
+  function snapshot(id, includeCatalogue = true, refreshRuntime = true) {
+    if (id === 'leaks') return leaksDriver.snapshot(refreshRuntime);
     if (id === 'buttons') {
       const inputs = hardware.snapshot().inputs;
       const module = settings.buttons;
@@ -564,32 +612,52 @@ function createControllersMock({
           return {
             ...item,
             available,
-            pressed: available && input.active === true,
+            pressed: available ? input.active === true : null,
             error: available
               ? filters.get(key('buttons', item.id))?.error || null
               : input?.error || 'Вход недоступен',
           };
         }),
-        ports: { inputs: inputs.map(({ id }) => id) },
-        ...(includeTargets ? { targets: availableButtonTargets() } : {}),
+        ports: {
+          inputs: inputs.map(({ id }) => id),
+          ...(hasRs485() && {
+            rs485Control: true,
+            rs485Client: !settings.meteo.rs485Server?.enabled,
+          }),
+        },
+        ...(includeCatalogue ? { targets: availableButtonTargets() } : {}),
       };
     }
-    if (id === 'irrigation') return irrigationDriver.snapshot();
-    if (id === 'tanks') return tankDriver.snapshot();
+    if (id === 'irrigation') return irrigationDriver.snapshot(includeCatalogue, refreshRuntime);
+    if (id === 'tanks') return tankDriver.snapshot(refreshRuntime);
     if (id === 'security') return securityDriver.snapshot();
-    if (id === 'thermostats') return thermostatDriver.snapshot();
+    if (id === 'thermostats') return thermostatDriver.snapshot(includeCatalogue);
     if (id === 'meteo')
       return {
         revision: settings.meteo.revision,
         enabled: settings.meteo.enabled,
-        ...(hasRs485() ? { rs485: clone(settings.meteo.rs485 || defaultRs485) } : {}),
+        ...(hasRs485()
+          ? {
+              rs485: clone(settings.meteo.rs485 || defaultRs485),
+              rs485Server: clone(settings.meteo.rs485Server || defaultRs485Server),
+              ...(includeCatalogue && { rs485Objects: rs485Objects() }),
+            }
+          : {}),
         ports: {
           sensors: clone(ports.sensors),
           analogInputs: ports.analogInputs,
           rs485: hasRs485(),
+          ...(hasRs485() && {
+            rs485CpuTemperature: true,
+            rs485ControllerSources: true,
+            rs485FcplcnPreset: true,
+            rs485Diagnostics: true,
+            rs485Control: true,
+          }),
         },
         items: settings.meteo.items.map((item) => ({
           ...clone(item),
+          ...(item.modbus?.sensorModel && { sensorModel: item.modbus.sensorModel }),
           ...meteoDriver.reading(item, settings.meteo.enabled),
         })),
       };
@@ -720,8 +788,58 @@ function createControllersMock({
     return { status: 200, data: { ok: true, ...snapshot(id) } };
   }
 
+  function setButtonTarget(kind, target, value) {
+    const data = { id: target.id, value };
+    return actuatorIds.includes(kind)
+      ? setSwitchState(kind, target, value)
+      : kind === 'thermostats'
+        ? setThermostatEnabled(data)
+        : kind === 'tanks'
+          ? setTankEnabled(data)
+          : setIrrigationEnabled(data);
+  }
+
+  /** @brief Apply one simulated coil read or write directly on the receiving virtual PLC. */
+  function modbusCoil({ address, channel, bus, value }) {
+    const server = settings.meteo.rs485Server;
+    const serial = settings.meteo.rs485 || defaultRs485;
+    if (
+      !hasRs485() ||
+      !server?.enabled ||
+      server.address !== address ||
+      Object.keys(defaultRs485).some((key) => serial[key] !== bus[key])
+    )
+      return fail('Устройство Modbus не ответило', 503);
+    if (busy || stagedRestore) return fail('Устройство Modbus занято', 503);
+    const binding = server.controls?.find((row) => row.channel === channel);
+    if (!binding) return fail('Канал управления RS-485 не назначен', 404);
+    const kind = binding.controller;
+    const target = settings[kind].items.find(({ id }) => id === binding.itemId);
+    if (!target || !settings[kind].enabled) return fail('Назначенное устройство недоступно', 409);
+    if (value !== undefined) return setButtonTarget(kind, target, value);
+    if (!actuatorIds.includes(kind)) return { status: 200, data: { value: target.enabled } };
+    const state = snapshot(kind).items.find(({ id }) => id === target.id);
+    return state.available && typeof state.actual === 'boolean'
+      ? { status: 200, data: { value: state.actual } }
+      : fail('Нет подтверждённого состояния реле', 503);
+  }
+
   /** @brief Deliver a debounced physical press without retaining any remote command. */
   function applyPhysicalButton(item) {
+    if (item.rs485) {
+      if (settings.meteo.rs485Server?.enabled) return 'Для кнопки RS-485 нужен режим CLIENT';
+      if (!exchangeRs485Coil) return 'Устройство Modbus не ответило';
+      const { address, channel, action } = item.rs485;
+      const request = { address, channel, bus: settings.meteo.rs485 || defaultRs485 };
+      let value = action === 'on';
+      if (action === 'toggle') {
+        const result = exchangeRs485Coil(request);
+        if (result.status !== 200) return result.data.error;
+        value = !result.data.value;
+      }
+      const result = exchangeRs485Coil({ ...request, value });
+      return result.status === 200 ? '' : result.data.error;
+    }
     if (item.targetDeviceId) {
       if (!pressRemoteButton) return 'Хаб недоступен';
       pressRemoteButton(clone(item));
@@ -730,14 +848,11 @@ function createControllersMock({
     const kind = item.targetKind;
     const target = settings[kind].items.find((candidate) => candidate.id === item.targetItemId);
     if (!target || !settings[kind].enabled) return 'Назначенное устройство недоступно';
-    const data = { id: target.id, value: !target.enabled };
-    const result = actuatorIds.includes(kind)
-      ? setSwitchState(kind, target, !target.state)
-      : kind === 'thermostats'
-        ? setThermostatEnabled(data)
-        : kind === 'tanks'
-          ? setTankEnabled(data)
-          : setIrrigationEnabled(data);
+    const result = setButtonTarget(
+      kind,
+      target,
+      !(actuatorIds.includes(kind) ? target.state : target.enabled),
+    );
     return result.status === 200 ? '' : result.data.error;
   }
   /** @brief Advance virtual buttons and regulation without persisting transient thermostat demand. */
@@ -830,6 +945,7 @@ function createControllersMock({
     setAnalogInput: hardware.setAnalogInput,
     hasRs485,
     uptimeMs,
+    readChipTemperature,
     dhtClaimed: (port, data) => {
       const owners = settings.meteo.items.filter((item) => item.portId === port);
       if (!owners.some((item) => item.sensorType === 'dht22')) return false;
@@ -913,11 +1029,16 @@ function createControllersMock({
     resources,
     tick,
     exportSettings,
+    modbusServerRegisters: (request) =>
+      meteoDriver.serverRegisters(settings.meteo, request, (kind) => snapshot(kind, false, false)),
+    modbusCoil,
+    modbusAddress: () =>
+      settings.meteo.rs485Server?.enabled ? settings.meteo.rs485Server.address : null,
     snapshot() {
       return {
         sockets: snapshot('sockets'),
         lights: snapshot('lights'),
-        meteo: snapshot('meteo'),
+        meteo: snapshot('meteo', false),
         thermostats: thermostatDriver.snapshot(false),
         security: snapshot('security'),
         tanks: snapshot('tanks'),
@@ -940,14 +1061,18 @@ function createControllersMock({
             .join(',')
       )
         return 'Неполный набор контроллеров';
-      for (const id of Object.keys(data))
+      for (const id of Object.keys(data)) {
+        const allowed = ['enabled', 'items'];
+        if (id === 'meteo' && data.meteo) {
+          if ('rs485' in data.meteo) allowed.push('rs485');
+          if ('rs485Server' in data.meteo) allowed.push('rs485Server');
+        }
         if (
           validate(data[id], true, id) ||
-          (id !== 'security' &&
-            Object.keys(data[id]).sort().join(',') !==
-              (id === 'meteo' && 'rs485' in data.meteo ? 'enabled,items,rs485' : 'enabled,items'))
+          (id !== 'security' && Object.keys(data[id]).sort().join(',') !== allowed.join(','))
         )
           return 'Некорректный контроллер';
+      }
       if (hasMissingTank(data.irrigation.items, data.tanks.items))
         return 'Бак правила полива отсутствует';
       return conflict({ buttons: empty(), leaks: empty(), ...data })
@@ -969,6 +1094,11 @@ function createControllersMock({
         for (const item of next.meteo.items) {
           item.address = item.address.toLowerCase();
           if (item.sensorType === 'ntc10k') item.ntc ??= { ...defaultNtc };
+        }
+        if (next.meteo.rs485Server) {
+          const server = rs485ServerSettings(next.meteo.rs485Server, next.meteo.items);
+          if (usesRs485Server(server)) next.meteo.rs485Server = server;
+          else delete next.meteo.rs485Server;
         }
         const closeError = leaksDriver.prepareConfig({ enabled: false, items: [] });
         if (closeError) throw new Error(closeError);
@@ -992,6 +1122,7 @@ function createControllersMock({
         inhibitedTanks.clear();
         inhibitedIrrigation.clear();
         configureInputs();
+        meteoDriver.configure(settings.meteo);
       }
     },
     setIrrigationTime: irrigationDriver.setTime,
@@ -1208,9 +1339,13 @@ function createControllersMock({
                   id: item.id,
                   name: item.name.trim(),
                   inputId: item.inputId,
-                  targetDeviceId: item.targetDeviceId,
-                  targetKind: item.targetKind,
-                  targetItemId: item.targetItemId,
+                  ...(item.rs485
+                    ? { rs485: { ...item.rs485 } }
+                    : {
+                        targetDeviceId: item.targetDeviceId,
+                        targetKind: item.targetKind,
+                        targetItemId: item.targetItemId,
+                      }),
                 };
               if (id === 'leaks')
                 return {
@@ -1281,6 +1416,11 @@ function createControllersMock({
           if (id === 'meteo') {
             const rs485 = data.rs485 ?? settings.meteo.rs485 ?? defaultRs485;
             if (usesRs485({ ...nextModule, rs485 })) nextModule.rs485 = clone(rs485);
+            const server = rs485ServerSettings(
+              data.rs485Server ?? settings.meteo.rs485Server ?? defaultRs485Server,
+              nextModule.items,
+            );
+            if (usesRs485Server(server)) nextModule.rs485Server = server;
           }
           const next = { ...settings, [id]: nextModule },
             clash = conflict(next);

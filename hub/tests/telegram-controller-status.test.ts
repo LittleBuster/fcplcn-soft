@@ -46,6 +46,11 @@ test('Meteo renders the firmware humidity field and omits stale measurements', (
     'Температура: нет показаний',
   ]);
   assert.match(controllerItemDetails(device, 'meteo', air, true).join('\n'), /Датчик: DHT22/);
+  const thermistor = { ...air, sensorType: 'modbus_rtu', sensorModel: 'ntc10k', humidityPct: null };
+  assert.match(
+    controllerItemDetails(device, 'meteo', thermistor, true).join('\n'),
+    /Датчик: NTC-10K\nПорт: RS-485/,
+  );
 });
 
 test('Telegram keeps a configured thermostat distinct from observed feedback and pause', () => {

@@ -233,6 +233,135 @@ void limits()
     expect_invalid({1, Function::WriteMultipleRegisters, 0, 124, values.data(), values.size()});
     expect_invalid({1, Function::WriteMultipleRegisters, lastRegister, 2, values.data(), 4});
 }
+
+bool read_server_registers(std::uint16_t first,
+                           std::uint16_t* values,
+                           std::size_t count,
+                           void* context)
+{
+    CHECK(first == 1 && count == 2);
+    if (!context)
+        return false;
+    ++*static_cast<int*>(context);
+    values[0] = 0xff9c;
+    values[1] = 0x8000;
+    return true;
+}
+
+void server()
+{
+    constexpr Request expected{17, Function::ReadInputRegisters, 1, 2};
+    Frame request;
+    Frame reply;
+    int calls = 0;
+    CHECK(encode_request(expected, request));
+    CHECK(encode_server_reply(request, 17, 3, read_server_registers, &calls, reply));
+    auto decoded = decode_response(expected, reply);
+    CHECK(decoded.status == ResponseStatus::Ok && decoded.size == 4);
+    const std::array<std::uint8_t, 4> expectedData{0xff, 0x9c, 0x80, 0x00};
+    CHECK(std::equal(expectedData.begin(), expectedData.end(), decoded.data));
+    CHECK(calls == 1);
+    CHECK(!encode_server_reply(request, 17, 3, read_server_registers, nullptr, reply));
+    CHECK(reply.size == 0);
+
+    CHECK(encode_server_reply(request, 17, 2, read_server_registers, &calls, reply));
+    decoded = decode_response(expected, reply);
+    CHECK(decoded.status == ResponseStatus::Exception && decoded.exception == 2);
+
+    const Request holding{17, Function::ReadHoldingRegisters, 1, 2};
+    CHECK(encode_request(holding, request));
+    CHECK(encode_server_reply(request, 17, 3, read_server_registers, &calls, reply));
+    decoded = decode_response(holding, reply);
+    CHECK(decoded.status == ResponseStatus::Exception && decoded.exception == 1);
+
+    for (auto invalid :
+         {frame({17, 4, 0, 1, 0, 0}), frame({17, 4, 0, 1, 0, 126}), frame({17, 4, 0, 1})}) {
+        append_crc(invalid);
+        CHECK(encode_server_reply(invalid, 17, 3, read_server_registers, &calls, reply));
+        decoded = decode_response(expected, reply);
+        CHECK(decoded.status == ResponseStatus::Exception && decoded.exception == 3);
+    }
+
+    auto corrupt = frame({17, 4, 0, 1, 0, 2});
+    append_crc(corrupt);
+    corrupt.bytes[corrupt.size - 1] ^= 1;
+    auto broadcast = frame({0, 4, 0, 1, 0, 2});
+    append_crc(broadcast);
+    auto foreign = frame({18, 4, 0, 1, 0, 2});
+    append_crc(foreign);
+    auto exception = frame({17, 0x84, 3});
+    append_crc(exception);
+    for (const auto& discarded : {corrupt, broadcast, foreign, exception}) {
+        CHECK(!encode_server_reply(discarded, 17, 3, read_server_registers, &calls, reply));
+        CHECK(reply.size == 0);
+    }
+    CHECK(calls == 1);
+}
+
+void server_coils()
+{
+    struct Outputs {
+        unsigned writes = 0;
+        std::uint8_t result = 0;
+        std::uint8_t states = 0b010;
+    } outputs;
+
+    const ServerCoils coils{
+        3,
+        [](std::uint16_t first, std::uint8_t* bits, std::size_t count, void* context) {
+            const auto& outputs = *static_cast<const Outputs*>(context);
+            *bits = static_cast<std::uint8_t>((outputs.states >> first) & ((1U << count) - 1));
+            return outputs.result;
+        },
+        [](std::uint16_t offset, bool value, void* context) {
+            auto& outputs = *static_cast<Outputs*>(context);
+            ++outputs.writes;
+            if (!outputs.result) {
+                if (value)
+                    outputs.states |= 1U << offset;
+                else
+                    outputs.states &= ~(1U << offset);
+            }
+            return outputs.result;
+        }};
+    const std::uint8_t on[]{0xff, 0};
+    const std::uint8_t off[]{0, 0};
+    const Request read{17, Function::ReadCoils, 0, 3};
+    const Request set{17, Function::WriteSingleCoil, 0, 1, on, 2};
+    const Request clear{17, Function::WriteSingleCoil, 1, 1, off, 2};
+    Frame request;
+    Frame reply;
+    const auto serve = [&](const Request& expected) {
+        CHECK(encode_request(expected, request));
+        CHECK(encode_server_reply(request, 17, 3, read_server_registers, &outputs, reply, coils));
+        return decode_response(expected, reply);
+    };
+    auto answer = serve(read);
+    CHECK(answer.status == ResponseStatus::Ok && answer.size == 1 && *answer.data == 0b010);
+    CHECK(serve(set).status == ResponseStatus::Ok && outputs.writes == 1);
+    CHECK(request.size == reply.size
+          && std::equal(
+              request.bytes.data(), request.bytes.data() + request.size, reply.bytes.data()));
+    CHECK(serve(clear).status == ResponseStatus::Ok && outputs.writes == 2);
+    CHECK(*serve(read).data == 0b001);
+    CHECK(serve({17, Function::WriteSingleCoil, 3, 1, on, 2}).exception == 2);
+    CHECK(serve({17, Function::ReadCoils, 0, 4}).exception == 2);
+
+    auto badValue = frame({17, 5, 0, 1, 0xff, 1});
+    append_crc(badValue);
+    CHECK(encode_server_reply(badValue, 17, 3, read_server_registers, &outputs, reply, coils));
+    CHECK(decode_response(set, reply).exception == 3 && outputs.writes == 2);
+    auto broadcast = frame({0, 5, 0, 1, 0xff, 0});
+    append_crc(broadcast);
+    CHECK(!encode_server_reply(broadcast, 17, 3, read_server_registers, &outputs, reply, coils));
+    outputs.result = 6;
+    CHECK(serve(set).exception == 6);
+    CHECK(serve(read).exception == 6);
+    outputs.result = kCancelServerReply;
+    CHECK(encode_request(set, request));
+    CHECK(!encode_server_reply(request, 17, 3, read_server_registers, &outputs, reply, coils));
+    CHECK(reply.size == 0 && outputs.writes == 4 && outputs.states == 0b001);
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -250,6 +379,10 @@ int main(int argc, char** argv)
             malformed();
         else if (name == "limits")
             limits();
+        else if (name == "server")
+            server();
+        else if (name == "server-coils")
+            server_coils();
         else
             throw std::runtime_error("Unknown test: " + std::string(name));
         return 0;

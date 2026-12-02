@@ -1,8 +1,11 @@
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "hardware/board_profile.h"
+#include "platform/operation_context.h"
 #include "sensors/modbus_meteo.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <iostream>
@@ -21,8 +24,18 @@ namespace rtu = fcplcn::modbus_rtu;
 
 using RegisterKey = std::pair<std::uint8_t, std::uint16_t>;
 std::map<RegisterKey, std::uint16_t> registers;
+std::map<RegisterKey, rtu::ResponseStatus> responseErrors;
 std::vector<RegisterKey> requests;
+std::map<RegisterKey, bool> coilStates;
+std::vector<rtu::Function> coilOperations;
+std::map<std::uint32_t, std::string> completedControls;
+bool authorizeControl = true;
+bool loseWriteReply = false;
 std::function<void()> duringExchange;
+std::function<void()> beforeServerReply;
+std::array<std::uint16_t, 3> servedValues{};
+std::uint8_t servedAddress = 0;
+bool served = false;
 std::int64_t uptimeMs = 0;
 unsigned tasksCreated = 0;
 bool equipped = true;
@@ -66,6 +79,29 @@ void measurements()
     CHECK(modbus_meteo_test_step());
     reading = modbus_meteo_read("garage");
     CHECK(!reading.available && reading.lastSuccessMs == 5000 && !reading.humidityPct);
+
+    auto preset = sensor("outside", 8, 31);
+    preset.binding.sensorModel = ModbusMeteoSensorModel::Fcplcn;
+    preset.binding.channel = 32;
+    preset.binding.humidityRegister = 4;
+    auto generic = sensor("generic", 9, 0);
+    generic.binding.temperatureScale = 0.001;
+    registers[{8, 31}] = 218;
+    registers[{8, 4}] = kModbusMeteoUnavailable;
+    registers[{9, 0}] = kModbusMeteoUnavailable;
+    modbus_meteo_configure(true, {}, {preset, generic});
+    CHECK(modbus_meteo_test_step() && modbus_meteo_test_step());
+    reading = modbus_meteo_read("outside");
+    CHECK(reading.available && std::abs(reading.temperatureC - 21.8) < 0.001 && !reading.humidityPct
+          && reading.error == "Влажность на сервере Modbus недоступна");
+    reading = modbus_meteo_read("generic");
+    CHECK(reading.available && std::abs(reading.temperatureC + 32.768) < 0.001);
+    uptimeMs = 15000;
+    registers[{8, 31}] = kModbusMeteoUnavailable;
+    CHECK(modbus_meteo_test_step() && modbus_meteo_test_step());
+    reading = modbus_meteo_read("outside");
+    CHECK(!reading.available && reading.lastSuccessMs == 10000
+          && reading.error == "Температура на сервере Modbus недоступна");
 }
 
 void generation()
@@ -125,6 +161,164 @@ void unsupported()
     CHECK(!modbus_meteo_read("absent").available);
     CHECK(requests.empty());
 }
+
+void roles()
+{
+    CHECK(modbus_meteo_init() == ESP_OK && tasksCreated == 1);
+    const auto client = sensor("incoming", 8, 0);
+    registers[{8, 0}] = 234;
+    modbus_meteo_configure(true, {}, {client});
+    CHECK(modbus_meteo_test_step() && requests.size() == 1);
+    CHECK(modbus_meteo_read(client.id).available);
+
+    const ModbusMeteoServerConfig server{
+        true,
+        7,
+        {{1, "local", ModbusMeteoMetric::Temperature}, {2, "local", ModbusMeteoMetric::Humidity}}};
+    modbus_meteo_configure(false, {}, {client}, server);
+    CHECK(!modbus_meteo_read(client.id).available);
+    CHECK(modbus_meteo_test_step() && served && servedAddress == 7 && requests.size() == 1);
+    CHECK((servedValues == std::array<std::uint16_t, 3>{234, 478, kModbusMeteoUnavailable}));
+
+    beforeServerReply = [&] {
+        modbus_meteo_configure(true, {}, {client});
+    };
+    CHECK(modbus_meteo_test_step() && !served && requests.size() == 1);
+    CHECK(modbus_meteo_test_step() && requests.size() == 2);
+    CHECK(modbus_meteo_read(client.id).available);
+}
+
+void diagnostics()
+{
+    CHECK(modbus_meteo_init() == ESP_OK);
+    auto snapshot = modbus_meteo_diagnostics();
+    CHECK(snapshot.supported && !snapshot.server && snapshot.error.empty());
+    CHECK(snapshot.addresses.empty() && !snapshot.probe);
+
+    ModbusMeteoProbe accepted;
+    CHECK(modbus_meteo_probe(0, 4, 0, accepted) == ESP_ERR_INVALID_ARG);
+    CHECK(modbus_meteo_probe(248, 4, 0, accepted) == ESP_ERR_INVALID_ARG);
+    CHECK(modbus_meteo_probe(8, 6, 0, accepted) == ESP_ERR_INVALID_ARG);
+    uptimeMs = 1;
+    {
+        const OperationContext expired{1000};
+        const ScopedOperationContext scope(expired);
+        CHECK(modbus_meteo_probe(8, 4, 0, accepted) == ESP_ERR_INVALID_STATE);
+    }
+
+    const auto probe = [&accepted](std::uint16_t offset) {
+        CHECK(modbus_meteo_probe(8, 4, offset, accepted) == ESP_OK);
+        CHECK(accepted.pending && accepted.address == 8 && accepted.registerOffset == offset);
+        CHECK(modbus_meteo_probe(8, 4, offset, accepted) == ESP_ERR_NOT_FINISHED);
+        CHECK(modbus_meteo_diagnostics().probe->id == accepted.id);
+        CHECK(modbus_meteo_test_step());
+        const auto result = modbus_meteo_diagnostics().probe;
+        CHECK(result && result->id == accepted.id && !result->pending);
+        return *result;
+    };
+
+    registers[{8, 1}] = kModbusMeteoUnavailable;
+    CHECK(probe(1).value == kModbusMeteoUnavailable);
+    CHECK(requests.size() == 1);  // The probe runs while periodic polling is off.
+    uptimeMs = 100;
+    CHECK(!probe(2).value);
+    responseErrors[{8, 3}] = rtu::ResponseStatus::CrcMismatch;
+    CHECK(probe(3).error.find("CRC") != std::string::npos);
+    responseErrors[{8, 4}] = rtu::ResponseStatus::WrongSize;
+    CHECK(!probe(4).error.empty());
+    CHECK(modbus_meteo_diagnostics().addresses.front().lastReplyAgeMs == 99);
+    responseErrors[{8, 5}] = rtu::ResponseStatus::Exception;
+    CHECK(probe(5).error.find(" 2") != std::string::npos);
+    snapshot = modbus_meteo_diagnostics();
+    CHECK(snapshot.addresses.size() == 1);
+    const auto counts = snapshot.addresses[0];
+    CHECK(counts.address == 8 && counts.replies == 1 && counts.timeouts == 1
+          && counts.crcErrors == 1 && counts.exceptions == 1 && counts.otherErrors == 1
+          && counts.lastReplyAgeMs == 0);
+
+    const auto client = sensor("incoming", 8, 0);
+    registers[{8, 0}] = 234;
+    modbus_meteo_configure(true, {}, {client});
+    CHECK(modbus_meteo_probe(8, 3, 0, accepted) == ESP_OK);
+    CHECK(modbus_meteo_test_step());  // Waiting periodic poll gets a turn.
+    CHECK(modbus_meteo_read(client.id).available);
+    CHECK(modbus_meteo_diagnostics().addresses.front().replies == 2);
+
+    const ModbusMeteoServerConfig server{
+        true,
+        7,
+        {{1, "local", ModbusMeteoMetric::Temperature}, {3, "local", ModbusMeteoMetric::Humidity}}};
+    duringExchange = [&] {
+        modbus_meteo_configure(false, {}, {client}, server);
+    };
+    CHECK(modbus_meteo_test_step());  // An in-flight probe becomes obsolete on role change.
+    snapshot = modbus_meteo_diagnostics();
+    CHECK(snapshot.server && snapshot.addresses.empty());
+    CHECK(snapshot.probe && !snapshot.probe->pending && !snapshot.probe->value
+          && !snapshot.probe->error.empty());
+    CHECK(snapshot.channels.size() == 2);
+    CHECK(snapshot.channels[0].channel == 1 && snapshot.channels[0].value == 234);
+    CHECK(snapshot.channels[1].channel == 3 && !snapshot.channels[1].value);
+    CHECK(modbus_meteo_probe(8, 4, 0, accepted) == ESP_ERR_INVALID_STATE);
+}
+
+void controls()
+{
+    using Action = ModbusMeteoControlAction;
+    using Function = rtu::Function;
+    CHECK(modbus_meteo_init() == ESP_OK);
+    CHECK(!modbus_meteo_queue_control(0, 3, Action::On));
+    CHECK(!modbus_meteo_queue_control(7, 33, Action::On));
+    coilStates[{7, 2}] = false;
+    const auto run = [](Action action, std::initializer_list<Function> expected) {
+        coilOperations.clear();
+        const auto ticket = modbus_meteo_queue_control(7, 3, action);
+        CHECK(ticket && modbus_meteo_test_step() && !modbus_meteo_test_step());
+        CHECK(coilOperations == std::vector<Function>(expected));
+        return completedControls.at(ticket);
+    };
+    CHECK(run(Action::On, {Function::WriteSingleCoil, Function::ReadCoils}).empty());
+    CHECK(coilStates.at({7, 2}));
+    CHECK(run(Action::Toggle, {Function::ReadCoils, Function::WriteSingleCoil, Function::ReadCoils})
+              .empty());
+    CHECK(!coilStates.at({7, 2}));
+
+    loseWriteReply = true;
+    CHECK(run(Action::On, {Function::WriteSingleCoil, Function::ReadCoils}).empty());
+    CHECK(coilStates.at({7, 2}));
+    CHECK(run(Action::Off, {Function::WriteSingleCoil, Function::ReadCoils}).empty());
+    CHECK(!coilStates.at({7, 2}));
+    loseWriteReply = false;
+
+    duringExchange = [] {
+        authorizeControl = false;
+    };
+    CHECK(!run(Action::Toggle, {Function::ReadCoils}).empty());
+    CHECK(!coilStates.at({7, 2}));
+    authorizeControl = true;
+
+    const auto expired = modbus_meteo_queue_control(7, 3, Action::On);
+    CHECK(expired != 0);
+    uptimeMs = 1001;
+    coilOperations.clear();
+    CHECK(modbus_meteo_test_step() && coilOperations.empty());
+    CHECK(!completedControls.at(expired).empty());
+
+    const auto stale = modbus_meteo_queue_control(7, 3, Action::On);
+    CHECK(stale != 0);
+    const ModbusMeteoServerConfig server{
+        true,
+        7,
+        {{1, "local", ModbusMeteoMetric::Temperature}, {2, "local", ModbusMeteoMetric::Humidity}},
+        {{1, ModbusMeteoControlKind::Sockets, "socket"}}};
+    modbus_meteo_configure(false, {}, {}, server);
+    CHECK(!modbus_meteo_queue_control(7, 3, Action::On));
+    CHECK(modbus_meteo_test_step() && coilOperations.empty());
+    CHECK(!completedControls.at(stale).empty());
+    CHECK(modbus_meteo_test_step() && served);
+    modbus_meteo_configure(false, {}, {});
+    CHECK(!modbus_meteo_test_step() && !coilStates.at({7, 2}));
+}
 }  // namespace
 
 const BoardProfile& board_profile_active()
@@ -169,18 +363,48 @@ esp_err_t configure(const SerialConfig&)
     return ESP_OK;
 }
 
-ExchangeResult exchange(const Request& request, Frame& received, std::uint32_t timeout)
+ExchangeResult
+exchange(const Request& request, Frame& received, std::uint32_t timeout, const ExchangeGuard& guard)
 {
-    CHECK(request.quantity == 1 && timeout == 250 && request.writeData == nullptr);
+    CHECK(request.quantity == 1 && timeout <= 250);
+    if (guard.current && !guard.current(guard.context))
+        return {ESP_ERR_INVALID_STATE};
+    const auto key = RegisterKey{request.address, request.first};
+    if (request.function == Function::ReadCoils || request.function == Function::WriteSingleCoil) {
+        CHECK(guard.current && guard.deadlineUs > esp_timer_get_time());
+        coilOperations.push_back(request.function);
+        if (duringExchange) {
+            auto callback = std::move(duringExchange);
+            duringExchange = nullptr;
+            callback();
+        }
+        const auto coil = coilStates.find(key);
+        if (coil == coilStates.end())
+            return {ESP_OK, Response{ResponseStatus::Exception, 2}};
+        if (request.function == Function::WriteSingleCoil) {
+            CHECK(request.writeData && request.writeSize == 2 && request.writeData[1] == 0);
+            coil->second = request.writeData[0] == 0xff;
+            if (loseWriteReply)
+                return {ESP_ERR_TIMEOUT};
+            return {ESP_OK, Response{ResponseStatus::Ok}};
+        }
+        CHECK(request.writeData == nullptr);
+        received.bytes[0] = coil->second;
+        return {ESP_OK, Response{ResponseStatus::Ok, 0, received.bytes.data(), 1}};
+    }
+
+    CHECK(timeout == 250 && request.writeData == nullptr && !guard.current);
     CHECK(request.function == Function::ReadHoldingRegisters
           || request.function == Function::ReadInputRegisters);
-    const auto key = RegisterKey{request.address, request.first};
     requests.push_back(key);
     if (duringExchange) {
         auto callback = std::move(duringExchange);
         duringExchange = nullptr;
         callback();
     }
+    const auto forced = responseErrors.find(key);
+    if (forced != responseErrors.end())
+        return {ESP_OK, Response{forced->second, 2, nullptr, 0}};
     const auto reg = registers.find(key);
     if (reg == registers.end())
         return {ESP_ERR_TIMEOUT};
@@ -188,14 +412,83 @@ ExchangeResult exchange(const Request& request, Frame& received, std::uint32_t t
     received.bytes[1] = static_cast<std::uint8_t>(reg->second);
     return {ESP_OK, Response{ResponseStatus::Ok, 0, received.bytes.data(), 2}};
 }
+
+esp_err_t serve_once(std::uint8_t address,
+                     std::uint16_t registerCount,
+                     InputRegistersReader reader,
+                     void* context,
+                     std::uint32_t listenTimeoutMs,
+                     const ServerCoils& coils)
+{
+    CHECK(registerCount == kModbusMeteoServerChannels && listenTimeoutMs == 100);
+    servedAddress = address;
+    if (beforeServerReply) {
+        auto change = std::move(beforeServerReply);
+        beforeServerReply = nullptr;
+        change();
+    }
+    served = reader(0, servedValues.data(), servedValues.size(), context);
+    if (coils.count) {
+        CHECK(coils.count == kModbusMeteoServerChannels);
+        std::uint8_t status = 0;
+        CHECK(coils.read(0, &status, 1, context) == 0 && status == 1);
+        CHECK(coils.write(0, false, context) == 0);
+    }
+    return ESP_OK;
+}
 }  // namespace fcplcn::modbus_rtu
+
+void modbus_meteo_server_read_channels(const ModbusMeteoServerConfig& server,
+                                       std::uint16_t first,
+                                       std::uint16_t* values,
+                                       std::size_t count)
+{
+    CHECK(server.enabled && server.address == 7 && server.channels.size() == 2);
+    CHECK(first == 0 && (count == 3 || count == kModbusMeteoServerChannels));
+    values[0] = 234;
+    values[1] = 478;
+    std::fill(values + 2, values + count, kModbusMeteoUnavailable);
+}
+
+std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& server,
+                                            std::uint16_t first,
+                                            std::uint8_t* packed,
+                                            std::size_t count)
+{
+    CHECK(server.enabled && server.controls.size() == 1 && first == 0 && count == 1);
+    *packed = 1;
+    return 0;
+}
+
+std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& server,
+                                            std::uint16_t offset,
+                                            bool value,
+                                            std::int64_t deadlineUs)
+{
+    CHECK(server.enabled && server.controls.size() == 1 && offset == 0 && !value);
+    CHECK(deadlineUs > esp_timer_get_time());
+    return 0;
+}
+
+bool modbus_meteo_control_current(std::uint32_t ticket)
+{
+    return authorizeControl && ticket != 0;
+}
+
+void modbus_meteo_control_completed(std::uint32_t ticket, std::string_view error)
+{
+    CHECK(completedControls.emplace(ticket, error).second);
+}
 
 int main(int argc, char** argv)
 {
     const std::map<std::string_view, void (*)()> tests{{"measurements", measurements},
                                                        {"generation", generation},
                                                        {"fairness", fairness},
-                                                       {"unsupported", unsupported}};
+                                                       {"unsupported", unsupported},
+                                                       {"roles", roles},
+                                                       {"diagnostics", diagnostics},
+                                                       {"controls", controls}};
     try {
         CHECK(argc == 2);
         tests.at(argv[1])();

@@ -11,12 +11,14 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "hardware/board_profile.h"
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
 #include "hardware/analog_inputs.h"
+#include "hardware/chip_temperature.h"
 #include "sensors/meteo_sensors.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -46,6 +48,23 @@ int meteo_integer(const cJSON* json, int low, int high)
                : -1;
 }
 
+/** @brief Get the JSON name of a Modbus sensor model that changes register interpretation.
+ * @param model Saved Modbus sensor model.
+ * @return Name for a preset or nullptr for a generic Modbus sensor.
+ */
+const char* modbus_sensor_model_id(ModbusMeteoSensorModel model)
+{
+    switch (model) {
+        case ModbusMeteoSensorModel::Generic:
+            return nullptr;
+        case ModbusMeteoSensorModel::Ntc10k:
+            return "ntc10k";
+        case ModbusMeteoSensorModel::Fcplcn:
+            return "fcplcn";
+    }
+    return nullptr;
+}
+
 /** @brief Decode an RS-485 device address and its register mapping.
  * @param json Complete Modbus binding. @param binding Validated destination.
  * @return True for a supported address, channel, function and register map.
@@ -59,7 +78,8 @@ bool parse_modbus_binding(const cJSON* json, ModbusMeteoBinding& binding)
                                "temperatureRegister",
                                "temperatureScale",
                                "humidityRegister",
-                               "humidityScale"}))
+                               "humidityScale"},
+                              {"sensorModel"}))
         return false;
     const auto field = [json](const char* key) {
         return cJSON_GetObjectItemCaseSensitive(json, key);
@@ -77,6 +97,17 @@ bool parse_modbus_binding(const cJSON* json, ModbusMeteoBinding& binding)
         || !cJSON_IsNumber(humidity_scale))
         return false;
     ModbusMeteoBinding candidate;
+    if (field("sensorModel")) {
+        std::string sensor_model;
+        if (!text_field(json, "sensorModel", sensor_model, 6))
+            return false;
+        if (sensor_model == modbus_sensor_model_id(ModbusMeteoSensorModel::Ntc10k))
+            candidate.sensorModel = ModbusMeteoSensorModel::Ntc10k;
+        else if (sensor_model == modbus_sensor_model_id(ModbusMeteoSensorModel::Fcplcn))
+            candidate.sensorModel = ModbusMeteoSensorModel::Fcplcn;
+        else
+            return false;
+    }
     candidate.slaveAddress = address;
     candidate.channel = channel;
     candidate.function = function;
@@ -88,6 +119,54 @@ bool parse_modbus_binding(const cJSON* json, ModbusMeteoBinding& binding)
         return false;
     binding = candidate;
     return true;
+}
+
+/**
+ * @brief Check whether a local sensor can supply a metric without using the RS-485 bus.
+ * @param item Saved sensor binding.
+ * @param metric Requested metric.
+ * @return True for local temperature or DHT22 humidity.
+ */
+bool eligible_meteo_source(const Item& item, ModbusMeteoMetric metric)
+{
+    if (metric == ModbusMeteoMetric::Humidity)
+        return item.sensorType == SensorProtocol::Dht22;
+    return metric == ModbusMeteoMetric::Temperature
+           && (item.sensorType == SensorProtocol::Dht22
+               || item.sensorType == SensorProtocol::OneWire
+               || item.sensorType == SensorProtocol::Ntc10k);
+}
+
+/**
+ * @brief Resolve a server channel to an eligible source in the saved Meteo list.
+ * @param config Complete Meteo configuration.
+ * @param channel Published channel mapping.
+ * @return Iterator to the eligible sensor, or the end of the item list.
+ */
+auto find_export_source(const Configuration& config, const ModbusMeteoServerChannel& channel)
+{
+    return std::find_if(config.items.begin(), config.items.end(), [&](const Item& item) {
+        return item.id == channel.meteoId && eligible_meteo_source(item, channel.metric);
+    });
+}
+
+/**
+ * @brief Check whether the channel can supply its selected metric.
+ * @param config Complete Meteo configuration.
+ * @param channel Published channel mapping.
+ * @return True for an eligible local sensor, CPU temperature or controller metric.
+ */
+bool valid_export_source(const Configuration& config, const ModbusMeteoServerChannel& channel)
+{
+    switch (channel.source) {
+        case ModbusMeteoSource::Meteo:
+            return find_export_source(config, channel) != config.items.end();
+        case ModbusMeteoSource::Cpu:
+            return channel.meteoId.empty() && channel.metric == ModbusMeteoMetric::Temperature;
+        case ModbusMeteoSource::Controller:
+            return valid_modbus_controller_binding(channel);
+    }
+    return false;
 }
 
 }  // namespace
@@ -102,6 +181,80 @@ bool has_modbus_settings(const Configuration& config)
            || std::any_of(config.items.begin(), config.items.end(), [](const Item& item) {
                   return item.sensorType == SensorProtocol::ModbusRtu;
               });
+}
+
+/**
+ * @brief Detect a server configuration that requires the RS-485 storage extension.
+ * @param config Complete Meteo configuration.
+ * @return True when the server role, address or mapping differs from the defaults.
+ */
+bool has_modbus_server_settings(const Configuration& config)
+{
+    return !(config.rs485Server == ModbusMeteoServerConfig{});
+}
+
+/**
+ * @brief Detect a Modbus binding that uses an explicit sensor model.
+ * @param config Complete Meteo configuration.
+ * @return True when an RS-485 sensor uses a model other than the generic one.
+ */
+bool has_modbus_sensor_models(const Configuration& config)
+{
+    return std::any_of(config.items.begin(), config.items.end(), [](const Item& item) {
+        return item.sensorType == SensorProtocol::ModbusRtu
+               && item.modbus.sensorModel != ModbusMeteoSensorModel::Generic;
+    });
+}
+
+/**
+ * @brief Translate a stored coil target kind into its local controller family.
+ * @param kind Validated or untrusted persisted coil kind.
+ * @return One of the five button-controlled families, or no value for an invalid kind.
+ */
+std::optional<ControllerKind> modbus_control_kind(ModbusMeteoControlKind kind)
+{
+    switch (kind) {
+        case ModbusMeteoControlKind::Lights:
+            return ControllerKind::Lights;
+        case ModbusMeteoControlKind::Sockets:
+            return ControllerKind::Sockets;
+        case ModbusMeteoControlKind::Thermostats:
+            return ControllerKind::Thermostats;
+        case ModbusMeteoControlKind::Tanks:
+            return ControllerKind::Tanks;
+        case ModbusMeteoControlKind::Irrigation:
+            return ControllerKind::Irrigation;
+    }
+    return std::nullopt;
+}
+
+/**
+ * @brief Check the saved server address, channel numbers and source references.
+ * @param config Meteo settings with all local sensor rows.
+ * @return True for unique channels with supported sources and metrics.
+ */
+bool valid_meteo_server(const Configuration& config)
+{
+    const auto& server = config.rs485Server;
+    if (server.address < 1 || server.address > 247
+        || server.channels.size() > kModbusMeteoServerChannels
+        || server.controls.size() > kModbusMeteoServerChannels)
+        return false;
+    std::array<bool, kModbusMeteoServerChannels> mapped{};
+    for (const auto& channel : server.channels) {
+        if (channel.channel < 1 || channel.channel > mapped.size() || mapped[channel.channel - 1]
+            || !valid_export_source(config, channel))
+            return false;
+        mapped[channel.channel - 1] = true;
+    }
+    mapped.fill(false);
+    for (const auto& channel : server.controls) {
+        if (channel.channel < 1 || channel.channel > mapped.size() || mapped[channel.channel - 1]
+            || !modbus_control_kind(channel.kind) || !valid_id(channel.itemId))
+            return false;
+        mapped[channel.channel - 1] = true;
+    }
+    return true;
 }
 
 /**
@@ -157,6 +310,217 @@ bool add_meteo_bus(cJSON* root, const ModbusMeteoBusConfig& config)
            && cJSON_AddNumberToObject(json, "stopBits", config.stopBits);
 }
 
+/**
+ * @brief Decode the strict RS-485 server configuration object.
+ * @param json Borrowed JSON settings.
+ * @param server Destination replaced only after successful decoding.
+ * @return True for a valid address and well-formed mappings.
+ * @note Cross-references and duplicate channel numbers are checked against the complete settings.
+ */
+bool parse_meteo_server(const cJSON* json, ModbusMeteoServerConfig& server)
+{
+    if (!settings_json_fields(json, {"enabled", "address", "channels"}, {"controls"}))
+        return false;
+    const auto* enabled = cJSON_GetObjectItemCaseSensitive(json, "enabled");
+    const auto* channels = cJSON_GetObjectItemCaseSensitive(json, "channels");
+    const auto address = meteo_integer(cJSON_GetObjectItemCaseSensitive(json, "address"), 1, 247);
+    if (!cJSON_IsBool(enabled) || address < 0 || !cJSON_IsArray(channels)
+        || cJSON_GetArraySize(channels) > static_cast<int>(kModbusMeteoServerChannels))
+        return false;
+    ModbusMeteoServerConfig candidate;
+    candidate.enabled = cJSON_IsTrue(enabled);
+    candidate.address = address;
+    const cJSON* row;
+    cJSON_ArrayForEach(row, channels)
+    {
+        ModbusMeteoServerChannel channel{};
+        std::string metric;
+        const auto number = meteo_integer(
+            cJSON_GetObjectItemCaseSensitive(row, "channel"), 1, kModbusMeteoServerChannels);
+        if (number < 0 || !text_field(row, "metric", metric, kModbusControllerMetricBytes))
+            return false;
+        channel.channel = number;
+        if (cJSON_GetObjectItemCaseSensitive(row, "source")) {
+            std::string source;
+            if (!text_field(row, "source", source, kModbusControllerIdBytes))
+                return false;
+            if (source == "cpu") {
+                if (!settings_json_fields(row, {"channel", "source", "metric"})
+                    || metric != "temperature")
+                    return false;
+                channel.source = ModbusMeteoSource::Cpu;
+            } else {
+                if (!settings_json_fields(row, {"channel", "source", "itemId", "metric"})
+                    || !text_field(row, "itemId", channel.itemId, kModbusControllerItemIdBytes))
+                    return false;
+                channel.source = ModbusMeteoSource::Controller;
+                channel.controller = std::move(source);
+                channel.statusMetric = std::move(metric);
+                if (!valid_modbus_controller_binding(channel))
+                    return false;
+            }
+        } else {
+            if (!settings_json_fields(row, {"channel", "meteoId", "metric"})
+                || !text_field(row, "meteoId", channel.meteoId, kSocketMaxIdBytes)
+                || !valid_id(channel.meteoId) || (metric != "temperature" && metric != "humidity"))
+                return false;
+            channel.metric = metric == "temperature" ? ModbusMeteoMetric::Temperature
+                                                     : ModbusMeteoMetric::Humidity;
+        }
+        candidate.channels.push_back(std::move(channel));
+    }
+    if (const auto* controls = cJSON_GetObjectItemCaseSensitive(json, "controls")) {
+        if (!cJSON_IsArray(controls)
+            || cJSON_GetArraySize(controls) > static_cast<int>(kModbusMeteoServerChannels))
+            return false;
+        constexpr std::array kinds{ModbusMeteoControlKind::Lights,
+                                   ModbusMeteoControlKind::Sockets,
+                                   ModbusMeteoControlKind::Thermostats,
+                                   ModbusMeteoControlKind::Tanks,
+                                   ModbusMeteoControlKind::Irrigation};
+        cJSON_ArrayForEach(row, controls)
+        {
+            std::string kind;
+            ModbusMeteoControlChannel mapping;
+            const auto number = meteo_integer(
+                cJSON_GetObjectItemCaseSensitive(row, "channel"), 1, kModbusMeteoServerChannels);
+            if (number < 0 || !settings_json_fields(row, {"channel", "controller", "itemId"})
+                || !text_field(row, "controller", kind, kModbusControllerIdBytes)
+                || !text_field(row, "itemId", mapping.itemId, kSocketMaxIdBytes)
+                || !valid_id(mapping.itemId))
+                return false;
+            const auto selected = std::find_if(kinds.begin(), kinds.end(), [&](const auto option) {
+                return kind == controller_id(*modbus_control_kind(option));
+            });
+            if (selected == kinds.end())
+                return false;
+            mapping.channel = static_cast<std::uint8_t>(number);
+            mapping.kind = *selected;
+            candidate.controls.push_back(std::move(mapping));
+        }
+    }
+    server = std::move(candidate);
+    return true;
+}
+
+/**
+ * @brief Add the saved RS-485 server settings to a Meteo object.
+ * @param root Destination JSON object.
+ * @param server Saved server settings.
+ * @return True if the settings and all channel mappings were serialized.
+ */
+bool add_meteo_server(cJSON* root, const ModbusMeteoServerConfig& server)
+{
+    auto* json = cJSON_AddObjectToObject(root, "rs485Server");
+    if (!json || !cJSON_AddBoolToObject(json, "enabled", server.enabled)
+        || !cJSON_AddNumberToObject(json, "address", server.address))
+        return false;
+    auto* channels = cJSON_AddArrayToObject(json, "channels");
+    if (!channels)
+        return false;
+    for (const auto& channel : server.channels) {
+        Json row(cJSON_CreateObject(), cJSON_Delete);
+        if (!row || !cJSON_AddNumberToObject(row.get(), "channel", channel.channel))
+            return false;
+        if (channel.source == ModbusMeteoSource::Controller) {
+            if (!cJSON_AddStringToObject(row.get(), "source", channel.controller.c_str())
+                || !cJSON_AddStringToObject(row.get(), "itemId", channel.itemId.c_str())
+                || !cJSON_AddStringToObject(row.get(), "metric", channel.statusMetric.c_str()))
+                return false;
+        } else {
+            const char* metric =
+                channel.metric == ModbusMeteoMetric::Temperature ? "temperature" : "humidity";
+            if (!(channel.source == ModbusMeteoSource::Cpu
+                      ? cJSON_AddStringToObject(row.get(), "source", "cpu")
+                      : cJSON_AddStringToObject(row.get(), "meteoId", channel.meteoId.c_str()))
+                || !cJSON_AddStringToObject(row.get(), "metric", metric))
+                return false;
+        }
+        if (!cJSON_AddItemToArray(channels, row.get()))
+            return false;
+        row.release();
+    }
+    if (!server.controls.empty()) {
+        auto* controls = cJSON_AddArrayToObject(json, "controls");
+        if (!controls)
+            return false;
+        for (const auto& channel : server.controls) {
+            const auto kind = modbus_control_kind(channel.kind);
+            Json row(cJSON_CreateObject(), cJSON_Delete);
+            if (!row || !kind || !cJSON_AddNumberToObject(row.get(), "channel", channel.channel)
+                || !cJSON_AddStringToObject(row.get(), "controller", controller_id(*kind))
+                || !cJSON_AddStringToObject(row.get(), "itemId", channel.itemId.c_str())
+                || !cJSON_AddItemToArray(controls, row.get()))
+                return false;
+            row.release();
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief Append one selectable object to the private register-source catalogue.
+ * @param list Controller-specific destination array.
+ * @param id Stable item or qualified sensor identifier.
+ * @param name Display name.
+ * @param levelCount Number of installed tank sensors, when relevant.
+ * @return True when the object and all requested fields could be added.
+ */
+static bool add_modbus_catalog_item(cJSON* list,
+                                    const std::string& id,
+                                    const std::string& name,
+                                    std::optional<std::size_t> levelCount = {})
+{
+    Json row(cJSON_CreateObject(), cJSON_Delete);
+    if (!row || !cJSON_AddStringToObject(row.get(), "id", id.c_str())
+        || !cJSON_AddStringToObject(row.get(), "name", name.c_str())
+        || (levelCount && !cJSON_AddNumberToObject(row.get(), "levelCount", *levelCount))
+        || !cJSON_AddItemToArray(list, row.get()))
+        return false;
+    row.release();
+    return true;
+}
+
+/**
+ * @brief Append the objects available to the authenticated RS-485 register editor.
+ * @param root Destination Meteo status object.
+ * @return True on success or on a board without a supported RS-485 port.
+ * @pre The caller holds controller_mutex.
+ */
+bool add_modbus_controller_catalog_locked(cJSON* root)
+{
+    const auto& board = board_profile_active();
+    if (!board.rs485 || !board.rs485->driverImplemented)
+        return true;
+    auto* objects = cJSON_AddObjectToObject(root, "rs485Objects");
+    if (!objects)
+        return false;
+    for (std::size_t module = 0; module < configurations.size(); ++module) {
+        const auto kind = static_cast<ControllerKind>(module);
+        if (kind == ControllerKind::Meteo)
+            continue;
+        auto* list = cJSON_AddArrayToObject(objects, controller_id(kind));
+        if (!list)
+            return false;
+        const auto& config = configurations[module];
+        if (config.boardId != board.id)
+            continue;
+        for (const auto& item : config.items) {
+            std::optional<std::size_t> levelCount;
+            if (kind == ControllerKind::Tanks)
+                levelCount = item.levelInputs.size();
+            if (!add_modbus_catalog_item(list, item.id, item.name, levelCount))
+                return false;
+            if (kind == ControllerKind::Leaks)
+                for (const auto& sensor : item.leakSensors)
+                    if (!add_modbus_catalog_item(
+                            list, item.id + "/" + sensor.id, item.name + " · " + sensor.name))
+                        return false;
+        }
+    }
+    return true;
+}
+
 /** @brief Append a Meteo item's transport and physical binding.
  * @param root Destination row. @param item Saved Meteo item.
  * @return True when all fields could be allocated.
@@ -175,6 +539,7 @@ bool add_meteo_binding(cJSON* root, const Item& item)
     if (item.sensorType != SensorProtocol::ModbusRtu)
         return true;
     const auto& binding = item.modbus;
+    const auto* model = modbus_sensor_model_id(binding.sensorModel);
     auto* json = cJSON_AddObjectToObject(root, "modbus");
     return json && cJSON_AddNumberToObject(json, "address", binding.slaveAddress)
            && cJSON_AddNumberToObject(json, "channel", binding.channel)
@@ -184,14 +549,15 @@ bool add_meteo_binding(cJSON* root, const Item& item)
            && (binding.humidityRegister < 0
                    ? cJSON_AddNullToObject(json, "humidityRegister")
                    : cJSON_AddNumberToObject(json, "humidityRegister", binding.humidityRegister))
-           && cJSON_AddNumberToObject(json, "humidityScale", binding.humidityScale);
+           && cJSON_AddNumberToObject(json, "humidityScale", binding.humidityScale)
+           && (!model || cJSON_AddStringToObject(json, "sensorModel", model));
 }
 
 /**
  * @brief Publish one acquisition configuration per distinct saved sensor port.
  * @pre The caller holds controller_mutex and has initialized the sensor service.
- * @note Disabled or wrong-profile Meteo settings disable acquisition; OneWire rows sharing a port
- * produce a single bus configuration. This function does not persist or poll measurements.
+ * @note Disabled Meteo pauses local acquisition and client polling. The enabled server continues
+ * serving the other sources. OneWire rows sharing a port use one bus configuration.
  */
 void apply_meteo_config()
 {
@@ -212,9 +578,13 @@ void apply_meteo_config()
                              item.sensorType == SensorProtocol::Dht22 ? MeteoSensorType::Dht22
                                                                       : MeteoSensorType::OneWire});
     }
-    const bool active = config.enabled && config.boardId == board_profile_active().id;
+    const bool same_board = config.boardId == board_profile_active().id;
+    const bool active = config.enabled && same_board;
     meteo_sensors_configure(active, ports);
-    modbus_meteo_configure(active, config.rs485, modbus);
+    if (same_board)
+        modbus_meteo_configure(active, config.rs485, modbus, config.rs485Server);
+    else
+        modbus_meteo_configure(false, {}, {});
 }
 
 /**
@@ -346,7 +716,14 @@ cJSON* meteo_status_locked()
     auto* analog = ports ? cJSON_AddArrayToObject(ports, "analogInputs") : nullptr;
     const bool rs485 = board.rs485 && board.rs485->driverImplemented;
     if (!items || !sensors || !analog || !cJSON_AddBoolToObject(ports, "rs485", rs485)
-        || (rs485 && !add_meteo_bus(root.get(), config.rs485)))
+        || (rs485
+            && (!cJSON_AddBoolToObject(ports, "rs485CpuTemperature", true)
+                || !cJSON_AddBoolToObject(ports, "rs485ControllerSources", true)
+                || !cJSON_AddBoolToObject(ports, "rs485FcplcnPreset", true)
+                || !cJSON_AddBoolToObject(ports, "rs485Diagnostics", true)
+                || !cJSON_AddBoolToObject(ports, "rs485Control", true)
+                || !add_meteo_bus(root.get(), config.rs485)
+                || !add_meteo_server(root.get(), config.rs485Server))))
         return nullptr;
     for (const auto& item : config.items) {
         std::vector<MeteoDeviceReading> devices;
@@ -364,10 +741,14 @@ cJSON* meteo_status_locked()
             error.clear();
         else if (!available && error.empty())
             error = "Нет свежего измерения";
+        const auto* model = item.sensorType == SensorProtocol::ModbusRtu
+                                ? modbus_sensor_model_id(item.modbus.sensorModel)
+                                : nullptr;
         Json json(cJSON_CreateObject(), cJSON_Delete);
         if (!json || !cJSON_AddStringToObject(json.get(), "id", item.id.c_str())
             || !cJSON_AddStringToObject(json.get(), "name", item.name.c_str())
             || !add_meteo_binding(json.get(), item)
+            || (model && !cJSON_AddStringToObject(json.get(), "sensorModel", model))
             || !cJSON_AddBoolToObject(json.get(), "available", available)
             || !cJSON_AddStringToObject(json.get(), "error", error.c_str())
             || !add_age(json.get(), last, now)
@@ -424,7 +805,8 @@ cJSON* meteo_status_locked()
 bool parse_meteo_item(const cJSON* json, Item& item)
 {
     std::string type;
-    if (!settings_json_fields(json, {"id", "name", "portId", "sensorType", "address"}, {"modbus", "ntc"})
+    if (!settings_json_fields(
+            json, {"id", "name", "portId", "sensorType", "address"}, {"modbus", "ntc"})
         || !text_field(json, "id", item.id, kSocketMaxIdBytes)
         || !text_field(json, "name", item.name, kSocketMaxNameBytes)
         || !text_field(json, "portId", item.portId, 32) || !text_field(json, "sensorType", type, 16)
@@ -442,10 +824,11 @@ bool parse_meteo_item(const cJSON* json, Item& item)
             return true;
         if (!settings_json_fields(ntc, {"beta", "referenceMv"}))
             return false;
-        const auto beta = meteo_integer(cJSON_GetObjectItemCaseSensitive(ntc, "beta"),
-                                        kNtc10kMinBeta, kNtc10kMaxBeta);
+        const auto beta = meteo_integer(
+            cJSON_GetObjectItemCaseSensitive(ntc, "beta"), kNtc10kMinBeta, kNtc10kMaxBeta);
         const auto reference = meteo_integer(cJSON_GetObjectItemCaseSensitive(ntc, "referenceMv"),
-                                             kNtc10kMinReferenceMv, kNtc10kMaxReferenceMv);
+                                             kNtc10kMinReferenceMv,
+                                             kNtc10kMaxReferenceMv);
         if (!ntc10k_calibration_valid(beta, reference))
             return false;
         item.ntcBeta = static_cast<std::uint16_t>(beta);
@@ -480,7 +863,8 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     const auto* revision = cJSON_GetObjectItemCaseSensitive(request, "baseRevision");
     const auto* enabled = cJSON_GetObjectItemCaseSensitive(request, "enabled");
     const auto* items = cJSON_GetObjectItemCaseSensitive(request, "items");
-    if (!settings_json_fields(request, {"baseRevision", "enabled", "items"}, {"rs485"})
+    if (!settings_json_fields(
+            request, {"baseRevision", "enabled", "items"}, {"rs485", "rs485Server"})
         || !cJSON_IsNumber(revision) || !std::isfinite(revision->valuedouble)
         || revision->valuedouble < 1 || revision->valuedouble > UINT32_MAX
         || std::floor(revision->valuedouble) != revision->valuedouble || !cJSON_IsBool(enabled)
@@ -499,9 +883,17 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     replacement.revision = config.revision;
     replacement.enabled = cJSON_IsTrue(enabled);
     replacement.rs485 = config.rs485;
+    replacement.rs485Server = config.rs485Server;
+    const auto& port = board_profile_active().rs485;
+    const bool supports_rs485 = port && port->driverImplemented;
     const auto* bus = cJSON_GetObjectItemCaseSensitive(request, "rs485");
-    if (bus && (!board_profile_active().rs485 || !parse_meteo_bus(bus, replacement.rs485))) {
+    if (bus && (!supports_rs485 || !parse_meteo_bus(bus, replacement.rs485))) {
         error = "Проверьте параметры RS-485 и наличие порта на плате";
+        return SocketResult::InvalidInput;
+    }
+    const auto* server = cJSON_GetObjectItemCaseSensitive(request, "rs485Server");
+    if (server && (!supports_rs485 || !parse_meteo_server(server, replacement.rs485Server))) {
+        error = "Проверьте адрес и каналы сервера RS-485";
         return SocketResult::InvalidInput;
     }
     const cJSON* json;
@@ -513,6 +905,19 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
             return SocketResult::InvalidInput;
         }
         replacement.items.push_back(std::move(item));
+    }
+    if (!server) {
+        auto& channels = replacement.rs485Server.channels;
+        channels.erase(std::remove_if(channels.begin(),
+                                      channels.end(),
+                                      [&](const auto& channel) {
+                                          return !valid_export_source(replacement, channel);
+                                      }),
+                       channels.end());
+    }
+    if (!valid_meteo_server(replacement)) {
+        error = "Каналы RS-485 должны быть уникальными. Проверьте источники и показания";
+        return SocketResult::InvalidInput;
     }
     if (!valid_configuration(replacement, true, ControllerKind::Meteo)) {
         error = "Проверьте имя, тип датчика и выбранный порт";
@@ -540,7 +945,8 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     }
     std::vector<Runtime> next_runtime(replacement.items.size());
     const auto changed_at = esp_timer_get_time() / 1000;
-    const bool bus_changed = !modbus_meteo_same_bus(config.rs485, replacement.rs485);
+    const bool bus_changed = !modbus_meteo_same_bus(config.rs485, replacement.rs485)
+                             || config.rs485Server.enabled != replacement.rs485Server.enabled;
     for (std::size_t i = 0; i < replacement.items.size(); ++i) {
         const auto& item = replacement.items[i];
         bool unchanged = false;
@@ -565,5 +971,82 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
 }
 
 }  // namespace fcplcn::controllers::detail
+
+/**
+ * @brief Encode a consecutive range of server registers from local Meteo and CPU samples.
+ * @param server Worker snapshot of the server configuration for this request.
+ * @param first Zero-based register offset.
+ * @param values Destination array of count words.
+ * @param count Number of registers to populate.
+ * @note Missing or stale measurements produce the unavailable marker. The worker calls this
+ * without holding its cache mutex, allowing a single controller lock for the whole range.
+ */
+void modbus_meteo_server_read_channels(const ModbusMeteoServerConfig& server,
+                                       std::uint16_t first,
+                                       std::uint16_t* values,
+                                       std::size_t count)
+{
+    using namespace fcplcn::controllers::detail;
+
+    std::fill_n(values, count, kModbusMeteoUnavailable);
+    std::lock_guard lock(controller_mutex);
+    const auto module = index(ControllerKind::Meteo);
+    const auto& config = configurations[module];
+    if (!initialized || !config.rs485Server.enabled || !(config.rs485Server == server)
+        || config.boardId != board_profile_active().id || !service_error.empty())
+        return;
+
+    const auto encode = [](double value) -> std::uint16_t {
+        if (!std::isfinite(value))
+            return kModbusMeteoUnavailable;
+        const auto word = std::round(value * 10);
+        return word > INT16_MIN && word <= INT16_MAX
+                   ? static_cast<std::uint16_t>(static_cast<std::int16_t>(word))
+                   : kModbusMeteoUnavailable;
+    };
+
+    struct ServerReading {
+        bool sampled = false;
+        std::uint16_t temperature = kModbusMeteoUnavailable;
+        std::uint16_t humidity = kModbusMeteoUnavailable;
+    };
+
+    std::optional<std::uint16_t> cpu_word;
+    std::array<ServerReading, kMeteoMaxItems> samples{};
+    for (const auto& channel : config.rs485Server.channels) {
+        const auto position = static_cast<std::size_t>(channel.channel - 1);
+        if (position < first || position - first >= count)
+            continue;
+        if (channel.source == ModbusMeteoSource::Cpu) {
+            if (!cpu_word) {
+                const auto celsius = chip_temperature_read();
+                cpu_word = celsius ? encode(*celsius) : kModbusMeteoUnavailable;
+            }
+            values[position - first] = *cpu_word;
+            continue;
+        }
+        if (!config.enabled || channel.source != ModbusMeteoSource::Meteo)
+            continue;
+        const auto item = find_export_source(config, channel);
+        if (item == config.items.end())
+            continue;
+        const auto source = static_cast<std::size_t>(item - config.items.begin());
+        auto& sample = samples[source];
+        if (!sample.sampled) {
+            sample.sampled = true;
+            const auto reading = read_meteo_item(*item);
+            const auto now = esp_timer_get_time() / 1000;
+            if (reading.available && fresh_measurement(reading.lastSuccessMs, now)
+                && reading.lastSuccessMs > runtimes[module][source].bindingChangedAtMs) {
+                sample.temperature = encode(reading.temperatureC);
+                if (reading.humidityPct)
+                    sample.humidity = encode(*reading.humidityPct);
+            }
+        }
+        values[position - first] =
+            channel.metric == ModbusMeteoMetric::Humidity ? sample.humidity : sample.temperature;
+    }
+    read_modbus_controller_channels_locked(server, first, values, count);
+}
 
 /** @endcond */

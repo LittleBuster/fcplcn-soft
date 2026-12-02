@@ -933,6 +933,156 @@ void b8_recovery()
     confirmed("rly-0/8", false);
 }
 
+void b8_input_recovery()
+{
+    constexpr std::uint8_t address = 0x22;
+    hardware_io_init();
+    CHECK(hardware_io_set_relay_recovery("rly-0/1", HardwareRelayRecovery::Controller) == ESP_OK);
+    CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_OK);
+    CHECK(hardware_io_set_relay("rly-0/2", true) == ESP_OK);
+    const auto initialGeneration = generation();
+    const auto beforeCorruption = io_test::transfers().size();
+
+    // A corrupted input latch can drive LOW without changing any relay pin.
+    io_test::corrupt_pair(0, address, 0, 0xfcfe);
+    step(20);
+    const auto repair = io_test::transfers();
+    CHECK(repair.size() == beforeCorruption + 7);
+    CHECK(repair[beforeCorruption].operation == "raw-read");
+    CHECK(repair[beforeCorruption + 1].operation == "raw-write");
+    CHECK((repair[beforeCorruption + 1].data == std::vector<std::uint8_t>{0xff, 0xfc}));
+    CHECK(repair[beforeCorruption + 2].operation == "raw-read");
+    CHECK(repair[beforeCorruption + 3].operation == "raw-write");
+    CHECK((repair[beforeCorruption + 3].data == std::vector<std::uint8_t>{0xff, 0xff}));
+    CHECK(repair[beforeCorruption + 4].operation == "raw-read");
+    CHECK(repair[beforeCorruption + 5].operation == "raw-write");
+    CHECK((repair[beforeCorruption + 5].data == std::vector<std::uint8_t>{0xff, 0xfd}));
+    CHECK(repair[beforeCorruption + 6].operation == "raw-read");
+    HardwareIoChannelState input;
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK);
+    CHECK(input.valid && input.fresh && input.level && input.generation != initialGeneration);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/2", true);
+    const auto recoveredGeneration = input.generation;
+
+    // A physically held LOW remains a valid observation, including when a
+    // corrupt latch on that same pin also needs to be released.
+    io_test::input_levels(0, address, 0xfffe);
+    io_test::corrupt_pair(0, address, 0, 0xfdfe);
+    const auto beforeHeld = io_test::transfers().size();
+    step(20);
+    const auto held = io_test::transfers();
+    CHECK(held.size() == beforeHeld + 3);
+    CHECK(held[beforeHeld].operation == "raw-read");
+    CHECK(held[beforeHeld + 1].operation == "raw-write");
+    CHECK((held[beforeHeld + 1].data == std::vector<std::uint8_t>{0xff, 0xfd}));
+    CHECK(held[beforeHeld + 2].operation == "raw-read");
+    CHECK(io_test::register_pair(0, address, 0) == 0xfdff);
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK);
+    CHECK(input.valid && input.fresh && !input.level && input.generation == recoveredGeneration);
+    confirmed("rly-0/2", true);
+
+    // A relay command verifies the old output, writes once, then samples the
+    // newly released inputs. A held input must not cause another latch write.
+    const auto beforeCommand = io_test::transfers().size();
+    CHECK(hardware_io_set_relay("rly-0/3", true) == ESP_OK);
+    const auto command = io_test::transfers();
+    CHECK(command.size() == beforeCommand + 3);
+    CHECK(command[beforeCommand].operation == "raw-read");
+    CHECK(command[beforeCommand + 1].operation == "raw-write");
+    CHECK((command[beforeCommand + 1].data == std::vector<std::uint8_t>{0xff, 0xf9}));
+    CHECK(command[beforeCommand + 2].operation == "raw-read");
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK);
+    CHECK(input.valid && input.fresh && !input.level && input.generation == recoveredGeneration);
+
+    io_test::input_levels(0, address, 0xffff);
+    const auto beforeReleased = transfer_count(address);
+    step(20);
+    CHECK(transfer_count(address) == beforeReleased + 1);
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK);
+    CHECK(input.valid && input.fresh && input.level && input.generation == recoveredGeneration);
+    confirmed("rly-0/2", true);
+    confirmed("rly-0/3", true);
+}
+
+void b8_input_recovery_faults()
+{
+    constexpr std::uint8_t address = 0x22;
+    hardware_io_init();
+    CHECK(hardware_io_set_relay_recovery("rly-0/1", HardwareRelayRecovery::Controller) == ESP_OK);
+    CHECK(hardware_io_set_relay("rly-0/2", true) == ESP_OK);
+    for (const bool failWrite : {true, false}) {
+        CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_OK);
+        const auto before = generation();
+        io_test::corrupt_pair(0, address, 0, 0xfcfe);
+        if (failWrite)
+            io_test::fail_next_write(0, address);
+        else
+            io_test::fail_read_after(0, address, 1);
+        const auto start = transfer_count(address);
+        step(20);
+        const auto retryAt = transfer_count(address);
+        CHECK(retryAt == start + (failWrite ? 2 : 3));
+        invalid("rly-0/1");
+        invalid("rly-0/2");
+        input_unknown("in-0/1");
+
+        step(999);
+        CHECK(transfer_count(address) == retryAt);
+        step(1);
+        CHECK(generation() != before);
+        CHECK(io_test::register_pair(0, address, 0) == 0xfdff);
+        confirmed("rly-0/1", false);
+        confirmed("rly-0/2", true);
+    }
+
+    // A gap in observations alone is enough to revoke an autonomous ON.
+    CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_OK);
+    CHECK(io_test::register_pair(0, address, 0) == 0xfcff);
+    const auto beforeGap = generation();
+    io_test::advance(301);
+    invalid("rly-0/1");
+    input_unknown("in-0/1");
+    hardware_io_test_step();
+    CHECK(generation() != beforeGap);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/2", true);
+}
+
+void b8_initial_bus_recovery()
+{
+    constexpr std::uint8_t address = 0x22;
+    io_test::corrupt_pair(0, address, 0, 0xf9fc);
+    io_test::set_bus_reset_failures(0, 2);
+    hardware_io_init();
+    CHECK(io_test::bus_reset_attempts(0) == 1);
+    invalid("rly-0/1");
+    input_unknown("in-0/1");
+    CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_ERR_INVALID_STATE);
+    CHECK(transfer_count(address) == 0);
+
+    step(999);
+    CHECK(io_test::bus_reset_attempts(0) == 1);
+    step(1);
+    CHECK(io_test::bus_reset_attempts(0) == 2);
+    invalid("rly-0/1");
+    CHECK(transfer_count(address) == 0);
+    step(999);
+    CHECK(io_test::bus_reset_attempts(0) == 2);
+    step(1);
+    CHECK(io_test::bus_reset_attempts(0) == 3);
+    CHECK(io_test::bus_creations() == 1);
+    CHECK(io_test::register_pair(0, address, 0) == 0xffff);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/2", false);
+    confirmed("rly-0/3", false);
+    HardwareIoChannelState input;
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid && input.level);
+
+    step(20);
+    CHECK(io_test::bus_reset_attempts(0) == 3);
+}
+
 void b8_analog_inputs()
 {
     constexpr std::array<std::uint16_t, 4> counts{0, 10000, 8000, 20000};
@@ -1274,6 +1424,12 @@ int main(int argc, char** argv)
         b8_relay_inputs();
     else if (name == "b8_recovery")
         b8_recovery();
+    else if (name == "b8_input_recovery")
+        b8_input_recovery();
+    else if (name == "b8_input_recovery_faults")
+        b8_input_recovery_faults();
+    else if (name == "b8_initial_bus_recovery")
+        b8_initial_bus_recovery();
     else if (name == "b8_analog_inputs")
         b8_analog_inputs();
     else if (name == "ntc10k_conversion")

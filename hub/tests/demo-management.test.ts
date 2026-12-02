@@ -648,6 +648,57 @@ test('demo physical buttons toggle a named local or remote light through the con
   );
 });
 
+test('a demo button sends a direct RS-485 command to its peer instead of routing through the hub', async (t) => {
+  const { engine } = await fixture(t);
+  const garage = 'fcplcn-demo-garage';
+  assert.ok(engine.service && engine.demoButtonPress);
+  const meteo = record(await engine.service(garage, 'GET', '/controllers/meteo'));
+  const server = await engine.service(garage, 'POST', '/controllers/meteo', {
+    baseRevision: meteo.revision,
+    enabled: meteo.enabled,
+    items: items(meteo).map(({ id, name, portId, sensorType, address, modbus, ntc }) => ({
+      id,
+      name,
+      portId,
+      sensorType,
+      address,
+      ...(modbus ? { modbus } : {}),
+      ...(ntc ? { ntc } : {}),
+    })),
+    rs485Server: {
+      enabled: true,
+      address: 7,
+      channels: [],
+      controls: [{ channel: 1, controller: 'lights', itemId: 'light-garage' }],
+    },
+  });
+  assert.equal(server.status, 200, JSON.stringify(server.data));
+  const buttons = '/controllers/buttons';
+  const revision = record(await service(engine, buttons)).revision;
+  const binding = await service(engine, buttons, {
+    baseRevision: revision,
+    enabled: true,
+    items: [
+      {
+        id: 'rs485-button',
+        name: 'Свет гаража',
+        inputId: 'in-0/16',
+        rs485: { address: 7, channel: 1, action: 'off' },
+      },
+    ],
+  });
+  assert.equal(binding.status, 200, JSON.stringify(binding.data));
+  const garageLight = () => {
+    const data = engine.snapshot().devices.find(({ id }) => id === garage)?.controllers
+      .lights?.data;
+    return data && items(data).find(({ id }) => id === 'light-garage')?.actual;
+  };
+  assert.equal(garageLight(), true);
+  assert.equal((await engine.demoButtonPress(living, 'in-0/16')).status, 200);
+  await until(() => garageLight() === false);
+  assert.ok(!engine.snapshot().commands.some(({ deviceId }) => deviceId === garage));
+});
+
 test('demo leak protection publishes confirmed valve state through private management', async (t) => {
   const { engine } = await fixture(t);
   const deviceId = 'fcplcn-demo-utility';

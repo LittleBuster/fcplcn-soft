@@ -8,7 +8,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>__PRODUCT_NAME__ — __PRODUCT_FULL_NAME__</title>
+    <title>FCPLCn — Future City PLC Next</title>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
@@ -203,6 +203,16 @@
           <path d="M57 87v17c0 16 42 16 42-2V87M48 29h18m-18 11h18m26-9h19m-19 14h12m-12 14h19" />
           <circle class="visual-fill" cx="57" cy="66" r="5" />
         </symbol>
+        <symbol id="visual-rs485" viewBox="0 0 128 128">
+          <path d="M12 16v96m0-80h22m-22 32h22m-22 32h22m76-64h6m-6 32h6m-6 32h6" />
+          <rect class="visual-soft" x="34" y="20" width="76" height="24" rx="6" />
+          <rect class="visual-soft" x="34" y="52" width="76" height="24" rx="6" />
+          <rect class="visual-soft" x="34" y="84" width="76" height="24" rx="6" />
+          <path d="M63 32h31M63 64h31M63 96h31" />
+          <circle class="visual-fill" cx="48" cy="32" r="4" />
+          <circle class="visual-fill" cx="48" cy="64" r="4" />
+          <circle class="visual-fill" cx="48" cy="96" r="4" />
+        </symbol>
         <symbol id="visual-ntc10k" viewBox="0 0 128 128">
           <rect class="visual-soft" x="25" y="48" width="78" height="32" rx="3" />
           <path d="M9 64h16m78 0h16M16 102h21l54-76" />
@@ -278,8 +288,8 @@
       <header class="header">
         <div>
           <p class="eyebrow">Контроллер</p>
-          <h1>__PRODUCT_NAME__</h1>
-          <p class="subtitle">__PRODUCT_FULL_NAME__</p>
+          <h1 data-product-text="name">FCPLCn</h1>
+          <p class="subtitle" data-product-text="fullName">Future City PLC Next</p>
         </div>
         <div id="header-actions" class="header-actions" hidden>
           <span id="connection-badge" class="badge">Подключение…</span>
@@ -708,46 +718,190 @@
               <button class="text-button network-back" data-network-back type="button"
                 >← Назад к сети</button
               >
-              <div class="content-grid">
-                <form id="rs485-form" class="card config-form">
-                  <h2 id="network-rs485-title" tabindex="-1" data-card-icon="link"
-                    >RS-485 · Modbus RTU</h2
-                  >
-                  <p class="muted"
-                    >Скорость, чётность и стоп-биты должны совпадать у всех модулей на шине. В
-                    каждом символе 8 бит данных.</p
-                  >
-                  <fieldset id="rs485-fields" disabled>
-                    <label for="rs485-baud-rate">Скорость, бод</label>
-                    <input
-                      id="rs485-baud-rate"
-                      type="number"
-                      min="1200"
-                      max="115200"
-                      step="1"
-                      required
-                    />
-                    <label for="rs485-parity">Чётность</label>
-                    <select id="rs485-parity">
-                      <option value="even">Чётная</option>
-                      <option value="odd">Нечётная</option>
-                      <option value="none">Без контроля</option>
-                    </select>
-                    <label for="rs485-stop-bits">Стоп-биты</label>
-                    <select id="rs485-stop-bits">
-                      <option value="1">1</option>
-                      <option value="2">2</option>
-                    </select>
-                  </fieldset>
-                  <div class="form-actions">
-                    <span class="save-state" data-save-state="rs485"></span>
-                    <button id="rs485-save" class="button primary" type="submit" disabled
-                      >Сохранить RS-485</button
+              <form id="rs485-form" novalidate>
+                <div class="content-grid">
+                  <div class="card config-form">
+                    <h2 id="network-rs485-title" tabindex="-1" data-card-icon="link"
+                      >RS-485 · Modbus RTU</h2
+                    >
+                    <p class="muted"
+                      >Скорость, чётность и стоп-биты должны совпадать у всех модулей на шине. В
+                      каждом символе 8 бит данных.</p
+                    >
+                    <fieldset id="rs485-fields" disabled>
+                      <div class="rs485-mode" id="rs485-role" hidden>
+                        <label for="rs485-mode">Режим порта</label>
+                        <select id="rs485-mode">
+                          <option value="client">RS485-CLIENT · опрашивает модули</option>
+                          <option value="server">RS485-SERVER · отвечает на запросы</option>
+                        </select>
+                      </div>
+                      <label for="rs485-baud-rate">Скорость, бод</label>
+                      <input
+                        id="rs485-baud-rate"
+                        type="number"
+                        min="1200"
+                        max="115200"
+                        step="1"
+                        required
+                      />
+                      <label for="rs485-parity">Чётность</label>
+                      <select id="rs485-parity">
+                        <option value="even">Чётная</option>
+                        <option value="odd">Нечётная</option>
+                        <option value="none">Без контроля</option>
+                      </select>
+                      <label for="rs485-stop-bits">Стоп-биты</label>
+                      <select id="rs485-stop-bits">
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                      </select>
+                      <fieldset id="rs485-server" class="rs485-server" hidden disabled>
+                        <legend>Настройки RS485-SERVER</legend>
+                        <label for="rs485-address">Адрес ПЛК на шине</label>
+                        <input
+                          id="rs485-address"
+                          type="number"
+                          min="1"
+                          max="247"
+                          step="1"
+                          required
+                        />
+                        <p class="hint"
+                          >В режиме SERVER опрос внешних модулей на этом порту приостановлен.
+                          Назначения CLIENT сохраняются.</p
+                        >
+                        <p class="hint"
+                          >Функция 04. Канал 1 соответствует регистру 0. Температура, влажность и
+                          гистерезис передаются в десятых долях. Логические значения — 0 или 1.
+                          Недоступные данные — 0x8000.</p
+                        >
+                      </fieldset>
+                    </fieldset>
+                  </div>
+                </div>
+                <fieldset
+                  id="rs485-channels-section"
+                  class="rs485-channels-section"
+                  aria-labelledby="rs485-channels-title"
+                  hidden
+                  disabled
+                >
+                  <div class="socket-page-heading">
+                    <h3 id="rs485-channels-title" data-card-icon="link">Каналы RS-485</h3>
+                    <button id="rs485-add-channel" class="button secondary" type="button"
+                      ><span aria-hidden="true">+</span> Добавить канал</button
                     >
                   </div>
-                  <p id="rs485-notice" class="notice" role="status" hidden></p>
+                  <p id="rs485-no-sources" class="hint" hidden
+                    >Для каналов «Метео» сначала сохраните датчик в разделе «Контроллеры →
+                    Метео».</p
+                  >
+                  <div id="rs485-empty" class="card sockets-empty" hidden>
+                    <h3>Каналы ещё не добавлены</h3>
+                  </div>
+                  <div id="rs485-channels" class="socket-grid"></div>
+                </fieldset>
+                <fieldset
+                  id="rs485-controls-section"
+                  class="rs485-channels-section"
+                  aria-labelledby="rs485-controls-title"
+                  hidden
+                  disabled
+                >
+                  <div class="socket-page-heading">
+                    <h3 id="rs485-controls-title" data-card-icon="link">Управление по RS-485</h3>
+                    <button id="rs485-add-control" class="button secondary" type="button"
+                      ><span aria-hidden="true">+</span> Добавить канал управления</button
+                    >
+                  </div>
+                  <p class="hint"
+                    >Назначьте устройство для команд с другого ПЛК. Для термостатов, баков и полива
+                    канал переключает режим работы. Адрес ПЛК и номер канала укажите в настройках
+                    кнопки на ПЛК в режиме CLIENT.</p
+                  >
+                  <div id="rs485-controls-empty" class="card sockets-empty" hidden>
+                    <h3>Каналы управления ещё не назначены</h3>
+                  </div>
+                  <div id="rs485-controls" class="socket-grid"></div>
+                </fieldset>
+                <div class="socket-save-bar">
+                  <span class="save-state" data-save-state="rs485"></span>
+                  <button id="rs485-save" class="button primary" type="submit" disabled
+                    >Сохранить RS-485</button
+                  >
+                </div>
+                <p id="rs485-notice" class="notice" role="status" hidden></p>
+              </form>
+              <details id="rs485-diagnostics" class="card rs485-diagnostics" hidden open>
+                <summary>Диагностика RS-485</summary>
+                <p id="rs485-diagnostics-mode" class="muted"></p>
+                <p id="rs485-diagnostics-error" class="notice" role="status" hidden></p>
+                <form id="rs485-probe-form" class="rs485-probe-form" hidden>
+                  <p class="hint">Проверочное чтение использует сохранённые параметры шины.</p>
+                  <div class="rs485-probe-fields">
+                    <label for="rs485-probe-address">Адрес модуля</label>
+                    <input
+                      id="rs485-probe-address"
+                      type="number"
+                      min="1"
+                      max="247"
+                      value="1"
+                      required
+                    />
+                    <label for="rs485-probe-function">Функция чтения</label>
+                    <select id="rs485-probe-function">
+                      <option value="4">04 · Входные регистры</option>
+                      <option value="3">03 · Регистры хранения</option>
+                    </select>
+                    <label for="rs485-probe-register">Регистр (с нуля)</label>
+                    <input
+                      id="rs485-probe-register"
+                      type="number"
+                      min="0"
+                      max="65535"
+                      value="0"
+                      required
+                    />
+                  </div>
+                  <button id="rs485-probe-submit" type="submit" class="button secondary" disabled>
+                    Прочитать регистр
+                  </button>
+                  <p id="rs485-probe-result" class="notice" role="status" hidden></p>
                 </form>
-              </div>
+                <p id="rs485-diagnostics-empty" class="hint" hidden></p>
+                <div class="rs485-table-scroll" hidden>
+                  <table id="rs485-diagnostics-addresses" aria-label="Обмен по адресам Modbus">
+                    <thead>
+                      <tr>
+                        <th scope="col">Адрес</th>
+                        <th scope="col">Последний ответ</th>
+                        <th scope="col">Успешные ответы</th>
+                        <th scope="col">Таймауты</th>
+                        <th scope="col">Ошибки CRC</th>
+                        <th scope="col">Исключения</th>
+                        <th scope="col">Другие ошибки</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+                <div class="rs485-table-scroll" hidden>
+                  <table
+                    id="rs485-diagnostics-channels"
+                    aria-label="Значения входных регистров SERVER"
+                  >
+                    <thead>
+                      <tr>
+                        <th scope="col">Канал</th>
+                        <th scope="col">Регистр</th>
+                        <th scope="col">Сырое значение</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </details>
             </section>
           </section>
 
@@ -2287,7 +2441,9 @@
           </section>
         </section>
       </main>
-      <footer><span>__PRODUCT_NAME__</span><span id="footer-revision"></span></footer>
+      <footer
+        ><span data-product-text="name">FCPLCn</span><span id="footer-revision"></span
+      ></footer>
     </div>
     <div id="action-toast" class="notice action-toast" hidden>
       <span id="action-toast-text" role="status" aria-live="polite" aria-atomic="true"></span>

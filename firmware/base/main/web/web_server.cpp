@@ -14,6 +14,7 @@
 #include "config/config.h"
 #include "hardware/hardware_io.h"
 #include "network/network.h"
+#include "network/management_routes.h"
 #include "product_identity.h"
 #include "time/rtc_clock.h"
 #include "controllers/socket_controller.h"
@@ -48,6 +49,8 @@
 namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 constexpr std::size_t kMaxBody = 8192;
+// Serial settings can carry a full list of Meteo sensors and their export channels.
+constexpr std::size_t kMaxMeteoBody = 12 * 1024;
 constexpr std::int64_t kBodyReceiveBudgetUs = 10'000'000;
 httpd_handle_t server = nullptr;
 std::atomic<bool> reboot_pending{false};
@@ -510,7 +513,7 @@ ControllerKind request_controller(httpd_req_t* req)
  */
 esp_err_t controller_response(httpd_req_t* req, ControllerKind kind)
 {
-    Json response(controller_status_json(kind, false), cJSON_Delete);
+    Json response(controller_status_json(kind, kind == ControllerKind::Meteo), cJSON_Delete);
     if (!response || !cJSON_AddBoolToObject(response.get(), "ok", true))
         return error(
             req, "500 Internal Server Error", "Не удалось прочитать состояния контроллера");
@@ -554,11 +557,11 @@ esp_err_t configure_controller(httpd_req_t* req)
 {
     if (!require(req))
         return ESP_OK;
-    auto body = read_json(req);
+    const auto kind = request_controller(req);
+    auto body = read_json(req, kind == ControllerKind::Meteo ? kMaxMeteoBody : kMaxBody);
     if (!body)
         return ESP_OK;
     std::string message;
-    const auto kind = request_controller(req);
     const auto result = controller_update(kind, body.get(), message);
     if (result != SocketResult::Ok)
         return socket_error(req, result, message);
@@ -724,6 +727,33 @@ esp_err_t scan_meteo(httpd_req_t* req)
     if (result != ControllerResult::Ok)
         return socket_error(req, result, message);
     return send_json(req, response);
+}
+
+/**
+ * @brief Dispatch the shared RS-485 status and read-only probe routes using local web auth.
+ * @param[in] req Borrowed local HTTP request with a session and same-origin guards.
+ * @return SDK response-send result without waiting for UART I/O.
+ */
+esp_err_t rs485_service(httpd_req_t* req)
+{
+    if (!require(req))
+        return ESP_OK;
+    Json body(nullptr, cJSON_Delete);
+    if (req->method == HTTP_POST) {
+        body = read_json(req, 256);
+        if (!body)
+            return ESP_OK;
+    }
+    ManagementRequest request{};
+    request.method = req->method == HTTP_GET ? "GET" : "POST";
+    request.path = std::string_view(req->uri).substr(7);
+    request.body = body.get();
+    const auto result = management_dispatch(request, {});
+    const auto* status = result.status == 200   ? "200 OK"
+                         : result.status == 400 ? "400 Bad Request"
+                         : result.status == 409 ? "409 Conflict"
+                                                : "503 Service Unavailable";
+    return send_json(req, result.data, status);
 }
 
 /**
@@ -1170,6 +1200,8 @@ esp_err_t web_server_start()
         {"/api/v1/controllers/meteo", HTTP_GET, get_controller},
         {"/api/v1/controllers/meteo", HTTP_POST, configure_controller},
         {"/api/v1/controllers/meteo/scan", HTTP_POST, scan_meteo},
+        {"/api/v1/network/rs485/diagnostics", HTTP_GET, rs485_service},
+        {"/api/v1/network/rs485/probe", HTTP_POST, rs485_service},
         {"/api/v1/controllers/irrigation", HTTP_GET, get_controller},
         {"/api/v1/controllers/irrigation", HTTP_POST, configure_controller},
         {"/api/v1/controllers/irrigation/enabled", HTTP_POST, set_item_enabled},

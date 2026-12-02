@@ -1096,7 +1096,8 @@ void ntc_meteo_clone()
         "items":[{"id":"room","name":"Room","portId":"sensA-0/2","sensorType":"ntc10k",
                   "address":"","ntc":{"beta":3435,"referenceMv":1250}}]
     })");
-    cJSON_AddNumberToObject(request.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    cJSON_AddNumberToObject(
+        request.get(), "baseRevision", field(current.get(), "revision")->valueint);
     std::string error;
     REQUIRE(controller_update(ControllerKind::Meteo, request.get(), error) == ControllerResult::Ok);
     const auto saved = document();
@@ -1118,6 +1119,195 @@ void ntc_meteo_clone()
     const auto restored = document();
     REQUIRE(cJSON_GetNumberValue(field(restored.get(), "version")) == 14);
     REQUIRE(print(field(field(restored.get(), "controllers"), "meteo")) == print(meteo));
+}
+
+void modbus_server_clone()
+{
+    boot(true, 0x112233, kKinconyB8BoardProfileId);
+    const Json current(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
+    auto request = parse(R"({
+        "enabled":true,
+        "rs485":{"baudRate":19200,"parity":"odd","stopBits":1},
+        "rs485Server":{"enabled":true,"address":247,"channels":[
+            {"channel":32,"meteoId":"room","metric":"temperature"},
+            {"channel":1,"meteoId":"hall","metric":"humidity"},
+            {"channel":2,"source":"cpu","metric":"temperature"}]},
+        "items":[
+            {"id":"hall","name":"Hall","portId":"sens-0/1","sensorType":"dht22","address":""},
+            {"id":"room","name":"Room","portId":"sensA-0/2","sensorType":"ntc10k",
+             "address":"","ntc":{"beta":3435,"referenceMv":1250}},
+            {"id":"remote","name":"Remote NTC","portId":"rs485","sensorType":"modbus_rtu",
+             "address":"","modbus":{"address":7,"channel":2,"function":4,"temperatureRegister":1,
+                                  "temperatureScale":0.1,"humidityRegister":null,
+                                  "humidityScale":0.1,"sensorModel":"ntc10k"}},
+            {"id":"outside","name":"Remote FCPLCn","portId":"rs485","sensorType":"modbus_rtu",
+             "address":"","modbus":{"address":8,"channel":32,"function":4,"temperatureRegister":31,
+                                  "temperatureScale":0.1,"humidityRegister":4,
+                                  "humidityScale":0.1,"sensorModel":"fcplcn"}}
+        ]
+    })");
+    cJSON_AddNumberToObject(
+        request.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    std::string error;
+    Json invalidMap(cJSON_Duplicate(request.get(), true), cJSON_Delete);
+    auto* invalidBinding = cJSON_GetObjectItem(
+        cJSON_GetArrayItem(cJSON_GetObjectItem(invalidMap.get(), "items"), 3), "modbus");
+    cJSON_ReplaceItemInObject(invalidBinding, "temperatureRegister", cJSON_CreateNumber(0));
+    REQUIRE(controller_update(ControllerKind::Meteo, invalidMap.get(), error)
+            == ControllerResult::InvalidInput);
+    if (controller_update(ControllerKind::Meteo, request.get(), error) != ControllerResult::Ok)
+        throw std::runtime_error(error);
+    configure_lights();
+
+    const auto saved = document();
+    REQUIRE(cJSON_GetNumberValue(field(saved.get(), "version")) == 15);
+    const auto* meteo = field(field(saved.get(), "controllers"), "meteo");
+    const auto* server = field(meteo, "rs485Server");
+    REQUIRE(cJSON_IsTrue(field(server, "enabled")));
+    REQUIRE(cJSON_GetNumberValue(field(server, "address")) == 247);
+    REQUIRE(cJSON_GetArraySize(field(server, "channels")) == 3);
+    const auto* cpu_channel = cJSON_GetArrayItem(field(server, "channels"), 2);
+    REQUIRE(text(cpu_channel, "source") == "cpu" && !field(cpu_channel, "meteoId"));
+    const auto* remote = cJSON_GetArrayItem(field(meteo, "items"), 2);
+    REQUIRE(text(field(remote, "modbus"), "sensorModel") == "ntc10k");
+    REQUIRE(!field(remote, "sensorModel"));  // Only the live snapshot carries the top-level marker.
+    const auto* preset = cJSON_GetArrayItem(field(meteo, "items"), 3);
+    REQUIRE(text(field(preset, "modbus"), "sensorModel") == "fcplcn");
+    const Json live(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
+    REQUIRE(cJSON_IsTrue(field(field(live.get(), "ports"), "rs485FcplcnPreset")));
+    REQUIRE(text(cJSON_GetArrayItem(field(live.get(), "items"), 3), "sensorModel") == "fcplcn");
+    const auto section = static_cast<std::size_t>(SettingsSection::Controllers);
+    const auto stored = snapshot().sections[section];
+    REQUIRE(stored.size() > 10 && std::string(stored.begin(), stored.begin() + 8) == "FCCTRL16");
+
+    boot(false, 0x112233);
+    REQUIRE(!modbus_meteo_fake::enabled());
+    REQUIRE(backup_test::relay(2));
+    REQUIRE(modbus_meteo_fake::server().channels[0].meteoId == "room");
+    REQUIRE(modbus_meteo_fake::server().channels[1].meteoId == "hall");
+    REQUIRE(modbus_meteo_fake::server().channels[2].source == ModbusMeteoSource::Cpu);
+    REQUIRE(modbus_meteo_fake::configured().front().binding.sensorModel
+            == ModbusMeteoSensorModel::Ntc10k);
+    REQUIRE(modbus_meteo_fake::configured().back().binding.sensorModel
+            == ModbusMeteoSensorModel::Fcplcn);
+
+    boot(true, 0x445566, kKinconyB8BoardProfileId);
+    Json invalid(cJSON_Duplicate(saved.get(), true), cJSON_Delete);
+    cJSON_ReplaceItemInObject(invalid.get(), "version", cJSON_CreateNumber(14));
+    REQUIRE(restore(invalid.get()) == BackupResult::InvalidInput);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto restored = document();
+    REQUIRE(print(field(field(restored.get(), "controllers"), "meteo")) == print(meteo));
+    REQUIRE(modbus_meteo_fake::server().enabled && modbus_meteo_fake::server().address == 247);
+    REQUIRE(modbus_meteo_fake::server().channels[2].source == ModbusMeteoSource::Cpu);
+    REQUIRE(modbus_meteo_fake::configured().front().binding.sensorModel
+            == ModbusMeteoSensorModel::Ntc10k);
+    REQUIRE(modbus_meteo_fake::configured().back().binding.sensorModel
+            == ModbusMeteoSensorModel::Fcplcn);
+
+    auto sensorOnly = parse(print(saved.get()));
+    auto* sensorOnlyMeteo =
+        cJSON_GetObjectItem(cJSON_GetObjectItem(sensorOnly.get(), "controllers"), "meteo");
+    cJSON_DeleteItemFromObjectCaseSensitive(sensorOnlyMeteo, "rs485Server");
+    cJSON_DeleteItemFromArray(cJSON_GetObjectItem(sensorOnlyMeteo, "items"), 2);
+    cJSON_DeleteItemFromArray(cJSON_GetObjectItem(sensorOnlyMeteo, "items"), 1);
+    REQUIRE(restore(sensorOnly.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    REQUIRE(modbus_meteo_fake::enabled() && !modbus_meteo_fake::server().enabled);
+    REQUIRE(modbus_meteo_fake::configured().size() == 1
+            && modbus_meteo_fake::configured().front().binding.sensorModel
+                   == ModbusMeteoSensorModel::Fcplcn);
+    REQUIRE(backup_test::relay(2));
+    const auto clientRestored = document();
+    REQUIRE(cJSON_GetNumberValue(field(clientRestored.get(), "version")) == 15);
+    REQUIRE(print(field(field(clientRestored.get(), "controllers"), "meteo"))
+            == print(sensorOnlyMeteo));
+}
+
+void modbus_controller_sources_clone()
+{
+    boot(true, 0x112233, kKinconyB8BoardProfileId);
+    configure_lights();
+    Json current(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
+    REQUIRE(cJSON_IsTrue(field(field(current.get(), "ports"), "rs485ControllerSources")));
+    const auto* objects = field(current.get(), "rs485Objects");
+    const auto* lights = field(objects, "lights");
+    REQUIRE(cJSON_IsArray(lights) && cJSON_GetArraySize(lights) == 1);
+    REQUIRE(text(cJSON_GetArrayItem(lights, 0), "id") == "ceiling");
+    for (const auto* kind : {"sockets",
+                             "lights",
+                             "thermostats",
+                             "security",
+                             "tanks",
+                             "irrigation",
+                             "buttons",
+                             "leaks"})
+        REQUIRE(cJSON_IsArray(field(objects, kind)));
+    Json telemetry(controller_status_json(ControllerKind::Meteo, false), cJSON_Delete);
+    REQUIRE(!field(telemetry.get(), "rs485Objects"));
+
+    auto request = parse(R"({
+        "enabled":false,
+        "items":[],
+        "rs485Server":{"enabled":true,"address":247,"channels":[
+            {"channel":1,"source":"lights","itemId":"ceiling","metric":"actual"},
+            {"channel":2,"source":"security","itemId":"","metric":"enabled"},
+            {"channel":32,"source":"leaks","itemId":"zone/sensor","metric":"wet"}]}
+    })");
+    cJSON_AddNumberToObject(
+        request.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    std::string error;
+    for (const auto* bad :
+         {R"({"channel":1,"source":"lights","itemId":"ceiling","metric":"name"})",
+          R"({"channel":1,"source":"lights","itemId":"zone/sensor","metric":"actual"})",
+          R"({"channel":1,"source":"buttons","itemId":"x","meteoId":"x","metric":"pressed"})",
+          R"({"channel":1,"source":"leaks","itemId":"zone/sensor/extra","metric":"wet"})",
+          R"({"channel":1,"source":"cpu","itemId":"","metric":"temperature"})"}) {
+        auto invalid = copy(request.get());
+        auto replacement = parse(bad);
+        auto* channels = mutable_field(mutable_field(invalid.get(), "rs485Server"), "channels");
+        REQUIRE(cJSON_ReplaceItemInArray(channels, 0, replacement.get()));
+        replacement.release();
+        REQUIRE(controller_update(ControllerKind::Meteo, invalid.get(), error)
+                == ControllerResult::InvalidInput);
+    }
+    if (controller_update(ControllerKind::Meteo, request.get(), error) != ControllerResult::Ok)
+        throw std::runtime_error(error);
+    const auto saved = document();
+    REQUIRE(cJSON_GetNumberValue(field(saved.get(), "version")) == 15);
+    const auto* meteo = field(field(saved.get(), "controllers"), "meteo");
+    REQUIRE(print(field(meteo, "rs485Server")) == print(field(request.get(), "rs485Server")));
+    const auto section = static_cast<std::size_t>(SettingsSection::Controllers);
+    const auto stored = snapshot().sections[section];
+    REQUIRE(stored.size() > 10 && std::string(stored.begin(), stored.begin() + 8) == "FCCTRL16");
+    boot(false, 0x112233);
+    REQUIRE(!modbus_meteo_fake::enabled());
+    const auto server = modbus_meteo_fake::server();
+    REQUIRE(server.enabled && server.channels.size() == 3);
+    REQUIRE(server.channels[0].source == ModbusMeteoSource::Controller
+            && server.channels[0].controller == "lights" && server.channels[0].itemId == "ceiling"
+            && server.channels[0].statusMetric == "actual");
+    REQUIRE(server.channels[1].itemId.empty());
+    REQUIRE(server.channels[2].itemId == "zone/sensor");
+    REQUIRE(backup_test::relay(2));
+
+    boot(true, 0x445566, kKinconyB8BoardProfileId);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    REQUIRE(modbus_meteo_fake::server() == server);
+    Json lights_before(controller_status_json(ControllerKind::Lights), cJSON_Delete);
+    auto remove = parse(R"({"enabled":true,"items":[]})");
+    cJSON_AddNumberToObject(
+        remove.get(), "baseRevision", field(lights_before.get(), "revision")->valueint);
+    REQUIRE(controller_update(ControllerKind::Lights, remove.get(), error) == ControllerResult::Ok);
+    boot(false, 0x445566);
+    REQUIRE(modbus_meteo_fake::server() == server);
+    Json without_light(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
+    REQUIRE(cJSON_GetArraySize(field(field(without_light.get(), "rs485Objects"), "lights")) == 0);
+    std::uint16_t reading = 0;
+    modbus_meteo_server_read_channels(server, 0, &reading, 1);
+    REQUIRE(reading == kModbusMeteoUnavailable);
 }
 
 void modbus_meteo_clone()
@@ -1282,6 +1472,65 @@ void standalone_buttons_clone()
     const auto fallback = document();
     REQUIRE(field(fallback.get(), "version")->valueint == 10);
     REQUIRE(!field(field(fallback.get(), "controllers"), "buttons"));
+}
+
+void modbus_control_clone()
+{
+    source();
+    const auto kind = ControllerKind::Buttons;
+    auto current = Json(controller_status_json(kind), cJSON_Delete);
+    auto buttons = parse(R"({
+        "enabled":true,
+        "items":[
+          {"id":"direct","name":"По шине","inputId":"in-0/3",
+           "rs485":{"address":7,"channel":32,"action":"off"}},
+          {"id":"local","name":"Коридор","inputId":"in-0/4","targetDeviceId":"",
+           "targetKind":"sockets","targetItemId":"hall"}
+        ]
+    })");
+    cJSON_AddNumberToObject(
+        buttons.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    std::string error;
+    REQUIRE(controller_update(kind, buttons.get(), error) == ControllerResult::Ok);
+    const auto buttons_only = document();
+    REQUIRE(field(buttons_only.get(), "version")->valueint == 16);
+    const auto* buttons_config = field(field(buttons_only.get(), "controllers"), "buttons");
+    REQUIRE(cJSON_IsObject(field(cJSON_GetArrayItem(field(buttons_config, "items"), 0), "rs485")));
+    REQUIRE(!field(field(field(buttons_only.get(), "controllers"), "meteo"), "rs485Server"));
+    boot();
+    REQUIRE(backup_test::relay(0));
+    const auto restarted = document();
+    REQUIRE(print(field(field(restarted.get(), "controllers"), "buttons"))
+            == print(buttons_config));
+
+    current.reset(controller_status_json(ControllerKind::Meteo));
+    auto meteo = parse(R"({
+      "enabled":false,"items":[],
+      "rs485Server":{"enabled":true,"address":7,"channels":[],
+         "controls":[{"channel":32,"controller":"sockets","itemId":"hall"}]}
+    })");
+    cJSON_AddNumberToObject(
+        meteo.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    REQUIRE(controller_update(ControllerKind::Meteo, meteo.get(), error) == ControllerResult::Ok);
+    const auto saved = document();
+    REQUIRE(field(saved.get(), "version")->valueint == 16);
+    const auto section = static_cast<std::size_t>(SettingsSection::Controllers);
+    const auto stored = snapshot().sections[section];
+    REQUIRE(stored.size() > 10 && std::string(stored.begin(), stored.begin() + 8) == "FCCTRL17");
+    auto bad = copy(saved.get());
+    cJSON_ReplaceItemInObject(bad.get(), "version", cJSON_CreateNumber(15));
+    REQUIRE(restore(bad.get()) == BackupResult::InvalidInput);
+
+    boot(true, 0x445566);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto restored = document();
+    REQUIRE(print(field(restored.get(), "controllers"))
+            == print(field(saved.get(), "controllers")));
+    REQUIRE(modbus_meteo_fake::server().controls.size() == 1
+            && modbus_meteo_fake::server().controls[0].channel == 32);
+    REQUIRE(backup_test::relay(0));
+    REQUIRE(!controller_buttons_take_press("boot-clone"));
 }
 
 std::string thermostat_items()
@@ -2384,7 +2633,8 @@ void legacy_v9_storage()
     StateJournalKey key{};
     std::copy_n(old.begin() + 10, key.size(), key.begin());
     StateJournalPayload payload;
-    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 0x84 && payload.back() == 0);
+    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 0x84
+            && payload.back() == 0);
     payload[0] = 0x82;
     payload.pop_back();  // irrigation count
     REQUIRE(payload.back() == 0);
@@ -2491,7 +2741,8 @@ void legacy_v10_tank_storage()
     StateJournalKey key{};
     std::copy_n(record.begin() + 10, key.size(), key.begin());
     StateJournalPayload payload;
-    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 0x84 && payload.back() == 0);
+    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 0x84
+            && payload.back() == 0);
     payload.pop_back();
     payload[0] = 0x83;
     REQUIRE(state_journal_save(key, payload) == ESP_OK);
@@ -2585,8 +2836,11 @@ int main(int argc, char** argv)
         {"legacy_conflict", legacy_conflict},
         {"meteo_clone", meteo_clone},
         {"modbus_meteo_clone", modbus_meteo_clone},
+        {"modbus_server_clone", modbus_server_clone},
+        {"modbus_controller_sources_clone", modbus_controller_sources_clone},
         {"ntc_meteo_clone", ntc_meteo_clone},
         {"standalone_buttons_clone", standalone_buttons_clone},
+        {"modbus_control_clone", modbus_control_clone},
         {"meteo_rejection", meteo_rejection},
         {"legacy_v2_storage", legacy_v2_storage},
         {"legacy_v2_backup", legacy_v2_backup},

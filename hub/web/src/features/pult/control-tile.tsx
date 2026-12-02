@@ -1,4 +1,5 @@
 /** @file Крупная touch-карточка канала: подтверждённое состояние, явная команда и переход к PLC. */
+import { isNtcSensor } from '../../../../shared/controller-items.js';
 import { IrrigationCard } from '../../components/irrigation-card';
 import { LeakCard } from '../../components/leak-card';
 import { TankCard } from '../../components/tank-card';
@@ -95,7 +96,7 @@ export function PultControlTile({
           ? item.mode === 'cooling'
             ? 'cooling'
             : 'heating'
-          : item.sensorType === 'ntc10k'
+          : isNtcSensor(item)
             ? 'thermistor'
             : hasHumidity
               ? 'weather'

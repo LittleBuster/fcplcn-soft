@@ -404,6 +404,23 @@ void scans()
                 "POST", "/controllers/security/scan", R"({"portId":"sens-0/8","refresh":true})"))
             == 200);
     REQUIRE(ibutton_fake::scan_calls() == 1);
+    constexpr auto probe = "/network/rs485/probe";
+    constexpr auto diagnostics = "/network/rs485/diagnostics";
+    REQUIRE(status(f.call("GET", probe)) == 404);
+    REQUIRE(status(f.call("POST", diagnostics, "{}")) == 404);
+    REQUIRE(status(f.call("POST", probe, R"({"address":1,"function":6,"register":0})")) == 400);
+    REQUIRE(status(f.call("POST", probe, R"({"address":1,"function":4,"register":0,"count":1})"))
+            == 400);
+    const auto accepted = f.call("POST", probe, R"({"address":1,"function":4,"register":0})");
+    REQUIRE(status(accepted) == 200);
+    const auto accepted_json = parse(accepted.payload);
+    const auto* id = field(field(accepted_json.get(), "data"), "id");
+    REQUIRE(cJSON_IsNumber(id) && id->valueint > 0);
+    const auto observed = f.call("GET", diagnostics);
+    REQUIRE(status(observed) == 200);
+    const auto observed_json = parse(observed.payload);
+    const auto* result = field(field(observed_json.get(), "data"), "probe");
+    REQUIRE(field(result, "id")->valueint == id->valueint);
 }
 
 /** @brief Require the current password when changing the account through trusted MQTT. */

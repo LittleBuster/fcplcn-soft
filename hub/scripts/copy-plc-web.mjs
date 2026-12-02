@@ -12,7 +12,9 @@ const escape = (text) =>
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#x27;');
+const productText = { name: escape(product.name), fullName: escape(product.fullName) };
 await mkdir(destination, { recursive: true });
 for (const asset of assets) {
   if (
@@ -25,8 +27,14 @@ for (const asset of assets) {
   let text = await readFile(new URL(asset, source), 'utf8');
   if (asset === 'index.html') {
     text = text
-      .replaceAll('__PRODUCT_NAME__', escape(product.name))
-      .replaceAll('__PRODUCT_FULL_NAME__', escape(product.fullName));
+      .replace(
+        /<title>[^<]*<\/title>/,
+        () => `<title>${productText.name} — ${productText.fullName}</title>`,
+      )
+      .replace(
+        /(data-product-text="(name|fullName)"\s*>)[^<]*/g,
+        (_match, marker, key) => marker + productText[key],
+      );
     text = text.replace(
       '<head>',
       '<head>\n    <meta name="fcplcn-api-base" content="__FCPLCN_API_BASE__" />\n    <meta name="fcplcn-hub-embedded" content="true" />',

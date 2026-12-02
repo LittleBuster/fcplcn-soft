@@ -7,6 +7,7 @@ set(FCPLCN_CONTROLLER_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/controller_switches.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/controller_buttons.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/controller_meteo.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/controller_modbus_readings.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/controller_thermostat.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/thermostat_temperature.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/controller_tank.cpp"

@@ -16,6 +16,7 @@
 #include "time/rtc_clock.h"
 #include "time/time_service.h"
 #include "platform/operation_context.h"
+#include "sensors/modbus_meteo.h"
 #include "product_identity.h"
 #include "esp_app_desc.h"
 #include "esp_mac.h"
@@ -143,12 +144,112 @@ ManagementRouteResult controller_failure(ControllerResult result, const std::str
  */
 ManagementRouteResult controller_response(ControllerKind kind)
 {
-    auto* data = controller_status_json(kind, false);
+    auto* data = controller_status_json(kind, kind == ControllerKind::Meteo);
     if (!data || !cJSON_AddBoolToObject(data, "ok", true)) {
         cJSON_Delete(data);
         return failure(500, "Не удалось прочитать состояния контроллера");
     }
     return {200, data, {}};
+}
+
+/**
+ * @brief Encode one asynchronous, read-only register probe.
+ * @param[in] json Destination object created for this probe.
+ * @param[in] probe Probe accepted by the worker or its later result.
+ * @return True when all fields were written.
+ */
+bool add_rs485_probe(cJSON* json, const ModbusMeteoProbe& probe)
+{
+    return json && cJSON_AddNumberToObject(json, "id", probe.id)
+           && cJSON_AddNumberToObject(json, "address", probe.address)
+           && cJSON_AddNumberToObject(json, "function", probe.function)
+           && cJSON_AddNumberToObject(json, "register", probe.registerOffset)
+           && cJSON_AddBoolToObject(json, "pending", probe.pending)
+           && (probe.value ? cJSON_AddNumberToObject(json, "value", *probe.value)
+                           : cJSON_AddNullToObject(json, "value"))
+           && cJSON_AddStringToObject(json, "error", probe.error.c_str());
+}
+
+/**
+ * @brief Serve a bounded snapshot of traffic and saved server channels.
+ * @return Owned private JSON reply without performing UART I/O.
+ */
+ManagementRouteResult rs485_diagnostics()
+{
+    const auto snapshot = modbus_meteo_diagnostics();
+    Json json(cJSON_CreateObject(), cJSON_Delete);
+    auto* addresses = json ? cJSON_AddArrayToObject(json.get(), "addresses") : nullptr;
+    auto* channels = json ? cJSON_AddArrayToObject(json.get(), "channels") : nullptr;
+    const auto unavailable = [] { return failure(503, "Не удалось прочитать диагностику RS-485"); };
+    if (!addresses || !channels
+        || !cJSON_AddBoolToObject(json.get(), "supported", snapshot.supported)
+        || !cJSON_AddStringToObject(json.get(), "mode", snapshot.server ? "server" : "client")
+        || !cJSON_AddStringToObject(json.get(), "error", snapshot.error.c_str()))
+        return unavailable();
+    if (snapshot.probe
+        && !add_rs485_probe(cJSON_AddObjectToObject(json.get(), "probe"), *snapshot.probe))
+        return unavailable();
+    for (const auto& address : snapshot.addresses) {
+        Json row(cJSON_CreateObject(), cJSON_Delete);
+        if (!row || !cJSON_AddNumberToObject(row.get(), "address", address.address)
+            || !cJSON_AddNumberToObject(row.get(), "replies", address.replies)
+            || !cJSON_AddNumberToObject(row.get(), "timeouts", address.timeouts)
+            || !cJSON_AddNumberToObject(row.get(), "crcErrors", address.crcErrors)
+            || !cJSON_AddNumberToObject(row.get(), "exceptions", address.exceptions)
+            || !cJSON_AddNumberToObject(row.get(), "otherErrors", address.otherErrors)
+            || !(address.lastReplyAgeMs < 0
+                     ? cJSON_AddNullToObject(row.get(), "lastReplyAgeMs")
+                     : cJSON_AddNumberToObject(row.get(), "lastReplyAgeMs", address.lastReplyAgeMs))
+            || !cJSON_AddItemToArray(addresses, row.get()))
+            return unavailable();
+        row.release();
+    }
+    for (const auto& channel : snapshot.channels) {
+        Json row(cJSON_CreateObject(), cJSON_Delete);
+        if (!row || !cJSON_AddNumberToObject(row.get(), "channel", channel.channel)
+            || !(channel.value ? cJSON_AddNumberToObject(row.get(), "value", *channel.value)
+                               : cJSON_AddNullToObject(row.get(), "value"))
+            || !cJSON_AddItemToArray(channels, row.get()))
+            return unavailable();
+        row.release();
+    }
+    return {200, json.release(), {}};
+}
+
+/**
+ * @brief Enqueue one Modbus read using the active, saved bus configuration.
+ * @param[in] body Borrowed JSON with an address, function and zero-based register.
+ * @return Owned acceptance or error response. The UART task handles the actual request.
+ */
+ManagementRouteResult rs485_probe(const cJSON* body)
+{
+    const auto number = [body](const char* key, int low, int high) {
+        const auto* value = cJSON_GetObjectItemCaseSensitive(body, key);
+        return cJSON_IsNumber(value) && value->valuedouble >= low && value->valuedouble <= high
+                       && std::floor(value->valuedouble) == value->valuedouble
+                   ? value->valueint
+                   : -1;
+    };
+    const int address = number("address", 1, 247);
+    const int function = number("function", 3, 4);
+    const int offset = number("register", 0, UINT16_MAX);
+    if (!settings_json_fields(body, {"address", "function", "register"}) || address < 0
+        || function < 0 || offset < 0)
+        return failure(400, "Укажите адрес 1–247, функцию 03 или 04 и регистр 0–65535");
+    if (!operation_permitted())
+        return failure(409, "Срок запроса истёк или соединение сменилось");
+    ModbusMeteoProbe probe{};
+    const auto result = modbus_meteo_probe(address, function, offset, probe);
+    if (result == ESP_ERR_NOT_FINISHED)
+        return failure(409, "Дождитесь завершения текущего чтения RS-485");
+    if (result == ESP_ERR_INVALID_STATE)
+        return failure(409, "Проверочное чтение доступно на работающей шине в режиме CLIENT");
+    if (result != ESP_OK)
+        return failure(503, "Не удалось запустить проверочное чтение RS-485");
+    Json json(cJSON_CreateObject(), cJSON_Delete);
+    if (!add_rs485_probe(json.get(), probe))
+        return failure(503, "Не удалось прочитать результат проверки RS-485");
+    return {200, json.release(), {}};
 }
 
 /**
@@ -324,6 +425,10 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
     if (request.method == "POST" && request.path != "/reboot" && firmware_update_busy())
         return failure(
             409, "Выполняется обновление прошивки; дождитесь завершения или отмените загрузку");
+    if (request.method == "GET" && request.path == "/network/rs485/diagnostics")
+        return rs485_diagnostics();
+    if (request.method == "POST" && request.path == "/network/rs485/probe")
+        return rs485_probe(request.body);
     ControllerKind kind;
     std::string_view suffix;
     if (controller_path(request.path, kind, suffix))

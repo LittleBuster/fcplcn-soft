@@ -385,6 +385,7 @@ export function createCoreUI(context) {
       'dht22',
       'onewire',
       'ntc10k',
+      'rs485',
       'heating',
       'cooling',
       'security',

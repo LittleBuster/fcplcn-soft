@@ -400,6 +400,7 @@ function createSecurityMock({
     const reason = blockReason();
     return {
       ...clone(config),
+      pendingEntry,
       phase: pendingEntry
         ? 'entry_delay'
         : config.triggered

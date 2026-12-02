@@ -5,8 +5,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 
-/** Update the shared bus from the embedded network tab without altering saved sensors. */
-async function checkEmbeddedRs485(frame, read, response) {
+/** Switch modes and update the shared bus through the embedded network tab. */
+async function checkEmbeddedRs485(frame, read, response, meteoId, lightId) {
   const route = '/controllers/meteo';
   const settings = (items) =>
     items.map(({ id, name, portId, sensorType, address, modbus }) => ({
@@ -32,6 +32,12 @@ async function checkEmbeddedRs485(frame, read, response) {
   await expect(baudRate).toHaveValue(String(before.rs485.baudRate));
   await expect(parity).toHaveValue(before.rs485.parity);
   await expect(stopBits).toHaveValue(String(before.rs485.stopBits));
+  const diagnostics = '/network/rs485/diagnostics';
+  await expect(frame.locator('#rs485-diagnostics-mode')).toHaveText('Активный режим CLIENT');
+  await frame.locator('#rs485-probe-address').fill('7');
+  await frame.locator('#rs485-probe-submit').click();
+  await expect(frame.locator('#rs485-probe-result')).toContainText('217 · 0x00D9');
+  assert.equal((await read(diagnostics)).addresses.find((row) => row.address === 7).replies, 1);
 
   async function saveSerial(serial, previous) {
     await baudRate.fill(String(serial.baudRate));
@@ -57,6 +63,64 @@ async function checkEmbeddedRs485(frame, read, response) {
 
   const saved = await saveSerial(changed, before);
   await saveSerial(before.rs485, saved);
+
+  const mode = frame.locator('#rs485-mode');
+  const address = frame.locator('#rs485-address');
+  const channels = frame.locator('#rs485-channels article[data-rs485-channel]');
+  assert.deepEqual(before.rs485Server, { enabled: false, address: 1, channels: [] });
+  await expect(mode).toHaveValue('client');
+  await mode.selectOption('server');
+  await address.fill('17');
+  await frame.locator('#rs485-add-channel').click();
+  await expect(channels.first().locator('.controller-visual svg')).toBeVisible();
+  await expect(channels.first().getByLabel('Датчик')).toHaveValue('');
+  await channels.first().getByLabel('Датчик').selectOption(meteoId);
+  await channels.first().getByLabel('Показание').selectOption('humidity');
+  await frame.locator('#rs485-add-channel').click();
+  await channels.nth(1).getByLabel('Контроллер').selectOption('cpu');
+  await expect(channels.nth(1).getByLabel('Датчик')).toHaveValue('cpu');
+  await expect(channels.nth(1).getByLabel('Показание')).toHaveValue('temperature');
+  await frame.locator('#rs485-add-channel').click();
+  await channels.nth(2).getByLabel('Контроллер').selectOption('lights');
+  await channels.nth(2).getByLabel('Объект').selectOption(lightId);
+  await channels.nth(2).getByLabel('Показание').selectOption('actual');
+
+  async function saveServer(expected) {
+    const pending = response(route);
+    await frame.locator('#rs485-save').click();
+    const reply = await pending;
+    assert.equal(reply.status(), 200, await reply.text());
+    assert.deepEqual(reply.request().postDataJSON().rs485Server, expected);
+    await expect(frame.locator('#rs485-save')).toBeDisabled();
+    assert.deepEqual((await read(route)).rs485Server, expected);
+  }
+
+  const server = {
+    enabled: true,
+    address: 17,
+    channels: [
+      { channel: 1, meteoId, metric: 'humidity' },
+      { channel: 2, source: 'cpu', metric: 'temperature' },
+      { channel: 3, source: 'lights', itemId: lightId, metric: 'actual' },
+    ],
+  };
+  await saveServer(server);
+  await expect(frame.locator('#rs485-diagnostics-mode')).toHaveText('Активный режим SERVER');
+  await expect(frame.locator('#rs485-probe-form')).toBeHidden();
+  assert.equal((await read(diagnostics)).channels.length, 3);
+  await mode.selectOption('client');
+  await saveServer({ ...server, enabled: false });
+  await mode.selectOption('server');
+  await expect(channels.first().getByLabel('Датчик')).toHaveValue(meteoId);
+  await expect(channels.nth(1).getByLabel('Контроллер')).toHaveValue('cpu');
+  await expect(channels.nth(2).getByLabel('Объект')).toHaveValue(lightId);
+  await channels.nth(2).getByRole('button', { name: 'Удалить канал' }).click();
+  await channels.nth(1).getByRole('button', { name: 'Удалить канал' }).click();
+  await channels.first().getByRole('button', { name: 'Удалить канал' }).click();
+  await expect(channels).toHaveCount(0);
+  await address.fill(String(before.rs485Server.address));
+  await mode.selectOption('client');
+  await saveServer(before.rs485Server);
 }
 
 /** @brief Create, bind, operate and remove all controller types without direct PLC HTTP access. */
@@ -193,7 +257,7 @@ async function checkManagement({ page, context, base, artifacts }) {
     (await read('/controllers/meteo')).items.find((item) => item.id === oneWire).address,
     serial,
   );
-  await checkEmbeddedRs485(frame, read, response);
+  await checkEmbeddedRs485(frame, read, response, sensor, light);
 
   await open('buttons');
   const buttonsRoute = '/controllers/buttons';

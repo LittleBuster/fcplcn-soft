@@ -71,6 +71,15 @@ inline constexpr std::array<std::uint8_t, 8> kLeaksMagic{{'F', 'C', 'C', 'T', 'R
 inline constexpr std::uint8_t kLeaksStorageVersion = 14;
 inline constexpr std::array<std::uint8_t, 8> kNtcMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '5'}};
 inline constexpr std::uint8_t kNtcStorageVersion = 15;
+inline constexpr std::array<std::uint8_t, 8> kModbusServerMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '1', '6'}};
+inline constexpr std::uint8_t kModbusServerStorageVersion = 16;
+inline constexpr std::array<std::uint8_t, 8> kModbusControlMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '1', '7'}};
+inline constexpr std::uint8_t kModbusControlStorageVersion = 17;
+inline constexpr std::size_t kModbusControllerIdBytes = 16;
+inline constexpr std::size_t kModbusControllerItemIdBytes = 2 * kSocketMaxIdBytes + 1;
+inline constexpr std::size_t kModbusControllerMetricBytes = 32;
 inline constexpr std::size_t kLeakMaxSensors = 16;
 inline constexpr std::size_t kRelayControllerCount = 2;
 inline constexpr std::int64_t kMeteoStaleMs = 15'000;
@@ -108,6 +117,18 @@ struct LeakSensor {
     bool latched = false;
 };
 
+/** @brief Persisted Modbus destination for one local digital button. */
+struct ButtonRs485 {
+    std::uint8_t address = 0;
+    std::uint8_t channel = 0;
+    ModbusMeteoControlAction action = ModbusMeteoControlAction::Toggle;
+
+    bool operator==(const ButtonRs485& other) const
+    {
+        return address == other.address && channel == other.channel && action == other.action;
+    }
+};
+
 /**
  * @brief Persisted row shared by the versioned module codecs.
  * @details Fields are interpreted by ControllerKind. state is the durable static
@@ -137,6 +158,7 @@ struct Item {
     std::uint16_t startMinute = 0, durationMinutes = 0;
     std::string targetDeviceId, targetItemId;  ///< Standalone button action.
     ControllerKind targetKind = ControllerKind::Lights;
+    std::optional<ButtonRs485> buttonRs485;
 };
 
 /** @brief Persisted settings for one module, sharing the common board identity and commit bundle.
@@ -147,6 +169,7 @@ struct Configuration {
     std::string boardId;
     std::vector<Item> items;
     ModbusMeteoBusConfig rs485;
+    ModbusMeteoServerConfig rs485Server;
     SecuritySettings security;
     bool armed = false;
     bool triggered = false;
@@ -193,6 +216,7 @@ struct Runtime {
     std::uint32_t relayGeneration = 0;
     std::int64_t lastAttemptUs = -1;
     std::string error;
+    std::uint32_t buttonRs485Ticket = 0;  ///< A current local UART job, never saved to storage.
     bool thermostatDemand = false;
     bool sensorHealthy = false;
     bool inhibited = false;
@@ -320,7 +344,7 @@ bool parse_security_module(const cJSON* json,
                            std::string& error,
                            bool backup);
 
-cJSON* security_status_locked();
+cJSON* security_status_locked(bool withKeys = true);
 
 ControllerResult update_security_locked(const cJSON* request, std::string& error);
 
@@ -422,6 +446,9 @@ bool same_binding(const Item& a, const Item& b);
 
 bool same_configuration(const Configuration& a, const Configuration& b);
 
+std::optional<ControllerKind> modbus_control_kind(ModbusMeteoControlKind kind);
+bool has_rs485_control_settings(const Configurations& configs);
+
 Observation observe(const Configuration& config, const Item& item);
 
 SocketResult unavailable(std::string& error, const char* message);
@@ -502,6 +529,17 @@ ControllerResult update_thermostats_locked(const cJSON* request, std::string& er
 bool parse_meteo_item(const cJSON* json, Item& item);
 bool parse_meteo_bus(const cJSON* json, ModbusMeteoBusConfig& config);
 bool add_meteo_bus(cJSON* root, const ModbusMeteoBusConfig& config);
+bool parse_meteo_server(const cJSON* json, ModbusMeteoServerConfig& server);
+bool add_meteo_server(cJSON* root, const ModbusMeteoServerConfig& server);
+bool valid_meteo_server(const Configuration& config);
+bool valid_modbus_controller_binding(const ModbusMeteoServerChannel& channel);
+bool add_modbus_controller_catalog_locked(cJSON* root);
+void read_modbus_controller_channels_locked(const ModbusMeteoServerConfig& server,
+                                            std::uint16_t first,
+                                            std::uint16_t* values,
+                                            std::size_t count);
+bool has_modbus_server_settings(const Configuration& config);
+bool has_modbus_sensor_models(const Configuration& config);
 bool add_meteo_binding(cJSON* root, const Item& item);
 bool has_modbus_settings(const Configuration& config);
 bool has_ntc_settings(const Configuration& config);

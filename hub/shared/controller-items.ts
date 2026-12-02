@@ -12,6 +12,9 @@ export const text = (value: unknown, fallback = '') =>
         .slice(0, 96) || fallback
     : fallback;
 export const itemName = (item: Row) => text(item.name, text(item.id, 'Без имени'));
+export const isNtcSensor = (item: Row) =>
+  item.sensorType === 'ntc10k' ||
+  (item.sensorType === 'modbus_rtu' && item.sensorModel === 'ntc10k');
 
 const securitySensorLabels = {
   door: 'Геркон двери',

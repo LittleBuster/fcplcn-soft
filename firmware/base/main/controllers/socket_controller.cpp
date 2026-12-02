@@ -447,7 +447,7 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Copy one module's config, confirmed state and cached diagnostics under one lock.
  * @param kind Module to inspect.
- * @param includeRemoteSources Include the bounded private remote sensor or tank catalogue.
+ * @param includeRemoteSources Include the bounded private source catalogue for configuration.
  * @return Owned JSON snapshot, or nullptr for an invalid kind/allocation failure.
  * @endcond
  */
@@ -464,6 +464,9 @@ cJSON* controller_status_json(ControllerKind kind, bool includeRemoteSources)
         return nullptr;
     if (result && kind == ControllerKind::Thermostats && includeRemoteSources
         && !add_remote_meteo(result.get()))
+        return nullptr;
+    if (result && kind == ControllerKind::Meteo && includeRemoteSources
+        && !add_modbus_controller_catalog_locked(result.get()))
         return nullptr;
     return result.release();
 }

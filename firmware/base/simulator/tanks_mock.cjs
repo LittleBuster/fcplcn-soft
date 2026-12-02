@@ -199,8 +199,8 @@ function createTanksMock({ hardware, configuration, resources, inhibited }) {
       };
     }
   }
-  function snapshot() {
-    step();
+  function snapshot(refreshRuntime = true) {
+    if (refreshRuntime) step();
     const module = configuration(),
       io = hardware.snapshot();
     return {

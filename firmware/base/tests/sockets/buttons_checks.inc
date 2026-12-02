@@ -25,6 +25,132 @@ void press_standalone_button(unsigned input, unsigned samples = 3)
         step(20'000);
 }
 
+void standalone_buttons_rs485()
+{
+    start();
+    const auto kind = ControllerKind::Buttons;
+    const auto rows = R"([
+        {"id":"on","name":"On","inputId":"in-0/1","rs485":{"address":7,"channel":1,"action":"on"}},
+        {"id":"off","name":"Off","inputId":"in-0/2","rs485":{"address":8,"channel":32,"action":"off"}},
+        {"id":"toggle","name":"Toggle","inputId":"in-0/3","rs485":{"address":9,"channel":3,"action":"toggle"}}
+    ])";
+    REQUIRE(module_update(kind, rows) == SocketResult::Ok);
+    REQUIRE(boolean(field(module(kind).get(), "ports"), "rs485Client"));
+    for (unsigned input = 1; input <= 3; ++input)
+        release_standalone_button(input);
+    press_standalone_button(1, 2);
+    REQUIRE(!modbus_meteo_fake::last_control());
+    step(20'000);
+    const auto on = modbus_meteo_fake::last_control();
+    REQUIRE(on && on->address == 7 && on->channel == 1 && on->action == ModbusMeteoControlAction::On
+            && modbus_meteo_control_current(on->ticket));
+    REQUIRE(boolean(item(module(kind).get()), "rs485Pending"));
+    REQUIRE(!controller_buttons_take_press("boot-rs485"));
+    press_standalone_button(1, 20);
+    REQUIRE(modbus_meteo_fake::last_control()->ticket == on->ticket);
+    modbus_meteo_control_completed(on->ticket, "Нет подтверждения RS-485");
+    const auto result = module(kind);
+    REQUIRE(!boolean(item(result.get()), "rs485Pending"));
+    REQUIRE(std::string_view(cJSON_GetStringValue(field(item(result.get()), "error")))
+            == "Нет подтверждения RS-485");
+
+    press_standalone_button(2);
+    const auto off = modbus_meteo_fake::last_control();
+    REQUIRE(off && off->address == 8 && off->channel == 32
+            && off->action == ModbusMeteoControlAction::Off);
+    modbus_meteo_control_completed(off->ticket, "");
+    press_standalone_button(3);
+    const auto toggle = modbus_meteo_fake::last_control();
+    REQUIRE(toggle && toggle->address == 9 && toggle->channel == 3
+            && toggle->action == ModbusMeteoControlAction::Toggle
+            && modbus_meteo_control_current(toggle->ticket));
+    REQUIRE(module_update(kind, rows, false) == SocketResult::Ok);
+    REQUIRE(!modbus_meteo_control_current(toggle->ticket));
+    modbus_meteo_control_completed(toggle->ticket, "Старый результат");
+    REQUIRE(!boolean(item(module(kind).get(), 2), "rs485Pending"));
+    REQUIRE(module_update(kind, rows, true) == SocketResult::Ok);
+    REQUIRE(!modbus_meteo_control_current(toggle->ticket));
+    reboot(true);
+    REQUIRE(!modbus_meteo_control_current(toggle->ticket));
+    REQUIRE(boolean(field(module(kind).get(), "ports"), "rs485Control"));
+}
+
+void modbus_control_no_port()
+{
+    start(kFcplc080806BoardProfileId);
+    const auto kind = ControllerKind::Buttons;
+    REQUIRE(module_update(kind,
+                          R"([{"id":"on","name":"On","inputId":"in-0/1",)"
+                          R"("rs485":{"address":7,"channel":1,"action":"on"}}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(!field(field(module(kind).get(), "ports"), "rs485Control"));
+}
+
+void modbus_coil_server()
+{
+    thermostat_start();
+    configure();
+    const auto lamps = R"([{"id":"lamp","name":"Lamp","relayId":"rly-0/2","inputId":""}])";
+    REQUIRE(module_update(ControllerKind::Lights, lamps) == SocketResult::Ok);
+    REQUIRE(thermostat_config("[" + thermostat_row("heat", "rly-0/3") + "]") == SocketResult::Ok);
+    REQUIRE(module_update(ControllerKind::Tanks,
+                          R"([{"id":"tank","name":"Tank","valveRelayId":"","pumpRelayId":"",)"
+                          R"("levelInputs":["in-0/1"],"fillLevel":1}])")
+            == SocketResult::Ok);
+    REQUIRE(module_update(ControllerKind::Irrigation,
+                          R"([{"id":"water","name":"Water","relayId":"rly-0/4",)"
+                          R"("days":[1],"startTime":"04:30","durationMinutes":1}])")
+            == SocketResult::Ok);
+    const auto server_update = [&](const std::string& controls, bool enabled = true) {
+        std::string error;
+        const auto request =
+            parse("{\"baseRevision\":" + std::to_string(module_revision(ControllerKind::Meteo))
+                  + ",\"enabled\":true,\"items\":[" + meteo_row("room")
+                  + "],\"rs485Server\":{\"enabled\":" + (enabled ? "true" : "false")
+                  + ",\"address\":7,\"channels\":[],\"controls\":" + controls + "}}");
+        return controller_update(ControllerKind::Meteo, request.get(), error);
+    };
+    REQUIRE(server_update(R"([{"channel":1,"controller":"lights","itemId":"lamp"},)"
+                          R"({"channel":1,"controller":"sockets","itemId":"socket-1"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(server_update(R"([{"channel":1,"controller":"leaks","itemId":"zone"}])")
+            == SocketResult::InvalidInput);
+    const std::string controls = R"([
+        {"channel":1,"controller":"lights","itemId":"lamp"},
+        {"channel":2,"controller":"sockets","itemId":"socket-1"},
+        {"channel":3,"controller":"thermostats","itemId":"heat"},
+        {"channel":4,"controller":"tanks","itemId":"tank"},
+        {"channel":5,"controller":"irrigation","itemId":"water"}
+    ])";
+    REQUIRE(server_update(controls) == SocketResult::Ok);
+    const auto server = modbus_meteo_fake::server();
+    REQUIRE(server.enabled && server.controls.size() == 5);
+    REQUIRE(!boolean(field(module(ControllerKind::Buttons).get(), "ports"), "rs485Client"));
+    step();
+    std::uint8_t packed = 0xff;
+    REQUIRE(modbus_meteo_server_read_coils(server, 0, &packed, 5) == 0 && packed == 0);
+    REQUIRE(modbus_meteo_server_read_coils(server, 5, &packed, 1) == 2);
+    REQUIRE(modbus_meteo_server_write_coil(server, 5, true, 0) == 2);
+    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, esp_timer_get_time() - 1) == 0xff);
+    socket_test::fail_fram_commit();
+    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, 0) == 4);
+    REQUIRE(!module_state(ControllerKind::Lights) && !socket_test::relay(1));
+    for (std::uint16_t offset = 0; offset < 5; ++offset)
+        REQUIRE(modbus_meteo_server_write_coil(server, offset, true, 0) == 0);
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1));
+    REQUIRE(!socket_test::relay(2) && !socket_test::relay(3));
+    REQUIRE(modbus_meteo_server_read_coils(server, 0, &packed, 5) == 0 && packed == 0x1f);
+    reboot();
+    REQUIRE(modbus_meteo_fake::server() == server);
+    REQUIRE(modbus_meteo_server_read_coils(server, 0, &packed, 5) == 0 && packed == 0x1f);
+    REQUIRE(module_update(ControllerKind::Lights, lamps, false) == SocketResult::Ok);
+    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, 0) == 4 && !socket_test::relay(1));
+    REQUIRE(module_update(ControllerKind::Lights, "[]") == SocketResult::Ok);
+    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, 0) == 2);
+    REQUIRE(server_update(controls, false) == SocketResult::Ok);
+    REQUIRE(modbus_meteo_server_write_coil(server, 1, false, 0) == 0xff && socket_test::relay(0));
+}
+
 void standalone_buttons_local()
 {
     thermostat_start();

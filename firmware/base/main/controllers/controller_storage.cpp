@@ -31,6 +31,11 @@
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
 
+// Channels store a Meteo item index or one of these reserved source markers.
+inline constexpr std::uint8_t kModbusCpuTemperatureSource = UINT8_MAX;
+inline constexpr std::uint8_t kModbusControllerSource = UINT8_MAX - 1;
+static_assert(kMeteoMaxItems < kModbusControllerSource);
+
 /** @brief Bounds-checked non-owning reader for ABI-independent controller-record fields. */
 class Reader {
 public:
@@ -181,11 +186,12 @@ void append_real(std::vector<std::uint8_t>& bytes, double value)
     append_u32(bytes, static_cast<std::uint32_t>(bits >> 32));
 }
 
-/** @brief Decode the FCCTRL12 binary extension for one Modbus channel.
+/** @brief Decode a binary binding, including the sensor model in FCCTRL16 records.
  * @param reader Bounded record reader. @param binding Destination mapping.
+ * @param with_sensor_model True when the record includes the optional sensor model marker.
  * @return True for a complete supported mapping.
  */
-bool read_modbus_binding(Reader& reader, ModbusMeteoBinding& binding)
+bool read_modbus_binding(Reader& reader, ModbusMeteoBinding& binding, bool with_sensor_model)
 {
     std::uint32_t humidity;
     if (!reader.byte(binding.slaveAddress) || !reader.byte(binding.channel)
@@ -193,6 +199,13 @@ bool read_modbus_binding(Reader& reader, ModbusMeteoBinding& binding)
         || !reader.real(binding.temperatureScale) || !reader.number(humidity)
         || (humidity != UINT32_MAX && humidity > UINT16_MAX) || !reader.real(binding.humidityScale))
         return false;
+    if (with_sensor_model) {
+        std::uint8_t model;
+        if (!reader.byte(model)
+            || model > static_cast<std::uint8_t>(ModbusMeteoSensorModel::Fcplcn))
+            return false;
+        binding.sensorModel = static_cast<ModbusMeteoSensorModel>(model);
+    }
     binding.humidityRegister = humidity == UINT32_MAX ? -1 : static_cast<std::int32_t>(humidity);
     return modbus_meteo_valid_binding(binding);
 }
@@ -231,19 +244,26 @@ SettingsBytes encode_record(const Configurations& configs)
             return {};
     SettingsBytes bytes;
     bytes.reserve(kMaxBlobBytes);
-    const bool with_ntc = has_ntc_settings(configs[index(ControllerKind::Meteo)]);
+    const auto& meteo = configs[index(ControllerKind::Meteo)];
+    const bool with_v17 = has_rs485_control_settings(configs);
+    const bool with_v16 =
+        with_v17 || has_modbus_server_settings(meteo) || has_modbus_sensor_models(meteo);
+    const bool with_ntc = with_v16 || has_ntc_settings(meteo);
     const bool with_leaks = with_ntc || has_leaks_settings(configs[index(ControllerKind::Leaks)]);
     const bool with_buttons =
         with_leaks || has_buttons_settings(configs[index(ControllerKind::Buttons)]);
-    const bool extended =
-        with_buttons || has_modbus_settings(configs[index(ControllerKind::Meteo)]);
-    const auto& magic = with_ntc       ? kNtcMagic
+    const bool extended = with_buttons || has_modbus_settings(meteo);
+    const auto& magic = with_v17       ? kModbusControlMagic
+                        : with_v16     ? kModbusServerMagic
+                        : with_ntc     ? kNtcMagic
                         : with_leaks   ? kLeaksMagic
                         : with_buttons ? kButtonsMagic
                         : extended     ? kRs485Magic
                                        : kControllerMagic;
     bytes.insert(bytes.end(), magic.begin(), magic.end());
-    bytes.push_back(with_ntc       ? kNtcStorageVersion
+    bytes.push_back(with_v17       ? kModbusControlStorageVersion
+                    : with_v16     ? kModbusServerStorageVersion
+                    : with_ntc     ? kNtcStorageVersion
                     : with_leaks   ? kLeaksStorageVersion
                     : with_buttons ? kButtonsStorageVersion
                     : extended     ? kRs485StorageVersion
@@ -300,6 +320,8 @@ SettingsBytes encode_record(const Configurations& configs)
                     append_real(bytes, binding.temperatureScale);
                     append_u32(bytes, static_cast<std::uint32_t>(binding.humidityRegister));
                     append_real(bytes, binding.humidityScale);
+                    if (with_v16)
+                        bytes.push_back(static_cast<std::uint8_t>(binding.sensorModel));
                 } else if (item.sensorType == SensorProtocol::Ntc10k) {
                     append_u16(bytes, item.ntcBeta);
                     append_u16(bytes, item.ntcReferenceMv);
@@ -345,13 +367,63 @@ SettingsBytes encode_record(const Configurations& configs)
                 }
             } else if (module == index(ControllerKind::Buttons)) {
                 append_text(bytes, item.inputId);
-                append_text(bytes, item.targetDeviceId);
-                append_text(bytes, item.targetItemId);
-                bytes.push_back(static_cast<std::uint8_t>(item.targetKind));
+                if (with_v17)
+                    bytes.push_back(item.buttonRs485.has_value());
+                if (item.buttonRs485) {
+                    if (!with_v17)
+                        return {};
+                    bytes.push_back(item.buttonRs485->address);
+                    bytes.push_back(item.buttonRs485->channel);
+                    bytes.push_back(static_cast<std::uint8_t>(item.buttonRs485->action));
+                } else {
+                    append_text(bytes, item.targetDeviceId);
+                    append_text(bytes, item.targetItemId);
+                    bytes.push_back(static_cast<std::uint8_t>(item.targetKind));
+                }
             } else {
                 append_text(bytes, item.relayId);
                 append_text(bytes, item.inputId);
                 bytes.push_back(item.state);
+            }
+        }
+        if (with_v16 && module == index(ControllerKind::Meteo)) {
+            bytes.push_back(config.rs485Server.enabled);
+            bytes.push_back(config.rs485Server.address);
+            bytes.push_back(static_cast<std::uint8_t>(config.rs485Server.channels.size()));
+            for (const auto& channel : config.rs485Server.channels) {
+                bytes.push_back(channel.channel);
+                bytes.push_back(channel.source == ModbusMeteoSource::Meteo
+                                        && channel.metric == ModbusMeteoMetric::Humidity
+                                    ? 1
+                                    : 0);
+                if (channel.source == ModbusMeteoSource::Cpu) {
+                    bytes.push_back(kModbusCpuTemperatureSource);
+                    continue;
+                }
+                if (channel.source == ModbusMeteoSource::Controller) {
+                    if (!valid_modbus_controller_binding(channel))
+                        return {};
+                    bytes.push_back(kModbusControllerSource);
+                    append_text(bytes, channel.controller);
+                    append_text(bytes, channel.itemId);
+                    append_text(bytes, channel.statusMetric);
+                    continue;
+                }
+                const auto source = std::find_if(
+                    config.items.begin(), config.items.end(), [&channel](const Item& item) {
+                        return item.id == channel.meteoId;
+                    });
+                if (source == config.items.end())
+                    return {};
+                bytes.push_back(static_cast<std::uint8_t>(source - config.items.begin()));
+            }
+            if (with_v17) {
+                bytes.push_back(static_cast<std::uint8_t>(config.rs485Server.controls.size()));
+                for (const auto& channel : config.rs485Server.controls) {
+                    bytes.push_back(channel.channel);
+                    bytes.push_back(static_cast<std::uint8_t>(channel.kind));
+                    append_text(bytes, channel.itemId);
+                }
             }
         }
     }
@@ -485,14 +557,20 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     const bool version8 = std::equal(kV8Magic.begin(), kV8Magic.end(), bytes.begin());
     const bool version9 = std::equal(kV9Magic.begin(), kV9Magic.end(), bytes.begin());
     const bool version10 = std::equal(kV10Magic.begin(), kV10Magic.end(), bytes.begin());
-    const bool with_ntc = std::equal(kNtcMagic.begin(), kNtcMagic.end(), bytes.begin());
+    const bool with_v17 =
+        std::equal(kModbusControlMagic.begin(), kModbusControlMagic.end(), bytes.begin());
+    const bool with_v16 =
+        with_v17 || std::equal(kModbusServerMagic.begin(), kModbusServerMagic.end(), bytes.begin());
+    const bool with_ntc = with_v16 || std::equal(kNtcMagic.begin(), kNtcMagic.end(), bytes.begin());
     const bool with_leaks =
         with_ntc || std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), bytes.begin());
     const bool with_buttons =
         with_leaks || std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), bytes.begin());
     const bool extended =
         with_buttons || std::equal(kRs485Magic.begin(), kRs485Magic.end(), bytes.begin());
-    const auto& magic = with_ntc       ? kNtcMagic
+    const auto& magic = with_v17       ? kModbusControlMagic
+                        : with_v16     ? kModbusServerMagic
+                        : with_ntc     ? kNtcMagic
                         : with_leaks   ? kLeaksMagic
                         : with_buttons ? kButtonsMagic
                         : extended     ? kRs485Magic
@@ -525,6 +603,8 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                    : version8     ? 8U
                    : version9     ? 9U
                    : version10    ? 10U
+                   : with_v17     ? kModbusControlStorageVersion
+                   : with_v16     ? kModbusServerStorageVersion
                    : with_ntc     ? kNtcStorageVersion
                    : with_leaks   ? kLeaksStorageVersion
                    : with_buttons ? kButtonsStorageVersion
@@ -612,7 +692,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                 if (item.sensorType == SensorProtocol::OneWire && !normalize_address(item.address))
                     return ESP_ERR_INVALID_RESPONSE;
                 if (item.sensorType == SensorProtocol::ModbusRtu
-                    && !read_modbus_binding(reader, item.modbus))
+                    && !read_modbus_binding(reader, item.modbus, with_v16))
                     return ESP_ERR_INVALID_RESPONSE;
                 if (item.sensorType == SensorProtocol::Ntc10k
                     && (!reader.small_number(item.ntcBeta)
@@ -699,12 +779,25 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                     item.leakSensors.push_back(std::move(sensor));
                 }
             } else if (module == index(ControllerKind::Buttons)) {
-                std::uint8_t kind;
+                std::uint8_t rs485 = 0;
                 if (!reader.text(item.inputId, 32)
-                    || !reader.text(item.targetDeviceId, kRemoteDeviceIdBytes)
-                    || !reader.text(item.targetItemId, kSocketMaxIdBytes) || !reader.byte(kind))
+                    || (with_v17 && (!reader.byte(rs485) || rs485 > 1)))
                     return ESP_ERR_INVALID_RESPONSE;
-                item.targetKind = static_cast<ControllerKind>(kind);
+                if (rs485) {
+                    ButtonRs485 binding;
+                    std::uint8_t action;
+                    if (!reader.byte(binding.address) || !reader.byte(binding.channel)
+                        || !reader.byte(action))
+                        return ESP_ERR_INVALID_RESPONSE;
+                    binding.action = static_cast<ModbusMeteoControlAction>(action);
+                    item.buttonRs485 = binding;
+                } else {
+                    std::uint8_t kind;
+                    if (!reader.text(item.targetDeviceId, kRemoteDeviceIdBytes)
+                        || !reader.text(item.targetItemId, kSocketMaxIdBytes) || !reader.byte(kind))
+                        return ESP_ERR_INVALID_RESPONSE;
+                    item.targetKind = static_cast<ControllerKind>(kind);
+                }
             } else {
                 std::uint8_t state;
                 if (!reader.text(item.relayId, 32) || !reader.text(item.inputId, 32)
@@ -713,6 +806,51 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                 item.state = state != 0;
             }
             config.items.push_back(std::move(item));
+        }
+        if (with_v16 && module == index(ControllerKind::Meteo)) {
+            std::uint8_t server_enabled, channel_count;
+            auto& server = config.rs485Server;
+            if (!reader.byte(server_enabled) || server_enabled > 1 || !reader.byte(server.address)
+                || !reader.byte(channel_count) || channel_count > kModbusMeteoServerChannels)
+                return ESP_ERR_INVALID_RESPONSE;
+            server.enabled = server_enabled != 0;
+            for (unsigned i = 0; i < channel_count; ++i) {
+                ModbusMeteoServerChannel channel{};
+                std::uint8_t metric, source;
+                if (!reader.byte(channel.channel) || !reader.byte(metric) || metric > 1
+                    || !reader.byte(source))
+                    return ESP_ERR_INVALID_RESPONSE;
+                if (source == kModbusControllerSource) {
+                    if (metric != 0 || !reader.text(channel.controller, kModbusControllerIdBytes)
+                        || !reader.text(channel.itemId, kModbusControllerItemIdBytes)
+                        || !reader.text(channel.statusMetric, kModbusControllerMetricBytes))
+                        return ESP_ERR_INVALID_RESPONSE;
+                    channel.source = ModbusMeteoSource::Controller;
+                } else if (source == kModbusCpuTemperatureSource) {
+                    channel.source = ModbusMeteoSource::Cpu;
+                } else if (source < config.items.size()) {
+                    channel.meteoId = config.items[source].id;
+                } else {
+                    return ESP_ERR_INVALID_RESPONSE;
+                }
+                channel.metric =
+                    metric == 0 ? ModbusMeteoMetric::Temperature : ModbusMeteoMetric::Humidity;
+                server.channels.push_back(std::move(channel));
+            }
+            if (with_v17) {
+                std::uint8_t controls;
+                if (!reader.byte(controls) || controls > kModbusMeteoServerChannels)
+                    return ESP_ERR_INVALID_RESPONSE;
+                for (unsigned i = 0; i < controls; ++i) {
+                    ModbusMeteoControlChannel channel;
+                    std::uint8_t kind;
+                    if (!reader.byte(channel.channel) || !reader.byte(kind)
+                        || !reader.text(channel.itemId, kSocketMaxIdBytes))
+                        return ESP_ERR_INVALID_RESPONSE;
+                    channel.kind = static_cast<ModbusMeteoControlKind>(kind);
+                    server.controls.push_back(std::move(channel));
+                }
+            }
         }
         if (!valid_configuration(config,
                                  config.boardId == board_profile_active().id,
@@ -781,8 +919,10 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
-    if (kind == ControllerKind::Meteo && has_modbus_settings(config)
-        && !add_meteo_bus(root.get(), config.rs485))
+    if (kind == ControllerKind::Meteo
+        && ((has_modbus_settings(config) && !add_meteo_bus(root.get(), config.rs485))
+            || (has_modbus_server_settings(config)
+                && !add_meteo_server(root.get(), config.rs485Server))))
         return nullptr;
     if (kind == ControllerKind::Security) {
         if (!cJSON_AddStringToObject(
@@ -883,7 +1023,7 @@ bool parse_backup_module(const cJSON* json,
     const auto* enabled = cJSON_GetObjectItemCaseSensitive(json, "enabled");
     const auto* items = cJSON_GetObjectItemCaseSensitive(json, "items");
     if (!(kind == ControllerKind::Meteo
-              ? settings_json_fields(json, {"enabled", "items"}, {"rs485"})
+              ? settings_json_fields(json, {"enabled", "items"}, {"rs485", "rs485Server"})
               : settings_json_fields(json, {"enabled", "items"}))
         || !cJSON_IsBool(enabled) || !cJSON_IsArray(items)
         || cJSON_GetArraySize(items)
@@ -896,9 +1036,16 @@ bool parse_backup_module(const cJSON* json,
     parsed.boardId = board_profile_active().id;
     parsed.revision = revision;
     parsed.enabled = cJSON_IsTrue(enabled);
+    const auto& port = board_profile_active().rs485;
+    const bool supports_rs485 = port && port->driverImplemented;
     const auto* bus = cJSON_GetObjectItemCaseSensitive(json, "rs485");
-    if (bus && (!board_profile_active().rs485 || !parse_meteo_bus(bus, parsed.rs485))) {
+    if (bus && (!supports_rs485 || !parse_meteo_bus(bus, parsed.rs485))) {
         error = "Некорректные параметры RS-485 в резервной копии";
+        return false;
+    }
+    const auto* server = cJSON_GetObjectItemCaseSensitive(json, "rs485Server");
+    if (server && (!supports_rs485 || !parse_meteo_server(server, parsed.rs485Server))) {
+        error = "Некорректные параметры сервера RS-485 в резервной копии";
         return false;
     }
     const cJSON* object;

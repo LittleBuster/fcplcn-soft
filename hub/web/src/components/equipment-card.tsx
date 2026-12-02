@@ -6,7 +6,7 @@ import type {
   DeviceView,
   WritableControllerKind,
 } from '../../../shared/types.js';
-import { securitySensorPresentation } from '../../../shared/controller-items.js';
+import { isNtcSensor, securitySensorPresentation } from '../../../shared/controller-items.js';
 import { IrrigationCard } from './irrigation-card';
 import { LeakCard } from './leak-card';
 import { TankCard } from './tank-card';
@@ -125,7 +125,7 @@ export function ItemCard({
   const humidity = number(item.humidityPct);
   const withHumidity = sensor && (item.sensorType === 'dht22' || humidity !== null);
   const modbus = sensor && item.sensorType === 'modbus_rtu';
-  const thermistor = sensor && item.sensorType === 'ntc10k';
+  const thermistor = sensor && isNtcSensor(item);
   const thermostat = kind === 'thermostats';
   const known = fresh && item.available === true;
   const active = known && (sensor || item.actual === true);
@@ -243,10 +243,12 @@ export function ItemCard({
           {sensor
             ? item.sensorType === 'dht22'
               ? 'DHT22'
-              : modbus
-                ? 'Modbus RTU'
-                : thermistor
-                  ? 'NTC-10K'
+              : thermistor
+                ? modbus
+                  ? 'NTC-10K · RS-485'
+                  : 'NTC-10K'
+                : modbus
+                  ? 'Modbus RTU'
                   : 'DS18B20 · OneWire'
             : thermostat
               ? item.mode === 'cooling'

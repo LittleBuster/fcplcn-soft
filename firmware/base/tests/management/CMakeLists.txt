@@ -11,6 +11,7 @@ add_library(fcplcn_management_json STATIC "${FCPLCN_CJSON_DIR}/cJSON.c")
 target_include_directories(fcplcn_management_json PUBLIC "${FCPLCN_CJSON_DIR}")
 add_executable(fcplcn_management_tests management_test.cpp stubs/services.cpp
     ../backup/stubs/platform.cpp ../backup/stubs/crypto.cpp ../stubs/analog_inputs.cpp ../stubs/meteo_sensors.cpp ../stubs/modbus_meteo.cpp ../stubs/ibutton.cpp
+    ../stubs/chip_temperature.cpp
     "${FCPLCN_BASE_DIR}/main/config/backup.cpp" "${FCPLCN_BASE_DIR}/main/config/settings_store.cpp"
     "${FCPLCN_BASE_DIR}/main/config/config.cpp" "${FCPLCN_BASE_DIR}/main/config/model.cpp"
     "${FCPLCN_BASE_DIR}/main/security/auth.cpp" ${FCPLCN_CONTROLLER_SOURCES}

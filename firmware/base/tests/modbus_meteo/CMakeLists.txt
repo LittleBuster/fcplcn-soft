@@ -16,7 +16,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 enable_testing()
-foreach(case measurements generation fairness unsupported)
+foreach(case measurements generation fairness unsupported roles diagnostics controls)
     add_test(NAME fcplcn_modbus_meteo_${case} COMMAND fcplcn_modbus_meteo_tests ${case})
     set_tests_properties(fcplcn_modbus_meteo_${case} PROPERTIES TIMEOUT 10)
 endforeach()

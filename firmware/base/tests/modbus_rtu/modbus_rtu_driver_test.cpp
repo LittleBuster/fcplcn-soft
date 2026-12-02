@@ -31,6 +31,7 @@ constexpr Request kRead{0x11, Function::ReadHoldingRegisters, 0x006b, 3};
 const std::vector<std::uint8_t> kReadWire{0x11, 0x03, 0x00, 0x6b, 0x00, 0x03, 0x76, 0x87};
 const std::vector<std::uint8_t> kReply{
     0x11, 0x03, 0x06, 0xae, 0x41, 0x56, 0x52, 0x43, 0x40, 0x49, 0xad};
+constexpr Request kServerRead{17, Function::ReadInputRegisters, 1, 2};
 
 struct Chunk {
     std::int64_t atUs;
@@ -46,6 +47,9 @@ struct MockUart {
     std::int64_t timeUs = 0;
     std::int64_t lastTxCompleteUs = 0;
     std::int64_t lastTxStartUs = 0;
+    std::int64_t rxOnWireFromUs = 0;
+    std::int64_t rxInFifoFromUs = 0;
+    std::int64_t rxInFifoUntilUs = 0;
     bool installed = false;
     bool directionHigh = false;
     bool directionMuxed = false;
@@ -54,6 +58,7 @@ struct MockUart {
     bool txWaitFault = false;
     bool receiveDirectionFault = false;
     bool alwaysRxTimeout = false;
+    bool echoRxDuringTx = false;
     int mode = -1;
     std::uint32_t interruptMask = 0;
     int threshold = 0;
@@ -65,6 +70,7 @@ struct MockUart {
     unsigned ringChecksBeforeEmpty = 0;
     std::array<int, 4> pins{};
     uart_config_t config{};
+    std::vector<std::uint8_t> expectedWrite = kReadWire;
     std::deque<Chunk> replyPlan;
     std::deque<Chunk> scheduled;
     std::deque<std::uint8_t> rxRing;
@@ -194,6 +200,157 @@ void timeout()
     CHECK(failedRx.transportError == ESP_FAIL && !failedRx.reply);
     CHECK(!uart.directionHigh && !uart.directionMuxed && !uart.installed);
 }
+
+bool register_reader(std::uint16_t first, std::uint16_t* values, std::size_t count, void* context)
+{
+    CHECK(first == 1 && count == 2);
+    ++*static_cast<int*>(context);
+    values[0] = 0xff9c;
+    values[1] = 0x8000;
+    return true;
+}
+
+std::vector<std::uint8_t> server_request()
+{
+    Frame frame;
+    CHECK(encode_request(kServerRead, frame));
+    return {frame.bytes.begin(), frame.bytes.begin() + frame.size};
+}
+
+std::vector<std::uint8_t> server_reply()
+{
+    std::vector<std::uint8_t> data{17, 4, 4, 0xff, 0x9c, 0x80, 0x00};
+    const auto crc = crc16(data.data(), data.size());
+    data.push_back(static_cast<std::uint8_t>(crc));
+    data.push_back(static_cast<std::uint8_t>(crc >> 8));
+    return data;
+}
+
+void server()
+{
+    board.rs485 = BoardRs485{kUart, kAutomaticTx, 38, UART_PIN_NO_CHANGE, false, true};
+    CHECK(configure({}) == ESP_OK && uart.mode == UART_MODE_UART);
+    uart.expectedWrite = server_reply();
+    int calls = 0;
+
+    auto corrupt = server_request();
+    corrupt.back() ^= 1;
+    uart.scheduled.push_back({uart.timeUs + 8000, true, corrupt});
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(calls == 0 && uart.sends == 0);
+
+    const auto split = server_request();
+    uart.scheduled.push_back({uart.timeUs + 8000, true, {split.begin(), split.begin() + 4}});
+    uart.scheduled.push_back({uart.timeUs + 10000, true, {split.begin() + 4, split.end()}});
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(calls == 0 && uart.sends == 0);
+
+    uart.scheduled.push_back({uart.timeUs + 16000, true, server_request()});
+    uart.replyPlan = {{4000, true, uart.expectedWrite}};
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(calls == 1 && uart.sends == 1 && !uart.directionHigh);
+
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(calls == 1 && uart.sends == 1);
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_ERR_TIMEOUT);
+    CHECK(calls == 1 && uart.sends == 1);
+}
+
+void server_handoff()
+{
+    select_modern_board();
+    CHECK(configure({}) == ESP_OK);
+    Frame received;
+    uart.replyPlan = {{65000, true, kReply}};
+    CHECK(exchange(kRead, received, 50).transportError == ESP_ERR_TIMEOUT);
+    const auto failedTxCompleteUs = uart.lastTxCompleteUs;
+    const auto initialListenUs = uart.timeUs;
+    int calls = 0;
+    CHECK(serve_once(17, 3, register_reader, &calls, 10) == ESP_ERR_TIMEOUT);
+    CHECK(uart.timeUs >= initialListenUs + 10000 && calls == 0 && uart.sends == 1);
+
+    uart.expectedWrite = server_reply();
+    uart.scheduled.push_back({failedTxCompleteUs + 120000, true, server_request()});
+    CHECK(serve_once(17, 3, register_reader, &calls, 100) == ESP_OK);
+    CHECK(uart.lastTxStartUs > failedTxCompleteUs + 100000 && !uart.directionHigh);
+    CHECK(calls == 1 && uart.sends == 2);
+}
+
+void server_late_frame()
+{
+    select_modern_board();
+    CHECK(configure({1200, Parity::Even, 1}) == ESP_OK);
+    uart.expectedWrite = server_reply();
+    int calls = 0;
+
+    constexpr std::int64_t frameGapUs = (35 * 11 * 100000 + 1199) / 1200;
+    for (const std::int64_t startOffsetUs : {90000, 95000}) {
+        const auto startUs = uart.timeUs + startOffsetUs;
+        const auto lastByteUs = startUs + (8 * 11 * 1000000 + 1199) / 1200;
+        uart.rxOnWireFromUs = startUs;
+        uart.rxInFifoFromUs = startUs + (11 * 1000000 + 1199) / 1200;
+        uart.rxInFifoUntilUs = lastByteUs + (uart.characterGapBits * 1000000 + 1199) / 1200;
+        uart.scheduled.push_back({uart.rxInFifoUntilUs, true, server_request()});
+
+        CHECK(serve_once(17, 3, register_reader, &calls, 100) == ESP_OK);
+        CHECK(uart.lastTxStartUs >= lastByteUs + frameGapUs);
+        CHECK(uart.lastTxStartUs < lastByteUs + 60000);
+    }
+    CHECK(calls == 2 && uart.sends == 2);
+}
+
+void coil_echo()
+{
+    board.rs485 = BoardRs485{kUart, kAutomaticTx, 38, UART_PIN_NO_CHANGE, false, true};
+    CHECK(configure({}) == ESP_OK);
+    const std::uint8_t on[]{0xff, 0};
+    const Request set{17, Function::WriteSingleCoil, 0, 1, on, 2};
+    Frame encoded;
+    CHECK(encode_request(set, encoded));
+    uart.expectedWrite.assign(encoded.bytes.data(), encoded.bytes.data() + encoded.size);
+    const auto request = uart.expectedWrite;
+    int calls = 0;
+    const ServerCoils coils{1, nullptr, [](std::uint16_t offset, bool value, void* context) {
+                                CHECK(offset == 0 && value);
+                                ++*static_cast<int*>(context);
+                                return std::uint8_t{0};
+                            }};
+    const auto serve = [&] {
+        return serve_once(17, 3, register_reader, &calls, 70, coils);
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        uart.scheduled.push_back({uart.timeUs + 8000, true, request});
+        CHECK(serve() == ESP_OK);
+    }
+    CHECK(calls == 2 && uart.sends == 2);  // An identical later SET is a real request.
+    uart.echoRxDuringTx = true;
+    uart.scheduled.push_back({uart.timeUs + 8000, true, request});
+    uart.replyPlan = {{4000, true, request}};
+    CHECK(serve() == ESP_OK && calls == 3 && uart.sends == 3);
+    CHECK(serve() == ESP_OK && calls == 3 && uart.sends == 3);  // Local response copy.
+
+    Frame received;
+    uart.replyPlan = {{4000, true, request}};
+    CHECK(exchange(set, received, 50).transportError == ESP_ERR_TIMEOUT);
+    uart.replyPlan = {{4000, true, request}, {18000, true, request}};
+    const auto result = exchange(set, received, 50);
+    CHECK(result.transportError == ESP_OK && result.reply
+          && result.reply->status == ResponseStatus::Ok);
+
+    const auto sends = uart.sends;
+    const auto deadline = uart.timeUs + 1000;
+    CHECK(exchange(set, received, 50, {deadline}).transportError == ESP_ERR_TIMEOUT);
+    CHECK(exchange(set,
+                   received,
+                   50,
+                   {0,
+                    [](void*) {
+                        return false;
+                    }})
+              .transportError
+          == ESP_ERR_INVALID_STATE);
+    CHECK(uart.sends == sends);
+}
 }  // namespace
 
 const BoardProfile& board_profile_active()
@@ -283,6 +440,8 @@ std::int64_t esp_timer_get_time()
 uart_dev_t* UART_LL_GET_HW(uart_port_t port)
 {
     CHECK(port == kUart);
+    peripheral.fsm_status.st_urx_out =
+        uart.rxOnWireFromUs <= uart.timeUs && uart.timeUs < uart.rxInFifoFromUs;
     return &peripheral;
 }
 
@@ -295,7 +454,7 @@ void uart_ll_set_rx_tout(uart_dev_t* device, std::uint16_t threshold)
 std::uint32_t uart_ll_get_rxfifo_len(uart_dev_t* device)
 {
     CHECK(device == &peripheral);
-    return 0;
+    return uart.rxInFifoFromUs <= uart.timeUs && uart.timeUs < uart.rxInFifoUntilUs ? 1 : 0;
 }
 
 bool uart_is_driver_installed(uart_port_t port)
@@ -407,7 +566,7 @@ esp_err_t uart_get_tx_buffer_free_size(uart_port_t port, std::size_t* size)
     CHECK(port == kUart);
     *size = kEmptyTxSpace;
     if (uart.ringChecksBeforeEmpty > 0) {
-        *size -= kReadWire.size();
+        *size -= uart.expectedWrite.size();
         if (!uart.txStalled)
             --uart.ringChecksBeforeEmpty;
     }
@@ -418,8 +577,10 @@ int uart_write_bytes(uart_port_t port, const void* bytes, std::size_t size)
 {
     CHECK(port == kUart && uart.installed);
     CHECK(uart.mode == UART_MODE_UART || uart.directionHigh);
-    CHECK(size == kReadWire.size());
-    CHECK(std::equal(kReadWire.begin(), kReadWire.end(), static_cast<const std::uint8_t*>(bytes)));
+    CHECK(size == uart.expectedWrite.size());
+    CHECK(std::equal(uart.expectedWrite.begin(),
+                     uart.expectedWrite.end(),
+                     static_cast<const std::uint8_t*>(bytes)));
     ++uart.sends;
     uart.lastTxStartUs = uart.timeUs;
     uart.ringChecksBeforeEmpty = 2;
@@ -445,6 +606,10 @@ esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t ticks)
         return ESP_FAIL;
     uart.timeUs += 9000;
     uart.lastTxCompleteUs = uart.timeUs;
+    if (uart.echoRxDuringTx && !uart.replyPlan.empty()) {
+        uart.rxInFifoFromUs = uart.timeUs - 1;
+        uart.rxInFifoUntilUs = uart.timeUs + uart.replyPlan.front().atUs;
+    }
     while (!uart.replyPlan.empty()) {
         auto chunk = std::move(uart.replyPlan.front());
         uart.replyPlan.pop_front();
@@ -475,6 +640,14 @@ int main(int argc, char** argv)
             automatic_direction();
         else if (name == "timeout")
             timeout();
+        else if (name == "server")
+            server();
+        else if (name == "server-handoff")
+            server_handoff();
+        else if (name == "server-late-frame")
+            server_late_frame();
+        else if (name == "coil-echo")
+            coil_echo();
         else
             throw std::runtime_error("Unknown test: " + std::string(name));
         return 0;

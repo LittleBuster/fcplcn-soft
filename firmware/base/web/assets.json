@@ -12,6 +12,8 @@
   "modules/security.js",
   "modules/settings.js",
   "modules/rs485-settings.js",
+  "modules/rs485-diagnostics.js",
+  "modules/rs485-controller-sources.js",
   "modules/backup.js",
   "modules/firmware.js",
   "modules/bootstrap.js",

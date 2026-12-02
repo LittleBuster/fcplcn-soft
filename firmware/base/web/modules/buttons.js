@@ -1,5 +1,5 @@
-/** @file Physical button bindings to named devices on this or another PLC. */
-const groups = {
+/** @file Physical button bindings to local devices, hub targets and RS-485 channels. */
+export const buttonTargetKinds = {
   sockets: 'Розетки',
   lights: 'Свет',
   thermostats: 'Термостаты',
@@ -8,6 +8,13 @@ const groups = {
 };
 const localGroup = 'На этом контроллере';
 const remoteGroup = 'На других контроллерах';
+const rs485Actions = { on: 'Включить', off: 'Выключить', toggle: 'Переключить' };
+const rs485Fields = {
+  rs485Address: { key: 'address', max: 247 },
+  rs485Channel: { key: 'channel', max: 32 },
+  rs485Action: { key: 'action' },
+};
+const emptyRs485 = () => ({ address: null, channel: null, action: 'toggle' });
 
 const targetReference = (deviceId, itemId) =>
   deviceId && itemId ? `${deviceId}/${itemId}` : itemId;
@@ -15,31 +22,49 @@ const targetReference = (deviceId, itemId) =>
 const validDeviceId = (value) =>
   typeof value === 'string' && (value === '' || /^fcplcn-[a-zA-Z0-9_-]{1,97}$/.test(value));
 const validItemId = (value) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(value);
-const validKind = (value) => typeof value === 'string' && Object.hasOwn(groups, value);
-const sameTarget = (left, right) =>
-  right &&
-  left.targetDeviceId === right.targetDeviceId &&
-  left.targetKind === right.targetKind &&
-  left.targetItemId === right.targetItemId;
+const validKind = (value) => typeof value === 'string' && Object.hasOwn(buttonTargetKinds, value);
+const inRange = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
+const sameTarget = (left, right) => {
+  if (!right) return false;
+  if (left.rs485 || right.rs485)
+    return (
+      Boolean(left.rs485 && right.rs485) &&
+      left.rs485.address === right.rs485.address &&
+      left.rs485.channel === right.rs485.channel &&
+      left.rs485.action === right.rs485.action
+    );
+  return (
+    left.targetDeviceId === right.targetDeviceId &&
+    left.targetKind === right.targetKind &&
+    left.targetItemId === right.targetItemId
+  );
+};
 
 export function buttonsSettings(items) {
-  return items.map(({ id, name, inputId, targetDeviceId, targetKind, targetItemId }) => ({
+  return items.map(({ id, name, inputId, rs485, targetDeviceId, targetKind, targetItemId }) => ({
     id,
     name,
     inputId,
-    targetDeviceId,
-    targetKind,
-    targetItemId,
+    ...(rs485
+      ? { rs485: { address: rs485.address, channel: rs485.channel, action: rs485.action } }
+      : { targetDeviceId, targetKind, targetItemId }),
   }));
 }
 
-export function validButtonItem({ inputId, targetDeviceId, targetKind, targetItemId }) {
-  return (
-    typeof inputId === 'string' &&
-    validDeviceId(targetDeviceId) &&
-    validKind(targetKind) &&
-    validItemId(targetItemId)
-  );
+export function validButtonItem({ inputId, rs485, targetDeviceId, targetKind, targetItemId }) {
+  if (typeof inputId !== 'string') return false;
+  if (rs485 !== undefined)
+    return (
+      rs485 !== null &&
+      typeof rs485 === 'object' &&
+      !Array.isArray(rs485) &&
+      Object.keys(rs485).length === 3 &&
+      inRange(rs485.address, rs485Fields.rs485Address.max) &&
+      inRange(rs485.channel, rs485Fields.rs485Channel.max) &&
+      Object.hasOwn(rs485Actions, rs485.action) &&
+      [targetDeviceId, targetKind, targetItemId].every((field) => field === undefined)
+    );
+  return validDeviceId(targetDeviceId) && validKind(targetKind) && validItemId(targetItemId);
 }
 
 /** @brief Keep only supported target rows from the local and hub catalogues. */
@@ -75,7 +100,11 @@ export function createButtonsUI(context) {
   function validateButtonsSettings(model, items, claims) {
     for (const item of items) {
       if (!validButtonItem(item))
-        throw new Error(`Выберите контроллер и устройство для кнопки «${item.name}».`);
+        throw new Error(
+          item.rs485
+            ? `Проверьте адрес, канал и действие RS-485 для кнопки «${item.name}».`
+            : `Выберите контроллер и устройство для кнопки «${item.name}».`,
+        );
       if (!model.snapshot.ports.inputs.includes(item.inputId))
         throw new Error(`Выберите цифровой вход для кнопки «${item.name}».`);
       if (claims.some((claim) => claim.portId === item.inputId))
@@ -87,7 +116,9 @@ export function createButtonsUI(context) {
         name: item.name,
       });
       const saved = model.snapshot.items.find((entry) => entry.id === item.id);
-      if (!sameTarget(item, saved) && !findTarget(item, model.buttonTargets))
+      if (item.rs485 && model.snapshot.ports.rs485Control !== true)
+        throw new Error('Управление по RS-485 недоступно на этом ПЛК.');
+      if (!item.rs485 && !sameTarget(item, saved) && !findTarget(item, model.buttonTargets))
         throw new Error(`Выберите доступное назначение для кнопки «${item.name}».`);
     }
   }
@@ -115,8 +146,13 @@ export function createButtonsUI(context) {
       ['inputId', 'Цифровой вход этого PLC'],
       ['targetKind', 'Тип контроллера'],
       ['targetItemId', 'Устройство'],
+      ['rs485Address', 'Адрес ПЛК на шине'],
+      ['rs485Channel', 'Канал управления'],
+      ['rs485Action', 'Действие'],
     ]) {
-      const input = document.createElement(field === 'name' ? 'input' : 'select');
+      const rs485Field = rs485Fields[field];
+      const numeric = Boolean(rs485Field?.max);
+      const input = hardwareElement(field === 'name' || numeric ? 'input' : 'select');
       input.id = `button-${item.id}-${field}`;
       input.dataset.buttonField = field;
       if (field === 'name') {
@@ -124,13 +160,38 @@ export function createButtonsUI(context) {
         input.required = true;
         input.autocomplete = 'off';
       }
+      if (numeric)
+        Object.assign(input, {
+          type: 'number',
+          inputMode: 'numeric',
+          min: 1,
+          max: rs485Field.max,
+          step: 1,
+        });
+      if (field === 'rs485Action')
+        input.replaceChildren(
+          ...Object.entries(rs485Actions).map(([value, name]) => new Option(name, value)),
+        );
       const caption = hardwareElement('label', '', label);
       caption.htmlFor = input.id;
-      input.addEventListener(field === 'name' ? 'input' : 'change', () => {
+      input.addEventListener(field === 'name' || numeric ? 'input' : 'change', () => {
         if (state.controllersBusy) return;
         const draft = model.draft.find((entry) => entry.id === item.id);
         if (!draft) return;
-        if (field === 'targetItemId') {
+        if (rs485Field) {
+          if (!draft.rs485) return;
+          draft.rs485[rs485Field.key] = numeric
+            ? input.value === ''
+              ? null
+              : Number(input.value)
+            : input.value;
+        } else if (field === 'targetKind' && input.value === 'rs485') {
+          if (draft.rs485) return;
+          delete draft.targetDeviceId;
+          delete draft.targetKind;
+          delete draft.targetItemId;
+          draft.rs485 = emptyRs485();
+        } else if (field === 'targetItemId') {
           if (targetReference(draft.targetDeviceId, draft.targetItemId) === input.value) return;
           const [id, remoteItemId] = input.value.split('/');
           draft.targetDeviceId = remoteItemId === undefined ? '' : id;
@@ -139,6 +200,7 @@ export function createButtonsUI(context) {
           if (draft[field] === input.value) return;
           draft[field] = input.value;
           if (field === 'targetKind') {
+            delete draft.rs485;
             draft.targetDeviceId = '';
             draft.targetItemId = '';
           }
@@ -167,11 +229,20 @@ export function createButtonsUI(context) {
       'Выберите вход',
     );
     const catalogue = model.buttonTargets;
-    const target = findTarget(item, catalogue);
+    const target = item.rs485 ? null : findTarget(item, catalogue);
+    const capable = model.snapshot?.ports.rs485Control === true;
+    const clientMode = model.snapshot?.ports.rs485Client === true;
+    const kinds = Object.entries(buttonTargetKinds).map(([id, label]) => ({ id, label }));
+    if (capable || item.rs485)
+      kinds.push({
+        id: 'rs485',
+        label: clientMode ? 'RS-485' : 'RS-485 · требуется режим CLIENT',
+        disabled: !clientMode && !item.rs485,
+      });
     groupedOptions(
       field('targetKind'),
-      Object.entries(groups).map(([id, label]) => ({ id, label })),
-      item.targetKind,
+      kinds,
+      item.rs485 ? 'rs485' : item.targetKind,
       'Выберите контроллер',
     );
     const selected = targetReference(item.targetDeviceId, item.targetItemId);
@@ -207,10 +278,19 @@ export function createButtonsUI(context) {
     groupedOptions(targetSelect, options, selected, placeholder);
     for (const input of card.querySelectorAll('input, select'))
       input.disabled = state.controllersBusy;
-    targetSelect.disabled ||= !options.length;
+    targetSelect.hidden = targetSelect.previousElementSibling.hidden = Boolean(item.rs485);
+    targetSelect.disabled ||= Boolean(item.rs485) || !options.length;
+    for (const [fieldName, { key }] of Object.entries(rs485Fields)) {
+      const input = field(fieldName);
+      input.hidden = input.previousElementSibling.hidden = !item.rs485;
+      input.disabled ||= !item.rs485;
+      const value = String(item.rs485?.[key] ?? '');
+      if (input.value !== value) input.value = value;
+    }
 
     const saved = model.snapshot?.items.find((entry) => entry.id === item.id);
     const bound = sameTarget(item, saved) && item.inputId === saved.inputId;
+    const pending = Boolean(bound && item.rs485 && saved.rs485Pending && model.fresh && clientMode);
     const targetName = options.find(({ id }) => id === selected)?.label;
     const error = card.querySelector('.field-error');
     error.textContent = context.errorMessage(bound && model.fresh && saved.error);
@@ -221,28 +301,35 @@ export function createButtonsUI(context) {
         ? ['Нет свежих данных', 'unknown']
         : !model.snapshot.enabled
           ? ['Модуль выключен', 'off']
-          : !target || target.online === false
-            ? ['Назначение недоступно', 'unknown']
-            : error.textContent
-              ? ['Ошибка кнопки', 'error']
-              : saved.available === false
-                ? ['Нет данных входа', 'unknown']
-                : typeof saved.pressed === 'boolean'
-                  ? saved.pressed
-                    ? ['Нажата', 'on']
-                    : ['Отпущена', 'off']
-                  : ['Привязка сохранена', 'unknown'];
+          : item.rs485 && !clientMode
+            ? ['RS-485 ожидает режим CLIENT', 'unknown']
+            : !item.rs485 && (!target || target.online === false)
+              ? ['Назначение недоступно', 'unknown']
+              : error.textContent
+                ? [item.rs485 ? 'Ошибка RS-485' : 'Ошибка кнопки', 'error']
+                : pending
+                  ? ['Команда RS-485 выполняется', 'unknown']
+                  : saved.available === false
+                    ? ['Нет данных входа', 'unknown']
+                    : typeof saved.pressed === 'boolean'
+                      ? saved.pressed
+                        ? ['Нажата', 'on']
+                        : ['Отпущена', 'off']
+                      : ['Привязка сохранена', 'unknown'];
     context.renderControllerVisual(card.querySelector('[data-button-visual]'), {
       icon: 'push-button',
       state: visualState,
+      pending,
       caption,
       detail: item.inputId,
       number: `#${model.draft.findIndex((entry) => entry.id === item.id) + 1}`,
       label: `${item.name || 'Кнопка'} · ${caption}`,
     });
-    card.querySelector('.socket-binding-state').textContent = targetName
-      ? `${groups[item.targetKind]} · ${targetName}`
-      : 'Назначение не выбрано';
+    card.querySelector('.socket-binding-state').textContent = item.rs485
+      ? `RS-485 · адрес ${item.rs485.address ?? '—'} · канал ${item.rs485.channel ?? '—'} · ${rs485Actions[item.rs485.action]}`
+      : targetName
+        ? `${buttonTargetKinds[item.targetKind]} · ${targetName}`
+        : 'Назначение не выбрано';
   }
 
   return { createButtonCard, renderButtonCard, newButtonBinding, validateButtonsSettings };

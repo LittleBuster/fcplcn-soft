@@ -285,10 +285,10 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
     if (config.revision == 0 || config.boardId.empty() || config.boardId.size() > 64
         || config.items.size() > (meteo ? kMeteoMaxItems : kSocketMaxItems))
         return false;
-    if (meteo && has_modbus_settings(config)) {
+    if (meteo && (has_modbus_settings(config) || has_modbus_server_settings(config))) {
         const auto* profile = board_profile_find(config.boardId);
         if (profile == nullptr || !profile->rs485 || !profile->rs485->driverImplemented
-            || !modbus_meteo_valid_bus(config.rs485))
+            || !modbus_meteo_valid_bus(config.rs485) || !valid_meteo_server(config))
             return false;
     }
     if (kind == ControllerKind::Security) {
@@ -414,11 +414,24 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
                 return false;
         } else if (kind == ControllerKind::Buttons) {
             if (!item.relayId.empty() || item.inputId.empty() || item.inputId.size() > 32
-                || item.state || item.enabled || !buttons_target_kind(item.targetKind)
-                || !valid_id(item.targetItemId)
-                || (!item.targetDeviceId.empty() && !remote_device_id(item.targetDeviceId))
-                || (check_ports && !known_port(item.inputId, false)))
+                || item.state || item.enabled || (check_ports && !known_port(item.inputId, false)))
                 return false;
+            if (item.buttonRs485) {
+                const auto& binding = *item.buttonRs485;
+                const auto* profile = board_profile_find(config.boardId);
+                using Action = ModbusMeteoControlAction;
+                if (!profile || !profile->rs485 || !profile->rs485->driverImplemented
+                    || !item.targetDeviceId.empty() || !item.targetItemId.empty()
+                    || binding.address < 1 || binding.address > 247 || binding.channel < 1
+                    || binding.channel > kModbusMeteoServerChannels
+                    || (binding.action != Action::On && binding.action != Action::Off
+                        && binding.action != Action::Toggle))
+                    return false;
+            } else if (!buttons_target_kind(item.targetKind) || !valid_id(item.targetItemId)
+                       || (!item.targetDeviceId.empty()
+                           && !remote_device_id(item.targetDeviceId))) {
+                return false;
+            }
         } else {
             if (item.relayId.empty() || item.relayId.size() > 32 || item.inputId.size() > 32
                 || (!config.enabled && item.state))
@@ -625,7 +638,8 @@ bool same_binding(const Item& a, const Item& b)
            && a.tankId == b.tankId && a.startMinute == b.startMinute && a.daysMask == b.daysMask
            && a.durationMinutes == b.durationMinutes && a.levelInputs == b.levelInputs
            && a.fillLevel == b.fillLevel && a.targetDeviceId == b.targetDeviceId
-           && a.targetKind == b.targetKind && a.targetItemId == b.targetItemId;
+           && a.targetKind == b.targetKind && a.targetItemId == b.targetItemId
+           && a.buttonRs485 == b.buttonRs485;
 }
 
 /**
@@ -637,8 +651,9 @@ bool same_binding(const Item& a, const Item& b)
 bool same_configuration(const Configuration& a, const Configuration& b)
 {
     if (a.enabled != b.enabled || a.boardId != b.boardId || a.items.size() != b.items.size()
-        || !modbus_meteo_same_bus(a.rs485, b.rs485) || a.armed != b.armed
-        || a.triggered != b.triggered || a.security.sirenRelayId != b.security.sirenRelayId
+        || !modbus_meteo_same_bus(a.rs485, b.rs485) || !(a.rs485Server == b.rs485Server)
+        || a.armed != b.armed || a.triggered != b.triggered
+        || a.security.sirenRelayId != b.security.sirenRelayId
         || a.security.readerPortId != b.security.readerPortId
         || a.security.entryDelaySeconds != b.security.entryDelaySeconds
         || a.security.exitDelaySeconds != b.security.exitDelaySeconds

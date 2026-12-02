@@ -61,6 +61,30 @@ bool parse_kind(std::string_view text, ControllerKind& kind)
     return false;
 }
 
+/** @brief Decode the fixed actions of an RS-485 button binding. */
+std::optional<ModbusMeteoControlAction> parse_rs485_action(std::string_view action)
+{
+    using Action = ModbusMeteoControlAction;
+    if (action == "on")
+        return Action::On;
+    if (action == "off")
+        return Action::Off;
+    return action == "toggle" ? std::optional{Action::Toggle} : std::nullopt;
+}
+
+/** @brief Return the runtime entry still owning an in-flight RS-485 ticket. */
+Runtime* rs485_ticket_locked(std::uint32_t ticket)
+{
+    const auto module = index(ControllerKind::Buttons);
+    auto& rows = runtimes[module];
+    if (ticket == 0 || !initialized || !configurations[module].enabled)
+        return nullptr;
+    const auto row = std::find_if(rows.begin(), rows.end(), [ticket](const Runtime& value) {
+        return value.buttonRs485Ticket == ticket;
+    });
+    return row == rows.end() ? nullptr : &*row;
+}
+
 bool add_target(cJSON* targets, const Target& target)
 {
     Json row(cJSON_CreateObject(), cJSON_Delete);
@@ -148,6 +172,69 @@ void queue_remote(const Item& button, Runtime& runtime)
     runtime.error.clear();
 }
 
+/** @brief Hand one debounced local button press to the bounded RS-485 worker. */
+void queue_rs485(const ButtonRs485& binding, Runtime& runtime)
+{
+    if (runtime.buttonRs485Ticket != 0)
+        return;
+    if (configurations[index(ControllerKind::Meteo)].rs485Server.enabled) {
+        runtime.error = "Переключите RS-485 в режим CLIENT";
+        return;
+    }
+    runtime.buttonRs485Ticket =
+        modbus_meteo_queue_control(binding.address, binding.channel, binding.action);
+    if (runtime.buttonRs485Ticket == 0)
+        runtime.error = "Команда RS-485 не отправлена";
+    else
+        runtime.error.clear();
+}
+
+constexpr std::uint8_t kIllegalCoilAddress = 2;
+constexpr std::uint8_t kCoilFailure = 4;
+constexpr std::uint8_t kCoilBusy = 6;
+constexpr std::uint8_t kIgnoreCoil = 0xff;
+
+struct CoilTarget {
+    ControllerKind kind;
+    std::size_t row;
+};
+
+/** @brief Check the worker's server snapshot against the active settings. */
+bool current_coil_server_locked(const ModbusMeteoServerConfig& expected)
+{
+    const auto& config = configurations[index(ControllerKind::Meteo)];
+    return initialized && config.boardId == board_profile_active().id && config.rs485Server.enabled
+           && config.rs485Server == expected;
+}
+
+/** @brief Resolve a coil offset through the explicit map and the current named objects. */
+std::optional<CoilTarget> resolve_coil_locked(const ModbusMeteoServerConfig& server,
+                                              std::uint16_t offset)
+{
+    const auto binding =
+        std::find_if(server.controls.begin(), server.controls.end(), [offset](const auto& channel) {
+            return channel.channel == static_cast<unsigned>(offset) + 1U;
+        });
+    if (binding == server.controls.end())
+        return std::nullopt;
+    const auto kind = modbus_control_kind(binding->kind);
+    if (!kind)
+        return std::nullopt;
+    const auto& rows = configurations[index(*kind)].items;
+    const auto row = std::find_if(rows.begin(), rows.end(), [&](const Item& item) {
+        return item.id == binding->itemId;
+    });
+    return row == rows.end()
+               ? std::nullopt
+               : std::optional{CoilTarget{*kind, static_cast<std::size_t>(row - rows.begin())}};
+}
+
+/** @brief Identify switch objects whose coil represents physical relay feedback. */
+bool coil_uses_relay_state(ControllerKind kind)
+{
+    return kind == ControllerKind::Lights || kind == ControllerKind::Sockets;
+}
+
 }  // namespace
 
 bool buttons_target_kind(ControllerKind kind)
@@ -161,14 +248,46 @@ bool has_buttons_settings(const Configuration& config)
     return config.enabled || !config.items.empty() || config.revision > 1;
 }
 
+/**
+ * @brief Detect a controller record requiring the RS-485 actuation extension.
+ * @param configs Complete controller settings on one board.
+ * @return True when a direct RS-485 button or server coil exists.
+ */
+bool has_rs485_control_settings(const Configurations& configs)
+{
+    const auto& buttons = configs[index(ControllerKind::Buttons)].items;
+    return !configs[index(ControllerKind::Meteo)].rs485Server.controls.empty()
+           || std::any_of(buttons.begin(), buttons.end(), [](const Item& item) {
+                  return item.buttonRs485.has_value();
+              });
+}
+
 bool parse_buttons_item(const cJSON* json, Item& item)
 {
+    if (!text_field(json, "id", item.id, kSocketMaxIdBytes)
+        || !text_field(json, "name", item.name, kSocketMaxNameBytes)
+        || !text_field(json, "inputId", item.inputId, 32))
+        return false;
+    if (const auto* binding = cJSON_GetObjectItemCaseSensitive(json, "rs485")) {
+        std::string action;
+        std::uint32_t address, channel;
+        if (!settings_json_fields(json, {"id", "name", "inputId", "rs485"})
+            || !settings_json_fields(binding, {"address", "channel", "action"})
+            || !number(cJSON_GetObjectItemCaseSensitive(binding, "address"), address)
+            || address > 247
+            || !number(cJSON_GetObjectItemCaseSensitive(binding, "channel"), channel)
+            || channel > kModbusMeteoServerChannels || !text_field(binding, "action", action, 6))
+            return false;
+        const auto selected = parse_rs485_action(action);
+        if (!selected)
+            return false;
+        item.buttonRs485 = ButtonRs485{
+            static_cast<std::uint8_t>(address), static_cast<std::uint8_t>(channel), *selected};
+        return true;
+    }
     std::string kind;
     return settings_json_fields(
                json, {"id", "name", "inputId", "targetDeviceId", "targetKind", "targetItemId"})
-           && text_field(json, "id", item.id, kSocketMaxIdBytes)
-           && text_field(json, "name", item.name, kSocketMaxNameBytes)
-           && text_field(json, "inputId", item.inputId, 32)
            && text_field(json, "targetDeviceId", item.targetDeviceId, kRemoteDeviceIdBytes)
            && text_field(json, "targetItemId", item.targetItemId, kSocketMaxIdBytes)
            && text_field(json, "targetKind", kind, 16) && parse_kind(kind, item.targetKind);
@@ -179,11 +298,24 @@ cJSON* buttons_item_json(const Item& item)
     Json row(cJSON_CreateObject(), cJSON_Delete);
     if (!row || !cJSON_AddStringToObject(row.get(), "id", item.id.c_str())
         || !cJSON_AddStringToObject(row.get(), "name", item.name.c_str())
-        || !cJSON_AddStringToObject(row.get(), "inputId", item.inputId.c_str())
-        || !cJSON_AddStringToObject(row.get(), "targetDeviceId", item.targetDeviceId.c_str())
-        || !cJSON_AddStringToObject(row.get(), "targetKind", controller_id(item.targetKind))
-        || !cJSON_AddStringToObject(row.get(), "targetItemId", item.targetItemId.c_str()))
+        || !cJSON_AddStringToObject(row.get(), "inputId", item.inputId.c_str()))
         return nullptr;
+    if (item.buttonRs485) {
+        using Action = ModbusMeteoControlAction;
+        const auto& binding = *item.buttonRs485;
+        const auto* action = binding.action == Action::On    ? "on"
+                             : binding.action == Action::Off ? "off"
+                                                             : "toggle";
+        auto* rs485 = cJSON_AddObjectToObject(row.get(), "rs485");
+        if (!rs485 || !cJSON_AddNumberToObject(rs485, "address", binding.address)
+            || !cJSON_AddNumberToObject(rs485, "channel", binding.channel)
+            || !cJSON_AddStringToObject(rs485, "action", action))
+            return nullptr;
+    } else if (!cJSON_AddStringToObject(row.get(), "targetDeviceId", item.targetDeviceId.c_str())
+               || !cJSON_AddStringToObject(row.get(), "targetKind", controller_id(item.targetKind))
+               || !cJSON_AddStringToObject(row.get(), "targetItemId", item.targetItemId.c_str())) {
+        return nullptr;
+    }
     return row.release();
 }
 
@@ -250,6 +382,8 @@ ControllerResult update_buttons_locked(const cJSON* request, std::string& error)
                     nextRuntime[i] = runtimes[module][j];
                     break;
                 }
+    for (auto& runtime : nextRuntime)
+        runtime.buttonRs485Ticket = 0;
     configurations = std::move(next);
     runtimes[module] = std::move(nextRuntime);
     pendingPresses.clear();
@@ -275,7 +409,9 @@ void buttons_step_locked()
         }
         if (!button_press(runtime, input, button.inputId))
             continue;
-        if (button.targetDeviceId.empty())
+        if (button.buttonRs485)
+            queue_rs485(*button.buttonRs485, runtime);
+        else if (button.targetDeviceId.empty())
             apply_target(
                 button.targetKind, button.targetItemId, std::nullopt, false, 0, runtime.error);
         else
@@ -295,7 +431,13 @@ cJSON* buttons_status_locked(bool withTargets)
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
     auto* ports = cJSON_AddObjectToObject(root.get(), "ports");
     auto* inputs = ports ? cJSON_AddArrayToObject(ports, "inputs") : nullptr;
-    if (!items || !inputs)
+    if (!items || !inputs
+        || (board.rs485 && board.rs485->driverImplemented
+            && (!cJSON_AddBoolToObject(ports, "rs485Control", true)
+                || !cJSON_AddBoolToObject(
+                    ports,
+                    "rs485Client",
+                    !configurations[index(ControllerKind::Meteo)].rs485Server.enabled))))
         return nullptr;
     for (std::size_t i = 0; i < board.inputCount; ++i) {
         Json id(cJSON_CreateString(board.inputs[i].name), cJSON_Delete);
@@ -329,6 +471,9 @@ cJSON* buttons_status_locked(bool withTargets)
                            row.get(), "pressed", input_contact_closed(button.inputId, value.level))
                      : cJSON_AddNullToObject(row.get(), "pressed"))
             || !cJSON_AddStringToObject(row.get(), "error", runtimes[module][i].error.c_str())
+            || (button.buttonRs485
+                && !cJSON_AddBoolToObject(
+                    row.get(), "rs485Pending", runtimes[module][i].buttonRs485Ticket != 0))
             || !cJSON_AddItemToArray(items, row.get()))
             return nullptr;
         row.release();
@@ -349,6 +494,109 @@ void reset_buttons_delivery()
 }  // namespace fcplcn::controllers::detail
 
 using namespace fcplcn::controllers::detail;
+
+/**
+ * @brief Verify that a queued RS-485 button command still belongs to the applied configuration.
+ * @param ticket Worker operation identifier.
+ * @return True when the current local button still owns the job.
+ */
+bool modbus_meteo_control_current(std::uint32_t ticket)
+{
+    std::lock_guard lock(controller_mutex);
+    return !settings_restore_pending() && worker_error == ESP_OK
+           && !configurations[index(ControllerKind::Meteo)].rs485Server.enabled
+           && rs485_ticket_locked(ticket);
+}
+
+/**
+ * @brief Publish the completion of a current RS-485 button command into the local card status.
+ * @param ticket Worker operation identifier.
+ * @param error Diagnostic from the completed command, empty on confirmed success.
+ */
+void modbus_meteo_control_completed(std::uint32_t ticket, std::string_view error)
+{
+    std::lock_guard lock(controller_mutex);
+    if (auto* runtime = rs485_ticket_locked(ticket)) {
+        runtime->buttonRs485Ticket = 0;
+        runtime->error = error;
+    }
+}
+
+/**
+ * @brief Read named control coils using the current relay feedback or operative permission.
+ * @param server Worker snapshot for this single request.
+ * @param first Zero-based coil offset.
+ * @param packed Destination for LSB-first coil bits.
+ * @param count Number of consecutive coils to read.
+ * @return Zero for success, a Modbus exception, or 0xff for a stale snapshot.
+ */
+std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& server,
+                                            std::uint16_t first,
+                                            std::uint8_t* packed,
+                                            std::size_t count)
+{
+    std::lock_guard lock(controller_mutex);
+    if (!current_coil_server_locked(server))
+        return kIgnoreCoil;
+    if (settings_restore_pending())
+        return kCoilBusy;
+    if (worker_error != ESP_OK || !service_error.empty())
+        return kCoilFailure;
+    if (!packed || count == 0 || count > kModbusMeteoServerChannels
+        || first + count > kModbusMeteoServerChannels)
+        return kIllegalCoilAddress;
+    std::fill_n(packed, (count + 7) / 8, 0);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto target = resolve_coil_locked(server, first + i);
+        if (!target)
+            return kIllegalCoilAddress;
+        const auto& config = configurations[index(target->kind)];
+        if (!config.enabled || config.boardId != board_profile_active().id)
+            return kCoilFailure;
+        const auto& item = config.items[target->row];
+        bool value = item.enabled;
+        if (coil_uses_relay_state(target->kind)) {
+            const auto observed = observe(config, item);
+            if (!observed.relayReady)
+                return kCoilFailure;
+            value = observed.relay.value;
+        }
+        if (value)
+            packed[i / 8] |= static_cast<std::uint8_t>(1U << (i % 8));
+    }
+    return 0;
+}
+
+/**
+ * @brief Apply one confirmed controller action for an explicitly mapped Modbus coil.
+ * @param server Worker snapshot for this single request.
+ * @param offset Zero-based coil address.
+ * @param value Requested ON/OFF or operative permission.
+ * @param deadlineUs Absolute monotonic command deadline in microseconds.
+ * @return Zero after confirmed success, a Modbus exception, or 0xff for a stale snapshot.
+ */
+std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& server,
+                                            std::uint16_t offset,
+                                            bool value,
+                                            std::int64_t deadlineUs)
+{
+    SettingsWriteGuard mutation;
+    if (!mutation)
+        return kCoilBusy;
+    std::lock_guard lock(controller_mutex);
+    if (!current_coil_server_locked(server) || deadline_expired(deadlineUs))
+        return kIgnoreCoil;
+    if (worker_error != ESP_OK || !service_error.empty())
+        return kCoilFailure;
+    const auto target = resolve_coil_locked(server, offset);
+    if (!target)
+        return kIllegalCoilAddress;
+    const auto& item = configurations[index(target->kind)].items[target->row];
+    const auto current = coil_uses_relay_state(target->kind) ? item.state : item.enabled;
+    std::string error;
+    const auto result = apply_target(target->kind, item.id, current, value, deadlineUs, error);
+    return result == SocketResult::Ok ? 0 : kCoilFailure;
+}
 
 void controller_buttons_mqtt_connection(bool connected)
 {
