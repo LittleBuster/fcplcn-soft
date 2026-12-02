@@ -2,6 +2,7 @@
 #include <cstdint>
 #include "hardware/hardware_io.h"
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace socket_test {
@@ -16,6 +17,7 @@ void fail_off_write();
 void fail_write_after_apply();
 void physical_relay(unsigned index, bool value);
 void advance_on_relay_read(std::int64_t us);
+void on_relay_read(std::string_view id, void (*hook)());
 void advance_on_relay_write(std::int64_t us);
 void advance_on_commit(std::int64_t us);
 void corrupt_storage();

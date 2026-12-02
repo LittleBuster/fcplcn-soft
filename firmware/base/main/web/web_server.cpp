@@ -7,6 +7,7 @@
  * import cannot become frozen without a scheduled reboot.
  */
 #include "web/web_server.h"
+#include "util/json_parse.h"
 #include "web/static_cache.h"
 #include "security/auth.h"
 #include "config/backup.h"
@@ -273,7 +274,7 @@ Json read_json(httpd_req_t* req, std::size_t maximum = kMaxBody)
             req, "400 Bad Request", "JSON содержит нулевой символ или слишком большую вложенность");
         return Json(nullptr, cJSON_Delete);
     }
-    Json value(cJSON_ParseWithLengthOpts(data.data(), data.size(), nullptr, true), cJSON_Delete);
+    Json value(parse_json(data.data(), data.size(), nullptr, true), cJSON_Delete);
     if (!value || !cJSON_IsObject(value.get())) {
         error(req, "400 Bad Request", "Некорректный JSON");
         return Json(nullptr, cJSON_Delete);
@@ -818,7 +819,8 @@ esp_err_t set_config(httpd_req_t* req)
         return ESP_OK;
     std::string message;
     bool network = false;
-    const esp_err_t result = config_update(body.get(), message, network);
+    ConfigCommit commit;
+    const esp_err_t result = config_update(body.get(), message, network, &commit);
     if (result != ESP_OK)
         return error(
             req,
@@ -827,10 +829,9 @@ esp_err_t set_config(httpd_req_t* req)
                 : (result == ESP_ERR_INVALID_ARG ? "400 Bad Request" : "500 Internal Server Error"),
             message.c_str());
     cJSON* response = ok();
-    cJSON_AddNumberToObject(response, "revision", config_get().revision);
+    cJSON_AddNumberToObject(response, "revision", commit.revision);
     cJSON_AddBoolToObject(response, "networkRestart", network);
-    cJSON_AddBoolToObject(
-        response, "rebootRequired", config_get().hardware.boardId != board_profile_active().id);
+    cJSON_AddBoolToObject(response, "rebootRequired", commit.rebootRequired);
     const auto sent = send_json(req, response);
     time_service_schedule_apply();
     if (network)
@@ -943,11 +944,16 @@ esp_err_t set_time(httpd_req_t* req)
     std::string timezone;
     if (!get_string(body.get(), "timezone", timezone, 96, true))
         return error(req, "400 Bad Request", "Некорректный часовой пояс");
-    if (cJSON_HasObjectItem(body.get(), "timezone") && timezone != config_get().time.timezone)
+    const auto expected_timezone = cJSON_HasObjectItem(body.get(), "timezone")
+                                       ? std::optional<std::string_view>(timezone)
+                                       : std::nullopt;
+    const auto result =
+        time_service_set_unix(static_cast<std::int64_t>(unix_time->valuedouble), expected_timezone);
+    if (result == ESP_ERR_INVALID_VERSION)
         return error(req,
                      "409 Conflict",
                      "Часовой пояс изменился. Обновите настройки перед установкой времени");
-    if (time_service_set_unix(static_cast<std::int64_t>(unix_time->valuedouble)) != ESP_OK)
+    if (result != ESP_OK)
         return error(req, "500 Internal Server Error", "Не удалось установить время");
     cJSON* response = ok();
     cJSON_AddNumberToObject(response, "revision", config_get().revision);

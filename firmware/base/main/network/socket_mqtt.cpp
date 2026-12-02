@@ -7,6 +7,7 @@
  * path calls back into this module. Expiry limits delivery, not enabled duration.
  */
 #include "network/socket_mqtt.h"
+#include "util/json_parse.h"
 #include "controllers/security_sync.h"
 #include "config/model.h"
 #include "cJSON.h"
@@ -140,8 +141,7 @@ cJSON* controller_mqtt_command(ControllerKind kind,
     if (payload.empty() || payload.size() > 512 || !supported_json_text(payload))
         return reject("invalid_payload");
     const std::string text(payload);
-    Json json(cJSON_ParseWithLengthOpts(text.c_str(), text.size() + 1, nullptr, true),
-              cJSON_Delete);
+    Json json(parse_json(text.c_str(), text.size() + 1, nullptr, true), cJSON_Delete);
     if (!json || !cJSON_IsObject(json.get()))
         return reject("invalid_payload");
     const auto* boot = cJSON_GetObjectItemCaseSensitive(json.get(), "bootId");

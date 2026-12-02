@@ -3,6 +3,7 @@
  * @brief Standalone input debounce, local toggles and ephemeral remote button presses.
  */
 #include "controllers/controller_internal.h"
+#include "util/json_parse.h"
 
 #include <cctype>
 #include <deque>
@@ -573,18 +574,23 @@ std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& serve
  * @param offset Zero-based coil address.
  * @param value Requested ON/OFF or operative permission.
  * @param deadlineUs Absolute monotonic command deadline in microseconds.
+ * @param generation Serial configuration generation when the worker captured the request.
  * @return Zero after confirmed success, a Modbus exception, or 0xff for a stale snapshot.
  */
 std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& server,
                                             std::uint16_t offset,
                                             bool value,
-                                            std::int64_t deadlineUs)
+                                            std::int64_t deadlineUs,
+                                            std::uint64_t generation)
 {
     SettingsWriteGuard mutation;
     if (!mutation)
         return kCoilBusy;
     std::lock_guard lock(controller_mutex);
-    if (!current_coil_server_locked(server) || deadline_expired(deadlineUs))
+    // The configuration may change while this request waits for the controller mutex.
+    // Check the generation here, including when a serial edit kept the same coil mappings.
+    if (!modbus_meteo_generation_current(generation) || !current_coil_server_locked(server)
+        || deadline_expired(deadlineUs))
         return kIgnoreCoil;
     if (worker_error != ESP_OK || !service_error.empty())
         return kCoilFailure;
@@ -642,8 +648,7 @@ bool controller_buttons_receive_catalogue(std::string_view payload,
         || !supported_json_text(payload))
         return false;
     const char* end = nullptr;
-    Json document(cJSON_ParseWithLengthOpts(payload.data(), payload.size(), &end, false),
-                  cJSON_Delete);
+    Json document(parse_json(payload.data(), payload.size(), &end, false), cJSON_Delete);
     if (!document || !settings_json_fields(document.get(), {"bootId", "sequence", "targets"}))
         return false;
     if (!std::all_of(end, payload.data() + payload.size(), [](unsigned char c) {

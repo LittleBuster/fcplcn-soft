@@ -45,42 +45,38 @@ using namespace fcplcn::controllers::detail;
  */
 esp_err_t controllers_init()
 {
-    {
-        std::lock_guard<std::mutex> lock(controller_mutex);
-        if (initialized)
-            return worker_error;
-        configurations = defaults();
-        auto result = load(configurations);
-        if (result == ESP_ERR_NVS_NOT_FOUND)
-            result = save(configurations);
-        if (result != ESP_OK) {
-            service_error = "Настройки контроллеров повреждены или недоступны; модули выключены";
-            ESP_LOGW(kTag,
-                     "Controller storage unavailable: %s; starting disabled",
-                     esp_err_to_name(result));
-        } else if (configurations[0].boardId != board_profile_active().id)
-            service_error = "Сохранённые контроллеры относятся к другой аппаратной плате";
-        for (std::size_t module = 0; module < kControllerCount; ++module)
-            runtimes[module].assign(configurations[module].items.size(), Runtime{});
-        leaks_off_locked();
-        const auto policy_error = apply_relay_recovery_policies();
-        if (policy_error != ESP_OK) {
-            worker_error = policy_error;
-            initialized = true;
-            service_error = "Защита восстановления реле недоступна; контроллеры не запущены";
-            return policy_error;
-        }
+    SettingsWriteGuard mutation;
+    if (!mutation)
+        return ESP_ERR_INVALID_STATE;
+    std::lock_guard<std::mutex> lock(controller_mutex);
+    if (initialized)
+        return worker_error;
+    configurations = defaults();
+    auto result = load(configurations);
+    if (result == ESP_ERR_NVS_NOT_FOUND)
+        result = save(configurations);
+    if (result != ESP_OK) {
+        service_error = "Настройки контроллеров повреждены или недоступны; модули выключены";
+        ESP_LOGW(
+            kTag, "Controller storage unavailable: %s; starting disabled", esp_err_to_name(result));
+    } else if (configurations[0].boardId != board_profile_active().id)
+        service_error = "Сохранённые контроллеры относятся к другой аппаратной плате";
+    for (std::size_t module = 0; module < kControllerCount; ++module)
+        runtimes[module].assign(configurations[module].items.size(), Runtime{});
+    leaks_off_locked();
+    worker_error = apply_relay_recovery_policies();
+    if (worker_error != ESP_OK) {
+        service_error = "Защита восстановления реле недоступна; контроллеры не запущены";
+    } else {
         apply_meteo_config();
         apply_security_config();
-        initialized = true;
+        if (xTaskCreate(worker, "fcplcn_controls", 8192, nullptr, 3, nullptr) != pdPASS) {
+            worker_error = ESP_ERR_NO_MEM;
+            service_error = "Не удалось запустить автономные контроллеры";
+        }
     }
-    if (xTaskCreate(worker, "fcplcn_controls", 8192, nullptr, 3, nullptr) != pdPASS) {
-        std::lock_guard<std::mutex> lock(controller_mutex);
-        worker_error = ESP_ERR_NO_MEM;
-        service_error = "Не удалось запустить автономные контроллеры";
-        return worker_error;
-    }
-    return ESP_OK;
+    initialized = true;
+    return worker_error;
 }
 
 /**

@@ -27,16 +27,25 @@ DeviceConfig config_get();
  */
 cJSON* config_public_json();
 
+struct ConfigCommit {
+    std::uint32_t revision = 0;
+    bool rebootRequired = false;
+};
+
 /**
  * @brief Persist a partial settings patch using its baseRevision.
  * @param[in] patch Borrowed JSON containing baseRevision and changed sections.
  * @param[out] error Failure diagnostic.
  * @param[out] network_changed True only when a successful change needs a deferred network apply.
+ * @param[out] commit Optional revision and reboot flag from this successful patch.
  * @return ESP_OK, INVALID_ARG for validation, INVALID_STATE for CAS/freeze/exhaustion,
  * or a persistence/allocation error. Failure leaves RAM and durable settings unchanged.
  * @note Thread-safe; takes a SettingsWriteGuard before the configuration mutex.
  */
-esp_err_t config_update(const cJSON* patch, std::string& error, bool& network_changed);
+esp_err_t config_update(const cJSON* patch,
+                        std::string& error,
+                        bool& network_changed,
+                        ConfigCommit* commit = nullptr);
 
 /** @brief Restore Wi-Fi/AP and Ethernet recovery defaults while preserving other settings.
  * @return ESP_OK or a freeze, exhausted-revision or storage error; no mutation on failure.

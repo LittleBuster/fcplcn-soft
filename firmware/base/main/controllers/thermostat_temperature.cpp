@@ -1,5 +1,6 @@
 /** @file Expiring temperature observations relayed by the local hub. */
 #include "controllers/thermostat_temperature.h"
+#include "util/json_parse.h"
 #include "controllers/controller_internal.h"
 
 namespace fcplcn::controllers::detail {
@@ -221,8 +222,7 @@ bool thermostat_temperature_receive(std::string_view payload,
         || !supported_json_text(payload))
         return false;
     const std::string text(payload);
-    Json root(cJSON_ParseWithLengthOpts(text.c_str(), text.size() + 1, nullptr, true),
-              cJSON_Delete);
+    Json root(parse_json(text.c_str(), text.size() + 1, nullptr, true), cJSON_Delete);
     if (!root
         || !settings_json_fields(root.get(),
                                  {"bootId",

@@ -14,6 +14,7 @@ void reading(std::string_view id, const ModbusMeteoReading& value);
 std::vector<ModbusMeteoConfig> configured();
 ModbusMeteoBusConfig bus();
 ModbusMeteoServerConfig server();
+std::uint64_t generation();
 bool enabled();
 std::optional<Control> last_control();
 }  // namespace modbus_meteo_fake

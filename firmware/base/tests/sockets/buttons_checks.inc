@@ -101,15 +101,18 @@ void modbus_coil_server()
                           R"([{"id":"water","name":"Water","relayId":"rly-0/4",)"
                           R"("days":[1],"startTime":"04:30","durationMinutes":1}])")
             == SocketResult::Ok);
-    const auto server_update = [&](const std::string& controls, bool enabled = true) {
-        std::string error;
-        const auto request =
-            parse("{\"baseRevision\":" + std::to_string(module_revision(ControllerKind::Meteo))
-                  + ",\"enabled\":true,\"items\":[" + meteo_row("room")
-                  + "],\"rs485Server\":{\"enabled\":" + (enabled ? "true" : "false")
-                  + ",\"address\":7,\"channels\":[],\"controls\":" + controls + "}}");
-        return controller_update(ControllerKind::Meteo, request.get(), error);
-    };
+    const auto server_update =
+        [&](const std::string& controls, bool enabled = true, unsigned baud = 9600) {
+            std::string error;
+            const auto request =
+                parse("{\"baseRevision\":" + std::to_string(module_revision(ControllerKind::Meteo))
+                      + ",\"enabled\":true,\"items\":[" + meteo_row("room")
+                      + "],\"rs485\":{\"baudRate\":" + std::to_string(baud)
+                      + ",\"parity\":\"even\",\"stopBits\":1},\"rs485Server\":{\"enabled\":"
+                      + (enabled ? "true" : "false")
+                      + ",\"address\":7,\"channels\":[],\"controls\":" + controls + "}}");
+            return controller_update(ControllerKind::Meteo, request.get(), error);
+        };
     REQUIRE(server_update(R"([{"channel":1,"controller":"lights","itemId":"lamp"},)"
                           R"({"channel":1,"controller":"sockets","itemId":"socket-1"}])")
             == SocketResult::InvalidInput);
@@ -124,19 +127,28 @@ void modbus_coil_server()
     ])";
     REQUIRE(server_update(controls) == SocketResult::Ok);
     const auto server = modbus_meteo_fake::server();
+    const auto generation = modbus_meteo_fake::generation();
     REQUIRE(server.enabled && server.controls.size() == 5);
     REQUIRE(!boolean(field(module(ControllerKind::Buttons).get(), "ports"), "rs485Client"));
     step();
+    REQUIRE(server_update(controls, true, 19200) == SocketResult::Ok);
+    REQUIRE(modbus_meteo_fake::server() == server);
+    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, 0, generation) == 0xff);
+    REQUIRE(!socket_test::relay(1));
+    const auto write_coil = [&](std::uint16_t offset, bool value, std::int64_t deadline = 0) {
+        return modbus_meteo_server_write_coil(
+            server, offset, value, deadline, modbus_meteo_fake::generation());
+    };
     std::uint8_t packed = 0xff;
     REQUIRE(modbus_meteo_server_read_coils(server, 0, &packed, 5) == 0 && packed == 0);
     REQUIRE(modbus_meteo_server_read_coils(server, 5, &packed, 1) == 2);
-    REQUIRE(modbus_meteo_server_write_coil(server, 5, true, 0) == 2);
-    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, esp_timer_get_time() - 1) == 0xff);
+    REQUIRE(write_coil(5, true) == 2);
+    REQUIRE(write_coil(0, true, esp_timer_get_time() - 1) == 0xff);
     socket_test::fail_fram_commit();
-    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, 0) == 4);
+    REQUIRE(write_coil(0, true) == 4);
     REQUIRE(!module_state(ControllerKind::Lights) && !socket_test::relay(1));
     for (std::uint16_t offset = 0; offset < 5; ++offset)
-        REQUIRE(modbus_meteo_server_write_coil(server, offset, true, 0) == 0);
+        REQUIRE(write_coil(offset, true) == 0);
     REQUIRE(socket_test::relay(0) && socket_test::relay(1));
     REQUIRE(!socket_test::relay(2) && !socket_test::relay(3));
     REQUIRE(modbus_meteo_server_read_coils(server, 0, &packed, 5) == 0 && packed == 0x1f);
@@ -144,11 +156,11 @@ void modbus_coil_server()
     REQUIRE(modbus_meteo_fake::server() == server);
     REQUIRE(modbus_meteo_server_read_coils(server, 0, &packed, 5) == 0 && packed == 0x1f);
     REQUIRE(module_update(ControllerKind::Lights, lamps, false) == SocketResult::Ok);
-    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, 0) == 4 && !socket_test::relay(1));
+    REQUIRE(write_coil(0, true) == 4 && !socket_test::relay(1));
     REQUIRE(module_update(ControllerKind::Lights, "[]") == SocketResult::Ok);
-    REQUIRE(modbus_meteo_server_write_coil(server, 0, true, 0) == 2);
+    REQUIRE(write_coil(0, true) == 2);
     REQUIRE(server_update(controls, false) == SocketResult::Ok);
-    REQUIRE(modbus_meteo_server_write_coil(server, 1, false, 0) == 0xff && socket_test::relay(0));
+    REQUIRE(write_coil(1, false) == 0xff && socket_test::relay(0));
 }
 
 void standalone_buttons_local()

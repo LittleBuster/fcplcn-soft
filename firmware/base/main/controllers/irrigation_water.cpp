@@ -1,5 +1,6 @@
 /** @file Bounded catalogue and expiring water observations received from the local hub. */
 #include "controllers/irrigation_water.h"
+#include "util/json_parse.h"
 #include "controllers/controller_internal.h"
 
 namespace fcplcn::controllers::detail {
@@ -78,6 +79,25 @@ int remote_tank_water(std::string_view id,
         return row.water;
     }
     return -1;
+}
+
+/** @brief Serialize valve opening with dry readings and connection loss.
+ * @pre Hold controller_mutex. Hardware checks the deadline again after taking its lock.
+ */
+esp_err_t open_remote_water_valve(std::string_view tankId,
+                                  std::uint64_t generation,
+                                  std::string_view relayId,
+                                  std::int64_t deadlineUs)
+{
+    std::lock_guard<std::mutex> lock(water_mutex);
+    if (!connected)
+        return ESP_ERR_INVALID_STATE;
+    const auto now = esp_timer_get_time();
+    for (const auto& row : catalogue)
+        if (row.id == tankId && row.water == 1 && row.generation == generation
+            && now < row.expiresUs)
+            return hardware_io_set_relay_until(relayId, true, std::min(deadlineUs, row.expiresUs));
+    return ESP_ERR_INVALID_STATE;
 }
 
 /** @brief Append private discovery metadata to an irrigation editor snapshot.
@@ -220,8 +240,7 @@ bool irrigation_water_receive(std::string_view payload,
         || !supported_json_text(payload))
         return false;
     const std::string text(payload);
-    Json root(cJSON_ParseWithLengthOpts(text.c_str(), text.size() + 1, nullptr, true),
-              cJSON_Delete);
+    Json root(parse_json(text.c_str(), text.size() + 1, nullptr, true), cJSON_Delete);
     if (!root
         || !settings_json_fields(
             root.get(), {"bootId", "sequence", "source", "sourceName", "id", "name", "water"}))

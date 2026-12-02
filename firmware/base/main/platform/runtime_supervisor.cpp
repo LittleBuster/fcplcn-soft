@@ -77,11 +77,14 @@ void monitor(void*)
         runtime_supervisor_record_error("supervisor_watchdog", subscribed);
     monitor_ready.store(true);
     while (true) {
-        const auto now = static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
         for (std::size_t i = 0; i < tasks.size(); ++i) {
             if (!critical(i) || tasks[i].handle.load() == nullptr)
                 continue;
-            if (runtime_progress_expired(now, tasks[i].completedMs.load(), true)) {
+            // Read progress before sampling the clock so a concurrent heartbeat cannot
+            // appear to be one full counter wrap in the past.
+            const auto completed = tasks[i].completedMs.load();
+            const auto now = static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
+            if (runtime_progress_expired(now, completed, true)) {
                 retained_restart_task = static_cast<std::uint32_t>(i);
                 retained_restart_marker = kRestartMarker;
                 ESP_LOGE(kTag, "%s stopped completing iterations; restarting", kTaskNames[i]);
@@ -291,7 +294,6 @@ cJSON* runtime_supervisor_json()
     auto* list = cJSON_AddArrayToObject(result, "tasks");
     if (list == nullptr)
         return nullptr;
-    const auto now = static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
     for (std::size_t i = 0; i < tasks.size(); ++i) {
         const auto handle = tasks[i].handle.load();
         Json item_owner(cJSON_CreateObject(), cJSON_Delete);
@@ -306,7 +308,9 @@ cJSON* runtime_supervisor_json()
         if (handle != nullptr) {
             cJSON_AddNumberToObject(
                 item, "stackHighWaterMarkBytes", uxTaskGetStackHighWaterMark(handle));
-            const auto elapsed = static_cast<std::uint32_t>(now - tasks[i].completedMs.load());
+            const auto completed = tasks[i].completedMs.load();
+            const auto now = static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
+            const auto elapsed = static_cast<std::uint32_t>(now - completed);
             cJSON_AddNumberToObject(item, "heartbeatAgeMs", elapsed);
         } else {
             cJSON_AddNullToObject(item, "stackHighWaterMarkBytes");

@@ -1,7 +1,9 @@
 /**
  * @file controller_internal.h
  * @brief Private controller model, state and cross-module declarations.
- * @details Lock order remains SettingsWriteGuard -> controller_mutex -> hardware/store.
+ * @details Enter SettingsWriteGuard before controller_mutex for mutations. Under
+ * controller_mutex, acquire any remote-source mutex before calling hardware I/O.
+ * Source and hardware code must not acquire controller_mutex back.
  * Public users include socket_controller.h; this header is implementation-only.
  */
 #pragma once
@@ -302,6 +304,10 @@ int remote_tank_water(std::string_view id,
                       std::int64_t nowUs,
                       std::int64_t& expiry,
                       std::uint64_t& generation);
+esp_err_t open_remote_water_valve(std::string_view tankId,
+                                  std::uint64_t generation,
+                                  std::string_view relayId,
+                                  std::int64_t deadlineUs);
 bool add_remote_tanks(cJSON* root);
 ControllerResult update_irrigation_locked(const cJSON* request, std::string& error);
 ControllerResult set_irrigation_enabled_locked(std::size_t index,

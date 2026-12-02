@@ -133,16 +133,6 @@ std::optional<Job> next_job(std::int64_t& waitMs)
     return std::nullopt;
 }
 
-/** @brief Check whether a client or server job still belongs to the active configuration.
- * @param version Generation captured when the job started.
- * @return Whether the snapshot generation is still current.
- */
-bool current_generation(std::uint64_t version)
-{
-    std::lock_guard<std::mutex> lock(cacheMutex);
-    return version == generation;
-}
-
 /** @brief Track UART initialization or server failures for the active bus generation.
  * @param version Generation associated with the UART work.
  * @param error UART or configuration result.
@@ -206,7 +196,15 @@ std::optional<std::uint16_t> read_register(std::uint64_t version,
 {
     rtu::Frame wire;
     const rtu::Request request{address, static_cast<rtu::Function>(function), offset, 1};
-    const auto result = rtu::exchange(request, wire, kResponseTimeoutMs);
+    // The configuration can change while the UART waits for an idle bus. Recheck
+    // at the same transmission boundary used for queued button commands.
+    const rtu::ExchangeGuard guard{0,
+                                   [](void* context) {
+                                       return modbus_meteo_generation_current(
+                                           *static_cast<const std::uint64_t*>(context));
+                                   },
+                                   &version};
+    const auto result = rtu::exchange(request, wire, kResponseTimeoutMs, guard);
     record_exchange(version, address, result);
     if (result.transportError != ESP_OK) {
         error = result.transportError == ESP_ERR_TIMEOUT
@@ -246,7 +244,7 @@ ModbusMeteoReading collect(const Job& job)
         result.error = std::string("Настройка RS-485: ") + esp_err_to_name(error);
         return result;
     }
-    if (!current_generation(job.generation))
+    if (!modbus_meteo_generation_current(job.generation))
         return result;
     const auto& binding = job.binding;
     const auto read = [&](std::uint16_t offset) {
@@ -270,7 +268,7 @@ ModbusMeteoReading collect(const Job& job)
     }
     result.available = true;
     result.lastSuccessMs = now_ms();
-    if (binding.humidityRegister < 0 || !current_generation(job.generation))
+    if (binding.humidityRegister < 0 || !modbus_meteo_generation_current(job.generation))
         return result;
     const auto humidityRaw = binding.humidityRegister == binding.temperatureRegister
                                  ? raw
@@ -342,7 +340,7 @@ bool probe_once()
     record_bus_error(job->generation, error);
     if (error != ESP_OK)
         result.error = std::string("Настройка RS-485: ") + esp_err_to_name(error);
-    else if (current_generation(job->generation))
+    else if (modbus_meteo_generation_current(job->generation))
         result.value = read_register(
             job->generation, result.address, result.function, result.registerOffset, result.error);
     result.pending = false;
@@ -359,8 +357,9 @@ bool probe_once()
 bool control_is_current(void* context)
 {
     const auto& job = *static_cast<const ControlJob*>(context);
-    return esp_timer_get_time() < job.deadlineUs && current_generation(job.generation)
-           && modbus_meteo_control_current(job.ticket) && current_generation(job.generation);
+    return esp_timer_get_time() < job.deadlineUs && modbus_meteo_generation_current(job.generation)
+           && modbus_meteo_control_current(job.ticket)
+           && modbus_meteo_generation_current(job.generation);
 }
 
 /** @brief Execute one guarded and counted coil exchange.
@@ -477,10 +476,10 @@ bool read_server_registers(std::uint16_t first,
                            void* context)
 {
     const auto& job = *static_cast<const ServerJob*>(context);
-    if (!current_generation(job.generation))
+    if (!modbus_meteo_generation_current(job.generation))
         return false;
     modbus_meteo_server_read_channels(job.config, first, values, count);
-    return current_generation(job.generation);
+    return modbus_meteo_generation_current(job.generation);
 }
 
 /** @brief Read assigned coil states for the active SERVER configuration.
@@ -494,10 +493,10 @@ std::uint8_t
 read_server_coils(std::uint16_t first, std::uint8_t* packed, std::size_t count, void* context)
 {
     const auto& job = *static_cast<const ServerJob*>(context);
-    if (!current_generation(job.generation))
+    if (!modbus_meteo_generation_current(job.generation))
         return rtu::kCancelServerReply;
     const auto result = modbus_meteo_server_read_coils(job.config, first, packed, count);
-    return current_generation(job.generation) ? result : rtu::kCancelServerReply;
+    return modbus_meteo_generation_current(job.generation) ? result : rtu::kCancelServerReply;
 }
 
 /** @brief Apply one addressed coil write within a bounded local controller operation.
@@ -509,11 +508,11 @@ read_server_coils(std::uint16_t first, std::uint8_t* packed, std::size_t count, 
 std::uint8_t write_server_coil(std::uint16_t offset, bool value, void* context)
 {
     const auto& job = *static_cast<const ServerJob*>(context);
-    if (!current_generation(job.generation))
+    if (!modbus_meteo_generation_current(job.generation))
         return rtu::kCancelServerReply;
     const auto result = modbus_meteo_server_write_coil(
-        job.config, offset, value, esp_timer_get_time() + kServerApplyBudgetUs);
-    return current_generation(job.generation) ? result : rtu::kCancelServerReply;
+        job.config, offset, value, esp_timer_get_time() + kServerApplyBudgetUs, job.generation);
+    return modbus_meteo_generation_current(job.generation) ? result : rtu::kCancelServerReply;
 }
 
 /** @brief Share the single port between client polling and bounded server receives.
@@ -550,7 +549,7 @@ bool work_once(std::int64_t& waitMs, std::optional<ServerJob>& server, bool& pre
         return true;
 
     auto error = rtu::configure(server->bus);
-    if (error == ESP_OK && current_generation(server->generation)) {
+    if (error == ESP_OK && modbus_meteo_generation_current(server->generation)) {
         const auto coils = server->config.controls.empty()
                                ? rtu::ServerCoils{}
                                : rtu::ServerCoils{kModbusMeteoServerChannels,
@@ -586,6 +585,16 @@ void worker(void*)
     }
 }
 }  // namespace
+
+/** @brief Check whether a client or server job still belongs to the active configuration.
+ * @param version Generation captured when the job started.
+ * @return Whether the snapshot generation is still current.
+ */
+bool modbus_meteo_generation_current(std::uint64_t version)
+{
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    return version == generation;
+}
 
 /** @brief Start the polling task for a board with a supported RS-485 port.
  * @return ESP_OK for a running task or unsupported board, or the task allocation error.
@@ -729,7 +738,7 @@ ModbusMeteoDiagnostics modbus_meteo_diagnostics()
         words.fill(kModbusMeteoUnavailable);
         // The register reader acquires the controller lock. Never call it under cacheMutex.
         modbus_meteo_server_read_channels(*server, 0, words.data(), words.size());
-        if (current_generation(version)) {
+        if (modbus_meteo_generation_current(version)) {
             result.channels.reserve(server->channels.size());
             for (const auto& channel : server->channels) {
                 if (channel.channel == 0 || channel.channel > words.size())

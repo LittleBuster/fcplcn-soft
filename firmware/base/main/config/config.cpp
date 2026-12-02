@@ -6,6 +6,7 @@
  * fails closed before any GPIO mapping is activated. Revisions never wrap.
  */
 #include "config/config.h"
+#include "util/json_parse.h"
 #include "platform/operation_context.h"
 
 #include <cmath>
@@ -307,9 +308,8 @@ esp_err_t save(const DeviceConfig& c)
 bool decode_record(const SettingsBytes& record, DeviceConfig& config, std::string& error)
 {
     const std::string text(record.begin(), record.end());
-    Json json(supported_json_text(text)
-                  ? cJSON_ParseWithLengthOpts(text.c_str(), text.size() + 1, nullptr, true)
-                  : nullptr,
+    Json json(supported_json_text(text) ? parse_json(text.c_str(), text.size() + 1, nullptr, true)
+                                        : nullptr,
               cJSON_Delete);
     const auto* schema =
         json ? cJSON_GetObjectItemCaseSensitive(json.get(), "schemaVersion") : nullptr;
@@ -364,6 +364,9 @@ bool backup_schema(const cJSON* json)
  */
 esp_err_t config_init()
 {
+    SettingsWriteGuard mutation;
+    if (!mutation)
+        return ESP_ERR_INVALID_STATE;
     std::lock_guard<std::mutex> lock(mutex);
     std::uint8_t mac[6]{};
     const auto mac_result = esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -390,9 +393,8 @@ esp_err_t config_init()
     if (read_result != ESP_OK)
         return read_result;
     const std::string text(bytes.begin(), bytes.end());
-    Json json(supported_json_text(text)
-                  ? cJSON_ParseWithLengthOpts(text.c_str(), text.size() + 1, nullptr, true)
-                  : nullptr,
+    Json json(supported_json_text(text) ? parse_json(text.c_str(), text.size() + 1, nullptr, true)
+                                        : nullptr,
               cJSON_Delete);
     std::string error;
     DeviceConfig loaded = current;
@@ -448,12 +450,14 @@ cJSON* config_public_json()
  * @param[in] patch Borrowed JSON containing baseRevision and changed sections.
  * @param[out] error Failure diagnostic.
  * @param[out] network_changed True only when a successful change needs a deferred network apply.
+ * @param[out] commit Optional revision and reboot flag captured before releasing the mutex.
  * @return ESP_OK, INVALID_ARG for validation, INVALID_STATE for CAS/freeze/exhaustion,
  * or a persistence/allocation error. Failure leaves RAM and durable settings unchanged.
  * @note Thread-safe; takes a SettingsWriteGuard before the configuration mutex.
  * @endcond
  */
-esp_err_t config_update(const cJSON* patch, std::string& error, bool& network_changed)
+esp_err_t
+config_update(const cJSON* patch, std::string& error, bool& network_changed, ConfigCommit* commit)
 {
     SettingsWriteGuard mutation;
     if (!mutation) {
@@ -484,25 +488,27 @@ esp_err_t config_update(const cJSON* patch, std::string& error, bool& network_ch
         error = "Недостаточно памяти";
         return ESP_ERR_NO_MEM;
     }
-    if (next_record == current_record)
-        return ESP_OK;
-    if (next.revision == UINT32_MAX) {
-        error = "Исчерпана ревизия конфигурации";
-        return ESP_ERR_INVALID_STATE;
-    }
-    next.revision++;
-    const esp_err_t result = save(next);
-    if (result != ESP_OK) {
-        error = "Не удалось сохранить настройки во Flash";
-        return result;
-    }
     const bool profile_pending = next.hardware.boardId != board_profile_active().id;
-    // Profile selection takes effect at startup, never by live interface apply.
-    network_changed =
-        !profile_pending
-        && (cJSON_HasObjectItem(patch, "wifi") || cJSON_HasObjectItem(patch, "ethernet")
-            || cJSON_HasObjectItem(patch, "linux"));
-    current = std::move(next);
+    if (next_record != current_record) {
+        if (next.revision == UINT32_MAX) {
+            error = "Исчерпана ревизия конфигурации";
+            return ESP_ERR_INVALID_STATE;
+        }
+        ++next.revision;
+        const esp_err_t result = save(next);
+        if (result != ESP_OK) {
+            error = "Не удалось сохранить настройки во Flash";
+            return result;
+        }
+        // Profile selection takes effect at startup, never by live interface apply.
+        network_changed =
+            !profile_pending
+            && (cJSON_HasObjectItem(patch, "wifi") || cJSON_HasObjectItem(patch, "ethernet")
+                || cJSON_HasObjectItem(patch, "linux"));
+        current = std::move(next);
+    }
+    if (commit != nullptr)
+        *commit = {current.revision, profile_pending};
     return ESP_OK;
 }
 

@@ -3,6 +3,7 @@
  * @brief Lease-fenced iButton coordination; offline contacts never become delayed house scenes.
  */
 #include "controllers/security_sync.h"
+#include "util/json_parse.h"
 #include "config/model.h"
 
 #include <algorithm>
@@ -240,8 +241,7 @@ bool security_sync_receive(std::string_view payload,
         || !identity(bootId) || nowMs < 0)
         return false;
     const std::string text(payload);
-    Json root(cJSON_ParseWithLengthOpts(text.c_str(), text.size() + 1, nullptr, true),
-              cJSON_Delete);
+    Json root(parse_json(text.c_str(), text.size() + 1, nullptr, true), cJSON_Delete);
     if (!root || !cJSON_IsObject(root.get()))
         return false;
     const auto* boot = cJSON_GetObjectItemCaseSensitive(root.get(), "bootId");

@@ -992,12 +992,27 @@ async function run() {
     assert.equal(await page.locator('#tab-hub [data-dirty="hub"]').isVisible(), true);
     await page.locator('#status-external-rtc').getByText('Подключён', { exact: true }).waitFor();
     await page.locator('#time-from-browser').click();
+    await page.route(
+      '**/api/v1/time',
+      async (route) => {
+        const response = await route.fetch();
+        const receipt = await response.json();
+        // Simulate another client saving settings before the clock handler replied.
+        await route.fulfill({ response, json: { ...receipt, revision: receipt.revision + 1 } });
+      },
+      { times: 1 },
+    );
     await page.locator('#manual-time-form button[type=submit]').click();
     await page
       .locator('#action-toast')
       .getByText(/Время контроллера установлено/)
       .waitFor();
     assert.equal(mock.timeRequests, 1);
+    assert.equal(
+      await page.locator('#footer-revision').textContent(),
+      `Конфигурация: ${mock.config.revision}`,
+      'A clock reply cannot advance the revision of the loaded settings',
+    );
     // Commit the remaining drafts explicitly before the legacy fault/auth tests.
     await page.locator('#tab-hub').click();
     const pendingHub = page.waitForResponse(

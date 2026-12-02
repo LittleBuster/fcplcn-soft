@@ -1,5 +1,6 @@
 /** @file services.cpp @brief Host-only nonmutating network/clock/diagnostic adapters. */
 #include "network/network.h"
+#include "config/config.h"
 #include "hardware/hardware_io.h"
 #include "time/rtc_clock.h"
 #include "time/time_service.h"
@@ -45,8 +46,11 @@ cJSON* time_service_status_json()
 }
 
 /** @brief Apply a fake clock value only while the same remote context remains valid. */
-esp_err_t time_service_set_unix(std::int64_t value)
+esp_err_t time_service_set_unix(std::int64_t value,
+                                std::optional<std::string_view> expected_timezone)
 {
+    if (expected_timezone && config_get().time.timezone != *expected_timezone)
+        return ESP_ERR_INVALID_VERSION;
     if (!operation_permitted())
         return ESP_ERR_INVALID_STATE;
     management_test::unix_time = value;

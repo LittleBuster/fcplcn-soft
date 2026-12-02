@@ -3,12 +3,14 @@
 #include "hardware/board_profile.h"
 #include "platform/operation_context.h"
 
+#include <algorithm>
 #include <map>
 #include <mutex>
 
 namespace {
 std::mutex sensorMutex;
 bool active = false;
+std::uint64_t configGeneration = 0;
 ModbusMeteoBusConfig serialConfig;
 ModbusMeteoServerConfig serverConfig;
 std::vector<ModbusMeteoConfig> sensors;
@@ -22,6 +24,7 @@ void reset()
 {
     std::lock_guard<std::mutex> lock(sensorMutex);
     active = false;
+    configGeneration = 0;
     serialConfig = {};
     serverConfig = {};
     sensors.clear();
@@ -54,6 +57,12 @@ ModbusMeteoServerConfig server()
     return serverConfig;
 }
 
+std::uint64_t generation()
+{
+    std::lock_guard<std::mutex> lock(sensorMutex);
+    return configGeneration;
+}
+
 bool enabled()
 {
     std::lock_guard<std::mutex> lock(sensorMutex);
@@ -78,15 +87,30 @@ void modbus_meteo_configure(bool enabled,
                             const ModbusMeteoServerConfig& server)
 {
     std::lock_guard<std::mutex> lock(sensorMutex);
-    if (lastProbe && lastProbe->pending
-        && (!modbus_meteo_same_bus(config, serialConfig) || !(server == serverConfig))) {
+    const bool polling = enabled && !server.enabled;
+    const bool sameBus = modbus_meteo_same_bus(config, serialConfig);
+    if (active != polling || !sameBus || !(server == serverConfig)
+        || !std::equal(sensors.begin(),
+                       sensors.end(),
+                       configurations.begin(),
+                       configurations.end(),
+                       [](const auto& a, const auto& b) {
+                           return a.id == b.id && a.binding == b.binding;
+                       }))
+        ++configGeneration;
+    if (lastProbe && lastProbe->pending && (!sameBus || !(server == serverConfig))) {
         lastProbe->pending = false;
         lastProbe->error = "Настройки RS-485 изменились во время проверки";
     }
-    active = enabled && !server.enabled;
+    active = polling;
     serialConfig = config;
     serverConfig = server;
     sensors = configurations;
+}
+
+bool modbus_meteo_generation_current(std::uint64_t generation)
+{
+    return generation == modbus_meteo_fake::generation();
 }
 
 ModbusMeteoReading modbus_meteo_read(std::string_view id)

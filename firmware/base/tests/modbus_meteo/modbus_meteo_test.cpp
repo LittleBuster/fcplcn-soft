@@ -31,10 +31,14 @@ std::vector<rtu::Function> coilOperations;
 std::map<std::uint32_t, std::string> completedControls;
 bool authorizeControl = true;
 bool loseWriteReply = false;
+std::function<void()> beforeExchange;
 std::function<void()> duringExchange;
 std::function<void()> beforeServerReply;
+std::function<void()> beforeServerWrite;
 std::array<std::uint16_t, 3> servedValues{};
 std::uint8_t servedAddress = 0;
+std::uint8_t servedWriteReply = rtu::kCancelServerReply;
+unsigned appliedServerWrites = 0;
 bool served = false;
 std::int64_t uptimeMs = 0;
 unsigned tasksCreated = 0;
@@ -130,6 +134,14 @@ void generation()
     bus.baudRate = 19200;
     modbus_meteo_configure(true, bus, {first, second});
     CHECK(!modbus_meteo_read("one").available && !modbus_meteo_read("two").available);
+
+    const auto sent = requests.size();
+    beforeExchange = [&] {
+        modbus_meteo_configure(false, bus, {first, second}, {true, 7, {}});
+    };
+    CHECK(modbus_meteo_test_step());
+    CHECK(requests.size() == sent);
+    CHECK(modbus_meteo_diagnostics().server);
 }
 
 void fairness()
@@ -260,6 +272,17 @@ void diagnostics()
     CHECK(snapshot.channels[0].channel == 1 && snapshot.channels[0].value == 234);
     CHECK(snapshot.channels[1].channel == 3 && !snapshot.channels[1].value);
     CHECK(modbus_meteo_probe(8, 4, 0, accepted) == ESP_ERR_INVALID_STATE);
+
+    modbus_meteo_configure(false, {}, {});
+    CHECK(modbus_meteo_probe(8, 4, 0, accepted) == ESP_OK);
+    const auto sent = requests.size();
+    beforeExchange = [&] {
+        modbus_meteo_configure(false, {}, {}, server);
+    };
+    CHECK(modbus_meteo_test_step());
+    CHECK(requests.size() == sent);
+    snapshot = modbus_meteo_diagnostics();
+    CHECK(snapshot.server && snapshot.probe && !snapshot.probe->pending && !snapshot.probe->value);
 }
 
 void controls()
@@ -316,6 +339,20 @@ void controls()
     CHECK(modbus_meteo_test_step() && coilOperations.empty());
     CHECK(!completedControls.at(stale).empty());
     CHECK(modbus_meteo_test_step() && served);
+    CHECK(servedWriteReply == 0 && appliedServerWrites == 1);
+
+    // A settings change while the callback is acquiring the controller lock can
+    // keep the same coil mappings, but must invalidate the old UART request.
+    beforeServerWrite = [&] {
+        ModbusMeteoBusConfig faster;
+        faster.baudRate = 19200;
+        modbus_meteo_configure(false, faster, {}, server);
+    };
+    CHECK(modbus_meteo_test_step());
+    CHECK(servedWriteReply == rtu::kCancelServerReply && appliedServerWrites == 1);
+    CHECK(modbus_meteo_test_step());
+    CHECK(servedWriteReply == 0 && appliedServerWrites == 2);
+
     modbus_meteo_configure(false, {}, {});
     CHECK(!modbus_meteo_test_step() && !coilStates.at({7, 2}));
 }
@@ -367,6 +404,11 @@ ExchangeResult
 exchange(const Request& request, Frame& received, std::uint32_t timeout, const ExchangeGuard& guard)
 {
     CHECK(request.quantity == 1 && timeout <= 250);
+    if (beforeExchange) {
+        auto callback = std::move(beforeExchange);
+        beforeExchange = nullptr;
+        callback();
+    }
     if (guard.current && !guard.current(guard.context))
         return {ESP_ERR_INVALID_STATE};
     const auto key = RegisterKey{request.address, request.first};
@@ -393,7 +435,7 @@ exchange(const Request& request, Frame& received, std::uint32_t timeout, const E
         return {ESP_OK, Response{ResponseStatus::Ok, 0, received.bytes.data(), 1}};
     }
 
-    CHECK(timeout == 250 && request.writeData == nullptr && !guard.current);
+    CHECK(timeout == 250 && request.writeData == nullptr && guard.current);
     CHECK(request.function == Function::ReadHoldingRegisters
           || request.function == Function::ReadInputRegisters);
     requests.push_back(key);
@@ -432,7 +474,7 @@ esp_err_t serve_once(std::uint8_t address,
         CHECK(coils.count == kModbusMeteoServerChannels);
         std::uint8_t status = 0;
         CHECK(coils.read(0, &status, 1, context) == 0 && status == 1);
-        CHECK(coils.write(0, false, context) == 0);
+        servedWriteReply = coils.write(0, false, context);
     }
     return ESP_OK;
 }
@@ -463,10 +505,20 @@ std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& serve
 std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& server,
                                             std::uint16_t offset,
                                             bool value,
-                                            std::int64_t deadlineUs)
+                                            std::int64_t deadlineUs,
+                                            std::uint64_t generation)
 {
     CHECK(server.enabled && server.controls.size() == 1 && offset == 0 && !value);
     CHECK(deadlineUs > esp_timer_get_time());
+    CHECK(modbus_meteo_generation_current(generation));
+    if (beforeServerWrite) {
+        auto change = std::move(beforeServerWrite);
+        beforeServerWrite = nullptr;
+        change();
+    }
+    if (!modbus_meteo_generation_current(generation))
+        return rtu::kCancelServerReply;
+    ++appliedServerWrites;
     return 0;
 }
 

@@ -3,6 +3,7 @@
  * @brief Private request validation with independent sequence and exact last-reply replay.
  */
 #include "network/management_mqtt.h"
+#include "util/json_parse.h"
 #include "config/model.h"
 #include "config/settings_json.h"
 #include "platform/operation_context.h"
@@ -139,8 +140,7 @@ ManagementOutcome ManagementProtocol::process(std::string_view payload,
         || !supported_json_text(payload))
         return rejected(400, "Некорректный размер или JSON запроса");
     const std::string complete(payload);
-    Json json(cJSON_ParseWithLengthOpts(complete.c_str(), complete.size() + 1, nullptr, true),
-              cJSON_Delete);
+    Json json(parse_json(complete.c_str(), complete.size() + 1, nullptr, true), cJSON_Delete);
     if (!json
         || !settings_json_fields(json.get(),
                                  {"schemaVersion",

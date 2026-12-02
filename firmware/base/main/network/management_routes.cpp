@@ -461,18 +461,17 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
     if (request.path == "/config") {
         std::string error;
         bool network = false;
-        const auto result = config_update(body, error, network);
+        ConfigCommit commit;
+        const auto result = config_update(body, error, network, &commit);
         if (result != ESP_OK)
             return failure(!operation_permitted() || result == ESP_ERR_INVALID_STATE ? 409
                            : result == ESP_ERR_INVALID_ARG                           ? 400
                                                                                      : 500,
                            error);
         auto* response = success();
-        const auto config = config_get();
-        cJSON_AddNumberToObject(response, "revision", config.revision);
+        cJSON_AddNumberToObject(response, "revision", commit.revision);
         cJSON_AddBoolToObject(response, "networkRestart", network);
-        cJSON_AddBoolToObject(
-            response, "rebootRequired", config.hardware.boardId != board_profile_active().id);
+        cJSON_AddBoolToObject(response, "rebootRequired", commit.rebootRequired);
         return {200, response, {network, true, false}};
     }
     if (request.path == "/hardware/relay") {
@@ -524,10 +523,15 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
             || unixTime->valuedouble < 1704067200 || unixTime->valuedouble > 4102444799.0
             || !string_field(body, "timezone", timezone, 96, true))
             return failure(400, "Время должно быть в диапазоне 2024–2099");
-        if (cJSON_HasObjectItem(body, "timezone") && timezone != config_get().time.timezone)
+        const auto expected_timezone = cJSON_HasObjectItem(body, "timezone")
+                                           ? std::optional<std::string_view>(timezone)
+                                           : std::nullopt;
+        const auto result = time_service_set_unix(static_cast<std::int64_t>(unixTime->valuedouble),
+                                                  expected_timezone);
+        if (result == ESP_ERR_INVALID_VERSION)
             return failure(409,
                            "Часовой пояс изменился. Обновите настройки перед установкой времени");
-        if (time_service_set_unix(static_cast<std::int64_t>(unixTime->valuedouble)) != ESP_OK)
+        if (result != ESP_OK)
             return failure(operation_permitted() ? 500 : 409, "Не удалось установить время");
         auto* response = success();
         cJSON_AddNumberToObject(response, "revision", config_get().revision);

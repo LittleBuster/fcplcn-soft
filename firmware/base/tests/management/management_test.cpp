@@ -258,6 +258,11 @@ void config()
     REQUIRE(status(saved) == 200);
     REQUIRE(saved.deferred.networkApply);
     REQUIRE(config_get().device.name == "Managed PLC");
+    const auto response = parse(saved.payload);
+    const auto* receipt = field(response.get(), "data");
+    REQUIRE(field(receipt, "revision")->valuedouble == revision + 1);
+    REQUIRE(cJSON_IsTrue(field(receipt, "networkRestart")));
+    REQUIRE(cJSON_IsFalse(field(receipt, "rebootRequired")));
     REQUIRE(status(f.call("POST", "/config", "{\"baseRevision\":" + std::to_string(revision) + "}"))
             == 409);
     REQUIRE(f.call("GET", "/config").payload.find("private-broker-password") == std::string::npos);
@@ -450,6 +455,21 @@ void clock_case()
             == 409);
     REQUIRE(status(f.call("POST", "/time", R"({"unixTime":1800000000})")) == 200);
     REQUIRE(management_test::unix_time == 1800000000);
+    const auto previous_timezone = config_get().time.timezone;
+    const std::string next_timezone = previous_timezone == "UTC-3" ? "UTC-4" : "UTC-3";
+    REQUIRE(status(f.call("POST",
+                          "/config",
+                          "{\"baseRevision\":" + std::to_string(config_get().revision)
+                              + ",\"time\":{\"timezone\":\"" + next_timezone + "\"}}"))
+            == 200);
+    const auto set_time = [&](const std::string& timezone) {
+        return f.call(
+            "POST", "/time", "{\"unixTime\":1800000100,\"timezone\":\"" + timezone + "\"}");
+    };
+    REQUIRE(status(set_time(previous_timezone)) == 409);
+    REQUIRE(management_test::unix_time == 1800000000);
+    REQUIRE(status(set_time(next_timezone)) == 200);
+    REQUIRE(management_test::unix_time == 1800000100);
 }
 
 /** @brief Return a complete private backup while ordinary configuration remains redacted. */

@@ -283,6 +283,19 @@ void irrigation_remote_grant()
     REQUIRE(water_reply(request_water(reference), "true"));
     step();
     REQUIRE(!socket_test::relay(2));  // A refill does not restart the interrupted minute.
+
+    controller_irrigation_test_clock(mondayStart + 2 * 86'400 - 1);
+    step();
+    controller_irrigation_test_clock(mondayStart + 2 * 86'400);
+    socket_test::on_relay_read("rly-0/3", [] {
+        // The worker has captured a wet grant and hasn't yet requested valve ON.
+        irrigation_water_connection(false);
+    });
+    step();
+    REQUIRE(!socket_test::relay(2));
+    const auto interrupted = module(irrigation);
+    const auto* error = cJSON_GetStringValue(field(item(interrupted.get()), "error"));
+    REQUIRE(error && std::string_view(error) == "Полив прерван");
 }
 
 void irrigation_remote_reboot()

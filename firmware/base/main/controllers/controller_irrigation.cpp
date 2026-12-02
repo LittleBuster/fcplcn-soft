@@ -235,17 +235,30 @@ void irrigation_step_locked()
             }))
             continue;
         std::int64_t until = 0;
-        for (std::size_t j = i; j < config.items.size(); ++j)
-            if (config.items[j].relayId == id)
-                until = std::max(until, valve_deadline(config.items[j], runtime[j]));
+        std::uint64_t water_generation = 0;
+        for (std::size_t j = i; j < config.items.size(); ++j) {
+            if (config.items[j].relayId != id)
+                continue;
+            const auto deadline = valve_deadline(config.items[j], runtime[j]);
+            if (deadline > until) {
+                until = deadline;
+                water_generation = runtime[j].irrigationWaterGeneration;
+            }
+        }
         HardwareIoChannelState valve{};
         const bool fresh =
             hardware_io_read_relay(id, valve) == ESP_OK && valve.valid && valve.fresh;
         const bool desired = until > esp_timer_get_time();
         if (fresh && valve.value == desired && (desired || !until))
             continue;
-        if (desired && fresh && hardware_io_set_relay_until(id, true, until) == ESP_OK)
-            continue;
+        if (desired && fresh) {
+            const auto& tankId = config.items[i].tankId;
+            const auto result = remote_item_id(tankId)
+                                    ? open_remote_water_valve(tankId, water_generation, id, until)
+                                    : hardware_io_set_relay_until(id, true, until);
+            if (result == ESP_OK)
+                continue;
+        }
         const bool closed = close_valve(id);
         if (!closed || until) {
             for (std::size_t j = i; j < config.items.size(); ++j)

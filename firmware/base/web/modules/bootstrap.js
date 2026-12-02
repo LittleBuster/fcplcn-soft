@@ -451,12 +451,8 @@ export function createBootstrapUI(context) {
         const sessionVersion = state.sessionVersion;
         const unixTime = Math.floor(new Date(byId('manual-time').value).getTime() / 1000);
         if (!Number.isFinite(unixTime)) throw new Error('Укажите корректную дату и время.');
-        const response = await post('/time', { unixTime, timezone: state.config.time.timezone });
+        await post('/time', { unixTime, timezone: state.config.time.timezone });
         if (!currentSession(sessionVersion)) return;
-        if (response.revision !== undefined) {
-          state.config.revision = response.revision;
-          text('footer-revision', `Конфигурация: ${response.revision}`);
-        }
         notice(
           'Время контроллера установлено. При включённом NTP оно будет уточнено сервером времени.',
           'success',

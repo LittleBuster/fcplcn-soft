@@ -332,6 +332,36 @@ void failed_commit_preserves_active_config()
     REQUIRE(config_get().linux.password == "saved-secret");
 }
 
+void config_commit_metadata()
+{
+    fresh();
+    ConfigCommit first;
+    std::string error;
+    bool network = false;
+    const auto patch = parse(R"({"baseRevision":1,"linux":{"host":"hub.local"}})");
+    REQUIRE(config_update(patch.get(), error, network, &first) == ESP_OK);
+    REQUIRE(network);
+    REQUIRE(first.revision == 2);
+    REQUIRE(!first.rebootRequired);
+
+    ConfigCommit next;
+    const auto profile = parse(
+        R"({"baseRevision":2,"hardware":{"boardId":"fcplc-080806-3v1"},"linux":{"host":"other.local"}})");
+    REQUIRE(config_update(profile.get(), error, network, &next) == ESP_OK);
+    REQUIRE(!network);
+    REQUIRE(next.revision == 3);
+    REQUIRE(next.rebootRequired);
+    REQUIRE(first.revision == 2);
+    REQUIRE(!first.rebootRequired);
+
+    const auto unchanged = parse(R"({"baseRevision":3,"hardware":{"boardId":"fcplc-080806-3v1"}})");
+    next = {};
+    REQUIRE(config_update(unchanged.get(), error, network, &next) == ESP_OK);
+    REQUIRE(!network);
+    REQUIRE(next.revision == 3);
+    REQUIRE(next.rebootRequired);
+}
+
 void corrupt_storage_uses_recovery_defaults()
 {
     fresh();
@@ -432,6 +462,7 @@ int main()
         {"password patch, persistence and public redaction", password_patch_and_public_redaction},
         {"types, ranges, no-op and revision CAS", types_ranges_and_revision_cas},
         {"failed NVS commit preserves active config", failed_commit_preserves_active_config},
+        {"commit metadata describes each accepted config patch", config_commit_metadata},
         {"MAC read failure returns an error without settings mutation",
          mac_failure_preserves_settings},
         {"corrupt storage recovery", corrupt_storage_uses_recovery_defaults},

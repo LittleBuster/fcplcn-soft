@@ -14,6 +14,8 @@ namespace {
 std::mutex mutex;
 std::int64_t now = 1'000'000;
 std::int64_t relay_read_advance = 0, relay_write_advance = 0, commit_advance = 0;
+std::string relay_read_hook_id;
+void (*relay_read_hook)() = nullptr;
 std::array<HardwareIoChannelState, 16> relays, inputs;
 std::array<HardwareRelayRecovery, 16> recovery_policies{};
 unsigned recovery_policy_call_count = 0;
@@ -94,6 +96,8 @@ void reset()
     commit_error = write_error = write_after_apply_error = false;
     off_write_error = false;
     relay_read_advance = relay_write_advance = commit_advance = 0;
+    relay_read_hook_id.clear();
+    relay_read_hook = nullptr;
     commit_count = fram_commit_count = 0;
     fram_bytes.fill(0xff);
     fram_present = true;
@@ -109,6 +113,13 @@ void reboot_hardware()
 {
     std::lock_guard<std::mutex> lock(mutex);
     initialize_channels();
+}
+
+void on_relay_read(std::string_view id, void (*hook)())
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    relay_read_hook_id = id;
+    relay_read_hook = hook;
 }
 
 void advance(std::int64_t us, bool sample)
@@ -292,7 +303,18 @@ const char* esp_err_to_name(esp_err_t e)
 
 esp_err_t hardware_io_read_relay(std::string_view id, HardwareIoChannelState& c)
 {
-    return read_channel(id, c, true);
+    const auto result = read_channel(id, c, true);
+    void (*hook)() = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (relay_read_hook && relay_read_hook_id == id) {
+            hook = relay_read_hook;
+            relay_read_hook = nullptr;
+        }
+    }
+    if (hook)
+        hook();
+    return result;
 }
 
 esp_err_t hardware_io_read_input(std::string_view id, HardwareIoChannelState& c)

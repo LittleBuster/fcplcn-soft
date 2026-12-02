@@ -72,7 +72,7 @@ constexpr int64_t kButtonCatalogueReplyMs = 2'000;
 constexpr std::size_t kButtonCatalogueMaxBytes = 32 * 1024;
 
 SemaphoreHandle_t state_mutex = nullptr;
-TaskHandle_t manager_task = nullptr;
+std::atomic<TaskHandle_t> manager_task{nullptr};
 std::atomic<bool> network_ready{false};
 esp_netif_t* ap_netif = nullptr;
 esp_netif_t* sta_netif = nullptr;
@@ -121,6 +121,9 @@ std::string management_reply_topic;
 std::string boot_id;
 uint32_t heartbeat_sequence = 0;
 MqttTelemetryCache telemetry_cache;
+// ESP-MQTT can invoke callbacks under its API lock, including from direct publish.
+// Never hold the session lock while acquiring the lifecycle lock or stopping the SDK.
+std::mutex mqtt_session_mutex;
 std::mutex mqtt_lifecycle_mutex;
 std::mutex management_queue_mutex;
 std::atomic<std::uint64_t> management_generation{1};
@@ -232,9 +235,8 @@ bool enqueue_message(esp_mqtt_client_handle_t client,
  */
 void notify_manager(uint32_t bits)
 {
-    if (manager_task != nullptr) {
-        xTaskNotify(manager_task, bits, eSetBits);
-    }
+    if (const auto task = manager_task.load())
+        xTaskNotify(task, bits, eSetBits);
 }
 
 /**
@@ -756,6 +758,7 @@ void receive_button_catalogue(esp_mqtt_event_handle_t event)
 void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
 {
     const auto event = static_cast<esp_mqtt_event_handle_t>(data);
+    std::lock_guard<std::mutex> session(mqtt_session_mutex);
     if (event->client != mqtt_client.load())
         return;
     if (id == MQTT_EVENT_CONNECTED) {
@@ -942,14 +945,28 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
  */
 void apply_mqtt(const LinuxConfig& cfg)
 {
-    cancel_management();
-    security_sync_connection(false, boot_id);
-    irrigation_water_connection(false);
-    thermostat_temperature_connection(false);
-    button_mqtt_connection(false);
+    esp_mqtt_client_handle_t client;
+    {
+        // Retire the handle and revoke its grants together. A callback already in progress
+        // must finish before the reset, and later callbacks from that client see nullptr.
+        std::lock_guard<std::mutex> session(mqtt_session_mutex);
+        client = mqtt_client.exchange(nullptr);
+        cancel_management();
+        security_sync_connection(false, boot_id);
+        irrigation_water_connection(false);
+        thermostat_temperature_connection(false);
+        button_mqtt_connection(false);
+        StateLock state;
+        status.mqtt_connected = false;
+        status.irrigation_water_subscribed = false;
+        status.thermostat_temperature_subscribed = false;
+        status.button_catalogue_subscribed = false;
+        status.socket_commands_ready = false;
+        status.socket_subscription_failed = false;
+        status.mqtt_error.clear();
+    }
     std::lock_guard<std::mutex> lifecycle(mqtt_lifecycle_mutex);
     // Stop/destroy may wait for MQTT's worker: never call them from an MQTT/HTTP callback.
-    auto client = mqtt_client.exchange(nullptr);
     if (client != nullptr) {
         // MQTT 5 reason 0x04 makes the broker publish the configured offline Will even on a
         // deliberate shutdown. An asynchronous publish followed by destroy could be lost.
@@ -958,16 +975,6 @@ void apply_mqtt(const LinuxConfig& cfg)
         esp_mqtt5_client_set_disconnect_property(client, &disconnect);
         esp_mqtt_client_stop(client);
         esp_mqtt_client_destroy(client);
-    }
-    {
-        StateLock lock;
-        status.mqtt_connected = false;
-        status.irrigation_water_subscribed = false;
-        status.thermostat_temperature_subscribed = false;
-        status.button_catalogue_subscribed = false;
-        status.socket_commands_ready = false;
-        status.socket_subscription_failed = false;
-        status.mqtt_error.clear();
     }
     if (cfg.host.empty())
         return;
@@ -1204,7 +1211,7 @@ void security_event_worker(void*)
 }
 
 /** @brief Publish one private remote-source packet on the current connection with no offline queue.
- * @param client Stable client handle protected by mqtt_lifecycle_mutex.
+ * @param client Live client handle kept allocated by mqtt_lifecycle_mutex.
  * @param topic Topic owned by this PLC.
  * @param packet Borrowed JSON measurement or request.
  * @return True when the direct QoS-0 publish succeeds.
@@ -1387,9 +1394,11 @@ void network_manager(void*)
     int64_t mqtt_retry_at = 0;
     unsigned subscription_attempts = 0;
     bool availability_pending = false;
+    TickType_t wait = portMAX_DELAY;  // Start only once network_init publishes the task handle.
     while (true) {
         uint32_t notifications = 0;
-        xTaskNotifyWait(0, UINT32_MAX, &notifications, pdMS_TO_TICKS(200));
+        xTaskNotifyWait(0, UINT32_MAX, &notifications, wait);
+        wait = pdMS_TO_TICKS(200);
         int64_t now = esp_timer_get_time();
         if ((notifications & kMqttRetry) && mqtt_retry_at == 0)
             mqtt_retry_at = now + 5'000'000;
@@ -1600,7 +1609,7 @@ esp_err_t create_wifi_netif(esp_netif_t*& netif, bool access_point)
  */
 esp_err_t network_init()
 {
-    if (manager_task != nullptr)
+    if (manager_task.load() != nullptr)
         return ESP_OK;
     state_mutex = xSemaphoreCreateMutex();
     if (state_mutex == nullptr)
@@ -1690,10 +1699,13 @@ esp_err_t network_init()
             remote_sources_worker, "fcplcn_source_tx", 4096, nullptr, 3, &remote_sources_task)
         != pdPASS)
         return ESP_ERR_NO_MEM;
-    if (xTaskCreate(network_manager, "fcplcn_network", 8192, nullptr, 5, &manager_task) != pdPASS) {
+    TaskHandle_t task = nullptr;
+    if (xTaskCreate(network_manager, "fcplcn_network", 8192, nullptr, 5, &task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+    manager_task.store(task);
     network_ready.store(true, std::memory_order_release);
+    notify_manager(kApply);
     return ESP_OK;
 }
 

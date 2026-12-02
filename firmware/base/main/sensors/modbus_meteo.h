@@ -191,6 +191,13 @@ void modbus_meteo_configure(bool active,
                             const std::vector<ModbusMeteoConfig>& configurations,
                             const ModbusMeteoServerConfig& server = {});
 
+/** @brief Check whether a captured UART job belongs to the applied configuration.
+ * @param generation Generation captured when the job started.
+ * @return True when the snapshot generation is still current.
+ * @note Performs no UART work and may be called with the controller mutex held.
+ */
+bool modbus_meteo_generation_current(std::uint64_t generation);
+
 /** @brief Snapshot one server request from the selected Meteo and chip temperature sources.
  * @param server Configuration associated with the request.
  * @param first Zero-based register offset.
@@ -219,12 +226,14 @@ std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& serve
  * @param offset Zero-based coil offset.
  * @param value Explicit output state requested by the client.
  * @param deadlineUs Absolute monotonic command deadline.
+ * @param generation Generation captured by the worker for the received request.
  * @return Zero for success, a Modbus exception code, or 0xff to suppress a stale response.
  */
 std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& server,
                                             std::uint16_t offset,
                                             bool value,
-                                            std::int64_t deadlineUs);
+                                            std::int64_t deadlineUs,
+                                            std::uint64_t generation);
 
 /** @brief Queue a local physical button action for the exclusive UART worker.
  * @param address Target Modbus address, 1–247.
