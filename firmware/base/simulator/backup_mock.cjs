@@ -10,6 +10,7 @@ const {
 const crypto = require('node:crypto');
 const { emptySecurity } = require('./security_mock.cjs');
 const { normalizeBoardId } = require('./board_profiles_mock.cjs');
+const { usesNtc } = require('./meteo_mock.cjs');
 
 function verifier(username, password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -163,7 +164,9 @@ function backupControllers(document) {
     ...(document.version >= 12 && document.controllers.buttons
       ? { buttons: document.controllers.buttons }
       : {}),
-    ...(document.version >= 13 ? { leaks: document.controllers.leaks } : {}),
+    ...(document.version >= 13 && document.controllers.leaks
+      ? { leaks: document.controllers.leaks }
+      : {}),
     irrigation:
       document.version >= 10 ? document.controllers.irrigation : { enabled: false, items: [] },
     tanks: document.version >= 9 ? document.controllers.tanks : { enabled: false, items: [] },
@@ -195,7 +198,9 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
       ['sourceDeviceId'],
     ) ||
     document.format !== 'fcplcn-config' ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(document.version) ||
+    !Number.isInteger(document.version) ||
+    document.version < 1 ||
+    document.version > 14 ||
     document.product !== 'FCPLCn'
   ) {
     return { status: 400, error: 'Неподдерживаемый формат резервной копии' };
@@ -210,6 +215,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
     Array.isArray(meteo?.items) && meteo.items.some((item) => item?.sensorType === 'modbus_rtu');
   if (
     !validSettings(document.config) ||
+    (document.version < 14 && usesNtc(meteo)) ||
     !object(
       document.controllers,
       document.version === 1
@@ -235,7 +241,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
                 : document.version >= 8
                   ? ['sockets', 'lights', 'meteo', 'thermostats', 'security']
                   : ['sockets', 'lights', 'meteo', 'thermostats'],
-      document.version === 13 ? ['buttons'] : [],
+      document.version === 14 ? ['buttons', 'leaks'] : document.version === 13 ? ['buttons'] : [],
     ) ||
     (document.version === 11
       ? !object(meteo, ['enabled', 'items', 'rs485'])

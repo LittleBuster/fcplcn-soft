@@ -518,6 +518,69 @@ void security_delays()
     REQUIRE(security_phase() == "alarm");  // Open at exit expiry gets no extra entry grace.
 }
 
+/** @brief Keep the window/hatch card type through status, backup and reboot with reed polarity. */
+void security_reed_card_types()
+{
+    security_start();
+    socket_test::input(2, false);
+    socket_test::input(3, false);
+    const auto request = security_request(0,
+                                          0,
+                                          true,
+                                          "[" + security_zone("window", "in-0/3", "window") + ","
+                                              + security_zone("hatch", "in-0/4", "hatch") + "]");
+    REQUIRE(security_update(request.get()) == SocketResult::Ok);
+    const auto invalid =
+        security_request(0, 0, true, "[" + security_zone("window", "in-0/3", "Window") + "]");
+    REQUIRE(security_update(invalid.get()) == SocketResult::InvalidInput);
+
+    constexpr std::array types{"window", "hatch"};
+    const auto expect_types = [&](const cJSON* security) {
+        REQUIRE(cJSON_GetArraySize(field(security, "items")) == static_cast<int>(types.size()));
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            const auto* type = cJSON_GetStringValue(field(item(security, i), "sensorType"));
+            REQUIRE(type && std::string_view(type) == types[i]);
+        }
+    };
+    std::string error;
+    SettingsSnapshot snapshot;
+    Json backup(controllers_backup_snapshot(snapshot, error), cJSON_Delete);
+    REQUIRE(backup);
+    expect_types(field(backup.get(), "security"));
+    SettingsBytes record;
+    REQUIRE(controllers_backup_record(backup.get(), 1, 1, 1, 1, record, error));
+    Json roundtrip(controllers_backup_json(record, error), cJSON_Delete);
+    REQUIRE(roundtrip);
+    expect_types(field(roundtrip.get(), "security"));
+
+    security_reboot();
+    socket_test::input(2, false);
+    socket_test::input(3, false);
+    security_samples();
+    Json telemetry(controller_mqtt_status_json(ControllerKind::Security), cJSON_Delete);
+    REQUIRE(telemetry);
+    expect_types(telemetry.get());
+    for (unsigned i = 0; i < types.size(); ++i) {
+        REQUIRE(!boolean(item(telemetry.get(), i), "active"));
+        REQUIRE(boolean(item(telemetry.get(), i), "closed"));
+    }
+
+    REQUIRE(security_arm(true) == SocketResult::Ok);
+    for (unsigned i = 0; i < types.size(); ++i) {
+        socket_test::input(i + 2, true);
+        security_samples();
+        const auto status = security_status();
+        REQUIRE(boolean(item(status.get(), i), "active"));
+        REQUIRE(boolean(item(status.get(), i), "latched"));
+        REQUIRE(security_flag("triggered") && socket_test::relay(15));
+        socket_test::input(i + 2, false);
+        security_samples();
+        const auto closed = security_status();
+        REQUIRE(!boolean(item(closed.get(), i), "active"));
+        REQUIRE(boolean(item(closed.get(), i), "latched"));
+    }
+}
+
 void security_persistence()
 {
     security_start(30, 15);

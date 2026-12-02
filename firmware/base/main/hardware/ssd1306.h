@@ -1,11 +1,12 @@
 /**
  * @file ssd1306.h
- * @brief Monochrome 128-column SSD1306 OLED driver on the PLC isolated I2C bus.
+ * @brief Monochrome 128-column SSD1306 OLED driver on the profile-selected I2C bus.
  */
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include "esp_err.h"
 
 /** @brief Supported display panel wiring. */
@@ -22,6 +23,7 @@ enum class Ssd1306Supply {
 
 /** @brief I2C connection and the geometry of the attached OLED module. */
 struct Ssd1306Config {
+    std::string_view i2cBusId;  ///< Identifier of the display's board-profile I2C bus.
     std::uint8_t address = 0x3c;  ///< Seven-bit I2C slave address 0x3c or 0x3d.
     Ssd1306Height height = Ssd1306Height::Rows64;  ///< Number of visible rows.
     Ssd1306Supply supply = Ssd1306Supply::ChargePump;  ///< Panel supply circuit selection.

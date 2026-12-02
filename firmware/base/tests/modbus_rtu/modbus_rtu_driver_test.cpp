@@ -24,6 +24,7 @@ using namespace fcplcn::modbus_rtu;
 
 constexpr int kUart = 1;
 constexpr int kDirection = 48;
+constexpr int kAutomaticTx = 39;
 constexpr std::int64_t kTickUs = 1000000 / configTICK_RATE_HZ;
 constexpr std::size_t kEmptyTxSpace = 480;
 constexpr Request kRead{0x11, Function::ReadHoldingRegisters, 0x006b, 3};
@@ -48,10 +49,12 @@ struct MockUart {
     bool installed = false;
     bool directionHigh = false;
     bool directionMuxed = false;
+    bool txIdleHigh = false;
     bool txStalled = false;
     bool txWaitFault = false;
     bool receiveDirectionFault = false;
     bool alwaysRxTimeout = false;
+    int mode = -1;
     std::uint32_t interruptMask = 0;
     int threshold = 0;
     std::uint16_t characterGapBits = 0;
@@ -124,6 +127,28 @@ void replies()
     const auto framingError = exchange(kRead, received, 50);
     CHECK(framingError.transportError == ESP_ERR_INVALID_RESPONSE);
     CHECK(!framingError.reply && received.size == 0 && !uart.directionHigh);
+}
+
+void automatic_direction()
+{
+    board.rs485 = BoardRs485{kUart, kAutomaticTx, 38, UART_PIN_NO_CHANGE, false, true};
+    CHECK(configure({}) == ESP_OK);
+    CHECK(uart.mode == UART_MODE_UART);
+    CHECK((uart.pins
+           == std::array<int, 4>{kAutomaticTx, 38, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE}));
+    CHECK(!uart.directionHigh && !uart.directionMuxed);
+
+    Frame received;
+    uart.replyPlan = {{4000, true, kReply}};
+    const auto good = exchange(kRead, received, 50);
+    CHECK(good.transportError == ESP_OK && good.reply && good.reply->status == ResponseStatus::Ok);
+    CHECK(uart.sends == 1 && uart.waitsForTxDone == 1);
+
+    uart.txWaitFault = true;
+    CHECK(exchange(kRead, received, 50).transportError == ESP_FAIL);
+    CHECK(!uart.installed && uart.releases == 1 && uart.txIdleHigh);
+    uart.txWaitFault = false;
+    CHECK(configure({}) == ESP_OK && uart.installs == 2);
 }
 
 void timeout()
@@ -213,14 +238,20 @@ void vTaskDelay(TickType_t ticks)
 
 esp_err_t gpio_set_direction(gpio_num_t gpio, int mode)
 {
-    CHECK(gpio == kDirection && mode == GPIO_MODE_OUTPUT);
+    CHECK(mode == GPIO_MODE_OUTPUT);
+    CHECK(gpio == (uart.mode == UART_MODE_UART ? kAutomaticTx : kDirection));
     return ESP_OK;
 }
 
 esp_err_t gpio_set_level(gpio_num_t gpio, std::uint32_t level)
 {
-    CHECK(gpio == kDirection && level == 0);
-    uart.directionHigh = false;
+    if (uart.mode == UART_MODE_UART) {
+        CHECK(gpio == kAutomaticTx && level == 1);
+        uart.txIdleHigh = true;
+    } else {
+        CHECK(gpio == kDirection && level == 0);
+        uart.directionHigh = false;
+    }
     return ESP_OK;
 }
 
@@ -229,9 +260,13 @@ void esp_rom_gpio_connect_out_signal(std::uint32_t gpio,
                                      bool invert,
                                      bool invertEnable)
 {
-    CHECK(gpio == kDirection && signal == SIG_GPIO_OUT_IDX && !invert && !invertEnable);
-    CHECK(!uart.directionHigh);
-    uart.directionMuxed = false;
+    CHECK(signal == SIG_GPIO_OUT_IDX && !invert && !invertEnable);
+    if (uart.mode == UART_MODE_UART) {
+        CHECK(gpio == kAutomaticTx && uart.txIdleHigh);
+    } else {
+        CHECK(gpio == kDirection && !uart.directionHigh);
+        uart.directionMuxed = false;
+    }
 }
 
 void esp_rom_delay_us(std::uint32_t us)
@@ -297,7 +332,10 @@ esp_err_t uart_param_config(uart_port_t port, const uart_config_t* config)
 
 esp_err_t uart_set_mode(uart_port_t port, int mode)
 {
-    CHECK(port == kUart && mode == UART_MODE_RS485_HALF_DUPLEX);
+    const bool manualDirection = board.rs485->directionGpio >= 0;
+    CHECK(port == kUart
+          && mode == (manualDirection ? UART_MODE_RS485_HALF_DUPLEX : UART_MODE_UART));
+    uart.mode = mode;
     return ESP_OK;
 }
 
@@ -337,7 +375,7 @@ esp_err_t uart_set_pin(uart_port_t port, int tx, int rx, int rts, int cts)
 {
     CHECK(port == kUart && !uart.directionHigh);
     uart.pins = {tx, rx, rts, cts};
-    uart.directionMuxed = true;
+    uart.directionMuxed = rts != UART_PIN_NO_CHANGE;
     return ESP_OK;
 }
 
@@ -357,7 +395,7 @@ esp_err_t uart_get_buffered_data_len(uart_port_t port, std::size_t* length)
 
 esp_err_t uart_set_rts(uart_port_t port, int level)
 {
-    CHECK(port == kUart && (level == 0 || level == 1));
+    CHECK(port == kUart && uart.mode == UART_MODE_RS485_HALF_DUPLEX && (level == 0 || level == 1));
     if (level == 1 && uart.receiveDirectionFault)
         return ESP_FAIL;
     uart.directionHigh = level == 0;
@@ -378,7 +416,8 @@ esp_err_t uart_get_tx_buffer_free_size(uart_port_t port, std::size_t* size)
 
 int uart_write_bytes(uart_port_t port, const void* bytes, std::size_t size)
 {
-    CHECK(port == kUart && uart.directionHigh && uart.installed);
+    CHECK(port == kUart && uart.installed);
+    CHECK(uart.mode == UART_MODE_UART || uart.directionHigh);
     CHECK(size == kReadWire.size());
     CHECK(std::equal(kReadWire.begin(), kReadWire.end(), static_cast<const std::uint8_t*>(bytes)));
     ++uart.sends;
@@ -398,7 +437,8 @@ int uart_read_bytes(uart_port_t port, void* bytes, std::uint32_t size, TickType_
 
 esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t ticks)
 {
-    CHECK(port == kUart && ticks > 0 && uart.directionHigh && uart.ringChecksBeforeEmpty == 0);
+    CHECK(port == kUart && ticks > 0 && uart.ringChecksBeforeEmpty == 0);
+    CHECK(uart.mode == UART_MODE_UART || uart.directionHigh);
     CHECK(uart.timeUs - uart.lastTxStartUs >= 2 * kTickUs);
     ++uart.waitsForTxDone;
     if (uart.txWaitFault)
@@ -431,6 +471,8 @@ int main(int argc, char** argv)
             configure_port();
         else if (name == "replies")
             replies();
+        else if (name == "automatic-direction")
+            automatic_direction();
         else if (name == "timeout")
             timeout();
         else

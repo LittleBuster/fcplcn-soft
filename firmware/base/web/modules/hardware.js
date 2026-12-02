@@ -14,6 +14,29 @@ export function createHardwareUI(context) {
   const iconHeading = (...args) => context.iconHeading(...args);
   const post = (...args) => context.post(...args);
   const text = (...args) => context.text(...args);
+  const analogNumber = new Intl.NumberFormat('ru-RU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const storageNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+  const storageUnits = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ'];
+  const byteCount = (value) => Number.isSafeInteger(value) && value >= 0;
+  const sdCardStates = {
+    absent: ['Карта не вставлена', 'state-off'],
+    checking: ['Проверка карты…', 'state-unknown'],
+    mounting: ['Монтирование…', 'state-unknown'],
+    mounted: ['Смонтирована', 'state-on'],
+    error: ['Ошибка карты', 'state-error'],
+  };
+
+  function bytes(value) {
+    let unit = 0;
+    while (value >= 1024 && unit < storageUnits.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return `${storageNumber.format(value)} ${storageUnits[unit]}`;
+  }
 
   function hardwareActionNotice(message, kind = '') {
     const element = byId('hardware-action-notice');
@@ -100,7 +123,9 @@ export function createHardwareUI(context) {
       badge.className = `badge channel-state ${valid ? (channel.value ? 'state-on' : 'state-off') : actualError ? 'state-error' : 'state-unknown'}`;
       const portPin =
         Number.isInteger(channel.pin) && channel.pin >= 0 && channel.pin < 16
-          ? `GP${channel.pin < 8 ? 'A' : 'B'}${channel.pin % 8}`
+          ? channel.expander === 'PCF8575'
+            ? `P${channel.pin}`
+            : `GP${channel.pin < 8 ? 'A' : 'B'}${channel.pin % 8}`
           : '';
       const binding = [
         channel.expander,
@@ -248,18 +273,14 @@ export function createHardwareUI(context) {
         .filter(Boolean)
         .join(' · '),
     );
-    const number = (value) => Number.isSafeInteger(value) && value >= 0;
-    const formatNumber = (value) => value.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
-    const bytes = (value) =>
-      value >= 1024 ? `${formatNumber(value / 1024)} КиБ` : `${formatNumber(value)} Б`;
     const capacity = storage.capacityBytes;
     const used = storage.usedBytes;
     const memoryKnown =
-      available && number(capacity) && capacity > 0 && number(used) && used <= capacity;
+      available && byteCount(capacity) && capacity > 0 && byteCount(used) && used <= capacity;
     const progress = byId('hardware-fram-progress');
     progress.hidden = !memoryKnown;
     if (memoryKnown) {
-      const description = `${bytes(used)} из ${bytes(capacity)} · ${formatNumber((100 * used) / capacity)} %`;
+      const description = `${bytes(used)} из ${bytes(capacity)} · ${storageNumber.format((100 * used) / capacity)} %`;
       text('hardware-fram-used', description);
       text('hardware-fram-free', `Свободно: ${bytes(capacity - used)}`);
       progress.max = capacity;
@@ -273,9 +294,156 @@ export function createHardwareUI(context) {
     }
     text(
       'hardware-fram-payload',
-      valid && number(storage.payloadBytes) ? bytes(storage.payloadBytes) : '—',
+      valid && byteCount(storage.payloadBytes) ? bytes(storage.payloadBytes) : '—',
     );
     fieldError('hardware-fram-error', known ? storage.error : '', memoryType || 'Память');
+  }
+
+  /** @brief Match fresh ADC samples to board terminals and retain cards between polls. */
+  function renderAnalogInputs(container, adc, readings) {
+    let panel = container.querySelector('[data-analog-panel]');
+    if (!adc?.model) {
+      panel?.remove();
+      return;
+    }
+    if (!panel) {
+      panel = hardwareElement('div', 'hardware-bus');
+      panel.dataset.analogPanel = '';
+      panel.append(
+        hardwareElement('h3', 'channel-name'),
+        hardwareElement('p', 'hint'),
+        hardwareElement('div', 'channel-grid analog-input-grid'),
+      );
+      container.prepend(panel);
+    }
+    panel.querySelector('h3').textContent = `Аналоговые входы ${adc.model}`;
+    panel.querySelector('.hint').textContent = [adc.i2cBus, i2cAddress(adc.address)]
+      .filter(Boolean)
+      .join(' · ');
+    const grid = panel.querySelector('.analog-input-grid');
+    const existing = new Map(
+      Array.from(grid.children, (child) => [Number(child.dataset.analogChannel), child]),
+    );
+    const samples = new Map();
+    for (const reading of Array.isArray(readings) ? readings : [])
+      if (typeof reading?.id === 'string') samples.set(reading.id, reading);
+    for (const input of Array.isArray(adc.inputs) ? adc.inputs : []) {
+      if (!Number.isInteger(input?.channel) || input.channel < 1) continue;
+      const { id, channel, min, max } = input;
+      const unit = input.unit === 'mA' ? 'мА' : 'В';
+      let card = existing.get(channel);
+      if (!card) {
+        card = hardwareElement('article', 'channel-card');
+        card.dataset.analogChannel = String(channel);
+        const binding = hardwareElement('p', 'channel-binding');
+        binding.append(
+          hardwareElement('span', 'analog-input-id'),
+          hardwareElement('span', 'analog-input-range'),
+        );
+        card.append(
+          hardwareElement('h4', 'channel-name'),
+          hardwareElement('p', 'analog-input-value'),
+          binding,
+        );
+        grid.append(card);
+      }
+      existing.delete(channel);
+      card.querySelector('h4').textContent = `A${channel}`;
+      const reading = samples.get(id);
+      const valid =
+        state.ioFresh &&
+        reading?.valid === true &&
+        reading.fresh === true &&
+        Number.isFinite(reading.value);
+      const value = card.querySelector('.analog-input-value');
+      value.textContent = valid ? `${analogNumber.format(reading.value)} ${unit}` : 'Нет данных';
+      value.classList.toggle('muted', !valid);
+      const range = Number.isFinite(min) && Number.isFinite(max) ? `${min}–${max} ${unit}` : '';
+      card.querySelector('.analog-input-id').textContent = id || '';
+      card.querySelector('.analog-input-range').textContent = range;
+    }
+    for (const card of existing.values()) card.remove();
+  }
+
+  function renderMicroSd(container, panel, wiring, reading) {
+    if (!wiring) {
+      panel?.remove();
+      return;
+    }
+    if (!panel) {
+      panel = hardwareElement('article', 'hardware-bus');
+      panel.dataset.sdPanel = '';
+      const heading = hardwareElement('div', 'channel-heading');
+      const title = hardwareElement('h3', 'channel-name');
+      iconHeading(title, 'microSD', 'chip', true);
+      const badge = hardwareElement('span', 'badge sd-card-state');
+      badge.setAttribute('role', 'status');
+      heading.append(title, badge);
+      const capacity = hardwareElement('dl', 'status-list');
+      for (const [label, className] of [
+        ['Общий объём', 'sd-card-total'],
+        ['Свободно', 'sd-card-free'],
+      ]) {
+        const row = hardwareElement('div');
+        row.append(hardwareElement('dt', '', label), hardwareElement('dd', className));
+        capacity.append(row);
+      }
+      panel.append(
+        heading,
+        hardwareElement('p', 'hint'),
+        capacity,
+        hardwareElement('p', 'field-error'),
+      );
+      container.append(panel);
+    }
+    panel.querySelector('.hint').textContent = [
+      `SPI${wiring.spiBus}`,
+      `CS ${gpioLabel(wiring.csGpio)}`,
+      Number.isInteger(wiring.detectGpio) ? `CD ${gpioLabel(wiring.detectGpio)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const cardState =
+      state.ioFresh && Object.hasOwn(sdCardStates, reading?.state) ? reading.state : '';
+    const [label, tone] = sdCardStates[cardState] || ['Нет данных', 'state-unknown'];
+    const badge = panel.querySelector('.sd-card-state');
+    if (badge.textContent !== label) badge.textContent = label;
+    badge.className = `badge sd-card-state ${tone}`;
+
+    const total = reading?.totalBytes;
+    const free = reading?.freeBytes;
+    const capacityKnown = cardState === 'mounted' && byteCount(total) && total > 0;
+    panel.querySelector('.sd-card-total').textContent = capacityKnown ? bytes(total) : '—';
+    panel.querySelector('.sd-card-free').textContent =
+      capacityKnown && byteCount(free) && free <= total ? bytes(free) : '—';
+    const error = panel.querySelector('.field-error');
+    error.textContent = cardState === 'error' ? errorMessage(reading.error) : '';
+    error.hidden = !error.textContent;
+  }
+
+  function renderPeripherals(peripherals, storage, analogInputs, microSd) {
+    const container = byId('hardware-peripherals');
+    const sdPanel = container.querySelector('[data-sd-panel]');
+    for (const card of Array.from(container.children))
+      if (card !== sdPanel && !card.hasAttribute('data-analog-panel')) card.remove();
+    function add(label, details) {
+      const card = hardwareElement('div', 'hardware-bus');
+      card.append(
+        hardwareElement('h3', 'channel-name', label),
+        hardwareElement('p', 'hint', details.filter(Boolean).join(' · ')),
+      );
+      container.insertBefore(card, sdPanel);
+    }
+    const i2c = (device) => [device.i2cBus, i2cAddress(device.address)];
+    const { adc, eeprom, oled, sdCard } = peripherals || {};
+    renderAnalogInputs(container, adc, analogInputs);
+    const stateEeprom =
+      storage.address === eeprom?.address && (storage.busId || storage.i2cBus) === eeprom?.i2cBus;
+    if (eeprom?.model && !stateEeprom)
+      add(`EEPROM ${eeprom.model}`, [...i2c(eeprom), `${eeprom.capacityBytes} Б`]);
+    if (oled?.model) add(`Дисплей ${oled.model}`, [...i2c(oled), `${oled.width} × ${oled.height}`]);
+    renderMicroSd(container, sdPanel, sdCard, microSd);
+    byId('hardware-peripherals-card').hidden = !container.children.length;
   }
 
   function renderHardware() {
@@ -317,7 +485,14 @@ export function createHardwareUI(context) {
         : 'Нет данных',
     );
     fieldError('hardware-rtc-error', rtc.error, 'RTC');
-    renderStateMemory(snapshot.stateStorage || {});
+    const storage = snapshot.stateStorage || {};
+    renderStateMemory(storage);
+    renderPeripherals(
+      snapshot.peripherals || state.hardwareStatus?.peripherals,
+      storage,
+      snapshot.analogInputs,
+      snapshot.sdCard,
+    );
 
     const sensors = byId('hardware-sensors');
     sensors.replaceChildren();
@@ -379,6 +554,7 @@ export function createHardwareUI(context) {
       spi: 'SPI',
       uart: 'UART',
       usb: 'USB',
+      free: 'Свободный',
     };
     for (const pin of Array.isArray(snapshot.pinMap) ? snapshot.pinMap : []) {
       if (!pin) continue;

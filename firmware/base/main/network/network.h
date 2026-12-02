@@ -5,6 +5,8 @@
  * Event callbacks publish observations/notifications and never tear down clients.
  */
 #pragma once
+#include <string>
+
 #include "cJSON.h"
 #include "esp_err.h"
 /**
@@ -21,6 +23,12 @@ esp_err_t network_init();
  * A pending board-profile change is applied only at reboot.
  */
 void network_schedule_apply();
+
+/** @brief Return the live IPv4 address, preferring Ethernet, Wi-Fi STA, then the access point.
+ * @return Dotted-decimal address or an empty string until one is available.
+ * @note Thread-safe in task context, including before successful network initialization.
+ */
+std::string network_ipv4_address();
 
 /** @brief Copy current Wi-Fi, Ethernet and Linux MQTT observations without credentials.
  * @return Caller-owned JSON for cJSON_Delete(), or nullptr if the root cannot be allocated.

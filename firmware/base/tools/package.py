@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 
 
-SUPPORTED_BOARD_IDS = {'fcplcn-161608-1v0', 'fcplc-080806-3v1'}
+SUPPORTED_BOARD_IDS = {'fcplcn-161608-1v0', 'fcplc-080806-3v1', 'kincony-b8'}
 PROFILE_FILE = 'firmware-profile.json'
 
 

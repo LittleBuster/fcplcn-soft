@@ -23,6 +23,7 @@
 #include "platform/runtime_supervisor.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +73,7 @@ constexpr std::size_t kButtonCatalogueMaxBytes = 32 * 1024;
 
 SemaphoreHandle_t state_mutex = nullptr;
 TaskHandle_t manager_task = nullptr;
+std::atomic<bool> network_ready{false};
 esp_netif_t* ap_netif = nullptr;
 esp_netif_t* sta_netif = nullptr;
 esp_netif_t* eth_netif =
@@ -1691,6 +1693,7 @@ esp_err_t network_init()
     if (xTaskCreate(network_manager, "fcplcn_network", 8192, nullptr, 5, &manager_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+    network_ready.store(true, std::memory_order_release);
     return ESP_OK;
 }
 
@@ -1704,6 +1707,28 @@ esp_err_t network_init()
 void network_schedule_apply()
 {
     notify_manager(kApply);
+}
+
+std::string network_ipv4_address()
+{
+    if (!network_ready.load(std::memory_order_acquire))
+        return {};
+
+    std::array<esp_netif_t*, 3> interfaces{};
+    {
+        StateLock lock;
+        interfaces = {status.eth_link ? eth_netif : nullptr,
+                      status.sta_connected ? sta_netif : nullptr,
+                      ap_netif};
+    }
+
+    for (auto* netif : interfaces) {
+        esp_netif_ip_info_t address{};
+        if (netif != nullptr && esp_netif_is_netif_up(netif)
+            && esp_netif_get_ip_info(netif, &address) == ESP_OK && address.ip.addr != 0)
+            return ip_string(address.ip);
+    }
+    return {};
 }
 
 /**

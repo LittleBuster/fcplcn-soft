@@ -2,6 +2,8 @@
  * @file thermostats.js
  * @brief Thermostat settings, minimum-cycle protection and live regulation display.
  */
+import { meteoSensorLabel } from './meteo.js';
+
 export function createThermostatsUI(context) {
   const { controllers, state } = context;
   const controllerOptions = (...args) => context.controllerOptions(...args);
@@ -198,7 +200,7 @@ export function createThermostatsUI(context) {
         label:
           source.sensorType === 'modbus_rtu'
             ? `${source.name} · RS-485 · адрес ${source.modbus.address} · канал ${source.modbus.channel}`
-            : `${source.name} · ${source.portId} · ${source.sensorType === 'onewire' ? `DS18B20 ${source.address}` : 'DHT22'}`,
+            : `${source.name} · ${source.portId} · ${meteoSensorLabel(source)}${source.address ? ` ${source.address}` : ''}`,
         group: 'На этом контроллере',
         disabled: false,
       })),

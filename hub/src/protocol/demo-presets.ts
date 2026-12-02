@@ -7,6 +7,7 @@ export interface DemoPreset {
   room: string;
   macSuffix: string;
   bootId: string;
+  boardId?: string;
   controllers: Record<ControllerKind, Record<string, unknown>>;
   temperatures: Record<string, number>;
   alarm?: boolean;
@@ -59,6 +60,19 @@ export function demoEntryPreset(product: Product): DemoPreset {
       ...empty(),
       lights: module([outlet('light-entry', 'Свет в прихожей', 1, false)], true),
     },
+    temperatures: {},
+  };
+}
+
+export function demoKinconyPreset(product: Product): DemoPreset {
+  return {
+    id: product.id + '-demo-kincony',
+    name: 'Мастерская',
+    room: 'Участок',
+    macSuffix: '35',
+    bootId: 'demo-kincony-boot',
+    boardId: 'kincony-b8',
+    controllers: empty(),
     temperatures: {},
   };
 }
@@ -220,6 +234,20 @@ export function demoPresets(
               name: 'Входная дверь',
               inputId: 'in-0/1',
               sensorType: 'reed',
+              entryDelay: false,
+            },
+            {
+              id: 'zone-window',
+              name: 'Окно гаража',
+              inputId: 'in-0/3',
+              sensorType: 'window',
+              entryDelay: false,
+            },
+            {
+              id: 'zone-hatch',
+              name: 'Люк гаража',
+              inputId: 'in-0/4',
+              sensorType: 'hatch',
               entryDelay: false,
             },
             {

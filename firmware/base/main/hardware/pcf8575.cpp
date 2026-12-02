@@ -12,7 +12,6 @@
 
 namespace fcplcn {
 namespace {
-constexpr char kBusId[] = "isolated-sensors";
 constexpr std::uint8_t kFirstAddress = 0x20;
 constexpr std::uint8_t kLastAddress = 0x27;
 
@@ -48,7 +47,7 @@ esp_err_t write_latch(std::uint8_t address, PortState& port, std::uint16_t latch
 {
     const std::uint8_t bytes[]{static_cast<std::uint8_t>(latch),
                                static_cast<std::uint8_t>(latch >> 8)};
-    const auto error = hardware_i2c_transmit(kBusId, address, bytes, sizeof(bytes));
+    const auto error = hardware_i2c_transmit(kPeripheralI2cBusId, address, bytes, sizeof(bytes));
     port.known = error == ESP_OK;
     if (port.known)
         port.latch = latch;
@@ -81,7 +80,7 @@ esp_err_t Pcf8575::read(std::uint16_t& levels) const
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(port->mutex);
     std::uint8_t bytes[2]{};
-    const auto error = hardware_i2c_receive(kBusId, address_, bytes, sizeof(bytes));
+    const auto error = hardware_i2c_receive(kPeripheralI2cBusId, address_, bytes, sizeof(bytes));
     if (error == ESP_OK)
         levels = static_cast<std::uint16_t>(bytes[0] | (std::uint16_t{bytes[1]} << 8));
     else

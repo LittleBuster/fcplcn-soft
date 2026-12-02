@@ -12,6 +12,7 @@
 #include "hardware/board_profile.h"
 #include "config/config.h"
 #include "hardware/hardware_io.h"
+#include "hardware/microsd_monitor.h"
 #include "sensors/meteo_sensors.h"
 #include "sensors/modbus_meteo.h"
 #include "network/network.h"
@@ -20,6 +21,7 @@
 #include "controllers/socket_controller.h"
 #include "config/settings_store.h"
 #include "system/system_metrics.h"
+#include "system/oled_boot.h"
 #include "system/firmware_update.h"
 #include "platform/runtime_supervisor.h"
 #include "system/recovery_mode.h"
@@ -111,6 +113,8 @@ extern "C" void app_main()
     ESP_LOGI(FCPLCN_PRODUCT_NAME, "Board: %s (%s)", board.name, board.id);
     require_boot("authentication", auth_init());
     hardware_io_init();
+    service_result("microsd", microsd_monitor_start());
+    service_result("oled", oled_boot_start());
     service_result("meteo", meteo_sensors_init());
     service_result("modbus_meteo", modbus_meteo_init());
     const auto controls = controllers_init();

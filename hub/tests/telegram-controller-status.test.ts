@@ -158,3 +158,15 @@ test('security details report readiness and preserve iButton allowlist privacy',
   assert.match(details, /Считыватель iButton: на связи\nРазрешённых ключей: 1/);
   assert.doesNotMatch(details, /private/i);
 });
+
+test('security sensor details identify the configured reed variant', () => {
+  for (const [sensorType, label] of [
+    ['reed', 'Геркон двери'],
+    ['window', 'Геркон окна'],
+    ['hatch', 'Геркон люка'],
+    ['motion', 'Датчик движения'],
+  ]) {
+    const details = controllerItemDetails(device, 'security', { sensorType }, false);
+    assert.ok(details.includes(`Тип: ${label}`));
+  }
+});

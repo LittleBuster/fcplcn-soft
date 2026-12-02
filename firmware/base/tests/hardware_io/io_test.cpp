@@ -1,7 +1,10 @@
 #include "hardware/hardware_io.h"
+#include "hardware/analog_inputs.h"
 #include "hardware/board_gpio.h"
 #include "hardware/board_profile.h"
 #include "hardware/fram.h"
+#include "hardware/microsd_monitor.h"
+#include "hardware/ntc10k_codec.h"
 #include "cJSON.h"
 #include "test_driver.h"
 #include "esp_timer.h"
@@ -10,10 +13,14 @@
 #include "freertos/FreeRTOS.h"
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #define CHECK(condition)                                                                           \
@@ -182,6 +189,7 @@ void safe_init()
     auto j = status();
     CHECK(cJSON_GetArraySize(field(j.get(), "relays")) == 16);
     CHECK(cJSON_GetArraySize(field(j.get(), "inputs")) == 16);
+    CHECK(!cJSON_HasObjectItem(j.get(), "analogInputs"));
     for (int address : {0x20, 0x21}) {
         CHECK(io_test::register_pair(0, address, 0) == 0x7f01);
         CHECK(io_test::register_pair(0, address, 0x14) == 0);
@@ -826,6 +834,196 @@ void raw_adapter()
     CHECK(hardware_i2c_receive("isolated-sensors", 0x20, rx.data(), rx.size()) == ESP_ERR_TIMEOUT);
 }
 
+void b8_relay_inputs()
+{
+    constexpr std::uint8_t address = 0x22;
+    // An input already pulled LOW at boot must not affect the safe port write.
+    io_test::input_levels(0, address, 0xfffe);
+    hardware_io_init();
+    CHECK(io_test::bus_creations() == 1);
+    auto j = status();
+    CHECK(cJSON_GetArraySize(field(j.get(), "relays")) == 8);
+    CHECK(cJSON_GetArraySize(field(j.get(), "inputs")) == 8);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/8", false);
+    CHECK(io_test::register_pair(0, address, 0) == 0xffff);
+
+    HardwareIoChannelState input;
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid && !input.level);
+    CHECK(hardware_io_read_input("in-0/8", input) == ESP_OK && input.valid && input.level);
+    CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_OK);
+    CHECK(io_test::register_pair(0, address, 0) == 0xfeff);
+    CHECK(hardware_io_set_relay("rly-0/8", true) == ESP_OK);
+    CHECK(io_test::register_pair(0, address, 0) == 0x7eff);
+    confirmed("rly-0/1", true);
+    confirmed("rly-0/8", true);
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid && !input.level);
+    io_test::input_levels(0, address, 0xffff);
+    step(20);
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid && input.level);
+    CHECK(hardware_io_set_relay("rly-0/1", false) == ESP_OK);
+    CHECK(io_test::register_pair(0, address, 0) == 0x7fff);
+
+    std::array<std::uint8_t, 2> data{};
+    CHECK(hardware_i2c_receive(kPeripheralI2cBusId, address, data.data(), data.size()) == ESP_OK);
+    CHECK((data == std::array<std::uint8_t, 2>{0xff, 0x7f}));
+    CHECK(hardware_i2c_transmit(kPeripheralI2cBusId, address, data.data(), data.size())
+          == ESP_ERR_INVALID_STATE);
+    CHECK(hardware_i2c_write("board-i2c", address, 0, data.data(), data.size())
+          == ESP_ERR_INVALID_STATE);
+    CHECK(hardware_i2c_probe(kPeripheralI2cBusId, address, 20) == ESP_OK);
+    CHECK(io_test::register_pair(0, address, 0) == 0x7fff);
+    for (const auto& transfer : io_test::transfers()) {
+        CHECK(transfer.bus == 0 && transfer.address == address);
+        if (transfer.operation == "raw-write")
+            CHECK(transfer.data.size() == 2 && transfer.data[0] == 0xff);
+        else
+            CHECK(transfer.operation == "raw-read" || transfer.operation == "probe");
+    }
+}
+
+void b8_recovery()
+{
+    constexpr std::uint8_t address = 0x22;
+    hardware_io_init();
+    CHECK(hardware_io_set_relay_recovery("rly-0/1", HardwareRelayRecovery::Controller) == ESP_OK);
+    CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_OK);
+    CHECK(hardware_io_set_relay("rly-0/2", true) == ESP_OK);
+    HardwareIoChannelState input;
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid);
+    const auto generation = input.generation;
+    const auto reset = io_test::transfers().size();
+    // A PCF8575 reset releases every pin HIGH.
+    io_test::corrupt_pair(0, address, 0, 0xffff);
+    step(20);
+    const auto history = io_test::transfers();
+    CHECK(history.size() == reset + 5);
+    CHECK(history[reset + 1].operation == "raw-write");
+    CHECK((history[reset + 1].data == std::vector<std::uint8_t>{0xff, 0xff}));
+    CHECK(history[reset + 2].operation == "raw-read");
+    CHECK(history[reset + 3].operation == "raw-write");
+    CHECK((history[reset + 3].data == std::vector<std::uint8_t>{0xff, 0xfd}));
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid
+          && input.generation != generation);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/2", true);
+
+    io_test::fail_read_after(0, address, 1);
+    CHECK(hardware_io_set_relay("rly-0/3", true) == ESP_ERR_TIMEOUT);
+    CHECK(io_test::register_pair(0, address, 0) == 0xf9ff);
+    invalid("rly-0/3");
+    step(1000);
+    confirmed("rly-0/3", false);
+    confirmed("rly-0/2", true);
+
+    // Failed OFF must revoke the earlier buffered ON even if it did not reach the output.
+    io_test::fail_next_write(0, address);
+    CHECK(hardware_io_set_relay("rly-0/2", false) == ESP_ERR_TIMEOUT);
+    invalid("rly-0/2");
+    step(1000);
+    confirmed("rly-0/2", false);
+    CHECK(io_test::register_pair(0, address, 0) == 0xffff);
+
+    // Refuse to publish a healthy state when an OFF output is actually LOW.
+    io_test::force_gpio(0, address, 0x8000, 0);
+    step(20);
+    invalid("rly-0/8");
+    io_test::force_gpio(0, address, 0, 0);
+    step(1000);
+    confirmed("rly-0/8", false);
+}
+
+void b8_analog_inputs()
+{
+    constexpr std::array<std::uint16_t, 4> counts{0, 10000, 8000, 20000};
+    io_test::set_adc_inputs(0, 0x48, counts);
+    hardware_io_init();
+    hardware_io_init();
+    CHECK(io_test::worker_creations() == 2);
+
+    const auto& devices = *board_profile_active().onboardI2c;
+    const auto check_invalid = [&](esp_err_t error) {
+        const auto j = status();
+        for (const auto& input : devices.analogInputs) {
+            auto* reading = channel(j.get(), "analogInputs", input.id);
+            CHECK(cJSON_IsFalse(field(reading, "valid")));
+            CHECK(cJSON_IsFalse(field(reading, "fresh")));
+            CHECK(cJSON_IsNull(field(reading, "value")));
+            CHECK(cJSON_GetNumberValue(field(reading, "error")) == error);
+        }
+    };
+    check_invalid(ESP_ERR_INVALID_STATE);
+    CHECK(!analog_input_cached_read("sensA-0/1"));
+
+    analog_inputs_test_poll();
+    const auto transfer_count = io_test::transfers().size();
+    const auto j = status();
+    CHECK(!analog_input_cached_read("sensA-0/9"));
+    CHECK(io_test::transfers().size() == transfer_count);
+    CHECK(cJSON_GetArraySize(field(j.get(), "analogInputs")) == static_cast<int>(counts.size()));
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        const auto& input = devices.analogInputs[i];
+        auto* reading = channel(j.get(), "analogInputs", input.id);
+        const auto expected = board_analog_terminal_value(input, counts[i] * 0.000125F);
+        CHECK(expected && cJSON_IsTrue(field(reading, "valid"))
+              && cJSON_IsTrue(field(reading, "fresh")));
+        CHECK(std::abs(cJSON_GetNumberValue(field(reading, "value")) - *expected) < 0.001);
+        CHECK(cJSON_GetNumberValue(field(reading, "error")) == ESP_OK);
+        const auto cached = analog_input_cached_read(input.id);
+        CHECK(cached && cached->fresh(esp_timer_get_time()));
+        CHECK(std::abs(cached->value - *expected) < 0.001);
+    }
+    CHECK(io_test::transfers().size() == transfer_count);
+
+    io_test::advance(2501);
+    check_invalid(ESP_ERR_TIMEOUT);
+    CHECK(!analog_input_cached_read("sensA-0/1"));
+    analog_inputs_test_poll();
+    const auto recovered = status();
+    CHECK(cJSON_IsTrue(field(channel(recovered.get(), "analogInputs", "sensA-0/1"), "valid")));
+
+    io_test::set_present(0, 0x48, false);
+    analog_inputs_test_poll();
+    check_invalid(ESP_ERR_TIMEOUT);
+    CHECK(!analog_input_cached_read("sensA-0/1"));
+
+    io_test::set_adc_inputs(0, 0x48, {16000, 10000, 8000, 20000});
+    analog_inputs_test_poll();
+    const auto reconnected = status();
+    auto* reading = channel(reconnected.get(), "analogInputs", "sensA-0/1");
+    const auto expected = board_analog_terminal_value(devices.analogInputs[0], 2.0F);
+    CHECK(expected && cJSON_IsTrue(field(reading, "valid")));
+    CHECK(std::abs(cJSON_GetNumberValue(field(reading, "value")) - *expected) < 0.001);
+}
+
+void ntc10k_conversion()
+{
+    constexpr int beta = kNtc10kDefaultBeta;
+    constexpr int referenceMv = kNtc10kDefaultReferenceMv;
+    const auto at25 = ntc10k_temperature_c(1.240, beta, referenceMv);
+    CHECK(at25 && std::abs(*at25 - 25.0) < 0.01);
+    CHECK(ntc10k_temperature_c(1.650, beta, 1650) == at25);
+
+    // Generate measurements from a typical loaded circuit rather than the inverse function.
+    for (double celsius : {-10.0, 40.0, 80.0}) {
+        const double resistance =
+            10000.0 * std::exp(beta * (1.0 / (273.15 + celsius) - 1.0 / 298.15));
+        const double voltage = 3.3 * (resistance * 15100.0)
+                               / (10000.0 * (resistance + 15100.0) + resistance * 15100.0);
+        const auto temperature = ntc10k_temperature_c(voltage, beta, referenceMv);
+        CHECK(temperature && std::abs(*temperature - celsius) < 0.2);
+    }
+
+    const double open = (3.3 * 15100.0) / (10000.0 + 15100.0);
+    CHECK(!ntc10k_temperature_c(open, beta, referenceMv));
+    CHECK(!ntc10k_temperature_c(0.0, beta, referenceMv));
+    CHECK(!ntc10k_temperature_c(0.001, beta, referenceMv));
+    CHECK(!ntc10k_temperature_c(3.3, beta, referenceMv));
+    CHECK(!ntc10k_temperature_c(std::numeric_limits<double>::quiet_NaN(), beta, referenceMv));
+    CHECK(!ntc10k_temperature_c(1.24, 1999, referenceMv));
+    CHECK(!ntc10k_temperature_c(1.24, beta, 1651));
+}
+
 void legacy_safe_init()
 {
     CHECK(board_profile_active().expanderResetGpio == -1);
@@ -948,13 +1146,79 @@ void reset_failure()
         CHECK(t.address != 0x20 && t.address != 0x21);
 }
 
+void microsd_lifecycle(bool has_detect)
+{
+    const auto poll = [](unsigned elapsed_ms) {
+        io_test::advance(elapsed_ms);
+        microsd_monitor_test_poll();
+    };
+    const auto expect = [](std::string_view expected, std::optional<bool> present) {
+        const auto snapshot = status();
+        auto* card = field(snapshot.get(), "sdCard");
+        CHECK(expected == cJSON_GetStringValue(field(card, "state")));
+        const auto* inserted = field(card, "present");
+        CHECK(present ? cJSON_IsBool(inserted) && cJSON_IsTrue(inserted) == *present
+                      : cJSON_IsNull(inserted));
+        if (expected == "mounted") {
+            CHECK(cJSON_GetNumberValue(field(card, "totalBytes")) == 32'000'000'000);
+            CHECK(cJSON_GetNumberValue(field(card, "freeBytes")) == 30'000'000'000);
+        } else {
+            CHECK(cJSON_IsNull(field(card, "totalBytes")));
+            CHECK(cJSON_IsNull(field(card, "freeBytes")));
+        }
+    };
+
+    CHECK(microsd_monitor_start() == ESP_OK);
+    expect("checking", std::nullopt);
+    poll(200);
+    poll(200);
+    expect("absent", false);
+
+    io_test::set_sd_card(true);
+    if (has_detect) {
+        poll(200);
+        expect("absent", false);
+        CHECK(io_test::sd_mount_attempts() == 0);
+        poll(200);
+    } else {
+        poll(5000);
+    }
+    expect("mounted", true);
+    io_test::set_sd_card(false);
+    if (has_detect) {
+        poll(200);
+        expect("mounted", true);
+        poll(200);
+    } else {
+        poll(2000);
+    }
+    expect("absent", false);
+
+    io_test::set_sd_card(true, ESP_ERR_NOT_SUPPORTED);
+    poll(5000);
+    poll(200);
+    expect("error", true);
+    const auto attempts = io_test::sd_mount_attempts();
+    io_test::set_sd_card(true);
+    poll(200);
+    CHECK(io_test::sd_mount_attempts() == attempts);
+    poll(5000);
+    expect("mounted", true);
+}
+
 int main(int argc, char** argv)
 {
     CHECK(argc == 2);
     const std::string name = argv[1];
     if (name.rfind("legacy_", 0) == 0)
         CHECK(board_profile_activate("fcplc-080806-3v1"));
-    if (name == "fake_map")
+    if (name.rfind("b8_", 0) == 0) {
+        CHECK(board_profile_activate("kincony-b8"));
+        io_test::set_raw_device(0, 0x22);
+    }
+    if (name == "b8_microsd_lifecycle" || name == "legacy_microsd_lifecycle")
+        microsd_lifecycle(name == "b8_microsd_lifecycle");
+    else if (name == "fake_map")
         fake_map();
     else if (name == "boot_gpio" || name == "legacy_boot_gpio")
         boot_gpio();
@@ -1006,6 +1270,14 @@ int main(int argc, char** argv)
         probe_adapter();
     else if (name == "raw_adapter")
         raw_adapter();
+    else if (name == "b8_relay_inputs")
+        b8_relay_inputs();
+    else if (name == "b8_recovery")
+        b8_recovery();
+    else if (name == "b8_analog_inputs")
+        b8_analog_inputs();
+    else if (name == "ntc10k_conversion")
+        ntc10k_conversion();
     else if (name == "legacy_safe_init")
         legacy_safe_init();
     else if (name == "legacy_raw_inputs")

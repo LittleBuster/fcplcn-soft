@@ -913,6 +913,33 @@ input[type='file']::file-selector-button {
 .hardware-bus .hint {
   overflow-wrap: anywhere;
 }
+.analog-input-grid {
+  margin-top: 12px;
+}
+.analog-input-grid .channel-name {
+  margin: 0;
+}
+.analog-input-grid .channel-binding {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin-top: 6px;
+}
+.analog-input-range {
+  white-space: nowrap;
+}
+.analog-input-value {
+  margin-top: 6px;
+  font-size: 1.15rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.65rem;
+  overflow-wrap: anywhere;
+}
+.analog-input-value.muted {
+  font-size: 0.875rem;
+}
 .address-list,
 .pin-chips {
   display: flex;

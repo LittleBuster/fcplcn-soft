@@ -728,34 +728,48 @@ test('demo PLCs can be removed and found again with their saved configuration', 
   let engine = createEngine(options);
   const living = 'fcplcn-demo-living';
   const entry = 'fcplcn-demo-entry';
+  const kincony = 'fcplcn-demo-kincony';
   const findLiving = () => engine.snapshot().devices.find((device) => device.id === living);
   try {
     await engine.start();
     assert.deepEqual(
       engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
-      [entry],
+      [entry, kincony],
     );
     assert.equal((await engine.command(living, 'lights', 'light-main', false)).status, 'applied');
     await engine.forgetDevice!(living);
     assert.equal(findLiving(), undefined);
     assert.deepEqual(
       engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
-      [living, entry],
+      [living, entry, kincony],
     );
+    assert.equal(engine.enrollDemoDevice!(kincony), kincony);
+    const config = await engine.service!(kincony, 'GET', '/config');
+    assert.equal(config.status, 200);
+    const changed = await engine.service!(kincony, 'POST', '/config', {
+      baseRevision: (config.data as { revision: number }).revision,
+      device: { name: 'Мастерская B8' },
+    });
+    assert.equal(changed.status, 200);
 
     await engine.stop();
     engine = createEngine(options);
     await engine.start();
     assert.equal(findLiving(), undefined);
+    assert.equal(engine.snapshot().devices.find(({ id }) => id === kincony)?.boardId, 'kincony-b8');
+    const restored = await engine.service!(kincony, 'GET', '/config');
+    assert.equal(restored.status, 200);
+    assert.equal((restored.data as { device: { name: string } }).device.name, 'Мастерская B8');
     assert.equal(engine.enrollDemoDevice!(living), living);
     const lights = findLiving()!.controllers.lights!.data.items as Record<string, unknown>[];
     assert.equal(lights.find(({ id }) => id === 'light-main')?.actual, false);
     assert.equal(engine.enrollDemoDevice!(), entry);
     assert.deepEqual(engine.discoverDemoDevices!(), []);
     await engine.forgetDevice!(entry);
+    await engine.forgetDevice!(kincony);
     assert.deepEqual(
       engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
-      [entry],
+      [entry, kincony],
     );
   } finally {
     await engine.stop();

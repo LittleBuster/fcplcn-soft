@@ -257,7 +257,10 @@ async function checkBoardSelection(browser) {
     mock.setFaults({ registry: '' });
     await page.locator('#hardware-reload').click();
     await page.waitForFunction(() => !document.getElementById('hardware-board-id').disabled);
-    assert.equal(await page.locator('#hardware-board-id option').count(), 3);
+    assert.equal(
+      await page.locator('#hardware-board-id option').count(),
+      defaultProfiles.length + 1,
+    );
     assert.equal(await page.locator('#hardware-board-id').inputValue(), defaultProfiles[0].boardId);
 
     const unknown = await page.request.post(
@@ -423,7 +426,7 @@ async function checkBoardSelection(browser) {
     assert.equal(mock.restorePending, false);
     assert.deepEqual(errors, []);
     console.log(
-      'FCPLCn hardware selection checks passed: registry failure/retry, two physical boards and an extra test-only profile, unknown ID, dirty forms/polling, cancelled discard, save failure, stale CAS, pending active/configured status, failed reboot and virtual activation.',
+      'FCPLCn hardware selection checks passed: registry failure/retry, physical boards and an extra test-only profile, unknown ID, dirty forms/polling, cancelled discard, save failure, stale CAS, pending active/configured status, failed reboot and virtual activation.',
     );
   } finally {
     await context.close();
@@ -895,8 +898,8 @@ async function run() {
     await page.waitForFunction(() => !document.getElementById('hardware-board-id').disabled);
     assert.equal(
       await page.locator('#hardware-board-id option').count(),
-      2,
-      'Default registry exposes both supported physical boards',
+      defaultProfiles.length,
+      'Default registry exposes all supported physical boards',
     );
     assert.equal(await page.locator('#hardware-board-id').inputValue(), canonicalBoardId);
     assert.equal(await page.locator('#status-chip-temperature').textContent(), '43.5 °C');

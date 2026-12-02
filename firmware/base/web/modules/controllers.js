@@ -5,6 +5,7 @@
 import { meteoSettings, validMeteoItem } from './meteo.js';
 import { buttonCatalogue, buttonsSettings, validButtonItem } from './buttons.js';
 import { leakSensorOwner, leakSettings, validLeakItem } from './leaks.js';
+import { validSecuritySensorType } from './security.js';
 
 export function createControllersUI(context) {
   const { controllers, state } = context;
@@ -156,7 +157,7 @@ export function createControllersUI(context) {
             /^[a-zA-Z0-9_-]{1,32}$/.test(item.id) &&
             typeof item.name === 'string' &&
             typeof item.inputId === 'string' &&
-            ['reed', 'motion'].includes(item.sensorType) &&
+            validSecuritySensorType(item.sensorType) &&
             typeof item.entryDelay === 'boolean',
         ) ||
         !Array.isArray(snapshot.ports?.inputs) ||
@@ -208,7 +209,10 @@ export function createControllersUI(context) {
       (model.isButtons
         ? !Array.isArray(snapshot.ports?.inputs)
         : model.isMeteo
-          ? !Array.isArray(snapshot.ports?.sensors)
+          ? !Array.isArray(snapshot.ports?.sensors) ||
+            (snapshot.ports.analogInputs !== undefined &&
+              (!Array.isArray(snapshot.ports.analogInputs) ||
+                !snapshot.ports.analogInputs.every((id) => typeof id === 'string')))
           : !Array.isArray(snapshot.ports?.relays) ||
             (!model.isIrrigation && !Array.isArray(snapshot.ports?.inputs)))
     ) {
@@ -270,7 +274,7 @@ export function createControllersUI(context) {
       (resource) =>
         resource &&
         typeof resource.id === 'string' &&
-        ['relay', 'input', 'sensor'].includes(resource.kind),
+        ['relay', 'input', 'sensor', 'analog-input'].includes(resource.kind),
     );
     for (const model of supported)
       acceptControllerSnapshot(model, snapshot[model.id], replaceIds.includes(model.id));

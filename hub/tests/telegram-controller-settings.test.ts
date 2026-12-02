@@ -123,6 +123,32 @@ function fixture() {
   };
 }
 
+test('Telegram preserves NTC calibration when toggling Meteo', async () => {
+  const { actions, calls, device, settings } = fixture();
+  const item = {
+    id: 'outside',
+    name: 'Улица',
+    portId: 'sensA-0/1',
+    sensorType: 'ntc10k',
+    address: '',
+    ntc: { beta: 3977, referenceMv: 1245 },
+  };
+  const data = {
+    enabled: true,
+    revision: target.revision,
+    items: [{ ...item, available: true, temperatureC: 21.5 }],
+  };
+  settings.set('meteo', data);
+  device.controllers.meteo = { kind: 'meteo', fresh: true, receivedAt: '', data };
+
+  await updateTelegramModuleEnabled(actions, target, 'meteo', false, permit);
+  assert.deepEqual(calls[1], {
+    method: 'POST',
+    path: '/controllers/meteo',
+    body: { baseRevision: target.revision, enabled: false, items: [item] },
+  });
+});
+
 test('Telegram writes only editable module fields and preserves the neighboring thermostat settings', async () => {
   const { actions, calls } = fixture();
   await updateTelegramControllerSetting(

@@ -17,6 +17,64 @@ std::uint8_t active_version = 0;
 std::string storage_error;
 bool storage_available = false;
 esp_err_t storage_result = ESP_ERR_INVALID_STATE;
+constexpr std::uint8_t kPackedStateFlag = 0x80;
+
+/**
+ * @brief Size of the journal allocation supported by the active memory.
+ * @return Reserved bytes, or zero when no state memory is fitted.
+ */
+std::size_t state_journal_capacity()
+{
+    const auto& memory = board_profile_active().stateMemory;
+    return memory ? std::min(memory->capacityBytes, kStateJournalReservedBytes) : 0;
+}
+
+/**
+ * @brief Append one group of state flags, least significant bit first in each byte.
+ * @param[in,out] payload Journal payload being assembled.
+ * @param count Number of flags in the group.
+ * @param flag_at Read the indexed logical flag.
+ */
+template <typename FlagAt>
+void append_state_flags(StateJournalPayload& payload, std::size_t count, FlagAt flag_at)
+{
+    const auto start = payload.size();
+    payload.resize(start + (count + 7) / 8, 0);
+    for (std::size_t i = 0; i < count; ++i)
+        if (flag_at(i))
+            payload[start + i / 8] |= static_cast<std::uint8_t>(1U << (i % 8));
+}
+
+/**
+ * @brief Read one group of packed or legacy byte-sized state flags.
+ * @param payload Complete journal payload.
+ * @param[in,out] position Cursor advanced past the group on success.
+ * @param count Number of flags expected for the owning configuration.
+ * @param packed Whether each stored flag uses a bit rather than a byte.
+ * @param set_flag Apply the decoded flag to a temporary configuration.
+ * @return True for a complete group with canonical flag values and padding.
+ */
+template <typename SetFlag>
+bool read_state_flags(const StateJournalPayload& payload,
+                      std::size_t& position,
+                      std::size_t count,
+                      bool packed,
+                      SetFlag set_flag)
+{
+    const auto bytes = packed ? (count + 7) / 8 : count;
+    if (position > payload.size() || bytes > payload.size() - position
+        || (packed && count % 8 && (payload[position + bytes - 1] >> (count % 8)) != 0))
+        return false;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto value =
+            packed ? (payload[position + i / 8] >> (i % 8)) & 1 : payload[position + i];
+        if (value > 1)
+            return false;
+        set_flag(i, value != 0);
+    }
+    position += bytes;
+    return true;
+}
 }  // namespace
 
 /**
@@ -34,6 +92,8 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
               && record[8] == kControllerStorageVersion)
              || (std::equal(kRs485Magic.begin(), kRs485Magic.end(), record.begin())
                  && record[8] == kRs485StorageVersion)
+             || (std::equal(kNtcMagic.begin(), kNtcMagic.end(), record.begin())
+                 && record[8] == kNtcStorageVersion)
              || (std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), record.begin())
                  && record[8] == kLeaksStorageVersion)
              || (std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), record.begin())
@@ -66,32 +126,35 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
  */
 StateJournalPayload encode_states(const Configurations& configs)
 {
-    const bool leaks = has_leaks_settings(configs[index(ControllerKind::Leaks)]);
-    StateJournalPayload payload{static_cast<std::uint8_t>(leaks ? 5 : 4)};
+    const bool leaks = has_ntc_settings(configs[index(ControllerKind::Meteo)])
+                       || has_leaks_settings(configs[index(ControllerKind::Leaks)]);
+    StateJournalPayload payload{static_cast<std::uint8_t>(kPackedStateFlag | (leaks ? 5 : 4))};
     for (std::size_t module = 0; module < kOperativeControllerCount; ++module) {
+        const auto& config = configs[module];
         if (module == index(ControllerKind::Security)) {
             payload.push_back(2);
-            payload.push_back(configs[module].armed);
-            payload.push_back(configs[module].triggered);
+            append_state_flags(payload, 2, [&](std::size_t i) {
+                return i == 0 ? config.armed : config.triggered;
+            });
             continue;
         }
-        const bool operative = module != index(ControllerKind::Meteo);
-        payload.push_back(static_cast<std::uint8_t>(operative ? configs[module].items.size() : 0));
-        if (operative)
-            for (const auto& item : configs[module].items)
-                payload.push_back((module == index(ControllerKind::Thermostats)
-                                   || module == index(ControllerKind::Irrigation)
-                                   || module == index(ControllerKind::Tanks))
-                                      ? item.enabled
-                                      : item.state);
+        const auto count = module == index(ControllerKind::Meteo) ? 0 : config.items.size();
+        const bool permission = module == index(ControllerKind::Thermostats)
+                                || module == index(ControllerKind::Irrigation)
+                                || module == index(ControllerKind::Tanks);
+        payload.push_back(static_cast<std::uint8_t>(count));
+        append_state_flags(payload, count, [&](std::size_t i) {
+            return permission ? config.items[i].enabled : config.items[i].state;
+        });
     }
     if (leaks) {
         const auto& items = configs[index(ControllerKind::Leaks)].items;
         payload.push_back(static_cast<std::uint8_t>(items.size()));
         for (const auto& item : items) {
             payload.push_back(static_cast<std::uint8_t>(item.leakSensors.size()));
-            for (const auto& sensor : item.leakSensors)
-                payload.push_back(sensor.latched);
+            append_state_flags(payload, item.leakSensors.size(), [&](std::size_t i) {
+                return item.leakSensors[i].latched;
+            });
         }
     }
     return payload;
@@ -108,53 +171,58 @@ esp_err_t apply_states(const StateJournalPayload& payload,
                        Configurations& configs,
                        std::uint8_t recordVersion)
 {
-    const bool leaks = recordVersion == kLeaksStorageVersion;
-    // FCCTRL12/13 retain v11 state layout; v14 appends only leak latches.
+    const bool leaks =
+        recordVersion == kLeaksStorageVersion || recordVersion == kNtcStorageVersion;
+    // FCCTRL12/13 retain v11 state layout. FCCTRL14/15 append the leak section.
     if (leaks || recordVersion == kRs485StorageVersion || recordVersion == kButtonsStorageVersion)
         recordVersion = kControllerStorageVersion;
-    if (payload.empty() || recordVersion < 8 || recordVersion > kControllerStorageVersion
-        || payload[0] != (leaks ? 5 : recordVersion - 7))
+    if (payload.empty() || recordVersion < 8 || recordVersion > kControllerStorageVersion)
+        return ESP_ERR_INVALID_RESPONSE;
+    const auto format = leaks ? 5 : recordVersion - 7;
+    const bool packed = payload.front() == (format | kPackedStateFlag);
+    if (!packed && payload.front() != format)
         return ESP_ERR_INVALID_RESPONSE;
     auto next = configs;
     std::size_t position = 1;
     const auto moduleCount = static_cast<std::size_t>(recordVersion - 4);
     for (std::size_t module = 0; module < moduleCount; ++module) {
+        auto& config = next[module];
         if (module == index(ControllerKind::Security)) {
-            if (payload.size() - position < 3 || payload[position++] != 2 || payload[position] > 1
-                || payload[position + 1] > 1)
-                return ESP_ERR_INVALID_RESPONSE;
-            next[module].armed = payload[position++] != 0;
-            next[module].triggered = payload[position++] != 0;
-            if (!valid_configuration(next[module], true, ControllerKind::Security))
+            if (position >= payload.size() || payload[position++] != 2
+                || !read_state_flags(payload,
+                                     position,
+                                     2,
+                                     packed,
+                                     [&](std::size_t i, bool value) {
+                                         (i == 0 ? config.armed : config.triggered) = value;
+                                     })
+                || !valid_configuration(config, true, ControllerKind::Security))
                 return ESP_ERR_INVALID_RESPONSE;
             continue;
         }
-        const auto count = module == index(ControllerKind::Meteo) ? 0 : next[module].items.size();
-        if (position >= payload.size() || payload[position++] != count)
+        const auto count = module == index(ControllerKind::Meteo) ? 0 : config.items.size();
+        const bool permission = module == index(ControllerKind::Thermostats)
+                                || module == index(ControllerKind::Irrigation)
+                                || module == index(ControllerKind::Tanks);
+        if (position >= payload.size() || payload[position++] != count
+            || !read_state_flags(payload, position, count, packed, [&](std::size_t i, bool value) {
+                   auto& item = config.items[i];
+                   (permission ? item.enabled : item.state) = value;
+               }))
             return ESP_ERR_INVALID_RESPONSE;
-        for (std::size_t row = 0; row < count; ++row) {
-            if (position >= payload.size() || payload[position] > 1)
-                return ESP_ERR_INVALID_RESPONSE;
-            auto& item = next[module].items[row];
-            ((module == index(ControllerKind::Thermostats)
-              || module == index(ControllerKind::Irrigation)
-              || module == index(ControllerKind::Tanks))
-                 ? item.enabled
-                 : item.state) = payload[position++] != 0;
-        }
     }
     if (leaks) {
         auto& items = next[index(ControllerKind::Leaks)].items;
         if (position >= payload.size() || payload[position++] != items.size())
             return ESP_ERR_INVALID_RESPONSE;
         for (auto& item : items) {
-            if (position >= payload.size() || payload[position++] != item.leakSensors.size())
+            const auto count = item.leakSensors.size();
+            if (position >= payload.size() || payload[position++] != count
+                || !read_state_flags(
+                    payload, position, count, packed, [&](std::size_t i, bool value) {
+                        item.leakSensors[i].latched = value;
+                    }))
                 return ESP_ERR_INVALID_RESPONSE;
-            for (auto& sensor : item.leakSensors) {
-                if (position >= payload.size() || payload[position] > 1)
-                    return ESP_ERR_INVALID_RESPONSE;
-                sensor.latched = payload[position++] != 0;
-            }
         }
     }
     if (position != payload.size())
@@ -212,8 +280,9 @@ esp_err_t load_states(Configurations& configs)
 {
     StateJournalPayload payload;
     std::uint16_t latched = 0;
-    auto result = active_key_valid ? state_journal_load(active_key, payload, &latched)
-                                   : ESP_ERR_INVALID_STATE;
+    auto result = active_key_valid
+                      ? state_journal_load(active_key, payload, &latched, state_journal_capacity())
+                      : ESP_ERR_INVALID_STATE;
     if (result == ESP_OK) {
         result = apply_states(payload, configs, active_version);
         auto& security = configs[index(ControllerKind::Security)];
@@ -237,7 +306,7 @@ bool state_storage_healthy()
 }
 
 /**
- * @brief Persist a frequently changing state snapshot without accessing flash.
+ * @brief Persist a frequently changing state snapshot in the configured external memory.
  * @param[in] configs Proposed confirmed states with the active configuration's bindings.
  * @return ESP_OK after verified state-memory commit, or an identity/storage error.
  * @pre Hold the controller mutex and an outer settings write guard.
@@ -255,7 +324,8 @@ esp_err_t save_states(const Configurations& configs)
         state_journal_save(active_key,
                            encode_states(configs),
                            nullptr,
-                           configs[index(ControllerKind::Security)].securityLatchedZones);
+                           configs[index(ControllerKind::Security)].securityLatchedZones,
+                           state_journal_capacity());
     storage_available = result == ESP_OK;
     storage_result = result;
     if (result == ESP_OK)
@@ -264,7 +334,8 @@ esp_err_t save_states(const Configurations& configs)
         state_journal_save(active_key,
                            encode_states(configurations),
                            nullptr,
-                           configurations[index(ControllerKind::Security)].securityLatchedZones);
+                           configurations[index(ControllerKind::Security)].securityLatchedZones,
+                           state_journal_capacity());
         storage_error = "Не удалось подтвердить сохранение состояний в памяти";
     }
     return result;
@@ -291,13 +362,9 @@ cJSON* state_storage_json_locked()
     const auto& memory = board_profile_active().stateMemory;
     const auto journal = state_journal_status();
     const auto capacity = memory ? memory->capacityBytes : 0;
-    const auto reserved = std::min<std::size_t>(capacity, kStateJournalReservedBytes);
-    if (!root
-        || !cJSON_AddStringToObject(root.get(),
-                                    "type",
-                                    !memory                                 ? "none"
-                                    : memory->kind == BoardMemoryKind::Fram ? "FRAM"
-                                                                            : "EEPROM")
+    const auto reserved = state_journal_capacity();
+    const auto* type = !memory ? "none" : memory->kind == BoardMemoryKind::Fram ? "FRAM" : "EEPROM";
+    if (!root || !cJSON_AddStringToObject(root.get(), "type", type)
         || !cJSON_AddStringToObject(root.get(), "model", memory ? memory->model : "")
         || !cJSON_AddBoolToObject(root.get(), "available", storage_available)
         || !cJSON_AddBoolToObject(root.get(), "valid", state_storage_healthy() && journal.valid)
@@ -310,10 +377,10 @@ cJSON* state_storage_json_locked()
         || !cJSON_AddNumberToObject(root.get(), "reservedBytes", reserved)
         || !cJSON_AddNumberToObject(root.get(), "usedBytes", reserved)
         || !cJSON_AddNumberToObject(root.get(), "freeBytes", capacity - reserved)
-        || !cJSON_AddNumberToObject(
-            root.get(),
-            "payloadBytes",
-            state_storage_healthy() && journal.valid ? encode_states(configurations).size() : 0)
+        || !cJSON_AddNumberToObject(root.get(),
+                                    "payloadBytes",
+                                    state_storage_healthy() && journal.valid ? journal.payloadBytes
+                                                                             : 0)
         || !cJSON_AddStringToObject(root.get(), "error", storage_error.c_str()))
         return nullptr;
     return root.release();
@@ -349,8 +416,11 @@ esp_err_t stage_states(const SettingsBytes& replacement,
     if (decode_record(replacement, parsed) != ESP_OK || !state_record_key(replacement, key))
         return ESP_ERR_INVALID_RESPONSE;
     const bool protect = state_record_key(current, protectedKey);
-    return state_journal_save(
-        key, encode_states(parsed), protect ? &protectedKey : nullptr, latchedZones);
+    return state_journal_save(key,
+                              encode_states(parsed),
+                              protect ? &protectedKey : nullptr,
+                              latchedZones,
+                              state_journal_capacity());
 }
 }  // namespace fcplcn::controllers::detail
 
@@ -389,12 +459,12 @@ cJSON* controllers_probe_state_storage_json()
     storage_available = available;
     if (available && active_key_valid) {
         std::uint16_t latched = 0;
-        result = state_journal_load(active_key, payload, &latched);
+        result = state_journal_load(active_key, payload, &latched, state_journal_capacity());
         auto checked = configurations;
         if (result == ESP_OK)
             result = apply_states(payload, checked, active_version);
         if (result == ESP_OK && active_version >= kControllerStorageVersion
-            && (payload != encode_states(configurations)
+            && (encode_states(checked) != encode_states(configurations)
                 || latched != configurations[index(ControllerKind::Security)].securityLatchedZones))
             result = ESP_ERR_INVALID_RESPONSE;
     } else if (available)
@@ -458,7 +528,7 @@ cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& erro
     StateJournalKey key{};
     if (state_record_key(record, key)) {
         StateJournalPayload payload;
-        if (state_journal_load(key, payload) != ESP_OK
+        if (state_journal_load(key, payload, nullptr, state_journal_capacity()) != ESP_OK
             || apply_states(payload, parsed, record[8]) != ESP_OK) {
             error = "Не удалось прочитать актуальные состояния из памяти";
             storage_error = error;

@@ -54,6 +54,8 @@ const char* mode_id(ThermostatMode mode)
  */
 const char* sensor_id(SensorProtocol type)
 {
+    if (type == SensorProtocol::Ntc10k)
+        return "ntc10k";
     if (type == SensorProtocol::ModbusRtu)
         return "modbus_rtu";
     return type == SensorProtocol::Dht22 ? "dht22" : "onewire";
@@ -66,7 +68,17 @@ const char* sensor_id(SensorProtocol type)
  */
 const char* resource_id(ResourceKind kind)
 {
-    return kind == ResourceKind::Relay ? "relay" : kind == ResourceKind::Input ? "input" : "sensor";
+    switch (kind) {
+        case ResourceKind::Relay:
+            return "relay";
+        case ResourceKind::Input:
+            return "input";
+        case ResourceKind::Sensor:
+            return "sensor";
+        case ResourceKind::AnalogInput:
+            return "analog-input";
+    }
+    return "";
 }
 
 /**
@@ -220,6 +232,23 @@ bool known_sensor_port(std::string_view id)
 }
 
 /**
+ * @brief Check whether an ID is a calibrated voltage input on the active board.
+ * @param id Exact analog resource identifier.
+ * @return True for a readable voltage terminal.
+ */
+bool known_voltage_input(std::string_view id)
+{
+    const auto& devices = board_profile_active().onboardI2c;
+    if (!devices)
+        return false;
+    return std::any_of(
+        std::begin(devices->analogInputs), std::end(devices->analogInputs), [&](const auto& input) {
+            return !input.current && input.terminalUnitsPerAdcVolt > 0.0F && input.id
+                   && id == input.id;
+        });
+}
+
+/**
  * @brief Normalize a DS18B20 ROM and verify its family code and Dallas CRC.
  * @param[in,out] address Sixteen hexadecimal ROM characters; uppercase digits are lowered in place.
  * @return True for a complete family-0x28 ROM with a valid CRC; failure may leave normalized
@@ -298,6 +327,11 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
                 if (item.portId != kRs485MeteoPort || !item.address.empty()
                     || !modbus_meteo_valid_binding(item.modbus))
                     return false;
+            } else if (item.sensorType == SensorProtocol::Ntc10k) {
+                if (!item.address.empty()
+                    || !ntc10k_calibration_valid(item.ntcBeta, item.ntcReferenceMv)
+                    || (check_ports && !known_voltage_input(item.portId)))
+                    return false;
             } else {
                 auto address = item.address;
                 if (item.portId == kRs485MeteoPort
@@ -375,8 +409,7 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
         } else if (kind == ControllerKind::Security) {
             if (!item.relayId.empty() || !item.portId.empty() || !item.meteoId.empty()
                 || item.inputId.empty() || item.inputId.size() > 32 || item.state || item.enabled
-                || (item.securityType != SecuritySensorType::Reed
-                    && item.securityType != SecuritySensorType::Motion)
+                || !security_type_id(item.securityType)
                 || (check_ports && !known_port(item.inputId, false)))
                 return false;
         } else if (kind == ControllerKind::Buttons) {
@@ -408,7 +441,7 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
 /**
  * @brief Count logical resource claims across all modules, including disabled ones.
  * @param[in] configs Coherent borrowed configuration set.
- * @param[in] kind Resource category: relay, input or sensor.
+ * @param[in] kind Resource category, including voltage terminals assigned to NTC readings.
  * @param[in] id Logical port name; an empty name has no owner.
  * @return Number of matching item bindings, without treating Meteo references as sensor claims.
  */
@@ -431,7 +464,10 @@ unsigned claim_count(const Configurations& configs, ResourceKind kind, std::stri
             if ((kind == ResourceKind::Relay && item.relayId == id)
                 || (kind == ResourceKind::Input && item.inputId == id)
                 || (kind == ResourceKind::Sensor && item.portId == id
-                    && item.sensorType != SensorProtocol::ModbusRtu))
+                    && (item.sensorType == SensorProtocol::Dht22
+                        || item.sensorType == SensorProtocol::OneWire))
+                || (kind == ResourceKind::AnalogInput && item.portId == id
+                    && item.sensorType == SensorProtocol::Ntc10k))
                 ++count;
             if (kind == ResourceKind::Relay)
                 count += (item.pumpRelayId == id) + (item.valveRelayId == id);
@@ -582,6 +618,8 @@ bool same_binding(const Item& a, const Item& b)
     return a.id == b.id && a.relayId == b.relayId && a.inputId == b.inputId && a.portId == b.portId
            && a.sensorType == b.sensorType && a.address == b.address && a.meteoId == b.meteoId
            && (a.sensorType != SensorProtocol::ModbusRtu || a.modbus == b.modbus)
+           && (a.sensorType != SensorProtocol::Ntc10k
+               || (a.ntcBeta == b.ntcBeta && a.ntcReferenceMv == b.ntcReferenceMv))
            && a.securityType == b.securityType && a.entryDelay == b.entryDelay
            && a.pumpRelayId == b.pumpRelayId && a.valveRelayId == b.valveRelayId
            && a.tankId == b.tankId && a.startMinute == b.startMinute && a.daysMask == b.daysMask

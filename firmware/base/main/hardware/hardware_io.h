@@ -1,6 +1,6 @@
 /**
  * @file hardware_io.h
- * @brief Profile-based GPIO, MCP23017 and shared I2C services for FCPLCn.
+ * @brief Profile-based GPIO, expanders and shared I2C services for FCPLCn.
  * @details Public calls serialize access internally. A controller may hold its
  * controller mutex before calling this module; this module never calls back into
  * an owner. RAM recovery intent, confirmed latch and electrical readback are
@@ -16,6 +16,9 @@
 #include "esp_err.h"
 
 struct cJSON;
+
+/// Logical auxiliary I2C bus, resolved through the active board profile.
+inline constexpr char kPeripheralI2cBusId[] = "peripherals";
 
 /** @brief One cached channel observation; unavailable data is never assumed OFF. */
 struct HardwareIoChannelState {
@@ -49,8 +52,8 @@ esp_err_t hardware_io_read_input(std::string_view id, HardwareIoChannelState& st
  * @details Call after board activation/safe boot setup and before RTC services.
  * Missing peripherals remain invalid and are retried independently; cold boot
  * starts all relay intents OFF. The active hardware profile must remain immutable.
- * A RESET GPIO of -1 skips only the physical reset pulse; all MCP register and
- * profile pull-up checks still run before any relay/input is declared valid.
+ * A RESET GPIO of -1 skips the physical reset pulse. The driver still installs
+ * and verifies the expander's safe startup state before reporting valid I/O.
  */
 void hardware_io_init();
 
@@ -68,7 +71,7 @@ cJSON* hardware_io_status_json();
  * @param on Desired logical ON/OFF; electrical polarity comes from the profile.
  * @return ESP_OK only after confirmation; driver/verification error otherwise.
  * @details OFF revokes buffered ON even when I2C fails. Failed ON never queues a
- * later recovery command. Static intent survives MCP repair, not an ESP reboot.
+ * later recovery command. Static intent survives expander repair, not an ESP reboot.
  */
 esp_err_t hardware_io_set_relay(std::string_view id, bool on);
 
@@ -77,14 +80,14 @@ esp_err_t hardware_io_set_relay(std::string_view id, bool on);
  * @param id Profile relay name.
  * @param on Desired logical state.
  * @param expiresAtUs Deadline in microseconds, checked under the hardware mutex
- * after the prerequisite read and immediately before OLAT is written.
+ * after the prerequisite read and immediately before the relay image is written.
  * @return ESP_OK on confirmation, ESP_ERR_TIMEOUT on expiry, or an I/O error.
  * @details This is command acceptance, not a lease. A rejected expired command
  * does not become recovery intent. I/O-failed OFF still cancels buffered ON.
  */
 esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t expiresAtUs);
 
-/** @brief Permission to restore an ON intent after uncertainty or MCP repair. */
+/** @brief Permission to restore an ON intent after uncertainty or expander repair. */
 enum class HardwareRelayRecovery {
     Buffered,  ///< Restore the last confirmed RAM command, for static switches/manual outputs.
     Controller  ///< Revoke ON on fault/stale; an autonomous owner must validate a new ON.
@@ -162,6 +165,7 @@ esp_err_t hardware_i2c_receive(std::string_view busId,
 
 /**
  * @brief Transmit peripheral bytes as supplied, without a register prefix.
+ * @details A profile-owned PCF8575 can only be written by relay commands.
  * @param busId Profile bus identifier.
  * @param address Seven-bit address 0x08..0x77.
  * @param data Borrowed source buffer, retained only for this call.

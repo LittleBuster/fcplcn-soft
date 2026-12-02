@@ -6,12 +6,18 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { canonicalBoardId } = require('./board_profiles_mock.cjs');
+const {
+  canonicalBoardId,
+  kinconyBoardId,
+  kinconySensorPorts,
+} = require('./board_profiles_mock.cjs');
 const {
   createMeteoMock,
+  defaultNtc,
   defaultRs485,
   usesRs485,
   validModbusSource,
+  validNtcSource,
   validRom,
   validRs485,
 } = require('./meteo_mock.cjs');
@@ -23,7 +29,12 @@ const {
   remoteMeteoReference,
   thermostatSource,
 } = require('./thermostats_mock.cjs');
-const { createSecurityMock, emptySecurity, validateSecurity } = require('./security_mock.cjs');
+const {
+  createSecurityMock,
+  emptySecurity,
+  securityInputLevel,
+  validateSecurity,
+} = require('./security_mock.cjs');
 const {
   validLegacyThermostatDurations,
   withoutLegacyThermostatDurations,
@@ -46,6 +57,7 @@ function createControllersMock({
   boardId = canonicalBoardId,
   normalizeId = (id) => id,
   irrigationClock = Date.now,
+  profile = () => undefined,
   hasRs485 = () => boardId === canonicalBoardId,
   uptimeMs = () => Math.floor(process.uptime() * 1000),
 }) {
@@ -53,25 +65,37 @@ function createControllersMock({
     legacyIds = [...actuatorIds, 'meteo', 'thermostats', 'security', 'tanks', 'irrigation'],
     withButtonsIds = [...legacyIds, 'buttons'],
     ids = [...withButtonsIds, 'leaks'];
+  const portNames = (count, prefix) =>
+    Array.from({ length: count }, (_, i) => `${prefix}-0/${i + 1}`);
   const ports = {
-    relays: Array.from({ length: 16 }, (_, i) => `rly-0/${i + 1}`),
-    inputs: Array.from({ length: 16 }, (_, i) => `in-0/${i + 1}`),
-    sensors: Array.from({ length: 8 }, (_, i) => `sens-0/${i + 1}`),
+    get relays() {
+      return portNames(profile()?.capabilities?.relays ?? 16, 'rly');
+    },
+    get inputs() {
+      return portNames(profile()?.capabilities?.inputs ?? 16, 'in');
+    },
+    get sensors() {
+      const activeProfile = profile();
+      return activeProfile?.boardId === kinconyBoardId
+        ? kinconySensorPorts.map(({ id }) => id)
+        : portNames(activeProfile?.capabilities?.sensorPorts ?? 8, 'sens');
+    },
+    get analogInputs() {
+      return (profile()?.peripherals?.adc?.inputs ?? [])
+        .filter(({ type }) => type === 'voltage')
+        .map(({ id }) => id);
+    },
   };
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const empty = () => ({ revision: 1, enabled: false, items: [] });
-  let settings = {
-      sockets: empty(),
-      lights: empty(),
-      meteo: empty(),
-      thermostats: empty(),
-      security: emptySecurity(),
-      tanks: empty(),
-      irrigation: empty(),
-      buttons: empty(),
-      leaks: empty(),
-    },
+  const emptySettings = () => ({
+    ...Object.fromEntries(ids.map((id) => [id, empty()])),
+    security: emptySecurity(),
+  });
+  const inactiveBoards = new Map();
+  let settings = emptySettings(),
     stagedRestore;
+  hardware.setStateStorageSource?.(() => settings);
   let securityLatchedZoneIds = [];
   let leakLatchedSensors = {};
   let lockedInputs = new Set();
@@ -109,6 +133,30 @@ function createControllersMock({
     });
     queue = run.catch(() => {});
     return run;
+  }
+  function validMeteoItem(item) {
+    if (item.sensorType === 'ntc10k')
+      return (
+        ports.analogInputs.includes(item.portId) &&
+        item.address === '' &&
+        !('modbus' in item) &&
+        (!('ntc' in item) || validNtcSource(item.ntc))
+      );
+    if ('ntc' in item) return false;
+    if (item.sensorType === 'modbus_rtu')
+      return (
+        hasRs485() &&
+        item.portId === 'rs485' &&
+        item.address === '' &&
+        validModbusSource(item.modbus)
+      );
+    return (
+      ports.sensors.includes(item.portId) &&
+      !('modbus' in item) &&
+      (item.sensorType === 'dht22'
+        ? item.address === ''
+        : item.sensorType === 'onewire' && validRom(item.address))
+    );
   }
   function validate(module, states = false, kind = 'sockets') {
     if (kind === 'leaks') {
@@ -184,15 +232,7 @@ function createControllersMock({
               typeof item.targetItemId !== 'string' ||
               !/^[a-zA-Z0-9_-]{1,32}$/.test(item.targetItemId)
             : kind === 'meteo'
-              ? item.sensorType === 'modbus_rtu'
-                ? !hasRs485() ||
-                  item.portId !== 'rs485' ||
-                  item.address !== '' ||
-                  !validModbusSource(item.modbus)
-                : !ports.sensors.includes(item.portId) ||
-                  !['dht22', 'onewire'].includes(item.sensorType) ||
-                  'modbus' in item ||
-                  (item.sensorType === 'dht22' ? item.address !== '' : !validRom(item.address))
+              ? !validMeteoItem(item)
               : !ports.relays.includes(item.relayId) ||
                 typeof item.inputId !== 'string' ||
                 (item.inputId && !ports.inputs.includes(item.inputId)) ||
@@ -224,7 +264,7 @@ function createControllersMock({
                     'hysteresisC',
                   ]
                 : kind === 'meteo'
-                  ? ['id', 'name', 'portId', 'sensorType', 'address', 'modbus']
+                  ? ['id', 'name', 'portId', 'sensorType', 'address', 'modbus', 'ntc']
                   : kind === 'buttons'
                     ? ['id', 'name', 'inputId', 'targetDeviceId', 'targetKind', 'targetItemId']
                     : ['id', 'name', 'relayId', 'inputId', 'state']
@@ -235,12 +275,15 @@ function createControllersMock({
     }
     return '';
   }
-  /** @brief Derive saved ownership; only distinct OneWire ROMs may share a sensor bus. */
+  /** @brief Derive saved ownership, including exclusive analog input bindings. */
   function resources(bundle = settings) {
     const all = [
       ...ports.relays.map((id) => ({ id, kind: 'relay' })),
       ...ports.inputs.map((id) => ({ id, kind: 'input' })),
-      ...Array.from({ length: 8 }, (_, i) => ({ id: `sens-0/${i + 1}`, kind: 'sensor' })),
+      ...ports.sensors.map((id) => ({ id, kind: 'sensor' })),
+      ...(profile()?.peripherals?.adc?.inputs ?? [])
+        .filter(({ id }) => typeof id === 'string' && id)
+        .map(({ id }) => ({ id, kind: 'analog-input' })),
     ];
     return all.map((resource) => {
       const owners = [];
@@ -454,7 +497,10 @@ function createControllersMock({
       hardware.lockInput(id);
       if (fresh) {
         const zone = settings.security.items.find((item) => item.inputId === id);
-        if (zone) hardware.setInputLevel(id, zone.sensorType !== 'reed');
+        if (zone) {
+          const input = hardware.snapshot().inputs.find((row) => row.id === id);
+          hardware.setInputLevel(id, securityInputLevel(zone.sensorType, false, input.activeHigh));
+        }
         if (settings.tanks.items.some((item) => item.levelInputs.includes(id))) {
           const channel = hardware.snapshot().inputs.find((input) => input.id === id);
           hardware.setInputLevel(id, !channel.activeHigh);
@@ -537,7 +583,11 @@ function createControllersMock({
         revision: settings.meteo.revision,
         enabled: settings.meteo.enabled,
         ...(hasRs485() ? { rs485: clone(settings.meteo.rs485 || defaultRs485) } : {}),
-        ports: { sensors: clone(ports.sensors), rs485: hasRs485() },
+        ports: {
+          sensors: clone(ports.sensors),
+          analogInputs: ports.analogInputs,
+          rs485: hasRs485(),
+        },
         items: settings.meteo.items.map((item) => ({
           ...clone(item),
           ...meteoDriver.reading(item, settings.meteo.enabled),
@@ -775,7 +825,9 @@ function createControllersMock({
     leaksDriver.step(now);
   }
   const meteoDriver = createMeteoMock({
-    sensors: ports.sensors,
+    sensors: () => ports.sensors,
+    analogReading: hardware.analogReading,
+    setAnalogInput: hardware.setAnalogInput,
     hasRs485,
     uptimeMs,
     dhtClaimed: (port, data) => {
@@ -914,7 +966,10 @@ function createControllersMock({
           ]),
         );
         for (const item of next.irrigation.items) item.tankId ??= '';
-        for (const item of next.meteo.items) item.address = item.address.toLowerCase();
+        for (const item of next.meteo.items) {
+          item.address = item.address.toLowerCase();
+          if (item.sensorType === 'ntc10k') item.ntc ??= { ...defaultNtc };
+        }
         const closeError = leaksDriver.prepareConfig({ enabled: false, items: [] });
         if (closeError) throw new Error(closeError);
         persist(next, [], {});
@@ -953,7 +1008,19 @@ function createControllersMock({
         water: water.get(id) ?? null,
       }));
     },
-    reboot() {
+    reboot(nextBoardId = boardId) {
+      if (nextBoardId !== boardId) {
+        inactiveBoards.set(boardId, { settings, securityLatchedZoneIds, leakLatchedSensors });
+        const saved = inactiveBoards.get(nextBoardId);
+        inactiveBoards.delete(nextBoardId);
+        boardId = nextBoardId;
+        settings = saved?.settings || emptySettings();
+        securityLatchedZoneIds = saved?.securityLatchedZoneIds || [];
+        leakLatchedSensors = saved?.leakLatchedSensors || {};
+        for (const id of lockedInputs) hardware.unlockInput(id);
+        lockedInputs.clear();
+        configureInputs();
+      }
       leaksDriver.reset();
       remoteButtonTargets = [];
       remoteButtonTargetsUntil = 0;
@@ -1159,6 +1226,7 @@ function createControllersMock({
                   sensorType: item.sensorType,
                   address: item.address.toLowerCase(),
                   ...(item.sensorType === 'modbus_rtu' ? { modbus: clone(item.modbus) } : {}),
+                  ...(item.sensorType === 'ntc10k' ? { ntc: clone(item.ntc ?? defaultNtc) } : {}),
                 };
               if (id === 'irrigation')
                 return {
@@ -1307,9 +1375,11 @@ function createControllersMock({
           const item = settings[id].items.find((item) => item.id === data.id);
           if (!item) return fail('Элемент не найден', 404);
           if (!settings[id].enabled) return fail('Модуль выключен', 409);
+          const requestedBoardId = boardId;
           await new Promise((resolve) =>
             setTimeout(resolve, Math.min(Number(faults[id].stateDelayMs) || 0, 3000)),
           );
+          if (requestedBoardId !== boardId) return fail('Аппаратный профиль изменился', 409);
           return setSwitchState(id, item, data.value);
         });
       },

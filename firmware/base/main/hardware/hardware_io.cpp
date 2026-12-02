@@ -1,8 +1,8 @@
 /**
  * @file hardware_io.cpp
- * @brief Verified MCP23017 I/O, bounded repair and profile GPIO/I2C services.
+ * @brief Verified expander I/O, bounded repair and profile GPIO/I2C services.
  * @details Desired recovery intent is distinct from the confirmed output latch
- * and GPIO readback. Responsive register drift is repaired once immediately;
+ * and GPIO readback. Responsive readback drift is repaired once immediately;
  * absent/failing devices retry independently on a bounded cadence. Controller
  * ownership revokes ON before any fault repair, while Buffered outputs retain
  * their last confirmed RAM intent. No owner callback runs under the I/O mutex.
@@ -15,7 +15,9 @@
 #include <mutex>
 #include <vector>
 
+#include "analog_inputs.h"
 #include "board_profile.h"
+#include "microsd_monitor.h"
 #include "runtime_supervisor.h"
 #include "cJSON.h"
 #include "driver/gpio.h"
@@ -63,13 +65,13 @@ struct BusState {
 };
 
 /**
- * @brief Independent MCP cache, recovery intent and uncertainty epoch.
- * @details desired is the last accepted RAM target, latch is confirmed OLAT and
+ * @brief Independent expander cache, recovery intent and uncertainty epoch.
+ * @details desired is the last accepted RAM target, latch is the confirmed relay image and
  * gpio is readback. Invalid reads never replace desired. controllerMask identifies
  * outputs whose ON must be revoked before repair; safeOff handles profile polarity.
  */
 struct ExpanderState {
-    const BoardMcp23017* profile = nullptr;
+    const BoardIoExpander* profile = nullptr;
     bool valid = false;
     std::uint16_t latch = 0;
     std::uint16_t desired = 0;
@@ -109,10 +111,31 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
  */
 BusState* find_bus(std::string_view id)
 {
+    if (id == kPeripheralI2cBusId)
+        id = board_profile_active().peripheralI2cBusId;
     for (auto& bus : buses)
         if (id == bus.profile->id)
             return &bus;
     return nullptr;
+}
+
+/**
+ * @brief Identify ports that can only be written by confirmed relay commands.
+ * @param bus Resolved physical bus, with state_mutex held.
+ * @param address Target seven-bit address on this bus.
+ * @return True for a PCF8575 owned by the active board's relay driver.
+ */
+bool is_managed_pcf8575(const BusState& bus, std::uint8_t address)
+{
+    const std::string_view bus_id = bus.profile->id;
+    for (const auto& expander : expanders) {
+        const auto& profile = *expander.profile;
+        if (profile.kind == BoardIoExpanderKind::Pcf8575 && profile.address == address
+            && bus_id == profile.i2cBusId) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -172,6 +195,42 @@ esp_err_t device_for(BusState& bus, std::uint8_t address, i2c_master_dev_handle_
 }
 
 /**
+ * @brief Receive raw bytes with state_mutex held.
+ * @param bus Resolved profile bus.
+ * @param address Validated seven-bit slave address.
+ * @param[out] data Destination of at least length bytes.
+ * @param length Validated byte count.
+ * @return ESP_OK or the device registration/transfer error.
+ */
+esp_err_t
+receive_locked(BusState& bus, std::uint8_t address, std::uint8_t* data, std::size_t length)
+{
+    i2c_master_dev_handle_t device = nullptr;
+    const auto error = device_for(bus, address, device);
+    if (error != ESP_OK)
+        return error;
+    return i2c_master_receive(device, data, length, kTransactionTimeoutMs);
+}
+
+/**
+ * @brief Transmit raw bytes with state_mutex held.
+ * @param bus Resolved profile bus.
+ * @param address Validated seven-bit slave address.
+ * @param data Borrowed source of at least length bytes.
+ * @param length Validated byte count.
+ * @return ESP_OK or the device registration/transfer error.
+ */
+esp_err_t
+transmit_locked(BusState& bus, std::uint8_t address, const std::uint8_t* data, std::size_t length)
+{
+    i2c_master_dev_handle_t device = nullptr;
+    const auto error = device_for(bus, address, device);
+    if (error != ESP_OK)
+        return error;
+    return i2c_master_transmit(device, data, length, kTransactionTimeoutMs);
+}
+
+/**
  * @brief Perform one bounded combined register-address write and I2C read.
  * @param[in,out] bus Ready bus and its lazily populated device cache.
  * @param[in] address Validated seven-bit slave address.
@@ -207,15 +266,11 @@ esp_err_t write_locked(BusState& bus,
                        const std::uint8_t* data,
                        std::size_t length)
 {
-    i2c_master_dev_handle_t device = nullptr;
-    const esp_err_t error = device_for(bus, address, device);
-    if (error != ESP_OK)
-        return error;
     std::array<std::uint8_t, kMaxTransfer + 1> bytes{};
     bytes[0] = reg;
     for (std::size_t i = 0; i < length; ++i)
         bytes[i + 1] = data[i];
-    return i2c_master_transmit(device, bytes.data(), length + 1, kTransactionTimeoutMs);
+    return transmit_locked(bus, address, bytes.data(), length + 1);
 }
 
 /**
@@ -232,6 +287,25 @@ esp_err_t write_word(BusState& bus, std::uint8_t address, std::uint8_t reg, std:
     const std::uint8_t bytes[] = {static_cast<std::uint8_t>(word),
                                   static_cast<std::uint8_t>(word >> 8)};
     return write_locked(bus, address, reg, bytes, sizeof(bytes));
+}
+
+/**
+ * @brief Write the relay image using the active expander's protocol.
+ * @param bus Resolved profile bus, with state_mutex held.
+ * @param profile Immutable expander descriptor.
+ * @param latch Requested electrical output levels.
+ * @return ESP_OK or the device registration/transfer error.
+ */
+esp_err_t write_expander_latch(BusState& bus, const BoardIoExpander& profile, std::uint16_t latch)
+{
+    if (profile.kind == BoardIoExpanderKind::Mcp23017)
+        return write_word(bus, profile.address, kOlat, latch);
+    // The PCF8575 has no direction register. Writing 1 releases an input, so
+    // write all non-relay bits HIGH regardless of their observed pin levels.
+    const auto port = static_cast<std::uint16_t>(latch | ~profile.relayMask);
+    const std::uint8_t bytes[] = {static_cast<std::uint8_t>(port),
+                                  static_cast<std::uint8_t>(port >> 8)};
+    return transmit_locked(bus, profile.address, bytes, sizeof(bytes));
 }
 
 /**
@@ -301,39 +375,76 @@ void expire_cached(ExpanderState& expander, std::int64_t now)
     }
 }
 
-// Read GPIO, OLAT and configuration together. A reset/configuration drift must
-// invalidate even an all-OFF expander: merely reading GPIO cannot detect this.
 /**
- * @brief Verify directions, polarity, interrupts, pull-ups, OLAT and output GPIO together.
- * @param[in,out] expander Profile binding and confirmed cache updated only after complete
- * verification.
- * @param[in] expected_latch Previously accepted OFF/desired latch; never inferred from the chip.
- * @return ESP_OK for a verified image, INVALID_RESPONSE for drift, or an I2C/state error.
- * @pre Hold state_mutex.
- * @details GPIO alone cannot prove the profile survived a reset. A complete,
- * consistent BANK=0 register image is required before publishing any fresh input
- * or confirmed relay value. The expected latch is never learned from corrupt I/O.
+ * @brief Verify the MCP23017 register image and extract the current pin levels.
+ * @param bus Resolved profile bus, with state_mutex held.
+ * @param profile Immutable expander descriptor.
+ * @param expected_latch Accepted relay latch image.
+ * @param[out] gpio Electrical pin levels extracted from the register image.
+ * @return ESP_OK or an I2C/verification error.
+ * @details GPIO alone cannot prove the profile survived a MCP reset. A complete,
+ * consistent BANK=0 register image is required before publishing fresh inputs.
  */
-esp_err_t read_expander(ExpanderState& expander, std::uint16_t expected_latch)
+esp_err_t read_mcp23017(BusState& bus,
+                        const BoardIoExpander& profile,
+                        std::uint16_t expected_latch,
+                        std::uint16_t& gpio)
 {
-    auto* bus = find_bus(expander.profile->i2cBusId);
-    if (bus == nullptr)
-        return ESP_ERR_INVALID_STATE;
     std::array<std::uint8_t, 22> bytes{};
-    const auto& profile = *expander.profile;
-    esp_err_t error = read_locked(*bus, profile.address, 0, bytes.data(), bytes.size());
+    const auto error = read_locked(bus, profile.address, 0, bytes.data(), bytes.size());
     if (error != ESP_OK)
         return error;
     const auto expected_direction = static_cast<std::uint16_t>(~profile.relayMask);
-    const auto gpio = word_at(bytes, kGpio);
     if (word_at(bytes, kIodir) != expected_direction || word_at(bytes, kIpol) != 0
         || word_at(bytes, kGpinten) != 0 || word_at(bytes, kDefval) != 0
         || word_at(bytes, kIntcon) != 0 || bytes[kIocon] != 0 || bytes[kIocon + 1] != 0
         || word_at(bytes, kGppu) != profile.inputPullupMask
-        || word_at(bytes, kOlat) != expected_latch
-        || (gpio & profile.relayMask) != (expected_latch & profile.relayMask)) {
+        || word_at(bytes, kOlat) != expected_latch) {
         return ESP_ERR_INVALID_RESPONSE;
     }
+    gpio = word_at(bytes, kGpio);
+    return ESP_OK;
+}
+
+/**
+ * @brief Read the two PCF8575 port bytes in low-to-high order.
+ * @param bus Resolved profile bus, with state_mutex held.
+ * @param address Validated seven-bit slave address.
+ * @param[out] gpio Electrical pin levels, changed only on success.
+ * @return ESP_OK or the device registration/transfer error.
+ */
+esp_err_t read_pcf8575(BusState& bus, std::uint8_t address, std::uint16_t& gpio)
+{
+    std::uint8_t bytes[2]{};
+    const auto error = receive_locked(bus, address, bytes, sizeof(bytes));
+    if (error == ESP_OK)
+        gpio = static_cast<std::uint16_t>(bytes[0] | (static_cast<std::uint16_t>(bytes[1]) << 8));
+    return error;
+}
+
+/**
+ * @brief Update the cache only when actual output levels match the accepted image.
+ * @param expander Profile binding and confirmed state to update on success.
+ * @param expected_latch Previously accepted OFF/desired latch.
+ * @return ESP_OK or an I2C/state/verification error.
+ * @pre Hold state_mutex.
+ * @details The expected latch comes from RAM intent and is never learned from
+ * the chip. For PCF8575, the only readback available is the pin level.
+ */
+esp_err_t read_expander(ExpanderState& expander, std::uint16_t expected_latch)
+{
+    const auto& profile = *expander.profile;
+    auto* bus = find_bus(profile.i2cBusId);
+    if (bus == nullptr)
+        return ESP_ERR_INVALID_STATE;
+    std::uint16_t gpio = 0;
+    const auto error = profile.kind == BoardIoExpanderKind::Pcf8575
+                           ? read_pcf8575(*bus, profile.address, gpio)
+                           : read_mcp23017(*bus, profile, expected_latch, gpio);
+    if (error != ESP_OK)
+        return error;
+    if ((gpio & profile.relayMask) != (expected_latch & profile.relayMask))
+        return ESP_ERR_INVALID_RESPONSE;
     if (!expander.valid)
         ++expander.generation;
     expander.gpio = gpio;
@@ -345,14 +456,62 @@ esp_err_t read_expander(ExpanderState& expander, std::uint16_t expected_latch)
 }
 
 /**
- * @brief Perform one bounded profile repair before restoring permitted RAM intent.
- * @param[in] index Valid entry index in the initialized expanders vector.
- * @return ESP_OK after profile/intent readback, or the first state/I2C/verification error.
- * @pre Hold state_mutex; a fitted shared reset must have been successfully released.
- * @details Single-byte BANK/SEQOP normalization is verified before paired writes.
- * OLAT is OFF before output direction is restored; the OFF profile is read back
- * before Buffered desired bits are applied. Controller ON has already been revoked.
- * No temporary all-input IODIR stage is used because the board uses GPA7/GPB7.
+ * @brief Normalize the MCP23017 register layout and install the OFF profile.
+ * @param bus Resolved profile bus.
+ * @param profile Immutable expander descriptor.
+ * @param off Electrical relay-OFF latch image.
+ * @return ESP_OK or an I2C/verification error.
+ * @pre Hold state_mutex; a fitted shared reset has been successfully released.
+ * @details OLAT is OFF before output direction is restored. No temporary
+ * all-input IODIR stage is used because the board uses GPA7/GPB7.
+ */
+esp_err_t configure_mcp23017(BusState& bus, const BoardIoExpander& profile, std::uint16_t off)
+{
+    const auto address = profile.address;
+    // Address 0x05 is IOCON in BANK=1 or GPINTENB in BANK=0. Writing zero
+    // safely establishes BANK=0 even after unexpected register corruption.
+    const std::uint8_t zero = 0;
+    esp_err_t error = write_locked(bus, address, 0x05, &zero, 1);
+    if (error != ESP_OK)
+        return error;
+    if ((error = write_locked(bus, address, kIocon, &zero, 1)) != ESP_OK)
+        return error;
+    // Single-byte probes do not depend on SEQOP. At BANK=1, address 0x05 is
+    // IOCON and cannot read zero while BANK remains set; 0x0A alone is OLATA.
+    for (const auto reg : {std::uint8_t{0x05}, kIocon, std::uint8_t{kIocon + 1}}) {
+        std::uint8_t value = 0xff;
+        if ((error = read_locked(bus, address, reg, &value, 1)) != ESP_OK)
+            return error;
+        if (value != 0)
+            return ESP_ERR_INVALID_RESPONSE;
+    }
+    // Keep relay latches OFF before enabling any output direction.
+    if ((error = write_word(bus, address, kOlat, off)) != ESP_OK)
+        return error;
+    if ((error = write_word(bus, address, kIpol, 0)) != ESP_OK)
+        return error;
+    if ((error = write_word(bus, address, kGpinten, 0)) != ESP_OK)
+        return error;
+    if ((error = write_word(bus, address, kDefval, 0)) != ESP_OK)
+        return error;
+    if ((error = write_word(bus, address, kIntcon, 0)) != ESP_OK)
+        return error;
+    // Modern TLP2363 inputs use external pull-ups; legacy open collectors require
+    // the profile's internal pull-ups. Neither policy may enable pulls on relays.
+    if ((error = write_word(bus, address, kGppu, profile.inputPullupMask)) != ESP_OK)
+        return error;
+    if ((error = write_word(bus, address, kIodir, static_cast<std::uint16_t>(~profile.relayMask)))
+        != ESP_OK)
+        return error;
+    return ESP_OK;
+}
+
+/**
+ * @brief Confirm a safe OFF image before restoring permitted buffered intent.
+ * @param index Valid entry index in the initialized expanders vector.
+ * @return ESP_OK after readback, or an I2C/state/verification error.
+ * @pre Hold state_mutex; a fitted shared reset has been successfully released.
+ * @details Controller-owned ON intent was revoked before recovery started.
  */
 esp_err_t initialize_expander(std::size_t index)
 {
@@ -361,57 +520,24 @@ esp_err_t initialize_expander(std::size_t index)
         invalidate(expander, ESP_ERR_INVALID_STATE);
     if (!reset_ready)
         return ESP_ERR_INVALID_STATE;
-    if ((expander.profile->inputPullupMask & ~expander.profile->inputMask) != 0
-        || (expander.profile->inputMask & expander.profile->relayMask) != 0)
+    const auto& profile = *expander.profile;
+    if ((profile.inputPullupMask & ~profile.inputMask) != 0
+        || (profile.inputMask & profile.relayMask) != 0)
         return ESP_ERR_INVALID_ARG;
-    auto* bus = find_bus(expander.profile->i2cBusId);
+    auto* bus = find_bus(profile.i2cBusId);
     if (bus == nullptr)
         return ESP_ERR_INVALID_STATE;
-    const auto address = expander.profile->address;
-    // Address 0x05 is IOCON in BANK=1 or GPINTENB in BANK=0. Writing zero
-    // safely establishes BANK=0 even after unexpected register corruption.
-    const std::uint8_t zero = 0;
-    esp_err_t error = write_locked(*bus, address, 0x05, &zero, 1);
-    if (error != ESP_OK)
-        return error;
-    if ((error = write_locked(*bus, address, kIocon, &zero, 1)) != ESP_OK)
-        return error;
-    // Single-byte probes do not depend on SEQOP. At BANK=1, address 0x05 is
-    // IOCON and cannot read zero while BANK remains set; 0x0A alone is OLATA.
-    for (const auto reg : {std::uint8_t{0x05}, kIocon, std::uint8_t{kIocon + 1}}) {
-        std::uint8_t value = 0xff;
-        if ((error = read_locked(*bus, address, reg, &value, 1)) != ESP_OK)
-            return error;
-        if (value != 0)
-            return ESP_ERR_INVALID_RESPONSE;
-    }
     const auto off = expander.safeOff;
-    // Keep relay latches OFF before enabling any output direction.
-    if ((error = write_word(*bus, address, kOlat, off)) != ESP_OK)
-        return error;
-    if ((error = write_word(*bus, address, kIpol, 0)) != ESP_OK)
-        return error;
-    if ((error = write_word(*bus, address, kGpinten, 0)) != ESP_OK)
-        return error;
-    if ((error = write_word(*bus, address, kDefval, 0)) != ESP_OK)
-        return error;
-    if ((error = write_word(*bus, address, kIntcon, 0)) != ESP_OK)
-        return error;
-    // Modern TLP2363 inputs use external pull-ups; legacy open collectors require
-    // the profile's internal pull-ups. Neither policy may enable pulls on relays.
-    if ((error = write_word(*bus, address, kGppu, expander.profile->inputPullupMask)) != ESP_OK)
-        return error;
-    if ((error = write_word(
-             *bus, address, kIodir, static_cast<std::uint16_t>(~expander.profile->relayMask)))
-        != ESP_OK)
+    auto error = profile.kind == BoardIoExpanderKind::Pcf8575
+                     ? write_expander_latch(*bus, profile, off)
+                     : configure_mcp23017(*bus, profile, off);
+    if (error != ESP_OK)
         return error;
     if ((error = read_expander(expander, off)) != ESP_OK)
         return error;
-    // Never adopt a reset/corrupt latch as the new desired buffer. Static relay
-    // commands survive MCP resets; autonomous owners have revoked ON above.
     if (expander.desired == off)
         return ESP_OK;
-    if ((error = write_word(*bus, address, kOlat, expander.desired)) != ESP_OK)
+    if ((error = write_expander_latch(*bus, profile, expander.desired)) != ESP_OK)
         return error;
     return read_expander(expander, expander.desired);
 }
@@ -477,7 +603,7 @@ void scan_step(std::int64_t now)
 
 /**
  * @brief Sample independent expanders and interleave a bounded asynchronous scan.
- * @details Responsive register drift gets one immediate repair attempt; failed
+ * @details Responsive readback drift gets one immediate repair attempt; failed
  * repairs fall back to one-second retries. Locks are released between expanders
  * and scan addresses, preserving relay/RTC access without owner callbacks.
  */
@@ -500,7 +626,7 @@ void worker_step()
         if (error != ESP_OK) {
             invalidate(expander, error);
             if (was_valid && error == ESP_ERR_INVALID_RESPONSE) {
-                // Responsive chip with changed registers: one immediate bounded
+                // Responsive chip with changed readback: one immediate bounded
                 // repair. Failed repairs fall back to the one-second cadence.
                 const auto repair = initialize_expander(i);
                 if (repair != ESP_OK)
@@ -714,7 +840,7 @@ void hardware_io_init()
             config.scl_io_num = static_cast<gpio_num_t>(bus.profile->sclGpio);
             config.clk_source = I2C_CLK_SRC_DEFAULT;
             config.glitch_ignore_cnt = 7;
-            config.flags.enable_internal_pullup = false;  // Both PCB buses have external pull-ups.
+            config.flags.enable_internal_pullup = false;  // Profile buses have external pull-ups.
             bus.error = i2c_new_master_bus(&config, &bus.handle);
             if (bus.error == ESP_OK) {
                 // One bounded driver recovery after CPU reset, not a scan/retry loop.
@@ -724,9 +850,8 @@ void hardware_io_init()
             if (!bus.ready)
                 ESP_LOGW(kTag, "I2C %s: %s", bus.profile->id, esp_err_to_name(bus.error));
         }
-        // -1 means RESET is held HIGH by the PCB, not an ESP-controlled signal.
-        // Skip only its electrical pulse: full register normalization, safe OFF,
-        // pull-up policy and readback are still mandatory for every MCP below.
+        // A reset GPIO is optional. Every expander still receives its safe OFF
+        // image and readback verification before use.
         esp_err_t reset_error = ESP_OK;
         if (board.expanderResetGpio != -1) {
             const auto reset_gpio = static_cast<gpio_num_t>(board.expanderResetGpio);
@@ -749,7 +874,9 @@ void hardware_io_init()
             if (error != ESP_OK) {
                 invalidate(expander, error);
                 ESP_LOGW(kTag,
-                         "MCP %s 0x%02x: %s",
+                         "%s %s 0x%02x: %s",
+                         expander.profile->kind == BoardIoExpanderKind::Pcf8575 ? "PCF8575"
+                                                                                : "MCP23017",
                          expander.profile->reference,
                          expander.profile->address,
                          esp_err_to_name(error));
@@ -771,7 +898,9 @@ void hardware_io_init()
         if (board.rs485.has_value()) {
             // Keep the port in electrical idle until the RTU client configures it.
             const auto& rs485 = *board.rs485;
-            esp_err_t error = configure_gpio(rs485.directionGpio, GPIO_MODE_OUTPUT, false);
+            esp_err_t error = ESP_OK;
+            if (rs485.directionGpio >= 0)
+                error = configure_gpio(rs485.directionGpio, GPIO_MODE_OUTPUT, false);
             if (error == ESP_OK)
                 error = configure_gpio(rs485.txGpio, GPIO_MODE_OUTPUT, true);
             if (error == ESP_OK)
@@ -788,6 +917,7 @@ void hardware_io_init()
             invalidate(expander, worker_error);
         ESP_LOGE(kTag, "Cannot start hardware I/O worker");
     }
+    analog_inputs_init();
 }
 
 /**
@@ -813,7 +943,7 @@ esp_err_t hardware_i2c_read(std::string_view busId,
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(state_mutex);
     auto* bus = find_bus(busId);
-    if (bus == nullptr)
+    if (bus == nullptr || is_managed_pcf8575(*bus, address))
         return ESP_ERR_INVALID_STATE;
     return read_locked(*bus, address, reg, data, length);
 }
@@ -839,7 +969,7 @@ esp_err_t hardware_i2c_write(std::string_view busId,
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(state_mutex);
     auto* bus = find_bus(busId);
-    if (bus == nullptr)
+    if (bus == nullptr || is_managed_pcf8575(*bus, address))
         return ESP_ERR_INVALID_STATE;
     return write_locked(*bus, address, reg, data, length);
 }
@@ -865,11 +995,7 @@ esp_err_t hardware_i2c_receive(std::string_view busId,
     auto* bus = find_bus(busId);
     if (bus == nullptr)
         return ESP_ERR_INVALID_STATE;
-    i2c_master_dev_handle_t device = nullptr;
-    const auto error = device_for(*bus, address, device);
-    if (error != ESP_OK)
-        return error;
-    return i2c_master_receive(device, data, length, kTransactionTimeoutMs);
+    return receive_locked(*bus, address, data, length);
 }
 
 /**
@@ -891,13 +1017,9 @@ esp_err_t hardware_i2c_transmit(std::string_view busId,
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(state_mutex);
     auto* bus = find_bus(busId);
-    if (bus == nullptr)
+    if (bus == nullptr || is_managed_pcf8575(*bus, address))
         return ESP_ERR_INVALID_STATE;
-    i2c_master_dev_handle_t device = nullptr;
-    const auto error = device_for(*bus, address, device);
-    if (error != ESP_OK)
-        return error;
-    return i2c_master_transmit(device, data, length, kTransactionTimeoutMs);
+    return transmit_locked(*bus, address, data, length);
 }
 
 /**
@@ -950,7 +1072,7 @@ esp_err_t hardware_i2c_memory_read(std::string_view busId,
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(state_mutex);
     auto* bus = find_bus(busId);
-    if (bus == nullptr)
+    if (bus == nullptr || is_managed_pcf8575(*bus, address))
         return ESP_ERR_INVALID_STATE;
     i2c_master_dev_handle_t device = nullptr;
     const auto error = device_for(*bus, address, device);
@@ -983,7 +1105,7 @@ esp_err_t hardware_i2c_memory_write(std::string_view busId,
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(state_mutex);
     auto* bus = find_bus(busId);
-    if (bus == nullptr)
+    if (bus == nullptr || is_managed_pcf8575(*bus, address))
         return ESP_ERR_INVALID_STATE;
     i2c_master_dev_handle_t device = nullptr;
     const auto error = device_for(*bus, address, device);
@@ -1008,8 +1130,9 @@ namespace {
  * sequence.
  * @details A failed OFF revokes recovery ON before validity or bus checks. ON is
  * adopted as desired only after confirmed write/readback. Expiry is checked after
- * the lock and prerequisite read, immediately before OLAT; it is acceptance-only,
- * not a lease attached to future Buffered recovery. No failed ON is deferred.
+ * the lock and prerequisite read, immediately before writing the relay image.
+ * This deadline applies to acceptance and does not limit Buffered recovery.
+ * No failed ON is deferred.
  */
 esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
 {
@@ -1061,7 +1184,7 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
                 expander.desired = previous_desired;
             return ESP_ERR_TIMEOUT;
         }
-        error = write_word(*bus, expander.profile->address, kOlat, next);
+        error = write_expander_latch(*bus, *expander.profile, next);
         if (error == ESP_OK)
             error = read_expander(expander, next);
         if (error != ESP_OK)
@@ -1081,7 +1204,7 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
  * @param on Desired logical ON/OFF; electrical polarity comes from the profile.
  * @return ESP_OK only after confirmation; driver/verification error otherwise.
  * @details OFF revokes buffered ON even when I2C fails. Failed ON never queues a
- * later recovery command. Static intent survives MCP repair, not an ESP reboot.
+ * later recovery command. Static intent survives expander repair, not an ESP reboot.
  * @endcond
  */
 esp_err_t hardware_io_set_relay(std::string_view id, bool on)
@@ -1095,7 +1218,7 @@ esp_err_t hardware_io_set_relay(std::string_view id, bool on)
  * @param id Profile relay name.
  * @param on Desired logical state.
  * @param expiresAtUs Deadline in microseconds, checked under the hardware mutex
- * after the prerequisite read and immediately before OLAT is written.
+ * after the prerequisite read and immediately before the relay image is written.
  * @return ESP_OK on confirmation, ESP_ERR_TIMEOUT on expiry, or an I/O error.
  * @details This is command acceptance, not a lease. A rejected expired command
  * does not become recovery intent. I/O-failed OFF still cancels buffered ON.
@@ -1240,8 +1363,20 @@ cJSON* hardware_io_status_json()
     const auto& board = board_profile_active();
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddBoolToObject(root.get(), "initialized", started)
-        || !add_error(root.get(), error))
+        || !add_error(root.get(), error) || !microsd_monitor_add_status(root.get()))
         return nullptr;
+    if (board.onboardI2c || board.sdSpi || board.ssd1306) {
+        Json peripherals(board_profile_peripherals_json(board), cJSON_Delete);
+        if (!peripherals || !cJSON_AddItemToObject(root.get(), "peripherals", peripherals.get()))
+            return nullptr;
+        peripherals.release();
+    }
+    if (board.onboardI2c) {
+        Json analog(analog_inputs_status_json(), cJSON_Delete);
+        if (!analog || !cJSON_AddItemToObject(root.get(), "analogInputs", analog.get()))
+            return nullptr;
+        analog.release();
+    }
     if (!add_channels(root.get(),
                       "relays",
                       board.relays,

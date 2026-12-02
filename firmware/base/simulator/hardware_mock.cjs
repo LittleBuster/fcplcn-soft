@@ -3,7 +3,27 @@
  * @brief Model virtual hardware readings and injectable I/O failures without GPIO access.
  */
 'use strict';
-const { framProfile, eepromBoardId } = require('./board_profiles_mock.cjs');
+const {
+  framProfile,
+  eepromBoardId,
+  kinconyBoardId,
+  kinconySensorPorts,
+} = require('./board_profiles_mock.cjs');
+
+const absentSdCard = {
+  state: 'absent',
+  present: false,
+  totalBytes: null,
+  freeBytes: null,
+  error: '',
+};
+const sdPresenceByState = {
+  absent: [false],
+  checking: [null],
+  mounting: [true],
+  mounted: [true],
+  error: [true, null],
+};
 
 // RAM-only hardware demo. It never opens serial, I2C, GPIO or network devices.
 /** @brief Create isolated virtual ports with explicit read/write fault injection. */
@@ -14,16 +34,18 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
     relayWrite: '',
     relays: '',
     inputs: '',
+    analog: '',
     rtc: '',
     fram: '',
     getDelayMs: 0,
     relayDelayMs: 0,
   };
   const currentSensorGpios = [39, 40, 17, 18, 1, 2, 38, 44];
-  const isEepromBoard = () => profile()?.boardId === eepromBoardId;
-  const channelCount = (relay) => (isEepromBoard() ? 8 : 16);
+  const channelCount = (relay) => profile()?.capabilities?.[relay ? 'relays' : 'inputs'] ?? 16;
   const startedAt = Date.now();
   let inputOverride;
+  let analogOverride;
+  const sdCards = new Map();
   const inputLocks = new Map();
   let scanStartedAt = 0;
   let scanCompleted = false;
@@ -61,6 +83,31 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
     ['usb-dp', 20, 'usb'],
     ['usb-vbus', 21, 'input'],
   ].map(([name, gpio, direction]) => ({ name, gpio, direction }));
+  const eepromSensorGpios = [15, 16, 17, 18, 8, 9, 47, 48];
+  const eepromPinMap = [
+    ['boot', 0, 'input'],
+    ['i2c-sda', 2, 'i2c'],
+    ['i2c-scl', 1, 'i2c'],
+    ['i2c-ext-sda', 6, 'i2c'],
+    ['i2c-ext-scl', 7, 'i2c'],
+    ['rtc-sda', 2, 'i2c'],
+    ['rtc-scl', 1, 'i2c'],
+    ['eeprom-sda', 2, 'i2c'],
+    ['eeprom-scl', 1, 'i2c'],
+    ['led-status', 39, 'output'],
+    ['buzzer', 38, 'output'],
+    ['sd-cs', 14, 'output'],
+    ['spi-mosi', 11, 'spi'],
+    ['spi-miso', 12, 'spi'],
+    ['spi-sck', 13, 'spi'],
+    ['uart1-rx', 4, 'input'],
+    ['uart1-tx', 5, 'uart'],
+    ...eepromSensorGpios.map((gpio, i) => [`sens-0/${i + 1}`, gpio, 'open-drain']),
+    ['onewire-security', 47, 'open-drain'],
+    ['onewire-temperature', 48, 'open-drain'],
+    ['usb-dm', 19, 'usb'],
+    ['usb-dp', 20, 'usb'],
+  ].map(([name, gpio, direction]) => ({ name, gpio, direction }));
   const delay = (ms) =>
     new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(Number(ms) || 0, 0), 3000)));
   /** @brief Report the active profile memory and saved states without accessing a device. */
@@ -75,12 +122,18 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
     }
     const available = !faults.fram || faults.fram === 'corrupt';
     const valid = available && !faults.fram;
-    const payloadBytes =
+    const reservedBytes = Math.min(512, memory.capacityBytes);
+    let payloadBytes =
       9 +
       ['sockets', 'lights', 'thermostats', 'tanks', 'irrigation'].reduce(
-        (total, id) => total + (Array.isArray(settings[id]?.items) ? settings[id].items.length : 0),
+        (total, id) => total + Math.ceil((settings[id]?.items.length ?? 0) / 8),
         0,
       );
+    const leaks = settings.leaks;
+    if (leaks && (leaks.enabled || leaks.items.length || leaks.revision > 1))
+      payloadBytes +=
+        1 +
+        leaks.items.reduce((total, { sensors }) => total + 1 + Math.ceil(sensors.length / 8), 0);
     return {
       ...memory,
       type,
@@ -89,9 +142,9 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
       simulated: true,
       lastError: valid ? 0 : available ? 0x108 : 0x107,
       generation: valid ? stateStorageGeneration : 0,
-      reservedBytes: 512,
-      usedBytes: 512,
-      freeBytes: memory.capacityBytes - 512,
+      reservedBytes,
+      usedBytes: reservedBytes,
+      freeBytes: memory.capacityBytes - reservedBytes,
       payloadBytes: valid ? payloadBytes : 0,
       error: valid
         ? ''
@@ -102,38 +155,39 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
             : faults.fram,
     };
   }
+  function analogSnapshot(activeProfile, updatedAtMs) {
+    const analogChannels = activeProfile?.peripherals?.adc?.inputs || [];
+    const demoAnalogValues = [2.41, 4.52, 8.35, 12.42];
+    const analogVariation = interactive ? (Math.floor(updatedAtMs / 1000) % 4) * 0.02 : 0;
+    return analogChannels.map(({ id }, index) => {
+      const stale = faults.analog === 'stale';
+      const valid = !faults.analog || stale;
+      return {
+        id,
+        value: valid
+          ? (analogOverride?.[index] ?? demoAnalogValues[index] + analogVariation)
+          : null,
+        valid,
+        fresh: !faults.analog,
+        error: valid ? (stale ? 0x107 : 0) : 0x105,
+      };
+    });
+  }
   function snapshot() {
-    const eepromBoard = isEepromBoard();
-    const sensorGpios = eepromBoard ? [15, 16, 17, 18, 8, 9, 47, 48] : currentSensorGpios;
-    const pinMap = eepromBoard
-      ? [
-          ['boot', 0, 'input'],
-          ['i2c-sda', 2, 'i2c'],
-          ['i2c-scl', 1, 'i2c'],
-          ['i2c-ext-sda', 6, 'i2c'],
-          ['i2c-ext-scl', 7, 'i2c'],
-          ['rtc-sda', 2, 'i2c'],
-          ['rtc-scl', 1, 'i2c'],
-          ['eeprom-sda', 2, 'i2c'],
-          ['eeprom-scl', 1, 'i2c'],
-          ['led-status', 39, 'output'],
-          ['buzzer', 38, 'output'],
-          ['sd-cs', 14, 'output'],
-          ['spi-mosi', 11, 'spi'],
-          ['spi-miso', 12, 'spi'],
-          ['spi-sck', 13, 'spi'],
-          ['uart1-rx', 4, 'input'],
-          ['uart1-tx', 5, 'uart'],
-          ...sensorGpios.map((gpio, i) => [`sens-0/${i + 1}`, gpio, 'open-drain']),
-          ['onewire-security', 47, 'open-drain'],
-          ['onewire-temperature', 48, 'open-drain'],
-          ['usb-dm', 19, 'usb'],
-          ['usb-dp', 20, 'usb'],
-        ].map(([name, gpio, direction]) => ({ name, gpio, direction }))
-      : currentPinMap;
+    const activeProfile = profile();
+    const eepromBoard = activeProfile?.boardId === eepromBoardId;
+    const kinconyBoard = activeProfile?.boardId === kinconyBoardId;
+    const sensorPorts = kinconyBoard
+      ? kinconySensorPorts
+      : (eepromBoard ? eepromSensorGpios : currentSensorGpios).map((gpio, i) => ({
+          id: `sens-0/${i + 1}`,
+          gpio,
+        }));
+    const pinMap = kinconyBoard ? activeProfile.pinMap : eepromBoard ? eepromPinMap : currentPinMap;
     const scanning = scanStartedAt !== 0 && Date.now() - scanStartedAt < 200;
     if (scanStartedAt && !scanning) scanCompleted = true;
     const updatedAtMs = Date.now() - startedAt;
+    const analogInputs = analogSnapshot(activeProfile, updatedAtMs);
     const inputs =
       inputOverride ||
       Array.from({ length: channelCount(false) }, (_, i) =>
@@ -144,78 +198,89 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
       values.map((value, i) => ({
         id: `${relay ? 'rly' : 'in'}-0/${i + 1}`,
         value: faults[relay ? 'relays' : 'inputs'] ? null : value,
-        level: faults[relay ? 'relays' : 'inputs'] ? null : value,
+        level: faults[relay ? 'relays' : 'inputs'] ? null : kinconyBoard && relay ? !value : value,
         active: faults[relay ? 'relays' : 'inputs'] ? null : relay || eepromBoard ? value : !value,
-        activeHigh: relay || eepromBoard,
+        activeHigh: !kinconyBoard && (relay || eepromBoard),
         valid: !faults[relay ? 'relays' : 'inputs'],
-        expander: eepromBoard ? 'U1' : i < 8 ? 'U5' : 'U6',
-        address: i < 8 ? 0x20 : 0x21,
-        pin: relay
-          ? i % 8 === 7
-            ? 15
-            : eepromBoard
-              ? 7 - i
-              : (i % 8) + 1
-          : i % 8 === 7
-            ? 0
-            : (i % 8) + 8,
+        expander: kinconyBoard ? 'PCF8575' : eepromBoard ? 'U1' : i < 8 ? 'U5' : 'U6',
+        address: kinconyBoard ? 0x22 : i < 8 ? 0x20 : 0x21,
+        pin: kinconyBoard
+          ? i + (relay ? 8 : 0)
+          : relay
+            ? i % 8 === 7
+              ? 15
+              : eepromBoard
+                ? 7 - i
+                : (i % 8) + 1
+            : i % 8 === 7
+              ? 0
+              : (i % 8) + 8,
         error: faults[relay ? 'relays' : 'inputs'] || null,
         updatedAtMs,
       }));
     const rtcValid = !faults.rtc;
+    const internalBusId = kinconyBoard ? 'board-i2c' : 'io-expanders';
+    const stateMemoryAddress = !faults.fram || faults.fram === 'corrupt' ? [0x50] : [];
+    const bus = (id, sdaGpio, sclGpio, addresses) => ({
+      id,
+      sdaGpio,
+      sclGpio,
+      ready: true,
+      scanning,
+      addresses: scanCompleted ? addresses : [],
+      error: null,
+      updatedAtMs: scanCompleted ? updatedAtMs : null,
+    });
     return {
       initialized: true,
       error: null,
       simulated: true,
       relays: channels(relayValues.slice(0, channelCount(true)), true),
       inputs: channels(inputs, false),
-      i2c: [
-        {
-          id: 'io-expanders',
-          sdaGpio: eepromBoard ? 2 : 4,
-          sclGpio: eepromBoard ? 1 : 5,
-          ready: true,
-          scanning,
-          addresses: scanCompleted
-            ? [
-                0x20,
-                ...(eepromBoard ? [0x48] : [0x21]),
-                ...(!faults.fram || faults.fram === 'corrupt' ? [0x50] : []),
-                0x68,
-              ]
-            : [],
-          error: null,
-          updatedAtMs: scanCompleted ? updatedAtMs : null,
-        },
-        {
-          id: 'isolated-sensors',
-          sdaGpio: eepromBoard ? 6 : 41,
-          sclGpio: eepromBoard ? 7 : 42,
-          ready: true,
-          scanning,
-          addresses: scanCompleted ? [0x44] : [],
-          error: null,
-          updatedAtMs: scanCompleted ? updatedAtMs : null,
-        },
-      ],
-      leds: eepromBoard
-        ? [{ id: 'led-status', gpio: 39, value: true, valid: true }]
+      ...(analogInputs.length && faults.analog !== 'legacy' ? { analogInputs } : {}),
+      i2c: kinconyBoard
+        ? [
+            bus(internalBusId, 8, 18, [
+              0x22,
+              0x3c,
+              ...(faults.analog === 'missing' ? [] : [0x48]),
+              ...stateMemoryAddress,
+              0x68,
+            ]),
+          ]
         : [
-            { id: 'led-net', gpio: 7, value: true, valid: true },
-            { id: 'led-status', gpio: 15, value: true, valid: true },
-            { id: 'led-alarm', gpio: 16, value: false, valid: true },
+            bus(internalBusId, eepromBoard ? 2 : 4, eepromBoard ? 1 : 5, [
+              0x20,
+              eepromBoard ? 0x48 : 0x21,
+              ...stateMemoryAddress,
+              0x68,
+            ]),
+            bus('isolated-sensors', eepromBoard ? 6 : 41, eepromBoard ? 7 : 42, [0x44]),
           ],
-      sensors: sensorGpios.map((gpio, i) => ({
-        id: `sens-0/${i + 1}`,
+      leds: kinconyBoard
+        ? []
+        : eepromBoard
+          ? [{ id: 'led-status', gpio: 39, value: true, valid: true }]
+          : [
+              { id: 'led-net', gpio: 7, value: true, valid: true },
+              { id: 'led-status', gpio: 15, value: true, valid: true },
+              { id: 'led-alarm', gpio: 16, value: false, valid: true },
+            ],
+      sensors: sensorPorts.map(({ id, gpio }) => ({
+        id,
         gpio,
         ready: true,
         mode: 'open-drain-released',
         error: null,
       })),
       pinMap,
+      ...(activeProfile?.peripherals ? { peripherals: activeProfile.peripherals } : {}),
+      ...(activeProfile?.peripherals?.sdCard
+        ? { sdCard: { ...(sdCards.get(activeProfile.boardId) || absentSdCard) } }
+        : {}),
       rtc: {
-        model: 'DS3231MZ+',
-        busId: 'io-expanders',
+        model: kinconyBoard ? 'DS3231' : 'DS3231MZ+',
+        busId: internalBusId,
         address: 0x68,
         present: true,
         valid: rtcValid,
@@ -237,6 +302,15 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
   }
   return {
     snapshot,
+    analogReading(id) {
+      return analogSnapshot(profile(), Date.now() - startedAt).find((sample) => sample.id === id);
+    },
+    setAnalogInput(id, value) {
+      const index = profile()?.peripherals?.adc?.inputs?.findIndex((channel) => channel.id === id);
+      if (index === undefined || index < 0 || !Number.isFinite(value))
+        throw new Error('Некорректное значение аналогового входа');
+      (analogOverride ??= [])[index] = value;
+    },
     stateStorageSnapshot,
     /** @brief Read saved controller settings lazily after all virtual services are initialized. */
     setStateStorageSource(read) {
@@ -282,6 +356,38 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
       inputOverride = [...values];
       for (const index of inputLocks.keys()) inputLocks.set(index, values[index]);
     },
+    setAnalogInputs(values) {
+      const count = profile()?.peripherals?.adc?.inputs?.length || 0;
+      if (!Array.isArray(values) || values.length !== count || !values.every(Number.isFinite))
+        throw new Error(`Expected ${count} finite analog inputs`);
+      analogOverride = [...values];
+    },
+    setMicroSd({ present, totalBytes = 8 * 1024 ** 3, freeBytes = totalBytes, error = '', state }) {
+      const activeProfile = profile();
+      if (!activeProfile?.peripherals?.sdCard) throw new Error('В текущем профиле нет microSD');
+      const nextState = state ?? (error ? 'error' : present ? 'mounted' : 'absent');
+      const mounted = nextState === 'mounted';
+      if (
+        !Object.hasOwn(sdPresenceByState, nextState) ||
+        !sdPresenceByState[nextState].includes(present) ||
+        typeof error !== 'string' ||
+        (error !== '' && nextState !== 'error') ||
+        (mounted &&
+          (!Number.isSafeInteger(totalBytes) ||
+            totalBytes <= 0 ||
+            !Number.isSafeInteger(freeBytes) ||
+            freeBytes < 0 ||
+            freeBytes > totalBytes))
+      )
+        throw new TypeError('Некорректное состояние microSD');
+      sdCards.set(activeProfile.boardId, {
+        state: nextState,
+        present,
+        totalBytes: mounted ? totalBytes : null,
+        freeBytes: mounted ? freeBytes : null,
+        error,
+      });
+    },
     async get() {
       return request(async () => {
         getRequests++;
@@ -303,7 +409,10 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
           return { status: 400, data: { error: 'Некорректная команда реле' } };
         if (index < 0 || index >= channelCount(true))
           return { status: 404, data: { error: 'Неизвестное реле' } };
+        const requestedBoardId = profile()?.boardId;
         await delay(faults.relayDelayMs);
+        if (requestedBoardId !== profile()?.boardId)
+          return { status: 409, data: { error: 'Аппаратный профиль изменился' } };
         if (faults.relayWrite) return { status: 503, data: { error: faults.relayWrite } };
         relayValues[index] = data.value;
         return { status: 200, data: { ok: true, hardware: snapshot() } };
@@ -319,6 +428,11 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
     },
     reboot() {
       relayValues.fill(false);
+      if (inputOverride?.length !== channelCount(false)) inputOverride = undefined;
+      if (analogOverride?.length !== profile()?.peripherals?.adc?.inputs?.length)
+        analogOverride = undefined;
+      for (const index of inputLocks.keys())
+        if (index >= channelCount(false)) inputLocks.delete(index);
       scanStartedAt = 0;
       scanCompleted = false;
     },

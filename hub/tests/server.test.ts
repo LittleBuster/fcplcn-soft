@@ -100,10 +100,18 @@ test('Demo discovery moves an authorized PLC to the normal device list', async (
     const scan = await post('/plc-discovery/scan', {}, cookie);
     assert.equal(scan.status, 200);
     const { devices } = (await scan.json()) as PlcScanResult;
-    assert.equal(devices.length, 1);
+    assert.equal(devices.length, 2);
     const { deviceId, ip, boardId, boardName } = devices[0];
     assert.equal(boardId, 'fcplcn-161608-1v0');
     assert.equal(boardName, 'FCPLCN-161608-1v0');
+    const kincony = devices[1];
+    assert.deepEqual(kincony, {
+      deviceId: 'fcplcn-demo-kincony',
+      name: 'Мастерская',
+      ip: '192.0.2.41',
+      boardId: 'kincony-b8',
+      boardName: 'KINCONY-B8',
+    });
     assert.equal(engine.snapshot().devices.length, 3);
     assert.equal(
       (
@@ -119,6 +127,22 @@ test('Demo discovery moves an authorized PLC to the normal device list', async (
     assert.equal(added.status, 202);
     assert.deepEqual(await added.json(), { deviceId });
     assert.ok(engine.snapshot().devices.some((device) => device.id === deviceId && device.online));
+    const addedKincony = await post(
+      '/plc-discovery/add',
+      { deviceId: kincony.deviceId, ip: kincony.ip },
+      cookie,
+    );
+    assert.equal(addedKincony.status, 202);
+    assert.deepEqual(await addedKincony.json(), { deviceId: kincony.deviceId });
+    const registered = engine.snapshot().devices.find(({ id }) => id === kincony.deviceId);
+    assert.equal(registered?.online, true);
+    assert.equal(registered?.boardId, 'kincony-b8');
+    assert.ok(engine.service);
+    const hardware = await engine.service(kincony.deviceId, 'GET', '/hardware');
+    assert.equal(hardware.status, 200);
+    const kinconyHardware = hardware.data as { relays: unknown[]; analogInputs: unknown[] };
+    assert.equal(kinconyHardware.relays.length, 8);
+    assert.equal(kinconyHardware.analogInputs.length, 4);
     await engine.stop();
     assert.ok(engine.snapshot().devices.some((device) => device.id === deviceId && !device.online));
     const remaining = (await (await post('/plc-discovery/scan', {}, cookie)).json()) as {

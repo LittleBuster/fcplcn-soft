@@ -10,6 +10,7 @@ import unittest
 PACKAGE = Path(__file__).resolve().parents[2] / 'tools/package.py'
 CURRENT = 'fcplcn-161608-1v0'
 EEPROM = 'fcplc-080806-3v1'
+B8 = 'kincony-b8'
 
 
 class PackageProfileTest(unittest.TestCase):
@@ -35,7 +36,7 @@ class PackageProfileTest(unittest.TestCase):
                                '--board-id', board], capture_output=True, text=True)
 
     def test_each_board_has_its_own_hashed_profile(self):
-        for board in (CURRENT, EEPROM):
+        for board in (CURRENT, EEPROM, B8):
             with self.subTest(board=board):
                 build = self.fixture(board)
                 destination = self.root / ('dist-' + board)

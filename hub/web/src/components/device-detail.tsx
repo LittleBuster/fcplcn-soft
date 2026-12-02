@@ -7,6 +7,7 @@ import {
   DEFAULT_DEVICE_ILLUSTRATION,
   type DeviceIllustrationId,
 } from '../../../shared/device-art.js';
+import { plcBoardLabel } from '../board-illustration';
 import { Icon } from '../icons';
 import { DeviceArt } from '../device-art';
 import { IllustrationPicker } from '../illustration-picker';
@@ -76,7 +77,7 @@ export function DeviceDetail({
         data-device-illustration={device.illustrationId || DEFAULT_DEVICE_ILLUSTRATION}
       >
         <div class="detail-board">
-          <DeviceArt id={device.illustrationId} />
+          <DeviceArt id={device.illustrationId} boardId={device.boardId} />
         </div>
         <div class="detail-identity">
           <div class="eyebrow">{device.room || 'Без помещения'}</div>
@@ -86,7 +87,7 @@ export function DeviceDetail({
             <Badge tone={device.status === 'online' ? 'green' : 'muted'}>
               {statusText(device)}
             </Badge>
-            <span>{device.boardId || 'Профиль не получен'}</span>
+            <span>{plcBoardLabel(device.boardId) || 'Профиль не получен'}</span>
           </div>
         </div>
         <div class="detail-actions">
@@ -134,6 +135,7 @@ export function DeviceDetail({
         <IllustrationPicker
           key={device.id}
           value={device.illustrationId}
+          boardId={device.boardId}
           onClose={() => {
             setArtEditing(false);
             artTrigger.current?.focus({ preventScroll: true });

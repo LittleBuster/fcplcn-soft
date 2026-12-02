@@ -1,14 +1,21 @@
 /**
  * @file meteo.js
- * @brief Meteo sensor cards for local ports and RS-485, with OneWire discovery.
+ * @brief Meteo cards for local, analog and RS-485 sensors, with OneWire discovery.
  */
 const modbusPort = 'rs485';
 const isModbus = (item) => item.sensorType === 'modbus_rtu';
+const isNtc = (item) => item.sensorType === 'ntc10k';
+const defaultNtc = { beta: 3950, referenceMv: 1240 };
 const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const validScale = (value) => Number.isFinite(value) && value > 0 && value <= 1000;
 
+export function meteoSensorLabel(item) {
+  if (isNtc(item)) return 'NTC-10K';
+  return item.sensorType === 'onewire' ? 'DS18B20' : 'DHT22';
+}
+
 export function meteoSettings(items) {
-  return items.map(({ id, name, portId, sensorType, address, modbus }) => ({
+  return items.map(({ id, name, portId, sensorType, address, modbus, ntc }) => ({
     id,
     name,
     portId,
@@ -24,6 +31,9 @@ export function meteoSettings(items) {
         humidityRegister: modbus.humidityRegister,
         humidityScale: modbus.humidityScale,
       },
+    }),
+    ...(sensorType === 'ntc10k' && {
+      ntc: ntc ? { beta: ntc.beta, referenceMv: ntc.referenceMv } : { ...defaultNtc },
     }),
   }));
 }
@@ -42,11 +52,20 @@ function validModbus(mapping) {
 }
 
 export function validMeteoItem(item) {
-  return isModbus(item)
-    ? item.portId === modbusPort && item.address === '' && validModbus(item.modbus)
-    : typeof item.portId === 'string' &&
-        ['dht22', 'onewire'].includes(item.sensorType) &&
-        typeof item.address === 'string';
+  if (isModbus(item))
+    return item.portId === modbusPort && item.address === '' && validModbus(item.modbus);
+  if (isNtc(item))
+    return (
+      typeof item.portId === 'string' &&
+      item.address === '' &&
+      (item.ntc === undefined ||
+        (integerIn(item.ntc?.beta, 2000, 6000) && integerIn(item.ntc?.referenceMv, 500, 1650)))
+    );
+  return (
+    typeof item.portId === 'string' &&
+    ['dht22', 'onewire'].includes(item.sensorType) &&
+    typeof item.address === 'string'
+  );
 }
 
 export function createMeteoUI(context) {
@@ -65,6 +84,9 @@ export function createMeteoUI(context) {
 
   const validMeteoAddress = (address) =>
     typeof address === 'string' && /^28[0-9a-f]{14}$/.test(address);
+  const analogPorts = (model) => model.snapshot?.ports.analogInputs || [];
+  const meteoPorts = (model, item) =>
+    isNtc(item) ? analogPorts(model) : model.snapshot?.ports.sensors || [];
 
   function meteoPortBlockers(portId, item, model, claims) {
     return otherPortClaims(portId, model, item.id, claims).filter(
@@ -121,9 +143,15 @@ export function createMeteoUI(context) {
     };
   }
 
+  function newNtcBinding(model, claims) {
+    const portId = analogPorts(model).find((id) => !claims.some((claim) => claim.portId === id));
+    return portId ? { portId, sensorType: 'ntc10k', address: '', ntc: { ...defaultNtc } } : null;
+  }
+
   function newMeteoBinding(model, claims) {
     return (
       newCpuBinding(model, claims) ||
+      newNtcBinding(model, claims) ||
       (model.snapshot?.ports.rs485 === true ? newModbusBinding(model) : null)
     );
   }
@@ -179,6 +207,43 @@ export function createMeteoUI(context) {
     return config;
   }
 
+  function createNtcFields(model, item) {
+    const config = hardwareElement('div', 'meteo-ntc-fields');
+    config.dataset.meteoNtc = '';
+    for (const [field, label, min, max] of [
+      ['beta', 'Beta, K', 2000, 6000],
+      ['referenceMv', 'Напряжение при 10 кОм, мВ', 500, 1650],
+    ]) {
+      const input = document.createElement('input');
+      input.id = `meteo-${item.id}-ntc-${field}`;
+      input.dataset.meteoNtcField = field;
+      input.type = 'number';
+      input.inputMode = 'numeric';
+      input.required = true;
+      input.min = min;
+      input.max = max;
+      input.step = 1;
+      const caption = hardwareElement('label', '', label);
+      caption.htmlFor = input.id;
+      input.addEventListener('input', () => {
+        const draft = model.draft.find((entry) => entry.id === item.id);
+        if (!draft?.ntc) return;
+        draft.ntc[field] = input.value === '' ? null : Number(input.value);
+        dirty(model.dirtyKey);
+        renderControllers();
+      });
+      config.append(caption, input);
+    }
+    config.append(
+      hardwareElement(
+        'p',
+        'hint',
+        'Для калибровки измерьте напряжение на входе с обычным резистором 10 кОм вместо датчика. Beta возьмите из паспорта NTC.',
+      ),
+    );
+    return config;
+  }
+
   function createMeteoCard(model, item) {
     const card = hardwareElement('article', 'socket-card meteo-card');
     card.dataset.meteoId = item.id;
@@ -226,20 +291,21 @@ export function createMeteoUI(context) {
       }
       const caption = hardwareElement('label', '', label);
       caption.htmlFor = input.id;
+      if (field === 'portId') caption.dataset.meteoPortLabel = '';
       input.addEventListener(field === 'name' ? 'input' : 'change', () => {
         const draft = model.draft.find((entry) => entry.id === item.id);
         if (!draft) return;
         if (field === 'source') {
-          if (input.value === 'rs485') Object.assign(draft, newModbusBinding(model, draft.id));
-          else {
+          if (input.value === 'rs485') {
+            delete draft.ntc;
+            Object.assign(draft, newModbusBinding(model, draft.id));
+          } else {
             delete draft.modbus;
+            const claims = context.controllerClaims();
             Object.assign(
               draft,
-              newCpuBinding(model, context.controllerClaims()) || {
-                portId: '',
-                sensorType: 'dht22',
-                address: '',
-              },
+              newCpuBinding(model, claims) ||
+                newNtcBinding(model, claims) || { portId: '', sensorType: 'dht22', address: '' },
             );
           }
           dirty(model.dirtyKey);
@@ -249,6 +315,16 @@ export function createMeteoUI(context) {
         }
         const changed = draft[field] !== input.value;
         draft[field] = input.value;
+        if (changed && field === 'sensorType') {
+          if (isNtc(draft)) draft.ntc = { ...defaultNtc };
+          else delete draft.ntc;
+          const ports = meteoPorts(model, draft);
+          if (!ports.includes(draft.portId)) {
+            const claims = context.controllerClaims();
+            draft.portId =
+              ports.find((portId) => !meteoPortBlockers(portId, draft, model, claims).length) || '';
+          }
+        }
         if (changed && ['sensorType', 'portId'].includes(field)) draft.address = '';
         dirty(model.dirtyKey);
         renderControllers();
@@ -271,7 +347,7 @@ export function createMeteoUI(context) {
     scanStatus.dataset.meteoScanStatus = '';
     scanStatus.setAttribute('role', 'status');
     addressField.append(scan, scanStatus);
-    cpu.append(addressField);
+    cpu.append(addressField, createNtcFields(model, item));
     card.append(cpu, createModbusFields(model, item));
     const readings = hardwareElement('div', 'meteo-readings');
     for (const [key, label] of [
@@ -296,8 +372,17 @@ export function createMeteoUI(context) {
   }
 
   function renderCpuFields(card, model, item, claims, busy) {
-    card.querySelector('[data-meteo-field="sensorType"]').value = item.sensorType;
-    const ports = model.snapshot?.ports.sensors || [];
+    const sensorType = card.querySelector('[data-meteo-field="sensorType"]');
+    const ntc = isNtc(item);
+    const ntcOption = sensorType.querySelector('option[value="ntc10k"]');
+    if ((ntc || analogPorts(model).length) && !ntcOption)
+      sensorType.add(new Option('NTC-10K', 'ntc10k'));
+    else if (!ntc && !analogPorts(model).length) ntcOption?.remove();
+    sensorType.value = item.sensorType;
+    card.querySelector('[data-meteo-port-label]').textContent = ntc
+      ? 'Аналоговый вход'
+      : 'Порт датчика';
+    const ports = meteoPorts(model, item);
     const entries = ports.map((portId) => {
       const owners = otherPortClaims(portId, model, item.id, claims);
       const blocked = meteoPortBlockers(portId, item, model, claims);
@@ -318,6 +403,18 @@ export function createMeteoUI(context) {
       item.portId,
       'Выберите порт',
     );
+    const ntcFields = card.querySelector('[data-meteo-ntc]');
+    ntcFields.hidden = !ntc;
+    for (const input of ntcFields.querySelectorAll('input')) {
+      input.disabled = busy || !ntc;
+      if (ntc) {
+        const value = item.ntc[input.dataset.meteoNtcField];
+        if ((input.value === '' ? null : Number(input.value)) !== value) input.value = value ?? '';
+      }
+    }
+    const onewire = item.sensorType === 'onewire';
+    card.querySelector('[data-meteo-address-field]').hidden = !onewire;
+    if (!onewire) return;
     const scan = state.meteoScans.get(item.portId);
     const queued = state.meteoScanQueue.has(item.portId);
     const knownDevices = [
@@ -354,7 +451,6 @@ export function createMeteoUI(context) {
       item.address,
       'Выберите DS18B20',
     );
-    card.querySelector('[data-meteo-address-field]').hidden = item.sensorType !== 'onewire';
     const scanButton = card.querySelector('[data-meteo-scan]');
     scanButton.disabled =
       state.controllersBusy ||
@@ -392,6 +488,7 @@ export function createMeteoUI(context) {
     const action = state.controllersAction;
     const busy = state.controllersBusy && ['save', 'reload'].includes(action?.kind);
     const rs485 = isModbus(item);
+    const ntc = isNtc(item);
     const source = card.querySelector('[data-meteo-field="source"]');
     source.value = rs485 ? 'rs485' : 'cpu';
     source.options[1].disabled = model.snapshot?.ports.rs485 !== true;
@@ -407,7 +504,10 @@ export function createMeteoUI(context) {
     const bound =
       saved &&
       ['portId', 'sensorType', 'address'].every((field) => saved[field] === item[field]) &&
-      (!rs485 || Object.keys(item.modbus).every((key) => saved.modbus?.[key] === item.modbus[key]));
+      (!rs485 ||
+        Object.keys(item.modbus).every((key) => saved.modbus?.[key] === item.modbus[key])) &&
+      (!ntc ||
+        Object.keys(defaultNtc).every((key) => (saved.ntc || defaultNtc)[key] === item.ntc[key]));
     const age = bound && Number.isFinite(saved.ageMs) && saved.ageMs >= 0 ? saved.ageMs : null;
     const valid =
       model.fresh &&
@@ -457,11 +557,11 @@ export function createMeteoUI(context) {
               ? 'error'
               : 'unknown';
     renderControllerVisual(card.querySelector('[data-meteo-visual]'), {
-      icon: hasHumidity ? 'dht22' : 'onewire',
+      icon: ntc ? 'ntc10k' : hasHumidity ? 'dht22' : 'onewire',
       tone: 'sensor',
       state: visualState,
       pending: false,
-      caption: rs485 ? 'RS-485 · Modbus RTU' : item.sensorType === 'onewire' ? 'DS18B20' : 'DHT22',
+      caption: rs485 ? 'RS-485 · Modbus RTU' : meteoSensorLabel(item),
       detail: '',
       number: `#${model.draft.findIndex((entry) => entry.id === item.id) + 1}`,
       label: `${item.name || 'Датчик'}: ${temperature}`,
@@ -470,7 +570,9 @@ export function createMeteoUI(context) {
       ? `Modbus · адрес ${item.modbus.address ?? '—'} · канал ${item.modbus.channel ?? '—'}`
       : item.sensorType === 'onewire'
         ? `DS18B20 · ${item.address || 'серийный номер не выбран'}`
-        : 'DHT22 · температура и влажность';
+        : ntc
+          ? `NTC-10K · ${item.portId || 'аналоговый вход не выбран'}`
+          : 'DHT22 · температура и влажность';
     const error = card.querySelector('.field-error');
     error.textContent = [model.errors.get(item.id), errorMessage(bound && saved.error)]
       .filter(Boolean)
@@ -567,10 +669,15 @@ export function createMeteoUI(context) {
     }
     const cpu = items.filter((item) => !isModbus(item));
     for (const item of cpu) {
-      if (!model.snapshot.ports.sensors.includes(item.portId))
+      if (!meteoPorts(model, item).includes(item.portId))
         throw new Error('Выберите доступный порт для каждого датчика.');
-      if (!['dht22', 'onewire'].includes(item.sensorType))
-        throw new Error('Выберите DHT22 или OneWire.');
+      if (isNtc(item)) {
+        if (!validMeteoItem(item))
+          throw new Error(
+            `«${item.name}»: укажите Beta от 2000 до 6000 K и напряжение при 10 кОм от 500 до 1650 мВ.`,
+          );
+      } else if (!['dht22', 'onewire'].includes(item.sensorType))
+        throw new Error('Выберите тип датчика.');
       if (item.sensorType === 'dht22' && item.address !== '')
         throw new Error('У DHT22 не должно быть серийного номера OneWire.');
       if (item.sensorType === 'onewire' && !validMeteoAddress(item.address))

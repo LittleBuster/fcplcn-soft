@@ -1,4 +1,19 @@
 /** @file security.js @brief Autonomous alarm configuration, authorized iButton keys and zone visuals. */
+const securitySensorTypes = new Map([
+  ['reed', { label: 'Дверь · геркон', icon: 'door' }],
+  ['window', { label: 'Окно · геркон', icon: 'window' }],
+  ['hatch', { label: 'Люк · геркон', icon: 'hatch' }],
+  ['motion', { label: 'Движение · замыкание при сработке', icon: 'motion' }],
+]);
+
+export function validSecuritySensorType(type) {
+  return securitySensorTypes.has(type);
+}
+
+export function securitySensorIcon(type) {
+  return securitySensorTypes.get(type)?.icon || 'door';
+}
+
 export function createSecurityUI(context) {
   const { state, controllers } = context;
   const byId = (...args) => context.byId(...args);
@@ -141,7 +156,7 @@ export function createSecurityUI(context) {
       items.some(
         (item) =>
           !entry.snapshot.ports.inputs.includes(item.inputId) ||
-          !['reed', 'motion'].includes(item.sensorType) ||
+          !validSecuritySensorType(item.sensorType) ||
           typeof item.entryDelay !== 'boolean',
       )
     )
@@ -391,8 +406,7 @@ export function createSecurityUI(context) {
         input.required = true;
       }
       if (field === 'sensorType') {
-        input.add(new Option('Геркон · нормально замкнут', 'reed'));
-        input.add(new Option('Движение · замыкание при сработке', 'motion'));
+        for (const [type, { label }] of securitySensorTypes) input.add(new Option(label, type));
       }
       const caption = element('label', '', label);
       caption.htmlFor = input.id;
@@ -453,15 +467,15 @@ export function createSecurityUI(context) {
             ? 'Норма'
             : 'Нет данных';
     context.renderControllerVisual(card.querySelector('[data-security-visual]'), {
-      icon: item.sensorType === 'motion' ? 'motion' : 'door',
+      icon: securitySensorIcon(item.sensorType),
       tone: 'security',
       state: zoneState === 'alarm' ? 'error' : zoneState === 'normal' ? 'on' : 'unknown',
       caption,
       number: `#${entry.draft.findIndex((row) => row.id === item.id) + 1}`,
       detail:
-        item.sensorType === 'reed'
-          ? 'Норма: замкнут · тревога: разомкнут'
-          : 'Норма: разомкнут · тревога: замкнут',
+        item.sensorType === 'motion'
+          ? 'Норма: разомкнут · тревога: замкнут'
+          : 'Норма: замкнут · тревога: разомкнут',
     });
     card.querySelector('[data-security-field="sensorType"]').value = item.sensorType;
     card.querySelector('[data-security-field="entryDelay"]').checked = item.entryDelay;
@@ -473,7 +487,13 @@ export function createSecurityUI(context) {
       ? 'Сохраните назначение датчика'
       : !known
         ? context.errorMessage(saved?.error) || 'Ожидание достоверного входа'
-        : `${saved.inputLevel ? 'HIGH · разомкнут' : 'LOW · замкнут'}${item.entryDelay ? ' · с задержкой входа' : ''}`;
+        : [
+            typeof saved.inputLevel === 'boolean' ? (saved.inputLevel ? 'HIGH' : 'LOW') : '',
+            typeof saved.closed === 'boolean' ? (saved.closed ? 'замкнут' : 'разомкнут') : '',
+            item.entryDelay ? 'с задержкой входа' : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
   }
   return {
     securityCommonSettings,

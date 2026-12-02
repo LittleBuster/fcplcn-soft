@@ -9,7 +9,7 @@ find_package(Threads REQUIRED)
 include("${FCPLCN_BASE_DIR}/main/controllers/sources.cmake")
 add_library(fcplcn_backup_json STATIC "${FCPLCN_CJSON_DIR}/cJSON.c")
 target_include_directories(fcplcn_backup_json PUBLIC "${FCPLCN_CJSON_DIR}")
-add_executable(fcplcn_backup_tests backup_test.cpp stubs/platform.cpp stubs/crypto.cpp ../stubs/meteo_sensors.cpp ../stubs/modbus_meteo.cpp ../stubs/ibutton.cpp
+add_executable(fcplcn_backup_tests backup_test.cpp stubs/platform.cpp stubs/crypto.cpp ../stubs/analog_inputs.cpp ../stubs/meteo_sensors.cpp ../stubs/modbus_meteo.cpp ../stubs/ibutton.cpp
     "${FCPLCN_BASE_DIR}/main/config/backup.cpp" "${FCPLCN_BASE_DIR}/main/config/settings_store.cpp"
     "${FCPLCN_BASE_DIR}/main/config/config.cpp" "${FCPLCN_BASE_DIR}/main/config/model.cpp"
     "${FCPLCN_BASE_DIR}/main/security/auth.cpp" ${FCPLCN_CONTROLLER_SOURCES} "${FCPLCN_BASE_DIR}/main/config/state_journal.cpp"
@@ -37,7 +37,7 @@ set_tests_properties(fcplcn_backup_standalone_buttons_clone PROPERTIES TIMEOUT 2
 add_test(NAME fcplcn_backup_modbus_meteo_clone
     COMMAND fcplcn_backup_tests modbus_meteo_clone)
 set_tests_properties(fcplcn_backup_modbus_meteo_clone PROPERTIES TIMEOUT 20)
-foreach(case leaks_clone irrigation_clone legacy_v10_tank_storage legacy_v9_storage legacy_v8_backup tank_clone defaults clone rejection failed_commit cas pending migration migration_failure corrupt_store maximum gate allocation_failure legacy_profile legacy_backup lights_clone resource_rejection legacy_v1 legacy_conflict meteo_clone meteo_rejection legacy_v2_storage legacy_v2_backup maximum_meteo thermostat_clone thermostat_rejection thermostat_missing_source legacy_v3_storage legacy_v3_backup maximum_thermostats thermostat_modes_clone legacy_v4_storage legacy_v4_backup legacy_v5_storage legacy_v5_backup legacy_v6_storage legacy_v6_backup thermostat_policy_import legacy_v7_storage legacy_v7_backup legacy_v8_storage legacy_v8_missing_fram legacy_v8_migration_failure security_clone security_rejection security_atomic_failure security_entry_backup fram_export_restore fram_restore_failure fram_export_fault_recovery)
+foreach(case leaks_clone irrigation_clone legacy_v10_tank_storage legacy_v9_storage legacy_v8_backup tank_clone defaults clone rejection failed_commit cas pending migration migration_failure corrupt_store maximum gate allocation_failure legacy_profile legacy_backup lights_clone resource_rejection legacy_v1 legacy_conflict meteo_clone ntc_meteo_clone meteo_rejection legacy_v2_storage legacy_v2_backup maximum_meteo thermostat_clone thermostat_rejection thermostat_missing_source legacy_v3_storage legacy_v3_backup maximum_thermostats thermostat_modes_clone legacy_v4_storage legacy_v4_backup legacy_v5_storage legacy_v5_backup legacy_v6_storage legacy_v6_backup thermostat_policy_import legacy_v7_storage legacy_v7_backup legacy_v8_storage legacy_v8_missing_fram legacy_v8_migration_failure security_clone security_rejection security_atomic_failure security_entry_backup fram_export_restore fram_restore_failure fram_export_fault_recovery)
     add_test(NAME fcplcn_backup_${case} COMMAND fcplcn_backup_tests ${case})
     set_tests_properties(fcplcn_backup_${case} PROPERTIES TIMEOUT 45)
 endforeach()

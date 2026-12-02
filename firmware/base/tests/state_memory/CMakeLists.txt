@@ -31,7 +31,7 @@ endif()
 enable_testing()
 foreach(case fram_dispatch eeprom_dispatch eeprom_bounds eeprom_page_wrap eeprom_busy
              eeprom_timeout eeprom_errors eeprom_transport_deadline eeprom_verify eeprom_unchanged eeprom_concurrent
-             eeprom24c02_pages eeprom24c02_errors
+             eeprom24c02_pages eeprom24c02_errors compact_journal_24c02
              journal_roundtrip journal_power_cut journal_busy_disconnect journal_integrity journal_commit_ack_loss)
     add_test(NAME "fcplcn_memory_${case}" COMMAND fcplcn_state_memory_tests "${case}")
     set_tests_properties("fcplcn_memory_${case}" PROPERTIES TIMEOUT 20)

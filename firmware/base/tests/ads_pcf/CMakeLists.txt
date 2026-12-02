@@ -18,7 +18,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 enable_testing()
-foreach(case ads_signed ads_busy ads_faults pcf_latch pcf_faults)
+foreach(case ads_signed ads_busy ads_faults ads_named pcf_latch pcf_faults)
     add_test(NAME "fcplcn_${case}" COMMAND fcplcn_ads_pcf_tests ${case})
     set_tests_properties("fcplcn_${case}" PROPERTIES TIMEOUT 15)
 endforeach()

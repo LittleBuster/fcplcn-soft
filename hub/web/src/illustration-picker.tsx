@@ -19,10 +19,12 @@ const groups = [...new Set(deviceIllustrations.map((entry) => entry.group))];
  */
 export function IllustrationPicker({
   value,
+  boardId,
   onSave,
   onClose,
 }: {
   value: DeviceIllustrationId | undefined;
+  boardId: string;
   onSave: (value: DeviceIllustrationId) => Promise<void>;
   onClose: () => void;
 }) {
@@ -83,7 +85,7 @@ export function IllustrationPicker({
         <div class="illustration-summary">
           <p>Выберите, какой частью дома управляет этот PLC.</p>
           <div class="illustration-preview" aria-live="polite">
-            <DeviceArt id={selected} />
+            <DeviceArt id={selected} boardId={boardId} />
             <strong>{chosen.label}</strong>
           </div>
         </div>
@@ -125,7 +127,7 @@ export function IllustrationPicker({
               disabled={saving}
               onClick={() => setSelected(entry.id)}
             >
-              <DeviceArt id={entry.id} />
+              <DeviceArt id={entry.id} boardId={boardId} />
               <span>{entry.label}</span>
               {selected === entry.id ? (
                 <Icon name="check" className="illustration-selected" />

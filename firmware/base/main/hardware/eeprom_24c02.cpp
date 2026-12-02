@@ -1,6 +1,6 @@
 /**
  * @file eeprom_24c02.cpp
- * @brief One-byte addresses and page-safe updates for external 24C02 EEPROMs.
+ * @brief One-byte addresses and page-safe updates for 24C02 EEPROMs.
  * @details Wire protocol and write behavior follow Microchip DS20006111A and DS20001709L.
  */
 #include "eeprom_24c02.h"
@@ -15,7 +15,6 @@
 
 namespace fcplcn {
 namespace {
-constexpr char kBusId[] = "isolated-sensors";
 constexpr std::size_t kPageBytes = 8;
 constexpr std::size_t kReadChunkBytes = 32;
 constexpr std::uint32_t kWriteTimeoutMs = 10;
@@ -51,13 +50,16 @@ eeprom_24c02_read(std::uint8_t address, std::size_t offset, std::uint8_t* data, 
     if (!valid_request(address, offset, data, length))
         return ESP_ERR_INVALID_ARG;
     const std::lock_guard<std::mutex> lock(memory_mutex);
-    auto result = eeprom_detail::wait_ready(kBusId, address, kWriteTimeoutMs);
+    auto result = eeprom_detail::wait_ready(kPeripheralI2cBusId, address, kWriteTimeoutMs);
     if (result != ESP_OK)
         return result;
     for (std::size_t done = 0; done < length;) {
         const auto count = std::min(kReadChunkBytes, length - done);
-        result = hardware_i2c_read(
-            kBusId, address, static_cast<std::uint8_t>(offset + done), data + done, count);
+        result = hardware_i2c_read(kPeripheralI2cBusId,
+                                   address,
+                                   static_cast<std::uint8_t>(offset + done),
+                                   data + done,
+                                   count);
         if (result != ESP_OK)
             return result;
         done += count;
@@ -83,24 +85,24 @@ esp_err_t eeprom_24c02_write(std::uint8_t address,
     if (!valid_request(address, offset, data, length))
         return ESP_ERR_INVALID_ARG;
     const std::lock_guard<std::mutex> lock(memory_mutex);
-    auto result = eeprom_detail::wait_ready(kBusId, address, kWriteTimeoutMs);
+    auto result = eeprom_detail::wait_ready(kPeripheralI2cBusId, address, kWriteTimeoutMs);
     if (result != ESP_OK)
         return result;
     std::array<std::uint8_t, kPageBytes> existing{};
     for (std::size_t done = 0; done < length;) {
         const auto reg = static_cast<std::uint8_t>(offset + done);
         const auto count = std::min(length - done, kPageBytes - reg % kPageBytes);
-        result = hardware_i2c_read(kBusId, address, reg, existing.data(), count);
+        result = hardware_i2c_read(kPeripheralI2cBusId, address, reg, existing.data(), count);
         if (result != ESP_OK)
             return result;
         if (std::memcmp(existing.data(), data + done, count) != 0) {
-            result = hardware_i2c_write(kBusId, address, reg, data + done, count);
+            result = hardware_i2c_write(kPeripheralI2cBusId, address, reg, data + done, count);
             if (result != ESP_OK)
                 return result;
-            result = eeprom_detail::wait_ready(kBusId, address, kWriteTimeoutMs);
+            result = eeprom_detail::wait_ready(kPeripheralI2cBusId, address, kWriteTimeoutMs);
             if (result != ESP_OK)
                 return result;
-            result = hardware_i2c_read(kBusId, address, reg, existing.data(), count);
+            result = hardware_i2c_read(kPeripheralI2cBusId, address, reg, existing.data(), count);
             if (result != ESP_OK)
                 return result;
             if (std::memcmp(existing.data(), data + done, count) != 0)

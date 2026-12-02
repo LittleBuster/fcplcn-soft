@@ -6,6 +6,7 @@
 
 #include "board_profile.h"
 #include "eeprom.h"
+#include "eeprom_24c02.h"
 #include "fram.h"
 
 /**
@@ -27,6 +28,8 @@ esp_err_t state_memory_read(std::uint16_t offset, std::uint8_t* data, std::size_
             return fram_read(offset, data, length);
         case BoardMemoryKind::Eeprom24lc512:
             return eeprom_read(offset, data, length);
+        case BoardMemoryKind::Eeprom24c02:
+            return fcplcn::eeprom_24c02_read(memory->address, offset, data, length);
     }
     return ESP_ERR_NOT_SUPPORTED;
 }
@@ -50,6 +53,8 @@ esp_err_t state_memory_write(std::uint16_t offset, const std::uint8_t* data, std
             return fram_write(offset, data, length);
         case BoardMemoryKind::Eeprom24lc512:
             return eeprom_write(offset, data, length);
+        case BoardMemoryKind::Eeprom24c02:
+            return fcplcn::eeprom_24c02_write(memory->address, offset, data, length);
     }
     return ESP_ERR_NOT_SUPPORTED;
 }

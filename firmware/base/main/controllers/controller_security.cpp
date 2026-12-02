@@ -6,6 +6,8 @@
  */
 #include "controllers/controller_internal.h"
 
+#include <utility>
+
 #include "sensors/ibutton.h"
 #include "controllers/security_sync.h"
 
@@ -14,6 +16,12 @@ namespace fcplcn::controllers::detail {
 namespace {
 constexpr std::size_t kMaxSecurityZones = 16;
 constexpr std::size_t kMaxSecurityKeys = 16;
+constexpr std::array kSecurityTypeIds{
+    std::pair{SecuritySensorType::Reed, "reed"},
+    std::pair{SecuritySensorType::Motion, "motion"},
+    std::pair{SecuritySensorType::Window, "window"},
+    std::pair{SecuritySensorType::Hatch, "hatch"},
+};
 constexpr std::int64_t kSecuritySettleUs = 300'000;
 constexpr std::int64_t kReaderFreshMs = 1'000;
 constexpr std::int64_t kKeyEventFreshMs = 500;
@@ -102,7 +110,7 @@ void security_reader_barrier()
 bool security_active(const Item& item, bool level)
 {
     const bool closed = input_contact_closed(item.inputId, level);
-    return item.securityType == SecuritySensorType::Reed ? !closed : closed;
+    return item.securityType == SecuritySensorType::Motion ? closed : !closed;
 }
 
 /**
@@ -386,11 +394,15 @@ bool security_add_port(cJSON* array, const char* name)
 /**
  * @brief Return the portable JSON spelling of a supported digital security detector type.
  * @param[in] type Reed-contact or motion-detector contact policy.
- * @return Borrowed process-lifetime spelling.
+ * @return Borrowed process-lifetime spelling, or nullptr for an unknown type.
  */
 const char* security_type_id(SecuritySensorType type)
 {
-    return type == SecuritySensorType::Motion ? "motion" : "reed";
+    const auto entry =
+        std::find_if(kSecurityTypeIds.begin(), kSecurityTypeIds.end(), [type](const auto& pair) {
+            return pair.first == type;
+        });
+    return entry == kSecurityTypeIds.end() ? nullptr : entry->second;
 }
 
 /**
@@ -701,13 +713,19 @@ bool parse_security_module(const cJSON* json,
             || !text_field(object, "id", item.id, kSocketMaxIdBytes)
             || !text_field(object, "name", item.name, kSocketMaxNameBytes)
             || !text_field(object, "inputId", item.inputId, 32)
-            || !text_field(object, "sensorType", type, 16) || (type != "reed" && type != "motion")
-            || !cJSON_IsBool(delayed)) {
+            || !text_field(object, "sensorType", type, 16) || !cJSON_IsBool(delayed)) {
             error = "Проверьте поля датчика охраны";
             return false;
         }
-        item.securityType =
-            type == "motion" ? SecuritySensorType::Motion : SecuritySensorType::Reed;
+        const auto entry = std::find_if(
+            kSecurityTypeIds.begin(), kSecurityTypeIds.end(), [&type](const auto& pair) {
+                return pair.second == type;
+            });
+        if (entry == kSecurityTypeIds.end()) {
+            error = "Неизвестный тип датчика охраны";
+            return false;
+        }
+        item.securityType = entry->first;
         item.entryDelay = cJSON_IsTrue(delayed);
         parsed.items.push_back(std::move(item));
     }

@@ -9,7 +9,7 @@ configure_file(main/system/product_identity.h.in
     "${FCPLCN_GENERATED_INCLUDE_DIR}/product_identity.h" @ONLY)
 set(PROJECT_VER "0.1.0-base")
 set(FCPLCN_BOOT_BOARD_ID "fcplcn-161608-1v0" CACHE STRING "Hardware profile used when no settings are saved")
-set(FCPLCN_REGISTERED_BOOT_BOARDS "fcplcn-161608-1v0" "fcplc-080806-3v1")
+set(FCPLCN_REGISTERED_BOOT_BOARDS "fcplcn-161608-1v0" "fcplc-080806-3v1" "kincony-b8")
 set_property(CACHE FCPLCN_BOOT_BOARD_ID PROPERTY STRINGS ${FCPLCN_REGISTERED_BOOT_BOARDS})
 if(NOT FCPLCN_BOOT_BOARD_ID IN_LIST FCPLCN_REGISTERED_BOOT_BOARDS)
     message(FATAL_ERROR "Unsupported FCPLCN_BOOT_BOARD_ID: ${FCPLCN_BOOT_BOARD_ID}")

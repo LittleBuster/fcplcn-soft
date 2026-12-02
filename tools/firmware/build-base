@@ -8,7 +8,7 @@ case "$FCPLCN_BOARD_PROFILE" in
         FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/base"
         FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/base/dist"
         ;;
-    fcplc-080806-3v1)
+    fcplc-080806-3v1|kincony-b8)
         FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/base-$FCPLCN_BOARD_PROFILE"
         FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/base/dist/$FCPLCN_BOARD_PROFILE"
         ;;

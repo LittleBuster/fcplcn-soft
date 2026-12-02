@@ -23,11 +23,14 @@ export type IconName =
   | 'socket'
   | 'weather'
   | 'thermometer'
+  | 'thermistor'
   | 'heating'
   | 'cooling'
   | 'shield'
   | 'alarm'
   | 'door'
+  | 'window'
+  | 'hatch'
   | 'motion'
   | 'check'
   | 'clock'
@@ -222,6 +225,12 @@ const drawings: Record<IconName, ComponentChildren> = {
       <circle cx="12" cy="18" r="1.3" />
     </>
   ),
+  thermistor: (
+    <>
+      <rect x="5" y="9" width="14" height="6" rx=".5" />
+      <path d="M2 12h3m14 0h3M3 19h4L17 5" />
+    </>
+  ),
   heating: (
     <>
       <rect x="3" y="9" width="18" height="11" rx="2" />
@@ -251,6 +260,13 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="M5 22V2h14v20M8 22V5h8v17M14 13h.2M3 22h18" />
     </>
   ),
+  window: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M12 3v18M3 12h18" />
+    </>
+  ),
+  hatch: <path d="M3 16h18v5H3zM3 16l13-10 5 10M13 8l-1.5-2" />,
   motion: (
     <>
       <circle cx="14" cy="4" r="2" />

@@ -37,6 +37,7 @@ struct Timing {
 
 struct Port {
     uart_port_t uart;
+    int txGpio;
     int directionGpio;
     QueueHandle_t events;
     std::size_t emptyTxSpace;
@@ -86,19 +87,22 @@ TickType_t wait_ticks(std::int64_t microseconds)
 }
 
 /**
- * @brief Give the released bus back to its safe GPIO level before deleting the UART.
+ * @brief Leave the transceiver receiving before and after releasing the UART.
  * @param[in] uart Port owned by this driver.
- * @param[in] directionGpio Output that enables the RS-485 transmitter when HIGH.
+ * @param[in] txGpio Transmit pin held at mark idle for an automatic transceiver.
+ * @param[in] directionGpio Output that enables the RS-485 transmitter when HIGH,
+ * or a negative value for a transceiver that controls direction in hardware.
  */
-void release_port(uart_port_t uart, int directionGpio)
+void release_port(uart_port_t uart, int txGpio, int directionGpio)
 {
-    const auto direction = static_cast<gpio_num_t>(directionGpio);
-    gpio_set_level(direction, 0);
-    esp_rom_gpio_connect_out_signal(direction, SIG_GPIO_OUT_IDX, false, false);
-    gpio_set_direction(direction, GPIO_MODE_OUTPUT);
+    const bool automaticDirection = directionGpio < 0;
+    const auto idlePin = static_cast<gpio_num_t>(automaticDirection ? txGpio : directionGpio);
+    gpio_set_level(idlePin, automaticDirection ? 1 : 0);
+    esp_rom_gpio_connect_out_signal(idlePin, SIG_GPIO_OUT_IDX, false, false);
+    gpio_set_direction(idlePin, GPIO_MODE_OUTPUT);
     uart_driver_delete(uart);
     // The UART driver disables its retired GPIO outputs during deletion.
-    gpio_set_direction(direction, GPIO_MODE_OUTPUT);
+    gpio_set_direction(idlePin, GPIO_MODE_OUTPUT);
 }
 
 /**
@@ -229,7 +233,7 @@ esp_err_t wait_for_tx(const Port& line, const Frame& outgoing)
         // the ring's first bytes. Require the empty ring before waiting for TX_DONE.
         if (space == line.emptyTxSpace) {
             const auto sent = uart_wait_tx_done(line.uart, wait_ticks(remaining));
-            return sent == ESP_OK ? uart_set_rts(line.uart, 1) : sent;
+            return sent == ESP_OK && line.directionGpio >= 0 ? uart_set_rts(line.uart, 1) : sent;
         }
         vTaskDelay(1);
     }
@@ -275,11 +279,12 @@ esp_err_t configure(const SerialConfig& config)
         if (current.baudRate == config.baudRate && current.parity == config.parity
             && current.stopBits == config.stopBits)
             return ESP_OK;
-        release_port(port->uart, port->directionGpio);
+        release_port(port->uart, port->txGpio, port->directionGpio);
         port.reset();
     }
 
     const auto uart = static_cast<uart_port_t>(wiring->uart);
+    const bool manualDirection = wiring->directionGpio >= 0;
     if (uart_is_driver_installed(uart))
         return ESP_ERR_INVALID_STATE;
     QueueHandle_t events = nullptr;
@@ -299,8 +304,8 @@ esp_err_t configure(const SerialConfig& config)
     device.source_clk = UART_SCLK_DEFAULT;
     error = uart_param_config(uart, &device);
     if (error == ESP_OK)
-        error = uart_set_mode(uart, UART_MODE_RS485_HALF_DUPLEX);
-    if (error == ESP_OK)
+        error = uart_set_mode(uart, manualDirection ? UART_MODE_RS485_HALF_DUPLEX : UART_MODE_UART);
+    if (error == ESP_OK && manualDirection)
         error = uart_set_rts(uart, 1);
     if (error == ESP_OK)
         error = uart_set_rx_full_threshold(uart, kFifoThreshold);
@@ -320,13 +325,16 @@ esp_err_t configure(const SerialConfig& config)
     if (error == ESP_OK)
         error = uart_get_tx_buffer_free_size(uart, &emptyTxSpace);
     if (error == ESP_OK)
-        error = uart_set_pin(
-            uart, wiring->txGpio, wiring->rxGpio, wiring->directionGpio, UART_PIN_NO_CHANGE);
+        error = uart_set_pin(uart,
+                             wiring->txGpio,
+                             wiring->rxGpio,
+                             manualDirection ? wiring->directionGpio : UART_PIN_NO_CHANGE,
+                             UART_PIN_NO_CHANGE);
     if (error != ESP_OK) {
-        release_port(uart, wiring->directionGpio);
+        release_port(uart, wiring->txGpio, wiring->directionGpio);
         return error;
     }
-    port = Port{uart, wiring->directionGpio, events, emptyTxSpace, config, timing};
+    port = Port{uart, wiring->txGpio, wiring->directionGpio, events, emptyTxSpace, config, timing};
     return ESP_OK;
 }
 
@@ -355,16 +363,19 @@ ExchangeResult exchange(const Request& request, Frame& received, std::uint32_t r
     auto error = wait_for_idle(line);
     if (error != ESP_OK)
         return {error};
-    error = uart_set_rts(line.uart, 0);  // Physical HIGH enables the ADM2687E driver.
+    if (line.directionGpio >= 0) {
+        error = uart_set_rts(line.uart, 0);  // Physical HIGH enables the transmitter.
+        if (error == ESP_OK)
+            esp_rom_delay_us(kDirectionSetupUs);
+    }
     if (error == ESP_OK) {
-        esp_rom_delay_us(kDirectionSetupUs);
         const auto written = uart_write_bytes(line.uart, outgoing.bytes.data(), outgoing.size);
         error = written >= 0 && static_cast<std::size_t>(written) == outgoing.size
                     ? wait_for_tx(line, outgoing)
                     : ESP_FAIL;
     }
     if (error != ESP_OK) {
-        release_port(line.uart, line.directionGpio);
+        release_port(line.uart, line.txGpio, line.directionGpio);
         port.reset();
         require_resynchronization(responseTimeoutMs);
         return {error};

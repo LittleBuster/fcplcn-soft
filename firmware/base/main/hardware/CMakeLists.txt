@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "ads1115.cpp"
+        "analog_inputs.cpp"
         "board_gpio.cpp"
         "board_profile.cpp"
         "chip_temperature.cpp"
@@ -12,6 +13,7 @@ idf_component_register(
         "hardware_io.cpp"
         "meteo_codec.cpp"
         "microsd.cpp"
+        "microsd_monitor.cpp"
         "modbus_rtu.cpp"
         "modbus_rtu_codec.cpp"
         "pcf8575.cpp"

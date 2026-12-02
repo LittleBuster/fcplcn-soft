@@ -2,6 +2,7 @@
 
 import type { DeviceView } from '../../../shared/types.js';
 import { DEFAULT_DEVICE_ILLUSTRATION } from '../../../shared/device-art.js';
+import { plcBoardLabel } from '../board-illustration';
 import { Icon } from '../icons';
 import { DeviceArt } from '../device-art';
 import { deviceName, kinds, moduleIcons, rows, statusText, titles } from '../model';
@@ -26,13 +27,13 @@ export function DeviceCard({ device, onOpen }: { device: DeviceView; onOpen: () 
         </Badge>
       </div>
       <div class="device-illustration">
-        <DeviceArt id={device.illustrationId} />
+        <DeviceArt id={device.illustrationId} boardId={device.boardId} />
       </div>
       <div class="device-card-title">
         <h3>{deviceName(device)}</h3>
         <Icon name="arrow" />
       </div>
-      <p class="device-model">{device.boardId || 'Модель ожидается'}</p>
+      <p class="device-model">{plcBoardLabel(device.boardId) || 'Модель ожидается'}</p>
       <div class="device-modules">
         {kinds
           .filter((kind) => device.controllers[kind])

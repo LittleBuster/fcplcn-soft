@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -25,6 +26,9 @@ struct GpioCall {
 
 void set_present(int bus, std::uint8_t address, bool present);
 void set_raw_device(int bus, std::uint8_t address);
+void set_adc_inputs(int bus, std::uint8_t address, const std::array<std::uint16_t, 4>& counts);
+void set_sd_card(bool present, esp_err_t mountError = ESP_OK);
+unsigned sd_mount_attempts();
 void input_levels(int bus, std::uint8_t address, std::uint16_t levels);
 void fail_next_read(int bus, std::uint8_t address);
 void fail_read_after(int bus, std::uint8_t address, int successfulReads);

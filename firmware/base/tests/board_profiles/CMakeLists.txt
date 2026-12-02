@@ -11,7 +11,7 @@ endif()
 add_library(fcplcn_profile_cjson STATIC "${FCPLCN_CJSON_DIR}/cJSON.c")
 target_include_directories(fcplcn_profile_cjson PUBLIC "${FCPLCN_CJSON_DIR}")
 enable_testing()
-foreach(variant current eeprom)
+foreach(variant current eeprom b8)
     add_executable(fcplcn_profile_${variant}_tests profile_test.cpp
         "${FCPLCN_BASE_DIR}/main/hardware/board_profile.cpp")
     target_include_directories(fcplcn_profile_${variant}_tests PRIVATE "${FCPLCN_BASE_DIR}/main")
@@ -20,6 +20,9 @@ foreach(variant current eeprom)
     if(variant STREQUAL "eeprom")
         target_compile_definitions(fcplcn_profile_${variant}_tests PRIVATE
             FCPLCN_BOOT_BOARD_ID="fcplc-080806-3v1")
+    elseif(variant STREQUAL "b8")
+        target_compile_definitions(fcplcn_profile_${variant}_tests PRIVATE
+            FCPLCN_BOOT_BOARD_ID="kincony-b8")
     endif()
     add_test(NAME "fcplcn_profile_${variant}_boot" COMMAND fcplcn_profile_${variant}_tests)
     set_tests_properties("fcplcn_profile_${variant}_boot" PROPERTIES TIMEOUT 10)

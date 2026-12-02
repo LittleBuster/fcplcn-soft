@@ -79,7 +79,7 @@ async function checkSecuritySensors(page, base) {
   const filters = dialog.locator('[aria-label="Контроллеры охраны"]');
   const garageGroup = dialog.locator('[data-security-device="fcplcn-demo-garage"]');
   const livingGroup = dialog.locator('[data-security-device="fcplcn-demo-living"]');
-  const windowStatus = livingGroup.locator('[data-item-id="zone-door"]');
+  const windowStatus = livingGroup.locator('[data-item-id="zone-window"]');
   const originalUrl = page.url();
   let active = false;
   const addSecondSecurityModule = async (route) => {
@@ -96,7 +96,13 @@ async function checkSecuritySensors(page, base) {
         armed: false,
         triggered: false,
         items: [
-          { id: 'zone-door', name: 'Окно гостиной', sensorType: 'reed', available: true, active },
+          {
+            id: 'zone-window',
+            name: 'Окно гостиной',
+            sensorType: 'window',
+            available: true,
+            active,
+          },
         ],
       },
     };
@@ -111,14 +117,27 @@ async function checkSecuritySensors(page, base) {
     const garageFilter = filters.getByRole('button', { name: 'Гараж', exact: true });
     const livingFilter = filters.getByRole('button', { name: 'Гостиная', exact: true });
     await expect(filters.getByRole('button').first()).toHaveText('Все');
-    await expect(garageGroup.getByRole('heading', { name: 'Входная дверь' })).toBeVisible();
+    for (const [kind, name, label] of [
+      ['door', 'Входная дверь', 'Геркон двери'],
+      ['window', 'Окно гаража', 'Геркон окна'],
+      ['hatch', 'Люк гаража', 'Геркон люка'],
+      ['motion', 'Движение в гараже', 'Датчик движения'],
+    ]) {
+      const card = garageGroup.locator(`[data-item-id="zone-${kind}"]`);
+      await expect(card.getByRole('heading', { name, exact: true })).toBeVisible();
+      await expect(card.getByText(label, { exact: true })).toBeVisible();
+      await expect(card.locator(`svg[data-icon="${kind}"]`)).toBeVisible();
+    }
     await expect(windowStatus.getByRole('heading', { name: 'Окно гостиной' })).toBeVisible();
 
     await livingFilter.tap();
     await expect(garageGroup).toBeHidden();
     await expect(windowStatus.locator('.equipment-state')).toHaveText('Норма');
+    await expect(windowStatus).toHaveClass(/\bstate-normal\b/);
     active = true;
     await expect(windowStatus.locator('.equipment-state')).toHaveText('Сработка');
+    await expect(windowStatus).toHaveClass(/\bstate-alarm\b/);
+    await expect(windowStatus.locator('svg[data-icon="window"]')).toBeVisible();
     await expect(garageGroup).toBeHidden();
 
     await garageFilter.tap();
@@ -278,6 +297,35 @@ async function checkThermostat({ page, base, artifacts }) {
     await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
     await page.locator('[data-pult-filter="all"]').click();
   }
+}
+
+async function checkMeteoIcons(page, base) {
+  const floor = page.locator('[data-controller-kind="meteo"][data-item-id="temp-floor"]');
+  const living = page.locator('[data-controller-kind="meteo"][data-item-id="temp-living"]');
+  await expect(floor.locator('svg[data-icon="thermometer"]')).toBeVisible();
+  await expect(living.locator('svg[data-icon="weather"]')).toBeVisible();
+  const endpoint = base + '/api/v1/overview';
+  const setThermistor = async (route) => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    const device = snapshot.devices.find(({ id }) => id === 'fcplcn-demo-living');
+    const sensor = device.controllers.meteo.data.items.find(({ id }) => id === 'temp-floor');
+    sensor.sensorType = 'ntc10k';
+    await route.fulfill({ response, json: snapshot });
+  };
+  await page.route(endpoint, setThermistor);
+  try {
+    await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
+    await expect(floor.locator('svg[data-icon="thermistor"]')).toBeVisible();
+    await floor.getByRole('button', { name: 'Открыть контроллер Гостиная', exact: true }).click();
+    await expect(floor.locator('svg.equipment-icon[data-icon="thermistor"]')).toBeVisible();
+    await expect(floor.getByText('NTC-10K', { exact: true })).toBeVisible();
+  } finally {
+    await page.unroute(endpoint, setThermistor);
+  }
+  await page.locator('[data-nav="pult"]').click();
+  await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
+  await expect(floor.locator('svg[data-icon="thermometer"]')).toBeVisible();
 }
 
 async function checkPult() {
@@ -444,6 +492,7 @@ async function checkPult() {
     await page.locator('[data-pult-filter="all"]').click();
 
     await checkThermostat({ page, base, artifacts });
+    await checkMeteoIcons(page, base);
 
     for (const [name, width, height] of [
       ['landscape', 1194, 834],

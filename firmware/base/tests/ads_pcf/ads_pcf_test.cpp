@@ -1,4 +1,5 @@
 #include "hardware/ads1115.h"
+#include "hardware/board_profile.h"
 #include "hardware/hardware_io.h"
 #include "hardware/pcf8575.h"
 
@@ -35,6 +36,7 @@ struct Step {
 
 std::deque<Step> steps;
 std::int64_t clockUs = 0;
+BoardProfile profile{};
 
 Step consume(
     Transfer transfer, std::string_view bus, std::uint8_t address, int reg, std::size_t length)
@@ -42,7 +44,7 @@ Step consume(
     CHECK(!steps.empty());
     const auto next = steps.front();
     steps.pop_front();
-    CHECK(bus == "isolated-sensors");
+    CHECK(bus == "peripherals");
     CHECK(length == next.bytes.size());
     CHECK(transfer == next.transfer && address == next.address && reg == next.reg);
     clockUs += next.elapsedUs;
@@ -120,6 +122,41 @@ void ads_faults()
     CHECK(result.counts == 123 && result.volts == 1.0F);
 }
 
+void ads_named()
+{
+    Ads1115::Sample result{123, 1.0F};
+    CHECK(fcplcn::analog_input_read("sensA-0/1", result) == ESP_ERR_NOT_FOUND);
+
+    constexpr auto addr = std::uint8_t{0x4a};
+    constexpr std::array ids{"sensA-0/1", "sensA-0/2", "sensA-0/3", "sensA-0/4"};
+    constexpr std::array<std::uint8_t, 4> mux{0xc3, 0xd3, 0xe3, 0xf3};
+    auto& devices = profile.onboardI2c.emplace();
+    devices.ads1115Address = addr;
+    for (std::size_t channel = 0; channel < ids.size(); ++channel)
+        devices.analogInputs[channel].id = ids[channel];
+
+    CHECK(fcplcn::analog_input_read("sens-0/1", result) == ESP_ERR_NOT_FOUND);
+    CHECK(fcplcn::analog_input_read("sensa-0/1", result) == ESP_ERR_NOT_FOUND);
+    CHECK(fcplcn::analog_input_read("sensA-0/5", result) == ESP_ERR_NOT_FOUND);
+    CHECK(result.counts == 123 && result.volts == 1.0F);
+
+    for (std::size_t channel = 0; channel < ids.size(); ++channel) {
+        steps = {
+            {Transfer::ReadRegister, addr, 1, {0x85, 0x83}},
+            {Transfer::WriteRegister, addr, 1, {mux[channel], 0x83}},
+            {Transfer::ReadRegister, addr, 1, {mux[channel], 0x83}},
+            {Transfer::ReadRegister, addr, 0, {0x40, 0x00}},
+        };
+        CHECK(fcplcn::analog_input_read(ids[channel], result) == ESP_OK);
+        CHECK(result.counts == 16384 && std::abs(result.volts - 2.048F) < 0.000001F);
+        CHECK(steps.empty());
+    }
+
+    steps = {{Transfer::ReadRegister, addr, 1, {}, ESP_ERR_TIMEOUT}};
+    CHECK(fcplcn::analog_input_read(ids[0], result) == ESP_ERR_TIMEOUT);
+    CHECK(result.counts == 16384 && std::abs(result.volts - 2.048F) < 0.000001F);
+}
+
 void pcf_latch()
 {
     constexpr auto addr = std::uint8_t{0x20};
@@ -164,6 +201,11 @@ void pcf_faults()
     CHECK(port.initialize() == ESP_OK);
 }
 }  // namespace
+
+const BoardProfile& board_profile_active()
+{
+    return profile;
+}
 
 esp_err_t hardware_i2c_read(std::string_view bus,
                             std::uint8_t address,
@@ -233,6 +275,8 @@ int main(int argc, char** argv)
         ads_busy();
     else if (name == "ads_faults")
         ads_faults();
+    else if (name == "ads_named")
+        ads_named();
     else if (name == "pcf_latch")
         pcf_latch();
     else if (name == "pcf_faults")

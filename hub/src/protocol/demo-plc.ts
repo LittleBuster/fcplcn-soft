@@ -111,8 +111,12 @@ const { createMock, defaultProfiles } = require(fileURLToPath(fixturePath)) as {
   createMock(options: Data): Fixture;
   defaultProfiles: readonly { boardId: string; boardName: string }[];
 };
-const { boardId, boardName } = defaultProfiles[0];
-export const demoBoard = { boardId, boardName };
+export function demoBoard(id = defaultProfiles[0].boardId) {
+  const profile = defaultProfiles.find(({ boardId }) => boardId === id);
+  if (!profile) throw new Error('Неизвестный профиль виртуального PLC');
+  const { boardId, boardName } = profile;
+  return { boardId, boardName };
+}
 export const { demoRoms } = require(
   fileURLToPath(new URL('../../firmware/base/simulator/meteo_mock.cjs', import.meta.url)),
 ) as { demoRoms(port: string): string[] };
@@ -176,6 +180,7 @@ export class DemoPLC {
       if (!stored || !stored.backup || !Number.isSafeInteger(stored.revision))
         throw new Error('Некорректный конфиг виртуального PLC');
     }
+    const { boardId } = demoBoard(preset.boardId);
     const controllerFile = join(directory, 'controllers.json');
     const seeded = !existsSync(controllerFile);
     if (seeded) {
@@ -194,7 +199,7 @@ export class DemoPLC {
         controllerFile,
         JSON.stringify({
           version: withLeaks ? 12 : 'buttons' in controllers ? 11 : 10,
-          boardId: demoBoard.boardId,
+          boardId,
           controllers: withLeaks
             ? { buttons: { revision: 1, enabled: false, items: [] }, ...controllers }
             : controllers,
@@ -205,6 +210,7 @@ export class DemoPLC {
     this.fixture = createMock({
       interactive: true,
       statePath: controllerFile,
+      boardId,
       deviceId: preset.id,
       mac: 'AA:BB:CC:11:22:' + preset.macSuffix,
       managementToken: this.token,

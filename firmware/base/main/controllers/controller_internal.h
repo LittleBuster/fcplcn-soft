@@ -19,6 +19,7 @@
 #include "hardware/board_profile.h"
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
+#include "hardware/ntc10k_codec.h"
 #include "sensors/meteo_sensors.h"
 #include "sensors/modbus_meteo.h"
 #include "esp_log.h"
@@ -68,22 +69,24 @@ inline constexpr std::size_t kControllerCount = 9;
 inline constexpr std::size_t kButtonsControllerCount = 8;
 inline constexpr std::array<std::uint8_t, 8> kLeaksMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '4'}};
 inline constexpr std::uint8_t kLeaksStorageVersion = 14;
+inline constexpr std::array<std::uint8_t, 8> kNtcMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '5'}};
+inline constexpr std::uint8_t kNtcStorageVersion = 15;
 inline constexpr std::size_t kLeakMaxSensors = 16;
 inline constexpr std::size_t kRelayControllerCount = 2;
 inline constexpr std::int64_t kMeteoStaleMs = 15'000;
 
 /** @brief Internal exclusive/shared resource categories; protocol spellings remain at JSON
  * boundaries. */
-enum class ResourceKind { Relay, Input, Sensor };
+enum class ResourceKind { Relay, Input, Sensor, AnalogInput };
 
 /** @brief Autonomous thermostat direction, represented as text only at JSON boundaries. */
 enum class ThermostatMode { Heating, Cooling };
 
 /** @brief Physical Meteo protocol represented internally as an enum. */
-enum class SensorProtocol { Dht22, OneWire, ModbusRtu };
+enum class SensorProtocol : std::uint8_t { Dht22 = 1, OneWire = 2, ModbusRtu = 3, Ntc10k = 4 };
 
-/** @brief Normally-closed/open contact semantics, independent of the board's input polarity. */
-enum class SecuritySensorType { Reed, Motion };
+/** @brief Digital detector type. Stable byte values in stored controller settings. */
+enum class SecuritySensorType : std::uint8_t { Reed = 1, Motion = 2, Window = 3, Hatch = 4 };
 
 /** @brief One named, CRC-checked DS1990A-family credential in the local allowlist. */
 struct SecurityKey {
@@ -117,6 +120,8 @@ struct Item {
     std::string portId, address;
     SensorProtocol sensorType = SensorProtocol::Dht22;
     ModbusMeteoBinding modbus;
+    std::uint16_t ntcBeta = kNtc10kDefaultBeta;
+    std::uint16_t ntcReferenceMv = kNtc10kDefaultReferenceMv;
     std::string meteoId;  ///< Local Meteo item ID or a qualified device/item reference.
     ThermostatMode mode = ThermostatMode::Heating;
     double setpointC = 22, hysteresisC = 1;
@@ -349,6 +354,7 @@ bool valid_name(std::string_view text);
 bool known_port(std::string_view id, bool relay);
 
 bool known_sensor_port(std::string_view id);
+bool known_voltage_input(std::string_view id);
 
 bool normalize_address(std::string& address);
 
@@ -498,6 +504,7 @@ bool parse_meteo_bus(const cJSON* json, ModbusMeteoBusConfig& config);
 bool add_meteo_bus(cJSON* root, const ModbusMeteoBusConfig& config);
 bool add_meteo_binding(cJSON* root, const Item& item);
 bool has_modbus_settings(const Configuration& config);
+bool has_ntc_settings(const Configuration& config);
 SelectedMeteoReading read_meteo_item(const Item& item,
                                      std::vector<MeteoDeviceReading>* devices = nullptr);
 

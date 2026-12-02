@@ -17,6 +17,10 @@
   overflow: visible;
 }
 
+.device-art > .plc-board-art {
+  height: 100%;
+}
+
 .device-art-scene {
   stroke: #7794b8;
   stroke-width: 1.65;

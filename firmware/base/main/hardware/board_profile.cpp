@@ -7,6 +7,7 @@
 #include "board_profile.h"
 
 #include <atomic>
+#include <cmath>
 #include <memory>
 
 #include "cJSON.h"
@@ -33,7 +34,7 @@ constexpr BoardI2cBus kI2cBuses[] = {
 
 // U5 A2/A1/A0 = 000; U6 = 001. GPA1..7 and GPB7 drive relays;
 // GPB0..6 and GPA0 receive optocoupler inputs. INTA/INTB are unconnected.
-constexpr BoardMcp23017 kExpanders[] = {
+constexpr BoardIoExpander kExpanders[] = {
     {"U5", "io-expanders", 0x20, 0x80fe, 0x7f01},
     {"U6", "io-expanders", 0x21, 0x80fe, 0x7f01},
 };
@@ -176,7 +177,7 @@ constexpr BoardI2cBus kFcplc080806I2cBuses[] = {
 };
 // U1 A2/A1/A0 = 000. The relay order is GPA7..GPA1, then GPB7.
 // TLP281 collectors have no external pull-ups: enable GPPU only on input pins.
-constexpr BoardMcp23017 kFcplc080806Expanders[] = {
+constexpr BoardIoExpander kFcplc080806Expanders[] = {
     {"U1", "io-expanders", 0x20, 0x80fe, 0x7f01, 0x7f01},
 };
 constexpr BoardExpanderChannel kFcplc080806Relays[] = {
@@ -283,7 +284,133 @@ const BoardProfile kFcplc080806Board = [] {
     return board;
 }();
 
-const BoardProfile* const kProfiles[] = {&kCurrentBoard, &kFcplc080806Board};
+// KinCony B8 (the B8M uses a different PCF8575 port assignment).
+constexpr BoardSafeBootGpio kKinconyB8SafeBootGpios[] = {
+    {42, true, "ETH_CS_N"},
+    {44, false, "ETH_RST_N"},
+    {9, true, "SD_CS_N"},
+    {39, true, "RS485_TX"},
+};
+
+constexpr BoardI2cBus kKinconyB8I2cBuses[] = {{"board-i2c", 8, 18, false, 100000, true}};
+
+constexpr BoardIoExpander kKinconyB8Expanders[] = {
+    {"PCF8575", "board-i2c", 0x22, 0xff00, 0x00ff, 0, BoardIoExpanderKind::Pcf8575},
+};
+
+constexpr BoardExpanderChannel kKinconyB8Relays[] = {
+    {0, 8, false, "rly-0/1"},
+    {0, 9, false, "rly-0/2"},
+    {0, 10, false, "rly-0/3"},
+    {0, 11, false, "rly-0/4"},
+    {0, 12, false, "rly-0/5"},
+    {0, 13, false, "rly-0/6"},
+    {0, 14, false, "rly-0/7"},
+    {0, 15, false, "rly-0/8"},
+};
+
+constexpr BoardExpanderChannel kKinconyB8Inputs[] = {
+    {0, 0, false, "in-0/1"},
+    {0, 1, false, "in-0/2"},
+    {0, 2, false, "in-0/3"},
+    {0, 3, false, "in-0/4"},
+    {0, 4, false, "in-0/5"},
+    {0, 5, false, "in-0/6"},
+    {0, 6, false, "in-0/7"},
+    {0, 7, false, "in-0/8"},
+};
+
+constexpr BoardSensorPort kKinconyB8SensorPorts[] = {
+    {"sens-0/1", 47, false, true, true},
+    {"sens-0/2", 48, false, true, true},
+    {"sens-0/3", 7, false, true, true},
+    {"sens-0/4", 40, false, true, true},
+    // The free GPIO header requires a pull-up to 3.3 V on each occupied bus.
+    {"sens-ext-0/1", 13, false, true, true},
+    {"sens-ext-0/2", 14, false, true, true},
+    {"sens-ext-0/3", 21, false, true, true},
+};
+
+// KinCony KCS_B8_V3.27.4 uses 26489 codes at 125 µV/code for 5 V and a 150 Ω shunt.
+constexpr float kKinconyB8VoltageGain = 5.0F / (26489 * 0.000125F);
+constexpr float kKinconyB8CurrentGain = 1000.0F / 150.0F;
+
+constexpr BoardNamedGpio kKinconyB8NamedGpios[] = {
+    {"boot", 0, "input"},
+    {"i2c-sda", 8, "i2c"},
+    {"i2c-scl", 18, "i2c"},
+    {"eth-cs", 42, "output"},
+    {"eth-sck", 1, "spi"},
+    {"eth-mosi", 2, "spi"},
+    {"eth-miso", 41, "spi"},
+    {"eth-int", 43, "input"},
+    {"eth-reset", 44, "output"},
+    {"rs485-tx", 39, "uart"},
+    {"rs485-rx", 38, "input"},
+    {"sd-cs", 9, "output"},
+    {"sd-sck", 11, "spi"},
+    {"sd-mosi", 10, "spi"},
+    {"sd-miso", 12, "spi"},
+    {"sd-detect", 5, "input"},
+    {"sens-0/1", 47, "open-drain"},
+    {"sens-0/2", 48, "open-drain"},
+    {"sens-0/3", 7, "open-drain"},
+    {"sens-0/4", 40, "open-drain"},
+    {"sens-ext-0/1", 13, "open-drain"},
+    {"sens-ext-0/2", 14, "open-drain"},
+    {"sens-ext-0/3", 21, "open-drain"},
+    {"usb-dm", 19, "usb"},
+    {"usb-dp", 20, "usb"},
+};
+
+const BoardProfile kKinconyB8Board = [] {
+    BoardProfile board{};
+    board.id = kKinconyB8BoardProfileId;
+    board.name = "KINCONY-B8";
+    board.mcu = "esp32s3";
+    board.flashBytes = 16U * 1024U * 1024U;
+    board.psramBytes = 8U * 1024U * 1024U;
+    board.w5500 = {true, BoardSpiBus::Spi2, 42, 1, 2, 41, 43, 44, 10000000, 0, 2, 3};
+    board.recoveryButton = {0, true, true, 5000};
+    board.safeBootGpios = kKinconyB8SafeBootGpios;
+    board.safeBootGpioCount = count(kKinconyB8SafeBootGpios);
+    board.i2cBuses = kKinconyB8I2cBuses;
+    board.i2cBusCount = count(kKinconyB8I2cBuses);
+    board.peripheralI2cBusId = kKinconyB8I2cBuses[0].id;
+    board.expanders = kKinconyB8Expanders;
+    board.expanderCount = count(kKinconyB8Expanders);
+    board.expanderResetGpio = -1;
+    board.expanderDriverImplemented = true;
+    board.relays = kKinconyB8Relays;
+    board.relayCount = count(kKinconyB8Relays);
+    board.inputs = kKinconyB8Inputs;
+    board.inputCount = count(kKinconyB8Inputs);
+    board.sensorPorts = kKinconyB8SensorPorts;
+    board.sensorPortCount = count(kKinconyB8SensorPorts);
+    board.rs485 = BoardRs485{1, 39, 38, -1, false, true};
+    board.usbVbusSenseGpio = -1;
+    board.namedGpios = kKinconyB8NamedGpios;
+    board.namedGpioCount = count(kKinconyB8NamedGpios);
+    board.rtc = BoardRtc{"DS3231", board.peripheralI2cBusId, 0x68, -1, -1};
+    board.sdSpi = BoardSdSpi{BoardSpiBus::Spi3, 9, 11, 10, 12, 5, true};
+    board.ssd1306 = BoardSsd1306{board.peripheralI2cBusId, 0x3c, 128, 64};
+    board.onboardI2c = BoardOnboardI2c{0x50,
+                                       0x48,
+                                       {{"sensA-0/1", false, 0, 5, kKinconyB8VoltageGain},
+                                        {"sensA-0/2", false, 0, 5, kKinconyB8VoltageGain},
+                                        {"sensA-0/3", true, 4, 20, kKinconyB8CurrentGain},
+                                        {"sensA-0/4", true, 4, 20, kKinconyB8CurrentGain}}};
+    board.stateMemory = BoardStateMemory{BoardMemoryKind::Eeprom24c02,
+                                         "24C02",
+                                         board.peripheralI2cBusId,
+                                         board.onboardI2c->eeprom24c02Address,
+                                         256,
+                                         8,
+                                         10};
+    return board;
+}();
+
+const BoardProfile* const kProfiles[] = {&kCurrentBoard, &kFcplc080806Board, &kKinconyB8Board};
 std::atomic<const BoardProfile*> selected{nullptr};
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 }  // namespace
@@ -393,12 +520,18 @@ cJSON* board_profile_json(const BoardProfile& profile)
         || !cJSON_AddNumberToObject(capabilities, "inputs", profile.inputCount)
         || !cJSON_AddNumberToObject(capabilities, "i2cBuses", profile.i2cBusCount)
         || !cJSON_AddNumberToObject(capabilities, "sensorPorts", profile.sensorPortCount)
+        || !cJSON_AddNumberToObject(capabilities,
+                                    "analogInputs",
+                                    profile.onboardI2c ? count(profile.onboardI2c->analogInputs)
+                                                       : 0)
         || !cJSON_AddBoolToObject(capabilities, "rs485", profile.rs485.has_value()))
         return nullptr;
     cJSON_AddBoolToObject(capabilities, "rtc", profile.rtc.has_value());
     const auto& memory = profile.stateMemory;
     const bool is_fram = memory && memory->kind == BoardMemoryKind::Fram;
-    const bool is_eeprom = memory && memory->kind == BoardMemoryKind::Eeprom24lc512;
+    const bool is_eeprom = memory
+                           && (memory->kind == BoardMemoryKind::Eeprom24lc512
+                               || memory->kind == BoardMemoryKind::Eeprom24c02);
     if (!cJSON_AddBoolToObject(capabilities, "stateMemory", memory.has_value())
         || !cJSON_AddBoolToObject(capabilities, "fram", is_fram)
         || !cJSON_AddBoolToObject(capabilities, "eeprom", is_eeprom))
@@ -427,6 +560,12 @@ cJSON* board_profile_json(const BoardProfile& profile)
             return nullptr;
     }
     cJSON_AddItemToObject(root.get(), "pinMap", board_profile_pin_map_json(profile));
+    if (profile.onboardI2c || profile.sdSpi || profile.ssd1306) {
+        Json peripherals(board_profile_peripherals_json(profile), cJSON_Delete);
+        if (!peripherals || !cJSON_AddItemToObject(root.get(), "peripherals", peripherals.get()))
+            return nullptr;
+        peripherals.release();
+    }
 
     bool sensors_implemented = profile.sensorPortCount != 0;
     for (std::size_t i = 0; i < profile.sensorPortCount; ++i) {
@@ -445,6 +584,88 @@ cJSON* board_profile_json(const BoardProfile& profile)
             drivers, "rs485", profile.rs485.has_value() && profile.rs485->driverImplemented))
         return nullptr;
     return root.release();
+}
+
+/**
+ * @brief Describe the fitted auxiliary I2C and SPI peripherals.
+ * @param profile Active or registered board wiring.
+ * @return Owned object, or nullptr on allocation failure.
+ */
+cJSON* board_profile_peripherals_json(const BoardProfile& profile)
+{
+    Json root(cJSON_CreateObject(), cJSON_Delete);
+    if (!root)
+        return nullptr;
+    if (const auto& fitted = profile.onboardI2c) {
+        auto add_i2c = [&](const char* key, const char* model, std::uint8_t address) -> cJSON* {
+            auto* item = cJSON_AddObjectToObject(root.get(), key);
+            return item && cJSON_AddStringToObject(item, "model", model)
+                           && cJSON_AddStringToObject(item, "i2cBus", profile.peripheralI2cBusId)
+                           && cJSON_AddNumberToObject(item, "address", address)
+                       ? item
+                       : nullptr;
+        };
+        auto* eeprom = add_i2c("eeprom", "24C02", fitted->eeprom24c02Address);
+        auto* adc = add_i2c("adc", "ADS1115", fitted->ads1115Address);
+        if (!eeprom || !cJSON_AddNumberToObject(eeprom, "capacityBytes", 256) || !adc)
+            return nullptr;
+        auto* inputs = cJSON_AddArrayToObject(adc, "inputs");
+        if (!inputs)
+            return nullptr;
+        int channel = 1;
+        for (const auto& input : fitted->analogInputs) {
+            Json item(cJSON_CreateObject(), cJSON_Delete);
+            if (!item || !cJSON_AddStringToObject(item.get(), "id", input.id)
+                || !cJSON_AddNumberToObject(item.get(), "channel", channel++)
+                || !cJSON_AddStringToObject(
+                    item.get(), "type", input.current ? "current" : "voltage")
+                || !cJSON_AddNumberToObject(item.get(), "min", input.min)
+                || !cJSON_AddNumberToObject(item.get(), "max", input.max)
+                || !cJSON_AddStringToObject(item.get(), "unit", input.current ? "mA" : "V")
+                || !cJSON_AddItemToArray(inputs, item.get()))
+                return nullptr;
+            item.release();
+        }
+    }
+    if (const auto& display = profile.ssd1306) {
+        auto* oled = cJSON_AddObjectToObject(root.get(), "oled");
+        if (!oled || !cJSON_AddStringToObject(oled, "model", "SSD1306")
+            || !cJSON_AddStringToObject(oled, "i2cBus", display->i2cBusId)
+            || !cJSON_AddNumberToObject(oled, "address", display->address)
+            || !cJSON_AddNumberToObject(oled, "width", display->width)
+            || !cJSON_AddNumberToObject(oled, "height", display->height))
+            return nullptr;
+    }
+    if (const auto& wiring = profile.sdSpi) {
+        auto* sd = cJSON_AddObjectToObject(root.get(), "sdCard");
+        if (!sd
+            || !cJSON_AddNumberToObject(sd, "spiBus", wiring->spiBus == BoardSpiBus::Spi2 ? 2 : 3)
+            || !cJSON_AddNumberToObject(sd, "csGpio", wiring->csGpio)
+            || !cJSON_AddNumberToObject(sd, "clockGpio", wiring->clockGpio)
+            || !cJSON_AddNumberToObject(sd, "mosiGpio", wiring->mosiGpio)
+            || !cJSON_AddNumberToObject(sd, "misoGpio", wiring->misoGpio)
+            || (wiring->detectGpio >= 0
+                && !cJSON_AddNumberToObject(sd, "detectGpio", wiring->detectGpio)))
+            return nullptr;
+    }
+    return root.release();
+}
+
+/**
+ * @brief Apply the board's unipolar analog front-end conversion.
+ * @param input Terminal descriptor containing the conversion gain.
+ * @param adcVolts ADC pin voltage, including any negative error around zero.
+ * @return Terminal value in V or mA, or no value when conversion is unavailable or invalid.
+ */
+std::optional<float> board_analog_terminal_value(const BoardAnalogInput& input, float adcVolts)
+{
+    const auto gain = input.terminalUnitsPerAdcVolt;
+    if (!std::isfinite(gain) || gain <= 0.0F)
+        return std::nullopt;
+    const auto value = adcVolts * gain;
+    if (!std::isfinite(value))
+        return std::nullopt;
+    return value > 0.0F ? value : 0.0F;
 }
 
 /**

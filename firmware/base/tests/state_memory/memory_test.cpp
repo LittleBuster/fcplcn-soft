@@ -57,7 +57,7 @@ bool target(std::string_view bus, std::uint8_t address)
 
 bool external_target(std::string_view bus, std::uint8_t address)
 {
-    return bus == "isolated-sensors" && address == 0x50;
+    return bus == "peripherals" && address == 0x50;
 }
 
 void eeprom24c02_pages()
@@ -335,6 +335,44 @@ void journal_roundtrip()
         }
 }
 
+void compact_journal_24c02()
+{
+    constexpr auto capacity = kStateJournalCompactReservedBytes;
+    const auto key = journal_key();
+    const StateJournalPayload first(70, 0x11), second(70, 0x42);
+    StateJournalPayload recovered;
+    std::uint16_t extension = 0;
+    CHECK(state_journal_load(key, recovered, &extension, capacity) == ESP_ERR_NOT_FOUND);
+    CHECK(state_journal_save(key, StateJournalPayload(71, 0xaa), nullptr, 0, capacity)
+          == ESP_ERR_INVALID_SIZE);
+    CHECK(writes == 0);
+    CHECK(state_journal_save(key, first, nullptr, 0x1101, capacity) == ESP_OK);
+    CHECK(state_journal_load(key, recovered, &extension, capacity) == ESP_OK);
+    CHECK(recovered == first && extension == 0x1101);
+    CHECK(state_journal_status().payloadBytes == first.size());
+    const auto before = external_bytes;
+    const auto first_round_writes = writes;
+    CHECK(state_journal_save(key, second, nullptr, 0x2202, capacity) == ESP_OK);
+    const auto slot_writes = writes - first_round_writes;
+    CHECK(state_journal_load(key, recovered, &extension, capacity) == ESP_OK);
+    CHECK(recovered == second && extension == 0x2202);
+    CHECK(std::equal(before.begin(), before.begin() + 128, external_bytes.begin()));
+
+    // An interrupted write on any page of the replacement preserves the previous slot.
+    for (unsigned page = 0; page < slot_writes; ++page) {
+        external_bytes = before;
+        busy_until = 0;
+        cut_write = static_cast<int>(writes + page);
+        CHECK(state_journal_save(key, second, nullptr, 0x2202, capacity) != ESP_OK);
+        cut_write = -1;
+        CHECK(state_journal_load(key, recovered, &extension, capacity) == ESP_OK);
+        CHECK(recovered == first && extension == 0x1101);
+    }
+    CHECK(state_memory_read(256, external_bytes.data(), 1) == ESP_ERR_INVALID_ARG);
+    CHECK(state_memory_write(255, external_bytes.data(), 2) == ESP_ERR_INVALID_ARG);
+    CHECK(operation_count('r') == 0 && operation_count('w') == 0);  // No 16-bit addressing.
+}
+
 void journal_power_cut()
 {
     const auto key = journal_key();
@@ -485,13 +523,16 @@ esp_err_t hardware_i2c_write(std::string_view bus,
     const std::lock_guard<std::mutex> lock(bus_mutex);
     CHECK(external_target(bus, address) && now_us >= busy_until);
     CHECK(length > 0 && length <= 8);
-    if (static_cast<int>(writes++) == fail_write)
+    const auto page_write = static_cast<int>(writes++);
+    if (page_write == fail_write)
         return ESP_FAIL;
+    const bool interrupted = page_write == cut_write;
+    const auto programmed = interrupted ? length / 2 : length;
     if (!ignore_write)
-        for (std::size_t i = 0; i < length; ++i)
+        for (std::size_t i = 0; i < programmed; ++i)
             external_bytes[(reg & ~std::size_t{7}) + (reg + i) % 8] = data[i];
     busy_until = now_us + cycle_us;
-    return ESP_OK;
+    return interrupted ? ESP_FAIL : ESP_OK;
 }
 
 esp_err_t hardware_i2c_memory_read(std::string_view bus,
@@ -559,6 +600,9 @@ int main(int argc, char** argv)
     const std::string name = argv[1];
     if (name == "fram_dispatch") {
         fram_dispatch();
+    } else if (name == "compact_journal_24c02") {
+        CHECK(board_profile_activate(kKinconyB8BoardProfileId));
+        compact_journal_24c02();
     } else {
         CHECK(board_profile_activate("fcplc-080806-3v1"));
         if (name == "eeprom_dispatch")

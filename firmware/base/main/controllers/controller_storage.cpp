@@ -231,17 +231,20 @@ SettingsBytes encode_record(const Configurations& configs)
             return {};
     SettingsBytes bytes;
     bytes.reserve(kMaxBlobBytes);
-    const bool with_leaks = has_leaks_settings(configs[index(ControllerKind::Leaks)]);
+    const bool with_ntc = has_ntc_settings(configs[index(ControllerKind::Meteo)]);
+    const bool with_leaks = with_ntc || has_leaks_settings(configs[index(ControllerKind::Leaks)]);
     const bool with_buttons =
         with_leaks || has_buttons_settings(configs[index(ControllerKind::Buttons)]);
     const bool extended =
         with_buttons || has_modbus_settings(configs[index(ControllerKind::Meteo)]);
-    const auto& magic = with_leaks     ? kLeaksMagic
+    const auto& magic = with_ntc       ? kNtcMagic
+                        : with_leaks   ? kLeaksMagic
                         : with_buttons ? kButtonsMagic
                         : extended     ? kRs485Magic
                                        : kControllerMagic;
     bytes.insert(bytes.end(), magic.begin(), magic.end());
-    bytes.push_back(with_leaks     ? kLeaksStorageVersion
+    bytes.push_back(with_ntc       ? kNtcStorageVersion
+                    : with_leaks   ? kLeaksStorageVersion
                     : with_buttons ? kButtonsStorageVersion
                     : extended     ? kRs485StorageVersion
                                    : kControllerStorageVersion);
@@ -286,9 +289,7 @@ SettingsBytes encode_record(const Configurations& configs)
             append_text(bytes, item.name);
             if (module == index(ControllerKind::Meteo)) {
                 append_text(bytes, item.portId);
-                bytes.push_back(item.sensorType == SensorProtocol::Dht22     ? 1
-                                : item.sensorType == SensorProtocol::OneWire ? 2
-                                                                             : 3);
+                bytes.push_back(static_cast<std::uint8_t>(item.sensorType));
                 append_text(bytes, item.address);
                 if (item.sensorType == SensorProtocol::ModbusRtu) {
                     const auto& binding = item.modbus;
@@ -299,6 +300,9 @@ SettingsBytes encode_record(const Configurations& configs)
                     append_real(bytes, binding.temperatureScale);
                     append_u32(bytes, static_cast<std::uint32_t>(binding.humidityRegister));
                     append_real(bytes, binding.humidityScale);
+                } else if (item.sensorType == SensorProtocol::Ntc10k) {
+                    append_u16(bytes, item.ntcBeta);
+                    append_u16(bytes, item.ntcReferenceMv);
                 }
             } else if (module == index(ControllerKind::Thermostats)) {
                 append_text(bytes, item.meteoId);
@@ -327,7 +331,7 @@ SettingsBytes encode_record(const Configurations& configs)
                 bytes.push_back(item.enabled);
             } else if (module == index(ControllerKind::Security)) {
                 append_text(bytes, item.inputId);
-                bytes.push_back(item.securityType == SecuritySensorType::Reed ? 1 : 2);
+                bytes.push_back(static_cast<std::uint8_t>(item.securityType));
                 bytes.push_back(item.entryDelay);
             } else if (module == index(ControllerKind::Leaks)) {
                 append_text(bytes, item.relayId);
@@ -481,12 +485,15 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     const bool version8 = std::equal(kV8Magic.begin(), kV8Magic.end(), bytes.begin());
     const bool version9 = std::equal(kV9Magic.begin(), kV9Magic.end(), bytes.begin());
     const bool version10 = std::equal(kV10Magic.begin(), kV10Magic.end(), bytes.begin());
-    const bool with_leaks = std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), bytes.begin());
+    const bool with_ntc = std::equal(kNtcMagic.begin(), kNtcMagic.end(), bytes.begin());
+    const bool with_leaks =
+        with_ntc || std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), bytes.begin());
     const bool with_buttons =
         with_leaks || std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), bytes.begin());
     const bool extended =
         with_buttons || std::equal(kRs485Magic.begin(), kRs485Magic.end(), bytes.begin());
-    const auto& magic = with_leaks     ? kLeaksMagic
+    const auto& magic = with_ntc       ? kNtcMagic
+                        : with_leaks   ? kLeaksMagic
                         : with_buttons ? kButtonsMagic
                         : extended     ? kRs485Magic
                         : version10    ? kV10Magic
@@ -518,6 +525,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                    : version8     ? 8U
                    : version9     ? 9U
                    : version10    ? 10U
+                   : with_ntc     ? kNtcStorageVersion
                    : with_leaks   ? kLeaksStorageVersion
                    : with_buttons ? kButtonsStorageVersion
                    : extended     ? kRs485StorageVersion
@@ -595,14 +603,20 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
             if (module == index(ControllerKind::Meteo)) {
                 std::uint8_t type;
                 if (!reader.text(item.portId, 32) || !reader.byte(type) || type < 1
-                    || type > (extended ? 3 : 2) || !reader.text(item.address, 16))
+                    || type > (with_ntc   ? 4
+                               : extended ? 3
+                                          : 2)
+                    || !reader.text(item.address, 16))
                     return ESP_ERR_INVALID_RESPONSE;
-                item.sensorType = type == 1   ? SensorProtocol::Dht22
-                                  : type == 2 ? SensorProtocol::OneWire
-                                              : SensorProtocol::ModbusRtu;
-                if (type == 2 && !normalize_address(item.address))
+                item.sensorType = static_cast<SensorProtocol>(type);
+                if (item.sensorType == SensorProtocol::OneWire && !normalize_address(item.address))
                     return ESP_ERR_INVALID_RESPONSE;
-                if (type == 3 && !read_modbus_binding(reader, item.modbus))
+                if (item.sensorType == SensorProtocol::ModbusRtu
+                    && !read_modbus_binding(reader, item.modbus))
+                    return ESP_ERR_INVALID_RESPONSE;
+                if (item.sensorType == SensorProtocol::Ntc10k
+                    && (!reader.small_number(item.ntcBeta)
+                        || !reader.small_number(item.ntcReferenceMv)))
                     return ESP_ERR_INVALID_RESPONSE;
             } else if (module == index(ControllerKind::Thermostats)) {
                 std::uint8_t mode, hysteresis;
@@ -660,11 +674,12 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                 item.enabled = enabled != 0;
             } else if (module == index(ControllerKind::Security)) {
                 std::uint8_t type, delayed;
-                if (!reader.text(item.inputId, 32) || !reader.byte(type) || (type != 1 && type != 2)
-                    || !reader.byte(delayed) || delayed > 1)
+                if (!reader.text(item.inputId, 32) || !reader.byte(type) || !reader.byte(delayed)
+                    || delayed > 1)
                     return ESP_ERR_INVALID_RESPONSE;
-                item.securityType =
-                    type == 1 ? SecuritySensorType::Reed : SecuritySensorType::Motion;
+                item.securityType = static_cast<SecuritySensorType>(type);
+                if (!security_type_id(item.securityType))
+                    return ESP_ERR_INVALID_RESPONSE;
                 item.entryDelay = delayed != 0;
             } else if (module == index(ControllerKind::Leaks)) {
                 std::uint8_t count;

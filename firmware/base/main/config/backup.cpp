@@ -128,6 +128,11 @@ bool valid_controller_fields(const cJSON* controllers, std::uint32_t version)
             return settings_json_fields(
                 controllers,
                 {"sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"});
+        case 14:
+            return settings_json_fields(
+                controllers,
+                {"sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"},
+                {"buttons", "leaks"});
         case 13:
             return settings_json_fields(controllers,
                                         {"sockets",
@@ -152,6 +157,22 @@ bool valid_controller_fields(const cJSON* controllers, std::uint32_t version)
         default:
             return false;
     }
+}
+
+/**
+ * @brief Detect an NTC-10K entry in a portable Meteo section.
+ * @param meteo Controller object containing the item list.
+ * @return True when the backup needs the NTC-compatible version.
+ */
+bool backup_has_ntc(const cJSON* meteo)
+{
+    const cJSON* item;
+    cJSON_ArrayForEach(item, get(meteo, "items"))
+    {
+        if (text(get(item, "sensorType"), "ntc10k"))
+            return true;
+    }
+    return false;
 }
 
 /**
@@ -238,12 +259,14 @@ cJSON* backup_export_json(std::string& error)
         return nullptr;
     }
     Json root(cJSON_CreateObject(), cJSON_Delete);
-    const bool rs485 = get(get(controllers.get(), "meteo"), "rs485") != nullptr;
+    const auto* meteo = get(controllers.get(), "meteo");
+    const bool rs485 = get(meteo, "rs485") != nullptr;
     const bool buttons = get(controllers.get(), "buttons") != nullptr;
     if (!root || !cJSON_AddStringToObject(root.get(), "format", "fcplcn-config")
         || !cJSON_AddNumberToObject(root.get(),
                                     "version",
-                                    get(controllers.get(), "leaks") ? 13
+                                    backup_has_ntc(meteo)           ? 14
+                                    : get(controllers.get(), "leaks") ? 13
                                     : buttons                       ? 12
                                     : rs485                         ? 11
                                                                     : 10)
@@ -291,7 +314,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error)
             {"sourceDeviceId"})
         || !text(get(document, "format"), "fcplcn-config")
         || !text(get(document, "product"), FCPLCN_PRODUCT_NAME)
-        || !integer(get(document, "version"), version) || (version < 1 || version > 13))
+        || !integer(get(document, "version"), version) || (version < 1 || version > 14))
         return invalid(error, "Неизвестный формат, продукт или версия резервной копии");
     if (get(document, "sourceDeviceId") != nullptr
         && (!cJSON_IsString(get(document, "sourceDeviceId"))
@@ -312,6 +335,8 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error)
         return invalid(error, "Неизвестный или отсутствующий контроллер в резервной копии");
     const auto* meteo = get(incoming_controllers, "meteo");
     const auto* rs485 = get(meteo, "rs485");
+    if ((version == 14) != backup_has_ntc(meteo))
+        return invalid(error, "Проверьте датчики NTC-10K и версию резервной копии");
     if ((version == 11 && !rs485) || (version < 11 && rs485))
         return invalid(error, "Проверьте раздел RS-485 и версию резервной копии");
     if (version < 11) {

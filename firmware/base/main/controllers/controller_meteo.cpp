@@ -16,6 +16,7 @@
 #include "hardware/board_profile.h"
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
+#include "hardware/analog_inputs.h"
 #include "sensors/meteo_sensors.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -103,6 +104,18 @@ bool has_modbus_settings(const Configuration& config)
               });
 }
 
+/**
+ * @brief Report whether Meteo contains a saved NTC-10K binding.
+ * @param config Complete Meteo configuration.
+ * @return True when the record needs to store an NTC-10K binding.
+ */
+bool has_ntc_settings(const Configuration& config)
+{
+    return std::any_of(config.items.begin(), config.items.end(), [](const Item& item) {
+        return item.sensorType == SensorProtocol::Ntc10k;
+    });
+}
+
 /** @brief Decode complete bus-wide parameters for the local RS-485 port.
  * @param json Bus settings object. @param config Validated destination.
  * @return True for a supported baud rate, parity and stop-bit count.
@@ -154,6 +167,11 @@ bool add_meteo_binding(cJSON* root, const Item& item)
         || !cJSON_AddStringToObject(root, "sensorType", sensor_id(item.sensorType))
         || !cJSON_AddStringToObject(root, "address", item.address.c_str()))
         return false;
+    if (item.sensorType == SensorProtocol::Ntc10k) {
+        auto* ntc = cJSON_AddObjectToObject(root, "ntc");
+        return ntc && cJSON_AddNumberToObject(ntc, "beta", item.ntcBeta)
+               && cJSON_AddNumberToObject(ntc, "referenceMv", item.ntcReferenceMv);
+    }
     if (item.sensorType != SensorProtocol::ModbusRtu)
         return true;
     const auto& binding = item.modbus;
@@ -181,6 +199,8 @@ void apply_meteo_config()
     std::vector<MeteoSensorConfig> ports;
     std::vector<ModbusMeteoConfig> modbus;
     for (const auto& item : config.items) {
+        if (item.sensorType == SensorProtocol::Ntc10k)
+            continue;  // The hardware ADC worker samples independently of Meteo.
         if (item.sensorType == SensorProtocol::ModbusRtu) {
             modbus.push_back({item.id, item.modbus});
             continue;
@@ -217,6 +237,16 @@ bool fresh_measurement(std::int64_t last, std::int64_t now)
  */
 SelectedMeteoReading read_meteo_item(const Item& item, std::vector<MeteoDeviceReading>* devices)
 {
+    if (item.sensorType == SensorProtocol::Ntc10k) {
+        const auto reading = analog_input_cached_read(item.portId);
+        if (!reading)
+            return {false, 0.0, std::nullopt, -1, "Нет свежего измерения АЦП"};
+        const auto temperature =
+            ntc10k_temperature_c(reading->value, item.ntcBeta, item.ntcReferenceMv);
+        if (!temperature)
+            return {false, 0.0, std::nullopt, -1, "Проверьте цепь NTC-10K"};
+        return {true, *temperature, std::nullopt, reading->sampledAtUs / 1000, ""};
+    }
     if (item.sensorType == SensorProtocol::ModbusRtu) {
         auto reading = modbus_meteo_read(item.id);
         return {reading.available,
@@ -313,8 +343,9 @@ cJSON* meteo_status_locked()
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
     auto* ports = cJSON_AddObjectToObject(root.get(), "ports");
     auto* sensors = ports ? cJSON_AddArrayToObject(ports, "sensors") : nullptr;
+    auto* analog = ports ? cJSON_AddArrayToObject(ports, "analogInputs") : nullptr;
     const bool rs485 = board.rs485 && board.rs485->driverImplemented;
-    if (!items || !sensors || !cJSON_AddBoolToObject(ports, "rs485", rs485)
+    if (!items || !sensors || !analog || !cJSON_AddBoolToObject(ports, "rs485", rs485)
         || (rs485 && !add_meteo_bus(root.get(), config.rs485)))
         return nullptr;
     for (const auto& item : config.items) {
@@ -367,6 +398,15 @@ cJSON* meteo_status_locked()
             return nullptr;
         value.release();
     }
+    if (board.onboardI2c)
+        for (const auto& input : board.onboardI2c->analogInputs) {
+            if (!input.id || !known_voltage_input(input.id))
+                continue;
+            Json value(cJSON_CreateString(input.id), cJSON_Delete);
+            if (!value || !cJSON_AddItemToArray(analog, value.get()))
+                return nullptr;
+            value.release();
+        }
     if (!service_error.empty()
         && !cJSON_AddStringToObject(root.get(), "error", service_error.c_str()))
         return nullptr;
@@ -384,13 +424,34 @@ cJSON* meteo_status_locked()
 bool parse_meteo_item(const cJSON* json, Item& item)
 {
     std::string type;
-    if (!settings_json_fields(json, {"id", "name", "portId", "sensorType", "address"}, {"modbus"})
+    if (!settings_json_fields(json, {"id", "name", "portId", "sensorType", "address"}, {"modbus", "ntc"})
         || !text_field(json, "id", item.id, kSocketMaxIdBytes)
         || !text_field(json, "name", item.name, kSocketMaxNameBytes)
         || !text_field(json, "portId", item.portId, 32) || !text_field(json, "sensorType", type, 16)
         || !text_field(json, "address", item.address, 16))
         return false;
     const auto* modbus = cJSON_GetObjectItemCaseSensitive(json, "modbus");
+    const auto* ntc = cJSON_GetObjectItemCaseSensitive(json, "ntc");
+    if (ntc && type != "ntc10k")
+        return false;
+    if (type == "ntc10k") {
+        if (modbus || !item.address.empty())
+            return false;
+        item.sensorType = SensorProtocol::Ntc10k;
+        if (!ntc)
+            return true;
+        if (!settings_json_fields(ntc, {"beta", "referenceMv"}))
+            return false;
+        const auto beta = meteo_integer(cJSON_GetObjectItemCaseSensitive(ntc, "beta"),
+                                        kNtc10kMinBeta, kNtc10kMaxBeta);
+        const auto reference = meteo_integer(cJSON_GetObjectItemCaseSensitive(ntc, "referenceMv"),
+                                             kNtc10kMinReferenceMv, kNtc10kMaxReferenceMv);
+        if (!ntc10k_calibration_valid(beta, reference))
+            return false;
+        item.ntcBeta = static_cast<std::uint16_t>(beta);
+        item.ntcReferenceMv = static_cast<std::uint16_t>(reference);
+        return true;
+    }
     if (type == "modbus_rtu") {
         item.sensorType = SensorProtocol::ModbusRtu;
         return item.portId == kRs485MeteoPort && item.address.empty()
@@ -448,20 +509,20 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     {
         Item item;
         if (!parse_meteo_item(json, item)) {
-            error = "Некорректные поля датчика, привязка RS-485 или ROM DS18B20";
+            error = "Проверьте поля датчика, параметры NTC-10K, привязку RS-485 или ROM DS18B20";
             return SocketResult::InvalidInput;
         }
         replacement.items.push_back(std::move(item));
     }
     if (!valid_configuration(replacement, true, ControllerKind::Meteo)) {
-        error = "Проверьте имя, тип и привязку датчика к DATA или RS-485";
+        error = "Проверьте имя, тип датчика и выбранный порт";
         return SocketResult::InvalidInput;
     }
     if (resource_conflict(next, true)) {
         error =
             sensor_conflict(next, kRs485MeteoPort)
                 ? "Этот адрес и канал RS-485 уже назначены другому датчику"
-                : "Конфликт sensor-порта: DHT22 занимает порт целиком, DS18B20 требуют разные ROM";
+                : "Конфликт порта: DHT22 и NTC-10K занимают вход целиком, DS18B20 требуют разные ROM";
         return SocketResult::Conflict;
     }
     if (same_configuration(config, replacement)) {

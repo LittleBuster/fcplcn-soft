@@ -2,6 +2,8 @@
  * @file core.js
  * @brief Shared service UI state, API boundary and DOM primitives.
  */
+import { securitySensorIcon } from './security.js';
+
 export function createCoreUI(context) {
   const showLogin = (...args) => context.showLogin(...args);
 
@@ -312,12 +314,16 @@ export function createCoreUI(context) {
   function controllerIcon(model, item) {
     if (model.isSecurity)
       return {
-        name: item?.sensorType === 'motion' ? 'motion' : item ? 'door' : 'security',
+        name: item ? securitySensorIcon(item.sensorType) : 'security',
         tone: '',
       };
     if (model.isMeteo)
       return {
-        name: item?.sensorType ? (item.sensorType === 'onewire' ? 'onewire' : 'dht22') : 'weather',
+        name: item?.sensorType
+          ? ['onewire', 'ntc10k'].includes(item.sensorType)
+            ? item.sensorType
+            : 'dht22'
+          : 'weather',
         tone: '',
       };
     if (model.isIrrigation) return { name: 'irrigation', tone: 'sensor' };
@@ -378,6 +384,7 @@ export function createCoreUI(context) {
       'light',
       'dht22',
       'onewire',
+      'ntc10k',
       'heating',
       'cooling',
       'security',
@@ -386,6 +393,8 @@ export function createCoreUI(context) {
       'leak',
       'push-button',
       'door',
+      'window',
+      'hatch',
       'motion',
     ];
     const iconName = icons.includes(icon) ? icon : 'plug';

@@ -1,6 +1,6 @@
 /**
  * @file ads1115.cpp
- * @brief Bounded single-shot ADS1115 conversions using the shared isolated bus.
+ * @brief Bounded single-shot ADS1115 conversions using the profile-selected I2C bus.
  * @details Texas Instruments SBAS444E, Config and Conversion register definitions.
  */
 #include "ads1115.h"
@@ -8,6 +8,7 @@
 #include <array>
 #include <mutex>
 
+#include "board_profile.h"
 #include "hardware_io.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -15,7 +16,6 @@
 
 namespace fcplcn {
 namespace {
-constexpr char kBusId[] = "isolated-sensors";
 constexpr std::uint8_t kFirstAddress = 0x48;
 constexpr std::uint8_t kLastAddress = 0x4b;
 constexpr std::uint8_t kConversionRegister = 0;
@@ -36,7 +36,7 @@ std::array<std::mutex, kLastAddress - kFirstAddress + 1> address_mutexes;
 esp_err_t read_register(std::uint8_t address, std::uint8_t reg, std::uint16_t& word)
 {
     std::uint8_t bytes[2]{};
-    const auto error = hardware_i2c_read(kBusId, address, reg, bytes, sizeof(bytes));
+    const auto error = hardware_i2c_read(kPeripheralI2cBusId, address, reg, bytes, sizeof(bytes));
     if (error == ESP_OK)
         word = static_cast<std::uint16_t>((std::uint16_t{bytes[0]} << 8) | bytes[1]);
     return error;
@@ -52,7 +52,7 @@ esp_err_t write_config(std::uint8_t address, std::uint16_t config)
 {
     const std::uint8_t bytes[]{static_cast<std::uint8_t>(config >> 8),
                                static_cast<std::uint8_t>(config)};
-    return hardware_i2c_write(kBusId, address, kConfigRegister, bytes, sizeof(bytes));
+    return hardware_i2c_write(kPeripheralI2cBusId, address, kConfigRegister, bytes, sizeof(bytes));
 }
 
 /**
@@ -142,6 +142,31 @@ esp_err_t Ads1115::sample(const Options& options, Sample& result, std::uint32_t 
     result = {static_cast<std::int16_t>(signedCounts),
               signedCounts * (kRangesVolts[range] / 32768.0F)};
     return ESP_OK;
+}
+
+/**
+ * @brief Resolve a named board input and sample its single-ended ADC channel.
+ * @param id Exact stable analog input identifier.
+ * @param[out] result Code and input voltage at the ADC pin, unchanged on failure.
+ * @param timeoutMs Conversion timeout passed to the ADS1115 driver.
+ * @return ESP_OK, ESP_ERR_NOT_FOUND for an unknown input, or a driver error.
+ */
+esp_err_t analog_input_read(std::string_view id, Ads1115::Sample& result, std::uint32_t timeoutMs)
+{
+    const auto& devices = board_profile_active().onboardI2c;
+    if (!devices)
+        return ESP_ERR_NOT_FOUND;
+
+    constexpr std::array channels{Ads1115::Input::Single0,
+                                  Ads1115::Input::Single1,
+                                  Ads1115::Input::Single2,
+                                  Ads1115::Input::Single3};
+    for (std::size_t channel = 0; channel < channels.size(); ++channel) {
+        const auto* name = devices->analogInputs[channel].id;
+        if (name && id == name)
+            return Ads1115(devices->ads1115Address).sample({channels[channel]}, result, timeoutMs);
+    }
+    return ESP_ERR_NOT_FOUND;
 }
 
 }  // namespace fcplcn

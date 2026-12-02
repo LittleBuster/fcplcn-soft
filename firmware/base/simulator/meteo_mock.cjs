@@ -1,10 +1,11 @@
 /**
  * @file meteo_mock.cjs
- * @brief Provide deterministic virtual DHT22, DS18B20 and Modbus RTU sensor readings.
+ * @brief Provide deterministic virtual DHT22, DS18B20, Modbus RTU and NTC readings.
  */
 'use strict';
 
 const defaultRs485 = Object.freeze({ baudRate: 9600, parity: 'even', stopBits: 1 });
+const defaultNtc = Object.freeze({ beta: 3950, referenceMv: 1240 });
 // Two virtual meters expose temperature and humidity pairs at 0/1 and 2/3.
 const modbusRegisters = new Map([
   [1, [215, 455, 228, 470]],
@@ -54,6 +55,29 @@ function validModbusSource(value) {
   );
 }
 
+function validNtcSource(value) {
+  return (
+    hasFields(value, ['beta', 'referenceMv']) &&
+    integer(value.beta, 2000, 6000) &&
+    integer(value.referenceMv, 500, 1650)
+  );
+}
+
+function usesNtc(module) {
+  return Array.isArray(module?.items) && module.items.some((item) => item?.sensorType === 'ntc10k');
+}
+
+/** @brief Model the 10 kΩ divider using the reference voltage measured on this same input. */
+function ntcTemperature(volts, { beta, referenceMv }) {
+  if (!Number.isFinite(volts) || volts <= 0 || volts >= 3.3) return null;
+  const conductance = 1 + 3.3 * (1 / volts - 1000 / referenceMv);
+  if (!(conductance > 0)) return null;
+  const temperature = 1 / (1 / 298.15 - Math.log(conductance) / beta) - 273.15;
+  return Number.isFinite(temperature) && temperature >= -55 && temperature <= 125
+    ? temperature
+    : null;
+}
+
 /** @brief Include serial settings in persistence/backup only when in use. */
 function usesRs485(module) {
   return (
@@ -85,13 +109,21 @@ function validRom(value) {
 }
 function demoRoms(portId) {
   const index = Number(portId.split('/')[1]);
+  const connectorGroup = portId.startsWith('sens-ext-0/') ? 0xfe : 0xff;
   return [1, 2].map((serial) => {
-    const bytes = Buffer.from([0x28, 0xff, index, serial, 0x12, 0x34, 0x56]);
+    const bytes = Buffer.from([0x28, connectorGroup, index, serial, 0x12, 0x34, 0x56]);
     return Buffer.concat([bytes, Buffer.from([crc8(bytes)])]).toString('hex');
   });
 }
 /** @brief Create queued virtual scans and timestamped samples, without emulating physical timing. */
-function createMeteoMock({ sensors, dhtClaimed, hasRs485, uptimeMs }) {
+function createMeteoMock({
+  sensors,
+  analogReading,
+  setAnalogInput,
+  dhtClaimed,
+  hasRs485,
+  uptimeMs,
+}) {
   const scans = new Map(),
     faults = new Map();
   const sources = new Map(),
@@ -101,6 +133,10 @@ function createMeteoMock({ sensors, dhtClaimed, hasRs485, uptimeMs }) {
   let enabled = false;
   function signature(item) {
     const physical = `${item.portId}/${item.sensorType}/${item.address}`;
+    if (item.sensorType === 'ntc10k') {
+      const { beta, referenceMv } = item.ntc || defaultNtc;
+      return JSON.stringify([physical, enabled, beta, referenceMv]);
+    }
     return item.sensorType === 'modbus_rtu'
       ? JSON.stringify([
           physical,
@@ -125,7 +161,7 @@ function createMeteoMock({ sensors, dhtClaimed, hasRs485, uptimeMs }) {
   }
   function scan(data) {
     if (
-      !sensors.includes(data?.portId) ||
+      !sensors().includes(data?.portId) ||
       (data.refresh !== undefined && typeof data.refresh !== 'boolean')
     )
       return { status: 400, data: { error: 'Некорректный сенсорный порт' } };
@@ -156,6 +192,27 @@ function createMeteoMock({ sensors, dhtClaimed, hasRs485, uptimeMs }) {
   }
   function reading(item, enabled) {
     const error = !enabled ? 'Модуль выключен' : faults.get(item.portId) || null;
+    if (item.sensorType === 'ntc10k') {
+      const sample = error ? null : analogReading(item.portId);
+      const fresh = sample?.valid === true && sample.fresh === true;
+      const temperature = fresh ? ntcTemperature(sample.value, item.ntc || defaultNtc) : null;
+      const issue =
+        error ||
+        (!fresh
+          ? 'Нет свежего аналогового измерения'
+          : temperature === null
+            ? 'Обрыв, короткое замыкание или температура вне диапазона NTC'
+            : null);
+      return {
+        available: !issue,
+        error: issue,
+        temperatureC: issue ? null : temperature,
+        humidityPct: null,
+        ageMs: issue ? null : 0,
+        sampledAtUptimeMs: issue ? null : uptimeMs(),
+        devices: [],
+      };
+    }
     if (item.sensorType === 'modbus_rtu') {
       const source = sources.get(item.id);
       const mapping = item.modbus;
@@ -221,7 +278,7 @@ function createMeteoMock({ sensors, dhtClaimed, hasRs485, uptimeMs }) {
     const result = reading(item, enabled),
       override = overrides.get(signature(item));
     if (override && result.available) {
-      result.temperatureC = override.temperatureC;
+      if (item.sensorType !== 'ntc10k') result.temperatureC = override.temperatureC;
       if (override.ageMs !== undefined) result.ageMs = override.ageMs;
     }
     return result;
@@ -274,6 +331,13 @@ function createMeteoMock({ sensors, dhtClaimed, hasRs485, uptimeMs }) {
         (ageMs !== undefined && (!Number.isFinite(ageMs) || ageMs < 0))
       )
         throw new Error('Некорректная температура симулятора');
+      if (item.sensorType === 'ntc10k') {
+        const { beta, referenceMv } = item.ntc || defaultNtc;
+        // Keep the inverse conversion inside the representable range at slider endpoints.
+        const kelvin = Math.max(-55 + 1e-8, Math.min(125 - 1e-8, temperatureC)) + 273.15;
+        const conductance = Math.exp(beta * (1 / 298.15 - 1 / kelvin));
+        setAnalogInput(item.portId, 1 / (1000 / referenceMv + (conductance - 1) / 3.3));
+      }
       overrides.set(signature(item), { temperatureC, ageMs });
       const source = sources.get(item.id);
       if (source) {
@@ -300,4 +364,7 @@ module.exports = {
   usesRs485,
   validModbusSource,
   validRs485,
+  defaultNtc,
+  usesNtc,
+  validNtcSource,
 };

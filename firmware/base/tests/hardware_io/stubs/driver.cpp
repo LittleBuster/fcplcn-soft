@@ -29,6 +29,9 @@ struct Device {
     std::size_t corruptOffset = 0;
     std::uint8_t corruptXor = 0;
     bool raw = false;
+    bool adc = false;
+    std::uint16_t adcConfig = 0x8583;
+    std::array<std::uint16_t, 4> adcCounts{};
 };
 
 std::array<std::array<Device, 128>, 2> devices;
@@ -161,6 +164,15 @@ void set_present(int bus, std::uint8_t address, bool value)
 {
     std::lock_guard<std::mutex> l(mutex);
     devices[bus][address].present = value;
+}
+
+void set_adc_inputs(int bus, std::uint8_t address, const std::array<std::uint16_t, 4>& counts)
+{
+    const std::lock_guard<std::mutex> lock(mutex);
+    auto& device = devices[bus][address];
+    device.present = true;
+    device.adc = true;
+    device.adcCounts = counts;
 }
 
 void input_levels(int bus, std::uint8_t address, std::uint16_t value)
@@ -392,7 +404,8 @@ void vTaskDelay(TickType_t ticks)
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t* config, i2c_master_bus_handle_t* output)
 {
     const bool internal = (config->sda_io_num == 4 && config->scl_io_num == 5)
-                          || (config->sda_io_num == 2 && config->scl_io_num == 1);
+                          || (config->sda_io_num == 2 && config->scl_io_num == 1)
+                          || (config->sda_io_num == 8 && config->scl_io_num == 18);
     const bool external = (config->sda_io_num == 41 && config->scl_io_num == 42)
                           || (config->sda_io_num == 6 && config->scl_io_num == 7);
     const int index = internal ? 0 : external ? 1 : -1;
@@ -489,6 +502,13 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t handle,
         }
         return ESP_OK;
     }
+    if (d.adc) {
+        if (len != 3 || offset != 1)
+            return ESP_ERR_INVALID_ARG;
+        if (apply)
+            d.adcConfig = (static_cast<std::uint16_t>(bytes[1]) << 8) | bytes[2] | 0x8000;
+        return ESP_OK;
+    }
     std::uint8_t pointer = bytes[0];
     for (std::size_t i = 1; i < len; ++i) {
         if (is_mcp(handle->bus->index, handle->address)) {
@@ -521,11 +541,23 @@ i2c_master_receive(i2c_master_dev_handle_t handle, std::uint8_t* out, std::size_
     const std::lock_guard<std::mutex> lock(mutex);
     auto& device = devices[handle->bus->index][handle->address];
     history.push_back({"raw-read", handle->bus->index, handle->address, 0, {}, timeout});
-    if (!device.raw || !device.present || device.failRead) {
+    if (!device.raw || !device.present || device.failRead || device.readCountdown == 0) {
         device.failRead = false;
+        if (device.readCountdown == 0)
+            device.readCountdown = -1;
         return ESP_ERR_TIMEOUT;
     }
+    if (device.readCountdown > 0)
+        --device.readCountdown;
+    timeUs += nextReadElapsedUs.exchange(0);
     std::copy_n(device.regs.begin(), len, out);
+    const auto port = static_cast<std::uint16_t>(pair(device, 0) & device.inputs);
+    const auto levels = static_cast<std::uint16_t>(
+        (port & ~device.forcedGpioMask) | (device.forcedGpioLevels & device.forcedGpioMask));
+    if (len >= 1)
+        out[0] = static_cast<std::uint8_t>(levels);
+    if (len >= 2)
+        out[1] = static_cast<std::uint8_t>(levels >> 8);
     return ESP_OK;
 }
 
@@ -556,6 +588,15 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t handle,
     if (d.readCountdown > 0)
         --d.readCountdown;
     timeUs += nextReadElapsedUs.exchange(0);
+    if (d.adc) {
+        const auto mux = (d.adcConfig >> 12) & 7;
+        if (outlen != 2 || offset > 1 || (offset == 0 && mux < 4))
+            return ESP_ERR_INVALID_ARG;
+        const auto value = offset == 1 ? d.adcConfig : d.adcCounts[mux - 4];
+        out[0] = static_cast<std::uint8_t>(value >> 8);
+        out[1] = static_cast<std::uint8_t>(value);
+        return ESP_OK;
+    }
     std::uint8_t pointer = bytes[0];
     for (std::size_t i = 0; i < outlen; ++i) {
         if (fram)

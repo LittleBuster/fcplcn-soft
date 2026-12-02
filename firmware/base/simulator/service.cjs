@@ -11,6 +11,7 @@ const { fixedUtcOffsetMinutes } = require('./irrigation_mock.cjs');
 const { createControllersMock } = require('./controllers_mock.cjs');
 const { createStaticAssets } = require('./static_assets.cjs');
 const { createFirmwareMock } = require('./firmware_mock.cjs');
+const { usesNtc } = require('./meteo_mock.cjs');
 const {
   verifier,
   verifyPassword,
@@ -25,6 +26,7 @@ const {
   framProfile,
   eepromBoardId,
   eepromBoardProfile,
+  kinconyBoardProfile,
 } = require('./board_profiles_mock.cjs');
 
 const repository = path.resolve(__dirname, '../../..');
@@ -46,6 +48,7 @@ const defaultProfiles = [
       inputs: 16,
       i2cBuses: 2,
       sensorPorts: 8,
+      analogInputs: 0,
       rs485: true,
       fram: true,
       stateMemory: true,
@@ -64,6 +67,7 @@ const defaultProfiles = [
     },
   },
   eepromBoardProfile,
+  kinconyBoardProfile,
 ];
 /**
  * @brief Create one isolated simulated PLC and its HTTP server.
@@ -156,7 +160,7 @@ function createMock({
   const config = {
     revision: 1,
     device: { name: 'FCPLCn' },
-    hardware: { boardId },
+    hardware: { boardId: normalizeBoardId(boardId, registry) || boardId },
     wifi: {
       enabled: true,
       ap: {
@@ -218,11 +222,12 @@ function createMock({
   }
 
   const unixTime = () => (interactive ? Math.floor((Date.now() + clockOffset) / 1000) : 1794480000);
+  const activeProfile = () => registry.find((item) => item.boardId === activeBoardId);
   const hardware = createHardwareMock({
     interactive,
     unixTime,
     localTime,
-    profile: () => registry.find((item) => item.boardId === activeBoardId),
+    profile: activeProfile,
   });
   const controllers = createControllersMock({
     deviceId: identity,
@@ -230,13 +235,12 @@ function createMock({
     statePath,
     irrigationClock: () => (unixTime() + localOffsetMinutes() * 60) * 1000,
     boardId: activeBoardId,
-    hasRs485: () =>
-      registry.find((item) => item.boardId === activeBoardId)?.driversImplemented?.rs485 === true,
+    profile: activeProfile,
+    hasRs485: () => activeProfile()?.driversImplemented?.rs485 === true,
     uptimeMs: () => Math.max(0, Date.now() - bootTime),
     normalizeId: (id) => normalizeBoardId(id, registry),
   });
   const { sockets, lights, meteo, thermostats, security } = controllers.modules;
-  hardware.setStateStorageSource(() => controllers.exportSettings());
 
   /** @brief Export saved settings and secrets; UI drafts never enter this document. */
   function backupDocument() {
@@ -254,13 +258,15 @@ function createMock({
     const savedControllers = controllers.exportSettings();
     return {
       format: 'fcplcn-config',
-      version: savedControllers.leaks
-        ? 13
-        : savedControllers.buttons
-          ? 12
-          : savedControllers.meteo.rs485
-            ? 11
-            : 10,
+      version: usesNtc(savedControllers.meteo)
+        ? 14
+        : savedControllers.leaks
+          ? 13
+          : savedControllers.buttons
+            ? 12
+            : savedControllers.meteo.rs485
+              ? 11
+              : 10,
       product: product.name,
       boardId: config.hardware.boardId,
       sourceDeviceId: identity,
@@ -430,7 +436,7 @@ function createMock({
             activeBoardId = config.hardware.boardId;
             firmware.reboot();
             hardware.reboot();
-            controllers.reboot();
+            controllers.reboot(activeBoardId);
             revokeSessions();
             rebootTimer = undefined;
           }, 1000).unref();
@@ -772,7 +778,7 @@ function createMock({
             bootTime = Date.now();
             activeBoardId = config.hardware.boardId;
             hardware.reboot();
-            controllers.reboot();
+            controllers.reboot(activeBoardId);
             firmware.reboot();
             revokeSessions();
             rebootTimer = undefined;
@@ -820,6 +826,9 @@ function createMock({
     },
     setHardwareInputs(value) {
       hardware.setInputs(value);
+    },
+    setMicroSd(value) {
+      hardware.setMicroSd(value);
     },
     setSocketsFaults(value) {
       sockets.setFaults(value);

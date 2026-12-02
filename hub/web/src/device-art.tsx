@@ -6,7 +6,7 @@ import {
   isDeviceIllustrationId,
   type DeviceIllustrationId,
 } from '../../shared/device-art.js';
-import { BoardArt } from './icons';
+import { kinconyB8BoardId, PlcBoardIllustration } from './board-illustration';
 import './device-art.css';
 
 /** Задаёт общую плоскость основания и тень для архитектурных иллюстраций. */
@@ -761,9 +761,11 @@ const scenes: Record<Scene, () => ComponentChildren> = {
  */
 export function DeviceArt({
   id,
+  boardId,
   className = '',
 }: {
   id?: DeviceIllustrationId | string;
+  boardId?: string;
   className?: string;
 }) {
   const selected = isDeviceIllustrationId(id) ? id : DEFAULT_DEVICE_ILLUSTRATION;
@@ -771,7 +773,7 @@ export function DeviceArt({
   return (
     <span class={`device-art ${className}`} data-device-art={selected} aria-hidden="true">
       {selected === 'board' ? (
-        <BoardArt />
+        <PlcBoardIllustration boardId={boardId === kinconyB8BoardId ? boardId : undefined} />
       ) : (
         <svg
           class="device-art-scene"

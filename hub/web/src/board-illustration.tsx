@@ -1,5 +1,11 @@
-/** @file Виды плат PLC для карточек обнаружения. */
+/** @file Виды плат PLC для карточек устройств. */
 import { BoardArt } from './icons';
+
+export const kinconyB8BoardId = 'kincony-b8';
+
+export function plcBoardLabel(boardId?: string | null) {
+  return boardId === kinconyB8BoardId ? 'KINCONY-B8' : boardId;
+}
 
 function TerminalBlock({
   x,
@@ -182,10 +188,64 @@ function LegacyBoard() {
   );
 }
 
+function KinconyBoard() {
+  return (
+    <>
+      <path
+        d="M35 155h22v9a5 5 0 0 1-5 5H40a5 5 0 0 1-5-5Zm188 0h22v9a5 5 0 0 1-5 5h-12a5 5 0 0 1-5-5Z"
+        fill="#817049"
+        stroke="#c3a86f"
+      />
+      <path d="M41 163h10m178 0h10" stroke="#192430" stroke-width="3" />
+      <rect x="22" y="19" width="236" height="141" rx="5" fill="#152737" stroke="#628097" />
+      <path d="M29 43V26h222v17M29 130v22h222v-22" stroke="#405f70" />
+      <TerminalBlock x={68} y={25} width={65} pins={9} />
+      <TerminalBlock x={136} y={25} width={51} pins={7} />
+      <TerminalBlock x={190} y={25} width={60} pins={8} />
+      <TerminalBlock x={72} y={129} width={62} pins={8} />
+      <TerminalBlock x={77} y={142} width={62} pins={8} />
+      <TerminalBlock x={151} y={142} width={40} pins={5} />
+      <rect x="18" y="44" width="244" height="86" rx="3" fill="#222f41" stroke="#7491a8" />
+      <path d="M23 49h234m-234 76h234" stroke="#3c556d" />
+      <rect x="58" y="72" width="44" height="24" rx="2" fill="#0f1b2c" stroke="#506e88" />
+      <path d="M62 76h36" stroke="#314c66" />
+      {Array.from({ length: 8 }, (_, channel) => {
+        const x = 115 + channel * 12.9;
+        return (
+          <g key={channel} class="plc-board-relay">
+            <circle cx={x} cy="73" r="4.8" fill="#395169" stroke="#94adbf" />
+            <path d={`M${x - 1} 74l2.4-3.1`} stroke="#d1dfeb" stroke-width="2" />
+            <circle cx={x} cy="91" r="3.15" fill="#824a5b" stroke="#b67784" />
+          </g>
+        );
+      })}
+      <text x="231" y="85" fill="#c4d6e6" stroke="none" font-size="12" font-weight="700">
+        B8
+      </text>
+      <circle cx="46" cy="32" r="6" fill="#5e5646" stroke="#c6ad7d" />
+      <circle cx="46" cy="143" r="6" fill="#5e5646" stroke="#c6ad7d" />
+      <path d="M44.5 32h3m-3 111h3" stroke="#e0c999" stroke-width="2" />
+      <circle cx="31" cy="109" r="2.8" fill="#d2b474" stroke="none" />
+      <circle cx="42" cy="109" r="2.8" fill="#8bd3a9" stroke="none" />
+      <rect x="199" y="137" width="7" height="17" rx="3.5" fill="#101b29" stroke="#88a4bb" />
+      <rect x="216" y="131" width="34" height="25" rx="2" fill="#617a90" stroke="#a0b7ca" />
+      <path d="M221 135h24v15h-6v3h-12v-3h-6Z" fill="#142234" stroke="#9ab0c3" />
+      <path d="M227 137v5m4-5v5m4-5v5m4-5v5" stroke="#d7be82" />
+    </>
+  );
+}
+
 /** The model name beside this illustration supplies the accessible identity. */
 export function PlcBoardIllustration({ boardId }: { boardId?: string | null }) {
-  const current = boardId === 'fcplcn-161608-1v0';
-  if (!current && boardId !== 'fcplc-080806-3v1') return <BoardArt />;
+  const Art =
+    boardId === 'fcplcn-161608-1v0'
+      ? CurrentBoard
+      : boardId === 'fcplc-080806-3v1'
+        ? LegacyBoard
+        : boardId === kinconyB8BoardId
+          ? KinconyBoard
+          : undefined;
+  if (!Art) return <BoardArt />;
   return (
     <svg
       class="plc-board-art"
@@ -199,7 +259,7 @@ export function PlcBoardIllustration({ boardId }: { boardId?: string | null }) {
       focusable="false"
     >
       <ellipse cx="140" cy="166" rx="120" ry="8" fill="#090f1860" stroke="none" />
-      {current ? <CurrentBoard /> : <LegacyBoard />}
+      <Art />
     </svg>
   );
 }

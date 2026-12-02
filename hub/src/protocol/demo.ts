@@ -12,7 +12,12 @@ import type {
 } from '../../shared/types.js';
 import { EngineError, HubRegistry, type CommandPacket } from './registry.js';
 import { DemoPLC, demoBoard, demoRoms, demoKeys } from './demo-plc.js';
-import { demoEntryPreset, demoPresets, type DemoPreset } from './demo-presets.js';
+import {
+  demoEntryPreset,
+  demoKinconyPreset,
+  demoPresets,
+  type DemoPreset,
+} from './demo-presets.js';
 import { remoteTankReference } from '../../shared/irrigation.js';
 import { remoteMeteoReference, REMOTE_TEMPERATURE_TOPIC } from '../../shared/remote-temperature.js';
 
@@ -52,8 +57,12 @@ export function createDemo(
     ? join(options.dataDir, 'demo-plcs')
     : mkdtempSync(join(tmpdir(), 'fcplcn-hub-demo-'));
   const entry = demoEntryPreset(product);
-  const entryMarker = join(directory, 'entry-enrolled');
-  const presets = [...demoPresets(product, demoRoms, demoKeys), entry];
+  const kincony = demoKinconyPreset(product);
+  const presets = [...demoPresets(product, demoRoms, demoKeys), entry, kincony];
+  const enrollmentMarkers = new Map([
+    [entry.id, join(directory, 'entry-enrolled')],
+    [kincony.id, join(directory, 'kincony-enrolled')],
+  ]);
   const unlinkMarker = (id: string) => join(directory, `${id}-unlinked`);
   const devices: DemoPLC[] = [];
   const retiring = new Map<string, Promise<void>>();
@@ -199,7 +208,8 @@ export function createDemo(
     );
     try {
       if (markEnrollment) {
-        if (preset === entry) writeFileSync(entryMarker, '', { mode: 0o600, flush: true });
+        const marker = enrollmentMarkers.get(preset.id);
+        if (marker) writeFileSync(marker, '', { mode: 0o600, flush: true });
         else rmSync(unlinkMarker(preset.id), { force: true });
       }
     } catch (error) {
@@ -215,8 +225,8 @@ export function createDemo(
 
   try {
     for (const preset of presets) {
-      const enrolled =
-        preset === entry ? existsSync(entryMarker) : !existsSync(unlinkMarker(preset.id));
+      const marker = enrollmentMarkers.get(preset.id);
+      const enrolled = marker ? existsSync(marker) : !existsSync(unlinkMarker(preset.id));
       if (enrolled) addDevice(preset);
       else registry.forgetDevice(preset.id);
     }
@@ -243,10 +253,10 @@ export function createDemo(
   }, 500).unref();
   return {
     discover() {
-      return presets.flatMap(({ id, name }, index) =>
+      return presets.flatMap(({ id, name, boardId }, index) =>
         devices.some((device) => device.preset.id === id) || retiring.has(id)
           ? []
-          : [{ deviceId: id, name, ip: `192.0.2.${37 + index}`, ...demoBoard }],
+          : [{ deviceId: id, name, ip: `192.0.2.${37 + index}`, ...demoBoard(boardId) }],
       );
     },
     enroll(deviceId = entry.id) {
@@ -261,7 +271,8 @@ export function createDemo(
       const index = devices.findIndex((device) => device.preset.id === deviceId);
       if (index === -1) return retiring.get(deviceId);
       const device = devices[index];
-      if (device.preset === entry) rmSync(entryMarker, { force: true });
+      const marker = enrollmentMarkers.get(deviceId);
+      if (marker) rmSync(marker, { force: true });
       else writeFileSync(unlinkMarker(deviceId), '', { mode: 0o600, flush: true });
       devices.splice(index, 1);
       waterRounds.delete(device);

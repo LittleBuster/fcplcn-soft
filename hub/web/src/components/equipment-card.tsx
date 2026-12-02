@@ -6,6 +6,7 @@ import type {
   DeviceView,
   WritableControllerKind,
 } from '../../../shared/types.js';
+import { securitySensorPresentation } from '../../../shared/controller-items.js';
 import { IrrigationCard } from './irrigation-card';
 import { LeakCard } from './leak-card';
 import { TankCard } from './tank-card';
@@ -27,7 +28,7 @@ export function SecurityZoneCard({
 }) {
   const id = text(item.id);
   const name = text(item.name, id);
-  const motion = item.sensorType === 'motion';
+  const { icon, label } = securitySensorPresentation(item.sensorType);
   const fresh = connected && device.online && device.status === 'online' && module.fresh;
   const known = fresh && item.available === true && typeof item.active === 'boolean';
   const active = known && item.active === true;
@@ -51,13 +52,13 @@ export function SecurityZoneCard({
       data-controller-kind="security"
     >
       <div class="equipment-visual" role="group" aria-label={`${name}: ${caption}`}>
-        <Icon name={motion ? 'motion' : 'door'} className="equipment-icon" />
+        <Icon name={icon} className="equipment-icon" />
         <span class="equipment-state">{caption}</span>
       </div>
       <div class="equipment-copy">
         <h3>{name}</h3>
         <span class="port-label">{text(item.inputId)}</span>
-        <p>{motion ? 'Датчик движения' : 'Геркон двери / окна'}</p>
+        <p>{label}</p>
         {fresh && text(item.error) ? <p class="inline-error">{text(item.error)}</p> : null}
       </div>
     </article>
@@ -124,6 +125,7 @@ export function ItemCard({
   const humidity = number(item.humidityPct);
   const withHumidity = sensor && (item.sensorType === 'dht22' || humidity !== null);
   const modbus = sensor && item.sensorType === 'modbus_rtu';
+  const thermistor = sensor && item.sensorType === 'ntc10k';
   const thermostat = kind === 'thermostats';
   const known = fresh && item.available === true;
   const active = known && (sensor || item.actual === true);
@@ -136,9 +138,11 @@ export function ItemCard({
           ? item.mode === 'cooling'
             ? 'cooling'
             : 'heating'
-          : withHumidity
-            ? 'weather'
-            : 'thermometer';
+          : thermistor
+            ? 'thermistor'
+            : withHumidity
+              ? 'weather'
+              : 'thermometer';
   const state = !known ? 'unknown' : active ? 'on' : 'off';
   const value = thermostat ? item.enabled === true : item.actual === true;
 
@@ -241,7 +245,9 @@ export function ItemCard({
               ? 'DHT22'
               : modbus
                 ? 'Modbus RTU'
-                : 'DS18B20 · OneWire'
+                : thermistor
+                  ? 'NTC-10K'
+                  : 'DS18B20 · OneWire'
             : thermostat
               ? item.mode === 'cooling'
                 ? 'Автономное охлаждение'

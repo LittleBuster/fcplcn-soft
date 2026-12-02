@@ -20,6 +20,9 @@ inline constexpr const char* kLegacyBoardProfileId = "wifi-relay-16-r2-stack";
 /// Previous-generation test board with EEPROM state storage.
 inline constexpr const char* kFcplc080806BoardProfileId = "fcplc-080806-3v1";
 
+/// KinCony B8 (PCF8575 inputs in the low byte, relays in the high byte).
+inline constexpr const char* kKinconyB8BoardProfileId = "kincony-b8";
+
 #ifndef FCPLCN_BOOT_BOARD_ID
 /// Default boot profile for standalone builds that omit the CMake definition.
 #define FCPLCN_BOOT_BOARD_ID "fcplcn-161608-1v0"
@@ -27,7 +30,8 @@ inline constexpr const char* kFcplc080806BoardProfileId = "fcplc-080806-3v1";
 /// First-boot default only; a valid persisted profile always takes precedence.
 inline constexpr const char* kDefaultBoardProfileId = FCPLCN_BOOT_BOARD_ID;
 static_assert(std::string_view(kDefaultBoardProfileId) == kCurrentBoardProfileId
-                  || std::string_view(kDefaultBoardProfileId) == kFcplc080806BoardProfileId,
+                  || std::string_view(kDefaultBoardProfileId) == kFcplc080806BoardProfileId
+                  || std::string_view(kDefaultBoardProfileId) == kKinconyB8BoardProfileId,
               "FCPLCN_BOOT_BOARD_ID must select a registered physical board");
 
 /** @brief Hardware SPI controller selection, independent of the PCB signal pins. */
@@ -43,6 +47,8 @@ struct BoardSdSpi {
     int clockGpio;  ///< SPI clock GPIO.
     int mosiGpio;  ///< SPI controller-to-card GPIO.
     int misoGpio;  ///< SPI card-to-controller GPIO.
+    int detectGpio = -1;  ///< Card detect wiring, when fitted.
+    bool detectActiveLow = true;  ///< Present on LOW, with an internal idle pull-up.
 };
 
 /** @brief W5500 wiring and SPI/reset timing policy. */
@@ -89,21 +95,24 @@ struct BoardI2cBus {
     bool driverImplemented;  ///< Whether the corresponding firmware driver exists.
 };
 
-/** @brief MCP23017 address and mutually exclusive relay/input bit masks. */
-struct BoardMcp23017 {
+enum class BoardIoExpanderKind { Mcp23017, Pcf8575 };
+
+/** @brief I/O expander address and mutually exclusive relay/input bit masks. */
+struct BoardIoExpander {
     const char* reference;  ///< Static schematic component reference.
     const char* i2cBusId;  ///< Identifier of the owning profile I2C bus.
     std::uint8_t address;  ///< Seven-bit I2C slave address.
-    std::uint16_t relayMask;  ///< MCP pins assigned as relay outputs.
+    std::uint16_t relayMask;  ///< Pins assigned as relay outputs.
     std::uint16_t inputMask;  ///< Pins receiving external input levels.
-    std::uint16_t inputPullupMask = 0;  ///< Internal pull-ups required by open-collector inputs.
+    std::uint16_t inputPullupMask = 0;  ///< MCP pull-ups required by open-collector inputs.
+    BoardIoExpanderKind kind = BoardIoExpanderKind::Mcp23017;
 };
 
 // MCP bit numbering: GPA0..7 = 0..7, GPB0..7 = 8..15.
-/** @brief Stable channel name mapped to one MCP pin and logical polarity. */
+/** @brief Stable channel name mapped to one expander pin and logical polarity. */
 struct BoardExpanderChannel {
     std::uint8_t expanderIndex;  ///< Index into BoardProfile::expanders.
-    std::uint8_t pin;  ///< MCP bit index: GPA0..7=0..7, GPB0..7=8..15.
+    std::uint8_t pin;  ///< Bit index: MCP GPA0..7/GPB0..7 or PCF P0..15.
     bool activeHigh;  ///< True when HIGH means logically active.
     const char* name;  ///< Static user-facing/profile channel name.
 };
@@ -115,7 +124,7 @@ struct BoardLed {
     bool activeLow;  ///< True when the asserted electrical level is LOW.
 };
 
-/** @brief Named isolated sensor channel and electrical open-drain requirement. */
+/** @brief Named sensor channel and electrical open-drain requirement. */
 struct BoardSensorPort {
     const char* name;  ///< Static user-facing/profile channel name.
     int gpio;  ///< ESP32 GPIO number.
@@ -129,7 +138,7 @@ struct BoardRs485 {
     int uart;  ///< UART controller number.
     int txGpio;  ///< UART transmit GPIO.
     int rxGpio;  ///< UART receive GPIO.
-    int directionGpio;  ///< Shared transceiver transmit-enable GPIO.
+    int directionGpio;  ///< Transmit-enable GPIO, or -1 for hardware automatic direction.
     bool isolated;  ///< Whether this port/bus is electrically isolated.
     bool driverImplemented;  ///< Whether the corresponding firmware driver exists.
 };
@@ -154,10 +163,11 @@ struct BoardRtc {
 /** @brief Profile-selected nonvolatile memory technology. */
 enum class BoardMemoryKind {
     Fram,  ///< Byte-writable F-RAM without a programming delay.
-    Eeprom24lc512  ///< 24LC512 EEPROM with page writes and a bounded programming cycle.
+    Eeprom24lc512,  ///< 24LC512 EEPROM with page writes and a bounded programming cycle.
+    Eeprom24c02  ///< 24C02 EEPROM with a one-byte address and 8-byte write pages.
 };
 
-/** @brief Optional byte-addressed I2C state memory fitted to the controller board. */
+/** @brief Optional profile-selected nonvolatile state memory. */
 struct BoardStateMemory {
     BoardMemoryKind kind;  ///< Backend selected by the immutable board profile.
     const char* model;  ///< Static nonvolatile memory component model.
@@ -166,6 +176,31 @@ struct BoardStateMemory {
     std::size_t capacityBytes;  ///< Accessible byte count; transfers may not wrap.
     std::size_t pageSizeBytes;  ///< EEPROM write-page size; zero for F-RAM.
     std::uint32_t writeCycleTimeoutMs;  ///< EEPROM readiness deadline; zero for F-RAM.
+};
+
+/** @brief External signal range of one on-board ADC channel. */
+struct BoardAnalogInput {
+    const char* id;  ///< Stable terminal resource identifier, e.g. sensA-0/1.
+    bool current;  ///< True for mA terminal ranges, false for V.
+    int min;  ///< Lower limit at the screw terminal.
+    int max;  ///< Upper limit at the screw terminal.
+    float terminalUnitsPerAdcVolt = 0.0F;  ///< Conversion gain, or zero when unspecified.
+};
+
+/** @brief On-board devices on the profile's shared auxiliary I2C bus. */
+struct BoardOnboardI2c {
+    std::uint8_t eeprom24c02Address;
+    std::uint8_t ads1115Address;
+    BoardAnalogInput analogInputs[4];  ///< Single-ended ADC channel order, AIN0 to AIN3.
+};
+
+/** @brief Wiring and geometry of an optional SSD1306 panel. */
+struct BoardSsd1306 {
+    const char* i2cBusId;  ///< Identifier of the owning profile I2C bus.
+    std::uint8_t address;  ///< Seven-bit I2C slave address.
+    std::size_t width;  ///< Visible columns.
+    std::size_t height;  ///< Visible rows.
+    bool externalVcc = false;  ///< Panel supply without the internal charge pump.
 };
 
 /** @brief Complete immutable wiring/capability descriptor; all arrays have static lifetime. */
@@ -181,11 +216,11 @@ struct BoardProfile {
     std::size_t safeBootGpioCount;  ///< Number of safe-start GPIO entries.
     const BoardI2cBus* i2cBuses;  ///< Borrowed named I2C bus table.
     std::size_t i2cBusCount;  ///< Number of I2C bus entries.
-    const BoardMcp23017* expanders;  ///< Borrowed MCP23017 table.
-    std::size_t expanderCount;  ///< Number of MCP23017 entries.
+    const BoardIoExpander* expanders;  ///< Borrowed I/O expander table.
+    std::size_t expanderCount;  ///< Number of I/O expander entries.
     int expanderResetGpio;  ///< Shared MCP reset GPIO, or -1 when reset is tied HIGH.
     std::uint32_t expanderResetMinUs;  ///< Minimum MCP reset assertion time in microseconds.
-    bool expanderDriverImplemented;  ///< Whether MCP relay/input drivers are implemented.
+    bool expanderDriverImplemented;  ///< Whether expander relay/input drivers are implemented.
     const BoardExpanderChannel* relays;  ///< Borrowed stable relay channel table.
     std::size_t relayCount;  ///< Number of relay channels.
     const BoardExpanderChannel* inputs;  ///< Borrowed stable input channel table.
@@ -202,6 +237,9 @@ struct BoardProfile {
     std::optional<BoardRtc> rtc;  ///< Optional external RTC descriptor.
     std::optional<BoardStateMemory> stateMemory;  ///< Optional profile-selected state memory.
     std::optional<BoardSdSpi> sdSpi;  ///< Optional fitted microSD socket.
+    std::optional<BoardSsd1306> ssd1306;  ///< Optional fitted display.
+    const char* peripheralI2cBusId = "isolated-sensors";  ///< Bus used by auxiliary I2C drivers.
+    std::optional<BoardOnboardI2c> onboardI2c;  ///< Fitted auxiliary I2C devices.
 };
 
 /** @brief Resolve a registered canonical board ID or explicitly listed legacy alias.
@@ -241,6 +279,17 @@ cJSON* board_profile_json(const BoardProfile& profile);
  * @return Caller-owned JSON for cJSON_Delete(), or nullptr. Thread-safe.
  */
 cJSON* board_profile_status_json();
+
+/** @brief Build an owned JSON object describing the board's auxiliary peripherals. */
+cJSON* board_profile_peripherals_json(const BoardProfile& profile);
+
+/**
+ * @brief Convert a valid ADC sample into volts or milliamps at the board terminal.
+ * @param input Board terminal descriptor.
+ * @param adcVolts Voltage measured on the ADC pin.
+ * @return Terminal value, or no value if conversion is unavailable or invalid.
+ */
+std::optional<float> board_analog_terminal_value(const BoardAnalogInput& input, float adcVolts);
 
 /** @brief List registered board metadata, including known legacy IDs.
  * @return Caller-owned JSON array for cJSON_Delete(), or nullptr. Thread-safe.

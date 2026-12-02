@@ -11,7 +11,7 @@
 namespace fcplcn {
 
 /**
- * @brief PCF8575 16-bit I/O expander on the isolated I2C sensor bus.
+ * @brief PCF8575 16-bit I/O expander on the profile-selected auxiliary I2C bus.
  * @details Bits 0..7 represent P00..P07, and bits 8..15 represent P10..P17.
  * A latch bit of 1 releases the pin to its weak source, allowing external input.
  * A latch bit of 0 drives the pin low. Pin levels and latch commands are separate.

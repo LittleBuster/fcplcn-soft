@@ -44,6 +44,7 @@ inline constexpr int UART_STOP_BITS_1 = 1;
 inline constexpr int UART_STOP_BITS_2 = 3;
 inline constexpr int UART_HW_FLOWCTRL_DISABLE = 0;
 inline constexpr int UART_SCLK_DEFAULT = 0;
+inline constexpr int UART_MODE_UART = 0;
 inline constexpr int UART_MODE_RS485_HALF_DUPLEX = 1;
 inline constexpr int UART_PIN_NO_CHANGE = -1;
 inline constexpr std::uint32_t UART_INTR_FRAM_ERR = 1U << 3;

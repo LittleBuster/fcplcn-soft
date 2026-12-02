@@ -236,6 +236,12 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     await page.locator('#security-entry-delay').dispatchEvent('change');
     const reed = await add('Входная дверь', 'in-0/16', 'reed', true);
     const motion = await add('Движение', 'in-0/15', 'motion');
+    const windowZone = await add('Окно', 'in-0/14', 'window');
+    const hatch = await add('Люк', 'in-0/13', 'hatch');
+    const reedVariants = [
+      [windowZone, 'window'],
+      [hatch, 'hatch'],
+    ];
     assert.equal(
       await row(reed).evaluate((node) =>
         node.firstElementChild.hasAttribute('data-security-visual'),
@@ -244,6 +250,16 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     );
     assert.equal(await row(reed).locator('use').first().getAttribute('href'), '#visual-door');
     assert.equal(await row(motion).locator('use').first().getAttribute('href'), '#visual-motion');
+    for (const [id, type] of reedVariants) {
+      assert.equal(
+        await row(id).locator('[data-security-visual] use').getAttribute('href'),
+        `#visual-${type}`,
+      );
+      assert.equal(
+        await row(id).locator('.socket-number use').getAttribute('href'),
+        `#icon-${type}`,
+      );
+    }
     await post('/__simulator/ibutton', { address: demoKeys[0], present: true });
     await page.locator('#security-key-scan').click();
     await page
@@ -277,6 +293,18 @@ async function checkSecurity({ browser, createMock, artifacts }) {
       true,
       'Open motion contact is HIGH and normal',
     );
+    for (const [id, type] of reedVariants) {
+      const state = () => alarm().items.find((item) => item.id === id);
+      assert.equal(state().sensorType, type);
+      assert.equal(state().inputLevel, false);
+      await post('/__simulator/security-zone', { id, active: true });
+      await settled(() => state().active);
+      assert.equal(state().inputLevel, true);
+      assert.equal(state().latched, false);
+      await row(id).locator('[data-security-visual][data-state="error"]').waitFor();
+      await post('/__simulator/security-zone', { id, active: false });
+      await row(id).locator('[data-security-visual][data-state="on"]').waitFor();
+    }
     await arm(true);
     assert.equal(alarm().phase, 'armed');
     assert.equal(
@@ -301,12 +329,18 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     await post('/__simulator/security-zone', { id: motion, active: true });
     await settled(() => alarm().items.find((item) => item.id === motion).latched);
     await post('/__simulator/security-zone', { id: motion, active: false });
+    for (const [id] of reedVariants) {
+      await post('/__simulator/security-zone', { id, active: true });
+      await settled(() => alarm().items.find((item) => item.id === id).latched);
+      await post('/__simulator/security-zone', { id, active: false });
+      await row(id).getByText('Сработал ранее', { exact: true }).waitFor();
+    }
     await settled(() => alarm().items.every((item) => item.available && !item.active));
     mock.controllers.reboot();
     assert.equal(alarm().armed, true);
     assert.equal(alarm().triggered, true);
     assert.equal(alarm().sirenActual, true, 'Latched alarm is restored at reboot');
-    assert.deepEqual(latchedIds(alarm()), [reed, motion]);
+    assert.deepEqual(latchedIds(alarm()), [reed, motion, windowZone, hatch]);
     const diskRestart = createMock({ statePath });
     try {
       const rebooted = diskRestart.security.snapshot();
@@ -317,7 +351,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
         true,
         'A new simulator process restores the durable alarm',
       );
-      assert.deepEqual(latchedIds(rebooted), [reed, motion]);
+      assert.deepEqual(latchedIds(rebooted), [reed, motion, windowZone, hatch]);
     } finally {
       diskRestart.controllers.close();
     }
@@ -467,10 +501,27 @@ async function checkSecurity({ browser, createMock, artifacts }) {
       'A disabled module cannot restore armed/alarm flags',
     );
     assert.equal(exported.controllers.security.keys[0].address, demoKeys[0]);
-    assert.equal(exported.controllers.security.items.length, 2);
+    const sensorTypes = ['reed', 'motion', 'window', 'hatch'];
+    assert.deepEqual(
+      exported.controllers.security.items.map(({ sensorType }) => sensorType),
+      sensorTypes,
+    );
+    assert.equal(mock.controllers.validateRestore(exported.controllers), '');
     const disk = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     assert.equal(disk.version, 10);
     assert.equal(disk.controllers.security.keys.length, 1);
+    assert.deepEqual(
+      disk.controllers.security.items.map(({ sensorType }) => sensorType),
+      sensorTypes,
+    );
+    await page.locator('#tab-system').click();
+    await page.locator('#config-backup-file').setInputFiles({
+      name: 'security-zones.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(exported)),
+    });
+    await page.locator('#config-backup-preview').waitFor();
+    assert.match(await page.locator('#config-backup-security').textContent(), /4 датчиков/);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -480,7 +531,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
   console.log(
-    'FCPLCn security checks passed: independent module enable/arming, key discovery/allowlist/one-touch, NC/NO zone polarity, entry/exit timing, latched alarm/reboot, resource exclusivity, JSON v8 and responsive layout.',
+    'FCPLCn security checks passed: independent module enable/arming, key discovery/allowlist/one-touch, distinct door/window/hatch/motion visuals, NC/NO zone polarity, entry/exit timing, latched alarm/reboot, resource exclusivity, backup and responsive layout.',
   );
 }
 module.exports = { checkSecurity };

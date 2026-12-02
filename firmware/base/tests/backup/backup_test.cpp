@@ -94,7 +94,7 @@ void step()
     socket_controller_test_step();
 }
 
-void boot(bool fresh = false, unsigned suffix = 0x112233)
+void boot(bool fresh = false, unsigned suffix = 0x112233, const char* board = nullptr)
 {
     socket_controller_test_reset();
     auth_test_reset();
@@ -110,6 +110,13 @@ void boot(bool fresh = false, unsigned suffix = 0x112233)
     backup_test::set_mac_suffix(suffix);
     REQUIRE(settings_store_init() == ESP_OK);
     REQUIRE(config_init() == ESP_OK);
+    if (board) {
+        auto patch = parse(std::string("{\"hardware\":{\"boardId\":\"") + board + "\"}}");
+        cJSON_AddNumberToObject(patch.get(), "baseRevision", config_get().revision);
+        std::string error;
+        bool network_changed = false;
+        REQUIRE(config_update(patch.get(), error, network_changed) == ESP_OK);
+    }
     REQUIRE(board_profile_activate(config_get().hardware.boardId));
     REQUIRE(auth_init() == ESP_OK);
     REQUIRE(socket_controller_init() == ESP_OK);
@@ -1080,6 +1087,39 @@ void configure_thermostats(const std::string& rows, bool enabled = true, bool ar
             set_thermostat_enabled(text(row, "id"), true);
 }
 
+void ntc_meteo_clone()
+{
+    boot(true, 0x112233, kKinconyB8BoardProfileId);
+    const Json current(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
+    auto request = parse(R"({
+        "enabled":true,
+        "items":[{"id":"room","name":"Room","portId":"sensA-0/2","sensorType":"ntc10k",
+                  "address":"","ntc":{"beta":3435,"referenceMv":1250}}]
+    })");
+    cJSON_AddNumberToObject(request.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Meteo, request.get(), error) == ControllerResult::Ok);
+    const auto saved = document();
+    REQUIRE(cJSON_GetNumberValue(field(saved.get(), "version")) == 14);
+    const auto* controllers = field(saved.get(), "controllers");
+    const auto* meteo = field(controllers, "meteo");
+    const auto* row = cJSON_GetArrayItem(field(meteo, "items"), 0);
+    REQUIRE(text(row, "sensorType") == "ntc10k");
+    REQUIRE(cJSON_GetNumberValue(field(field(row, "ntc"), "beta")) == 3435);
+    REQUIRE(cJSON_GetNumberValue(field(field(row, "ntc"), "referenceMv")) == 1250);
+    REQUIRE(!field(row, "temperatureC"));
+
+    boot(true, 0x445566, kKinconyB8BoardProfileId);
+    Json unsupported(cJSON_Duplicate(saved.get(), true), cJSON_Delete);
+    cJSON_ReplaceItemInObject(unsupported.get(), "version", cJSON_CreateNumber(10));
+    REQUIRE(restore(unsupported.get()) == BackupResult::InvalidInput);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto restored = document();
+    REQUIRE(cJSON_GetNumberValue(field(restored.get(), "version")) == 14);
+    REQUIRE(print(field(field(restored.get(), "controllers"), "meteo")) == print(meteo));
+}
+
 void modbus_meteo_clone()
 {
     source();
@@ -1972,7 +2012,7 @@ void legacy_v8_storage()
     std::copy_n(new_record.begin() + 10, new_key.size(), new_key.begin());
     REQUIRE(new_key != key);
     StateJournalPayload migrated;
-    REQUIRE(state_journal_load(new_key, migrated) == ESP_OK && migrated[0] == 4);
+    REQUIRE(state_journal_load(new_key, migrated) == ESP_OK && migrated[0] == 0x84);
 }
 
 void legacy_v8_missing_fram()
@@ -2344,8 +2384,8 @@ void legacy_v9_storage()
     StateJournalKey key{};
     std::copy_n(old.begin() + 10, key.size(), key.begin());
     StateJournalPayload payload;
-    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 4 && payload.back() == 0);
-    payload[0] = 2;
+    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 0x84 && payload.back() == 0);
+    payload[0] = 0x82;
     payload.pop_back();  // irrigation count
     REQUIRE(payload.back() == 0);
     payload.pop_back();  // tank count
@@ -2369,7 +2409,7 @@ void legacy_v9_storage()
     StateJournalKey migrated_key{};
     std::copy_n(current.begin() + 10, migrated_key.size(), migrated_key.begin());
     REQUIRE(migrated_key != key);
-    REQUIRE(state_journal_load(migrated_key, payload) == ESP_OK && payload[0] == 4);
+    REQUIRE(state_journal_load(migrated_key, payload) == ESP_OK && payload[0] == 0x84);
 }
 
 void legacy_v8_backup()
@@ -2451,9 +2491,9 @@ void legacy_v10_tank_storage()
     StateJournalKey key{};
     std::copy_n(record.begin() + 10, key.size(), key.begin());
     StateJournalPayload payload;
-    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 4 && payload.back() == 0);
+    REQUIRE(state_journal_load(key, payload) == ESP_OK && payload[0] == 0x84 && payload.back() == 0);
     payload.pop_back();
-    payload[0] = 3;
+    payload[0] = 0x83;
     REQUIRE(state_journal_save(key, payload) == ESP_OK);
     REQUIRE(settings_store_set(SettingsSection::Controllers, record) == ESP_OK);
     const auto before = snapshot();
@@ -2545,6 +2585,7 @@ int main(int argc, char** argv)
         {"legacy_conflict", legacy_conflict},
         {"meteo_clone", meteo_clone},
         {"modbus_meteo_clone", modbus_meteo_clone},
+        {"ntc_meteo_clone", ntc_meteo_clone},
         {"standalone_buttons_clone", standalone_buttons_clone},
         {"meteo_rejection", meteo_rejection},
         {"legacy_v2_storage", legacy_v2_storage},

@@ -149,6 +149,7 @@ async function writeModule(
     items: items.map((item) => {
       const fields = ['id', 'name', ...settingsFields[kind]];
       if (kind === 'meteo' && item.sensorType === 'modbus_rtu') fields.push('modbus');
+      if (kind === 'meteo' && item.sensorType === 'ntc10k') fields.push('ntc');
       const settings = settingsRow(item, fields);
       if (kind === 'leaks') {
         if (!Array.isArray(item.sensors) || !item.sensors.every(record))

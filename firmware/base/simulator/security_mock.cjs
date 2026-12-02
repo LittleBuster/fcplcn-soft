@@ -3,6 +3,12 @@
 const { performance } = require('node:perf_hooks');
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
+const sensorTypes = ['reed', 'window', 'hatch', 'motion'];
+function securityInputLevel(sensorType, active, activeHigh) {
+  const closed = sensorType === 'motion' ? active : !active;
+  return closed === activeHigh;
+}
+
 const emptySecurity = () => ({
   revision: 1,
   enabled: false,
@@ -96,7 +102,7 @@ function validateSecurity(module, ports, states = false) {
         !id(item.id) ||
         !text(item.name) ||
         !ports.inputs.includes(item.inputId) ||
-        !['reed', 'motion'].includes(item.sensorType) ||
+        !sensorTypes.includes(item.sensorType) ||
         typeof item.entryDelay !== 'boolean' ||
         Object.keys(item).some(
           (name) => !['id', 'name', 'inputId', 'sensorType', 'entryDelay'].includes(name),
@@ -180,13 +186,11 @@ function createSecurityMock({
         ...item,
         available: available && filter.level !== null,
         inputLevel: available ? input.value : null,
-        closed: available ? !input.value : null,
+        closed: available ? input.value === input.activeHigh : null,
         latched: config.enabled && config.armed && !inhibited && latchedZones.has(item.id),
         active:
           available && filter.level !== null
-            ? item.sensorType === 'reed'
-              ? filter.level
-              : !filter.level
+            ? filter.level === securityInputLevel(item.sensorType, true, input.activeHigh)
             : null,
         error: !available
           ? input?.error || 'Нет данных входа'
@@ -485,7 +489,11 @@ function createSecurityMock({
     zone(data) {
       const item = configuration().items.find((row) => row.id === data?.id);
       if (!item || typeof data.active !== 'boolean') return fail('Датчик не найден');
-      hardware.setInputLevel(item.inputId, item.sensorType === 'reed' ? data.active : !data.active);
+      const input = hardware.snapshot().inputs.find((row) => row.id === item.inputId);
+      hardware.setInputLevel(
+        item.inputId,
+        securityInputLevel(item.sensorType, data.active, input.activeHigh),
+      );
       step();
       return { status: 200, data: { ok: true } };
     },
@@ -498,4 +506,11 @@ function createSecurityMock({
     return { present: Boolean(contact), address: contact, demoKeys, zones: zoneRows() };
   }
 }
-module.exports = { createSecurityMock, emptySecurity, validIbutton, validateSecurity, demoKeys };
+module.exports = {
+  createSecurityMock,
+  emptySecurity,
+  validIbutton,
+  validateSecurity,
+  securityInputLevel,
+  demoKeys,
+};

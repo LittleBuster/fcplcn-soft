@@ -95,9 +95,11 @@ export function PultControlTile({
           ? item.mode === 'cooling'
             ? 'cooling'
             : 'heating'
-          : hasHumidity
-            ? 'weather'
-            : 'thermometer';
+          : item.sensorType === 'ntc10k'
+            ? 'thermistor'
+            : hasHumidity
+              ? 'weather'
+              : 'thermometer';
   const diagnostic = fresh ? text(item.error) : '';
   let thermostatState: keyof typeof thermostatCaptions | undefined;
   if (thermostat) {

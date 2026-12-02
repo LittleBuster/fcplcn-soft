@@ -8,6 +8,7 @@
 #include "test_platform.h"
 #include "cJSON.h"
 #include "meteo_fake.h"
+#include "analog_inputs_fake.h"
 #include "modbus_meteo_fake.h"
 #include "ibutton_fake.h"
 #include "platform/checksum.h"
@@ -700,6 +701,24 @@ const cJSON* resource(const cJSON* aggregate, const char* id)
     throw std::runtime_error("Resource missing");
 }
 
+void analog_resources()
+{
+    start(kKinconyB8BoardProfileId);
+    Json aggregate(controllers_status_json(), cJSON_Delete);
+    REQUIRE(aggregate);
+    REQUIRE(cJSON_GetArraySize(field(aggregate.get(), "resources")) == 27);
+    for (const auto* id : {"sensA-0/1", "sensA-0/2", "sensA-0/3", "sensA-0/4"}) {
+        const auto* port = resource(aggregate.get(), id);
+        REQUIRE(std::string(cJSON_GetStringValue(field(port, "kind"))) == "analog-input");
+        REQUIRE(cJSON_IsNull(field(port, "ownerController")) && !boolean(port, "conflict"));
+    }
+    REQUIRE(std::string(cJSON_GetStringValue(field(resource(aggregate.get(), "sens-0/1"), "kind")))
+            == "sensor");
+    REQUIRE(
+        update(R"([{"id":"socket-1","name":"Socket","relayId":"rly-0/1","inputId":"sensA-0/1"}])")
+        == SocketResult::InvalidInput);
+}
+
 void resource_exclusivity()
 {
     start();
@@ -1010,6 +1029,53 @@ void meteo_scan()
     REQUIRE(scan("sens-0/1") == SocketResult::Ok);
 }
 
+void meteo_external_b8()
+{
+    start(kKinconyB8BoardProfileId);
+    const auto initial = module(ControllerKind::Meteo);
+    const auto* ports = field(field(initial.get(), "ports"), "sensors");
+    REQUIRE(cJSON_GetArraySize(ports) == 7);
+    std::string rows{"["};
+    for (int i = 0; i < 3; ++i) {
+        const auto id = std::to_string(i + 1);
+        const auto port = "sens-ext-0/" + id;
+        REQUIRE(std::string(cJSON_GetStringValue(cJSON_GetArrayItem(ports, 4 + i))) == port);
+        const auto rom = sensor_rom(i + 1);
+        MeteoScanSnapshot scan;
+        scan.complete = true;
+        scan.devices = {{rom, false, 0, -1, ""}};
+        meteo_fake::scan(port, scan);
+        cJSON* output = nullptr;
+        std::string error;
+        REQUIRE(controller_meteo_scan(port, false, output, error) == SocketResult::Ok);
+        Json result(output, cJSON_Delete);
+        REQUIRE(boolean(result.get(), "complete"));
+        REQUIRE(cJSON_GetArraySize(field(result.get(), "devices")) == 1);
+        if (i > 0)
+            rows += ',';
+        rows += meteo_row("room-" + id, port, "onewire", rom);
+    }
+    REQUIRE(module_update(ControllerKind::Meteo, rows + ']') == SocketResult::Ok);
+    reboot();
+    const auto configured = meteo_fake::configured();
+    REQUIRE(configured.size() == 3);
+    const auto now = esp_timer_get_time() / 1000;
+    for (std::size_t i = 0; i < configured.size(); ++i) {
+        const auto port = "sens-ext-0/" + std::to_string(i + 1);
+        REQUIRE(configured[i].portId == port && configured[i].type == MeteoSensorType::OneWire);
+        MeteoPortReading reading;
+        reading.available = true;
+        reading.lastSuccessMs = now;
+        reading.devices = {{sensor_rom(i + 1), true, 21.25 + i, now, ""}};
+        meteo_fake::reading(port, reading);
+    }
+    const auto status = module(ControllerKind::Meteo);
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(boolean(item(status.get(), i), "available"));
+        REQUIRE(cJSON_GetNumberValue(field(item(status.get(), i), "temperatureC")) == 21.25 + i);
+    }
+}
+
 std::string thermostat_row(const std::string& id = "heat",
                            const std::string& relay = "rly-0/1",
                            const std::string& source = "room",
@@ -1058,6 +1124,57 @@ SocketResult thermostat_update(const std::string& rows = "[" + thermostat_row() 
 bool demand(unsigned i = 0)
 {
     return module_state(ControllerKind::Thermostats, i);
+}
+
+void ntc_meteo()
+{
+    start(kKinconyB8BoardProfileId);
+    auto meteo = module(ControllerKind::Meteo);
+    const auto* analog = field(field(meteo.get(), "ports"), "analogInputs");
+    REQUIRE(cJSON_GetArraySize(analog) == 2);
+    REQUIRE(std::string(cJSON_GetStringValue(cJSON_GetArrayItem(analog, 0))) == "sensA-0/1");
+    REQUIRE(std::string(cJSON_GetStringValue(cJSON_GetArrayItem(analog, 1))) == "sensA-0/2");
+    const auto row = [](const std::string& port, int beta) {
+        return "{\"id\":\"room\",\"name\":\"NTC\",\"portId\":\"" + port
+               + "\",\"sensorType\":\"ntc10k\",\"address\":\"\",\"ntc\":{\"beta\":"
+               + std::to_string(beta) + ",\"referenceMv\":1260}}";
+    };
+    REQUIRE(module_update(ControllerKind::Meteo, "[" + row("sensA-0/3", 3950) + "]")
+            == SocketResult::InvalidInput);
+    REQUIRE(module_update(ControllerKind::Meteo, "[" + row("sensA-0/1", 0) + "]")
+            == SocketResult::InvalidInput);
+    REQUIRE(module_update(ControllerKind::Meteo, "[" + row("sensA-0/1", 3435) + "]")
+            == SocketResult::Ok);
+    REQUIRE(meteo_fake::configured().empty());
+    reboot();
+    meteo = module(ControllerKind::Meteo);
+    const auto* ntc = field(item(meteo.get()), "ntc");
+    REQUIRE(cJSON_GetNumberValue(field(ntc, "beta")) == 3435);
+    REQUIRE(cJSON_GetNumberValue(field(ntc, "referenceMv")) == 1260);
+    REQUIRE(!boolean(item(meteo.get()), "available"));
+
+    analog_fake::reading("sensA-0/1", {1.26F, esp_timer_get_time()});
+    meteo = module(ControllerKind::Meteo);
+    REQUIRE(boolean(item(meteo.get()), "available"));
+    REQUIRE(std::abs(cJSON_GetNumberValue(field(item(meteo.get()), "temperatureC")) - 25.0)
+            < 0.001);
+    REQUIRE(cJSON_IsNull(field(item(meteo.get()), "humidityPct")));
+    step(2'501'000);
+    meteo = module(ControllerKind::Meteo);
+    REQUIRE(!boolean(item(meteo.get()), "available"));
+    REQUIRE(cJSON_IsNull(field(item(meteo.get()), "temperatureC")));
+
+    REQUIRE(
+        thermostat_update("[" + thermostat_row("heat", "rly-0/1", "room", "heating", 30.0) + "]")
+        == SocketResult::Ok);
+    for (int i = 0; i < 70; ++i) {
+        analog_fake::reading("sensA-0/1", {1.26F, esp_timer_get_time()});
+        step(1'000'000);
+    }
+    REQUIRE(demand() && socket_test::relay(0));
+    analog_fake::reading("sensA-0/1", {0.0F, esp_timer_get_time()});
+    step();
+    REQUIRE(!demand() && !socket_test::relay(0));
 }
 
 void modbus_meteo_thermostat()
@@ -2165,6 +2282,34 @@ void fram_thermostat_flags()
     REQUIRE(socket_test::nvs_commits() == flash_writes);
 }
 
+void packed_states(const char* boardId)
+{
+    start(boardId);
+    const auto& board = board_profile_active();
+    std::string items = "[";
+    for (std::size_t row = 0; row < board.relayCount; ++row) {
+        if (row != 0)
+            items += ',';
+        items += "{\"id\":\"socket-" + std::to_string(row) + "\",\"name\":\"Socket "
+                 + std::to_string(row) + "\",\"relayId\":\"" + board.relays[row].name + "\"}";
+    }
+    configure(items + ']');
+    for (std::size_t row = 0; row < board.relayCount; ++row)
+        if (row % 3 != 1)
+            REQUIRE(command(true, "socket-" + std::to_string(row)) == SocketResult::Ok);
+    reboot();
+    for (std::size_t row = 0; row < board.relayCount; ++row) {
+        REQUIRE(state(row) == (row % 3 != 1));
+        REQUIRE(socket_test::relay(row) == (row % 3 != 1));
+    }
+    Json storage(controllers_probe_state_storage_json(), cJSON_Delete);
+    REQUIRE(storage && boolean(storage.get(), "valid"));
+    REQUIRE(field(storage.get(), "payloadBytes")->valuedouble == 9 + (board.relayCount + 7) / 8);
+    const auto capacity = board.stateMemory->capacityBytes;
+    REQUIRE(field(storage.get(), "reservedBytes")->valuedouble
+            == (capacity < 512 ? capacity : 512));
+}
+
 void fram_diagnostics()
 {
     start();
@@ -2180,7 +2325,7 @@ void fram_diagnostics()
     };
     auto empty = probe();
     REQUIRE(boolean(empty.get(), "available") && boolean(empty.get(), "valid"));
-    REQUIRE(number(empty.get(), "payloadBytes") == 10);
+    REQUIRE(number(empty.get(), "payloadBytes") == 9);
     configure();
     REQUIRE(module_update(ControllerKind::Lights, light) == SocketResult::Ok);
     REQUIRE(module_update(ControllerKind::Meteo, "[" + meteo_row("room") + "]")
@@ -2210,7 +2355,7 @@ void fram_diagnostics()
     REQUIRE(number(healthy.get(), "reservedBytes") == 512);
     REQUIRE(number(healthy.get(), "usedBytes") == 512);
     REQUIRE(number(healthy.get(), "freeBytes") == 7680);
-    REQUIRE(number(healthy.get(), "payloadBytes") == 13);  // Three flags plus security state.
+    REQUIRE(number(healthy.get(), "payloadBytes") == 12);  // Three flags plus security state.
     REQUIRE(number(healthy.get(), "address") == 0x50);
     REQUIRE(std::string(cJSON_GetStringValue(field(healthy.get(), "model"))) == "FM24CL64B-GTR");
     REQUIRE(std::string(cJSON_GetStringValue(field(healthy.get(), "busId"))) == "io-expanders");
@@ -2223,7 +2368,7 @@ void fram_diagnostics()
     socket_test::set_fram_present(true);
     auto recovered = probe();
     REQUIRE(boolean(recovered.get(), "available") && boolean(recovered.get(), "valid"));
-    REQUIRE(number(recovered.get(), "payloadBytes") == 13);
+    REQUIRE(number(recovered.get(), "payloadBytes") == 12);
     REQUIRE(std::string(cJSON_GetStringValue(field(recovered.get(), "error"))).empty());
     unchanged();
     socket_test::corrupt_fram();
@@ -2532,6 +2677,7 @@ int main(int argc, char** argv)
         {"input_failure", input_failure},
         {"mqtt_snapshot", mqtt_snapshot},
         {"lights_basic", lights_basic},
+        {"analog_resources", analog_resources},
         {"resource_exclusivity", resource_exclusivity},
         {"concurrent_claims", concurrent_claims},
         {"lights_mqtt", lights_mqtt},
@@ -2543,6 +2689,8 @@ int main(int argc, char** argv)
         {"standalone_buttons_remote", standalone_buttons_remote},
         {"standalone_buttons_mqtt_cas", standalone_buttons_mqtt_cas},
         {"meteo_scan", meteo_scan},
+        {"meteo_external_b8", meteo_external_b8},
+        {"ntc_meteo", ntc_meteo},
         {"thermostat_heating", thermostat_heating},
         {"thermostat_remote_grant", thermostat_remote_grant},
         {"thermostat_remote_storage", thermostat_remote_storage},
@@ -2571,9 +2719,18 @@ int main(int argc, char** argv)
         {"fram_config_transaction", fram_config_transaction},
         {"fram_thermostat_flags", fram_thermostat_flags},
         {"fram_diagnostics", fram_diagnostics},
+        {"packed_fram_states",
+         [] {
+             packed_states(kCurrentBoardProfileId);
+         }},
+        {"packed_b8_states",
+         [] {
+             packed_states(kKinconyB8BoardProfileId);
+         }},
         {"security_module_enable", security_module_enable},
         {"security_optional_hardware", security_optional_hardware},
         {"security_zones", security_zones},
+        {"security_reed_card_types", security_reed_card_types},
         {"security_keys", security_keys},
         {"security_delays", security_delays},
         {"security_persistence", security_persistence},

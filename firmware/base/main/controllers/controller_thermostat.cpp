@@ -16,6 +16,7 @@
 #include "hardware/board_profile.h"
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
+#include "hardware/analog_inputs.h"
 #include "sensors/meteo_sensors.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -39,8 +40,8 @@ namespace fcplcn::controllers::detail {
  * @return Owned temperature/source snapshot with an absolute expiry or a specific unavailable
  * reason.
  * @pre The caller holds controller_mutex while reading Meteo configuration and binding epochs.
- * @note Failed current acquisition reuses only a previously observed valid value of the same
- * binding until its original 15-second expiry. A failure never renews that timestamp.
+ * @note A failed digital measurement may reuse a previous sample until its original expiry.
+ * NTC readings expire with the ADC cache and any invalid NTC reading causes fault OFF.
  */
 TemperatureSample temperature_sample(std::string_view id)
 {
@@ -60,11 +61,15 @@ TemperatureSample temperature_sample(std::string_view id)
     auto& cache = runtimes[module][static_cast<std::size_t>(found - config.items.begin())];
     sample.name = found->name;
     const bool modbus = found->sensorType == SensorProtocol::ModbusRtu;
+    const bool ntc = found->sensorType == SensorProtocol::Ntc10k;
     sample.signature =
-        modbus ? found->portId + "|" + found->id + "|" + std::to_string(cache.meteoBindingRevision)
-               : found->portId + "|" + sensor_id(found->sensorType) + "|" + found->address;
-    if (!config.enabled || config.boardId != board_profile_active().id
-        || (modbus ? !board_profile_active().rs485 : !known_sensor_port(found->portId))) {
+        modbus || ntc
+            ? found->portId + "|" + found->id + "|" + std::to_string(cache.meteoBindingRevision)
+            : found->portId + "|" + sensor_id(found->sensorType) + "|" + found->address;
+    const bool port_available = modbus ? board_profile_active().rs485.has_value()
+                                : ntc  ? known_voltage_input(found->portId)
+                                       : known_sensor_port(found->portId);
+    if (!config.enabled || config.boardId != board_profile_active().id || !port_available) {
         cache.cachedTemperature = false;
         sample.error = "Источник Метео выключен или порт недоступен";
         return sample;
@@ -80,8 +85,9 @@ TemperatureSample temperature_sample(std::string_view id)
         sample.available = false;
     if (sample.available) {
         const auto maximum = std::numeric_limits<std::int64_t>::max();
+        const auto freshness_ms = ntc ? kAnalogInputFreshnessUs / 1000 : kMeteoStaleMs;
         const auto expiry =
-            last > maximum / 1000 - kMeteoStaleMs ? maximum : (last + kMeteoStaleMs) * 1000;
+            last > maximum / 1000 - freshness_ms ? maximum : (last + freshness_ms) * 1000;
         if (esp_timer_get_time() < expiry) {
             cache.cachedTemperature = true;
             cache.lastTemperatureC = sample.value;
@@ -94,7 +100,8 @@ TemperatureSample temperature_sample(std::string_view id)
     // A failed acquisition may overwrite the driver's numerical fields. Never
     // treat those fields as a good sample merely because lastSuccessMs survived.
     // Reuse only the exact successful value previously observed for this binding.
-    if (!sample.available && cache.cachedTemperature
+    // A bad NTC reading can indicate a physical open or short. Use fault OFF immediately.
+    if (!ntc && !sample.available && cache.cachedTemperature
         && cache.cachedSensorSignature == sample.signature
         && cache.lastTemperatureMs > cache.bindingChangedAtMs
         && fresh_measurement(cache.lastTemperatureMs, now)
@@ -108,7 +115,8 @@ TemperatureSample temperature_sample(std::string_view id)
         sample.error.clear();
     } else {
         cache.cachedTemperature = false;
-        if (cache.bindingChangedAtMs >= 0 && last <= cache.bindingChangedAtMs)
+        if ((!ntc || reading.available) && cache.bindingChangedAtMs >= 0
+            && last <= cache.bindingChangedAtMs)
             sample.error = "Ожидается новое измерение после изменения источника";
         else if (sample.error.empty())
             sample.error = "Нет свежей температуры Метео";

@@ -7,6 +7,7 @@
 // Serve the shipped UI with the same isolated API fixture used by browser tests.
 // This process never invokes ESP, Wi-Fi, Ethernet, MQTT, or system-clock tools.
 const { createMock } = require('./service.cjs');
+const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const port = Number(process.env.FCPLCN_SIM_PORT || 4174);
@@ -14,7 +15,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invali
 const statePath =
   process.env.FCPLCN_SIM_STATE_PATH ||
   path.join(os.homedir(), 'Library/Application Support/FCPLCn/simulator-state.json');
-const { server } = createMock({ interactive: true, statePath });
+const saved = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : null;
+const boardId = saved?.version === 1 ? saved.sockets?.boardId : saved?.boardId;
+const { server } = createMock({ interactive: true, statePath, boardId });
 server.on('error', (error) => {
   console.error(error.message);
   process.exitCode = 1;

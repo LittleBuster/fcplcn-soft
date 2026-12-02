@@ -1,6 +1,6 @@
 /**
  * @file eeprom_24c02.h
- * @brief 256-byte peripheral EEPROM on the isolated I2C connector.
+ * @brief 256-byte peripheral EEPROM on the profile-selected auxiliary I2C bus.
  */
 #pragma once
 
@@ -14,7 +14,7 @@ namespace fcplcn {
 inline constexpr std::size_t kEeprom24c02Capacity = 256;
 
 /**
- * @brief Read bytes from a 24C02-compatible EEPROM on the isolated I2C bus.
+ * @brief Read bytes from a 24C02-compatible EEPROM on the profile-selected auxiliary I2C bus.
  * @param address Configured seven-bit slave address 0x50..0x57.
  * @param offset Starting byte offset 0..255.
  * @param[out] data Destination of at least length bytes, possibly partially filled on error.

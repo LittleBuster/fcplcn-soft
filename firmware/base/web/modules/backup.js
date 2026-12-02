@@ -5,6 +5,7 @@
 import { validMeteoItem } from './meteo.js';
 import { validButtonItem } from './buttons.js';
 import { validLeakItem } from './leaks.js';
+import { validSecuritySensorType } from './security.js';
 
 export function createBackupUI(context) {
   const { backupSizeLimit, controllers, productName, state } = context;
@@ -174,10 +175,10 @@ export function createBackupUI(context) {
       document.format !== 'fcplcn-config' ||
       !Number.isInteger(document.version) ||
       document.version < 1 ||
-      document.version > 13 ||
+      document.version > 14 ||
       document.product !== productName
     ) {
-      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–13.`);
+      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–14.`);
     }
     const config = document.config;
     if (
@@ -226,7 +227,9 @@ export function createBackupUI(context) {
         (model.isButtons &&
           (document.version < 12 ||
             (document.version >= 13 && document.controllers?.buttons === undefined))) ||
-        (model.isLeaks && document.version < 13)
+        (model.isLeaks &&
+          (document.version < 13 ||
+            (document.version >= 14 && document.controllers?.leaks === undefined)))
       )
         continue;
       const module = document.controllers?.[model.id];
@@ -265,7 +268,7 @@ export function createBackupUI(context) {
                   ? !['id', 'name', 'inputId', 'sensorType'].every(
                       (key) => typeof item[key] === 'string',
                     ) ||
-                    !['reed', 'motion'].includes(item.sensorType) ||
+                    !validSecuritySensorType(item.sensorType) ||
                     typeof item.entryDelay !== 'boolean'
                   : model.isIrrigation
                     ? !context.irrigationParametersValid(item) ||
@@ -290,6 +293,7 @@ export function createBackupUI(context) {
                           ) ||
                           !validMeteoItem(item) ||
                           (item.sensorType === 'modbus_rtu' && document.version < 11) ||
+                          (item.sensorType === 'ntc10k' && document.version < 14) ||
                           (item.sensorType === 'dht22' && item.address !== '') ||
                           (item.sensorType === 'onewire' && !validMeteoAddress(item.address))
                         : model.isThermostat

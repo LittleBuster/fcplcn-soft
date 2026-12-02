@@ -10,7 +10,6 @@
 
 namespace {
 // Solomon Systech SSD1306 Rev 1.1, sections 8.1.5, 9.1 and 10.1.
-constexpr char kBusId[] = "isolated-sensors";
 constexpr std::uint8_t kCommands = 0x00;
 constexpr std::uint8_t kData = 0x40;
 constexpr std::uint8_t kDisplayOff = 0xae;
@@ -29,7 +28,7 @@ std::mutex display_mutex;
  */
 bool valid(const Ssd1306Config& config)
 {
-    return (config.address == 0x3c || config.address == 0x3d)
+    return !config.i2cBusId.empty() && (config.address == 0x3c || config.address == 0x3d)
            && (config.height == Ssd1306Height::Rows32 || config.height == Ssd1306Height::Rows64)
            && (config.supply == Ssd1306Supply::ChargePump
                || config.supply == Ssd1306Supply::ExternalVcc);
@@ -63,11 +62,13 @@ esp_err_t write_frame_locked(const Ssd1306Config& config, const std::uint8_t* pi
         0,
         static_cast<std::uint8_t>(page_count - 1),  // Pages.
     };
-    auto error = hardware_i2c_write(kBusId, config.address, kCommands, window, sizeof(window));
+    auto error =
+        hardware_i2c_write(config.i2cBusId, config.address, kCommands, window, sizeof(window));
     const std::size_t length = kWidth * page_count;
     for (std::size_t offset = 0; error == ESP_OK && offset < length; offset += kBlankChunk.size()) {
         const auto* chunk = pixels == nullptr ? kBlankChunk.data() : pixels + offset;
-        error = hardware_i2c_write(kBusId, config.address, kData, chunk, kBlankChunk.size());
+        error =
+            hardware_i2c_write(config.i2cBusId, config.address, kData, chunk, kBlankChunk.size());
     }
     return error;
 }
@@ -107,11 +108,12 @@ esp_err_t ssd1306_init(const Ssd1306Config& config)
     };
 
     std::lock_guard<std::mutex> lock(display_mutex);
-    auto error = hardware_i2c_write(kBusId, config.address, kCommands, setup, sizeof(setup));
+    auto error =
+        hardware_i2c_write(config.i2cBusId, config.address, kCommands, setup, sizeof(setup));
     if (error == ESP_OK)
         error = write_frame_locked(config, nullptr);
     if (error == ESP_OK)
-        error = hardware_i2c_write(kBusId, config.address, kCommands, &kDisplayOn, 1);
+        error = hardware_i2c_write(config.i2cBusId, config.address, kCommands, &kDisplayOn, 1);
     return error;
 }
 
@@ -146,7 +148,7 @@ esp_err_t ssd1306_set_display_enabled(const Ssd1306Config& config, bool enabled)
         return ESP_ERR_INVALID_ARG;
     const auto command = enabled ? kDisplayOn : kDisplayOff;
     std::lock_guard<std::mutex> lock(display_mutex);
-    return hardware_i2c_write(kBusId, config.address, kCommands, &command, 1);
+    return hardware_i2c_write(config.i2cBusId, config.address, kCommands, &command, 1);
 }
 
 /**
@@ -163,5 +165,6 @@ esp_err_t ssd1306_set_contrast(const Ssd1306Config& config, std::uint8_t contras
         return ESP_ERR_INVALID_ARG;
     const std::uint8_t commands[] = {kContrast, contrast};
     std::lock_guard<std::mutex> lock(display_mutex);
-    return hardware_i2c_write(kBusId, config.address, kCommands, commands, sizeof(commands));
+    return hardware_i2c_write(
+        config.i2cBusId, config.address, kCommands, commands, sizeof(commands));
 }

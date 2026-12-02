@@ -22,6 +22,8 @@ idf_component_register(
         "time/rtc_clock.cpp"
         "time/time_service.cpp"
         "system/system_metrics.cpp"
+        "system/oled_boot.cpp"
+        "system/oled_boot_frame.cpp"
         "system/firmware_update.cpp"
         "system/recovery_mode.cpp"
         "web/web_server.cpp"

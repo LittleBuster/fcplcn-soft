@@ -142,6 +142,10 @@
           <rect x="4" y="2" width="10" height="14" rx="4" />
           <path d="M7 16v5m4-5v2c0 3 6 3 6 0v-3m2-10h3m-3 4h3M7 6h4m-4 4h4" />
         </symbol>
+        <symbol id="icon-ntc10k" viewBox="0 0 24 24">
+          <rect x="5" y="9" width="14" height="6" rx="0.5" />
+          <path d="M2 12h3m14 0h3M3 19h4L17 5" />
+        </symbol>
         <symbol id="icon-plug" viewBox="0 0 24 24">
           <rect x="3" y="3" width="18" height="18" rx="5" />
           <circle cx="12" cy="12" r="6" />
@@ -199,6 +203,10 @@
           <path d="M57 87v17c0 16 42 16 42-2V87M48 29h18m-18 11h18m26-9h19m-19 14h12m-12 14h19" />
           <circle class="visual-fill" cx="57" cy="66" r="5" />
         </symbol>
+        <symbol id="visual-ntc10k" viewBox="0 0 128 128">
+          <rect class="visual-soft" x="25" y="48" width="78" height="32" rx="3" />
+          <path d="M9 64h16m78 0h16M16 102h21l54-76" />
+        </symbol>
         <symbol id="visual-heating" viewBox="0 0 128 128">
           <rect class="visual-soft" x="16" y="46" width="96" height="59" rx="13" />
           <path d="M33 56v39m20-39v39m22-39v39m20-39v39M27 105v10m74-10v10M16 64H8m104 0h8" />
@@ -224,6 +232,13 @@
         <symbol id="icon-door" viewBox="0 0 24 24">
           <path d="M4 22V2h16v20M7 22V5h10v17M14 13h1" />
         </symbol>
+        <symbol id="icon-window" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <path d="M12 3v18M3 12h18" />
+        </symbol>
+        <symbol id="icon-hatch" viewBox="0 0 24 24">
+          <path d="M3 16h18v5H3zM3 16l13-10 5 10M13 8l-1.5-2" />
+        </symbol>
         <symbol id="icon-motion" viewBox="0 0 24 24">
           <circle cx="13" cy="4" r="2" />
           <path d="m10 8 5 2 3 4M10 8l-4 5m6-4-2 7-4 6m4-6 6 6M3 5a10 10 0 0 0 0 14" />
@@ -241,6 +256,15 @@
           <path class="visual-soft" d="M26 116V13h76v103Z" />
           <path d="M38 116V26h52v90M76 72h2M17 116h94" />
           <circle class="visual-fill" cx="77" cy="72" r="3" />
+        </symbol>
+        <symbol id="visual-window" viewBox="0 0 128 128">
+          <rect class="visual-soft" x="18" y="18" width="92" height="92" rx="8" />
+          <path d="M64 18v92M18 64h92" />
+        </symbol>
+        <symbol id="visual-hatch" viewBox="0 0 128 128">
+          <rect class="visual-soft" x="17" y="83" width="94" height="27" rx="3" />
+          <path class="visual-soft" d="M17 83 85 29l26 54Z" />
+          <path d="m70 41-8-10" />
         </symbol>
         <symbol id="visual-motion" viewBox="0 0 128 128">
           <circle class="visual-soft" cx="73" cy="22" r="11" />
@@ -903,6 +927,15 @@
                 <p id="hardware-fram-error" class="field-error" role="status" hidden></p>
               </section>
             </div>
+            <section
+              id="hardware-peripherals-card"
+              class="card"
+              aria-labelledby="hardware-peripherals-title"
+              hidden
+            >
+              <h2 id="hardware-peripherals-title" data-card-icon="chip">Периферия платы</h2>
+              <div id="hardware-peripherals" class="hardware-bus-list"></div>
+            </section>
             <div class="hardware-detail-grid">
               <section class="card" aria-labelledby="hardware-sensors-title"
                 ><h2 id="hardware-sensors-title" data-card-icon="probe">Выводы датчиков</h2
@@ -1942,8 +1975,8 @@
                 >
               </form>
               <p class="hint"
-                >Геркон: замкнут (LOW) в норме, разомкнут (HIGH) при проникновении. Движение:
-                разомкнут (HIGH) в норме, замкнут (LOW) при движении. Охрана и возникшая тревога
+                >Герконы двери, окна и люка замкнуты в норме и размыкаются при открытии. Контакт
+                датчика движения замыкается при сработке. Охрана и возникшая тревога
                 восстанавливаются после перезапуска.</p
               >
             </div>

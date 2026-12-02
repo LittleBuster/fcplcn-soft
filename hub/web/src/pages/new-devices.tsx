@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { DiscoveredPlc, PlcScanResult } from '../../../shared/plc-discovery.js';
 import type { DeviceView } from '../../../shared/types.js';
 import { api, ApiError, jsonBody } from '../api';
-import { PlcBoardIllustration } from '../board-illustration';
+import { PlcBoardIllustration, plcBoardLabel } from '../board-illustration';
 import { Empty } from '../components';
 import { Icon } from '../icons';
 import './new-devices.css';
@@ -15,7 +15,7 @@ interface PairingDialogProps {
 }
 
 function BoardModel({ device }: { device: DiscoveredPlc }) {
-  const model = device.boardName || device.boardId;
+  const model = device.boardName || plcBoardLabel(device.boardId);
   return (
     <p class={model ? 'new-device-model' : 'new-device-model unknown'}>
       {model || 'Модель платы не передана'}

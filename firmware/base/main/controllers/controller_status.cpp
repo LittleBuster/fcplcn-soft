@@ -162,6 +162,8 @@ cJSON* resources_locked()
                                            return sensor.inputId == id;
                                        }))
                     || (kind == ResourceKind::Sensor && item.portId == id)
+                    || (kind == ResourceKind::AnalogInput && item.portId == id
+                        && item.sensorType == SensorProtocol::Ntc10k)
                     || (kind == ResourceKind::Relay
                         && (item.pumpRelayId == id || item.valveRelayId == id))
                     || (kind == ResourceKind::Input
@@ -214,6 +216,10 @@ cJSON* resources_locked()
     for (std::size_t i = 0; i < board.sensorPortCount; ++i)
         if (!add_resource(board.sensorPorts[i].name, ResourceKind::Sensor))
             return nullptr;
+    if (board.onboardI2c)
+        for (const auto& input : board.onboardI2c->analogInputs)
+            if (!add_resource(input.id, ResourceKind::AnalogInput))
+                return nullptr;
     return resources.release();
 }
 

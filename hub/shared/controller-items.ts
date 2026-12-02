@@ -12,3 +12,19 @@ export const text = (value: unknown, fallback = '') =>
         .slice(0, 96) || fallback
     : fallback;
 export const itemName = (item: Row) => text(item.name, text(item.id, 'Без имени'));
+
+const securitySensorLabels = {
+  door: 'Геркон двери',
+  window: 'Геркон окна',
+  hatch: 'Геркон люка',
+  motion: 'Датчик движения',
+};
+
+/** Present legacy reed sensors as doors and keep the configured reed variants distinct. */
+export function securitySensorPresentation(sensorType: unknown) {
+  const icon =
+    sensorType === 'window' || sensorType === 'hatch' || sensorType === 'motion'
+      ? sensorType
+      : 'door';
+  return { icon, label: securitySensorLabels[icon] } as const;
+}

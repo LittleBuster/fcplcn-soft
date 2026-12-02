@@ -140,7 +140,7 @@ esp_err_t attach_card(const BoardSdSpi& wiring)
 
 /**
  * @brief Register the already initialized card and verify its existing FAT file system.
- * @return ESP_OK on success, a VFS error, or ESP_FAIL if the volume cannot be mounted.
+ * @return ESP_OK, ESP_ERR_NOT_SUPPORTED without a FAT volume, or a mount error.
  */
 esp_err_t mount_fat()
 {
@@ -155,19 +155,55 @@ esp_err_t mount_fat()
     if (error != ESP_OK)
         return error;
     state.vfsRegistered = true;
-    if (f_mount(filesystem, drive.data(), 1) != FR_OK)
+    const auto mounted = f_mount(filesystem, drive.data(), 1);
+    if (mounted == FR_NO_FILESYSTEM)
+        return ESP_ERR_NOT_SUPPORTED;
+    if (mounted != FR_OK)
         return ESP_FAIL;
     state.mounted = true;
     return ESP_OK;
 }
 }  // namespace
 
+esp_err_t init_card_detect()
+{
+    const auto& wiring = board_profile_active().sdSpi;
+    if (!wiring || wiring->detectGpio < 0)
+        return ESP_ERR_NOT_SUPPORTED;
+    if (!GPIO_IS_VALID_GPIO(wiring->detectGpio))
+        return ESP_ERR_INVALID_ARG;
+
+    gpio_config_t config{};
+    config.pin_bit_mask = std::uint64_t{1} << wiring->detectGpio;
+    config.mode = GPIO_MODE_INPUT;
+    config.pull_up_en = wiring->detectActiveLow ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+    config.pull_down_en = wiring->detectActiveLow ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE;
+    config.intr_type = GPIO_INTR_DISABLE;
+    return gpio_config(&config);
+}
+
+esp_err_t card_present(bool& present)
+{
+    const auto& wiring = board_profile_active().sdSpi;
+    if (!wiring || wiring->detectGpio < 0)
+        return ESP_ERR_NOT_SUPPORTED;
+    if (!GPIO_IS_VALID_GPIO(wiring->detectGpio))
+        return ESP_ERR_INVALID_ARG;
+
+    const auto low = gpio_get_level(static_cast<gpio_num_t>(wiring->detectGpio)) == 0;
+    present = low == wiring->detectActiveLow;
+    return ESP_OK;
+}
+
 /**
  * @brief Mount the fitted card on demand under exclusive ownership of its SPI host.
+ * @param[out] cardResponded Optional card initialization result, regardless of FAT mount success.
  * @return ESP_OK on success, or a profile, concurrency or driver error.
  */
-esp_err_t mount()
+esp_err_t mount(bool* cardResponded)
 {
+    if (cardResponded)
+        *cardResponded = false;
     const auto& board = board_profile_active();
     if (!board.sdSpi || (board.w5500.present && board.w5500.spiBus == board.sdSpi->spiBus))
         return ESP_ERR_NOT_SUPPORTED;
@@ -175,14 +211,20 @@ esp_err_t mount()
     const std::unique_lock lock(cardMutex, std::try_to_lock);
     if (!lock.owns_lock())
         return ESP_ERR_INVALID_STATE;
-    if (state.mounted)
+    if (state.mounted) {
+        if (cardResponded)
+            *cardResponded = true;
         return ESP_OK;
+    }
     auto error = release_card();
     if (error != ESP_OK)
         return error;
     error = attach_card(*board.sdSpi);
-    if (error == ESP_OK)
+    if (error == ESP_OK) {
+        if (cardResponded)
+            *cardResponded = true;
         error = mount_fat();
+    }
     if (error != ESP_OK)
         release_card();
     return error;
@@ -206,6 +248,14 @@ bool is_mounted()
 {
     const std::unique_lock lock(cardMutex, std::try_to_lock);
     return lock.owns_lock() && state.mounted;
+}
+
+esp_err_t probe_mounted_card()
+{
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !state.mounted)
+        return ESP_ERR_INVALID_STATE;
+    return sdmmc_get_status(&state.card);
 }
 
 /**

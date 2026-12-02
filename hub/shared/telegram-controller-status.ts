@@ -1,5 +1,5 @@
 /** @file Present confirmed PLC telemetry in the Telegram menu and its preview. */
-import { isRecord, itemName, rows, text } from './controller-items.js';
+import { isRecord, itemName, rows, securitySensorPresentation, text } from './controller-items.js';
 import { irrigationDays, irrigationRuleState, remoteTankReference } from './irrigation.js';
 import { leakStatus } from './leaks.js';
 import type { ControllerKind, ControllerView, DeviceView } from './types.js';
@@ -167,7 +167,7 @@ export function controllerItemDetails(
       break;
     case 'meteo':
       info.push(
-        `Датчик: ${item.sensorType === 'onewire' ? 'DS18B20 / OneWire' : item.sensorType === 'dht22' ? 'DHT22' : item.sensorType === 'modbus_rtu' ? 'Modbus RTU' : text(item.sensorType, '—')}`,
+        `Датчик: ${item.sensorType === 'onewire' ? 'DS18B20 / OneWire' : item.sensorType === 'dht22' ? 'DHT22' : item.sensorType === 'modbus_rtu' ? 'Modbus RTU' : item.sensorType === 'ntc10k' ? 'NTC-10K' : text(item.sensorType, '—')}`,
         `Порт: ${item.sensorType === 'modbus_rtu' ? 'RS-485' : text(item.portId, 'не назначен')}`,
       );
       if (live && item.available === true && numeric(item.ageMs) && item.ageMs >= 0)
@@ -202,9 +202,8 @@ export function controllerItemDetails(
       break;
     }
     case 'security': {
-      const type = item.sensorType === 'motion' ? 'Датчик движения' : 'Геркон';
       info.push(
-        `Тип: ${type}`,
+        `Тип: ${securitySensorPresentation(item.sensorType).label}`,
         `Вход: ${text(item.inputId, 'не назначен')}`,
         `Задержка входа: ${state(item.entryDelay, 'применяется', 'выключена')}`,
         `Контакт: ${state(live && item.available === true ? item.closed : null, 'замкнут', 'разомкнут')}`,
