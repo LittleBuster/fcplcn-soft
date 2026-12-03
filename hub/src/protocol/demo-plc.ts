@@ -134,7 +134,7 @@ export const { demoKeys } = require(
 const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
 const route =
-  /^\/(?:status|config(?:\/(?:backup|restore))?|controllers(?:\/(?:buttons|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
+  /^\/(?:status|config(?:-storage|\/(?:backup|restore))?|controllers(?:\/(?:buttons|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
 const rs485Service = new Set(['/network/rs485/diagnostics', '/network/rs485/probe']);
 
 /** @brief Own a single virtual PLC; management, automation and telemetry share these exact models. */

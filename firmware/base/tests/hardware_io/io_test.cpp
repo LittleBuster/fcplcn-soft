@@ -1437,14 +1437,16 @@ void microsd_lifecycle(bool has_detect)
         poll(5000);
     }
     expect("mounted", true);
+    io_test::set_sd_busy(true);
+    poll(2000);
+    expect("mounted", true);
     io_test::set_sd_card(false);
-    if (has_detect) {
-        poll(200);
-        expect("mounted", true);
-        poll(200);
-    } else {
-        poll(2000);
-    }
+    poll(200);
+    expect("mounted", true);
+    poll(200);
+    expect("mounted", true);
+    io_test::set_sd_busy(false);
+    poll(200);
     expect("absent", false);
 
     io_test::set_sd_card(true, ESP_ERR_NOT_SUPPORTED);

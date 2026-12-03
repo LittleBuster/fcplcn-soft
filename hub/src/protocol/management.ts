@@ -9,6 +9,7 @@ const MAX_REPLY = 64 * 1024;
 const MAX_QUEUE = 8;
 const reads = new Set([
   '/config',
+  '/config-storage',
   '/status',
   '/board-profiles',
   '/hardware',
@@ -19,6 +20,7 @@ const reads = new Set([
 ]);
 const writes = new Set([
   '/config',
+  '/config-storage',
   '/config/restore',
   '/hardware/relay',
   '/hardware/scan',

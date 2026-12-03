@@ -3,6 +3,7 @@
  * @brief Autonomous button sampling, switch restoration and worker scheduling.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/controller_event_log.h"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +18,6 @@
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
 #include "sensors/meteo_sensors.h"
-#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -94,6 +94,7 @@ bool deadline_expired(std::int64_t deadlineUs)
  * @param[out] error Failure diagnostic, cleared on success.
  * @param[in] deadlineUs Optional absolute uptime delivery deadline in microseconds; zero is
  * unlimited.
+ * @param[in] localPress True when a debounced physical input requested the change.
  * @return Command confirmation or disabled/unavailable/expiry/storage failure.
  * @pre The caller holds controller_mutex and an outer settings write guard.
  */
@@ -101,7 +102,8 @@ SocketResult set_state_locked(ControllerKind kind,
                               std::size_t item_index,
                               bool on,
                               std::string& error,
-                              std::int64_t deadlineUs)
+                              std::int64_t deadlineUs,
+                              bool localPress)
 {
     if (deadline_expired(deadlineUs))
         return expired(error);
@@ -109,6 +111,8 @@ SocketResult set_state_locked(ControllerKind kind,
     auto& config = configurations[module];
     auto& item = config.items[item_index];
     auto& transient = runtimes[module][item_index];
+    const auto* tag = controller_log_module(kind);
+    const auto* source = localPress ? "кнопка" : "команда";
     if (!config.enabled) {
         error = "Модуль выключен";
         return SocketResult::Disabled;
@@ -118,12 +122,15 @@ SocketResult set_state_locked(ControllerKind kind,
     const auto observation = observe(config, item);
     if (deadline_expired(deadlineUs))
         return expired(error);
-    if (!observation.relayReady)
+    if (!observation.relayReady) {
+        log_controller_fault(tag, item, transient, "Нет свежих данных назначенного реле");
         return unavailable(error, "Нет свежих данных назначенного реле");
+    }
     const bool previous = item.state;
     if (deadline_expired(deadlineUs))
         return expired(error);
-    if (observation.relay.value != on) {
+    const bool changed = observation.relay.value != on;
+    if (changed) {
         const auto result = deadlineUs != 0
                                 ? hardware_io_set_relay_until(item.relayId, on, deadlineUs)
                                 : hardware_io_set_relay(item.relayId, on);
@@ -131,11 +138,14 @@ SocketResult set_state_locked(ControllerKind kind,
             return expired(error);
         if (result != ESP_OK) {
             transient.error = "Реле не подтвердило новое состояние";
+            log_controller_fault(tag, item, transient, transient.error, fcplcn::log::Level::Error);
             transient.lastAttemptUs = -1;
             return unavailable(error, transient.error.c_str());
         }
     }
     if (previous == on && state_storage_healthy()) {
+        log_controller_output(tag, item, transient, 0, on, "реле", item.relayId, changed, source);
+        log_controller_fault(tag, item, transient, {});
         transient.error.clear();
         error.clear();
         return SocketResult::Ok;
@@ -145,13 +155,22 @@ SocketResult set_state_locked(ControllerKind kind,
     if (save_states(next) != ESP_OK) {
         // Physical readback precedes persistence; RAM/ACK follows persistence.
         // Failed persistence rolls hardware back to the last durable state.
-        hardware_io_set_relay(item.relayId, previous);
+        const auto restored = hardware_io_set_relay(item.relayId, previous);
         transient.error = "Не удалось сохранить состояние в памяти состояний";
+        log_controller_fault(tag,
+                             item,
+                             transient,
+                             restored == ESP_OK
+                                 ? "Сохранение не подтверждено, прежнее реле восстановлено"
+                                 : "Сохранение и возврат реле не подтверждены",
+                             fcplcn::log::Level::Error);
         transient.lastAttemptUs = -1;
         error = transient.error;
         return SocketResult::StorageError;
     }
     item.state = on;
+    log_controller_output(tag, item, transient, 0, on, "реле", item.relayId, changed, source);
+    log_controller_fault(tag, item, transient, {});
     transient.error.clear();
     error.clear();
     return SocketResult::Ok;
@@ -277,6 +296,8 @@ void worker_step()
     for (std::size_t module = 0; module < kRelayControllerCount; ++module) {
         auto& config = configurations[module];
         auto& runtime = runtimes[module];
+        const auto kind = static_cast<ControllerKind>(module);
+        const auto* tag = controller_log_module(kind);
         if (config.boardId != board_profile_active().id)
             continue;
         for (std::size_t i = 0; i < config.items.size(); ++i) {
@@ -284,6 +305,7 @@ void worker_step()
             auto& transient = runtime[i];
             auto observation = observe(config, item);
             if (!observation.relayReady) {
+                log_controller_fault(tag, item, transient, "Нет свежих данных назначенного реле");
                 transient.baseline = false;
                 transient.lastAttemptUs = -1;
                 continue;
@@ -296,18 +318,44 @@ void worker_step()
             }
             const auto now = esp_timer_get_time();
             if (observation.relay.value != item.state) {
+                log_controller_output(tag,
+                                      item,
+                                      transient,
+                                      0,
+                                      observation.relay.value,
+                                      "реле",
+                                      item.relayId,
+                                      false,
+                                      "изменение обратной связи");
                 transient.baseline = false;
                 if (transient.lastAttemptUs < 0 || now - transient.lastAttemptUs >= kRetryUs) {
                     transient.lastAttemptUs = now;
                     if (hardware_io_set_relay(item.relayId, item.state) != ESP_OK) {
                         transient.error = "Реле не подтвердило сохранённое состояние";
+                        log_controller_fault(
+                            tag, item, transient, transient.error, fcplcn::log::Level::Error);
                         continue;
                     }
                     observation = observe(config, item);
+                    if (observation.relayReady && observation.relay.value == item.state)
+                        log_controller_output(tag,
+                                              item,
+                                              transient,
+                                              0,
+                                              item.state,
+                                              "реле",
+                                              item.relayId,
+                                              false,
+                                              "восстановление сохранённого состояния");
                 }
                 if (!observation.relayReady || observation.relay.value != item.state)
                     continue;
             }
+            log_controller_output(
+                tag, item, transient, 0, observation.relay.value, "реле", item.relayId);
+            if (state_storage_healthy())
+                log_controller_fault(
+                    tag, item, transient, observation.inputReady ? "" : "Нет свежих данных кнопки");
             // Conflicting legacy inputs retain config/state but must not toggle
             // multiple consumers. Relay/manual restoration remains available.
             if (!config.enabled || item.inputId.empty() || !observation.inputReady
@@ -318,12 +366,13 @@ void worker_step()
             if (!button_press(transient, observation.input, item.inputId))
                 continue;
             std::string error;
-            set_state_locked(static_cast<ControllerKind>(module), i, !item.state, error);
+            set_state_locked(kind, i, !item.state, error, 0, true);
         }
     }
     leaks_step_locked();
     tanks_step_locked();
     irrigation_step_locked();
+    meteo_log_step_locked();
     thermostats_step_locked();
     security_step_locked();
     buttons_step_locked();
@@ -338,7 +387,10 @@ void worker(void*)
 {
     const auto watchdog = runtime_task_start(RuntimeTask::Controllers);
     if (watchdog != ESP_OK)
-        ESP_LOGW(kTag, "Controller watchdog registration failed: %s", esp_err_to_name(watchdog));
+        fcplcn::log::write(fcplcn::log::Level::Warning,
+                           "controllers",
+                           "Не удалось подключить контроль задачи автоматики: %s",
+                           esp_err_to_name(watchdog));
     while (true) {
         worker_step();
         runtime_task_heartbeat();

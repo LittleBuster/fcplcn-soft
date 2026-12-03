@@ -9,11 +9,11 @@
 #include "hardware/board_profile.h"
 #include "hardware/rtc_driver.h"
 #include "platform/runtime_supervisor.h"
+#include "platform/plc_log.h"
 
 #include <ctime>
 #include <mutex>
 #include <string>
-#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -154,7 +154,7 @@ void rtc_clock_init()
 {
     rtc_clock_poll();
     if (task == nullptr && xTaskCreate(worker, "fcplcn_rtc", 4096, nullptr, 2, &task) != pdPASS)
-        ESP_LOGW("FCPLCn.rtc", "RTC polling task could not start");
+        fcplcn::log::write(fcplcn::log::Level::Error, "rtc", "Не удалось запустить опрос RTC");
 }
 
 /**
@@ -166,7 +166,15 @@ void rtc_clock_init()
 void rtc_clock_poll()
 {
     std::lock_guard<std::mutex> lock(mutex);
+    const bool was_valid = valid;
+    const auto previous_error = error;
     poll_locked();
+    if (!board_profile_active().rtc)
+        return;
+    if (valid && !was_valid)
+        fcplcn::log::write(fcplcn::log::Level::Info, "rtc", "Календарь RTC доступен");
+    else if (!valid && error != previous_error)
+        fcplcn::log::write(fcplcn::log::Level::Warning, "rtc", "%s", error.c_str());
 }
 
 /**

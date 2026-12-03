@@ -6,6 +6,7 @@
  * mutation enters the global settings gate before taking module/store locks.
  */
 #include "security/auth.h"
+#include "security/factory_credentials.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,7 +23,6 @@
 #include "psa/crypto.h"
 
 namespace {
-constexpr char kDefaultUsername[] = "admin";
 constexpr char kCookieName[] = "fcplcn_session";
 constexpr std::size_t kMaxUsernameBytes = 64;
 constexpr std::size_t kMaxPasswordBytes = 128;
@@ -544,9 +544,12 @@ esp_err_t auth_init()
     Credentials credentials;
     esp_err_t result = load_credentials(credentials);
     if (result == ESP_ERR_NVS_NOT_FOUND) {
-        credentials.username = kDefaultUsername;
+        credentials.username = fcplcn::factory_username;
         esp_fill_random(credentials.salt.data(), credentials.salt.size());
-        if (!derive_password("", credentials.salt, credentials.iterations, credentials.hash)) {
+        if (!derive_password(fcplcn::factory_password,
+                             credentials.salt,
+                             credentials.iterations,
+                             credentials.hash)) {
             return ESP_FAIL;
         }
         result = save_credentials(credentials);

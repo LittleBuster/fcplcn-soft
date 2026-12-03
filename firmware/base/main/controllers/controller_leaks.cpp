@@ -6,13 +6,21 @@
  * dry recovery never restores a previous open permission.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/controller_event_log.h"
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
 namespace {
 constexpr std::int64_t kInputFreshUs = 300'000;
+constexpr char kLeakLog[] = "leaks";
 
-/** @brief Read one local contact without interpreting stale data as dry. */
+/**
+ * @brief Read one local contact and interpret its configured wet polarity.
+ * @param[in] sensor Sensor input binding and contact polarity.
+ * @param[out] input Latest input snapshot returned by the hardware driver.
+ * @param[out] wet Wet state, assigned only when the observation is usable.
+ * @return True for a valid, fresh observation within the input age limit.
+ */
 bool leak_input(const LeakSensor& sensor, HardwareIoChannelState& input, bool& wet)
 {
     const auto now = esp_timer_get_time();
@@ -25,13 +33,23 @@ bool leak_input(const LeakSensor& sensor, HardwareIoChannelState& input, bool& w
     return true;
 }
 
-/** @brief Read confirmed physical valve feedback, independently of desired state. */
+/**
+ * @brief Read confirmed valve relay feedback, independently of desired state.
+ * @param[in] item Zone containing the valve relay binding.
+ * @param[out] relay Relay snapshot returned by the hardware driver.
+ * @return True when the relay observation is valid and fresh.
+ */
 bool leak_relay(const Item& item, HardwareIoChannelState& relay)
 {
     return hardware_io_read_relay(item.relayId, relay) == ESP_OK && relay.valid && relay.fresh;
 }
 
-/** @brief Revoke RAM permission before requesting and confirming physical OFF. */
+/**
+ * @brief Revoke RAM permission before requesting and confirming physical OFF.
+ * @param[in] item Zone and its valve relay binding.
+ * @param[in,out] runtime Relay permission and last logged feedback.
+ * @return True when a fresh OFF has been confirmed.
+ */
 bool leak_close(const Item& item, Runtime& runtime)
 {
     runtime.leakOpen = false;
@@ -39,7 +57,9 @@ bool leak_close(const Item& item, Runtime& runtime)
     const OperationContext safetyContext{};
     ScopedOperationContext safety(safetyContext);
     HardwareIoChannelState relay;
-    if (!leak_relay(item, relay) || relay.value) {
+    const bool ready = leak_relay(item, relay);
+    const bool wasOpen = ready && relay.value;
+    if (!ready || wasOpen) {
         if (hardware_io_set_relay(item.relayId, false) != ESP_OK)
             return false;
     }
@@ -47,10 +67,16 @@ bool leak_close(const Item& item, Runtime& runtime)
         return false;
     runtime.seenRelay = true;
     runtime.relayGeneration = relay.generation;
+    log_controller_output(kLeakLog, item, runtime, 0, false, "реле клапана", item.relayId, wasOpen);
     return true;
 }
 
-/** @brief Check all physical observations and the confirmed dry input epoch. */
+/**
+ * @brief Check that every input is still dry in the confirmed dry observation epoch.
+ * @param[in] item Zone and its sensor bindings.
+ * @param[in] runtime Debounced dry state and captured input generations.
+ * @return True when the dry sample and debounce thresholds hold and all inputs still agree.
+ */
 bool leak_dry(const Item& item, const Runtime& runtime)
 {
     if (runtime.leakDrySamples < kPressConfirmSamples || runtime.leakDrySinceUs < 0
@@ -80,19 +106,30 @@ bool leak_revision(const cJSON* revision)
 
 /**
  * @brief Report a rejected opening and the observed relay shutdown result.
+ * @param[in] item Leak protection zone.
+ * @param[in,out] runtime Zone's last reported fault.
  * @param[out] error Operation diagnostic.
  * @param[in] reason Reason opening was rejected.
  * @param[in] closed True only when the relay was confirmed OFF.
  * @param[in] result Failure category that the transport must report.
  * @return The supplied failure category.
  */
-ControllerResult valve_failure(std::string& error,
+ControllerResult valve_failure(const Item& item,
+                               Runtime& runtime,
+                               std::string& error,
                                std::string_view reason,
                                bool closed,
                                ControllerResult result = SocketResult::Unavailable)
 {
     error = reason;
     error += closed ? ". Реле клапана отключено" : ". Закрытие клапана не подтверждено";
+    log_controller_fault(kLeakLog,
+                         item,
+                         runtime,
+                         error,
+                         closed && result != SocketResult::StorageError
+                             ? fcplcn::log::Level::Warning
+                             : fcplcn::log::Level::Error);
     return result;
 }
 
@@ -146,8 +183,14 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
             continue;
         auto& runtime = runtimes[module][i];
         if (!open) {
-            if (!leak_close(item, runtime))
+            if (!leak_close(item, runtime)) {
+                log_controller_fault(kLeakLog,
+                                     item,
+                                     runtime,
+                                     "Закрытие клапана не подтверждено",
+                                     fcplcn::log::Level::Error);
                 return unavailable(error, "Закрытие клапана не подтверждено");
+            }
             error.clear();
             return SocketResult::Ok;
         }
@@ -155,6 +198,8 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
             || config.boardId != board_profile_active().id || settings_restore_pending()
             || !state_storage_healthy() || runtime.leakLatchDirty || !leak_dry(item, runtime)) {
             return valve_failure(
+                item,
+                runtime,
                 error,
                 "Открытие возможно только при свежих подтверждённых сухих входах и активной защите",
                 leak_close(item, runtime));
@@ -164,18 +209,24 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
             || relay.generation != runtime.relayGeneration) {
             runtime.leakDrySamples = 0;
             runtime.leakDrySinceUs = -1;
-            return valve_failure(error,
+            return valve_failure(item,
+                                 runtime,
+                                 error,
                                  "Состояние клапана изменилось; требуется новая проверка входов",
                                  leak_close(item, runtime));
         }
         if (deadline_expired(deadline))
             return expired(error);
+        const bool changedOutput = !relay.value;
         const auto written = deadline ? hardware_io_set_relay_until(item.relayId, true, deadline)
                                       : hardware_io_set_relay(item.relayId, true);
         if (written != ESP_OK || !leak_relay(item, relay) || !relay.value
             || !leak_dry(item, runtime) || deadline_expired(deadline)) {
-            return valve_failure(
-                error, "Открытие клапана не подтверждено", leak_close(item, runtime));
+            return valve_failure(item,
+                                 runtime,
+                                 error,
+                                 "Открытие клапана не подтверждено",
+                                 leak_close(item, runtime));
         }
         auto next = configurations;
         bool changed = false;
@@ -186,8 +237,12 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
         if (changed && save_states(next) != ESP_OK) {
             const bool closed = leak_close(item, runtime);
             runtime.leakLatchDirty = true;
-            return valve_failure(
-                error, "Не удалось сохранить сброс протечки", closed, SocketResult::StorageError);
+            return valve_failure(item,
+                                 runtime,
+                                 error,
+                                 "Не удалось сохранить сброс протечки",
+                                 closed,
+                                 SocketResult::StorageError);
         }
         // Committing the latch may wait for state-memory I/O. It grants no
         // extension to input freshness or to the human command's deadline.
@@ -208,7 +263,9 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
             ScopedOperationContext safety(safetyContext);
             if (changed || runtime.leakLatchDirty)
                 runtime.leakLatchDirty = save_states(configurations) != ESP_OK;
-            return valve_failure(error,
+            return valve_failure(item,
+                                 runtime,
+                                 error,
                                  "Проверка безопасности после сохранения не пройдена",
                                  closed && leak_relay(item, relay) && !relay.value);
         }
@@ -218,6 +275,23 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
         runtime.relayGeneration = relay.generation;
         runtime.error.clear();
         error.clear();
+        const auto& committed = configurations[module].items[i];
+        log_controller_output(kLeakLog,
+                              committed,
+                              runtime,
+                              0,
+                              true,
+                              "реле клапана",
+                              committed.relayId,
+                              changedOutput,
+                              "ручное открытие");
+        log_controller_fault(kLeakLog, committed, runtime, {});
+        if (changed)
+            fcplcn::log::write(fcplcn::log::Level::Info,
+                               kLeakLog,
+                               "«%s» (%s): сохранённая тревога сброшена",
+                               committed.name.c_str(),
+                               committed.id.c_str());
         return SocketResult::Ok;
     }
     error = "Неизвестный клапан защиты от протечки";
@@ -225,13 +299,22 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
 }
 }  // namespace
 
-/** @brief Keep the legacy binary format until leak protection is configured or edited. */
+/**
+ * @brief Detect whether the leak protection settings require the newer binary format.
+ * @param[in] config Leak protection module configuration to inspect.
+ * @return True when enabled, when zones exist, or when the configuration was edited.
+ */
 bool has_leaks_settings(const Configuration& config)
 {
     return config.enabled || !config.items.empty() || config.revision > 1;
 }
 
-/** @brief Parse settings only; clients cannot inject alarm latches or a saved open intent. */
+/**
+ * @brief Parse portable leak protection settings without accepting alarm or valve state.
+ * @param[in] json Borrowed zone object with bindings and contact polarity.
+ * @param[out] item Zone settings populated during parsing; a failed parse may leave partial data.
+ * @return True when the zone shape, bounded fields and sensor declarations are valid.
+ */
 bool parse_leak_item(const cJSON* json, Item& item)
 {
     if (!settings_json_fields(json, {"id", "name", "relayId", "sensors"})
@@ -260,7 +343,11 @@ bool parse_leak_item(const cJSON* json, Item& item)
     return true;
 }
 
-/** @brief Serialize portable settings without RAM valve permission or operative latches. */
+/**
+ * @brief Serialize portable settings without RAM valve permission or operative latches.
+ * @param[in] item Zone settings and sensor bindings to serialize.
+ * @return Owned zone JSON object, or nullptr if allocation fails.
+ */
 cJSON* leak_item_json(const Item& item)
 {
     Json root(cJSON_CreateObject(), cJSON_Delete);
@@ -292,8 +379,11 @@ void leaks_off_locked()
         auto& runtime = runtimes[module][i];
         runtime.leakDrySamples = 0;
         runtime.leakDrySinceUs = -1;
-        if (!leak_close(configurations[module].items[i], runtime))
+        const auto& item = configurations[module].items[i];
+        if (!leak_close(item, runtime)) {
             runtime.error = "Закрытие клапана не подтверждено";
+            log_controller_fault(kLeakLog, item, runtime, runtime.error, fcplcn::log::Level::Error);
+        }
     }
 }
 
@@ -316,6 +406,23 @@ void leaks_step_locked()
             ready &= valid;
             if (!valid)
                 continue;
+            const auto bit = static_cast<std::uint16_t>(1u << n);
+            const bool known = (runtime.loggedLeakKnown & bit) != 0;
+            const bool previous = (runtime.loggedLeakWet & bit) != 0;
+            if (previous != wet && (known || wet))
+                fcplcn::log::write(wet ? fcplcn::log::Level::Error : fcplcn::log::Level::Info,
+                                   kLeakLog,
+                                   "«%s» (%s): датчик «%s» (%s) — %s",
+                                   item.name.c_str(),
+                                   item.id.c_str(),
+                                   sensor.name.c_str(),
+                                   sensor.inputId.c_str(),
+                                   wet ? "обнаружена вода" : "сухо");
+            runtime.loggedLeakKnown |= bit;
+            if (wet)
+                runtime.loggedLeakWet |= bit;
+            else
+                runtime.loggedLeakWet &= ~bit;
             wetAny |= wet;
             if (wet && !sensor.latched) {
                 sensor.latched = true;
@@ -375,6 +482,22 @@ void leaks_step_locked()
             else if (runtime.leakLatchDirty)
                 runtime.error = "Протечка зафиксирована; сохранение в памяти не подтверждено";
         }
+    }
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        const auto& item = config.items[i];
+        auto& runtime = runtimes[module][i];
+        if (!config.enabled && runtime.error.empty()) {
+            runtime.loggedFault.clear();
+            continue;
+        }
+        const bool storageFault = runtime.leakLatchDirty && !state_storage_healthy();
+        const auto* fault = storageFault
+                                ? "Протечка зафиксирована; сохранение в памяти не подтверждено"
+                                : runtime.error.c_str();
+        const auto level = storageFault || runtime.error == "Закрытие клапана не подтверждено"
+                               ? fcplcn::log::Level::Error
+                               : fcplcn::log::Level::Warning;
+        log_controller_fault(kLeakLog, item, runtime, fault, level);
     }
 }
 
@@ -536,10 +659,12 @@ ControllerResult update_leaks_locked(const cJSON* request, std::string& error)
 /** @endcond */
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Execute an explicit local human valve command.
  * @param[in] request Exact id/open object with mandatory baseRevision for opening.
  * @param[out] error Failure diagnostic, cleared on success.
  * @return Confirmed operation or a validation, configuration, hardware or storage error.
+ * @endcond
  */
 ControllerResult controller_leak_set_valve(const cJSON* request, std::string& error)
 {
@@ -547,11 +672,13 @@ ControllerResult controller_leak_set_valve(const cJSON* request, std::string& er
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Execute an explicit management valve command before its delivery expiry.
  * @param[in] request Exact id/open object with mandatory baseRevision for opening.
  * @param[in] expiresAtUptimeMs Absolute monotonic uptime deadline in milliseconds.
  * @param[out] error Failure diagnostic, cleared on success.
  * @return Confirmed operation or a validation, configuration, hardware or storage error.
+ * @endcond
  */
 ControllerResult controller_leak_set_valve_until(const cJSON* request,
                                                  std::int64_t expiresAtUptimeMs,

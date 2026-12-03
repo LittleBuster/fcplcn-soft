@@ -2,9 +2,65 @@
  * @brief Autonomous local tank level monitoring, dry-run protection and fill-valve control.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/controller_event_log.h"
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
+namespace {
+constexpr char kTankLog[] = "tanks";
+constexpr std::array kTankOutputs{"реле насоса", "реле крана"};
+
+/**
+ * @brief Record only a change in the effective tank monitoring permission.
+ * @param[in] item Configured tank.
+ * @param[in,out] runtime Last reported monitoring permission.
+ * @param[in] enabled Monitoring permission from the module and row settings.
+ */
+void log_tank_monitoring(const Item& item, Runtime& runtime, bool enabled)
+{
+    if (runtime.loggedTankMonitoring == enabled)
+        return;
+    runtime.loggedTankMonitoring = enabled;
+    fcplcn::log::write(fcplcn::log::Level::Info,
+                       kTankLog,
+                       "«%s» (%s): мониторинг %s",
+                       item.name.c_str(),
+                       item.id.c_str(),
+                       enabled ? "включён" : "выключен");
+}
+
+/**
+ * @brief Report a new debounced water level, using the same rounding as the status API.
+ * @param[in] item Tank with the configured contact count.
+ * @param[in,out] runtime Last reported confirmed percentage.
+ * @param[in] wet Ordered confirmed contact vector.
+ */
+void log_tank_level(const Item& item, Runtime& runtime, const std::array<bool, 3>& wet)
+{
+    const auto count = static_cast<unsigned>(std::count(wet.begin(), wet.end(), true));
+    const auto level = static_cast<int>(std::lround(100.0 * count / item.levelInputs.size()));
+    if (runtime.loggedTankLevel == level)
+        return;
+    if (runtime.loggedTankLevel < 0)
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           kTankLog,
+                           "«%s» (%s): уровень %d%% (%u из %u контактов)",
+                           item.name.c_str(),
+                           item.id.c_str(),
+                           level,
+                           count,
+                           static_cast<unsigned>(item.levelInputs.size()));
+    else
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           kTankLog,
+                           "«%s» (%s): уровень %d%% → %d%%",
+                           item.name.c_str(),
+                           item.id.c_str(),
+                           static_cast<int>(runtime.loggedTankLevel),
+                           level);
+    runtime.loggedTankLevel = level;
+}
+}  // namespace
 
 /** @brief Read and validate ordered contacts without assuming missing inputs are dry.
  * @param item Local tank bindings, bottom to top.
@@ -64,15 +120,26 @@ static bool tank_outputs(const Item& item, std::array<HardwareIoChannelState, 2>
 static bool tank_off(const Item& item, Runtime& runtime)
 {
     bool ok = true;
-    for (const auto& id : {item.pumpRelayId, item.valveRelayId})
+    for (unsigned n = 0; n < kTankOutputs.size(); ++n) {
+        const auto& id = n == 0 ? item.pumpRelayId : item.valveRelayId;
         if (!id.empty()) {
             HardwareIoChannelState relay;
-            if (hardware_io_read_relay(id, relay) == ESP_OK && relay.valid && relay.fresh
-                && !relay.value)
-                continue;
-            if (hardware_io_set_relay(id, false) != ESP_OK)
+            const bool fresh =
+                hardware_io_read_relay(id, relay) == ESP_OK && relay.valid && relay.fresh;
+            if ((fresh && !relay.value) || hardware_io_set_relay(id, false) == ESP_OK)
+                log_controller_output(kTankLog,
+                                      item,
+                                      runtime,
+                                      n,
+                                      false,
+                                      kTankOutputs[n],
+                                      id,
+                                      fresh && relay.value,
+                                      "безопасный режим");
+            else
                 ok = false;
         }
+    }
     runtime.tankHealthy = false;
     if (!ok)
         runtime.error += "; выключение реле не подтверждено";
@@ -88,7 +155,9 @@ void tanks_off_locked()
         runtime.error = "Импорт сохранён: безопасный OFF до перезагрузки";
         runtime.tankStableSinceUs = -1;
         runtime.tankAccepted = false;
-        tank_off(configurations[module].items[i], runtime);
+        const auto& item = configurations[module].items[i];
+        if (!tank_off(item, runtime))
+            log_controller_fault(kTankLog, item, runtime, runtime.error, fcplcn::log::Level::Error);
     }
 }
 
@@ -105,12 +174,19 @@ void tanks_step_locked()
         auto& runtime = runtimes[module][i];
         if (config.boardId != board_profile_active().id)
             continue;
+        log_tank_monitoring(item, runtime, config.enabled && item.enabled);
         if (!config.enabled || !item.enabled || runtime.inhibited || settings_restore_pending()) {
             runtime.error = runtime.inhibited ? runtime.inhibitError : "Мониторинг воды выключен";
             runtime.tankStableSinceUs = -1;
             runtime.tankWet = {};
             runtime.tankAccepted = false;
-            tank_off(item, runtime);
+            if (!tank_off(item, runtime))
+                log_controller_fault(
+                    kTankLog, item, runtime, runtime.error, fcplcn::log::Level::Error);
+            else if (runtime.inhibited)
+                log_controller_fault(kTankLog, item, runtime, runtime.error);
+            else
+                runtime.loggedFault.clear();
             continue;
         }
         std::array<bool, 3> wet{};
@@ -122,7 +198,12 @@ void tanks_step_locked()
             runtime.tankStableSinceUs = -1;
             runtime.tankWet = {};
             runtime.tankAccepted = false;
-            tank_off(item, runtime);
+            const bool safe = tank_off(item, runtime);
+            log_controller_fault(kTankLog,
+                                 item,
+                                 runtime,
+                                 runtime.error,
+                                 safe ? fcplcn::log::Level::Warning : fcplcn::log::Level::Error);
             continue;
         }
         std::int64_t expires = std::numeric_limits<std::int64_t>::max();
@@ -136,7 +217,12 @@ void tanks_step_locked()
             runtime.tankStableSinceUs = -1;
             runtime.tankWet = {};
             runtime.tankAccepted = false;
-            tank_off(item, runtime);
+            const bool safe = tank_off(item, runtime);
+            log_controller_fault(kTankLog,
+                                 item,
+                                 runtime,
+                                 runtime.error,
+                                 safe ? fcplcn::log::Level::Warning : fcplcn::log::Level::Error);
             continue;
         }
         bool epoch_changed = !runtime.tankRelaySeen;
@@ -186,24 +272,44 @@ void tanks_step_locked()
                                            accepted && !runtime.tankWet[item.fillLevel - 1]
                                                && !wet[item.fillLevel - 1] && outputs[1].value};
             bool stopped = true;
-            for (std::size_t n = 0; n < 2; ++n)
-                if (!relay_ids[n].empty() && !keep[n] && outputs[n].value
-                    && hardware_io_set_relay(relay_ids[n], false) != ESP_OK)
-                    stopped = false;
+            for (unsigned n = 0; n < kTankOutputs.size(); ++n)
+                if (!relay_ids[n].empty() && !keep[n] && outputs[n].value) {
+                    if (hardware_io_set_relay(relay_ids[n], false) == ESP_OK)
+                        log_controller_output(kTankLog,
+                                              item,
+                                              runtime,
+                                              n,
+                                              false,
+                                              kTankOutputs[n],
+                                              relay_ids[n],
+                                              true,
+                                              "подтверждение уровня");
+                    else
+                        stopped = false;
+                }
             runtime.tankHealthy = false;
             if (epoch_changed || !stopped)
                 runtime.tankAccepted = false;
-            if (!stopped)
+            if (!stopped) {
                 tank_off(item, runtime);
+                log_controller_fault(kTankLog,
+                                     item,
+                                     runtime,
+                                     "Первое выключение реле при смене уровня не подтверждено",
+                                     fcplcn::log::Level::Error);
+            }
             continue;
         }
         const std::array<bool, 2> desired{wet[0], !wet[item.fillLevel - 1]};
         bool ok = true;
-        for (std::size_t n = 0; n < 2; ++n) {
+        for (unsigned n = 0; n < kTankOutputs.size(); ++n) {
             if (relay_ids[n].empty())
                 continue;
-            if (outputs[n].value == desired[n])
+            if (outputs[n].value == desired[n]) {
+                log_controller_output(
+                    kTankLog, item, runtime, n, desired[n], kTankOutputs[n], relay_ids[n]);
                 continue;
+            }
             const auto result = desired[n]
                                     ? hardware_io_set_relay_until(relay_ids[n], true, expires)
                                     : hardware_io_set_relay(relay_ids[n], false);
@@ -211,6 +317,15 @@ void tanks_step_locked()
                 ok = false;
                 break;
             }
+            log_controller_output(kTankLog,
+                                  item,
+                                  runtime,
+                                  n,
+                                  desired[n],
+                                  kTankOutputs[n],
+                                  relay_ids[n],
+                                  true,
+                                  "автоматика по уровню воды");
         }
         if (!ok) {
             runtime.error = "Реле не подтвердило автоматику бака; задан OFF";
@@ -218,12 +333,15 @@ void tanks_step_locked()
             runtime.tankWet = {};
             runtime.tankAccepted = false;
             tank_off(item, runtime);
+            log_controller_fault(kTankLog, item, runtime, runtime.error, fcplcn::log::Level::Error);
             continue;
         }
         runtime.tankWet = wet;
         runtime.tankHealthy = true;
         runtime.tankAccepted = true;
         runtime.error.clear();
+        log_tank_level(item, runtime, wet);
+        log_controller_fault(kTankLog, item, runtime, {});
     }
 }
 
@@ -465,12 +583,28 @@ ControllerResult update_tanks_locked(const cJSON* request, std::string& error)
     if (config.revision == UINT32_MAX)
         return SocketResult::Conflict;
     ++replacement.revision;
-    const auto stop = [&](const Configuration& settings) {
+    const auto stop = [&](const Configuration& settings, std::vector<Runtime>* previous = nullptr) {
         bool ok = true;
-        for (const auto& item : settings.items)
-            for (const auto& id : {item.pumpRelayId, item.valveRelayId})
-                if (!id.empty() && hardware_io_set_relay(id, false) != ESP_OK)
+        for (std::size_t i = 0; i < settings.items.size(); ++i) {
+            const auto& item = settings.items[i];
+            for (unsigned n = 0; n < kTankOutputs.size(); ++n) {
+                const auto& id = n == 0 ? item.pumpRelayId : item.valveRelayId;
+                if (id.empty())
+                    continue;
+                if (hardware_io_set_relay(id, false) != ESP_OK)
                     ok = false;
+                else if (previous)
+                    log_controller_output(kTankLog,
+                                          item,
+                                          (*previous)[i],
+                                          n,
+                                          false,
+                                          kTankOutputs[n],
+                                          id,
+                                          false,
+                                          "изменение настроек");
+            }
+        }
         return ok;
     };
     const auto inhibit = [&] {
@@ -479,10 +613,10 @@ ControllerResult update_tanks_locked(const cJSON* request, std::string& error)
             runtime.inhibitError = "Изменение настроек не подтверждено; задан OFF";
             runtime.tankStableSinceUs = -1;
         }
-        stop(config);
+        stop(config, &runtimes[module]);
         stop(replacement);
     };
-    if (!stop(config) || !stop(replacement)) {
+    if (!stop(config, &runtimes[module]) || !stop(replacement)) {
         inhibit();
         return unavailable(error, "Нельзя подтвердить OFF перед изменением бака");
     }
@@ -510,9 +644,16 @@ ControllerResult update_tanks_locked(const cJSON* request, std::string& error)
     return SocketResult::Ok;
 }
 
-/** @brief Apply a confirmed permission under the shared controller and settings locks. */
-ControllerResult set_tank_enabled_locked(
-    std::size_t i, bool enabled, std::string& error, std::int64_t deadline)
+/**
+ * @brief Apply a confirmed monitoring permission under both locks.
+ * @param[in] i Index of the selected tank.
+ * @param[in] enabled Requested monitoring permission.
+ * @param[out] error Operation diagnostic.
+ * @param[in] deadline Absolute monotonic command deadline, or zero.
+ * @return Confirmed change or a typed failure.
+ */
+ControllerResult
+set_tank_enabled_locked(std::size_t i, bool enabled, std::string& error, std::int64_t deadline)
 {
     const auto module = index(ControllerKind::Tanks);
     if (deadline_expired(deadline))
@@ -525,14 +666,19 @@ ControllerResult set_tank_enabled_locked(
         error.clear();
         return SocketResult::Ok;
     }
-    if (!tank_off(configurations[module].items[i], runtime)) {
+    const auto& item = configurations[module].items[i];
+    const bool permissionChanged = item.enabled != enabled;
+    if (!tank_off(item, runtime)) {
         runtime.inhibited = true;
         runtime.inhibitError = "Выключение выходов бака не подтверждено";
+        log_controller_fault(
+            kTankLog, item, runtime, runtime.inhibitError, fcplcn::log::Level::Error);
         return unavailable(error, runtime.inhibitError.c_str());
     }
     if (deadline_expired(deadline)) {
         runtime.inhibited = true;
         runtime.inhibitError = "Срок команды истёк до сохранения; удерживается OFF";
+        log_controller_fault(kTankLog, item, runtime, runtime.inhibitError);
         return expired(error);
     }
     auto next = configurations;
@@ -540,11 +686,23 @@ ControllerResult set_tank_enabled_locked(
     if (save_states(next) != ESP_OK) {
         runtime.inhibited = true;
         runtime.inhibitError = "Не удалось сохранить мониторинг бака";
+        log_controller_fault(
+            kTankLog, item, runtime, runtime.inhibitError, fcplcn::log::Level::Error);
         error = runtime.inhibitError;
         return SocketResult::StorageError;
     }
     configurations = std::move(next);
     runtime = Runtime{};
+    runtime.loggedTankMonitoring = configurations[module].enabled && enabled;
+    if (permissionChanged) {
+        const auto& committed = configurations[module].items[i];
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           kTankLog,
+                           "«%s» (%s): разрешение мониторинга %s",
+                           committed.name.c_str(),
+                           committed.id.c_str(),
+                           enabled ? "включено" : "выключено");
+    }
     error.clear();
     return SocketResult::Ok;
 }
@@ -583,23 +741,29 @@ ControllerResult tank_enabled_command(
 
 /** @endcond */
 
-/** @brief Set a tank's durable monitoring permission.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Set a tank's durable monitoring permission.
  * @param id Tank identifier.
  * @param enabled Monitoring permission.
  * @param[out] error Failure diagnostic.
  * @return Confirmed permission or a typed failure.
+ * @endcond
  */
 ControllerResult controller_tank_set_enabled(std::string_view id, bool enabled, std::string& error)
 {
     return fcplcn::controllers::detail::tank_enabled_command(id, enabled, error, false, 0);
 }
 
-/** @brief Set a tank's monitoring permission before an absolute delivery deadline.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Set a tank's monitoring permission before an absolute delivery deadline.
  * @param id Tank identifier.
  * @param enabled Monitoring permission.
  * @param expiresAtUptimeMs Deadline in milliseconds.
  * @param[out] error Failure diagnostic.
  * @return Confirmation or a deadline/configuration/I/O/storage refusal.
+ * @endcond
  */
 ControllerResult controller_tank_set_enabled_until(std::string_view id,
                                                    bool enabled,

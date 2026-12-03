@@ -15,18 +15,18 @@ struct cJSON;
 
 /** @brief Exact lease identity required by one coordinated explicit security SET. */
 struct SecurityCommandFence {
-    std::string hubEpoch;
-    std::uint32_t modeRevision = 0;
-    std::uint32_t leaseSequence = 0;
+    std::string hubEpoch;  ///< Hub epoch that issued the lease.
+    std::uint32_t modeRevision = 0;  ///< Revision of the house security mode in that epoch.
+    std::uint32_t leaseSequence = 0;  ///< Sequence of the accepted lease pulse.
 };
 
 /** @brief Decision copied while the synchronization guard excludes a changing hub lease. */
 struct SecurityTouchPlan {
-    bool coordinated = false;
-    bool busy = false;
-    bool value = false;
-    std::int64_t expiresAtUptimeMs = 0;
-    SecurityCommandFence fence;
+    bool coordinated = false;  ///< The touch falls under current hub authority.
+    bool busy = false;  ///< The coordinated touch must be refused.
+    bool value = false;  ///< Explicit arm or disarm target.
+    std::int64_t expiresAtUptimeMs = 0;  ///< Monotonic deadline for a coordinated touch.
+    SecurityCommandFence fence;  ///< Authority identity captured for the touch.
 };
 
 /**

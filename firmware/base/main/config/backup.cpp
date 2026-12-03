@@ -12,6 +12,7 @@
 #include "config/settings_json.h"
 #include "config/settings_store.h"
 #include "controllers/socket_controller.h"
+#include "platform/plc_log.h"
 #include "product_identity.h"
 #include <cmath>
 #include <cstring>
@@ -528,9 +529,16 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error)
     if (result == ESP_ERR_INVALID_SIZE)
         return invalid(error, "Настройки превышают допустимый размер Flash-записи");
     if (result != ESP_OK) {
+        fcplcn::log::write(fcplcn::log::Level::Error,
+                           "backup",
+                           "Сохранение резервной копии: %s",
+                           esp_err_to_name(result));
         error = "Не удалось атомарно сохранить резервную копию";
         return BackupResult::StorageError;
     }
+    fcplcn::log::write(fcplcn::log::Level::Info,
+                       "backup",
+                       "Резервная копия сохранена для восстановления после перезапуска");
     error.clear();
     return BackupResult::Ok;
 }

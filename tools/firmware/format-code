@@ -43,16 +43,20 @@ def main():
     cpp_result = subprocess.run([formatter, "--style=file", *cpp_args, *map(str, cpp_files)], cwd=root)
     web_roots = [
         root / "firmware/base/web",
+        root / "firmware/base/setup_web",
         root / "firmware/base/simulator",
         root / "firmware/base/tests/browser",
-        root / "tools/firmware/web-smoke/src",
-        root / "tools/firmware/web-smoke/tests",
+        root / "tools/firmware/web-smoke",
         root / "config",
     ]
     web_files = sorted(
         p for directory in web_roots for p in directory.rglob("*")
         if p.is_file() and p.suffix in {".js", ".cjs", ".mjs", ".ts", ".tsx", ".css", ".html", ".json"}
-        and not {".artifacts", "node_modules", "dist"}.intersection(p.parts)
+        and not {
+            ".artifacts", ".build", "build", "node_modules", "dist",
+            "playwright-report", "test-results",
+        }.intersection(p.parts)
+        and p.name != "package-lock.json"
     )
     web_files += [root / ".prettierrc.json", root / "tools/firmware/code-style/package.json"]
     web_result = subprocess.run(

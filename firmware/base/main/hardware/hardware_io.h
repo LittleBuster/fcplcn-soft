@@ -57,6 +57,9 @@ esp_err_t hardware_io_read_input(std::string_view id, HardwareIoChannelState& st
  */
 void hardware_io_init();
 
+/** @brief Prepare active-profile I2C buses without starting output or sampling services. */
+void hardware_io_prepare_i2c();
+
 /**
  * @brief Copy hardware diagnostics and serialize them outside the I2C mutex.
  * @return Owned cJSON object, or nullptr on allocation failure. Delete with cJSON_Delete.

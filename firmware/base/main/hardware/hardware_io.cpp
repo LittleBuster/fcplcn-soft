@@ -26,17 +26,18 @@
 #include "st7701.h"
 #endif
 #include "runtime_supervisor.h"
+#include "plc_log.h"
 #include "cJSON.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
-#include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 namespace {
-constexpr char kTag[] = "fcplcn_io";
+using fcplcn::log::Level;
+using fcplcn::log::write;
 constexpr int kTransactionTimeoutMs = 20;
 // Sample momentary buttons every 20 ms; the worker itself wakes every 10 ms.
 constexpr std::int64_t kSampleIntervalUs = 20'000;
@@ -106,6 +107,7 @@ enum class ExpanderRead {
 
 std::mutex state_mutex;
 bool initialized = false;
+bool i2c_initialized = false;
 bool reset_ready = false;
 esp_err_t worker_error = ESP_OK;
 std::vector<BusState> buses;
@@ -363,6 +365,13 @@ std::uint16_t off_latch(std::size_t expander_index)
  */
 void invalidate(ExpanderState& expander, esp_err_t error)
 {
+    if (expander.profile && (expander.valid || expander.error != error))
+        write(Level::Warning,
+              "io",
+              "Расширитель %s (0x%02x): %s",
+              expander.profile->reference,
+              static_cast<unsigned>(expander.profile->address),
+              esp_err_to_name(error));
     if (expander.valid)
         ++expander.generation;
     expander.desired = static_cast<std::uint16_t>((expander.desired & ~expander.controllerMask)
@@ -679,8 +688,15 @@ void worker_step()
                 const auto repair = initialize_expander(i);
                 if (repair != ESP_OK)
                     invalidate(expander, repair);
+                else
+                    write(Level::Info,
+                          "io",
+                          "Восстановлен расширитель %s",
+                          expander.profile->reference);
             }
             expander.repairNow = false;
+        } else if (!was_valid) {
+            write(Level::Info, "io", "Восстановлен расширитель %s", expander.profile->reference);
         }
     }
     scan_step(esp_timer_get_time());
@@ -694,9 +710,7 @@ void worker(void*)
 {
     const auto watchdog = runtime_task_start(RuntimeTask::Io);
     if (watchdog != ESP_OK)
-        ESP_LOGW(kTag,
-                 "I/O task watchdog unavailable: %s; progress monitor retained",
-                 esp_err_to_name(watchdog));
+        write(Level::Warning, "io", "Сторожевой таймер задачи I/O: %s", esp_err_to_name(watchdog));
     while (true) {
         worker_step();
         runtime_task_heartbeat();
@@ -859,6 +873,53 @@ esp_err_t hardware_io_read_input(std::string_view id, HardwareIoChannelState& st
 }
 
 /**
+ * @brief Initialize the active profile I2C bus handles once without touching outputs.
+ * @pre Hold state_mutex with an immutable active board profile.
+ */
+static void initialize_i2c_locked()
+{
+    if (i2c_initialized)
+        return;
+    i2c_initialized = true;
+    const auto& board = board_profile_active();
+    buses.resize(board.i2cBusCount);
+    for (std::size_t i = 0; i < board.i2cBusCount; ++i) {
+        auto& bus = buses[i];
+        bus.profile = &board.i2cBuses[i];
+        bus.addresses.reserve(kLastScanAddress - kFirstScanAddress + 1);
+        i2c_master_bus_config_t config{};
+        config.i2c_port = -1;
+        config.sda_io_num = static_cast<gpio_num_t>(bus.profile->sdaGpio);
+        config.scl_io_num = static_cast<gpio_num_t>(bus.profile->sclGpio);
+        config.clk_source = I2C_CLK_SRC_DEFAULT;
+        config.glitch_ignore_cnt = 7;
+        config.flags.enable_internal_pullup = false;  // Profile buses have external pull-ups.
+        bus.error = i2c_new_master_bus(&config, &bus.handle);
+        if (bus.error == ESP_OK) {
+            // One bounded driver recovery after CPU reset, not a scan/retry loop.
+            bus.error = i2c_master_bus_reset(bus.handle);
+            bus.ready = bus.error == ESP_OK;
+        }
+        if (!bus.ready)
+            write(Level::Warning,
+                  "io",
+                  "Шина I2C %s: %s",
+                  bus.profile->id,
+                  esp_err_to_name(bus.error));
+    }
+}
+
+/**
+ * @brief Prepare I2C before early display reset and shared-pin SD initialization.
+ * @pre The compiled board profile is active. No expander or sensor worker is started.
+ */
+void hardware_io_prepare_i2c()
+{
+    std::lock_guard lock(state_mutex);
+    initialize_i2c_locked();
+}
+
+/**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Initialize profile buses, safe pins, expanders and the sampling worker once.
  * @details Call after board activation/safe boot setup and before RTC services.
@@ -874,30 +935,10 @@ void hardware_io_init()
             return;
         initialized = true;
         const auto& board = board_profile_active();
-        buses.resize(board.i2cBusCount);
+        initialize_i2c_locked();
         expanders.resize(board.expanderCount);
         leds.resize(board.ledCount);
         sensors.resize(board.sensorPortCount);
-        for (std::size_t i = 0; i < board.i2cBusCount; ++i) {
-            auto& bus = buses[i];
-            bus.profile = &board.i2cBuses[i];
-            bus.addresses.reserve(kLastScanAddress - kFirstScanAddress + 1);
-            i2c_master_bus_config_t config{};
-            config.i2c_port = -1;
-            config.sda_io_num = static_cast<gpio_num_t>(bus.profile->sdaGpio);
-            config.scl_io_num = static_cast<gpio_num_t>(bus.profile->sclGpio);
-            config.clk_source = I2C_CLK_SRC_DEFAULT;
-            config.glitch_ignore_cnt = 7;
-            config.flags.enable_internal_pullup = false;  // Profile buses have external pull-ups.
-            bus.error = i2c_new_master_bus(&config, &bus.handle);
-            if (bus.error == ESP_OK) {
-                // One bounded driver recovery after CPU reset, not a scan/retry loop.
-                bus.error = i2c_master_bus_reset(bus.handle);
-                bus.ready = bus.error == ESP_OK;
-            }
-            if (!bus.ready)
-                ESP_LOGW(kTag, "I2C %s: %s", bus.profile->id, esp_err_to_name(bus.error));
-        }
         // A reset GPIO is optional. Every expander still receives its safe OFF
         // image and readback verification before use.
         esp_err_t reset_error = ESP_OK;
@@ -919,16 +960,8 @@ void hardware_io_init()
             expander.desired = expander.safeOff;
             expander.lastAttemptUs = esp_timer_get_time();
             const esp_err_t error = reset_ready ? initialize_expander(i) : reset_error;
-            if (error != ESP_OK) {
+            if (error != ESP_OK)
                 invalidate(expander, error);
-                ESP_LOGW(kTag,
-                         "%s %s 0x%02x: %s",
-                         expander.profile->kind == BoardIoExpanderKind::Pcf8575 ? "PCF8575"
-                                                                                : "MCP23017",
-                         expander.profile->reference,
-                         expander.profile->address,
-                         esp_err_to_name(error));
-            }
         }
         for (std::size_t i = 0; i < board.ledCount; ++i) {
             auto& state = leds[i];
@@ -954,7 +987,10 @@ void hardware_io_init()
             if (error == ESP_OK)
                 error = configure_gpio(rs485.rxGpio, GPIO_MODE_INPUT, false);
             if (error != ESP_OK)
-                ESP_LOGW(kTag, "RS485 safe idle: %s", esp_err_to_name(error));
+                write(Level::Warning,
+                      "io",
+                      "Не удалось подготовить RS-485: %s",
+                      esp_err_to_name(error));
         }
     }
     if (xTaskCreate(worker, "fcplcn_io", 4096, nullptr, 4, nullptr) != pdPASS) {
@@ -963,7 +999,7 @@ void hardware_io_init()
         // Without sampling, previously read inputs must not be presented as live.
         for (auto& expander : expanders)
             invalidate(expander, worker_error);
-        ESP_LOGE(kTag, "Cannot start hardware I/O worker");
+        write(Level::Error, "io", "Не удалось запустить задачу ввода-вывода");
     }
     analog_inputs_init();
 }

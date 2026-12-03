@@ -3,6 +3,7 @@
  * @brief Meteo bindings, source acquisition configuration and reading serialization.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/controller_event_log.h"
 #include "controllers/meteo_readings.h"
 
 #include <algorithm>
@@ -652,6 +653,50 @@ SelectedMeteoReading read_meteo_item(const Item& item, std::vector<MeteoDeviceRe
 }
 
 /**
+ * @brief Report per-sensor acquisition availability without writing regular measurements.
+ * @pre Hold controller_mutex from the autonomous worker.
+ * @note Sample the existing driver caches once per second, with no transport I/O.
+ */
+void meteo_log_step_locked()
+{
+    const auto module = index(ControllerKind::Meteo);
+    const auto& config = configurations[module];
+    if (!config.enabled || config.items.empty() || config.boardId != board_profile_active().id
+        || !service_error.empty())
+        return;
+    constexpr std::int64_t kPeriodMs = 1000;
+    static std::int64_t previous_ms = -1;
+    const auto now = esp_timer_get_time() / 1000;
+    if (previous_ms >= 0 && now >= previous_ms && now - previous_ms < kPeriodMs)
+        return;
+    previous_ms = now;
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        const auto& item = config.items[i];
+        auto& runtime = runtimes[module][i];
+        if (runtime.meteoLogFirstSeenMs < 0)
+            runtime.meteoLogFirstSeenMs = now;
+        const auto reading = read_meteo_item(item);
+        const auto last = reading.lastSuccessMs;
+        const auto observedAt = esp_timer_get_time() / 1000;
+        if (reading.available && last > runtime.bindingChangedAtMs
+            && fresh_measurement(last, observedAt) && std::isfinite(reading.temperatureC)) {
+            if (!runtime.meteoLoggedReading && runtime.loggedFault.empty())
+                fcplcn::log::write(fcplcn::log::Level::Info,
+                                   "meteo",
+                                   "«%s» (%s): получено первое показание %.1f °C",
+                                   item.name.c_str(),
+                                   item.id.c_str(),
+                                   reading.temperatureC);
+            runtime.meteoLoggedReading = true;
+            log_controller_fault("meteo", item, runtime, {});
+        } else if (runtime.meteoLoggedReading
+                   || now - runtime.meteoLogFirstSeenMs >= kMeteoStaleMs) {
+            log_controller_fault("meteo", item, runtime, "нет свежих измерений");
+        }
+    }
+}
+
+/**
  * @brief Add a trustworthy monotonic sample age or JSON null to a reading object.
  * @param[in,out] json Borrowed destination object receiving ageMs and sampledAtUptimeMs.
  * @param[in] last Successful sample time in uptime milliseconds, or a negative missing marker.
@@ -955,6 +1000,11 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
             if (same_binding(item, config.items[j])
                 && (item.sensorType != SensorProtocol::ModbusRtu || !bus_changed)) {
                 next_runtime[i] = runtimes[module][j];
+                if (config.enabled != replacement.enabled) {
+                    next_runtime[i].meteoLogFirstSeenMs = -1;
+                    next_runtime[i].meteoLoggedReading = false;
+                    next_runtime[i].loggedFault.clear();
+                }
                 unchanged = true;
                 break;
             }
@@ -966,6 +1016,13 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     configurations = std::move(next);
     runtimes[module] = std::move(next_runtime);
     apply_meteo_config();
+    const auto& active = configurations[module];
+    if (bus_changed)
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           "meteo",
+                           "Параметры RS-485 изменены: режим %s, скорость %lu бод",
+                           active.rs485Server.enabled ? "SERVER" : "CLIENT",
+                           static_cast<unsigned long>(active.rs485.baudRate));
     service_error.clear();
     error.clear();
     return SocketResult::Ok;
@@ -1036,10 +1093,12 @@ MeteoDisplayReading display_reading_locked(std::string_view id, bool temperature
 }  // namespace fcplcn::controllers::detail
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Read both display sensors from one locked Meteo configuration.
  * @param[in] roomId Saved Meteo ID for the room card, or empty.
  * @param[in] floorId Saved ID for the temperature-only floor card, or empty.
  * @return Owned display readings with fresh data only.
+ * @endcond
  */
 MeteoDisplayReadings controller_meteo_display_readings(std::string_view roomId,
                                                        std::string_view floorId)
@@ -1050,6 +1109,7 @@ MeteoDisplayReadings controller_meteo_display_readings(std::string_view roomId,
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Encode a consecutive range of server registers from local Meteo and CPU samples.
  * @param server Worker snapshot of the server configuration for this request.
  * @param first Zero-based register offset.
@@ -1057,6 +1117,7 @@ MeteoDisplayReadings controller_meteo_display_readings(std::string_view roomId,
  * @param count Number of registers to populate.
  * @note Missing or stale measurements produce the unavailable marker. The worker calls this
  * without holding its cache mutex, allowing a single controller lock for the whole range.
+ * @endcond
  */
 void modbus_meteo_server_read_channels(const ModbusMeteoServerConfig& server,
                                        std::uint16_t first,

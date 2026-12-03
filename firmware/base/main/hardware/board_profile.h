@@ -29,16 +29,19 @@ inline constexpr const char* kKinconyB16BoardProfileId = "kincony-b16";
 inline constexpr const char* kWaveshareLcd4BoardProfileId = "waveshare-lcd-4";
 
 #ifndef FCPLCN_BOOT_BOARD_ID
-/// Default boot profile for standalone builds that omit the CMake definition.
-#define FCPLCN_BOOT_BOARD_ID "fcplcn-161608-1v0"
+/// An empty build selector leaves board selection to first-run setup.
+#define FCPLCN_BOOT_BOARD_ID ""
 #endif
-/// First-boot default only; a valid persisted profile always takes precedence.
-inline constexpr const char* kDefaultBoardProfileId = FCPLCN_BOOT_BOARD_ID;
-static_assert(std::string_view(kDefaultBoardProfileId) == kCurrentBoardProfileId
-                  || std::string_view(kDefaultBoardProfileId) == kFcplc080806BoardProfileId
-                  || std::string_view(kDefaultBoardProfileId) == kKinconyB8BoardProfileId
-                  || std::string_view(kDefaultBoardProfileId) == kKinconyB16BoardProfileId
-                  || std::string_view(kDefaultBoardProfileId) == kWaveshareLcd4BoardProfileId,
+/// Build-selected canonical board ID, empty when first-run selection is enabled.
+inline constexpr std::string_view kFixedBoardProfileId = FCPLCN_BOOT_BOARD_ID;
+/// Default for settings construction. Normal startup always resolves an explicit profile.
+inline constexpr const char* kDefaultBoardProfileId =
+    kFixedBoardProfileId.empty() ? kCurrentBoardProfileId : kFixedBoardProfileId.data();
+static_assert(kFixedBoardProfileId.empty() || kFixedBoardProfileId == kCurrentBoardProfileId
+                  || kFixedBoardProfileId == kFcplc080806BoardProfileId
+                  || kFixedBoardProfileId == kKinconyB8BoardProfileId
+                  || kFixedBoardProfileId == kKinconyB16BoardProfileId
+                  || kFixedBoardProfileId == kWaveshareLcd4BoardProfileId,
               "FCPLCN_BOOT_BOARD_ID must select a registered physical board");
 
 /** @brief Hardware SPI controller selection, independent of the PCB signal pins. */
@@ -60,9 +63,9 @@ struct BoardSdSpi {
 
 /** @brief Wiring of a fitted one-bit SDMMC socket. */
 struct BoardSdMmc {
-    int clockGpio;
-    int commandGpio;
-    int dataGpio;
+    int clockGpio;  ///< SDMMC clock GPIO.
+    int commandGpio;  ///< Bidirectional SDMMC command GPIO.
+    int dataGpio;  ///< Bidirectional SDMMC data line D0.
 };
 
 /** @brief W5500 wiring and SPI/reset timing policy. */
@@ -109,7 +112,11 @@ struct BoardI2cBus {
     bool driverImplemented;  ///< Whether the corresponding firmware driver exists.
 };
 
-enum class BoardIoExpanderKind { Mcp23017, Pcf8575 };
+/** @brief Hardware protocol used to access the I/O expander. */
+enum class BoardIoExpanderKind {
+    Mcp23017,  ///< Register-based port direction and pull-up configuration.
+    Pcf8575  ///< Quasi-bidirectional ports with a single output latch.
+};
 
 /** @brief I/O expander address and mutually exclusive relay/input bit masks. */
 struct BoardIoExpander {
@@ -119,7 +126,7 @@ struct BoardIoExpander {
     std::uint16_t relayMask;  ///< Pins assigned as relay outputs.
     std::uint16_t inputMask;  ///< Pins receiving external input levels.
     std::uint16_t inputPullupMask = 0;  ///< MCP pull-ups required by open-collector inputs.
-    BoardIoExpanderKind kind = BoardIoExpanderKind::Mcp23017;
+    BoardIoExpanderKind kind = BoardIoExpanderKind::Mcp23017;  ///< Expander driver to use.
 };
 
 // MCP bit numbering: GPA0..7 = 0..7, GPB0..7 = 8..15.
@@ -159,8 +166,8 @@ struct BoardRs485 {
 
 /** @brief Classic CAN transceiver wiring for the ESP32-S3 TWAI node. */
 struct BoardCan {
-    int txGpio;
-    int rxGpio;
+    int txGpio;  ///< Logic-level output to the CAN transceiver.
+    int rxGpio;  ///< Logic-level input from the CAN transceiver.
 };
 
 /** @brief Read-only semantic GPIO entry for API/UI diagnostics. */
@@ -170,7 +177,11 @@ struct BoardNamedGpio {
     const char* direction;  ///< Static UI direction/electrical-role description.
 };
 
-enum class BoardRtcKind { Ds3231, Pcf85063a };
+/** @brief Register protocol used by the fitted RTC. */
+enum class BoardRtcKind {
+    Ds3231,  ///< DS3231-compatible calendar and integrity flags.
+    Pcf85063a  ///< PCF85063A and PCF85063ATL calendar and control registers.
+};
 
 /** @brief Optional RTC wiring; negative auxiliary GPIOs mean no ESP32 connection. */
 struct BoardRtc {
@@ -180,17 +191,19 @@ struct BoardRtc {
     // -1 means the RTC pin is not connected to the ESP32.
     int interruptGpio;  ///< Interrupt GPIO, or -1 when not connected.
     int resetGpio;  ///< Reset GPIO, or -1 when not connected.
-    BoardRtcKind kind = BoardRtcKind::Ds3231;
+    BoardRtcKind kind = BoardRtcKind::Ds3231;  ///< Calendar driver to use.
 };
 
+/** @brief Wiring of a fitted inertial measurement unit on a named I2C bus. */
 struct BoardImu {
-    const char* i2cBusId;
-    std::uint8_t address;
+    const char* i2cBusId;  ///< Identifier of the owning profile I2C bus.
+    std::uint8_t address;  ///< Seven-bit I2C slave address.
 };
 
+/** @brief Wiring of the CH32V003 helper for board power and display control. */
 struct BoardCh32v003 {
-    const char* i2cBusId;
-    std::uint8_t address;
+    const char* i2cBusId;  ///< Identifier of the owning profile I2C bus.
+    std::uint8_t address;  ///< Seven-bit I2C slave address of the helper firmware.
 };
 
 /** @brief Profile-selected nonvolatile memory technology. */
@@ -222,8 +235,8 @@ struct BoardAnalogInput {
 
 /** @brief On-board devices on the profile's shared auxiliary I2C bus. */
 struct BoardOnboardI2c {
-    std::uint8_t eeprom24c02Address;
-    std::uint8_t ads1115Address;
+    std::uint8_t eeprom24c02Address;  ///< Seven-bit address of the board's EEPROM.
+    std::uint8_t ads1115Address;  ///< Seven-bit address of the board's ADC.
     BoardAnalogInput analogInputs[4];  ///< Single-ended ADC channel order, AIN0 to AIN3.
 };
 
@@ -238,20 +251,20 @@ struct BoardSsd1306 {
 
 /** @brief ST7701 RGB565 data and command pins in low-to-high wire order. */
 struct BoardRgbLcd {
-    std::array<int, 16> dataGpios;
-    int hsyncGpio;
-    int vsyncGpio;
-    int deGpio;
-    int pclkGpio;
-    int commandCsGpio;
-    int commandClockGpio;
-    int commandDataGpio;
+    std::array<int, 16> dataGpios;  ///< RGB565 data GPIOs in order from bit 0 to bit 15.
+    int hsyncGpio;  ///< Horizontal synchronization GPIO.
+    int vsyncGpio;  ///< Vertical synchronization GPIO.
+    int deGpio;  ///< Pixel data enable GPIO.
+    int pclkGpio;  ///< Pixel clock GPIO.
+    int commandCsGpio;  ///< Active-low chip select for serial commands.
+    int commandClockGpio;  ///< Serial command clock GPIO.
+    int commandDataGpio;  ///< Serial command data GPIO.
 };
 
 /** @brief GT911 wiring on the board control bus. */
 struct BoardTouch {
-    const char* i2cBusId;
-    std::uint8_t address;
+    const char* i2cBusId;  ///< Identifier of the owning profile I2C bus.
+    std::uint8_t address;  ///< Preferred seven-bit GT911 I2C address.
 };
 
 /** @brief Local display interface selected together with the board wiring. */
@@ -294,13 +307,13 @@ struct BoardProfile {
     std::optional<BoardSsd1306> ssd1306;  ///< Optional fitted display.
     const char* peripheralI2cBusId = "isolated-sensors";  ///< Bus used by auxiliary I2C drivers.
     std::optional<BoardOnboardI2c> onboardI2c;  ///< Fitted auxiliary I2C devices.
-    std::optional<BoardSdMmc> sdMmc;
-    std::optional<BoardRgbLcd> rgbLcd;
-    std::optional<BoardTouch> touch;
-    std::optional<BoardCh32v003> ch32v003;
-    std::optional<BoardImu> imu;
-    std::optional<BoardCan> can;
-    BoardDisplayUi displayUi = BoardDisplayUi::None;
+    std::optional<BoardSdMmc> sdMmc;  ///< Optional one-bit SDMMC socket.
+    std::optional<BoardRgbLcd> rgbLcd;  ///< Optional RGB panel wiring.
+    std::optional<BoardTouch> touch;  ///< Optional capacitive touch controller.
+    std::optional<BoardCh32v003> ch32v003;  ///< Optional board power and display helper.
+    std::optional<BoardImu> imu;  ///< Optional inertial measurement unit.
+    std::optional<BoardCan> can;  ///< Optional Classic CAN transceiver.
+    BoardDisplayUi displayUi = BoardDisplayUi::None;  ///< Local display application.
 };
 
 /** @brief Resolve a registered canonical board ID or explicitly listed legacy alias.

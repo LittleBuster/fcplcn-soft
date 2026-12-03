@@ -47,6 +47,11 @@ constexpr Glyph kGlyphs[] = {
     {'9', 4, {0b0110, 0b1001, 0b1001, 0b0111, 0b0001, 0b0001, 0b0110}},
 };
 
+/**
+ * @brief Find a character in the built-in OLED font.
+ * @param[in] character Single byte from the text to render.
+ * @return Borrowed immutable glyph, using a blank glyph for unsupported characters.
+ */
 const Glyph& glyph_for(char character)
 {
     for (const auto& glyph : kGlyphs)
@@ -55,6 +60,15 @@ const Glyph& glyph_for(char character)
     return kSpace;
 }
 
+/**
+ * @brief Draw one glyph into an SSD1306 page-order frame.
+ * @param[in,out] frame Caller-owned framebuffer whose existing pixels are preserved.
+ * @param[in] glyph Borrowed font glyph.
+ * @param[in] x Left edge in pixels.
+ * @param[in] y Top edge in pixels.
+ * @param[in] scale Positive integer pixel magnification.
+ * @pre The scaled glyph fits in the framebuffer at x and y.
+ */
 void draw_glyph(Frame& frame, const Glyph& glyph, std::size_t x, std::size_t y, std::size_t scale)
 {
     for (std::size_t row = 0; row < kGlyphHeight; ++row) {
@@ -72,6 +86,14 @@ void draw_glyph(Frame& frame, const Glyph& glyph, std::size_t x, std::size_t y, 
     }
 }
 
+/**
+ * @brief Center a single line of text if it fits across the panel.
+ * @param[in,out] frame Caller-owned page-order framebuffer.
+ * @param[in] text Borrowed characters to render.
+ * @param[in] y Top edge in pixels.
+ * @param[in] scale Positive integer pixel magnification.
+ * @pre The scaled line fits vertically in the framebuffer.
+ */
 void draw_line(Frame& frame, std::string_view text, std::size_t y, std::size_t scale)
 {
     std::size_t width = 0;
@@ -89,6 +111,15 @@ void draw_line(Frame& frame, std::string_view text, std::size_t y, std::size_t s
 }
 }  // namespace
 
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Clear and render the product, foundation and IP lines for a supported OLED height.
+ * @param[out] frame Caller-owned page-order framebuffer.
+ * @param[in] productName Borrowed product name.
+ * @param[in] ip Borrowed IPv4 address text, which may be empty.
+ * @param[in] height Panel height in pixels. Supported layouts are 32 and 64 pixels.
+ * @endcond
+ */
 void render(Frame& frame, std::string_view productName, std::string_view ip, std::size_t height)
 {
     frame.fill(0);

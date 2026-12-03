@@ -235,9 +235,19 @@ struct Runtime {
     std::int64_t lastTemperatureMs = -1;
     std::int64_t lastTemperatureExpiryUs = 0;
     std::string cachedSensorSignature;
+    std::int64_t meteoLogFirstSeenMs =
+        -1;  ///< Allow acquisition to start before reporting a fault.
+    bool meteoLoggedReading = false;  ///< First fresh measurement is reported once per binding.
     // Meteo physical binding edits require a sample strictly after this epoch.
     std::int64_t bindingChangedAtMs = -1;
     std::uint32_t meteoBindingRevision = 0;
+    std::array<std::int8_t, 2> loggedOutputs{{-1, -1}};
+    std::string loggedFault;
+    std::int8_t loggedTankLevel = -1;
+    bool loggedTankMonitoring = false;
+    bool loggedIrrigationActive = false;
+    std::uint16_t loggedLeakKnown = 0;
+    std::uint16_t loggedLeakWet = 0;
 };
 
 /** @brief Reading resolved from the configured local Meteo item, regardless of transport. */
@@ -467,7 +477,8 @@ SocketResult set_state_locked(ControllerKind kind,
                               std::size_t item_index,
                               bool on,
                               std::string& error,
-                              std::int64_t deadlineUs = 0);
+                              std::int64_t deadlineUs = 0,
+                              bool localPress = false);
 
 bool input_contact_closed(std::string_view id, bool level);
 
@@ -553,6 +564,7 @@ SelectedMeteoReading read_meteo_item(const Item& item,
                                      std::vector<MeteoDeviceReading>* devices = nullptr);
 
 ControllerResult update_meteo_locked(const cJSON* request, std::string& error);
+void meteo_log_step_locked();
 
 cJSON* status_locked(ControllerKind kind);
 

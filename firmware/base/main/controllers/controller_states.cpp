@@ -1,9 +1,9 @@
 /**
  * @file controller_states.cpp
  * @brief state-memory operative states bound to the exact durable controller configuration.
- * @details Flash holds configuration and a unique identity. The journal keeps user switch states,
- * thermostat, tank and irrigation permissions, and the current guard cycle's alarm state.
- * Derived relay demand is always RAM-only.
+ * @details The startup configuration owns a unique identity. The external journal or the
+ * NVS operative record keeps user switch states, thermostat, tank and irrigation permissions,
+ * and the current guard cycle's alarm state. Derived relay demand is always RAM-only.
  */
 #include "controllers/controller_internal.h"
 #include "hardware/state_memory.h"
@@ -18,6 +18,17 @@ std::string storage_error;
 bool storage_available = false;
 esp_err_t storage_result = ESP_ERR_INVALID_STATE;
 constexpr std::uint8_t kPackedStateFlag = 0x80;
+constexpr std::size_t kStateKeyOffset = 10;
+constexpr char kNvsOperativeKey[] = "op_flags";
+constexpr std::uint8_t kNvsOperativeVersion = 1;
+constexpr std::size_t kOperativeVersionOffset = StateJournalKey{}.size();
+constexpr std::size_t kOperativeOwnerVersionOffset = kOperativeVersionOffset + 1;
+constexpr std::size_t kOperativeLatchedOffset = kOperativeOwnerVersionOffset + 1;
+constexpr std::size_t kOperativeHeaderBytes = kOperativeLatchedOffset + sizeof(std::uint16_t);
+constexpr std::size_t kOperativeCrcBytes = sizeof(std::uint32_t);
+using OperativeRecord =
+    std::array<std::uint8_t,
+               kOperativeHeaderBytes + kStateJournalMaxPayloadBytes + kOperativeCrcBytes>;
 
 /**
  * @brief Size of the journal allocation supported by the active memory.
@@ -75,6 +86,94 @@ bool read_state_flags(const StateJournalPayload& payload,
     position += bytes;
     return true;
 }
+
+/**
+ * @brief Restore operative flags from NVS for a profile without external state memory.
+ * @param[in] key Identity of the loaded controller configuration.
+ * @param[in] recordVersion Version of that controller record.
+ * @param[in,out] configs Controller snapshot to update once every check succeeds.
+ * @return ESP_OK, ESP_ERR_NOT_FOUND for an absent or unrelated snapshot, or corruption/I/O error.
+ * @pre Hold the controller mutex; NVS must be initialized.
+ */
+esp_err_t
+load_nvs_operatives(const StateJournalKey& key, std::uint8_t recordVersion, Configurations& configs)
+{
+    nvs_handle_t handle;
+    auto result = nvs_open(kSettingsNvsNamespace, NVS_READONLY, &handle);
+    if (result != ESP_OK)
+        return result == ESP_ERR_NVS_NOT_FOUND ? ESP_ERR_NOT_FOUND : result;
+    OperativeRecord record{};
+    std::size_t length = record.size();
+    result = nvs_get_blob(handle, kNvsOperativeKey, record.data(), &length);
+    nvs_close(handle);
+    if (result == ESP_ERR_NVS_NOT_FOUND)
+        return ESP_ERR_NOT_FOUND;
+    if (result != ESP_OK)
+        return result == ESP_ERR_NVS_INVALID_LENGTH ? ESP_ERR_INVALID_RESPONSE : result;
+    if (length < key.size() || length > record.size())
+        return ESP_ERR_INVALID_RESPONSE;
+    if (!std::equal(key.begin(), key.end(), record.begin()))
+        return ESP_ERR_NOT_FOUND;
+    if (length <= kOperativeHeaderBytes + kOperativeCrcBytes
+        || record[kOperativeVersionOffset] != kNvsOperativeVersion
+        || record[kOperativeOwnerVersionOffset] != recordVersion)
+        return ESP_ERR_INVALID_RESPONSE;
+
+    const auto checksum_offset = length - kOperativeCrcBytes;
+    std::uint32_t checksum = 0;
+    for (unsigned index = 0; index < kOperativeCrcBytes; ++index)
+        checksum |= static_cast<std::uint32_t>(record[checksum_offset + index]) << (8 * index);
+    const auto latched = static_cast<std::uint16_t>(record[kOperativeLatchedOffset]
+                                                    | (record[kOperativeLatchedOffset + 1] << 8));
+    const auto security_index = index(ControllerKind::Security);
+    if (crc32(record.data(), checksum_offset) != checksum
+        || (latched >> configs[security_index].items.size()) != 0)
+        return ESP_ERR_INVALID_RESPONSE;
+    const StateJournalPayload payload(record.begin() + kOperativeHeaderBytes,
+                                      record.begin() + checksum_offset);
+    result = apply_states(payload, configs, recordVersion);
+    if (result == ESP_OK) {
+        auto& security = configs[security_index];
+        security.securityLatchedZones = security.armed ? latched : 0;
+    }
+    return result;
+}
+
+/**
+ * @brief Commit operative flags separately in NVS without touching startup configuration.
+ * @param[in] configs Proposed confirmed states belonging to the active controller identity.
+ * @return ESP_OK after committing the bounded record, or an NVS or size error.
+ * @pre Hold the controller mutex and write guard with a valid active identity.
+ */
+esp_err_t save_nvs_operatives(const Configurations& configs)
+{
+    const auto payload = encode_states(configs);
+    if (payload.empty() || payload.size() > kStateJournalMaxPayloadBytes)
+        return ESP_ERR_INVALID_SIZE;
+    OperativeRecord record{};
+    std::copy(active_key.begin(), active_key.end(), record.begin());
+    record[kOperativeVersionOffset] = kNvsOperativeVersion;
+    record[kOperativeOwnerVersionOffset] = active_version;
+    const auto latched = configs[index(ControllerKind::Security)].securityLatchedZones;
+    record[kOperativeLatchedOffset] = static_cast<std::uint8_t>(latched);
+    record[kOperativeLatchedOffset + 1] = static_cast<std::uint8_t>(latched >> 8);
+    std::copy(payload.begin(), payload.end(), record.begin() + kOperativeHeaderBytes);
+    const auto checksum_offset = kOperativeHeaderBytes + payload.size();
+    const auto checksum = crc32(record.data(), checksum_offset);
+    for (unsigned index = 0; index < kOperativeCrcBytes; ++index)
+        record[checksum_offset + index] = static_cast<std::uint8_t>(checksum >> (8 * index));
+
+    nvs_handle_t handle;
+    auto result = nvs_open(kSettingsNvsNamespace, NVS_READWRITE, &handle);
+    if (result != ESP_OK)
+        return result;
+    result =
+        nvs_set_blob(handle, kNvsOperativeKey, record.data(), checksum_offset + kOperativeCrcBytes);
+    if (result == ESP_OK)
+        result = nvs_commit(handle);
+    nvs_close(handle);
+    return result;
+}
 }  // namespace
 
 /**
@@ -86,8 +185,7 @@ bool read_state_flags(const StateJournalPayload& payload,
  */
 bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
 {
-    constexpr std::size_t offset = 10;
-    if (record.size() < offset + key.size() + 5
+    if (record.size() < kStateKeyOffset + key.size() + 5
         || !((std::equal(kControllerMagic.begin(), kControllerMagic.end(), record.begin())
               && record[8] == kControllerStorageVersion)
              || (std::equal(kRs485Magic.begin(), kRs485Magic.end(), record.begin())
@@ -114,7 +212,7 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
     if (checksum != crc32(record.data(), end))
         return false;
     StateJournalKey parsed{};
-    std::copy_n(record.begin() + offset, parsed.size(), parsed.begin());
+    std::copy_n(record.begin() + kStateKeyOffset, parsed.size(), parsed.begin());
     if (std::all_of(parsed.begin(), parsed.end(), [](auto value) {
             return value == 0;
         }))
@@ -285,8 +383,15 @@ void activate_state_record(const SettingsBytes& record)
  */
 esp_err_t load_states(Configurations& configs)
 {
-    if (!board_profile_active().stateMemory)
-        return ESP_OK;  // This profile keeps confirmed flags in the controller record itself.
+    if (!board_profile_active().stateMemory) {
+        const auto result = active_key_valid
+                                ? load_nvs_operatives(active_key, active_version, configs)
+                                : ESP_ERR_NOT_FOUND;
+        const bool seed_allowed = result == ESP_ERR_NOT_FOUND;
+        storage_result = seed_allowed ? ESP_OK : result;
+        storage_error = storage_result == ESP_OK ? "" : "Рабочие состояния в NVS повреждены";
+        return storage_result;
+    }
     StateJournalPayload payload;
     std::uint16_t latched = 0;
     auto result = active_key_valid
@@ -315,21 +420,27 @@ bool state_storage_healthy()
 }
 
 /**
- * @brief Persist a frequently changing state snapshot in the configured external memory.
+ * @brief Persist a frequently changing state snapshot separately from the configuration.
  * @param[in] configs Proposed confirmed states with the active configuration's bindings.
  * @return ESP_OK after verified state-memory commit, or an identity/storage error.
  * @pre Hold the controller mutex and an outer settings write guard.
  * @note An external-memory failure retains RAM and applies the physical fault policy.
- * Profiles designed without external memory use the atomic settings record.
+ * Profiles designed without external memory use a bounded, identity-tagged NVS record.
  */
 esp_err_t save_states(const Configurations& configs)
 {
-    if (!board_profile_active().stateMemory)
-        return save(configs);
     if (!active_key_valid || active_version < kControllerStorageVersion) {
         storage_error = "Состояния памяти не привязаны к сохранённой конфигурации";
         storage_result = ESP_ERR_INVALID_STATE;
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!board_profile_active().stateMemory) {
+        if (!operation_permitted())
+            return ESP_ERR_INVALID_STATE;
+        storage_result = save_nvs_operatives(configs);
+        storage_error =
+            storage_result == ESP_OK ? "" : "Не удалось сохранить рабочие состояния в NVS";
+        return storage_result;
     }
     const auto result =
         state_journal_save(active_key,
@@ -443,6 +554,83 @@ using namespace fcplcn::controllers::detail;
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Read the state key and exact fingerprint of a CRC-checked controller record.
+ * @param[in] record Complete durable controller bytes.
+ * @param[out] identity Original state key and CRC; unchanged on failure.
+ * @return True when the record carries a valid operative-state identity.
+ * @endcond
+ */
+bool controllers_record_identity(const SettingsBytes& record, ControllerRecordIdentity& identity)
+{
+    ControllerRecordIdentity stored;
+    Configurations parsed;
+    if (!state_record_key(record, stored.key) || decode_record(record, parsed) != ESP_OK)
+        return false;
+    stored.checksum = crc32(record.data(), record.size() - sizeof(stored.checksum));
+    for (const auto& item : parsed[index(ControllerKind::Leaks)].items)
+        for (const auto& sensor : item.leakSensors)
+            stored.leakLatches.push_back(sensor.latched);
+    if (std::none_of(stored.leakLatches.begin(), stored.leakLatches.end(), [](auto value) {
+            return value != 0;
+        }))
+        stored.leakLatches.clear();
+    identity = std::move(stored);
+    return true;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Restore a saved key only when the rebuilt controller record has identical content.
+ * @param[in,out] record Newly encoded controller bytes; unchanged if the identity does not match.
+ * @param[in] identity Saved state key and original content CRC.
+ * @return True if the requested identity was applied to the verified configuration.
+ * @endcond
+ */
+bool controllers_reuse_record_identity(SettingsBytes& record,
+                                       const ControllerRecordIdentity& identity)
+{
+    SettingsBytes seeded;
+    if (!identity.leakLatches.empty()) {
+        Configurations parsed;
+        if (decode_record(record, parsed) != ESP_OK)
+            return false;
+        std::size_t position = 0;
+        for (auto& item : parsed[index(ControllerKind::Leaks)].items)
+            for (auto& sensor : item.leakSensors) {
+                if (position == identity.leakLatches.size() || identity.leakLatches[position] > 1)
+                    return false;
+                sensor.latched = identity.leakLatches[position++] != 0;
+            }
+        if (position != identity.leakLatches.size())
+            return false;
+        seeded = encode_record(parsed);
+        if (seeded.empty())
+            return false;
+    }
+
+    auto& candidate = seeded.empty() ? record : seeded;
+    StateJournalKey generated{};
+    if (!state_record_key(candidate, generated)
+        || std::all_of(identity.key.begin(), identity.key.end(), [](auto byte) {
+               return byte == 0;
+           }))
+        return false;
+    const auto key = candidate.begin() + kStateKeyOffset;
+    std::copy(identity.key.begin(), identity.key.end(), key);
+    const auto checksum_offset = candidate.size() - sizeof(identity.checksum);
+    if (crc32(candidate.data(), checksum_offset) != identity.checksum) {
+        std::copy(generated.begin(), generated.end(), key);
+        return false;
+    }
+    for (std::size_t i = 0; i < sizeof(identity.checksum); ++i)
+        candidate[checksum_offset + i] = static_cast<std::uint8_t>(identity.checksum >> (8 * i));
+    if (!seeded.empty())
+        record = std::move(seeded);
+    return true;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Copy state-memory state-storage health for service diagnostics without touching I2C.
  * @return Owned JSON object, or nullptr on allocation failure.
  * @note Thread-safe; does not expose saved operative payload bytes.
@@ -548,6 +736,14 @@ cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& erro
             error = "Не удалось прочитать актуальные состояния из памяти";
             storage_error = error;
             storage_result = ESP_ERR_INVALID_RESPONSE;
+            return nullptr;
+        }
+    } else if (!board_profile_active().stateMemory && state_record_key(record, key)) {
+        const auto result = load_nvs_operatives(key, record[8], parsed);
+        if (result != ESP_OK && result != ESP_ERR_NOT_FOUND) {
+            error = "Не удалось прочитать рабочие состояния из NVS";
+            storage_error = error;
+            storage_result = result;
             return nullptr;
         }
     }

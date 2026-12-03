@@ -9,12 +9,45 @@
 #include "config/settings_store.h"
 /**
  * @brief Load settings and derive the immutable MAC-based device identifier.
+ * @param[in] firstAp Enable AP in the first startup session.
  * @return ESP_OK, a MAC/storage error, or ESP_ERR_INVALID_ARG for an unknown saved board.
  * @pre NVS and settings_store_init() are initialized; call before hardware/network startup.
  * @note Serialized internally. Missing settings are saved; corrupt network settings use
  * recovery defaults while retaining a recognized board identity. No NVS erasure occurs.
  */
-esp_err_t config_init();
+esp_err_t config_init(bool firstAp = false);
+
+/** @brief Resolve the build or NVS profile before opening microSD.
+ * @param[out] boardId Canonical boot model on success.
+ * @param[out] firstAp Optional flag for first normal startup with the AP enabled.
+ * @param[in] otaTrial Check that a fixed OTA image agrees with the installed board.
+ * @return ESP_OK, NVS_NOT_FOUND when first-run selection is needed, or a startup error.
+ */
+esp_err_t config_boot_board(std::string& boardId, bool* firstAp = nullptr, bool otaTrial = false);
+
+/** @brief Save the first model selection to NVS, with an AP pending on the next boot.
+ * @param[in] boardId Exact canonical model selected by the user.
+ * @return ESP_OK, validation or storage error.
+ */
+esp_err_t config_select_first_board(std::string_view boardId);
+
+/** @brief Persist first-boot AP defaults in NVS before reading a card configuration.
+ * @return ESP_OK or a storage, payload or MAC error.
+ */
+esp_err_t config_prepare_first_ap();
+
+/**
+ * @brief Return the current configuration source and future save destination.
+ * @return Caller-owned status JSON for cJSON_Delete(), or nullptr on allocation failure.
+ */
+cJSON* config_storage_json();
+
+/**
+ * @brief Validate and apply the requested save destination.
+ * @param[in] request Borrowed JSON with the target and optional saveCurrent flag.
+ * @return ESP_OK or an input, availability or persistence error.
+ */
+esp_err_t config_storage_select(const cJSON* request);
 
 /** @brief Copy the current settings, including secrets.
  * @return Independent value snapshot. Thread-safe; do not expose or log its secrets.
@@ -33,9 +66,10 @@ DisplayConfig display_config_get(std::string_view boardId);
  */
 cJSON* config_public_json();
 
+/** @brief Revision and activation state from a successful configuration update. */
 struct ConfigCommit {
-    std::uint32_t revision = 0;
-    bool rebootRequired = false;
+    std::uint32_t revision = 0;  ///< Revision returned to the caller.
+    bool rebootRequired = false;  ///< The saved model must be activated at the next boot.
 };
 
 /**

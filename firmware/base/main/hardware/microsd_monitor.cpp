@@ -8,9 +8,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string_view>
 
 #include "board_profile.h"
 #include "microsd.h"
+#include "plc_log.h"
 
 #include "cJSON.h"
 #include "esp_timer.h"
@@ -43,6 +45,7 @@ struct Monitor {
 
 std::mutex observation_mutex;
 Observation observation;
+Observation last_reported;
 
 /**
  * @brief Translate a monitor state to its JSON identifier.
@@ -67,13 +70,30 @@ const char* state_id(State state)
 }
 
 /**
- * @brief Replace the observation read by the Hardware API.
+ * @brief Replace the Hardware API observation and log stable card-state transitions.
  * @param[in] next Complete observation from the monitor task.
  */
 void publish(Observation next)
 {
-    const std::lock_guard<std::mutex> lock(observation_mutex);
-    observation = next;
+    Observation previous;
+    {
+        const std::lock_guard<std::mutex> lock(observation_mutex);
+        observation = next;
+        if (next.state == State::Checking || next.state == State::Mounting)
+            return;
+        previous = last_reported;
+        last_reported = next;
+    }
+
+    if (previous.state == next.state && previous.present == next.present
+        && std::string_view(previous.error) == next.error)
+        return;
+    if (next.state == State::Mounted)
+        fcplcn::log::write(fcplcn::log::Level::Info, "microSD", "Том FAT подключён");
+    else if (next.state == State::Absent && previous.present == true)
+        fcplcn::log::write(fcplcn::log::Level::Info, "microSD", "Карта извлечена");
+    else if (next.state == State::Error)
+        fcplcn::log::write(fcplcn::log::Level::Warning, "microSD", "Ошибка карты: %s", next.error);
 }
 
 /**
@@ -136,7 +156,8 @@ esp_err_t sample_detect(std::int64_t now)
 esp_err_t detach()
 {
     const auto error = sd::unmount();
-    monitor.mounted = false;
+    if (error != ESP_ERR_NOT_FINISHED)
+        monitor.mounted = false;
     monitor.detachPending = error != ESP_OK;
     return error;
 }
@@ -149,6 +170,8 @@ void mount_card()
 
     bool responded = false;
     const auto error = sd::mount(&responded);
+    if (error == ESP_ERR_NOT_FINISHED)
+        return;
     monitor.mounted = error == ESP_OK;
     if (monitor.mounted)
         return;
@@ -185,6 +208,8 @@ void poll(bool hasDetect)
     if (monitor.detected == false || monitor.detachPending) {
         if (monitor.mounted || monitor.detachPending) {
             const auto error = detach();
+            if (error == ESP_ERR_NOT_FINISHED)
+                return;
             if (error != ESP_OK) {
                 report_failure(error, monitor.detected);
                 return;
@@ -202,8 +227,12 @@ void poll(bool hasDetect)
             return;
     } else {
         const auto error = sd::probe_mounted_card();
+        if (error == ESP_ERR_NOT_FINISHED)
+            return;
         if (error != ESP_OK) {
             const auto cleanup = detach();
+            if (cleanup == ESP_ERR_NOT_FINISHED)
+                return;
             if (!monitor.detected && cleanup == ESP_OK && no_card_response(error)) {
                 publish({State::Absent, false, std::nullopt});
                 monitor.nextActionUs = esp_timer_get_time() + kRetryUs;
@@ -216,6 +245,8 @@ void poll(bool hasDetect)
 
     sd::FileSystemInfo info;
     const auto error = sd::info(info);
+    if (error == ESP_ERR_NOT_FINISHED)
+        return;
     if (error != ESP_OK) {
         detach();
         report_failure(error, monitor.detected);

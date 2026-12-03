@@ -11,12 +11,13 @@
 struct cJSON;
 
 namespace fcplcn::can {
+/** @brief Classic CAN data frame or remote transmission request. */
 struct Frame {
-    std::uint32_t id = 0;
-    std::array<std::uint8_t, 8> data{};
-    std::uint8_t length = 0;
-    bool extended = false;
-    bool remote = false;
+    std::uint32_t id = 0;  ///< 11-bit standard or 29-bit extended identifier.
+    std::array<std::uint8_t, 8> data{};  ///< Payload storage for data frames.
+    std::uint8_t length = 0;  ///< Payload length or requested response length in bytes.
+    bool extended = false;  ///< True for a 29-bit identifier.
+    bool remote = false;  ///< True for a request without a transmitted payload.
 };
 
 /** @brief Start the active profile's CAN transport. Listen-only mode sends no ACK or frames. */

@@ -675,10 +675,12 @@ Screen visible_screen(const Frame& frame)
 }  // namespace
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Render a complete dashboard frame into the caller's draw buffer.
  * @param[out] pixels Buffer of kWidth × kHeight RGB565 pixels.
  * @param[in] frame Current page and the two independent snapshots.
  * @param[in] productName Canonical product name.
+ * @endcond
  */
 void render(std::uint16_t* pixels, const Frame& frame, std::string_view productName)
 {
@@ -694,11 +696,13 @@ void render(std::uint16_t* pixels, const Frame& frame, std::string_view productN
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Use the same target rectangles for visual rendering and touch navigation.
  * @param[in] frame Current assignments and page displayed.
  * @param[in] x Tap x in display coordinates.
  * @param[in] y Tap y in display coordinates.
  * @return Screen to show after processing the tap.
+ * @endcond
  */
 Screen tap(const Frame& frame, int x, int y)
 {

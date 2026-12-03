@@ -35,7 +35,14 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     boardId: 'kincony-b16',
     boardName: 'KINCONY-B16',
   };
-  const kinconyModels = [kincony, kinconyB16];
+  const waveshare = {
+    deviceId: 'fcplcn-browser-waveshare',
+    name: 'Пульт с экраном',
+    ip: '192.168.50.76',
+    boardId: 'waveshare-lcd-4',
+    boardName: 'WAVESHARE-LCD-4',
+  };
+  const modelArtDevices = [kincony, kinconyB16, waveshare];
   const scanEndpoint = base + '/api/v1/plc-discovery/scan';
   const addEndpoint = base + '/api/v1/plc-discovery/add';
   const overviewEndpoint = base + '/api/v1/overview';
@@ -52,7 +59,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
         ? {
             address,
             subnet: '192.168.50.0/24',
-            devices: [device, factory, offline, legacy, ...kinconyModels],
+            devices: [device, factory, offline, legacy, ...modelArtDevices],
           }
         : { address: null, subnet: null, devices: [] },
     });
@@ -71,7 +78,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     if (!accepted.size) return route.continue();
     const response = await route.fetch();
     const snapshot = await response.json();
-    for (const candidate of [device, factory, offline, ...kinconyModels]) {
+    for (const candidate of [device, factory, offline, ...modelArtDevices]) {
       if (accepted.has(candidate.deviceId)) {
         snapshot.devices.push({
           ...snapshot.devices[0],
@@ -111,6 +118,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
       [factory, 16],
       [kincony, 8],
       [kinconyB16, 16],
+      [waveshare, 0],
     ]) {
       const result = cardFor(candidate);
       await expect(
@@ -122,6 +130,8 @@ async function checkNewDevices({ page, base, expectHttpError }) {
       const illustration = result.locator(`svg[data-board-art="${candidate.boardId}"]`);
       await expect(illustration).toBeVisible();
       await expect(illustration.locator('.plc-board-relay')).toHaveCount(relayCount);
+      if (candidate === waveshare)
+        await expect(illustration.locator('.plc-board-display')).toBeVisible();
     }
     const legacyCard = cardFor(legacy);
     await expect(legacyCard.getByText('Модель платы не передана', { exact: true })).toBeVisible();
@@ -133,21 +143,21 @@ async function checkNewDevices({ page, base, expectHttpError }) {
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
       false,
     );
-    for (const candidate of kinconyModels) {
+    for (const candidate of modelArtDevices) {
       const candidateCard = cardFor(candidate);
       await candidateCard.getByRole('button', { name: 'Добавить' }).click();
       await expect(main.getByRole('status')).toContainText(`Ждём подключения ${candidate.name}`);
       await expect(page.getByRole('dialog')).toHaveCount(0);
       online.add(candidate.deviceId);
       const added = main.locator(`[data-device-id="${candidate.deviceId}"]`);
-      const kinconyArt = `svg[data-board-art="${candidate.boardId}"]`;
+      const art = `svg[data-board-art="${candidate.boardId}"]`;
       await expect(added.getByText(candidate.boardName, { exact: true })).toBeVisible();
-      await expect(added.locator(kinconyArt)).toBeVisible();
+      await expect(added.locator(art)).toBeVisible();
       await added.click();
-      await expect(main.locator('.device-detail-banner').locator(kinconyArt)).toBeVisible();
+      await expect(main.locator('.device-detail-banner').locator(art)).toBeVisible();
       await main.getByRole('button', { name: 'Картинка', exact: true }).click();
       const picker = page.getByRole('dialog', { name: 'Картинка контроллера' });
-      await expect(picker.locator('.illustration-preview').locator(kinconyArt)).toBeVisible();
+      await expect(picker.locator('.illustration-preview').locator(art)).toBeVisible();
       await picker.getByRole('button', { name: 'Закрыть', exact: true }).click();
       await page.locator('[data-nav="devices"]').click();
       await search();
@@ -176,7 +186,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     await expect(dialog).toBeHidden();
     await expect(main.getByRole('status')).toContainText('Ждём подключения');
     assert.deepEqual(addBodies, [
-      ...kinconyModels.map(({ ip, deviceId }) => ({ ip, deviceId })),
+      ...modelArtDevices.map(({ ip, deviceId }) => ({ ip, deviceId })),
       { ip: device.ip, deviceId: device.deviceId },
       { ip: device.ip, deviceId: device.deviceId, username: 'admin', password: '' },
       {

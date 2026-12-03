@@ -84,6 +84,8 @@ export function createBootstrapUI(context) {
 
   /** @brief Save one form, retaining any edits entered after its request was sent. */
   async function saveConfig(tab, builder, form) {
+    const ethernetAvailable = state.hardwareStatus?.capabilities?.ethernet !== false;
+    if (tab === 'ethernet' && (!state.hardwareStatus || !ethernetAvailable)) return;
     await withBusy(form, async () => {
       const sessionVersion = state.sessionVersion;
       const editVersion = state.formEdits.get(tab) || 0;
@@ -91,7 +93,7 @@ export function createBootstrapUI(context) {
       const proposed = mergedConfig(state.config, patch, state.config.revision);
       const wifiUsable =
         proposed.wifi.enabled && (proposed.wifi.ap.enabled || proposed.wifi.sta.enabled);
-      if (!proposed.ethernet.enabled && !wifiUsable)
+      if (ethernetAvailable && !proposed.ethernet.enabled && !wifiUsable)
         throw new Error('Оставьте включённым хотя бы один сетевой интерфейс.');
       const response = await post('/config', { baseRevision: state.config.revision, ...patch });
       if (!currentSession(sessionVersion)) return;
@@ -110,12 +112,12 @@ export function createBootstrapUI(context) {
         );
         pollStatus();
       } else if (response.networkRestart) {
-        state.networkChangedAt = Date.now();
-        notice(
-          `Настройки сохранены. Сетевые интерфейсы перезапускаются. При потере связи подключитесь к новой сети или откройте новый IP-адрес контроллера.${pendingEdits}`,
-          'warning',
-          'network',
-        );
+        const networkDisabled = !wifiUsable && !(ethernetAvailable && proposed.ethernet.enabled);
+        state.networkChangedAt = networkDisabled ? 0 : Date.now();
+        const summary = networkDisabled
+          ? 'Настройки сохранены. Сеть выключается, веб-интерфейс станет недоступен.'
+          : 'Настройки сохранены. Сетевые интерфейсы перезапускаются. При потере связи подключитесь к новой сети или откройте новый IP-адрес контроллера.';
+        notice(`${summary}${pendingEdits}`, 'warning', 'network');
       } else {
         notice(`Настройки сохранены.${pendingEdits}`, 'success');
         pollStatus();
@@ -130,6 +132,7 @@ export function createBootstrapUI(context) {
   }
 
   async function saveHardware() {
+    if (!state.hardwareStatus || state.hardwareStatus.profileLocked) return;
     if (
       [...state.dirty].some((key) => key !== 'hardware') &&
       !window.confirm(
@@ -316,6 +319,13 @@ export function createBootstrapUI(context) {
     }
 
     byId('user-change-password').addEventListener('change', updateControls);
+
+    byId('config-storage-target').addEventListener('change', (event) => {
+      void context.loadConfigStorage(event.currentTarget.value);
+    });
+    byId('config-storage-save').addEventListener('click', () => {
+      void context.loadConfigStorage(byId('config-storage-target').value, true);
+    });
 
     byId('config-backup-download').addEventListener('click', downloadBackup);
 

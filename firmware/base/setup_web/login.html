@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>__PRODUCT_NAME__ — вход в контроллер</title>
+    <link rel="stylesheet" href="/setup.css" />
+  </head>
+  <body>
+    <main class="setup-card">
+      <header>
+        <p class="brand">__PRODUCT_NAME__</p>
+        <h1>Вход в контроллер</h1>
+      </header>
+      <p class="error" role="alert">__SETUP_ERROR__</p>
+      <form method="post" action="/login">
+        <input type="hidden" name="token" value="__SETUP_TOKEN__" />
+        <div class="field">
+          <label for="setup-username">Логин</label>
+          <input
+            id="setup-username"
+            name="username"
+            autocomplete="username"
+            value="admin"
+            required
+          />
+        </div>
+        <div class="field">
+          <label for="setup-password">Пароль</label>
+          <input
+            id="setup-password"
+            type="password"
+            name="password"
+            autocomplete="current-password"
+          />
+        </div>
+        <button type="submit">Войти</button>
+      </form>
+    </main>
+  </body>
+</html>

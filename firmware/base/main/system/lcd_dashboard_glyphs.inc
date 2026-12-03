@@ -1,8 +1,5 @@
-/**
- * @file lcd_dashboard_glyphs.inc
- * @brief Fixed-cell 5 by 8 glyphs for Cyrillic, Latin, numbers and sensor units.
- * @details Each byte is one row. Bit 4 is the leftmost column.
- */
+// Fixed-cell 5 by 8 glyphs for Cyrillic, Latin, numbers and sensor units.
+// Each byte is one row. Bit 4 is the leftmost column.
 
 constexpr Glyph kDigits[] = {
     {14, 17, 19, 21, 25, 17, 14},  // 0

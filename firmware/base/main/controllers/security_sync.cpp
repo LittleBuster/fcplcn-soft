@@ -111,17 +111,23 @@ void prune(std::int64_t nowMs)
 }
 }  // namespace
 
-/** @brief Acquire the final lock in the settings/controller/synchronization lock order. */
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Acquire the final lock in the settings/controller/synchronization lock order.
+ * @endcond
+ */
 SecuritySyncGuard::SecuritySyncGuard() : lock_(sync_mutex)
 {
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Copy one explicit physical-touch decision while authority is stable.
  * @param localArmed Current local durable permission.
  * @param nowMs Current monotonic uptime in milliseconds.
  * @param eventAtMs Driver-confirmed physical contact time.
  * @return Coordinated target, bounded busy refusal, or autonomous local inversion.
+ * @endcond
  */
 SecurityTouchPlan
 SecuritySyncGuard::plan(bool localArmed, std::int64_t nowMs, std::int64_t eventAtMs) const
@@ -141,6 +147,7 @@ SecuritySyncGuard::plan(bool localArmed, std::int64_t nowMs, std::int64_t eventA
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Enqueue one locally authorized contact after the controller's durable attempt.
  * @param plan Previously selected decision protected by this guard.
  * @param keyId Configured key identity.
@@ -149,6 +156,7 @@ SecuritySyncGuard::plan(bool localArmed, std::int64_t nowMs, std::int64_t eventA
  * @param nowMs Current monotonic time after local persistence.
  * @param localApplied Whether the durable local attempt succeeded.
  * @return True for a fresh queued coordinated event; local-only attempts are not published.
+ * @endcond
  */
 bool SecuritySyncGuard::record(const SecurityTouchPlan& plan,
                                std::string_view keyId,
@@ -170,11 +178,13 @@ bool SecuritySyncGuard::record(const SecurityTouchPlan& plan,
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Check the exact current lease before a coordinated security mutation.
  * @param fence Supplied hub epoch/revision/sequence.
  * @param nowMs Current monotonic uptime.
  * @param[out] deadlineMs Expiry of the current lease.
  * @return True only when the command matches current fresh authority.
+ * @endcond
  */
 bool SecuritySyncGuard::allows(const SecurityCommandFence& fence,
                                std::int64_t nowMs,
@@ -189,11 +199,13 @@ bool SecuritySyncGuard::allows(const SecurityCommandFence& fence,
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Retain fresh contacts over pulse renewal without reviving contacts before reconnect.
  * @param fence Original contact authority.
  * @param eventAtMs Driver-confirmed physical contact time.
  * @param nowMs Current local monotonic uptime.
  * @return True for continuous authority and the unchanged house mode.
+ * @endcond
  */
 bool SecuritySyncGuard::allows_event(const SecurityCommandFence& fence,
                                      std::int64_t eventAtMs,
@@ -206,9 +218,11 @@ bool SecuritySyncGuard::allows_event(const SecurityCommandFence& fence,
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Cancel authority and unsent contacts at every MQTT connection boundary.
  * @param connected Whether a newly established MQTT connection is live.
  * @param bootId Current PLC boot identity.
+ * @endcond
  */
 void security_sync_connection(bool connected, std::string_view bootId)
 {
@@ -225,12 +239,14 @@ void security_sync_connection(bool connected, std::string_view bootId)
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Decode and install one bounded nonretained hub authority pulse.
  * @param payload Borrowed complete JSON, at most 512 bytes.
  * @param retained Whether the broker marked this as retained.
  * @param bootId Current PLC boot identity.
  * @param nowMs Current monotonic uptime.
  * @return True if the pulse extends or replaces current authority safely.
+ * @endcond
  */
 bool security_sync_receive(std::string_view payload,
                            bool retained,
@@ -285,9 +301,11 @@ bool security_sync_receive(std::string_view payload,
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Pop one fresh event for exactly one outgoing attempt; no backlog survives reconnect.
  * @param nowMs Current monotonic uptime.
  * @return Owned event JSON, or nullptr; caller deletes the object.
+ * @endcond
  */
 cJSON* security_sync_take_event(std::int64_t nowMs)
 {
@@ -314,9 +332,11 @@ cJSON* security_sync_take_event(std::int64_t nowMs)
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Report whether the next authorized touch is coordinated or autonomous.
  * @param nowMs Current monotonic uptime.
  * @return Owned diagnostic JSON, or nullptr.
+ * @endcond
  */
 cJSON* security_sync_status(std::int64_t nowMs)
 {

@@ -7,14 +7,19 @@
 #include <cmath>
 #include <optional>
 
-inline constexpr int kNtc10kDefaultBeta = 3950;
-inline constexpr int kNtc10kMinBeta = 2000;
-inline constexpr int kNtc10kMaxBeta = 6000;
-inline constexpr int kNtc10kDefaultReferenceMv = 1240;
-inline constexpr int kNtc10kMinReferenceMv = 500;
-inline constexpr int kNtc10kMaxReferenceMv = 1650;
+inline constexpr int kNtc10kDefaultBeta = 3950;  ///< Default thermistor Beta in kelvins.
+inline constexpr int kNtc10kMinBeta = 2000;  ///< Minimum accepted Beta in kelvins.
+inline constexpr int kNtc10kMaxBeta = 6000;  ///< Maximum accepted Beta in kelvins.
+inline constexpr int kNtc10kDefaultReferenceMv = 1240;  ///< Default calibration voltage in mV.
+inline constexpr int kNtc10kMinReferenceMv = 500;  ///< Minimum accepted reference in mV.
+inline constexpr int kNtc10kMaxReferenceMv = 1650;  ///< Maximum accepted reference in mV.
 
-/** @brief Check the Beta constant and voltage measured with a 10 kΩ reference resistor. */
+/**
+ * @brief Check the Beta constant and voltage measured with a 10 kΩ reference resistor.
+ * @param[in] beta Thermistor Beta in kelvins.
+ * @param[in] referenceMv Measured calibration voltage in millivolts.
+ * @return True when both values are within their supported ranges.
+ */
 constexpr bool ntc10k_calibration_valid(int beta, int referenceMv)
 {
     return beta >= kNtc10kMinBeta && beta <= kNtc10kMaxBeta && referenceMv >= kNtc10kMinReferenceMv

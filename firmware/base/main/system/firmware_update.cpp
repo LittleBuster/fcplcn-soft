@@ -10,6 +10,7 @@
 #include "config/settings_json.h"
 #include "config/settings_store.h"
 #include "platform/operation_context.h"
+#include "platform/plc_log.h"
 #include "product_identity.h"
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
@@ -26,6 +27,8 @@
 #include <vector>
 
 namespace {
+using fcplcn::log::Level;
+using fcplcn::log::write;
 constexpr std::int64_t kUploadIdleUs = 60'000'000;
 constexpr std::size_t kAppPrefixBytes =
     sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
@@ -86,6 +89,7 @@ FirmwareUpdateResult abort_error(int status, const char* message)
     discard();
     state = UploadState::Error;
     diagnostic = message;
+    write(status >= 500 ? Level::Error : Level::Warning, "ota", "%s", message);
     return failure(status, message);
 }
 
@@ -96,6 +100,7 @@ void expire()
         discard();
         state = UploadState::Error;
         diagnostic = "Загрузка прервана: более 60 секунд нет данных";
+        write(Level::Warning, "ota", "%s", diagnostic.c_str());
     }
 }
 
@@ -325,6 +330,7 @@ FirmwareUpdateResult begin(const cJSON* body)
     image_id.clear();
     touched_us = esp_timer_get_time();
     state = UploadState::Receiving;
+    write(Level::Info, "ota", "Начата загрузка обновления, размер %zu байт", expected_size);
     auto result = acknowledgement();
     cJSON_AddStringToObject(result.data, "uploadId", upload_id.c_str());
     cJSON_AddNumberToObject(result.data, "chunkSize", kFirmwareChunkBytes);
@@ -400,6 +406,7 @@ FirmwareUpdateResult finish(const cJSON* body, bool (*reserveReboot)())
         return abort_error(503, "Не удалось выбрать новую прошивку для запуска");
     state = UploadState::Ready;
     restart_reserved = true;
+    write(Level::Info, "ota", "Прошивка %s проверена и выбрана для запуска", version.c_str());
     auto result = acknowledgement();
     cJSON_AddBoolToObject(result.data, "rebootRequired", true);
     cJSON_AddStringToObject(result.data, "version", version.c_str());
@@ -449,6 +456,7 @@ FirmwareUpdateResult firmware_update_request(std::string_view method,
         state = UploadState::Idle;
         upload_id.clear();
         diagnostic.clear();
+        write(Level::Info, "ota", "Загрузка прошивки отменена");
         return acknowledgement();
     }
     return failure(404, "Неизвестная операция обновления");

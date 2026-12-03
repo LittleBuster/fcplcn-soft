@@ -9,6 +9,7 @@
 #include "config/settings_store.h"
 #include "platform/operation_context.h"
 #include "platform/checksum.h"
+#include "platform/plc_log.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -19,9 +20,15 @@
 
 namespace {
 constexpr std::uint8_t kMagic[] = {'F', 'C', 'S', 'T', 'A', 'T', 'E', '1'};
+constexpr const char* kLegacySpaces[] = {"fcplcn_cfg", "fcplcn_auth", "fcplcn_sockets"};
+constexpr const char* kLegacyKeys[] = {"config", "account", "runtime"};
+constexpr auto kConfigSection = static_cast<std::size_t>(SettingsSection::Config);
 std::mutex store_mutex, gate_mutex;
 std::condition_variable gate_condition;
 SettingsSnapshot current;
+SettingsCardBackend card_backend{};
+SettingsSaveTarget save_target = SettingsSaveTarget::Auto;
+SettingsSaveTarget startup_source = SettingsSaveTarget::Nvs;
 bool initialized = false;
 bool staging = false;
 unsigned writers = 0;
@@ -190,6 +197,47 @@ esp_err_t persist(const SettingsSnapshot& snapshot)
 }
 
 /**
+ * @brief Resolve automatic saves against the current mounted-volume observation.
+ * @param[in] available True for a live card with an installed backend.
+ * @return The concrete destination. An explicit SD selection stays explicit after removal.
+ * @pre Hold store_mutex.
+ */
+SettingsSaveTarget effective_target(bool available)
+{
+    if (save_target != SettingsSaveTarget::Auto)
+        return save_target;
+    return available ? SettingsSaveTarget::Sd : SettingsSaveTarget::Nvs;
+}
+
+/**
+ * @brief Write a transaction to its chosen medium without replacing the other copy.
+ * @param[in] snapshot Candidate snapshot.
+ * @param[in] forceNvs True for hardware-profile changes.
+ * @return ESP_OK only after successful storage confirmation.
+ * @pre Hold store_mutex.
+ */
+esp_err_t persist_settings(const SettingsSnapshot& snapshot, bool forceNvs = false)
+{
+    const bool available = card_backend.available && card_backend.available();
+    if (forceNvs || effective_target(available) == SettingsSaveTarget::Nvs)
+        return persist(snapshot);
+    if (!available || !card_backend.write)
+        return ESP_ERR_NOT_FOUND;
+
+    // Both destinations retain the same configuration size budget.
+    SettingsBytes checked;
+    auto result = encode(snapshot, checked);
+    if (result == ESP_OK)
+        result = operation_permitted() ? card_backend.write(snapshot) : ESP_ERR_INVALID_STATE;
+    if (result != ESP_OK)
+        fcplcn::log::write(fcplcn::log::Level::Error,
+                           "config",
+                           "Запись startup-config.json: %s",
+                           esp_err_to_name(result));
+    return result;
+}
+
+/**
  * @brief Best-effort erase migrated legacy keys after their authoritative bundle is durable.
  * @param[in] snapshot Committed snapshot whose nonempty sections identify migrated legacy keys.
  * @pre The caller holds store_mutex and has loaded or committed a valid authoritative bundle.
@@ -197,15 +245,13 @@ esp_err_t persist(const SettingsSnapshot& snapshot)
  */
 void cleanup_legacy(const SettingsSnapshot& snapshot)
 {
-    constexpr const char* spaces[] = {"fcplcn_cfg", "fcplcn_auth", "fcplcn_sockets"};
-    constexpr const char* keys[] = {"config", "account", "runtime"};
     for (std::size_t i = 0; i < snapshot.sections.size(); ++i) {
         if (snapshot.sections[i].empty())
             continue;
         nvs_handle_t handle;
-        if (nvs_open(spaces[i], NVS_READWRITE, &handle) != ESP_OK)
+        if (nvs_open(kLegacySpaces[i], NVS_READWRITE, &handle) != ESP_OK)
             continue;
-        if (nvs_erase_key(handle, keys[i]) == ESP_OK)
+        if (nvs_erase_key(handle, kLegacyKeys[i]) == ESP_OK)
             nvs_commit(handle);
         nvs_close(handle);
     }
@@ -236,10 +282,9 @@ esp_err_t initialize_locked()
         return result;
     SettingsSnapshot migrated;
     migrated.generation = 1;
-    constexpr const char* spaces[] = {"fcplcn_cfg", "fcplcn_auth", "fcplcn_sockets"};
-    constexpr const char* keys[] = {"config", "account", "runtime"};
     for (std::size_t i = 0; i < migrated.sections.size(); ++i) {
-        result = read_blob(spaces[i], keys[i], migrated.sections[i], i == 0);
+        result =
+            read_blob(kLegacySpaces[i], kLegacyKeys[i], migrated.sections[i], i == kConfigSection);
         if (result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND)
             return result;
     }
@@ -312,6 +357,115 @@ esp_err_t settings_store_init()
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Read only the boot configuration from Flash without migrating or publishing settings.
+ * @param[out] bytes Copy of the internal config section on success.
+ * @return ESP_OK, NVS_NOT_FOUND for missing settings, or a read/format error.
+ * @endcond
+ */
+esp_err_t settings_store_boot_config(SettingsBytes& bytes)
+{
+    std::lock_guard lock(store_mutex);
+    SettingsBytes record;
+    auto result = read_blob(kSettingsNvsNamespace, kSettingsNvsKey, record);
+    if (result == ESP_ERR_NVS_NOT_FOUND) {
+        result =
+            read_blob(kLegacySpaces[kConfigSection], kLegacyKeys[kConfigSection], record, true);
+    } else if (result == ESP_OK) {
+        SettingsSnapshot snapshot;
+        result = decode(record, snapshot);
+        if (result == ESP_OK)
+            record = std::move(snapshot.sections[kConfigSection]);
+    }
+    if (result != ESP_OK)
+        return result;
+    if (record.empty())
+        return ESP_ERR_NVS_NOT_FOUND;
+    bytes = std::move(record);
+    return ESP_OK;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Select the verified removable startup configuration in RAM.
+ * @param[in] snapshot Owned and structurally validated card snapshot.
+ * @return ESP_OK or a storage, size or initialization-state error.
+ * @pre Setup only, before live module reads/writes.
+ * @endcond
+ */
+esp_err_t settings_store_load_card(SettingsSnapshot snapshot)
+{
+    std::lock_guard lock(store_mutex);
+    if (!initialized || card_backend.write || pending.load() || snapshot.generation == 0)
+        return ESP_ERR_INVALID_STATE;
+    SettingsBytes checked;
+    snapshot.generation = std::max(snapshot.generation, current.generation);
+    const auto result = encode(snapshot, checked);
+    if (result == ESP_OK) {
+        current = std::move(snapshot);
+        startup_source = SettingsSaveTarget::Sd;
+    }
+    return result;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Register app-owned callbacks for card-backed configuration writes.
+ * @param[in] backend Immutable callback pair or a null pair on boards without SD.
+ * @endcond
+ */
+void settings_store_configure_card(SettingsCardBackend backend)
+{
+    std::lock_guard lock(store_mutex);
+    card_backend = backend;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Report boot source and save policy without probing the card over its bus.
+ * @return An owned status snapshot.
+ * @endcond
+ */
+SettingsStorageStatus settings_store_storage_status()
+{
+    std::lock_guard lock(store_mutex);
+    const bool available = card_backend.available && card_backend.available();
+    return {save_target, effective_target(available), startup_source, available};
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Select the destination for subsequent ordinary saves.
+ * @param[in] target Requested save mode for this boot.
+ * @param[in] saveCurrent True to persist the current settings even without an edit.
+ * @return ESP_OK, NOT_FOUND if explicit SD is unavailable, or a mutation gate error.
+ * @endcond
+ */
+esp_err_t settings_store_set_target(SettingsSaveTarget target, bool saveCurrent)
+{
+    SettingsWriteGuard mutation;
+    if (!mutation)
+        return ESP_ERR_INVALID_STATE;
+    std::lock_guard lock(store_mutex);
+    if (!operation_permitted())
+        return ESP_ERR_INVALID_STATE;
+    if (target == SettingsSaveTarget::Sd && (!card_backend.available || !card_backend.available()))
+        return ESP_ERR_NOT_FOUND;
+    const auto previous = save_target;
+    save_target = target;
+    if (saveCurrent) {
+        auto result = initialize_locked();
+        if (result == ESP_OK)
+            result = persist_settings(current);
+        if (result != ESP_OK) {
+            save_target = previous;
+            return result;
+        }
+    }
+    return ESP_OK;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Copy the entire authoritative bundle under the store mutex.
  * @param[out] snapshot Independent section copies and their common generation.
  * @return ESP_OK or an initialization/storage error. Thread-safe.
@@ -353,12 +507,13 @@ esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes)
  * @brief Atomically replace one nonempty section without changing the others.
  * @param[in] section Stable section slot.
  * @param[in] bytes Borrowed replacement bytes; copied into the next bundle.
+ * @param[in] forceNvs True when changing physical boot identity.
  * @return ESP_OK or a size/storage/freeze/generation-exhaustion error; RAM changes only on commit.
  * @pre The caller holds a SettingsWriteGuard before its module mutex and this call.
  * @note Thread-safe; persistence increments the bundle generation, not module revisions.
  * @endcond
  */
-esp_err_t settings_store_set(SettingsSection section, const SettingsBytes& bytes)
+static esp_err_t set_section(SettingsSection section, const SettingsBytes& bytes, bool forceNvs)
 {
     std::lock_guard<std::mutex> lock(store_mutex);
     if (!operation_permitted())
@@ -376,10 +531,36 @@ esp_err_t settings_store_set(SettingsSection section, const SettingsBytes& bytes
     ++next.generation;
     if (!operation_permitted())
         return ESP_ERR_INVALID_STATE;
-    result = persist(next);
+    result = persist_settings(next, forceNvs);
     if (result == ESP_OK)
         current = std::move(next);
     return result;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Commit a section to the selected configuration destination.
+ * @param[in] section Settings section to replace.
+ * @param[in] bytes Borrowed replacement bytes.
+ * @return Confirmed persistence result.
+ * @endcond
+ */
+esp_err_t settings_store_set(SettingsSection section, const SettingsBytes& bytes)
+{
+    return set_section(section, bytes, false);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Commit a section including physical boot identity to Flash.
+ * @param[in] section Settings section to replace.
+ * @param[in] bytes Borrowed replacement bytes.
+ * @return Confirmed Flash persistence result.
+ * @endcond
+ */
+esp_err_t settings_store_set_nvs(SettingsSection section, const SettingsBytes& bytes)
+{
+    return set_section(section, bytes, true);
 }
 
 /**
@@ -425,7 +606,7 @@ esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
         if (result == ESP_OK) {
             SettingsSnapshot next = replacement;
             next.generation = current.generation + 1;
-            result = persist(next);
+            result = persist_settings(next);
             if (result == ESP_OK) {
                 current = std::move(next);
                 pending.store(true);
@@ -449,6 +630,9 @@ void settings_store_test_reset()
     std::lock_guard<std::mutex> gate(gate_mutex);
     std::lock_guard<std::mutex> lock(store_mutex);
     current = SettingsSnapshot{};
+    card_backend = {};
+    startup_source = SettingsSaveTarget::Nvs;
+    save_target = SettingsSaveTarget::Auto;
     initialized = false;
     pending.store(false);
     staging = false;

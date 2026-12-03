@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>__PRODUCT_NAME__ — модель платы</title>
+    <link rel="stylesheet" href="/setup.css" />
+    <script defer src="/setup.js"></script>
+  </head>
+  <body>
+    <main class="setup-card setup-card-wide">
+      <header>
+        <p class="brand">__PRODUCT_NAME__</p>
+        <h1>Выбор платы</h1>
+      </header>
+      <p class="error" role="alert">__SETUP_ERROR__</p>
+      <form method="post" action="/setup">
+        <input type="hidden" name="token" value="__SETUP_TOKEN__" />
+        <figure class="board-preview">
+          <svg
+            id="board-preview-placeholder"
+            class="placeholder"
+            aria-hidden="true"
+            viewBox="0 0 160 108"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <rect x="14" y="12" width="132" height="84" rx="8" />
+            <rect x="56" y="34" width="48" height="40" rx="5" />
+            <path
+              d="M66 28v6m14-6v6m14-6v6M66 74v6m14-6v6m14-6v6M56 44H36v-9h-8m28 25H38v14H28m76-30h20v-9h8m-28 25h18v14h10"
+            />
+            <circle cx="27" cy="24" r="2" />
+            <circle cx="133" cy="24" r="2" />
+            <circle cx="27" cy="84" r="2" />
+            <circle cx="133" cy="84" r="2" />
+          </svg>
+          <img id="board-preview-image" alt="" hidden />
+        </figure>
+        <div class="field">
+          <label for="board-model">Модель платы</label>
+          <select id="board-model" name="boardId" required>
+            <option value="" selected disabled>Выберите модель</option>
+            __BOARD_OPTIONS__
+          </select>
+        </div>
+        <button type="submit">Сохранить и перезагрузить</button>
+      </form>
+    </main>
+  </body>
+</html>

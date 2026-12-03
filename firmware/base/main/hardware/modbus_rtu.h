@@ -10,25 +10,33 @@
 
 namespace fcplcn::modbus_rtu {
 
-enum class Parity { None, Even, Odd };
-
-struct SerialConfig {
-    std::uint32_t baudRate = 9600;
-    Parity parity = Parity::Even;
-    std::uint8_t stopBits = 1;
+/** @brief Parity bit configuration for an eight-bit serial character. */
+enum class Parity {
+    None,  ///< No parity bit.
+    Even,  ///< Total number of set bits including parity is even.
+    Odd  ///< Total number of set bits including parity is odd.
 };
 
+/** @brief Wire settings applied to the active half-duplex port. */
+struct SerialConfig {
+    std::uint32_t baudRate = 9600;  ///< Symbols per second, from 1200 through 115200.
+    Parity parity = Parity::Even;  ///< UART parity mode.
+    std::uint8_t stopBits = 1;  ///< One or two stop bits per character.
+};
+
+/** @brief Transport outcome and response validation result for one exchange. */
 struct ExchangeResult {
     /** ESP_OK means a reply was received. Check its status before using data. */
     esp_err_t transportError;
-    std::optional<Response> reply{};
+    std::optional<Response> reply{};  ///< Decode result borrowing the caller's receive frame.
 };
 
 /** @brief Optional check that a queued command may still be transmitted after waiting for idle. */
 struct ExchangeGuard {
-    std::int64_t deadlineUs = 0;
+    std::int64_t deadlineUs = 0;  ///< Absolute monotonic transmission deadline in microseconds.
+    /** @brief Optional predicate that must still hold immediately before transmission. */
     bool (*current)(void* context) = nullptr;
-    void* context = nullptr;
+    void* context = nullptr;  ///< Borrowed predicate context. Must outlive exchange().
 };
 
 /**

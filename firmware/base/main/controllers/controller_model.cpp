@@ -146,7 +146,12 @@ bool valid_id(std::string_view value)
     return fcplcn::valid_controller_item_id(value);
 }
 
-/** @brief Validate the device part of a qualified sensor or tank reference. */
+/**
+ * @brief Validate the device part of a qualified sensor or tank reference.
+ * @param[in] id Candidate device identifier as an ASCII byte string.
+ * @return True for the fcplcn- prefix followed by a nonempty supported suffix within the size
+ * limit.
+ */
 bool remote_device_id(std::string_view id)
 {
     constexpr std::string_view prefix = "fcplcn-";
@@ -158,7 +163,11 @@ bool remote_device_id(std::string_view id)
               });
 }
 
-/** @brief Validate an explicit device/item reference; the slash is forbidden in local IDs. */
+/**
+ * @brief Validate an explicit device/item reference.
+ * @param[in] id Qualified identifier with a slash between the device and local item IDs.
+ * @return True when both parts satisfy their identifier contracts.
+ */
 bool remote_item_id(std::string_view id)
 {
     const auto slash = id.find('/');

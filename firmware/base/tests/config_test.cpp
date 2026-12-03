@@ -125,6 +125,82 @@ void defaults_and_identity()
     REQUIRE(string_field(hardware, "boardId") == c.hardware.boardId);
 }
 
+void first_board_selection()
+{
+    test_platform::reset();
+    std::string board;
+    bool first_ap = false;
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_ERR_NVS_NOT_FOUND);
+    REQUIRE(board.empty() && first_ap);
+    REQUIRE(config_select_first_board("not-a-board") == ESP_ERR_INVALID_ARG);
+    REQUIRE(config_select_first_board("wifi-relay-16-r2-stack") == ESP_ERR_INVALID_ARG);
+    test_platform::fail_next_commit();
+    REQUIRE(config_select_first_board(kCurrentBoardProfileId) == ESP_FAIL);
+    REQUIRE(config_boot_board(board) == ESP_ERR_NVS_NOT_FOUND);
+    REQUIRE(config_select_first_board(kCurrentBoardProfileId) == ESP_OK);
+    REQUIRE(config_select_first_board(kKinconyB16BoardProfileId) == ESP_ERR_INVALID_STATE);
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_OK);
+    REQUIRE(board == kCurrentBoardProfileId && first_ap);
+    REQUIRE(board_profile_activate(board));
+    REQUIRE(config_prepare_first_ap() == ESP_OK);
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_OK && !first_ap);
+    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(config_get().wifi.ap.enabled && !config_get().wifi.sta.enabled);
+    REQUIRE(config_get().wifi.ap.ssid == "FCPLCn-112233");
+
+    test_platform::replace_stored_config(
+        R"({"schemaVersion":1,"revision":7,"linux":{"host":"legacy.local"}})");
+    REQUIRE(config_boot_board(board) == ESP_ERR_NVS_NOT_FOUND);
+    REQUIRE(config_select_first_board(kKinconyB16BoardProfileId) == ESP_OK);
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_OK);
+    REQUIRE(board == kKinconyB16BoardProfileId && first_ap);
+    REQUIRE(config_init() == ESP_OK && config_get().linux.host == "legacy.local");
+    test_platform::replace_stored_config(R"({"hardware":{"boardId":"unknown"}})");
+    REQUIRE(config_boot_board(board) == ESP_ERR_INVALID_ARG);
+    REQUIRE(config_select_first_board(kCurrentBoardProfileId) == ESP_ERR_INVALID_ARG);
+    test_platform::replace_stored_config(
+        R"({"hardware":{"boardId":"kincony-b8","boardId":"kincony-b16"}})");
+    REQUIRE(config_boot_board(board) == ESP_ERR_INVALID_ARG);
+    test_platform::replace_stored_config("{}");
+    REQUIRE(config_boot_board(board) == ESP_ERR_INVALID_ARG);
+}
+
+void fixed_board_selection()
+{
+    test_platform::reset();
+    std::string board;
+    bool first_ap = false;
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_OK);
+    REQUIRE(board == kWaveshareLcd4BoardProfileId && first_ap);
+    REQUIRE(board_profile_activate(board));
+    REQUIRE(!board_profile_activate(kKinconyB8BoardProfileId));
+    REQUIRE(config_select_first_board(kKinconyB8BoardProfileId) == ESP_ERR_INVALID_STATE);
+    REQUIRE(config_prepare_first_ap() == ESP_OK);
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_OK && !first_ap);
+    REQUIRE(config_boot_board(board, nullptr, true) == ESP_OK);
+    REQUIRE(config_init() == ESP_OK && config_get().wifi.ap.enabled);
+
+    test_platform::replace_stored_config(
+        R"({"schemaVersion":1,"revision":7,"hardware":{"boardId":"kincony-b8"},"wifi":{"enabled":false},"device":{"name":"Retained config"}})");
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_OK);
+    REQUIRE(board == kWaveshareLcd4BoardProfileId && !first_ap);
+    REQUIRE(config_boot_board(board, nullptr, true) == ESP_ERR_INVALID_STATE);
+    REQUIRE(board.empty());
+    REQUIRE(config_init(true) == ESP_OK && config_get().wifi.enabled
+            && config_get().wifi.ap.enabled);
+    REQUIRE(config_get().hardware.boardId == kWaveshareLcd4BoardProfileId);
+    REQUIRE(config_get().device.name == "Retained config");
+    REQUIRE(config_init() == ESP_OK && !config_get().wifi.enabled);
+    reject(R"({"hardware":{"boardId":"kincony-b8"}})", ESP_ERR_INVALID_STATE);
+    apply(R"({"hardware":{"boardId":"waveshare-lcd-4"}})", false);
+    apply(
+        R"({"wifi":{"enabled":true,"ap":{"enabled":false},"sta":{"enabled":true,"ssid":"LAN"}}})");
+    REQUIRE(config_init() == ESP_OK && !config_get().wifi.ap.enabled
+            && config_get().wifi.sta.enabled);
+    apply(R"({"wifi":{"enabled":false}})");
+    REQUIRE(config_init() == ESP_OK && !config_get().wifi.enabled);
+}
+
 void legacy_hardware_default_and_persistence()
 {
     fresh();
@@ -349,14 +425,13 @@ void at_least_one_interface()
     apply(R"({"wifi":{"enabled":false}})");
     REQUIRE(!config_get().wifi.enabled);
     REQUIRE(config_get().ethernet.enabled);
-    reject(R"({"hardware":{"boardId":"waveshare-lcd-4"}})");
     reject(R"({"ethernet":{"enabled":false}})");
     apply(R"({"wifi":{"enabled":true,"ap":{"enabled":true}},"ethernet":{"enabled":false}})");
     REQUIRE(config_get().wifi.ap.enabled);
     REQUIRE(!config_get().ethernet.enabled);
     apply(R"({"hardware":{"boardId":"waveshare-lcd-4"}})", false);
-    reject(R"({"wifi":{"enabled":false},"ethernet":{"enabled":true}})");
-    REQUIRE(config_get().wifi.enabled && config_get().wifi.ap.enabled);
+    apply(R"({"wifi":{"enabled":false},"ethernet":{"enabled":true}})", false);
+    REQUIRE(config_init() == ESP_OK && !config_get().wifi.enabled);
 }
 
 void static_network_validation()
@@ -574,8 +649,18 @@ void mac_failure_preserves_settings()
 
 int main()
 {
+    if (!kFixedBoardProfileId.empty()) {
+        try {
+            fixed_board_selection();
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "FAIL " << error.what() << '\n';
+            return 1;
+        }
+    }
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
         {"defaults and device identity", defaults_and_identity},
+        {"first board selection in NVS and one-shot AP", first_board_selection},
         {"legacy hardware default and saved profile persistence",
          legacy_hardware_default_and_persistence},
         {"display assignments merge, validate and persist", display_assignments},

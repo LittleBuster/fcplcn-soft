@@ -432,10 +432,10 @@ async function checkStateMemory({ browser, createMock, artifacts }) {
     );
 
     await page.locator('#tab-controllers').click();
-    const meteoRequest = (suffix = '') =>
+    const meteoRequest = () =>
       page.waitForResponse(
         (response) =>
-          response.url().endsWith(`/api/v1/controllers/meteo${suffix}`) &&
+          response.url().endsWith('/api/v1/controllers/meteo') &&
           response.request().method() === 'POST',
       );
     const enableMeteo = meteoRequest();
@@ -449,7 +449,12 @@ async function checkStateMemory({ browser, createMock, artifacts }) {
     await meteoField('name').fill('Внешний датчик');
     await meteoField('sensorType').selectOption('onewire');
     await meteoField('portId').selectOption(externalPort);
-    const scan = meteoRequest('/scan');
+    const scan = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/controllers/meteo/scan') &&
+        response.request().method() === 'POST' &&
+        response.request().postDataJSON().portId === externalPort,
+    );
     await meteo.locator('[data-meteo-scan]').click();
     const scanReply = await scan;
     assert.equal(scanReply.status(), 200);
@@ -599,6 +604,8 @@ async function checkStateMemory({ browser, createMock, artifacts }) {
     assert.deepEqual(waveshareControllers.meteo.ports.sensors, []);
     assert.equal(waveshareControllers.meteo.ports.rs485, true);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    // This check follows the scoped display settings in NVS across hardware changes.
+    mock.setMicroSd({ present: false });
     await checkDisplaySettings(page, mock, url);
     assert.deepEqual(errors, []);
     console.log(

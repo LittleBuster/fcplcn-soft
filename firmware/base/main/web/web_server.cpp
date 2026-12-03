@@ -24,6 +24,7 @@
 #include "system/system_metrics.h"
 #include "system/firmware_update.h"
 #include "platform/runtime_supervisor.h"
+#include "platform/plc_log.h"
 #include "time/time_service.h"
 #include "web_assets.h"
 
@@ -40,7 +41,6 @@
 #include <vector>
 #include "esp_app_desc.h"
 #include "esp_http_server.h"
-#include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -48,6 +48,8 @@
 #include "freertos/task.h"
 
 namespace {
+using fcplcn::log::Level;
+using fcplcn::log::write;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 constexpr std::size_t kMaxBody = 8192;
 // Serial settings can carry a full list of Meteo sensors and their export channels.
@@ -370,8 +372,11 @@ esp_err_t login(httpd_req_t* req)
         return error(req, "400 Bad Request", "Укажите логин и пароль");
     AuthCookie cookie;
     const auto result = auth_login(req, username, password, cookie);
+    if (result == AuthResult::InvalidCredentials)
+        write(Level::Warning, "web", "Отклонена попытка входа");
     if (result != AuthResult::Ok)
         return auth_result(req, result);
+    write(Level::Info, "web", "Вход пользователя «%s»", username.c_str());
     auto* response = ok();
     cJSON_AddStringToObject(response, "username", auth_get_username().c_str());
     return send_json(req, response);
@@ -389,6 +394,7 @@ esp_err_t logout(httpd_req_t* req)
         return ESP_OK;
     AuthCookie cookie;
     auth_logout(req, cookie);
+    write(Level::Info, "web", "Пользователь вышел из веб-интерфейса");
     return send_json(req, ok());
 }
 
@@ -840,6 +846,40 @@ esp_err_t set_config(httpd_req_t* req)
 }
 
 /**
+ * @brief Return the current startup source and save destination in an authenticated session.
+ * @param[in] req HTTP request owned by the web worker.
+ * @return Response-send result.
+ */
+esp_err_t get_config_storage(httpd_req_t* req)
+{
+    return require(req) ? send_json(req, config_storage_json()) : ESP_OK;
+}
+
+/**
+ * @brief Apply the storage choice and optionally save an unchanged settings snapshot.
+ * @param[in] req HTTP request owned by the web worker.
+ * @return Response-send result or the guard's already-sent response.
+ */
+esp_err_t set_config_storage(httpd_req_t* req)
+{
+    if (!require(req))
+        return ESP_OK;
+    auto body = read_json(req);
+    if (!body)
+        return ESP_OK;
+    const auto result = config_storage_select(body.get());
+    if (result == ESP_ERR_INVALID_ARG)
+        return error(req, "400 Bad Request", "Укажите хранилище auto, sd или nvs");
+    if (result == ESP_ERR_NOT_FOUND)
+        return error(req, "409 Conflict", "Карта microSD не смонтирована");
+    if (result == ESP_ERR_INVALID_STATE)
+        return error(req, "409 Conflict", "Сохранение настроек сейчас недоступно");
+    if (result != ESP_OK)
+        return error(req, "503 Service Unavailable", "Не удалось сохранить в выбранное хранилище");
+    return send_json(req, config_storage_json());
+}
+
+/**
  * @brief Return device identity, network observations, diagnostics, clocks and profile status.
  * @param[in] req Borrowed ESP-IDF request handled by the HTTP server task.
  * @return SDK response-send result, or ESP_OK when a guard/parser has already answered.
@@ -916,6 +956,7 @@ esp_err_t change_user(httpd_req_t* req)
                                               : std::nullopt);
     if (updated != AuthResult::Ok)
         return auth_result(req, updated);
+    write(Level::Info, "web", "Учётная запись «%s» обновлена", username.c_str());
     AuthCookie cookie;
     auth_logout(req, cookie);
     auto* response = ok();
@@ -1004,8 +1045,10 @@ esp_err_t reboot(httpd_req_t* req)
         return error(req, "500 Internal Server Error", "Не удалось запланировать перезапуск");
     }
     const auto sent = send_json(req, ok());
-    if (!reboot_pending.exchange(true))
+    if (!reboot_pending.exchange(true)) {
+        write(Level::Info, "web", "Запрошен перезапуск контроллера");
         xTaskNotifyGive(restart_task);
+    }
     return sent;
 }
 
@@ -1190,6 +1233,8 @@ esp_err_t web_server_start()
         {"/api/v1/status", HTTP_GET, status},
         {"/api/v1/config", HTTP_GET, get_config},
         {"/api/v1/config", HTTP_POST, set_config},
+        {"/api/v1/config-storage", HTTP_GET, get_config_storage},
+        {"/api/v1/config-storage", HTTP_POST, set_config_storage},
         {"/api/v1/config/backup", HTTP_GET, download_backup},
         {"/api/v1/config/restore", HTTP_POST, restore_backup},
         {"/api/v1/board-profiles", HTTP_GET, get_board_profiles},
@@ -1258,6 +1303,6 @@ esp_err_t web_server_start()
         if (result != ESP_OK)
             return result;
     }
-    ESP_LOGI(FCPLCN_PRODUCT_NAME, "Web interface started on port 80, all local interfaces");
+    write(Level::Info, "web", "Локальный веб-интерфейс запущен на порту 80");
     return ESP_OK;
 }

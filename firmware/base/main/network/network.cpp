@@ -21,6 +21,7 @@
 #include "network/management_routes.h"
 #include "time/time_service.h"
 #include "platform/runtime_supervisor.h"
+#include "platform/plc_log.h"
 
 #include <algorithm>
 #include <array>
@@ -37,7 +38,6 @@
 #include "esp_eth_netif_glue.h"
 #include "esp_app_desc.h"
 #include "esp_event.h"
-#include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_random.h"
 #include "product_identity.h"
@@ -57,7 +57,8 @@
 #include "mqtt5_client.h"
 
 namespace {
-constexpr char kTag[] = "FCPLCn.network";
+using fcplcn::log::Level;
+using fcplcn::log::write;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 constexpr uint32_t kApply = 1U;
 constexpr uint32_t kRetrySta = 2U;
@@ -251,9 +252,11 @@ void set_error(std::string Status::* field, const char* operation, esp_err_t err
     const std::string message = std::string(operation) + ": " + esp_err_to_name(error);
     {
         StateLock lock;
+        if (status.*field == message)
+            return;
         status.*field = message;
     }
-    ESP_LOGW(kTag, "%s", message.c_str());
+    write(Level::Warning, "network", "%s", message.c_str());
 }
 
 /**
@@ -530,6 +533,8 @@ void network_event(void*, esp_event_base_t base, int32_t id, void* data)
     if (base == WIFI_EVENT) {
         if (id == WIFI_EVENT_STA_CONNECTED) {
             StateLock lock;
+            if (!status.sta_connected)
+                write(Level::Info, "wifi", "Подключение STA установлено");
             status.sta_connected = true;
             status.wifi_error.clear();
         } else if (id == WIFI_EVENT_STA_DISCONNECTED || id == WIFI_EVENT_STA_STOP) {
@@ -538,8 +543,14 @@ void network_event(void*, esp_event_base_t base, int32_t id, void* data)
                 status.sta_connected = false;
                 if (id == WIFI_EVENT_STA_DISCONNECTED && !wifi_applying.load()) {
                     const auto* event = static_cast<wifi_event_sta_disconnected_t*>(data);
-                    status.wifi_error =
+                    const auto error =
                         "Wi-Fi disconnected (reason " + std::to_string(event->reason) + ")";
+                    if (status.wifi_error != error)
+                        write(Level::Warning,
+                              "wifi",
+                              "Потеря связи STA, код причины %u",
+                              static_cast<unsigned>(event->reason));
+                    status.wifi_error = error;
                 }
             }
             if (!wifi_applying.load() && id == WIFI_EVENT_STA_DISCONNECTED)
@@ -548,9 +559,13 @@ void network_event(void*, esp_event_base_t base, int32_t id, void* data)
     } else if (base == ETH_EVENT) {
         StateLock lock;
         if (id == ETHERNET_EVENT_CONNECTED) {
+            if (!status.eth_link)
+                write(Level::Info, "ethernet", "Связь установлена");
             status.eth_link = true;
             status.eth_error.clear();
         } else if (id == ETHERNET_EVENT_DISCONNECTED || id == ETHERNET_EVENT_STOP) {
+            if (status.eth_link)
+                write(Level::Warning, "ethernet", "Связь потеряна");
             status.eth_link = false;
         }
     } else if (base == IP_EVENT) {
@@ -560,10 +575,10 @@ void network_event(void*, esp_event_base_t base, int32_t id, void* data)
         }
         if (id == IP_EVENT_STA_GOT_IP || id == IP_EVENT_ETH_GOT_IP) {
             const auto* event = static_cast<ip_event_got_ip_t*>(data);
-            ESP_LOGI(kTag,
-                     "%s IP: " IPSTR,
-                     id == IP_EVENT_ETH_GOT_IP ? "Ethernet" : "Wi-Fi STA",
-                     IP2STR(&event->ip_info.ip));
+            write(Level::Info,
+                  id == IP_EVENT_ETH_GOT_IP ? "ethernet" : "wifi",
+                  "IPv4 " IPSTR,
+                  IP2STR(&event->ip_info.ip));
             notify_manager(kCheckSubnets);
         }
     }
@@ -719,6 +734,11 @@ void receive_management_fragment(esp_mqtt_event_handle_t event, bool first)
         xTaskNotifyGive(management_task);
 }
 
+/**
+ * @brief Invalidate the previous button catalogue request and reset delivery on connection changes.
+ * @param[in] connected True when the current MQTT session can deliver button events.
+ * @note Serializes connection generation and fragment updates with catalogue reception.
+ */
 void button_mqtt_connection(bool connected)
 {
     std::lock_guard<std::mutex> lock(button_catalogue_mutex);
@@ -728,6 +748,11 @@ void button_mqtt_connection(bool connected)
     controller_buttons_mqtt_connection(connected);
 }
 
+/**
+ * @brief Assemble a fresh button catalogue response for the outstanding request.
+ * @param[in] event Borrowed MQTT event and fragment data valid for this callback.
+ * @note The request age is measured in monotonic milliseconds. Invalid fragments clear assembly.
+ */
 void receive_button_catalogue(esp_mqtt_event_handle_t event)
 {
     std::lock_guard<std::mutex> lock(button_catalogue_mutex);
@@ -769,6 +794,8 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         button_mqtt_connection(true);
         {
             StateLock lock;
+            if (!status.mqtt_connected)
+                write(Level::Info, "mqtt", "Подключение к брокеру установлено");
             status.mqtt_connected = true;
             status.irrigation_water_subscribed = false;
             status.thermostat_temperature_subscribed = false;
@@ -792,6 +819,8 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         }
         {
             StateLock lock;
+            if (failed && !status.socket_subscription_failed)
+                write(Level::Warning, "mqtt", "Брокер отклонил подписку на команды");
             status.socket_commands_ready = !failed;
             status.socket_subscription_failed = failed;
             status.mqtt_error =
@@ -908,6 +937,8 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         button_mqtt_connection(false);
         notify_manager(kMqttRetry);
         StateLock lock;
+        if (status.mqtt_connected)
+            write(Level::Warning, "mqtt", "Связь с брокером потеряна");
         status.mqtt_connected = false;
         status.irrigation_water_subscribed = false;
         status.thermostat_temperature_subscribed = false;
@@ -922,16 +953,18 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         button_mqtt_connection(false);
         notify_manager(kMqttRetry);
         StateLock lock;
+        auto error = std::string("Local MQTT connection failed");
+        if (event->error_handle != nullptr)
+            error += " (type " + std::to_string(event->error_handle->error_type) + ")";
+        if (status.mqtt_error != error)
+            write(Level::Warning, "mqtt", "%s", error.c_str());
         status.mqtt_connected = false;
         status.irrigation_water_subscribed = false;
         status.thermostat_temperature_subscribed = false;
         status.button_catalogue_subscribed = false;
         status.socket_commands_ready = false;
         status.socket_subscription_failed = false;
-        status.mqtt_error = "Local MQTT connection failed";
-        if (event->error_handle != nullptr) {
-            status.mqtt_error += " (type " + std::to_string(event->error_handle->error_type) + ")";
-        }
+        status.mqtt_error = std::move(error);
     }
 }
 
@@ -1078,7 +1111,7 @@ void publish_heartbeat()
         // QoS 0 + connected-only publishing: no unbounded backlog while Linux is unavailable.
         enqueue_message(client, heartbeat_topic, payload, 0, true);
     } else {
-        ESP_LOGW(kTag, "System heartbeat exceeds the 2048-byte payload buffer");
+        write(Level::Warning, "mqtt", "Служебное сообщение превышает буфер в 2048 байт");
     }
 }
 
@@ -1230,6 +1263,10 @@ bool publish_remote_source_packet(esp_mqtt_client_handle_t client,
     return result >= 0;
 }
 
+/**
+ * @brief Publish one queued button press while its original MQTT session remains active.
+ * @note The press expires after 1000 monotonic milliseconds. Skipped presses are not requeued.
+ */
 void publish_button_press()
 {
     const auto generation = button_connection_generation.load();
@@ -1255,6 +1292,12 @@ void publish_button_press()
         publish_remote_source_packet(client, button_press_topic, event.get());
 }
 
+/**
+ * @brief Publish a rate-limited request for the hub's current button-target catalogue.
+ * @param[in] client Live MQTT handle protected by the lifecycle mutex.
+ * @param[in] now Current monotonic time in milliseconds.
+ * @note Each published request starts a new response sequence and fragment assembly.
+ */
 void request_button_catalogue(esp_mqtt_client_handle_t client, int64_t now)
 {
     Json request(cJSON_CreateObject(), cJSON_Delete);
@@ -1721,6 +1764,13 @@ void network_schedule_apply()
     notify_manager(kApply);
 }
 
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Get an IPv4 address for the local display, preferring Ethernet, then STA, then AP.
+ * @return Owned IPv4 text or an empty string while no active interface has an address.
+ * @note Copies the interface handles under the state mutex before querying the network stack.
+ * @endcond
+ */
 std::string network_ipv4_address()
 {
     if (!network_ready.load(std::memory_order_acquire))

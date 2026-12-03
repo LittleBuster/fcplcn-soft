@@ -1,6 +1,6 @@
 /**
  * @file settings_store.h
- * @brief Atomic NVS bundle and a write gate shared by configuration, auth and controllers.
+ * @brief Atomic settings bundle and a write gate shared by configuration, auth and controllers.
  * @details Lock order is write gate, module mutex, then store mutex. Restore closes the
  * gate and drains existing writers before generation CAS and a single bundle commit.
  */
@@ -26,6 +26,27 @@ struct SettingsSnapshot {
     std::array<SettingsBytes, 3> sections;  ///< Config, authentication and controller records.
 };
 
+/** @brief Policy for selecting a medium for ordinary settings saves. */
+enum class SettingsSaveTarget {
+    Auto,  ///< Use microSD when mounted, otherwise NVS.
+    Nvs,  ///< Use internal Flash.
+    Sd,  ///< Require a mounted microSD card.
+};
+
+/** @brief Storage status for the current boot and the next configuration save. */
+struct SettingsStorageStatus {
+    SettingsSaveTarget target;  ///< Requested policy for this boot.
+    SettingsSaveTarget effectiveTarget;  ///< Concrete medium selected by that policy.
+    SettingsSaveTarget source;  ///< Medium from which this boot loaded its settings.
+    bool sdAvailable;  ///< True when the card backend reports a mounted volume.
+};
+
+/** @brief Optional card writer installed by application startup after validating the profile. */
+struct SettingsCardBackend {
+    bool (*available)();  ///< Query cached mount state before saving.
+    esp_err_t (*write)(const SettingsSnapshot&);  ///< Persist the borrowed replacement snapshot.
+};
+
 /// Optional storage preparation performed after restore writers drain and generation CAS passes.
 using SettingsRestorePrepare = esp_err_t (*)(const SettingsSnapshot& replacement,
                                              const SettingsSnapshot& current);
@@ -43,6 +64,41 @@ inline constexpr std::size_t kSettingsMaxBlobBytes = 7936;
  */
 esp_err_t settings_store_init();
 
+/**
+ * @brief Use a validated card snapshot for this boot without changing the Flash fallback.
+ * @param[in] snapshot Owned and structurally validated card snapshot.
+ * @return ESP_OK or a storage, size or initialization-state error.
+ * @pre Call before the card writer and ordinary settings consumers start.
+ */
+esp_err_t settings_store_load_card(SettingsSnapshot snapshot);
+
+/**
+ * @brief Enable real card saves after setting up the full running configuration.
+ * @param[in] backend Card callbacks, or a null pair on boards without SD.
+ */
+void settings_store_configure_card(SettingsCardBackend backend);
+
+/**
+ * @brief Copy the boot source and current destination policy.
+ * @return Owned status without probing the card over its bus.
+ */
+SettingsStorageStatus settings_store_storage_status();
+
+/**
+ * @brief Choose the destination and optionally copy the current settings to it.
+ * @param[in] target Requested save mode for this boot.
+ * @param[in] saveCurrent True to persist the current settings even without an edit.
+ * @return ESP_OK, NOT_FOUND if explicit SD is unavailable, or a storage or mutation error.
+ */
+esp_err_t settings_store_set_target(SettingsSaveTarget target, bool saveCurrent = false);
+
+/** @brief Read the internal device section before normal settings initialization or SD access.
+ * @param[out] bytes Owned configuration record on success.
+ * @return ESP_OK, NVS_NOT_FOUND for an empty section, or the storage/format error.
+ * @note Read-only. Does not publish a settings snapshot or migrate legacy keys.
+ */
+esp_err_t settings_store_boot_config(SettingsBytes& bytes);
+
 /** @brief Copy one section from a coherent store snapshot.
  * @param[in] section Stable section slot.
  * @param[out] bytes Owned section copy on success.
@@ -59,6 +115,15 @@ esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes);
  * @note Thread-safe; persistence increments the bundle generation, not module revisions.
  */
 esp_err_t settings_store_set(SettingsSection section, const SettingsBytes& bytes);
+
+/**
+ * @brief Save a section to internal Flash regardless of the ordinary save policy.
+ * @param[in] section Settings section to replace.
+ * @param[in] bytes Borrowed replacement bytes copied into the next bundle.
+ * @return ESP_OK or a store error. The RAM snapshot changes after successful persistence.
+ * @pre The caller holds a SettingsWriteGuard before its module mutex.
+ */
+esp_err_t settings_store_set_nvs(SettingsSection section, const SettingsBytes& bytes);
 
 /** @brief Copy the entire authoritative bundle under the store mutex.
  * @param[out] snapshot Independent section copies and their common generation.

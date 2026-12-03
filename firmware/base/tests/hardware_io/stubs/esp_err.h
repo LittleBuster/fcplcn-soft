@@ -11,4 +11,5 @@ constexpr esp_err_t ESP_ERR_NOT_FOUND = 0x105;
 constexpr esp_err_t ESP_ERR_NOT_SUPPORTED = 0x106;
 constexpr esp_err_t ESP_ERR_TIMEOUT = 0x107;
 constexpr esp_err_t ESP_ERR_INVALID_RESPONSE = 0x108;
+constexpr esp_err_t ESP_ERR_NOT_FINISHED = 0x10c;
 const char* esp_err_to_name(esp_err_t error);

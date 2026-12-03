@@ -14,8 +14,11 @@
 #include "chip_temperature_fake.h"
 #include "ibutton_fake.h"
 #include "platform/checksum.h"
+#include "platform/plc_log.h"
 #include "esp_timer.h"
 #include <array>
+#include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <atomic>
 #include <iostream>
@@ -2539,6 +2542,59 @@ void tank_enable()
     tank_settle();
 }
 
+void controller_event_logs()
+{
+    start();
+    configure();
+    static std::vector<std::string> events;
+    events.clear();
+    fcplcn::log::install_sink(
+        [](fcplcn::log::Level, const char* module, const char* format, std::va_list args) {
+            std::array<char, 320> message{};
+            std::vsnprintf(message.data(), message.size(), format, args);
+            events.push_back(std::string(module) + " " + message.data());
+        });
+    const auto contains = [&](const char* fragment) {
+        return std::any_of(events.begin(), events.end(), [&](const std::string& line) {
+            return line.find(fragment) != std::string::npos;
+        });
+    };
+    REQUIRE(command(true) == ControllerResult::Ok);
+    REQUIRE(contains("sockets «Кухня» (socket-1): реле rly-0/1 — включено"));
+    const auto afterOn = events.size();
+    REQUIRE(command(true) == ControllerResult::Ok);
+    step();
+    REQUIRE(events.size() == afterOn);
+    REQUIRE(command(false) == ControllerResult::Ok);
+    REQUIRE(contains("sockets «Кухня» (socket-1): реле rly-0/1 — выключено"));
+    REQUIRE(update("[]") == ControllerResult::Ok);
+
+    REQUIRE(module_update(ControllerKind::Tanks, tank_two) == ControllerResult::Ok);
+    tank_enable();
+    REQUIRE(contains("tanks «Бак» (tank): уровень 0%"));
+    REQUIRE(contains("реле крана rly-0/2 — включено"));
+    socket_test::input(0, false);
+    tank_settle();
+    REQUIRE(contains("уровень 0% → 50%"));
+    REQUIRE(contains("реле насоса rly-0/1 — включено"));
+    socket_test::input(1, false);
+    tank_settle();
+    REQUIRE(contains("уровень 50% → 100%"));
+    REQUIRE(contains("реле крана rly-0/2 — выключено"));
+    socket_test::input(0, true);
+    tank_settle();
+    REQUIRE(contains("Ошибка уровней"));
+    REQUIRE(contains("реле насоса rly-0/1 — выключено"));
+    const auto afterFault = events.size();
+    tank_settle();
+    REQUIRE(events.size() == afterFault);
+    socket_test::input(1, true);
+    tank_settle();
+    REQUIRE(contains("уровень 100% → 0%"));
+    REQUIRE(contains("работа восстановлена"));
+    fcplcn::log::install_sink(nullptr);
+}
+
 void tank_levels()
 {
     start();
@@ -2861,6 +2917,7 @@ void tank_mqtt()
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> tests = {
+        {"controller_event_logs", controller_event_logs},
         {"irrigation_no_tank", irrigation_no_tank},
         {"irrigation_remote_grant", irrigation_remote_grant},
         {"irrigation_remote_reboot", irrigation_remote_reboot},

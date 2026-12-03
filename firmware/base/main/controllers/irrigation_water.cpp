@@ -1,4 +1,7 @@
-/** @file Bounded catalogue and expiring water observations received from the local hub. */
+/**
+ * @file irrigation_water.cpp
+ * @brief Bounded catalogue and expiring water observations received from the local hub.
+ */
 #include "controllers/irrigation_water.h"
 #include "util/json_parse.h"
 #include "controllers/controller_internal.h"
@@ -81,7 +84,14 @@ int remote_tank_water(std::string_view id,
     return -1;
 }
 
-/** @brief Serialize valve opening with dry readings and connection loss.
+/**
+ * @brief Serialize valve opening with dry readings and connection loss.
+ * @param[in] tankId Qualified remote tank bound to the irrigation rule.
+ * @param[in] generation Water observation generation captured before opening.
+ * @param[in] relayId Logical valve relay to energize.
+ * @param[in] deadlineUs Absolute monotonic command deadline in microseconds.
+ * @return ESP_OK after a successful relay write, ESP_ERR_INVALID_STATE if the grant is no
+ * longer current, or a hardware deadline or I/O error.
  * @pre Hold controller_mutex. Hardware checks the deadline again after taking its lock.
  */
 esp_err_t open_remote_water_valve(std::string_view tankId,
@@ -131,9 +141,12 @@ bool add_remote_tanks(cJSON* root)
 
 using namespace fcplcn::controllers::detail;
 
-/** @brief Revoke all reply challenges and remote grants on a local MQTT connection change.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Revoke all reply challenges and remote grants on a local MQTT connection change.
  * @param ready Whether a new MQTT connection has been established.
  * @note A newly connected client still needs a new challenge. Sequences survive reconnects.
+ * @endcond
  */
 void irrigation_water_connection(bool ready)
 {
@@ -144,10 +157,13 @@ void irrigation_water_connection(bool ready)
     requested_sources.clear();
 }
 
-/** @brief Generate a challenge and prioritize sources referenced by saved irrigation rules.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Generate a challenge and prioritize sources referenced by saved irrigation rules.
  * @param bootId Technical identity of the local boot.
  * @param nowUs Monotonic uptime when a request is prepared for immediate MQTT publication.
  * @return Owned JSON payload, or nullptr if unavailable.
+ * @endcond
  */
 cJSON* irrigation_water_request(std::string_view bootId, std::int64_t nowUs)
 {
@@ -191,9 +207,12 @@ cJSON* irrigation_water_request(std::string_view bootId, std::int64_t nowUs)
     return root.release();
 }
 
-/** @brief Sample local tank availability without copying network cache into the source report.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Sample local tank availability without copying network cache into the source report.
  * @param bootId Current boot identity of the PLC that owns the physical tank inputs.
  * @return Owned JSON with sample uptime and tank rows, or nullptr on allocation failure.
+ * @endcond
  */
 cJSON* irrigation_water_source(std::string_view bootId)
 {
@@ -222,13 +241,16 @@ cJSON* irrigation_water_source(std::string_view bootId)
     return root.release();
 }
 
-/** @brief Validate one live hub reply to the latest local request.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Validate one live hub reply to the latest local request.
  * @param payload Complete bounded JSON message.
  * @param retained Broker-retained messages never grant water access.
  * @param ownId Local device ID; use a local reference for tanks connected here.
  * @param bootId Current PLC boot identity.
  * @param nowUs Monotonic time of packet reception.
  * @return True when the catalogue accepted the row exactly once this round.
+ * @endcond
  */
 bool irrigation_water_receive(std::string_view payload,
                               bool retained,

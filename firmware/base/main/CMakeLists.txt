@@ -6,6 +6,7 @@ idf_component_register(
         "config/model.cpp"
         "config/config.cpp"
         "config/settings_store.cpp"
+        "config/startup_config_codec.cpp"
         "config/state_journal.cpp"
         "config/backup.cpp"
         "security/auth.cpp"
@@ -22,6 +23,7 @@ idf_component_register(
         "time/rtc_clock.cpp"
         "time/time_service.cpp"
         "system/system_metrics.cpp"
+        "system/plc_logger.cpp"
         "system/lcd_boot.cpp"
         "system/lcd_dashboard_frame.cpp"
         "system/oled_boot.cpp"
@@ -63,6 +65,25 @@ add_custom_command(
             "${FCPLCN_ROOT}/config/product.json" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_web.py"
     VERBATIM
 )
-add_custom_target(fcplcn_web_assets DEPENDS "${FCPLCN_ASSET_HEADER}")
+set(FCPLCN_SETUP_DIR "${CMAKE_CURRENT_LIST_DIR}/../setup_web")
+set(FCPLCN_BOARD_ART_DIR "${FCPLCN_WEB_DIR}/board-art")
+set(FCPLCN_SETUP_INPUTS
+    "${FCPLCN_SETUP_DIR}/login.html" "${FCPLCN_SETUP_DIR}/board.html"
+    "${FCPLCN_SETUP_DIR}/setup.css" "${FCPLCN_SETUP_DIR}/setup.js")
+foreach(FCPLCN_PROFILE IN LISTS FCPLCN_REGISTERED_BOOT_BOARDS)
+    list(APPEND FCPLCN_SETUP_INPUTS "${FCPLCN_BOARD_ART_DIR}/${FCPLCN_PROFILE}.svg")
+endforeach()
+set(FCPLCN_SETUP_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/setup_assets.h")
+add_custom_command(
+    OUTPUT "${FCPLCN_SETUP_HEADER}"
+    COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_setup.py"
+            "${FCPLCN_SETUP_DIR}" "${FCPLCN_BOARD_ART_DIR}"
+            "${FCPLCN_ROOT}/config/product.json" "${FCPLCN_SETUP_HEADER}"
+            ${FCPLCN_REGISTERED_BOOT_BOARDS}
+    DEPENDS ${FCPLCN_SETUP_INPUTS}
+            "${FCPLCN_ROOT}/config/product.json" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_setup.py"
+    VERBATIM
+)
+add_custom_target(fcplcn_web_assets DEPENDS "${FCPLCN_ASSET_HEADER}" "${FCPLCN_SETUP_HEADER}")
 add_dependencies(${COMPONENT_LIB} fcplcn_web_assets)
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)

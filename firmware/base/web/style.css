@@ -405,9 +405,15 @@ button:focus-visible {
   color: var(--text);
   background: var(--surface);
 }
-.network-card:hover {
+.network-card:not(:disabled):hover {
   border-color: var(--accent);
   background: #1b293b;
+}
+.network-card:disabled {
+  filter: grayscale(1);
+}
+.network-card:disabled .network-card-link {
+  display: none;
 }
 .network-card-heading {
   display: flex;

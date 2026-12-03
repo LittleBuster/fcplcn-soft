@@ -180,7 +180,9 @@ ManagementRouteResult rs485_diagnostics()
     Json json(cJSON_CreateObject(), cJSON_Delete);
     auto* addresses = json ? cJSON_AddArrayToObject(json.get(), "addresses") : nullptr;
     auto* channels = json ? cJSON_AddArrayToObject(json.get(), "channels") : nullptr;
-    const auto unavailable = [] { return failure(503, "Не удалось прочитать диагностику RS-485"); };
+    const auto unavailable = [] {
+        return failure(503, "Не удалось прочитать диагностику RS-485");
+    };
     if (!addresses || !channels
         || !cJSON_AddBoolToObject(json.get(), "supported", snapshot.supported)
         || !cJSON_AddStringToObject(json.get(), "mode", snapshot.server ? "server" : "client")
@@ -442,6 +444,8 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
         }
         if (request.path == "/status")
             return {200, status_snapshot(), {}};
+        if (request.path == "/config-storage")
+            return {200, config_storage_json(), {}};
         if (request.path == "/board-profiles")
             return {200, board_profiles_json(), {}};
         if (request.path == "/hardware")
@@ -458,6 +462,18 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
     if (request.method != "POST")
         return failure(405, "Метод не поддерживается");
     const auto* body = request.body;
+    if (request.path == "/config-storage") {
+        const auto result = config_storage_select(body);
+        if (result == ESP_ERR_INVALID_ARG)
+            return failure(400, "Укажите хранилище auto, sd или nvs");
+        if (result == ESP_ERR_NOT_FOUND)
+            return failure(409, "Карта microSD не смонтирована");
+        if (result == ESP_ERR_INVALID_STATE)
+            return failure(409, "Сохранение настроек сейчас недоступно");
+        if (result != ESP_OK)
+            return failure(503, "Не удалось сохранить в выбранное хранилище");
+        return {200, config_storage_json(), {}};
+    }
     if (request.path == "/config") {
         std::string error;
         bool network = false;

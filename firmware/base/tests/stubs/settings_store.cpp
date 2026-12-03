@@ -59,6 +59,11 @@ esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes)
     return result;
 }
 
+esp_err_t settings_store_boot_config(SettingsBytes& bytes)
+{
+    return settings_store_get(SettingsSection::Config, bytes);
+}
+
 esp_err_t settings_store_set(SettingsSection section, const SettingsBytes& bytes)
 {
     std::lock_guard<std::mutex> lock(store_mutex);
@@ -90,5 +95,20 @@ esp_err_t settings_store_snapshot(SettingsSnapshot& snapshot)
             return error;
     }
     snapshot = std::move(result);
+    return ESP_OK;
+}
+
+esp_err_t settings_store_set_nvs(SettingsSection section, const SettingsBytes& bytes)
+{
+    return settings_store_set(section, bytes);
+}
+
+SettingsStorageStatus settings_store_storage_status()
+{
+    return {SettingsSaveTarget::Auto, SettingsSaveTarget::Nvs, SettingsSaveTarget::Nvs, false};
+}
+
+esp_err_t settings_store_set_target(SettingsSaveTarget, bool)
+{
     return ESP_OK;
 }

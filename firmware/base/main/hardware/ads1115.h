@@ -53,9 +53,9 @@ public:
 
     /** @brief Per-measurement input, voltage range and data rate. */
     struct Options {
-        Input input = Input::Single0;
-        Range range = Range::Millivolts4096;
-        Rate rate = Rate::Sps128;
+        Input input = Input::Single0;  ///< ADC multiplexer selection.
+        Range range = Range::Millivolts4096;  ///< Bipolar PGA full-scale range.
+        Rate rate = Rate::Sps128;  ///< Conversion rate in samples per second.
     };
 
     /** @brief One completed measurement. The sign follows the chosen input order. */

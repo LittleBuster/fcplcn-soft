@@ -1,4 +1,7 @@
-/** @file Expiring temperature observations relayed by the local hub. */
+/**
+ * @file thermostat_temperature.cpp
+ * @brief Expiring temperature observations relayed by the local hub.
+ */
 #include "controllers/thermostat_temperature.h"
 #include "util/json_parse.h"
 #include "controllers/controller_internal.h"
@@ -26,16 +29,34 @@ std::uint64_t observation_generation = 0;
 std::vector<std::string> requested_sources;
 std::vector<RemoteSensor> catalogue;
 
+/**
+ * @brief Check the supported interval for remote thermostat measurements.
+ * @param[in] value Candidate temperature in degrees Celsius.
+ * @return True for a finite value between -55 and 125 inclusive.
+ */
 bool valid_temperature(double value)
 {
     return std::isfinite(value) && value >= -55 && value <= 125;
 }
 
+/**
+ * @brief Check whether an observation still authorizes using the measurement.
+ * @param[in] sensor Sensor entry with its latest observation and expiry.
+ * @param[in] now Current monotonic uptime in microseconds.
+ * @return True while connected and the available observation has not expired.
+ * @pre Hold temperature_mutex.
+ */
 bool is_fresh(const RemoteSensor& sensor, std::int64_t now)
 {
     return connected && sensor.available && now < sensor.expiresUs;
 }
 
+/**
+ * @brief Look up a remote sensor in the current catalogue.
+ * @param[in] id Qualified device/item identifier.
+ * @return Iterator to the matching row or the end of the catalogue.
+ * @pre Hold temperature_mutex. The iterator is borrowed from the current catalogue.
+ */
 auto find_sensor(std::string_view id)
 {
     return std::find_if(catalogue.begin(), catalogue.end(), [id](const auto& row) {
@@ -43,7 +64,13 @@ auto find_sensor(std::string_view id)
     });
 }
 
-/** @pre Hold temperature_mutex. Prefer evicting old rows that are not actively bound. */
+/**
+ * @brief Find or reserve space for a remote sensor observation.
+ * @param[in] id Qualified device/item identifier.
+ * @return Borrowed existing, new or reusable row, or nullptr if all slots are protected.
+ * @pre Hold temperature_mutex.
+ * @note Reuse the oldest row outside the current request and the requested source list.
+ */
 RemoteSensor* catalogue_slot(std::string_view id)
 {
     const auto current = find_sensor(id);
@@ -66,6 +93,12 @@ RemoteSensor* catalogue_slot(std::string_view id)
 }
 }  // namespace
 
+/**
+ * @brief Copy the current measurement and its authorization for a remote thermostat source.
+ * @param[in] id Qualified device/item identifier.
+ * @return Owned sample with the observation deadline and sequence when fresh, or an
+ * unavailable sample with a diagnostic.
+ */
 TemperatureSample remote_temperature_sample(std::string_view id)
 {
     TemperatureSample result;
@@ -87,6 +120,16 @@ TemperatureSample remote_temperature_sample(std::string_view id)
     return result;
 }
 
+/**
+ * @brief Energize a relay if its remote temperature observation is still valid.
+ * @param[in] sourceId Qualified identifier of the bound temperature source.
+ * @param[in] sample Observation whose sequence authorized the requested action.
+ * @param[in] relayId Logical identifier of the relay to energize.
+ * @return ESP_OK after a successful relay write, ESP_ERR_TIMEOUT for an invalidated or expired
+ * observation, or the hardware error.
+ * @note Hold temperature_mutex during the final check and hardware write. The hardware also
+ * checks the deadline after acquiring its I/O lock.
+ */
 esp_err_t set_remote_temperature_relay(std::string_view sourceId,
                                        const TemperatureSample& sample,
                                        std::string_view relayId)
@@ -101,6 +144,12 @@ esp_err_t set_remote_temperature_relay(std::string_view sourceId,
     return hardware_io_set_relay_until(relayId, true, row->expiresUs);
 }
 
+/**
+ * @brief Append remote sensor discovery and current measurements to a thermostat snapshot.
+ * @param[in,out] root Caller-owned JSON object receiving the remoteMeteo array.
+ * @return True when the catalogue was appended, or false on allocation failure.
+ * @note Rows within the catalogue grace period can remain visible with null temperature.
+ */
 bool add_remote_meteo(cJSON* root)
 {
     auto* rows = cJSON_AddArrayToObject(root, "remoteMeteo");
@@ -128,6 +177,13 @@ bool add_remote_meteo(cJSON* root)
 
 using namespace fcplcn::controllers::detail;
 
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Invalidate remote temperature observations on a local MQTT connection change.
+ * @param[in] ready Whether the local MQTT connection is ready.
+ * @note A new connection requires a fresh request while sequence numbers survive reconnects.
+ * @endcond
+ */
 void thermostat_temperature_connection(bool ready)
 {
     std::lock_guard<std::mutex> lock(temperature_mutex);
@@ -137,6 +193,15 @@ void thermostat_temperature_connection(bool ready)
     requested_sources.clear();
 }
 
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Prepare a fresh temperature challenge and prioritize bound remote sources.
+ * @param[in] bootId Identity of the requesting PLC boot.
+ * @param[in] nowUs Request preparation time on the monotonic uptime clock, in microseconds.
+ * @return Owned JSON request for publication, or nullptr when no request can be issued.
+ * @note Release controller_mutex after gathering bindings and before locking temperature_mutex.
+ * @endcond
+ */
 cJSON* thermostat_temperature_request(std::string_view bootId, std::int64_t nowUs)
 {
     std::vector<std::string> sources;
@@ -179,6 +244,14 @@ cJSON* thermostat_temperature_request(std::string_view bootId, std::int64_t nowU
     return root.release();
 }
 
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Build the local temperature observations available for remote regulation.
+ * @param[in] bootId Identity of the PLC boot supplying the readings.
+ * @return Owned JSON snapshot, or nullptr if allocation fails.
+ * @note Report stale, cached or otherwise unusable readings as null with zero validity.
+ * @endcond
+ */
 cJSON* thermostat_temperature_source(std::string_view bootId)
 {
     std::lock_guard<std::mutex> lock(controller_mutex);
@@ -212,6 +285,18 @@ cJSON* thermostat_temperature_source(std::string_view bootId)
     return root.release();
 }
 
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Accept one temperature response matching the current boot and request.
+ * @param[in] payload Borrowed bounded JSON response bytes.
+ * @param[in] retained Whether the MQTT broker marked the message as retained.
+ * @param[in] ownId Identifier of the local PLC, excluded as a remote source.
+ * @param[in] bootId Expected identity of the requesting PLC boot.
+ * @param[in] nowUs Current monotonic uptime in microseconds on the requesting PLC.
+ * @return True when a catalogue row was updated for this request.
+ * @note Measure validity from request preparation, including time spent in transit.
+ * @endcond
+ */
 bool thermostat_temperature_receive(std::string_view payload,
                                     bool retained,
                                     std::string_view ownId,

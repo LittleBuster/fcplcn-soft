@@ -1,0 +1,144 @@
+:root {
+  color-scheme: dark;
+  --background: #101722;
+  --surface: #182231;
+  --input: #121d2a;
+  --line: #33465c;
+  --text: #e8eef7;
+  --muted: #a8b6c9;
+  --accent: #92bbfb;
+  --accent-text: #10213b;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  background: var(--background);
+  color: var(--text);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100svh;
+  place-items: center;
+  margin: 0;
+  padding: clamp(12px, 4vw, 32px);
+}
+
+.setup-card {
+  width: min(100%, 27rem);
+  min-width: 0;
+  padding: clamp(20px, 5vw, 32px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.setup-card-wide {
+  width: min(100%, 38rem);
+}
+
+.brand {
+  margin: 0;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+h1 {
+  margin: 0.3rem 0 1.3rem;
+  font-size: clamp(1.55rem, 5vw, 2rem);
+  line-height: 1.2;
+}
+
+form {
+  display: grid;
+  gap: 1rem;
+}
+
+.field {
+  display: grid;
+  min-width: 0;
+  gap: 0.35rem;
+}
+
+label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+input,
+select,
+button {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--input);
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  margin-top: 0.2rem;
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+:is(input, select, button):focus-visible {
+  outline: 2px solid #d5e7ff;
+  outline-offset: 3px;
+}
+
+.error {
+  margin: 0 0 1rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 10px;
+  background: #45272f;
+  color: #ffb7be;
+}
+
+.error:empty {
+  display: none;
+}
+
+.board-preview {
+  display: grid;
+  height: clamp(174px, 38vh, 300px);
+  place-items: center;
+  margin: 0;
+  padding: clamp(8px, 2vw, 16px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: radial-gradient(ellipse at center, #1a2b3f, var(--input));
+}
+
+.board-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.board-preview .placeholder {
+  display: block;
+  width: min(68%, 190px);
+  max-height: 100%;
+  fill: none;
+  stroke: #6587a7;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

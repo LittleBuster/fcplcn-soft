@@ -18,7 +18,11 @@ struct AnalogInputReading {
     float value = 0.0F;  ///< Volts or milliamps according to the board terminal.
     std::int64_t sampledAtUs = -1;  ///< Sample time on the local monotonic clock.
 
-    /** @brief Check whether an observation is within the two-and-a-half-second age limit. */
+    /**
+     * @brief Check whether an observation is within the two-and-a-half-second age limit.
+     * @param[in] nowUs Current time on the same monotonic clock, in microseconds.
+     * @return True when the sample time is valid and its age is within the limit.
+     */
     bool fresh(std::int64_t nowUs) const
     {
         return sampledAtUs >= 0 && nowUs >= sampledAtUs

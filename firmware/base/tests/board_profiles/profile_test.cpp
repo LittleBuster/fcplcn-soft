@@ -1,6 +1,6 @@
 /**
  * @file profile_test.cpp
- * @brief Verify compile-time first boot without changing fixed identities or persisted activation.
+ * @brief Verify first-boot profile selection and fixed board builds.
  */
 #include "config/model.h"
 #include "hardware/board_profile.h"
@@ -46,8 +46,8 @@ int main()
     CHECK(board_profile_canonical_id(kLegacyBoardProfileId) == kCurrentBoardProfileId);
     CHECK(board_profile_find("unknown-profile") == nullptr);
 
-    CHECK(b8->i2cBusCount == 1 && b8->i2cBuses[0].sdaGpio == 8
-          && b8->i2cBuses[0].sclGpio == 18 && !b8->i2cBuses[0].isolated);
+    CHECK(b8->i2cBusCount == 1 && b8->i2cBuses[0].sdaGpio == 8 && b8->i2cBuses[0].sclGpio == 18
+          && !b8->i2cBuses[0].isolated);
     CHECK(b8->expanderCount == 1 && b8->expanders[0].kind == BoardIoExpanderKind::Pcf8575
           && b8->expanders[0].address == 0x22);
     CHECK(b8->relayCount == 8 && b8->inputCount == 8);
@@ -56,12 +56,13 @@ int main()
         CHECK(b8->inputs[channel].pin == channel && !b8->inputs[channel].activeHigh);
     }
     CHECK(b8->rtc && b8->rtc->address == 0x68 && b8->stateMemory
-          && b8->stateMemory->kind == BoardMemoryKind::Eeprom24c02 && b8->stateMemory->capacityBytes == 256);
+          && b8->stateMemory->kind == BoardMemoryKind::Eeprom24c02
+          && b8->stateMemory->capacityBytes == 256);
     CHECK(b8->onboardI2c && b8->onboardI2c->eeprom24c02Address == 0x50
           && b8->onboardI2c->ads1115Address == 0x48);
     CHECK(b8->ssd1306 && std::string_view(b8->ssd1306->i2cBusId) == "board-i2c"
-          && b8->ssd1306->address == 0x3c && b8->ssd1306->width == 128
-          && b8->ssd1306->height == 64 && !b8->ssd1306->externalVcc);
+          && b8->ssd1306->address == 0x3c && b8->ssd1306->width == 128 && b8->ssd1306->height == 64
+          && !b8->ssd1306->externalVcc);
     CHECK(b8->onboardI2c->analogInputs[0].max == 5 && b8->onboardI2c->analogInputs[3].min == 4);
     const auto& analog_ports = b8->onboardI2c->analogInputs;
     for (int i = 0; i < 2; ++i) {
@@ -83,14 +84,14 @@ int main()
     constexpr std::string_view external_ids[] = {"sens-ext-0/1", "sens-ext-0/2", "sens-ext-0/3"};
     for (std::size_t i = 0; i < 3; ++i) {
         const auto& port = b8->sensorPorts[i + 4];
-        CHECK(port.name == external_ids[i] && port.gpio == external_gpios[i]
-              && !port.isolated && port.openDrainRequired && port.driverImplemented);
+        CHECK(port.name == external_ids[i] && port.gpio == external_gpios[i] && !port.isolated
+              && port.openDrainRequired && port.driverImplemented);
     }
     CHECK(b8->rs485 && b8->rs485->txGpio == 39 && b8->rs485->rxGpio == 38
           && b8->rs485->directionGpio == -1);
-    CHECK(b8->w5500.present && b8->w5500.spiBus == BoardSpiBus::Spi2
-          && b8->w5500.clockGpio == 1 && b8->w5500.mosiGpio == 2 && b8->w5500.misoGpio == 41
-          && b8->w5500.csGpio == 42 && b8->w5500.interruptGpio == 43 && b8->w5500.resetGpio == 44);
+    CHECK(b8->w5500.present && b8->w5500.spiBus == BoardSpiBus::Spi2 && b8->w5500.clockGpio == 1
+          && b8->w5500.mosiGpio == 2 && b8->w5500.misoGpio == 41 && b8->w5500.csGpio == 42
+          && b8->w5500.interruptGpio == 43 && b8->w5500.resetGpio == 44);
     CHECK(b8->sdSpi && b8->sdSpi->spiBus == BoardSpiBus::Spi3 && b8->sdSpi->csGpio == 9
           && b8->sdSpi->clockGpio == 11 && b8->sdSpi->mosiGpio == 10 && b8->sdSpi->misoGpio == 12
           && b8->sdSpi->detectGpio == 5 && b8->sdSpi->detectActiveLow);
@@ -164,7 +165,9 @@ int main()
 
     const HardwareConfig blank_settings{};
     CHECK(blank_settings.boardId == kDefaultBoardProfileId);
-    const auto* boot = board_profile_find(kDefaultBoardProfileId);
+    CHECK(kFixedBoardProfileId == FCPLCN_BOOT_BOARD_ID);
+    const auto* boot = board_profile_find(kFixedBoardProfileId.empty() ? kDefaultBoardProfileId
+                                                                       : kFixedBoardProfileId);
     CHECK(boot && &board_profile_active() == boot);
     auto* profiles = board_profiles_json();
     CHECK(profiles != nullptr && cJSON_GetArraySize(profiles) == 5);
@@ -177,7 +180,8 @@ int main()
     auto* b8_json = cJSON_GetArrayItem(profiles, 2);
     auto* b16_json = cJSON_GetArrayItem(profiles, 3);
     auto* memory = cJSON_GetObjectItemCaseSensitive(b8_json, "stateMemory");
-    CHECK(memory && cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(memory, "address")) == 0x50);
+    CHECK(memory
+          && cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(memory, "address")) == 0x50);
     auto* peripherals = cJSON_GetObjectItemCaseSensitive(b8_json, "peripherals");
     CHECK(cJSON_HasObjectItem(peripherals, "eeprom") && cJSON_HasObjectItem(peripherals, "oled")
           && cJSON_HasObjectItem(peripherals, "adc") && cJSON_HasObjectItem(peripherals, "sdCard"));
@@ -206,7 +210,8 @@ int main()
     }
     const auto* waveshare_json = cJSON_GetArrayItem(profiles, 4);
     const auto exposes_display = [](const cJSON* profile, std::string_view expected) {
-        const auto* ui = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(profile, "displayUi"));
+        const auto* ui =
+            cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(profile, "displayUi"));
         return ui && ui == expected;
     };
     CHECK(exposes_display(current_json, "none") && exposes_display(eeprom_json, "none"));
@@ -222,12 +227,17 @@ int main()
     CHECK(!cJSON_HasObjectItem(waveshare_json, "stateMemory"));
     cJSON_Delete(profiles);
 
-    // A saved registered profile takes precedence over the compiled first-boot choice.
-    const auto* saved = boot == b16 ? current : b16;
-    CHECK(board_profile_activate(saved->id));
-    CHECK(&board_profile_active() == saved);
-    CHECK(board_profile_activate(saved->id));
-    CHECK(!board_profile_activate(boot->id));
-    std::cout << "First-boot profile " << kDefaultBoardProfileId
-              << ": fixed registry, old alias and persisted activation verified\n";
+    const auto* other = boot == b16 ? current : b16;
+    CHECK(!board_profile_activate("unknown-profile"));
+    if (kFixedBoardProfileId.empty()) {
+        CHECK(board_profile_activate(other->id));
+        CHECK(&board_profile_active() == other);
+        CHECK(board_profile_activate(other->id));
+        CHECK(!board_profile_activate(boot->id));
+    } else {
+        CHECK(!board_profile_activate(other->id));
+        CHECK(&board_profile_active() == boot);
+        CHECK(board_profile_activate(boot->id));
+        CHECK(!board_profile_activate(other->id));
+    }
 }

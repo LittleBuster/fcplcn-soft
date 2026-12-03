@@ -58,7 +58,8 @@
   background: radial-gradient(ellipse at center, #203447, #101925 82%);
 }
 
-.new-device-picture > svg {
+.new-device-picture > svg,
+.new-device-picture > .plc-board-illustration > svg {
   display: block;
   width: min(100%, 264px);
   height: 100%;

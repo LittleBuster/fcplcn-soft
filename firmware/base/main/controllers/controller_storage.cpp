@@ -17,7 +17,6 @@
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
 #include "sensors/meteo_sensors.h"
-#include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
@@ -27,6 +26,7 @@
 #include "config/model.h"
 #include "platform/runtime_supervisor.h"
 #include "platform/checksum.h"
+#include "platform/plc_log.h"
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
@@ -900,9 +900,10 @@ esp_err_t load(Configurations& result)
     if (error != ESP_OK) {
         // A current-format record must never resurrect its stale migration/import seeds.
         clear_states(result);
-        ESP_LOGW(kTag,
-                 "State memory unavailable: %s; starting with operative flags OFF",
-                 esp_err_to_name(error));
+        fcplcn::log::write(fcplcn::log::Level::Warning,
+                           "storage",
+                           "Память состояний недоступна (%s), сохранённые состояния сброшены",
+                           esp_err_to_name(error));
     }
     return ESP_OK;
 }
@@ -1163,6 +1164,8 @@ cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error)
  * @param securityRevision Target Security configuration revision.
  * @param tankRevision Target tank configuration revision.
  * @param irrigationRevision Target irrigation configuration revision.
+ * @param buttonsRevision Target Buttons configuration revision.
+ * @param leaksRevision Target leak protection configuration revision.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -1358,6 +1361,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param securityRevision Target Security configuration revision.
  * @param tankRevision Target tank configuration revision.
  * @param irrigationRevision Target irrigation configuration revision.
+ * @param buttonsRevision Target Buttons configuration revision.
+ * @param leaksRevision Target leak protection configuration revision.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -1458,6 +1463,8 @@ bool controllers_backup_record(const cJSON* json,
  * @param[out] securityRevision Optional Security revision destination; nullptr skips it.
  * @param[out] tankRevision Optional tank revision destination; nullptr skips it.
  * @param[out] irrigationRevision Optional irrigation revision destination; nullptr skips it.
+ * @param[out] buttonsRevision Optional Buttons revision destination; nullptr skips it.
+ * @param[out] leaksRevision Optional leak protection revision destination; nullptr skips it.
  * @return True for a valid record.
  * @details Missing modules in historical records have initial revision 1.
  * @endcond

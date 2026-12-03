@@ -12,6 +12,7 @@ target_include_directories(fcplcn_backup_json PUBLIC "${FCPLCN_CJSON_DIR}")
 add_executable(fcplcn_backup_tests backup_test.cpp stubs/platform.cpp stubs/crypto.cpp ../stubs/analog_inputs.cpp ../stubs/meteo_sensors.cpp ../stubs/modbus_meteo.cpp ../stubs/ibutton.cpp
     ../stubs/chip_temperature.cpp
     "${FCPLCN_BASE_DIR}/main/config/backup.cpp" "${FCPLCN_BASE_DIR}/main/config/settings_store.cpp"
+    "${FCPLCN_BASE_DIR}/main/config/startup_config_codec.cpp"
     "${FCPLCN_BASE_DIR}/main/config/config.cpp" "${FCPLCN_BASE_DIR}/main/config/model.cpp"
     "${FCPLCN_BASE_DIR}/main/security/auth.cpp" ${FCPLCN_CONTROLLER_SOURCES} "${FCPLCN_BASE_DIR}/main/config/state_journal.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/board_profile.cpp")
@@ -32,6 +33,8 @@ if(FCPLCN_TEST_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_link_options(fcplcn_backup_tests PRIVATE -fsanitize=address,undefined)
 endif()
 enable_testing()
+add_test(NAME fcplcn_startup_codec COMMAND fcplcn_backup_tests startup_codec)
+set_tests_properties(fcplcn_startup_codec PROPERTIES TIMEOUT 20)
 add_test(NAME fcplcn_backup_standalone_buttons_clone
     COMMAND fcplcn_backup_tests standalone_buttons_clone)
 add_test(NAME fcplcn_backup_modbus_control_clone
@@ -46,6 +49,8 @@ add_test(NAME fcplcn_backup_modbus_controller_sources_clone
 set_tests_properties(fcplcn_backup_modbus_controller_sources_clone PROPERTIES TIMEOUT 20)
 add_test(NAME fcplcn_backup_waveshare_nvs_clone COMMAND fcplcn_backup_tests waveshare_nvs_clone)
 set_tests_properties(fcplcn_backup_waveshare_nvs_clone PROPERTIES TIMEOUT 20)
+add_test(NAME fcplcn_backup_startup_storage_policy COMMAND fcplcn_backup_tests startup_storage_policy)
+set_tests_properties(fcplcn_backup_startup_storage_policy PROPERTIES TIMEOUT 15)
 foreach(case leaks_clone irrigation_clone legacy_v10_tank_storage legacy_v9_storage legacy_v8_backup tank_clone defaults clone rejection failed_commit cas pending migration migration_failure corrupt_store maximum gate allocation_failure legacy_profile legacy_backup lights_clone resource_rejection legacy_v1 legacy_conflict meteo_clone ntc_meteo_clone modbus_server_clone meteo_rejection legacy_v2_storage legacy_v2_backup maximum_meteo thermostat_clone thermostat_rejection thermostat_missing_source legacy_v3_storage legacy_v3_backup maximum_thermostats thermostat_modes_clone legacy_v4_storage legacy_v4_backup legacy_v5_storage legacy_v5_backup legacy_v6_storage legacy_v6_backup thermostat_policy_import legacy_v7_storage legacy_v7_backup legacy_v8_storage legacy_v8_missing_fram legacy_v8_migration_failure security_clone security_rejection security_atomic_failure security_entry_backup fram_export_restore fram_restore_failure fram_export_fault_recovery)
     add_test(NAME fcplcn_backup_${case} COMMAND fcplcn_backup_tests ${case})
     set_tests_properties(fcplcn_backup_${case} PROPERTIES TIMEOUT 45)

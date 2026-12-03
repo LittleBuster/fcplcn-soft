@@ -14,56 +14,93 @@
 
 #include "hardware/modbus_rtu.h"
 
+/** @brief Wire settings shared by the client and server roles. */
 using ModbusMeteoBusConfig = fcplcn::modbus_rtu::SerialConfig;
 
-enum class ModbusMeteoSensorModel : std::uint8_t { Generic = 0, Ntc10k = 1, Fcplcn = 2 };
-
-struct ModbusMeteoBinding {
-    std::uint8_t slaveAddress = 1;
-    std::uint8_t channel = 1;  ///< Logical channel. Register addresses select the wire data.
-    std::uint8_t function = 4;
-    std::uint16_t temperatureRegister = 0;
-    double temperatureScale = 0.1;
-    std::int32_t humidityRegister = -1;  ///< -1 leaves humidity unassigned.
-    double humidityScale = 0.1;
-    ModbusMeteoSensorModel sensorModel = ModbusMeteoSensorModel::Generic;
+/** @brief Preset controlling register interpretation and binding validation. */
+enum class ModbusMeteoSensorModel : std::uint8_t {
+    Generic = 0,  ///< User-defined temperature and optional humidity registers.
+    Ntc10k = 1,  ///< User-defined temperature register for an NTC-10K sensor.
+    Fcplcn = 2  ///< FCPLCn input register map in tenths with an unavailable sentinel.
 };
 
+/** @brief Map one Modbus sensor to input or holding registers. */
+struct ModbusMeteoBinding {
+    std::uint8_t slaveAddress = 1;  ///< Unicast server address, 1 through 247.
+    std::uint8_t channel = 1;  ///< Logical channel. Register addresses select the wire data.
+    std::uint8_t function = 4;  ///< FC03 for holding registers or FC04 for input registers.
+    std::uint16_t temperatureRegister = 0;  ///< Zero-based register containing a signed value.
+    double temperatureScale = 0.1;  ///< Celsius per register count.
+    std::int32_t humidityRegister = -1;  ///< -1 leaves humidity unassigned.
+    double humidityScale = 0.1;  ///< Relative humidity percentage points per unsigned count.
+    ModbusMeteoSensorModel sensorModel = ModbusMeteoSensorModel::Generic;  ///< Binding preset.
+};
+
+/** @brief Size of the FCPLCn input register and coil address spaces. */
 inline constexpr std::uint16_t kModbusMeteoServerChannels = 32;
+/** @brief Wire value reserved for an unavailable FCPLCn input register. */
 inline constexpr std::uint16_t kModbusMeteoUnavailable = 0x8000;
 
-enum class ModbusMeteoMetric { Temperature, Humidity };
-enum class ModbusMeteoSource { Meteo, Cpu, Controller };
-enum class ModbusMeteoControlKind : std::uint8_t {
-    Lights = 1,
-    Sockets = 2,
-    Thermostats = 3,
-    Tanks = 4,
-    Irrigation = 5,
+/** @brief Measurement selected from a Meteo item. */
+enum class ModbusMeteoMetric {
+    Temperature,  ///< Celsius.
+    Humidity  ///< Relative humidity in percent.
 };
-enum class ModbusMeteoControlAction : std::uint8_t { On = 1, Off = 2, Toggle = 3 };
+/** @brief Source of a server input register. */
+enum class ModbusMeteoSource {
+    Meteo,  ///< Cached measurement from a Meteo item.
+    Cpu,  ///< Local chip temperature.
+    Controller  ///< State or measurement exported by a configured controller.
+};
+/** @brief Controller families that can be bound to server coils. */
+enum class ModbusMeteoControlKind : std::uint8_t {
+    Lights = 1,  ///< Switch one light output.
+    Sockets = 2,  ///< Switch one socket output.
+    Thermostats = 3,  ///< Change one thermostat's operating permission.
+    Tanks = 4,  ///< Change monitoring permission for one tank.
+    Irrigation = 5,  ///< Change permission for one irrigation rule.
+};
+/** @brief Operation performed by the Modbus client for a physical button. */
+enum class ModbusMeteoControlAction : std::uint8_t {
+    On = 1,  ///< Write an asserted coil.
+    Off = 2,  ///< Write a cleared coil.
+    Toggle = 3  ///< Read the coil, then write the opposite value.
+};
 
+/** @brief Bind a server coil to one configured controller item. */
 struct ModbusMeteoControlChannel {
     std::uint8_t channel = 0;  ///< One-based Modbus coil number.
-    ModbusMeteoControlKind kind = ModbusMeteoControlKind::Lights;
-    std::string itemId;
+    ModbusMeteoControlKind kind = ModbusMeteoControlKind::Lights;  ///< Owning controller family.
+    std::string itemId;  ///< Stable item identifier within that controller.
 
+    /**
+     * @brief Compare complete coil mappings.
+     * @param[in] other Mapping to compare with this one.
+     * @return True when the coil number, controller family and item all match.
+     */
     bool operator==(const ModbusMeteoControlChannel& other) const
     {
         return channel == other.channel && kind == other.kind && itemId == other.itemId;
     }
 };
 
+/** @brief Select the source of one exported Modbus input register. */
 struct ModbusMeteoServerChannel {
-    std::uint8_t channel;
-    std::string meteoId;
-    ModbusMeteoMetric metric;
-    ModbusMeteoSource source = ModbusMeteoSource::Meteo;
-    std::string controller{};
+    std::uint8_t channel;  ///< Register offset plus one.
+    std::string meteoId;  ///< Stable sensor identifier used with the Meteo source.
+    ModbusMeteoMetric metric;  ///< Measurement selected from the Meteo source.
+    ModbusMeteoSource source = ModbusMeteoSource::Meteo;  ///< Provider of this register value.
+    std::string controller{};  ///< Controller identifier used with the Controller source.
     std::string itemId{};  ///< Empty for module-wide state, zoneId/sensorId for a leak sensor.
-    std::string statusMetric{};
+    std::string statusMetric{};  ///< State or measurement identifier within the controller.
 };
 
+/**
+ * @brief Compare all fields of two input register mappings.
+ * @param[in] a First mapping.
+ * @param[in] b Second mapping.
+ * @return True when the mappings are identical.
+ */
 inline bool operator==(const ModbusMeteoServerChannel& a, const ModbusMeteoServerChannel& b)
 {
     return a.channel == b.channel && a.meteoId == b.meteoId && a.metric == b.metric
@@ -71,73 +108,98 @@ inline bool operator==(const ModbusMeteoServerChannel& a, const ModbusMeteoServe
            && a.statusMetric == b.statusMetric;
 }
 
+/** @brief Role selection, address and input register and coil exports. */
 struct ModbusMeteoServerConfig {
     bool enabled = false;  ///< Selects the server role on the single RS-485 port.
-    std::uint8_t address = 1;
-    std::vector<ModbusMeteoServerChannel> channels;
-    std::vector<ModbusMeteoControlChannel> controls{};
+    std::uint8_t address = 1;  ///< Local unicast address.
+    std::vector<ModbusMeteoServerChannel> channels;  ///< Configured input register mappings.
+    std::vector<ModbusMeteoControlChannel> controls{};  ///< Configured coil mappings.
 };
 
+/**
+ * @brief Compare two complete Modbus server configurations.
+ * @param[in] a First server configuration.
+ * @param[in] b Second server configuration.
+ * @return True when all settings and both ordered mapping lists match.
+ */
 inline bool operator==(const ModbusMeteoServerConfig& a, const ModbusMeteoServerConfig& b)
 {
     return a.enabled == b.enabled && a.address == b.address && a.channels == b.channels
            && a.controls == b.controls;
 }
 
+/** @brief Per-item settings passed to the polling worker. */
 struct ModbusMeteoConfig {
     std::string id;  ///< Stable Meteo item ID.
-    ModbusMeteoBinding binding;
+    ModbusMeteoBinding binding;  ///< Sensor address, registers and scales.
 };
 
+/** @brief Cached temperature sample and optional humidity for one Meteo item. */
 struct ModbusMeteoReading {
-    bool available = false;
-    double temperatureC = 0;
-    std::optional<double> humidityPct;
-    std::int64_t lastSuccessMs = -1;  ///< Monotonic time of the last valid temperature sample.
+    bool available = false;  ///< True when the current Celsius value is usable.
+    double temperatureC = 0;  ///< Last temperature in degrees Celsius.
+    std::optional<double> humidityPct;  ///< Relative humidity in percent when available.
+    std::int64_t lastSuccessMs = -1;  ///< Monotonic time of last valid temperature in milliseconds.
     std::string error;  ///< Includes optional humidity failure even when temperature is available.
 };
 
+/** @brief Passive exchange counters for one remote unicast address. */
 struct ModbusMeteoAddressDiagnostics {
-    std::uint8_t address = 0;
-    std::uint32_t replies = 0;
-    std::uint32_t timeouts = 0;
-    std::uint32_t crcErrors = 0;
-    std::uint32_t exceptions = 0;
-    std::uint32_t otherErrors = 0;
+    std::uint8_t address = 0;  ///< Destination address of the observed requests.
+    std::uint32_t replies = 0;  ///< Valid replies with no exception.
+    std::uint32_t timeouts = 0;  ///< Exchanges that timed out.
+    std::uint32_t crcErrors = 0;  ///< Replies rejected for an invalid checksum.
+    std::uint32_t exceptions = 0;  ///< Valid Modbus exception replies.
+    std::uint32_t otherErrors = 0;  ///< Other transport or reply validation failures.
     std::int64_t lastReplyAgeMs =
-        -1;  ///< Time since an intact reply, including a Modbus exception.
+        -1;  ///< Milliseconds since an intact reply or exception, or -1 before the first.
 };
 
+/** @brief Snapshot of one configured server input register. */
 struct ModbusMeteoServerRegister {
     std::uint8_t channel = 0;  ///< One-based configured channel.
     std::optional<std::uint16_t> value;  ///< Raw word, absent when the source is unavailable.
 };
 
+/** @brief Accepted diagnostic read and its eventual result. */
 struct ModbusMeteoProbe {
-    std::uint32_t id = 0;
-    std::uint8_t address = 0;
-    std::uint8_t function = 0;
-    std::uint16_t registerOffset = 0;
-    bool pending = false;
+    std::uint32_t id = 0;  ///< Nonzero probe identifier once accepted.
+    std::uint8_t address = 0;  ///< Target unicast address.
+    std::uint8_t function = 0;  ///< FC03 or FC04.
+    std::uint16_t registerOffset = 0;  ///< Zero-based address within the selected register space.
+    bool pending = false;  ///< True while the worker still owes a result.
     std::optional<std::uint16_t> value;  ///< Raw wire value.
-    std::string error;
+    std::string error;  ///< Diagnostic when the probe fails or is canceled.
 };
 
+/** @brief Owned snapshot of the Modbus worker configuration and diagnostic results. */
 struct ModbusMeteoDiagnostics {
-    bool supported = false;
-    bool server = false;
-    ModbusMeteoBusConfig bus;
-    std::string error;
-    std::vector<ModbusMeteoAddressDiagnostics> addresses;
-    std::vector<ModbusMeteoServerRegister> channels;
-    std::optional<ModbusMeteoProbe> probe;
+    bool supported = false;  ///< Active board has an implemented RS-485 port.
+    bool server = false;  ///< Configured role is server when true.
+    ModbusMeteoBusConfig bus;  ///< Applied serial configuration.
+    std::string error;  ///< Startup or bus diagnostic, empty when neither is recorded.
+    std::vector<ModbusMeteoAddressDiagnostics> addresses;  ///< Client exchanges by address.
+    std::vector<ModbusMeteoServerRegister> channels;  ///< Current values of server registers.
+    std::optional<ModbusMeteoProbe> probe;  ///< Latest diagnostic read, if one was accepted.
 };
 
+/**
+ * @brief Compare the wire settings of two polling or serving configurations.
+ * @param[in] a First serial configuration.
+ * @param[in] b Second serial configuration.
+ * @return True when baud rate, parity and stop bit count match.
+ */
 inline bool modbus_meteo_same_bus(const ModbusMeteoBusConfig& a, const ModbusMeteoBusConfig& b)
 {
     return a.baudRate == b.baudRate && a.parity == b.parity && a.stopBits == b.stopBits;
 }
 
+/**
+ * @brief Compare complete sensor bindings to determine whether cached readings can be reused.
+ * @param[in] a First binding.
+ * @param[in] b Second binding.
+ * @return True when all binding fields match.
+ */
 inline bool operator==(const ModbusMeteoBinding& a, const ModbusMeteoBinding& b)
 {
     return a.slaveAddress == b.slaveAddress && a.channel == b.channel && a.function == b.function
@@ -146,6 +208,11 @@ inline bool operator==(const ModbusMeteoBinding& a, const ModbusMeteoBinding& b)
            && a.humidityScale == b.humidityScale && a.sensorModel == b.sensorModel;
 }
 
+/**
+ * @brief Check whether the baud rate, parity and stop bit count are supported.
+ * @param[in] config Candidate wire settings.
+ * @return True if the settings are in the supported ranges.
+ */
 inline bool modbus_meteo_valid_bus(const ModbusMeteoBusConfig& config)
 {
     using fcplcn::modbus_rtu::Parity;
@@ -155,6 +222,11 @@ inline bool modbus_meteo_valid_bus(const ModbusMeteoBusConfig& config)
                || config.parity == Parity::Odd);
 }
 
+/**
+ * @brief Validate one polling binding against the selected sensor model and register limits.
+ * @param[in] binding Candidate register mapping and scales.
+ * @return True when the binding can be scheduled.
+ */
 inline bool modbus_meteo_valid_binding(const ModbusMeteoBinding& binding)
 {
     using Model = ModbusMeteoSensorModel;
@@ -225,7 +297,7 @@ std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& serve
  * @param server Configuration associated with the request.
  * @param offset Zero-based coil offset.
  * @param value Explicit output state requested by the client.
- * @param deadlineUs Absolute monotonic command deadline.
+ * @param deadlineUs Absolute monotonic command deadline in microseconds.
  * @param generation Generation captured by the worker for the received request.
  * @return Zero for success, a Modbus exception code, or 0xff to suppress a stale response.
  */
@@ -258,10 +330,17 @@ bool modbus_meteo_control_current(std::uint32_t ticket);
  */
 void modbus_meteo_control_completed(std::uint32_t ticket, std::string_view error);
 
-/** @brief Return an owned sample snapshot. Failed or stale data is unavailable. */
+/**
+ * @brief Return a cached sample without reading the UART.
+ * @param[in] id Stable Meteo item identifier.
+ * @return Owned sample with failed or stale data marked unavailable.
+ */
 ModbusMeteoReading modbus_meteo_read(std::string_view id);
 
-/** @brief Snapshot the currently applied bus role, activity and latest probe. No UART I/O. */
+/**
+ * @brief Snapshot the applied bus role, activity and latest probe without UART I/O.
+ * @return Owned diagnostics for the current role.
+ */
 ModbusMeteoDiagnostics modbus_meteo_diagnostics();
 
 /** @brief Queue one FC03/FC04 read in CLIENT mode without changing the configured bindings.
@@ -278,6 +357,9 @@ esp_err_t modbus_meteo_probe(std::uint8_t address,
                              ModbusMeteoProbe& accepted);
 
 #ifdef FCPLCN_MODBUS_METEO_TESTING
-/** @brief Execute one production task iteration synchronously in the host test. */
+/**
+ * @brief Execute one production task iteration synchronously in the host test.
+ * @return True if a due job was processed.
+ */
 bool modbus_meteo_test_step();
 #endif

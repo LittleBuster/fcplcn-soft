@@ -2,8 +2,12 @@
 set -eu
 FCPLCN_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FCPLCN_ROOT="$(CDPATH= cd -- "$FCPLCN_TOOLS_DIR/../.." && pwd)"
-FCPLCN_BOARD_PROFILE="${FCPLCN_BOARD_PROFILE:-fcplcn-161608-1v0}"
+FCPLCN_BOARD_PROFILE="${FCPLCN_BOARD_PROFILE:-}"
 case "$FCPLCN_BOARD_PROFILE" in
+    '')
+        FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/base-universal"
+        FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/base/dist/universal"
+        ;;
     fcplcn-161608-1v0)
         FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/base"
         FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/base/dist"
@@ -20,12 +24,21 @@ esac
 FCPLCN_BUILD_DIR="${FCPLCN_BASE_BUILD_DIR:-$FCPLCN_DEFAULT_BUILD_DIR}"
 FCPLCN_DIST_DIR="${FCPLCN_BASE_DIST_DIR:-$FCPLCN_DEFAULT_DIST_DIR}"
 set -- "-DFCPLCN_BOOT_BOARD_ID=$FCPLCN_BOARD_PROFILE"
-if [ "$FCPLCN_BOARD_PROFILE" = waveshare-lcd-4 ]; then
+if [ -z "$FCPLCN_BOARD_PROFILE" ] || [ "$FCPLCN_BOARD_PROFILE" = waveshare-lcd-4 ]; then
     # Keep the LCD SDK settings independent of an existing source-tree sdkconfig.
     set -- "$@" "-DSDKCONFIG=$FCPLCN_BUILD_DIR/sdkconfig"
 fi
-printf 'Building FCPLCn for first-boot profile %s\n' "$FCPLCN_BOARD_PROFILE"
+if [ -z "$FCPLCN_BOARD_PROFILE" ]; then
+    printf 'Building FCPLCn with first-boot board selection\n'
+else
+    printf 'Building FCPLCn for fixed profile %s\n' "$FCPLCN_BOARD_PROFILE"
+fi
 "$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware/base" -B "$FCPLCN_BUILD_DIR" "$@" build
 "$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware/base" -B "$FCPLCN_BUILD_DIR" merge-bin -o FCPLCn-full.bin
+if [ -z "$FCPLCN_BOARD_PROFILE" ]; then
+    set -- --setup
+else
+    set -- --board-id "$FCPLCN_BOARD_PROFILE"
+fi
 "${FCPLCN_PYTHON:-python3}" "$FCPLCN_ROOT/firmware/base/tools/package.py" \
-    "$FCPLCN_BUILD_DIR" "$FCPLCN_DIST_DIR" --board-id "$FCPLCN_BOARD_PROFILE"
+    "$FCPLCN_BUILD_DIR" "$FCPLCN_DIST_DIR" "$@"

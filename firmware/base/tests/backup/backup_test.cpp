@@ -2,7 +2,9 @@
 #include "config/config.h"
 #include "security/auth.h"
 #include "controllers/socket_controller.h"
+#include "controllers/controller_internal.h"
 #include "config/settings_store.h"
+#include "config/startup_config_codec.h"
 #include "hardware/board_profile.h"
 #include "test_platform.h"
 #include "cJSON.h"
@@ -138,6 +140,79 @@ unsigned socket_revision()
     return static_cast<unsigned>(field(j.get(), "revision")->valuedouble);
 }
 
+void startup_storage_policy()
+{
+    settings_store_test_reset();
+    backup_test::reset();
+    std::string board;
+    bool first_ap = false;
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_ERR_NVS_NOT_FOUND);
+    REQUIRE(board.empty() && first_ap && backup_test::nvs_commits() == 0);
+    REQUIRE(config_select_first_board(kCurrentBoardProfileId) == ESP_OK);
+    const auto setup_commits = backup_test::nvs_commits();
+    settings_store_test_reset();
+    REQUIRE(config_boot_board(board, &first_ap) == ESP_OK);
+    REQUIRE(board == kCurrentBoardProfileId && first_ap);
+    REQUIRE(backup_test::nvs_commits() == setup_commits);
+
+    boot(true);
+    configure(R"({"device":{"name":"NVS config"}})");
+    static SettingsSnapshot card;
+    static bool available = true;
+    static bool write_failure = false;
+    settings_store_configure_card({
+        [] {
+            return available;
+        },
+        [](const SettingsSnapshot& next) {
+            if (write_failure)
+                return ESP_FAIL;
+            card = next;
+            return ESP_OK;
+        },
+    });
+    const auto original = snapshot();
+    const auto automatic = settings_store_storage_status();
+    REQUIRE(automatic.target == SettingsSaveTarget::Auto);
+    REQUIRE(automatic.source == SettingsSaveTarget::Nvs);
+    REQUIRE(automatic.effectiveTarget == SettingsSaveTarget::Sd && automatic.sdAvailable);
+    REQUIRE(config_storage_select(parse(R"({"target":"auto","saveCurrent":true})").get())
+            == ESP_OK);
+    REQUIRE(card.sections == original.sections && card.generation == original.generation);
+
+    configure(R"({"device":{"name":"SD config"},"wifi":{"enabled":false}})");
+    const auto saved_card = card;
+    write_failure = true;
+    REQUIRE(config_storage_select(parse(R"({"target":"sd","saveCurrent":true})").get())
+            == ESP_FAIL);
+    REQUIRE(settings_store_storage_status().target == SettingsSaveTarget::Auto);
+    REQUIRE(snapshot().generation == saved_card.generation && card.sections == saved_card.sections);
+    write_failure = false;
+    available = false;
+    REQUIRE(config_storage_select(parse(R"({"target":"sd"})").get()) == ESP_ERR_NOT_FOUND);
+    REQUIRE(settings_store_storage_status().effectiveTarget == SettingsSaveTarget::Nvs);
+    available = true;
+    REQUIRE(config_storage_select(parse(R"({"target":"nvs"})").get()) == ESP_OK);
+    configure(R"({"device":{"name":"Updated NVS config"}})");
+    REQUIRE(card.sections == saved_card.sections);
+
+    boot();
+    REQUIRE(config_get().device.name == "Updated NVS config");
+    settings_store_test_reset();
+    REQUIRE(settings_store_init() == ESP_OK);
+    REQUIRE(config_boot_board(board) == ESP_OK && board == board_profile_active().id);
+    REQUIRE(settings_store_load_card(saved_card) == ESP_OK);
+    SettingsBytes internal;
+    REQUIRE(settings_store_boot_config(internal) == ESP_OK);
+    REQUIRE(internal != saved_card.sections[0]);
+    REQUIRE(config_init(true) == ESP_OK && config_get().device.name == "SD config");
+    REQUIRE(config_get().wifi.enabled && config_get().wifi.ap.enabled);
+    REQUIRE(snapshot().sections == saved_card.sections);
+    REQUIRE(config_init() == ESP_OK && config_get().device.name == "SD config");
+    REQUIRE(!config_get().wifi.enabled);
+    REQUIRE(settings_store_storage_status().source == SettingsSaveTarget::Sd);
+}
+
 void sockets(const std::string& items)
 {
     auto j = parse("{\"enabled\":true,\"items\":" + items
@@ -157,6 +232,47 @@ void source()
         u8R"([{"id":"kitchen","name":"Кухня","relayId":"rly-0/1","inputId":"in-0/1"},{"id":"hall","name":"Коридор","relayId":"rly-0/2","inputId":""}])");
     std::string error;
     REQUIRE(socket_controller_set_state("kitchen", true, error) == SocketResult::Ok);
+}
+
+void startup_codec()
+{
+    source();
+    auto saved = snapshot();
+    saved.generation = 9'007'199'254'740'994;
+    std::string file;
+    REQUIRE(startup_config_encode(saved, file) == ESP_OK);
+    auto json = parse(file);
+    REQUIRE(!field(json.get(), "boardId"));
+    REQUIRE(!field(field(json.get(), "config"), "hardware"));
+    REQUIRE(!field(field(json.get(), "config"), "display"));
+    REQUIRE(file.find(config_get().hardware.boardId) == std::string::npos);
+    REQUIRE(file.find("web-backup-secret") == std::string::npos);
+    const auto commits = backup_test::nvs_commits();
+    SettingsSnapshot loaded;
+    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(loaded.generation == saved.generation);
+    REQUIRE(loaded.sections == saved.sections);
+    REQUIRE(backup_test::nvs_commits() == commits);
+
+    auto altered = copy(json.get());
+    auto* config = mutable_field(altered.get(), "config");
+    cJSON_AddItemToObject(config, "hardware", cJSON_CreateObject());
+    REQUIRE(startup_config_decode(print(altered.get()), saved, loaded) != ESP_OK);
+    REQUIRE(startup_config_decode(file + "{}", saved, loaded) != ESP_OK);
+    REQUIRE(loaded.sections == saved.sections);
+
+    auto* sockets = mutable_field(mutable_field(json.get(), "controllers"), "sockets");
+    auto* row = cJSON_GetArrayItem(mutable_field(sockets, "items"), 0);
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(row, "relayId", cJSON_CreateString("rly-0/3")));
+    REQUIRE(startup_config_decode(print(json.get()), saved, loaded) == ESP_OK);
+    ControllerRecordIdentity original, edited;
+    REQUIRE(controllers_record_identity(saved.sections[2], original));
+    REQUIRE(controllers_record_identity(loaded.sections[2], edited));
+    REQUIRE(original.key != edited.key);
+
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(row, "relayId", cJSON_CreateString("unknown")));
+    REQUIRE(startup_config_decode(print(json.get()), saved, loaded) != ESP_OK);
+    REQUIRE(backup_test::nvs_commits() == commits);
 }
 
 BackupResult restore(const cJSON* doc, unsigned revision = 0)
@@ -1103,6 +1219,29 @@ void waveshare_nvs_clone()
         request.get(), "baseRevision", field(current.get(), "revision")->valueint);
     std::string error;
     REQUIRE(controller_update(ControllerKind::Meteo, request.get(), error) == ControllerResult::Ok);
+    const auto startup = snapshot();
+    SettingsSnapshot loaded;
+    std::string file;
+    REQUIRE(startup_config_encode(startup, file) == ESP_OK);
+    REQUIRE(file.find(kWaveshareLcd4BoardProfileId) == std::string::npos);
+    REQUIRE(text(field(field(parse(file).get(), "config"), "display"), "roomSensorId") == "room");
+    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == startup.sections);
+
+    const auto settings_before_states =
+        backup_test::raw_get(kSettingsNvsNamespace, kSettingsNvsKey);
+
+    namespace details = fcplcn::controllers::detail;
+    {
+        SettingsWriteGuard writer;
+        REQUIRE(writer);
+        std::lock_guard lock(details::controller_mutex);
+        REQUIRE(details::save_states(details::configurations) == ESP_OK);
+    }
+
+    const auto operative = backup_test::raw_get(kSettingsNvsNamespace, "op_flags");
+    REQUIRE(operative.size() > StateJournalKey{}.size());
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, kSettingsNvsKey) == settings_before_states);
     const auto saved = document();
     REQUIRE(text(saved.get(), "boardId") == kWaveshareLcd4BoardProfileId);
     const auto* display = field(field(saved.get(), "config"), "display");
@@ -1114,6 +1253,20 @@ void waveshare_nvs_clone()
     boot(false);
     REQUIRE(modbus_meteo_fake::server().enabled && modbus_meteo_fake::server().address == 17);
     REQUIRE(backup_test::fram_commits() == 0);
+
+    auto corrupted = operative;
+    corrupted.back() ^= 1U;  // Matching identity, invalid CRC.
+    backup_test::raw_put(kSettingsNvsNamespace, "op_flags", corrupted);
+    boot(false);
+    const Json corrupted_status(controllers_state_storage_json(), cJSON_Delete);
+    REQUIRE(field(corrupted_status.get(), "lastError")->valueint == ESP_ERR_INVALID_RESPONSE);
+    const Json unavailable(backup_export_json(error), cJSON_Delete);
+    REQUIRE(!unavailable);
+
+    corrupted.front() ^= 1U;  // An unrelated identity must leave the startup seed usable.
+    backup_test::raw_put(kSettingsNvsNamespace, "op_flags", corrupted);
+    boot(false);
+    REQUIRE(document());
 
     boot(true, 0x445566, kWaveshareLcd4BoardProfileId);
     REQUIRE(restore(saved.get()) == BackupResult::Ok);
@@ -1361,7 +1514,7 @@ void modbus_meteo_clone()
         "items":[
           {"id":"warehouse","name":"Склад","portId":"rs485","sensorType":"modbus_rtu","address":"",
            "modbus":{"address":23,"channel":1,"function":3,"temperatureRegister":65535,
-                     "temperatureScale":0.01,"humidityRegister":24,"humidityScale":0.1}},
+                     "temperatureScale":0.010000000000000002,"humidityRegister":24,"humidityScale":0.1}},
           {"id":"supply","name":"Подача","portId":"rs485","sensorType":"modbus_rtu","address":"",
            "modbus":{"address":23,"channel":247,"function":4,"temperatureRegister":4,
                      "temperatureScale":0.125,"humidityRegister":null,"humidityScale":1}}
@@ -1375,6 +1528,13 @@ void modbus_meteo_clone()
         "meteoId":"supply","mode":"heating","setpointC":22,"hysteresisC":2}])");
     modbus_meteo_fake::reading("warehouse", {true, 18, 42, esp_timer_get_time() / 1000, ""});
     modbus_meteo_fake::reading("supply", {true, 15, {}, esp_timer_get_time() / 1000, ""});
+
+    const auto startup = snapshot();
+    SettingsSnapshot loaded;
+    std::string file;
+    REQUIRE(startup_config_encode(startup, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == startup.sections);
 
     const auto saved = document();
     REQUIRE(cJSON_GetNumberValue(field(saved.get(), "version")) == 11);
@@ -1436,6 +1596,14 @@ void leaks_clone()
     REQUIRE(!backup_test::relay(0));
     Json current(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
     REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(field(current.get(), "items"), 0), "latched")));
+    sockets("[]");  // A later config commit includes the live leak latch as a controller seed.
+    const auto startup = snapshot();
+    SettingsSnapshot loaded;
+    std::string file;
+    REQUIRE(startup_config_encode(startup, file) == ESP_OK);
+    REQUIRE(text(field(parse(file).get(), "controllerState"), "leakLatches") == "1");
+    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == startup.sections);
     const auto saved = document();
     REQUIRE(field(saved.get(), "version")->valueint == 13);
     const auto* leaks = field(field(saved.get(), "controllers"), "leaks");
@@ -2850,6 +3018,8 @@ void irrigation_clone()
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {
+        {"startup_codec", startup_codec},
+        {"startup_storage_policy", startup_storage_policy},
         {"legacy_v9_storage", legacy_v9_storage},
         {"legacy_v8_backup", legacy_v8_backup},
         {"tank_clone", tank_clone},

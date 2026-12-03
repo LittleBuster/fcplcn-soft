@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="plc-board-art" data-board-art="waveshare-lcd-4" viewBox="0 0 280 180" fill="none" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+  <ellipse cx="139" cy="165" rx="119" ry="8" fill="#090f1860"/>
+  <!-- Rear board with the ribbon, ESP32 module and terminal connector. -->
+  <rect x="139" y="39" width="118" height="118" rx="5" fill="#101d2c" stroke="#688196"/>
+  <rect x="145" y="43" width="106" height="109" rx="3" fill="#1e3b58" stroke="#7094ac"/>
+  <path d="M151 62v68m84-56v12m-64-4h39m-42 9h15l8 9h10m-21 17v-10h11m38 20h15v-16m-85 29h7" stroke="#436782"/>
+  <g fill="#132336" stroke="#a8bdcd">
+    <circle cx="152" cy="50" r="3.1"/><circle cx="244" cy="50" r="3.1"/>
+    <circle cx="152" cy="145" r="3.1"/><circle cx="244" cy="145" r="3.1"/>
+  </g>
+  <path d="M170 44h43v15l-5 5h-36l-2-2Z" fill="#b18457" stroke="#e0b986"/>
+  <path d="M176 47h32m-32 4h32m-32 4h32" stroke="#dfb880"/>
+  <rect x="167" y="62" width="50" height="9" rx="1.5" fill="#b5c3cb" stroke="#d3dfe4"/>
+  <path d="M171 68h42" stroke="#5d7180"/>
+  <rect x="223" y="46" width="14" height="10" rx="1.5" fill="#a2b6c4" stroke="#c6d6df"/>
+  <path d="M228 49v4m4-4v4" stroke="#566f83"/>
+  <rect x="222" y="62" width="16" height="16" rx="2" fill="#16293a" stroke="#69899f"/>
+  <path d="M225 60v2m5-2v2m5-2v2m-10 16v2m5-2v2m5-2v2" stroke="#8ca7b7"/>
+  <rect x="203" y="88" width="40" height="31" rx="2" fill="#15283a" stroke="#839cad"/>
+  <rect x="205.5" y="90.5" width="27" height="26" rx="1.5" fill="#96aec0" stroke="#c8d9e3"/>
+  <path d="M209 94h19m-19 4v13m26-16h5v5h-5v5h5v5h-5" stroke="#e0eaf2" opacity=".58"/>
+  <rect x="164" y="88" width="18" height="23" rx="2" fill="#6d849a" stroke="#b8ccd9"/>
+  <path d="M169 92h9m-9 4h9m-9 4h9" stroke="#40586e"/>
+  <rect x="158" y="114" width="14" height="8" rx="3" fill="#111f2e" stroke="#9eb6c8"/>
+  <rect x="173" y="126" width="55" height="14" rx="2" fill="#315d55" stroke="#81b7a5"/>
+  <path d="M176 132h1m4.4 0h1m4.4 0h1m4.4 0h1m4.4 0h1m4.4 0h1m4.4 0h1m4.4 0h1m4.4 0h1m4.4 0h1" stroke="#bad3c8" stroke-width="2.1"/>
+  <path d="M175 137h51" stroke="#21483c"/>
+  <!-- Front glass with a simple illustration of the on-device temperature dashboard. -->
+  <rect x="25" y="21" width="136" height="136" rx="7" fill="#111c2a" stroke="#7894ac"/>
+  <rect class="plc-board-display" x="35" y="33" width="116" height="112" rx="2" fill="#172b42" stroke="#466681"/>
+  <path d="M36 34h94L36 129Z" fill="#a4c7e5" opacity=".045"/>
+  <path d="M47 48h39m38 0h15" stroke="#88a8ca" stroke-width="2" opacity=".75"/>
+  <rect x="44" y="60" width="98" height="36" rx="4" fill="#233d52" stroke="#52778b"/>
+  <path d="M53 82a4 4 0 0 1 1-3v-8a2 2 0 0 1 4 0v8a4 4 0 1 1-5 3Z" stroke="#d7bb80" stroke-width="1.7"/>
+  <path d="M67 74h24m-24 8h17m21-8h23m-23 8h15" stroke="#91bece" stroke-width="2"/>
+  <rect x="44" y="104" width="98" height="30" rx="4" fill="#20354b" stroke="#496a87"/>
+  <path d="M53 121h8m-8 3h8" stroke="#84beb5" stroke-width="1.8"/>
+  <path d="M67 116h28m-28 8h20m18-4h23" stroke="#9db6d0" stroke-width="2"/>
+</svg>

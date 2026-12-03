@@ -1,0 +1,262 @@
+<svg class="plc-board-art" data-board-art="fcplcn-161608-1v0" viewBox="0 0 280 180" fill="none" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <ellipse cx="140" cy="166" rx="120" ry="8" fill="#090f1860" stroke="none"/>
+  <rect x="23" y="19" width="234" height="145" rx="6" fill="#142b36" stroke="#588891"/>
+  <path d="M27 158h226v5H27Z" fill="#17313e" stroke="none"/>
+  <path d="M35 33h210M30 85h220M34 146h215" stroke="#375c67"/>
+  <g>
+    <g transform="translate(30 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="30.5" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M33 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M33 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(43.8 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="44.3" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M46.8 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M46.8 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(57.6 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="58.1" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M60.6 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M60.6 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(71.4 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="71.9" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M74.4 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M74.4 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(85.2 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="85.7" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M88.2 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M88.2 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(99 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="99.5" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M102 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M102 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(112.8 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="113.3" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M115.8 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M115.8 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(126.6 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="127.1" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M129.6 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M129.6 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(140.4 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="140.9" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M143.4 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M143.4 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(154.2 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="154.7" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M157.2 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M157.2 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(168 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="168.5" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M171 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M171 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(181.8 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="182.3" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M184.8 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M184.8 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(195.6 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="196.1" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M198.6 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M198.6 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(209.4 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="209.9" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M212.4 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M212.4 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(223.2 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="223.7" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M226.2 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M226.2 78h6" stroke="#54748b"/>
+  </g>
+  <g>
+    <g transform="translate(237 19)">
+      <rect width="12" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+      <path d="M2 11h8" stroke="#23483f"/>
+      <circle cx="3" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+      <circle cx="9" cy="5.9" r="1.68" fill="#adc9bd" stroke="none"/>
+    </g>
+    <rect class="plc-board-relay" x="237.5" y="38" width="11" height="42" rx="2" fill="#839eae" stroke="#bacbd6"/>
+    <path d="M240 41v33" stroke="#c4d5df" opacity=".56"/>
+    <path d="M240 78h6" stroke="#54748b"/>
+  </g>
+  <rect x="33" y="86" width="199" height="61" rx="4" fill="#1a3442" stroke="#60899d"/>
+  <path d="M43 106h25l9-9h31m51-1h34l9-5h19m-9 20h-22l-9 9h-23m37 15h-29l-11-7m-51-26H91l-8 9H71m34 15H94l-9 9H72m80 5v-7m60-7h11v12M86 116h13" stroke="#507b81"/>
+  <path d="M38 92h35m12 47h19m91-38h22" stroke="#657e73"/>
+  <circle cx="44" cy="92" r="2" fill="#91d7ae"/>
+  <circle cx="52" cy="92" r="2" fill="#82bceb"/>
+  <circle cx="60" cy="92" r="2" fill="#e2c17d"/>
+  <rect x="110" y="94" width="45" height="37" rx="3" fill="#2d524d" stroke="#89aa9b"/>
+  <path d="M114 132v2m6-2v2m6-2v2m6-2v2m6-2v2m6-2v2m6-2v2M109 101h-3m3 7h-3m3 7h-3m3 7h-3m50-21h3m-3 7h3m-3 7h3m-3 7h3" stroke="#bbab7f"/>
+  <path d="M115 98h27v7h9v21h-36Z" fill="#9db6c9" stroke="#cee0ec"/>
+  <path d="M118 101h21m-21 3v16" stroke="#d6e5ee" opacity=".72"/>
+  <circle cx="147" cy="100" r="3" fill="#5a777d" stroke="#d2bd8b"/>
+  <g transform="translate(76 100)">
+    <path d="M4-2v19m4.3333-19v19m4.3333-19v19m4.3333-19v19" stroke="#7592a5"/>
+    <rect width="21" height="15" rx="2" fill="#142234" stroke="#59748d"/>
+    <circle cx="3.6" cy="4" r="1" fill="#7592a5" stroke="none"/>
+  </g>
+  <g transform="translate(169 101)">
+    <path d="M4-2v19m5-19v19m5-19v19m5-19v19" stroke="#7592a5"/>
+    <rect width="23" height="15" rx="2" fill="#142234" stroke="#59748d"/>
+    <circle cx="3.6" cy="4" r="1" fill="#7592a5" stroke="none"/>
+  </g>
+  <g transform="translate(171 125)">
+    <path d="M4-2v19m5.3333-19v19m5.3333-19v19m5.3333-19v19" stroke="#7592a5"/>
+    <rect width="24" height="15" rx="2" fill="#142234" stroke="#59748d"/>
+    <circle cx="3.6" cy="4" r="1" fill="#7592a5" stroke="none"/>
+  </g>
+  <rect x="201" y="104" width="19" height="25" rx="2" fill="#26394e" stroke="#7c94a9"/>
+  <path d="M204 108h13m-13 4h9m-9 12h13" stroke="#5d788f"/>
+  <circle cx="243" cy="94" r="8" fill="#57768e" stroke="#b1c6d9"/>
+  <path d="M239 94h8m-4-4v8" stroke="#c9d9e4"/>
+  <g transform="translate(31 147)">
+    <rect width="47" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+    <path d="M2 11h43" stroke="#23483f"/>
+    <circle cx="4.7" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="14.1" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="23.5" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="32.9" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="42.3" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+  </g>
+  <g transform="translate(82 147)">
+    <rect width="58" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+    <path d="M2 11h54" stroke="#23483f"/>
+    <circle cx="4.1429" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="12.4286" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="20.7143" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="29" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="37.2857" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="45.5714" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="53.8571" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+  </g>
+  <g transform="translate(144 147)">
+    <rect width="40" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+    <path d="M2 11h36" stroke="#23483f"/>
+    <circle cx="4" cy="5.9" r="2.24" fill="#adc9bd" stroke="none"/>
+    <circle cx="12" cy="5.9" r="2.24" fill="#adc9bd" stroke="none"/>
+    <circle cx="20" cy="5.9" r="2.24" fill="#adc9bd" stroke="none"/>
+    <circle cx="28" cy="5.9" r="2.24" fill="#adc9bd" stroke="none"/>
+    <circle cx="36" cy="5.9" r="2.24" fill="#adc9bd" stroke="none"/>
+  </g>
+  <g transform="translate(188 147)">
+    <rect width="39" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+    <path d="M2 11h35" stroke="#23483f"/>
+    <circle cx="3.9" cy="5.9" r="2.184" fill="#adc9bd" stroke="none"/>
+    <circle cx="11.7" cy="5.9" r="2.184" fill="#adc9bd" stroke="none"/>
+    <circle cx="19.5" cy="5.9" r="2.184" fill="#adc9bd" stroke="none"/>
+    <circle cx="27.3" cy="5.9" r="2.184" fill="#adc9bd" stroke="none"/>
+    <circle cx="35.1" cy="5.9" r="2.184" fill="#adc9bd" stroke="none"/>
+  </g>
+  <g transform="translate(231 147)">
+    <rect width="19" height="13" rx="2" fill="#315d55" stroke="#81b7a5"/>
+    <path d="M2 11h15" stroke="#23483f"/>
+    <circle cx="4.75" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+    <circle cx="14.25" cy="5.9" r="2.25" fill="#adc9bd" stroke="none"/>
+  </g>
+  <rect x="39" y="111" width="39" height="43" rx="4" fill="#536f85" stroke="#a2bbce"/>
+  <rect x="43" y="112" width="31" height="29" rx="2" fill="#8faabe" stroke="#c3d7e6"/>
+  <path d="M46 142h25v8H46v-8Z" fill="#172838" stroke="#6f8ea5"/>
+  <path d="M51 146h15m-19-29v13m23-13v13" stroke="#cadbe8"/>
+  <circle cx="73" cy="150" r="1.3" fill="#9cdec0" stroke="none"/>
+  <rect x="84" y="124" width="19" height="8" rx="3" fill="#101d2c" stroke="#a9c3d9"/>
+</svg>

@@ -6,6 +6,7 @@
  * retry spacing. Manual system time remains useful when the optional RTC is offline.
  */
 #include "time/time_service.h"
+#include "platform/plc_log.h"
 #include "platform/operation_context.h"
 #include "platform/runtime_supervisor.h"
 #include "hardware/board_profile.h"
@@ -19,7 +20,6 @@
 #include <string>
 #include <sys/time.h>
 #include "esp_event.h"
-#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
@@ -27,6 +27,8 @@
 #include "freertos/task.h"
 
 namespace {
+using fcplcn::log::Level;
+using fcplcn::log::write;
 std::mutex time_mutex;
 // Serializes manual clock changes with RTC writes. SNTP never waits for I2C.
 std::mutex rtc_sync_mutex;
@@ -43,11 +45,12 @@ struct ManualTime {
 
 /**
  * @brief Record a completed SNTP synchronization and defer its RTC write.
- * @note The callback ignores the supplied timeval, updates atomics only and never performs I2C.
+ * @note The callback ignores the supplied timeval and never writes to the RTC directly.
  */
 void synchronized(struct timeval*)
 {
-    source.store(2);
+    if (source.exchange(2) != 2)
+        write(Level::Info, "time", "Время синхронизировано по NTP");
     rtc_sync_pending.store(true);
 }
 
@@ -71,6 +74,7 @@ void restore_rtc_time()
             if (settimeofday(&value, nullptr) != 0)
                 return ESP_FAIL;
             source.store(3);
+            write(Level::Info, "time", "Системное время восстановлено из RTC");
             return ESP_OK;
         },
         &*rtc_time);
@@ -78,6 +82,8 @@ void restore_rtc_time()
 
 /**
  * @brief Replace the optional SNTP client in the same context as its callbacks.
+ * @param[in] context Borrowed TimeConfig valid through the synchronous TCP/IP dispatch.
+ * @return ESP_OK on successful initialization or when SNTP is disabled, or the SDK error.
  */
 esp_err_t apply_sntp(void* context)
 {
@@ -97,20 +103,27 @@ esp_err_t apply_sntp(void* context)
 }
 
 /**
+ * @brief Publish the PLC timezone before restoring wall time or starting SNTP.
+ * @param[in] timezone Saved POSIX timezone specification.
+ */
+void apply_timezone(const std::string& timezone)
+{
+    std::lock_guard<std::mutex> lock(time_mutex);
+    setenv("TZ", timezone.c_str(), 1);
+    tzset();
+}
+
+/**
  * @brief Apply the saved timezone, then dispatch SNTP reconfiguration from the time worker.
  */
 void apply()
 {
     auto c = config_get().time;
-    {
-        std::lock_guard<std::mutex> lock(time_mutex);
-        setenv("TZ", c.timezone.c_str(), 1);
-        tzset();
-    }
+    apply_timezone(c.timezone);
     // Drop time_mutex before waiting for the TCP/IP context.
     const auto error = esp_netif_tcpip_exec(apply_sntp, &c);
     if (error != ESP_OK)
-        ESP_LOGE("FCPLCn.time", "NTP start failed: %s", esp_err_to_name(error));
+        write(Level::Error, "time", "Не удалось запустить NTP: %s", esp_err_to_name(error));
 }
 
 /**
@@ -164,6 +177,7 @@ void ip_event(void*, esp_event_base_t, int32_t id, void*)
  */
 esp_err_t time_service_init()
 {
+    apply_timezone(config_get().time.timezone);
     restore_rtc_time();
     TaskHandle_t created = nullptr;
     if (xTaskCreate(worker, "fcplcn_time", 4096, nullptr, 3, &created) != pdPASS)
@@ -257,11 +271,12 @@ esp_err_t time_service_set_unix(std::int64_t unix_time,
         &request);
     if (result != ESP_OK)
         return result;
+    write(Level::Info, "time", "Время установлено вручную");
     // ESP time remains usable if an optional/offline RTC could not be updated.
     const auto rtc_result = rtc_clock_set_unix(unix_time);
     if (rtc_result != ESP_OK && board_profile_active().rtc) {
         rtc_sync_pending.store(true);
-        ESP_LOGW("FCPLCn.time", "RTC write deferred: %s", esp_err_to_name(rtc_result));
+        write(Level::Warning, "time", "Запись в RTC отложена: %s", esp_err_to_name(rtc_result));
     }
     return ESP_OK;
 }

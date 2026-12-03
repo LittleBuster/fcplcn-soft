@@ -5,6 +5,7 @@
  * state memory, so reboot never grants a fresh exit delay or silently clears an existing alarm.
  */
 #include "controllers/controller_internal.h"
+#include "platform/plc_log.h"
 
 #include <utility>
 
@@ -38,6 +39,8 @@ struct SecurityZoneRuntime {
     bool stable = false;
     bool level = false;
     bool available = false;
+    std::optional<bool> loggedActive;
+    bool loggedInputFault = false;
     std::string error;
 };
 
@@ -57,6 +60,7 @@ struct SecurityRuntime {
     bool pendingAlarm = false;
     bool disarmInhibited = false;
     bool sirenError = false;
+    std::optional<bool> loggedSiren;
     std::string alarmReason;
     std::string storageError;
     std::string outputError;
@@ -121,15 +125,25 @@ bool security_active(const Item& item, bool level)
 void sample_security_zones(std::int64_t nowUs)
 {
     const auto& config = security_configuration();
+    const bool logEnabled = config.enabled && config.boardId == board_profile_active().id;
     if (security_runtime.zones.size() != config.items.size())
         security_runtime.zones.assign(config.items.size(), SecurityZoneRuntime{});
     for (std::size_t i = 0; i < config.items.size(); ++i) {
+        const auto& item = config.items[i];
         auto& runtime = security_runtime.zones[i];
         HardwareIoChannelState input;
-        const auto result = hardware_io_read_input(config.items[i].inputId, input);
+        const auto result = hardware_io_read_input(item.inputId, input);
         runtime.input = input;
         runtime.available = result == ESP_OK && input.valid && input.fresh;
         if (!runtime.available) {
+            if (logEnabled && runtime.loggedActive && !runtime.loggedInputFault) {
+                runtime.loggedInputFault = true;
+                fcplcn::log::write(fcplcn::log::Level::Warning,
+                                   "security",
+                                   "Датчик «%s» (%s): нет свежих данных входа",
+                                   item.name.c_str(),
+                                   item.inputId.c_str());
+            }
             runtime.stable = false;
             runtime.candidateSamples = 0;
             runtime.lastSampleUs = -1;
@@ -157,6 +171,26 @@ void sample_security_zones(std::int64_t nowUs)
             }
         }
         runtime.error = runtime.stable ? "" : "Ожидается подтверждение уровня входа";
+        if (!logEnabled || !runtime.stable)
+            continue;
+        if (runtime.loggedInputFault) {
+            runtime.loggedInputFault = false;
+            fcplcn::log::write(fcplcn::log::Level::Info,
+                               "security",
+                               "Датчик «%s» (%s): данные входа восстановлены",
+                               item.name.c_str(),
+                               item.inputId.c_str());
+        }
+        const bool active = security_active(item, runtime.level);
+        if (runtime.loggedActive.value_or(false) != active)
+            fcplcn::log::write(active && config.armed ? fcplcn::log::Level::Warning
+                                                      : fcplcn::log::Level::Info,
+                               "security",
+                               "Датчик «%s» (%s): %s",
+                               item.name.c_str(),
+                               item.inputId.c_str(),
+                               active ? "сработал" : "вернулся в норму");
+        runtime.loggedActive = active;
     }
 }
 
@@ -221,11 +255,18 @@ void persist_security_state(std::int64_t nowUs)
         config.triggered = replacement.triggered;
         config.securityLatchedZones = latched;
         security_runtime.pendingAlarm = false;
+        if (!security_runtime.storageError.empty())
+            fcplcn::log::write(
+                fcplcn::log::Level::Info, "security", "Сохранение состояния охраны подтверждено");
         security_runtime.storageError.clear();
     } else {
+        const bool firstFailure = security_runtime.storageError.empty();
         security_runtime.storageError =
             alarm ? "Тревога активна, но её сохранение в памяти состояний не подтверждено"
                   : "Сохранение сработавших датчиков в памяти состояний не подтверждено";
+        if (firstFailure)
+            fcplcn::log::write(
+                fcplcn::log::Level::Error, "security", "%s", security_runtime.storageError.c_str());
         security_runtime.persistenceRetryAtUs = esp_timer_get_time() + kRetryUs;
     }
 }
@@ -249,6 +290,12 @@ void begin_security_entry(const std::string& reason, std::int64_t nowUs)
             ? esp_timer_get_time()
                   + security_configuration().security.entryDelaySeconds * 1'000'000LL
             : 0;
+    fcplcn::log::write(fcplcn::log::Level::Warning,
+                       "security",
+                       "%s. %s",
+                       reason.c_str(),
+                       security_runtime.entryUntilUs ? "Началась задержка входа"
+                                                     : "Активна тревога без задержки");
 }
 
 /**
@@ -261,6 +308,9 @@ void trigger_security_alarm(const std::string& reason, std::int64_t nowUs)
 {
     if (security_runtime.disarmInhibited)
         return;
+    const bool newAlarm = !security_configuration().triggered && !security_runtime.pendingAlarm;
+    if (newAlarm || security_runtime.entryUntilUs != 0)
+        fcplcn::log::write(fcplcn::log::Level::Warning, "security", "Тревога: %s", reason.c_str());
     if (!security_configuration().triggered && !security_runtime.pendingAlarm) {
         security_runtime.alarmReason = reason;
         security_runtime.persistenceRetryAtUs = 0;
@@ -269,6 +319,22 @@ void trigger_security_alarm(const std::string& reason, std::int64_t nowUs)
     security_runtime.entryUntilUs = 0;
     security_runtime.exitUntilUs = 0;
     persist_security_state(nowUs);
+}
+
+/**
+ * @brief Log only confirmed siren output transitions.
+ * @param[in] on Confirmed output level read from hardware or acknowledged after a write.
+ * @pre Hold controller_mutex.
+ */
+void log_siren_feedback(bool on)
+{
+    if (security_runtime.loggedSiren.value_or(false) != on)
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           "security",
+                           "Сирена %s: %s",
+                           security_configuration().security.sirenRelayId.c_str(),
+                           on ? "включена" : "выключена");
+    security_runtime.loggedSiren = on;
 }
 
 /**
@@ -284,7 +350,12 @@ void drive_security_siren(bool on, std::int64_t nowUs)
         return;
     HardwareIoChannelState observed;
     const bool ready = security_siren_read(observed);
+    if (ready)
+        log_siren_feedback(observed.value);
     if (ready && observed.value == on) {
+        if (security_runtime.sirenError)
+            fcplcn::log::write(
+                fcplcn::log::Level::Info, "security", "Связь с реле сирены восстановлена");
         security_runtime.sirenError = false;
         security_runtime.outputError.clear();
         security_runtime.sirenRetryAtUs = 0;
@@ -292,11 +363,20 @@ void drive_security_siren(bool on, std::int64_t nowUs)
     }
     if (nowUs < security_runtime.sirenRetryAtUs)
         return;
+    const bool wasError = security_runtime.sirenError;
     const auto result = hardware_io_set_relay(id, on);
     security_runtime.sirenError = result != ESP_OK;
     security_runtime.outputError = result == ESP_OK ? ""
                                    : on             ? "Включение сирены не подтверждено"
                                                     : "Выключение сирены не подтверждено";
+    if (result == ESP_OK) {
+        if (wasError)
+            fcplcn::log::write(
+                fcplcn::log::Level::Info, "security", "Связь с реле сирены восстановлена");
+        log_siren_feedback(on);
+    } else if (!wasError)
+        fcplcn::log::write(
+            fcplcn::log::Level::Error, "security", "%s", security_runtime.outputError.c_str());
     security_runtime.sirenRetryAtUs = result == ESP_OK ? 0 : esp_timer_get_time() + kRetryUs;
 }
 
@@ -333,6 +413,7 @@ void process_security_key(std::int64_t nowUs)
     if (key == config.security.keys.end()) {
         security_runtime.lastKeyName.clear();
         security_runtime.lastKeyError = "Неизвестный ключ iButton";
+        fcplcn::log::write(fcplcn::log::Level::Warning, "security", "Неизвестный ключ iButton");
         return;
     }
     security_runtime.lastKeyName = key->name;
@@ -340,6 +421,9 @@ void process_security_key(std::int64_t nowUs)
     const auto plan = sync.plan(config.armed, nowMs, reader.eventAtMs);
     if (plan.busy) {
         security_runtime.lastKeyError = "Выполняется сценарий дома; повторите прикладывание позже";
+        fcplcn::log::write(fcplcn::log::Level::Warning,
+                           "security",
+                           "Прикладывание iButton пропущено: выполняется сценарий дома");
         return;
     }
     std::string error;
@@ -356,6 +440,13 @@ void process_security_key(std::int64_t nowUs)
             "Локальное состояние изменено; событие для хаба не отправлено";
     else
         security_runtime.lastKeyError = error;
+    fcplcn::log::write(security_runtime.lastKeyError.empty() ? fcplcn::log::Level::Info
+                                                             : fcplcn::log::Level::Warning,
+                       "security",
+                       "Подтверждённый ключ iButton: %s",
+                       security_runtime.lastKeyError.empty()
+                           ? "команда принята"
+                           : security_runtime.lastKeyError.c_str());
 }
 
 /**
@@ -459,6 +550,12 @@ void apply_security_config()
     ibutton_configure(config.boardId == board_profile_active().id ? config.security.readerPortId
                                                                   : "");
     security_reader_barrier();
+    if (config.enabled && config.boardId == board_profile_active().id && config.armed)
+        fcplcn::log::write(
+            config.triggered ? fcplcn::log::Level::Warning : fcplcn::log::Level::Info,
+            "security",
+            "Восстановлено сохранённое состояние: %s",
+            config.triggered ? "охрана включена, тревога активна" : "охрана включена");
 }
 
 /**
@@ -489,8 +586,13 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
         error = security_arm_block(config.security.exitDelaySeconds != 0);
         if (deadline_expired(deadlineUs))
             return expired(error);
-        if (!error.empty())
+        if (!error.empty()) {
+            fcplcn::log::write(fcplcn::log::Level::Warning,
+                               "security",
+                               "Постановка на охрану отклонена: %s",
+                               error.c_str());
             return config.enabled ? SocketResult::Unavailable : SocketResult::Disabled;
+        }
     }
     if (armed && config.armed && !changed) {
         error.clear();
@@ -501,8 +603,12 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
         if (!config.security.sirenRelayId.empty()
             && hardware_io_set_relay(config.security.sirenRelayId, false) != ESP_OK) {
             security_runtime.outputError = "Снятие запрошено, но выключение сирены не подтверждено";
+            fcplcn::log::write(
+                fcplcn::log::Level::Error, "security", "%s", security_runtime.outputError.c_str());
             return unavailable(error, security_runtime.outputError.c_str());
         }
+        if (!config.security.sirenRelayId.empty())
+            log_siren_feedback(false);
         if (deadline_expired(deadlineUs)) {
             error = "Срок команды истёк до сохранения снятия; сирена удерживается выключенной";
             security_runtime.storageError = error;
@@ -525,9 +631,12 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
                     ? "Не удалось сохранить постановку на охрану в памяти состояний"
                     : "Снятие не сохранено: сирена удерживается выключенной, после перезапуска охрана восстановится";
             security_runtime.storageError = error;
+            fcplcn::log::write(fcplcn::log::Level::Error, "security", "%s", error.c_str());
             security_reader_barrier();
             return SocketResult::StorageError;
         }
+        const bool changedMode = config.armed != replacement.armed;
+        const bool clearedAlarm = !armed && (config.triggered || security_runtime.pendingAlarm);
         config.armed = replacement.armed;
         config.triggered = replacement.triggered;
         config.securityLatchedZones = replacement.securityLatchedZones;
@@ -541,6 +650,13 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
                     : 0;
             security_runtime.enrollmentUntilUs = 0;
         }
+        if (changedMode || clearedAlarm)
+            fcplcn::log::write(fcplcn::log::Level::Info,
+                               "security",
+                               "%s",
+                               armed          ? "Постановка на охрану подтверждена"
+                               : clearedAlarm ? "Охрана снята, тревога сброшена"
+                                              : "Снятие с охраны подтверждено");
     }
     if (!armed) {
         security_runtime.entryUntilUs = 0;
@@ -1022,12 +1138,14 @@ controller_security_set_armed_until(bool armed, std::int64_t expiresAtUptimeMs, 
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Apply a coordinated permission while its exact hub authority is still current.
  * @param armed Requested durable permission.
  * @param expiresAtUptimeMs Delivery deadline in local monotonic milliseconds.
  * @param fence Exact hub epoch, house revision and lease sequence.
  * @param[out] error Typed failure diagnostic.
  * @return Confirmation or freshness/readiness/storage refusal.
+ * @endcond
  */
 ControllerResult controller_security_set_hub_armed_until(bool armed,
                                                          std::int64_t expiresAtUptimeMs,

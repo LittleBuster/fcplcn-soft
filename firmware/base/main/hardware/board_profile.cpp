@@ -628,7 +628,8 @@ const BoardProfile& board_profile_active()
 bool board_profile_activate(std::string_view id)
 {
     const auto* profile = board_profile_find(id);
-    if (profile == nullptr)
+    if (profile == nullptr
+        || (!kFixedBoardProfileId.empty() && profile->id != kFixedBoardProfileId))
         return false;
     const BoardProfile* expected = nullptr;
     if (selected.compare_exchange_strong(expected, profile, std::memory_order_acq_rel))
@@ -840,10 +841,12 @@ cJSON* board_profile_peripherals_json(const BoardProfile& profile)
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Apply the board's unipolar analog front-end conversion.
  * @param input Terminal descriptor containing the conversion gain.
  * @param adcVolts ADC pin voltage, including any negative error around zero.
  * @return Terminal value in V or mA, or no value when conversion is unavailable or invalid.
+ * @endcond
  */
 std::optional<float> board_analog_terminal_value(const BoardAnalogInput& input, float adcVolts)
 {
@@ -864,7 +867,11 @@ std::optional<float> board_analog_terminal_value(const BoardAnalogInput& input, 
  */
 cJSON* board_profile_status_json()
 {
-    return board_profile_json(board_profile_active());
+    Json status(board_profile_json(board_profile_active()), cJSON_Delete);
+    if (!status
+        || !cJSON_AddBoolToObject(status.get(), "profileLocked", !kFixedBoardProfileId.empty()))
+        return nullptr;
+    return status.release();
 }
 
 /**

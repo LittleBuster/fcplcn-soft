@@ -84,6 +84,7 @@ function createMock({
   interactive = false,
   profiles = defaultProfiles,
   boardId = canonicalBoardId,
+  fixedBoardId,
   statePath,
   deviceId,
   mac = 'AA:BB:CC:11:22:33',
@@ -94,6 +95,8 @@ function createMock({
   exchangeRs485Coil,
 } = {}) {
   const registry = JSON.parse(JSON.stringify(profiles));
+  const fixedBoard = normalizeBoardId(fixedBoardId, registry);
+  if (fixedBoardId && !fixedBoard) throw new Error('Unknown fixed board profile');
   const account = verifier('admin', '');
   const identity = deviceId || (interactive ? 'fcplcn-simulator' : 'fcplcn-test');
   let session = '';
@@ -172,7 +175,7 @@ function createMock({
   const config = {
     revision: 1,
     device: { name: 'FCPLCn' },
-    hardware: { boardId: normalizeBoardId(boardId, registry) || boardId },
+    hardware: { boardId: fixedBoard || normalizeBoardId(boardId, registry) || boardId },
     wifi: {
       enabled: true,
       ap: {
@@ -259,6 +262,25 @@ function createMock({
   const rs485Diagnostics = createRs485DiagnosticsMock(controllers, () =>
     Math.max(0, Date.now() - bootTime),
   );
+  const cardStartup = new Map();
+  let startupGeneration = 0;
+  let nvsStartup;
+  let bootSource = 'nvs';
+  let runningSource = 'nvs';
+  let saveTarget = 'auto';
+
+  /** @brief Report the boot source independently of the current save destination. */
+  function configStorage() {
+    const sdAvailable = hardware.snapshot().sdCard?.state === 'mounted';
+    const effectiveTarget = saveTarget === 'auto' ? (sdAvailable ? 'sd' : 'nvs') : saveTarget;
+    return { target: saveTarget, effectiveTarget, source: bootSource, sdAvailable };
+  }
+
+  /** @brief Check explicit card saves before modifying any running configuration. */
+  function configStorageError() {
+    const { effectiveTarget, sdAvailable } = configStorage();
+    return effectiveTarget === 'sd' && !sdAvailable ? 'Карта microSD недоступна.' : '';
+  }
 
   /** @brief Export saved settings and secrets; UI drafts never enter this document. */
   function backupDocument() {
@@ -298,9 +320,67 @@ function createMock({
     };
   }
 
-  /** @brief Finish an already-staged restore and invalidate the simulated session on reboot. */
-  function applyBackup(document) {
-    const restored = JSON.parse(JSON.stringify(document.config));
+  /** @brief Save an independent startup snapshot on the chosen virtual storage medium. */
+  function saveStartup(target = configStorage().effectiveTarget) {
+    const document = backupDocument();
+    const revisions = { config: config.revision, ...controllers.configurationRevisions() };
+    const generation = String(++startupGeneration);
+    if (target === 'sd') {
+      // The card file has no authority over the device's hardware profile.
+      const settings = document.config;
+      const activeDisplay = settings.display?.[activeBoardId];
+      delete settings.hardware;
+      delete settings.display;
+      if (activeDisplay) settings.display = activeDisplay;
+      cardStartup.set(activeBoardId, {
+        portableVersion: document.version,
+        file: {
+          format: 'fcplcn-startup',
+          version: 1,
+          generation,
+          revisions,
+          config: settings,
+          user: document.user,
+          controllers: document.controllers,
+        },
+      });
+    } else {
+      nvsStartup = { document, revisions };
+    }
+    runningSource = target;
+  }
+
+  /** @brief Read the card file using the hardware profile already selected for this boot. */
+  function loadCardStartup() {
+    const stored = cardStartup.get(activeBoardId);
+    if (!configStorage().sdAvailable || !stored) return null;
+    const {
+      config: settings,
+      user,
+      controllers: modules,
+      revisions,
+    } = structuredClone(stored.file);
+    const { display, ...config } = settings;
+    const displays = { ...nvsStartup?.document.config.display };
+    delete displays[activeBoardId];
+    if (display) displays[activeBoardId] = display;
+    const document = {
+      format: 'fcplcn-config',
+      version: stored.portableVersion,
+      product: product.name,
+      boardId: activeBoardId,
+      config: { ...config, display: displays, hardware: { boardId: activeBoardId } },
+      user,
+      controllers: modules,
+    };
+    return validateBackup(document, activeBoardId, controllers, registry)
+      ? null
+      : { document, revisions };
+  }
+
+  /** @brief Replace settings once a portable configuration has been validated and staged. */
+  function applySettingsDocument(document, revision = config.revision + 1) {
+    const restored = structuredClone(document.config);
     for (const [target, key] of [
       [restored.wifi.ap, 'wifi.ap'],
       [restored.wifi.sta, 'wifi.sta'],
@@ -310,13 +390,18 @@ function createMock({
       target.passwordSet = Boolean(target.password);
       delete target.password;
     }
-    restored.revision = config.revision + 1;
+    restored.revision = revision;
     restored.user = { username: document.user.username };
     restored.display = mergeDisplaySettings({}, restored.display ?? {}, registry, true);
     for (const key of Object.keys(config)) delete config[key];
     Object.assign(config, restored);
     Object.assign(account, document.user);
     controllers.applyRestore();
+  }
+
+  /** @brief Finish an already-staged restore and invalidate the simulated session on reboot. */
+  function applyBackup(document) {
+    applySettingsDocument(document);
     activeBoardId = config.hardware.boardId;
     bootTime = Date.now();
     hardware.reboot();
@@ -324,6 +409,43 @@ function createMock({
     revokeSessions();
     restorePending = false;
     rebootTimer = undefined;
+  }
+
+  /** @brief Select the profile and then load the boot snapshot, preferring a mounted card. */
+  async function restartFromStartup(resetSessions = interactive) {
+    const previousBoard = activeBoardId;
+    bootTime = Date.now();
+    activeBoardId = config.hardware.boardId;
+    firmware.reboot();
+    hardware.reboot();
+    controllers.reboot(activeBoardId);
+    if (resetSessions) revokeSessions();
+    saveTarget = 'auto';
+    try {
+      const card = loadCardStartup();
+      bootSource = 'nvs';
+      for (const [source, snapshot] of [
+        ['sd', card],
+        ['nvs', nvsStartup],
+      ]) {
+        if (snapshot?.document.config.hardware.boardId !== activeBoardId) continue;
+        const { document, revisions } = snapshot;
+        if (source !== runningSource || (source === 'sd' && previousBoard !== activeBoardId)) {
+          try {
+            await controllers.stageRestore(backupControllers(document), revisions);
+          } catch {
+            continue;
+          }
+          applySettingsDocument(document, revisions.config);
+          controllers.reboot(activeBoardId);
+        }
+        bootSource = source;
+        break;
+      }
+      runningSource = bootSource;
+    } finally {
+      rebootTimer = undefined;
+    }
   }
 
   // The LAN hub demo reuses this model with a private loopback transport. Ordinary browser
@@ -336,6 +458,7 @@ function createMock({
     }
     applyBackup(JSON.parse(JSON.stringify(initialBackup)));
   }
+  saveStartup('nvs');
 
   const staticAssets = createStaticAssets({
     directory: assets,
@@ -456,15 +579,7 @@ function createMock({
         const result = firmware.route(request.method, request.url.slice('/api/v1'.length), data);
         if (result.status === 200 && request.url === '/api/v1/firmware/finish') {
           rebootCount++;
-          rebootTimer = setTimeout(() => {
-            bootTime = Date.now();
-            activeBoardId = config.hardware.boardId;
-            firmware.reboot();
-            hardware.reboot();
-            controllers.reboot(activeBoardId);
-            revokeSessions();
-            rebootTimer = undefined;
-          }, 1000).unref();
+          rebootTimer = setTimeout(() => restartFromStartup(true), 1000).unref();
         }
         return json(result.data, result.status);
       }
@@ -521,6 +636,25 @@ function createMock({
         return json(result.data, result.status);
       }
       if (request.url === '/api/v1/config' && request.method === 'GET') return json(config);
+      if (request.url === '/api/v1/config-storage') {
+        if (request.method === 'GET') return json(configStorage());
+        if (request.method === 'POST') {
+          if (
+            !['auto', 'sd', 'nvs'].includes(data?.target) ||
+            Object.keys(data).length !== (data.saveCurrent === true ? 2 : 1)
+          )
+            return json({ error: 'Укажите способ сохранения конфигурации.' }, 400);
+          const { sdAvailable } = configStorage();
+          if (data.target === 'sd' && !sdAvailable)
+            return json({ error: 'Карта microSD недоступна.' }, 409);
+          if (data.saveCurrent) {
+            if (faults.config) return json({ error: faults.config }, 503);
+            saveStartup(data.target === 'auto' ? (sdAvailable ? 'sd' : 'nvs') : data.target);
+          }
+          saveTarget = data.target;
+          return json(configStorage());
+        }
+      }
       if (request.url === '/api/v1/config/backup' && request.method === 'GET') {
         backupRequests++;
         return json(backupDocument());
@@ -533,6 +667,9 @@ function createMock({
         if (error) return json({ error: error.error }, error.status);
         if (faults.restore || rebootTimer)
           return json({ error: faults.restore || 'Перезагрузка уже запланирована' }, 503);
+        const storageError = configStorageError();
+        if (storageError) return json({ error: storageError }, 503);
+        const destination = configStorage().effectiveTarget;
         const document = JSON.parse(JSON.stringify(data.document));
         document.boardId = activeBoardId;
         document.config.hardware.boardId = activeBoardId;
@@ -544,7 +681,12 @@ function createMock({
           return json({ error: error.message }, 503);
         }
         rebootCount++;
-        rebootTimer = setTimeout(() => applyBackup(document), 1000).unref();
+        rebootTimer = setTimeout(() => {
+          applySettingsDocument(document);
+          restorePending = false;
+          saveStartup(destination);
+          void restartFromStartup(true);
+        }, 1000).unref();
         return json({ ok: true, rebootRequired: true });
       }
       if (request.url === '/api/v1/controllers' && request.method === 'GET') {
@@ -602,12 +744,16 @@ function createMock({
           controllerRoute[2]
         )
           return json({ error: 'Not found' }, 404);
+        const saving = !controllerRoute[2] && request.method === 'POST';
+        const storageError = saving && configStorageError();
+        if (storageError) return json({ error: storageError }, 503);
         const result =
           controllerRoute[2] && request.method === 'POST'
             ? await module.state(data)
             : request.method === 'POST'
               ? await module.save(data)
               : module.get();
+        if (saving && result.status === 200) saveStartup();
         return json(result.data, result.status);
       }
       if (request.url === '/api/v1/hardware' && request.method === 'GET') {
@@ -644,6 +790,7 @@ function createMock({
             ...profile,
             boardId: activeBoardId,
             configuredBoardId: config.hardware.boardId,
+            profileLocked: Boolean(fixedBoard),
             rebootRequired: config.hardware.boardId !== activeBoardId,
           },
           system: {
@@ -669,6 +816,7 @@ function createMock({
           },
           ethernet: {
             ...config.ethernet,
+            enabled: ethernetAvailable && config.ethernet.enabled,
             linkUp: ethernetUp,
             mac: ethernetAvailable ? 'AA:BB:CC:11:22:34' : '',
             error: faults.ethernet,
@@ -749,8 +897,11 @@ function createMock({
         merge(proposed, patch, nextPasswords);
         const profile = registry.find(({ boardId }) => boardId === proposed.hardware.boardId);
         if (!profile) return json({ error: 'Неизвестный аппаратный профиль.' }, 400);
+        if (fixedBoard && proposed.hardware.boardId !== fixedBoard)
+          return json({ error: 'Модель платы задана при сборке прошивки.' }, 409);
         if (
-          !(profile.capabilities.ethernet && proposed.ethernet.enabled) &&
+          profile.capabilities.ethernet &&
+          !proposed.ethernet.enabled &&
           !(proposed.wifi.enabled && (proposed.wifi.ap.enabled || proposed.wifi.sta.enabled))
         ) {
           return json({ error: 'Оставьте включённым хотя бы один сетевой интерфейс.' }, 400);
@@ -760,11 +911,15 @@ function createMock({
           JSON.stringify(proposed) !== JSON.stringify(config) ||
           JSON.stringify(nextPasswords) !== JSON.stringify(passwords);
         const hardwareChanged = proposed.hardware.boardId !== config.hardware.boardId;
+        const forceNvs = hardwareChanged || proposed.hardware.boardId !== activeBoardId;
+        const storageError = changed && !forceNvs && configStorageError();
+        if (storageError) return json({ error: storageError }, 503);
         lastConfigPatch = data;
         if (changed) {
           merge(config, patch, passwords);
           config.display = proposed.display;
           config.revision++;
+          saveStartup(forceNvs ? 'nvs' : undefined);
         }
         lastConfigResponse = {
           ok: true,
@@ -788,10 +943,13 @@ function createMock({
         ) {
           return json({ error: 'Некорректный логин или пароль' }, 400);
         }
+        const storageError = configStorageError();
+        if (storageError) return json({ error: storageError }, 503);
         account.username = data.username;
         config.user.username = data.username;
         if ('newPassword' in data)
           Object.assign(account, verifier(data.username, data.newPassword));
+        saveStartup();
         revokeSessions();
         return json({ ok: true, reauthenticate: true });
       }
@@ -818,19 +976,10 @@ function createMock({
         if (faults.reboot) return json({ error: faults.reboot }, 500);
         rebootCount++;
         if (!interactive) {
-          hardware.reboot();
-          controllers.reboot();
+          await restartFromStartup();
+        } else if (!rebootTimer) {
+          rebootTimer = setTimeout(restartFromStartup, 1000).unref();
         }
-        if (interactive && !rebootTimer)
-          rebootTimer = setTimeout(() => {
-            bootTime = Date.now();
-            activeBoardId = config.hardware.boardId;
-            hardware.reboot();
-            controllers.reboot(activeBoardId);
-            firmware.reboot();
-            revokeSessions();
-            rebootTimer = undefined;
-          }, 1000).unref();
         return json({ ok: true });
       }
       if (request.url === '/api/v1/logout' && request.method === 'POST') {
@@ -892,6 +1041,9 @@ function createMock({
     },
     get activeBoardId() {
       return activeBoardId;
+    },
+    get startupConfig() {
+      return structuredClone(cardStartup.get(activeBoardId)?.file);
     },
     get lastConfigPatch() {
       return lastConfigPatch;

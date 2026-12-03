@@ -10,7 +10,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { createMock, defaultProfiles } = require('../../simulator/service.cjs');
-const { canonicalBoardId, legacyBoardId } = require('../../simulator/board_profiles_mock.cjs');
+const {
+  canonicalBoardId,
+  legacyBoardId,
+  waveshareLcd4BoardId,
+} = require('../../simulator/board_profiles_mock.cjs');
 
 const repository = path.resolve(__dirname, '../../../..');
 const artifacts = path.join(__dirname, '.artifacts');
@@ -438,6 +442,61 @@ async function checkBoardSelection(browser) {
   }
 }
 
+async function checkFixedBoardSelection(browser) {
+  const mock = createMock({ fixedBoardId: waveshareLcd4BoardId });
+  mock.setFaults({ registry: 'Registry temporarily unavailable' });
+  await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const url = `http://127.0.0.1:${mock.server.address().port}`;
+  try {
+    await page.goto(url);
+    await page.locator('#login-form button').click();
+    await page.locator('#app-view').waitFor();
+    const ethernet = page.locator('#network-open-ethernet');
+    await ethernet.getByText('На этой плате нет Ethernet').waitFor();
+    assert.equal(await ethernet.isDisabled(), true);
+    assert.equal(await ethernet.getByText('Настроить Ethernet').isVisible(), false);
+    await page.locator('#tab-system').click();
+    await page.locator('#hardware-profile-locked').waitFor();
+    assert.equal(await page.locator('#hardware-board-id').inputValue(), waveshareLcd4BoardId);
+    assert.equal(await page.locator('#hardware-board-id').isDisabled(), true);
+    assert.equal(await page.locator('#hardware-save').isDisabled(), true);
+    assert.equal(await page.locator('#hardware-profiles-error').isHidden(), true);
+    const { hardware } = await (await page.request.get(`${url}/api/v1/status`)).json();
+    assert.equal(hardware.profileLocked, true);
+    assert.equal(hardware.capabilities.ethernet, false);
+
+    await page.locator('#hardware-form').evaluate((form) => form.requestSubmit());
+    assert.equal(mock.configRequests, 0);
+    const revision = mock.config.revision;
+    const rejected = await page.request.post(`${url}/api/v1/config`, {
+      data: { baseRevision: revision, hardware: { boardId: canonicalBoardId } },
+    });
+    assert.equal(rejected.status(), 409);
+    assert.equal(mock.config.revision, revision);
+    assert.equal(mock.config.hardware.boardId, waveshareLcd4BoardId);
+    assert.equal(mock.rebootRequests, 0);
+
+    await openNetwork(page, 'wifi');
+    await page.locator('#wifi-enabled').uncheck();
+    await page.locator('#wifi-form button[type=submit]').click();
+    await page
+      .locator('#action-toast')
+      .getByText(/Сеть выключается/)
+      .waitFor();
+    assert.equal(mock.config.wifi.enabled, false);
+    const { wifi } = await (await page.request.get(`${url}/api/v1/status`)).json();
+    assert.equal(wifi.ap.enabled, false);
+    assert.equal(wifi.sta.enabled, false);
+    console.log('FCPLCn fixed board checks passed: locked model, Ethernet unavailable, WiFi OFF.');
+  } finally {
+    await context.close();
+    mock.server.closeAllConnections();
+    await new Promise((resolve) => mock.server.close(resolve));
+  }
+}
+
 async function checkHardware(browser) {
   const mock = createMock({ interactive: true });
   // Fixed raw signals make assertions independent of demo animation/time.
@@ -743,6 +802,16 @@ async function run() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
+    const { checkStartupConfig } = require('./startup_config_checks.cjs');
+    const { checkBoardSetup } = require('./board_setup_checks.cjs');
+    if (process.env.FCPLCN_UI_BOARD_SETUP_ONLY === '1') {
+      await checkBoardSetup({ browser, artifacts });
+      return;
+    }
+    if (process.env.FCPLCN_UI_STARTUP_CONFIG_ONLY === '1') {
+      await checkStartupConfig({ browser, createMock });
+      return;
+    }
     if (process.env.FCPLCN_UI_LEAKS_ONLY === '1') {
       await require('./leaks_checks.cjs').checkLeaks({ browser, createMock });
       return;
@@ -783,6 +852,7 @@ async function run() {
       return;
     }
     if (process.env.FCPLCN_UI_BOARDS_ONLY === '1') {
+      await checkFixedBoardSelection(browser);
       await checkBoardSelection(browser);
       await require('./state_memory_checks.cjs').checkStateMemory({
         browser,
@@ -1153,6 +1223,7 @@ async function run() {
     );
     console.log(`Screenshots: ${artifacts}`);
     await checkAsyncLifecycle(browser);
+    await checkFixedBoardSelection(browser);
     await checkBoardSelection(browser);
     await checkHardware(browser);
     await require('./state_memory_checks.cjs').checkStateMemory({ browser, createMock, artifacts });
@@ -1172,6 +1243,8 @@ async function run() {
     await require('./leaks_checks.cjs').checkLeaks({ browser, createMock });
     await require('./irrigation_checks.cjs').checkIrrigation({ browser, createMock });
     await require('./backup_checks.cjs').checkBackup({ browser, createMock, artifacts });
+    await checkStartupConfig({ browser, createMock });
+    await checkBoardSetup({ browser, artifacts });
   } finally {
     if (browser) await browser.close();
     mock.server.closeAllConnections();

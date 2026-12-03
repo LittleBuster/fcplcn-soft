@@ -180,7 +180,7 @@ bool validate_config(const DeviceConfig& c, std::string& error)
     }
     const bool ap = c.wifi.enabled && c.wifi.ap.enabled;
     const bool sta = c.wifi.enabled && c.wifi.sta.enabled;
-    if (!(board->w5500.present && c.ethernet.enabled) && !ap && !sta)
+    if (board->w5500.present && !c.ethernet.enabled && !ap && !sta)
         return fail("Нужно оставить хотя бы один сетевой интерфейс");
     if ((ap && c.wifi.ap.ssid.empty()) || !text_field(c.wifi.ap.ssid, 32))
         return fail("SSID точки доступа: от 1 до 32 байт");
@@ -193,7 +193,7 @@ bool validate_config(const DeviceConfig& c, std::string& error)
     std::uint32_t ap_ip = 0, ap_mask = 0;
     if (!subnet(c.wifi.ap.ip, c.wifi.ap.netmask, ap_ip, ap_mask))
         return fail("Некорректный IP или маска точки доступа");
-    if (c.ethernet.enabled && !c.ethernet.dhcp) {
+    if (board->w5500.present && c.ethernet.enabled && !c.ethernet.dhcp) {
         std::uint32_t eth_ip = 0, eth_mask = 0, gateway = 0, dns = 0;
         if (!subnet(c.ethernet.ip, c.ethernet.netmask, eth_ip, eth_mask))
             return fail("Некорректный статический IP или маска Ethernet");

@@ -1,4 +1,7 @@
-/** @file Bounded Modbus RTU framing independent of the serial transport. */
+/**
+ * @file modbus_rtu_codec.h
+ * @brief Bounded Modbus RTU framing independent of the serial transport.
+ */
 
 #pragma once
 
@@ -94,20 +97,36 @@ using InputRegistersReader = bool (*)(std::uint16_t first,
                                       std::size_t count,
                                       void* context);
 
+/** @brief Callback result that suppresses the response frame. */
 inline constexpr std::uint8_t kCancelServerReply = 0xff;
 
 /** @brief Optional FC01/FC05 handlers using LSB-first coil bytes and Modbus exception codes. */
 struct ServerCoils {
-    std::uint16_t count = 0;
+    std::uint16_t count = 0;  ///< Addressable offsets start at zero and end before count.
+    /**
+     * @brief Fill count consecutive coil bits starting at first, least significant bit first.
+     * @details Return zero for success, a Modbus exception code, or kCancelServerReply.
+     */
     std::uint8_t (*read)(std::uint16_t first,
                          std::uint8_t* packed,
                          std::size_t count,
                          void* context) = nullptr;
+    /**
+     * @brief Apply an explicit coil value at the zero-based offset.
+     * @details Return zero for success, a Modbus exception code, or kCancelServerReply.
+     */
     std::uint8_t (*write)(std::uint16_t offset, bool value, void* context) = nullptr;
 };
 
 /**
  * @brief Respond to an addressed FC04 request, or FC01/FC05 when coils are configured.
+ * @param[in] request Borrowed complete RTU request.
+ * @param[in] address Local unicast address.
+ * @param[in] registerCount Number of input registers starting at offset zero.
+ * @param[in] reader Required handler for input register reads.
+ * @param[in] context Borrowed context passed to the register and coil handlers.
+ * @param[out] reply Separate storage for the generated response.
+ * @param[in] coils Coil address range and optional read and write handlers.
  * @return True for a normal or exception reply. False clears reply.size for an
  * unaddressed, corrupt or canceled request.
  * @pre The request and reply frames do not overlap.

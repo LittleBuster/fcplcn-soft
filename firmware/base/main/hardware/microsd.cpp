@@ -6,7 +6,15 @@
 #include "board_profile.h"
 
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <limits>
 #include <mutex>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utility>
 
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
@@ -21,6 +29,9 @@ namespace fcplcn::microsd {
 namespace {
 constexpr std::size_t kMaxOpenFiles = 5;
 constexpr sdspi_dev_handle_t kNoDevice = -1;
+constexpr char kStartupPath[] = "/sdcard/startup-config.json";
+constexpr char kStartupStagingPath[] = "/sdcard/.fcplcn-startup.tmp";
+constexpr char kStartupRollbackPath[] = "/sdcard/.fcplcn-startup.old";
 
 struct CardState {
     spi_host_device_t host = SPI_HOST_MAX;
@@ -30,11 +41,108 @@ struct CardState {
     sdmmc_card_t card{};
     BYTE drive = FF_DRV_NOT_USED;
     bool vfsRegistered = false;
-    bool mounted = false;
+    std::atomic_bool mounted{false};
 };
 
 std::mutex cardMutex;
 CardState state;
+
+/**
+ * @brief Constrain logger filenames to a date or the unsynchronized-time marker.
+ * @param[in] day Filename stem supplied by the logger.
+ * @return True for an allowed stem.
+ */
+bool log_day_valid(std::string_view day)
+{
+    if (day == "unsynced")
+        return true;
+    if (day.size() != 10)
+        return false;
+    for (std::size_t index = 0; index < day.size(); ++index) {
+        const char character = day[index];
+        if (index == 4 || index == 7) {
+            if (character != '-')
+                return false;
+        } else if (character < '0' || character > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief Map a file operation failure while reserving mount or busy codes for untouched I/O.
+ * @param[in] code POSIX errno captured after the failed operation.
+ * @return ESP_ERR_NO_MEM for allocation failure or ESP_FAIL for other filesystem errors.
+ */
+esp_err_t file_error(int code)
+{
+    return code == ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
+}
+
+/**
+ * @brief Remove a private transaction file if it exists.
+ * @param[in] path Null-terminated path reserved for startup configuration transactions.
+ * @return ESP_OK when the path is absent, or a filesystem error.
+ */
+esp_err_t remove_if_present(const char* path)
+{
+    struct stat status{};
+    if (stat(path, &status) != 0)
+        return errno == ENOENT ? ESP_OK : file_error(errno);
+    if (!S_ISREG(status.st_mode))
+        return ESP_ERR_INVALID_RESPONSE;
+    return unlink(path) == 0 || errno == ENOENT ? ESP_OK : file_error(errno);
+}
+
+/**
+ * @brief Locate the active startup file, repairing an interrupted replacement if needed.
+ * @param[out] present Set to the startup file's presence on success.
+ * @return ESP_OK or an error. A directory cannot serve as a startup file.
+ * @pre Hold the card lock for a mounted volume.
+ */
+esp_err_t locate_startup_file(bool& present)
+{
+    struct stat status{};
+    if (stat(kStartupPath, &status) == 0) {
+        present = true;
+        return S_ISREG(status.st_mode) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    }
+    if (errno != ENOENT)
+        return file_error(errno);
+    if (stat(kStartupRollbackPath, &status) != 0) {
+        present = false;
+        return errno == ENOENT ? ESP_OK : file_error(errno);
+    }
+    if (!S_ISREG(status.st_mode))
+        return ESP_ERR_INVALID_RESPONSE;
+
+    present = true;
+    return std::rename(kStartupRollbackPath, kStartupPath) == 0 ? ESP_OK : file_error(errno);
+}
+
+/**
+ * @brief Write, synchronize and close a private staging file before touching the startup file.
+ * @param[in] json Borrowed nonempty document bytes.
+ * @return ESP_OK or a file error. An interrupted or failed write never modifies the startup file.
+ * @pre Hold the card lock for a mounted volume with no staging file.
+ */
+esp_err_t write_startup_staging_file(std::string_view json)
+{
+    const int file = open(kStartupStagingPath, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (file < 0)
+        return file_error(errno);
+    const auto written = write(file, json.data(), json.size());
+    esp_err_t error = ESP_OK;
+    if (written < 0)
+        error = file_error(errno);
+    else if (static_cast<std::size_t>(written) != json.size())
+        error = ESP_FAIL;
+    else if (fsync(file) < 0)
+        error = file_error(errno);
+    const int closed = close(file);
+    return closed < 0 && error == ESP_OK ? file_error(errno) : error;
+}
 
 /**
  * @brief Build the numeric FatFs path for a registered physical drive.
@@ -233,10 +341,12 @@ esp_err_t init_card_detect()
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Read the card-detect switch using the profile's signal polarity.
  * @param[out] present Set to the detected insertion state on success.
  * @return ESP_OK, ESP_ERR_NOT_SUPPORTED when absent, or ESP_ERR_INVALID_ARG.
  * @pre Configure the card-detect input first.
+ * @endcond
  */
 esp_err_t card_present(bool& present)
 {
@@ -252,9 +362,11 @@ esp_err_t card_present(bool& present)
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Mount the fitted card on demand under exclusive ownership of its transport.
  * @param[out] cardResponded Optional card initialization result, regardless of FAT mount success.
  * @return ESP_OK on success, or a profile, concurrency or driver error.
+ * @endcond
  */
 esp_err_t mount(bool* cardResponded)
 {
@@ -267,7 +379,7 @@ esp_err_t mount(bool* cardResponded)
 
     const std::unique_lock lock(cardMutex, std::try_to_lock);
     if (!lock.owns_lock())
-        return ESP_ERR_INVALID_STATE;
+        return ESP_ERR_NOT_FINISHED;
     if (state.mounted) {
         if (cardResponded)
             *cardResponded = true;
@@ -294,7 +406,7 @@ esp_err_t mount(bool* cardResponded)
 esp_err_t unmount()
 {
     const std::unique_lock lock(cardMutex, std::try_to_lock);
-    return lock.owns_lock() ? release_card() : ESP_ERR_INVALID_STATE;
+    return lock.owns_lock() ? release_card() : ESP_ERR_NOT_FINISHED;
 }
 
 /**
@@ -308,32 +420,197 @@ bool is_mounted()
 }
 
 /**
+ * @brief Inspect mounted-volume availability without contending with the journal.
+ * @return True until the driver detaches the successful mount.
+ */
+bool mounted_volume_available()
+{
+    return state.mounted.load(std::memory_order_relaxed);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Read the exact startup file contents within the caller's size limit.
+ * @param[out] out Document assigned only after a complete read and successful close.
+ * @param[in] maxBytes Maximum permitted file length.
+ * @return ESP_OK, a mount, contention or missing-file error, or a file error.
+ * @endcond
+ */
+esp_err_t read_startup_config(std::string& out, std::size_t maxBytes)
+{
+    if (maxBytes == 0)
+        return ESP_ERR_INVALID_ARG;
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return ESP_ERR_NOT_FINISHED;
+    if (!state.mounted)
+        return ESP_ERR_INVALID_STATE;
+
+    bool present = false;
+    const auto located = locate_startup_file(present);
+    if (located != ESP_OK)
+        return located;
+    if (!present)
+        return ESP_ERR_NOT_FOUND;
+
+    const int file = open(kStartupPath, O_RDONLY);
+    if (file < 0)
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : file_error(errno);
+    struct stat status{};
+    esp_err_t error = ESP_OK;
+    std::string observed;
+    if (fstat(file, &status) < 0) {
+        error = file_error(errno);
+    } else if (status.st_size <= 0 || static_cast<std::uintmax_t>(status.st_size) > maxBytes
+               || status.st_size > std::numeric_limits<ssize_t>::max()) {
+        error = ESP_ERR_INVALID_SIZE;
+    } else {
+        observed.resize(static_cast<std::size_t>(status.st_size));
+        const auto received = read(file, observed.data(), observed.size());
+        if (received < 0)
+            error = file_error(errno);
+        else if (static_cast<std::size_t>(received) != observed.size())
+            error = ESP_FAIL;
+    }
+    if (close(file) < 0 && error == ESP_OK)
+        error = file_error(errno);
+    if (error == ESP_OK)
+        out = std::move(observed);
+    return error;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Publish a fully synchronized replacement, retaining the previous startup on failure.
+ * @param[in] json Borrowed startup configuration document.
+ * @return ESP_OK after the final rename, or a mount, input or filesystem error.
+ * @note FatFs rejects a rename over an existing entry. An interrupted replacement can leave
+ * the previous file under the private rollback name until the next read or write.
+ * @endcond
+ */
+esp_err_t write_startup_config(std::string_view json)
+{
+    if (json.empty() || json.size() > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()))
+        return ESP_ERR_INVALID_ARG;
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return ESP_ERR_NOT_FINISHED;
+    if (!state.mounted)
+        return ESP_ERR_INVALID_STATE;
+
+    bool had_previous = false;
+    auto error = locate_startup_file(had_previous);
+    if (error == ESP_OK)
+        error = remove_if_present(kStartupStagingPath);
+    if (error == ESP_OK)
+        error = remove_if_present(kStartupRollbackPath);
+    if (error != ESP_OK)
+        return error;
+
+    error = write_startup_staging_file(json);
+    if (error != ESP_OK) {
+        unlink(kStartupStagingPath);
+        return error;
+    }
+    if (had_previous && std::rename(kStartupPath, kStartupRollbackPath) != 0) {
+        error = file_error(errno);
+        unlink(kStartupStagingPath);
+        return error;
+    }
+    if (std::rename(kStartupStagingPath, kStartupPath) == 0) {
+        if (had_previous)
+            unlink(kStartupRollbackPath);
+        return ESP_OK;
+    }
+
+    error = file_error(errno);
+    if (had_previous)
+        std::rename(kStartupRollbackPath, kStartupPath);
+    unlink(kStartupStagingPath);
+    return error;
+}
+
+/**
  * @brief Query the mounted card to detect removal without a dedicated switch.
- * @return ESP_OK for a responding card, ESP_ERR_INVALID_STATE if unavailable, or a transport error.
+ * @return ESP_OK for a responding card, ESP_ERR_NOT_FINISHED if busy, ESP_ERR_INVALID_STATE
+ * if unmounted, or a transport error.
  */
 esp_err_t probe_mounted_card()
 {
     const std::unique_lock lock(cardMutex, std::try_to_lock);
-    if (!lock.owns_lock() || !state.mounted)
+    if (!lock.owns_lock())
+        return ESP_ERR_NOT_FINISHED;
+    if (!state.mounted)
         return ESP_ERR_INVALID_STATE;
     return sdmmc_get_status(&state.card);
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Read FatFs capacity while serializing against unmount.
  * @param[out] result Filled on success only.
- * @return ESP_OK, INVALID_STATE when unavailable, or a FAT error.
+ * @return ESP_OK, ESP_ERR_NOT_FINISHED if busy, ESP_ERR_INVALID_STATE if unmounted, or a FAT error.
+ * @endcond
  */
 esp_err_t info(FileSystemInfo& result)
 {
     const std::unique_lock lock(cardMutex, std::try_to_lock);
-    if (!lock.owns_lock() || !state.mounted)
+    if (!lock.owns_lock())
+        return ESP_ERR_NOT_FINISHED;
+    if (!state.mounted)
         return ESP_ERR_INVALID_STATE;
     FileSystemInfo observed;
     const auto error = esp_vfs_fat_info(kMountPath, &observed.totalBytes, &observed.freeBytes);
     if (error == ESP_OK)
         result = observed;
     return error;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Create the logs directory on demand, then append and synchronize one log batch.
+ * @param[in] day Logger-produced date or unsynced marker used as the filename stem.
+ * @param[in] lines Borrowed complete log records, written as supplied.
+ * @return ESP_OK after write, sync and close, ESP_ERR_INVALID_STATE before touching a
+ * busy or unmounted volume, or an input/allocation/filesystem error.
+ * @note The card mutex excludes all lifecycle operations through close, including on failure.
+ * @endcond
+ */
+esp_err_t append_log(const char* day, std::string_view lines)
+{
+    if (!day || !log_day_valid(day) || lines.empty()
+        || lines.size() > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()))
+        return ESP_ERR_INVALID_ARG;
+
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !state.mounted)
+        return ESP_ERR_INVALID_STATE;
+
+    char directory[sizeof(kMountPath) + sizeof("/logs") - 1];
+    std::snprintf(directory, sizeof(directory), "%s/logs", kMountPath);
+    char path[sizeof(directory) + sizeof("/YYYY-MM-DD.log") - 1];
+    std::snprintf(path, sizeof(path), "%s/%s.log", directory, day);
+
+    constexpr int flags = O_WRONLY | O_APPEND | O_CREAT;
+    int file = open(path, flags, 0644);
+    if (file < 0 && errno == ENOENT) {
+        if (mkdir(directory, 0755) < 0 && errno != EEXIST)
+            return file_error(errno);
+        file = open(path, flags, 0644);
+    }
+    if (file < 0)
+        return file_error(errno);
+
+    const auto written = write(file, lines.data(), lines.size());
+    esp_err_t error = ESP_OK;
+    if (written < 0)
+        error = file_error(errno);
+    else if (static_cast<std::size_t>(written) != lines.size())
+        error = ESP_FAIL;
+    else if (fsync(file) < 0)
+        error = file_error(errno);
+    const int closed = close(file);
+    return closed < 0 && error == ESP_OK ? file_error(errno) : error;
 }
 
 }  // namespace fcplcn::microsd

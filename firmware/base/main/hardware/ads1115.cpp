@@ -145,11 +145,13 @@ esp_err_t Ads1115::sample(const Options& options, Sample& result, std::uint32_t 
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Resolve a named board input and sample its single-ended ADC channel.
  * @param id Exact stable analog input identifier.
  * @param[out] result Code and input voltage at the ADC pin, unchanged on failure.
  * @param timeoutMs Conversion timeout passed to the ADS1115 driver.
  * @return ESP_OK, ESP_ERR_NOT_FOUND for an unknown input, or a driver error.
+ * @endcond
  */
 esp_err_t analog_input_read(std::string_view id, Ads1115::Sample& result, std::uint32_t timeoutMs)
 {

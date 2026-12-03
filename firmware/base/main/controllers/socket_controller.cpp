@@ -5,6 +5,7 @@
  * thermostats and status. This file owns only API orchestration and test adapters.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/controller_event_log.h"
 #include "controllers/security_sync.h"
 
 #include <algorithm>
@@ -20,7 +21,6 @@
 #include "cJSON.h"
 #include "hardware/hardware_io.h"
 #include "sensors/meteo_sensors.h"
-#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -57,8 +57,11 @@ esp_err_t controllers_init()
         result = save(configurations);
     if (result != ESP_OK) {
         service_error = "Настройки контроллеров повреждены или недоступны; модули выключены";
-        ESP_LOGW(
-            kTag, "Controller storage unavailable: %s; starting disabled", esp_err_to_name(result));
+        fcplcn::log::write(fcplcn::log::Level::Error,
+                           "controllers",
+                           "%s (%s)",
+                           service_error.c_str(),
+                           esp_err_to_name(result));
     } else if (configurations[0].boardId != board_profile_active().id)
         service_error = "Сохранённые контроллеры относятся к другой аппаратной плате";
     for (std::size_t module = 0; module < kControllerCount; ++module)
@@ -267,6 +270,12 @@ ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::s
                 return set_state_locked(static_cast<ControllerKind>(module), i, on, error);
     const auto result = hardware_io_set_relay(relayId, on);
     if (result == ESP_OK) {
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           "io",
+                           "Ручная команда для реле %.*s: %s подтверждено",
+                           static_cast<int>(relayId.size()),
+                           relayId.data(),
+                           on ? "включение" : "отключение");
         error.clear();
         return SocketResult::Ok;
     }
@@ -306,22 +315,39 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
         return expired(error);
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Автономные контроллеры недоступны");
-    if (kind == ControllerKind::Leaks)
-        return update_leaks_locked(request, error);
-    if (kind == ControllerKind::Irrigation)
-        return update_irrigation_locked(request, error);
-    if (kind == ControllerKind::Tanks)
-        return update_tanks_locked(request, error);
-    if (kind == ControllerKind::Meteo)
-        return update_meteo_locked(request, error);
-    if (kind == ControllerKind::Security)
-        return update_security_locked(request, error);
-    if (kind == ControllerKind::Thermostats)
-        return update_thermostats_locked(request, error);
-    if (kind == ControllerKind::Buttons)
-        return update_buttons_locked(request, error);
     const auto module = index(kind);
+    const auto* tag = controller_log_module(kind);
     const auto& config = configurations[module];
+    const auto beforeRevision = config.revision;
+    const auto report = [&](ControllerResult result) {
+        if (result == SocketResult::Ok && config.revision != beforeRevision)
+            fcplcn::log::write(fcplcn::log::Level::Info,
+                               tag,
+                               "Настройки сохранены, ревизия %lu, модуль %s, элементов %u",
+                               static_cast<unsigned long>(config.revision),
+                               config.enabled ? "включён" : "выключен",
+                               static_cast<unsigned>(config.items.size()));
+        else if (result == SocketResult::StorageError || result == SocketResult::Unavailable)
+            fcplcn::log::write(fcplcn::log::Level::Error,
+                               tag,
+                               "Применение настроек не подтверждено: %s",
+                               error.c_str());
+        return result;
+    };
+    if (kind == ControllerKind::Leaks)
+        return report(update_leaks_locked(request, error));
+    if (kind == ControllerKind::Irrigation)
+        return report(update_irrigation_locked(request, error));
+    if (kind == ControllerKind::Tanks)
+        return report(update_tanks_locked(request, error));
+    if (kind == ControllerKind::Meteo)
+        return report(update_meteo_locked(request, error));
+    if (kind == ControllerKind::Security)
+        return report(update_security_locked(request, error));
+    if (kind == ControllerKind::Thermostats)
+        return report(update_thermostats_locked(request, error));
+    if (kind == ControllerKind::Buttons)
+        return report(update_buttons_locked(request, error));
     const auto* revision = cJSON_GetObjectItemCaseSensitive(request, "baseRevision");
     const auto* enabled = cJSON_GetObjectItemCaseSensitive(request, "enabled");
     const auto* items = cJSON_GetObjectItemCaseSensitive(request, "items");
@@ -407,8 +433,8 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
             if (hardware_io_read_relay(change.id, observed) != ESP_OK || !observed.valid
                 || !observed.fresh) {
                 rollback(changes);
-                return unavailable(error,
-                                   "Нельзя подтвердить безопасное состояние назначаемых реле");
+                return report(
+                    unavailable(error, "Нельзя подтвердить безопасное состояние назначаемых реле"));
             }
             change.previous = observed.value;
             if (observed.value == change.target)
@@ -416,7 +442,7 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
             change.changed = true;
             if (hardware_io_set_relay(change.id, change.target) != ESP_OK) {
                 rollback(changes);
-                return unavailable(error, "Реле не подтвердило безопасное переназначение");
+                return report(unavailable(error, "Реле не подтвердило безопасное переназначение"));
             }
         }
     }
@@ -424,7 +450,7 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
         rollback(changes);
         error = "Не удалось сохранить настройки контроллеров в NVS";
         service_error = error;
-        return SocketResult::StorageError;
+        return report(SocketResult::StorageError);
     }
     std::vector<Runtime> next_runtime(replacement.items.size());
     if (config.enabled == replacement.enabled && config.boardId == replacement.boardId)
@@ -432,11 +458,33 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
             for (std::size_t j = 0; j < config.items.size(); ++j)
                 if (same_binding(replacement.items[i], config.items[j]))
                     next_runtime[i] = runtimes[module][j];
+    for (const auto& change : changes) {
+        if (!change.changed)
+            continue;
+        const auto owns = [&](const Item& item) {
+            return item.relayId == change.id;
+        };
+        const auto assigned =
+            std::find_if(replacement.items.begin(), replacement.items.end(), owns);
+        const auto previous = std::find_if(config.items.begin(), config.items.end(), owns);
+        if (assigned == replacement.items.end() && previous == config.items.end())
+            continue;
+        const auto& item = assigned != replacement.items.end() ? *assigned : *previous;
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           tag,
+                           "«%s» (%s): реле %s — %s, применение настроек",
+                           item.name.c_str(),
+                           item.id.c_str(),
+                           change.id.c_str(),
+                           change.target ? "включено" : "выключено");
+        if (assigned != replacement.items.end())
+            next_runtime[assigned - replacement.items.begin()].loggedOutputs[0] = change.target;
+    }
     configurations = std::move(next);
     runtimes[module] = std::move(next_runtime);
     service_error.clear();
     error.clear();
-    return SocketResult::Ok;
+    return report(SocketResult::Ok);
 }
 
 /**

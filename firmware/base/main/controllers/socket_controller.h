@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -112,10 +113,17 @@ enum class ControllerKind : std::size_t {
  * @brief Explicit human valve command; opening requires current settings and confirmed dry inputs.
  * @param[in] request Exact id/open object with mandatory baseRevision for opening.
  * @param[out] error Operation diagnostic, including the relay feedback after failed opening.
+ * @return Confirmed operation or a validation, configuration, hardware or storage error.
  */
 SocketResult controller_leak_set_valve(const cJSON* request, std::string& error);
 
-/** @brief Explicit valve command within a monotonic management delivery deadline. */
+/**
+ * @brief Execute an explicit valve command within its management delivery deadline.
+ * @param[in] request Exact id/open object with mandatory baseRevision for opening.
+ * @param[in] expiresAtUptimeMs Absolute monotonic command deadline in milliseconds.
+ * @param[out] error Failure diagnostic, cleared on success.
+ * @return Confirmed operation or a validation, configuration, hardware or storage error.
+ */
 SocketResult controller_leak_set_valve_until(const cJSON* request,
                                              std::int64_t expiresAtUptimeMs,
                                              std::string& error);
@@ -319,6 +327,30 @@ ControllerResult controller_meteo_scan(std::string_view portId,
  */
 cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error);
 
+/** @brief Identity of a controller record and its exact persisted configuration. */
+struct ControllerRecordIdentity {
+    std::array<std::uint8_t, 16> key{};  ///< Key linking the configuration to its state journal.
+    std::uint32_t checksum = 0;  ///< CRC of the original record before its trailing checksum.
+    SettingsBytes leakLatches;  ///< Optional row-order flags omitted by portable backups.
+};
+
+/**
+ * @brief Read the state key and original CRC of a validated controller record.
+ * @param[in] record Complete durable controller bytes.
+ * @param[out] identity Saved state key, original CRC and optional leak latches.
+ * @return True for a valid identity. Failure leaves the destination unchanged.
+ */
+bool controllers_record_identity(const SettingsBytes& record, ControllerRecordIdentity& identity);
+
+/**
+ * @brief Restore a state key only when the rebuilt record matches its original CRC.
+ * @param[in,out] record Newly encoded controller bytes.
+ * @param[in] identity Original state key, CRC and optional leak latches.
+ * @return True when the identity was applied to the verified configuration.
+ */
+bool controllers_reuse_record_identity(SettingsBytes& record,
+                                       const ControllerRecordIdentity& identity);
+
 /**
  * @brief Validate and encode controller backup JSON without live state or storage changes.
  * @param json Borrowed module-config JSON; not a runtime status snapshot.
@@ -371,6 +403,8 @@ bool controllers_backup_record(const cJSON* json,
  * @param securityRevision Target Security configuration revision.
  * @param tankRevision Target tank configuration revision.
  * @param irrigationRevision Target irrigation configuration revision.
+ * @param buttonsRevision Target Buttons configuration revision.
+ * @param leaksRevision Target leak protection configuration revision.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -442,6 +476,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param securityRevision Target Security configuration revision.
  * @param tankRevision Target tank configuration revision.
  * @param irrigationRevision Target irrigation configuration revision.
+ * @param buttonsRevision Target Buttons configuration revision.
+ * @param leaksRevision Target leak protection configuration revision.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -502,6 +538,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
  * @param[out] securityRevision Optional Security revision destination; nullptr skips it.
  * @param[out] tankRevision Optional tank revision destination; nullptr skips it.
  * @param[out] irrigationRevision Optional irrigation revision destination; nullptr skips it.
+ * @param[out] buttonsRevision Optional Buttons revision destination; nullptr skips it.
+ * @param[out] leaksRevision Optional leak protection revision destination; nullptr skips it.
  * @return True for a valid record.
  * @details Missing modules in historical records have initial revision 1.
  */

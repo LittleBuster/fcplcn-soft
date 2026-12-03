@@ -1,6 +1,6 @@
 /**
  * @file recovery_mode.cpp
- * @brief RAM-only recovery AP with read-only diagnostics and deliberate restart.
+ * @brief Isolated Wi-Fi service for first-run board selection and early startup recovery.
  */
 #include "system/recovery_mode.h"
 
@@ -8,9 +8,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <string_view>
+#include "config/config.h"
+#include "hardware/board_profile.h"
 #include "product_identity.h"
 #include "platform/runtime_supervisor.h"
+#include "security/factory_credentials.h"
+#include "setup_assets.h"
 #include "system/system_metrics.h"
 #include "cJSON.h"
 #include "esp_event.h"
@@ -28,24 +34,37 @@
 
 namespace {
 constexpr char kTag[] = FCPLCN_PRODUCT_NAME ".recovery";
-std::array<char, 33> reboot_token{};
+constexpr std::size_t kTokenLength = 32;
+constexpr std::string_view kTokenField = "token=";
+constexpr std::string_view kBoardField = "&boardId=";
+constexpr std::size_t kMaxBoardIdLength = 63;
+constexpr std::string_view kSetupCookie = "fcplcn_setup=";
+constexpr std::int64_t kSetupSessionUs = 15 * 60 * 1'000'000LL;
+constexpr char kRecoveryPolicy[] =
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+constexpr char kSetupPolicy[] =
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+using FormToken = std::array<char, kTokenLength + 1>;
+FormToken reboot_token{};
+FormToken login_token{};
+FormToken setup_session{};
+FormToken setup_token{};
+std::int64_t setup_session_expires_us = 0;
 const char* failed_stage = "startup";
 esp_err_t failed_error = ESP_FAIL;
 RecoveryBootState boot_status{};
 
 /**
- * @brief Apply cache and browser restrictions to an isolated recovery response.
+ * @brief Apply cache and browser restrictions to an isolated service response.
  * @param[in] request Borrowed ESP-IDF HTTP request.
+ * @param[in] policy Static content security policy for the service.
  */
-void headers(httpd_req_t* request)
+void headers(httpd_req_t* request, const char* policy = kRecoveryPolicy)
 {
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     httpd_resp_set_hdr(request, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(request, "X-Frame-Options", "DENY");
-    httpd_resp_set_hdr(
-        request,
-        "Content-Security-Policy",
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    httpd_resp_set_hdr(request, "Content-Security-Policy", policy);
 }
 
 /**
@@ -134,10 +153,10 @@ esp_err_t status(httpd_req_t* request)
 }
 
 /**
- * @brief Require a present browser Origin to match the recovery HTTP Host authority.
- * @param[in] request Borrowed recovery POST request.
+ * @brief Require a present browser Origin to match the HTTP Host authority.
+ * @param[in] request Borrowed service POST request.
  * @return True for a same-origin browser request or absent Origin; false for malformed headers.
- * @note Clients without Origin must still provide the per-boot restart token.
+ * @note Clients without Origin must still provide the per-boot form token.
  */
 bool same_origin(httpd_req_t* request)
 {
@@ -167,49 +186,422 @@ bool same_origin(httpd_req_t* request)
 }
 
 /**
- * @brief Verify the bounded per-boot restart token before a deliberate recovery reboot.
- * @param[in] request Borrowed ESP-IDF POST request containing one token form field.
- * @return SDK error/send result; ESP restarts after an accepted response.
- * @note The token is only exposed to clients that can read the isolated AP page, preventing
- * a cross-origin form from silently causing a reboot. No persistent credential is consulted.
+ * @brief Receive the full body into a caller-provided, already length-checked buffer.
+ * @param[in] request Borrowed POST request.
+ * @param[out] body Buffer of at least request->content_len bytes.
+ * @return True when the body arrived before the deadline.
  */
-esp_err_t reboot(httpd_req_t* request)
+bool receive_body(httpd_req_t* request, char* body)
 {
-    headers(request);
-    if (!same_origin(request))
-        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Origin does not match Host");
-    constexpr std::size_t kBodyBytes = 6 + 32;
-    if (request->content_len != kBodyBytes)
-        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Invalid restart token");
-    std::array<char, kBodyBytes + 1> body{};
     std::size_t received = 0;
     const auto deadline = esp_timer_get_time() + 5'000'000;
-    while (received < kBodyBytes) {
+    while (received < request->content_len) {
         if (esp_timer_get_time() >= deadline)
-            return httpd_resp_send_err(request, HTTPD_408_REQ_TIMEOUT, "Request timed out");
-        const int count = httpd_req_recv(request, body.data() + received, kBodyBytes - received);
+            return false;
+        const int count = httpd_req_recv(request, body + received, request->content_len - received);
         if (count <= 0 || esp_timer_get_time() >= deadline)
-            return httpd_resp_send_err(request, HTTPD_408_REQ_TIMEOUT, "Request timed out");
+            return false;
         received += static_cast<std::size_t>(count);
     }
-    unsigned mismatch = std::memcmp(body.data(), "token=", 6) != 0;
-    for (std::size_t i = 0; i < 32; ++i)
-        mismatch |=
-            static_cast<unsigned char>(body[i + 6]) ^ static_cast<unsigned char>(reboot_token[i]);
-    if (mismatch != 0)
-        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Invalid restart token");
+    return true;
+}
+
+/**
+ * @brief Compare one token without returning at the first differing byte.
+ * @param[in] value Borrowed candidate value.
+ * @param[in] token Expected service token.
+ * @return True for an exact match.
+ */
+bool same_token(std::string_view value, const FormToken& token)
+{
+    if (value.size() != kTokenLength)
+        return false;
+    unsigned mismatch = 0;
+    for (std::size_t i = 0; i < kTokenLength; ++i)
+        mismatch |= static_cast<unsigned char>(value[i]) ^ static_cast<unsigned char>(token[i]);
+    return mismatch == 0;
+}
+
+/**
+ * @brief Verify the leading token form field.
+ * @param[in] body Borrowed form data.
+ * @param[in] token Expected service token.
+ * @return True when the leading field has the expected name and value.
+ */
+bool token_matches(std::string_view body, const FormToken& token)
+{
+    return body.substr(0, kTokenField.size()) == kTokenField
+           && same_token(body.substr(kTokenField.size(), kTokenLength), token);
+}
+
+/**
+ * @brief Generate a token after Wi-Fi has enabled the hardware entropy source.
+ * @param[out] token Null-terminated hexadecimal form or session token.
+ */
+void generate_token(FormToken& token)
+{
+    for (std::size_t offset = 0; offset < kTokenLength; offset += 8)
+        std::snprintf(token.data() + offset, 9, "%08lx", static_cast<unsigned long>(esp_random()));
+}
+
+/**
+ * @brief Send the service confirmation before restarting the firmware.
+ * @param[in] request Borrowed ESP-IDF HTTP request.
+ * @param[in] message Borrowed confirmation sent as plain text.
+ * @return Response-send status if the SDK returns from the restart.
+ */
+esp_err_t restart(httpd_req_t* request, const char* message)
+{
     httpd_resp_set_type(request, "text/plain; charset=utf-8");
-    const auto result = httpd_resp_sendstr(request, FCPLCN_PRODUCT_NAME " перезапускается");
+    const auto result = httpd_resp_sendstr(request, message);
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
     return result;
 }
 
 /**
- * @brief Start a RAM-only AP that does not read WiFi credentials from unavailable NVS.
+ * @brief Verify the bounded per-boot restart token before a deliberate recovery reboot.
+ * @param[in] request Borrowed ESP-IDF POST request containing one token form field.
+ * @return SDK error/send result; ESP restarts after an accepted response.
+ */
+esp_err_t reboot(httpd_req_t* request)
+{
+    headers(request);
+    if (!same_origin(request))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Origin does not match Host");
+    constexpr std::size_t kBodyBytes = kTokenField.size() + kTokenLength;
+    if (request->content_len != kBodyBytes)
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Invalid restart token");
+    std::array<char, kBodyBytes> body{};
+    if (!receive_body(request, body.data()))
+        return httpd_resp_send_err(request, HTTPD_408_REQ_TIMEOUT, "Request timed out");
+    if (!token_matches(std::string_view(body.data(), body.size()), reboot_token))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Invalid restart token");
+    return restart(request, FCPLCN_PRODUCT_NAME " перезапускается");
+}
+
+/**
+ * @brief Escape literal HTML text and quoted attributes in the setup page.
+ * @param[in,out] page HTML output buffer.
+ * @param[in] value Borrowed literal text to append.
+ */
+void append_html(std::string& page, std::string_view value)
+{
+    for (const char c : value) {
+        switch (c) {
+            case '&':
+                page += "&amp;";
+                break;
+            case '<':
+                page += "&lt;";
+                break;
+            case '>':
+                page += "&gt;";
+                break;
+            case '"':
+                page += "&quot;";
+                break;
+            case '\'':
+                page += "&#39;";
+                break;
+            default:
+                page += c;
+                break;
+        }
+    }
+}
+
+/**
+ * @brief Restrict first-run pages to the fixed AP origin, including on GET.
+ * @param[in] request Borrowed ESP-IDF HTTP request.
+ * @return True when the HTTP Host selects the configured first-run AP address.
+ */
+bool is_setup_host(httpd_req_t* request)
+{
+    std::array<char, sizeof("192.168.4.1:80")> host{};
+    if (httpd_req_get_hdr_value_str(request, "Host", host.data(), host.size()) != ESP_OK)
+        return false;
+    const std::string_view value(host.data());
+    return value == "192.168.4.1" || value == "192.168.4.1:80";
+}
+
+namespace setup_assets = fcplcn::setup_assets;
+
+/**
+ * @brief Apply first-run response restrictions and permit its bundled UI assets.
+ * @param[in] request Borrowed ESP-IDF HTTP request.
+ */
+void setup_headers(httpd_req_t* request)
+{
+    headers(request, kSetupPolicy);
+    httpd_resp_set_hdr(request, "Referrer-Policy", "no-referrer");
+}
+
+/**
+ * @brief Match an unexpired, unambiguous setup session cookie.
+ * @param[in] request Borrowed ESP-IDF request.
+ * @return True when the client has completed factory login for this boot.
+ */
+bool authenticated_setup(httpd_req_t* request)
+{
+    if (esp_timer_get_time() >= setup_session_expires_us)
+        return false;
+    std::array<char, 512> cookies{};
+    const auto length = httpd_req_get_hdr_value_len(request, "Cookie");
+    if (length == 0 || length >= cookies.size()
+        || httpd_req_get_hdr_value_str(request, "Cookie", cookies.data(), cookies.size()) != ESP_OK)
+        return false;
+    std::string_view remaining(cookies.data(), length);
+    bool found = false;
+    while (!remaining.empty()) {
+        const auto separator = remaining.find(';');
+        auto item = remaining.substr(0, separator);
+        const auto start = item.find_first_not_of(" \t");
+        if (start != std::string_view::npos)
+            item.remove_prefix(start);
+        if (item.substr(0, kSetupCookie.size()) == kSetupCookie) {
+            if (found || !same_token(item.substr(kSetupCookie.size()), setup_session))
+                return false;
+            found = true;
+        }
+        if (separator == std::string_view::npos)
+            break;
+        remaining.remove_prefix(separator + 1);
+    }
+    return found;
+}
+
+/**
+ * @brief Generate picker options from the immutable firmware registry.
+ * @param[out] options HTML output containing escaped profile names, IDs and asset paths.
+ * @return False when the registry could not be allocated.
+ */
+bool board_options(std::string& options)
+{
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> profiles(board_profiles_json(), cJSON_Delete);
+    if (!profiles)
+        return false;
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, profiles.get())
+    {
+        const auto* id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "boardId"));
+        const auto* name =
+            cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "boardName"));
+        if (id == nullptr || name == nullptr)
+            continue;
+        options += "<option value=\"";
+        append_html(options, id);
+        options += "\" data-image=\"/boards/";
+        append_html(options, id);
+        options += ".svg\">";
+        append_html(options, name);
+        options += "</option>";
+    }
+    return true;
+}
+
+/**
+ * @brief Insert an already escaped value at a marker in a build-time template.
+ * @param[in,out] page Template output.
+ * @param[in] marker Build-time marker name.
+ * @param[in] value Escaped replacement text or application-generated markup.
+ */
+void replace_marker(std::string& page, std::string_view marker, std::string_view value)
+{
+    const auto position = page.find(marker);
+    if (position != std::string::npos)
+        page.replace(position, marker.size(), value);
+}
+
+/**
+ * @brief Render the login form or an authenticated board-selection page.
+ * @param[in] request Borrowed ESP-IDF request.
+ * @param[in] picker True only for a verified setup session.
+ * @param[in] error Localized text to show after an invalid request.
+ * @param[in] response_status Optional static HTTP status string for an error response.
+ * @return SDK response-send status.
+ * @pre The caller has checked the setup origin before entering.
+ */
+esp_err_t setup_page(httpd_req_t* request,
+                     bool picker,
+                     std::string_view error = {},
+                     const char* response_status = nullptr)
+{
+    std::string page(picker ? setup_assets::board_html : setup_assets::login_html);
+    std::string escaped_error;
+    append_html(escaped_error, error);
+    replace_marker(page, "__SETUP_ERROR__", escaped_error);
+    replace_marker(page, "__SETUP_TOKEN__", picker ? setup_token.data() : login_token.data());
+    if (picker) {
+        std::string options;
+        if (!board_options(options))
+            return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "No memory");
+        replace_marker(page, "__BOARD_OPTIONS__", options);
+    }
+    if (response_status != nullptr)
+        httpd_resp_set_status(request, response_status);
+    httpd_resp_set_type(request, "text/html; charset=utf-8");
+    return httpd_resp_send(request, page.data(), page.size());
+}
+
+/**
+ * @brief Open the appropriate first-run form for the browser's session.
+ * @param[in] request Borrowed ESP-IDF HTTP request.
+ * @return SDK response-send status.
+ */
+esp_err_t setup_index(httpd_req_t* request)
+{
+    setup_headers(request);
+    if (!is_setup_host(request))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Open http://192.168.4.1");
+    return setup_page(request, authenticated_setup(request));
+}
+
+/**
+ * @brief Require the content type emitted by the native setup forms.
+ * @param[in] request Borrowed ESP-IDF POST request.
+ * @return True for URL-encoded form data.
+ */
+bool setup_form_type(httpd_req_t* request)
+{
+    constexpr char kFormType[] = "application/x-www-form-urlencoded";
+    std::array<char, sizeof(kFormType)> content_type{};
+    return httpd_req_get_hdr_value_str(
+               request, "Content-Type", content_type.data(), content_type.size())
+               == ESP_OK
+           && std::string_view(content_type.data()) == kFormType;
+}
+
+/**
+ * @brief Verify the factory login and issue a new setup-only session.
+ * @param[in] request Borrowed URL-encoded login form request.
+ * @return Response-send result.
+ * @note Credentials and session state stay in RAM and do not touch the runtime account.
+ */
+esp_err_t login_setup(httpd_req_t* request)
+{
+    setup_headers(request);
+    if (!is_setup_host(request) || !same_origin(request))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Open http://192.168.4.1");
+    std::array<char, 512> body{};
+    constexpr auto kFieldsOffset = kTokenField.size() + kTokenLength;
+    if (!setup_form_type(request) || request->content_len <= kFieldsOffset
+        || request->content_len > body.size())
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "Invalid login form");
+    if (!receive_body(request, body.data()))
+        return httpd_resp_send_err(request, HTTPD_408_REQ_TIMEOUT, "Request timed out");
+    const std::string_view form(body.data(), request->content_len);
+    if (!token_matches(form, login_token))
+        return setup_page(
+            request, false, "Форма устарела. Введите данные ещё раз.", "403 Forbidden");
+    const auto credentials = std::string("&username=") + fcplcn::factory_username
+                             + "&password=" + fcplcn::factory_password;
+    if (form.substr(kFieldsOffset) != credentials)
+        return setup_page(request, false, "Неверный логин или пароль.", "401 Unauthorized");
+    generate_token(setup_session);
+    generate_token(setup_token);
+    setup_session_expires_us = esp_timer_get_time() + kSetupSessionUs;
+    std::string cookie(kSetupCookie);
+    cookie += setup_session.data();
+    cookie += "; Path=/; HttpOnly; SameSite=Strict";
+    httpd_resp_set_hdr(request, "Set-Cookie", cookie.c_str());
+    httpd_resp_set_hdr(request, "Location", "/");
+    httpd_resp_set_status(request, "303 See Other");
+    return httpd_resp_send(request, nullptr, 0);
+}
+
+/**
+ * @brief Save one explicit board choice in NVS and restart only after the write succeeds.
+ * @param[in] request Borrowed POST request with the exact native setup form fields.
+ * @return SDK response-send status.
+ */
+esp_err_t select_board(httpd_req_t* request)
+{
+    setup_headers(request);
+    if (!is_setup_host(request) || !same_origin(request))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Open http://192.168.4.1");
+    if (!authenticated_setup(request))
+        return setup_page(
+            request, false, "Войдите, чтобы выбрать модель платы.", "401 Unauthorized");
+    constexpr std::size_t kBoardOffset = kTokenField.size() + kTokenLength + kBoardField.size();
+    std::array<char, kBoardOffset + kMaxBoardIdLength> body{};
+    if (!setup_form_type(request) || request->content_len <= kBoardOffset
+        || request->content_len > body.size())
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "Invalid setup form");
+    if (!receive_body(request, body.data()))
+        return httpd_resp_send_err(request, HTTPD_408_REQ_TIMEOUT, "Request timed out");
+    const std::string_view form(body.data(), request->content_len);
+    if (!token_matches(form, setup_token))
+        return setup_page(request,
+                          true,
+                          "Форма устарела. Выберите модель и повторите сохранение.",
+                          "403 Forbidden");
+    if (form.substr(kTokenField.size() + kTokenLength, kBoardField.size()) != kBoardField)
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "Invalid setup form");
+    const auto id = form.substr(kBoardOffset);
+    if (id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string_view::npos)
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "Invalid board identifier");
+    const auto result = config_select_first_board(id);
+    if (result == ESP_ERR_INVALID_ARG)
+        return setup_page(request, true, "Выберите модель из списка.", "400 Bad Request");
+    if (result != ESP_OK) {
+        ESP_LOGE(kTag, "Board selection could not be saved: %s", esp_err_to_name(result));
+        return setup_page(request,
+                          true,
+                          "Не удалось сохранить модель. Повторите сохранение.",
+                          "500 Internal Server Error");
+    }
+    setup_session_expires_us = 0;
+    setup_session.fill('\0');
+    setup_token.fill('\0');
+    httpd_resp_set_hdr(
+        request, "Set-Cookie", "fcplcn_setup=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
+    return restart(request, "Модель сохранена. " FCPLCN_PRODUCT_NAME " перезапускается.");
+}
+
+/**
+ * @brief Serve only built-in setup CSS, JavaScript and registered board illustrations.
+ * @param[in] request Borrowed GET request for an exact or wildcard setup asset route.
+ * @return Response-send result.
+ */
+esp_err_t setup_asset(httpd_req_t* request)
+{
+    setup_headers(request);
+    if (!is_setup_host(request))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Open http://192.168.4.1");
+    const std::string_view path(request->uri);
+    if (path == "/setup.css") {
+        httpd_resp_set_type(request, "text/css; charset=utf-8");
+        return httpd_resp_send(
+            request, setup_assets::setup_css.data(), setup_assets::setup_css.size());
+    }
+    if (!authenticated_setup(request))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Login required");
+    if (path == "/setup.js") {
+        httpd_resp_set_type(request, "text/javascript; charset=utf-8");
+        return httpd_resp_send(
+            request, setup_assets::setup_js.data(), setup_assets::setup_js.size());
+    }
+    constexpr std::string_view kPrefix = "/boards/";
+    constexpr std::string_view kSuffix = ".svg";
+    if (path.size() > kPrefix.size() + kSuffix.size() && path.substr(0, kPrefix.size()) == kPrefix
+        && path.substr(path.size() - kSuffix.size()) == kSuffix) {
+        const auto id = path.substr(kPrefix.size(), path.size() - kPrefix.size() - kSuffix.size());
+        const auto svg = setup_assets::board_svg(id);
+        if (!svg.empty()) {
+            httpd_resp_set_type(request, "image/svg+xml");
+            return httpd_resp_send(request, svg.data(), svg.size());
+        }
+    }
+    return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Asset not found");
+}
+
+/**
+ * @brief Start a RAM-only AP that does not read saved Wi-Fi credentials.
+ * @param[in] role Static SSID segment identifying the running service.
  * @return ESP_OK or the first network/WiFi initialization error.
  */
-esp_err_t start_ap()
+esp_err_t start_ap(const char* role)
 {
     auto result = esp_netif_init();
     if (result != ESP_OK && result != ESP_ERR_INVALID_STATE)
@@ -244,8 +636,9 @@ esp_err_t start_ap()
     esp_read_mac(mac.data(), ESP_MAC_WIFI_SOFTAP);
     std::snprintf(reinterpret_cast<char*>(config.ap.ssid),
                   sizeof(config.ap.ssid),
-                  "%s-Recovery-%02X%02X%02X",
+                  "%s-%s-%02X%02X%02X",
                   FCPLCN_PRODUCT_NAME,
+                  role,
                   mac[3],
                   mac[4],
                   mac[5]);
@@ -258,35 +651,31 @@ esp_err_t start_ap()
         return result;
     result = esp_wifi_start();
     if (result == ESP_OK)
-        ESP_LOGW(kTag, "Recovery AP %s at http://192.168.4.1; settings retained", config.ap.ssid);
+        ESP_LOGW(kTag, "%s AP %s at http://192.168.4.1", role, config.ap.ssid);
     return result;
 }
 
 /**
- * @brief Start the three isolated recovery routes without regular control/configuration APIs.
+ * @brief Start only the supplied service routes without regular control/configuration APIs.
+ * @param[in] routes Borrowed service route table copied by the ESP-IDF server.
+ * @param[in] wildcardPaths Enable wildcard matching for the setup illustration route.
  * @return ESP_OK or an HTTP server/route registration failure.
  */
-esp_err_t start_server()
+template <std::size_t RouteCount>
+esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
+                       bool wildcardPaths = false)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 6144;
     config.recv_wait_timeout = 3;
     config.send_wait_timeout = 3;
-    config.max_uri_handlers = 3;
+    config.max_uri_handlers = RouteCount;
+    if (wildcardPaths)
+        config.uri_match_fn = httpd_uri_match_wildcard;
     httpd_handle_t server = nullptr;
     auto result = httpd_start(&server, &config);
     if (result != ESP_OK)
         return result;
-    std::array<httpd_uri_t, 3> routes{};
-    routes[0].uri = "/";
-    routes[0].method = HTTP_GET;
-    routes[0].handler = index;
-    routes[1].uri = "/api/v1/status";
-    routes[1].method = HTTP_GET;
-    routes[1].handler = status;
-    routes[2].uri = "/api/v1/reboot";
-    routes[2].method = HTTP_POST;
-    routes[2].handler = reboot;
     for (const auto& route : routes) {
         result = httpd_register_uri_handler(server, &route);
         if (result != ESP_OK) {
@@ -296,6 +685,7 @@ esp_err_t start_server()
     }
     return ESP_OK;
 }
+
 }  // namespace
 
 /**
@@ -318,16 +708,49 @@ esp_err_t start_server()
     failed_error = error;
     runtime_supervisor_record_error(stage, error);
     ESP_LOGE(kTag, "%s failed: %s; entering read-only recovery", stage, esp_err_to_name(error));
-    for (std::size_t i = 0; i < 4; ++i)
-        std::snprintf(
-            reboot_token.data() + i * 8, 9, "%08lx", static_cast<unsigned long>(esp_random()));
-    const auto network = start_ap();
+    const auto network = start_ap("Recovery");
     if (network != ESP_OK)
         runtime_supervisor_record_error("recovery_ap", network);
     else {
-        const auto http = start_server();
+        generate_token(reboot_token);
+        const std::array<httpd_uri_t, 3> routes{{
+            {.uri = "/", .method = HTTP_GET, .handler = index, .user_ctx = nullptr},
+            {.uri = "/api/v1/status", .method = HTTP_GET, .handler = status, .user_ctx = nullptr},
+            {.uri = "/api/v1/reboot", .method = HTTP_POST, .handler = reboot, .user_ctx = nullptr},
+        }};
+        const auto http = start_server(routes);
         if (http != ESP_OK)
             runtime_supervisor_record_error("recovery_http", http);
+    }
+    while (true)
+        vTaskDelay(pdMS_TO_TICKS(1000));
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Require factory login before offering board selection over the setup AP.
+ * @pre NVS is ready and the universal firmware has no saved board profile.
+ * @note Never returns. Successful NVS selection results in a hard restart.
+ * @endcond
+ */
+[[noreturn]] void board_setup_run()
+{
+    const auto network = start_ap("Setup");
+    if (network != ESP_OK)
+        ESP_LOGE(kTag, "Setup AP failed: %s", esp_err_to_name(network));
+    else {
+        generate_token(login_token);
+        const std::array<httpd_uri_t, 6> routes{{
+            {.uri = "/", .method = HTTP_GET, .handler = setup_index, .user_ctx = nullptr},
+            {.uri = "/login", .method = HTTP_POST, .handler = login_setup, .user_ctx = nullptr},
+            {.uri = "/setup", .method = HTTP_POST, .handler = select_board, .user_ctx = nullptr},
+            {.uri = "/setup.css", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
+            {.uri = "/setup.js", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
+            {.uri = "/boards/*", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
+        }};
+        const auto http = start_server(routes, true);
+        if (http != ESP_OK)
+            ESP_LOGE(kTag, "Setup HTTP failed: %s", esp_err_to_name(http));
     }
     while (true)
         vTaskDelay(pdMS_TO_TICKS(1000));

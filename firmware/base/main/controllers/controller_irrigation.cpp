@@ -2,6 +2,7 @@
  * @brief Weekly local-time schedules with monotonic duration and an optional local tank interlock.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/controller_event_log.h"
 #include <ctime>
 #include <cstdio>
 
@@ -9,6 +10,7 @@
 namespace fcplcn::controllers::detail {
 namespace {
 constexpr auto kind = ControllerKind::Irrigation;
+constexpr char kIrrigationLog[] = "irrigation";
 #ifdef FCPLCN_SOCKET_CONTROLLER_TESTING
 std::int64_t wallSeconds = 0;
 #endif
@@ -25,31 +27,87 @@ bool integer_in(const cJSON* value, int lo, int hi)
 }
 
 /** @brief Confirm a valve closed using a fresh relay reading or an explicit OFF write.
- * @param id Local relay identifier.
+ * @param rule Irrigation rule owning the local relay.
+ * @param[in,out] runtime Optional tracker for an existing relay binding.
+ * @param[in] reason Cause of a confirmed shutdown.
  * @return True when OFF is confirmed.
  */
-bool close_valve(const std::string& id)
+bool close_valve(const Item& rule, Runtime* runtime = nullptr, const char* reason = nullptr)
 {
     HardwareIoChannelState valve{};
-    return (hardware_io_read_relay(id, valve) == ESP_OK && valve.valid && valve.fresh
-            && !valve.value)
-           || hardware_io_set_relay(id, false) == ESP_OK;
+    const bool fresh =
+        hardware_io_read_relay(rule.relayId, valve) == ESP_OK && valve.valid && valve.fresh;
+    const bool closed =
+        (fresh && !valve.value) || hardware_io_set_relay(rule.relayId, false) == ESP_OK;
+    if (closed && runtime)
+        log_controller_output(kIrrigationLog,
+                              rule,
+                              *runtime,
+                              0,
+                              false,
+                              "реле крана",
+                              rule.relayId,
+                              fresh && valve.value,
+                              reason);
+    return closed;
 }
 
 /** @brief Request OFF for valves assigned by a configuration on this board.
  * @param config Irrigation settings owning the outputs.
+ * @param[in,out] runtime Optional trackers corresponding to the existing settings.
+ * @param[in] reason Cause of the shutdown.
  * @return True when all applicable valves confirm OFF.
  */
-bool close_all(const Configuration& config)
+bool close_all(const Configuration& config,
+               std::vector<Runtime>* runtime = nullptr,
+               const char* reason = nullptr)
 {
     if (config.boardId != board_profile_active().id)
         return true;
     bool ok = true;
-    for (const auto& rule : config.items) {
-        if (!close_valve(rule.relayId))
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        const auto& rule = config.items[i];
+        auto* const row = runtime ? &(*runtime)[i] : nullptr;
+        if (!close_valve(rule, row, reason)) {
             ok = false;
+            if (row)
+                log_controller_fault(kIrrigationLog,
+                                     rule,
+                                     *row,
+                                     "Закрытие крана не подтверждено",
+                                     fcplcn::log::Level::Error);
+        }
     }
     return ok;
+}
+
+/**
+ * @brief Log starts and stops of an individual rule, independent of shared valve edges.
+ * @param[in] rule Scheduled irrigation rule.
+ * @param[in,out] runtime Last observed run permission.
+ * @param[in] active True only while a confirmed valve serves this rule.
+ * @param[in] reason Optional reason for an interrupted run.
+ */
+void log_irrigation_activity(const Item& rule, Runtime& runtime, bool active, const char* reason)
+{
+    if (runtime.loggedIrrigationActive == active)
+        return;
+    runtime.loggedIrrigationActive = active;
+    if (active)
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           kIrrigationLog,
+                           "«%s» (%s): полив начат на %u мин",
+                           rule.name.c_str(),
+                           rule.id.c_str(),
+                           static_cast<unsigned>(rule.durationMinutes));
+    else
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           kIrrigationLog,
+                           "«%s» (%s): полив остановлен%s%s",
+                           rule.name.c_str(),
+                           rule.id.c_str(),
+                           reason ? ", " : "",
+                           reason ? reason : "");
 }
 
 /** @brief Limit a running valve command to its duration and any required tank observation.
@@ -152,12 +210,16 @@ cJSON* irrigation_item_json(const Item& item)
 void irrigation_off_locked()
 {
     const auto module = index(kind);
-    for (auto& runtime : runtimes[module]) {
+    const auto& config = configurations[module];
+    auto& rows = runtimes[module];
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        auto& runtime = rows[i];
         runtime.irrigationStopUs = 0;
         runtime.irrigationWater = -1;
         runtime.irrigationWaterExpiry = 0;
+        log_irrigation_activity(config.items[i], runtime, false, "безопасный режим");
     }
-    close_all(configurations[module]);
+    close_all(config, &rows, "безопасный режим");
 }
 
 /** @brief Start scheduled local runs on a minute transition, then apply valve demand with a fresh
@@ -217,6 +279,13 @@ void irrigation_step_locked()
             r.error = "В баке нет воды";
         else
             r.error.clear();
+        if (due && config.enabled && rule.enabled && !r.error.empty())
+            fcplcn::log::write(fcplcn::log::Level::Warning,
+                               kIrrigationLog,
+                               "«%s» (%s): полив по расписанию пропущен: %s",
+                               rule.name.c_str(),
+                               rule.id.c_str(),
+                               r.error.c_str());
         if (!config.enabled || !rule.enabled || !r.error.empty())
             r.irrigationStopUs = 0;
         else if (due)
@@ -249,17 +318,30 @@ void irrigation_step_locked()
         const bool fresh =
             hardware_io_read_relay(id, valve) == ESP_OK && valve.valid && valve.fresh;
         const bool desired = until > esp_timer_get_time();
-        if (fresh && valve.value == desired && (desired || !until))
+        if (fresh && valve.value == desired && (desired || !until)) {
+            log_controller_output(
+                kIrrigationLog, config.items[i], runtime[i], 0, desired, "реле крана", id);
             continue;
+        }
         if (desired && fresh) {
             const auto& tankId = config.items[i].tankId;
             const auto result = remote_item_id(tankId)
                                     ? open_remote_water_valve(tankId, water_generation, id, until)
                                     : hardware_io_set_relay_until(id, true, until);
-            if (result == ESP_OK)
+            if (result == ESP_OK) {
+                log_controller_output(kIrrigationLog,
+                                      config.items[i],
+                                      runtime[i],
+                                      0,
+                                      true,
+                                      "реле крана",
+                                      id,
+                                      true,
+                                      "полив по расписанию");
                 continue;
+            }
         }
-        const bool closed = close_valve(id);
+        const bool closed = close_valve(config.items[i], &runtime[i], "остановка полива");
         if (!closed || until) {
             for (std::size_t j = i; j < config.items.size(); ++j)
                 if (config.items[j].relayId == id) {
@@ -267,6 +349,22 @@ void irrigation_step_locked()
                     runtime[j].error = closed ? "Полив прерван" : "Закрытие крана не подтверждено";
                 }
         }
+    }
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        const auto& rule = config.items[i];
+        auto& r = runtime[i];
+        log_irrigation_activity(
+            rule, r, r.irrigationStopUs > 0, r.error.empty() ? nullptr : r.error.c_str());
+        if ((!config.enabled || !rule.enabled) && r.error.empty())
+            r.loggedFault.clear();
+        else
+            log_controller_fault(kIrrigationLog,
+                                 rule,
+                                 r,
+                                 r.error,
+                                 r.error == "Закрытие крана не подтверждено"
+                                     ? fcplcn::log::Level::Error
+                                     : fcplcn::log::Level::Warning);
     }
 }
 
@@ -384,10 +482,10 @@ ControllerResult update_irrigation_locked(const cJSON* request, std::string& err
             runtime.inhibitError = "Изменение настроек не подтверждено; задан OFF";
             runtime.irrigationStopUs = 0;
         }
-        close_all(config);
+        close_all(config, &runtimes[module], "настройки не подтверждены");
         close_all(replacement);
     };
-    if (!close_all(config) || !close_all(replacement)) {
+    if (!close_all(config, &runtimes[module], "изменение настроек") || !close_all(replacement)) {
         inhibit();
         return unavailable(error, "Нельзя подтвердить закрытие крана перед изменением правила");
     }
@@ -416,9 +514,18 @@ ControllerResult update_irrigation_locked(const cJSON* request, std::string& err
     return SocketResult::Ok;
 }
 
-/** @brief Apply a confirmed permission under the shared controller and settings locks. */
-ControllerResult set_irrigation_enabled_locked(
-    std::size_t i, bool enabled, std::string& error, std::int64_t deadline)
+/**
+ * @brief Apply a confirmed irrigation permission under both locks.
+ * @param[in] i Index of the selected rule.
+ * @param[in] enabled Requested schedule permission.
+ * @param[out] error Operation diagnostic.
+ * @param[in] deadline Absolute monotonic command deadline, or zero.
+ * @return Confirmed change or a typed failure.
+ */
+ControllerResult set_irrigation_enabled_locked(std::size_t i,
+                                               bool enabled,
+                                               std::string& error,
+                                               std::int64_t deadline)
 {
     const auto module = index(ControllerKind::Irrigation);
     if (deadline_expired(deadline))
@@ -431,22 +538,32 @@ ControllerResult set_irrigation_enabled_locked(
         error.clear();
         return SocketResult::Ok;
     }
-    const auto& rule = configurations[module].items[i];
+    const auto& items = configurations[module].items;
+    const auto& rule = items[i];
+    const bool permissionChanged = rule.enabled != enabled;
     runtime.irrigationStopUs = 0;
     bool sharedDemand = false;
-    for (std::size_t j = 0; j < configurations[module].items.size(); ++j)
-        if (j != i && configurations[module].items[j].relayId == rule.relayId
-            && valve_deadline(configurations[module].items[j], runtimes[module][j])
-                   > esp_timer_get_time())
+    auto owner = i;
+    for (std::size_t j = 0; j < items.size(); ++j) {
+        if (items[j].relayId != rule.relayId)
+            continue;
+        owner = std::min(owner, j);
+        if (j != i && valve_deadline(items[j], runtimes[module][j]) > esp_timer_get_time())
             sharedDemand = true;
-    if (!sharedDemand && !close_valve(rule.relayId)) {
+    }
+    log_irrigation_activity(rule, runtime, false, "изменение разрешения");
+    if (!sharedDemand
+        && !close_valve(items[owner], &runtimes[module][owner], "изменение разрешения")) {
         runtime.inhibited = true;
         runtime.inhibitError = "Закрытие крана не подтверждено";
+        log_controller_fault(
+            kIrrigationLog, rule, runtime, runtime.inhibitError, fcplcn::log::Level::Error);
         return unavailable(error, runtime.inhibitError.c_str());
     }
     if (deadline_expired(deadline)) {
         runtime.inhibited = true;
         runtime.inhibitError = "Срок команды истёк до сохранения разрешения полива";
+        log_controller_fault(kIrrigationLog, rule, runtime, runtime.inhibitError);
         return expired(error);
     }
     // A repeated OFF must still confirm the physical safe state, but a
@@ -460,6 +577,8 @@ ControllerResult set_irrigation_enabled_locked(
     if (save_states(next) != ESP_OK) {
         runtime.inhibited = true;
         runtime.inhibitError = "Не удалось сохранить разрешение полива";
+        log_controller_fault(
+            kIrrigationLog, rule, runtime, runtime.inhibitError, fcplcn::log::Level::Error);
         error = runtime.inhibitError;
         return SocketResult::StorageError;
     }
@@ -467,6 +586,15 @@ ControllerResult set_irrigation_enabled_locked(
     const auto previousDate = runtime.irrigationLastDate;
     runtime = Runtime{};
     runtime.irrigationLastDate = previousDate;
+    if (permissionChanged) {
+        const auto& committed = configurations[module].items[i];
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           kIrrigationLog,
+                           "«%s» (%s): разрешение полива %s",
+                           committed.name.c_str(),
+                           committed.id.c_str(),
+                           enabled ? "включено" : "выключено");
+    }
     error.clear();
     return SocketResult::Ok;
 }
@@ -505,11 +633,14 @@ ControllerResult irrigation_enabled_command(
 
 /** @endcond */
 
-/** @brief Set a rule's durable schedule permission.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Set a rule's durable schedule permission.
  * @param id Irrigation rule identifier.
  * @param enabled Schedule permission.
  * @param[out] error Failure diagnostic.
  * @return Confirmed permission or a typed failure.
+ * @endcond
  */
 ControllerResult
 controller_irrigation_set_enabled(std::string_view id, bool enabled, std::string& error)
@@ -517,12 +648,15 @@ controller_irrigation_set_enabled(std::string_view id, bool enabled, std::string
     return fcplcn::controllers::detail::irrigation_enabled_command(id, enabled, error, false, 0);
 }
 
-/** @brief Set a rule's schedule permission before an absolute delivery deadline.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Set a rule's schedule permission before an absolute delivery deadline.
  * @param id Irrigation rule identifier.
  * @param enabled Schedule permission.
  * @param expiresAtUptimeMs Deadline in milliseconds.
  * @param[out] error Failure diagnostic.
  * @return Confirmation or a deadline/configuration/I/O/storage refusal.
+ * @endcond
  */
 ControllerResult controller_irrigation_set_enabled_until(std::string_view id,
                                                          bool enabled,

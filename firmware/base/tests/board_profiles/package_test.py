@@ -21,31 +21,36 @@ class PackageProfileTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def fixture(self, board):
-        build = self.root / ('build-' + board)
+    def fixture(self, board, legacy=False):
+        build = self.root / ('build-' + (board or 'setup'))
         build.mkdir()
         (build / 'FCPLCn.bin').write_bytes(b'test application ' + board.encode())
         (build / 'FCPLCn-full.bin').write_bytes(b'test full image ' + board.encode())
         (build / 'flasher_args.json').write_text(json.dumps({'flash_files': {'0x10000': 'FCPLCn.bin'}}))
         (build / 'CMakeCache.txt').write_text(f'FCPLCN_BOOT_BOARD_ID:STRING={board}\n')
-        (build / 'firmware-profile.json').write_text(json.dumps({
+        profile = {
             'schemaVersion': 1, 'product': 'FCPLCn', 'target': 'esp32s3', 'bootBoardId': board,
-        }))
+        }
+        if not legacy:
+            profile['boardProfileMode'] = 'fixed' if board else 'setup'
+        (build / 'firmware-profile.json').write_text(json.dumps(profile))
         return build
 
     def package(self, build, destination, board):
-        return subprocess.run([sys.executable, str(PACKAGE), str(build), str(destination),
-                               '--board-id', board], capture_output=True, text=True)
+        mode = ['--board-id', board] if board else ['--setup']
+        return subprocess.run([sys.executable, str(PACKAGE), str(build), str(destination), *mode],
+                              capture_output=True, text=True)
 
     def test_each_board_has_its_own_hashed_profile(self):
-        for board in (CURRENT, EEPROM, B8, B16, WAVESHARE):
+        for board in ('', CURRENT, EEPROM, B8, B16, WAVESHARE):
             with self.subTest(board=board):
                 build = self.fixture(board)
-                destination = self.root / ('dist-' + board)
+                destination = self.root / ('dist-' + (board or 'setup'))
                 result = self.package(build, destination, board)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 profile = json.loads((destination / 'firmware-profile.json').read_text())
                 self.assertEqual(profile['bootBoardId'], board)
+                self.assertEqual(profile['boardProfileMode'], 'fixed' if board else 'setup')
                 for line in (destination / 'SHA256SUMS').read_text().splitlines():
                     digest, filename = line.split('  ', 1)
                     self.assertEqual(digest, hashlib.sha256((destination / filename).read_bytes()).hexdigest())
@@ -56,6 +61,17 @@ class PackageProfileTest(unittest.TestCase):
         result = self.package(self.fixture(CURRENT), destination, EEPROM)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(destination.exists())
+
+    def test_requested_modes_must_match(self):
+        destination = self.root / 'dist'
+        self.assertNotEqual(self.package(self.fixture(''), destination, CURRENT).returncode, 0)
+        self.assertNotEqual(self.package(self.fixture(CURRENT), destination, '').returncode, 0)
+        self.assertFalse(destination.exists())
+
+    def test_legacy_board_package_is_accepted(self):
+        destination = self.root / 'dist'
+        result = self.package(self.fixture(CURRENT, legacy=True), destination, CURRENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_cache_mismatch_does_not_copy(self):
         build = self.fixture(EEPROM)
@@ -69,8 +85,9 @@ class PackageProfileTest(unittest.TestCase):
         destination = self.root / 'dist'
         self.assertEqual(self.package(self.fixture(CURRENT), destination, CURRENT).returncode, 0)
         before = (destination / 'FCPLCn.bin').read_bytes()
-        result = self.package(self.fixture(EEPROM), destination, EEPROM)
-        self.assertNotEqual(result.returncode, 0)
+        for board in ('', EEPROM):
+            result = self.package(self.fixture(board), destination, board)
+            self.assertNotEqual(result.returncode, 0)
         self.assertEqual((destination / 'FCPLCn.bin').read_bytes(), before)
         self.assertEqual(json.loads((destination / 'firmware-profile.json').read_text())['bootBoardId'], CURRENT)
 

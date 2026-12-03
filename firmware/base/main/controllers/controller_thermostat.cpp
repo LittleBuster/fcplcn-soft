@@ -3,10 +3,12 @@
  * @brief Autonomous thermostat regulation, dwell protection and operative flags.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/controller_event_log.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -190,6 +192,7 @@ void confirmed_transition(Runtime& runtime, bool value, std::int64_t now, bool r
 void inhibit_thermostat(std::size_t item_index, const std::string& error)
 {
     const auto module = index(ControllerKind::Thermostats);
+    const auto& item = configurations[module].items[item_index];
     auto& runtime = runtimes[module][item_index];
     runtime.inhibited = true;
     runtime.inhibitError = error;
@@ -199,10 +202,15 @@ void inhibit_thermostat(std::size_t item_index, const std::string& error)
     runtime.sensorHealthy = false;
     runtime.lastAttemptUs = -1;
     runtime.error = error;
-    if (hardware_io_set_relay(configurations[module].items[item_index].relayId, false) == ESP_OK)
+    if (hardware_io_set_relay(item.relayId, false) == ESP_OK) {
         confirmed_transition(runtime, false, esp_timer_get_time(), true);
-    else
+        log_controller_fault("thermostats", item, runtime, error, fcplcn::log::Level::Error);
+        log_controller_output("thermostats", item, runtime, 0, false, "реле", item.relayId);
+    } else {
         runtime.transitionAtUs = -1;
+        const auto failure = error + "; безопасное выключение реле не подтверждено";
+        log_controller_fault("thermostats", item, runtime, failure, fcplcn::log::Level::Error);
+    }
 }
 
 /**
@@ -251,6 +259,8 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
         }
     }
     confirmed_transition(runtime, false, esp_timer_get_time(), !ready || relay.value);
+    log_controller_output(
+        "thermostats", item, runtime, 0, false, "реле", item.relayId, ready && relay.value);
     if (deadline_expired(deadlineUs)) {
         error = "Срок команды истёк до сохранения; удерживается безопасный OFF";
         inhibit_thermostat(item_index, error);
@@ -274,6 +284,13 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
             return SocketResult::StorageError;
         }
     }
+    if (item.enabled != enabled || runtime.inhibited)
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           "thermostats",
+                           "«%s» (%s): регулирование %s",
+                           item.name.c_str(),
+                           item.id.c_str(),
+                           enabled ? "разрешено" : "выключено");
     item.enabled = enabled;
     runtime.inhibited = false;
     runtime.inhibitError.clear();
@@ -347,9 +364,11 @@ void thermostats_step_locked()
             runtime.sensorHealthy = false;
             runtime.transitionAtUs = -1;
         }
-        if (relay_ready)
+        if (relay_ready) {
             confirmed_transition(runtime, relay.value, now);
-        else
+            log_controller_output(
+                "thermostats", item, runtime, 0, relay.value, "реле", item.relayId);
+        } else
             runtime.transitionAtUs = -1;
         runtime.sensorSignature = sample.signature;
         const bool enabled = config.enabled && item.enabled && !runtime.inhibited
@@ -363,18 +382,37 @@ void thermostats_step_locked()
                             : !item.enabled     ? "Термостат выключен"
                             : !sample.available ? sample.error
                                                 : "Нет свежих данных реле";
-            if ((!relay_ready || relay.value)
+            bool off_pending = !relay_ready || relay.value;
+            if (off_pending
                 && (generation_changed || runtime.lastAttemptUs < 0
                     || now - runtime.lastAttemptUs >= kRetryUs)) {
                 runtime.lastAttemptUs = now;
                 if (hardware_io_set_relay(item.relayId, false) == ESP_OK) {
                     runtime.lastAttemptUs = -1;
                     confirmed_transition(runtime, false, esp_timer_get_time(), !relay_ready);
+                    off_pending = false;
+                    log_controller_output("thermostats",
+                                          item,
+                                          runtime,
+                                          0,
+                                          false,
+                                          "реле",
+                                          item.relayId,
+                                          relay_ready && relay.value,
+                                          "безопасное выключение");
                 } else {
                     runtime.transitionAtUs = -1;
                     runtime.error += "; выключение реле не подтверждено";
                 }
             }
+            if (off_pending)
+                log_controller_fault("thermostats",
+                                     item,
+                                     runtime,
+                                     "безопасное выключение реле не подтверждено",
+                                     fcplcn::log::Level::Error);
+            else if (enabled)
+                log_controller_fault("thermostats", item, runtime, runtime.error);
             continue;
         }
         if (!runtime.sensorHealthy) {
@@ -385,10 +423,21 @@ void thermostats_step_locked()
                 runtime.lastAttemptUs = now;
                 if (hardware_io_set_relay(item.relayId, false) != ESP_OK) {
                     runtime.error = "Реле не подтвердило безопасное выключение";
+                    log_controller_fault(
+                        "thermostats", item, runtime, runtime.error, fcplcn::log::Level::Error);
                     continue;
                 }
                 relay.value = false;
                 confirmed_transition(runtime, false, esp_timer_get_time());
+                log_controller_output("thermostats",
+                                      item,
+                                      runtime,
+                                      0,
+                                      false,
+                                      "реле",
+                                      item.relayId,
+                                      true,
+                                      "безопасное выключение");
                 runtime.lastAttemptUs = -1;
             }
         }
@@ -434,19 +483,31 @@ void thermostats_step_locked()
                 runtime.sensorHealthy = false;
                 runtime.transitionAtUs = -1;
                 // A failed readback can follow an applied ON write.
-                if (desired)
-                    hardware_io_set_relay(item.relayId, false);
+                if (desired && hardware_io_set_relay(item.relayId, false) == ESP_OK)
+                    log_controller_output(
+                        "thermostats", item, runtime, 0, false, "реле", item.relayId);
                 runtime.error = result == ESP_ERR_TIMEOUT
                                     ? "Температура устарела до включения; задано OFF"
                                     : "Реле не подтвердило переключение; задано аварийное OFF";
+                log_controller_fault(
+                    "thermostats", item, runtime, runtime.error, fcplcn::log::Level::Error);
                 continue;
             }
+            char reason[96];
+            std::snprintf(reason,
+                          sizeof(reason),
+                          "температура %.1f °C, уставка %.1f °C",
+                          sample.value,
+                          item.setpointC);
+            log_controller_output(
+                "thermostats", item, runtime, 0, desired, "реле", item.relayId, true, reason);
         }
         confirmed_transition(runtime, desired, esp_timer_get_time());
         runtime.lastAttemptUs = -1;
         runtime.thermostatDemand = desired;
         runtime.sensorHealthy = true;
         runtime.error.clear();
+        log_controller_fault("thermostats", item, runtime, {});
     }
 }
 

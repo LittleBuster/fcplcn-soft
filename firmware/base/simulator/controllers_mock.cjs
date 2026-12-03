@@ -1029,6 +1029,7 @@ function createControllersMock({
     resources,
     tick,
     exportSettings,
+    configurationRevisions: () => Object.fromEntries(ids.map((id) => [id, settings[id].revision])),
     modbusServerRegisters: (request) =>
       meteoDriver.serverRegisters(settings.meteo, request, (kind) => snapshot(kind, false, false)),
     modbusCoil,
@@ -1079,13 +1080,13 @@ function createControllersMock({
         ? 'Конфликт назначенных портов'
         : '';
     },
-    stageRestore(data) {
+    stageRestore(data, revisions = {}) {
       return exclusive(() => {
         const next = Object.fromEntries(
           ids.map((id) => [
             id,
             {
-              revision: settings[id].revision + 1,
+              revision: revisions[id] ?? settings[id].revision + 1,
               ...clone(data[id] || { enabled: false, items: [] }),
             },
           ]),

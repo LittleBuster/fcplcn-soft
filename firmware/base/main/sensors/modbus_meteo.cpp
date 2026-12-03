@@ -586,9 +586,12 @@ void worker(void*)
 }
 }  // namespace
 
-/** @brief Check whether a client or server job still belongs to the active configuration.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Check whether a client or server job still belongs to the active configuration.
  * @param version Generation captured when the job started.
  * @return Whether the snapshot generation is still current.
+ * @endcond
  */
 bool modbus_meteo_generation_current(std::uint64_t version)
 {
@@ -596,8 +599,11 @@ bool modbus_meteo_generation_current(std::uint64_t version)
     return version == generation;
 }
 
-/** @brief Start the polling task for a board with a supported RS-485 port.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Start the polling task for a board with a supported RS-485 port.
  * @return ESP_OK for a running task or unsupported board, or the task allocation error.
+ * @endcond
  */
 esp_err_t modbus_meteo_init()
 {
@@ -614,11 +620,14 @@ esp_err_t modbus_meteo_init()
     return startupError;
 }
 
-/** @brief Apply the role and channel bindings without waiting for the UART transaction.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Apply the role and channel bindings without waiting for the UART transaction.
  * @param enabled Meteo module permission.
  * @param bus Validated serial settings.
  * @param configurations Complete list of Modbus channel bindings.
  * @param server Server role and exported register mappings.
+ * @endcond
  */
 void modbus_meteo_configure(bool enabled,
                             const ModbusMeteoBusConfig& bus,
@@ -670,9 +679,12 @@ void modbus_meteo_configure(bool enabled,
         xTaskNotifyGive(pollTask);
 }
 
-/** @brief Snapshot a sensor reading without performing I/O.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Snapshot a sensor reading without performing I/O.
  * @param id Stable Meteo item identifier.
  * @return Latest sample with stale or unavailable data explicitly marked.
+ * @endcond
  */
 ModbusMeteoReading modbus_meteo_read(std::string_view id)
 {
@@ -700,8 +712,11 @@ ModbusMeteoReading modbus_meteo_read(std::string_view id)
     return result;
 }
 
-/** @brief Copy passive statistics and snapshot available server register values without UART I/O.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Copy passive statistics and snapshot available server register values without UART I/O.
  * @return Owned diagnostics for the currently applied bus role.
+ * @endcond
  */
 ModbusMeteoDiagnostics modbus_meteo_diagnostics()
 {
@@ -753,12 +768,15 @@ ModbusMeteoDiagnostics modbus_meteo_diagnostics()
     return result;
 }
 
-/** @brief Accept one explicit diagnostic read without performing UART I/O on the calling task.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Accept one explicit diagnostic read without performing UART I/O on the calling task.
  * @param address Target Modbus address.
  * @param function Read function 03 or 04.
  * @param registerOffset Zero-based register offset.
  * @param[out] accepted Accepted probe, including its identifier, on success.
  * @return ESP_OK or a validation/state error.
+ * @endcond
  */
 esp_err_t modbus_meteo_probe(std::uint8_t address,
                              std::uint8_t function,
@@ -782,11 +800,14 @@ esp_err_t modbus_meteo_probe(std::uint8_t address,
     return ESP_OK;
 }
 
-/** @brief Accept a physical button action for the exclusive UART worker.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Accept a physical button action for the exclusive UART worker.
  * @param address Target Modbus address.
  * @param channel One-based coil number.
  * @param action Explicit on/off or read-then-toggle.
  * @return A nonzero request ticket, or zero when invalid, unavailable or busy.
+ * @endcond
  */
 std::uint32_t modbus_meteo_queue_control(std::uint8_t address,
                                          std::uint8_t channel,
@@ -814,8 +835,11 @@ std::uint32_t modbus_meteo_queue_control(std::uint8_t address,
 }
 
 #ifdef FCPLCN_MODBUS_METEO_TESTING
-/** @brief Advance one poll in deterministic host tests.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Advance one poll in deterministic host tests.
  * @return Whether a due job was processed.
+ * @endcond
  */
 bool modbus_meteo_test_step()
 {

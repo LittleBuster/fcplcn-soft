@@ -11,15 +11,14 @@
 #include "hardware/board_profile.h"
 #include "hardware/ssd1306.h"
 #include "network/network.h"
+#include "platform/plc_log.h"
 #include "product_identity.h"
 #include "system/oled_boot_frame.h"
 
-#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 namespace {
-constexpr char kTag[] = "FCPLCn.oled";
 
 /**
  * @brief Keep the active profile's OLED up to date with the device's network address.
@@ -53,7 +52,8 @@ void display_worker(void*)
         }
         if (error != ESP_OK) {
             if (error != last_error)
-                ESP_LOGW(kTag, "Display: %s", esp_err_to_name(error));
+                fcplcn::log::write(
+                    fcplcn::log::Level::Warning, "oled", "Экран: %s", esp_err_to_name(error));
             initialized = false;
             displayed_ip.reset();
         }

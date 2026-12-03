@@ -14,7 +14,6 @@
 #include "config/config.h"
 #include "controllers/meteo_readings.h"
 #include "esp_heap_caps.h"
-#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,6 +23,7 @@
 #include "hardware/st7701.h"
 #include "network/network.h"
 #include "platform/runtime_supervisor.h"
+#include "platform/plc_log.h"
 #include "product_identity.h"
 #include "system/lcd_dashboard_frame.h"
 #include "system/oled_boot_frame.h"
@@ -33,7 +33,6 @@ namespace mono = fcplcn::oled_boot;
 namespace panel = fcplcn::st7701;
 namespace dashboard = fcplcn::lcd_dashboard;
 namespace touch = fcplcn::gt911;
-constexpr char kTag[] = FCPLCN_PRODUCT_NAME ".lcd";
 constexpr int kScale = 3;
 constexpr int kWidth = static_cast<int>(mono::kWidth) * kScale;
 constexpr int kHeight = static_cast<int>(mono::kHeight) * kScale;
@@ -179,7 +178,8 @@ void display_worker(void* buffer)
         }
         if (error != ESP_OK) {
             if (error != last_error)
-                ESP_LOGW(kTag, "Display: %s", esp_err_to_name(error));
+                fcplcn::log::write(
+                    fcplcn::log::Level::Warning, "lcd", "Экран: %s", esp_err_to_name(error));
             last_error = error;
             next_draw = now + kRefreshIntervalUs;
         } else if (now >= next_draw) {
@@ -191,10 +191,21 @@ void display_worker(void* buffer)
 }  // namespace
 
 /**
+ * @brief Initialize the RGB panel before the SD socket takes shared command lines.
+ * @return ESP_OK or a wiring/driver error.
+ * @pre Board I2C and the CH32V003 helper are initialized.
+ */
+esp_err_t lcd_boot_prepare()
+{
+    const auto& wiring = board_profile_active().rgbLcd;
+    return wiring ? panel::init(*wiring) : ESP_ERR_INVALID_STATE;
+}
+
+/**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Initialize optional RGB and touch peripherals and start the display worker.
  * @return ESP_OK, a panel initialization error, or an allocation error.
- * @pre The profile and helper are active. SDMMC has not started yet.
+ * @pre The profile and helper are active. If SDMMC has started, the panel is already prepared.
  * @note Touch failures are recorded independently of display startup.
  * @endcond
  */
@@ -209,7 +220,7 @@ esp_err_t lcd_boot_start()
             runtime_supervisor_record_error("touch", error);
     }
     // The panel has first use of GPIO1/2. Once init returns only RGB DMA remains active.
-    const auto error = panel::init(*board.rgbLcd);
+    const auto error = lcd_boot_prepare();
     if (error != ESP_OK)
         return error;
 

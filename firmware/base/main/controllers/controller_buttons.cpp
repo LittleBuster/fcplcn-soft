@@ -3,6 +3,7 @@
  * @brief Standalone input debounce, local toggles and ephemeral remote button presses.
  */
 #include "controllers/controller_internal.h"
+#include "platform/plc_log.h"
 #include "util/json_parse.h"
 
 #include <cctype>
@@ -43,6 +44,12 @@ std::uint32_t catalogueSequence = 0;
 std::uint32_t pressSequence = 0;
 std::int64_t catalogueReceivedUs = 0;
 
+/**
+ * @brief Read an integer in the nonzero uint32 range from JSON.
+ * @param[in] value Borrowed JSON node, which may be null.
+ * @param[out] out Decoded integer on success.
+ * @return True when the node contains a finite integer from 1 through UINT32_MAX.
+ */
 bool number(const cJSON* value, std::uint32_t& out)
 {
     if (!cJSON_IsNumber(value) || !std::isfinite(value->valuedouble) || value->valuedouble < 1
@@ -52,6 +59,12 @@ bool number(const cJSON* value, std::uint32_t& out)
     return true;
 }
 
+/**
+ * @brief Decode the identifier of a module that a button can control.
+ * @param[in] text Module identifier from a binding or target catalogue entry.
+ * @param[out] kind Matching module on success.
+ * @return True if the identifier matches a supported target module.
+ */
 bool parse_kind(std::string_view text, ControllerKind& kind)
 {
     for (const auto candidate : kTargetKinds)
@@ -62,7 +75,11 @@ bool parse_kind(std::string_view text, ControllerKind& kind)
     return false;
 }
 
-/** @brief Decode the fixed actions of an RS-485 button binding. */
+/**
+ * @brief Decode the fixed actions of an RS-485 button binding.
+ * @param[in] action Action identifier from the binding.
+ * @return The corresponding action, or std::nullopt for an unknown identifier.
+ */
 std::optional<ModbusMeteoControlAction> parse_rs485_action(std::string_view action)
 {
     using Action = ModbusMeteoControlAction;
@@ -73,7 +90,12 @@ std::optional<ModbusMeteoControlAction> parse_rs485_action(std::string_view acti
     return action == "toggle" ? std::optional{Action::Toggle} : std::nullopt;
 }
 
-/** @brief Return the runtime entry still owning an in-flight RS-485 ticket. */
+/**
+ * @brief Find the runtime entry still owning an in-flight RS-485 ticket.
+ * @param[in] ticket Worker operation identifier. Zero means no operation.
+ * @return Borrowed runtime entry, or nullptr if the ticket no longer has an owner.
+ * @pre Hold controller_mutex while looking up and using the entry.
+ */
 Runtime* rs485_ticket_locked(std::uint32_t ticket)
 {
     const auto module = index(ControllerKind::Buttons);
@@ -86,6 +108,12 @@ Runtime* rs485_ticket_locked(std::uint32_t ticket)
     return row == rows.end() ? nullptr : &*row;
 }
 
+/**
+ * @brief Append a target descriptor to a JSON array.
+ * @param[in,out] targets Borrowed array that takes ownership of the appended object.
+ * @param[in] target Device and item metadata copied into the object.
+ * @return True after appending the complete object, or false on allocation or insertion failure.
+ */
 bool add_target(cJSON* targets, const Target& target)
 {
     Json row(cJSON_CreateObject(), cJSON_Delete);
@@ -100,6 +128,17 @@ bool add_target(cJSON* targets, const Target& target)
     return true;
 }
 
+/**
+ * @brief Toggle a local target or apply an explicit state after checking its expected state.
+ * @param[in] kind Target module.
+ * @param[in] id Identifier of the item within that module.
+ * @param[in] expected Required current state for an explicit command. Omit to toggle.
+ * @param[in] value Requested state for an explicit command.
+ * @param[in] deadline Absolute monotonic deadline in microseconds, or zero to omit a deadline.
+ * @param[out] error Diagnostic for a rejected or failed operation.
+ * @return Result from the target controller or a rejection before dispatch.
+ * @pre Hold controller_mutex and a settings mutation guard.
+ */
 ControllerResult apply_target(ControllerKind kind,
                               std::string_view id,
                               std::optional<bool> expected,
@@ -146,12 +185,28 @@ ControllerResult apply_target(ControllerKind kind,
     return SocketResult::NotFound;
 }
 
+/**
+ * @brief Remove queued presses that have reached their delivery deadline.
+ * @param[in] now Current monotonic uptime in microseconds.
+ * @pre Hold controller_mutex.
+ */
 void discard_expired_presses(std::int64_t now)
 {
-    while (!pendingPresses.empty() && now - pendingPresses.front().atUs >= kPressLifetimeUs)
+    while (!pendingPresses.empty() && now - pendingPresses.front().atUs >= kPressLifetimeUs) {
+        fcplcn::log::write(fcplcn::log::Level::Warning,
+                           "buttons",
+                           "Кнопка %s: истёк срок отправки нажатия хабу",
+                           pendingPresses.front().buttonId.c_str());
         pendingPresses.pop_front();
+    }
 }
 
+/**
+ * @brief Queue one debounced press for delivery to the hub on the current MQTT connection.
+ * @param[in] button Binding and target identifiers copied into the queue.
+ * @param[in,out] runtime Button diagnostic, cleared on successful admission.
+ * @pre Hold controller_mutex.
+ */
 void queue_remote(const Item& button, Runtime& runtime)
 {
     if (!mqttConnected) {
@@ -173,7 +228,13 @@ void queue_remote(const Item& button, Runtime& runtime)
     runtime.error.clear();
 }
 
-/** @brief Hand one debounced local button press to the bounded RS-485 worker. */
+/**
+ * @brief Hand one debounced local button press to the bounded RS-485 worker.
+ * @param[in] binding Address, channel and action to queue.
+ * @param[in,out] runtime Button status holding the current ticket and diagnostic.
+ * @pre Hold controller_mutex.
+ * @note A button with a ticket already in flight keeps that operation.
+ */
 void queue_rs485(const ButtonRs485& binding, Runtime& runtime)
 {
     if (runtime.buttonRs485Ticket != 0)
@@ -200,7 +261,12 @@ struct CoilTarget {
     std::size_t row;
 };
 
-/** @brief Check the worker's server snapshot against the active settings. */
+/**
+ * @brief Check the worker's server snapshot against the active settings.
+ * @param[in] expected Worker snapshot used for the current request.
+ * @return True if the active board's initialized Modbus server is enabled with this mapping.
+ * @pre Hold controller_mutex.
+ */
 bool current_coil_server_locked(const ModbusMeteoServerConfig& expected)
 {
     const auto& config = configurations[index(ControllerKind::Meteo)];
@@ -208,7 +274,13 @@ bool current_coil_server_locked(const ModbusMeteoServerConfig& expected)
            && config.rs485Server == expected;
 }
 
-/** @brief Resolve a coil offset through the explicit map and the current named objects. */
+/**
+ * @brief Resolve a coil offset through the explicit map and the current named objects.
+ * @param[in] server Verified server configuration containing the coil bindings.
+ * @param[in] offset Zero-based Modbus coil offset.
+ * @return Target module and item index, or std::nullopt if the binding or item is absent.
+ * @pre Hold controller_mutex while resolving and using the index.
+ */
 std::optional<CoilTarget> resolve_coil_locked(const ModbusMeteoServerConfig& server,
                                               std::uint16_t offset)
 {
@@ -230,7 +302,11 @@ std::optional<CoilTarget> resolve_coil_locked(const ModbusMeteoServerConfig& ser
                : std::optional{CoilTarget{*kind, static_cast<std::size_t>(row - rows.begin())}};
 }
 
-/** @brief Identify switch objects whose coil represents physical relay feedback. */
+/**
+ * @brief Identify switch objects whose coil represents physical relay feedback.
+ * @param[in] kind Target module for the coil.
+ * @return True for lights and sockets.
+ */
 bool coil_uses_relay_state(ControllerKind kind)
 {
     return kind == ControllerKind::Lights || kind == ControllerKind::Sockets;
@@ -238,11 +314,21 @@ bool coil_uses_relay_state(ControllerKind kind)
 
 }  // namespace
 
+/**
+ * @brief Test whether the module can be used as a button target.
+ * @param[in] kind Candidate target module.
+ * @return True for a module in the supported target set.
+ */
 bool buttons_target_kind(ControllerKind kind)
 {
     return std::find(kTargetKinds.begin(), kTargetKinds.end(), kind) != kTargetKinds.end();
 }
 
+/**
+ * @brief Determine whether the button module needs a persisted settings section.
+ * @param[in] config Button configuration to inspect.
+ * @return True if the module is enabled, has bindings, or has advanced its revision.
+ */
 bool has_buttons_settings(const Configuration& config)
 {
     // Preserve the local optimistic revision even after the last row is removed.
@@ -263,6 +349,13 @@ bool has_rs485_control_settings(const Configurations& configs)
               });
 }
 
+/**
+ * @brief Decode one button row and its named target or direct RS-485 binding.
+ * @param[in] json Borrowed JSON object containing the row.
+ * @param[out] item Decoded binding, which may be partially filled on failure.
+ * @return True if the row has the expected fields and any RS-485 values are in range.
+ * @note Resource claims and references are validated against the configuration separately.
+ */
 bool parse_buttons_item(const cJSON* json, Item& item)
 {
     if (!text_field(json, "id", item.id, kSocketMaxIdBytes)
@@ -294,6 +387,11 @@ bool parse_buttons_item(const cJSON* json, Item& item)
            && text_field(json, "targetKind", kind, 16) && parse_kind(kind, item.targetKind);
 }
 
+/**
+ * @brief Serialize one button binding without runtime status.
+ * @param[in] item Button settings copied into the JSON object.
+ * @return Caller-owned object for cJSON_Delete(), or nullptr on allocation failure.
+ */
 cJSON* buttons_item_json(const Item& item)
 {
     Json row(cJSON_CreateObject(), cJSON_Delete);
@@ -320,6 +418,13 @@ cJSON* buttons_item_json(const Item& item)
     return row.release();
 }
 
+/**
+ * @brief Validate and persist a complete revision-checked button configuration.
+ * @param[in] request Borrowed JSON with baseRevision, enabled and items.
+ * @param[out] error Failure diagnostic, cleared on success.
+ * @return Configuration result. Changed settings are published only after a successful save.
+ * @pre Hold controller_mutex and a settings mutation guard.
+ */
 ControllerResult update_buttons_locked(const cJSON* request, std::string& error)
 {
     const auto module = index(ControllerKind::Buttons);
@@ -392,6 +497,11 @@ ControllerResult update_buttons_locked(const cJSON* request, std::string& error)
     return SocketResult::Ok;
 }
 
+/**
+ * @brief Process debounced presses from fresh, exclusively assigned inputs.
+ * @details Apply local actions immediately or queue delivery to the hub or RS-485 worker.
+ * @pre Hold controller_mutex and a settings mutation guard.
+ */
 void buttons_step_locked()
 {
     const auto module = index(ControllerKind::Buttons);
@@ -410,16 +520,44 @@ void buttons_step_locked()
         }
         if (!button_press(runtime, input, button.inputId))
             continue;
-        if (button.buttonRs485)
+        const char* confirmed = nullptr;
+        const char* failure = nullptr;
+        if (button.buttonRs485) {
+            const bool busy = runtime.buttonRs485Ticket != 0;
             queue_rs485(*button.buttonRs485, runtime);
-        else if (button.targetDeviceId.empty())
-            apply_target(
+            confirmed = "команда поставлена в очередь RS-485";
+            if (busy)
+                failure = "предыдущая команда RS-485 ещё выполняется";
+        } else if (button.targetDeviceId.empty()) {
+            const auto result = apply_target(
                 button.targetKind, button.targetItemId, std::nullopt, false, 0, runtime.error);
-        else
+            confirmed = "локальная команда подтверждена";
+            if (result != SocketResult::Ok && runtime.error.empty())
+                failure = "локальная команда не подтверждена";
+        } else {
             queue_remote(button, runtime);
+            confirmed = "нажатие поставлено в очередь отправки хабу";
+        }
+        if (!failure && !runtime.error.empty())
+            failure = runtime.error.c_str();
+        // A target command can replace the whole configuration bundle.
+        const auto& confirmedButton = config.items[i];
+        fcplcn::log::write(failure ? fcplcn::log::Level::Warning : fcplcn::log::Level::Info,
+                           "buttons",
+                           "«%s» (%s, вход %s): нажата, %s",
+                           confirmedButton.name.c_str(),
+                           confirmedButton.id.c_str(),
+                           confirmedButton.inputId.c_str(),
+                           failure ? failure : confirmed);
     }
 }
 
+/**
+ * @brief Build a coherent snapshot of button bindings, inputs and runtime diagnostics.
+ * @param[in] withTargets Include local targets and the remote catalogue while it is fresh.
+ * @return Caller-owned object for cJSON_Delete(), or nullptr on allocation failure.
+ * @pre Hold controller_mutex.
+ */
 cJSON* buttons_status_locked(bool withTargets)
 {
     const auto module = index(ControllerKind::Buttons);
@@ -482,6 +620,10 @@ cJSON* buttons_status_locked(bool withTargets)
     return root.release();
 }
 
+/**
+ * @brief Clear delivery queues, catalogue and counters for a fresh controller runtime.
+ * @pre Hold controller_mutex.
+ */
 void reset_buttons_delivery()
 {
     mqttConnected = false;
@@ -497,9 +639,11 @@ void reset_buttons_delivery()
 using namespace fcplcn::controllers::detail;
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Verify that a queued RS-485 button command still belongs to the applied configuration.
  * @param ticket Worker operation identifier.
  * @return True when the current local button still owns the job.
+ * @endcond
  */
 bool modbus_meteo_control_current(std::uint32_t ticket)
 {
@@ -510,26 +654,38 @@ bool modbus_meteo_control_current(std::uint32_t ticket)
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Publish the completion of a current RS-485 button command into the local card status.
  * @param ticket Worker operation identifier.
  * @param error Diagnostic from the completed command, empty on confirmed success.
+ * @endcond
  */
 void modbus_meteo_control_completed(std::uint32_t ticket, std::string_view error)
 {
     std::lock_guard lock(controller_mutex);
     if (auto* runtime = rs485_ticket_locked(ticket)) {
+        const auto module = index(ControllerKind::Buttons);
+        const auto& item = configurations[module].items[runtime - runtimes[module].data()];
         runtime->buttonRs485Ticket = 0;
         runtime->error = error;
+        fcplcn::log::write(error.empty() ? fcplcn::log::Level::Info : fcplcn::log::Level::Warning,
+                           "buttons",
+                           "«%s» (%s): RS-485 — %s",
+                           item.name.c_str(),
+                           item.id.c_str(),
+                           error.empty() ? "команда подтверждена" : runtime->error.c_str());
     }
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Read named control coils using the current relay feedback or operative permission.
  * @param server Worker snapshot for this single request.
  * @param first Zero-based coil offset.
  * @param packed Destination for LSB-first coil bits.
  * @param count Number of consecutive coils to read.
  * @return Zero for success, a Modbus exception, or 0xff for a stale snapshot.
+ * @endcond
  */
 std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& server,
                                             std::uint16_t first,
@@ -569,6 +725,7 @@ std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& serve
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Apply one confirmed controller action for an explicitly mapped Modbus coil.
  * @param server Worker snapshot for this single request.
  * @param offset Zero-based coil address.
@@ -576,6 +733,7 @@ std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& serve
  * @param deadlineUs Absolute monotonic command deadline in microseconds.
  * @param generation Serial configuration generation when the worker captured the request.
  * @return Zero after confirmed success, a Modbus exception, or 0xff for a stale snapshot.
+ * @endcond
  */
 std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& server,
                                             std::uint16_t offset,
@@ -604,16 +762,32 @@ std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& serve
     return result == SocketResult::Ok ? 0 : kCoilFailure;
 }
 
+/**
+ * @brief Publish MQTT connection state and discard data tied to the previous connection.
+ * @param[in] connected Whether the current connection can deliver button events.
+ * @note Acquires controller_mutex internally.
+ */
 void controller_buttons_mqtt_connection(bool connected)
 {
     std::lock_guard<std::mutex> lock(controller_mutex);
     mqttConnected = connected;
+    if (!pendingPresses.empty())
+        fcplcn::log::write(fcplcn::log::Level::Warning,
+                           "buttons",
+                           "При смене соединения отменено ожидающих нажатий: %zu",
+                           pendingPresses.size());
     pendingPresses.clear();
     remoteTargets.clear();
     catalogueSequence = 0;
     catalogueReceivedUs = 0;
 }
 
+/**
+ * @brief Dequeue and encode the next unexpired press for MQTT publication.
+ * @param[in] bootId Current boot identifier copied into the event.
+ * @return Caller-owned event for cJSON_Delete(), or nullptr if no event could be produced.
+ * @note Acquires controller_mutex. Encoding failure after dequeuing consumes the press.
+ */
 cJSON* controller_buttons_take_press(std::string_view bootId)
 {
     std::lock_guard<std::mutex> lock(controller_mutex);
@@ -639,6 +813,15 @@ cJSON* controller_buttons_take_press(std::string_view bootId)
     return event.release();
 }
 
+/**
+ * @brief Validate and publish a fresh remote target catalogue from the hub.
+ * @param[in] payload Borrowed JSON bytes containing bootId, sequence and targets.
+ * @param[in] retained Whether the message was retained by the broker.
+ * @param[in] bootId Current boot identifier required in the response.
+ * @param[in] expectedSequence Sequence of the outstanding catalogue request.
+ * @return True when the catalogue replaces the prior snapshot on the active connection.
+ * @note Parses before taking controller_mutex, then checks the connection and response order.
+ */
 bool controller_buttons_receive_catalogue(std::string_view payload,
                                           bool retained,
                                           std::string_view bootId,
@@ -693,6 +876,17 @@ bool controller_buttons_receive_catalogue(std::string_view payload,
     return true;
 }
 
+/**
+ * @brief Apply a hub button command before its deadline if the target state is still current.
+ * @param[in] kind Target module.
+ * @param[in] itemId Target item identifier.
+ * @param[in] expected State the hub observed before issuing the command.
+ * @param[in] value Requested state, which must differ from expected.
+ * @param[in] expiresAtUptimeMs Absolute deadline in this PLC's monotonic uptime milliseconds.
+ * @param[out] error Failure diagnostic.
+ * @return Result of the serialized target operation or command validation.
+ * @note Acquires the settings mutation guard before controller_mutex.
+ */
 ControllerResult controller_button_set_target_until(ControllerKind kind,
                                                     std::string_view itemId,
                                                     bool expected,

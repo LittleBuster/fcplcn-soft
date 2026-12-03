@@ -454,6 +454,7 @@
                   class="network-card"
                   data-network-target="ethernet"
                   type="button"
+                  disabled
                 >
                   <span class="network-card-heading"
                     ><svg
@@ -2153,12 +2154,13 @@
                   <select id="hardware-board-id" disabled
                     ><option value="">Загрузка моделей…</option></select
                   >
-                  <p class="hint"
+                  <p id="hardware-change-hint" class="hint"
                     >Профиль определяет GPIO, шины и периферию платы. Сохранённая модель применяется
-                    после перезагрузки.</p
+                    после перезагрузки. Несохранённые изменения других форм при перезагрузке не
+                    применяются.</p
                   >
-                  <p class="hint"
-                    >Несохранённые изменения других форм при перезагрузке не применяются.</p
+                  <p id="hardware-profile-locked" class="hint" hidden
+                    >Модель платы задана при сборке прошивки.</p
                   >
                   <p id="hardware-profiles-error" class="field-error" role="alert" hidden></p>
                   <button id="hardware-reload" class="text-button" type="button" hidden
@@ -2248,6 +2250,39 @@
               </div>
 
               <div class="stack">
+                <section
+                  id="config-storage-panel"
+                  class="card config-form"
+                  aria-labelledby="config-storage-title"
+                  hidden
+                >
+                  <h2 id="config-storage-title" data-card-icon="backup">Хранилище конфигурации</h2>
+                  <dl class="status-list">
+                    <div><dt>Загружено из</dt><dd id="config-storage-source">—</dd></div>
+                    <div><dt>Следующее сохранение</dt><dd id="config-storage-effective">—</dd></div>
+                  </dl>
+                  <label for="config-storage-target">Куда сохранять настройки</label>
+                  <select
+                    id="config-storage-target"
+                    aria-describedby="config-storage-hint"
+                    disabled
+                  >
+                    <option value="auto">Автоматически</option>
+                    <option value="sd">microSD</option>
+                    <option value="nvs">NVS · внутренняя память</option>
+                  </select>
+                  <p id="config-storage-hint" class="hint"
+                    >В автоматическом режиме используется microSD, если карта доступна. При
+                    перезагрузке файл <code>/startup-config.json</code> на карте имеет приоритет.</p
+                  >
+                  <div class="form-actions">
+                    <button id="config-storage-save" class="button secondary" type="button" disabled
+                      >Сохранить текущие настройки</button
+                    >
+                  </div>
+                  <p id="config-storage-note" class="hint" role="status" hidden></p>
+                  <p id="config-storage-error" class="field-error" role="alert" hidden></p>
+                </section>
                 <aside class="card status-card" aria-labelledby="system-status-title">
                   <h2 id="system-status-title" data-card-icon="activity">Состояние системы</h2>
                   <dl class="status-list">

@@ -1,6 +1,6 @@
 /**
  * @file recovery_mode.h
- * @brief Isolated read-only service access after a critical early startup failure.
+ * @brief Isolated first-run board setup and recovery service access.
  */
 #pragma once
 
@@ -16,8 +16,8 @@ struct RecoveryBootState {
 };
 
 /**
- * @brief Preserve known safe-level requests and serve an isolated recovery AP and serve an isolated
- * recovery AP without loading saved secrets.
+ * @brief Preserve known safe-level requests and serve an isolated recovery AP without saved
+ * secrets.
  * @param[in] stage Static startup-stage label that failed before hardware/control task creation.
  * @param[in] error Failure code shown without exposing saved settings.
  * @param[in] boot Established boot facts; boardId must have static lifetime when nonnull.
@@ -28,3 +28,10 @@ struct RecoveryBootState {
  */
 [[noreturn]] void
 recovery_mode_run(const char* stage, esp_err_t error, RecoveryBootState boot = {});
+
+/**
+ * @brief Require factory login before offering board selection over the setup AP.
+ * @pre NVS is ready and the universal firmware has no saved board profile.
+ * @note Never returns. Successful NVS selection results in a hard restart.
+ */
+[[noreturn]] void board_setup_run();

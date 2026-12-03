@@ -9,6 +9,8 @@
 #include "util/controller_item_id.h"
 #include "util/json_parse.h"
 #include "platform/operation_context.h"
+#include "platform/plc_log.h"
+#include "product_identity.h"
 
 #include <cmath>
 #include <cstdio>
@@ -17,18 +19,19 @@
 #include <memory>
 #include <mutex>
 #include <vector>
-#include "esp_log.h"
 #include "esp_mac.h"
 #include "nvs.h"
 #include "config/settings_json.h"
 
 namespace {
+using fcplcn::log::Level;
+using fcplcn::log::write;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 std::mutex mutex;
 DeviceConfig current;
 std::string identity;
-constexpr const char* kTag = "FCPLCn.config";
-enum class ConfigInput { Patch, Stored, Backup };
+enum class ConfigInput { Patch, Stored, FixedBoot, Backup };
+constexpr char kSetupApPending[] = "setupApPending";
 
 /**
  * @brief Read an optional object section from a configuration patch.
@@ -235,7 +238,8 @@ bool patch_config(const cJSON* json, DeviceConfig& c, ConfigInput input, std::st
 {
     const cJSON *device = nullptr, *display = nullptr, *wifi = nullptr, *ap = nullptr,
                 *sta = nullptr, *eth = nullptr, *linux = nullptr, *time = nullptr;
-    if (!cJSON_IsObject(json) || !patch_hardware(json, c.hardware, error)
+    if (!cJSON_IsObject(json)
+        || (input != ConfigInput::FixedBoot && !patch_hardware(json, c.hardware, error))
         || !section(json, "device", device, error) || !section(json, "display", display, error)
         || !section(json, "wifi", wifi, error) || !section(json, "ethernet", eth, error)
         || !section(json, "linux", linux, error) || !section(json, "time", time, error))
@@ -363,12 +367,15 @@ cJSON* serialize(const DeviceConfig& c, bool secrets)
 /**
  * @brief Encode a settings snapshot as compact JSON including its secrets.
  * @param[in] c Borrowed complete configuration.
+ * @param[in] setupApPending Save the one-shot AP marker in the internal configuration.
  * @return Owned compact JSON text, or an empty string if serialization/allocation fails.
  * @note Releases temporary cJSON allocations; the returned text contains credentials.
  */
-std::string compact(const DeviceConfig& c)
+std::string compact(const DeviceConfig& c, bool setupApPending = false)
 {
     Json json(serialize(c, true), cJSON_Delete);
+    if (setupApPending && (!json || !cJSON_AddBoolToObject(json.get(), kSetupApPending, true)))
+        return {};
     char* text = json ? cJSON_PrintUnformatted(json.get()) : nullptr;
     std::string result = text ? text : "";
     cJSON_free(text);
@@ -378,47 +385,123 @@ std::string compact(const DeviceConfig& c)
 /**
  * @brief Durably replace the configuration section of the atomic settings bundle.
  * @param[in] c Borrowed configuration snapshot including its revision and secrets.
+ * @param[in] forceNvs True for an authoritative hardware selector change.
+ * @param[in] setupApPending True only when saving a just-selected board before restart.
  * @return ESP_OK, ESP_ERR_NO_MEM for encoding failure, or the store error.
  * @pre The caller serializes configuration access; runtime mutations hold SettingsWriteGuard.
  * @note Used during startup before concurrent mutations as well. It does not publish RAM state.
  */
-esp_err_t save(const DeviceConfig& c)
+esp_err_t save(const DeviceConfig& c, bool forceNvs = false, bool setupApPending = false)
 {
-    const std::string text = compact(c);
+    const std::string text = compact(c, setupApPending);
     if (text.empty())
         return ESP_ERR_NO_MEM;
-    return settings_store_set(SettingsSection::Config, SettingsBytes(text.begin(), text.end()));
+    const SettingsBytes bytes(text.begin(), text.end());
+    return forceNvs ? settings_store_set_nvs(SettingsSection::Config, bytes)
+                    : settings_store_set(SettingsSection::Config, bytes);
 }
 
 /**
- * @brief Parse and validate a stored schema-v1 device-settings section.
+ * @brief Parse one settings section after checking the raw JSON text.
  * @param[in] record Borrowed complete JSON section bytes.
- * @param[in,out] config Candidate defaults to patch; may be partially changed on failure.
- * @param[out] error Validation diagnostic; a generic corruption message fills an empty diagnostic.
- * @return True only for a supported schema, nonzero uint32 revision and valid complete candidate.
- * @note Pure codec; no Flash access, active-state publication or live peripheral apply.
+ * @return Owned parsed JSON or nullptr for invalid text.
  */
-bool decode_record(const SettingsBytes& record, DeviceConfig& config, std::string& error)
+Json parse_record(const SettingsBytes& record)
 {
     const std::string text(record.begin(), record.end());
-    Json json(supported_json_text(text) ? parse_json(text.c_str(), text.size() + 1, nullptr, true)
-                                        : nullptr,
-              cJSON_Delete);
-    const auto* schema =
-        json ? cJSON_GetObjectItemCaseSensitive(json.get(), "schemaVersion") : nullptr;
-    const auto* revision =
-        json ? cJSON_GetObjectItemCaseSensitive(json.get(), "revision") : nullptr;
+    return Json(supported_json_text(text) ? parse_json(text.c_str(), text.size() + 1, nullptr, true)
+                                          : nullptr,
+                cJSON_Delete);
+}
+
+/**
+ * @brief Check the device settings envelope and read its revision.
+ * @param[in] json Parsed settings object.
+ * @param[out] number Nonzero revision on success.
+ * @return True for a supported schema and revision.
+ */
+bool stored_revision(const cJSON* json, std::uint32_t& number)
+{
+    const auto* schema = cJSON_GetObjectItemCaseSensitive(json, "schemaVersion");
+    const auto* revision = cJSON_GetObjectItemCaseSensitive(json, "revision");
     if (!cJSON_IsNumber(schema) || schema->valuedouble != 1 || !cJSON_IsNumber(revision)
         || !std::isfinite(revision->valuedouble)
         || std::floor(revision->valuedouble) != revision->valuedouble || revision->valuedouble < 1
-        || revision->valuedouble > UINT32_MAX
-        || !patch_config(json.get(), config, ConfigInput::Stored, error)) {
+        || revision->valuedouble > UINT32_MAX)
+        return false;
+    number = static_cast<std::uint32_t>(revision->valuedouble);
+    return true;
+}
+
+/**
+ * @brief Decode one settings record without mutating storage or runtime.
+ * @param[in] json Parsed settings object.
+ * @param[in,out] config Candidate defaults to patch.
+ * @param[in] input Configuration source and profile policy.
+ * @param[out] error Diagnostic on failure.
+ * @return True for a supported record and valid settings.
+ */
+bool decode_record(const cJSON* json, DeviceConfig& config, ConfigInput input, std::string& error)
+{
+    std::uint32_t revision = 0;
+    if (!stored_revision(json, revision) || !patch_config(json, config, input, error)) {
         if (error.empty())
             error = "Некорректная сохранённая конфигурация";
         return false;
     }
-    config.revision = static_cast<std::uint32_t>(revision->valuedouble);
+    config.revision = revision;
     return true;
+}
+
+/**
+ * @brief Derive the default AP name and optional device identifier from the Wi-Fi MAC.
+ * @param[in,out] config Candidate receiving the AP name.
+ * @param[out] deviceId Optional target for the technical identifier.
+ * @return ESP_OK or the MAC read error.
+ */
+esp_err_t device_defaults(DeviceConfig& config, std::string* deviceId = nullptr)
+{
+    std::uint8_t mac[6]{};
+    const auto result = esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    if (result != ESP_OK)
+        return result;
+    char ssid[32];
+    std::snprintf(ssid, sizeof(ssid), FCPLCN_PRODUCT_NAME "-%02X%02X%02X", mac[3], mac[4], mac[5]);
+    config.wifi.ap.ssid = ssid;
+    if (deviceId) {
+        char id[32];
+        std::snprintf(id,
+                      sizeof(id),
+                      "fcplcn-%02x%02x%02x%02x%02x%02x",
+                      mac[0],
+                      mac[1],
+                      mac[2],
+                      mac[3],
+                      mac[4],
+                      mac[5]);
+        *deviceId = id;
+    }
+    return ESP_OK;
+}
+
+/**
+ * @brief Bring up an AP for first-run service access while keeping valid network settings.
+ * @param[in,out] config Candidate boot settings.
+ * @param[in] defaults Default AP settings for this device.
+ */
+void enable_first_ap(DeviceConfig& config, const ApConfig& defaults)
+{
+    config.wifi.enabled = true;
+    config.wifi.ap.enabled = true;
+    if (config.wifi.ap.ssid.empty())
+        config.wifi.ap.ssid = defaults.ssid;
+    std::string error;
+    if (!validate_config(config, error)) {
+        config.wifi.ap = defaults;
+        // A preconfigured static Ethernet address may occupy the setup AP's subnet.
+        if (!validate_config(config, error))
+            config.ethernet.enabled = false;
+    }
 }
 
 /**
@@ -447,71 +530,191 @@ bool backup_schema(const cJSON* json)
            && settings_json_fields(get(json, "linux"), {"host", "port", "username", "password"})
            && settings_json_fields(get(json, "time"), {"timezone", "ntpEnabled", "ntpServer"});
 }
+
+/**
+ * @brief Extract the trusted NVS selector from one parsed record.
+ * @param[in] config Parsed internal settings object.
+ * @param[out] boardId Canonical ID on success.
+ * @return ESP_OK, NVS_NOT_FOUND for valid legacy settings or INVALID_ARG for invalid metadata.
+ */
+esp_err_t saved_board_id(const cJSON* config, std::string& boardId)
+{
+    if (!cJSON_IsObject(config))
+        return ESP_ERR_INVALID_ARG;
+    const auto* hardware = cJSON_GetObjectItemCaseSensitive(config, "hardware");
+    if (!hardware) {
+        std::uint32_t revision = 0;
+        return stored_revision(config, revision) ? ESP_ERR_NVS_NOT_FOUND : ESP_ERR_INVALID_ARG;
+    }
+    if (!settings_json_fields(hardware, {"boardId"}))
+        return ESP_ERR_INVALID_ARG;
+    for (const auto* sibling = hardware->next; sibling; sibling = sibling->next) {
+        if (sibling->string && std::strcmp(sibling->string, "hardware") == 0)
+            return ESP_ERR_INVALID_ARG;
+    }
+    HardwareConfig selector;
+    std::string error;
+    if (!patch_hardware(config, selector, error))
+        return ESP_ERR_INVALID_ARG;
+    boardId = std::move(selector.boardId);
+    return ESP_OK;
+}
 }  // namespace
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Resolve bootstrap hardware from internal metadata before any card or profile GPIO access.
+ * @param[out] boardId ID of a compiled board profile on success.
+ * @param[out] firstAp Optional flag for first normal startup with the AP enabled.
+ * @param[in] otaTrial Check that a fixed OTA image agrees with the installed board.
+ * @return ESP_OK, NVS_NOT_FOUND when first-run selection is needed, or a startup error.
+ * @endcond
+ */
+esp_err_t config_boot_board(std::string& boardId, bool* firstAp, bool otaTrial)
+{
+    boardId.clear();
+    if (firstAp)
+        *firstAp = false;
+    SettingsBytes record;
+    const auto result = settings_store_boot_config(record);
+    if (result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND)
+        return result;
+    auto root = parse_record(record);
+    if (firstAp)
+        *firstAp = result == ESP_ERR_NVS_NOT_FOUND
+                   || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root.get(), kSetupApPending));
+    std::string storedBoard;
+    const auto saved = result == ESP_OK ? saved_board_id(root.get(), storedBoard) : result;
+    if (!kFixedBoardProfileId.empty()) {
+        const bool compatible = saved == ESP_ERR_NVS_NOT_FOUND
+                                || (saved == ESP_OK && storedBoard == kFixedBoardProfileId);
+        if (otaTrial && !compatible)
+            return ESP_ERR_INVALID_STATE;
+        boardId = kFixedBoardProfileId;
+        return ESP_OK;
+    }
+    boardId = std::move(storedBoard);
+    return saved;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Persist an unconfigured device's first model before restarting.
+ * @param[in] boardId Exact canonical model selected by the user.
+ * @return ESP_OK, validation or storage error.
+ * @endcond
+ */
+esp_err_t config_select_first_board(std::string_view boardId)
+{
+    SettingsWriteGuard mutation;
+    if (!mutation)
+        return ESP_ERR_INVALID_STATE;
+    std::lock_guard lock(mutex);
+    std::string existing;
+    const auto status = config_boot_board(existing);
+    if (status != ESP_ERR_NVS_NOT_FOUND)
+        return status == ESP_OK ? ESP_ERR_INVALID_STATE : status;
+    if (board_profile_canonical_id(boardId) != boardId || boardId.empty())
+        return ESP_ERR_INVALID_ARG;
+    DeviceConfig defaults;
+    const auto mac = device_defaults(defaults);
+    if (mac != ESP_OK)
+        return mac;
+    defaults.hardware.boardId = boardId;
+    SettingsBytes record;
+    const auto stored = settings_store_boot_config(record);
+    if (stored != ESP_OK && stored != ESP_ERR_NVS_NOT_FOUND)
+        return stored;
+    auto next = defaults;
+    if (stored == ESP_OK) {
+        std::string error;
+        if (!decode_record(parse_record(record).get(), next, ConfigInput::Stored, error)) {
+            write(Level::Warning,
+                  "config",
+                  "При выборе модели применены настройки сети по умолчанию");
+            next = defaults;
+        }
+    }
+    enable_first_ap(next, defaults.wifi.ap);
+    return save(next, true, true);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Consume the pending first-start marker in NVS before applying microSD settings.
+ * @return ESP_OK or a storage, payload or MAC error.
+ * @endcond
+ */
+esp_err_t config_prepare_first_ap()
+{
+    SettingsWriteGuard mutation;
+    if (!mutation)
+        return ESP_ERR_INVALID_STATE;
+    std::lock_guard lock(mutex);
+    SettingsBytes record;
+    const auto stored = settings_store_get(SettingsSection::Config, record);
+    if (stored != ESP_OK && stored != ESP_ERR_NVS_NOT_FOUND)
+        return stored;
+    DeviceConfig next;
+    next.hardware.boardId = board_profile_active().id;
+    if (stored == ESP_ERR_NVS_NOT_FOUND) {
+        const auto mac = device_defaults(next);
+        if (mac != ESP_OK)
+            return mac;
+    } else {
+        std::string error;
+        if (!decode_record(parse_record(record).get(), next, ConfigInput::FixedBoot, error))
+            return ESP_ERR_INVALID_ARG;
+    }
+    return save(next, true);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Load settings and derive the immutable MAC-based device identifier.
+ * @param[in] firstAp Enable AP in the first startup session even with a preconfigured card.
  * @return ESP_OK, a MAC/storage error, or ESP_ERR_INVALID_ARG for an unknown saved board.
  * @pre NVS and settings_store_init() are initialized; call before hardware/network startup.
  * @note Serialized internally. Missing settings are saved; corrupt network settings use
  * recovery defaults while retaining a recognized board identity. No NVS erasure occurs.
  * @endcond
  */
-esp_err_t config_init()
+esp_err_t config_init(bool firstAp)
 {
     SettingsWriteGuard mutation;
     if (!mutation)
         return ESP_ERR_INVALID_STATE;
     std::lock_guard<std::mutex> lock(mutex);
-    std::uint8_t mac[6]{};
-    const auto mac_result = esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    DeviceConfig defaults;
+    const auto mac_result = device_defaults(defaults, &identity);
     if (mac_result != ESP_OK)
         return mac_result;
-    char id[32], ssid[32];
-    std::snprintf(id,
-                  sizeof(id),
-                  "fcplcn-%02x%02x%02x%02x%02x%02x",
-                  mac[0],
-                  mac[1],
-                  mac[2],
-                  mac[3],
-                  mac[4],
-                  mac[5]);
-    std::snprintf(ssid, sizeof(ssid), "FCPLCn-%02X%02X%02X", mac[3], mac[4], mac[5]);
-    identity = id;
-    current = DeviceConfig{};
-    current.wifi.ap.ssid = ssid;
+    current = defaults;
     SettingsBytes bytes;
     const auto read_result = settings_store_get(SettingsSection::Config, bytes);
     if (read_result == ESP_ERR_NVS_NOT_FOUND)
         return save(current);
     if (read_result != ESP_OK)
         return read_result;
-    const std::string text(bytes.begin(), bytes.end());
-    Json json(supported_json_text(text) ? parse_json(text.c_str(), text.size() + 1, nullptr, true)
-                                        : nullptr,
-              cJSON_Delete);
+    auto json = parse_record(bytes);
     std::string error;
     DeviceConfig loaded = current;
-    if (json && cJSON_HasObjectItem(json.get(), "hardware")
-        && (!patch_hardware(json.get(), loaded.hardware, error)
-            || board_profile_find(loaded.hardware.boardId) == nullptr)) {
-        ESP_LOGE(kTag, "Invalid saved hardware profile; refusing to activate GPIO mapping");
+    const auto input = kFixedBoardProfileId.empty() ? ConfigInput::Stored : ConfigInput::FixedBoot;
+    if (input == ConfigInput::Stored && json
+        && !patch_hardware(json.get(), loaded.hardware, error)) {
+        write(Level::Error, "config", "Сохранён неизвестный аппаратный профиль");
         return ESP_ERR_INVALID_ARG;
     }
     current.hardware = loaded.hardware;
-    const auto* schema =
-        json ? cJSON_GetObjectItemCaseSensitive(json.get(), "schemaVersion") : nullptr;
-    const auto* rev = json ? cJSON_GetObjectItemCaseSensitive(json.get(), "revision") : nullptr;
-    if (cJSON_IsNumber(schema) && schema->valuedouble == 1 && cJSON_IsNumber(rev)
-        && std::isfinite(rev->valuedouble) && std::floor(rev->valuedouble) == rev->valuedouble
-        && rev->valuedouble >= 1 && rev->valuedouble <= UINT32_MAX
-        && patch_config(json.get(), loaded, ConfigInput::Stored, error)) {
-        loaded.revision = static_cast<std::uint32_t>(rev->valuedouble);
-        current = loaded;
-    } else
-        ESP_LOGE(kTag, "Invalid saved network configuration; using recovery defaults");
+    if (decode_record(json.get(), loaded, input, error)) {
+        if (firstAp)
+            enable_first_ap(loaded, defaults.wifi.ap);
+        current = std::move(loaded);
+    } else {
+        write(Level::Error,
+              "config",
+              "Ошибка сохранённой конфигурации, применены настройки восстановления");
+    }
     return ESP_OK;
 }
 
@@ -556,6 +759,56 @@ cJSON* config_public_json()
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Expose only startup source and save policy, without contents of either medium.
+ * @return Owned status JSON or nullptr on allocation failure.
+ * @endcond
+ */
+cJSON* config_storage_json()
+{
+    const auto name = [](SettingsSaveTarget target) {
+        if (target == SettingsSaveTarget::Sd)
+            return "sd";
+        return target == SettingsSaveTarget::Nvs ? "nvs" : "auto";
+    };
+    const auto status = settings_store_storage_status();
+    Json root(cJSON_CreateObject(), cJSON_Delete);
+    if (!root || !cJSON_AddStringToObject(root.get(), "target", name(status.target))
+        || !cJSON_AddStringToObject(root.get(), "effectiveTarget", name(status.effectiveTarget))
+        || !cJSON_AddStringToObject(root.get(), "source", name(status.source))
+        || !cJSON_AddBoolToObject(root.get(), "sdAvailable", status.sdAvailable))
+        return nullptr;
+    return root.release();
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Validate the save-medium request before changing any persistence.
+ * @param[in] request Exact target and optional saveCurrent fields.
+ * @return ESP_OK or an input, availability or persistence error.
+ * @endcond
+ */
+esp_err_t config_storage_select(const cJSON* request)
+{
+    if (!settings_json_fields(request, {"target"}, {"saveCurrent"}))
+        return ESP_ERR_INVALID_ARG;
+    const auto* target = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "target"));
+    const auto* save = cJSON_GetObjectItemCaseSensitive(request, "saveCurrent");
+    if (!target || (save && !cJSON_IsBool(save)))
+        return ESP_ERR_INVALID_ARG;
+    SettingsSaveTarget mode;
+    if (std::string_view(target) == "auto")
+        mode = SettingsSaveTarget::Auto;
+    else if (std::string_view(target) == "sd")
+        mode = SettingsSaveTarget::Sd;
+    else if (std::string_view(target) == "nvs")
+        mode = SettingsSaveTarget::Nvs;
+    else
+        return ESP_ERR_INVALID_ARG;
+    return settings_store_set_target(mode, cJSON_IsTrue(save));
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Persist a partial settings patch using its baseRevision.
  * @param[in] patch Borrowed JSON containing baseRevision and changed sections.
  * @param[out] error Failure diagnostic.
@@ -587,6 +840,15 @@ config_update(const cJSON* patch, std::string& error, bool& network_changed, Con
         return ESP_ERR_INVALID_STATE;
     }
     DeviceConfig next = current;
+    if (!kFixedBoardProfileId.empty()) {
+        HardwareConfig requested;
+        if (!patch_hardware(patch, requested, error))
+            return ESP_ERR_INVALID_ARG;
+        if (requested.boardId != kFixedBoardProfileId) {
+            error = "Модель платы задана при сборке прошивки.";
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
     if (!patch_config(patch, next, ConfigInput::Patch, error)) {
         if (error.empty())
             error = "Неверная конфигурация";
@@ -605,9 +867,14 @@ config_update(const cJSON* patch, std::string& error, bool& network_changed, Con
             return ESP_ERR_INVALID_STATE;
         }
         ++next.revision;
-        const esp_err_t result = save(next);
+        const bool force_nvs = profile_pending || next.hardware.boardId != current.hardware.boardId;
+        const esp_err_t result = save(next, force_nvs);
         if (result != ESP_OK) {
-            error = "Не удалось сохранить настройки во Flash";
+            write(Level::Error,
+                  "config",
+                  "Не удалось сохранить настройки, код %d",
+                  static_cast<int>(result));
+            error = "Не удалось сохранить настройки в выбранном хранилище";
             return result;
         }
         // Profile selection takes effect at startup, never by live interface apply.
@@ -615,6 +882,16 @@ config_update(const cJSON* patch, std::string& error, bool& network_changed, Con
             !profile_pending
             && (cJSON_HasObjectItem(patch, "wifi") || cJSON_HasObjectItem(patch, "ethernet")
                 || cJSON_HasObjectItem(patch, "linux"));
+        if (next.hardware.boardId != current.hardware.boardId)
+            write(Level::Info,
+                  "config",
+                  "Выбран профиль %s%s",
+                  next.hardware.boardId.c_str(),
+                  profile_pending ? ", применяется после перезапуска" : "");
+        write(Level::Info,
+              "config",
+              "Настройки сохранены, ревизия %u",
+              static_cast<unsigned>(next.revision));
         current = std::move(next);
     }
     if (commit != nullptr)
@@ -644,8 +921,10 @@ esp_err_t config_reset_networks()
     next.ethernet = EthernetConfig{};
     next.revision++;
     esp_err_t err = save(next);
-    if (err == ESP_OK)
+    if (err == ESP_OK) {
         current = std::move(next);
+        write(Level::Warning, "config", "Восстановлены параметры Wi-Fi и Ethernet");
+    }
     return err;
 }
 
@@ -673,7 +952,7 @@ const std::string& device_id()
 cJSON* config_backup_json(const SettingsBytes& record, std::string& error)
 {
     DeviceConfig config;
-    if (!decode_record(record, config, error))
+    if (!decode_record(parse_record(record).get(), config, ConfigInput::Stored, error))
         return nullptr;
     Json json(serialize(config, true), cJSON_Delete);
     if (!json)
@@ -738,7 +1017,7 @@ bool config_record_revision(const SettingsBytes& record,
                             std::string& error)
 {
     DeviceConfig config;
-    if (!decode_record(record, config, error))
+    if (!decode_record(parse_record(record).get(), config, ConfigInput::Stored, error))
         return false;
     revision = config.revision;
     return true;

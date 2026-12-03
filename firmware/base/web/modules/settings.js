@@ -14,6 +14,7 @@ export function createSettingsUI(context) {
   const hardwareActionNotice = (...args) => context.hardwareActionNotice(...args);
   const notice = (...args) => context.notice(...args);
   const onOff = (...args) => context.onOff(...args);
+  const post = (...args) => context.post(...args);
   const renderBackupPreview = (...args) => context.renderBackupPreview(...args);
   const resetControllersSession = (...args) => context.resetControllersSession(...args);
   const text = (...args) => context.text(...args);
@@ -32,6 +33,87 @@ export function createSettingsUI(context) {
   const savedDisplay = () => state.config?.display?.[displayBoardId()] || {};
   const hasHumidity = (sensor) =>
     sensor.sensorType === 'dht22' || sensor.modbus?.humidityRegister != null;
+
+  let configStorage = null;
+  let configStorageRequest = null;
+  let configStorageSupported = true;
+  const storageMedia = { sd: 'microSD', nvs: 'NVS' };
+
+  /** @brief Render only acknowledged save policy and distinguish boot source from destination. */
+  function renderConfigStorage() {
+    const select = byId('config-storage-target');
+    const sdAvailable = configStorage?.sdAvailable === true;
+    text('config-storage-source', storageMedia[configStorage?.source]);
+    text(
+      'config-storage-effective',
+      configStorage?.effectiveTarget === 'sd' && !sdAvailable
+        ? 'microSD недоступна'
+        : storageMedia[configStorage?.effectiveTarget],
+    );
+    select.value = configStorageRequest?.target || configStorage?.target || 'auto';
+    select.querySelector('option[value="sd"]').disabled = !sdAvailable;
+    select.disabled = !configStorage || configStorageRequest?.saving === true;
+    byId('config-storage-save').disabled =
+      select.disabled || (configStorage.effectiveTarget === 'sd' && !sdAvailable);
+  }
+
+  /** @brief Fetch or set save policy without applying stale replies from polling or a prior login. */
+  async function loadConfigStorage(target, saveCurrent = false) {
+    const saving = target !== undefined;
+    if (!state.authenticated || !configStorageSupported) return;
+    if (!saving && configStorageRequest) return;
+    const request = { session: state.sessionVersion, saving, target };
+    configStorageRequest = request;
+    const current = () => configStorageRequest === request && currentSession(request.session);
+    const note = byId('config-storage-note');
+    if (saving) {
+      note.hidden = true;
+      renderConfigStorage();
+    }
+    try {
+      const result = saving
+        ? await post('/config-storage', saveCurrent ? { target, saveCurrent: true } : { target })
+        : await api('/config-storage');
+      if (!current()) return;
+      if (
+        !['auto', 'sd', 'nvs'].includes(result?.target) ||
+        !Object.hasOwn(storageMedia, result.effectiveTarget) ||
+        !Object.hasOwn(storageMedia, result.source) ||
+        typeof result.sdAvailable !== 'boolean'
+      )
+        throw new Error('Контроллер не вернул статус хранилища.');
+      configStorage = result;
+      byId('config-storage-panel').hidden = false;
+      fieldError('config-storage-error', '', '');
+      if (saveCurrent) {
+        note.textContent =
+          result.effectiveTarget === 'sd'
+            ? 'Текущие настройки сохранены в /startup-config.json на microSD.'
+            : 'Текущие настройки сохранены в NVS.';
+        note.hidden = false;
+      }
+    } catch (error) {
+      if (!current()) return;
+      configStorageSupported = error.status !== 404;
+      byId('config-storage-panel').hidden = !configStorageSupported;
+      fieldError('config-storage-error', error.message, 'Хранилище');
+    } finally {
+      if (current()) {
+        configStorageRequest = null;
+        renderConfigStorage();
+      }
+    }
+  }
+
+  function resetConfigStorage() {
+    configStorage = null;
+    configStorageRequest = null;
+    configStorageSupported = true;
+    byId('config-storage-panel').hidden = true;
+    byId('config-storage-note').hidden = true;
+    fieldError('config-storage-error', '', '');
+    renderConfigStorage();
+  }
 
   function dirty(tab, isDirty = true) {
     if (isDirty) state.formEdits.set(tab, (state.formEdits.get(tab) || 0) + 1);
@@ -63,29 +145,39 @@ export function createSettingsUI(context) {
   }
 
   function updateHardwareControls() {
+    const locked = state.hardwareStatus?.profileLocked === true;
+    const editable = state.hardwareStatus && !locked;
     const available =
       state.profilesLoaded &&
       state.profiles.some((profile) => profile.boardId === value('hardware-board-id'));
     byId('hardware-board-id').disabled =
-      !state.profilesLoaded || state.profilesLoading || state.hardwareSaving;
-    byId('hardware-save').disabled = !available || state.profilesLoading || state.hardwareSaving;
+      !editable || !state.profilesLoaded || state.profilesLoading || state.hardwareSaving;
+    byId('hardware-save').disabled =
+      !editable || !available || state.profilesLoading || state.hardwareSaving;
     byId('hardware-reload').disabled = state.profilesLoading || state.hardwareSaving;
+    byId('hardware-change-hint').hidden = locked;
+    byId('hardware-profile-locked').hidden = !locked;
+    const error = byId('hardware-profiles-error');
+    error.hidden = locked || !error.textContent;
+    byId('hardware-reload').hidden = error.hidden;
   }
 
   function hardwareProfilesError(message) {
     byId('hardware-profiles-error').textContent = message;
-    byId('hardware-profiles-error').hidden = !message;
-    byId('hardware-reload').hidden = !message;
+    updateHardwareControls();
   }
 
   function fillHardwareOptions(preserveSelection = false) {
     const select = byId('hardware-board-id');
+    const hardware = state.hardwareStatus;
     const selected =
       preserveSelection && state.dirty.has('hardware')
         ? select.value
         : state.config?.hardware?.boardId;
     select.replaceChildren();
-    if (state.profilesLoaded) {
+    if (hardware?.profileLocked) {
+      select.add(new Option(hardware.boardName || hardware.boardId, hardware.boardId));
+    } else if (state.profilesLoaded) {
       for (const profile of state.profiles)
         select.add(new Option(profile.boardName, profile.boardId));
       select.value = selected || '';
@@ -97,12 +189,22 @@ export function createSettingsUI(context) {
 
   function fillHardwarePending() {
     const hardware = state.hardwareStatus;
+    const pending = !hardware?.profileLocked && hardware?.rebootRequired;
     const element = byId('hardware-reboot-notice');
-    element.hidden = !hardware?.rebootRequired;
-    element.textContent = hardware?.rebootRequired
+    element.hidden = !pending;
+    element.textContent = pending
       ? `Сохранён профиль ${hardware.configuredBoardId || state.config?.hardware?.boardId || '—'}. Для его применения требуется перезагрузка.`
       : '';
     byId('display-form').hidden = !displayBoardId();
+  }
+
+  function updateEthernetControls() {
+    const available = state.hardwareStatus && state.hardwareStatus.capabilities?.ethernet !== false;
+    byId('network-open-ethernet').disabled = !available;
+    byId('ethernet-enabled').disabled = !available;
+    byId('ethernet-dhcp').disabled = !available || !checked('ethernet-enabled');
+    byId('ethernet-static-fields').disabled =
+      !available || !checked('ethernet-enabled') || checked('ethernet-dhcp');
   }
 
   /** @brief Keep both selections distinct without removing either current selection. */
@@ -247,9 +349,7 @@ export function createSettingsUI(context) {
     byId('sta-fields').disabled = !checked('wifi-enabled') || !checked('sta-enabled');
     byId('ap-password').disabled = checked('ap-open');
     byId('sta-password').disabled = checked('sta-open');
-    byId('ethernet-dhcp').disabled = !checked('ethernet-enabled');
-    byId('ethernet-static-fields').disabled =
-      !checked('ethernet-enabled') || checked('ethernet-dhcp');
+    updateEthernetControls();
     byId('ntp-fields').disabled = !checked('time-ntp-enabled');
     byId('linux-password').disabled = checked('linux-clear-password');
     byId('new-password-fields').disabled = !checked('user-change-password');
@@ -361,7 +461,7 @@ export function createSettingsUI(context) {
     element.className = `badge state-${kind}`;
   }
 
-  function fillNetworkSummary(wifi, ethernet) {
+  function fillNetworkSummary(wifi, ethernet, ethernetAvailable) {
     const ap = wifi.ap || {};
     const sta = wifi.sta || {};
     if (typeof wifi.enabled !== 'boolean') {
@@ -399,7 +499,11 @@ export function createSettingsUI(context) {
           (wifi.enabled ? 'IP-адрес пока не получен' : 'Включается в настройках WiFi'),
       );
     }
-    if (typeof ethernet.enabled !== 'boolean') {
+    if (!ethernetAvailable) {
+      networkBadge('network-ethernet-status', 'Недоступен', 'off');
+      text('network-ethernet-summary', 'На этой плате нет Ethernet');
+      byId('network-ethernet-details').textContent = '';
+    } else if (typeof ethernet.enabled !== 'boolean') {
       networkBadge('network-ethernet-status', 'Нет данных', 'unknown');
       text('network-ethernet-summary', 'Проводное подключение W5500');
       text('network-ethernet-details', 'Состояние Ethernet недоступно');
@@ -446,7 +550,8 @@ export function createSettingsUI(context) {
     const device = status.device || {};
     const system = status.system || {};
     const hardware = status.hardware || {};
-    fillNetworkSummary(wifi, ethernet);
+    const ethernetAvailable = hardware.capabilities?.ethernet !== false;
+    fillNetworkSummary(wifi, ethernet, ethernetAvailable);
     text('status-wifi-enabled', onOff(wifi.enabled));
     text('status-ap-enabled', ap.enabled ? 'Работает' : 'Выключена');
     text('status-ap-ssid', ap.enabled ? ap.ssid : '—');
@@ -481,7 +586,15 @@ export function createSettingsUI(context) {
       status.revision >= state.config.revision
     ) {
       const previousDisplayBoard = displayBoardId();
+      const previousHardware = state.hardwareStatus;
       state.hardwareStatus = hardware;
+      updateEthernetControls();
+      if (
+        !previousHardware ||
+        previousHardware.profileLocked !== hardware.profileLocked ||
+        (hardware.profileLocked && previousHardware.boardId !== hardware.boardId)
+      )
+        fillHardwareOptions(true);
       fillHardwarePending();
       if (previousDisplayBoard !== displayBoardId()) {
         displaySensors = null;
@@ -535,6 +648,7 @@ export function createSettingsUI(context) {
       const status = await api('/status');
       if (!currentSession(sessionVersion)) return;
       fillStatus(status);
+      if (state.activeTab === 'system') void loadConfigStorage();
       text('connection-badge', 'На связи');
       byId('connection-badge').classList.remove('offline');
       if (state.noticeKey === 'connection')
@@ -549,6 +663,8 @@ export function createSettingsUI(context) {
         text('connection-badge', 'Нет связи');
         byId('connection-badge').classList.add('offline');
         for (const name of ['wifi', 'ethernet']) {
+          if (name === 'ethernet' && state.hardwareStatus?.capabilities?.ethernet === false)
+            continue;
           networkBadge(`network-${name}-status`, 'Нет данных', 'unknown');
           text(`network-${name}-details`, 'Нет связи с контроллером');
         }
@@ -569,6 +685,7 @@ export function createSettingsUI(context) {
     state.sessionVersion++;
     context.resetRs485Settings();
     context.resetFirmwareUI();
+    resetConfigStorage();
     clearBackupSelection();
     state.profiles = [];
     state.profilesLoaded = false;
@@ -605,6 +722,7 @@ export function createSettingsUI(context) {
     state.sessionVersion++;
     state.authenticated = true;
     context.resetRs485Settings();
+    resetConfigStorage();
     state.profiles = [];
     state.profilesLoaded = false;
     state.hardwareStatus = null;
@@ -644,11 +762,13 @@ export function createSettingsUI(context) {
     if (tabName === 'network') context.loadRs485Settings();
     if (tabName === 'system') {
       context.loadFirmwareStatus();
+      void loadConfigStorage();
       void loadDisplaySensors();
     }
   }
 
   function activateNetworkView(view, focus = false) {
+    if (view === 'ethernet' && byId('network-open-ethernet').disabled) return;
     const previous = state.networkView;
     state.networkView = view;
     byId('network-list-view').hidden = view !== 'list';
@@ -790,5 +910,6 @@ export function createSettingsUI(context) {
     buildSystem,
     buildDisplay,
     loadDisplaySensors,
+    loadConfigStorage,
   };
 }

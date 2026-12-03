@@ -1,4 +1,7 @@
-/** @file Serialize and validate Modbus RTU protocol data units. */
+/**
+ * @file modbus_rtu_codec.cpp
+ * @brief Serialize and validate Modbus RTU protocol data units.
+ */
 
 #include "modbus_rtu_codec.h"
 

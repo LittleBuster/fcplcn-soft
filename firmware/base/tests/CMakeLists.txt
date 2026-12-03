@@ -28,7 +28,12 @@ find_package(Threads REQUIRED)
 add_library(fcplcn_cjson STATIC "${FCPLCN_CJSON_DIR}/cJSON.c")
 target_include_directories(fcplcn_cjson PUBLIC "${FCPLCN_CJSON_DIR}")
 
-add_executable(fcplcn_config_tests
+file(READ "${FCPLCN_REPO_DIR}/config/product.json" FCPLCN_IDENTITY_JSON)
+string(JSON FCPLCN_PRODUCT_NAME GET "${FCPLCN_IDENTITY_JSON}" name)
+string(JSON FCPLCN_PRODUCT_FULL_NAME GET "${FCPLCN_IDENTITY_JSON}" fullName)
+configure_file("${FCPLCN_BASE_DIR}/main/system/product_identity.h.in" generated/product_identity.h @ONLY)
+
+set(FCPLCN_CONFIG_TEST_SOURCES
     config_test.cpp
     stubs/platform.cpp
     stubs/settings_store.cpp
@@ -36,14 +41,18 @@ add_executable(fcplcn_config_tests
     "${FCPLCN_BASE_DIR}/main/hardware/board_profile.cpp"
     "${FCPLCN_BASE_DIR}/main/config/config.cpp"
 )
-target_include_directories(fcplcn_config_tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/config/stubs"
-    "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
-    "${FCPLCN_BASE_DIR}/main"
-)
-target_link_libraries(fcplcn_config_tests PRIVATE fcplcn_cjson Threads::Threads)
-target_compile_options(fcplcn_config_tests PRIVATE -Wall -Wextra -Werror)
-
 enable_testing()
-add_test(NAME fcplcn_base_config COMMAND fcplcn_config_tests)
-set_tests_properties(fcplcn_base_config PROPERTIES TIMEOUT 15)
+foreach(target fcplcn_config_tests fcplcn_config_fixed_tests)
+    add_executable(${target} ${FCPLCN_CONFIG_TEST_SOURCES})
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/config/stubs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        "${FCPLCN_BASE_DIR}/main"
+    )
+    target_link_libraries(${target} PRIVATE fcplcn_cjson Threads::Threads)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME ${target} COMMAND ${target})
+    set_tests_properties(${target} PROPERTIES TIMEOUT 15)
+endforeach()
+target_compile_definitions(fcplcn_config_fixed_tests PRIVATE FCPLCN_BOOT_BOARD_ID="waveshare-lcd-4")

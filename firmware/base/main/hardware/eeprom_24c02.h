@@ -11,6 +11,7 @@
 
 namespace fcplcn {
 
+/// Addressable capacity of a 24C02 EEPROM in bytes.
 inline constexpr std::size_t kEeprom24c02Capacity = 256;
 
 /**
