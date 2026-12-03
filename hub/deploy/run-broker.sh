@@ -87,6 +87,7 @@ stage_auth() {
                 ensure("pattern", "write", "fcplcn/%u/controllers/buttons/press", "")
                 ensure("pattern", "write", "fcplcn/%u/controllers/buttons/catalogue/request", "")
                 ensure("pattern", "read", "fcplcn/%u/controllers/buttons/catalogue", "")
+                ensure("pattern", "read", "fcplcn/hub/status/request", "")
             }
             { print }
             $1 == "user" && $2 == hub {
@@ -99,6 +100,7 @@ stage_auth() {
                 ensure("topic", "read", "fcplcn/+/controllers/buttons/press", hub)
                 ensure("topic", "read", "fcplcn/+/controllers/buttons/catalogue/request", hub)
                 ensure("topic", "write", "fcplcn/+/controllers/buttons/catalogue", hub)
+                ensure("topic", "write", "fcplcn/hub/status/request", hub)
             }
         ' "$auth_dir/acl" "$auth_dir/acl" > "$staged/acl"; then
         rm -rf "$staged"

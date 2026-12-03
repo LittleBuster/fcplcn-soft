@@ -287,7 +287,9 @@ HTML проверяется при открытии (`no-cache`); ссылки J
 Пустой адрес хаба означает, что MQTT не настроен. Порт по умолчанию 1883. Используется MQTT 5 в локальной сети; облачных соединений нет. При настроенном брокере публикуются:
 
 - `fcplcn/<deviceId>/availability`: retained online/offline и Last Will;
-- `fcplcn/<deviceId>/system/status`: диагностический heartbeat каждые 10 секунд.
+- `fcplcn/<deviceId>/system/status`: диагностический heartbeat каждые 10 секунд;
+- `fcplcn/hub/status/request`: запрос хаба на свежие данные. Получив байт `1`
+  с QoS 0 и без retain, PLC заново публикует heartbeat и состояния контроллеров.
 
 Поля heartbeat: версия схемы и прошивки, product, deviceId, bootId, sequence, uptime, ревизия настроек, состояния сетей, свободная память и `system.chipTemperatureC`. Температура берётся со встроенного датчика ESP32-S3; при ошибке возвращается `null`. Это показатель нагрева кремния, для температуры помещения нужен отдельный датчик. `socketCommandSequence`, `lightCommandSequence` и `thermostatCommandSequence` сообщают независимые номера последних обработанных команд трёх контроллеров отдельно от диагностического sequence.
 

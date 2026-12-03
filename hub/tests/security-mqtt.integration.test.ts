@@ -95,6 +95,7 @@ test(
     const began = Date.now(),
       up = () => 100000 + Date.now() - began;
     const temperatureTopic = REMOTE_TEMPERATURE_TOPIC;
+    const refreshTopic = 'fcplcn/hub/status/request';
     const leases: { body: SecurityLeasePacket; packet: IPublishPacket }[] = [],
       commands: Record<string, unknown>[] = [],
       events: SecurityTouchEvent[] = [],
@@ -233,6 +234,29 @@ test(
     try {
       await startBroker();
       await connectPLC();
+      const refreshPackets: IPublishPacket[] = [];
+      plc!.on('message', (topic, _bytes, packet) => {
+        if (topic === refreshTopic) refreshPackets.push(packet);
+      });
+      await plc!.subscribeAsync(refreshTopic, { qos: 0, rap: true, rh: 2 });
+      await assert.rejects(plc!.publishAsync(refreshTopic, '1', { qos: 1 }), /authorized/i);
+      const refreshPublisher = await mqtt.connectAsync(url, {
+        protocolVersion: 5,
+        username: hub,
+        password: 'fixture-hub-password',
+        clientId: `${hub}-refresh`,
+        reconnectPeriod: 0,
+      });
+      try {
+        await refreshPublisher.publishAsync(refreshTopic, '1', { qos: 0, retain: false });
+        await until(() => refreshPackets.length > 0);
+        assert.deepEqual(
+          refreshPackets.map(({ payload, qos, retain }) => [payload.toString(), qos, retain]),
+          [['1', 0, false]],
+        );
+      } finally {
+        await end(refreshPublisher);
+      }
       await engine.start();
       await until(() => engine.snapshot().broker.connected);
       await delay(80);

@@ -67,7 +67,10 @@ constexpr uint32_t kCheckSubnets = 8U;
 constexpr uint32_t kSocketSubscribeFailed = 16U;
 constexpr uint32_t kSocketSubscribed = 32U;
 constexpr uint32_t kMqttRetry = 64U;
+constexpr uint32_t kTelemetryRequested = 128U;
 constexpr int64_t kHeartbeatUs = 10'000'000;
+constexpr int64_t kTelemetryRequestIntervalUs = 1'000'000;
+constexpr std::string_view kHubStatusRequestTopic = "fcplcn/hub/status/request";
 constexpr int64_t kButtonCatalogueIntervalMs = 3'000;
 constexpr int64_t kButtonCatalogueReplyMs = 2'000;
 constexpr std::size_t kButtonCatalogueMaxBytes = 32 * 1024;
@@ -152,6 +155,8 @@ struct Status {
     bool sta_connected = false;
     bool eth_link = false;
     bool mqtt_connected = false;
+    bool telemetry_ready = false;
+    bool telemetry_refresh_pending = false;
     bool irrigation_water_subscribed = false;
     bool thermostat_temperature_subscribed = false;
     bool button_catalogue_subscribed = false;
@@ -805,6 +810,8 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
             if (!status.mqtt_connected)
                 write(Level::Info, "mqtt", "Подключение к брокеру установлено");
             status.mqtt_connected = true;
+            status.telemetry_ready = false;
+            status.telemetry_refresh_pending = false;
             status.irrigation_water_subscribed = false;
             status.thermostat_temperature_subscribed = false;
             status.button_catalogue_subscribed = false;
@@ -814,6 +821,9 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         }
         notify_manager(kMqttOnline);
     } else if (id == MQTT_EVENT_SUBSCRIBED) {
+        // The standalone optional telemetry filter cannot change command subscription state.
+        if (event->data_len == 1)
+            return;
         const bool failed = event->error_handle != nullptr
                             && event->error_handle->error_type == MQTT_ERROR_TYPE_SUBSCRIBE_FAILED;
         // The SDK exposes each optional filter's SUBACK reason code in request order.
@@ -838,10 +848,24 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
     } else if (id == MQTT_EVENT_DATA) {
         // The 512-byte command limit fits one MQTT buffer. Never reassemble an
         // arbitrary fragmented message or execute an incomplete JSON command.
-        const auto matches = [&](const std::string& topic) {
+        const auto matches = [&](std::string_view topic) {
             return event->topic != nullptr && event->topic_len == static_cast<int>(topic.size())
                    && std::memcmp(event->topic, topic.data(), topic.size()) == 0;
         };
+        if (matches(kHubStatusRequestTopic)) {
+            if (event->retain || event->qos != 0 || event->current_data_offset != 0
+                || event->total_data_len != 1 || event->data_len != 1 || event->data == nullptr
+                || event->data[0] != '1')
+                return;
+            {
+                StateLock lock;
+                if (!status.mqtt_connected || status.telemetry_refresh_pending)
+                    return;
+                status.telemetry_refresh_pending = true;
+            }
+            notify_manager(kTelemetryRequested);
+            return;
+        }
         if (matches(security_hub_topic)) {
             const bool whole = event->current_data_offset == 0 && event->data_len > 0
                                && event->data_len == event->total_data_len && event->data_len <= 512
@@ -948,6 +972,8 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
             if (status.mqtt_connected)
                 write(Level::Warning, "mqtt", "Связь с брокером потеряна");
             status.mqtt_connected = false;
+            status.telemetry_ready = false;
+            status.telemetry_refresh_pending = false;
             status.irrigation_water_subscribed = false;
             status.thermostat_temperature_subscribed = false;
             status.button_catalogue_subscribed = false;
@@ -969,6 +995,8 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
             if (status.mqtt_error != error)
                 write(Level::Warning, "mqtt", "%s", error.c_str());
             status.mqtt_connected = false;
+            status.telemetry_ready = false;
+            status.telemetry_refresh_pending = false;
             status.irrigation_water_subscribed = false;
             status.thermostat_temperature_subscribed = false;
             status.button_catalogue_subscribed = false;
@@ -1003,6 +1031,8 @@ void apply_mqtt(const LinuxConfig& cfg)
         button_mqtt_connection(false);
         StateLock state;
         status.mqtt_connected = false;
+        status.telemetry_ready = false;
+        status.telemetry_refresh_pending = false;
         status.irrigation_water_subscribed = false;
         status.thermostat_temperature_subscribed = false;
         status.button_catalogue_subscribed = false;
@@ -1077,7 +1107,7 @@ void publish_heartbeat()
         StateLock lock;
         current = status;
     }
-    if (client == nullptr || !current.mqtt_connected)
+    if (client == nullptr || !current.telemetry_ready)
         return;
     Json heartbeat(cJSON_CreateObject(), cJSON_Delete);
     if (!heartbeat)
@@ -1132,14 +1162,15 @@ void publish_heartbeat()
  * @pre Only the network manager calls this.
  * @details Ignores continuously changing ages for comparison but retains original sample times
  * and validity. A successful enqueue updates the cache; pressure/allocation failures are retried.
- * Reconnect clears the cache and unchanged topics are refreshed at least every 30 seconds.
+ * Reconnect and on-demand refresh clear the cache. Unchanged topics are refreshed at least every
+ * 30 seconds.
  */
 void publish_controller_status()
 {
     const auto client = mqtt_client.load();
     {
         StateLock lock;
-        if (client == nullptr || !status.mqtt_connected)
+        if (client == nullptr || !status.telemetry_ready)
             return;
     }
     constexpr std::array<ControllerKind, kMqttTelemetryChannelCount> kinds{{
@@ -1447,6 +1478,7 @@ void network_manager(void*)
     int64_t retry_sta_at = 0;
     int64_t heartbeat_at = 0;
     int64_t sockets_at = 0;
+    int64_t telemetry_refresh_at = 0;
     int64_t subscription_at = 0;
     int64_t mqtt_retry_at = 0;
     unsigned subscription_attempts = 0;
@@ -1507,7 +1539,7 @@ void network_manager(void*)
         if (notifications & kMqttOnline) {
             StateLock lock;
             // A connect followed by a disconnect can arrive as one batch of bits.
-            online_event = status.mqtt_connected;
+            online_event = status.mqtt_connected && !status.telemetry_ready;
         }
         if (online_event) {
             mqtt_retry_at = 0;
@@ -1521,6 +1553,17 @@ void network_manager(void*)
             esp_mqtt5_subscribe_property_config_t optional{};
             optional.retain_as_published_flag = true;
             optional.retain_handle = 2;
+            // Put this SUBSCRIBE before our first status on the same connection. Never wait
+            // for its SUBACK: an older broker can reject the optional topic.
+            if (client && esp_mqtt5_client_set_subscribe_property(client, &optional) == ESP_OK)
+                static_cast<void>(
+                    esp_mqtt_client_subscribe_single(client, kHubStatusRequestTopic.data(), 0));
+            {
+                StateLock lock;
+                // Automatic reconnect is disabled and only this task replaces the client.
+                status.telemetry_ready = status.mqtt_connected;
+            }
+            telemetry_refresh_at = esp_timer_get_time() + kTelemetryRequestIntervalUs;
             const esp_mqtt_topic_t sources[] = {{irrigation_water_reply_topic.c_str(), 0},
                                                 {thermostat_temperature_reply_topic.c_str(), 0},
                                                 {button_catalogue_topic.c_str(), 0}};
@@ -1538,13 +1581,13 @@ void network_manager(void*)
                 apply_mqtt(applied.linux);
         }
         if (availability_pending) {
-            bool connected;
+            bool ready;
             {
                 StateLock lock;
-                connected = status.mqtt_connected;
+                ready = status.telemetry_ready;
             }
             const auto client = mqtt_client.load();
-            if (client == nullptr || !connected)
+            if (client == nullptr || !ready)
                 availability_pending = false;
             else if (enqueue_message(client, availability_topic, "online", 1, true))
                 availability_pending = false;
@@ -1604,6 +1647,19 @@ void network_manager(void*)
         }
         if (notifications & kCheckSubnets)
             check_subnets(applied.wifi);
+        now = esp_timer_get_time();
+        bool refresh = false;
+        if (now >= telemetry_refresh_at) {
+            StateLock lock;
+            if (status.telemetry_ready)
+                refresh = std::exchange(status.telemetry_refresh_pending, false);
+        }
+        if (refresh) {
+            telemetry_cache.reset();
+            heartbeat_at = 0;
+            sockets_at = 0;
+            telemetry_refresh_at = now + kTelemetryRequestIntervalUs;
+        }
         if (now >= heartbeat_at) {
             publish_heartbeat();
             heartbeat_at = now + kHeartbeatUs;

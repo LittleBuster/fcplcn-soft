@@ -1,12 +1,12 @@
 /** @file Exercise MQTT5 discovery, retained snapshots and confirmed SET against an isolated broker. */
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
-import mqtt, { type MqttClient } from 'mqtt';
+import mqtt, { type IPublishPacket, type MqttClient } from 'mqtt';
 import { createEngine } from '../src/engine.js';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -28,26 +28,209 @@ async function end(client: MqttClient): Promise<void> {
   await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
 }
 
+async function brokerFixture(t: TestContext) {
+  const executable =
+    ['/opt/homebrew/sbin/mosquitto', '/usr/sbin/mosquitto', '/usr/bin/mosquitto'].find(
+      existsSync,
+    ) || spawnSync('which', ['mosquitto'], { encoding: 'utf8' }).stdout?.trim();
+  if (!executable) {
+    t.skip('Mosquitto is not installed');
+    return;
+  }
+  const port = await vacantPort();
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-hub-mqtt-'));
+  const config = join(directory, 'mosquitto.conf');
+  writeFileSync(config, `listener ${port} 127.0.0.1\nallow_anonymous true\npersistence false\n`);
+  let broker: ChildProcess | undefined;
+  const startBroker = async () => {
+    broker = spawn(executable, ['-c', config], { stdio: 'ignore' });
+    await until(() => broker?.exitCode === null, 1000);
+    await new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + 3000;
+      const attempt = () => {
+        const socket = net.connect(port, '127.0.0.1');
+        socket.once('connect', () => {
+          socket.destroy();
+          resolve();
+        });
+        socket.once('error', () => {
+          socket.destroy();
+          if (Date.now() > deadline) reject(new Error('Mosquitto failed to start'));
+          else setTimeout(attempt, 20);
+        });
+      };
+      attempt();
+    });
+  };
+  const stopBroker = async () => {
+    if (!broker || broker.exitCode !== null) return;
+    const active = broker;
+    const exited = new Promise<void>((resolve) => active.once('exit', () => resolve()));
+    active.kill('SIGTERM');
+    await exited;
+  };
+  t.after(async () => {
+    await stopBroker();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return { url: `mqtt://127.0.0.1:${port}`, startBroker, stopBroker };
+}
+
+function plcTelemetry(deviceId: string) {
+  const heartbeat = (sequence: number) =>
+    JSON.stringify({
+      deviceId,
+      product: 'FCPLCn',
+      schemaVersion: 1,
+      boardId: 'fcplcn-161608-1v0',
+      firmwareVersion: 'integration',
+      bootId: 'boot-integration',
+      sequence,
+      uptimeSec: 100,
+      socketCommandSequence: 3,
+      lightCommandSequence: 0,
+      thermostatCommandSequence: 0,
+      securityCommandSequence: 0,
+    });
+  const status = (actual = false, sequence = 3) =>
+    JSON.stringify({
+      enabled: true,
+      commandSequence: sequence,
+      bootId: 'boot-integration',
+      uptimeMs: 100_000,
+      items: [{ id: 'socket-1', name: 'Тестовая розетка', state: actual, actual, available: true }],
+    });
+  return { heartbeat, status };
+}
+
+test(
+  'an already connected PLC refreshes cached state on hub startup and broker reconnect',
+  { timeout: 15_000 },
+  async (t) => {
+    const fixture = await brokerFixture(t);
+    if (!fixture) return;
+    const { url, startBroker } = fixture;
+    const id = 'fcplcn-refresh-plc';
+    const hubId = 'fcplcn-refresh-hub';
+    const refreshTopic = 'fcplcn/hub/status/request';
+    const socketTopic = `fcplcn/${id}/controllers/sockets`;
+    const commandTopic = `${socketTopic}/set`;
+    const { heartbeat, status } = plcTelemetry(id);
+    const engine = createEngine({
+      product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+      mode: 'mqtt',
+      brokerUrl: url,
+      clientId: hubId,
+      staleAfterMs: 35_000,
+      commandTimeoutMs: 2000,
+      labels: {},
+      onLabelsChanged() {},
+    });
+    let plc: MqttClient | undefined;
+    const refreshes: IPublishPacket[] = [];
+    const commands: IPublishPacket[] = [];
+    const assertRefresh = (refresh: IPublishPacket) => {
+      assert.deepEqual(refresh.payload, Buffer.from('1'));
+      assert.equal(refresh.retain, false);
+      assert.equal(refresh.qos, 0);
+    };
+    const device = () => engine.snapshot().devices.find((entry) => entry.id === id);
+    const socketState = () =>
+      (device()?.controllers.sockets?.data.items as { actual: boolean }[] | undefined)?.[0]?.actual;
+    try {
+      await startBroker();
+      const activePlc = await mqtt.connectAsync(url, {
+        protocolVersion: 5,
+        reconnectPeriod: 0,
+        clientId: id,
+      });
+      plc = activePlc;
+      activePlc.on('message', (topic, _payload, packet) => {
+        if (topic === refreshTopic) refreshes.push(packet);
+        if (topic === commandTopic) commands.push(packet);
+      });
+      await activePlc.subscribeAsync([refreshTopic, commandTopic], { qos: 1, rap: true, nl: true });
+      const publishSnapshot = async (heartbeatSequence: number, socketStatus: string) => {
+        await activePlc.publishAsync(`fcplcn/${id}/system/status`, heartbeat(heartbeatSequence), {
+          qos: 1,
+          retain: true,
+        });
+        await activePlc.publishAsync(`${socketTopic}/status`, socketStatus, {
+          qos: 1,
+          retain: true,
+        });
+      };
+      await publishSnapshot(1, status());
+
+      await engine.start();
+      await until(() => refreshes.length > 0 && Boolean(device()), 3000);
+      assertRefresh(refreshes[0]);
+      assert.equal(
+        device()!.online,
+        false,
+        'Retained heartbeat stays offline until the PLC replies',
+      );
+      await assert.rejects(engine.command(id, 'sockets', 'socket-1', true), /свежих/);
+      assert.equal(commands.length, 0);
+      // The PLC sends no periodic data during this test. Only a refresh request gets a live reply.
+      await publishSnapshot(2, status());
+      await until(() => device()?.controllers.sockets?.fresh === true);
+      assert.equal(socketState(), false);
+      const applied = engine.command(id, 'sockets', 'socket-1', true);
+      await until(() => commands.length > 0);
+      const [packet] = commands;
+      assert.equal(packet.retain, false);
+      assert.equal(packet.qos, 0);
+      const command = JSON.parse(packet.payload.toString()) as { sequence: number; value: boolean };
+      assert.equal(command.sequence, 4);
+      assert.equal(command.value, true);
+      await activePlc.publishAsync(
+        `${socketTopic}/ack`,
+        JSON.stringify({ ...command, ok: true, duplicate: false }),
+      );
+      await activePlc.publishAsync(`${socketTopic}/status`, status(true, command.sequence), {
+        qos: 1,
+        retain: true,
+      });
+      assert.equal((await applied).status, 'applied');
+      await until(() => socketState() === true);
+      assert.equal(refreshes.length, 1, 'One refresh is sent on the first connection');
+
+      // A client ID takeover interrupts only the hub. The PLC and its retained state stay on the broker.
+      const takeover = await mqtt.connectAsync(url, {
+        protocolVersion: 5,
+        reconnectPeriod: 0,
+        clientId: hubId,
+      });
+      try {
+        await until(() => !engine.snapshot().broker.connected);
+      } finally {
+        await end(takeover);
+      }
+      await until(() => refreshes.length === 2);
+      assertRefresh(refreshes[1]);
+      assert.equal(device()?.controllers.sockets?.fresh, false);
+      await publishSnapshot(3, status(true, command.sequence));
+      await until(() => device()?.controllers.sockets?.fresh === true);
+      assert.equal(socketState(), true);
+      assert.equal(refreshes.length, 2, 'One refresh is sent on the replacement connection');
+      assert.equal(commands.length, 1, 'Reconnect does not repeat the socket command');
+    } finally {
+      await engine.stop();
+      if (plc) await end(plc);
+    }
+  },
+);
+
 test(
   'real MQTT5 broker confirms fresh commands and never replays a command after disconnect',
   { timeout: 20_000 },
   async (t) => {
-    const executable =
-      ['/opt/homebrew/sbin/mosquitto', '/usr/sbin/mosquitto', '/usr/bin/mosquitto'].find(
-        existsSync,
-      ) || spawnSync('which', ['mosquitto'], { encoding: 'utf8' }).stdout?.trim();
-    if (!executable) {
-      t.skip('Mosquitto is not installed');
-      return;
-    }
-    const directory = mkdtempSync(join(tmpdir(), 'fcplcn-hub-mqtt-'));
-    const port = await vacantPort();
-    const config = join(directory, 'mosquitto.conf');
-    writeFileSync(config, `listener ${port} 127.0.0.1\nallow_anonymous true\npersistence false\n`);
-    let broker: ChildProcess | undefined;
+    const fixture = await brokerFixture(t);
+    if (!fixture) return;
+    const { url, startBroker, stopBroker } = fixture;
     let plc: MqttClient | undefined;
     let buttonBoard: MqttClient | undefined;
-    const url = `mqtt://127.0.0.1:${port}`;
     const engine = createEngine({
       product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
       mode: 'mqtt',
@@ -58,59 +241,8 @@ test(
       labels: {},
       onLabelsChanged() {},
     });
-    const startBroker = async () => {
-      broker = spawn(executable, ['-c', config], { stdio: 'ignore' });
-      await until(() => broker?.exitCode === null, 1000);
-      await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 3000;
-        const attempt = () => {
-          const socket = net.connect(port, '127.0.0.1');
-          socket.once('connect', () => {
-            socket.destroy();
-            resolve();
-          });
-          socket.once('error', () => {
-            socket.destroy();
-            if (Date.now() > deadline) reject(new Error('Mosquitto failed to start'));
-            else setTimeout(attempt, 20);
-          });
-        };
-        attempt();
-      });
-    };
-    const stopBroker = async () => {
-      if (!broker || broker.exitCode !== null) return;
-      const active = broker;
-      const exited = new Promise<void>((resolve) => active.once('exit', () => resolve()));
-      active.kill('SIGTERM');
-      await exited;
-    };
     const id = 'fcplcn-integration-plc';
-    const heartbeat = (sequence: number) =>
-      JSON.stringify({
-        deviceId: id,
-        product: 'FCPLCn',
-        schemaVersion: 1,
-        boardId: 'fcplcn-161608-1v0',
-        firmwareVersion: 'integration',
-        bootId: 'boot-integration',
-        sequence,
-        uptimeSec: 100,
-        socketCommandSequence: 3,
-        lightCommandSequence: 0,
-        thermostatCommandSequence: 0,
-        securityCommandSequence: 0,
-      });
-    const status = (actual = false, sequence = 3) =>
-      JSON.stringify({
-        enabled: true,
-        commandSequence: sequence,
-        bootId: 'boot-integration',
-        uptimeMs: 100_000,
-        items: [
-          { id: 'socket-1', name: 'Тестовая розетка', state: actual, actual, available: true },
-        ],
-      });
+    const { heartbeat, status } = plcTelemetry(id);
     try {
       await startBroker();
       plc = await mqtt.connectAsync(url, { protocolVersion: 5, reconnectPeriod: 0, clientId: id });
@@ -286,8 +418,6 @@ test(
       await engine.stop();
       if (buttonBoard) await end(buttonBoard);
       if (plc) await end(plc);
-      await stopBroker();
-      rmSync(directory, { recursive: true, force: true });
     }
   },
 );

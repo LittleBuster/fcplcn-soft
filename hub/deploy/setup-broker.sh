@@ -107,6 +107,8 @@ pattern read fcplcn/%u/controllers/buttons/catalogue
 pattern read fcplcn/%u/management/request
 pattern read fcplcn/%u/irrigation-water/reply
 pattern read fcplcn/%u/thermostat-temperature/reply
+# All authenticated PLC accounts may receive the hub's status refresh request.
+pattern read fcplcn/hub/status/request
 
 # The single local hub coordinates all PLCs.
 user $hub_user
@@ -128,6 +130,7 @@ topic write fcplcn/+/controllers/buttons/catalogue
 topic write fcplcn/+/management/request
 topic write fcplcn/+/irrigation-water/reply
 topic write fcplcn/+/thermostat-temperature/reply
+topic write fcplcn/hub/status/request
 EOF
     chmod 640 "$acl_file"
     chown 1883:1883 "$acl_file"

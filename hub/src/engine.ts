@@ -156,11 +156,18 @@ export function createEngine(options: EngineOptions): HubEngine {
           { qos: 0, rap: false, rh: 0 },
           (error, grants) => {
             if (!current() || !active.connected) return;
-            if (error || !grants || grants.some((grant) => grant.qos === 128)) {
+            if (error || !grants?.length || grants.some((grant) => grant.qos > 2)) {
               registry.setConnection(false, `Брокер отклонил подписку ${options.product.name}`);
               return;
             }
             registry.setConnection(true);
+            // PLCs may already be connected. Request fresh telemetry after the broker
+            // confirms that we can receive their replies.
+            active.publish(`${options.product.id}/hub/status/request`, '1', {
+              qos: 0,
+              retain: false,
+              properties: { messageExpiryInterval: 5 },
+            });
           },
         );
         active.subscribe(
