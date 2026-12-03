@@ -5,11 +5,15 @@
  * redact them. Per-controller settings and runtime demands live in their own module.
  */
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
 #include "hardware/board_profile.h"
+
+/// Maximum length of a saved POSIX time zone, excluding its terminator.
+inline constexpr std::size_t kMaxTimezoneBytes = 96;
 
 /** @brief Boot-selected hardware identity; GPIO editing is not a public setting. */
 struct HardwareConfig {

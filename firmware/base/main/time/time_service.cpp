@@ -12,9 +12,9 @@
 #include "hardware/board_profile.h"
 #include "config/config.h"
 #include "time/rtc_clock.h"
+#include "time/process_timezone.h"
 
 #include <atomic>
-#include <cstdlib>
 #include <ctime>
 #include <memory>
 #include <mutex>
@@ -110,8 +110,9 @@ esp_err_t apply_sntp(void* context)
 void apply_timezone(const std::string& timezone)
 {
     std::lock_guard<std::mutex> lock(time_mutex);
-    setenv("TZ", timezone.c_str(), 1);
-    tzset();
+    if (const auto error = fcplcn::time::set_process_timezone(timezone); error != ESP_OK)
+        write(
+            Level::Error, "time", "Не удалось применить часовой пояс: %s", esp_err_to_name(error));
 }
 
 /**

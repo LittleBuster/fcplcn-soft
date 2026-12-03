@@ -20,6 +20,7 @@ constexpr std::size_t kMaxDevices = 16;
 constexpr unsigned kDs18b20SearchLimit = 64;
 constexpr unsigned kIbuttonSearchLimit = 32;
 constexpr std::int64_t kDs18b20ConversionMs = 760;
+constexpr std::int64_t kDeferredReleaseRetryMs = 1000;
 
 /**
  * @brief Timestamp a successful port transaction.
@@ -46,6 +47,7 @@ std::string failure(const char* action, esp_err_t error)
 struct DeferredBus {
     onewire_bus_handle_t handle = nullptr;
     int gpio = -1;
+    std::int64_t retryAfterMs = 0;
 } deferred_bus;
 
 /**
@@ -61,6 +63,8 @@ esp_err_t release_deferred_bus()
     if (error == ESP_OK) {
         sensor_port_release(deferred_bus.gpio);
         deferred_bus = {};
+    } else {
+        deferred_bus.retryAfterMs = now_ms() + kDeferredReleaseRetryMs;
     }
     return error;
 }
@@ -85,7 +89,7 @@ struct Bus {
     ~Bus()
     {
         if (close() != ESP_OK)
-            deferred_bus = {handle, gpio};
+            deferred_bus = {handle, gpio, now_ms() + kDeferredReleaseRetryMs};
     }
 
     /**
@@ -293,6 +297,18 @@ void sensor_port_release(int gpio)
     gpio_set_level(pin, 1);
     gpio_set_direction(pin, GPIO_MODE_INPUT_OUTPUT_OD);
     gpio_set_pull_mode(pin, GPIO_FLOATING);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Retry pending RMT cleanup during idle iterations, at most once per second.
+ * @pre Call only from the acquisition worker when no sensor job ran.
+ * @endcond
+ */
+void sensor_port_retry_deferred_release()
+{
+    if (deferred_bus.handle && now_ms() >= deferred_bus.retryAfterMs)
+        release_deferred_bus();
 }
 
 /**

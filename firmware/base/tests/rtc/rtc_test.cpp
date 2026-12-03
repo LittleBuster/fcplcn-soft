@@ -1,4 +1,6 @@
 #include "time/rtc_clock.h"
+#include "time/process_timezone.h"
+#include "config/model.h"
 #include "hardware/board_profile.h"
 #include "hardware/qmi8658.h"
 #include "hardware/rtc_codec.h"
@@ -12,10 +14,34 @@
 #include <ctime>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+std::recursive_mutex libc_mutex;
+unsigned timezone_reservations = 0;
+bool fail_timezone_reservation = false;
+}  // namespace
+
+void rtc_test_lock_libc()
+{
+    libc_mutex.lock();
+}
+
+void rtc_test_unlock_libc()
+{
+    libc_mutex.unlock();
+}
+
+int rtc_test_setenv(const char* name, const char* value, int overwrite)
+{
+    std::lock_guard lock(libc_mutex);
+    ++timezone_reservations;
+    return fail_timezone_reservation ? -1 : setenv(name, value, overwrite);
+}
 
 namespace {
 int checks = 0;
@@ -435,6 +461,50 @@ void pcf_partial_write()
     check(rtc_configure(pcf, present) == ESP_ERR_NOT_FOUND && !present, "Missing PCF diagnosed");
 }
 
+void process_timezone()
+{
+    using fcplcn::time::set_process_timezone;
+    constexpr auto utc_zone = "UTC0";
+    constexpr auto summer_zone = "CET-1CEST,M3.5.0,M10.5.0/3";
+    const auto summer = static_cast<std::time_t>(utc(2026, 7, 1, 12));
+    const auto winter = static_cast<std::time_t>(utc(2026, 1, 1, 12));
+    std::tm local{};
+
+    check(setenv("TZ", utc_zone, 1) == 0, "test process starts in a known time zone");
+    tzset();
+    fail_timezone_reservation = true;
+    check(set_process_timezone(summer_zone) == ESP_ERR_NO_MEM, "initial reserve can fail safely");
+    check(std::string_view(std::getenv("TZ")) == utc_zone,
+          "failed reserve preserves the time zone");
+    fail_timezone_reservation = false;
+    check(set_process_timezone(summer_zone) == ESP_OK, "retry reserves time-zone storage");
+    const auto* const storage = std::getenv("TZ");
+    check(timezone_reservations == 2, "one failed and one successful reservation");
+
+    for (unsigned i = 0; i < 1000; ++i) {
+        check(set_process_timezone(utc_zone) == ESP_OK && std::getenv("TZ") == storage,
+              "switch to shorter time zone reuses storage");
+        check(localtime_r(&summer, &local) && local.tm_hour == 12 && local.tm_isdst == 0,
+              "UTC time is applied");
+        check(set_process_timezone(summer_zone) == ESP_OK && std::getenv("TZ") == storage,
+              "switch to longer time zone reuses storage");
+        check(localtime_r(&summer, &local) && local.tm_hour == 14 && local.tm_isdst == 1,
+              "summer time is applied");
+        check(localtime_r(&winter, &local) && local.tm_hour == 13 && local.tm_isdst == 0,
+              "winter time is applied");
+    }
+
+    const std::string max_zone(kMaxTimezoneBytes, 'X');
+    check(set_process_timezone(max_zone) == ESP_OK && std::getenv("TZ") == storage,
+          "the full saved field fits the reserved storage");
+    check(set_process_timezone(max_zone + "X") == ESP_ERR_INVALID_ARG,
+          "input beyond the saved field limit is rejected");
+    check(set_process_timezone(std::string_view("UTC0\0UTC1", 9)) == ESP_ERR_INVALID_ARG,
+          "embedded terminator is rejected");
+    check(std::string_view(std::getenv("TZ")) == max_zone, "rejected update preserves storage");
+    check(timezone_reservations == 2, "all changes after initialization avoid setenv");
+}
+
 void qmi()
 {
     constexpr BoardImu imu{"board-i2c", 0x6b};
@@ -495,6 +565,8 @@ int main(int argc, char** argv)
             pcf_partial_write();
         else if (name == "qmi")
             qmi();
+        else if (name == "process_timezone")
+            process_timezone();
         else
             throw std::runtime_error("unknown test case");
         std::cout << "PASS RTC " << name << " (" << checks << " checks)\n";

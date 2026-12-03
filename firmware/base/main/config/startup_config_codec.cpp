@@ -288,12 +288,18 @@ bool scope_hardware(cJSON* config, const SettingsSnapshot& base)
     if (!hardware || !cJSON_AddStringToObject(hardware, "boardId", board.id))
         return false;
     Json active(cJSON_DetachItemFromObjectCaseSensitive(config, "display"), cJSON_Delete);
-    std::string error;
-    Json fallback(config_backup_json(base.sections[kConfig], error), cJSON_Delete);
-    const auto* fallback_displays = field(fallback.get(), "display");
-    Json displays(fallback_displays ? cJSON_Duplicate(fallback_displays, true)
-                                    : cJSON_CreateObject(),
-                  cJSON_Delete);
+    Json displays(nullptr, cJSON_Delete);
+    const auto& fallback_record = base.sections[kConfig];
+    if (!fallback_record.empty()) {
+        std::string error;
+        const Json fallback(config_backup_json(fallback_record, error), cJSON_Delete);
+        // A failed conversion of a present record must not clear other profiles' assignments.
+        if (!fallback)
+            return false;
+        displays.reset(cJSON_DetachItemFromObjectCaseSensitive(fallback.get(), "display"));
+    }
+    if (!displays)
+        displays.reset(cJSON_CreateObject());
     if (!displays)
         return false;
     cJSON_DeleteItemFromObjectCaseSensitive(displays.get(), board.id);

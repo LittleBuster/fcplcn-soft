@@ -758,6 +758,33 @@ void onewire_release_retry()
     CHECK(sensor_port_read_dht22(pin).sampledAtMs >= 0 && dhtReads == 1);
 }
 
+void onewire_idle_release_retry()
+{
+    init();
+    wire[39] = {{rom(1), 23.5}};
+    configure();
+    releaseFailures = 3;
+    CHECK(meteo_sensors_test_step());
+    CHECK(activeBuses == 1 && releaseFailures == 1);
+    meteo_sensors_configure(true, {});
+
+    // The failed close holds the RMT channels while an idle retry waits its turn.
+    for (unsigned tick = 0; tick < 20; ++tick) {
+        CHECK(!meteo_sensors_test_step());
+        CHECK(activeBuses == 1 && releaseFailures == 1);
+        clockMs += 50;
+    }
+    CHECK(!meteo_sensors_test_step());
+    CHECK(activeBuses == 1 && releaseFailures == 0);
+    CHECK(!meteo_sensors_test_step() && activeBuses == 1);
+    clockMs += 1000;
+    CHECK(!meteo_sensors_test_step() && activeBuses == 0);
+
+    configure();
+    step();
+    CHECK(meteo_sensors_read("sens-0/1").available);
+}
+
 int main(int argc, char** argv)
 {
     try {
@@ -770,6 +797,7 @@ int main(int argc, char** argv)
             {"read_faults", read_faults},
             {"conversion_timeout", conversion_timeout},
             {"onewire_release_retry", onewire_release_retry},
+            {"onewire_idle_release_retry", onewire_idle_release_retry},
             {"stale", stale},
             {"reconfigure", reconfigure},
             {"parasite", parasite},

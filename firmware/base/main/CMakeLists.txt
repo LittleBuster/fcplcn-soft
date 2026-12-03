@@ -21,6 +21,7 @@ idf_component_register(
         "sensors/ibutton.cpp"
         "sensors/sensor_worker.cpp"
         "time/rtc_clock.cpp"
+        "time/process_timezone.cpp"
         "time/time_service.cpp"
         "system/system_metrics.cpp"
         "system/plc_logger.cpp"

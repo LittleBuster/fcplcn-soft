@@ -11,6 +11,7 @@ add_library(fcplcn_rtc_cjson STATIC "${FCPLCN_CJSON_DIR}/cJSON.c")
 target_include_directories(fcplcn_rtc_cjson PUBLIC "${FCPLCN_CJSON_DIR}")
 add_executable(fcplcn_rtc_tests
     rtc_test.cpp stubs/platform.cpp
+    "${FCPLCN_BASE_DIR}/main/time/process_timezone.cpp"
     "${FCPLCN_BASE_DIR}/main/time/rtc_clock.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/rtc_codec.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/rtc_driver.cpp"
@@ -31,7 +32,7 @@ if(FCPLCN_RTC_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_link_options(fcplcn_rtc_tests PRIVATE -fsanitize=address,undefined)
 endif()
 enable_testing()
-foreach(case codec boot_osf read_faults write_confirm write_faults concurrent pcf_calendar pcf_partial_write qmi)
+foreach(case codec boot_osf read_faults write_confirm write_faults concurrent pcf_calendar pcf_partial_write qmi process_timezone)
     add_test(NAME "fcplcn_rtc_${case}" COMMAND fcplcn_rtc_tests "${case}")
     set_tests_properties("fcplcn_rtc_${case}" PROPERTIES TIMEOUT 30)
 endforeach()

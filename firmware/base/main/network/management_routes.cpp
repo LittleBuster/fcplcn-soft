@@ -566,7 +566,7 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
         std::string timezone;
         if (!cJSON_IsNumber(unixTime) || !std::isfinite(unixTime->valuedouble)
             || unixTime->valuedouble < 1704067200 || unixTime->valuedouble > 4102444799.0
-            || !string_field(body, "timezone", timezone, 96, true))
+            || !string_field(body, "timezone", timezone, kMaxTimezoneBytes, true))
             return failure(400, "Время должно быть в диапазоне 2024–2099");
         const auto expected_timezone = cJSON_HasObjectItem(body, "timezone")
                                            ? std::optional<std::string_view>(timezone)

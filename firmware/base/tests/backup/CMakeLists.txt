@@ -34,7 +34,8 @@ if(FCPLCN_TEST_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 enable_testing()
 add_test(NAME fcplcn_startup_codec COMMAND fcplcn_backup_tests startup_codec)
-set_tests_properties(fcplcn_startup_codec PROPERTIES TIMEOUT 20)
+add_test(NAME fcplcn_startup_display_fallback COMMAND fcplcn_backup_tests startup_display_fallback)
+set_tests_properties(fcplcn_startup_codec fcplcn_startup_display_fallback PROPERTIES TIMEOUT 20)
 add_test(NAME fcplcn_backup_standalone_buttons_clone
     COMMAND fcplcn_backup_tests standalone_buttons_clone)
 add_test(NAME fcplcn_backup_modbus_control_clone

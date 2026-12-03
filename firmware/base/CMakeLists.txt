@@ -25,6 +25,7 @@ list(APPEND EXTRA_COMPONENT_DIRS
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(${FCPLCN_PRODUCT_NAME})
 include(cmake/onewire-rmt.cmake)
+include(cmake/sdmmc-controller.cmake)
 if((FCPLCN_BOARD_PROFILE_MODE STREQUAL "setup" OR FCPLCN_BOOT_BOARD_ID STREQUAL "waveshare-lcd-4")
    AND NOT CONFIG_LCD_RGB_RESTART_IN_VSYNC)
     message(FATAL_ERROR "WAVESHARE-LCD-4 requires CONFIG_LCD_RGB_RESTART_IN_VSYNC=y in ${SDKCONFIG}")

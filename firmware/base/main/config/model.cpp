@@ -210,7 +210,7 @@ bool validate_config(const DeviceConfig& c, std::string& error)
         return fail("Порт MQTT должен быть от 1 до 65535");
     if (!text_field(c.linux.username, 128) || !text_field(c.linux.password, 128))
         return fail("Параметры авторизации MQTT слишком длинные или содержат управляющие символы");
-    if (c.time.timezone.empty() || !text_field(c.time.timezone, 96))
+    if (c.time.timezone.empty() || !text_field(c.time.timezone, kMaxTimezoneBytes))
         return fail("Укажите часовой пояс POSIX");
     if (!hostname(c.time.ntpServer, !c.time.ntpEnabled))
         return fail("Укажите корректный адрес NTP-сервера");

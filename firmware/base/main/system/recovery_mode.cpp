@@ -596,12 +596,39 @@ esp_err_t setup_asset(httpd_req_t* request)
     return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Asset not found");
 }
 
+struct ServiceAp {
+    esp_netif_t* netif = nullptr;
+    bool ownsEventLoop = false;
+    bool wifiInitialized = false;
+};
+
+/**
+ * @brief Release the resources acquired by a failed service startup.
+ * @param[in] ap Ownership captured during AP initialization.
+ */
+void stop_ap(const ServiceAp& ap)
+{
+    if (ap.wifiInitialized) {
+        esp_wifi_stop();
+        const auto error = esp_wifi_deinit();
+        if (error != ESP_OK && error != ESP_ERR_WIFI_NOT_INIT) {
+            ESP_LOGE(kTag, "Service Wi-Fi cleanup failed: %s", esp_err_to_name(error));
+            return;
+        }
+    }
+    if (ap.netif != nullptr)
+        esp_netif_destroy_default_wifi(ap.netif);
+    if (ap.ownsEventLoop)
+        esp_event_loop_delete_default();
+}
+
 /**
  * @brief Start a RAM-only AP that does not read saved Wi-Fi credentials.
  * @param[in] role Static SSID segment identifying the running service.
+ * @param[out] ap Ownership acquired so far, including after a partial failure.
  * @return ESP_OK or the first network/WiFi initialization error.
  */
-esp_err_t start_ap(const char* role)
+esp_err_t start_ap(const char* role, ServiceAp& ap)
 {
     auto result = esp_netif_init();
     if (result != ESP_OK && result != ESP_ERR_INVALID_STATE)
@@ -609,22 +636,25 @@ esp_err_t start_ap(const char* role)
     result = esp_event_loop_create_default();
     if (result != ESP_OK && result != ESP_ERR_INVALID_STATE)
         return result;
+    ap.ownsEventLoop = result == ESP_OK;
+
     esp_netif_config_t netif_config = ESP_NETIF_DEFAULT_WIFI_AP();
-    auto* netif = esp_netif_new(&netif_config);
-    if (netif == nullptr)
+    ap.netif = esp_netif_new(&netif_config);
+    if (ap.netif == nullptr)
         return ESP_ERR_NO_MEM;
-    result = esp_netif_attach_wifi_ap(netif);
+    result = esp_netif_attach_wifi_ap(ap.netif);
     if (result == ESP_OK)
         result = esp_wifi_set_default_wifi_ap_handlers();
-    if (result != ESP_OK) {
-        esp_netif_destroy_default_wifi(netif);
+    if (result != ESP_OK)
         return result;
-    }
+
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     init.nvs_enable = 0;
     result = esp_wifi_init(&init);
     if (result != ESP_OK)
         return result;
+    ap.wifiInitialized = true;
+
     result = esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (result != ESP_OK)
         return result;
@@ -708,10 +738,12 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
     failed_error = error;
     runtime_supervisor_record_error(stage, error);
     ESP_LOGE(kTag, "%s failed: %s; entering read-only recovery", stage, esp_err_to_name(error));
-    const auto network = start_ap("Recovery");
-    if (network != ESP_OK)
+    ServiceAp ap;
+    const auto network = start_ap("Recovery", ap);
+    if (network != ESP_OK) {
         runtime_supervisor_record_error("recovery_ap", network);
-    else {
+        stop_ap(ap);
+    } else {
         generate_token(reboot_token);
         const std::array<httpd_uri_t, 3> routes{{
             {.uri = "/", .method = HTTP_GET, .handler = index, .user_ctx = nullptr},
@@ -719,8 +751,10 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
             {.uri = "/api/v1/reboot", .method = HTTP_POST, .handler = reboot, .user_ctx = nullptr},
         }};
         const auto http = start_server(routes);
-        if (http != ESP_OK)
+        if (http != ESP_OK) {
             runtime_supervisor_record_error("recovery_http", http);
+            stop_ap(ap);
+        }
     }
     while (true)
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -735,10 +769,12 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
  */
 [[noreturn]] void board_setup_run()
 {
-    const auto network = start_ap("Setup");
-    if (network != ESP_OK)
+    ServiceAp ap;
+    const auto network = start_ap("Setup", ap);
+    if (network != ESP_OK) {
         ESP_LOGE(kTag, "Setup AP failed: %s", esp_err_to_name(network));
-    else {
+        stop_ap(ap);
+    } else {
         generate_token(login_token);
         const std::array<httpd_uri_t, 6> routes{{
             {.uri = "/", .method = HTTP_GET, .handler = setup_index, .user_ctx = nullptr},
@@ -749,8 +785,10 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
             {.uri = "/boards/*", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
         }};
         const auto http = start_server(routes, true);
-        if (http != ESP_OK)
+        if (http != ESP_OK) {
             ESP_LOGE(kTag, "Setup HTTP failed: %s", esp_err_to_name(http));
+            stop_ap(ap);
+        }
     }
     while (true)
         vTaskDelay(pdMS_TO_TICKS(1000));

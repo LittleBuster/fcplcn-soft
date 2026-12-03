@@ -281,7 +281,7 @@ bool patch_config(const cJSON* json, DeviceConfig& c, ConfigInput input, std::st
             || !string(linux, "password", c.linux.password, 128, error)))
         return false;
     if (time != nullptr
-        && (!string(time, "timezone", c.time.timezone, 96, error)
+        && (!string(time, "timezone", c.time.timezone, kMaxTimezoneBytes, error)
             || !boolean(time, "ntpEnabled", c.time.ntpEnabled, error)
             || !string(time, "ntpServer", c.time.ntpServer, 253, error)))
         return false;

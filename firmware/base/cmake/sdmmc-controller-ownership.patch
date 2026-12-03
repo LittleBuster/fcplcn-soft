@@ -1,0 +1,175 @@
+--- a/sd_host_sdmmc.c
++++ b/sd_host_sdmmc.c
+@@ -45,6 +45,7 @@
+ //Controller Allocation
+ static esp_err_t sd_host_claim_controller(sd_host_sdmmc_ctlr_t *controller);
+ static esp_err_t sd_host_declaim_controller(sd_host_sdmmc_ctlr_t *controller);
++static void sd_host_free_controller_resources(sd_host_sdmmc_ctlr_t *controller);
+ //ISR Handler
+ static void sd_host_isr(void *arg);
+ //HW Commands
+@@ -74,22 +75,16 @@
+ esp_err_t sd_host_create_sdmmc_controller(const sd_host_sdmmc_cfg_t *config, sd_host_ctlr_handle_t *ret_handle)
+ {
+     esp_err_t ret = ESP_FAIL;
++    bool clock_enabled = false;
+     ESP_RETURN_ON_FALSE(config && ret_handle, ESP_ERR_INVALID_ARG, TAG, "invalid argument: null pointer");
+
+     sd_host_sdmmc_ctlr_t *ctlr = heap_caps_calloc(1, sizeof(sd_host_sdmmc_ctlr_t), SD_HOST_SDMMC_MEM_ALLOC_CAPS);
+     ESP_RETURN_ON_FALSE(ctlr, ESP_ERR_NO_MEM, TAG, "no mem for sd host controller context");
+-
+-    ret = sd_host_claim_controller(ctlr);
+-    if (ret != ESP_OK) {
+-        //claim fail, clean and return directly
+-        free(ctlr);
+-        ESP_RETURN_ON_ERROR(ret, TAG, "no available sd host controller");
+-    }
+
+     ctlr->dma_desc_num = config->dma_desc_num ? config->dma_desc_num : SD_HOST_SDMMC_DMA_DESC_CNT;
+     ctlr->dma_desc = heap_caps_calloc(1, sizeof(sdmmc_desc_t) * ctlr->dma_desc_num, SD_HOST_SDMMC_DMA_ALLOC_CAPS);
+     ESP_LOGD(TAG, "ctlr->dma_desc addr: %p", ctlr->dma_desc);
+-    ESP_RETURN_ON_FALSE(ctlr->dma_desc, ESP_ERR_NO_MEM, TAG, "no mem for dma descriptors");
++    ESP_GOTO_ON_FALSE(ctlr->dma_desc, ESP_ERR_NO_MEM, err, TAG, "no mem for dma descriptors");
+
+     ctlr->io_intr_sem = xSemaphoreCreateBinaryWithCaps(SD_HOST_SDMMC_MEM_ALLOC_CAPS);
+     ESP_GOTO_ON_FALSE(ctlr->io_intr_sem, ESP_ERR_NO_MEM, err, TAG, "no mem for io interrupt semaphore");
+@@ -98,31 +93,25 @@
+     ESP_GOTO_ON_FALSE(ctlr->mutex, ESP_ERR_NO_MEM, err, TAG, "no mem for mutex");
+
+     ctlr->event_queue = xQueueCreateWithCaps(config->event_queue_items ? config->event_queue_items : 4, sizeof(sd_host_sdmmc_event_t), SD_HOST_SDMMC_MEM_ALLOC_CAPS);
+-    ESP_GOTO_ON_FALSE(ctlr->event_queue, ESP_ERR_NO_MEM, err, TAG, "no mem for mutex");
+-
+-    //use `ETS_SDIO_HOST_INTR_SOURCE` for now, replace with `sdmmc_periph.c` then. IDF-12585
+-    ESP_GOTO_ON_ERROR(esp_intr_alloc(ETS_SDIO_HOST_INTR_SOURCE, 0, &sd_host_isr, ctlr, &ctlr->intr_handle), err, TAG, "failed to install interrupt service");
++    ESP_GOTO_ON_FALSE(ctlr->event_queue, ESP_ERR_NO_MEM, err, TAG, "no mem for event queue");
+
+ #if CONFIG_PM_ENABLE
+     ESP_GOTO_ON_ERROR(esp_pm_lock_create(ESP_PM_APB_FREQ_MAX, 0, "sdmmc", &ctlr->pm_lock), err, TAG, "failed to create pm lock");
+ #endif //CONFIG_PM_ENABLE
+
++    ESP_GOTO_ON_ERROR(sd_host_claim_controller(ctlr), err, TAG, "no available sd host controller");
+     sdmmc_hal_init(&ctlr->hal);
+     PERIPH_RCC_ATOMIC() {
+         sdmmc_ll_pad_set_pin_dedicated_ctrl(ctlr->hal.dev, true);
+     }
+-    ESP_GOTO_ON_ERROR(esp_clk_tree_enable_src(SDMMC_CLK_SRC_DEFAULT, true), err, TAG, "failed to acquire clk");
++    ESP_GOTO_ON_ERROR(esp_clk_tree_enable_src(SDMMC_CLK_SRC_DEFAULT, true), err_hal, TAG, "failed to acquire clk");
++    clock_enabled = true;
+     uint32_t src_freq_hz = 0;
+-    esp_clk_tree_src_get_freq_hz(SDMMC_CLK_SRC_DEFAULT, ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED, &src_freq_hz);
++    ESP_GOTO_ON_ERROR(esp_clk_tree_src_get_freq_hz(SDMMC_CLK_SRC_DEFAULT, ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED, &src_freq_hz),
++                      err_hal, TAG, "failed to read the clock frequency");
+     ESP_EARLY_LOGI(TAG, "src_freq_hz: %d", src_freq_hz);
+     sd_host_set_clk_div(ctlr, SDMMC_CLK_SRC_DEFAULT, SDMMC_LL_DEFAULT_DIV);
+-
+-    // Reset
+-    esp_err_t err = sd_host_reset(ctlr);
+-    if (err != ESP_OK) {
+-        ESP_LOGE(TAG, "%s: sd_host_reset returned 0x%x", __func__, err);
+-        return err;
+-    }
++    ESP_GOTO_ON_ERROR(sd_host_reset(ctlr), err_hal, TAG, "failed to reset the controller");
+
+     ESP_LOGD(TAG, "peripheral version %"PRIx32", hardware config %08"PRIx32, sdmmc_ll_get_version_id(ctlr->hal.dev), sdmmc_ll_get_hw_config_info(ctlr->hal.dev));
+
+@@ -132,14 +121,22 @@
+     sdmmc_ll_init_dma(ctlr->hal.dev);
+
+     ctlr->spinlock = (portMUX_TYPE)portMUX_INITIALIZER_UNLOCKED;
++    // Register the ISR only after the hardware and all callback resources are ready.
++    ESP_GOTO_ON_ERROR(esp_intr_alloc(ETS_SDIO_HOST_INTR_SOURCE, 0, &sd_host_isr, ctlr, &ctlr->intr_handle),
++                      err_hal, TAG, "failed to install interrupt service");
+     ctlr->drv.del_ctlr = sd_host_del_sdmmc_controller;
+     *ret_handle = &ctlr->drv;
+
+     return ESP_OK;
+
++err_hal:
++    sdmmc_hal_deinit(&ctlr->hal);
++    if (clock_enabled) {
++        esp_clk_tree_enable_src(SDMMC_CLK_SRC_DEFAULT, false);
++    }
++    sd_host_declaim_controller(ctlr);
+ err:
+-    sd_host_del_sdmmc_controller(&ctlr->drv);
+-
++    sd_host_free_controller_resources(ctlr);
+     return ret;
+ }
+
+@@ -415,36 +412,12 @@
+     }
+
+     ESP_GOTO_ON_FALSE(ctlr_ctx->registered_slot_nums == 0, ESP_ERR_INVALID_STATE, err, TAG, "host controller with slot registered");
+-    ESP_GOTO_ON_ERROR(sd_host_declaim_controller(ctlr_ctx), err, TAG, "controller isn't in use");
+     ESP_GOTO_ON_ERROR(esp_intr_free(ctlr_ctx->intr_handle), err, TAG, "failed to delete interrupt service");
+
+     sdmmc_hal_deinit(&ctlr_ctx->hal);
+-
+-    if (ctlr_ctx->event_queue) {
+-        vQueueDeleteWithCaps(ctlr_ctx->event_queue);
+-    }
+-    if (ctlr_ctx->io_intr_sem) {
+-        vSemaphoreDeleteWithCaps(ctlr_ctx->io_intr_sem);
+-    }
+-#if CONFIG_PM_ENABLE
+-    if (ctlr_ctx->pm_lock) {
+-        esp_pm_lock_delete(ctlr_ctx->pm_lock);
+-    }
+-#endif
+-
+-#if SDMMC_LL_MPLL_SUPPORTED
+-    esp_clk_tree_enable_src(SOC_MOD_CLK_MPLL, false);
+-#endif
+-
+-    if (ctlr_ctx->mutex) {
+-        vSemaphoreDeleteWithCaps(ctlr_ctx->mutex);
+-    }
+-
+-    free(ctlr_ctx->dma_desc);
+-    ctlr_ctx->dma_desc = NULL;
+-    free(ctlr_ctx);
+-    ctlr_ctx = NULL;
+-
++    esp_clk_tree_enable_src(SDMMC_CLK_SRC_DEFAULT, false);
++    sd_host_declaim_controller(ctlr_ctx);
++    sd_host_free_controller_resources(ctlr_ctx);
+     return ESP_OK;
+
+ err:
+@@ -452,6 +425,26 @@
+         xSemaphoreGive(ctlr_ctx->mutex);
+     }
+     return ret;
++}
++
++static void sd_host_free_controller_resources(sd_host_sdmmc_ctlr_t *ctlr)
++{
++#if CONFIG_PM_ENABLE
++    if (ctlr->pm_lock) {
++        esp_pm_lock_delete(ctlr->pm_lock);
++    }
++#endif
++    if (ctlr->event_queue) {
++        vQueueDeleteWithCaps(ctlr->event_queue);
++    }
++    if (ctlr->mutex) {
++        vSemaphoreDeleteWithCaps(ctlr->mutex);
++    }
++    if (ctlr->io_intr_sem) {
++        vSemaphoreDeleteWithCaps(ctlr->io_intr_sem);
++    }
++    free(ctlr->dma_desc);
++    free(ctlr);
+ }
+
+ static esp_err_t sd_host_slot_sdmmc_io_int_enable(sd_host_slot_handle_t slot)
+@@ -1063,7 +1056,7 @@
+  */
+ static void sd_host_set_clk_div(sd_host_sdmmc_ctlr_t *ctlr, soc_periph_sdmmc_clk_src_t src, int div)
+ {
+-    ESP_ERROR_CHECK(esp_clk_tree_enable_src((soc_module_clk_t)src, true));
++    // ESP32-S3 uses the controller's already-acquired default source at every speed.
+     PERIPH_RCC_ATOMIC() {
+         sdmmc_ll_set_clock_div(ctlr->hal.dev, div);
+         sdmmc_ll_select_clk_source(ctlr->hal.dev, src);

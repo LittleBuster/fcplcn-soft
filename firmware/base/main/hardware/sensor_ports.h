@@ -46,6 +46,9 @@ struct IbuttonObservation {
  */
 void sensor_port_release(int gpio);
 
+/** @brief Retry pending bus cleanup on the acquisition worker when no sensor job ran. */
+void sensor_port_retry_deferred_release();
+
 /**
  * @brief Acquire and validate one DHT22/AM2301 sample.
  * @param gpio Exclusively owned sensor GPIO.

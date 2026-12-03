@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hardware/sensor_ports.h"
 #include "platform/runtime_supervisor.h"
 #include "sensors/ibutton.h"
 #include "sensors/meteo_sensors.h"
@@ -47,12 +48,15 @@ void wait_for_conversion(std::int64_t delayMs)
 }
 
 /**
- * @brief Give due iButton work priority before taking the next Meteo job.
- * @return True if at least one job was executed.
+ * @brief Give due iButton work priority over Meteo, and retry bus cleanup when idle.
+ * @return True if a sensor job was executed.
  */
 bool sensor_step()
 {
-    return ibutton_worker_step() || meteo_worker_step(wait_for_conversion);
+    if (ibutton_worker_step() || meteo_worker_step(wait_for_conversion))
+        return true;
+    sensor_port_retry_deferred_release();
+    return false;
 }
 
 /**

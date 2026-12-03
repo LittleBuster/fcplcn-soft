@@ -19,7 +19,7 @@ public:
     EthernetW5500& operator=(const EthernetW5500&) = delete;
 
     esp_err_t initialize(const BoardW5500& board);
-    void discard();
+    esp_err_t discard();
     esp_eth_handle_t handle() const;
     const std::array<std::uint8_t, ETH_ADDR_LEN>& mac_address() const;
 
@@ -27,6 +27,8 @@ private:
     esp_eth_handle_t driver_ = nullptr;
     esp_eth_mac_t* mac_ = nullptr;
     esp_eth_phy_t* phy_ = nullptr;
+    int interrupt_gpio_ = -1;
     bool spi_ready_ = false;
+    bool ready_ = false;
     std::array<std::uint8_t, ETH_ADDR_LEN> mac_address_{};
 };

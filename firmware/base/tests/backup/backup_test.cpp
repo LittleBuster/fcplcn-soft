@@ -762,6 +762,65 @@ struct AllocationInjection {
     }
 };
 
+void startup_display_fallback()
+{
+    constexpr auto config_index = static_cast<std::size_t>(SettingsSection::Config);
+    boot(true);
+    configure(R"({"display":{"waveshare-lcd-4":{"roomSensorId":"room","floorSensorId":"floor"}}})");
+    auto fallback = snapshot();
+    configure(R"({"device":{"name":"Card PLC"}})");
+    const auto card = snapshot();
+    std::string file;
+    REQUIRE(startup_config_encode(card, file) == ESP_OK);
+    REQUIRE(!field(field(parse(file).get(), "config"), "display"));
+
+    SettingsSnapshot loaded;
+    std::size_t count = 0;
+    {
+        AllocationInjection inject(0);
+        REQUIRE(startup_config_decode(file, fallback, loaded) == ESP_OK);
+        count = allocation_count;
+    }
+    REQUIRE(loaded.generation == card.generation && loaded.sections == card.sections);
+    REQUIRE(count > 0);
+    bool found_no_mem = false;
+    for (std::size_t fail = 1; fail <= count; ++fail) {
+        loaded = fallback;
+        esp_err_t result;
+        {
+            AllocationInjection inject(fail);
+            result = startup_config_decode(file, fallback, loaded);
+        }
+        found_no_mem |= result == ESP_ERR_NO_MEM;
+        const auto& expected = result == ESP_OK ? card : fallback;
+        REQUIRE(loaded.generation == expected.generation && loaded.sections == expected.sections);
+    }
+    REQUIRE(found_no_mem);
+
+    // Older Flash records used an unscoped Waveshare display field.
+    auto& fallback_config = fallback.sections[config_index];
+    auto legacy = parse(std::string(fallback_config.begin(), fallback_config.end()));
+    auto* legacy_display = cJSON_DetachItemFromObjectCaseSensitive(
+        mutable_field(legacy.get(), "display"), kWaveshareLcd4BoardProfileId);
+    REQUIRE(legacy_display);
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(legacy.get(), "display", legacy_display));
+    const auto legacy_text = print(legacy.get());
+    fallback_config.assign(legacy_text.begin(), legacy_text.end());
+    REQUIRE(startup_config_decode(file, fallback, loaded) == ESP_OK);
+    REQUIRE(loaded.generation == card.generation && loaded.sections == card.sections);
+
+    // An older record without a display section is equivalent to an absent Flash record.
+    cJSON_DeleteItemFromObjectCaseSensitive(legacy.get(), "display");
+    const auto no_display_text = print(legacy.get());
+    fallback_config.assign(no_display_text.begin(), no_display_text.end());
+    REQUIRE(startup_config_decode(file, fallback, loaded) == ESP_OK);
+    REQUIRE(loaded.sections[config_index] != card.sections[config_index]);
+    const auto no_display = loaded;
+    fallback_config.clear();
+    REQUIRE(startup_config_decode(file, fallback, loaded) == ESP_OK);
+    REQUIRE(loaded.generation == no_display.generation && loaded.sections == no_display.sections);
+}
+
 void allocation_failure()
 {
     source();
@@ -3320,6 +3379,7 @@ int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {
         {"startup_codec", startup_codec},
+        {"startup_display_fallback", startup_display_fallback},
         {"startup_storage_policy", startup_storage_policy},
         {"startup_account_authority", startup_account_authority},
         {"startup_legacy_card_account", startup_legacy_card_account},

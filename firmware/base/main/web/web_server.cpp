@@ -52,7 +52,7 @@ constexpr std::size_t kMaxBody = 8192;
 // Serial settings can carry a full list of Meteo sensors and their export channels.
 constexpr std::size_t kMaxMeteoBody = 12 * 1024;
 constexpr std::int64_t kBodyReceiveBudgetUs = 10'000'000;
-httpd_handle_t server = nullptr;
+std::atomic<bool> server_ready{false};
 std::atomic<bool> reboot_pending{false};
 TaskHandle_t restart_task = nullptr;
 
@@ -887,7 +887,10 @@ esp_err_t set_config_storage(httpd_req_t* req)
  */
 esp_err_t status(httpd_req_t* req)
 {
-    runtime_task_observe(RuntimeTask::Http);
+    // The supervisor samples process-lifetime tasks. The server may still be
+    // stopped if a later URI fails to register during startup.
+    if (server_ready.load(std::memory_order_acquire))
+        runtime_task_observe(RuntimeTask::Http);
     if (!require(req))
         return ESP_OK;
     return send_json(req, device_status_snapshot_json());
@@ -946,7 +949,7 @@ esp_err_t set_time(httpd_req_t* req)
         || unix_time->valuedouble < 1704067200 || unix_time->valuedouble > 4102444799.0)
         return error(req, "400 Bad Request", "Время должно быть в диапазоне 2024–2099");
     std::string timezone;
-    if (!get_string(body.get(), "timezone", timezone, 96, true))
+    if (!get_string(body.get(), "timezone", timezone, kMaxTimezoneBytes, true))
         return error(req, "400 Bad Request", "Некорректный часовой пояс");
     const auto expected_timezone = cJSON_HasObjectItem(body.get(), "timezone")
                                        ? std::optional<std::string_view>(timezone)
@@ -1255,6 +1258,7 @@ esp_err_t web_server_start()
     config.stack_size = 12288;
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 5;
+    httpd_handle_t server = nullptr;
     esp_err_t result = httpd_start(&server, &config);
     if (result != ESP_OK)
         return result;
@@ -1267,10 +1271,10 @@ esp_err_t web_server_start()
         result = httpd_register_uri_handler(server, &uri);
         if (result != ESP_OK) {
             httpd_stop(server);
-            server = nullptr;
             return result;
         }
     }
+    server_ready.store(true, std::memory_order_release);
     write(Level::Info, "web", "Локальный веб-интерфейс запущен на порту 80");
     return ESP_OK;
 }
