@@ -30,6 +30,12 @@ int offset_seconds = 0;
 int ignored_reg = -1;
 int tasks = 0;
 
+bool device_on_bus(std::string_view bus, std::uint8_t address)
+{
+    return (bus == "io-expanders" && address == 0x68)
+           || (bus == "board-i2c" && (address == 0x51 || address == 0x6b));
+}
+
 struct Transaction {
     Transaction()
     {
@@ -203,8 +209,7 @@ esp_err_t hardware_i2c_read(std::string_view bus,
 {
     Transaction transaction;
     std::lock_guard<std::mutex> lock(model_mutex);
-    if (bus != "io-expanders" || address != 0x68 || bytes == nullptr || length == 0
-        || length > 256U - reg)
+    if (!device_on_bus(bus, address) || bytes == nullptr || length == 0 || length > 256U - reg)
         return ESP_ERR_INVALID_ARG;
     events.push_back({false, reg, {}, std::this_thread::get_id()});
     if (!device_present)
@@ -212,7 +217,7 @@ esp_err_t hardware_i2c_read(std::string_view bus,
     if (fail_transaction(false, reg))
         return ESP_ERR_TIMEOUT;
     std::copy_n(registers.begin() + reg, length, bytes);
-    if (reg == 0 && length == 7 && calendar_written) {
+    if (address == 0x68 && reg == 0 && length == 7 && calendar_written) {
         if (corrupt_readback)
             bytes[0] = 0x6a;
         else if (offset_seconds != 0) {
@@ -236,8 +241,7 @@ esp_err_t hardware_i2c_write(std::string_view bus,
 {
     Transaction transaction;
     std::lock_guard<std::mutex> lock(model_mutex);
-    if (bus != "io-expanders" || address != 0x68 || bytes == nullptr || length == 0
-        || length > 256U - reg)
+    if (!device_on_bus(bus, address) || bytes == nullptr || length == 0 || length > 256U - reg)
         return ESP_ERR_INVALID_ARG;
     events.push_back(
         {true, reg, std::vector<std::uint8_t>(bytes, bytes + length), std::this_thread::get_id()});
@@ -245,9 +249,12 @@ esp_err_t hardware_i2c_write(std::string_view bus,
         return ESP_ERR_NOT_FOUND;
     if (fail_transaction(true, reg))
         return ESP_ERR_TIMEOUT;
-    if (ignored_reg != reg)
+    if (ignored_reg != reg) {
         std::copy_n(bytes, length, registers.begin() + reg);
-    if (reg == 0 && length == 7)
+        if (address == 0x6b && reg == 0x0a)
+            registers[0x2d] = bytes[0] == 0x12 && (registers[0x09] & 0x80) ? 0x80 : 0;
+    }
+    if (address == 0x68 && reg == 0 && length == 7)
         calendar_written = true;
     return ESP_OK;
 }

@@ -5,7 +5,7 @@
  * reserved bits, leap years and the real month length before assigning the epoch value.
  */
 #include "rtc_codec.h"
-#include "ds3231.h"
+#include "rtc_driver.h"
 
 namespace {
 constexpr std::int64_t kEpoch2000 = 946684800;
@@ -105,7 +105,7 @@ bool rtc_decode_calendar(const std::uint8_t (&r)[7], std::uint8_t status, std::i
  */
 bool rtc_encode_calendar(std::int64_t unix_time, std::uint8_t (&r)[7])
 {
-    if (unix_time < kEpoch2000 || unix_time >= kDs3231UnixEnd)
+    if (unix_time < kEpoch2000 || unix_time >= kRtcUnixEnd)
         return false;
     std::int64_t days = (unix_time - kEpoch2000) / 86400;
     const int weekday = static_cast<int>((unix_time / 86400 + 4) % 7) + 1;

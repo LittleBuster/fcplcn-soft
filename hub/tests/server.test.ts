@@ -100,7 +100,7 @@ test('Demo discovery moves an authorized PLC to the normal device list', async (
     const scan = await post('/plc-discovery/scan', {}, cookie);
     assert.equal(scan.status, 200);
     const { devices } = (await scan.json()) as PlcScanResult;
-    assert.equal(devices.length, 2);
+    assert.equal(devices.length, 3);
     const { deviceId, ip, boardId, boardName } = devices[0];
     assert.equal(boardId, 'fcplcn-161608-1v0');
     assert.equal(boardName, 'FCPLCN-161608-1v0');
@@ -111,6 +111,14 @@ test('Demo discovery moves an authorized PLC to the normal device list', async (
       ip: '192.0.2.41',
       boardId: 'kincony-b8',
       boardName: 'KINCONY-B8',
+    });
+    const kinconyB16 = devices[2];
+    assert.deepEqual(kinconyB16, {
+      deviceId: 'fcplcn-demo-kincony-b16',
+      name: 'Электрощит',
+      ip: '192.0.2.42',
+      boardId: 'kincony-b16',
+      boardName: 'KINCONY-B16',
     });
     assert.equal(engine.snapshot().devices.length, 3);
     assert.equal(
@@ -143,6 +151,28 @@ test('Demo discovery moves an authorized PLC to the normal device list', async (
     const kinconyHardware = hardware.data as { relays: unknown[]; analogInputs: unknown[] };
     assert.equal(kinconyHardware.relays.length, 8);
     assert.equal(kinconyHardware.analogInputs.length, 4);
+    const addedB16 = await post(
+      '/plc-discovery/add',
+      { deviceId: kinconyB16.deviceId, ip: kinconyB16.ip },
+      cookie,
+    );
+    assert.equal(addedB16.status, 202);
+    assert.deepEqual(await addedB16.json(), { deviceId: kinconyB16.deviceId });
+    const registeredB16 = engine.snapshot().devices.find(({ id }) => id === kinconyB16.deviceId);
+    assert.equal(registeredB16?.online, true);
+    assert.equal(registeredB16?.boardId, 'kincony-b16');
+    const hardwareB16 = await engine.service(kinconyB16.deviceId, 'GET', '/hardware');
+    assert.equal(hardwareB16.status, 200);
+    const b16Hardware = hardwareB16.data as {
+      relays: { id: string }[];
+      inputs: { id: string }[];
+      analogInputs: unknown[];
+    };
+    assert.equal(b16Hardware.relays.length, 16);
+    assert.equal(b16Hardware.relays.at(-1)?.id, 'rly-0/16');
+    assert.equal(b16Hardware.inputs.length, 16);
+    assert.equal(b16Hardware.inputs.at(-1)?.id, 'in-0/16');
+    assert.equal(b16Hardware.analogInputs.length, 4);
     await engine.stop();
     assert.ok(engine.snapshot().devices.some((device) => device.id === deviceId && !device.online));
     const remaining = (await (await post('/plc-discovery/scan', {}, cookie)).json()) as {

@@ -271,7 +271,7 @@ void activate_state_record(const SettingsBytes& record)
 {
     active_key_valid = state_record_key(record, active_key);
     active_version = active_key_valid ? record[8] : 0;
-    storage_available = active_key_valid;
+    storage_available = active_key_valid && board_profile_active().stateMemory.has_value();
     storage_result = active_key_valid ? ESP_OK : ESP_ERR_INVALID_STATE;
     if (active_key_valid)
         storage_error.clear();
@@ -285,6 +285,8 @@ void activate_state_record(const SettingsBytes& record)
  */
 esp_err_t load_states(Configurations& configs)
 {
+    if (!board_profile_active().stateMemory)
+        return ESP_OK;  // This profile keeps confirmed flags in the controller record itself.
     StateJournalPayload payload;
     std::uint16_t latched = 0;
     auto result = active_key_valid
@@ -317,11 +319,13 @@ bool state_storage_healthy()
  * @param[in] configs Proposed confirmed states with the active configuration's bindings.
  * @return ESP_OK after verified state-memory commit, or an identity/storage error.
  * @pre Hold the controller mutex and an outer settings write guard.
- * @note On ambiguous failure, attempt to restore the previously confirmed payload. Failure
- * never falls back to flash. The caller retains RAM and applies its physical fault policy.
+ * @note An external-memory failure retains RAM and applies the physical fault policy.
+ * Profiles designed without external memory use the atomic settings record.
  */
 esp_err_t save_states(const Configurations& configs)
 {
+    if (!board_profile_active().stateMemory)
+        return save(configs);
     if (!active_key_valid || active_version < kControllerStorageVersion) {
         storage_error = "Состояния памяти не привязаны к сохранённой конфигурации";
         storage_result = ESP_ERR_INVALID_STATE;
@@ -418,6 +422,8 @@ esp_err_t stage_states(const SettingsBytes& replacement,
                        const SettingsBytes& current,
                        std::uint16_t latchedZones)
 {
+    if (!board_profile_active().stateMemory)
+        return ESP_OK;
     Configurations parsed;
     StateJournalKey key{}, protectedKey{};
     if (decode_record(replacement, parsed) != ESP_OK || !state_record_key(replacement, key))
@@ -459,6 +465,8 @@ cJSON* controllers_state_storage_json()
 cJSON* controllers_probe_state_storage_json()
 {
     std::lock_guard<std::mutex> lock(controller_mutex);
+    if (!board_profile_active().stateMemory)
+        return state_storage_json_locked();
     StateJournalPayload payload;
     std::uint8_t byte = 0;
     auto result = state_memory_read(0, &byte, 1);
@@ -533,7 +541,7 @@ cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& erro
         return nullptr;
     }
     StateJournalKey key{};
-    if (state_record_key(record, key)) {
+    if (board_profile_active().stateMemory && state_record_key(record, key)) {
         StateJournalPayload payload;
         if (state_journal_load(key, payload, nullptr, state_journal_capacity()) != ESP_OK
             || apply_states(payload, parsed, record[8]) != ESP_OK) {

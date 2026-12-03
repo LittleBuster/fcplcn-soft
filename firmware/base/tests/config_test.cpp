@@ -154,6 +154,128 @@ void legacy_hardware_default_and_persistence()
     REQUIRE(config_get().linux.host == "legacy.local");
 }
 
+void display_assignments()
+{
+    fresh();
+    const auto* wave = kWaveshareLcd4BoardProfileId;
+    REQUIRE(display_config_get(wave).roomSensorId.empty());
+    REQUIRE(display_config_get(wave).floorSensorId.empty());
+    apply(R"({"hardware":{"boardId":"waveshare-lcd-4"}})", false);
+    apply(R"({"display":{"waveshare-lcd-4":{"roomSensorId":"Room_1"}}})", false);
+    apply(R"({"display":{"waveshare-lcd-4":{"floorSensorId":"floor-2"}}})", false);
+    const auto visible = parse(public_snapshot());
+    const auto* display = cJSON_GetObjectItemCaseSensitive(visible.get(), "display");
+    const auto* assignments = cJSON_GetObjectItemCaseSensitive(display, wave);
+    REQUIRE(string_field(assignments, "roomSensorId") == "Room_1");
+    REQUIRE(string_field(assignments, "floorSensorId") == "floor-2");
+    const auto revision = config_get().revision;
+    apply(R"({"display":{"waveshare-lcd-4":{"floorSensorId":"floor-2"}}})", false);
+    REQUIRE(config_get().revision == revision);
+    reject(R"({"display":null})");
+    reject(R"({"display":{"roomSensorId":"unscoped"}})");
+    reject(R"({"display":{"waveshare-lcd-4":{"roomSensorId":99}}})");
+    reject(
+        R"({"display":{"waveshare-lcd-4":{"roomSensorId":"012345678901234567890123456789012"}}})");
+    reject(R"({"display":{"waveshare-lcd-4":{"floorSensorId":"other-plc/floor-2"}}})");
+    reject(R"({"display":{"waveshare-lcd-4":{"floorSensorId":"Room_1"}}})");
+    reject(R"({"display":{"waveshare-lcd-4":{"unknown":"invalid"}}})");
+    reject(R"({"display":{"waveshare-lcd-4":{"roomSensorId":"a","roomSensorId":"b"}}})");
+    reject(R"({"display":{"waveshare-lcd-4":{},"waveshare-lcd-4":{}}})");
+    reject(R"({"display":{},"display":{"waveshare-lcd-4":{}}})");
+    reject(R"({"display":{"unknown-board":{"roomSensorId":"outside"}}})");
+    reject(R"({"display":{"waveshare-lcd-4":{"roomSensorId":"a"},"kincony-b16":{}}})");
+    reject(R"({"baseRevision":1,"display":{"waveshare-lcd-4":{"roomSensorId":""}}})",
+           ESP_ERR_INVALID_STATE);
+
+    apply(R"({"hardware":{"boardId":"kincony-b16"},"time":{"timezone":"UTC-3"}})", false);
+    REQUIRE(display_config_get(kKinconyB16BoardProfileId).roomSensorId.empty());
+    test_platform::fail_next_commit();
+    reject(R"({"display":{"waveshare-lcd-4":{"roomSensorId":""}}})", ESP_FAIL);
+    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(config_get().hardware.boardId == kKinconyB16BoardProfileId);
+    REQUIRE(display_config_get(kKinconyB16BoardProfileId).floorSensorId.empty());
+    REQUIRE(display_config_get(wave).roomSensorId == "Room_1");
+    REQUIRE(display_config_get(wave).floorSensorId == "floor-2");
+
+    apply(R"({"hardware":{"boardId":"waveshare-lcd-4"}})", false);
+    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(display_config_get(config_get().hardware.boardId).roomSensorId == "Room_1");
+    apply(R"({"display":{"waveshare-lcd-4":{"roomSensorId":""}}})", false);
+    REQUIRE(display_config_get(wave).roomSensorId.empty());
+    REQUIRE(display_config_get(wave).floorSensorId == "floor-2");
+    apply(R"({"display":{"waveshare-lcd-4":{"floorSensorId":""}}})", false);
+    REQUIRE(config_get().display.empty());
+    REQUIRE(config_init() == ESP_OK && config_get().display.empty());
+    const auto empty_revision = config_get().revision;
+    apply(R"({"display":{"waveshare-lcd-4":{"floorSensorId":""}}})", false);
+    REQUIRE(config_get().revision == empty_revision);
+}
+
+void display_backup_round_trip()
+{
+    fresh();
+    const auto* wave = kWaveshareLcd4BoardProfileId;
+    apply(R"({"display":{"waveshare-lcd-4":{"roomSensorId":"air","floorSensorId":"floor"}}})",
+          false);
+    std::string error;
+    const auto stored = test_platform::stored_config();
+    const SettingsBytes source(stored.begin(), stored.end());
+    Json backup(config_backup_json(source, error), cJSON_Delete);
+    REQUIRE(backup != nullptr);
+    auto* display = cJSON_GetObjectItemCaseSensitive(backup.get(), "display");
+    auto* assignments = cJSON_GetObjectItemCaseSensitive(display, wave);
+    REQUIRE(string_field(assignments, "roomSensorId") == "air");
+    REQUIRE(string_field(assignments, "floorSensorId") == "floor");
+    SettingsBytes restored;
+    REQUIRE(config_backup_record(backup.get(), 15, restored, error));
+    test_platform::replace_stored_config(std::string(restored.begin(), restored.end()));
+    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(config_get().revision == 15);
+    REQUIRE(display_config_get(wave).roomSensorId == "air");
+    REQUIRE(display_config_get(wave).floorSensorId == "floor");
+
+    cJSON_DeleteItemFromObjectCaseSensitive(assignments, "floorSensorId");
+    REQUIRE(!config_backup_record(backup.get(), 16, restored, error));
+    auto legacy = parse(R"({"roomSensorId":"old_air","floorSensorId":"old_floor"})");
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(backup.get(), "display", legacy.release()));
+    REQUIRE(config_backup_record(backup.get(), 16, restored, error));
+    test_platform::replace_stored_config(std::string(restored.begin(), restored.end()));
+    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(display_config_get(kCurrentBoardProfileId).roomSensorId.empty());
+    REQUIRE(display_config_get(wave).roomSensorId == "old_air");
+    REQUIRE(display_config_get(wave).floorSensorId == "old_floor");
+
+    cJSON_DeleteItemFromObjectCaseSensitive(backup.get(), "display");
+    REQUIRE(config_backup_record(backup.get(), 17, restored, error));
+    test_platform::replace_stored_config(std::string(restored.begin(), restored.end()));
+    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(config_get().display.empty());
+}
+
+void legacy_display_settings()
+{
+    fresh();
+    const std::string legacy = R"({
+        "schemaVersion":1,"revision":7,"hardware":{"boardId":"kincony-b8"},
+        "wifi":{"ap":{"ssid":"FCPLCn Legacy"}},
+        "display":{"roomSensorId":"air","floorSensorId":"floor"}
+    })";
+    test_platform::replace_stored_config(legacy);
+    const auto commits = test_platform::commit_count();
+    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(config_get().revision == 7 && test_platform::commit_count() == commits);
+    REQUIRE(config_get().hardware.boardId == kKinconyB8BoardProfileId);
+    REQUIRE(display_config_get(kKinconyB8BoardProfileId).roomSensorId.empty());
+    REQUIRE(display_config_get(kWaveshareLcd4BoardProfileId).floorSensorId == "floor");
+    apply(R"({"device":{"name":"FCPLCn Legacy"}})", false);
+    const auto saved = parse(test_platform::stored_config());
+    const auto* display = cJSON_GetObjectItemCaseSensitive(saved.get(), "display");
+    const auto* assignments =
+        cJSON_GetObjectItemCaseSensitive(display, kWaveshareLcd4BoardProfileId);
+    REQUIRE(string_field(assignments, "roomSensorId") == "air");
+    REQUIRE(!cJSON_GetObjectItemCaseSensitive(display, "roomSensorId"));
+}
+
 void hardware_profile_validation_and_cas()
 {
     fresh();
@@ -227,10 +349,14 @@ void at_least_one_interface()
     apply(R"({"wifi":{"enabled":false}})");
     REQUIRE(!config_get().wifi.enabled);
     REQUIRE(config_get().ethernet.enabled);
+    reject(R"({"hardware":{"boardId":"waveshare-lcd-4"}})");
     reject(R"({"ethernet":{"enabled":false}})");
     apply(R"({"wifi":{"enabled":true,"ap":{"enabled":true}},"ethernet":{"enabled":false}})");
     REQUIRE(config_get().wifi.ap.enabled);
     REQUIRE(!config_get().ethernet.enabled);
+    apply(R"({"hardware":{"boardId":"waveshare-lcd-4"}})", false);
+    reject(R"({"wifi":{"enabled":false},"ethernet":{"enabled":true}})");
+    REQUIRE(config_get().wifi.enabled && config_get().wifi.ap.enabled);
 }
 
 void static_network_validation()
@@ -452,6 +578,9 @@ int main()
         {"defaults and device identity", defaults_and_identity},
         {"legacy hardware default and saved profile persistence",
          legacy_hardware_default_and_persistence},
+        {"display assignments merge, validate and persist", display_assignments},
+        {"display assignment backup and legacy restore", display_backup_round_trip},
+        {"legacy unscoped display settings migrate to Waveshare", legacy_display_settings},
         {"hardware profile validation, no mutation and revision CAS",
          hardware_profile_validation_and_cas},
         {"recognized hardware survives settings recovery",

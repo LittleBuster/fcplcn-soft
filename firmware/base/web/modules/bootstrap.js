@@ -7,6 +7,7 @@ export function createBootstrapUI(context) {
   const activateNetworkView = (...args) => context.activateNetworkView(...args);
   const activateTab = (...args) => context.activateTab(...args);
   const api = (...args) => context.api(...args);
+  const buildDisplay = (...args) => context.buildDisplay(...args);
   const buildEthernet = (...args) => context.buildEthernet(...args);
   const buildHub = (...args) => context.buildHub(...args);
   const buildSystem = (...args) => context.buildSystem(...args);
@@ -246,11 +247,12 @@ export function createBootstrapUI(context) {
       try {
         const config = await api('/config');
         if (!currentSession(sessionVersion)) return;
-        const tabs = ['wifi', 'ethernet', 'hub', 'system', 'hardware', 'users'];
+        const tabs = ['wifi', 'ethernet', 'hub', 'system', 'hardware', 'display', 'users'];
         const unchanged = tabs.filter(
           (tab) => (state.formEdits.get(tab) || 0) === (editVersions.get(tab) || 0),
         );
         fillConfig(config, unchanged);
+        if (state.activeTab === 'system') void context.loadDisplaySensors();
         notice(
           `Сохранённые настройки загружены.${unchanged.length < tabs.length ? ' Правки, введённые во время загрузки, оставлены в формах.' : ''}`,
           'success',
@@ -301,7 +303,13 @@ export function createBootstrapUI(context) {
         else
           saveConfig(
             tab,
-            { wifi: buildWifi, ethernet: buildEthernet, hub: buildHub, system: buildSystem }[tab],
+            {
+              wifi: buildWifi,
+              ethernet: buildEthernet,
+              hub: buildHub,
+              system: buildSystem,
+              display: buildDisplay,
+            }[tab],
             form,
           );
       });

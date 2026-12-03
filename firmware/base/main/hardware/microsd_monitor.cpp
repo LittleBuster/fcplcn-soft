@@ -44,6 +44,11 @@ struct Monitor {
 std::mutex observation_mutex;
 Observation observation;
 
+/**
+ * @brief Translate a monitor state to its JSON identifier.
+ * @param[in] state State from the latest observation.
+ * @return Static identifier for the Hardware page.
+ */
 const char* state_id(State state)
 {
     switch (state) {
@@ -61,24 +66,42 @@ const char* state_id(State state)
     return "checking";
 }
 
+/**
+ * @brief Replace the observation read by the Hardware API.
+ * @param[in] next Complete observation from the monitor task.
+ */
 void publish(Observation next)
 {
     const std::lock_guard<std::mutex> lock(observation_mutex);
     observation = next;
 }
 
+/**
+ * @brief Classify a transport error for a socket without a detect switch.
+ * @param[in] error Result of a card initialization or status command.
+ * @return True when the card did not respond.
+ */
 bool no_card_response(esp_err_t error)
 {
     return error == ESP_ERR_TIMEOUT || error == ESP_ERR_NOT_FOUND;
 }
 
+/**
+ * @brief Publish a card failure and delay the next attempt.
+ * @param[in] error Result to report in Hardware diagnostics.
+ * @param[in] present Known card presence, or no value when undetermined.
+ */
 void report_failure(esp_err_t error, std::optional<bool> present)
 {
     publish({State::Error, present, std::nullopt, esp_err_to_name(error)});
     monitor.nextActionUs = esp_timer_get_time() + kRetryUs;
 }
 
-/** Require two consecutive detect samples before changing the mount decision. */
+/**
+ * @brief Debounce a fitted detect switch before changing the mount decision.
+ * @param[in] now Monotonic time in microseconds.
+ * @return ESP_OK while waiting or after sampling, or the GPIO error.
+ */
 esp_err_t sample_detect(std::int64_t now)
 {
     if (!monitor.detectReady) {
@@ -106,6 +129,10 @@ esp_err_t sample_detect(std::int64_t now)
     return ESP_OK;
 }
 
+/**
+ * @brief Unmount the volume and remember failed cleanup for a retry.
+ * @return ESP_OK or the first release error.
+ */
 esp_err_t detach()
 {
     const auto error = sd::unmount();
@@ -114,6 +141,7 @@ esp_err_t detach()
     return error;
 }
 
+/** @brief Attempt a mount and classify no response, invalid media and driver failures. */
 void mount_card()
 {
     if (monitor.detected == true)
@@ -136,10 +164,15 @@ void mount_card()
     monitor.nextActionUs = esp_timer_get_time() + kRetryUs;
 }
 
-void poll(const BoardSdSpi& socket)
+/**
+ * @brief Advance card detection, mount recovery and capacity sampling by one step.
+ * @param[in] hasDetect Whether the profile provides a hardware detect switch.
+ * @pre Call only from the monitor worker or from a single-threaded test.
+ */
+void poll(bool hasDetect)
 {
     const auto now = esp_timer_get_time();
-    if (socket.detectGpio >= 0) {
+    if (hasDetect) {
         const auto error = sample_detect(now);
         if (error != ESP_OK)
             report_failure(error, std::nullopt);
@@ -192,22 +225,29 @@ void poll(const BoardSdSpi& socket)
     monitor.nextActionUs = esp_timer_get_time() + kVolumePollUs;
 }
 
+/** @brief FreeRTOS task that monitors the active profile's socket. */
 void worker(void*)
 {
-    const auto& socket = *board_profile_active().sdSpi;
+    const auto& socket = board_profile_active().sdSpi;
+    const auto hasDetect = socket && socket->detectGpio >= 0;
     while (true) {
-        poll(socket);
+        poll(hasDetect);
         vTaskDelay(pdMS_TO_TICKS(kPollMs));
     }
 }
 }  // namespace
 
+/**
+ * @brief Start the periodic monitor if the active profile has a compatible socket.
+ * @return ESP_OK, ESP_ERR_NOT_SUPPORTED for a shared SPI host, or ESP_ERR_NO_MEM.
+ * @pre Call once at startup after the LCD has released any shared command pins.
+ */
 esp_err_t microsd_monitor_start()
 {
     const auto& board = board_profile_active();
-    if (!board.sdSpi)
+    if (!board.sdSpi && !board.sdMmc)
         return ESP_OK;
-    if (board.w5500.present && board.w5500.spiBus == board.sdSpi->spiBus) {
+    if (board.sdSpi && board.w5500.present && board.w5500.spiBus == board.sdSpi->spiBus) {
         report_failure(ESP_ERR_NOT_SUPPORTED, std::nullopt);
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -217,9 +257,15 @@ esp_err_t microsd_monitor_start()
     return ESP_ERR_NO_MEM;
 }
 
+/**
+ * @brief Append current microSD diagnostics for a fitted socket without accessing the card.
+ * @param[in,out] snapshot Existing Hardware API JSON object.
+ * @return True when the snapshot is complete or no socket is fitted.
+ */
 bool microsd_monitor_add_status(cJSON* snapshot)
 {
-    if (!board_profile_active().sdSpi)
+    const auto& board = board_profile_active();
+    if (!board.sdSpi && !board.sdMmc)
         return true;
     Observation current;
     {
@@ -245,9 +291,11 @@ bool microsd_monitor_add_status(cJSON* snapshot)
 }
 
 #ifdef FCPLCN_HARDWARE_IO_TESTING
+/** @brief Advance the active profile's monitor deterministically in a host test. */
 void microsd_monitor_test_poll()
 {
-    if (const auto& socket = board_profile_active().sdSpi)
-        poll(*socket);
+    const auto& board = board_profile_active();
+    if (board.sdSpi || board.sdMmc)
+        poll(board.sdSpi && board.sdSpi->detectGpio >= 0);
 }
 #endif

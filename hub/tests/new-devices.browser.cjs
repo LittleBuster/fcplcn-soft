@@ -28,6 +28,14 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     boardId: 'kincony-b8',
     boardName: 'KINCONY-B8',
   };
+  const kinconyB16 = {
+    deviceId: 'fcplcn-browser-kincony-b16',
+    name: 'PLC Электрощит',
+    ip: '192.168.50.75',
+    boardId: 'kincony-b16',
+    boardName: 'KINCONY-B16',
+  };
+  const kinconyModels = [kincony, kinconyB16];
   const scanEndpoint = base + '/api/v1/plc-discovery/scan';
   const addEndpoint = base + '/api/v1/plc-discovery/add';
   const overviewEndpoint = base + '/api/v1/overview';
@@ -44,7 +52,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
         ? {
             address,
             subnet: '192.168.50.0/24',
-            devices: [device, factory, offline, legacy, kincony],
+            devices: [device, factory, offline, legacy, ...kinconyModels],
           }
         : { address: null, subnet: null, devices: [] },
     });
@@ -63,7 +71,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     if (!accepted.size) return route.continue();
     const response = await route.fetch();
     const snapshot = await response.json();
-    for (const candidate of [device, factory, offline, kincony]) {
+    for (const candidate of [device, factory, offline, ...kinconyModels]) {
       if (accepted.has(candidate.deviceId)) {
         snapshot.devices.push({
           ...snapshot.devices[0],
@@ -94,13 +102,15 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     };
     await search();
     const cardFor = (candidate) =>
-      main.getByRole('article').filter({ hasText: candidate.deviceId });
+      main
+        .getByRole('article')
+        .filter({ has: page.getByText(candidate.deviceId, { exact: true }) });
     const card = cardFor(device);
-    const kinconyCard = cardFor(kincony);
     for (const [candidate, relayCount] of [
       [device, 8],
       [factory, 16],
       [kincony, 8],
+      [kinconyB16, 16],
     ]) {
       const result = cardFor(candidate);
       await expect(
@@ -123,25 +133,26 @@ async function checkNewDevices({ page, base, expectHttpError }) {
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
       false,
     );
-    await kinconyCard.getByRole('button', { name: 'Добавить' }).click();
-    await expect(main.getByRole('status')).toContainText(`Ждём подключения ${kincony.name}`);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    assert.deepEqual(addBodies, [{ ip: kincony.ip, deviceId: kincony.deviceId }]);
-    online.add(kincony.deviceId);
-    const added = main.locator(`[data-device-id="${kincony.deviceId}"]`);
-    const kinconyArt = `svg[data-board-art="${kincony.boardId}"]`;
-    await expect(added.getByText(kincony.boardName, { exact: true })).toBeVisible();
-    await expect(added.locator(kinconyArt)).toBeVisible();
-    await added.click();
-    await expect(main.locator('.device-detail-banner').locator(kinconyArt)).toBeVisible();
-    await main.getByRole('button', { name: 'Картинка', exact: true }).click();
-    const picker = page.getByRole('dialog', { name: 'Картинка контроллера' });
-    await expect(picker.locator('.illustration-preview').locator(kinconyArt)).toBeVisible();
-    await picker.getByRole('button', { name: 'Закрыть', exact: true }).click();
-
-    await page.locator('[data-nav="devices"]').click();
-    await search();
-    await expect(kinconyCard).toHaveCount(0);
+    for (const candidate of kinconyModels) {
+      const candidateCard = cardFor(candidate);
+      await candidateCard.getByRole('button', { name: 'Добавить' }).click();
+      await expect(main.getByRole('status')).toContainText(`Ждём подключения ${candidate.name}`);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      online.add(candidate.deviceId);
+      const added = main.locator(`[data-device-id="${candidate.deviceId}"]`);
+      const kinconyArt = `svg[data-board-art="${candidate.boardId}"]`;
+      await expect(added.getByText(candidate.boardName, { exact: true })).toBeVisible();
+      await expect(added.locator(kinconyArt)).toBeVisible();
+      await added.click();
+      await expect(main.locator('.device-detail-banner').locator(kinconyArt)).toBeVisible();
+      await main.getByRole('button', { name: 'Картинка', exact: true }).click();
+      const picker = page.getByRole('dialog', { name: 'Картинка контроллера' });
+      await expect(picker.locator('.illustration-preview').locator(kinconyArt)).toBeVisible();
+      await picker.getByRole('button', { name: 'Закрыть', exact: true }).click();
+      await page.locator('[data-nav="devices"]').click();
+      await search();
+      await expect(candidateCard).toHaveCount(0);
+    }
     const dialog = page.getByRole('dialog', { name: `Подключить ${device.name}` });
     const confirm = dialog.getByRole('button', { name: 'Подключить PLC' });
     const clearDefaultError = expectHttpError(addEndpoint, 403);
@@ -165,7 +176,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     await expect(dialog).toBeHidden();
     await expect(main.getByRole('status')).toContainText('Ждём подключения');
     assert.deepEqual(addBodies, [
-      { ip: kincony.ip, deviceId: kincony.deviceId },
+      ...kinconyModels.map(({ ip, deviceId }) => ({ ip, deviceId })),
       { ip: device.ip, deviceId: device.deviceId },
       { ip: device.ip, deviceId: device.deviceId, username: 'admin', password: '' },
       {

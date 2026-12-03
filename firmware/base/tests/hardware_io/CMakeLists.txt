@@ -17,6 +17,7 @@ set(FCPLCN_IO_TEST_SOURCES io_test.cpp stubs/driver.cpp stubs/microsd.cpp
     "${FCPLCN_BASE_DIR}/main/hardware/analog_inputs.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/board_gpio.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/board_profile.cpp"
+    "${FCPLCN_BASE_DIR}/main/hardware/ch32v003.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/fram.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/microsd_monitor.cpp")
 foreach(target fcplcn_io_tests fcplcn_io_tick_tests)
@@ -43,8 +44,9 @@ foreach(case fake_map boot_gpio legacy_boot_gpio recovery_button safe_init relay
              fram_transfer fram_bounds fram_failures fram_concurrent probe_adapter raw_adapter
              legacy_safe_init legacy_raw_inputs legacy_repair legacy_missing_recovery reset_failure
              b8_relay_inputs b8_recovery b8_input_recovery b8_input_recovery_faults b8_initial_bus_recovery
-             b8_analog_inputs ntc10k_conversion
-             b8_microsd_lifecycle legacy_microsd_lifecycle)
+             b8_analog_inputs b16_relay_inputs b16_analog_inputs ntc10k_conversion
+             b8_microsd_lifecycle b16_microsd_lifecycle legacy_microsd_lifecycle
+             waveshare_ch32v003 waveshare_microsd_lifecycle)
     add_test(NAME "fcplcn_io_${case}" COMMAND fcplcn_io_tests "${case}")
     set_tests_properties("fcplcn_io_${case}" PROPERTIES TIMEOUT 20)
 endforeach()

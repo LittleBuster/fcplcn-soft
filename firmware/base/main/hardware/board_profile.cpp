@@ -284,16 +284,17 @@ const BoardProfile kFcplc080806Board = [] {
     return board;
 }();
 
-// KinCony B8 (the B8M uses a different PCF8575 port assignment).
-constexpr BoardSafeBootGpio kKinconyB8SafeBootGpios[] = {
+// KinCony B8 and B16 share these peripheral connections.
+constexpr BoardSafeBootGpio kKinconySafeBootGpios[] = {
     {42, true, "ETH_CS_N"},
     {44, false, "ETH_RST_N"},
     {9, true, "SD_CS_N"},
     {39, true, "RS485_TX"},
 };
 
-constexpr BoardI2cBus kKinconyB8I2cBuses[] = {{"board-i2c", 8, 18, false, 100000, true}};
+constexpr BoardI2cBus kKinconyI2cBuses[] = {{"board-i2c", 8, 18, false, 100000, true}};
 
+// KinCony B8 (the B8M uses a different PCF8575 port assignment).
 constexpr BoardIoExpander kKinconyB8Expanders[] = {
     {"PCF8575", "board-i2c", 0x22, 0xff00, 0x00ff, 0, BoardIoExpanderKind::Pcf8575},
 };
@@ -320,7 +321,7 @@ constexpr BoardExpanderChannel kKinconyB8Inputs[] = {
     {0, 7, false, "in-0/8"},
 };
 
-constexpr BoardSensorPort kKinconyB8SensorPorts[] = {
+constexpr BoardSensorPort kKinconySensorPorts[] = {
     {"sens-0/1", 47, false, true, true},
     {"sens-0/2", 48, false, true, true},
     {"sens-0/3", 7, false, true, true},
@@ -332,10 +333,11 @@ constexpr BoardSensorPort kKinconyB8SensorPorts[] = {
 };
 
 // KinCony KCS_B8_V3.27.4 uses 26489 codes at 125 µV/code for 5 V and a 150 Ω shunt.
-constexpr float kKinconyB8VoltageGain = 5.0F / (26489 * 0.000125F);
-constexpr float kKinconyB8CurrentGain = 1000.0F / 150.0F;
+// The B16 uses these nominal gains for the matching terminal ranges pending board calibration.
+constexpr float kKinconyVoltageGain = 5.0F / (26489 * 0.000125F);
+constexpr float kKinconyCurrentGain = 1000.0F / 150.0F;
 
-constexpr BoardNamedGpio kKinconyB8NamedGpios[] = {
+constexpr BoardNamedGpio kKinconyNamedGpios[] = {
     {"boot", 0, "input"},
     {"i2c-sda", 8, "i2c"},
     {"i2c-scl", 18, "i2c"},
@@ -351,7 +353,6 @@ constexpr BoardNamedGpio kKinconyB8NamedGpios[] = {
     {"sd-sck", 11, "spi"},
     {"sd-mosi", 10, "spi"},
     {"sd-miso", 12, "spi"},
-    {"sd-detect", 5, "input"},
     {"sens-0/1", 47, "open-drain"},
     {"sens-0/2", 48, "open-drain"},
     {"sens-0/3", 7, "open-drain"},
@@ -363,43 +364,41 @@ constexpr BoardNamedGpio kKinconyB8NamedGpios[] = {
     {"usb-dp", 20, "usb"},
 };
 
-const BoardProfile kKinconyB8Board = [] {
+/**
+ * @brief Build the wiring and local OLED interface shared by the KinCony profiles.
+ * @return Common profile fields before relay, input and board-specific SD wiring are assigned.
+ */
+BoardProfile kincony_profile()
+{
     BoardProfile board{};
-    board.id = kKinconyB8BoardProfileId;
-    board.name = "KINCONY-B8";
     board.mcu = "esp32s3";
     board.flashBytes = 16U * 1024U * 1024U;
     board.psramBytes = 8U * 1024U * 1024U;
     board.w5500 = {true, BoardSpiBus::Spi2, 42, 1, 2, 41, 43, 44, 10000000, 0, 2, 3};
     board.recoveryButton = {0, true, true, 5000};
-    board.safeBootGpios = kKinconyB8SafeBootGpios;
-    board.safeBootGpioCount = count(kKinconyB8SafeBootGpios);
-    board.i2cBuses = kKinconyB8I2cBuses;
-    board.i2cBusCount = count(kKinconyB8I2cBuses);
-    board.peripheralI2cBusId = kKinconyB8I2cBuses[0].id;
-    board.expanders = kKinconyB8Expanders;
-    board.expanderCount = count(kKinconyB8Expanders);
+    board.safeBootGpios = kKinconySafeBootGpios;
+    board.safeBootGpioCount = count(kKinconySafeBootGpios);
+    board.i2cBuses = kKinconyI2cBuses;
+    board.i2cBusCount = count(kKinconyI2cBuses);
+    board.peripheralI2cBusId = kKinconyI2cBuses[0].id;
     board.expanderResetGpio = -1;
     board.expanderDriverImplemented = true;
-    board.relays = kKinconyB8Relays;
-    board.relayCount = count(kKinconyB8Relays);
-    board.inputs = kKinconyB8Inputs;
-    board.inputCount = count(kKinconyB8Inputs);
-    board.sensorPorts = kKinconyB8SensorPorts;
-    board.sensorPortCount = count(kKinconyB8SensorPorts);
+    board.sensorPorts = kKinconySensorPorts;
+    board.sensorPortCount = count(kKinconySensorPorts);
     board.rs485 = BoardRs485{1, 39, 38, -1, false, true};
     board.usbVbusSenseGpio = -1;
-    board.namedGpios = kKinconyB8NamedGpios;
-    board.namedGpioCount = count(kKinconyB8NamedGpios);
+    board.namedGpios = kKinconyNamedGpios;
+    board.namedGpioCount = count(kKinconyNamedGpios);
     board.rtc = BoardRtc{"DS3231", board.peripheralI2cBusId, 0x68, -1, -1};
-    board.sdSpi = BoardSdSpi{BoardSpiBus::Spi3, 9, 11, 10, 12, 5, true};
+    board.sdSpi = BoardSdSpi{BoardSpiBus::Spi3, 9, 11, 10, 12};
     board.ssd1306 = BoardSsd1306{board.peripheralI2cBusId, 0x3c, 128, 64};
+    board.displayUi = BoardDisplayUi::OledBoot;
     board.onboardI2c = BoardOnboardI2c{0x50,
                                        0x48,
-                                       {{"sensA-0/1", false, 0, 5, kKinconyB8VoltageGain},
-                                        {"sensA-0/2", false, 0, 5, kKinconyB8VoltageGain},
-                                        {"sensA-0/3", true, 4, 20, kKinconyB8CurrentGain},
-                                        {"sensA-0/4", true, 4, 20, kKinconyB8CurrentGain}}};
+                                       {{"sensA-0/1", false, 0, 5, kKinconyVoltageGain},
+                                        {"sensA-0/2", false, 0, 5, kKinconyVoltageGain},
+                                        {"sensA-0/3", true, 4, 20, kKinconyCurrentGain},
+                                        {"sensA-0/4", true, 4, 20, kKinconyCurrentGain}}};
     board.stateMemory = BoardStateMemory{BoardMemoryKind::Eeprom24c02,
                                          "24C02",
                                          board.peripheralI2cBusId,
@@ -408,11 +407,163 @@ const BoardProfile kKinconyB8Board = [] {
                                          8,
                                          10};
     return board;
+}
+
+const BoardProfile kKinconyB8Board = [] {
+    auto board = kincony_profile();
+    board.id = kKinconyB8BoardProfileId;
+    board.name = "KINCONY-B8";
+    board.expanders = kKinconyB8Expanders;
+    board.expanderCount = count(kKinconyB8Expanders);
+    board.relays = kKinconyB8Relays;
+    board.relayCount = count(kKinconyB8Relays);
+    board.inputs = kKinconyB8Inputs;
+    board.inputCount = count(kKinconyB8Inputs);
+    board.sdSpi->detectGpio = 5;
+    return board;
 }();
 
-const BoardProfile* const kProfiles[] = {&kCurrentBoard, &kFcplc080806Board, &kKinconyB8Board};
+// B16 uses every pin of one PCF8575 for outputs and every pin of the other for inputs.
+constexpr BoardIoExpander kKinconyB16Expanders[] = {
+    {"PCF8575", "board-i2c", 0x22, 0xffff, 0x0000, 0, BoardIoExpanderKind::Pcf8575},
+    {"PCF8575", "board-i2c", 0x24, 0x0000, 0xffff, 0, BoardIoExpanderKind::Pcf8575},
+};
+
+constexpr BoardExpanderChannel kKinconyB16Relays[] = {
+    {0, 0, false, "rly-0/1"},
+    {0, 1, false, "rly-0/2"},
+    {0, 2, false, "rly-0/3"},
+    {0, 3, false, "rly-0/4"},
+    {0, 4, false, "rly-0/5"},
+    {0, 5, false, "rly-0/6"},
+    {0, 6, false, "rly-0/7"},
+    {0, 7, false, "rly-0/8"},
+    {0, 8, false, "rly-0/9"},
+    {0, 9, false, "rly-0/10"},
+    {0, 10, false, "rly-0/11"},
+    {0, 11, false, "rly-0/12"},
+    {0, 12, false, "rly-0/13"},
+    {0, 13, false, "rly-0/14"},
+    {0, 14, false, "rly-0/15"},
+    {0, 15, false, "rly-0/16"},
+};
+
+constexpr BoardExpanderChannel kKinconyB16Inputs[] = {
+    {1, 0, false, "in-0/1"},
+    {1, 1, false, "in-0/2"},
+    {1, 2, false, "in-0/3"},
+    {1, 3, false, "in-0/4"},
+    {1, 4, false, "in-0/5"},
+    {1, 5, false, "in-0/6"},
+    {1, 6, false, "in-0/7"},
+    {1, 7, false, "in-0/8"},
+    {1, 8, false, "in-0/9"},
+    {1, 9, false, "in-0/10"},
+    {1, 10, false, "in-0/11"},
+    {1, 11, false, "in-0/12"},
+    {1, 12, false, "in-0/13"},
+    {1, 13, false, "in-0/14"},
+    {1, 14, false, "in-0/15"},
+    {1, 15, false, "in-0/16"},
+};
+
+const BoardProfile kKinconyB16Board = [] {
+    auto board = kincony_profile();
+    board.id = kKinconyB16BoardProfileId;
+    board.name = "KINCONY-B16";
+    board.expanders = kKinconyB16Expanders;
+    board.expanderCount = count(kKinconyB16Expanders);
+    board.relays = kKinconyB16Relays;
+    board.relayCount = count(kKinconyB16Relays);
+    board.inputs = kKinconyB16Inputs;
+    board.inputCount = count(kKinconyB16Inputs);
+    return board;
+}();
+
+constexpr BoardI2cBus kWaveshareI2cBuses[] = {{"board-i2c", 15, 7, false, 100000, true}};
+constexpr BoardSafeBootGpio kWaveshareSafeBootGpios[] = {
+    {42, true, "LCD_CS_N"},
+    {44, true, "RS485_TX"},
+    {6, true, "CAN_TX"},
+};
+constexpr BoardNamedGpio kWaveshareNamedGpios[] = {
+    {"can-rx / boot", 0, "input"},
+    {"lcd-sda / sd-cmd", 1, "shared"},
+    {"lcd-scl / sd-clk", 2, "shared"},
+    {"sd-d0", 4, "sdmmc"},
+    {"can-tx", 6, "output"},
+    {"i2c-scl", 7, "i2c"},
+    {"i2c-sda", 15, "i2c"},
+    {"power-key-status", 16, "input"},
+    {"usb-dm", 19, "usb"},
+    {"usb-dp", 20, "usb"},
+    {"lcd-hsync", 38, "rgb"},
+    {"lcd-vsync", 39, "rgb"},
+    {"lcd-de", 40, "rgb"},
+    {"lcd-pclk", 41, "rgb"},
+    {"lcd-cs", 42, "output"},
+    {"rs485-rx", 43, "input"},
+    {"rs485-tx", 44, "output"},
+};
+
+const BoardProfile kWaveshareLcd4Board = [] {
+    BoardProfile board{};
+    board.id = kWaveshareLcd4BoardProfileId;
+    board.name = "WAVESHARE-LCD-4";
+    board.mcu = "esp32s3";
+    board.flashBytes = 16U * 1024U * 1024U;
+    board.psramBytes = 8U * 1024U * 1024U;
+    board.recoveryButton = {-1, true, false, 0};  // GPIO0 is shared with the CAN receiver.
+    board.safeBootGpios = kWaveshareSafeBootGpios;
+    board.safeBootGpioCount = count(kWaveshareSafeBootGpios);
+    board.i2cBuses = kWaveshareI2cBuses;
+    board.i2cBusCount = count(kWaveshareI2cBuses);
+    board.peripheralI2cBusId = kWaveshareI2cBuses[0].id;
+    board.expanderResetGpio = -1;
+    board.rs485 = BoardRs485{1, 44, 43, -1, false, true};
+    board.usbVbusSenseGpio = -1;
+    board.namedGpios = kWaveshareNamedGpios;
+    board.namedGpioCount = count(kWaveshareNamedGpios);
+    board.rtc =
+        BoardRtc{"PCF85063ATL", board.peripheralI2cBusId, 0x51, -1, -1, BoardRtcKind::Pcf85063a};
+    board.sdMmc = BoardSdMmc{2, 1, 4};
+    board.rgbLcd = BoardRgbLcd{
+        {5, 45, 48, 47, 21, 14, 13, 12, 11, 10, 9, 46, 3, 8, 18, 17}, 38, 39, 40, 41, 42, 2, 1};
+    board.touch = BoardTouch{board.peripheralI2cBusId, 0x5d};
+    board.displayUi = BoardDisplayUi::MeteoDashboard;
+    board.ch32v003 = BoardCh32v003{board.peripheralI2cBusId, 0x24};
+    board.imu = BoardImu{board.peripheralI2cBusId, 0x6b};
+    board.can = BoardCan{6, 0};
+    return board;
+}();
+
+const BoardProfile* const kProfiles[] = {
+    &kCurrentBoard,
+    &kFcplc080806Board,
+    &kKinconyB8Board,
+    &kKinconyB16Board,
+    &kWaveshareLcd4Board,
+};
 std::atomic<const BoardProfile*> selected{nullptr};
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
+
+/**
+ * @brief Encode the board's display interface for the service web UI.
+ * @param[in] ui Interface selected by the hardware profile.
+ * @return Stable capability name with static lifetime.
+ */
+const char* display_ui_name(BoardDisplayUi ui)
+{
+    switch (ui) {
+        case BoardDisplayUi::OledBoot:
+            return "oled-boot";
+        case BoardDisplayUi::MeteoDashboard:
+            return "meteo-dashboard";
+        case BoardDisplayUi::None:
+            return "none";
+    }
+    return "none";
+}
 }  // namespace
 
 /**
@@ -498,6 +649,7 @@ cJSON* board_profile_json(const BoardProfile& profile)
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddStringToObject(root.get(), "boardId", profile.id)
         || !cJSON_AddStringToObject(root.get(), "boardName", profile.name)
+        || !cJSON_AddStringToObject(root.get(), "displayUi", display_ui_name(profile.displayUi))
         || !cJSON_AddStringToObject(root.get(), "mcu", profile.mcu)
         || !cJSON_AddNumberToObject(root.get(), "flashBytes", profile.flashBytes)
         || !cJSON_AddNumberToObject(root.get(), "psramBytes", profile.psramBytes))
@@ -560,7 +712,7 @@ cJSON* board_profile_json(const BoardProfile& profile)
             return nullptr;
     }
     cJSON_AddItemToObject(root.get(), "pinMap", board_profile_pin_map_json(profile));
-    if (profile.onboardI2c || profile.sdSpi || profile.ssd1306) {
+    if (profile.onboardI2c || profile.sdSpi || profile.ssd1306 || profile.rgbLcd) {
         Json peripherals(board_profile_peripherals_json(profile), cJSON_Delete);
         if (!peripherals || !cJSON_AddItemToObject(root.get(), "peripherals", peripherals.get()))
             return nullptr;
@@ -648,6 +800,42 @@ cJSON* board_profile_peripherals_json(const BoardProfile& profile)
                 && !cJSON_AddNumberToObject(sd, "detectGpio", wiring->detectGpio)))
             return nullptr;
     }
+    if (const auto& wiring = profile.sdMmc) {
+        auto* sd = cJSON_AddObjectToObject(root.get(), "sdCard");
+        if (!sd || !cJSON_AddStringToObject(sd, "interface", "sdmmc")
+            || !cJSON_AddNumberToObject(sd, "busWidth", 1)
+            || !cJSON_AddNumberToObject(sd, "clockGpio", wiring->clockGpio)
+            || !cJSON_AddNumberToObject(sd, "commandGpio", wiring->commandGpio)
+            || !cJSON_AddNumberToObject(sd, "dataGpio", wiring->dataGpio))
+            return nullptr;
+    }
+    if (const auto& wiring = profile.rgbLcd) {
+        auto* lcd = cJSON_AddObjectToObject(root.get(), "lcd");
+        if (!lcd || !cJSON_AddStringToObject(lcd, "model", "ST7701")
+            || !cJSON_AddNumberToObject(lcd, "width", 480)
+            || !cJSON_AddNumberToObject(lcd, "height", 480)
+            || !cJSON_AddNumberToObject(lcd, "pclkGpio", wiring->pclkGpio))
+            return nullptr;
+    }
+    const auto i2c_device = [&](const char* key, const char* model, const auto& wiring) {
+        if (!wiring)
+            return true;
+        auto* device = cJSON_AddObjectToObject(root.get(), key);
+        return device && cJSON_AddStringToObject(device, "model", model)
+               && cJSON_AddNumberToObject(device, "address", wiring->address)
+               && cJSON_AddStringToObject(device, "busId", wiring->i2cBusId);
+    };
+    if (!i2c_device("touch", "GT911", profile.touch)
+        || !i2c_device("ioHelper", "CH32V003", profile.ch32v003)
+        || !i2c_device("imu", "QMI8658", profile.imu))
+        return nullptr;
+    if (const auto& wiring = profile.can) {
+        auto* can = cJSON_AddObjectToObject(root.get(), "can");
+        if (!can || !cJSON_AddStringToObject(can, "model", "TJA1051T/3")
+            || !cJSON_AddNumberToObject(can, "txGpio", wiring->txGpio)
+            || !cJSON_AddNumberToObject(can, "rxGpio", wiring->rxGpio))
+            return nullptr;
+    }
     return root.release();
 }
 
@@ -688,22 +876,27 @@ cJSON* board_profile_status_json()
  */
 cJSON* board_profile_pin_map_json(const BoardProfile& profile)
 {
-    auto* array = cJSON_CreateArray();
-    if (array == nullptr)
+    Json array(cJSON_CreateArray(), cJSON_Delete);
+    if (!array)
         return nullptr;
+    const auto append = [&](const BoardNamedGpio& pin) {
+        Json item(cJSON_CreateObject(), cJSON_Delete);
+        if (!item || !cJSON_AddStringToObject(item.get(), "name", pin.name)
+            || !cJSON_AddNumberToObject(item.get(), "gpio", pin.gpio)
+            || !cJSON_AddStringToObject(item.get(), "direction", pin.direction)
+            || !cJSON_AddItemToArray(array.get(), item.get()))
+            return false;
+        item.release();
+        return true;
+    };
     for (std::size_t i = 0; i < profile.namedGpioCount; ++i) {
-        const auto& pin = profile.namedGpios[i];
-        auto* item = cJSON_CreateObject();
-        if (item == nullptr) {
-            cJSON_Delete(array);
+        if (!append(profile.namedGpios[i]))
             return nullptr;
-        }
-        cJSON_AddStringToObject(item, "name", pin.name);
-        cJSON_AddNumberToObject(item, "gpio", pin.gpio);
-        cJSON_AddStringToObject(item, "direction", pin.direction);
-        cJSON_AddItemToArray(array, item);
     }
-    return array;
+    if (profile.sdSpi && profile.sdSpi->detectGpio >= 0
+        && !append({"sd-detect", profile.sdSpi->detectGpio, "input"}))
+        return nullptr;
+    return array.release();
 }
 
 /**

@@ -77,6 +77,19 @@ export function demoKinconyPreset(product: Product): DemoPreset {
   };
 }
 
+export function demoKinconyB16Preset(product: Product): DemoPreset {
+  return {
+    id: product.id + '-demo-kincony-b16',
+    name: 'Электрощит',
+    room: 'Технические помещения',
+    macSuffix: '36',
+    bootId: 'demo-kincony-b16-boot',
+    boardId: 'kincony-b16',
+    controllers: empty(),
+    temperatures: {},
+  };
+}
+
 /** @brief Keep the original three-room demonstration while using firmware-compatible settings. */
 export function demoPresets(
   product: Product,

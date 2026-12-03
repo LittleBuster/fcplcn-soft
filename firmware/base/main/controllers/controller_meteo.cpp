@@ -3,6 +3,7 @@
  * @brief Meteo bindings, source acquisition configuration and reading serialization.
  */
 #include "controllers/controller_internal.h"
+#include "controllers/meteo_readings.h"
 
 #include <algorithm>
 #include <array>
@@ -970,7 +971,83 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
     return SocketResult::Ok;
 }
 
+/**
+ * @brief Resolve one display assignment without passing cached values across binding changes.
+ * @param[in] id Selected Meteo item ID, or empty.
+ * @param[in] temperatureOnly True to require an item configured without humidity.
+ * @return Name, availability state and fresh measurements for the selected item.
+ * @pre The caller holds controller_mutex.
+ */
+MeteoDisplayReading display_reading_locked(std::string_view id, bool temperatureOnly)
+{
+    MeteoDisplayReading result;
+    if (id.empty())
+        return result;
+
+    const auto module = index(ControllerKind::Meteo);
+    const auto& config = configurations[module];
+    result.status = MeteoReadingStatus::Unavailable;
+    if (!initialized || config.boardId != board_profile_active().id || !service_error.empty())
+        return result;
+
+    const auto item = std::find_if(config.items.begin(), config.items.end(), [id](const Item& row) {
+        return row.id == id;
+    });
+    if (item == config.items.end()) {
+        result.status = MeteoReadingStatus::Missing;
+        return result;
+    }
+
+    result.name = item->name;
+    const bool humidity =
+        item->sensorType == SensorProtocol::Dht22
+        || (item->sensorType == SensorProtocol::ModbusRtu && item->modbus.humidityRegister >= 0);
+    if (temperatureOnly && humidity) {
+        result.status = MeteoReadingStatus::Incompatible;
+        return result;
+    }
+    if (!config.enabled) {
+        result.status = MeteoReadingStatus::Disabled;
+        return result;
+    }
+
+    const auto position = static_cast<std::size_t>(item - config.items.begin());
+    const auto sample = read_meteo_item(*item);
+    if (sample.lastSuccessMs <= runtimes[module][position].bindingChangedAtMs)
+        return result;
+
+    const auto now = esp_timer_get_time() / 1000;
+    if (!fresh_measurement(sample.lastSuccessMs, now)) {
+        if (sample.lastSuccessMs >= 0 && sample.lastSuccessMs <= now)
+            result.status = MeteoReadingStatus::Stale;
+        return result;
+    }
+    if (!sample.available || !std::isfinite(sample.temperatureC))
+        return result;
+
+    result.status = MeteoReadingStatus::Fresh;
+    result.temperatureC = sample.temperatureC;
+    if (humidity && sample.humidityPct && std::isfinite(*sample.humidityPct)
+        && *sample.humidityPct >= 0 && *sample.humidityPct <= 100)
+        result.humidityPct = sample.humidityPct;
+    return result;
+}
+
 }  // namespace fcplcn::controllers::detail
+
+/**
+ * @brief Read both display sensors from one locked Meteo configuration.
+ * @param[in] roomId Saved Meteo ID for the room card, or empty.
+ * @param[in] floorId Saved ID for the temperature-only floor card, or empty.
+ * @return Owned display readings with fresh data only.
+ */
+MeteoDisplayReadings controller_meteo_display_readings(std::string_view roomId,
+                                                       std::string_view floorId)
+{
+    using namespace fcplcn::controllers::detail;
+    std::lock_guard lock(controller_mutex);
+    return {display_reading_locked(roomId, false), display_reading_locked(floorId, true)};
+}
 
 /**
  * @brief Encode a consecutive range of server registers from local Meteo and CPU samples.

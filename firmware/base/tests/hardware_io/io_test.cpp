@@ -2,6 +2,7 @@
 #include "hardware/analog_inputs.h"
 #include "hardware/board_gpio.h"
 #include "hardware/board_profile.h"
+#include "hardware/ch32v003.h"
 #include "hardware/fram.h"
 #include "hardware/microsd_monitor.h"
 #include "hardware/ntc10k_codec.h"
@@ -882,6 +883,57 @@ void b8_relay_inputs()
     }
 }
 
+void b16_relay_inputs()
+{
+    constexpr std::uint8_t relays = 0x22, inputs = 0x24;
+    io_test::input_levels(0, inputs, 0x7ffe);
+    hardware_io_init();
+    CHECK(io_test::bus_creations() == 1);
+    auto j = status();
+    CHECK(cJSON_GetArraySize(field(j.get(), "relays")) == 16);
+    CHECK(cJSON_GetArraySize(field(j.get(), "inputs")) == 16);
+    CHECK(io_test::register_pair(0, relays, 0) == 0xffff);
+    CHECK(io_test::register_pair(0, inputs, 0) == 0xffff);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/16", false);
+
+    HardwareIoChannelState input;
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid && !input.level);
+    CHECK(hardware_io_read_input("in-0/16", input) == ESP_OK && input.valid && !input.level);
+    CHECK(hardware_io_read_input("in-0/2", input) == ESP_OK && input.valid && input.level);
+    const auto inputGeneration = input.generation;
+    CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_OK);
+    CHECK(hardware_io_set_relay("rly-0/16", true) == ESP_OK);
+    CHECK(io_test::register_pair(0, relays, 0) == 0x7ffe);
+    CHECK(io_test::register_pair(0, inputs, 0) == 0xffff);
+
+    std::array<std::uint8_t, 2> data{};
+    CHECK(hardware_i2c_transmit("board-i2c", relays, data.data(), data.size())
+          == ESP_ERR_INVALID_STATE);
+    CHECK(hardware_i2c_transmit("board-i2c", inputs, data.data(), data.size())
+          == ESP_ERR_INVALID_STATE);
+
+    // Resetting one expander must preserve the other's input generation.
+    io_test::corrupt_pair(0, relays, 0, 0xffff);
+    step(20);
+    confirmed("rly-0/1", true);
+    confirmed("rly-0/16", true);
+    CHECK(hardware_io_read_input("in-0/16", input) == ESP_OK && input.valid && !input.level
+          && input.generation == inputGeneration);
+
+    // A read failure on the input chip must not invalidate confirmed output states.
+    io_test::fail_next_read(0, inputs);
+    step(20);
+    input_unknown("in-0/16");
+    confirmed("rly-0/1", true);
+    CHECK(hardware_io_set_relay("rly-0/16", false) == ESP_OK);
+    CHECK(io_test::register_pair(0, relays, 0) == 0xfffe);
+    step(1000);
+    CHECK(hardware_io_read_input("in-0/16", input) == ESP_OK && input.valid && !input.level
+          && input.generation != inputGeneration);
+    confirmed("rly-0/16", false);
+}
+
 void b8_recovery()
 {
     constexpr std::uint8_t address = 0x22;
@@ -1083,7 +1135,7 @@ void b8_initial_bus_recovery()
     CHECK(io_test::bus_reset_attempts(0) == 3);
 }
 
-void b8_analog_inputs()
+void kincony_analog_inputs()
 {
     constexpr std::array<std::uint16_t, 4> counts{0, 10000, 8000, 20000};
     io_test::set_adc_inputs(0, 0x48, counts);
@@ -1296,6 +1348,57 @@ void reset_failure()
         CHECK(t.address != 0x20 && t.address != 0x21);
 }
 
+void waveshare_ch32v003()
+{
+    namespace helper = fcplcn::ch32v003;
+    constexpr std::uint8_t device = 0x24;
+    io_test::set_present(0, device, true);
+    hardware_io_init();
+    const auto reg = [=](std::uint8_t address) {
+        return io_test::register_pair(0, device, address) & 0xff;
+    };
+
+    io_test::fail_next_write(0, device);
+    CHECK(helper::init() == ESP_ERR_TIMEOUT);
+    CHECK(helper::set_lcd_reset(false) == ESP_ERR_INVALID_STATE);
+    const auto before = io_test::transfers().size();
+    CHECK(helper::init() == ESP_OK);
+    const auto transactions = io_test::transfers();
+    CHECK(transactions.size() == before + 3);
+    CHECK(transactions[before].reg == 0x03);  // Preload safe levels before switching direction.
+    CHECK(transactions[before + 1].reg == 0x02);
+    CHECK(reg(0x03) == 0x20 && reg(0x02) == 0x6a && reg(0x05) == 255);
+    CHECK(helper::set_lcd_reset(false) == ESP_OK && reg(0x03) == 0x28);
+    CHECK(helper::set_touch_reset(false) == ESP_OK && reg(0x03) == 0x2a);
+    CHECK(helper::init() == ESP_OK && reg(0x03) == 0x2a);
+
+    io_test::fail_next_write(0, device);
+    CHECK(helper::set_buzzer(true) == ESP_ERR_TIMEOUT);
+    CHECK(helper::set_lcd_reset(true) == ESP_OK && reg(0x03) == 0x22);
+    CHECK(helper::set_buzzer(true) == ESP_OK && reg(0x03) == 0x62);
+    CHECK(helper::set_buzzer(false) == ESP_OK && reg(0x03) == 0x22);
+    CHECK(helper::set_power_hold(false) == ESP_OK && reg(0x03) == 0x02);
+    CHECK(helper::set_power_hold(true) == ESP_OK && reg(0x03) == 0x22);
+    CHECK(helper::set_backlight(101) == ESP_ERR_INVALID_ARG);
+    CHECK(helper::set_backlight(50) == ESP_OK && reg(0x05) == 128);
+    CHECK(helper::set_backlight(100) == ESP_OK && reg(0x05) == 0);
+
+    // The test transport uses a flat register map. At ADC 0x0150 its
+    // second byte doubles as the fake's RTC interrupt register (value 1).
+    constexpr std::array<std::uint8_t, 4> inputs{0x85, 0, 0x50, 0x01};
+    CHECK(hardware_i2c_write("board-i2c", device, 0x04, inputs.data(), inputs.size()) == ESP_OK);
+    helper::Status status;
+    CHECK(helper::read_status(status) == ESP_OK);
+    CHECK(status.pinLevels == 0x85 && status.rtcInterrupt == 1 && status.battery.raw == 336);
+    CHECK(std::abs(status.battery.volts - 336.0F * 9.9F / 1023.0F) < 0.0001F);
+
+    helper::BatteryReading battery;
+    CHECK(helper::read_battery(battery) == ESP_OK && battery.raw == 336);
+    constexpr std::uint8_t invalidHigh = 4;
+    CHECK(hardware_i2c_write("board-i2c", device, 0x07, &invalidHigh, 1) == ESP_OK);
+    CHECK(helper::read_battery(battery) == ESP_ERR_INVALID_RESPONSE && battery.raw == 336);
+}
+
 void microsd_lifecycle(bool has_detect)
 {
     const auto poll = [](unsigned elapsed_ms) {
@@ -1366,8 +1469,18 @@ int main(int argc, char** argv)
         CHECK(board_profile_activate("kincony-b8"));
         io_test::set_raw_device(0, 0x22);
     }
-    if (name == "b8_microsd_lifecycle" || name == "legacy_microsd_lifecycle")
+    if (name.rfind("b16_", 0) == 0) {
+        CHECK(board_profile_activate("kincony-b16"));
+        io_test::set_raw_device(0, 0x22);
+        io_test::set_raw_device(0, 0x24);
+    }
+    if (name.rfind("waveshare_", 0) == 0)
+        CHECK(board_profile_activate(kWaveshareLcd4BoardProfileId));
+    if (name == "b8_microsd_lifecycle" || name == "b16_microsd_lifecycle"
+        || name == "legacy_microsd_lifecycle" || name == "waveshare_microsd_lifecycle")
         microsd_lifecycle(name == "b8_microsd_lifecycle");
+    else if (name == "waveshare_ch32v003")
+        waveshare_ch32v003();
     else if (name == "fake_map")
         fake_map();
     else if (name == "boot_gpio" || name == "legacy_boot_gpio")
@@ -1422,6 +1535,8 @@ int main(int argc, char** argv)
         raw_adapter();
     else if (name == "b8_relay_inputs")
         b8_relay_inputs();
+    else if (name == "b16_relay_inputs")
+        b16_relay_inputs();
     else if (name == "b8_recovery")
         b8_recovery();
     else if (name == "b8_input_recovery")
@@ -1430,8 +1545,8 @@ int main(int argc, char** argv)
         b8_input_recovery_faults();
     else if (name == "b8_initial_bus_recovery")
         b8_initial_bus_recovery();
-    else if (name == "b8_analog_inputs")
-        b8_analog_inputs();
+    else if (name == "b8_analog_inputs" || name == "b16_analog_inputs")
+        kincony_analog_inputs();
     else if (name == "ntc10k_conversion")
         ntc10k_conversion();
     else if (name == "legacy_safe_init")

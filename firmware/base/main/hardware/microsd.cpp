@@ -1,6 +1,6 @@
 /**
  * @file microsd.cpp
- * @brief Explicit SDSPI and FatFs lifecycle for the fitted socket.
+ * @brief Explicit SDSPI or native SDMMC and FatFs lifecycle for the fitted socket.
  */
 #include "microsd.h"
 #include "board_profile.h"
@@ -11,6 +11,7 @@
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
 #include "driver/gpio.h"
+#include "driver/sdmmc_host.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_master.h"
 #include "esp_vfs_fat.h"
@@ -25,6 +26,7 @@ struct CardState {
     spi_host_device_t host = SPI_HOST_MAX;
     gpio_num_t select = GPIO_NUM_NC;
     sdspi_dev_handle_t device = kNoDevice;
+    bool sdmmcInitialized = false;
     sdmmc_card_t card{};
     BYTE drive = FF_DRV_NOT_USED;
     bool vfsRegistered = false;
@@ -93,6 +95,13 @@ esp_err_t release_card()
         if (error == ESP_OK)
             error = released == ESP_OK ? deselected : released;
     }
+    if (state.sdmmcInitialized) {
+        const auto released = sdmmc_host_deinit();
+        if (released == ESP_OK)
+            state.sdmmcInitialized = false;
+        if (error == ESP_OK)
+            error = released;
+    }
     return error;
 }
 
@@ -139,6 +148,43 @@ esp_err_t attach_card(const BoardSdSpi& wiring)
 }
 
 /**
+ * @brief Attach a native 1-bit socket after any shared LCD command pins are released.
+ * @param[in] wiring GPIOs for the native SDMMC interface.
+ * @return ESP_OK or the first host, slot or card initialization error.
+ * @pre Hold the card lock with no active transport.
+ * @details DAT3 stays pulled high by the board. The fitted socket has no detect switch.
+ */
+esp_err_t attach_card(const BoardSdMmc& wiring)
+{
+    auto error = sdmmc_host_init();
+    if (error != ESP_OK)
+        return error;
+    state.sdmmcInitialized = true;
+
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.flags &= ~(SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_8BIT | SDMMC_HOST_FLAG_DDR);
+    sdmmc_slot_config_t slot{};
+    slot.clk = static_cast<gpio_num_t>(wiring.clockGpio);
+    slot.cmd = static_cast<gpio_num_t>(wiring.commandGpio);
+    slot.d0 = static_cast<gpio_num_t>(wiring.dataGpio);
+    slot.d1 = GPIO_NUM_NC;
+    slot.d2 = GPIO_NUM_NC;
+    slot.d3 = GPIO_NUM_NC;
+    slot.d4 = GPIO_NUM_NC;
+    slot.d5 = GPIO_NUM_NC;
+    slot.d6 = GPIO_NUM_NC;
+    slot.d7 = GPIO_NUM_NC;
+    slot.cd = SDMMC_SLOT_NO_CD;
+    slot.wp = SDMMC_SLOT_NO_WP;
+    slot.width = 1;
+    error = sdmmc_host_init_slot(host.slot, &slot);
+    if (error != ESP_OK)
+        return error;
+    state.card = {};
+    return sdmmc_card_init(&host, &state.card);
+}
+
+/**
  * @brief Register the already initialized card and verify its existing FAT file system.
  * @return ESP_OK, ESP_ERR_NOT_SUPPORTED without a FAT volume, or a mount error.
  */
@@ -165,6 +211,10 @@ esp_err_t mount_fat()
 }
 }  // namespace
 
+/**
+ * @brief Configure the fitted card-detect input with its inactive pull direction.
+ * @return ESP_OK, ESP_ERR_NOT_SUPPORTED when absent, or a GPIO error.
+ */
 esp_err_t init_card_detect()
 {
     const auto& wiring = board_profile_active().sdSpi;
@@ -182,6 +232,12 @@ esp_err_t init_card_detect()
     return gpio_config(&config);
 }
 
+/**
+ * @brief Read the card-detect switch using the profile's signal polarity.
+ * @param[out] present Set to the detected insertion state on success.
+ * @return ESP_OK, ESP_ERR_NOT_SUPPORTED when absent, or ESP_ERR_INVALID_ARG.
+ * @pre Configure the card-detect input first.
+ */
 esp_err_t card_present(bool& present)
 {
     const auto& wiring = board_profile_active().sdSpi;
@@ -196,7 +252,7 @@ esp_err_t card_present(bool& present)
 }
 
 /**
- * @brief Mount the fitted card on demand under exclusive ownership of its SPI host.
+ * @brief Mount the fitted card on demand under exclusive ownership of its transport.
  * @param[out] cardResponded Optional card initialization result, regardless of FAT mount success.
  * @return ESP_OK on success, or a profile, concurrency or driver error.
  */
@@ -205,7 +261,8 @@ esp_err_t mount(bool* cardResponded)
     if (cardResponded)
         *cardResponded = false;
     const auto& board = board_profile_active();
-    if (!board.sdSpi || (board.w5500.present && board.w5500.spiBus == board.sdSpi->spiBus))
+    if (!board.sdMmc
+        && (!board.sdSpi || (board.w5500.present && board.w5500.spiBus == board.sdSpi->spiBus)))
         return ESP_ERR_NOT_SUPPORTED;
 
     const std::unique_lock lock(cardMutex, std::try_to_lock);
@@ -219,7 +276,7 @@ esp_err_t mount(bool* cardResponded)
     auto error = release_card();
     if (error != ESP_OK)
         return error;
-    error = attach_card(*board.sdSpi);
+    error = board.sdMmc ? attach_card(*board.sdMmc) : attach_card(*board.sdSpi);
     if (error == ESP_OK) {
         if (cardResponded)
             *cardResponded = true;
@@ -250,6 +307,10 @@ bool is_mounted()
     return lock.owns_lock() && state.mounted;
 }
 
+/**
+ * @brief Query the mounted card to detect removal without a dedicated switch.
+ * @return ESP_OK for a responding card, ESP_ERR_INVALID_STATE if unavailable, or a transport error.
+ */
 esp_err_t probe_mounted_card()
 {
     const std::unique_lock lock(cardMutex, std::try_to_lock);

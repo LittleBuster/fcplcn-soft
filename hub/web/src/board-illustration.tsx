@@ -1,10 +1,18 @@
 /** @file Виды плат PLC для карточек устройств. */
 import { BoardArt } from './icons';
 
-export const kinconyB8BoardId = 'kincony-b8';
+const kinconyB8BoardId = 'kincony-b8';
+const kinconyB16BoardId = 'kincony-b16';
+
+export function isKinconyBoard(
+  boardId?: string | null,
+): boardId is typeof kinconyB8BoardId | typeof kinconyB16BoardId {
+  return boardId === kinconyB8BoardId || boardId === kinconyB16BoardId;
+}
 
 export function plcBoardLabel(boardId?: string | null) {
-  return boardId === kinconyB8BoardId ? 'KINCONY-B8' : boardId;
+  if (boardId === 'waveshare-lcd-4') return 'WAVESHARE-LCD-4';
+  return isKinconyBoard(boardId) ? boardId.toUpperCase() : boardId;
 }
 
 function TerminalBlock({
@@ -188,7 +196,7 @@ function LegacyBoard() {
   );
 }
 
-function KinconyBoard() {
+function KinconyB8Board() {
   return (
     <>
       <path
@@ -235,6 +243,57 @@ function KinconyBoard() {
   );
 }
 
+function KinconyB16Board() {
+  return (
+    <>
+      <path
+        d="M22 143h22v13a4 4 0 0 1-4 4H26a4 4 0 0 1-4-4Zm214 0h22v13a4 4 0 0 1-4 4h-14a4 4 0 0 1-4-4Z"
+        fill="#817049"
+        stroke="#c3a86f"
+      />
+      <path d="M28 154h10m204 0h10" stroke="#192430" stroke-width="3" />
+      <rect x="14" y="33" width="252" height="118" rx="5" fill="#152737" stroke="#628097" />
+      <path d="M20 53V38h240v15M20 116v29h240v-29" stroke="#405f70" />
+      <TerminalBlock x={36} y={38} width={49} pins={9} />
+      <TerminalBlock x={88} y={38} width={49} pins={9} />
+      <TerminalBlock x={140} y={38} width={45} pins={7} />
+      <TerminalBlock x={188} y={38} width={71} pins={10} />
+      <TerminalBlock x={49} y={117} width={53} pins={8} />
+      <TerminalBlock x={49} y={132} width={53} pins={8} />
+      <TerminalBlock x={106} y={117} width={53} pins={8} />
+      <TerminalBlock x={106} y={132} width={53} pins={8} />
+      <TerminalBlock x={163} y={130} width={49} pins={7} />
+      <rect x="10" y="54" width="260" height="64" rx="3" fill="#222f41" stroke="#7491a8" />
+      <path d="M15 59h250m-250 54h250" stroke="#3c556d" />
+      <rect x="21" y="73" width="37" height="23" rx="2" fill="#0f1b2c" stroke="#506e88" />
+      <path d="M25 77h29" stroke="#314c66" />
+      <circle cx="26" cy="106" r="2.1" fill="#8bd3a9" stroke="none" />
+      <circle cx="34" cy="106" r="2.1" fill="#d2b474" stroke="none" />
+      <text x="66" y="72" fill="#c4d6e6" stroke="none" font-size="11" font-weight="700">
+        B16
+      </text>
+      <path d="M92 68h161" stroke="#587187" />
+      {Array.from({ length: 16 }, (_, channel) => {
+        const x = 68 + channel * 12.35;
+        return (
+          <g key={channel} class="plc-board-relay">
+            <circle cx={x} cy="85" r="3.7" fill="#395169" stroke="#94adbf" />
+            <path d={`M${x - 0.9} 86l1.9-2.6`} stroke="#d1dfeb" stroke-width="1.6" />
+            <circle cx={x} cy="101" r="2.45" fill="#824a5b" stroke="#b67784" />
+          </g>
+        );
+      })}
+      <circle cx="26" cy="44" r="4.3" fill="#5e5646" stroke="#c6ad7d" />
+      <circle cx="31" cy="133" r="6" fill="#5e5646" stroke="#c6ad7d" />
+      <path d="M24.5 44h3m1.5 89h4" stroke="#e0c999" stroke-width="1.8" />
+      <rect x="217" y="126" width="6" height="17" rx="3" fill="#101b29" stroke="#88a4bb" />
+      <rect x="229" y="119" width="30" height="27" rx="2" fill="#617a90" stroke="#a0b7ca" />
+      <path d="M233 123h22v16h-5v3h-12v-3h-5Z" fill="#142234" stroke="#9ab0c3" />
+      <path d="M238 126v5m4-5v5m4-5v5m4-5v5" stroke="#d7be82" />
+    </>
+  );
+}
+
 /** The model name beside this illustration supplies the accessible identity. */
 export function PlcBoardIllustration({ boardId }: { boardId?: string | null }) {
   const Art =
@@ -243,8 +302,10 @@ export function PlcBoardIllustration({ boardId }: { boardId?: string | null }) {
       : boardId === 'fcplc-080806-3v1'
         ? LegacyBoard
         : boardId === kinconyB8BoardId
-          ? KinconyBoard
-          : undefined;
+          ? KinconyB8Board
+          : boardId === kinconyB16BoardId
+            ? KinconyB16Board
+            : undefined;
   if (!Art) return <BoardArt />;
   return (
     <svg

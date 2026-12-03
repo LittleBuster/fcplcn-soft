@@ -21,6 +21,10 @@
 namespace {
 constexpr char kTag[] = "FCPLCn.oled";
 
+/**
+ * @brief Keep the active profile's OLED up to date with the device's network address.
+ * @pre The profile has an SSD1306 descriptor of process lifetime.
+ */
 void display_worker(void*)
 {
     const auto& display = *board_profile_active().ssd1306;
@@ -59,11 +63,15 @@ void display_worker(void*)
 }
 }  // namespace
 
+/**
+ * @brief Check the active OLED wiring and start the network-status worker.
+ * @return ESP_OK or the profile, geometry, or task allocation error.
+ */
 esp_err_t oled_boot_start()
 {
     const auto& display = board_profile_active().ssd1306;
     if (!display)
-        return ESP_OK;
+        return ESP_ERR_INVALID_STATE;
     if (display->i2cBusId == nullptr || display->width != fcplcn::oled_boot::kWidth
         || (display->height != 32 && display->height != fcplcn::oled_boot::kHeight))
         return ESP_ERR_NOT_SUPPORTED;

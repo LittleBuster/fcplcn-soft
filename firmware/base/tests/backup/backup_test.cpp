@@ -1087,6 +1087,46 @@ void configure_thermostats(const std::string& rows, bool enabled = true, bool ar
             set_thermostat_enabled(text(row, "id"), true);
 }
 
+void waveshare_nvs_clone()
+{
+    boot(true, 0x112233, kWaveshareLcd4BoardProfileId);
+    configure(R"({"display":{"waveshare-lcd-4":{"roomSensorId":"room","floorSensorId":""}}})");
+    const Json current(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
+    REQUIRE(current && cJSON_IsTrue(field(field(current.get(), "ports"), "rs485")));
+    auto request = parse(R"({
+        "enabled":true,"items":[],
+        "rs485Server":{"enabled":true,"address":17,"channels":[
+            {"channel":1,"source":"cpu","metric":"temperature"}
+        ]}
+    })");
+    cJSON_AddNumberToObject(
+        request.get(), "baseRevision", field(current.get(), "revision")->valueint);
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Meteo, request.get(), error) == ControllerResult::Ok);
+    const auto saved = document();
+    REQUIRE(text(saved.get(), "boardId") == kWaveshareLcd4BoardProfileId);
+    const auto* display = field(field(saved.get(), "config"), "display");
+    const auto* screen = field(display, kWaveshareLcd4BoardProfileId);
+    REQUIRE(text(screen, "roomSensorId") == "room");
+    REQUIRE(text(screen, "floorSensorId").empty());
+    const auto saved_meteo = print(field(field(saved.get(), "controllers"), "meteo"));
+    REQUIRE(backup_test::fram_commits() == 0);
+    boot(false);
+    REQUIRE(modbus_meteo_fake::server().enabled && modbus_meteo_fake::server().address == 17);
+    REQUIRE(backup_test::fram_commits() == 0);
+
+    boot(true, 0x445566, kWaveshareLcd4BoardProfileId);
+    REQUIRE(restore(saved.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto restored = document();
+    REQUIRE(print(field(field(restored.get(), "controllers"), "meteo")) == saved_meteo);
+    REQUIRE(display_config_get(kWaveshareLcd4BoardProfileId).roomSensorId == "room");
+    REQUIRE(display_config_get(kWaveshareLcd4BoardProfileId).floorSensorId.empty());
+    REQUIRE(display_config_get(kKinconyB8BoardProfileId).roomSensorId.empty());
+    REQUIRE(modbus_meteo_fake::server().address == 17);
+    REQUIRE(backup_test::fram_commits() == 0);
+}
+
 void ntc_meteo_clone()
 {
     boot(true, 0x112233, kKinconyB8BoardProfileId);
@@ -2839,6 +2879,7 @@ int main(int argc, char** argv)
         {"modbus_server_clone", modbus_server_clone},
         {"modbus_controller_sources_clone", modbus_controller_sources_clone},
         {"ntc_meteo_clone", ntc_meteo_clone},
+        {"waveshare_nvs_clone", waveshare_nvs_clone},
         {"standalone_buttons_clone", standalone_buttons_clone},
         {"modbus_control_clone", modbus_control_clone},
         {"meteo_rejection", meteo_rejection},

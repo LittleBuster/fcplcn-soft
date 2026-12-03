@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {
   canonicalBoardId,
-  kinconyBoardId,
+  isKinconyBoardId,
   kinconySensorPorts,
 } = require('./board_profiles_mock.cjs');
 const {
@@ -95,7 +95,7 @@ function createControllersMock({
     },
     get sensors() {
       const activeProfile = profile();
-      return activeProfile?.boardId === kinconyBoardId
+      return isKinconyBoardId(activeProfile?.boardId)
         ? kinconySensorPorts.map(({ id }) => id)
         : portNames(activeProfile?.capabilities?.sensorPorts ?? 8, 'sens');
     },

@@ -10,8 +10,11 @@
 #include "security/auth.h"
 #include "hardware/board_gpio.h"
 #include "hardware/board_profile.h"
+#include "hardware/can_bus.h"
+#include "hardware/ch32v003.h"
 #include "config/config.h"
 #include "hardware/hardware_io.h"
+#include "hardware/imu.h"
 #include "hardware/microsd_monitor.h"
 #include "sensors/meteo_sensors.h"
 #include "sensors/modbus_meteo.h"
@@ -21,6 +24,7 @@
 #include "controllers/socket_controller.h"
 #include "config/settings_store.h"
 #include "system/system_metrics.h"
+#include "system/lcd_boot.h"
 #include "system/oled_boot.h"
 #include "system/firmware_update.h"
 #include "platform/runtime_supervisor.h"
@@ -83,6 +87,25 @@ void service_result(const char* stage, esp_err_t result)
              stage,
              esp_err_to_name(result));
 }
+
+/**
+ * @brief Start the one display interface selected by the active hardware profile.
+ * @param[in] board Active immutable profile.
+ * @pre Board I2C is initialized and SDMMC has not taken the LCD command pins.
+ */
+void start_board_display(const BoardProfile& board)
+{
+    switch (board.displayUi) {
+        case BoardDisplayUi::None:
+            return;
+        case BoardDisplayUi::OledBoot:
+            service_result("oled", oled_boot_start());
+            return;
+        case BoardDisplayUi::MeteoDashboard:
+            service_result("lcd", lcd_boot_start());
+            return;
+    }
+}
 }  // namespace
 
 /**
@@ -113,8 +136,14 @@ extern "C" void app_main()
     ESP_LOGI(FCPLCN_PRODUCT_NAME, "Board: %s (%s)", board.name, board.id);
     require_boot("authentication", auth_init());
     hardware_io_init();
+    if (board.ch32v003)
+        service_result("board_io_helper", fcplcn::ch32v003::init());
+    // ST7701 commands and native SDMMC share the clock and data pins.
+    start_board_display(board);
     service_result("microsd", microsd_monitor_start());
-    service_result("oled", oled_boot_start());
+    service_result("imu", imu_init());
+    if (board.can)
+        service_result("can", fcplcn::can::start(500'000));
     service_result("meteo", meteo_sensors_init());
     service_result("modbus_meteo", modbus_meteo_init());
     const auto controls = controllers_init();

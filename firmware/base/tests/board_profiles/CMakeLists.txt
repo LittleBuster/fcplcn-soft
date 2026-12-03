@@ -11,7 +11,7 @@ endif()
 add_library(fcplcn_profile_cjson STATIC "${FCPLCN_CJSON_DIR}/cJSON.c")
 target_include_directories(fcplcn_profile_cjson PUBLIC "${FCPLCN_CJSON_DIR}")
 enable_testing()
-foreach(variant current eeprom b8)
+foreach(variant current eeprom b8 b16 waveshare)
     add_executable(fcplcn_profile_${variant}_tests profile_test.cpp
         "${FCPLCN_BASE_DIR}/main/hardware/board_profile.cpp")
     target_include_directories(fcplcn_profile_${variant}_tests PRIVATE "${FCPLCN_BASE_DIR}/main")
@@ -23,6 +23,12 @@ foreach(variant current eeprom b8)
     elseif(variant STREQUAL "b8")
         target_compile_definitions(fcplcn_profile_${variant}_tests PRIVATE
             FCPLCN_BOOT_BOARD_ID="kincony-b8")
+    elseif(variant STREQUAL "b16")
+        target_compile_definitions(fcplcn_profile_${variant}_tests PRIVATE
+            FCPLCN_BOOT_BOARD_ID="kincony-b16")
+    elseif(variant STREQUAL "waveshare")
+        target_compile_definitions(fcplcn_profile_${variant}_tests PRIVATE
+            FCPLCN_BOOT_BOARD_ID="waveshare-lcd-4")
     endif()
     add_test(NAME "fcplcn_profile_${variant}_boot" COMMAND fcplcn_profile_${variant}_tests)
     set_tests_properties("fcplcn_profile_${variant}_boot" PROPERTIES TIMEOUT 10)

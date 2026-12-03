@@ -729,19 +729,20 @@ test('demo PLCs can be removed and found again with their saved configuration', 
   const living = 'fcplcn-demo-living';
   const entry = 'fcplcn-demo-entry';
   const kincony = 'fcplcn-demo-kincony';
+  const kinconyB16 = 'fcplcn-demo-kincony-b16';
   const findLiving = () => engine.snapshot().devices.find((device) => device.id === living);
   try {
     await engine.start();
     assert.deepEqual(
       engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
-      [entry, kincony],
+      [entry, kincony, kinconyB16],
     );
     assert.equal((await engine.command(living, 'lights', 'light-main', false)).status, 'applied');
     await engine.forgetDevice!(living);
     assert.equal(findLiving(), undefined);
     assert.deepEqual(
       engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
-      [living, entry, kincony],
+      [living, entry, kincony, kinconyB16],
     );
     assert.equal(engine.enrollDemoDevice!(kincony), kincony);
     const config = await engine.service!(kincony, 'GET', '/config');
@@ -764,12 +765,15 @@ test('demo PLCs can be removed and found again with their saved configuration', 
     const lights = findLiving()!.controllers.lights!.data.items as Record<string, unknown>[];
     assert.equal(lights.find(({ id }) => id === 'light-main')?.actual, false);
     assert.equal(engine.enrollDemoDevice!(), entry);
-    assert.deepEqual(engine.discoverDemoDevices!(), []);
+    assert.deepEqual(
+      engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
+      [kinconyB16],
+    );
     await engine.forgetDevice!(entry);
     await engine.forgetDevice!(kincony);
     assert.deepEqual(
       engine.discoverDemoDevices!().map(({ deviceId }) => deviceId),
-      [entry, kincony],
+      [entry, kincony, kinconyB16],
     );
   } finally {
     await engine.stop();

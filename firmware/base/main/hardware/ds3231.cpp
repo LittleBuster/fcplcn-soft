@@ -82,7 +82,7 @@ esp_err_t ds3231_configure(const BoardRtc& rtc, bool& present)
  * @note The caller serializes operations on the RTC.
  * @endcond
  */
-esp_err_t ds3231_read_time(const BoardRtc& rtc, Ds3231Time& time)
+esp_err_t ds3231_read_time(const BoardRtc& rtc, RtcTime& time)
 {
     std::uint8_t calendar[7]{}, status = 0;
     auto result = read_registers(rtc, kCalendarRegister, calendar, sizeof(calendar));
@@ -108,23 +108,23 @@ esp_err_t ds3231_read_time(const BoardRtc& rtc, Ds3231Time& time)
  * @note The caller serializes operations on the RTC.
  * @endcond
  */
-Ds3231WriteResult ds3231_write_time(const BoardRtc& rtc, std::int64_t unix_time)
+RtcWriteResult ds3231_write_time(const BoardRtc& rtc, std::int64_t unix_time)
 {
     std::uint8_t calendar[7]{};
     if (!rtc_encode_calendar(unix_time, calendar))
-        return {ESP_ERR_INVALID_ARG, Ds3231WriteStage::WriteCalendar};
+        return {ESP_ERR_INVALID_ARG, RtcWriteStage::WriteCalendar};
     auto result = write_registers(rtc, kCalendarRegister, calendar, sizeof(calendar));
     if (result != ESP_OK)
-        return {result, Ds3231WriteStage::WriteCalendar};
+        return {result, RtcWriteStage::WriteCalendar};
 
     std::uint8_t readback[7]{};
     result = read_registers(rtc, kCalendarRegister, readback, sizeof(readback));
     if (result != ESP_OK)
-        return {result, Ds3231WriteStage::ReadCalendar};
+        return {result, RtcWriteStage::ReadCalendar};
     std::int64_t confirmed = 0;
     if (!rtc_decode_calendar(readback, 0, confirmed) || confirmed < unix_time
         || confirmed > unix_time + 1)
-        return {ESP_FAIL, Ds3231WriteStage::VerifyCalendar};
+        return {ESP_FAIL, RtcWriteStage::VerifyCalendar};
 
     std::uint8_t status = 0;
     result = read_registers(rtc, kStatusRegister, &status, 1);
@@ -132,5 +132,5 @@ Ds3231WriteResult ds3231_write_time(const BoardRtc& rtc, std::int64_t unix_time)
         status &= ~(kOscillatorStop | kEnable32Khz);
         result = write_registers(rtc, kStatusRegister, &status, 1);
     }
-    return {result, Ds3231WriteStage::ClearOscillatorStop};
+    return {result, RtcWriteStage::ClearOscillatorStop};
 }

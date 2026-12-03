@@ -38,13 +38,14 @@ esp_err_t card_present(bool& present);
  * @return ESP_OK, ESP_ERR_NOT_SUPPORTED without a usable socket or a supported FAT volume,
  * ESP_ERR_INVALID_STATE during concurrent use, or a driver error.
  * @pre Activate the board profile before calling.
+ * Release any panel command pins shared with the native SDMMC socket first.
  * @note Call from a task outside the PLC control loop. Mounting is explicit and
  * idempotent. No formatting is performed. At most five files may be open.
  */
 esp_err_t mount(bool* cardResponded = nullptr);
 
 /**
- * @brief Detach the FAT volume and release the owned SPI bus.
+ * @brief Detach the FAT volume and release the owned transport.
  * @return ESP_OK when already detached, INVALID_STATE for a concurrent call, or
  * a driver error. A resource that could not be freed may be retried.
  * @pre Stop card I/O and close every file and directory on the volume before calling.

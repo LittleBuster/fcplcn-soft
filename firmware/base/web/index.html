@@ -982,7 +982,7 @@
             <div class="hardware-heading">
               <div
                 ><h2 data-card-icon="board">Оборудование платы</h2
-                ><p class="muted">Состояния каналов и управление реле в реальном времени.</p></div
+                ><p class="muted">Состояние каналов и периферии в реальном времени.</p></div
               >
               <span id="hardware-live-status" class="badge" role="status">Ожидание данных</span>
             </div>
@@ -2171,6 +2171,29 @@
                       >Сохранить и перезагрузить</button
                     ></div
                   >
+                </form>
+                <form id="display-form" class="card config-form" data-config="display" hidden>
+                  <h2 data-card-icon="board">Экран ПЛК</h2>
+                  <p class="hint"
+                    >Чтобы показать одну карточку, оставьте второй датчик невыбранным.</p
+                  >
+                  <label for="display-room-sensor">Датчик помещения</label>
+                  <select id="display-room-sensor" aria-describedby="display-room-hint">
+                    <option value="">Не выбран</option>
+                  </select>
+                  <p id="display-room-hint" class="hint"
+                    >Температура и, если доступна, влажность.</p
+                  >
+                  <label for="display-floor-sensor">Датчик тёплого пола</label>
+                  <select id="display-floor-sensor" aria-describedby="display-floor-hint">
+                    <option value="">Не выбран</option>
+                  </select>
+                  <p id="display-floor-hint" class="hint">Только датчики температуры.</p>
+                  <p id="display-sensor-note" class="hint" role="status" hidden></p>
+                  <div class="form-actions">
+                    <span class="save-state" data-save-state="display"></span>
+                    <button class="button primary" type="submit">Сохранить настройки экрана</button>
+                  </div>
                 </form>
                 <form id="system-form" class="card config-form" data-config="system">
                   <h2 data-card-icon="settings">Настройки устройства</h2>

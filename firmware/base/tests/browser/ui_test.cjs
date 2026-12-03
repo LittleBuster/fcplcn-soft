@@ -217,6 +217,7 @@ async function checkBoardSelection(browser) {
     ...defaultProfiles[0],
     boardId: 'test-only-board-profile',
     boardName: 'Test-only board profile',
+    displayUi: 'meteo-dashboard',
     legacyIds: [],
   };
   const mock = createMock({ interactive: true, profiles: [...defaultProfiles, testProfile] });
@@ -372,6 +373,7 @@ async function checkBoardSelection(browser) {
       'Saved profile is not active before reboot',
     );
     assert.equal(await page.locator('#status-board-id').textContent(), defaultProfiles[0].boardId);
+    assert.equal(await page.locator('#display-form').isHidden(), true);
     assert.equal(
       await page.locator('#status-board-name').textContent(),
       defaultProfiles[0].boardName,
@@ -406,6 +408,7 @@ async function checkBoardSelection(browser) {
     assert.equal(await page.locator('#status-board-id').textContent(), testProfile.boardId);
     assert.equal(await page.locator('#status-board-name').textContent(), testProfile.boardName);
     assert.equal(await page.locator('#hardware-reboot-notice').isVisible(), false);
+    await page.locator('#display-form').waitFor();
     const foreignActiveBackup = await (
       await page.request.get(`http://127.0.0.1:${mock.server.address().port}/api/v1/config/backup`)
     ).json();

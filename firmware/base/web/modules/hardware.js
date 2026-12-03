@@ -245,6 +245,8 @@ export function createHardwareUI(context) {
   /** @brief Show the selected memory technology, verified health and current journal allocation. */
   function renderStateMemory(storage) {
     const type = typeof storage.type === 'string' ? storage.type.toUpperCase() : '';
+    byId('hardware-fram-title').closest('section').hidden = type === 'NONE';
+    if (type === 'NONE') return;
     const memoryType = ['FRAM', 'EEPROM'].includes(type) ? type : '';
     iconHeading(
       byId('hardware-fram-title'),
@@ -396,13 +398,20 @@ export function createHardwareUI(context) {
       );
       container.append(panel);
     }
-    panel.querySelector('.hint').textContent = [
-      `SPI${wiring.spiBus}`,
-      `CS ${gpioLabel(wiring.csGpio)}`,
-      Number.isInteger(wiring.detectGpio) ? `CD ${gpioLabel(wiring.detectGpio)}` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const binding =
+      wiring.interface === 'sdmmc'
+        ? [
+            'SDMMC 1 бит',
+            `CLK ${gpioLabel(wiring.clockGpio)}`,
+            `CMD ${gpioLabel(wiring.commandGpio)}`,
+            `D0 ${gpioLabel(wiring.dataGpio)}`,
+          ]
+        : [
+            `SPI${wiring.spiBus}`,
+            `CS ${gpioLabel(wiring.csGpio)}`,
+            Number.isInteger(wiring.detectGpio) ? `CD ${gpioLabel(wiring.detectGpio)}` : '',
+          ];
+    panel.querySelector('.hint').textContent = binding.filter(Boolean).join(' · ');
     const cardState =
       state.ioFresh && Object.hasOwn(sdCardStates, reading?.state) ? reading.state : '';
     const [label, tone] = sdCardStates[cardState] || ['Нет данных', 'state-unknown'];
@@ -421,7 +430,7 @@ export function createHardwareUI(context) {
     error.hidden = !error.textContent;
   }
 
-  function renderPeripherals(peripherals, storage, analogInputs, microSd) {
+  function renderPeripherals(peripherals, storage, snapshot) {
     const container = byId('hardware-peripherals');
     const sdPanel = container.querySelector('[data-sd-panel]');
     for (const card of Array.from(container.children))
@@ -434,15 +443,51 @@ export function createHardwareUI(context) {
       );
       container.insertBefore(card, sdPanel);
     }
-    const i2c = (device) => [device.i2cBus, i2cAddress(device.address)];
-    const { adc, eeprom, oled, sdCard } = peripherals || {};
-    renderAnalogInputs(container, adc, analogInputs);
+    const i2c = (device) => [device.busId || device.i2cBus, i2cAddress(device.address)];
+    const readiness = (ready) =>
+      !state.ioFresh || typeof ready !== 'boolean' ? 'Нет данных' : ready ? 'Готов' : 'Недоступен';
+    const axes = (value) =>
+      value && [value.x, value.y, value.z].every(Number.isFinite)
+        ? [value.x, value.y, value.z].map((axis) => analogNumber.format(axis)).join(' / ')
+        : '';
+    const { adc, eeprom, oled, lcd, touch, ioHelper, imu, can, sdCard } = peripherals || {};
+    renderAnalogInputs(container, adc, snapshot.analogInputs);
     const stateEeprom =
       storage.address === eeprom?.address && (storage.busId || storage.i2cBus) === eeprom?.i2cBus;
     if (eeprom?.model && !stateEeprom)
       add(`EEPROM ${eeprom.model}`, [...i2c(eeprom), `${eeprom.capacityBytes} Б`]);
     if (oled?.model) add(`Дисплей ${oled.model}`, [...i2c(oled), `${oled.width} × ${oled.height}`]);
-    renderMicroSd(container, sdPanel, sdCard, microSd);
+    if (lcd?.model)
+      add(`Дисплей ${lcd.model}`, [`${lcd.width} × ${lcd.height}`, readiness(snapshot.lcdReady)]);
+    if (touch?.model)
+      add(`Тачскрин ${touch.model}`, [...i2c(touch), readiness(snapshot.touchReady)]);
+    if (ioHelper?.model) {
+      const voltage = snapshot.ioHelper?.batteryVolts;
+      add(ioHelper.model, [
+        ...i2c(ioHelper),
+        state.ioFresh && Number.isFinite(voltage)
+          ? `Батарея ${analogNumber.format(voltage)} В`
+          : 'Батарея · нет данных',
+      ]);
+    }
+    if (imu?.model) {
+      const measurement = state.ioFresh && snapshot.imu?.valid ? snapshot.imu : null;
+      add(imu.model, [
+        ...i2c(imu),
+        measurement ? `XYZ ${axes(measurement.accelerationG)} g` : 'Нет измерений',
+        measurement ? `XYZ ${axes(measurement.angularRateDps)} °/с` : '',
+      ]);
+    }
+    if (can?.model) {
+      const live = state.ioFresh && snapshot.can?.running ? snapshot.can : null;
+      add(`CAN ${can.model}`, [
+        `TX ${gpioLabel(can.txGpio)}`,
+        `RX ${gpioLabel(can.rxGpio)}`,
+        live ? `${live.bitrate / 1000} кбит/с` : 'Нет данных',
+        live?.listenOnly ? 'Только приём' : '',
+      ]);
+    }
+    renderMicroSd(container, sdPanel, sdCard, snapshot.sdCard);
     byId('hardware-peripherals-card').hidden = !container.children.length;
   }
 
@@ -452,6 +497,9 @@ export function createHardwareUI(context) {
     const inputs = Array.isArray(snapshot.inputs) ? snapshot.inputs : [];
     renderChannels('hardware-relays', relays, true);
     renderChannels('hardware-inputs', inputs, false);
+    const capabilities = state.hardwareStatus?.capabilities;
+    byId('hardware-relays').closest('section').hidden = capabilities?.relays === 0;
+    byId('hardware-inputs').closest('section').hidden = capabilities?.inputs === 0;
     text('hardware-relay-count', relays.length ? `${relays.length} каналов` : '');
     text('hardware-input-count', inputs.length ? `${inputs.length} каналов` : '');
     renderI2c(Array.isArray(snapshot.i2c) ? snapshot.i2c : []);
@@ -487,12 +535,7 @@ export function createHardwareUI(context) {
     fieldError('hardware-rtc-error', rtc.error, 'RTC');
     const storage = snapshot.stateStorage || {};
     renderStateMemory(storage);
-    renderPeripherals(
-      snapshot.peripherals || state.hardwareStatus?.peripherals,
-      storage,
-      snapshot.analogInputs,
-      snapshot.sdCard,
-    );
+    renderPeripherals(snapshot.peripherals || state.hardwareStatus?.peripherals, storage, snapshot);
 
     const sensors = byId('hardware-sensors');
     sensors.replaceChildren();

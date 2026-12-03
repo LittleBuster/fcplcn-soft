@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -22,6 +23,10 @@ inline constexpr const char* kFcplc080806BoardProfileId = "fcplc-080806-3v1";
 
 /// KinCony B8 (PCF8575 inputs in the low byte, relays in the high byte).
 inline constexpr const char* kKinconyB8BoardProfileId = "kincony-b8";
+/// KinCony B16 with separate PCF8575 expanders for all relays and all inputs.
+inline constexpr const char* kKinconyB16BoardProfileId = "kincony-b16";
+/// Waveshare ESP32-S3-Touch-LCD-4, hardware revision V4.0.
+inline constexpr const char* kWaveshareLcd4BoardProfileId = "waveshare-lcd-4";
 
 #ifndef FCPLCN_BOOT_BOARD_ID
 /// Default boot profile for standalone builds that omit the CMake definition.
@@ -31,7 +36,9 @@ inline constexpr const char* kKinconyB8BoardProfileId = "kincony-b8";
 inline constexpr const char* kDefaultBoardProfileId = FCPLCN_BOOT_BOARD_ID;
 static_assert(std::string_view(kDefaultBoardProfileId) == kCurrentBoardProfileId
                   || std::string_view(kDefaultBoardProfileId) == kFcplc080806BoardProfileId
-                  || std::string_view(kDefaultBoardProfileId) == kKinconyB8BoardProfileId,
+                  || std::string_view(kDefaultBoardProfileId) == kKinconyB8BoardProfileId
+                  || std::string_view(kDefaultBoardProfileId) == kKinconyB16BoardProfileId
+                  || std::string_view(kDefaultBoardProfileId) == kWaveshareLcd4BoardProfileId,
               "FCPLCN_BOOT_BOARD_ID must select a registered physical board");
 
 /** @brief Hardware SPI controller selection, independent of the PCB signal pins. */
@@ -49,6 +56,13 @@ struct BoardSdSpi {
     int misoGpio;  ///< SPI card-to-controller GPIO.
     int detectGpio = -1;  ///< Card detect wiring, when fitted.
     bool detectActiveLow = true;  ///< Present on LOW, with an internal idle pull-up.
+};
+
+/** @brief Wiring of a fitted one-bit SDMMC socket. */
+struct BoardSdMmc {
+    int clockGpio;
+    int commandGpio;
+    int dataGpio;
 };
 
 /** @brief W5500 wiring and SPI/reset timing policy. */
@@ -69,7 +83,7 @@ struct BoardW5500 {
 
 /** @brief Physical gesture that requests network recovery without erasing the account. */
 struct BoardRecoveryButton {
-    int gpio;  ///< ESP32 GPIO number.
+    int gpio;  ///< ESP32 GPIO number, or -1 when no independent button is fitted.
     bool activeLow;  ///< True when the asserted electrical level is LOW.
     bool pullUp;  ///< Enable the GPIO internal pull-up for this button.
     std::uint32_t holdMs;  ///< Continuous press time required for recovery, in milliseconds.
@@ -143,6 +157,12 @@ struct BoardRs485 {
     bool driverImplemented;  ///< Whether the corresponding firmware driver exists.
 };
 
+/** @brief Classic CAN transceiver wiring for the ESP32-S3 TWAI node. */
+struct BoardCan {
+    int txGpio;
+    int rxGpio;
+};
+
 /** @brief Read-only semantic GPIO entry for API/UI diagnostics. */
 struct BoardNamedGpio {
     const char* name;  ///< Static user-facing/profile channel name.
@@ -150,7 +170,9 @@ struct BoardNamedGpio {
     const char* direction;  ///< Static UI direction/electrical-role description.
 };
 
-/** @brief Optional RTC wiring; negative auxiliary GPIOs mean no connection. */
+enum class BoardRtcKind { Ds3231, Pcf85063a };
+
+/** @brief Optional RTC wiring; negative auxiliary GPIOs mean no ESP32 connection. */
 struct BoardRtc {
     const char* model;  ///< Static RTC component model.
     const char* i2cBusId;  ///< Identifier of the owning profile I2C bus.
@@ -158,6 +180,17 @@ struct BoardRtc {
     // -1 means the RTC pin is not connected to the ESP32.
     int interruptGpio;  ///< Interrupt GPIO, or -1 when not connected.
     int resetGpio;  ///< Reset GPIO, or -1 when not connected.
+    BoardRtcKind kind = BoardRtcKind::Ds3231;
+};
+
+struct BoardImu {
+    const char* i2cBusId;
+    std::uint8_t address;
+};
+
+struct BoardCh32v003 {
+    const char* i2cBusId;
+    std::uint8_t address;
 };
 
 /** @brief Profile-selected nonvolatile memory technology. */
@@ -203,6 +236,27 @@ struct BoardSsd1306 {
     bool externalVcc = false;  ///< Panel supply without the internal charge pump.
 };
 
+/** @brief ST7701 RGB565 data and command pins in low-to-high wire order. */
+struct BoardRgbLcd {
+    std::array<int, 16> dataGpios;
+    int hsyncGpio;
+    int vsyncGpio;
+    int deGpio;
+    int pclkGpio;
+    int commandCsGpio;
+    int commandClockGpio;
+    int commandDataGpio;
+};
+
+/** @brief GT911 wiring on the board control bus. */
+struct BoardTouch {
+    const char* i2cBusId;
+    std::uint8_t address;
+};
+
+/** @brief Local display interface selected together with the board wiring. */
+enum class BoardDisplayUi { None, OledBoot, MeteoDashboard };
+
 /** @brief Complete immutable wiring/capability descriptor; all arrays have static lifetime. */
 struct BoardProfile {
     const char* id;  ///< Stable canonical or bus identifier.
@@ -240,6 +294,13 @@ struct BoardProfile {
     std::optional<BoardSsd1306> ssd1306;  ///< Optional fitted display.
     const char* peripheralI2cBusId = "isolated-sensors";  ///< Bus used by auxiliary I2C drivers.
     std::optional<BoardOnboardI2c> onboardI2c;  ///< Fitted auxiliary I2C devices.
+    std::optional<BoardSdMmc> sdMmc;
+    std::optional<BoardRgbLcd> rgbLcd;
+    std::optional<BoardTouch> touch;
+    std::optional<BoardCh32v003> ch32v003;
+    std::optional<BoardImu> imu;
+    std::optional<BoardCan> can;
+    BoardDisplayUi displayUi = BoardDisplayUi::None;
 };
 
 /** @brief Resolve a registered canonical board ID or explicitly listed legacy alias.

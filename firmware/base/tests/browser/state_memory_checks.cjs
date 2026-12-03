@@ -1,6 +1,6 @@
 /**
  * @file state_memory_checks.cjs
- * @brief Verify profile activation and EEPROM-specific memory diagnostics in the shipped UI.
+ * @brief Verify hardware profile activation and diagnostics in the shipped UI.
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -10,8 +10,132 @@ const {
   canonicalBoardId,
   eepromBoardId,
   kinconyBoardId,
+  kinconyB16BoardId,
+  waveshareLcd4BoardId,
 } = require('../../simulator/board_profiles_mock.cjs');
 const { demoRoms } = require('../../simulator/meteo_mock.cjs');
+
+/** @brief Exercise the display capability, board-specific slots and compatible restore. */
+async function checkDisplaySettings(page, mock, url) {
+  const api = `${url}/api/v1`;
+  const sensor = (id, name, channel, humidityRegister = null) => ({
+    id,
+    name,
+    portId: 'rs485',
+    sensorType: 'modbus_rtu',
+    address: '',
+    modbus: {
+      address: 1,
+      channel,
+      function: 4,
+      temperatureRegister: channel - 1,
+      temperatureScale: 0.1,
+      humidityRegister,
+      humidityScale: 0.1,
+    },
+  });
+  const room = sensor('room-reading', 'Воздух в комнате', 1, 0);
+  const floor = sensor('floor-reading', 'Пол в комнате', 2);
+  const saveMeteo = (items) =>
+    page.request.post(`${api}/controllers/meteo`, {
+      data: { baseRevision: mock.meteo.snapshot().revision, enabled: false, items },
+    });
+  assert.equal((await saveMeteo([room, floor])).status(), 200);
+  const form = page.locator('#display-form');
+  const roomSelect = page.locator('#display-room-sensor');
+  const floorSelect = page.locator('#display-floor-sensor');
+  await page.locator('#tab-system').click();
+  await form.waitFor();
+  await roomSelect.locator('option[value="room-reading"]').waitFor({ state: 'attached' });
+  await floorSelect.locator('option[value="floor-reading"]').waitFor({ state: 'attached' });
+  assert.equal(await floorSelect.locator('option[value="room-reading"]').count(), 0);
+  await floorSelect.selectOption(floor.id);
+  assert.equal(await roomSelect.locator('option[value="floor-reading"]').isDisabled(), true);
+  await roomSelect.selectOption(room.id);
+  const saveDisplay = async () => {
+    const saved = page.waitForResponse(
+      (response) => response.url() === `${api}/config` && response.request().method() === 'POST',
+    );
+    await form.getByRole('button', { name: 'Сохранить настройки экрана' }).click();
+    return saved;
+  };
+  const reply = await saveDisplay();
+  assert.equal(reply.status(), 200);
+  assert.equal((await reply.json()).rebootRequired, false);
+  const slots = { roomSensorId: room.id, floorSensorId: floor.id };
+  const display = { [waveshareLcd4BoardId]: slots };
+  assert.deepEqual(reply.request().postDataJSON().display, display);
+  const revision = mock.config.revision;
+  const saveConfig = (patch, baseRevision = mock.config.revision) =>
+    page.request.post(`${api}/config`, { data: { baseRevision, ...patch } });
+  assert.equal(
+    (
+      await saveConfig({ display: { [waveshareLcd4BoardId]: { roomSensorId: floor.id } } })
+    ).status(),
+    400,
+  );
+  assert.equal((await saveConfig({ display: { [kinconyBoardId]: slots } })).status(), 400);
+  assert.equal((await saveConfig({ display: slots })).status(), 400);
+  assert.equal(mock.config.revision, revision);
+  const backup = await (await page.request.get(`${api}/config/backup`)).json();
+  assert.deepEqual(backup.config.display, display);
+
+  const resumeAfterReboot = async () => {
+    await page.locator('#login-view').waitFor();
+    await page.locator('#login-form button').click();
+    await page.locator('#app-view').waitFor();
+    await page.locator('#tab-system').click();
+  };
+  const reboot = async () => {
+    assert.equal((await page.request.post(`${api}/reboot`, { data: {} })).status(), 200);
+    await resumeAfterReboot();
+  };
+  assert.equal((await saveMeteo([floor])).status(), 200);
+  await reboot();
+  await form.getByText('Включите «Метео», чтобы экран получал показания.').waitFor();
+  assert.equal(await roomSelect.inputValue(), room.id);
+  assert.equal(await floorSelect.inputValue(), floor.id);
+  assert.match(await roomSelect.locator('option:checked').textContent(), /Недоступен/);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+
+  mock.setFaults({ reboot: 'Hold for checking the active display profile' });
+  await page.locator('#hardware-board-id').selectOption(kinconyBoardId);
+  const deferredReboot = page.waitForResponse((response) => response.url() === `${api}/reboot`);
+  await page.locator('#hardware-save').click();
+  assert.equal((await deferredReboot).status(), 500);
+  await page.locator('#hardware-reboot-notice').waitFor();
+  assert.equal(mock.activeBoardId, waveshareLcd4BoardId);
+  await floorSelect.selectOption('');
+  const oneSlot = { [waveshareLcd4BoardId]: { roomSensorId: room.id, floorSensorId: '' } };
+  const singleSaved = await saveDisplay();
+  assert.equal(singleSaved.status(), 200);
+  assert.deepEqual(singleSaved.request().postDataJSON().display, oneSlot);
+  assert.deepEqual(mock.config.display, oneSlot);
+
+  mock.setFaults({ reboot: '' });
+  await reboot();
+  assert.equal(mock.activeBoardId, kinconyBoardId);
+  await page.locator('#status-board-id').getByText(kinconyBoardId, { exact: true }).waitFor();
+  assert.equal(await form.isHidden(), true);
+  assert.deepEqual(mock.config.display, oneSlot);
+
+  assert.equal((await saveConfig({ hardware: { boardId: waveshareLcd4BoardId } })).status(), 200);
+  await reboot();
+  await form.waitFor();
+  assert.equal(await roomSelect.inputValue(), room.id);
+  assert.equal(await floorSelect.inputValue(), '');
+
+  const legacy = { ...backup, config: { ...backup.config, display: slots } };
+  const restore = await page.request.post(`${api}/config/restore`, {
+    data: { baseRevision: mock.config.revision, document: legacy },
+  });
+  assert.equal(restore.status(), 200);
+  await resumeAfterReboot();
+  await form.waitFor();
+  assert.deepEqual(mock.config.display, display);
+  assert.equal(await roomSelect.inputValue(), room.id);
+  assert.equal(await floorSelect.inputValue(), floor.id);
+}
 
 /** @brief Select the physical EEPROM profile, reboot, and inspect its real UI contract. */
 async function checkStateMemory({ browser, createMock, artifacts }) {
@@ -33,23 +157,28 @@ async function checkStateMemory({ browser, createMock, artifacts }) {
     await page.locator('#app-view').waitFor({ state: 'visible' });
     await page.locator('#tab-system').click();
     await page.waitForFunction(() => !document.getElementById('hardware-board-id').disabled);
+    assert.equal(await page.locator('#display-form').isHidden(), true);
     assert.deepEqual(
       await page
         .locator('#hardware-board-id option')
         .evaluateAll((options) => options.map((o) => o.value)),
-      [canonicalBoardId, eepromBoardId, kinconyBoardId],
+      [canonicalBoardId, eepromBoardId, kinconyBoardId, kinconyB16BoardId, waveshareLcd4BoardId],
     );
     const profiles = await (await page.request.get(`${url}/api/v1/board-profiles`)).json();
     const eeprom = profiles.find((profile) => profile.boardId === eepromBoardId);
+    assert.equal(eeprom.displayUi, 'none');
     assert.equal(eeprom.stateMemory.type, 'eeprom');
     assert.equal(eeprom.stateMemory.capacityBytes, 65536);
     assert.equal(eeprom.stateMemory.pageSizeBytes, 128);
     assert.equal(eeprom.capabilities.fram, false);
     assert.equal(eeprom.capabilities.eeprom, true);
     assert.equal(Object.hasOwn(eeprom, 'fram'), false);
-    for (const profile of profiles.filter(({ boardId }) => boardId !== kinconyBoardId))
+    for (const profile of profiles.filter(({ boardId }) =>
+      [canonicalBoardId, eepromBoardId].includes(boardId),
+    ))
       assert.equal(profile.capabilities.analogInputs, 0);
     const kincony = profiles.find((profile) => profile.boardId === kinconyBoardId);
+    assert.equal(kincony.displayUi, 'oled-boot');
     assert.equal(kincony.capabilities.analogInputs, 4);
     assert.equal(kincony.capabilities.sensorPorts, 7);
     const analogIds = ['sensA-0/1', 'sensA-0/2', 'sensA-0/3', 'sensA-0/4'];
@@ -57,6 +186,23 @@ async function checkStateMemory({ browser, createMock, artifacts }) {
       kincony.peripherals.adc.inputs.map(({ id }) => id),
       analogIds,
     );
+    const b16 = profiles.find((profile) => profile.boardId === kinconyB16BoardId);
+    assert.equal(b16.displayUi, 'oled-boot');
+    assert.equal(b16.boardName, 'KINCONY-B16');
+    assert.deepEqual(b16.capabilities, { ...kincony.capabilities, relays: 16, inputs: 16 });
+    assert.equal(Object.hasOwn(b16.peripherals.sdCard, 'detectGpio'), false);
+    const waveshare = profiles.find((profile) => profile.boardId === waveshareLcd4BoardId);
+    assert.equal(waveshare.displayUi, 'meteo-dashboard');
+    assert.equal(waveshare.boardName, 'WAVESHARE-LCD-4');
+    assert.equal(waveshare.capabilities.stateMemory, false);
+    assert.equal(waveshare.capabilities.i2cBuses, 1);
+    assert.deepEqual(waveshare.peripherals.sdCard, {
+      interface: 'sdmmc',
+      busWidth: 1,
+      clockGpio: 2,
+      commandGpio: 1,
+      dataGpio: 4,
+    });
 
     const savedSocket = await mock.sockets.save({
       baseRevision: 1,
@@ -354,9 +500,109 @@ async function checkStateMemory({ browser, createMock, artifacts }) {
     await ntcTemperature.getByText('Нет данных').waitFor();
     mock.setHardwareFaults({ analog: '' });
     await ntcTemperature.getByText('25.0 °C').waitFor();
+
+    await page.locator('#tab-system').click();
+    await page.locator('#hardware-board-id').selectOption({ label: 'KINCONY-B16' });
+    const b16Save = save();
+    const b16Reboot = reboot();
+    await page.locator('#hardware-save').click();
+    assert.equal((await b16Save).status(), 200);
+    assert.equal((await b16Reboot).status(), 200);
+    await page.locator('#login-view').waitFor({ state: 'visible' });
+    assert.equal(mock.activeBoardId, kinconyB16BoardId);
+    await page.locator('#login-form button').click();
+    await page.locator('#app-view').waitFor({ state: 'visible' });
+    await page.locator('#tab-hardware').click();
+    await waitText('hardware-fram-model', '24C02');
+    await waitText('hardware-rtc-binding', 'board-i2c · 0x68');
+    const b16Relays = page.locator('#hardware-relays [data-channel-id]');
+    const b16Inputs = page.locator('#hardware-inputs [data-channel-id]');
+    assert.equal(await b16Relays.count(), 16);
+    assert.equal(await b16Inputs.count(), 16);
+    await b16Relays.last().getByText('PCF8575 · 0x22 · P15').waitFor();
+    await b16Inputs.last().getByText('PCF8575 · 0x24 · P15').waitFor();
+    const pins = Array.from({ length: 16 }, (_, index) => index);
+    const b16Snapshot = mock.hardware.snapshot();
+    assert.deepEqual(
+      b16Snapshot.relays.map(({ address, pin, activeHigh }) => [address, pin, activeHigh]),
+      pins.map((pin) => [0x22, pin, false]),
+    );
+    assert.deepEqual(
+      b16Snapshot.inputs.map(({ address, pin, activeHigh }) => [address, pin, activeHigh]),
+      pins.map((pin) => [0x24, pin, false]),
+    );
+    await b16Relays.last().getByRole('button').click();
+    await b16Relays.last().getByText('Включено', { exact: true }).waitFor();
+    assert.equal(mock.hardware.snapshot().relays.at(-1).level, false);
+    const rawInputs = pins.map((pin) => pin !== 15);
+    mock.setHardwareInputs(rawInputs);
+    await b16Inputs.last().getByText('LOW', { exact: true }).waitFor();
+    assert.equal(mock.hardware.snapshot().inputs.at(-1).active, true);
+    await page.locator('#hardware-scan').click();
+    await waitText('hardware-i2c', '0x24');
+    await sdCard.getByText('SPI3 · CS GPIO 9', { exact: true }).waitFor();
+    mock.setMicroSd({ present: true, totalBytes: 16 * 2 ** 30, freeBytes: 8 * 2 ** 30 });
+    await checkMicroSd('Смонтирована', '16 ГиБ', '8 ГиБ');
+    assert.deepEqual(await analogCards.locator('.analog-input-id').allTextContents(), analogIds);
+    const b16Controllers = await (await page.request.get(`${url}/api/v1/controllers`)).json();
+    assert.deepEqual(
+      b16Controllers.sockets.ports.inputs,
+      pins.map((pin) => `in-0/${pin + 1}`),
+    );
+    assert.deepEqual(
+      b16Controllers.sockets.ports.relays,
+      pins.map((pin) => `rly-0/${pin + 1}`),
+    );
+    assert.deepEqual(b16Controllers.meteo.ports.sensors, sensorIds);
+    assert.equal(b16Controllers.meteo.ports.rs485, true);
+
+    await page.locator('#tab-system').click();
+    await page.locator('#hardware-board-id').selectOption({ label: 'WAVESHARE-LCD-4' });
+    const waveshareSave = save();
+    const waveshareReboot = reboot();
+    await page.locator('#hardware-save').click();
+    assert.equal((await waveshareSave).status(), 200);
+    assert.equal((await waveshareReboot).status(), 200);
+    await page.locator('#login-view').waitFor({ state: 'visible' });
+    assert.equal(mock.activeBoardId, waveshareLcd4BoardId);
+    await page.locator('#login-form button').click();
+    await page.locator('#app-view').waitFor({ state: 'visible' });
+    await page.locator('#tab-hardware').click();
+    await waitText('hardware-rtc-binding', 'board-i2c · 0x51');
+    const wavesharePeripherals = page.locator('#hardware-peripherals');
+    for (const [heading, details] of [
+      ['Дисплей ST7701', '480 × 480 · Готов'],
+      ['Тачскрин GT911', 'board-i2c · 0x5D · Готов'],
+      ['CH32V003', 'board-i2c · 0x24 · Батарея 3,92 В'],
+      ['QMI8658', 'board-i2c · 0x6B · XYZ 0,02 / -0,01 / 1,00 g · XYZ 0,00 / 0,00 / 0,02 °/с'],
+      ['CAN TJA1051T/3', 'TX GPIO 6 · RX GPIO 0 · 500 кбит/с · Только приём'],
+    ]) {
+      const card = wavesharePeripherals.locator('.hardware-bus').filter({ hasText: heading });
+      await card.getByText(details, { exact: true }).waitFor();
+    }
+    await sdCard.getByText('SDMMC 1 бит · CLK GPIO 2 · CMD GPIO 1 · D0 GPIO 4').waitFor();
+    await checkMicroSd('Карта не вставлена');
+    mock.setMicroSd({ present: true, totalBytes: 16 * 2 ** 30, freeBytes: 8 * 2 ** 30 });
+    await checkMicroSd('Смонтирована', '16 ГиБ', '8 ГиБ');
+    for (const id of ['hardware-fram-title', 'hardware-relays', 'hardware-inputs']) {
+      await page.locator(`#${id}`).waitFor({ state: 'hidden' });
+    }
+    await page.locator('#hardware-scan').click();
+    for (const address of ['0x24', '0x51', '0x5D', '0x6B']) await waitText('hardware-i2c', address);
+    const waveshareStatus = await (await page.request.get(`${url}/api/v1/status`)).json();
+    assert.equal(waveshareStatus.stateStorage.type, 'none');
+    assert.equal(waveshareStatus.time.externalRtcModel, 'PCF85063ATL');
+    assert.equal(waveshareStatus.ethernet.linkUp, false);
+    const waveshareControllers = await (await page.request.get(`${url}/api/v1/controllers`)).json();
+    assert.deepEqual(waveshareControllers.sockets.ports.inputs, []);
+    assert.deepEqual(waveshareControllers.sockets.ports.relays, []);
+    assert.deepEqual(waveshareControllers.meteo.ports.sensors, []);
+    assert.equal(waveshareControllers.meteo.ports.rs485, true);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await checkDisplaySettings(page, mock, url);
     assert.deepEqual(errors, []);
     console.log(
-      'FCPLCn EEPROM and KinCony B8 UI checks passed: registry, reboot-only activation, memory, I/O, microSD status and space, external OneWire, NTC configuration and readings, faults and narrow layout.',
+      'FCPLCn EEPROM, KinCony B8/B16 and Waveshare LCD-4 UI checks passed: profiles, I/O, storage, peripherals and persisted LCD sensor selections.',
     );
   } finally {
     await context.close();

@@ -18,6 +18,7 @@ const {
   verifyPassword,
   validateBackup,
   backupControllers,
+  mergeDisplaySettings,
   text: validText,
 } = require('./backup_mock.cjs');
 const {
@@ -28,6 +29,8 @@ const {
   eepromBoardId,
   eepromBoardProfile,
   kinconyBoardProfile,
+  kinconyB16BoardProfile,
+  waveshareLcd4BoardProfile,
 } = require('./board_profiles_mock.cjs');
 
 const repository = path.resolve(__dirname, '../../..');
@@ -37,6 +40,7 @@ const defaultProfiles = [
   {
     boardId: canonicalBoardId,
     boardName: 'FCPLCN-161608-1v0',
+    displayUi: 'none',
     legacyIds: [legacyBoardId],
     mcu: 'ESP32-S3-WROOM-1U N16R8',
     flashBytes: 16 * 1024 * 1024,
@@ -69,6 +73,8 @@ const defaultProfiles = [
   },
   eepromBoardProfile,
   kinconyBoardProfile,
+  kinconyB16BoardProfile,
+  waveshareLcd4BoardProfile,
 ];
 /**
  * @brief Create one isolated simulated PLC and its HTTP server.
@@ -189,6 +195,7 @@ function createMock({
     },
     linux: { host: '', port: 1883, username: '', passwordSet: false },
     time: { timezone: 'UTC-7', ntpEnabled: true, ntpServer: 'pool.ntp.org' },
+    display: {},
     user: { username: account.username },
   };
   let activeBoardId = config.hardware.boardId;
@@ -305,6 +312,7 @@ function createMock({
     }
     restored.revision = config.revision + 1;
     restored.user = { username: document.user.username };
+    restored.display = mergeDisplaySettings({}, restored.display ?? {}, registry, true);
     for (const key of Object.keys(config)) delete config[key];
     Object.assign(config, restored);
     Object.assign(account, document.user);
@@ -623,14 +631,17 @@ function createMock({
           config.wifi.sta.enabled &&
           Boolean(config.wifi.sta.ssid) &&
           !faults.sta;
-        const ethernetUp = config.ethernet.enabled && !faults.ethernet;
+        const profile = activeProfile();
+        const ethernetAvailable = profile.capabilities.ethernet;
+        const ethernetUp = ethernetAvailable && config.ethernet.enabled && !faults.ethernet;
+        const rtc = hardware.snapshot().rtc;
         return json({
           product,
           firmwareVersion: firmware.snapshot().version,
           uptimeSec: interactive ? Math.floor((Date.now() - bootTime) / 1000) : 150,
           device: { name: config.device.name, id: identity, mac },
           hardware: {
-            ...registry.find((profile) => profile.boardId === activeBoardId),
+            ...profile,
             boardId: activeBoardId,
             configuredBoardId: config.hardware.boardId,
             rebootRequired: config.hardware.boardId !== activeBoardId,
@@ -659,7 +670,7 @@ function createMock({
           ethernet: {
             ...config.ethernet,
             linkUp: ethernetUp,
-            mac: 'AA:BB:CC:11:22:34',
+            mac: ethernetAvailable ? 'AA:BB:CC:11:22:34' : '',
             error: faults.ethernet,
           },
           time: {
@@ -667,9 +678,9 @@ function createMock({
             localTime: interactive ? localTime(unixTime) : '12.11.2026 12:00:00',
             valid: true,
             source: interactive ? clockSource : 'manual',
-            externalRtcPresent: true,
-            externalRtcValid: hardware.snapshot().rtc.valid,
-            externalRtcModel: 'DS3231MZ+',
+            externalRtcPresent: rtc.present,
+            externalRtcValid: rtc.valid,
+            externalRtcModel: rtc.model,
           },
           linux: {
             ...config.linux,
@@ -690,9 +701,16 @@ function createMock({
           Array.isArray(data) ||
           Object.keys(data).some(
             (key) =>
-              !['baseRevision', 'device', 'hardware', 'wifi', 'ethernet', 'linux', 'time'].includes(
-                key,
-              ),
+              ![
+                'baseRevision',
+                'device',
+                'hardware',
+                'wifi',
+                'ethernet',
+                'linux',
+                'time',
+                'display',
+              ].includes(key),
           )
         ) {
           return json({ error: 'Неизвестное поле настройки' }, 400);
@@ -722,11 +740,17 @@ function createMock({
         if (patch.hardware?.boardId)
           patch.hardware.boardId =
             normalizeBoardId(patch.hardware.boardId, registry) || patch.hardware.boardId;
+        if (Object.hasOwn(patch, 'display')) {
+          proposed.display = mergeDisplaySettings(config.display, patch.display, registry);
+          if (!proposed.display)
+            return json({ error: 'Некорректное назначение датчиков экрана.' }, 400);
+          delete patch.display;
+        }
         merge(proposed, patch, nextPasswords);
-        if (!registry.some((profile) => profile.boardId === proposed.hardware.boardId))
-          return json({ error: 'Неизвестный аппаратный профиль.' }, 400);
+        const profile = registry.find(({ boardId }) => boardId === proposed.hardware.boardId);
+        if (!profile) return json({ error: 'Неизвестный аппаратный профиль.' }, 400);
         if (
-          !proposed.ethernet.enabled &&
+          !(profile.capabilities.ethernet && proposed.ethernet.enabled) &&
           !(proposed.wifi.enabled && (proposed.wifi.ap.enabled || proposed.wifi.sta.enabled))
         ) {
           return json({ error: 'Оставьте включённым хотя бы один сетевой интерфейс.' }, 400);
@@ -739,6 +763,7 @@ function createMock({
         lastConfigPatch = data;
         if (changed) {
           merge(config, patch, passwords);
+          config.display = proposed.display;
           config.revision++;
         }
         lastConfigResponse = {

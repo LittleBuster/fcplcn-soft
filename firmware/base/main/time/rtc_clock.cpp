@@ -1,13 +1,13 @@
 /**
  * @file rtc_clock.cpp
- * @brief Serialized optional DS3231M polling and verified UTC writes.
+ * @brief Serialized optional RTC polling and verified UTC writes.
  * @details A five-second freshness bound prevents a disconnected RTC from serving indefinitely
- * cached time. Calendar writes are read back before OSF is cleared; transport or
+ * cached time. Calendar writes are read back before the new time is trusted; transport or
  * calendar failures invalidate the cache rather than inventing a current time.
  */
 #include "time/rtc_clock.h"
 #include "hardware/board_profile.h"
-#include "hardware/ds3231.h"
+#include "hardware/rtc_driver.h"
 #include "platform/runtime_supervisor.h"
 
 #include <ctime>
@@ -62,26 +62,30 @@ bool fresh()
  */
 esp_err_t configure(const BoardRtc& rtc)
 {
-    const auto result = ds3231_configure(rtc, present);
+    const auto result = rtc_configure(rtc, present);
     configured = result == ESP_OK;
     return configured ? ESP_OK : failure(result, present ? "Настройка RTC" : "RTC недоступен");
 }
 
 /**
  * @brief Translate a driver write stage into a diagnostic operation name.
- * @param[in] stage Stage reported by the DS3231 driver.
+ * @param[in] stage Stage reported by the RTC driver.
  * @return Process-lifetime operation label used in service diagnostics.
  */
-const char* write_operation(Ds3231WriteStage stage)
+const char* write_operation(RtcWriteStage stage)
 {
     switch (stage) {
-        case Ds3231WriteStage::ReadCalendar:
+        case RtcWriteStage::StopClock:
+            return "Остановка счётчика RTC";
+        case RtcWriteStage::ResumeClock:
+            return "Возобновление счётчика RTC";
+        case RtcWriteStage::ReadCalendar:
             return "Проверка записи RTC";
-        case Ds3231WriteStage::VerifyCalendar:
+        case RtcWriteStage::VerifyCalendar:
             return "RTC не подтвердил записанное время";
-        case Ds3231WriteStage::ClearOscillatorStop:
+        case RtcWriteStage::ClearOscillatorStop:
             return "Подтверждение достоверности RTC";
-        case Ds3231WriteStage::WriteCalendar:
+        case RtcWriteStage::WriteCalendar:
         default:
             return "Запись RTC";
     }
@@ -103,8 +107,8 @@ void poll_locked()
     }
     if (!configured && configure(*rtc) != ESP_OK)
         return;
-    Ds3231Time time;
-    const auto result = ds3231_read_time(*rtc, time);
+    RtcTime time;
+    const auto result = rtc_read_time(*rtc, time);
     if (result != ESP_OK) {
         present = false;
         configured = false;
@@ -189,7 +193,7 @@ std::optional<std::int64_t> rtc_clock_get_unix()
  */
 esp_err_t rtc_clock_set_unix(std::int64_t unix_time)
 {
-    if (unix_time < kEarliestTrustedUnixTime || unix_time >= kDs3231UnixEnd)
+    if (unix_time < kEarliestTrustedUnixTime || unix_time >= kRtcUnixEnd)
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(mutex);
     const auto& rtc = board_profile_active().rtc;
@@ -200,7 +204,7 @@ esp_err_t rtc_clock_set_unix(std::int64_t unix_time)
         if (result != ESP_OK)
             return result;
     }
-    const auto result = ds3231_write_time(*rtc, unix_time);
+    const auto result = rtc_write_time(*rtc, unix_time);
     if (result.error != ESP_OK)
         return failure(result.error, write_operation(result.stage));
     poll_locked();

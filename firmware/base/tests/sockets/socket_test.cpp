@@ -1,4 +1,5 @@
 #include "controllers/socket_controller.h"
+#include "controllers/meteo_readings.h"
 #include "controllers/irrigation_water.h"
 #include "controllers/thermostat_temperature.h"
 #include "network/socket_mqtt.h"
@@ -1338,12 +1339,26 @@ void modbus_meteo_thermostat()
     REQUIRE(cJSON_GetNumberValue(field(item(meteo.get()), "humidityPct")) == 43);
     REQUIRE(cJSON_GetNumberValue(field(item(meteo.get(), 1), "temperatureC")) == 17);
     REQUIRE(cJSON_IsNull(field(item(meteo.get(), 1), "humidityPct")));
+    auto display = controller_meteo_display_readings("warmer", "colder");
+    REQUIRE(display.room.status == MeteoReadingStatus::Fresh);
+    REQUIRE(display.room.name == "Тёплый датчик");
+    REQUIRE(display.room.temperatureC == 27 && display.room.humidityPct == 43);
+    REQUIRE(display.floor.status == MeteoReadingStatus::Fresh);
+    REQUIRE(display.floor.temperatureC == 17 && !display.floor.humidityPct);
+    display = controller_meteo_display_readings("", "warmer");
+    REQUIRE(display.room.status == MeteoReadingStatus::Unassigned);
+    REQUIRE(display.floor.status == MeteoReadingStatus::Incompatible);
+    REQUIRE(!display.floor.temperatureC && !display.floor.humidityPct);
+    REQUIRE(controller_meteo_display_readings("colder", "").room.temperatureC == 17);
     auto thermostat = module(ControllerKind::Thermostats);
     REQUIRE(boolean(item(thermostat.get()), "sensorAvailable"));
     REQUIRE(cJSON_GetNumberValue(field(item(thermostat.get()), "temperatureC")) == 17);
 
     step(15'100'000);
     REQUIRE(!demand() && !socket_test::relay(0));
+    display = controller_meteo_display_readings("warmer", "colder");
+    REQUIRE(display.room.status == MeteoReadingStatus::Stale && !display.room.humidityPct);
+    REQUIRE(display.floor.status == MeteoReadingStatus::Stale && !display.floor.temperatureC);
     thermostat = module(ControllerKind::Thermostats);
     REQUIRE(!boolean(item(thermostat.get()), "sensorAvailable"));
 
@@ -1353,6 +1368,8 @@ void modbus_meteo_thermostat()
     configureBus(19200);
     REQUIRE(modbus_meteo_fake::bus().baudRate == 19200);
     step(20'000);
+    display = controller_meteo_display_readings("warmer", "colder");
+    REQUIRE(display.floor.status == MeteoReadingStatus::Unavailable && !display.floor.temperatureC);
     REQUIRE(!demand() && !socket_test::relay(0));
     thermostat = module(ControllerKind::Thermostats);
     REQUIRE(!boolean(item(thermostat.get()), "sensorAvailable"));  // Prior binding's sample.
@@ -1360,6 +1377,7 @@ void modbus_meteo_thermostat()
     thermostat = module(ControllerKind::Thermostats);
     REQUIRE(boolean(item(thermostat.get()), "sensorAvailable"));
     REQUIRE(!demand() && !socket_test::relay(0));  // Fresh data still honors OFF dwell.
+    REQUIRE(controller_meteo_display_readings("warmer", "colder").floor.temperatureC == 17);
 
     modbus_meteo_fake::reset();
     reboot();
@@ -1368,6 +1386,11 @@ void modbus_meteo_thermostat()
     REQUIRE(!demand() && !socket_test::relay(0));
     thermostat = module(ControllerKind::Thermostats);
     REQUIRE(!boolean(item(thermostat.get()), "sensorAvailable"));
+    REQUIRE(module_update(ControllerKind::Meteo, rows, false) == SocketResult::Ok);
+    REQUIRE(controller_meteo_display_readings("warmer", "colder").room.status
+            == MeteoReadingStatus::Disabled);
+    REQUIRE(controller_meteo_display_readings("deleted", "").room.status
+            == MeteoReadingStatus::Missing);
 }
 
 void raw_temperature(double value,
@@ -2935,6 +2958,10 @@ int main(int argc, char** argv)
         {"packed_b8_states",
          [] {
              packed_states(kKinconyB8BoardProfileId);
+         }},
+        {"packed_b16_states",
+         [] {
+             packed_states(kKinconyB16BoardProfileId);
          }},
         {"security_module_enable", security_module_enable},
         {"security_optional_hardware", security_optional_hardware},

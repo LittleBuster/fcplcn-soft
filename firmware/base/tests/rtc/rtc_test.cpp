@@ -1,5 +1,8 @@
 #include "time/rtc_clock.h"
+#include "hardware/board_profile.h"
+#include "hardware/qmi8658.h"
 #include "hardware/rtc_codec.h"
+#include "hardware/rtc_driver.h"
 #include "test_platform.h"
 
 #include <algorithm>
@@ -371,6 +374,103 @@ void concurrent()
     check(rtc_test::max_parallel_transactions() == 1, "driver serializes complete transactions");
     check(rtc_clock_get_unix().has_value(), "concurrent activity leaves confirmed valid time");
 }
+
+constexpr BoardRtc pcf{"PCF85063ATL", "board-i2c", 0x51, -1, -1, BoardRtcKind::Pcf85063a};
+
+void pcf_calendar()
+{
+    rtc_test::reset_model();
+    rtc_test::set_register(0x00, 0x02);  // 12-hour calendar written by earlier firmware.
+    rtc_test::set_register(0x11, 0x07);
+    constexpr std::array<std::uint8_t, 7> original{0x15, 0x35, 0x29, 0x29, 0x04, 0x02, 0x24};
+    for (std::size_t i = 0; i < original.size(); ++i)
+        rtc_test::set_register(0x04 + i, original[i]);
+    bool present = false;
+    check(rtc_configure(pcf, present) == ESP_OK && present, "PCF RTC configures");
+    check(rtc_test::get_register(0x00) == 0x03, "PCF preserves 12-hour mode");
+    check(rtc_test::get_register(0x01) == 0x07, "PCF disables clock output");
+    check(rtc_test::get_register(0x11) == 0, "PCF disables timer and interrupt");
+
+    RtcTime time;
+    check(rtc_read_time(pcf, time) == ESP_OK && time.unixTime == utc(2024, 2, 29, 21, 35, 15),
+          "PCF reads 12-hour PM with valid leap day and wire order");
+    rtc_test::set_register(0x04, original[0] | 0x80);
+    check(rtc_read_time(pcf, time) == ESP_OK && time.oscillatorStopped && !time.unixTime,
+          "PCF rejects otherwise valid calendar with oscillator loss");
+
+    const auto replacement = utc(2025, 6, 8, 23, 45, 50);  // Sunday is weekday 0 on PCF.
+    rtc_test::clear_trace();
+    check(rtc_write_time(pcf, replacement).error == ESP_OK, "PCF replacement verified");
+    const auto trace = rtc_test::trace();
+    check(trace.size() == 6 && trace[0].write && trace[0].reg == 0 && trace[0].bytes[0] == 0x21
+              && trace[2].write && trace[2].reg == 4 && !trace[3].write && trace[3].reg == 4
+              && trace[4].write && trace[4].reg == 0 && trace[4].bytes[0] == 0x01 && !trace[5].write
+              && trace[5].reg == 0,
+          "PCF stops the clock before the write and resumes only after confirmation");
+    check(rtc_test::get_register(0x06) == 0x23 && rtc_test::get_register(0x08) == 0,
+          "PCF writes 24-hour mode and zero-based weekdays");
+    check(rtc_read_time(pcf, time) == ESP_OK && !time.oscillatorStopped
+              && time.unixTime == replacement,
+          "PCF reads the verified calendar");
+}
+
+void pcf_partial_write()
+{
+    rtc_test::reset_model();
+    const auto replacement = utc(2024, 12, 1, 23, 45, 50);
+    rtc_test::fail(false, 0x04);
+    const auto broken = rtc_write_time(pcf, replacement);
+    check(broken.error == ESP_ERR_TIMEOUT && broken.stage == RtcWriteStage::ReadCalendar,
+          "PCF rejects missing calendar confirmation");
+    bool present = false;
+    check(rtc_configure(pcf, present) == ESP_OK && present && (rtc_test::get_register(0x00) & 0x20),
+          "PCF configuration retains evidence of interrupted calendar write");
+    RtcTime time;
+    check(rtc_read_time(pcf, time) == ESP_OK && !time.unixTime && time.oscillatorStopped,
+          "PCF never seeds system time from an interrupted write");
+    check(rtc_write_time(pcf, replacement).error == ESP_OK, "PCF retries complete verified write");
+    check(rtc_read_time(pcf, time) == ESP_OK && time.unixTime == replacement,
+          "PCF restores valid calendar after successful retry");
+    rtc_test::present(false);
+    check(rtc_configure(pcf, present) == ESP_ERR_NOT_FOUND && !present, "Missing PCF diagnosed");
+}
+
+void qmi()
+{
+    constexpr BoardImu imu{"board-i2c", 0x6b};
+    rtc_test::reset_model();
+    bool present = true;
+    check(qmi8658_configure(imu, present) == ESP_ERR_INVALID_RESPONSE && !present,
+          "QMI rejects a different identity even if I2C answers");
+    rtc_test::set_register(0, 0x05);
+    rtc_test::ignore_write(0x0a);
+    check(qmi8658_configure(imu, present) == ESP_ERR_TIMEOUT && present,
+          "QMI fails a missing CTRL9 acknowledgement within bounded attempts");
+    rtc_test::ignore_write(0xff);
+    check(qmi8658_configure(imu, present) == ESP_OK, "QMI configures after bus recovery");
+    check(rtc_test::get_register(0x02) == 0x40 && rtc_test::get_register(0x03) == 0x17
+              && rtc_test::get_register(0x04) == 0x57 && rtc_test::get_register(0x08) == 0x83,
+          "QMI selects correct byte order, scale, sampling rate and lock mode");
+
+    Qmi8658Reading reading{};
+    rtc_test::set_register(0x2d, 0);
+    check(qmi8658_read(imu, reading) == ESP_ERR_NOT_FINISHED, "QMI requires ready sample");
+    rtc_test::set_register(0x2d, 0x04);
+    check(qmi8658_read(imu, reading) == ESP_ERR_NOT_FINISHED, "QMI requires confirmed lock");
+    rtc_test::set_register(0x2d, 0x06);
+    const std::uint8_t bytes[] = {
+        0x80, 0xfd, 0x00, 0x20, 0x00, 0xe0, 0x00, 0x10, 0x40, 0x01, 0xc0, 0xfe, 0x00, 0x00};
+    for (std::size_t i = 0; i < sizeof(bytes); ++i)
+        rtc_test::set_register(0x33 + i, bytes[i]);
+    check(qmi8658_read(imu, reading) == ESP_OK, "QMI reads a complete locked sample");
+    check(reading.temperatureC == -2.5F && reading.accelerationG[0] == 1.0F
+              && reading.accelerationG[1] == -1.0F && reading.accelerationG[2] == 0.5F
+              && reading.angularRateDps[0] == 5.0F && reading.angularRateDps[1] == -5.0F
+              && reading.angularRateDps[2] == 0.0F,
+          "QMI decodes signed little-endian axes and die temperature using device scales");
+    rtc_test::fail(false, 0x33);
+    check(qmi8658_read(imu, reading) == ESP_ERR_TIMEOUT, "QMI reports data transfer failure");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -389,6 +489,12 @@ int main(int argc, char** argv)
             write_faults();
         else if (name == "concurrent")
             concurrent();
+        else if (name == "pcf_calendar")
+            pcf_calendar();
+        else if (name == "pcf_partial_write")
+            pcf_partial_write();
+        else if (name == "qmi")
+            qmi();
         else
             throw std::runtime_error("unknown test case");
         std::cout << "PASS RTC " << name << " (" << checks << " checks)\n";

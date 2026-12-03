@@ -6,6 +6,7 @@
  * fails closed before any GPIO mapping is activated. Revisions never wrap.
  */
 #include "config/config.h"
+#include "util/controller_item_id.h"
 #include "util/json_parse.h"
 #include "platform/operation_context.h"
 
@@ -27,6 +28,7 @@ std::mutex mutex;
 DeviceConfig current;
 std::string identity;
 constexpr const char* kTag = "FCPLCn.config";
+enum class ConfigInput { Patch, Stored, Backup };
 
 /**
  * @brief Read an optional object section from a configuration patch.
@@ -143,23 +145,104 @@ bool patch_hardware(const cJSON* json, HardwareConfig& hardware, std::string& er
 }
 
 /**
+ * @brief Merge the two display assignments supported by a Meteo dashboard profile.
+ * @param[in] json Borrowed assignments object.
+ * @param[in] boardId Canonical board ID for the assignments.
+ * @param[in,out] displays Candidate profile map.
+ * @param[in] input Configuration source. Backups must contain the complete field pair.
+ * @param[out] error Validation diagnostic on failure.
+ * @return True on success. A profile with two empty assignments has no stored entry.
+ */
+bool patch_display_assignments(const cJSON* json,
+                               const char* boardId,
+                               ProfileDisplayConfigs& displays,
+                               ConfigInput input,
+                               std::string& error)
+{
+    const auto* board = board_profile_find(boardId);
+    if (!board || std::string_view(boardId) != board->id
+        || board->displayUi != BoardDisplayUi::MeteoDashboard) {
+        error = "Профиль платы не поддерживает настройку датчиков экрана";
+        return false;
+    }
+
+    const bool fields_supported =
+        input == ConfigInput::Backup
+            ? settings_json_fields(json, {"roomSensorId", "floorSensorId"})
+            : settings_json_fields(json, {}, {"roomSensorId", "floorSensorId"});
+    if (!fields_supported) {
+        error = "Неизвестные, повторяющиеся или неполные настройки экрана";
+        return false;
+    }
+
+    auto& config = displays[boardId];
+    if (!string(json, "roomSensorId", config.roomSensorId, fcplcn::kControllerItemIdBytes, error)
+        || !string(
+            json, "floorSensorId", config.floorSensorId, fcplcn::kControllerItemIdBytes, error))
+        return false;
+    if (config.roomSensorId.empty() && config.floorSensorId.empty())
+        displays.erase(boardId);
+    return true;
+}
+
+/**
+ * @brief Decode profile-scoped assignments, importing the previous Waveshare-only format.
+ * @param[in] json Borrowed display settings or nullptr for an omitted section.
+ * @param[in,out] displays Candidate profile map. Unmentioned profiles retain their settings.
+ * @param[in] input Configuration source, limiting unscoped migration to stored settings/backups.
+ * @param[out] error Validation diagnostic on failure.
+ * @return True for an omitted or supported settings object.
+ */
+bool patch_display(const cJSON* json,
+                   ProfileDisplayConfigs& displays,
+                   ConfigInput input,
+                   std::string& error)
+{
+    if (!json)
+        return true;
+    for (const auto* sibling = json->next; sibling; sibling = sibling->next) {
+        if (sibling->string && std::strcmp(sibling->string, "display") == 0) {
+            error = "Раздел настроек экрана указан несколько раз";
+            return false;
+        }
+    }
+    if (input != ConfigInput::Patch
+        && (cJSON_GetObjectItemCaseSensitive(json, "roomSensorId")
+            || cJSON_GetObjectItemCaseSensitive(json, "floorSensorId")))
+        return patch_display_assignments(
+            json, kWaveshareLcd4BoardProfileId, displays, input, error);
+    for (const auto* entry = json->child; entry; entry = entry->next) {
+        if (!entry->string || cJSON_GetObjectItemCaseSensitive(json, entry->string) != entry) {
+            error = "Повторяющийся или неизвестный профиль в настройках экрана";
+            return false;
+        }
+        if (!patch_display_assignments(entry, entry->string, displays, input, error))
+            return false;
+    }
+    return true;
+}
+
+/**
  * @brief Merge supported optional sections and validate the resulting complete candidate.
  * @param[in] json Borrowed configuration patch object.
  * @param[in,out] c Candidate copy; may be partially changed if a later field fails.
+ * @param[in] input Configuration source, controlling allowed display layouts.
  * @param[out] error First validation diagnostic; cleared by complete successful validation.
  * @return True when the merged configuration is supported.
  * @note Performs no persistence, revision increment or live network/hardware apply.
  */
-bool patch_config(const cJSON* json, DeviceConfig& c, std::string& error)
+bool patch_config(const cJSON* json, DeviceConfig& c, ConfigInput input, std::string& error)
 {
-    const cJSON *device = nullptr, *wifi = nullptr, *ap = nullptr, *sta = nullptr, *eth = nullptr,
-                *linux = nullptr, *time = nullptr;
+    const cJSON *device = nullptr, *display = nullptr, *wifi = nullptr, *ap = nullptr,
+                *sta = nullptr, *eth = nullptr, *linux = nullptr, *time = nullptr;
     if (!cJSON_IsObject(json) || !patch_hardware(json, c.hardware, error)
-        || !section(json, "device", device, error) || !section(json, "wifi", wifi, error)
-        || !section(json, "ethernet", eth, error) || !section(json, "linux", linux, error)
-        || !section(json, "time", time, error))
+        || !section(json, "device", device, error) || !section(json, "display", display, error)
+        || !section(json, "wifi", wifi, error) || !section(json, "ethernet", eth, error)
+        || !section(json, "linux", linux, error) || !section(json, "time", time, error))
         return false;
     if (device != nullptr && !string(device, "name", c.device.name, 64, error))
+        return false;
+    if (!patch_display(display, c.display, input, error))
         return false;
     if (wifi != nullptr) {
         if (!boolean(wifi, "enabled", c.wifi.enabled, error) || !section(wifi, "ap", ap, error)
@@ -226,6 +309,16 @@ cJSON* serialize(const DeviceConfig& c, bool secrets)
     auto* hardware = cJSON_AddObjectToObject(root.get(), "hardware");
     if (!hardware || !cJSON_AddStringToObject(hardware, "boardId", board_id.data()))
         return nullptr;
+    auto* display = cJSON_AddObjectToObject(root.get(), "display");
+    if (!display)
+        return nullptr;
+    for (const auto& [id, settings] : c.display) {
+        auto* profile = cJSON_AddObjectToObject(display, id.c_str());
+        if (!profile
+            || !cJSON_AddStringToObject(profile, "roomSensorId", settings.roomSensorId.c_str())
+            || !cJSON_AddStringToObject(profile, "floorSensorId", settings.floorSensorId.c_str()))
+            return nullptr;
+    }
     auto* wifi = cJSON_AddObjectToObject(root.get(), "wifi");
     if (!wifi || !cJSON_AddBoolToObject(wifi, "enabled", c.wifi.enabled))
         return nullptr;
@@ -318,7 +411,8 @@ bool decode_record(const SettingsBytes& record, DeviceConfig& config, std::strin
     if (!cJSON_IsNumber(schema) || schema->valuedouble != 1 || !cJSON_IsNumber(revision)
         || !std::isfinite(revision->valuedouble)
         || std::floor(revision->valuedouble) != revision->valuedouble || revision->valuedouble < 1
-        || revision->valuedouble > UINT32_MAX || !patch_config(json.get(), config, error)) {
+        || revision->valuedouble > UINT32_MAX
+        || !patch_config(json.get(), config, ConfigInput::Stored, error)) {
         if (error.empty())
             error = "Некорректная сохранённая конфигурация";
         return false;
@@ -328,10 +422,11 @@ bool decode_record(const SettingsBytes& record, DeviceConfig& config, std::strin
 }
 
 /**
- * @brief Require the exact nested field layout of a portable device-settings backup.
+ * @brief Require the portable device-settings backup envelope and fixed section layouts.
  * @param[in] json Borrowed complete device-settings object without runtime metadata.
  * @return True only when every required field exists and unknown/duplicate fields are absent.
- * @note Field value types and ranges are checked separately by patch_config().
+ * @note Legacy backups may omit display assignments. Their layout and values are checked
+ * by the display codec during decode.
  */
 bool backup_schema(const cJSON* json)
 {
@@ -339,7 +434,8 @@ bool backup_schema(const cJSON* json)
         return cJSON_GetObjectItemCaseSensitive(parent, key);
     };
     const auto* wifi = get(json, "wifi");
-    return settings_json_fields(json, {"device", "hardware", "wifi", "ethernet", "linux", "time"})
+    return settings_json_fields(
+               json, {"device", "hardware", "wifi", "ethernet", "linux", "time"}, {"display"})
            && settings_json_fields(get(json, "device"), {"name"})
            && settings_json_fields(get(json, "hardware"), {"boardId"})
            && settings_json_fields(wifi, {"enabled", "ap", "sta"})
@@ -411,7 +507,7 @@ esp_err_t config_init()
     if (cJSON_IsNumber(schema) && schema->valuedouble == 1 && cJSON_IsNumber(rev)
         && std::isfinite(rev->valuedouble) && std::floor(rev->valuedouble) == rev->valuedouble
         && rev->valuedouble >= 1 && rev->valuedouble <= UINT32_MAX
-        && patch_config(json.get(), loaded, error)) {
+        && patch_config(json.get(), loaded, ConfigInput::Stored, error)) {
         loaded.revision = static_cast<std::uint32_t>(rev->valuedouble);
         current = loaded;
     } else
@@ -429,6 +525,20 @@ DeviceConfig config_get()
 {
     std::lock_guard<std::mutex> lock(mutex);
     return current;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Copy screen settings for a canonical board ID under the settings mutex.
+ * @param[in] boardId Board profile ID.
+ * @return Owned assignments or empty defaults for an unset profile.
+ * @endcond
+ */
+DisplayConfig display_config_get(std::string_view boardId)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto profile = current.display.find(boardId);
+    return profile != current.display.end() ? profile->second : DisplayConfig{};
 }
 
 /**
@@ -477,7 +587,7 @@ config_update(const cJSON* patch, std::string& error, bool& network_changed, Con
         return ESP_ERR_INVALID_STATE;
     }
     DeviceConfig next = current;
-    if (!patch_config(patch, next, error)) {
+    if (!patch_config(patch, next, ConfigInput::Patch, error)) {
         if (error.empty())
             error = "Неверная конфигурация";
         return ESP_ERR_INVALID_ARG;
@@ -603,7 +713,7 @@ bool config_backup_record(const cJSON* json,
     }
     DeviceConfig config;
     config.revision = revision;
-    if (!patch_config(json, config, error))
+    if (!patch_config(json, config, ConfigInput::Backup, error))
         return false;
     const auto text = compact(config);
     if (text.empty()) {

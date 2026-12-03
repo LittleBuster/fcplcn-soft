@@ -14,6 +14,7 @@ import { EngineError, HubRegistry, type CommandPacket } from './registry.js';
 import { DemoPLC, demoBoard, demoRoms, demoKeys } from './demo-plc.js';
 import {
   demoEntryPreset,
+  demoKinconyB16Preset,
   demoKinconyPreset,
   demoPresets,
   type DemoPreset,
@@ -58,10 +59,12 @@ export function createDemo(
     : mkdtempSync(join(tmpdir(), 'fcplcn-hub-demo-'));
   const entry = demoEntryPreset(product);
   const kincony = demoKinconyPreset(product);
-  const presets = [...demoPresets(product, demoRoms, demoKeys), entry, kincony];
+  const kinconyB16 = demoKinconyB16Preset(product);
+  const presets = [...demoPresets(product, demoRoms, demoKeys), entry, kincony, kinconyB16];
   const enrollmentMarkers = new Map([
     [entry.id, join(directory, 'entry-enrolled')],
     [kincony.id, join(directory, 'kincony-enrolled')],
+    [kinconyB16.id, join(directory, 'kincony-b16-enrolled')],
   ]);
   const unlinkMarker = (id: string) => join(directory, `${id}-unlinked`);
   const devices: DemoPLC[] = [];

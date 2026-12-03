@@ -143,14 +143,7 @@ Configurations defaults()
  */
 bool valid_id(std::string_view value)
 {
-    if (value.empty() || value.size() > kSocketMaxIdBytes)
-        return false;
-    for (unsigned char c : value) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'
-              || c == '_'))
-            return false;
-    }
-    return true;
+    return fcplcn::valid_controller_item_id(value);
 }
 
 /** @brief Validate the device part of a qualified sensor or tank reference. */

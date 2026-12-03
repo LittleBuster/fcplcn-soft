@@ -6,6 +6,7 @@
  * NUL cannot truncate identifiers or secrets and nesting remains bounded.
  */
 #include "config/model.h"
+#include "util/controller_item_id.h"
 
 #include <algorithm>
 #include <array>
@@ -162,11 +163,24 @@ bool validate_config(const DeviceConfig& c, std::string& error)
     };
     if (!valid_utf8_name(c.device.name, 64))
         return fail("Имя устройства: от 1 до 64 байт UTF-8 без управляющих символов");
-    if (board_profile_find(c.hardware.boardId) == nullptr)
+    const auto* board = board_profile_find(c.hardware.boardId);
+    if (board == nullptr)
         return fail("Неизвестный аппаратный профиль платы");
+    for (const auto& [id, settings] : c.display) {
+        const auto* profile = board_profile_find(id);
+        if (!profile || profile->displayUi != BoardDisplayUi::MeteoDashboard)
+            return fail("Профиль платы не поддерживает настройку датчиков экрана");
+        const auto& room = settings.roomSensorId;
+        const auto& floor = settings.floorSensorId;
+        if ((!room.empty() && !fcplcn::valid_controller_item_id(room))
+            || (!floor.empty() && !fcplcn::valid_controller_item_id(floor)))
+            return fail("Некорректный идентификатор датчика для экрана");
+        if (!room.empty() && room == floor)
+            return fail("Выберите разные датчики для помещения и тёплого пола");
+    }
     const bool ap = c.wifi.enabled && c.wifi.ap.enabled;
     const bool sta = c.wifi.enabled && c.wifi.sta.enabled;
-    if (!c.ethernet.enabled && !ap && !sta)
+    if (!(board->w5500.present && c.ethernet.enabled) && !ap && !sta)
         return fail("Нужно оставить хотя бы один сетевой интерфейс");
     if ((ap && c.wifi.ap.ssid.empty()) || !text_field(c.wifi.ap.ssid, 32))
         return fail("SSID точки доступа: от 1 до 32 байт");

@@ -21,6 +21,18 @@ export function createSettingsUI(context) {
   const updateHardwarePolling = (...args) => context.updateHardwarePolling(...args);
   const value = (...args) => context.value(...args);
 
+  const displayFields = [
+    { key: 'roomSensorId', elementId: 'display-room-sensor' },
+    { key: 'floorSensorId', elementId: 'display-floor-sensor' },
+  ];
+  let displaySensors = null;
+  let displaySensorsLoading = false;
+  const displayBoardId = () =>
+    state.hardwareStatus?.displayUi === 'meteo-dashboard' ? state.hardwareStatus.boardId : '';
+  const savedDisplay = () => state.config?.display?.[displayBoardId()] || {};
+  const hasHumidity = (sensor) =>
+    sensor.sensorType === 'dht22' || sensor.modbus?.humidityRegister != null;
+
   function dirty(tab, isDirty = true) {
     if (isDirty) state.formEdits.set(tab, (state.formEdits.get(tab) || 0) + 1);
     if (isDirty) state.dirty.add(tab);
@@ -31,7 +43,7 @@ export function createSettingsUI(context) {
         key === 'network'
           ? state.dirty.has('wifi') || state.dirty.has('ethernet') || state.dirty.has('rs485')
           : key === 'system'
-            ? state.dirty.has('system') || state.dirty.has('hardware')
+            ? state.dirty.has('system') || state.dirty.has('hardware') || state.dirty.has('display')
             : key === 'controllers'
               ? state.dirty.has('controllers') ||
                 state.dirty.has('lights') ||
@@ -90,6 +102,102 @@ export function createSettingsUI(context) {
     element.textContent = hardware?.rebootRequired
       ? `Сохранён профиль ${hardware.configuredBoardId || state.config?.hardware?.boardId || '—'}. Для его применения требуется перезагрузка.`
       : '';
+    byId('display-form').hidden = !displayBoardId();
+  }
+
+  /** @brief Keep both selections distinct without removing either current selection. */
+  function updateDisplayControls() {
+    for (const [index, field] of displayFields.entries()) {
+      const select = byId(field.elementId);
+      const other = value(displayFields[1 - index].elementId);
+      for (const option of select.options)
+        option.disabled = option.value !== '' && option.value === other;
+    }
+  }
+
+  /** @brief Derive options from saved Meteo bindings and keep unavailable saved IDs visible. */
+  function fillDisplayOptions(display) {
+    const sensors = displaySensors || [];
+    for (const { key, elementId } of displayFields) {
+      const select = byId(elementId);
+      const selected = display ? display[key] || '' : select.value;
+      const eligible = sensors.filter((sensor) => key !== 'floorSensorId' || !hasHumidity(sensor));
+      select.replaceChildren(new Option('Не выбран', ''));
+      for (const sensor of eligible) {
+        const label = sensor.name || sensor.id;
+        select.add(
+          new Option(hasHumidity(sensor) ? `${label} · Темп. и влажность` : label, sensor.id),
+        );
+      }
+      if (selected && !eligible.some((sensor) => sensor.id === selected)) {
+        const sensor = sensors.find((item) => item.id === selected);
+        const label = sensor
+          ? `${sensor.name || selected} · не подходит для пола`
+          : displaySensors
+            ? `Недоступен: ${selected}`
+            : `Назначен: ${selected}`;
+        select.add(new Option(label, selected));
+      }
+      select.value = selected;
+    }
+    updateDisplayControls();
+  }
+
+  /** @brief Refresh saved Meteo bindings without overwriting an unsaved slot assignment. */
+  async function loadDisplaySensors() {
+    const boardId = displayBoardId();
+    if (!state.authenticated || !boardId || displaySensorsLoading) return;
+    const sessionVersion = state.sessionVersion;
+    const sameDisplay = () => currentSession(sessionVersion) && displayBoardId() === boardId;
+    const note = byId('display-sensor-note');
+    let message = '';
+    displaySensorsLoading = true;
+    note.textContent = 'Загрузка датчиков…';
+    note.hidden = false;
+    try {
+      const meteo = await api('/controllers/meteo');
+      if (!sameDisplay()) return;
+      if (!Array.isArray(meteo?.items)) throw new Error('Список датчиков не получен.');
+      displaySensors = meteo.items.filter((item) => item && typeof item.id === 'string' && item.id);
+      if (!displaySensors.length) message = 'Добавьте датчики в разделе «Метео».';
+      else if (meteo.enabled === false)
+        message = 'Включите «Метео», чтобы экран получал показания.';
+    } catch (error) {
+      if (sameDisplay()) {
+        displaySensors = null;
+        message = `Не удалось загрузить датчики: ${error.message}`;
+      }
+    } finally {
+      if (sameDisplay()) {
+        displaySensorsLoading = false;
+        fillDisplayOptions();
+        note.textContent = message;
+        note.hidden = !message;
+      }
+    }
+  }
+
+  /** @brief Build the independent screen settings patch and validate new selections. */
+  function buildDisplay() {
+    const boardId = displayBoardId();
+    if (!boardId) throw new Error('У активного профиля нет настраиваемого экрана.');
+    const saved = savedDisplay();
+    const display = {};
+    for (const { key, elementId } of displayFields) {
+      const id = value(elementId);
+      if (
+        id &&
+        saved[key] !== id &&
+        !displaySensors?.some(
+          (sensor) => sensor.id === id && (key !== 'floorSensorId' || !hasHumidity(sensor)),
+        )
+      )
+        throw new Error('Выберите датчик из доступных в списке.');
+      display[key] = id;
+    }
+    if (display.roomSensorId && display.roomSensorId === display.floorSensorId)
+      throw new Error('Выберите отдельный датчик для помещения и для тёплого пола.');
+    return { display: { [boardId]: display } };
   }
 
   async function loadBoardProfiles() {
@@ -146,6 +254,7 @@ export function createSettingsUI(context) {
     byId('linux-password').disabled = checked('linux-clear-password');
     byId('new-password-fields').disabled = !checked('user-change-password');
     updateHardwareControls();
+    updateDisplayControls();
   }
 
   function setValue(id, v, fallback = '') {
@@ -157,7 +266,10 @@ export function createSettingsUI(context) {
   }
 
   /** @brief Refresh only explicitly saved/reloaded forms, preserving drafts in every other form. */
-  function fillConfig(config, tabs = ['wifi', 'ethernet', 'hub', 'system', 'hardware', 'users']) {
+  function fillConfig(
+    config,
+    tabs = ['wifi', 'ethernet', 'hub', 'system', 'hardware', 'display', 'users'],
+  ) {
     state.config = config;
     if (tabs.includes('wifi')) {
       const wifi = config.wifi || {};
@@ -225,6 +337,10 @@ export function createSettingsUI(context) {
     if (tabs.includes('hardware')) {
       fillHardwareOptions();
       dirty('hardware', false);
+    }
+    if (tabs.includes('display')) {
+      fillDisplayOptions(savedDisplay());
+      dirty('display', false);
     }
     text('footer-revision', `Конфигурация: ${config.revision ?? '—'}`);
     renderBackupPreview();
@@ -364,8 +480,17 @@ export function createSettingsUI(context) {
       !state.config ||
       status.revision >= state.config.revision
     ) {
+      const previousDisplayBoard = displayBoardId();
       state.hardwareStatus = hardware;
       fillHardwarePending();
+      if (previousDisplayBoard !== displayBoardId()) {
+        displaySensors = null;
+        displaySensorsLoading = false;
+        byId('display-sensor-note').hidden = true;
+        fillDisplayOptions(savedDisplay());
+        dirty('display', false);
+        if (state.activeTab === 'system') void loadDisplaySensors();
+      }
     }
     text('status-firmware', status.firmwareVersion);
     text('status-uptime', formatUptime(status.uptimeSec));
@@ -450,6 +575,9 @@ export function createSettingsUI(context) {
     state.profilesLoading = false;
     state.hardwareSaving = false;
     state.hardwareStatus = null;
+    displaySensors = null;
+    displaySensorsLoading = false;
+    fillHardwarePending();
     state.ioSnapshot = null;
     state.ioActionBusy = false;
     state.ioActionId = '';
@@ -514,7 +642,10 @@ export function createSettingsUI(context) {
     updateHardwarePolling();
     updateControllersPolling();
     if (tabName === 'network') context.loadRs485Settings();
-    if (tabName === 'system') context.loadFirmwareStatus();
+    if (tabName === 'system') {
+      context.loadFirmwareStatus();
+      void loadDisplaySensors();
+    }
   }
 
   function activateNetworkView(view, focus = false) {
@@ -657,5 +788,7 @@ export function createSettingsUI(context) {
     buildEthernet,
     buildHub,
     buildSystem,
+    buildDisplay,
+    loadDisplaySensors,
   };
 }

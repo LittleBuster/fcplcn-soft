@@ -53,6 +53,8 @@ esp_err_t board_gpio_prepare_safe_outputs(const BoardProfile& board, bool& expan
  */
 BoardRecoveryButtonSetup board_gpio_setup_recovery_button(const BoardRecoveryButton& button)
 {
+    if (button.gpio < 0)
+        return {ESP_OK, ESP_OK};
     const auto gpio = static_cast<gpio_num_t>(button.gpio);
     const auto direction = gpio_set_direction(gpio, GPIO_MODE_INPUT);
     const auto pull = gpio_set_pull_mode(gpio, button.pullUp ? GPIO_PULLUP_ONLY : GPIO_FLOATING);
@@ -69,5 +71,6 @@ BoardRecoveryButtonSetup board_gpio_setup_recovery_button(const BoardRecoveryBut
  */
 bool board_gpio_recovery_button_pressed(const BoardRecoveryButton& button)
 {
-    return gpio_get_level(static_cast<gpio_num_t>(button.gpio)) == (button.activeLow ? 0 : 1);
+    return button.gpio >= 0
+           && gpio_get_level(static_cast<gpio_num_t>(button.gpio)) == (button.activeLow ? 0 : 1);
 }

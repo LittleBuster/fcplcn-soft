@@ -9,7 +9,7 @@ const {
 } = require('./thermostat_policy.cjs');
 const crypto = require('node:crypto');
 const { emptySecurity } = require('./security_mock.cjs');
-const { normalizeBoardId } = require('./board_profiles_mock.cjs');
+const { normalizeBoardId, waveshareLcd4BoardId } = require('./board_profiles_mock.cjs');
 const { usesModbusSensorModel, usesNtc, usesRs485Controls } = require('./meteo_mock.cjs');
 
 function verifier(username, password) {
@@ -93,9 +93,37 @@ function wifiPassword(value) {
     (value === '' || (Buffer.byteLength(value) >= 8 && Buffer.byteLength(value) <= 63))
   );
 }
-function validSettings(config) {
+
+const emptyDisplaySettings = () => ({ roomSensorId: '', floorSensorId: '' });
+const displayFields = Object.keys(emptyDisplaySettings());
+
+/** @brief Merge board-specific assignments, or migrate a complete legacy backup. */
+function mergeDisplaySettings(current, display, profiles, complete = false) {
+  if (!display || typeof display !== 'object' || Array.isArray(display)) return null;
+  const legacy = complete && object(display, displayFields);
+  const entries = legacy ? [[waveshareLcd4BoardId, display]] : Object.entries(display);
+  const result = { ...current };
+  for (const [boardId, patch] of entries) {
+    if (
+      !profiles.some(
+        (profile) => profile.boardId === boardId && profile.displayUi === 'meteo-dashboard',
+      ) ||
+      !(complete ? object(patch, displayFields) : object(patch, [], displayFields)) ||
+      !Object.values(patch).every((id) => text(id, 32) && /^[A-Za-z0-9_-]*$/.test(id))
+    )
+      return null;
+    const saved = { ...(current[boardId] || emptyDisplaySettings()), ...patch };
+    if (saved.roomSensorId && saved.roomSensorId === saved.floorSensorId) return null;
+    if (saved.roomSensorId || saved.floorSensorId) result[boardId] = saved;
+    else delete result[boardId];
+  }
+  return result;
+}
+
+function validSettings(config, profiles) {
   if (
-    !object(config, ['device', 'hardware', 'wifi', 'ethernet', 'linux', 'time']) ||
+    !object(config, ['device', 'hardware', 'wifi', 'ethernet', 'linux', 'time'], ['display']) ||
+    ('display' in config && !mergeDisplaySettings({}, config.display, profiles, true)) ||
     !object(config.device, ['name']) ||
     !text(config.device.name, 64, true) ||
     !object(config.hardware, ['boardId']) ||
@@ -214,7 +242,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
   const hasModbus =
     Array.isArray(meteo?.items) && meteo.items.some((item) => item?.sensorType === 'modbus_rtu');
   if (
-    !validSettings(document.config) ||
+    !validSettings(document.config, profiles) ||
     (document.version === 16) !== usesRs485Controls(meteo, document.controllers?.buttons) ||
     (document.version < 14 && usesNtc(meteo)) ||
     (document.version < 15 && usesModbusSensorModel(meteo)) ||
@@ -320,4 +348,11 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
     return { status: 400, error: 'Некорректная учётная запись в резервной копии' };
   return null;
 }
-module.exports = { verifier, verifyPassword, validateBackup, backupControllers, text };
+module.exports = {
+  verifier,
+  verifyPassword,
+  validateBackup,
+  backupControllers,
+  mergeDisplaySettings,
+  text,
+};

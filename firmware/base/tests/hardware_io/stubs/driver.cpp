@@ -418,7 +418,8 @@ esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t* config, i2c_master_b
 {
     const bool internal = (config->sda_io_num == 4 && config->scl_io_num == 5)
                           || (config->sda_io_num == 2 && config->scl_io_num == 1)
-                          || (config->sda_io_num == 8 && config->scl_io_num == 18);
+                          || (config->sda_io_num == 8 && config->scl_io_num == 18)
+                          || (config->sda_io_num == 15 && config->scl_io_num == 7);
     const bool external = (config->sda_io_num == 41 && config->scl_io_num == 42)
                           || (config->sda_io_num == 6 && config->scl_io_num == 7);
     const int index = internal ? 0 : external ? 1 : -1;

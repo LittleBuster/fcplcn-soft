@@ -13,7 +13,11 @@ add_executable(fcplcn_rtc_tests
     rtc_test.cpp stubs/platform.cpp
     "${FCPLCN_BASE_DIR}/main/time/rtc_clock.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/rtc_codec.cpp"
+    "${FCPLCN_BASE_DIR}/main/hardware/rtc_driver.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/ds3231.cpp"
+    "${FCPLCN_BASE_DIR}/main/hardware/pcf85063a.cpp"
+    "${FCPLCN_BASE_DIR}/main/hardware/qmi8658.cpp"
+    "${FCPLCN_BASE_DIR}/main/hardware/imu.cpp"
     "${FCPLCN_BASE_DIR}/main/hardware/board_profile.cpp")
 target_compile_features(fcplcn_rtc_tests PRIVATE cxx_std_17)
 target_include_directories(fcplcn_rtc_tests PRIVATE stubs "${FCPLCN_BASE_DIR}/main")
@@ -27,7 +31,7 @@ if(FCPLCN_RTC_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_link_options(fcplcn_rtc_tests PRIVATE -fsanitize=address,undefined)
 endif()
 enable_testing()
-foreach(case codec boot_osf read_faults write_confirm write_faults concurrent)
+foreach(case codec boot_osf read_faults write_confirm write_faults concurrent pcf_calendar pcf_partial_write qmi)
     add_test(NAME "fcplcn_rtc_${case}" COMMAND fcplcn_rtc_tests "${case}")
     set_tests_properties("fcplcn_rtc_${case}" PROPERTIES TIMEOUT 30)
 endforeach()

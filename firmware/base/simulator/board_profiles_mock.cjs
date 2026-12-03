@@ -7,6 +7,8 @@ const canonicalBoardId = 'fcplcn-161608-1v0';
 const legacyBoardId = 'wifi-relay-16-r2-stack';
 const eepromBoardId = 'fcplc-080806-3v1';
 const kinconyBoardId = 'kincony-b8';
+const kinconyB16BoardId = 'kincony-b16';
+const waveshareLcd4BoardId = 'waveshare-lcd-4';
 const framProfile = Object.freeze({
   model: 'FM24CL64B-GTR',
   i2cBus: 'io-expanders',
@@ -26,6 +28,7 @@ const eepromProfile = Object.freeze({
 const eepromBoardProfile = Object.freeze({
   boardId: eepromBoardId,
   boardName: 'FCPLC-080806-3v1',
+  displayUi: 'none',
   legacyIds: [],
   mcu: 'esp32s3',
   flashBytes: 16 * 1024 * 1024,
@@ -66,9 +69,17 @@ const kinconySensorPorts = [
   { id: 'sens-ext-0/2', gpio: 14 },
   { id: 'sens-ext-0/3', gpio: 21 },
 ];
+const kinconySdCard = {
+  spiBus: 3,
+  csGpio: 9,
+  clockGpio: 11,
+  mosiGpio: 10,
+  misoGpio: 12,
+};
 const kinconyBoardProfile = Object.freeze({
   boardId: kinconyBoardId,
   boardName: 'KINCONY-B8',
+  displayUi: 'oled-boot',
   legacyIds: [],
   mcu: 'esp32s3',
   flashBytes: 16 * 1024 * 1024,
@@ -118,14 +129,7 @@ const kinconyBoardProfile = Object.freeze({
         { id: 'sensA-0/4', channel: 4, type: 'current', min: 4, max: 20, unit: 'mA' },
       ],
     },
-    sdCard: {
-      spiBus: 3,
-      csGpio: 9,
-      clockGpio: 11,
-      mosiGpio: 10,
-      misoGpio: 12,
-      detectGpio: 5,
-    },
+    sdCard: { ...kinconySdCard, detectGpio: 5 },
   },
   capabilities: {
     ethernet: true,
@@ -153,6 +157,80 @@ const kinconyBoardProfile = Object.freeze({
   },
 });
 
+const kinconyB16BoardProfile = Object.freeze({
+  ...kinconyBoardProfile,
+  boardId: kinconyB16BoardId,
+  boardName: 'KINCONY-B16',
+  pinMap: kinconyBoardProfile.pinMap.filter(({ name }) => name !== 'sd-detect'),
+  peripherals: { ...kinconyBoardProfile.peripherals, sdCard: kinconySdCard },
+  capabilities: { ...kinconyBoardProfile.capabilities, relays: 16, inputs: 16 },
+});
+
+const waveshareLcd4BoardProfile = Object.freeze({
+  boardId: waveshareLcd4BoardId,
+  boardName: 'WAVESHARE-LCD-4',
+  displayUi: 'meteo-dashboard',
+  legacyIds: [],
+  mcu: 'esp32s3',
+  flashBytes: 16 * 1024 * 1024,
+  psramBytes: 8 * 1024 * 1024,
+  pinMap: [
+    ['can-rx / boot', 0, 'input'],
+    ['lcd-sda / sd-cmd', 1, 'shared'],
+    ['lcd-scl / sd-clk', 2, 'shared'],
+    ['sd-d0', 4, 'sdmmc'],
+    ['can-tx', 6, 'output'],
+    ['i2c-scl', 7, 'i2c'],
+    ['i2c-sda', 15, 'i2c'],
+    ['power-key-status', 16, 'input'],
+    ['usb-dm', 19, 'usb'],
+    ['usb-dp', 20, 'usb'],
+    ['lcd-hsync', 38, 'rgb'],
+    ['lcd-vsync', 39, 'rgb'],
+    ['lcd-de', 40, 'rgb'],
+    ['lcd-pclk', 41, 'rgb'],
+    ['lcd-cs', 42, 'output'],
+    ['rs485-rx', 43, 'input'],
+    ['rs485-tx', 44, 'output'],
+  ].map(([name, gpio, direction]) => ({ name, gpio, direction })),
+  peripherals: {
+    sdCard: { interface: 'sdmmc', busWidth: 1, clockGpio: 2, commandGpio: 1, dataGpio: 4 },
+    lcd: { model: 'ST7701', width: 480, height: 480, pclkGpio: 41 },
+    touch: { model: 'GT911', busId: 'board-i2c', address: 0x5d },
+    ioHelper: { model: 'CH32V003', busId: 'board-i2c', address: 0x24 },
+    imu: { model: 'QMI8658', busId: 'board-i2c', address: 0x6b },
+    can: { model: 'TJA1051T/3', txGpio: 6, rxGpio: 0 },
+  },
+  capabilities: {
+    ethernet: false,
+    relays: 0,
+    inputs: 0,
+    i2cBuses: 1,
+    sensorPorts: 0,
+    analogInputs: 0,
+    rs485: true,
+    rtc: true,
+    stateMemory: false,
+    fram: false,
+    eeprom: false,
+  },
+  driversImplemented: {
+    ethernet: false,
+    relays: false,
+    inputs: false,
+    leds: false,
+    sensorPorts: false,
+    rs485: true,
+    stateMemory: false,
+    fram: false,
+    eeprom: false,
+  },
+});
+
+function isKinconyBoardId(id) {
+  return id === kinconyBoardId || id === kinconyB16BoardId;
+}
+
 // Alias resolution is exact and comes only from the selected mock registry.
 // Unknown IDs must never be treated as the current board by prefix/name.
 function normalizeBoardId(id, profiles) {
@@ -172,5 +250,10 @@ module.exports = {
   eepromBoardProfile,
   kinconyBoardId,
   kinconyBoardProfile,
+  kinconyB16BoardId,
+  kinconyB16BoardProfile,
+  waveshareLcd4BoardId,
+  waveshareLcd4BoardProfile,
   kinconySensorPorts,
+  isKinconyBoardId,
 };

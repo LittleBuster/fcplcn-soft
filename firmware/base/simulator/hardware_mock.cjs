@@ -6,8 +6,10 @@
 const {
   framProfile,
   eepromBoardId,
-  kinconyBoardId,
+  isKinconyBoardId,
+  kinconyB16BoardId,
   kinconySensorPorts,
+  waveshareLcd4BoardId,
 } = require('./board_profiles_mock.cjs');
 
 const absentSdCard = {
@@ -112,8 +114,26 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
     new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(Number(ms) || 0, 0), 3000)));
   /** @brief Report the active profile memory and saved states without accessing a device. */
   function stateStorageSnapshot() {
+    const activeProfile = profile();
+    if (activeProfile?.capabilities?.stateMemory === false)
+      return {
+        type: 'none',
+        model: '',
+        available: false,
+        valid: false,
+        lastError: 0,
+        generation: 0,
+        busId: '',
+        address: 0,
+        capacityBytes: 0,
+        reservedBytes: 0,
+        usedBytes: 0,
+        freeBytes: 0,
+        payloadBytes: 0,
+        error: '',
+      };
     const settings = stateStorageSource();
-    const memory = profile()?.stateMemory || framProfile;
+    const memory = activeProfile?.stateMemory || framProfile;
     const type = memory.type === 'eeprom' ? 'EEPROM' : 'FRAM';
     const signature = JSON.stringify(settings);
     if (signature !== stateStorageSignature) {
@@ -176,14 +196,15 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
   function snapshot() {
     const activeProfile = profile();
     const eepromBoard = activeProfile?.boardId === eepromBoardId;
-    const kinconyBoard = activeProfile?.boardId === kinconyBoardId;
+    const kinconyBoard = isKinconyBoardId(activeProfile?.boardId);
+    const kinconyB16 = activeProfile?.boardId === kinconyB16BoardId;
+    const waveshareBoard = activeProfile?.boardId === waveshareLcd4BoardId;
     const sensorPorts = kinconyBoard
       ? kinconySensorPorts
-      : (eepromBoard ? eepromSensorGpios : currentSensorGpios).map((gpio, i) => ({
-          id: `sens-0/${i + 1}`,
-          gpio,
-        }));
-    const pinMap = kinconyBoard ? activeProfile.pinMap : eepromBoard ? eepromPinMap : currentPinMap;
+      : (eepromBoard ? eepromSensorGpios : currentSensorGpios)
+          .slice(0, activeProfile?.capabilities?.sensorPorts ?? 8)
+          .map((gpio, i) => ({ id: `sens-0/${i + 1}`, gpio }));
+    const pinMap = activeProfile?.pinMap ?? (eepromBoard ? eepromPinMap : currentPinMap);
     const scanning = scanStartedAt !== 0 && Date.now() - scanStartedAt < 200;
     if (scanStartedAt && !scanning) scanCompleted = true;
     const updatedAtMs = Date.now() - startedAt;
@@ -203,9 +224,9 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
         activeHigh: !kinconyBoard && (relay || eepromBoard),
         valid: !faults[relay ? 'relays' : 'inputs'],
         expander: kinconyBoard ? 'PCF8575' : eepromBoard ? 'U1' : i < 8 ? 'U5' : 'U6',
-        address: kinconyBoard ? 0x22 : i < 8 ? 0x20 : 0x21,
+        address: kinconyBoard ? (kinconyB16 && !relay ? 0x24 : 0x22) : i < 8 ? 0x20 : 0x21,
         pin: kinconyBoard
-          ? i + (relay ? 8 : 0)
+          ? i + (relay && !kinconyB16 ? 8 : 0)
           : relay
             ? i % 8 === 7
               ? 15
@@ -219,7 +240,9 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
         updatedAtMs,
       }));
     const rtcValid = !faults.rtc;
-    const internalBusId = kinconyBoard ? 'board-i2c' : 'io-expanders';
+    const internalBusId = kinconyBoard || waveshareBoard ? 'board-i2c' : 'io-expanders';
+    const rtcModel = waveshareBoard ? 'PCF85063ATL' : kinconyBoard ? 'DS3231' : 'DS3231MZ+';
+    const rtcAddress = waveshareBoard ? 0x51 : 0x68;
     const stateMemoryAddress = !faults.fram || faults.fram === 'corrupt' ? [0x50] : [];
     const bus = (id, sdaGpio, sclGpio, addresses) => ({
       id,
@@ -238,34 +261,38 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
       relays: channels(relayValues.slice(0, channelCount(true)), true),
       inputs: channels(inputs, false),
       ...(analogInputs.length && faults.analog !== 'legacy' ? { analogInputs } : {}),
-      i2c: kinconyBoard
-        ? [
-            bus(internalBusId, 8, 18, [
-              0x22,
-              0x3c,
-              ...(faults.analog === 'missing' ? [] : [0x48]),
-              ...stateMemoryAddress,
-              0x68,
-            ]),
-          ]
-        : [
-            bus(internalBusId, eepromBoard ? 2 : 4, eepromBoard ? 1 : 5, [
-              0x20,
-              eepromBoard ? 0x48 : 0x21,
-              ...stateMemoryAddress,
-              0x68,
-            ]),
-            bus('isolated-sensors', eepromBoard ? 6 : 41, eepromBoard ? 7 : 42, [0x44]),
-          ],
-      leds: kinconyBoard
-        ? []
-        : eepromBoard
-          ? [{ id: 'led-status', gpio: 39, value: true, valid: true }]
+      i2c: waveshareBoard
+        ? [bus(internalBusId, 15, 7, [0x24, rtcAddress, 0x5d, 0x6b])]
+        : kinconyBoard
+          ? [
+              bus(internalBusId, 8, 18, [
+                0x22,
+                ...(kinconyB16 ? [0x24] : []),
+                0x3c,
+                ...(faults.analog === 'missing' ? [] : [0x48]),
+                ...stateMemoryAddress,
+                rtcAddress,
+              ]),
+            ]
           : [
-              { id: 'led-net', gpio: 7, value: true, valid: true },
-              { id: 'led-status', gpio: 15, value: true, valid: true },
-              { id: 'led-alarm', gpio: 16, value: false, valid: true },
+              bus(internalBusId, eepromBoard ? 2 : 4, eepromBoard ? 1 : 5, [
+                0x20,
+                eepromBoard ? 0x48 : 0x21,
+                ...stateMemoryAddress,
+                rtcAddress,
+              ]),
+              bus('isolated-sensors', eepromBoard ? 6 : 41, eepromBoard ? 7 : 42, [0x44]),
             ],
+      leds:
+        kinconyBoard || waveshareBoard
+          ? []
+          : eepromBoard
+            ? [{ id: 'led-status', gpio: 39, value: true, valid: true }]
+            : [
+                { id: 'led-net', gpio: 7, value: true, valid: true },
+                { id: 'led-status', gpio: 15, value: true, valid: true },
+                { id: 'led-alarm', gpio: 16, value: false, valid: true },
+              ],
       sensors: sensorPorts.map(({ id, gpio }) => ({
         id,
         gpio,
@@ -278,10 +305,35 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
       ...(activeProfile?.peripherals?.sdCard
         ? { sdCard: { ...(sdCards.get(activeProfile.boardId) || absentSdCard) } }
         : {}),
+      ...(waveshareBoard
+        ? {
+            lcdReady: true,
+            touchReady: true,
+            ioHelper: { batteryVolts: 3.92, error: null },
+            imu: {
+              ...activeProfile.peripherals.imu,
+              present: true,
+              valid: true,
+              error: 0,
+              accelerationG: { x: 0.02, y: -0.01, z: 1 },
+              angularRateDps: { x: 0, y: 0, z: 0.02 },
+              temperatureC: 25.5,
+              updatedAtMs,
+            },
+            can: {
+              running: true,
+              bitrate: 500000,
+              listenOnly: true,
+              pendingFrames: 0,
+              busOff: false,
+              busErrors: 0,
+            },
+          }
+        : {}),
       rtc: {
-        model: kinconyBoard ? 'DS3231' : 'DS3231MZ+',
+        model: rtcModel,
         busId: internalBusId,
-        address: 0x68,
+        address: rtcAddress,
         present: true,
         valid: rtcValid,
         unixTime: rtcValid ? unixTime() : null,

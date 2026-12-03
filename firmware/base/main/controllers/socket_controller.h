@@ -17,6 +17,7 @@
 
 #include "esp_err.h"
 #include "config/settings_store.h"
+#include "util/controller_item_id.h"
 
 struct cJSON;
 struct SecurityCommandFence;
@@ -77,7 +78,7 @@ inline constexpr std::size_t kSocketMaxItems = 16;
 inline constexpr std::size_t kMeteoMaxItems = 16;
 
 /** @brief Maximum ASCII bytes in an item ID. */
-inline constexpr std::size_t kSocketMaxIdBytes = 32;
+inline constexpr std::size_t kSocketMaxIdBytes = fcplcn::kControllerItemIdBytes;
 
 /** @brief Maximum UTF-8 bytes in a visible item name. */
 inline constexpr std::size_t kSocketMaxNameBytes = 64;

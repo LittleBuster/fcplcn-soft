@@ -6,6 +6,7 @@
  */
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include "hardware/board_profile.h"
@@ -14,6 +15,15 @@
 struct HardwareConfig {
     std::string boardId = kDefaultBoardProfileId;  ///< Registered canonical profile ID.
 };
+
+/** @brief Stable Meteo item references for the local touchscreen dashboard. */
+struct DisplayConfig {
+    std::string roomSensorId;  ///< Local Meteo item ID, or empty when unassigned.
+    std::string floorSensorId;  ///< Local temperature-only Meteo item ID, or empty when unassigned.
+};
+
+/** @brief Settings indexed by canonical board profile rather than by hardware activation. */
+using ProfileDisplayConfigs = std::map<std::string, DisplayConfig, std::less<>>;
 
 /** @brief User-visible identity, independent of MAC and technical device_id(). */
 struct DeviceIdentityConfig {
@@ -74,6 +84,7 @@ struct DeviceConfig {
     std::uint32_t revision = 1;  ///< Nonzero optimistic-concurrency token; never wraps.
     DeviceIdentityConfig device;  ///< User-visible identity.
     HardwareConfig hardware;  ///< Board profile activated only at boot.
+    ProfileDisplayConfigs display;  ///< Local screen settings retained per board profile.
     WifiConfig wifi;  ///< AP/STA configuration.
     EthernetConfig ethernet;  ///< W5500 configuration.
     LinuxConfig linux;  ///< Local MQTT connection and secrets.

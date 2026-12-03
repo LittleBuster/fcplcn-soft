@@ -21,6 +21,12 @@ esp_err_t config_init();
  */
 DeviceConfig config_get();
 
+/** @brief Copy screen settings for a canonical board ID.
+ * @param[in] boardId Board profile ID, normally the active hardware profile.
+ * @return Owned snapshot, with empty assignments when this profile has no settings. Thread-safe.
+ */
+DisplayConfig display_config_get(std::string_view boardId);
+
 /** @brief Build the redacted public configuration.
  * @return Caller-owned JSON for cJSON_Delete(), or nullptr on allocation failure.
  * @note Thread-safe; passwordSet indicators replace password values.

@@ -18,6 +18,13 @@
 #include "analog_inputs.h"
 #include "board_profile.h"
 #include "microsd_monitor.h"
+#ifdef ESP_PLATFORM
+#include "can_bus.h"
+#include "ch32v003.h"
+#include "gt911.h"
+#include "imu.h"
+#include "st7701.h"
+#endif
 #include "runtime_supervisor.h"
 #include "cJSON.h"
 #include "driver/gpio.h"
@@ -1406,12 +1413,40 @@ cJSON* hardware_io_status_json()
     if (!root || !cJSON_AddBoolToObject(root.get(), "initialized", started)
         || !add_error(root.get(), error) || !microsd_monitor_add_status(root.get()))
         return nullptr;
-    if (board.onboardI2c || board.sdSpi || board.ssd1306) {
+    if (board.onboardI2c || board.sdSpi || board.ssd1306 || board.rgbLcd) {
         Json peripherals(board_profile_peripherals_json(board), cJSON_Delete);
         if (!peripherals || !cJSON_AddItemToObject(root.get(), "peripherals", peripherals.get()))
             return nullptr;
         peripherals.release();
     }
+#ifdef ESP_PLATFORM
+    // Each peripheral owns its synchronization. No I/O bus lock is held here.
+    if (board.ch32v003) {
+        fcplcn::ch32v003::BatteryReading reading;
+        const auto result = fcplcn::ch32v003::read_battery(reading);
+        auto* helper = cJSON_AddObjectToObject(root.get(), "ioHelper");
+        if (!helper || !add_error(helper, result)
+            || !(result == ESP_OK ? cJSON_AddNumberToObject(helper, "batteryVolts", reading.volts)
+                                  : cJSON_AddNullToObject(helper, "batteryVolts")))
+            return nullptr;
+    }
+    if (board.rgbLcd && !cJSON_AddBoolToObject(root.get(), "lcdReady", fcplcn::st7701::ready()))
+        return nullptr;
+    if (board.touch && !cJSON_AddBoolToObject(root.get(), "touchReady", fcplcn::gt911::ready()))
+        return nullptr;
+    if (board.imu) {
+        Json imu(imu_status_json(), cJSON_Delete);
+        if (!imu || !cJSON_AddItemToObject(root.get(), "imu", imu.get()))
+            return nullptr;
+        imu.release();
+    }
+    if (board.can) {
+        Json can(fcplcn::can::status_json(), cJSON_Delete);
+        if (!can || !cJSON_AddItemToObject(root.get(), "can", can.get()))
+            return nullptr;
+        can.release();
+    }
+#endif
     if (board.onboardI2c) {
         Json analog(analog_inputs_status_json(), cJSON_Delete);
         if (!analog || !cJSON_AddItemToObject(root.get(), "analogInputs", analog.get()))
