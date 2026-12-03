@@ -25,6 +25,7 @@ struct GpioCall {
 };
 
 void set_present(int bus, std::uint8_t address, bool present);
+void set_ch32_device(int bus, std::uint8_t address);
 void set_raw_device(int bus, std::uint8_t address);
 void set_adc_inputs(int bus, std::uint8_t address, const std::array<std::uint16_t, 4>& counts);
 void set_sd_card(bool present, esp_err_t mountError = ESP_OK);
@@ -56,6 +57,7 @@ void advance(std::uint32_t ms);
 void elapse_next_read_ms(std::uint32_t ms);
 unsigned worker_creations();
 unsigned bus_creations();
+void set_bus_create_failures(int bus, unsigned attempts);
 void set_bus_reset_failures(int bus, unsigned attempts);
 unsigned bus_reset_attempts(int bus);
 void transfer_delay(unsigned milliseconds);

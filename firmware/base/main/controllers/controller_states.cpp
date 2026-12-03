@@ -13,6 +13,8 @@ namespace fcplcn::controllers::detail {
 namespace {
 StateJournalKey active_key{};
 bool active_key_valid = false;
+bool fallback_preserved = false;
+std::size_t archived_payload_bytes = 0;
 std::uint8_t active_version = 0;
 std::string storage_error;
 bool storage_available = false;
@@ -20,6 +22,7 @@ esp_err_t storage_result = ESP_ERR_INVALID_STATE;
 constexpr std::uint8_t kPackedStateFlag = 0x80;
 constexpr std::size_t kStateKeyOffset = 10;
 constexpr char kNvsOperativeKey[] = "op_flags";
+constexpr char kNvsFallbackOperativeKey[] = "op_fallback";
 constexpr std::uint8_t kNvsOperativeVersion = 1;
 constexpr std::size_t kOperativeVersionOffset = StateJournalKey{}.size();
 constexpr std::size_t kOperativeOwnerVersionOffset = kOperativeVersionOffset + 1;
@@ -88,15 +91,20 @@ bool read_state_flags(const StateJournalPayload& payload,
 }
 
 /**
- * @brief Restore operative flags from NVS for a profile without external state memory.
+ * @brief Read and validate an identity-tagged NVS operative record.
  * @param[in] key Identity of the loaded controller configuration.
  * @param[in] recordVersion Version of that controller record.
- * @param[in,out] configs Controller snapshot to update once every check succeeds.
+ * @param[in] storageKey NVS key owning the live or fallback record.
+ * @param[out] payload Confirmed encoded operative states.
+ * @param[out] latched Confirmed guard-cycle bits.
  * @return ESP_OK, ESP_ERR_NOT_FOUND for an absent or unrelated snapshot, or corruption/I/O error.
  * @pre Hold the controller mutex; NVS must be initialized.
  */
-esp_err_t
-load_nvs_operatives(const StateJournalKey& key, std::uint8_t recordVersion, Configurations& configs)
+esp_err_t read_nvs_operatives(const StateJournalKey& key,
+                              std::uint8_t recordVersion,
+                              const char* storageKey,
+                              StateJournalPayload& payload,
+                              std::uint16_t& latched)
 {
     nvs_handle_t handle;
     auto result = nvs_open(kSettingsNvsNamespace, NVS_READONLY, &handle);
@@ -104,7 +112,7 @@ load_nvs_operatives(const StateJournalKey& key, std::uint8_t recordVersion, Conf
         return result == ESP_ERR_NVS_NOT_FOUND ? ESP_ERR_NOT_FOUND : result;
     OperativeRecord record{};
     std::size_t length = record.size();
-    result = nvs_get_blob(handle, kNvsOperativeKey, record.data(), &length);
+    result = nvs_get_blob(handle, storageKey, record.data(), &length);
     nvs_close(handle);
     if (result == ESP_ERR_NVS_NOT_FOUND)
         return ESP_ERR_NOT_FOUND;
@@ -123,38 +131,36 @@ load_nvs_operatives(const StateJournalKey& key, std::uint8_t recordVersion, Conf
     std::uint32_t checksum = 0;
     for (unsigned index = 0; index < kOperativeCrcBytes; ++index)
         checksum |= static_cast<std::uint32_t>(record[checksum_offset + index]) << (8 * index);
-    const auto latched = static_cast<std::uint16_t>(record[kOperativeLatchedOffset]
-                                                    | (record[kOperativeLatchedOffset + 1] << 8));
-    const auto security_index = index(ControllerKind::Security);
-    if (crc32(record.data(), checksum_offset) != checksum
-        || (latched >> configs[security_index].items.size()) != 0)
+    if (crc32(record.data(), checksum_offset) != checksum)
         return ESP_ERR_INVALID_RESPONSE;
-    const StateJournalPayload payload(record.begin() + kOperativeHeaderBytes,
-                                      record.begin() + checksum_offset);
-    result = apply_states(payload, configs, recordVersion);
-    if (result == ESP_OK) {
-        auto& security = configs[security_index];
-        security.securityLatchedZones = security.armed ? latched : 0;
-    }
-    return result;
+    latched = static_cast<std::uint16_t>(record[kOperativeLatchedOffset]
+                                         | (record[kOperativeLatchedOffset + 1] << 8));
+    payload.assign(record.begin() + kOperativeHeaderBytes, record.begin() + checksum_offset);
+    return ESP_OK;
 }
 
 /**
  * @brief Commit operative flags separately in NVS without touching startup configuration.
- * @param[in] configs Proposed confirmed states belonging to the active controller identity.
+ * @param[in] key Identity of the owning controller configuration.
+ * @param[in] recordVersion Version of the owning controller configuration.
+ * @param[in] storageKey NVS key owning the live or fallback record.
+ * @param[in] payload Encoded confirmed states.
+ * @param[in] latched Confirmed guard-cycle bits.
  * @return ESP_OK after committing the bounded record, or an NVS or size error.
- * @pre Hold the controller mutex and write guard with a valid active identity.
+ * @pre Hold the controller mutex and write guard, or have excluded all setting writers.
  */
-esp_err_t save_nvs_operatives(const Configurations& configs)
+esp_err_t save_nvs_operatives(const StateJournalKey& key,
+                              std::uint8_t recordVersion,
+                              const char* storageKey,
+                              const StateJournalPayload& payload,
+                              std::uint16_t latched)
 {
-    const auto payload = encode_states(configs);
     if (payload.empty() || payload.size() > kStateJournalMaxPayloadBytes)
         return ESP_ERR_INVALID_SIZE;
     OperativeRecord record{};
-    std::copy(active_key.begin(), active_key.end(), record.begin());
+    std::copy(key.begin(), key.end(), record.begin());
     record[kOperativeVersionOffset] = kNvsOperativeVersion;
-    record[kOperativeOwnerVersionOffset] = active_version;
-    const auto latched = configs[index(ControllerKind::Security)].securityLatchedZones;
+    record[kOperativeOwnerVersionOffset] = recordVersion;
     record[kOperativeLatchedOffset] = static_cast<std::uint8_t>(latched);
     record[kOperativeLatchedOffset + 1] = static_cast<std::uint8_t>(latched >> 8);
     std::copy(payload.begin(), payload.end(), record.begin() + kOperativeHeaderBytes);
@@ -167,11 +173,92 @@ esp_err_t save_nvs_operatives(const Configurations& configs)
     auto result = nvs_open(kSettingsNvsNamespace, NVS_READWRITE, &handle);
     if (result != ESP_OK)
         return result;
-    result =
-        nvs_set_blob(handle, kNvsOperativeKey, record.data(), checksum_offset + kOperativeCrcBytes);
+    result = nvs_set_blob(handle, storageKey, record.data(), checksum_offset + kOperativeCrcBytes);
     if (result == ESP_OK)
         result = nvs_commit(handle);
     nvs_close(handle);
+    return result;
+}
+
+/**
+ * @brief Read confirmed states from the profile's usual operative store.
+ * @param[in] key Identity of the owning controller record.
+ * @param[in] recordVersion Version of the owning controller record.
+ * @param[out] payload Confirmed encoded operative states.
+ * @param[out] latched Confirmed guard-cycle bits.
+ * @return ESP_OK, NOT_FOUND, or an integrity or transport error.
+ */
+esp_err_t read_primary_states(const StateJournalKey& key,
+                              std::uint8_t recordVersion,
+                              StateJournalPayload& payload,
+                              std::uint16_t& latched)
+{
+    return board_profile_active().stateMemory
+               ? state_journal_load(key, payload, &latched, state_journal_capacity())
+               : read_nvs_operatives(key, recordVersion, kNvsOperativeKey, payload, latched);
+}
+
+/**
+ * @brief Preserve the internal configuration's confirmed flags before using another identity.
+ * @param[in] fallback Durable internal controller section, possibly empty or legacy.
+ * @param[in] next Identity that will use the normal operative store.
+ * @return ESP_OK if protection is confirmed or there are no confirmed flags to copy, or an
+ * I/O error. An absent primary record leaves a previous fallback copy untouched.
+ * @pre Hold the controller mutex and write guard, or have excluded all setting writers.
+ */
+esp_err_t preserve_fallback_states(const SettingsBytes& fallback, const StateJournalKey& next)
+{
+    StateJournalKey key{};
+    if (!state_record_key(fallback, key) || key == next)
+        return ESP_OK;
+    StateJournalPayload payload;
+    std::uint16_t latched = 0;
+    const auto result = read_primary_states(key, fallback[8], payload, latched);
+    if (result == ESP_ERR_NOT_FOUND || result == ESP_ERR_INVALID_RESPONSE)
+        return ESP_OK;  // There is no confirmed primary record to replace the fallback copy.
+    if (result != ESP_OK)
+        return result;
+    StateJournalPayload archived;
+    std::uint16_t archived_latched = 0;
+    if (read_nvs_operatives(key, fallback[8], kNvsFallbackOperativeKey, archived, archived_latched)
+            == ESP_OK
+        && archived == payload && archived_latched == latched)
+        return ESP_OK;
+    return save_nvs_operatives(key, fallback[8], kNvsFallbackOperativeKey, payload, latched);
+}
+
+/**
+ * @brief Load operative flags, using an archived copy only if the primary identity is absent.
+ * @param[in] key Identity of the loaded controller configuration.
+ * @param[in] recordVersion Version of that controller record.
+ * @param[in,out] configs Controller snapshot, changed only after validation.
+ * @param[out] archivedBytes Optional payload size when the archived record was applied.
+ * @return ESP_OK, NOT_FOUND, or an integrity or transport error.
+ */
+esp_err_t restore_operatives(const StateJournalKey& key,
+                             std::uint8_t recordVersion,
+                             Configurations& configs,
+                             std::size_t* archivedBytes = nullptr)
+{
+    StateJournalPayload payload;
+    std::uint16_t latched = 0;
+    auto result = read_primary_states(key, recordVersion, payload, latched);
+    const bool archived = result == ESP_ERR_NOT_FOUND;
+    if (archived)
+        result =
+            read_nvs_operatives(key, recordVersion, kNvsFallbackOperativeKey, payload, latched);
+    if (result != ESP_OK)
+        return result;
+    auto& security = configs[index(ControllerKind::Security)];
+    if ((latched >> security.items.size()) != 0)
+        return ESP_ERR_INVALID_RESPONSE;
+    result = apply_states(payload, configs, recordVersion);
+    if (result == ESP_OK) {
+        auto& applied_security = configs[index(ControllerKind::Security)];
+        applied_security.securityLatchedZones = applied_security.armed ? latched : 0;
+        if (archivedBytes)
+            *archivedBytes = archived ? payload.size() : 0;
+    }
     return result;
 }
 }  // namespace
@@ -368,6 +455,8 @@ void clear_states(Configurations& configs)
 void activate_state_record(const SettingsBytes& record)
 {
     active_key_valid = state_record_key(record, active_key);
+    fallback_preserved = false;
+    archived_payload_bytes = 0;
     active_version = active_key_valid ? record[8] : 0;
     storage_available = active_key_valid && board_profile_active().stateMemory.has_value();
     storage_result = active_key_valid ? ESP_OK : ESP_ERR_INVALID_STATE;
@@ -383,25 +472,15 @@ void activate_state_record(const SettingsBytes& record)
  */
 esp_err_t load_states(Configurations& configs)
 {
+    const auto result =
+        active_key_valid
+            ? restore_operatives(active_key, active_version, configs, &archived_payload_bytes)
+            : ESP_ERR_NOT_FOUND;
     if (!board_profile_active().stateMemory) {
-        const auto result = active_key_valid
-                                ? load_nvs_operatives(active_key, active_version, configs)
-                                : ESP_ERR_NOT_FOUND;
         const bool seed_allowed = result == ESP_ERR_NOT_FOUND;
         storage_result = seed_allowed ? ESP_OK : result;
         storage_error = storage_result == ESP_OK ? "" : "Рабочие состояния в NVS повреждены";
         return storage_result;
-    }
-    StateJournalPayload payload;
-    std::uint16_t latched = 0;
-    auto result = active_key_valid
-                      ? state_journal_load(active_key, payload, &latched, state_journal_capacity())
-                      : ESP_ERR_INVALID_STATE;
-    if (result == ESP_OK) {
-        result = apply_states(payload, configs, active_version);
-        auto& security = configs[index(ControllerKind::Security)];
-        if (result == ESP_OK && security.armed && (latched >> security.items.size()) == 0)
-            security.securityLatchedZones = latched;
     }
     storage_error = result == ESP_OK ? "" : "Состояния памяти недоступны или повреждены";
     storage_available = result == ESP_OK;
@@ -434,10 +513,27 @@ esp_err_t save_states(const Configurations& configs)
         storage_result = ESP_ERR_INVALID_STATE;
         return ESP_ERR_INVALID_STATE;
     }
+    if (!fallback_preserved) {
+        SettingsBytes fallback;
+        auto result = settings_store_get_fallback_controllers(fallback);
+        if (result == ESP_OK)
+            result = preserve_fallback_states(fallback, active_key);
+        if (result != ESP_OK) {
+            storage_result = result;
+            storage_error = "Не удалось сохранить рабочие состояния резервной конфигурации";
+            return result;
+        }
+        fallback_preserved = true;
+    }
     if (!board_profile_active().stateMemory) {
         if (!operation_permitted())
             return ESP_ERR_INVALID_STATE;
-        storage_result = save_nvs_operatives(configs);
+        storage_result =
+            save_nvs_operatives(active_key,
+                                active_version,
+                                kNvsOperativeKey,
+                                encode_states(configs),
+                                configs[index(ControllerKind::Security)].securityLatchedZones);
         storage_error =
             storage_result == ESP_OK ? "" : "Не удалось сохранить рабочие состояния в NVS";
         return storage_result;
@@ -450,9 +546,10 @@ esp_err_t save_states(const Configurations& configs)
                            state_journal_capacity());
     storage_available = result == ESP_OK;
     storage_result = result;
-    if (result == ESP_OK)
+    if (result == ESP_OK) {
         storage_error.clear();
-    else {
+        archived_payload_bytes = 0;
+    } else {
         state_journal_save(active_key,
                            encode_states(configurations),
                            nullptr,
@@ -483,13 +580,14 @@ cJSON* state_storage_json_locked()
     Json root(cJSON_CreateObject(), cJSON_Delete);
     const auto& memory = board_profile_active().stateMemory;
     const auto journal = state_journal_status();
+    const bool valid = state_storage_healthy() && (archived_payload_bytes || journal.valid);
     const auto capacity = memory ? memory->capacityBytes : 0;
     const auto reserved = state_journal_capacity();
     const auto* type = !memory ? "none" : memory->kind == BoardMemoryKind::Fram ? "FRAM" : "EEPROM";
     if (!root || !cJSON_AddStringToObject(root.get(), "type", type)
         || !cJSON_AddStringToObject(root.get(), "model", memory ? memory->model : "")
         || !cJSON_AddBoolToObject(root.get(), "available", storage_available)
-        || !cJSON_AddBoolToObject(root.get(), "valid", state_storage_healthy() && journal.valid)
+        || !cJSON_AddBoolToObject(root.get(), "valid", valid)
         || !cJSON_AddNumberToObject(root.get(), "lastError", storage_result)
         || !cJSON_AddNumberToObject(
             root.get(), "generation", static_cast<double>(journal.generation))
@@ -501,8 +599,8 @@ cJSON* state_storage_json_locked()
         || !cJSON_AddNumberToObject(root.get(), "freeBytes", capacity - reserved)
         || !cJSON_AddNumberToObject(root.get(),
                                     "payloadBytes",
-                                    state_storage_healthy() && journal.valid ? journal.payloadBytes
-                                                                             : 0)
+                                    valid ? std::max(archived_payload_bytes, journal.payloadBytes)
+                                          : 0)
         || !cJSON_AddStringToObject(root.get(), "error", storage_error.c_str()))
         return nullptr;
     return root.release();
@@ -516,6 +614,8 @@ void reset_state_storage()
 {
     active_key = {};
     active_key_valid = false;
+    fallback_preserved = false;
+    archived_payload_bytes = 0;
     active_version = 0;
     storage_error.clear();
     storage_available = false;
@@ -526,11 +626,13 @@ void reset_state_storage()
  * @brief Stage replacement states while preserving the current committed configuration.
  * @param[in] replacement New controller record owning the state payload.
  * @param[in] current Previously committed record, possibly empty or legacy.
+ * @param[in] fallback Durable internal record, possibly distinct from the current card record.
  * @param[in] latchedZones Confirmed guard-cycle bits for a live config save, zero on import.
  * @return ESP_OK if the new state slot is verified, otherwise a record or transport error.
  */
 esp_err_t stage_states(const SettingsBytes& replacement,
                        const SettingsBytes& current,
+                       const SettingsBytes& fallback,
                        std::uint16_t latchedZones)
 {
     if (!board_profile_active().stateMemory)
@@ -540,6 +642,11 @@ esp_err_t stage_states(const SettingsBytes& replacement,
     if (decode_record(replacement, parsed) != ESP_OK || !state_record_key(replacement, key))
         return ESP_ERR_INVALID_RESPONSE;
     const bool protect = state_record_key(current, protectedKey);
+    if (fallback != current) {
+        const auto archived = preserve_fallback_states(fallback, key);
+        if (archived != ESP_OK)
+            return archived;
+    }
     return state_journal_save(key,
                               encode_states(parsed),
                               protect ? &protectedKey : nullptr,
@@ -655,20 +762,17 @@ cJSON* controllers_probe_state_storage_json()
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (!board_profile_active().stateMemory)
         return state_storage_json_locked();
-    StateJournalPayload payload;
     std::uint8_t byte = 0;
     auto result = state_memory_read(0, &byte, 1);
     const bool available = result == ESP_OK;
     storage_available = available;
     if (available && active_key_valid) {
-        std::uint16_t latched = 0;
-        result = state_journal_load(active_key, payload, &latched, state_journal_capacity());
         auto checked = configurations;
-        if (result == ESP_OK)
-            result = apply_states(payload, checked, active_version);
+        result = restore_operatives(active_key, active_version, checked, &archived_payload_bytes);
         if (result == ESP_OK && active_version >= kControllerStorageVersion
             && (encode_states(checked) != encode_states(configurations)
-                || latched != configurations[index(ControllerKind::Security)].securityLatchedZones))
+                || checked[index(ControllerKind::Security)].securityLatchedZones
+                       != configurations[index(ControllerKind::Security)].securityLatchedZones))
             result = ESP_ERR_INVALID_RESPONSE;
     } else if (available)
         result = ESP_ERR_INVALID_STATE;
@@ -692,6 +796,7 @@ cJSON* controllers_probe_state_storage_json()
  * @brief Stage replacement states in state-memory while preserving the current flash identity.
  * @param[in] replacement Validated new current-format controller record.
  * @param[in] current Current flash controller section, possibly empty or legacy.
+ * @param[in] fallback Durable internal controller section that must remain usable without SD.
  * @return ESP_OK after verified state-memory staging, or a record/transport error.
  * @note Does not publish controller RAM or write flash. Call with all controller writers
  * excluded, before committing the replacement flash record. Repeated failed commits keep
@@ -699,9 +804,10 @@ cJSON* controllers_probe_state_storage_json()
  * @endcond
  */
 esp_err_t controllers_prepare_restore_states(const SettingsBytes& replacement,
-                                             const SettingsBytes& current)
+                                             const SettingsBytes& current,
+                                             const SettingsBytes& fallback)
 {
-    return stage_states(replacement, current, 0);
+    return stage_states(replacement, current, fallback, 0);
 }
 
 /**
@@ -717,6 +823,7 @@ esp_err_t controllers_prepare_restore_states(const SettingsBytes& replacement,
 cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& error)
 {
     SettingsWriteGuard reader;
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (settings_store_snapshot(snapshot) != ESP_OK) {
         error = "Не удалось прочитать полные настройки";
@@ -729,19 +836,11 @@ cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& erro
         return nullptr;
     }
     StateJournalKey key{};
-    if (board_profile_active().stateMemory && state_record_key(record, key)) {
-        StateJournalPayload payload;
-        if (state_journal_load(key, payload, nullptr, state_journal_capacity()) != ESP_OK
-            || apply_states(payload, parsed, record[8]) != ESP_OK) {
-            error = "Не удалось прочитать актуальные состояния из памяти";
-            storage_error = error;
-            storage_result = ESP_ERR_INVALID_RESPONSE;
-            return nullptr;
-        }
-    } else if (!board_profile_active().stateMemory && state_record_key(record, key)) {
-        const auto result = load_nvs_operatives(key, record[8], parsed);
-        if (result != ESP_OK && result != ESP_ERR_NOT_FOUND) {
-            error = "Не удалось прочитать рабочие состояния из NVS";
+    if (state_record_key(record, key)) {
+        const auto result = restore_operatives(key, record[8], parsed);
+        if (result != ESP_OK
+            && (result != ESP_ERR_NOT_FOUND || board_profile_active().stateMemory)) {
+            error = "Не удалось прочитать актуальные рабочие состояния";
             storage_error = error;
             storage_result = result;
             return nullptr;

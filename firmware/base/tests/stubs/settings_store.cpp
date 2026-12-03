@@ -21,7 +21,7 @@ bool settings_restore_pending()
     return false;
 }
 
-SettingsWriteGuard::SettingsWriteGuard() : entered_(true)
+SettingsWriteGuard::SettingsWriteGuard(Mode) : entered_(true)
 {
 }
 
@@ -62,6 +62,20 @@ esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes)
 esp_err_t settings_store_boot_config(SettingsBytes& bytes)
 {
     return settings_store_get(SettingsSection::Config, bytes);
+}
+
+esp_err_t settings_store_confirm_auth()
+{
+    return ESP_OK;
+}
+
+esp_err_t settings_store_get_fallback_controllers(SettingsBytes& bytes)
+{
+    const auto result = settings_store_get(SettingsSection::Controllers, bytes);
+    if (result != ESP_ERR_NVS_NOT_FOUND)
+        return result;
+    bytes.clear();
+    return ESP_OK;
 }
 
 esp_err_t settings_store_set(SettingsSection section, const SettingsBytes& bytes)

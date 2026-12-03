@@ -256,6 +256,62 @@ void server()
     CHECK(calls == 1 && uart.sends == 1);
 }
 
+void server_multidrop()
+{
+    select_modern_board();
+    CHECK(configure({}) == ESP_OK);
+    uart.expectedWrite = server_reply();
+    int calls = 0;
+
+    // Another slave's response finishes first. The next master request starts
+    // exactly t3.5 later; the receiver must keep its UART events for the next call.
+    constexpr std::int64_t characterUs = (11 * 1000000 + 9599) / 9600;
+    constexpr std::int64_t frameGapUs = (35 * 11 * 100000 + 9599) / 9600;
+    const auto timeoutUs = (uart.characterGapBits * 1000000 + 9599) / 9600;
+    const auto previousEndUs = uart.timeUs + 8000;
+    const auto requestStartUs = previousEndUs + frameGapUs;
+    const auto requestEndUs = requestStartUs + 8 * characterUs;
+    uart.rxOnWireFromUs = requestStartUs;
+    uart.rxInFifoFromUs = requestStartUs + characterUs;
+    uart.rxInFifoUntilUs = requestEndUs + timeoutUs;
+    uart.scheduled.push_back({previousEndUs + timeoutUs, true, kReply});
+    uart.scheduled.push_back({uart.rxInFifoUntilUs, true, server_request()});
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(uart.timeUs == requestStartUs && calls == 0 && uart.sends == 0);
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(uart.lastTxStartUs >= requestEndUs + frameGapUs && calls == 1 && uart.sends == 1);
+
+    // Application work can continue while another legal request starts. Do
+    // not transmit the late reply over that request or flush it on the next call.
+    const auto slowReader =
+        [](std::uint16_t first, std::uint16_t* values, std::size_t count, void* context) {
+            uart.timeUs += 12000;
+            return register_reader(first, values, count, context);
+        };
+    const auto firstEndUs = uart.timeUs + 8000;
+    uart.rxOnWireFromUs = firstEndUs + frameGapUs;
+    uart.rxInFifoFromUs = uart.rxOnWireFromUs + characterUs;
+    uart.rxInFifoUntilUs = uart.rxOnWireFromUs + 8 * characterUs + timeoutUs;
+    uart.scheduled.push_back({firstEndUs + timeoutUs, true, server_request()});
+    uart.scheduled.push_back({uart.rxInFifoUntilUs, true, server_request()});
+    CHECK(serve_once(17, 3, slowReader, &calls, 70) == ESP_OK);
+    CHECK(calls == 2 && uart.sends == 1);
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(calls == 3 && uart.sends == 2);
+
+    // A CRC-valid request followed by activity between t1.5 and t3.5 is
+    // malformed. It must not reach the application even before the next byte
+    // moves through the UART FIFO and posts a notification.
+    const auto damagedEndUs = uart.timeUs + 8000;
+    uart.rxOnWireFromUs = damagedEndUs + frameGapUs - 1;
+    uart.rxInFifoFromUs = uart.rxOnWireFromUs + characterUs;
+    uart.rxInFifoUntilUs = uart.rxInFifoFromUs + timeoutUs;
+    uart.scheduled.push_back({damagedEndUs + timeoutUs, true, server_request()});
+    uart.scheduled.push_back({uart.rxInFifoUntilUs, true, {0xff}});
+    CHECK(serve_once(17, 3, register_reader, &calls, 70) == ESP_OK);
+    CHECK(calls == 3 && uart.sends == 2);
+}
+
 void server_handoff()
 {
     select_modern_board();
@@ -428,7 +484,6 @@ void esp_rom_gpio_connect_out_signal(std::uint32_t gpio,
 
 void esp_rom_delay_us(std::uint32_t us)
 {
-    CHECK(uart.directionHigh);
     uart.timeUs += us;
 }
 
@@ -642,6 +697,8 @@ int main(int argc, char** argv)
             timeout();
         else if (name == "server")
             server();
+        else if (name == "server-multidrop")
+            server_multidrop();
         else if (name == "server-handoff")
             server_handoff();
         else if (name == "server-late-frame")

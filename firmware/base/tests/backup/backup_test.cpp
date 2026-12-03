@@ -12,12 +12,14 @@
 #include "modbus_meteo_fake.h"
 #include "ibutton_fake.h"
 #include "config/state_journal.h"
+#include "platform/checksum.h"
 #include "esp_timer.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -96,7 +98,10 @@ void step()
     socket_controller_test_step();
 }
 
-void boot(bool fresh = false, unsigned suffix = 0x112233, const char* board = nullptr)
+void boot(bool fresh = false,
+          unsigned suffix = 0x112233,
+          const char* board = nullptr,
+          const SettingsSnapshot* card = nullptr)
 {
     socket_controller_test_reset();
     auth_test_reset();
@@ -111,6 +116,8 @@ void boot(bool fresh = false, unsigned suffix = 0x112233, const char* board = nu
         backup_test::reboot_hardware();
     backup_test::set_mac_suffix(suffix);
     REQUIRE(settings_store_init() == ESP_OK);
+    if (card)
+        REQUIRE(settings_store_load_card(*card) == ESP_OK);
     REQUIRE(config_init() == ESP_OK);
     if (board) {
         auto patch = parse(std::string("{\"hardware\":{\"boardId\":\"") + board + "\"}}");
@@ -243,13 +250,14 @@ void startup_codec()
     REQUIRE(startup_config_encode(saved, file) == ESP_OK);
     auto json = parse(file);
     REQUIRE(!field(json.get(), "boardId"));
+    REQUIRE(!field(json.get(), "user"));
     REQUIRE(!field(field(json.get(), "config"), "hardware"));
     REQUIRE(!field(field(json.get(), "config"), "display"));
     REQUIRE(file.find(config_get().hardware.boardId) == std::string::npos);
     REQUIRE(file.find("web-backup-secret") == std::string::npos);
     const auto commits = backup_test::nvs_commits();
     SettingsSnapshot loaded;
-    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(startup_config_decode(file, saved, loaded) == ESP_OK);
     REQUIRE(loaded.generation == saved.generation);
     REQUIRE(loaded.sections == saved.sections);
     REQUIRE(backup_test::nvs_commits() == commits);
@@ -289,6 +297,139 @@ AuthResult login(const std::string& username, const std::string& password)
     httpd_req_t req;
     AuthCookie cookie;
     return auth_login(&req, username, password, cookie);
+}
+
+SettingsSnapshot& fake_card()
+{
+    static SettingsSnapshot card;
+    return card;
+}
+
+void install_card_writer()
+{
+    settings_store_configure_card({[] {
+                                       return true;
+                                   },
+                                   [](const SettingsSnapshot& next) {
+                                       fake_card() = next;
+                                       return ESP_OK;
+                                   }});
+}
+
+void startup_account_authority()
+{
+    source();
+    const auto exported = document();
+    const auto imported_user = snapshot().sections[1];
+    boot(true);
+    configure(R"({"device":{"name":"Internal PLC"}})");
+    const auto internal = snapshot();
+    install_card_writer();
+    configure(R"({"device":{"name":"Card PLC"}})");
+    const auto stale_card = fake_card();
+    REQUIRE(auth_change_user("", "owner", std::string("local-secret")) == AuthResult::Ok);
+    REQUIRE(fake_card().sections == stale_card.sections);
+    backup_test::fail_commit();
+    REQUIRE(auth_change_user("local-secret", "broken", std::string("failed-update"))
+            == AuthResult::StorageError);
+    REQUIRE(auth_get_username() == "owner");
+
+    boot();
+    REQUIRE(config_get().device.name == "Internal PLC");
+    REQUIRE(snapshot().sections[2] == internal.sections[2]);
+    REQUIRE(login("owner", "local-secret") == AuthResult::Ok);
+    REQUIRE(login("admin", "") == AuthResult::InvalidCredentials);
+    boot(false, 0x112233, nullptr, &stale_card);
+    REQUIRE(config_get().device.name == "Card PLC");
+    REQUIRE(login("owner", "local-secret") == AuthResult::Ok);
+    const auto local_user = snapshot().sections[1];
+    install_card_writer();
+    REQUIRE(restore(exported.get()) == BackupResult::Ok);
+    REQUIRE(fake_card().sections[1] == local_user);
+    boot(false, 0x112233, nullptr, &fake_card());
+    REQUIRE(config_get().device.name == u8"Котельная");
+    REQUIRE(login("owner", "local-secret") == AuthResult::Ok);
+    REQUIRE(settings_store_set_target(SettingsSaveTarget::Nvs) == ESP_OK);
+    REQUIRE(restore(exported.get()) == BackupResult::Ok);
+    boot();
+    REQUIRE(snapshot().sections[1] == imported_user);
+    REQUIRE(login(u8"оператор", "web-backup-secret") == AuthResult::Ok);
+}
+
+void startup_legacy_card_account()
+{
+    source();
+    auto old_card = snapshot();
+    const auto exported = document();
+    std::string file;
+    REQUIRE(startup_config_encode(old_card, file) == ESP_OK);
+    auto legacy = parse(file);
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(legacy.get(), "version", cJSON_CreateNumber(1)));
+    REQUIRE(cJSON_AddItemToObject(
+        legacy.get(), "user", cJSON_Duplicate(field(exported.get(), "user"), true)));
+    REQUIRE(startup_config_decode(print(legacy.get()), {}, old_card) == ESP_OK);
+
+    boot(true);
+    auto raw = backup_test::raw_get(kSettingsNvsNamespace, kSettingsNvsKey);
+    REQUIRE(raw.size() >= 34 && raw[8] == 2);
+    raw[8] = 1;
+    auto checksum = fcplcn::util::crc32(raw.data(), raw.size() - 4);
+    for (unsigned index = 0; index < 4; ++index)
+        raw[raw.size() - 4 + index] = static_cast<std::uint8_t>(checksum >> (8 * index));
+    backup_test::raw_put(kSettingsNvsNamespace, kSettingsNvsKey, raw);
+
+    boot(false, 0x112233, nullptr, &old_card);
+    REQUIRE(login(u8"оператор", "web-backup-secret") == AuthResult::Ok);
+    boot();
+    REQUIRE(login(u8"оператор", "web-backup-secret") == AuthResult::Ok);
+    REQUIRE(login("admin", "") == AuthResult::InvalidCredentials);
+}
+
+void startup_fram_fallback_states()
+{
+    boot(true);
+    sockets(R"([{"id":"fallback","name":"Internal","relayId":"rly-0/1","inputId":""}])");
+    std::string error;
+    REQUIRE(socket_controller_set_state("fallback", true, error) == SocketResult::Ok);
+    install_card_writer();
+    sockets(R"([{"id":"card","name":"Card","relayId":"rly-0/2","inputId":""}])");
+    REQUIRE(socket_controller_set_state("card", true, error) == SocketResult::Ok);
+    sockets(R"([{"id":"card","name":"Updated card","relayId":"rly-0/2","inputId":""}])");
+    REQUIRE(socket_controller_set_state("card", false, error) == SocketResult::Ok);
+    REQUIRE(socket_controller_set_state("card", true, error) == SocketResult::Ok);
+
+    boot(false, 0x112233, nullptr, &fake_card());
+    REQUIRE(!backup_test::relay(0) && backup_test::relay(1));
+    boot();
+    REQUIRE(backup_test::relay(0) && !backup_test::relay(1));
+    const auto saved = document();
+    const auto* rows = field(field(field(saved.get(), "controllers"), "sockets"), "items");
+    REQUIRE(cJSON_GetArraySize(rows) == 1);
+    REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(rows, 0), "state")));
+}
+
+void startup_nvs_fallback_states()
+{
+    boot(true, 0x112233, kWaveshareLcd4BoardProfileId);
+    namespace details = fcplcn::controllers::detail;
+    const auto save_states = [] {
+        SettingsWriteGuard writer;
+        REQUIRE(writer);
+        std::lock_guard lock(details::controller_mutex);
+        REQUIRE(details::save_states(details::configurations) == ESP_OK);
+    };
+    save_states();
+    const auto internal = backup_test::raw_get(kSettingsNvsNamespace, "op_flags");
+    REQUIRE(!internal.empty());
+    install_card_writer();
+    sockets("[]");
+    save_states();
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_flags") != internal);
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_fallback") == internal);
+    boot();
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_fallback") == internal);
+    save_states();
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_flags") == internal);
 }
 
 void set_legacy_version(cJSON* doc, unsigned version)
@@ -1225,7 +1366,7 @@ void waveshare_nvs_clone()
     REQUIRE(startup_config_encode(startup, file) == ESP_OK);
     REQUIRE(file.find(kWaveshareLcd4BoardProfileId) == std::string::npos);
     REQUIRE(text(field(field(parse(file).get(), "config"), "display"), "roomSensorId") == "room");
-    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(startup_config_decode(file, startup, loaded) == ESP_OK);
     REQUIRE(loaded.sections == startup.sections);
 
     const auto settings_before_states =
@@ -1533,7 +1674,7 @@ void modbus_meteo_clone()
     SettingsSnapshot loaded;
     std::string file;
     REQUIRE(startup_config_encode(startup, file) == ESP_OK);
-    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(startup_config_decode(file, startup, loaded) == ESP_OK);
     REQUIRE(loaded.sections == startup.sections);
 
     const auto saved = document();
@@ -1573,6 +1714,78 @@ void modbus_meteo_clone()
     REQUIRE(!backup_test::relay(4));  // The persisted thermostat must wait for a new sample.
 }
 
+/** @brief Verify protective OFF while an actual settings transaction waits for the card. */
+void slow_card_safety()
+{
+    const std::pair<bool, bool> cases[] = {{false, true}, {true, true}, {false, false}};
+    for (const auto& [import_case, fail_case] : cases) {
+        const bool importing = import_case;
+        const bool fail = fail_case;
+        boot(true);
+        const auto old = document();
+        const auto zone = parse(
+            R"({"baseRevision":1,"enabled":true,"items":[{"id":"water","name":"Water","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Floor","inputId":"in-0/1","contact":"no"}]}]})");
+        std::string error;
+        REQUIRE(controller_update(ControllerKind::Leaks, zone.get(), error)
+                == ControllerResult::Ok);
+        for (unsigned n = 0; n < 4; ++n)
+            step();
+        const auto open = parse(R"({"id":"water","open":true,"baseRevision":2})");
+        REQUIRE(controller_leak_set_valve(open.get(), error) == ControllerResult::Ok);
+        REQUIRE(backup_test::relay(0));
+        const auto revision = snapshot().generation;
+
+        static std::promise<void> entered, resume;
+        static bool fail_write;
+        entered = std::promise<void>{};
+        resume = std::promise<void>{};
+        fail_write = fail;
+        auto entered_card = entered.get_future();
+        settings_store_configure_card({[] {
+                                           return true;
+                                       },
+                                       [](const SettingsSnapshot& next) {
+                                           entered.set_value();
+                                           resume.get_future().wait();
+                                           if (fail_write)
+                                               return ESP_FAIL;
+                                           fake_card() = next;
+                                           return ESP_OK;
+                                       }});
+        auto save = std::async(std::launch::async, [&] {
+            if (importing)
+                return restore(old.get()) == BackupResult::StorageError;
+            const auto draft = parse(
+                R"({"baseRevision":1,"enabled":true,"items":[{"id":"lamp","name":"Lamp","relayId":"rly-0/2","inputId":""}]})");
+            std::string save_error;
+            const auto outcome = controller_update(ControllerKind::Lights, draft.get(), save_error);
+            return outcome == (fail ? ControllerResult::StorageError : ControllerResult::Ok);
+        });
+        const auto entered_result = entered_card.wait_for(std::chrono::seconds(3));
+        bool held_open = false, closed = false, original_visible = false;
+        if (entered_result == std::future_status::ready) {
+            step();
+            held_open = backup_test::relay(0);
+            backup_test::input(0, false);
+            step();
+            closed = !backup_test::relay(0);
+            backup_test::input(0, true);
+            step();
+            original_visible = snapshot().generation == revision && !settings_restore_pending();
+        }
+        resume.set_value();
+        REQUIRE(save.get());
+        REQUIRE(entered_result == std::future_status::ready);
+        REQUIRE(held_open && closed && original_visible);
+        REQUIRE(!settings_restore_pending() && snapshot().generation == revision + (fail ? 0 : 1));
+        step();
+        REQUIRE(!backup_test::relay(0));
+        boot(false, 0x112233, nullptr, fail ? nullptr : &fake_card());
+        Json leaks(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+        REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(field(leaks.get(), "items"), 0), "latched")));
+    }
+}
+
 /** @brief Backup v13 transfers leak wiring, but never a valve-open intent or alarm latches. */
 void leaks_clone()
 {
@@ -1602,7 +1815,7 @@ void leaks_clone()
     std::string file;
     REQUIRE(startup_config_encode(startup, file) == ESP_OK);
     REQUIRE(text(field(parse(file).get(), "controllerState"), "leakLatches") == "1");
-    REQUIRE(startup_config_decode(file, {}, loaded) == ESP_OK);
+    REQUIRE(startup_config_decode(file, startup, loaded) == ESP_OK);
     REQUIRE(loaded.sections == startup.sections);
     const auto saved = document();
     REQUIRE(field(saved.get(), "version")->valueint == 13);
@@ -2611,6 +2824,94 @@ void trigger_security()
     REQUIRE(backup_test::relay(15));
 }
 
+void security_pulse_during_card_save()
+{
+    const std::pair<bool, bool> cases[] = {
+        {false, false}, {false, true}, {true, false}, {true, true}};
+    for (const auto& [import_case, fail_case] : cases) {
+        const bool importing = import_case;
+        const bool fail = fail_case;
+        boot(true);
+        const auto unarmed_backup = document();
+        // A delayed zone cannot receive a silent entry grace while its intrusion is RAM-only.
+        configure_security(5, true);
+        arm_security(true);
+        const auto original = snapshot();
+        static std::promise<void> entered, resume;
+        static bool fail_write;
+        entered = std::promise<void>{};
+        resume = std::promise<void>{};
+        fail_write = fail;
+        auto entered_card = entered.get_future();
+        settings_store_configure_card({[] {
+                                           return true;
+                                       },
+                                       [](const SettingsSnapshot& next) {
+                                           entered.set_value();
+                                           resume.get_future().wait();
+                                           if (fail_write)
+                                               return ESP_FAIL;
+                                           fake_card() = next;
+                                           return ESP_OK;
+                                       }});
+        auto save = std::async(std::launch::async, [&] {
+            if (importing)
+                return restore(unarmed_backup.get())
+                       == (fail ? BackupResult::StorageError : BackupResult::Ok);
+            const auto draft = parse(
+                R"({"baseRevision":1,"enabled":true,"items":[{"id":"lamp","name":"Lamp","relayId":"rly-0/2","inputId":""}]})");
+            std::string error;
+            return controller_update(ControllerKind::Lights, draft.get(), error)
+                   == (fail ? ControllerResult::StorageError : ControllerResult::Ok);
+        });
+        const auto entered_result = entered_card.wait_for(std::chrono::seconds(3));
+        bool siren_during = false, original_visible = false, writer_idle = false;
+        if (entered_result == std::future_status::ready) {
+            const auto staged_writes = backup_test::fram_commits();
+            step();
+            ibutton_fake::key(security_key_rom(1));
+            step();
+            backup_test::input(15, true);
+            for (unsigned sample = 0; sample < 3; ++sample)
+                step();
+            siren_during = backup_test::relay(15);
+            backup_test::input(15, false);
+            for (unsigned sample = 0; sample < 3; ++sample)
+                step();
+            const auto status = security_status();
+            original_visible = cJSON_IsTrue(field(status.get(), "armed"))
+                               && cJSON_IsTrue(field(status.get(), "triggered"))
+                               && snapshot().generation == original.generation;
+            writer_idle = backup_test::fram_commits() == staged_writes;
+        }
+        resume.set_value();
+        REQUIRE(save.get());
+        REQUIRE(entered_result == std::future_status::ready);
+        REQUIRE(siren_during && original_visible && writer_idle);
+        REQUIRE(snapshot().generation == original.generation + (fail ? 0 : 1));
+
+        if (importing)
+            step();  // A failed import releases its staging gate before the next local persistence.
+        if (importing && !fail) {
+            REQUIRE(settings_restore_pending() && backup_test::relay(15));
+            boot(false, 0x112233, nullptr, &fake_card());
+            REQUIRE(cJSON_IsFalse(field(security_status().get(), "armed")));
+            REQUIRE(!backup_test::relay(15));
+            continue;
+        }
+        REQUIRE(!settings_restore_pending() && backup_test::relay(15));
+        // An ordinary save must flush against its final identity before returning, without
+        // relying on another worker tick or on the contact still being active at reboot.
+        boot(false, 0x112233, nullptr, fail ? nullptr : &fake_card());
+        const auto restored = security_status();
+        REQUIRE(cJSON_IsTrue(field(restored.get(), "armed")));
+        REQUIRE(cJSON_IsTrue(field(restored.get(), "triggered")));
+        REQUIRE(
+            cJSON_IsTrue(field(cJSON_GetArrayItem(field(restored.get(), "items"), 0), "latched")));
+        REQUIRE(backup_test::relay(15));
+    }
+}
+
 void security_clone()
 {
     source();
@@ -3020,12 +3321,17 @@ int main(int argc, char** argv)
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {
         {"startup_codec", startup_codec},
         {"startup_storage_policy", startup_storage_policy},
+        {"startup_account_authority", startup_account_authority},
+        {"startup_legacy_card_account", startup_legacy_card_account},
+        {"startup_fram_fallback_states", startup_fram_fallback_states},
+        {"startup_nvs_fallback_states", startup_nvs_fallback_states},
         {"legacy_v9_storage", legacy_v9_storage},
         {"legacy_v8_backup", legacy_v8_backup},
         {"tank_clone", tank_clone},
         {"legacy_v10_tank_storage", legacy_v10_tank_storage},
         {"irrigation_clone", irrigation_clone},
         {"leaks_clone", leaks_clone},
+        {"slow_card_safety", slow_card_safety},
         {"defaults", defaults},
         {"clone", clone},
         {"rejection", rejection},
@@ -3076,6 +3382,7 @@ int main(int argc, char** argv)
         {"legacy_v8_missing_fram", legacy_v8_missing_fram},
         {"legacy_v8_migration_failure", legacy_v8_migration_failure},
         {"security_clone", security_clone},
+        {"security_card_pulse", security_pulse_during_card_save},
         {"security_rejection", security_rejection},
         {"security_atomic_failure", security_atomic_failure},
         {"security_entry_backup", security_entry_backup},

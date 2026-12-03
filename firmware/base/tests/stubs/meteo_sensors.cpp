@@ -1,5 +1,6 @@
 // Cached sensor boundary only. Production sensor timing/CRC/RMT has its own suite.
 #include "meteo_fake.h"
+#include <algorithm>
 #include <map>
 #include <mutex>
 
@@ -81,6 +82,27 @@ MeteoPortReading meteo_sensors_read(std::string_view port)
         return found->second;
     MeteoPortReading result;
     result.error = "No cached reading";
+    return result;
+}
+
+std::optional<MeteoDeviceReading> meteo_sensors_read_onewire(std::string_view port,
+                                                             std::string_view address)
+{
+    std::lock_guard lock(mutex);
+    const auto found = values.find(std::string(port));
+    if (found == values.end())
+        return std::nullopt;
+    const auto& reading = found->second;
+    const auto selected =
+        std::find_if(reading.devices.begin(), reading.devices.end(), [address](const auto& device) {
+            return device.address == address;
+        });
+    if (selected == reading.devices.end())
+        return std::nullopt;
+    auto result = *selected;
+    result.available &= reading.available;
+    if (result.error.empty())
+        result.error = reading.error;
     return result;
 }
 

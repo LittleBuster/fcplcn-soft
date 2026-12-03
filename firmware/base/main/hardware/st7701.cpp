@@ -157,6 +157,7 @@ constexpr RegisterCommand kPanelSetup[] = {
 
 std::mutex mutex;
 std::atomic<esp_lcd_panel_handle_t> panel{nullptr};
+bool prepared = false;
 
 /**
  * @brief Clock one command or data word into the ST7701 serial interface.
@@ -239,21 +240,34 @@ esp_err_t program_panel(const BoardRgbLcd& wiring)
 }  // namespace
 
 /**
- * @cond FCPLCN_SOURCE_CONTRACTS
- * @brief Initialize panel registers and start continuous RGB scanout through ESP-IDF.
- * @param[in] wiring Activated board descriptor with the RGB and serial GPIOs.
- * @return ESP_OK, a GPIO or expander reset error, or an SDK scanout error.
- * @pre A first call runs after CH32 startup and before SDMMC uses the shared GPIOs.
- * @endcond
+ * @brief Program panel commands once and release the serial lines for SDMMC.
+ * @param wiring Activated board descriptor with the RGB and serial GPIOs.
+ * @return ESP_OK after the serial pins are released, or a panel-control error.
+ * @pre Call initially before SDMMC owns any shared serial GPIOs.
  */
-esp_err_t init(const BoardRgbLcd& wiring)
+esp_err_t prepare(const BoardRgbLcd& wiring)
 {
-    std::lock_guard<std::mutex> lock(mutex);
+    const std::lock_guard lock(mutex);
+    if (prepared)
+        return ESP_OK;
+    const auto error = program_panel(wiring);
+    prepared = error == ESP_OK;
+    return error;
+}
+
+/**
+ * @brief Start continuous RGB scanout without touching the serial command GPIOs.
+ * @param wiring Activated board descriptor with the RGB and serial GPIOs.
+ * @return ESP_OK when scanout is running, or an SDK/initialization error.
+ * @pre Prepare the serial panel commands first.
+ */
+esp_err_t start(const BoardRgbLcd& wiring)
+{
+    const std::lock_guard lock(mutex);
     if (panel.load() != nullptr)
         return ESP_OK;
-    auto error = program_panel(wiring);
-    if (error != ESP_OK)
-        return error;
+    if (!prepared)
+        return ESP_ERR_INVALID_STATE;
 
     esp_lcd_rgb_panel_config_t config{};
     config.clk_src = LCD_CLK_SRC_DEFAULT;
@@ -282,7 +296,7 @@ esp_err_t init(const BoardRgbLcd& wiring)
         config.data_gpio_nums[i] = static_cast<gpio_num_t>(wiring.dataGpios[i]);
 
     esp_lcd_panel_handle_t created = nullptr;
-    error = esp_lcd_new_rgb_panel(&config, &created);
+    auto error = esp_lcd_new_rgb_panel(&config, &created);
     if (error == ESP_OK)
         error = esp_lcd_panel_init(created);
     if (error != ESP_OK) {
@@ -292,6 +306,22 @@ esp_err_t init(const BoardRgbLcd& wiring)
     }
     panel.store(created);
     return ESP_OK;
+}
+
+/**
+ * @brief Stop scanout and release RGB resources without taking back the SDMMC pins.
+ * @return ESP_OK when stopped, or an error while the panel remains owned.
+ */
+esp_err_t stop()
+{
+    const std::lock_guard lock(mutex);
+    const auto active = panel.load();
+    if (active == nullptr)
+        return ESP_OK;
+    const auto error = esp_lcd_panel_del(active);
+    if (error == ESP_OK)
+        panel.store(nullptr);
+    return error;
 }
 
 /**

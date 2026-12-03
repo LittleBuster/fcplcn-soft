@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <sys/time.h>
@@ -202,7 +203,7 @@ void time_service_schedule_apply()
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Report system wall time, its source and the optional external RTC status.
- * @return Caller-owned JSON for cJSON_Delete(), or nullptr on root allocation failure.
+ * @return Caller-owned JSON for cJSON_Delete(), or nullptr on allocation failure.
  * @note Thread-safe after initialization; formatting uses the configured POSIX timezone.
  * @endcond
  */
@@ -218,21 +219,27 @@ cJSON* time_service_status_json()
         std::strftime(formatted, sizeof(formatted), "%Y-%m-%d %H:%M:%S %z", &local);
     const auto clock_source = source.load();
     lock.unlock();  // RTC diagnostics may wait for an in-progress I2C transaction.
-    cJSON* json = cJSON_CreateObject();
-    cJSON_AddNumberToObject(json, "unixTime", static_cast<double>(now));
-    cJSON_AddBoolToObject(json, "valid", valid);
-    cJSON_AddStringToObject(json, "localTime", formatted);
-    cJSON_AddStringToObject(json,
-                            "source",
-                            valid ? (clock_source == 2   ? "ntp"
-                                     : clock_source == 3 ? "rtc"
-                                                         : "manual")
-                                  : "unset");
-    auto* rtc = rtc_clock_status_json();
-    cJSON_AddBoolToObject(
-        json, "externalRtcPresent", cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rtc, "present")));
-    cJSON_AddItemToObject(json, "rtc", rtc);
-    return json;
+    using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
+    Json json(cJSON_CreateObject(), cJSON_Delete);
+    const auto* name = !valid              ? "unset"
+                       : clock_source == 2 ? "ntp"
+                       : clock_source == 3 ? "rtc"
+                                           : "manual";
+    if (!json || !cJSON_AddNumberToObject(json.get(), "unixTime", static_cast<double>(now))
+        || !cJSON_AddBoolToObject(json.get(), "valid", valid)
+        || !cJSON_AddStringToObject(json.get(), "localTime", formatted)
+        || !cJSON_AddStringToObject(json.get(), "source", name))
+        return nullptr;
+    Json rtc(rtc_clock_status_json(), cJSON_Delete);
+    if (!rtc
+        || !cJSON_AddBoolToObject(
+            json.get(),
+            "externalRtcPresent",
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rtc.get(), "present")))
+        || !cJSON_AddItemToObject(json.get(), "rtc", rtc.get()))
+        return nullptr;
+    rtc.release();
+    return json.release();
 }
 
 /**

@@ -40,6 +40,7 @@ constexpr auto kPixels = static_cast<std::size_t>(kWidth) * kHeight;
 constexpr auto kDashboardPixels = static_cast<std::size_t>(panel::kWidth) * panel::kHeight;
 constexpr auto kSplashDurationUs = 2'000'000;
 constexpr auto kRefreshIntervalUs = 1'000'000;
+constexpr auto kTouchRetryUs = 1'000'000;
 static_assert(kWidth <= panel::kWidth && kHeight <= panel::kHeight);
 static_assert(panel::kWidth == dashboard::kWidth && panel::kHeight == dashboard::kHeight);
 
@@ -140,6 +141,9 @@ void display_worker(void* buffer)
     const auto dashboard_at = esp_timer_get_time() + kSplashDurationUs;
     std::int64_t next_refresh = 0;
     std::int64_t next_draw = 0;
+    std::int64_t next_touch_attempt = 0;
+    esp_err_t touch_error = ESP_OK;
+    const auto& touch_wiring = board_profile_active().touch;
     std::optional<std::string> displayed_ip;
     std::optional<dashboard::Frame> displayed;
     dashboard::Frame frame;
@@ -149,6 +153,13 @@ void display_worker(void* buffer)
     while (true) {
         const auto now = esp_timer_get_time();
         const bool show_dashboard = now >= dashboard_at;
+        if (touch_wiring && !touch::ready() && now >= next_touch_attempt) {
+            next_touch_attempt = now + kTouchRetryUs;
+            const auto result = touch::init(*touch_wiring);
+            if (result != touch_error && result != ESP_OK)
+                runtime_supervisor_record_error("touch", result);
+            touch_error = result;
+        }
         esp_err_t error = ESP_OK;
         if (show_dashboard) {
             if (now >= next_refresh) {
@@ -198,7 +209,7 @@ void display_worker(void* buffer)
 esp_err_t lcd_boot_prepare()
 {
     const auto& wiring = board_profile_active().rgbLcd;
-    return wiring ? panel::init(*wiring) : ESP_ERR_INVALID_STATE;
+    return wiring ? panel::prepare(*wiring) : ESP_ERR_INVALID_STATE;
 }
 
 /**
@@ -206,7 +217,7 @@ esp_err_t lcd_boot_prepare()
  * @brief Initialize optional RGB and touch peripherals and start the display worker.
  * @return ESP_OK, a panel initialization error, or an allocation error.
  * @pre The profile and helper are active. If SDMMC has started, the panel is already prepared.
- * @note Touch failures are recorded independently of display startup.
+ * @note The display worker initializes and retries touch independently of RGB startup.
  * @endcond
  */
 esp_err_t lcd_boot_start()
@@ -214,13 +225,8 @@ esp_err_t lcd_boot_start()
     const auto& board = board_profile_active();
     if (!board.rgbLcd)
         return ESP_ERR_INVALID_STATE;
-    if (board.touch) {
-        const auto error = fcplcn::gt911::init(*board.touch);
-        if (error != ESP_OK)
-            runtime_supervisor_record_error("touch", error);
-    }
-    // The panel has first use of GPIO1/2. Once init returns only RGB DMA remains active.
-    const auto error = lcd_boot_prepare();
+    // Serial setup may already have handed off GPIO1/2 to SDMMC.
+    auto error = lcd_boot_prepare();
     if (error != ESP_OK)
         return error;
 
@@ -230,8 +236,15 @@ esp_err_t lcd_boot_start()
         std::free);
     if (!pixels)
         return ESP_ERR_NO_MEM;
-    if (xTaskCreate(display_worker, "fcplcn_lcd", 6144, pixels.get(), 1, nullptr) != pdPASS)
+    error = panel::start(*board.rgbLcd);
+    if (error != ESP_OK)
+        return error;
+    if (xTaskCreate(display_worker, "fcplcn_lcd", 6144, pixels.get(), 1, nullptr) != pdPASS) {
+        const auto released = panel::stop();
+        if (released != ESP_OK)
+            runtime_supervisor_record_error("lcd_stop", released);
         return ESP_ERR_NO_MEM;
+    }
     pixels.release();
     return ESP_OK;
 }

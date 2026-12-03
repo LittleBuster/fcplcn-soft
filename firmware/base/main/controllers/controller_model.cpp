@@ -31,6 +31,8 @@
 namespace fcplcn::controllers::detail {
 
 std::mutex controller_mutex;
+std::mutex controller_mutation_mutex;
+bool controller_save_active = false;
 Configurations configurations;
 std::array<std::vector<Runtime>, kControllerCount> runtimes;
 bool initialized = false;

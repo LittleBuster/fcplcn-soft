@@ -21,7 +21,6 @@
 #include "controllers/socket_controller.h"
 #include "config/settings_store.h"
 #include "config/settings_json.h"
-#include "system/system_metrics.h"
 #include "system/firmware_update.h"
 #include "platform/runtime_supervisor.h"
 #include "platform/plc_log.h"
@@ -39,9 +38,7 @@
 #include <optional>
 #include <string>
 #include <vector>
-#include "esp_app_desc.h"
 #include "esp_http_server.h"
-#include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -92,6 +89,7 @@ esp_err_t send_json(httpd_req_t* req, cJSON* value, const char* status = "200 OK
         httpd_resp_set_status(req, "500 Internal Server Error");
         return httpd_resp_sendstr(req, "{\"error\":\"Недостаточно памяти\"}");
     }
+    json.reset();
     const esp_err_t result = httpd_resp_sendstr(req, text);
     cJSON_free(text);
     return result;
@@ -788,9 +786,10 @@ esp_err_t set_relay(httpd_req_t* req)
     Json snapshot(hardware_snapshot(), cJSON_Delete);
     if (!snapshot)
         return error(req, "500 Internal Server Error", "Не удалось прочитать аппаратные состояния");
-    auto* response = ok();
-    cJSON_AddItemToObject(response, "hardware", snapshot.release());
-    return send_json(req, response);
+    Json response(ok(), cJSON_Delete);
+    if (cJSON_AddItemToObject(response.get(), "hardware", snapshot.get()))
+        snapshot.release();
+    return send_json(req, response.release());
 }
 
 /**
@@ -891,43 +890,7 @@ esp_err_t status(httpd_req_t* req)
     runtime_task_observe(RuntimeTask::Http);
     if (!require(req))
         return ESP_OK;
-    cJSON* root = network_status_json();
-    if (!root)
-        return error(req, "500 Internal Server Error", "Недостаточно памяти");
-    auto* product = cJSON_AddObjectToObject(root, "product");
-    cJSON_AddStringToObject(product, "name", FCPLCN_PRODUCT_NAME);
-    cJSON_AddStringToObject(product, "fullName", FCPLCN_PRODUCT_FULL_NAME);
-    auto* device = cJSON_AddObjectToObject(root, "device");
-    cJSON_AddStringToObject(device, "id", device_id().c_str());
-    cJSON_AddStringToObject(device, "name", config_get().device.name.c_str());
-    std::uint8_t mac[6]{};
-    char formatted_mac[18]{};
-    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
-        std::snprintf(formatted_mac,
-                      sizeof(formatted_mac),
-                      "%02X:%02X:%02X:%02X:%02X:%02X",
-                      mac[0],
-                      mac[1],
-                      mac[2],
-                      mac[3],
-                      mac[4],
-                      mac[5]);
-        cJSON_AddStringToObject(device, "mac", formatted_mac);
-    }
-    cJSON_AddStringToObject(root, "firmwareVersion", esp_app_get_description()->version);
-    cJSON_AddNumberToObject(root, "uptimeSec", static_cast<double>(esp_timer_get_time() / 1000000));
-    cJSON_AddNumberToObject(root, "freeHeap", esp_get_free_heap_size());
-    cJSON_AddItemToObject(root, "system", system_metrics_json());
-    cJSON_AddItemToObject(root, "stateStorage", controllers_state_storage_json());
-    auto* hardware = board_profile_status_json();
-    const auto current_config = config_get();
-    cJSON_AddStringToObject(hardware, "configuredBoardId", current_config.hardware.boardId.c_str());
-    cJSON_AddBoolToObject(
-        hardware, "rebootRequired", current_config.hardware.boardId != board_profile_active().id);
-    cJSON_AddItemToObject(root, "hardware", hardware);
-    cJSON_AddItemToObject(root, "time", time_service_status_json());
-    cJSON_AddNumberToObject(root, "revision", current_config.revision);
-    return send_json(req, root);
+    return send_json(req, device_status_snapshot_json());
 }
 
 /**
@@ -1129,7 +1092,8 @@ esp_err_t restore_backup(httpd_req_t* req)
         return error(req, "503 Service Unavailable", "Не удалось подготовить перезагрузку");
     }
     std::string message;
-    const auto result = backup_stage_restore(body.get(), message);
+    bool account_from_file = false;
+    const auto result = backup_stage_restore(body.get(), message, &account_from_file);
     if (result != BackupResult::Ok) {
         firmware_update_cancel_restart();
         return error(req,
@@ -1140,6 +1104,7 @@ esp_err_t restore_backup(httpd_req_t* req)
     }
     auto* response = ok();
     cJSON_AddBoolToObject(response, "rebootRequired", true);
+    cJSON_AddBoolToObject(response, "accountFromFile", account_from_file);
     const auto sent = send_json(req, response);
     if (!reboot_pending.exchange(true))
         xTaskNotifyGive(restart_task);
@@ -1300,8 +1265,11 @@ esp_err_t web_server_start()
         uri.method = route.method;
         uri.handler = route.handler;
         result = httpd_register_uri_handler(server, &uri);
-        if (result != ESP_OK)
+        if (result != ESP_OK) {
+            httpd_stop(server);
+            server = nullptr;
             return result;
+        }
     }
     write(Level::Info, "web", "Локальный веб-интерфейс запущен на порту 80");
     return ESP_OK;

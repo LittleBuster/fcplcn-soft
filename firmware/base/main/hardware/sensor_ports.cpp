@@ -41,6 +41,30 @@ std::string failure(const char* action, esp_err_t error)
     return std::string(action) + ": " + esp_err_to_name(error);
 }
 
+// The single acquisition worker can own only one RMT bus. If teardown fails,
+// keep that owner and retry before opening any new OneWire bus.
+struct DeferredBus {
+    onewire_bus_handle_t handle = nullptr;
+    int gpio = -1;
+} deferred_bus;
+
+/**
+ * @brief Retry releasing a channel whose tear-down could not finish.
+ * @return ESP_OK when no deferred owner remains, or the release error.
+ * @pre Call only from the sensor acquisition worker.
+ */
+esp_err_t release_deferred_bus()
+{
+    if (!deferred_bus.handle)
+        return ESP_OK;
+    const auto error = onewire_bus_del(deferred_bus.handle);
+    if (error == ESP_OK) {
+        sensor_port_release(deferred_bus.gpio);
+        deferred_bus = {};
+    }
+    return error;
+}
+
 /**
  * @brief Scoped ownership of a transient RMT channel pair on a sensor pin.
  * @note Only the sensor acquisition worker opens the bus. Destroying it releases the GPIO.
@@ -57,23 +81,28 @@ struct Bus {
     {
     }
 
-    /** @brief Release the RMT channels and restore the open-drain GPIO. */
+    /** @brief Release the RMT channels or retain the owner for deferred cleanup. */
     ~Bus()
     {
-        close();
+        if (close() != ESP_OK)
+            deferred_bus = {handle, gpio};
     }
 
     /**
      * @brief Release the pin and RMT channels without sending a OneWire reset.
+     * @return ESP_OK after ownership ends, or the driver's release error.
      * @note Externally powered DS18B20 devices can continue converting while the bus is closed.
      */
-    void close()
+    esp_err_t close()
     {
-        if (handle) {
-            onewire_bus_del(handle);
+        if (!handle)
+            return ESP_OK;
+        const auto error = onewire_bus_del(handle);
+        if (error == ESP_OK) {
             handle = nullptr;
+            sensor_port_release(gpio);
         }
-        sensor_port_release(gpio);
+        return error;
     }
 
     /**
@@ -83,12 +112,18 @@ struct Bus {
      */
     esp_err_t open()
     {
+        const auto released = release_deferred_bus();
+        if (released != ESP_OK)
+            return released;
         onewire_bus_config_t config{};
         config.bus_gpio_num = gpio;
         config.flags.en_pull_up = false;
         onewire_bus_rmt_config_t rmt{};
         rmt.max_rx_bytes = 10;
-        return onewire_new_bus_rmt(&config, &rmt, &handle);
+        const auto error = onewire_new_bus_rmt(&config, &rmt, &handle);
+        if (error != ESP_OK && !handle)
+            sensor_port_release(gpio);
+        return error;
     }
 };
 
@@ -207,7 +242,9 @@ esp_err_t convert_ds18b20(Bus& bus, void (*waitForConversion)(std::int64_t))
     if (result != ESP_OK) {
         return result;
     }
-    bus.close();
+    result = bus.close();
+    if (result != ESP_OK)
+        return result;
     waitForConversion(kDs18b20ConversionMs);
     result = bus.open();
     std::uint8_t complete = 0;
@@ -268,6 +305,11 @@ void sensor_port_release(int gpio)
 Dht22Sample sensor_port_read_dht22(int gpio)
 {
     Dht22Sample reading;
+    const auto released = release_deferred_bus();
+    if (released != ESP_OK && deferred_bus.gpio == gpio) {
+        reading.error = failure("Освобождение OneWire", released);
+        return reading;
+    }
     std::int16_t humidity = 0, temperature = 0;
     const auto result =
         dht_read_data(DHT_TYPE_AM2301, static_cast<gpio_num_t>(gpio), &humidity, &temperature);

@@ -7,6 +7,11 @@ struct ManagementRouteHooks {
     bool (*reserveReboot)() = nullptr;  ///< Reserve an idle worker; never reboot synchronously.
 };
 
+/** @brief Build the shared local HTTP and hub status response.
+ * @return Owned cJSON snapshot, or nullptr on allocation failure.
+ */
+cJSON* device_status_snapshot_json();
+
 /** @brief Route an authenticated private-broker request to existing device services.
  * @param[in] request Protocol-validated request with borrowed body and active deadline context.
  * @param[in] hooks Reboot-worker reservation; never performs reboot during dispatch.

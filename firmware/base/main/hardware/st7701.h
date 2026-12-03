@@ -15,14 +15,18 @@ inline constexpr int kWidth = 480;  ///< Native panel width in pixels.
 inline constexpr int kHeight = 480;  ///< Native panel height in pixels.
 
 /**
- * @brief Reset/configure ST7701 and start continuous RGB scanout.
- * @param[in] wiring Profile RGB and serial command GPIOs.
- * @return ESP_OK after startup, a panel control error, or an SDK scanout error.
- * @pre Call during startup, after the CH32 and before any driver that shares command GPIOs.
- * @note Leaves CS high and releases clock/data GPIOs before returning.
- *       Once successful, repeated calls leave running scanout and shared GPIOs alone.
+ * @brief Program ST7701 and release the shared serial GPIOs without allocating RGB resources.
+ * @param wiring Profile RGB and serial command GPIOs.
+ * @return ESP_OK after releasing the command lines, or a panel-control error.
+ * @pre First call after CH32 initialization and before SDMMC starts.
  */
-esp_err_t init(const BoardRgbLcd& wiring);
+esp_err_t prepare(const BoardRgbLcd& wiring);
+
+/** @brief Start RGB DMA scanout after prepare(), without driving the serial GPIOs. */
+esp_err_t start(const BoardRgbLcd& wiring);
+
+/** @brief Release scanout resources while preserving the previous serial pin handoff. */
+esp_err_t stop();
 
 /**
  * @brief Report whether the RGB panel was initialized successfully this boot.

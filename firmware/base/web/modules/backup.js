@@ -452,9 +452,13 @@ export function createBackupUI(context) {
       if (!state.authenticated || sessionVersion !== state.sessionVersion) return;
       if (response.ok !== true || response.rebootRequired !== true)
         throw new Error('Контроллер не подтвердил применение конфигурации и перезагрузку.');
+      const accountFromFile = response.accountFromFile !== false;
+      const credentials = accountFromFile
+        ? 'логином и паролем из файла'
+        : 'текущим логином и паролем';
       showLogin(
-        'Конфигурация применена. Контроллер перезагружается. Дождитесь запуска и войдите с логином и паролем из файла. Если адрес или сеть изменились, подключитесь заново.',
-        document.user.username,
+        `Конфигурация применена. Контроллер перезагружается. Дождитесь запуска и войдите с ${credentials}. Если адрес или сеть изменились, подключитесь заново.`,
+        accountFromFile ? document.user.username : state.config.user?.username,
       );
     } catch (error) {
       if (state.authenticated && sessionVersion === state.sessionVersion) {

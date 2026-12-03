@@ -10,10 +10,10 @@
 
 #include "config/settings_store.h"
 
-/// Upper bound for the complete JSON file, including its password-verifier section.
+/// Upper bound for the complete JSON file, including legacy files with an account section.
 inline constexpr std::size_t kStartupConfigMaxBytes = 64 * 1024;
 
-/** @brief Encode a coherent settings bundle without exporting a board selector or pin map. */
+/** @brief Encode portable startup settings without the pin map, profile selector or account. */
 esp_err_t startup_config_encode(const SettingsSnapshot& snapshot, std::string& json);
 
 /** @brief Validate a startup file for the active board and reconstruct its durable sections. */

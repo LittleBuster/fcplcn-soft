@@ -578,7 +578,7 @@ async function checkStateMemory({ browser, createMock, artifacts }) {
     for (const [heading, details] of [
       ['Дисплей ST7701', '480 × 480 · Готов'],
       ['Тачскрин GT911', 'board-i2c · 0x5D · Готов'],
-      ['CH32V003', 'board-i2c · 0x24 · Батарея 3,92 В'],
+      ['CH32V003', 'board-i2c · 0x24 · Готов · Восстановлений 0 · Батарея 3,92 В'],
       ['QMI8658', 'board-i2c · 0x6B · XYZ 0,02 / -0,01 / 1,00 g · XYZ 0,00 / 0,00 / 0,02 °/с'],
       ['CAN TJA1051T/3', 'TX GPIO 6 · RX GPIO 0 · 500 кбит/с · Только приём'],
     ]) {

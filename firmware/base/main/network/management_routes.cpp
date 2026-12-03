@@ -31,6 +31,22 @@ namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
 /**
+ * @brief Attach an owned subtree and release it if the attachment fails.
+ * @param parent Borrowed parent object.
+ * @param key Borrowed name copied by cJSON.
+ * @param child Transferred subtree, including nullptr if its construction failed.
+ * @return True when the parent took ownership.
+ */
+bool attach_json(cJSON* parent, const char* key, cJSON* child)
+{
+    Json owned(child, cJSON_Delete);
+    if (!cJSON_AddItemToObject(parent, key, owned.get()))
+        return false;
+    owned.release();
+    return true;
+}
+
+/**
  * @brief Build a diagnostic compatible with local HTTP error bodies.
  * @param[in] status HTTP-compatible failure status.
  * @param[in] message Public failure description.
@@ -279,52 +295,6 @@ cJSON* hardware_snapshot()
 }
 
 /**
- * @brief Build the same public identity/network/time/diagnostic shape as local /status.
- * @return Owned public object for cJSON_Delete(), or nullptr on allocation failure.
- */
-cJSON* status_snapshot()
-{
-    Json root(network_status_json(), cJSON_Delete);
-    if (!root)
-        return nullptr;
-    auto* product = cJSON_AddObjectToObject(root.get(), "product");
-    cJSON_AddStringToObject(product, "name", FCPLCN_PRODUCT_NAME);
-    cJSON_AddStringToObject(product, "fullName", FCPLCN_PRODUCT_FULL_NAME);
-    auto* device = cJSON_AddObjectToObject(root.get(), "device");
-    const auto config = config_get();
-    cJSON_AddStringToObject(device, "id", device_id().c_str());
-    cJSON_AddStringToObject(device, "name", config.device.name.c_str());
-    std::uint8_t mac[6]{};
-    char formatted[18]{};
-    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
-        std::snprintf(formatted,
-                      sizeof(formatted),
-                      "%02X:%02X:%02X:%02X:%02X:%02X",
-                      mac[0],
-                      mac[1],
-                      mac[2],
-                      mac[3],
-                      mac[4],
-                      mac[5]);
-        cJSON_AddStringToObject(device, "mac", formatted);
-    }
-    cJSON_AddStringToObject(root.get(), "firmwareVersion", esp_app_get_description()->version);
-    cJSON_AddNumberToObject(
-        root.get(), "uptimeSec", static_cast<double>(esp_timer_get_time() / 1'000'000));
-    cJSON_AddNumberToObject(root.get(), "freeHeap", esp_get_free_heap_size());
-    cJSON_AddItemToObject(root.get(), "system", system_metrics_json());
-    cJSON_AddItemToObject(root.get(), "stateStorage", controllers_state_storage_json());
-    auto* hardware = board_profile_status_json();
-    cJSON_AddStringToObject(hardware, "configuredBoardId", config.hardware.boardId.c_str());
-    cJSON_AddBoolToObject(
-        hardware, "rebootRequired", config.hardware.boardId != board_profile_active().id);
-    cJSON_AddItemToObject(root.get(), "hardware", hardware);
-    cJSON_AddItemToObject(root.get(), "time", time_service_status_json());
-    cJSON_AddNumberToObject(root.get(), "revision", config.revision);
-    return root.release();
-}
-
-/**
  * @brief Validate selected controller mutations and preserve all autonomous service invariants.
  * @param[in] request Validated request with borrowed body.
  * @param[in] kind Selected controller family.
@@ -407,6 +377,62 @@ controller_route(const ManagementRequest& request, ControllerKind kind, std::str
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Compose the public device status used by both local HTTP and hub management.
+ * @return Owned JSON object, or nullptr if a required subtree could not be allocated.
+ * @endcond
+ */
+cJSON* device_status_snapshot_json()
+{
+    Json root(network_status_json(), cJSON_Delete);
+    if (!root)
+        return nullptr;
+    auto* product = cJSON_AddObjectToObject(root.get(), "product");
+    auto* device = cJSON_AddObjectToObject(root.get(), "device");
+    const auto config = config_get();
+    if (!product || !device || !cJSON_AddStringToObject(product, "name", FCPLCN_PRODUCT_NAME)
+        || !cJSON_AddStringToObject(product, "fullName", FCPLCN_PRODUCT_FULL_NAME)
+        || !cJSON_AddStringToObject(device, "id", device_id().c_str())
+        || !cJSON_AddStringToObject(device, "name", config.device.name.c_str()))
+        return nullptr;
+    std::uint8_t mac[6]{};
+    char formatted_mac[18]{};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+        std::snprintf(formatted_mac,
+                      sizeof(formatted_mac),
+                      "%02X:%02X:%02X:%02X:%02X:%02X",
+                      mac[0],
+                      mac[1],
+                      mac[2],
+                      mac[3],
+                      mac[4],
+                      mac[5]);
+        if (!cJSON_AddStringToObject(device, "mac", formatted_mac))
+            return nullptr;
+    }
+    if (!cJSON_AddStringToObject(root.get(), "firmwareVersion", esp_app_get_description()->version)
+        || !cJSON_AddNumberToObject(
+            root.get(), "uptimeSec", static_cast<double>(esp_timer_get_time() / 1'000'000))
+        || !cJSON_AddNumberToObject(root.get(), "freeHeap", esp_get_free_heap_size())
+        || !attach_json(root.get(), "system", system_metrics_json(true))
+        || !attach_json(root.get(), "stateStorage", controllers_state_storage_json()))
+        return nullptr;
+    Json hardware(board_profile_status_json(), cJSON_Delete);
+    if (!hardware
+        || !cJSON_AddStringToObject(
+            hardware.get(), "configuredBoardId", config.hardware.boardId.c_str())
+        || !cJSON_AddBoolToObject(
+            hardware.get(), "rebootRequired", config.hardware.boardId != board_profile_active().id)
+        || !cJSON_AddItemToObject(root.get(), "hardware", hardware.get()))
+        return nullptr;
+    hardware.release();
+    if (!attach_json(root.get(), "time", time_service_status_json())
+        || !cJSON_AddNumberToObject(root.get(), "revision", config.revision))
+        return nullptr;
+    return root.release();
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Dispatch only compiled local-service operations without accepting login or arbitrary
  * paths.
  * @param[in] request Validated request within its active cancellation context.
@@ -442,8 +468,11 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
             cJSON_AddStringToObject(user, "username", auth_get_username().c_str());
             return {200, config, {}};
         }
-        if (request.path == "/status")
-            return {200, status_snapshot(), {}};
+        if (request.path == "/status") {
+            if (auto* snapshot = device_status_snapshot_json())
+                return {200, snapshot, {}};
+            return failure(500, "Недостаточно памяти");
+        }
         if (request.path == "/config-storage")
             return {200, config_storage_json(), {}};
         if (request.path == "/board-profiles")
@@ -500,7 +529,7 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
         if (result != ControllerResult::Ok)
             return controller_failure(result, error);
         auto* response = success();
-        cJSON_AddItemToObject(response, "hardware", hardware_snapshot());
+        attach_json(response, "hardware", hardware_snapshot());
         return {200, response, {}};
     }
     if (request.path == "/hardware/scan") {
@@ -560,9 +589,10 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
             firmware_update_cancel_restart();
             return failure(503, "Не удалось подготовить перезагрузку");
         }
+        bool account_from_file = false;
         if (request.path == "/config/restore") {
             std::string error;
-            const auto result = backup_stage_restore(body, error);
+            const auto result = backup_stage_restore(body, error, &account_from_file);
             if (result != BackupResult::Ok) {
                 firmware_update_cancel_restart();
                 return failure(!operation_permitted()                 ? 409
@@ -573,8 +603,10 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
             }
         }
         auto* response = success();
-        if (request.path == "/config/restore")
+        if (request.path == "/config/restore") {
             cJSON_AddBoolToObject(response, "rebootRequired", true);
+            cJSON_AddBoolToObject(response, "accountFromFile", account_from_file);
+        }
         return {200, response, {false, false, true}};
     }
     return failure(404, "Неизвестный путь управления");

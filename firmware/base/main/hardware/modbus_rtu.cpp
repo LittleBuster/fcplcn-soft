@@ -28,11 +28,13 @@ constexpr int kEventQueueLength = 16;
 constexpr int kFifoThreshold = 64;
 constexpr int kPollTimeoutUs = 100000;
 constexpr std::uint32_t kDirectionSetupUs = 5;
+constexpr std::int64_t kRxStatePollUs = 25;
 
 struct Timing {
     std::uint32_t bitsPerCharacter;
     std::uint16_t interCharacterBits;
     std::uint32_t interFrameUs;
+    std::uint32_t frameTailUs;
 };
 
 struct Port {
@@ -83,7 +85,8 @@ Timing line_timing(const SerialConfig& config)
         config.baudRate > 19200 ? ceil_div(750 * config.baudRate, 1000000) : ceil_div(3 * bits, 2);
     const auto frameUs =
         config.baudRate > 19200 ? 1750U : ceil_div(3500000 * bits, config.baudRate);
-    return {bits, static_cast<std::uint16_t>(gapBits), frameUs};
+    const auto characterTimeoutUs = ceil_div(gapBits * 1000000, config.baudRate);
+    return {bits, static_cast<std::uint16_t>(gapBits), frameUs, frameUs - characterTimeoutUs};
 }
 
 /**
@@ -161,6 +164,36 @@ bool rx_in_progress(const Port& line)
 }
 
 /**
+ * @brief Verify the remainder of t3.5 without consuming the next UART event.
+ * @param line Configured port, including the actual programmed t1.5 threshold.
+ * @param timeoutUs Monotonic time when the UART idle notification was observed.
+ * @return True when no new receive activity was observed before the boundary.
+ */
+bool frame_gap_elapsed(const Port& line, std::int64_t timeoutUs)
+{
+    const auto boundary = timeoutUs + line.timing.frameTailUs;
+    while (true) {
+        const auto remaining = boundary - esp_timer_get_time();
+        if (remaining <= 0)
+            return true;
+        if (rx_in_progress(line))
+            return false;
+        // A tick exceeds the entire guard at common baud rates. Inspect the
+        // UART state directly so the next legal frame stays in the RX queue.
+        constexpr auto tickUs = 1000000 / configTICK_RATE_HZ;
+        if (remaining > tickUs + kRxStatePollUs)
+            vTaskDelay(1);
+        else {
+            // Take a final sample immediately before the boundary when the
+            // receiver is still quiet.
+            const auto until = boundary - esp_timer_get_time();
+            if (until > 0)
+                esp_rom_delay_us(std::clamp<std::int64_t>(until - 1, 1, kRxStatePollUs));
+        }
+    }
+}
+
+/**
  * @brief Drop stale input and require a full silent interval before owning the bus.
  * @param[in] line Configured port, still receiving with its transmitter disabled.
  * @param[in] listenDeadline Optional server wait limit, including recovery time.
@@ -226,7 +259,8 @@ esp_err_t read_frame(const Port& line,
             if (!received)
                 continue;
         }
-        if (!received || esp_timer_get_time() > deadline)
+        const auto receivedAt = esp_timer_get_time();
+        if (!received || receivedAt > deadline)
             return ESP_ERR_TIMEOUT;
         if (event.type != UART_DATA)
             return ESP_ERR_INVALID_RESPONSE;
@@ -243,10 +277,7 @@ esp_err_t read_frame(const Port& line,
                 localEcho = nullptr;
                 continue;
             }
-            // The first interrupt marks t1.5. Require a full quiet window before
-            // accepting this candidate, including any bytes not yet in the RX ring.
-            const auto quiet = esp_timer_get_time() + line.timing.interFrameUs;
-            if (next_event(line, quiet, event) || rx_in_progress(line))
+            if (!frame_gap_elapsed(line, receivedAt))
                 return ESP_ERR_INVALID_RESPONSE;
             return frame.size > 0 ? ESP_OK : ESP_ERR_INVALID_SIZE;
         }
@@ -519,10 +550,8 @@ esp_err_t serve_once(std::uint8_t address,
         return ESP_OK;
     // The application may have needed time to copy a sample. If a new frame
     // already started, drop the reply instead of driving a busy bus.
-    if (rx_in_progress(line)) {
-        serverNeedsIdle = true;
+    if (rx_in_progress(line))
         return ESP_OK;
-    }
 
     error = send_frame(line, reply);
     if (error == ESP_OK) {

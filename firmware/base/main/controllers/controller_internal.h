@@ -1,10 +1,11 @@
 /**
  * @file controller_internal.h
  * @brief Private controller model, state and cross-module declarations.
- * @details Enter SettingsWriteGuard before controller_mutex for mutations. Under
- * controller_mutex, acquire any remote-source mutex before calling hardware I/O.
- * Source and hardware code must not acquire controller_mutex back.
- * Public users include socket_controller.h; this header is implementation-only.
+ * @details Mutations enter SettingsWriteGuard, controller_mutation_mutex, then controller_mutex.
+ * The worker may take only controller_mutex for safety checks while settings are being written.
+ * Under controller_mutex, acquire any remote-source mutex before calling hardware I/O. Source and
+ * hardware code must not acquire controller_mutex back. Public users include socket_controller.h;
+ * this header is implementation-only.
  */
 #pragma once
 #include "controllers/socket_controller.h"
@@ -290,6 +291,10 @@ using Configurations = std::array<Configuration, kControllerCount>;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
 extern std::mutex controller_mutex;
+extern std::mutex controller_mutation_mutex;
+extern bool
+    controller_save_active;  ///< True during settings persistence; guarded by controller_mutex.
+extern bool leak_latch_commit_pending;  ///< New latches carried forward to a committed config.
 extern Configurations configurations;
 extern std::array<std::vector<Runtime>, kControllerCount> runtimes;
 extern bool initialized;
@@ -300,14 +305,16 @@ bool has_leaks_settings(const Configuration& config);
 bool parse_leak_item(const cJSON* json, Item& item);
 cJSON* leak_item_json(const Item& item);
 cJSON* leaks_status_locked();
-ControllerResult update_leaks_locked(const cJSON* request, std::string& error);
-void leaks_step_locked();
+ControllerResult
+update_leaks_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock);
+void leaks_step_locked(bool allow_commit = true);
+void carry_leak_latches(Configurations& replacement);
 void leaks_off_locked();
 
 bool parse_irrigation_item(const cJSON* json, Item& item, bool backup = false);
 cJSON* irrigation_item_json(const Item& item);
 cJSON* irrigation_status_locked();
-void irrigation_step_locked();
+void irrigation_step_locked(bool allow_start = true);
 void irrigation_off_locked();
 int irrigation_tank_water(const std::string& id, std::int64_t& expiry);
 int remote_tank_water(std::string_view id,
@@ -319,7 +326,9 @@ esp_err_t open_remote_water_valve(std::string_view tankId,
                                   std::string_view relayId,
                                   std::int64_t deadlineUs);
 bool add_remote_tanks(cJSON* root);
-ControllerResult update_irrigation_locked(const cJSON* request, std::string& error);
+ControllerResult update_irrigation_locked(const cJSON* request,
+                                          std::string& error,
+                                          std::unique_lock<std::mutex>& lock);
 ControllerResult set_irrigation_enabled_locked(std::size_t index,
                                                bool enabled,
                                                std::string& error,
@@ -328,9 +337,10 @@ ControllerResult set_irrigation_enabled_locked(std::size_t index,
 bool parse_tank_item(const cJSON* json, Item& item, bool backup = false);
 cJSON* tank_item_json(const Item& item);
 cJSON* tanks_status_locked();
-void tanks_step_locked();
-void tanks_off_locked();
-ControllerResult update_tanks_locked(const cJSON* request, std::string& error);
+void tanks_step_locked(bool allow_start = true);
+void tanks_off_locked(std::string_view reason = "Защитное отключение бака");
+ControllerResult
+update_tanks_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock);
 ControllerResult tank_enabled_command(
     std::string_view id, bool enabled, std::string& error, bool limited, std::int64_t deadlineMs);
 ControllerResult set_tank_enabled_locked(std::size_t index,
@@ -342,7 +352,8 @@ bool buttons_target_kind(ControllerKind kind);
 bool parse_buttons_item(const cJSON* json, Item& item);
 cJSON* buttons_item_json(const Item& item);
 cJSON* buttons_status_locked(bool withTargets = true);
-ControllerResult update_buttons_locked(const cJSON* request, std::string& error);
+ControllerResult
+update_buttons_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock);
 void buttons_step_locked();
 void reset_buttons_delivery();
 bool has_buttons_settings(const Configuration& config);
@@ -362,9 +373,12 @@ bool parse_security_module(const cJSON* json,
 
 cJSON* security_status_locked(bool withKeys = true);
 
-ControllerResult update_security_locked(const cJSON* request, std::string& error);
+ControllerResult update_security_locked(const cJSON* request,
+                                        std::string& error,
+                                        std::unique_lock<std::mutex>& lock);
 
-void security_step_locked();
+void security_step_locked(bool allowCommit = true);
+void flush_security_state_locked();
 
 void apply_security_config();
 
@@ -422,7 +436,7 @@ void append_text(std::vector<std::uint8_t>& bytes, std::string_view text);
 
 SettingsBytes encode_record(const Configurations& configs);
 
-esp_err_t save(const Configurations& configs);
+esp_err_t save(Configurations& configs, std::unique_lock<std::mutex>* lock = nullptr);
 
 bool state_record_key(const SettingsBytes& record, StateJournalKey& key);
 
@@ -438,6 +452,7 @@ esp_err_t save_states(const Configurations& configs);
 
 esp_err_t stage_states(const SettingsBytes& replacement,
                        const SettingsBytes& current,
+                       const SettingsBytes& fallback,
                        std::uint16_t latchedZones);
 
 esp_err_t load_states(Configurations& configs);
@@ -529,7 +544,7 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
                                                std::string& error,
                                                std::int64_t deadlineUs = 0);
 
-void thermostats_step_locked();
+void thermostats_step_locked(bool allow_start = true);
 
 cJSON* thermostats_status_locked();
 
@@ -537,11 +552,13 @@ bool add_age(cJSON* json, std::int64_t last, std::int64_t now);
 
 cJSON* device_reading_json(const MeteoDeviceReading& device, bool enabled, std::int64_t now);
 
-cJSON* meteo_status_locked();
+cJSON* meteo_status_locked(bool includeOneWireInventory = true);
 
 bool parse_thermostat_item(const cJSON* json, Item& item, bool backup = false);
 
-ControllerResult update_thermostats_locked(const cJSON* request, std::string& error);
+ControllerResult update_thermostats_locked(const cJSON* request,
+                                           std::string& error,
+                                           std::unique_lock<std::mutex>& lock);
 
 bool parse_meteo_item(const cJSON* json, Item& item);
 bool parse_meteo_bus(const cJSON* json, ModbusMeteoBusConfig& config);
@@ -563,7 +580,8 @@ bool has_ntc_settings(const Configuration& config);
 SelectedMeteoReading read_meteo_item(const Item& item,
                                      std::vector<MeteoDeviceReading>* devices = nullptr);
 
-ControllerResult update_meteo_locked(const cJSON* request, std::string& error);
+ControllerResult
+update_meteo_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock);
 void meteo_log_step_locked();
 
 cJSON* status_locked(ControllerKind kind);

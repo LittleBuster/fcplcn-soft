@@ -10,26 +10,34 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <sys/time.h>
+#include <utility>
 
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "hardware/microsd.h"
 #include "platform/plc_log.h"
+#include "product_identity.h"
 
 namespace {
 using fcplcn::log::Level;
 constexpr std::size_t kQueueDepth = 48;
-constexpr std::size_t kSdHistoryDepth = 32;
+constexpr std::size_t kUsbQueueDepth = 16;
+constexpr std::size_t kSdFallbackDepth = 32;
+constexpr std::size_t kSdPsramBytes = 256 * 1024;
 constexpr std::size_t kBatchDepth = 8;
 constexpr std::time_t kFirstValidUnix = 1704067200;  // 2024-01-01 UTC.
 constexpr std::time_t kLastValidUnix = 4102444799LL;  // 2099-12-31 UTC.
 constexpr std::int64_t kSdRetryUs = 1'000'000;
 constexpr std::int64_t kSdErrorRetryUs = 5'000'000;
+constexpr std::int64_t kLossReportIntervalUs = 5'000'000;
 
 struct Event {
     timeval wall{};
@@ -45,8 +53,13 @@ struct Line {
     std::size_t length = 0;
 };
 
+constexpr std::size_t kSdPsramDepth = kSdPsramBytes / sizeof(Line);
+static_assert(kSdPsramDepth > kSdFallbackDepth);
+
 struct SdBacklog {
-    std::array<Line, kSdHistoryDepth> lines;
+    std::array<Line, kSdFallbackDepth> fallback;
+    Line* lines = fallback.data();
+    std::size_t capacity = fallback.size();
     std::mutex mutex;
     std::size_t first = 0;
     std::size_t count = 0;
@@ -59,14 +72,17 @@ struct SdBatch {
     std::size_t bytes = 0;
     std::size_t count = 0;
     std::int64_t retryAt = 0;
+    std::int64_t nextLossReportAt = 0;
     esp_err_t lastError = ESP_OK;
     std::uint32_t unconfirmed = 0;
 };
 
 QueueHandle_t queue = nullptr;
+std::atomic<QueueHandle_t> usb_queue{nullptr};
 TaskHandle_t sd_task = nullptr;
 std::atomic<bool> sd_enabled{true};
 std::atomic<std::uint32_t> dropped{0};
+std::atomic<std::uint32_t> usb_dropped{0};
 SdBacklog backlog;
 SdBatch pending;
 
@@ -211,22 +227,24 @@ void print_usb(const Line& line)
 }
 
 /**
- * @brief Report a sink diagnostic without feeding the failing sink back into the queue.
- * @param[in] level Event severity.
- * @param[in] format Trusted printf format string.
- * @param[in] ... Format arguments.
+ * @brief Move the existing SD backlog into optional PSRAM, preserving chronological order.
+ * @note Only the startup task calls this, after starting the SD writer. The fallback stays active
+ * on allocation failure.
  */
-[[gnu::format(printf, 2, 3)]] void report(Level level, const char* format, ...)
+void expand_sd_backlog()
 {
-    Event event;
-    capture_time(event);
-    event.level = level;
-    std::memcpy(event.module, "logger", sizeof("logger"));
-    std::va_list arguments;
-    va_start(arguments, format);
-    std::vsnprintf(event.message, sizeof(event.message), format, arguments);
-    va_end(arguments);
-    print_usb(format_event(event));
+    auto* lines = static_cast<Line*>(
+        heap_caps_malloc(kSdPsramDepth * sizeof(Line), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!lines)
+        return;
+    std::uninitialized_default_construct_n(lines, kSdPsramDepth);
+
+    std::lock_guard lock(backlog.mutex);
+    for (std::size_t i = 0; i < backlog.count; ++i)
+        lines[i] = backlog.lines[(backlog.first + i) % backlog.capacity];
+    backlog.lines = lines;
+    backlog.capacity = kSdPsramDepth;
+    backlog.first = 0;
 }
 
 /**
@@ -236,13 +254,44 @@ void print_usb(const Line& line)
 void keep_for_sd(const Line& line)
 {
     std::lock_guard lock(backlog.mutex);
-    if (backlog.count == kSdHistoryDepth) {
-        backlog.first = (backlog.first + 1) % kSdHistoryDepth;
+    if (backlog.count == backlog.capacity) {
+        backlog.first = (backlog.first + 1) % backlog.capacity;
         --backlog.count;
         ++backlog.overwritten;
     }
-    backlog.lines[(backlog.first + backlog.count) % kSdHistoryDepth] = line;
+    backlog.lines[(backlog.first + backlog.count) % backlog.capacity] = line;
     ++backlog.count;
+}
+
+/**
+ * @brief Try to deliver one formatted line without blocking the SD backlog or formatter.
+ * @param[in] line Formatted line copied by FreeRTOS on success.
+ * @return True when USB is disabled or the line was queued, false on USB queue overflow.
+ */
+bool queue_for_usb(const Line& line)
+{
+    const auto target = usb_queue.load(std::memory_order_acquire);
+    return target == nullptr || xQueueSend(target, &line, 0) == pdTRUE;
+}
+
+/**
+ * @brief Format an aggregated sink diagnostic without recursing through the event queue.
+ * @param[in] level Event severity.
+ * @param[in] format Trusted printf format string.
+ * @param[in] ... Format arguments.
+ * @return Formatted line with its observation timestamp and date.
+ */
+[[gnu::format(printf, 2, 3)]] Line diagnostic(Level level, const char* format, ...)
+{
+    Event event;
+    capture_time(event);
+    event.level = level;
+    std::memcpy(event.module, "logger", sizeof("logger"));
+    std::va_list arguments;
+    va_start(arguments, format);
+    std::vsnprintf(event.message, sizeof(event.message), format, arguments);
+    va_end(arguments);
+    return format_event(event);
 }
 
 /**
@@ -265,13 +314,13 @@ void collect_sd_batch()
         std::memcpy(pending.data.data() + pending.bytes, line.text, line.length);
         pending.bytes += line.length;
         ++pending.count;
-        backlog.first = (backlog.first + 1) % kSdHistoryDepth;
+        backlog.first = (backlog.first + 1) % backlog.capacity;
         --backlog.count;
     }
 }
 
 /**
- * @brief Commit a private batch, retaining it only when the append was definitely not attempted.
+ * @brief Commit a private batch, retaining it only when the failed append wrote no bytes.
  * @param[in] now Monotonic time in microseconds for retry pacing.
  */
 void flush_sd(std::int64_t now)
@@ -283,40 +332,65 @@ void flush_sd(std::int64_t now)
         return;
     const auto result = fcplcn::microsd::append_log(
         pending.day, std::string_view(pending.data.data(), pending.bytes));
-    if (result == ESP_ERR_INVALID_STATE) {
+    if (result.error == ESP_ERR_INVALID_STATE) {
         pending.retryAt = now + kSdRetryUs;
         return;
     }
-    // An I/O error can mean a partial append. Do not retry the same bytes.
-    const auto count = pending.count;
-    pending.count = 0;
-    if (result != ESP_OK) {
-        pending.unconfirmed += count;
-        if (pending.lastError != result)
-            report(Level::Warning,
-                   "Запись журнала на microSD: %s (%u событий в пакете)",
-                   esp_err_to_name(result),
-                   static_cast<unsigned>(count));
+    if (result.error != ESP_OK) {
+        if (pending.lastError != result.error)
+            queue_for_usb(diagnostic(Level::Warning,
+                                     "Запись журнала на microSD: %s (%s, событий: %u)",
+                                     esp_err_to_name(result.error),
+                                     result.mayHaveAppended ? "запись не подтверждена"
+                                                            : "запись будет повторена",
+                                     static_cast<unsigned>(pending.count)));
+        // A partial append or an unsuccessful sync can leave bytes on the card.
+        if (result.mayHaveAppended)
+            pending.unconfirmed += std::exchange(pending.count, 0);
+        pending.lastError = result.error;
         pending.retryAt = now + kSdErrorRetryUs;
-    } else {
-        if (pending.lastError != ESP_OK) {
-            report(Level::Info,
-                   "Запись журнала на microSD восстановлена. Не подтверждено событий: %u",
-                   static_cast<unsigned>(pending.unconfirmed));
-            pending.unconfirmed = 0;
-        }
-        std::uint32_t overwritten;
+        return;
+    }
+
+    pending.count = 0;
+    if (std::exchange(pending.lastError, ESP_OK) != ESP_OK)
+        queue_for_usb(diagnostic(Level::Info, "Запись журнала на microSD восстановлена"));
+}
+
+/**
+ * @brief Append a rate-limited loss summary even if no more events arrive after an error.
+ * @param[in] now Monotonic time in microseconds.
+ * @note Loss counters are consumed only after a confirmed append. A failed diagnostic is not
+ * counted as another lost event. New losses during the append remain for the next summary.
+ */
+void report_sd_losses(std::int64_t now)
+{
+    if (now < pending.retryAt || now < pending.nextLossReportAt)
+        return;
+    std::uint32_t overwritten;
+    {
+        std::lock_guard lock(backlog.mutex);
+        overwritten = backlog.overwritten;
+    }
+    const auto unconfirmed = pending.unconfirmed;
+    if (overwritten == 0 && unconfirmed == 0)
+        return;
+    pending.nextLossReportAt = now + kLossReportIntervalUs;
+    const auto line =
+        diagnostic(Level::Warning,
+                   "Журнал microSD: вытеснено событий %u, запись событий не подтверждена %u",
+                   static_cast<unsigned>(overwritten),
+                   static_cast<unsigned>(unconfirmed));
+    const auto result =
+        fcplcn::microsd::append_log(line.day, std::string_view(line.text, line.length));
+    if (result.error == ESP_OK) {
         {
             std::lock_guard lock(backlog.mutex);
-            overwritten = backlog.overwritten;
-            backlog.overwritten = 0;
+            backlog.overwritten -= overwritten;
         }
-        if (overwritten != 0)
-            report(Level::Warning,
-                   "Очередь microSD переполнялась, вытеснено событий: %u",
-                   static_cast<unsigned>(overwritten));
+        pending.unconfirmed -= unconfirmed;
+        queue_for_usb(line);
     }
-    pending.lastError = result;
 }
 
 /**
@@ -325,38 +399,76 @@ void flush_sd(std::int64_t now)
 void sd_worker(void*)
 {
     while (true) {
-        if (sd_enabled.load(std::memory_order_relaxed))
-            flush_sd(esp_timer_get_time());
+        if (sd_enabled.load(std::memory_order_relaxed)) {
+            const auto now = esp_timer_get_time();
+            flush_sd(now);
+            report_sd_losses(now);
+        }
         vTaskDelay(pdMS_TO_TICKS(200));
     }
 }
 
 /**
- * @brief Drain event messages into USB and the RAM-only card backlog.
+ * @brief Independently consume the USB queue, including bounded waits inside the console driver.
+ * @param[in] argument Owned startup queue used only by this console task and its publishers.
+ */
+void usb_worker(void* argument)
+{
+    const auto source = static_cast<QueueHandle_t>(argument);
+    Line line;
+    while (true) {
+        auto received = xQueueReceive(source, &line, portMAX_DELAY);
+        for (std::size_t i = 0; received == pdTRUE && i < kBatchDepth; ++i) {
+            print_usb(line);
+            if (i + 1 < kBatchDepth)
+                received = xQueueReceive(source, &line, 0);
+        }
+        if (std::fflush(stdout) != 0)
+            std::clearerr(stdout);
+    }
+}
+
+/**
+ * @brief Format event messages for both sinks without waiting for either device.
  * @note Runs outside control tasks for the lifetime of the firmware.
  */
 void worker(void*)
 {
     Event event;
+    std::int64_t next_loss_report_at = 0;
     while (true) {
         auto received = xQueueReceive(queue, &event, pdMS_TO_TICKS(200));
         const bool sd = sd_enabled.load(std::memory_order_relaxed);
         for (std::size_t i = 0; received == pdTRUE && i < kBatchDepth; ++i) {
             const auto line = format_event(event);
-            print_usb(line);
             if (sd)
                 keep_for_sd(line);
+            if (!queue_for_usb(line))
+                usb_dropped.fetch_add(1, std::memory_order_relaxed);
             if (i + 1 < kBatchDepth)
                 received = xQueueReceive(queue, &event, 0);
         }
 
-        const auto lost = dropped.exchange(0, std::memory_order_relaxed);
-        if (lost != 0)
-            report(Level::Warning,
-                   "Очередь журнала заполнена, пропущено событий: %u",
-                   static_cast<unsigned>(lost));
-        if (std::fflush(stdout) != 0)
-            std::clearerr(stdout);
+        const auto now = esp_timer_get_time();
+        if (now >= next_loss_report_at) {
+            const auto lost = dropped.exchange(0, std::memory_order_relaxed);
+            const auto console_lost = usb_dropped.exchange(0, std::memory_order_relaxed);
+            if (lost != 0 || console_lost != 0) {
+                next_loss_report_at = now + kLossReportIntervalUs;
+                const auto line = diagnostic(
+                    Level::Warning,
+                    "Переполнение очередей журнала: потеряно на входе %u, только на USB %u",
+                    static_cast<unsigned>(lost),
+                    static_cast<unsigned>(console_lost));
+                if (sd)
+                    keep_for_sd(line);
+                if (!queue_for_usb(line) && !sd) {
+                    // This is the only destination for the summary on profiles without SD.
+                    dropped.fetch_add(lost, std::memory_order_relaxed);
+                    usb_dropped.fetch_add(console_lost, std::memory_order_relaxed);
+                }
+            }
+        }
     }
 }
 }  // namespace
@@ -377,7 +489,19 @@ esp_err_t plc_logger_start()
         queue = nullptr;
         return ESP_ERR_NO_MEM;
     }
+    auto console = xQueueCreate(kUsbQueueDepth, sizeof(Line));
+    if (console
+        && xTaskCreate(usb_worker, "fcplcn_log_usb", 4096, console, tskIDLE_PRIORITY, nullptr)
+               != pdPASS) {
+        vQueueDelete(console);
+        console = nullptr;
+    }
+    usb_queue.store(console, std::memory_order_release);
     fcplcn::log::install_sink(enqueue);
+    if (!console) {
+        ESP_LOGW(FCPLCN_PRODUCT_NAME ".logger", "Cannot start the USB log worker");
+        fcplcn::log::write(Level::Warning, "logger", "Не удалось запустить журнал USB");
+    }
     return ESP_OK;
 }
 
@@ -388,8 +512,11 @@ esp_err_t plc_logger_start()
 void plc_logger_enable_sd(bool enabled)
 {
     sd_enabled.store(enabled, std::memory_order_relaxed);
-    if (enabled && queue && !sd_task
-        && xTaskCreate(sd_worker, "fcplcn_log_sd", 4096, nullptr, 1, &sd_task) != pdPASS) {
+    if (!enabled || !queue || sd_task)
+        return;
+    if (xTaskCreate(sd_worker, "fcplcn_log_sd", 4096, nullptr, 1, &sd_task) == pdPASS) {
+        expand_sd_backlog();
+    } else {
         sd_enabled.store(false, std::memory_order_relaxed);
         fcplcn::log::write(
             Level::Error, "logger", "Не удалось запустить запись журнала на microSD");

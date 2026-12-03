@@ -712,7 +712,10 @@ cJSON* board_profile_json(const BoardProfile& profile)
             || !cJSON_AddNumberToObject(fram, "capacityBytes", memory->capacityBytes))
             return nullptr;
     }
-    cJSON_AddItemToObject(root.get(), "pinMap", board_profile_pin_map_json(profile));
+    Json pin_map(board_profile_pin_map_json(profile), cJSON_Delete);
+    if (!pin_map || !cJSON_AddItemToObject(root.get(), "pinMap", pin_map.get()))
+        return nullptr;
+    pin_map.release();
     if (profile.onboardI2c || profile.sdSpi || profile.ssd1306 || profile.rgbLcd) {
         Json peripherals(board_profile_peripherals_json(profile), cJSON_Delete);
         if (!peripherals || !cJSON_AddItemToObject(root.get(), "peripherals", peripherals.get()))

@@ -2,6 +2,8 @@
  */
 const std::string leak_one =
     R"([{"id":"water","name":"Вода","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Пол","inputId":"in-0/1","contact":"no"}]}])";
+const std::string leak_two =
+    R"([{"id":"water","name":"Вода","relayId":"rly-0/1","sensors":[{"id":"no","name":"NO","inputId":"in-0/1","contact":"no"},{"id":"nc","name":"NC","inputId":"in-0/2","contact":"nc"}]}])";
 
 /** @brief Supply separate dry samples; polling one cached sample is insufficient. */
 void leak_settle()
@@ -60,9 +62,7 @@ void leaks_nc()
 {
     start();
     socket_test::input(1, false);  // Closed NC contact is dry.
-    const auto rows =
-        R"([{"id":"water","name":"Вода","relayId":"rly-0/1","sensors":[{"id":"no","name":"NO","inputId":"in-0/1","contact":"no"},{"id":"nc","name":"NC","inputId":"in-0/2","contact":"nc"}]}])";
-    REQUIRE(module_update(ControllerKind::Leaks, rows) == ControllerResult::Ok);
+    REQUIRE(module_update(ControllerKind::Leaks, leak_two) == ControllerResult::Ok);
     leak_settle();
     std::string error;
     REQUIRE(leak_valve(true, error) == ControllerResult::Ok);
@@ -73,6 +73,28 @@ void leaks_nc()
     const auto* sensors = field(item(s.get()), "sensors");
     REQUIRE(!boolean(cJSON_GetArrayItem(sensors, 0), "latched"));
     REQUIRE(boolean(cJSON_GetArrayItem(sensors, 1), "latched"));
+}
+
+/** @brief Two banks may refresh in different worker cycles and must still confirm dry. */
+void leaks_staggered()
+{
+    start();
+    socket_test::input(1, false);
+    REQUIRE(module_update(ControllerKind::Leaks, leak_two) == ControllerResult::Ok);
+    socket_controller_test_step();
+    std::string error;
+    for (unsigned sample = 0; sample < 3; ++sample) {
+        socket_test::advance(20'000, false);
+        socket_test::input(0, true);
+        socket_controller_test_step();
+        if (sample < 2)
+            REQUIRE(leak_valve(true, error) == ControllerResult::Unavailable);
+        socket_test::advance(20'000, false);
+        socket_test::input(1, false);
+        socket_controller_test_step();
+    }
+    REQUIRE(leak_valve(true, error) == ControllerResult::Ok);
+    REQUIRE(socket_test::relay(0));
 }
 
 /** @brief Startup and input recovery require new samples and never restore open intent. */

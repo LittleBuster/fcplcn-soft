@@ -10,7 +10,8 @@
 void system_metrics_init();
 
 /** @brief Read chip temperature and target runtime/reset/heap diagnostics.
+ * @param[in] include_memory Include detailed internal RAM and PSRAM statistics on ESP.
  * @return Caller-owned JSON for cJSON_Delete(), or nullptr if the root cannot be allocated.
  * @note Thread-safe. A failed/non-finite reading is JSON null and is never a control measurement.
  */
-cJSON* system_metrics_json();
+cJSON* system_metrics_json(bool include_memory = false);

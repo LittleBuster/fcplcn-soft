@@ -48,6 +48,7 @@ esp_err_t controllers_init()
     SettingsWriteGuard mutation;
     if (!mutation)
         return ESP_ERR_INVALID_STATE;
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (initialized)
         return worker_error;
@@ -110,6 +111,7 @@ controller_set_state(ControllerKind kind, std::string_view id, bool on, std::str
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (!initialized)
         return unavailable(error, "Контроллер ещё не запущен");
@@ -155,6 +157,7 @@ ControllerResult controller_set_state_until(ControllerKind kind,
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (expiresAtUptimeMs <= 0)
         return expired(error);
@@ -235,6 +238,7 @@ ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::s
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (!operation_permitted())
         return expired(error);
@@ -310,7 +314,8 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
-    std::lock_guard<std::mutex> lock(controller_mutex);
+    std::lock_guard transaction(controller_mutation_mutex);
+    std::unique_lock lock(controller_mutex);
     if (!operation_permitted())
         return expired(error);
     if (!initialized || worker_error != ESP_OK)
@@ -320,6 +325,8 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
     const auto& config = configurations[module];
     const auto beforeRevision = config.revision;
     const auto report = [&](ControllerResult result) {
+        if (config.revision != beforeRevision || result == SocketResult::StorageError)
+            flush_security_state_locked();
         if (result == SocketResult::Ok && config.revision != beforeRevision)
             fcplcn::log::write(fcplcn::log::Level::Info,
                                tag,
@@ -335,19 +342,19 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
         return result;
     };
     if (kind == ControllerKind::Leaks)
-        return report(update_leaks_locked(request, error));
+        return report(update_leaks_locked(request, error, lock));
     if (kind == ControllerKind::Irrigation)
-        return report(update_irrigation_locked(request, error));
+        return report(update_irrigation_locked(request, error, lock));
     if (kind == ControllerKind::Tanks)
-        return report(update_tanks_locked(request, error));
+        return report(update_tanks_locked(request, error, lock));
     if (kind == ControllerKind::Meteo)
-        return report(update_meteo_locked(request, error));
+        return report(update_meteo_locked(request, error, lock));
     if (kind == ControllerKind::Security)
-        return report(update_security_locked(request, error));
+        return report(update_security_locked(request, error, lock));
     if (kind == ControllerKind::Thermostats)
-        return report(update_thermostats_locked(request, error));
+        return report(update_thermostats_locked(request, error, lock));
     if (kind == ControllerKind::Buttons)
-        return report(update_buttons_locked(request, error));
+        return report(update_buttons_locked(request, error, lock));
     const auto* revision = cJSON_GetObjectItemCaseSensitive(request, "baseRevision");
     const auto* enabled = cJSON_GetObjectItemCaseSensitive(request, "enabled");
     const auto* items = cJSON_GetObjectItemCaseSensitive(request, "items");
@@ -446,9 +453,9 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
             }
         }
     }
-    if (save(next) != ESP_OK) {
+    if (save(next, &lock) != ESP_OK) {
         rollback(changes);
-        error = "Не удалось сохранить настройки контроллеров в NVS";
+        error = "Не удалось сохранить настройки контроллеров";
         service_error = error;
         return report(SocketResult::StorageError);
     }
@@ -491,25 +498,27 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Copy one module's config, confirmed state and cached diagnostics under one lock.
  * @param kind Module to inspect.
- * @param includeRemoteSources Include the bounded private source catalogue for configuration.
+ * @param includeCatalogues Include settings catalogues and OneWire inventories.
  * @return Owned JSON snapshot, or nullptr for an invalid kind/allocation failure.
  * @endcond
  */
-cJSON* controller_status_json(ControllerKind kind, bool includeRemoteSources)
+cJSON* controller_status_json(ControllerKind kind, bool includeCatalogues)
 {
     if (!valid_kind(kind))
         return nullptr;
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (kind == ControllerKind::Buttons)
-        return buttons_status_locked(includeRemoteSources);
-    Json result(status_locked(kind), cJSON_Delete);
-    if (result && kind == ControllerKind::Irrigation && includeRemoteSources
+        return buttons_status_locked(includeCatalogues);
+    Json result(kind == ControllerKind::Meteo ? meteo_status_locked(includeCatalogues)
+                                              : status_locked(kind),
+                cJSON_Delete);
+    if (result && kind == ControllerKind::Irrigation && includeCatalogues
         && !add_remote_tanks(result.get()))
         return nullptr;
-    if (result && kind == ControllerKind::Thermostats && includeRemoteSources
+    if (result && kind == ControllerKind::Thermostats && includeCatalogues
         && !add_remote_meteo(result.get()))
         return nullptr;
-    if (result && kind == ControllerKind::Meteo && includeRemoteSources
+    if (result && kind == ControllerKind::Meteo && includeCatalogues
         && !add_modbus_controller_catalog_locked(result.get()))
         return nullptr;
     return result.release();
@@ -574,6 +583,7 @@ ControllerResult controller_meteo_scan(std::string_view portId,
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (!operation_permitted())
         return expired(error);
@@ -729,6 +739,7 @@ void socket_controller_test_reset()
         runtime.clear();
     initialized = false;
     worker_error = ESP_OK;
+    leak_latch_commit_pending = false;
     service_error.clear();
     reset_state_storage();
     reset_security_runtime();

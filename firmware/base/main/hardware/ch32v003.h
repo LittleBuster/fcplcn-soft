@@ -22,8 +22,21 @@ struct Status {
     BatteryReading battery;  ///< Battery sample included in the snapshot.
 };
 
+/** @brief Result of the latest I2C refresh or failed helper transfer. */
+struct Health {
+    esp_err_t error = ESP_ERR_INVALID_STATE;
+    std::uint32_t recoveries = 0;
+    bool lcdResetObserved = false;  ///< A previously released LCD reset read back asserted.
+};
+
 /** @brief Hold board power on, leave panel and touch in reset, and silence the buzzer. */
 esp_err_t init();
+
+/** @brief Reapply the last acknowledged helper settings at a bounded interval. */
+void poll();
+
+/** @brief Copy recovery status without an I2C transaction. */
+Health health();
 
 esp_err_t set_lcd_reset(bool asserted);
 esp_err_t set_touch_reset(bool asserted);

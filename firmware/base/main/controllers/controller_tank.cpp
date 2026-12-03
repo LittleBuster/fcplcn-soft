@@ -2,6 +2,7 @@
  * @brief Autonomous local tank level monitoring, dry-run protection and fill-valve control.
  */
 #include "controllers/controller_internal.h"
+#include "controller_status_views.h"
 #include "controllers/controller_event_log.h"
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
@@ -146,13 +147,15 @@ static bool tank_off(const Item& item, Runtime& runtime)
     return ok;
 }
 
-/** @brief Force all tank outputs OFF during a pending import without altering durable settings. */
-void tanks_off_locked()
+/** @brief Force tank outputs OFF without altering durable settings.
+ * @param reason Diagnostic for the protective shutdown.
+ */
+void tanks_off_locked(std::string_view reason)
 {
     const auto module = index(ControllerKind::Tanks);
     for (std::size_t i = 0; i < configurations[module].items.size(); ++i) {
         auto& runtime = runtimes[module][i];
-        runtime.error = "Импорт сохранён: безопасный OFF до перезагрузки";
+        runtime.error = reason;
         runtime.tankStableSinceUs = -1;
         runtime.tankAccepted = false;
         const auto& item = configurations[module].items[i];
@@ -162,10 +165,11 @@ void tanks_off_locked()
 }
 
 /** @brief Advance independent drain-pump and fill-valve decisions from local debounced inputs.
+ * @param allow_start Allow a new ON transition with stable bindings.
  * @note A wet lowest contact permits draining. Filling depends only on the selected contact.
  * Input/relay generation changes, faults and disabled monitoring revoke both ON intents.
  */
-void tanks_step_locked()
+void tanks_step_locked(bool allow_start)
 {
     const auto module = index(ControllerKind::Tanks);
     const auto& config = configurations[module];
@@ -305,14 +309,14 @@ void tanks_step_locked()
         for (unsigned n = 0; n < kTankOutputs.size(); ++n) {
             if (relay_ids[n].empty())
                 continue;
-            if (outputs[n].value == desired[n]) {
+            const bool target = desired[n] && (allow_start || outputs[n].value);
+            if (outputs[n].value == target) {
                 log_controller_output(
-                    kTankLog, item, runtime, n, desired[n], kTankOutputs[n], relay_ids[n]);
+                    kTankLog, item, runtime, n, target, kTankOutputs[n], relay_ids[n]);
                 continue;
             }
-            const auto result = desired[n]
-                                    ? hardware_io_set_relay_until(relay_ids[n], true, expires)
-                                    : hardware_io_set_relay(relay_ids[n], false);
+            const auto result = target ? hardware_io_set_relay_until(relay_ids[n], true, expires)
+                                       : hardware_io_set_relay(relay_ids[n], false);
             if (result != ESP_OK) {
                 ok = false;
                 break;
@@ -321,7 +325,7 @@ void tanks_step_locked()
                                   item,
                                   runtime,
                                   n,
-                                  desired[n],
+                                  target,
                                   kTankOutputs[n],
                                   relay_ids[n],
                                   true,
@@ -439,6 +443,56 @@ cJSON* tank_item_json(const Item& item)
     return json.release();
 }
 
+/**
+ * @brief Resolve stable discrete water levels and separately confirmed tank outputs.
+ * @param config Owning tank module.
+ * @param row Valid configuration and runtime row index.
+ * @return Typed feedback, availability and the current error.
+ * @pre Hold controller_mutex.
+ */
+TankStatus tank_status_locked(const Configuration& config, std::size_t row)
+{
+    const auto& item = config.items[row];
+    const auto& runtime = runtimes[index(ControllerKind::Tanks)][row];
+    std::array<bool, 3> wet{};
+    std::array<HardwareIoChannelState, 3> inputs{};
+    std::array<HardwareIoChannelState, 2> outputs{};
+    TankStatus status;
+    const bool input_ready = tank_inputs(item, wet, inputs, status.error);
+    const bool output_ready = tank_outputs(item, outputs);
+    bool accepted_epoch = true;
+    auto fresh_until = std::numeric_limits<std::int64_t>::max();
+    for (std::size_t n = 0; n < item.levelInputs.size(); ++n) {
+        accepted_epoch &= inputs[n].generation == runtime.tankGeneration[n];
+        fresh_until = std::min(fresh_until, inputs[n].updatedAtUs + 300'000);
+    }
+    if (!item.pumpRelayId.empty())
+        accepted_epoch &= outputs[0].generation == runtime.tankRelayGeneration[0];
+    if (!item.valveRelayId.empty())
+        accepted_epoch &= outputs[1].generation == runtime.tankRelayGeneration[1];
+    status.available = initialized && worker_error == ESP_OK && config.enabled && item.enabled
+                       && !runtime.inhibited && !settings_restore_pending()
+                       && config.boardId == board_profile_active().id && input_ready && output_ready
+                       && runtime.tankHealthy && wet == runtime.tankWet && accepted_epoch
+                       && esp_timer_get_time() < fresh_until;
+    if (!status.available && status.error.empty())
+        status.error = runtime.error;
+    if (status.available) {
+        unsigned count = 0;
+        for (std::size_t n = 0; n < item.levelInputs.size(); ++n) {
+            status.levelsWet[n] = wet[n];
+            count += wet[n];
+        }
+        status.levelPct = std::lround(100.0 * count / item.levelInputs.size());
+    }
+    for (std::size_t n = 0; n < outputs.size(); ++n) {
+        const bool configured = !(n == 0 ? item.pumpRelayId : item.valveRelayId).empty();
+        if (configured && outputs[n].valid && outputs[n].fresh)
+            status.outputs[n] = outputs[n].value;
+    }
+    return status;
+}
+
 /** @brief Report fresh discrete level estimates and physical output confirmation separately.
  * @return Caller-owned module JSON with input/relay catalogs.
  */
@@ -458,58 +512,26 @@ cJSON* tanks_status_locked()
         return nullptr;
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
-        const auto& runtime = runtimes[module][i];
-        std::array<bool, 3> wet{};
-        std::array<HardwareIoChannelState, 3> inputs{};
-        std::array<HardwareIoChannelState, 2> outputs{};
-        std::string error;
-        const bool input_ready = tank_inputs(item, wet, inputs, error);
-        const bool output_ready = tank_outputs(item, outputs);
-        bool accepted_epoch = true;
-        auto fresh_until = std::numeric_limits<std::int64_t>::max();
-        for (std::size_t n = 0; n < item.levelInputs.size(); ++n) {
-            accepted_epoch &= inputs[n].generation == runtime.tankGeneration[n];
-            fresh_until = std::min(fresh_until, inputs[n].updatedAtUs + 300'000);
-        }
-        if (!item.pumpRelayId.empty())
-            accepted_epoch &= outputs[0].generation == runtime.tankRelayGeneration[0];
-        if (!item.valveRelayId.empty())
-            accepted_epoch &= outputs[1].generation == runtime.tankRelayGeneration[1];
-        const bool available = initialized && worker_error == ESP_OK && config.enabled
-                               && item.enabled && !runtime.inhibited && !settings_restore_pending()
-                               && config.boardId == board_profile_active().id && input_ready
-                               && output_ready && runtime.tankHealthy && wet == runtime.tankWet
-                               && accepted_epoch && esp_timer_get_time() < fresh_until;
-        if (!available && error.empty())
-            error = runtime.error;
+        const auto status = tank_status_locked(config, i);
         Json json(tank_item_json(item), cJSON_Delete);
         auto* levels = json ? cJSON_AddArrayToObject(json.get(), "levelsWet") : nullptr;
-        if (!levels || !cJSON_AddBoolToObject(json.get(), "available", available)
-            || !(error.empty() ? cJSON_AddNullToObject(json.get(), "error")
-                               : cJSON_AddStringToObject(json.get(), "error", error.c_str())))
+        if (!levels || !cJSON_AddBoolToObject(json.get(), "available", status.available)
+            || !(status.error.empty()
+                     ? cJSON_AddNullToObject(json.get(), "error")
+                     : cJSON_AddStringToObject(json.get(), "error", status.error.c_str())))
             return nullptr;
-        unsigned count = 0;
         for (std::size_t n = 0; n < item.levelInputs.size(); ++n) {
-            count += wet[n];
-            Json value(available ? cJSON_CreateBool(wet[n]) : cJSON_CreateNull(), cJSON_Delete);
+            const auto wet = status.levelsWet[n];
+            Json value(wet ? cJSON_CreateBool(*wet) : cJSON_CreateNull(), cJSON_Delete);
             if (!value || !cJSON_AddItemToArray(levels, value.get()))
                 return nullptr;
             value.release();
         }
-        if (!(available
-                  ? cJSON_AddNumberToObject(json.get(),
-                                            "levelPct",
-                                            std::lround(100.0 * count / item.levelInputs.size()))
-                  : cJSON_AddNullToObject(json.get(), "levelPct")))
+        if (!(status.levelPct ? cJSON_AddNumberToObject(json.get(), "levelPct", *status.levelPct)
+                              : cJSON_AddNullToObject(json.get(), "levelPct"))
+            || !add_optional_bool(json.get(), "pumpActual", status.outputs[0])
+            || !add_optional_bool(json.get(), "valveActual", status.outputs[1]))
             return nullptr;
-        for (std::size_t n = 0; n < 2; ++n) {
-            const bool configured = !(n == 0 ? item.pumpRelayId : item.valveRelayId).empty();
-            const auto* key = n == 0 ? "pumpActual" : "valveActual";
-            if (!(configured && outputs[n].valid && outputs[n].fresh
-                      ? cJSON_AddBoolToObject(json.get(), key, outputs[n].value)
-                      : cJSON_AddNullToObject(json.get(), key)))
-                return nullptr;
-        }
         if (!cJSON_AddItemToArray(items, json.get()))
             return nullptr;
         json.release();
@@ -533,9 +555,11 @@ cJSON* tanks_status_locked()
 /** @brief Validate and atomically replace tank configuration after confirming both outputs OFF.
  * @param request Revisioned replacement settings.
  * @param[out] error Failure diagnostic.
+ * @param[in,out] lock Held controller state lock, released briefly during persistence.
  * @return Confirmed replacement or a validation, claim, I/O or storage refusal.
  */
-ControllerResult update_tanks_locked(const cJSON* request, std::string& error)
+ControllerResult
+update_tanks_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock)
 {
     const auto module = index(ControllerKind::Tanks);
     const auto& config = configurations[module];
@@ -620,7 +644,7 @@ ControllerResult update_tanks_locked(const cJSON* request, std::string& error)
         inhibit();
         return unavailable(error, "Нельзя подтвердить OFF перед изменением бака");
     }
-    if (save(next) != ESP_OK) {
+    if (save(next, &lock) != ESP_OK) {
         inhibit();
         error = "Не удалось сохранить баки";
         return SocketResult::StorageError;
@@ -721,6 +745,7 @@ ControllerResult tank_enabled_command(
     SettingsWriteGuard mutation;
     if (!mutation)
         return SocketResult::Conflict;
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (limited
         && (deadlineMs <= 0 || deadlineMs > std::numeric_limits<std::int64_t>::max() / 1000))

@@ -10,6 +10,7 @@
 #include "hardware_io.h"
 #include "operation_context.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <mutex>
@@ -17,10 +18,10 @@
 
 #include "analog_inputs.h"
 #include "board_profile.h"
+#include "ch32v003.h"
 #include "microsd_monitor.h"
 #ifdef ESP_PLATFORM
 #include "can_bus.h"
-#include "ch32v003.h"
 #include "gt911.h"
 #include "imu.h"
 #include "st7701.h"
@@ -42,6 +43,8 @@ constexpr int kTransactionTimeoutMs = 20;
 // Sample momentary buttons every 20 ms; the worker itself wakes every 10 ms.
 constexpr std::int64_t kSampleIntervalUs = 20'000;
 constexpr std::int64_t kRecoveryIntervalUs = 1'000'000;
+constexpr int kEarlyBusAttempts = 3;
+constexpr int kEarlyBusRetryMs = 20;
 constexpr std::int64_t kFreshnessUs = 300'000;
 constexpr std::int64_t kScanLimitUs = 15'000'000;
 constexpr std::size_t kMaxTransfer = 128;
@@ -67,6 +70,7 @@ struct BusState {
     bool scanning = false;
     std::uint8_t nextAddress = kFirstScanAddress;
     std::int64_t deadlineUs = 0;
+    std::int64_t lastInitAttemptUs = -1;
     std::int64_t updatedUs = -1;
     esp_err_t error = ESP_ERR_INVALID_STATE;
     std::vector<std::uint8_t> addresses;
@@ -645,13 +649,52 @@ void scan_step(std::int64_t now)
 }
 
 /**
- * @brief Sample independent expanders and interleave a bounded asynchronous scan.
+ * @brief Attempt to create and clear an unavailable profile bus.
+ * @param[in,out] bus Profile bus with an unset or failed driver handle.
+ * @param now Current monotonic time in microseconds.
+ * @pre Hold state_mutex; the bus has no registered device handles yet.
+ */
+void recover_bus(BusState& bus, std::int64_t now)
+{
+    const bool first_attempt = bus.lastInitAttemptUs < 0;
+    bus.lastInitAttemptUs = now;
+    const auto previous_error = bus.error;
+    if (bus.handle == nullptr) {
+        i2c_master_bus_config_t config{};
+        config.i2c_port = -1;
+        config.sda_io_num = static_cast<gpio_num_t>(bus.profile->sdaGpio);
+        config.scl_io_num = static_cast<gpio_num_t>(bus.profile->sclGpio);
+        config.clk_source = I2C_CLK_SRC_DEFAULT;
+        config.glitch_ignore_cnt = 7;
+        config.flags.enable_internal_pullup = false;  // Profile buses have external pull-ups.
+        i2c_master_bus_handle_t handle = nullptr;
+        bus.error = i2c_new_master_bus(&config, &handle);
+        if (bus.error == ESP_OK)
+            bus.handle = handle;
+    }
+    if (bus.handle != nullptr)
+        bus.error = i2c_master_bus_reset(bus.handle);
+    bus.ready = bus.error == ESP_OK;
+    if (bus.ready && !first_attempt)
+        write(Level::Info, "io", "Восстановлена шина I2C %s", bus.profile->id);
+    else if (!bus.ready && (first_attempt || bus.error != previous_error))
+        write(Level::Warning, "io", "Шина I2C %s: %s", bus.profile->id, esp_err_to_name(bus.error));
+}
+
+/**
+ * @brief Recover unavailable buses, sample expanders and interleave an asynchronous scan.
  * @details Responsive readback drift gets one immediate repair attempt; failed
  * repairs fall back to one-second retries. Locks are released between expanders
  * and scan addresses, preserving relay/RTC access without owner callbacks.
  */
 void worker_step()
 {
+    for (auto& bus : buses) {
+        std::lock_guard lock(state_mutex);
+        const auto now = esp_timer_get_time();
+        if (!bus.ready && now - bus.lastInitAttemptUs >= kRecoveryIntervalUs)
+            recover_bus(bus, now);
+    }
     for (std::size_t i = 0; i < expanders.size(); ++i) {
         std::lock_guard<std::mutex> lock(state_mutex);
         auto& expander = expanders[i];
@@ -661,22 +704,12 @@ void worker_step()
         if (!expander.repairNow && expander.lastAttemptUs >= 0
             && now - expander.lastAttemptUs < interval)
             continue;
+        const auto* bus = find_bus(expander.profile->i2cBusId);
+        if (bus && !bus->ready)
+            continue;
         expander.lastAttemptUs = now;
         expander.repairNow = false;
         const bool was_valid = expander.valid;
-        if (!was_valid && expander.profile->kind == BoardIoExpanderKind::Pcf8575) {
-            auto* bus = find_bus(expander.profile->i2cBusId);
-            if (bus && !bus->ready && bus->handle) {
-                // Retry a failed initial bus clear on the existing recovery
-                // cadence. IDF handles timeouts on already initialized buses.
-                bus->error = i2c_master_bus_reset(bus->handle);
-                bus->ready = bus->error == ESP_OK;
-                if (!bus->ready) {
-                    invalidate(expander, bus->error);
-                    continue;
-                }
-            }
-        }
         const esp_err_t error = was_valid
                                     ? read_expander(expander, expander.latch, ExpanderRead::Poll)
                                     : initialize_expander(i);
@@ -699,6 +732,7 @@ void worker_step()
             write(Level::Info, "io", "Восстановлен расширитель %s", expander.profile->reference);
         }
     }
+    fcplcn::ch32v003::poll();
     scan_step(esp_timer_get_time());
 }
 
@@ -887,36 +921,35 @@ static void initialize_i2c_locked()
         auto& bus = buses[i];
         bus.profile = &board.i2cBuses[i];
         bus.addresses.reserve(kLastScanAddress - kFirstScanAddress + 1);
-        i2c_master_bus_config_t config{};
-        config.i2c_port = -1;
-        config.sda_io_num = static_cast<gpio_num_t>(bus.profile->sdaGpio);
-        config.scl_io_num = static_cast<gpio_num_t>(bus.profile->sclGpio);
-        config.clk_source = I2C_CLK_SRC_DEFAULT;
-        config.glitch_ignore_cnt = 7;
-        config.flags.enable_internal_pullup = false;  // Profile buses have external pull-ups.
-        bus.error = i2c_new_master_bus(&config, &bus.handle);
-        if (bus.error == ESP_OK) {
-            // One bounded driver recovery after CPU reset, not a scan/retry loop.
-            bus.error = i2c_master_bus_reset(bus.handle);
-            bus.ready = bus.error == ESP_OK;
-        }
-        if (!bus.ready)
-            write(Level::Warning,
-                  "io",
-                  "Шина I2C %s: %s",
-                  bus.profile->id,
-                  esp_err_to_name(bus.error));
+        recover_bus(bus, esp_timer_get_time());
     }
 }
 
 /**
  * @brief Prepare I2C before early display reset and shared-pin SD initialization.
+ * @details Retry at most twice before continuing startup with a missing bus.
  * @pre The compiled board profile is active. No expander or sensor worker is started.
  */
 void hardware_io_prepare_i2c()
 {
-    std::lock_guard lock(state_mutex);
-    initialize_i2c_locked();
+    for (int attempt = 0; attempt < kEarlyBusAttempts; ++attempt) {
+        {
+            std::lock_guard lock(state_mutex);
+            initialize_i2c_locked();
+            if (attempt > 0) {
+                for (auto& bus : buses) {
+                    if (!bus.ready)
+                        recover_bus(bus, esp_timer_get_time());
+                }
+            }
+            if (std::all_of(buses.begin(), buses.end(), [](const auto& bus) {
+                    return bus.ready;
+                }))
+                return;
+        }
+        if (attempt + 1 < kEarlyBusAttempts)
+            vTaskDelay(pdMS_TO_TICKS(kEarlyBusRetryMs));
+    }
 }
 
 /**
@@ -1408,7 +1441,8 @@ void hardware_io_request_scan()
         bus.addresses.clear();
         bus.nextAddress = kFirstScanAddress;
         bus.deadlineUs = now + kScanLimitUs;
-        bus.error = bus.ready ? ESP_OK : ESP_ERR_INVALID_STATE;
+        if (bus.ready)
+            bus.error = ESP_OK;
         bus.scanning = bus.ready;
         if (!bus.ready)
             bus.updatedUs = now;
@@ -1455,17 +1489,22 @@ cJSON* hardware_io_status_json()
             return nullptr;
         peripherals.release();
     }
-#ifdef ESP_PLATFORM
     // Each peripheral owns its synchronization. No I/O bus lock is held here.
     if (board.ch32v003) {
         fcplcn::ch32v003::BatteryReading reading;
         const auto result = fcplcn::ch32v003::read_battery(reading);
+        const auto health = fcplcn::ch32v003::health();
         auto* helper = cJSON_AddObjectToObject(root.get(), "ioHelper");
         if (!helper || !add_error(helper, result)
+            || !cJSON_AddBoolToObject(helper, "ready", health.error == ESP_OK)
+            || !cJSON_AddNumberToObject(helper, "refreshError", health.error)
+            || !cJSON_AddNumberToObject(helper, "recoveries", health.recoveries)
+            || !cJSON_AddBoolToObject(helper, "lcdResetObserved", health.lcdResetObserved)
             || !(result == ESP_OK ? cJSON_AddNumberToObject(helper, "batteryVolts", reading.volts)
                                   : cJSON_AddNullToObject(helper, "batteryVolts")))
             return nullptr;
     }
+#ifdef ESP_PLATFORM
     if (board.rgbLcd && !cJSON_AddBoolToObject(root.get(), "lcdReady", fcplcn::st7701::ready()))
         return nullptr;
     if (board.touch && !cJSON_AddBoolToObject(root.get(), "touchReady", fcplcn::gt911::ready()))

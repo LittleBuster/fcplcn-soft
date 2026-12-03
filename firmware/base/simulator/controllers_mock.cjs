@@ -632,7 +632,8 @@ function createControllersMock({
     if (id === 'tanks') return tankDriver.snapshot(refreshRuntime);
     if (id === 'security') return securityDriver.snapshot();
     if (id === 'thermostats') return thermostatDriver.snapshot(includeCatalogue);
-    if (id === 'meteo')
+    if (id === 'meteo') {
+      const inventoriedPorts = new Set();
       return {
         revision: settings.meteo.revision,
         enabled: settings.meteo.enabled,
@@ -655,12 +656,20 @@ function createControllersMock({
             rs485Control: true,
           }),
         },
-        items: settings.meteo.items.map((item) => ({
-          ...clone(item),
-          ...(item.modbus?.sensorModel && { sensorModel: item.modbus.sensorModel }),
-          ...meteoDriver.reading(item, settings.meteo.enabled),
-        })),
+        items: settings.meteo.items.map((item) => {
+          const reading = meteoDriver.reading(item, settings.meteo.enabled);
+          if (item.sensorType === 'onewire') {
+            if (inventoriedPorts.has(item.portId)) reading.devices = [];
+            inventoriedPorts.add(item.portId);
+          }
+          return {
+            ...clone(item),
+            ...(item.modbus?.sensorModel && { sensorModel: item.modbus.sensorModel }),
+            ...reading,
+          };
+        }),
       };
+    }
     const io = hardware.snapshot(),
       claims = resources(),
       module = settings[id];

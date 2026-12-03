@@ -571,20 +571,20 @@ esp_err_t info(FileSystemInfo& result)
  * @brief Create the logs directory on demand, then append and synchronize one log batch.
  * @param[in] day Logger-produced date or unsynced marker used as the filename stem.
  * @param[in] lines Borrowed complete log records, written as supplied.
- * @return ESP_OK after write, sync and close, ESP_ERR_INVALID_STATE before touching a
- * busy or unmounted volume, or an input/allocation/filesystem error.
+ * @return Confirmed success or a write error with its duplication risk. An unmounted
+ * or busy volume returns ESP_ERR_INVALID_STATE without appending any bytes.
  * @note The card mutex excludes all lifecycle operations through close, including on failure.
  * @endcond
  */
-esp_err_t append_log(const char* day, std::string_view lines)
+LogAppendResult append_log(const char* day, std::string_view lines)
 {
     if (!day || !log_day_valid(day) || lines.empty()
         || lines.size() > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()))
-        return ESP_ERR_INVALID_ARG;
+        return {ESP_ERR_INVALID_ARG, false};
 
     const std::unique_lock lock(cardMutex, std::try_to_lock);
     if (!lock.owns_lock() || !state.mounted)
-        return ESP_ERR_INVALID_STATE;
+        return {ESP_ERR_INVALID_STATE, false};
 
     char directory[sizeof(kMountPath) + sizeof("/logs") - 1];
     std::snprintf(directory, sizeof(directory), "%s/logs", kMountPath);
@@ -595,22 +595,26 @@ esp_err_t append_log(const char* day, std::string_view lines)
     int file = open(path, flags, 0644);
     if (file < 0 && errno == ENOENT) {
         if (mkdir(directory, 0755) < 0 && errno != EEXIST)
-            return file_error(errno);
+            return {file_error(errno), false};
         file = open(path, flags, 0644);
     }
     if (file < 0)
-        return file_error(errno);
+        return {file_error(errno), false};
 
     const auto written = write(file, lines.data(), lines.size());
+    const int write_error = written < 0 ? errno : 0;
+    // The FAT VFS reports ENOSPC when f_write returned success with zero bytes.
+    // Other write errors can follow a partial device write.
+    const bool may_have_appended = written > 0 || (written < 0 && write_error != ENOSPC);
     esp_err_t error = ESP_OK;
     if (written < 0)
-        error = file_error(errno);
+        error = file_error(write_error);
     else if (static_cast<std::size_t>(written) != lines.size())
         error = ESP_FAIL;
     else if (fsync(file) < 0)
         error = file_error(errno);
     const int closed = close(file);
-    return closed < 0 && error == ESP_OK ? file_error(errno) : error;
+    return {closed < 0 && error == ESP_OK ? file_error(errno) : error, may_have_appended};
 }
 
 }  // namespace fcplcn::microsd

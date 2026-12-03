@@ -331,10 +331,8 @@ Json parse_startup(std::string_view text)
  */
 esp_err_t startup_config_encode(const SettingsSnapshot& snapshot, std::string& json)
 {
-    if (snapshot.generation == 0
-        || std::any_of(snapshot.sections.begin(), snapshot.sections.end(), [](const auto& section) {
-               return section.empty();
-           }))
+    if (snapshot.generation == 0 || snapshot.sections[kConfig].empty()
+        || snapshot.sections[kControllers].empty())
         return ESP_ERR_INVALID_STATE;
     Revisions revisions{};
     if (!snapshot_revisions(snapshot, revisions))
@@ -342,9 +340,8 @@ esp_err_t startup_config_encode(const SettingsSnapshot& snapshot, std::string& j
 
     std::string error;
     Json config(config_backup_json(snapshot.sections[kConfig], error), cJSON_Delete);
-    Json user(auth_backup_json(snapshot.sections[kAuth], error), cJSON_Delete);
     Json controllers(controllers_backup_json(snapshot.sections[kControllers], error), cJSON_Delete);
-    if (!config || !user || !controllers)
+    if (!config || !controllers)
         return ESP_ERR_INVALID_RESPONSE;
     if (!strip_hardware(config.get()) || !encode_exact_scales(controllers.get()))
         return ESP_ERR_NO_MEM;
@@ -352,7 +349,7 @@ esp_err_t startup_config_encode(const SettingsSnapshot& snapshot, std::string& j
     Json document(cJSON_CreateObject(), cJSON_Delete);
     const auto generation = std::to_string(snapshot.generation);
     if (!document || !cJSON_AddStringToObject(document.get(), "format", kFormat)
-        || !cJSON_AddNumberToObject(document.get(), "version", 1)
+        || !cJSON_AddNumberToObject(document.get(), "version", 2)
         || !cJSON_AddStringToObject(document.get(), "generation", generation.c_str()))
         return ESP_ERR_NO_MEM;
     auto* revision_object = cJSON_AddObjectToObject(document.get(), "revisions");
@@ -362,7 +359,6 @@ esp_err_t startup_config_encode(const SettingsSnapshot& snapshot, std::string& j
         if (!cJSON_AddNumberToObject(revision_object, kRevisionNames[i], revisions[i]))
             return ESP_ERR_NO_MEM;
     if (!add_member(document.get(), "config", std::move(config))
-        || !add_member(document.get(), "user", std::move(user))
         || !add_member(document.get(), "controllers", std::move(controllers))
         || !add_member(
             document.get(), "controllerState", encode_identity(snapshot.sections[kControllers])))
@@ -383,7 +379,7 @@ esp_err_t startup_config_encode(const SettingsSnapshot& snapshot, std::string& j
  * @brief Validate a startup file and reconstruct a complete settings bundle without touching
  * storage.
  * @param[in] json Complete bounded file contents, treated as untrusted.
- * @param[in] base Trusted fallback settings for other display profiles.
+ * @param[in] base Trusted fallback settings for the local account and other display profiles.
  * @param[out] out Complete result assigned only on success.
  * @return ESP_OK, a schema or binding error, or NO_MEM.
  * @note A stored state key is reused only for an identical reconstructed controller record.
@@ -394,8 +390,8 @@ startup_config_decode(std::string_view json, const SettingsSnapshot& base, Setti
     const auto document = parse_startup(json);
     if (!settings_json_fields(
             document.get(),
-            {"format", "version", "generation", "revisions", "config", "user", "controllers"},
-            {"controllerState"}))
+            {"format", "version", "generation", "revisions", "config", "controllers"},
+            {"controllerState", "user"}))
         return ESP_ERR_INVALID_RESPONSE;
     const auto* format = cJSON_GetStringValue(field(document.get(), "format"));
     std::uint32_t version = 0;
@@ -403,7 +399,8 @@ startup_config_decode(std::string_view json, const SettingsSnapshot& base, Setti
     SettingsSnapshot replacement;
     Revisions revisions{};
     if (!format || std::string_view(format) != kFormat
-        || !uint32_field(field(document.get(), "version"), version) || version != 1
+        || !uint32_field(field(document.get(), "version"), version)
+        || (version != 1 && version != 2)
         || !generation_field(field(document.get(), "generation"), replacement.generation)
         || !decode_revisions(field(document.get(), "revisions"), revisions)
         || !settings_json_fields(
@@ -417,9 +414,17 @@ startup_config_decode(std::string_view json, const SettingsSnapshot& base, Setti
     if (!scoped || !scope_hardware(scoped.get(), base))
         return ESP_ERR_NO_MEM;
     std::string error;
-    if (!config_backup_record(scoped.get(), revisions[0], replacement.sections[kConfig], error)
-        || !auth_backup_record(field(document.get(), "user"), replacement.sections[kAuth], error))
+    if (!config_backup_record(scoped.get(), revisions[0], replacement.sections[kConfig], error))
         return ESP_ERR_INVALID_RESPONSE;
+    const auto* user = field(document.get(), "user");
+    if (version == 1) {
+        if (!auth_backup_record(user, replacement.sections[kAuth], error))
+            return ESP_ERR_INVALID_RESPONSE;
+    } else {
+        if (user)
+            return ESP_ERR_INVALID_RESPONSE;
+        replacement.sections[kAuth] = base.sections[kAuth];
+    }
     auto& controller_record = replacement.sections[kControllers];
     if (!controllers_backup_record(field(document.get(), "controllers"),
                                    revisions[1],

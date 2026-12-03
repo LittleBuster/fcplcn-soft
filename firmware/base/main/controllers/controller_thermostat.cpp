@@ -3,6 +3,7 @@
  * @brief Autonomous thermostat regulation, dwell protection and operative flags.
  */
 #include "controllers/controller_internal.h"
+#include "controller_status_views.h"
 #include "controllers/controller_event_log.h"
 
 #include <algorithm>
@@ -312,7 +313,8 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
  * generation/source changes, stale data or drift reset OFF; only a fresh sample
  * at the ON threshold can restart. ON uses the sample's absolute expiry under
  * the final hardware mutex; OFF is never prevented by that delivery deadline.
- * @pre The caller holds controller_mutex and an outer settings write guard.
+ * @param allow_start Allow new ON transitions and button commands with stable bindings.
+ * @pre Hold controller_mutex and, for button writes, an outer settings write guard.
  * @note Fixed 60-second minimum ON/OFF dwell starts at confirmed physical transitions. Disabled
  * permissions, stale/missing sources, output faults and restore staging bypass minimum ON for
  * safety OFF.
@@ -320,14 +322,15 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
  * selected source and local output health, master/item flags and inhibit; its automatic demand is
  * RAM-only.
  */
-void thermostats_step_locked()
+void thermostats_step_locked(bool allow_start)
 {
     const auto module = index(ControllerKind::Thermostats);
     const auto& config = configurations[module];
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
         auto& runtime = runtimes[module][i];
-        if (!config.enabled || config.boardId != board_profile_active().id || item.inputId.empty())
+        if (!allow_start || !config.enabled || config.boardId != board_profile_active().id
+            || item.inputId.empty())
             runtime.baseline = false;
         else {
             HardwareIoChannelState input;
@@ -470,6 +473,8 @@ void thermostats_step_locked()
             }
         }
         if (relay.value != desired) {
+            if (desired && !allow_start)
+                continue;
             runtime.lastAttemptUs = now;
             esp_err_t result;
             if (!desired)
@@ -512,6 +517,56 @@ void thermostats_step_locked()
 }
 
 /**
+ * @brief Resolve one thermostat's live source, I/O feedback and regulation availability.
+ * @param config Owning thermostat module.
+ * @param row Valid configuration and runtime row index.
+ * @return Owned typed view used unchanged by web status and register reads.
+ * @pre Hold controller_mutex.
+ */
+ThermostatStatus thermostat_status_locked(const Configuration& config, std::size_t row)
+{
+    const auto& item = config.items[row];
+    const auto& runtime = runtimes[index(ControllerKind::Thermostats)][row];
+    auto sample = temperature_sample(item.meteoId);
+    HardwareIoChannelState relay;
+    const bool relay_ready =
+        hardware_io_read_relay(item.relayId, relay) == ESP_OK && relay.valid && relay.fresh;
+    HardwareIoChannelState input;
+    ThermostatStatus status;
+    const bool input_available = thermostat_input(item, input, status.inputError);
+    if (sample.available && esp_timer_get_time() >= sample.expiresAtUs) {
+        sample.available = false;
+        sample.error = "Температура Метео устарела";
+    }
+    const bool available = initialized && worker_error == ESP_OK && !settings_restore_pending()
+                           && config.enabled && item.enabled && !runtime.inhibited
+                           && config.boardId == board_profile_active().id && relay_ready
+                           && sample.available;
+    status.error = runtime.error;
+    if (runtime.inhibited)
+        status.error = runtime.inhibitError;
+    else if (!config.enabled)
+        status.error = "Термостаты выключены";
+    else if (!item.enabled)
+        status.error = "Термостат выключен";
+    else if (!sample.available)
+        status.error = sample.error;
+    else if (!relay_ready)
+        status.error = "Нет свежих данных реле";
+    const auto hold_remaining =
+        std::max<std::int64_t>(0, runtime.holdUntilUs - esp_timer_get_time());
+    status.sample = std::move(sample);
+    status.available = available;
+    status.inputAvailable = input_available;
+    if (!item.inputId.empty() && input_available)
+        status.inputLevel = input.value;
+    if (relay_ready)
+        status.actual = relay.value;
+    status.holdRemainingSeconds = (hold_remaining + 999'999) / 1'000'000;
+    return status;
+}
+
+/**
  * @brief Build thermostat settings, regulation state and independent sensor/output/button
  * diagnostics.
  * @return Newly allocated JSON object owned by the caller, or nullptr on allocation failure.
@@ -536,34 +591,8 @@ cJSON* thermostats_status_locked()
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
         const auto& runtime = runtimes[module][i];
-        auto sample = temperature_sample(item.meteoId);
-        HardwareIoChannelState relay;
-        const bool relay_ready =
-            hardware_io_read_relay(item.relayId, relay) == ESP_OK && relay.valid && relay.fresh;
-        HardwareIoChannelState input;
-        std::string input_error;
-        const bool input_available = thermostat_input(item, input, input_error);
-        if (sample.available && esp_timer_get_time() >= sample.expiresAtUs) {
-            sample.available = false;
-            sample.error = "Температура Метео устарела";
-        }
-        const bool available = initialized && worker_error == ESP_OK && !settings_restore_pending()
-                               && config.enabled && item.enabled && !runtime.inhibited
-                               && config.boardId == board_profile_active().id && relay_ready
-                               && sample.available;
-        std::string error = runtime.error;
-        if (runtime.inhibited)
-            error = runtime.inhibitError;
-        else if (!config.enabled)
-            error = "Термостаты выключены";
-        else if (!item.enabled)
-            error = "Термостат выключен";
-        else if (!sample.available)
-            error = sample.error;
-        else if (!relay_ready)
-            error = "Нет свежих данных реле";
-        const auto hold_remaining =
-            std::max<std::int64_t>(0, runtime.holdUntilUs - esp_timer_get_time());
+        const auto status = thermostat_status_locked(config, i);
+        const auto& sample = status.sample;
         Json json(cJSON_CreateObject(), cJSON_Delete);
         if (!json || !cJSON_AddStringToObject(json.get(), "id", item.id.c_str())
             || !cJSON_AddStringToObject(json.get(), "name", item.name.c_str())
@@ -572,28 +601,25 @@ cJSON* thermostats_status_locked()
             || !cJSON_AddStringToObject(json.get(), "inputId", item.inputId.c_str())
             || !cJSON_AddBoolToObject(json.get(), "enabled", item.enabled)
             || !cJSON_AddBoolToObject(json.get(), "inhibited", runtime.inhibited)
-            || !cJSON_AddBoolToObject(json.get(), "inputAvailable", input_available)
-            || !cJSON_AddStringToObject(json.get(), "inputError", input_error.c_str())
-            || !(!item.inputId.empty() && input_available
-                     ? cJSON_AddBoolToObject(json.get(), "inputLevel", input.value)
-                     : cJSON_AddNullToObject(json.get(), "inputLevel"))
+            || !cJSON_AddBoolToObject(json.get(), "inputAvailable", status.inputAvailable)
+            || !cJSON_AddStringToObject(json.get(), "inputError", status.inputError.c_str())
+            || !add_optional_bool(json.get(), "inputLevel", status.inputLevel)
             || !cJSON_AddStringToObject(json.get(), "mode", mode_id(item.mode))
             || !cJSON_AddNumberToObject(json.get(), "setpointC", item.setpointC)
             || !cJSON_AddNumberToObject(json.get(), "hysteresisC", item.hysteresisC)
             || !cJSON_AddStringToObject(json.get(), "holdReason", runtime.holdReason.c_str())
             || !cJSON_AddNumberToObject(
-                json.get(), "holdRemainingSeconds", (hold_remaining + 999'999) / 1'000'000)
+                json.get(), "holdRemainingSeconds", status.holdRemainingSeconds)
             || !cJSON_AddBoolToObject(json.get(), "usingCachedTemperature", sample.cached)
             || !cJSON_AddStringToObject(json.get(), "sensorName", sample.name.c_str())
             || !cJSON_AddBoolToObject(json.get(), "state", runtime.thermostatDemand)
             || !cJSON_AddBoolToObject(json.get(), "sensorAvailable", sample.available)
-            || !cJSON_AddBoolToObject(json.get(), "available", available)
-            || !cJSON_AddStringToObject(json.get(), "error", error.c_str())
+            || !cJSON_AddBoolToObject(json.get(), "available", status.available)
+            || !cJSON_AddStringToObject(json.get(), "error", status.error.c_str())
             || !(sample.available
                      ? cJSON_AddNumberToObject(json.get(), "temperatureC", sample.value)
                      : cJSON_AddNullToObject(json.get(), "temperatureC"))
-            || !(relay_ready ? cJSON_AddBoolToObject(json.get(), "actual", relay.value)
-                             : cJSON_AddNullToObject(json.get(), "actual"))
+            || !add_optional_bool(json.get(), "actual", status.actual)
             || !cJSON_AddItemToArray(items, json.get()))
             return nullptr;
         json.release();
@@ -669,10 +695,13 @@ bool parse_thermostat_item(const cJSON* json, Item& item, bool backup)
  * recovery metadata only after the new configuration becomes authoritative.
  * @param[in] request Borrowed strict replacement document with baseRevision, enabled and items.
  * @param[out] error Failure diagnostic, cleared on success.
+ * @param[in,out] lock Held controller state lock, released briefly during persistence.
  * @return Confirmation, schema/claim/revision conflict, hardware failure or storage failure.
  * @pre The caller holds controller_mutex after entering the settings writer gate.
  */
-ControllerResult update_thermostats_locked(const cJSON* request, std::string& error)
+ControllerResult update_thermostats_locked(const cJSON* request,
+                                           std::string& error,
+                                           std::unique_lock<std::mutex>& lock)
 {
     const auto module = index(ControllerKind::Thermostats);
     const auto& config = configurations[module];
@@ -805,7 +834,7 @@ ControllerResult update_thermostats_locked(const cJSON* request, std::string& er
             return unavailable(error, "Реле не подтвердило OFF перед изменением термостата");
         }
     }
-    if (save(next) != ESP_OK) {
+    if (save(next, &lock) != ESP_OK) {
         rollback_off();
         error = "Не удалось сохранить термостаты";
         return SocketResult::StorageError;
@@ -875,6 +904,7 @@ ControllerResult thermostat_enabled_command(
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     std::int64_t deadlineUs = 0;
     if (limited) {

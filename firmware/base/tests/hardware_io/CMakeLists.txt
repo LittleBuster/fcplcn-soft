@@ -43,10 +43,10 @@ foreach(case fake_map boot_gpio legacy_boot_gpio recovery_button safe_init relay
              failed_on recovery_visibility controller_policy json_stale
              fram_transfer fram_bounds fram_failures fram_concurrent probe_adapter raw_adapter
              legacy_safe_init legacy_raw_inputs legacy_repair legacy_missing_recovery reset_failure
-             b8_relay_inputs b8_recovery b8_input_recovery b8_input_recovery_faults b8_initial_bus_recovery
+             b8_relay_inputs b8_recovery b8_input_recovery b8_input_recovery_faults b8_initial_bus_recovery mcp_initial_bus_recovery
              b8_analog_inputs b16_relay_inputs b16_analog_inputs ntc10k_conversion
              b8_microsd_lifecycle b16_microsd_lifecycle legacy_microsd_lifecycle
-             waveshare_ch32v003 waveshare_microsd_lifecycle)
+             waveshare_ch32v003 waveshare_ch32v003_recovery waveshare_initial_bus_recovery waveshare_microsd_lifecycle)
     add_test(NAME "fcplcn_io_${case}" COMMAND fcplcn_io_tests "${case}")
     set_tests_properties("fcplcn_io_${case}" PROPERTIES TIMEOUT 20)
 endforeach()

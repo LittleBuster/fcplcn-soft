@@ -1,0 +1,280 @@
+--- a/onewire_bus_impl_rmt.c
++++ b/onewire_bus_impl_rmt.c
+@@ -23,6 +23,8 @@
+
+ #define ONEWIRE_RMT_RESOLUTION_HZ               1000000 // RMT channel default resolution for 1-wire bus, 1MHz, 1tick = 1us
+ #define ONEWIRE_RMT_DEFAULT_TRANS_QUEUE_SIZE    4
++#define ONEWIRE_RMT_TX_TIMEOUT_MS               50
++#define ONEWIRE_RMT_RX_TIMEOUT_MS               1000
+
+ // the memory size of each RMT channel, in words (4 bytes)
+ #if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2
+@@ -116,6 +118,8 @@
+     rmt_encoder_handle_t tx_copy_encoder; /*!< used to encode reset pulse and bits */
+
+     rmt_symbol_word_t *rx_symbols_buf; /*!< hold rmt raw symbols */
++    uint8_t *tx_buffer; /*!< bus-owned bytes retained until the TX channel is gone */
++    bool faulted; /*!< prevent new transactions after an interrupted transfer */
+
+     size_t max_rx_bytes; /*!< buffer size in byte for single receive transaction */
+
+@@ -256,6 +260,7 @@
+     bus_rmt = calloc(1, sizeof(onewire_bus_rmt_obj_t));
+     ESP_RETURN_ON_FALSE(bus_rmt, ESP_ERR_NO_MEM, TAG, "no mem for onewire_bus_rmt_obj_t");
+     bus_rmt->data_gpio_num = GPIO_NUM_NC;
++    bus_rmt->base.del = onewire_bus_rmt_del;
+
+     // create rmt bytes encoder to transmit 1-wire commands and data
+     rmt_bytes_encoder_config_t bytes_encoder_config = {
+@@ -313,6 +318,9 @@
+     bus_rmt->rx_symbols_buf = malloc(rmt_config->max_rx_bytes * sizeof(rmt_symbol_word_t) * 8);
+     ESP_GOTO_ON_FALSE(bus_rmt->rx_symbols_buf, ESP_ERR_NO_MEM, err, TAG, "no mem to store received RMT symbols");
+     bus_rmt->max_rx_bytes = rmt_config->max_rx_bytes;
++    size_t tx_capacity = bus_rmt->max_rx_bytes > UINT8_MAX ? bus_rmt->max_rx_bytes : UINT8_MAX;
++    bus_rmt->tx_buffer = malloc(tx_capacity);
++    ESP_GOTO_ON_FALSE(bus_rmt->tx_buffer, ESP_ERR_NO_MEM, err, TAG, "no mem to store RMT TX bytes");
+
+     bus_rmt->receive_queue = xQueueCreate(1, sizeof(rmt_rx_done_event_data_t));
+     ESP_GOTO_ON_FALSE(bus_rmt->receive_queue, ESP_ERR_NO_MEM, err, TAG, "receive queue creation failed");
+@@ -340,8 +348,9 @@
+     };
+     ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_copy_encoder, &release_symbol,
+                                    sizeof(release_symbol), &onewire_rmt_tx_config), err, TAG, "release bus failed");
+-
+-    bus_rmt->base.del = onewire_bus_rmt_del;
++    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, ONEWIRE_RMT_TX_TIMEOUT_MS),
++                      err, TAG, "wait for bus release failed");
++
+     bus_rmt->base.reset = onewire_bus_rmt_reset;
+     bus_rmt->base.write_bit = onewire_bus_rmt_write_bit;
+     bus_rmt->base.write_bytes = onewire_bus_rmt_write_bytes;
+@@ -352,29 +361,51 @@
+     return ret;
+
+ err:
+-    if (bus_rmt) {
+-        onewire_bus_rmt_destroy(bus_rmt);
+-    }
+-
+-    return ret;
++    if (bus_rmt && onewire_bus_rmt_destroy(bus_rmt) != ESP_OK) {
++        // The repository caller will retain and retry deletion of this failed owner.
++        *ret_bus = &bus_rmt->base;
++    }
++    return ret;
++}
++
++// A channel can briefly be in its ISR's transition state when teardown starts.
++static esp_err_t release_channel(rmt_channel_handle_t *channel)
++{
++    if (*channel == NULL) {
++        return ESP_OK;
++    }
++    for (unsigned attempt = 0; attempt < 3; ++attempt) {
++        // If this channel was never enabled, delete succeeds without disable.
++        rmt_disable(*channel);
++        const esp_err_t result = rmt_del_channel(*channel);
++        if (result == ESP_OK) {
++            *channel = NULL;
++            return ESP_OK;
++        }
++        if (result != ESP_ERR_INVALID_STATE) {
++            return result;
++        }
++        if (attempt < 2) {
++            vTaskDelay(1);
++        }
++    }
++    return ESP_ERR_INVALID_STATE;
+ }
+
+ static esp_err_t onewire_bus_rmt_destroy(onewire_bus_rmt_obj_t *bus_rmt)
+ {
++    // The channels can still hold encoder, payload and RX callback pointers after timeout.
++    // Quiesce them before freeing any of those resources.
++    bus_rmt->faulted = true;
++    ESP_RETURN_ON_ERROR(release_channel(&bus_rmt->tx_channel), TAG, "stop OneWire TX failed");
++    ESP_RETURN_ON_ERROR(release_channel(&bus_rmt->rx_channel), TAG, "stop OneWire RX failed");
+     if (bus_rmt->tx_bytes_encoder) {
+         rmt_del_encoder(bus_rmt->tx_bytes_encoder);
+     }
+     if (bus_rmt->tx_copy_encoder) {
+         rmt_del_encoder(bus_rmt->tx_copy_encoder);
+     }
+-    if (bus_rmt->rx_channel) {
+-        rmt_disable(bus_rmt->rx_channel);
+-        rmt_del_channel(bus_rmt->rx_channel);
+-    }
+-    if (bus_rmt->tx_channel) {
+-        rmt_disable(bus_rmt->tx_channel);
+-        rmt_del_channel(bus_rmt->tx_channel);
+-    }
++    free(bus_rmt->tx_buffer);
+     if (bus_rmt->receive_queue) {
+         vQueueDelete(bus_rmt->receive_queue);
+     }
+@@ -405,6 +436,7 @@
+     esp_err_t ret = ESP_OK;
+
+     xSemaphoreTake(bus_rmt->bus_mutex, portMAX_DELAY);
++    ESP_GOTO_ON_FALSE(!bus_rmt->faulted, ESP_ERR_INVALID_STATE, err, TAG, "OneWire bus needs reopening");
+     // send reset pulse while receive presence pulse
+     ESP_GOTO_ON_ERROR(rmt_receive(bus_rmt->rx_channel, bus_rmt->rx_symbols_buf, sizeof(rmt_symbol_word_t) * 2, &onewire_rmt_rx_config),
+                       err, TAG, "1-wire reset pulse receive failed");
+@@ -413,13 +445,18 @@
+
+     // wait and check presence pulse
+     rmt_rx_done_event_data_t rmt_rx_evt_data;
+-    ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(1000)) == pdPASS,
++    ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(ONEWIRE_RMT_RX_TIMEOUT_MS)) == pdPASS,
+                       ESP_ERR_TIMEOUT, err, TAG, "1-wire reset pulse receive timeout");
++    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, ONEWIRE_RMT_TX_TIMEOUT_MS),
++                      err, TAG, "wait for 1-wire reset transmit failed");
+     if (onewire_rmt_check_presence_pulse(rmt_rx_evt_data.received_symbols, rmt_rx_evt_data.num_symbols) == false) {
+         ret = ESP_ERR_NOT_FOUND;
+     }
+
+ err:
++    if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
++        bus_rmt->faulted = true;
++    }
+     xSemaphoreGive(bus_rmt->bus_mutex);
+     return ret;
+ }
+@@ -430,13 +467,18 @@
+     esp_err_t ret = ESP_OK;
+
+     xSemaphoreTake(bus_rmt->bus_mutex, portMAX_DELAY);
+-    // transmit data with the bytes encoder
+-    ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_bytes_encoder, tx_data, tx_data_size, &onewire_rmt_tx_config),
++    ESP_GOTO_ON_FALSE(!bus_rmt->faulted, ESP_ERR_INVALID_STATE, err, TAG, "OneWire bus needs reopening");
++    // RMT borrows bytes until TX finishes, including after a wait timeout.
++    memcpy(bus_rmt->tx_buffer, tx_data, tx_data_size);
++    ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_bytes_encoder, bus_rmt->tx_buffer, tx_data_size, &onewire_rmt_tx_config),
+                       err, TAG, "1-wire data transmit failed");
+     // wait the transmission to complete
+-    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, 50), err, TAG, "wait for 1-wire data transmit failed");
++    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, ONEWIRE_RMT_TX_TIMEOUT_MS), err, TAG, "wait for 1-wire data transmit failed");
+
+ err:
++    if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
++        bus_rmt->faulted = true;
++    }
+     xSemaphoreGive(bus_rmt->bus_mutex);
+     return ret;
+ }
+@@ -451,6 +493,7 @@
+     memset(rx_buf, 0, rx_buf_size);
+
+     xSemaphoreTake(bus_rmt->bus_mutex, portMAX_DELAY);
++    ESP_GOTO_ON_FALSE(!bus_rmt->faulted, ESP_ERR_INVALID_STATE, err, TAG, "OneWire bus needs reopening");
+
+ #if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2
+     // Read bytes in chunks up to the maximum hardware memory block size
+@@ -470,45 +513,50 @@
+             chunk_bytes = max_bytes_per_chunk;
+         }
+
+-        uint8_t tx_buffer[chunk_bytes];
+-        memset(tx_buffer, 0xFF, chunk_bytes);
++        memset(bus_rmt->tx_buffer, 0xFF, chunk_bytes);
+
+         // receive chunk_bytes (chunk_bytes * 8 symbols)
+         ESP_GOTO_ON_ERROR(rmt_receive(bus_rmt->rx_channel, bus_rmt->rx_symbols_buf, chunk_bytes * 8 * sizeof(rmt_symbol_word_t), &onewire_rmt_rx_config),
+                           err, TAG, "1-wire data receive failed");
+
+         // transmit chunk_bytes (chunk_bytes * 8 symbols) of all ones to generate read clock
+-        ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_bytes_encoder, tx_buffer, chunk_bytes, &onewire_rmt_tx_config),
++        ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_bytes_encoder, bus_rmt->tx_buffer, chunk_bytes, &onewire_rmt_tx_config),
+                           err, TAG, "1-wire data transmit failed");
+
+         // wait for the transmission to finish and decode data
+         rmt_rx_done_event_data_t rmt_rx_evt_data;
+-        ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(1000)) == pdPASS, ESP_ERR_TIMEOUT,
++        ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(ONEWIRE_RMT_RX_TIMEOUT_MS)) == pdPASS, ESP_ERR_TIMEOUT,
+                           err, TAG, "1-wire data receive timeout");
++        ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, ONEWIRE_RMT_TX_TIMEOUT_MS),
++                          err, TAG, "wait for 1-wire read clock failed");
+         onewire_rmt_decode_data(rmt_rx_evt_data.received_symbols, rmt_rx_evt_data.num_symbols, rx_buf, rx_buf_size, bytes_read * 8);
+
+         bytes_read += chunk_bytes;
+     }
+ #else // CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2
+-    uint8_t tx_buffer[rx_buf_size];
+-    memset(tx_buffer, 0xFF, rx_buf_size);
++    memset(bus_rmt->tx_buffer, 0xFF, rx_buf_size);
+
+     // receive rx_buf_size (rx_buf_size * 8 symbols)
+     ESP_GOTO_ON_ERROR(rmt_receive(bus_rmt->rx_channel, bus_rmt->rx_symbols_buf, rx_buf_size * 8 * sizeof(rmt_symbol_word_t), &onewire_rmt_rx_config),
+                       err, TAG, "1-wire data receive failed");
+
+     // transmit rx_buf_size (rx_buf_size * 8 symbols) of all ones to generate read clock
+-    ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_bytes_encoder, tx_buffer, sizeof(tx_buffer), &onewire_rmt_tx_config),
++    ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_bytes_encoder, bus_rmt->tx_buffer, rx_buf_size, &onewire_rmt_tx_config),
+                       err, TAG, "1-wire data transmit failed");
+
+     // wait for the transmission to finish and decode data
+     rmt_rx_done_event_data_t rmt_rx_evt_data;
+-    ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(1000)) == pdPASS, ESP_ERR_TIMEOUT,
++    ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(ONEWIRE_RMT_RX_TIMEOUT_MS)) == pdPASS, ESP_ERR_TIMEOUT,
+                       err, TAG, "1-wire data receive timeout");
++    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, ONEWIRE_RMT_TX_TIMEOUT_MS),
++                      err, TAG, "wait for 1-wire read clock failed");
+     onewire_rmt_decode_data(rmt_rx_evt_data.received_symbols, rmt_rx_evt_data.num_symbols, rx_buf, rx_buf_size, 0);
+ #endif // CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2
+
+ err:
++    if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
++        bus_rmt->faulted = true;
++    }
+     xSemaphoreGive(bus_rmt->bus_mutex);
+     return ret;
+ }
+@@ -520,14 +568,18 @@
+     esp_err_t ret = ESP_OK;
+
+     xSemaphoreTake(bus_rmt->bus_mutex, portMAX_DELAY);
++    ESP_GOTO_ON_FALSE(!bus_rmt->faulted, ESP_ERR_INVALID_STATE, err, TAG, "OneWire bus needs reopening");
+
+     // transmit bit
+     ESP_GOTO_ON_ERROR(rmt_transmit(bus_rmt->tx_channel, bus_rmt->tx_copy_encoder, symbol_to_transmit, sizeof(rmt_symbol_word_t), &onewire_rmt_tx_config),
+                       err, TAG, "1-wire bit transmit failed");
+     // wait the transmission to complete
+-    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, 50), err, TAG, "wait for 1-wire bit transmit failed");
++    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, ONEWIRE_RMT_TX_TIMEOUT_MS), err, TAG, "wait for 1-wire bit transmit failed");
+
+ err:
++    if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
++        bus_rmt->faulted = true;
++    }
+     xSemaphoreGive(bus_rmt->bus_mutex);
+     return ret;
+ }
+@@ -538,6 +590,7 @@
+     esp_err_t ret = ESP_OK;
+
+     xSemaphoreTake(bus_rmt->bus_mutex, portMAX_DELAY);
++    ESP_GOTO_ON_FALSE(!bus_rmt->faulted, ESP_ERR_INVALID_STATE, err, TAG, "OneWire bus needs reopening");
+
+     // transmit 1 bit while receiving
+     ESP_GOTO_ON_ERROR(rmt_receive(bus_rmt->rx_channel, bus_rmt->rx_symbols_buf, sizeof(rmt_symbol_word_t), &onewire_rmt_rx_config),
+@@ -547,13 +600,18 @@
+
+     // wait the transmission finishes and decode data
+     rmt_rx_done_event_data_t rmt_rx_evt_data;
+-    ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(1000)) == pdPASS, ESP_ERR_TIMEOUT,
++    ESP_GOTO_ON_FALSE(xQueueReceive(bus_rmt->receive_queue, &rmt_rx_evt_data, pdMS_TO_TICKS(ONEWIRE_RMT_RX_TIMEOUT_MS)) == pdPASS, ESP_ERR_TIMEOUT,
+                       err, TAG, "1-wire bit receive timeout");
++    ESP_GOTO_ON_ERROR(rmt_tx_wait_all_done(bus_rmt->tx_channel, ONEWIRE_RMT_TX_TIMEOUT_MS),
++                      err, TAG, "wait for 1-wire read bit clock failed");
+     uint8_t rx_buffer = 0;
+     onewire_rmt_decode_data(rmt_rx_evt_data.received_symbols, rmt_rx_evt_data.num_symbols, &rx_buffer, sizeof(rx_buffer), 0);
+     *rx_bit = rx_buffer & 0x01;
+
+ err:
++    if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
++        bus_rmt->faulted = true;
++    }
+     xSemaphoreGive(bus_rmt->bus_mutex);
+     return ret;
+ }

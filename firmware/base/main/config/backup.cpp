@@ -25,14 +25,16 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
  * @brief Prepare replacement FRAM states after restore writers drain and before flash commits.
  * @param[in] replacement Validated replacement settings and controller identity.
  * @param[in] current Authoritative settings whose FRAM slot must remain intact on failure.
+ * @param[in] fallbackControllers Internal controller section to preserve across card restores.
  * @return ESP_OK after verified FRAM staging, or a storage error without changing flash.
  */
 esp_err_t prepare_restore_states(const SettingsSnapshot& replacement,
-                                 const SettingsSnapshot& current)
+                                 const SettingsSnapshot& current,
+                                 const SettingsBytes& fallbackControllers)
 {
     constexpr auto section = static_cast<std::size_t>(SettingsSection::Controllers);
-    return controllers_prepare_restore_states(replacement.sections[section],
-                                              current.sections[section]);
+    return controllers_prepare_restore_states(
+        replacement.sections[section], current.sections[section], fallbackControllers);
 }
 
 /**
@@ -334,6 +336,7 @@ cJSON* backup_export_json(std::string& error)
  * @brief Validate and durably stage a complete replacement without activating it.
  * @param[in] request Borrowed JSON object containing baseRevision and document.
  * @param[out] error Diagnostic on failure; cleared on success.
+ * @param[out] accountFromFile Optional result reporting whether the file's account will be active.
  * @return Restore outcome. Success freezes subsequent settings mutations until reboot.
  * @pre The caller authenticates the request, enforces its size and reserves a reboot worker.
  * @note Thread-safe. Do not call while holding a SettingsWriteGuard or a module lock.
@@ -342,7 +345,7 @@ cJSON* backup_export_json(std::string& error)
  * The caller schedules reboot only after success; this function does not restart hardware.
  * @endcond
  */
-BackupResult backup_stage_restore(const cJSON* request, std::string& error)
+BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool* accountFromFile)
 {
     std::uint32_t base_revision;
     if (!settings_json_fields(request, {"baseRevision", "document"})
@@ -535,6 +538,11 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error)
                            esp_err_to_name(result));
         error = "Не удалось атомарно сохранить резервную копию";
         return BackupResult::StorageError;
+    }
+    if (accountFromFile) {
+        SettingsBytes credentials;
+        *accountFromFile = settings_store_get(SettingsSection::Auth, credentials) == ESP_OK
+                           && credentials == replacement.sections[1];
     }
     fcplcn::log::write(fcplcn::log::Level::Info,
                        "backup",

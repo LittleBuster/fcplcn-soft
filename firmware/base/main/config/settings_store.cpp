@@ -4,7 +4,8 @@
  * @details Three opaque sections share a versioned, length-delimited little-endian NVS blob.
  * Decode validates bounds and CRC before publishing RAM state. Migration keeps legacy
  * bytes until the authoritative bundle is committed; staging closes the writer gate,
- * waits without holding a module/store mutex, then commits with generation CAS.
+ * waits without holding module or store locks, then serializes a generation CAS and commit.
+ * The writer mutex covers persistence; the store mutex covers only published RAM state.
  */
 #include "config/settings_store.h"
 #include "platform/operation_context.h"
@@ -23,16 +24,29 @@ constexpr std::uint8_t kMagic[] = {'F', 'C', 'S', 'T', 'A', 'T', 'E', '1'};
 constexpr const char* kLegacySpaces[] = {"fcplcn_cfg", "fcplcn_auth", "fcplcn_sockets"};
 constexpr const char* kLegacyKeys[] = {"config", "account", "runtime"};
 constexpr auto kConfigSection = static_cast<std::size_t>(SettingsSection::Config);
-std::mutex store_mutex, gate_mutex;
+constexpr auto kAuthSection = static_cast<std::size_t>(SettingsSection::Auth);
+constexpr auto kControllersSection = static_cast<std::size_t>(SettingsSection::Controllers);
+std::mutex writer_mutex, store_mutex, gate_mutex;
 std::condition_variable gate_condition;
 SettingsSnapshot current;
+SettingsBytes fallback_controllers;
 SettingsCardBackend card_backend{};
 SettingsSaveTarget save_target = SettingsSaveTarget::Auto;
 SettingsSaveTarget startup_source = SettingsSaveTarget::Nvs;
 bool initialized = false;
+bool nvs_auth_authoritative = false;
 bool staging = false;
 unsigned writers = 0;
 std::atomic<bool> pending{false};
+
+// A writer can read published state with writer_mutex alone: every mutation takes both locks.
+struct SaveResult {
+    esp_err_t error;
+    bool nvs = false;
+    bool localAuth = false;
+};
+
+enum class SaveMode { Normal, ForceNvs, Restore };
 
 using fcplcn::util::crc32;
 
@@ -75,10 +89,11 @@ bool read_number(const SettingsBytes& bytes,
  * @brief Encode a versioned settings bundle with section lengths and trailing CRC.
  * @param[in] snapshot Borrowed coherent snapshot to serialize.
  * @param[out] bytes Complete encoded record on success; unchanged when the size limit is rejected.
+ * @param[in] localAuth Encode the marker for an authoritative internal account.
  * @return ESP_OK or ESP_ERR_INVALID_SIZE if the record exceeds the NVS bundle budget.
  * @note The codec does not increment generations, access Flash or publish global state.
  */
-esp_err_t encode(const SettingsSnapshot& snapshot, SettingsBytes& bytes)
+esp_err_t encode(const SettingsSnapshot& snapshot, SettingsBytes& bytes, bool localAuth = false)
 {
     std::size_t size = 34;
     for (const auto& section : snapshot.sections) {
@@ -87,7 +102,7 @@ esp_err_t encode(const SettingsSnapshot& snapshot, SettingsBytes& bytes)
         size += section.size();
     }
     bytes.assign(std::begin(kMagic), std::end(kMagic));
-    number(bytes, 1, 2);
+    number(bytes, localAuth ? 2 : 1, 2);
     number(bytes, snapshot.generation, 8);
     for (const auto& section : snapshot.sections)
         number(bytes, section.size(), 4);
@@ -101,17 +116,18 @@ esp_err_t encode(const SettingsSnapshot& snapshot, SettingsBytes& bytes)
  * @brief Validate and decode a complete settings bundle before publishing any result.
  * @param[in] bytes Borrowed encoded record with magic, version, generation, lengths and CRC.
  * @param[out] result Owned snapshot assigned only after every validation succeeds.
+ * @param[out] localAuth Optional output reporting established internal account authority.
  * @return ESP_OK or ESP_ERR_INVALID_RESPONSE for invalid bounds, format, generation or CRC.
  * @note A corrupt authoritative bundle must not trigger fallback to stale legacy records.
  */
-esp_err_t decode(const SettingsBytes& bytes, SettingsSnapshot& result)
+esp_err_t decode(const SettingsBytes& bytes, SettingsSnapshot& result, bool* localAuth = nullptr)
 {
     if (bytes.size() < 34 || bytes.size() > kSettingsMaxBlobBytes
         || std::memcmp(bytes.data(), kMagic, sizeof(kMagic)) != 0)
         return ESP_ERR_INVALID_RESPONSE;
     std::size_t offset = 8;
     std::uint64_t version, generation;
-    if (!read_number(bytes, offset, version, 2) || version != 1
+    if (!read_number(bytes, offset, version, 2) || (version != 1 && version != 2)
         || !read_number(bytes, offset, generation, 8) || generation == 0)
         return ESP_ERR_INVALID_RESPONSE;
     std::array<std::uint64_t, 3> lengths{};
@@ -121,7 +137,7 @@ esp_err_t decode(const SettingsBytes& bytes, SettingsSnapshot& result)
             return ESP_ERR_INVALID_RESPONSE;
         total += static_cast<std::size_t>(length);
     }
-    if (total != bytes.size())
+    if (total != bytes.size() || (version == 2 && lengths[kAuthSection] == 0))
         return ESP_ERR_INVALID_RESPONSE;
     SettingsSnapshot snapshot;
     snapshot.generation = generation;
@@ -134,6 +150,8 @@ esp_err_t decode(const SettingsBytes& bytes, SettingsSnapshot& result)
         || checksum != crc32(bytes.data(), bytes.size() - 4))
         return ESP_ERR_INVALID_RESPONSE;
     result = std::move(snapshot);
+    if (localAuth)
+        *localAuth = version == 2;
     return ESP_OK;
 }
 
@@ -175,14 +193,16 @@ esp_err_t read_blob(const char* space, const char* key, SettingsBytes& bytes, bo
 /**
  * @brief Encode and commit one complete settings snapshot to the authoritative NVS key.
  * @param[in] snapshot Borrowed replacement bundle, including its chosen generation.
+ * @param[in] localAuth Whether the account in this record is authoritative.
  * @return ESP_OK or an encoding, NVS-open, write or commit error.
- * @pre The caller holds store_mutex and has validated the intended replacement.
- * @note Does not replace the RAM snapshot; callers publish it only after successful commit.
+ * @pre The caller holds writer_mutex and has validated the intended replacement.
  */
-esp_err_t persist(const SettingsSnapshot& snapshot)
+esp_err_t persist(const SettingsSnapshot& snapshot, bool localAuth = false)
 {
     SettingsBytes bytes;
-    auto result = encode(snapshot, bytes);
+    if (localAuth && snapshot.sections[kAuthSection].empty())
+        return ESP_ERR_INVALID_STATE;
+    auto result = encode(snapshot, bytes, localAuth);
     if (result != ESP_OK)
         return result;
     nvs_handle_t handle;
@@ -198,49 +218,86 @@ esp_err_t persist(const SettingsSnapshot& snapshot)
 
 /**
  * @brief Resolve automatic saves against the current mounted-volume observation.
- * @param[in] available True for a live card with an installed backend.
+ * @param target Selected storage policy.
+ * @param available True for a live card with an installed backend.
  * @return The concrete destination. An explicit SD selection stays explicit after removal.
- * @pre Hold store_mutex.
  */
-SettingsSaveTarget effective_target(bool available)
+SettingsSaveTarget effective_target(SettingsSaveTarget target, bool available)
 {
-    if (save_target != SettingsSaveTarget::Auto)
-        return save_target;
+    if (target != SettingsSaveTarget::Auto)
+        return target;
     return available ? SettingsSaveTarget::Sd : SettingsSaveTarget::Nvs;
 }
 
 /**
- * @brief Write a transaction to its chosen medium without replacing the other copy.
- * @param[in] snapshot Candidate snapshot.
- * @param[in] forceNvs True for hardware-profile changes.
- * @return ESP_OK only after successful storage confirmation.
- * @pre Hold store_mutex.
+ * @brief Check the mounted-volume observation of the copied card backend.
+ * @param backend Startup-provided card callbacks.
+ * @return True when the backend reports a mounted volume.
+ * @pre Do not hold store_mutex across the callback.
  */
-esp_err_t persist_settings(const SettingsSnapshot& snapshot, bool forceNvs = false)
+bool card_available(const SettingsCardBackend& backend)
 {
-    const bool available = card_backend.available && card_backend.available();
-    if (forceNvs || effective_target(available) == SettingsSaveTarget::Nvs)
-        return persist(snapshot);
-    if (!available || !card_backend.write)
-        return ESP_ERR_NOT_FOUND;
+    return backend.available && backend.available();
+}
 
+/**
+ * @brief Publish verified Flash metadata together with the caller's RAM update.
+ * @param snapshot Snapshot written to Flash when the result selected NVS.
+ * @param result A successful storage result.
+ * @pre Hold writer_mutex and store_mutex; the durable write has succeeded.
+ */
+void publish_flash(const SettingsSnapshot& snapshot, const SaveResult& result)
+{
+    if (result.nvs) {
+        fallback_controllers = snapshot.sections[kControllersSection];
+        nvs_auth_authoritative = result.localAuth;
+    }
+}
+
+/**
+ * @brief Write a transaction to its chosen medium without replacing the other copy.
+ * @param[in,out] snapshot Owned candidate. An SD import retains the board's current account.
+ * @param[in] target Storage policy for this transaction.
+ * @param[in] mode Whether the write forces NVS or restores a full backup.
+ * @return Persistence error and the verified Flash metadata update, if any.
+ * @pre Hold writer_mutex without store_mutex.
+ */
+SaveResult persist_settings(SettingsSnapshot& snapshot,
+                            SettingsSaveTarget target,
+                            SaveMode mode = SaveMode::Normal)
+{
+    const auto backend = card_backend;
+    const bool available =
+        mode != SaveMode::ForceNvs && target != SettingsSaveTarget::Nvs && card_available(backend);
+    if (!operation_permitted())
+        return {ESP_ERR_INVALID_STATE};
+    if (mode == SaveMode::ForceNvs
+        || effective_target(target, available) == SettingsSaveTarget::Nvs) {
+        const bool local_auth = nvs_auth_authoritative || mode == SaveMode::Restore;
+        return {persist(snapshot, local_auth), true, local_auth};
+    }
+    if (!available || !backend.write)
+        return {ESP_ERR_NOT_FOUND};
+
+    if (mode == SaveMode::Restore)
+        snapshot.sections[kAuthSection] = current.sections[kAuthSection];
     // Both destinations retain the same configuration size budget.
     SettingsBytes checked;
     auto result = encode(snapshot, checked);
     if (result == ESP_OK)
-        result = operation_permitted() ? card_backend.write(snapshot) : ESP_ERR_INVALID_STATE;
+        result = operation_permitted() ? backend.write(snapshot) : ESP_ERR_INVALID_STATE;
     if (result != ESP_OK)
         fcplcn::log::write(fcplcn::log::Level::Error,
                            "config",
                            "Запись startup-config.json: %s",
                            esp_err_to_name(result));
-    return result;
+    return {result};
 }
 
 /**
  * @brief Best-effort erase migrated legacy keys after their authoritative bundle is durable.
  * @param[in] snapshot Committed snapshot whose nonempty sections identify migrated legacy keys.
- * @pre The caller holds store_mutex and has loaded or committed a valid authoritative bundle.
+ * @pre The caller holds writer_mutex and has loaded or committed a valid authoritative bundle.
  * @note Failed erases/commits are tolerated; empty sections keep their legacy keys for later use.
  */
 void cleanup_legacy(const SettingsSnapshot& snapshot)
@@ -260,55 +317,80 @@ void cleanup_legacy(const SettingsSnapshot& snapshot)
 /**
  * @brief Load the authoritative bundle or durably migrate the available legacy sections.
  * @return ESP_OK after publishing an initialized RAM snapshot, or the storage/validation error.
- * @pre The caller holds store_mutex and NVS has been initialized.
+ * @pre The caller holds writer_mutex and NVS has been initialized.
  * @details Migration runs only when the authoritative key is absent. Corrupt or unreadable
  * existing bundles fail closed. Legacy bytes are erased only after a valid bundle is durable.
  */
-esp_err_t initialize_locked()
+esp_err_t initialize_writer_locked()
 {
     if (initialized)
         return ESP_OK;
     SettingsBytes bytes;
+    SettingsSnapshot loaded;
+    bool local_auth = false;
     auto result = read_blob(kSettingsNvsNamespace, kSettingsNvsKey, bytes);
     if (result == ESP_OK) {
-        result = decode(bytes, current);
-        if (result != ESP_OK)
-            return result;  // Never resurrect stale legacy keys after a bad bundle.
-        initialized = true;
-        cleanup_legacy(current);
-        return ESP_OK;
+        result = decode(bytes, loaded, &local_auth);
+    } else if (result == ESP_ERR_NVS_NOT_FOUND) {
+        loaded.generation = 1;
+        for (std::size_t i = 0; i < loaded.sections.size(); ++i) {
+            result = read_blob(
+                kLegacySpaces[i], kLegacyKeys[i], loaded.sections[i], i == kConfigSection);
+            if (result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND)
+                return result;
+        }
+        result = persist(loaded);
     }
-    if (result != ESP_ERR_NVS_NOT_FOUND)
-        return result;
-    SettingsSnapshot migrated;
-    migrated.generation = 1;
-    for (std::size_t i = 0; i < migrated.sections.size(); ++i) {
-        result =
-            read_blob(kLegacySpaces[i], kLegacyKeys[i], migrated.sections[i], i == kConfigSection);
-        if (result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND)
-            return result;
-    }
-    result = persist(migrated);
     if (result != ESP_OK)
         return result;
-    current = std::move(migrated);
+    cleanup_legacy(loaded);
+    const std::lock_guard lock(store_mutex);
+    publish_flash(loaded, {ESP_OK, true, local_auth});
+    current = std::move(loaded);
     initialized = true;
-    cleanup_legacy(current);
     return ESP_OK;
+}
+
+/**
+ * @brief Commit only the local account and its authority marker without copying card settings.
+ * @param[in] bytes Validated account record, held outside the Flash fallback snapshot.
+ * @param[in] generation Generation selected for the logical account mutation.
+ * @return ESP_OK or a Flash/error result, leaving RAM publication to the caller.
+ * @pre The caller holds writer_mutex and has initialized the store.
+ */
+esp_err_t persist_local_auth(const SettingsBytes& bytes, std::uint64_t generation)
+{
+    SettingsBytes stored;
+    auto result = read_blob(kSettingsNvsNamespace, kSettingsNvsKey, stored);
+    if (result != ESP_OK)
+        return result;
+    SettingsSnapshot fallback;
+    result = decode(stored, fallback);
+    if (result != ESP_OK)
+        return result;
+    fallback.sections[kAuthSection] = bytes;
+    fallback.generation = generation;
+    return operation_permitted() ? persist(fallback, true) : ESP_ERR_INVALID_STATE;
 }
 }  // namespace
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Enter the mutation gate; inspect operator bool() before mutation.
+ * @param[in] mode Whether the caller can wait for an in-progress restore.
  * @endcond
  */
-SettingsWriteGuard::SettingsWriteGuard()
+SettingsWriteGuard::SettingsWriteGuard(Mode mode)
 {
     std::unique_lock<std::mutex> lock(gate_mutex);
-    gate_condition.wait(lock, [] {
-        return !staging;
-    });
+    if (mode == Mode::Try) {
+        if (staging)
+            return;
+    } else {
+        gate_condition.wait(lock, [] {
+            return !staging;
+        });
+    }
     if (!pending.load()) {
         ++writers;
         entered_ = true;
@@ -351,8 +433,13 @@ bool settings_restore_pending()
  */
 esp_err_t settings_store_init()
 {
-    std::lock_guard<std::mutex> lock(store_mutex);
-    return initialize_locked();
+    {
+        const std::lock_guard lock(store_mutex);
+        if (initialized)
+            return ESP_OK;
+    }
+    const std::lock_guard writer(writer_mutex);
+    return initialize_writer_locked();
 }
 
 /**
@@ -364,7 +451,7 @@ esp_err_t settings_store_init()
  */
 esp_err_t settings_store_boot_config(SettingsBytes& bytes)
 {
-    std::lock_guard lock(store_mutex);
+    const std::lock_guard writer(writer_mutex);
     SettingsBytes record;
     auto result = read_blob(kSettingsNvsNamespace, kSettingsNvsKey, record);
     if (result == ESP_ERR_NVS_NOT_FOUND) {
@@ -394,13 +481,19 @@ esp_err_t settings_store_boot_config(SettingsBytes& bytes)
  */
 esp_err_t settings_store_load_card(SettingsSnapshot snapshot)
 {
-    std::lock_guard lock(store_mutex);
+    const std::lock_guard writer(writer_mutex);
     if (!initialized || card_backend.write || pending.load() || snapshot.generation == 0)
         return ESP_ERR_INVALID_STATE;
+    // Older files carried the only copy of an account on some installations. Authenticate it
+    // once at upgrade, but only if no authoritative local account or newer internal copy exists.
+    if (nvs_auth_authoritative || snapshot.sections[kAuthSection].empty()
+        || snapshot.generation < current.generation)
+        snapshot.sections[kAuthSection] = current.sections[kAuthSection];
     SettingsBytes checked;
     snapshot.generation = std::max(snapshot.generation, current.generation);
     const auto result = encode(snapshot, checked);
     if (result == ESP_OK) {
+        const std::lock_guard lock(store_mutex);
         current = std::move(snapshot);
         startup_source = SettingsSaveTarget::Sd;
     }
@@ -415,7 +508,8 @@ esp_err_t settings_store_load_card(SettingsSnapshot snapshot)
  */
 void settings_store_configure_card(SettingsCardBackend backend)
 {
-    std::lock_guard lock(store_mutex);
+    const std::lock_guard writer(writer_mutex);
+    const std::lock_guard lock(store_mutex);
     card_backend = backend;
 }
 
@@ -427,9 +521,17 @@ void settings_store_configure_card(SettingsCardBackend backend)
  */
 SettingsStorageStatus settings_store_storage_status()
 {
-    std::lock_guard lock(store_mutex);
-    const bool available = card_backend.available && card_backend.available();
-    return {save_target, effective_target(available), startup_source, available};
+    SettingsStorageStatus status;
+    SettingsCardBackend backend;
+    {
+        const std::lock_guard lock(store_mutex);
+        status.target = save_target;
+        status.source = startup_source;
+        backend = card_backend;
+    }
+    status.sdAvailable = card_available(backend);
+    status.effectiveTarget = effective_target(status.target, status.sdAvailable);
+    return status;
 }
 
 /**
@@ -445,22 +547,27 @@ esp_err_t settings_store_set_target(SettingsSaveTarget target, bool saveCurrent)
     SettingsWriteGuard mutation;
     if (!mutation)
         return ESP_ERR_INVALID_STATE;
-    std::lock_guard lock(store_mutex);
+    const std::lock_guard writer(writer_mutex);
     if (!operation_permitted())
         return ESP_ERR_INVALID_STATE;
-    if (target == SettingsSaveTarget::Sd && (!card_backend.available || !card_backend.available()))
-        return ESP_ERR_NOT_FOUND;
-    const auto previous = save_target;
-    save_target = target;
+    SaveResult saved{ESP_OK};
     if (saveCurrent) {
-        auto result = initialize_locked();
-        if (result == ESP_OK)
-            result = persist_settings(current);
-        if (result != ESP_OK) {
-            save_target = previous;
+        const auto result = initialize_writer_locked();
+        if (result != ESP_OK)
             return result;
-        }
+        auto snapshot = current;
+        saved = persist_settings(snapshot, target);
+        if (saved.error != ESP_OK)
+            return saved.error;
+    } else {
+        if (target == SettingsSaveTarget::Sd && !card_available(card_backend))
+            return ESP_ERR_NOT_FOUND;
+        if (!operation_permitted())
+            return ESP_ERR_INVALID_STATE;
     }
+    const std::lock_guard lock(store_mutex);
+    publish_flash(current, saved);
+    save_target = target;
     return ESP_OK;
 }
 
@@ -473,11 +580,12 @@ esp_err_t settings_store_set_target(SettingsSaveTarget target, bool saveCurrent)
  */
 esp_err_t settings_store_snapshot(SettingsSnapshot& snapshot)
 {
-    std::lock_guard<std::mutex> lock(store_mutex);
-    const auto result = initialize_locked();
-    if (result == ESP_OK)
-        snapshot = current;
-    return result;
+    const auto result = settings_store_init();
+    if (result != ESP_OK)
+        return result;
+    const std::lock_guard lock(store_mutex);
+    snapshot = current;
+    return ESP_OK;
 }
 
 /**
@@ -504,6 +612,43 @@ esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes)
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Copy the controller section of the durable Flash fallback.
+ * @param[out] bytes Owned fallback record, or empty when no controllers have been saved.
+ * @return ESP_OK or a storage/record error. Thread-safe.
+ * @endcond
+ */
+esp_err_t settings_store_get_fallback_controllers(SettingsBytes& bytes)
+{
+    const auto result = settings_store_init();
+    if (result != ESP_OK)
+        return result;
+    const std::lock_guard lock(store_mutex);
+    bytes = fallback_controllers;
+    return ESP_OK;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Make the validated startup account authoritative in Flash.
+ * @return ESP_OK or a storage error.
+ * @endcond
+ */
+esp_err_t settings_store_confirm_auth()
+{
+    const std::lock_guard writer(writer_mutex);
+    auto result = initialize_writer_locked();
+    if (result != ESP_OK || nvs_auth_authoritative)
+        return result;
+    result = persist_local_auth(current.sections[kAuthSection], current.generation);
+    if (result == ESP_OK) {
+        const std::lock_guard lock(store_mutex);
+        nvs_auth_authoritative = true;
+    }
+    return result;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Atomically replace one nonempty section without changing the others.
  * @param[in] section Stable section slot.
  * @param[in] bytes Borrowed replacement bytes; copied into the next bundle.
@@ -515,10 +660,10 @@ esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes)
  */
 static esp_err_t set_section(SettingsSection section, const SettingsBytes& bytes, bool forceNvs)
 {
-    std::lock_guard<std::mutex> lock(store_mutex);
+    const std::lock_guard writer(writer_mutex);
     if (!operation_permitted())
         return ESP_ERR_INVALID_STATE;
-    auto result = initialize_locked();
+    const auto result = initialize_writer_locked();
     if (result != ESP_OK)
         return result;
     const auto index = static_cast<std::size_t>(section);
@@ -531,10 +676,19 @@ static esp_err_t set_section(SettingsSection section, const SettingsBytes& bytes
     ++next.generation;
     if (!operation_permitted())
         return ESP_ERR_INVALID_STATE;
-    result = persist_settings(next, forceNvs);
-    if (result == ESP_OK)
+    const bool update_auth = section == SettingsSection::Auth;
+    const auto saved =
+        update_auth
+            ? SaveResult{persist_local_auth(bytes, next.generation)}
+            : persist_settings(next, save_target, forceNvs ? SaveMode::ForceNvs : SaveMode::Normal);
+    if (saved.error == ESP_OK) {
+        const std::lock_guard lock(store_mutex);
+        publish_flash(next, saved);
+        if (update_auth)
+            nvs_auth_authoritative = true;
         current = std::move(next);
-    return result;
+    }
+    return saved.error;
 }
 
 /**
@@ -571,7 +725,7 @@ esp_err_t settings_store_set_nvs(SettingsSection section, const SettingsBytes& b
  * @param[in] prepare Optional durable preparation after writers drain and generation CAS passes.
  * @return ESP_OK, INVALID_STATE on conflict/freeze, or a size/storage error.
  * @pre The caller validated all sections and holds no write guard or module mutex.
- * @note Thread-safe. Existing guarded writers drain before the store lock is acquired.
+ * @note Thread-safe. Existing guarded writers drain before the writer mutex is acquired.
  * @endcond
  */
 esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
@@ -591,8 +745,8 @@ esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
     gate.unlock();
     esp_err_t result;
     {
-        std::lock_guard<std::mutex> lock(store_mutex);
-        result = operation_permitted() ? initialize_locked() : ESP_ERR_INVALID_STATE;
+        const std::lock_guard writer(writer_mutex);
+        result = operation_permitted() ? initialize_writer_locked() : ESP_ERR_INVALID_STATE;
         if (result == ESP_OK
             && (current.generation != expectedGeneration
                 || current.generation == std::numeric_limits<std::uint64_t>::max()))
@@ -600,14 +754,17 @@ esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
         if (result == ESP_OK && !operation_permitted())
             result = ESP_ERR_INVALID_STATE;
         if (result == ESP_OK && prepare != nullptr)
-            result = prepare(replacement, current);
+            result = prepare(replacement, current, fallback_controllers);
         if (result == ESP_OK && !operation_permitted())
             result = ESP_ERR_INVALID_STATE;
         if (result == ESP_OK) {
             SettingsSnapshot next = replacement;
             next.generation = current.generation + 1;
-            result = persist_settings(next);
+            const auto saved = persist_settings(next, save_target, SaveMode::Restore);
+            result = saved.error;
             if (result == ESP_OK) {
+                const std::lock_guard lock(store_mutex);
+                publish_flash(next, saved);
                 current = std::move(next);
                 pending.store(true);
             }
@@ -627,13 +784,16 @@ esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
  */
 void settings_store_test_reset()
 {
-    std::lock_guard<std::mutex> gate(gate_mutex);
-    std::lock_guard<std::mutex> lock(store_mutex);
+    const std::lock_guard gate(gate_mutex);
+    const std::lock_guard writer(writer_mutex);
+    const std::lock_guard lock(store_mutex);
     current = SettingsSnapshot{};
+    fallback_controllers.clear();
     card_backend = {};
     startup_source = SettingsSaveTarget::Nvs;
     save_target = SettingsSaveTarget::Auto;
     initialized = false;
+    nvs_auth_authoritative = false;
     pending.store(false);
     staging = false;
     writers = 0;

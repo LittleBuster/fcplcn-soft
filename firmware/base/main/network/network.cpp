@@ -138,8 +138,6 @@ std::atomic<std::uint32_t> button_connection_generation{0};
 std::uint64_t management_fragment_generation = 0;
 TaskHandle_t management_task = nullptr;
 TaskHandle_t management_restart_task = nullptr;
-TaskHandle_t security_event_task = nullptr;
-TaskHandle_t remote_sources_task = nullptr;
 std::atomic<bool> management_restart_pending{false};
 
 /** @brief One owned request from exactly one MQTT connection generation. */
@@ -476,9 +474,10 @@ esp_err_t apply_ethernet(const EthernetConfig& cfg)
 {
     if (eth_started) {
         const esp_err_t error = esp_eth_stop(eth_driver.handle());
-        if (error != ESP_OK)
-            return error;
+        // ESP-IDF publishes STOP before it stops the timer and posts the event.
         eth_started = false;
+        if (error != ESP_OK && error != ESP_ERR_INVALID_STATE)
+            return error;
     }
     {
         StateLock lock;
@@ -516,6 +515,13 @@ esp_err_t apply_ethernet(const EthernetConfig& cfg)
         return error;
     error = esp_eth_start(eth_driver.handle());
     eth_started = error == ESP_OK;
+    if (!eth_started) {
+        // START can be published before negotiation or timer startup fails.
+        // Stop that partial session even though no successful start was recorded.
+        const auto stopped = esp_eth_stop(eth_driver.handle());
+        if (stopped != ESP_OK && stopped != ESP_ERR_INVALID_STATE)
+            write(Level::Warning, "ethernet", "Остановка W5500: %s", esp_err_to_name(stopped));
+    }
     return error;
 }
 
@@ -530,6 +536,8 @@ esp_err_t apply_ethernet(const EthernetConfig& cfg)
  */
 void network_event(void*, esp_event_base_t base, int32_t id, void* data)
 {
+    if (!network_ready.load(std::memory_order_acquire))
+        return;
     if (base == WIFI_EVENT) {
         if (id == WIFI_EVENT_STA_CONNECTED) {
             StateLock lock;
@@ -935,36 +943,40 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         irrigation_water_connection(false);
         thermostat_temperature_connection(false);
         button_mqtt_connection(false);
+        {
+            StateLock lock;
+            if (status.mqtt_connected)
+                write(Level::Warning, "mqtt", "Связь с брокером потеряна");
+            status.mqtt_connected = false;
+            status.irrigation_water_subscribed = false;
+            status.thermostat_temperature_subscribed = false;
+            status.button_catalogue_subscribed = false;
+            status.socket_commands_ready = false;
+            status.socket_subscription_failed = false;
+        }
         notify_manager(kMqttRetry);
-        StateLock lock;
-        if (status.mqtt_connected)
-            write(Level::Warning, "mqtt", "Связь с брокером потеряна");
-        status.mqtt_connected = false;
-        status.irrigation_water_subscribed = false;
-        status.thermostat_temperature_subscribed = false;
-        status.button_catalogue_subscribed = false;
-        status.socket_commands_ready = false;
-        status.socket_subscription_failed = false;
     } else if (id == MQTT_EVENT_ERROR) {
         cancel_management();
         security_sync_connection(false, boot_id);
         irrigation_water_connection(false);
         thermostat_temperature_connection(false);
         button_mqtt_connection(false);
-        notify_manager(kMqttRetry);
-        StateLock lock;
         auto error = std::string("Local MQTT connection failed");
         if (event->error_handle != nullptr)
             error += " (type " + std::to_string(event->error_handle->error_type) + ")";
-        if (status.mqtt_error != error)
-            write(Level::Warning, "mqtt", "%s", error.c_str());
-        status.mqtt_connected = false;
-        status.irrigation_water_subscribed = false;
-        status.thermostat_temperature_subscribed = false;
-        status.button_catalogue_subscribed = false;
-        status.socket_commands_ready = false;
-        status.socket_subscription_failed = false;
-        status.mqtt_error = std::move(error);
+        {
+            StateLock lock;
+            if (status.mqtt_error != error)
+                write(Level::Warning, "mqtt", "%s", error.c_str());
+            status.mqtt_connected = false;
+            status.irrigation_water_subscribed = false;
+            status.thermostat_temperature_subscribed = false;
+            status.button_catalogue_subscribed = false;
+            status.socket_commands_ready = false;
+            status.socket_subscription_failed = false;
+            status.mqtt_error = std::move(error);
+        }
+        notify_manager(kMqttRetry);
     }
 }
 
@@ -1183,6 +1195,7 @@ void publish_controller_status()
  */
 void security_event_worker(void*)
 {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     while (true) {
         pause_ms(50);
         bool ready;
@@ -1322,6 +1335,7 @@ void request_button_catalogue(esp_mqtt_client_handle_t client, int64_t now)
  */
 void remote_sources_worker(void*)
 {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     bool advertised_tanks = false;
     bool advertised_temperatures = false;
     int64_t next_refresh = 0;
@@ -1489,7 +1503,13 @@ void network_manager(void*)
                 }
             }
         }
+        bool online_event = false;
         if (notifications & kMqttOnline) {
+            StateLock lock;
+            // A connect followed by a disconnect can arrive as one batch of bits.
+            online_event = status.mqtt_connected;
+        }
+        if (online_event) {
             mqtt_retry_at = 0;
             telemetry_cache.reset();
             availability_pending = true;
@@ -1605,11 +1625,11 @@ void network_manager(void*)
  * @brief Attach a nonempty diagnostic to a JSON status object.
  * @param[in,out] object Borrowed JSON object that receives the optional error property.
  * @param[in] error Diagnostic text; an empty string leaves the object unchanged.
+ * @return True when the diagnostic is absent or was added successfully.
  */
-void add_error(cJSON* object, const std::string& error)
+bool add_error(cJSON* object, const std::string& error)
 {
-    if (!error.empty())
-        cJSON_AddStringToObject(object, "error", error.c_str());
+    return error.empty() || cJSON_AddStringToObject(object, "error", error.c_str());
 }
 
 /**
@@ -1657,34 +1677,51 @@ esp_err_t network_init()
     state_mutex = xSemaphoreCreateMutex();
     if (state_mutex == nullptr)
         return ESP_ERR_NO_MEM;
+    TaskHandle_t security_event_task = nullptr;
+    TaskHandle_t remote_sources_task = nullptr;
+    bool wifi_initialized = false;
+    const std::array<esp_event_base_t, 3> event_bases{WIFI_EVENT, ETH_EVENT, IP_EVENT};
+    std::size_t registered = 0;
+    const auto fail = [&](esp_err_t error) {
+        // All created workers are still at their initial notification waits.
+        for (auto handle : {management_task, security_event_task, remote_sources_task})
+            if (handle)
+                vTaskDelete(handle);
+        management_task = nullptr;
+        while (registered != 0)
+            esp_event_handler_unregister(
+                event_bases[--registered], ESP_EVENT_ANY_ID, network_event);
+        for (auto* netif : {ap_netif, sta_netif})
+            if (netif)
+                esp_netif_destroy_default_wifi(netif);
+        ap_netif = sta_netif = nullptr;
+        if (wifi_initialized)
+            esp_wifi_deinit();
+        vSemaphoreDelete(state_mutex);
+        state_mutex = nullptr;
+        return error;
+    };
     auto error = create_wifi_netif(ap_netif, true);
     if (error == ESP_OK)
         error = create_wifi_netif(sta_netif, false);
-    if (error != ESP_OK) {
-        if (ap_netif != nullptr) {
-            esp_netif_destroy_default_wifi(ap_netif);
-            ap_netif = nullptr;
-        }
-        return error;
-    }
+    if (error != ESP_OK)
+        return fail(error);
     esp_netif_set_hostname(ap_netif, device_id().c_str());
     esp_netif_set_hostname(sta_netif, device_id().c_str());
     wifi_init_config_t wifi = WIFI_INIT_CONFIG_DEFAULT();
     error = esp_wifi_init(&wifi);
     if (error != ESP_OK)
-        return error;
+        return fail(error);
+    wifi_initialized = true;
     error = esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (error != ESP_OK)
-        return error;
-    error = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, network_event, nullptr);
-    if (error != ESP_OK)
-        return error;
-    error = esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, network_event, nullptr);
-    if (error != ESP_OK)
-        return error;
-    error = esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, network_event, nullptr);
-    if (error != ESP_OK)
-        return error;
+        return fail(error);
+    for (const auto base : event_bases) {
+        error = esp_event_handler_register(base, ESP_EVENT_ANY_ID, network_event, nullptr);
+        if (error != ESP_OK)
+            return fail(error);
+        ++registered;
+    }
     availability_topic = "fcplcn/" + device_id() + "/availability";
     heartbeat_topic = "fcplcn/" + device_id() + "/system/status";
     socket_command_topic = "fcplcn/" + device_id() + "/controllers/sockets/set";
@@ -1733,21 +1770,22 @@ esp_err_t network_init()
     security_sync_connection(false, boot_id);
     if (xTaskCreate(management_worker, "fcplcn_management", 16 * 1024, nullptr, 3, &management_task)
         != pdPASS)
-        return ESP_ERR_NO_MEM;
+        return fail(ESP_ERR_NO_MEM);
     if (xTaskCreate(
             security_event_worker, "fcplcn_security_tx", 4096, nullptr, 3, &security_event_task)
         != pdPASS)
-        return ESP_ERR_NO_MEM;
+        return fail(ESP_ERR_NO_MEM);
     if (xTaskCreate(
             remote_sources_worker, "fcplcn_source_tx", 4096, nullptr, 3, &remote_sources_task)
         != pdPASS)
-        return ESP_ERR_NO_MEM;
+        return fail(ESP_ERR_NO_MEM);
     TaskHandle_t task = nullptr;
-    if (xTaskCreate(network_manager, "fcplcn_network", 8192, nullptr, 5, &task) != pdPASS) {
-        return ESP_ERR_NO_MEM;
-    }
+    if (xTaskCreate(network_manager, "fcplcn_network", 8192, nullptr, 5, &task) != pdPASS)
+        return fail(ESP_ERR_NO_MEM);
     manager_task.store(task);
     network_ready.store(true, std::memory_order_release);
+    xTaskNotifyGive(security_event_task);
+    xTaskNotifyGive(remote_sources_task);
     notify_manager(kApply);
     return ESP_OK;
 }
@@ -1796,7 +1834,7 @@ std::string network_ipv4_address()
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Copy current Wi-Fi, Ethernet and Linux MQTT observations without credentials.
- * @return Caller-owned JSON for cJSON_Delete(), or nullptr if the root cannot be allocated.
+ * @return Caller-owned JSON for cJSON_Delete(), or nullptr on allocation failure.
  * @note Thread-safe in task context after initialization; SDK observation calls may block briefly.
  * @endcond
  */
@@ -1804,78 +1842,83 @@ cJSON* network_status_json()
 {
     const auto cfg = config_get();
     Status current;
-    esp_netif_t* ethernet_netif;
-    if (state_mutex != nullptr) {
+    esp_netif_t* ethernet_netif = nullptr;
+    const bool ready = network_ready.load(std::memory_order_acquire);
+    if (ready) {
         StateLock lock;
         current = status;
         ethernet_netif = eth_netif;
-    } else {
-        ethernet_netif = nullptr;
     }
-    cJSON* root = cJSON_CreateObject();
-    if (root == nullptr)
+    Json root(cJSON_CreateObject(), cJSON_Delete);
+    if (!root)
         return nullptr;
-    cJSON* wifi = cJSON_AddObjectToObject(root, "wifi");
-    cJSON_AddBoolToObject(wifi, "enabled", cfg.wifi.enabled);
+    auto* wifi = cJSON_AddObjectToObject(root.get(), "wifi");
+    if (!wifi || !cJSON_AddBoolToObject(wifi, "enabled", cfg.wifi.enabled))
+        return nullptr;
     const bool ap_enabled = cfg.wifi.enabled && cfg.wifi.ap.enabled;
-    cJSON* ap = cJSON_AddObjectToObject(wifi, "ap");
-    cJSON_AddBoolToObject(ap, "enabled", ap_enabled);
-    cJSON_AddStringToObject(ap, "ssid", cfg.wifi.ap.ssid.c_str());
+    auto* ap = cJSON_AddObjectToObject(wifi, "ap");
     esp_netif_ip_info_t ap_ip{};
-    if (ap_netif != nullptr && ap_enabled)
+    if (ready && ap_enabled)
         esp_netif_get_ip_info(ap_netif, &ap_ip);
-    cJSON_AddStringToObject(ap, "ip", ip_string(ap_ip.ip).c_str());
     wifi_sta_list_t stations{};
-    if (ap_enabled)
+    if (ready && ap_enabled)
         esp_wifi_ap_get_sta_list(&stations);
-    cJSON_AddNumberToObject(ap, "clients", stations.num);
     uint8_t channel = static_cast<uint8_t>(cfg.wifi.ap.channel);
     wifi_second_chan_t secondary;
-    if (ap_enabled)
+    if (ready && ap_enabled)
         esp_wifi_get_channel(&channel, &secondary);
-    cJSON_AddNumberToObject(ap, "channel", channel);
-    cJSON* sta = cJSON_AddObjectToObject(wifi, "sta");
+    if (!ap || !cJSON_AddBoolToObject(ap, "enabled", ap_enabled)
+        || !cJSON_AddStringToObject(ap, "ssid", cfg.wifi.ap.ssid.c_str())
+        || !cJSON_AddStringToObject(ap, "ip", ip_string(ap_ip.ip).c_str())
+        || !cJSON_AddNumberToObject(ap, "clients", stations.num)
+        || !cJSON_AddNumberToObject(ap, "channel", channel))
+        return nullptr;
+    auto* sta = cJSON_AddObjectToObject(wifi, "sta");
     const bool sta_enabled = cfg.wifi.enabled && cfg.wifi.sta.enabled;
-    cJSON_AddBoolToObject(sta, "enabled", sta_enabled);
-    cJSON_AddBoolToObject(sta, "connected", sta_enabled && current.sta_connected);
-    cJSON_AddStringToObject(sta, "ssid", cfg.wifi.sta.ssid.c_str());
     esp_netif_ip_info_t sta_ip{};
-    if (sta_netif != nullptr && sta_enabled && current.sta_connected)
+    if (sta_enabled && current.sta_connected)
         esp_netif_get_ip_info(sta_netif, &sta_ip);
-    cJSON_AddStringToObject(sta, "ip", ip_string(sta_ip.ip).c_str());
+    if (!sta || !cJSON_AddBoolToObject(sta, "enabled", sta_enabled)
+        || !cJSON_AddBoolToObject(sta, "connected", sta_enabled && current.sta_connected)
+        || !cJSON_AddStringToObject(sta, "ssid", cfg.wifi.sta.ssid.c_str())
+        || !cJSON_AddStringToObject(sta, "ip", ip_string(sta_ip.ip).c_str()))
+        return nullptr;
     wifi_ap_record_t association{};
-    if (sta_enabled && current.sta_connected && esp_wifi_sta_get_ap_info(&association) == ESP_OK) {
-        cJSON_AddNumberToObject(sta, "rssi", association.rssi);
-    }
-    add_error(sta, current.wifi_error);
+    if (sta_enabled && current.sta_connected && esp_wifi_sta_get_ap_info(&association) == ESP_OK
+        && !cJSON_AddNumberToObject(sta, "rssi", association.rssi))
+        return nullptr;
+    if (!add_error(sta, current.wifi_error))
+        return nullptr;
 
-    cJSON* ethernet = cJSON_AddObjectToObject(root, "ethernet");
-    cJSON_AddBoolToObject(ethernet, "enabled", cfg.ethernet.enabled);
-    cJSON_AddBoolToObject(ethernet, "dhcp", cfg.ethernet.dhcp);
-    cJSON_AddBoolToObject(ethernet, "linkUp", cfg.ethernet.enabled && current.eth_link);
+    auto* ethernet = cJSON_AddObjectToObject(root.get(), "ethernet");
     esp_netif_ip_info_t eth_ip{};
     esp_netif_dns_info_t dns{};
     if (ethernet_netif != nullptr && cfg.ethernet.enabled && current.eth_link) {
         esp_netif_get_ip_info(ethernet_netif, &eth_ip);
         esp_netif_get_dns_info(ethernet_netif, ESP_NETIF_DNS_MAIN, &dns);
     }
-    cJSON_AddStringToObject(ethernet, "ip", ip_string(eth_ip.ip).c_str());
-    cJSON_AddStringToObject(ethernet, "netmask", ip_string(eth_ip.netmask).c_str());
-    cJSON_AddStringToObject(ethernet, "gateway", ip_string(eth_ip.gw).c_str());
-    cJSON_AddStringToObject(ethernet, "dns", ip_string(dns.ip.u_addr.ip4).c_str());
-    cJSON_AddStringToObject(ethernet, "mac", current.eth_mac.c_str());
-    add_error(ethernet, current.eth_error);
+    if (!ethernet || !cJSON_AddBoolToObject(ethernet, "enabled", cfg.ethernet.enabled)
+        || !cJSON_AddBoolToObject(ethernet, "dhcp", cfg.ethernet.dhcp)
+        || !cJSON_AddBoolToObject(ethernet, "linkUp", cfg.ethernet.enabled && current.eth_link)
+        || !cJSON_AddStringToObject(ethernet, "ip", ip_string(eth_ip.ip).c_str())
+        || !cJSON_AddStringToObject(ethernet, "netmask", ip_string(eth_ip.netmask).c_str())
+        || !cJSON_AddStringToObject(ethernet, "gateway", ip_string(eth_ip.gw).c_str())
+        || !cJSON_AddStringToObject(ethernet, "dns", ip_string(dns.ip.u_addr.ip4).c_str())
+        || !cJSON_AddStringToObject(ethernet, "mac", current.eth_mac.c_str())
+        || !add_error(ethernet, current.eth_error))
+        return nullptr;
 
-    cJSON* linux = cJSON_AddObjectToObject(root, "linux");
-    cJSON_AddStringToObject(linux, "host", cfg.linux.host.c_str());
-    cJSON_AddNumberToObject(linux, "port", cfg.linux.port);
-    cJSON_AddBoolToObject(linux, "connected", current.mqtt_connected);
-    cJSON_AddBoolToObject(linux, "socketCommandsReady", current.socket_commands_ready);
-    cJSON_AddBoolToObject(linux, "controllerCommandsReady", current.socket_commands_ready);
-    cJSON_AddNumberToObject(linux, "txQueued", current.tx_queued);
-    cJSON_AddNumberToObject(linux, "txDropped", current.tx_dropped);
-    cJSON_AddNumberToObject(linux, "lastTxError", current.last_tx_error);
-    cJSON_AddNumberToObject(linux, "outboxBytes", current.outbox_bytes);
-    add_error(linux, current.mqtt_error);
-    return root;
+    auto* linux = cJSON_AddObjectToObject(root.get(), "linux");
+    if (!linux || !cJSON_AddStringToObject(linux, "host", cfg.linux.host.c_str())
+        || !cJSON_AddNumberToObject(linux, "port", cfg.linux.port)
+        || !cJSON_AddBoolToObject(linux, "connected", current.mqtt_connected)
+        || !cJSON_AddBoolToObject(linux, "socketCommandsReady", current.socket_commands_ready)
+        || !cJSON_AddBoolToObject(linux, "controllerCommandsReady", current.socket_commands_ready)
+        || !cJSON_AddNumberToObject(linux, "txQueued", current.tx_queued)
+        || !cJSON_AddNumberToObject(linux, "txDropped", current.tx_dropped)
+        || !cJSON_AddNumberToObject(linux, "lastTxError", current.last_tx_error)
+        || !cJSON_AddNumberToObject(linux, "outboxBytes", current.outbox_bytes)
+        || !add_error(linux, current.mqtt_error))
+        return nullptr;
+    return root.release();
 }

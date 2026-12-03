@@ -3,6 +3,7 @@
  * @brief Controller status snapshots and typed resource ownership catalog.
  */
 #include "controllers/controller_internal.h"
+#include "controller_status_views.h"
 
 #include <algorithm>
 #include <array>
@@ -29,6 +30,43 @@
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
+
+/**
+ * @brief Read one static switch's observed relay and input and resolve its diagnostic.
+ * @param config Owning static-switch module.
+ * @param row Valid configuration row index.
+ * @param runtime Transient state of the selected switch.
+ * @return Confirmed outputs, availability and a borrowed diagnostic string.
+ * @pre Hold controller_mutex.
+ */
+SwitchStatus
+switch_status_locked(const Configuration& config, std::size_t row, const Runtime& runtime)
+{
+    const auto& item = config.items[row];
+    const auto observation = observe(config, item);
+    SwitchStatus status;
+    status.available = initialized && worker_error == ESP_OK && config.enabled
+                       && config.boardId == board_profile_active().id && observation.relayReady;
+    if (observation.relayReady)
+        status.actual = observation.relay.value;
+    if (!item.inputId.empty() && observation.inputReady)
+        status.inputLevel = observation.input.value;
+    status.error = runtime.error.c_str();
+    if (!state_storage_error().empty())
+        status.error = state_storage_error().c_str();
+    else if (!service_error.empty())
+        status.error = service_error.c_str();
+    else if (claim_count(configurations, ResourceKind::Input, item.inputId) > 1)
+        status.error =
+            "Вход назначен нескольким элементам: автоматика кнопки остановлена до исправления";
+    else if (!observation.relayReady)
+        status.error = "Нет свежих данных назначенного реле";
+    else if (!observation.inputReady)
+        status.error = "Нет свежих данных назначенного входа";
+    else if (observation.relay.value != item.state)
+        status.error = "Ожидается подтверждение сохранённого состояния";
+    return status;
+}
 
 /**
  * @brief Dispatch module reporting or serialize a static-switch module with physical observations.
@@ -68,40 +106,19 @@ cJSON* status_locked(ControllerKind kind)
     const auto& board = board_profile_active();
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
-        const auto observation = observe(config, item);
-        const bool available = initialized && worker_error == ESP_OK && config.enabled
-                               && config.boardId == board.id && observation.relayReady;
-        std::string error = runtime[i].error;
-        if (!state_storage_error().empty())
-            error = state_storage_error();
-        else if (!service_error.empty())
-            error = service_error;
-        else if (claim_count(configurations, ResourceKind::Input, item.inputId) > 1)
-            error =
-                "Вход назначен нескольким элементам: автоматика кнопки остановлена до исправления";
-        else if (!observation.relayReady)
-            error = "Нет свежих данных назначенного реле";
-        else if (!observation.inputReady)
-            error = "Нет свежих данных назначенного входа";
-        else if (observation.relay.value != item.state)
-            error = "Ожидается подтверждение сохранённого состояния";
+        const auto status = switch_status_locked(config, i, runtime[i]);
         Json object(cJSON_CreateObject(), cJSON_Delete);
         if (!object || !cJSON_AddStringToObject(object.get(), "id", item.id.c_str())
             || !cJSON_AddStringToObject(object.get(), "name", item.name.c_str())
             || !cJSON_AddStringToObject(object.get(), "relayId", item.relayId.c_str())
             || !cJSON_AddStringToObject(object.get(), "inputId", item.inputId.c_str())
             || !cJSON_AddBoolToObject(object.get(), "state", item.state)
-            || !cJSON_AddBoolToObject(object.get(), "available", available)
-            || !cJSON_AddStringToObject(object.get(), "error", error.c_str()))
+            || !cJSON_AddBoolToObject(object.get(), "available", status.available)
+            || !cJSON_AddStringToObject(object.get(), "error", status.error))
             return nullptr;
-        auto* actual = observation.relayReady
-                           ? cJSON_AddBoolToObject(object.get(), "actual", observation.relay.value)
-                           : cJSON_AddNullToObject(object.get(), "actual");
-        auto* input =
-            !item.inputId.empty() && observation.inputReady
-                ? cJSON_AddBoolToObject(object.get(), "inputLevel", observation.input.value)
-                : cJSON_AddNullToObject(object.get(), "inputLevel");
-        if (!actual || !input || !cJSON_AddItemToArray(items, object.get()))
+        if (!add_optional_bool(object.get(), "actual", status.actual)
+            || !add_optional_bool(object.get(), "inputLevel", status.inputLevel)
+            || !cJSON_AddItemToArray(items, object.get()))
             return nullptr;
         object.release();
     }

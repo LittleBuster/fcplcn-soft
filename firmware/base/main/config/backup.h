@@ -34,6 +34,7 @@ cJSON* backup_export_json(std::string& error);
  * @brief Validate and durably stage a complete replacement without activating it.
  * @param[in] request Borrowed JSON object containing baseRevision and document.
  * @param[out] error Diagnostic on failure; cleared on success.
+ * @param[out] accountFromFile Optional result reporting whether the file's account will be active.
  * @return Restore outcome. Success freezes subsequent settings mutations until reboot.
  * @pre The caller authenticates the request, enforces its size and reserves a reboot worker.
  * @note Thread-safe. Do not call while holding a SettingsWriteGuard or a module lock.
@@ -41,4 +42,5 @@ cJSON* backup_export_json(std::string& error);
  * guards drain before staging; generation CAS rejects intervening configuration changes.
  * The caller schedules reboot only after success; this function does not restart hardware.
  */
-BackupResult backup_stage_restore(const cJSON* request, std::string& error);
+BackupResult
+backup_stage_restore(const cJSON* request, std::string& error, bool* accountFromFile = nullptr);

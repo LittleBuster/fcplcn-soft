@@ -175,6 +175,32 @@ auto find_port(std::string_view id)
         return port.id == id;
     });
 }
+
+/**
+ * @brief Check the lifetime of a cached OneWire conversion.
+ * @param device Borrowed cached device.
+ * @param now Current uptime in milliseconds.
+ * @return True when the conversion has a successful sample timestamp within the age budget.
+ */
+bool one_wire_fresh(const MeteoDeviceReading& device, std::int64_t now)
+{
+    return device.lastSuccessMs >= 0 && now - device.lastSuccessMs <= kFreshMs;
+}
+
+/**
+ * @brief Mark unusable OneWire values without discarding the last measurement or its timestamp.
+ * @param[in,out] device Owned copy of the cached device.
+ * @param active Whether the port is enabled and configured.
+ * @param now Current uptime in milliseconds.
+ */
+void mask_one_wire_reading(MeteoDeviceReading& device, bool active, std::int64_t now)
+{
+    if (!active || !one_wire_fresh(device, now)) {
+        device.available = false;
+        if (device.error.empty())
+            device.error = "Нет свежих данных DS18B20";
+    }
+}
 }  // namespace
 
 /**
@@ -320,33 +346,70 @@ MeteoPortReading meteo_sensors_read(std::string_view portId)
     }
     auto result = port->reading;
     const auto startup_error = sensor_worker_status();
+    const bool active = enabled && port->configured;
+    const auto now = now_ms();
     if (startup_error != ESP_OK) {
         result.available = false;
         result.error = std::string("Задача Метео: ") + esp_err_to_name(startup_error);
-    } else if (!enabled || !port->configured) {
+    } else if (!active) {
         result.available = false;
         result.error = "Метео выключен или порт не назначен";
     } else if (port->type == MeteoSensorType::Dht22
-               && (result.lastSuccessMs < 0 || now_ms() - result.lastSuccessMs > kFreshMs)) {
+               && (result.lastSuccessMs < 0 || now - result.lastSuccessMs > kFreshMs)) {
         result.available = false;
         if (result.error.empty())
             result.error = "Нет свежих данных DHT22";
     }
-    for (auto& device : result.devices) {
-        if (!enabled || !port->configured || device.lastSuccessMs < 0
-            || now_ms() - device.lastSuccessMs > kFreshMs) {
-            device.available = false;
-            if (device.error.empty())
-                device.error = "Нет свежих данных DS18B20";
-        }
-    }
+    for (auto& device : result.devices)
+        mask_one_wire_reading(device, active, now);
     if (port->type == MeteoSensorType::OneWire) {
         result.available =
-            startup_error == ESP_OK && enabled && port->configured
+            startup_error == ESP_OK && active
             && std::any_of(result.devices.begin(), result.devices.end(), [](const auto& device) {
                    return device.available;
                });
         if (!result.available && result.error.empty())
+            result.error = "Нет свежих данных DS18B20";
+    }
+    return result;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Copy only one selected OneWire measurement, without copying its port inventory.
+ * @param portId Profile sensor-port name.
+ * @param address Canonical DS18B20 ROM.
+ * @return Owned measurement with freshness and diagnostics, or no value if the ROM is absent.
+ * @endcond
+ */
+std::optional<MeteoDeviceReading> meteo_sensors_read_onewire(std::string_view portId,
+                                                             std::string_view address)
+{
+    std::lock_guard lock(sensor_mutex);
+    const auto port = find_port(portId);
+    if (port == ports.end() || port->type != MeteoSensorType::OneWire)
+        return std::nullopt;
+    const auto& devices = port->reading.devices;
+    const auto device = std::find_if(devices.begin(), devices.end(), [address](const auto& value) {
+        return value.address == address;
+    });
+    if (device == devices.end())
+        return std::nullopt;
+
+    auto result = *device;
+    const auto now = now_ms();
+    const auto startup_error = sensor_worker_status();
+    mask_one_wire_reading(result, enabled && port->configured, now);
+    result.available &= startup_error == ESP_OK;
+    if (result.error.empty()) {
+        if (startup_error != ESP_OK)
+            result.error = std::string("Задача Метео: ") + esp_err_to_name(startup_error);
+        else if (!port->reading.error.empty())
+            result.error = port->reading.error;
+        else if (!result.available
+                 && std::none_of(devices.begin(), devices.end(), [now](const auto& value) {
+                        return value.available && one_wire_fresh(value, now);
+                    }))
             result.error = "Нет свежих данных DS18B20";
     }
     return result;

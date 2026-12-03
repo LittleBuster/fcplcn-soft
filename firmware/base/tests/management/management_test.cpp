@@ -14,6 +14,7 @@
 #include "ibutton_fake.h"
 #include "esp_timer.h"
 #include <atomic>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -676,6 +677,51 @@ void leaks()
         field(cJSON_GetArrayItem(field(field(value.get(), "data"), "items"), 0), "latched")));
 }
 
+std::size_t allocation_calls = 0;
+std::size_t fail_allocation = 0;
+std::size_t live_json_allocations = 0;
+
+/** @brief Count cJSON allocations and simulate a single failed allocation per status request. */
+void* status_allocate(std::size_t bytes)
+{
+    if (++allocation_calls == fail_allocation)
+        return nullptr;
+    auto* pointer = std::malloc(bytes);
+    if (pointer)
+        ++live_json_allocations;
+    return pointer;
+}
+
+/** @brief Account for release of cJSON allocations from the isolated status test. */
+void status_free(void* pointer)
+{
+    if (pointer)
+        --live_json_allocations;
+    std::free(pointer);
+}
+
+/** @brief Exercise ownership of all status subtrees, including board pins, on allocation errors. */
+void status_allocation_failures()
+{
+    const ManagementRequest request{"test-status", "native-boot", "GET", "/status"};
+    cJSON_Hooks hooks{status_allocate, status_free};
+    cJSON_InitHooks(&hooks);
+
+    auto result = management_dispatch(request, {});
+    REQUIRE(result.status == 200 && result.data);
+    REQUIRE(field(field(result.data, "hardware"), "pinMap"));
+    cJSON_Delete(result.data);
+    REQUIRE(live_json_allocations == 0);
+    const auto allocations_per_response = allocation_calls;
+    for (std::size_t failure = 1; failure <= allocations_per_response; ++failure) {
+        allocation_calls = 0;
+        fail_allocation = failure;
+        cJSON_Delete(management_dispatch(request, {}).data);
+        REQUIRE(live_json_allocations == 0);
+    }
+    cJSON_InitHooks(nullptr);
+}
+
 }  // namespace
 
 /** @brief Select one isolated native regression case for CTest. */
@@ -684,6 +730,7 @@ int main(int argc, char** argv)
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {
         {"leaks", leaks},
         {"reads", reads},
+        {"status_allocation_failures", status_allocation_failures},
         {"validation", validation},
         {"replay", replay},
         {"config", config},

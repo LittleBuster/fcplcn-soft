@@ -2,38 +2,70 @@
  * @file controller_modbus_readings.cpp
  * @brief Read-only projection of confirmed controller states into Modbus input registers.
  */
-#include "controller_internal.h"
+#include "controller_status_views.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <initializer_list>
 #include <limits>
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
 namespace {
 
-enum class Encoding {
-    Boolean,
-    Integer,
-    Tenths,
+enum class Metric {
+    Enabled,
+    Actual,
+    State,
+    Available,
+    InputLevel,
     Fault,
-    Phase,
+    SensorAvailable,
+    TemperatureC,
+    SetpointC,
+    HysteresisC,
     Mode,
+    Inhibited,
+    UsingCachedTemperature,
+    InputAvailable,
+    HoldRemainingSeconds,
     HoldReason,
-    Reader,
-    LevelContact,
+    Armed,
+    Triggered,
+    PendingEntry,
+    Phase,
+    RemainingSeconds,
+    ReadyToArm,
+    SirenActual,
+    SirenAvailable,
+    EntryDelaySeconds,
+    ExitDelaySeconds,
+    ReaderAvailable,
+    ReaderPresent,
+    Closed,
+    Active,
+    Latched,
+    EntryDelay,
+    LevelPct,
+    PumpActual,
+    ValveActual,
+    FillLevel,
+    Level1Wet,
+    Level2Wet,
+    Level3Wet,
+    WaterAvailable,
+    RemainingMinutes,
+    DurationMinutes,
     StartMinute,
     DaysMask,
-    RemainingMinutes,
-    WetAvailable,
+    Pressed,
+    ValveOpen,
+    Wet,
 };
 
 struct Signal {
     std::string_view id;
-    Encoding encoding = Encoding::Boolean;
-    int arrayIndex = 0;
+    Metric metric;
 };
 
 constexpr std::array kPublishedControllers{
@@ -47,96 +79,96 @@ constexpr std::array kPublishedControllers{
     ControllerKind::Leaks,
 };
 
-constexpr Signal kModuleEnabled{"enabled"};
+constexpr Signal kModuleEnabled{"enabled", Metric::Enabled};
 constexpr Signal kSwitchSignals[] = {
-    {"actual"},
-    {"state"},
-    {"available"},
-    {"inputLevel"},
-    {"fault", Encoding::Fault},
+    {"actual", Metric::Actual},
+    {"state", Metric::State},
+    {"available", Metric::Available},
+    {"inputLevel", Metric::InputLevel},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kThermostatSignals[] = {
-    {"enabled"},
-    {"available"},
-    {"state"},
-    {"actual"},
-    {"sensorAvailable"},
-    {"temperatureC", Encoding::Tenths},
-    {"setpointC", Encoding::Tenths},
-    {"hysteresisC", Encoding::Tenths},
-    {"mode", Encoding::Mode},
-    {"inhibited"},
-    {"usingCachedTemperature"},
-    {"inputAvailable"},
-    {"inputLevel"},
-    {"holdRemainingSeconds", Encoding::Integer},
-    {"holdReason", Encoding::HoldReason},
-    {"fault", Encoding::Fault},
+    {"enabled", Metric::Enabled},
+    {"available", Metric::Available},
+    {"state", Metric::State},
+    {"actual", Metric::Actual},
+    {"sensorAvailable", Metric::SensorAvailable},
+    {"temperatureC", Metric::TemperatureC},
+    {"setpointC", Metric::SetpointC},
+    {"hysteresisC", Metric::HysteresisC},
+    {"mode", Metric::Mode},
+    {"inhibited", Metric::Inhibited},
+    {"usingCachedTemperature", Metric::UsingCachedTemperature},
+    {"inputAvailable", Metric::InputAvailable},
+    {"inputLevel", Metric::InputLevel},
+    {"holdRemainingSeconds", Metric::HoldRemainingSeconds},
+    {"holdReason", Metric::HoldReason},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kSecuritySignals[] = {
-    {"armed"},
-    {"triggered"},
-    {"pendingEntry"},
-    {"inhibited"},
-    {"phase", Encoding::Phase},
-    {"remainingSeconds", Encoding::Integer},
-    {"readyToArm"},
-    {"sirenActual"},
-    {"sirenAvailable"},
-    {"entryDelaySeconds", Encoding::Integer},
-    {"exitDelaySeconds", Encoding::Integer},
-    {"readerAvailable", Encoding::Reader},
-    {"readerPresent", Encoding::Reader},
-    {"fault", Encoding::Fault},
+    {"armed", Metric::Armed},
+    {"triggered", Metric::Triggered},
+    {"pendingEntry", Metric::PendingEntry},
+    {"inhibited", Metric::Inhibited},
+    {"phase", Metric::Phase},
+    {"remainingSeconds", Metric::RemainingSeconds},
+    {"readyToArm", Metric::ReadyToArm},
+    {"sirenActual", Metric::SirenActual},
+    {"sirenAvailable", Metric::SirenAvailable},
+    {"entryDelaySeconds", Metric::EntryDelaySeconds},
+    {"exitDelaySeconds", Metric::ExitDelaySeconds},
+    {"readerAvailable", Metric::ReaderAvailable},
+    {"readerPresent", Metric::ReaderPresent},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kSecurityZoneSignals[] = {
-    {"available"},
-    {"inputLevel"},
-    {"closed"},
-    {"active"},
-    {"latched"},
-    {"entryDelay"},
-    {"fault", Encoding::Fault},
+    {"available", Metric::Available},
+    {"inputLevel", Metric::InputLevel},
+    {"closed", Metric::Closed},
+    {"active", Metric::Active},
+    {"latched", Metric::Latched},
+    {"entryDelay", Metric::EntryDelay},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kTankSignals[] = {
-    {"enabled"},
-    {"available"},
-    {"levelPct", Encoding::Integer},
-    {"pumpActual"},
-    {"valveActual"},
-    {"fillLevel", Encoding::Integer},
-    {"level1Wet", Encoding::LevelContact, 0},
-    {"level2Wet", Encoding::LevelContact, 1},
-    {"level3Wet", Encoding::LevelContact, 2},
-    {"fault", Encoding::Fault},
+    {"enabled", Metric::Enabled},
+    {"available", Metric::Available},
+    {"levelPct", Metric::LevelPct},
+    {"pumpActual", Metric::PumpActual},
+    {"valveActual", Metric::ValveActual},
+    {"fillLevel", Metric::FillLevel},
+    {"level1Wet", Metric::Level1Wet},
+    {"level2Wet", Metric::Level2Wet},
+    {"level3Wet", Metric::Level3Wet},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kIrrigationSignals[] = {
-    {"enabled"},
-    {"actual"},
-    {"valveActual"},
-    {"waterAvailable"},
-    {"remainingSeconds", Encoding::Integer},
-    {"remainingMinutes", Encoding::RemainingMinutes},
-    {"durationMinutes", Encoding::Integer},
-    {"startMinute", Encoding::StartMinute},
-    {"daysMask", Encoding::DaysMask},
-    {"fault", Encoding::Fault},
+    {"enabled", Metric::Enabled},
+    {"actual", Metric::Actual},
+    {"valveActual", Metric::ValveActual},
+    {"waterAvailable", Metric::WaterAvailable},
+    {"remainingSeconds", Metric::RemainingSeconds},
+    {"remainingMinutes", Metric::RemainingMinutes},
+    {"durationMinutes", Metric::DurationMinutes},
+    {"startMinute", Metric::StartMinute},
+    {"daysMask", Metric::DaysMask},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kButtonSignals[] = {
-    {"available"},
-    {"pressed"},
-    {"fault", Encoding::Fault},
+    {"available", Metric::Available},
+    {"pressed", Metric::Pressed},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kLeakZoneSignals[] = {
-    {"latched"},
-    {"available"},
-    {"valveOpen"},
-    {"fault", Encoding::Fault},
+    {"latched", Metric::Latched},
+    {"available", Metric::Available},
+    {"valveOpen", Metric::ValveOpen},
+    {"fault", Metric::Fault},
 };
 constexpr Signal kLeakSensorSignals[] = {
-    {"wet"},
-    {"latched"},
-    {"available", Encoding::WetAvailable},
+    {"wet", Metric::Wet},
+    {"latched", Metric::Latched},
+    {"available", Metric::Available},
 };
 
 /** @brief Resolve a metric from a single object's allowlist.
@@ -199,52 +231,18 @@ const Signal* binding_signal(ControllerKind kind, std::string_view object, std::
     return nullptr;
 }
 
-/** @brief Resolve one stable ID inside a confirmed status array.
- * @param rows Borrowed status array.
- * @param id Stable item or sensor ID.
- * @return Borrowed row or nullptr if missing.
+/** @brief Encode a confirmed Boolean, or the unavailable register marker.
+ * @param value Confirmed Boolean, or an unset observation.
+ * @return Encoded register value, or the unavailable marker.
  */
-const cJSON* find_row(const cJSON* rows, std::string_view id)
+std::uint16_t bool_word(std::optional<bool> value)
 {
-    const cJSON* row;
-    cJSON_ArrayForEach(row, rows)
-    {
-        const auto* row_id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(row, "id"));
-        if (row_id && id == row_id)
-            return row;
-    }
-    return nullptr;
-}
-
-/** @brief Follow a mapping to the module, item or nested leak sensor.
- * @param root Borrowed status snapshot.
- * @param id Empty, a row ID or a zone/sensor pair.
- * @return Borrowed readable object or nullptr if the target is missing.
- */
-const cJSON* mapped_object(const cJSON* root, std::string_view id)
-{
-    if (id.empty())
-        return root;
-    const auto separator = id.find('/');
-    const auto* row =
-        find_row(cJSON_GetObjectItemCaseSensitive(root, "items"), id.substr(0, separator));
-    if (!row || separator == std::string_view::npos)
-        return row;
-    return find_row(cJSON_GetObjectItemCaseSensitive(row, "sensors"), id.substr(separator + 1));
-}
-
-/** @brief Convert a definite Boolean without confusing missing data with false.
- * @param value Borrowed JSON feedback value.
- * @return 0, 1 or the unavailable register marker.
- */
-std::uint16_t bool_word(const cJSON* value)
-{
-    return cJSON_IsBool(value) ? cJSON_IsTrue(value) : kModbusMeteoUnavailable;
+    return value ? static_cast<std::uint16_t>(*value) : kModbusMeteoUnavailable;
 }
 
 /** @brief Encode a bounded signed register word, reserving 0x8000 for unavailable.
- * @param value Proposed scaled value.
- * @return Encoded word or the unavailable marker.
+ * @param value Scaled value before rounding.
+ * @return Encoded register value, or the unavailable marker.
  */
 std::uint16_t number_word(double value)
 {
@@ -255,129 +253,426 @@ std::uint16_t number_word(double value)
     return static_cast<std::uint16_t>(static_cast<std::int16_t>(rounded));
 }
 
-/** @brief Encode enum symbols in their documented register order.
- * @param value Borrowed string status.
- * @param choices Ordered code table.
- * @return Numeric code or the unavailable marker.
+/** @brief Project one static switch's saved or confirmed state to a register.
+ * @param metric Whitelisted switch metric.
+ * @param item Saved static-switch settings.
+ * @param status Current typed switch observation.
+ * @return Encoded register value, or the unavailable marker.
  */
-std::uint16_t enum_word(const cJSON* value, std::initializer_list<std::string_view> choices)
+std::uint16_t switch_word(Metric metric, const Item& item, const SwitchStatus& status)
 {
-    const auto* text = cJSON_GetStringValue(value);
-    if (!text)
-        return kModbusMeteoUnavailable;
-    const auto match = std::find(choices.begin(), choices.end(), text);
-    return match == choices.end() ? kModbusMeteoUnavailable
-                                  : static_cast<std::uint16_t>(match - choices.begin());
-}
-
-/** @brief Encode the irrigation clock's configured local start time.
- * @param value Borrowed HH:MM setting.
- * @return Minutes after midnight or the unavailable marker.
- */
-std::uint16_t start_minute_word(const cJSON* value)
-{
-    const auto* text = cJSON_GetStringValue(value);
-    const std::string_view time = text ? text : "";
-    if (time.size() != 5 || time[2] != ':')
-        return kModbusMeteoUnavailable;
-    for (const char digit : {time[0], time[1], time[3], time[4]})
-        if (digit < '0' || digit > '9')
+    switch (metric) {
+        case Metric::Actual:
+            return bool_word(status.actual);
+        case Metric::State:
+            return item.state;
+        case Metric::Available:
+            return status.available;
+        case Metric::InputLevel:
+            return bool_word(status.inputLevel);
+        case Metric::Fault:
+            return *status.error != '\0';
+        default:
             return kModbusMeteoUnavailable;
-    const int hours = (time[0] - '0') * 10 + time[1] - '0';
-    const int minutes = (time[3] - '0') * 10 + time[4] - '0';
-    return hours < 24 && minutes < 60 ? hours * 60 + minutes : kModbusMeteoUnavailable;
-}
-
-/** @brief Convert ISO weekday numbers into the documented Monday-first mask.
- * @param days Borrowed array from the configured irrigation schedule.
- * @return Seven-bit weekday mask or the unavailable marker.
- */
-std::uint16_t days_mask_word(const cJSON* days)
-{
-    if (!cJSON_IsArray(days))
-        return kModbusMeteoUnavailable;
-    std::uint16_t mask = 0;
-    const cJSON* day;
-    cJSON_ArrayForEach(day, days)
-    {
-        if (!cJSON_IsNumber(day) || day->valueint < 1 || day->valueint > 7
-            || day->valuedouble != day->valueint)
-            return kModbusMeteoUnavailable;
-        mask |= std::uint16_t{1} << (day->valueint - 1);
     }
-    return mask;
 }
 
-/** @brief Convert a whitelisted status field into its documented register form.
- * @param row Borrowed source object.
- * @param signal Allowed status metric.
- * @return Encoded register or the unavailable marker.
+/** @brief Encode thermostat settings, feedback and hold codes in their published order.
+ * @param metric Whitelisted thermostat metric.
+ * @param item Saved thermostat settings.
+ * @param runtime Current controller demand and hold reason.
+ * @param status Current typed thermostat observation.
+ * @return Encoded register value, or the unavailable marker.
  */
-std::uint16_t signal_word(const cJSON* row, const Signal& signal)
+std::uint16_t thermostat_word(Metric metric,
+                              const Item& item,
+                              const Runtime& runtime,
+                              const ThermostatStatus& status)
 {
-    const auto field = [row](const char* name) {
-        return cJSON_GetObjectItemCaseSensitive(row, name);
-    };
-    const auto* value = field(signal.id.data());
-    switch (signal.encoding) {
-        case Encoding::Boolean:
-            return bool_word(value);
-        case Encoding::Integer:
-        case Encoding::Tenths:
-            return cJSON_IsNumber(value)
-                       ? number_word(value->valuedouble
-                                     * (signal.encoding == Encoding::Tenths ? 10 : 1))
-                       : kModbusMeteoUnavailable;
-        case Encoding::Fault: {
-            const auto* error = field("error");
-            if (const auto* text = cJSON_GetStringValue(error))
-                return *text != '\0';
-            return cJSON_IsNull(error) ? 0 : kModbusMeteoUnavailable;
-        }
-        case Encoding::Phase:
-            return enum_word(value, {"disarmed", "exit_delay", "armed", "entry_delay", "alarm"});
-        case Encoding::Mode:
-            return enum_word(value, {"heating", "cooling"});
-        case Encoding::HoldReason:
-            return enum_word(value, {"", "minimum_on", "minimum_off"});
-        case Encoding::Reader: {
-            const auto* reader = field("reader");
-            const auto* available = cJSON_GetObjectItemCaseSensitive(reader, "available");
-            if (signal.id == "readerAvailable")
-                return bool_word(available);
-            return cJSON_IsTrue(available)
-                       ? bool_word(cJSON_GetObjectItemCaseSensitive(reader, "present"))
-                       : kModbusMeteoUnavailable;
-        }
-        case Encoding::LevelContact:
-            return bool_word(cJSON_GetArrayItem(field("levelsWet"), signal.arrayIndex));
-        case Encoding::StartMinute:
-            return start_minute_word(field("startTime"));
-        case Encoding::DaysMask:
-            return days_mask_word(field("days"));
-        case Encoding::RemainingMinutes: {
-            const auto* seconds = field("remainingSeconds");
-            return cJSON_IsNumber(seconds) ? number_word(std::ceil(seconds->valuedouble / 60))
+    switch (metric) {
+        case Metric::Enabled:
+            return item.enabled;
+        case Metric::Available:
+            return status.available;
+        case Metric::State:
+            return runtime.thermostatDemand;
+        case Metric::Actual:
+            return bool_word(status.actual);
+        case Metric::SensorAvailable:
+            return status.sample.available;
+        case Metric::TemperatureC:
+            return status.sample.available ? number_word(status.sample.value * 10)
                                            : kModbusMeteoUnavailable;
+        case Metric::SetpointC:
+            return number_word(item.setpointC * 10);
+        case Metric::HysteresisC:
+            return number_word(item.hysteresisC * 10);
+        case Metric::Mode:
+            return item.mode == ThermostatMode::Cooling ? 1 : 0;
+        case Metric::Inhibited:
+            return runtime.inhibited;
+        case Metric::UsingCachedTemperature:
+            return status.sample.cached;
+        case Metric::InputAvailable:
+            return status.inputAvailable;
+        case Metric::InputLevel:
+            return bool_word(status.inputLevel);
+        case Metric::HoldRemainingSeconds:
+            return number_word(status.holdRemainingSeconds);
+        case Metric::HoldReason: {
+            constexpr std::array<std::string_view, 3> reasons{"", "minimum_on", "minimum_off"};
+            const auto code = std::find(reasons.begin(), reasons.end(), runtime.holdReason);
+            return code == reasons.end() ? kModbusMeteoUnavailable
+                                         : static_cast<std::uint16_t>(code - reasons.begin());
         }
-        case Encoding::WetAvailable:
-            return cJSON_IsBool(field("wet"));
+        case Metric::Fault:
+            return !status.error.empty();
+        default:
+            return kModbusMeteoUnavailable;
     }
-    return kModbusMeteoUnavailable;
 }
 
-/** @brief Obtain one controller's status without unrelated auxiliary catalogues.
- * @param kind Published controller kind.
- * @return Owned status object or nullptr.
- * @pre The caller holds controller_mutex.
+/** @brief Encode the guard phase, output feedback and configuration.
+ * @param metric Whitelisted guard summary metric.
+ * @param config Saved guard settings.
+ * @param status Current typed guard summary.
+ * @return Encoded register value, or the unavailable marker.
  */
-cJSON* modbus_status_locked(ControllerKind kind)
+std::uint16_t
+security_word(Metric metric, const Configuration& config, const SecurityStatus& status)
 {
-    if (kind == ControllerKind::Buttons)
-        return buttons_status_locked(false);
-    if (kind == ControllerKind::Security)
-        return security_status_locked(false);
-    return status_locked(kind);
+    switch (metric) {
+        case Metric::Armed:
+            return config.armed;
+        case Metric::Triggered:
+            return status.triggered;
+        case Metric::PendingEntry:
+            return status.entering;
+        case Metric::Inhibited:
+            return status.inhibited;
+        case Metric::Phase:
+            return static_cast<std::uint16_t>(status.phase);
+        case Metric::RemainingSeconds:
+            return number_word(status.remainingSeconds);
+        case Metric::ReadyToArm:
+            return status.armBlock.empty();
+        case Metric::SirenActual:
+            return bool_word(status.sirenActual);
+        case Metric::SirenAvailable:
+            return status.sirenActual.has_value();
+        case Metric::EntryDelaySeconds:
+            return number_word(config.security.entryDelaySeconds);
+        case Metric::ExitDelaySeconds:
+            return number_word(config.security.exitDelaySeconds);
+        case Metric::Fault:
+            return *status.error != '\0';
+        default:
+            return kModbusMeteoUnavailable;
+    }
+}
+
+/** @brief Encode one guard zone while distinguishing raw and stable input observations.
+ * @param metric Whitelisted guard zone metric.
+ * @param item Saved zone settings.
+ * @param zone Current typed zone observation.
+ * @return Encoded register value, or the unavailable marker.
+ */
+std::uint16_t security_zone_word(Metric metric, const Item& item, const SecurityZoneStatus& zone)
+{
+    switch (metric) {
+        case Metric::Available:
+            return zone.available;
+        case Metric::InputLevel:
+            return bool_word(zone.inputLevel);
+        case Metric::Closed:
+            return bool_word(zone.closed);
+        case Metric::Active:
+            return bool_word(zone.active);
+        case Metric::Latched:
+            return zone.latched;
+        case Metric::EntryDelay:
+            return item.entryDelay;
+        case Metric::Fault:
+            return *zone.error != '\0';
+        default:
+            return kModbusMeteoUnavailable;
+    }
+}
+
+/** @brief Encode confirmed tank outputs and optional discrete level contacts.
+ * @param metric Whitelisted tank metric.
+ * @param item Saved tank settings.
+ * @param status Current typed tank observation.
+ * @return Encoded register value, or the unavailable marker.
+ */
+std::uint16_t tank_word(Metric metric, const Item& item, const TankStatus& status)
+{
+    switch (metric) {
+        case Metric::Enabled:
+            return item.enabled;
+        case Metric::Available:
+            return status.available;
+        case Metric::LevelPct:
+            return status.levelPct ? number_word(*status.levelPct) : kModbusMeteoUnavailable;
+        case Metric::PumpActual:
+            return bool_word(status.outputs[0]);
+        case Metric::ValveActual:
+            return bool_word(status.outputs[1]);
+        case Metric::FillLevel:
+            return number_word(item.fillLevel);
+        case Metric::Level1Wet:
+            return bool_word(status.levelsWet[0]);
+        case Metric::Level2Wet:
+            return bool_word(status.levelsWet[1]);
+        case Metric::Level3Wet:
+            return bool_word(status.levelsWet[2]);
+        case Metric::Fault:
+            return !status.error.empty();
+        default:
+            return kModbusMeteoUnavailable;
+    }
+}
+
+/** @brief Encode a rule's stored schedule and current cached irrigation feedback.
+ * @param metric Whitelisted irrigation metric.
+ * @param item Saved rule settings.
+ * @param runtime Current rule diagnostic.
+ * @param status Current typed rule observation.
+ * @return Encoded register value, or the unavailable marker.
+ */
+std::uint16_t irrigation_word(Metric metric,
+                              const Item& item,
+                              const Runtime& runtime,
+                              const IrrigationStatus& status)
+{
+    switch (metric) {
+        case Metric::Enabled:
+            return item.enabled;
+        case Metric::Actual:
+            return bool_word(status.actual);
+        case Metric::ValveActual:
+            return bool_word(status.valveActual);
+        case Metric::WaterAvailable:
+            return bool_word(status.waterAvailable);
+        case Metric::RemainingSeconds:
+            return number_word(status.remainingSeconds);
+        case Metric::RemainingMinutes:
+            return number_word((status.remainingSeconds + 59) / 60);
+        case Metric::DurationMinutes:
+            return number_word(item.durationMinutes);
+        case Metric::StartMinute:
+            return item.startMinute < 24 * 60 ? item.startMinute : kModbusMeteoUnavailable;
+        case Metric::DaysMask:
+            return item.daysMask & 0x7f;
+        case Metric::Fault:
+            return !runtime.error.empty();
+        default:
+            return kModbusMeteoUnavailable;
+    }
+}
+
+/** @brief Encode a physical button contact and the outcome of its last action.
+ * @param metric Whitelisted button metric.
+ * @param runtime Current button action diagnostic.
+ * @param pressed Confirmed press state or an unset observation.
+ * @return Encoded register value, or the unavailable marker.
+ */
+std::uint16_t button_word(Metric metric, const Runtime& runtime, std::optional<bool> pressed)
+{
+    switch (metric) {
+        case Metric::Available:
+            return pressed.has_value();
+        case Metric::Pressed:
+            return bool_word(pressed);
+        case Metric::Fault:
+            return !runtime.error.empty();
+        default:
+            return kModbusMeteoUnavailable;
+    }
+}
+
+/** @brief Encode a leak zone or one of its nested sensors.
+ * @param metric Whitelisted zone or sensor metric.
+ * @param item Saved zone and sensor latches.
+ * @param status Current typed zone observation.
+ * @param sensor Optional index of the mapped sensor.
+ * @return Encoded register value, or the unavailable marker.
+ */
+std::uint16_t leak_word(Metric metric,
+                        const Item& item,
+                        const LeakStatus& status,
+                        std::optional<std::size_t> sensor)
+{
+    if (sensor) {
+        switch (metric) {
+            case Metric::Wet:
+                return bool_word(status.wet[*sensor]);
+            case Metric::Latched:
+                return item.leakSensors[*sensor].latched;
+            case Metric::Available:
+                return status.wet[*sensor].has_value();
+            default:
+                return kModbusMeteoUnavailable;
+        }
+    }
+    switch (metric) {
+        case Metric::Latched:
+            return status.latched;
+        case Metric::Available:
+            return status.available;
+        case Metric::ValveOpen:
+            return bool_word(status.valveOpen);
+        case Metric::Fault:
+            return *status.error != '\0';
+        default:
+            return kModbusMeteoUnavailable;
+    }
+}
+
+struct RegisterRead {
+    std::size_t row;
+    Metric metric;
+    std::uint16_t* output;
+    std::optional<std::size_t> sensor;
+};
+
+/** @brief Fill selected registers from one source row observation.
+ * @param first First selected register.
+ * @param last End of the selected register range.
+ * @param encode Projection of the sampled item into the requested word.
+ */
+template <class Encode>
+void project(const RegisterRead* first, const RegisterRead* last, Encode encode)
+{
+    for (; first != last; ++first)
+        *first->output = encode(*first);
+}
+
+/** @brief Read only the requested guard summary fields, with one sample per source.
+ * @param config Saved guard settings.
+ * @param first First selected register.
+ * @param last End of the selected register range.
+ * @param nowUs Monotonic time of the prepared zone samples.
+ */
+void project_security_summary(const Configuration& config,
+                              const RegisterRead* first,
+                              const RegisterRead* last,
+                              std::int64_t nowUs)
+{
+    std::optional<SecurityStatus> status;
+    std::optional<IbuttonReading> reader;
+    project(first, last, [&](const RegisterRead& read) -> std::uint16_t {
+        if (read.metric == Metric::ReaderPresent || read.metric == Metric::ReaderAvailable) {
+            if (!reader)
+                reader = ibutton_read();
+            const bool available = security_reader_status_fresh(*reader, nowUs);
+            if (read.metric == Metric::ReaderAvailable)
+                return available;
+            return available ? bool_word(reader->present) : kModbusMeteoUnavailable;
+        }
+        if (!status)
+            status = security_summary_locked(nowUs);
+        return security_word(read.metric, config, *status);
+    });
+}
+
+/** @brief Sample and encode one requested item once for all its mapped registers.
+ * @param kind Mapped controller kind.
+ * @param config Saved controller settings.
+ * @param first First register for the selected item.
+ * @param last End of this item’s selected register range.
+ */
+void project_item(ControllerKind kind,
+                  const Configuration& config,
+                  const RegisterRead* first,
+                  const RegisterRead* last)
+{
+    const auto row = first->row;
+    const auto& item = config.items[row];
+    const auto& runtime = runtimes[index(kind)][row];
+    switch (kind) {
+        case ControllerKind::Sockets:
+        case ControllerKind::Lights: {
+            const auto status = switch_status_locked(config, row, runtime);
+            project(first, last, [&](const RegisterRead& read) {
+                return switch_word(read.metric, item, status);
+            });
+            break;
+        }
+        case ControllerKind::Thermostats: {
+            const auto status = thermostat_status_locked(config, row);
+            project(first, last, [&](const RegisterRead& read) {
+                return thermostat_word(read.metric, item, runtime, status);
+            });
+            break;
+        }
+        case ControllerKind::Security: {
+            const auto zone = security_zone_status_locked(row);
+            project(first, last, [&](const RegisterRead& read) {
+                return security_zone_word(read.metric, item, zone);
+            });
+            break;
+        }
+        case ControllerKind::Tanks: {
+            const auto status = tank_status_locked(config, row);
+            project(first, last, [&](const RegisterRead& read) {
+                return tank_word(read.metric, item, status);
+            });
+            break;
+        }
+        case ControllerKind::Irrigation: {
+            const auto status = irrigation_item_status_locked(config, row);
+            project(first, last, [&](const RegisterRead& read) {
+                return irrigation_word(read.metric, item, runtime, status);
+            });
+            break;
+        }
+        case ControllerKind::Buttons: {
+            const auto pressed = button_pressed_locked(config, row);
+            project(first, last, [&](const RegisterRead& read) {
+                return button_word(read.metric, runtime, pressed);
+            });
+            break;
+        }
+        case ControllerKind::Leaks: {
+            const auto status = leak_status_locked(config, row);
+            project(first, last, [&](const RegisterRead& read) {
+                return leak_word(read.metric, item, status, read.sensor);
+            });
+            break;
+        }
+        case ControllerKind::Meteo:
+            break;
+    }
+}
+
+/** @brief Find the configured item and, when requested, a nested leak sensor.
+ * @param config Saved module settings.
+ * @param id Mapped row or zone/sensor identifier.
+ * @param metric Validated metric selected by the binding.
+ * @param output Destination register.
+ * @return Bound read or an empty result if the item or sensor was removed.
+ */
+std::optional<RegisterRead>
+item_read(const Configuration& config, std::string_view id, Metric metric, std::uint16_t* output)
+{
+    const auto separator = id.find('/');
+    const auto row = std::find_if(config.items.begin(), config.items.end(), [&](const Item& item) {
+        return item.id == id.substr(0, separator);
+    });
+    if (row == config.items.end())
+        return std::nullopt;
+    RegisterRead read{static_cast<std::size_t>(row - config.items.begin()), metric, output, {}};
+    if (separator != std::string_view::npos) {
+        const auto sensor = std::find_if(
+            row->leakSensors.begin(), row->leakSensors.end(), [&](const LeakSensor& leak) {
+                return leak.id == id.substr(separator + 1);
+            });
+        if (sensor == row->leakSensors.end())
+            return std::nullopt;
+        read.sensor = static_cast<std::size_t>(sensor - row->leakSensors.begin());
+    }
+    return read;
 }
 
 }  // namespace
@@ -403,7 +698,7 @@ bool valid_modbus_controller_binding(const ModbusMeteoServerChannel& channel)
  * @param[out] values Buffer prefilled with unavailable markers by the caller.
  * @param count Number of consecutive registers requested.
  * @pre The caller holds controller_mutex.
- * @note Only requested modules are read, and one bounded snapshot is retained at a time.
+ * @note Only mapped rows are sampled, at most once per register request.
  */
 void read_modbus_controller_channels_locked(const ModbusMeteoServerConfig& server,
                                             std::uint16_t first,
@@ -412,7 +707,11 @@ void read_modbus_controller_channels_locked(const ModbusMeteoServerConfig& serve
 {
     for (const auto kind : kPublishedControllers) {
         const auto* source = controller_id(kind);
-        Json snapshot(nullptr, cJSON_Delete);
+        const auto& config = configurations[index(kind)];
+        // Module settings have a dedicated row key after the last item.
+        const auto summary = config.items.size();
+        std::array<RegisterRead, kModbusMeteoServerChannels> reads{};
+        auto* next = reads.data();
         for (const auto& channel : server.channels) {
             const auto position = static_cast<std::size_t>(channel.channel - 1);
             if (channel.source != ModbusMeteoSource::Controller || channel.controller != source
@@ -421,13 +720,36 @@ void read_modbus_controller_channels_locked(const ModbusMeteoServerConfig& serve
             const auto* signal = binding_signal(kind, channel.itemId, channel.statusMetric);
             if (!signal)
                 continue;
-            if (!snapshot) {
-                snapshot.reset(modbus_status_locked(kind));
-                if (!snapshot)
-                    break;
+            auto* output = values + (position - first);
+            if (channel.itemId.empty() && signal->metric == Metric::Enabled) {
+                *output = config.enabled;
+                continue;
             }
-            if (const auto* row = mapped_object(snapshot.get(), channel.itemId))
-                values[position - first] = signal_word(row, *signal);
+            const auto read = channel.itemId.empty()
+                                  ? std::optional{RegisterRead{summary, signal->metric, output, {}}}
+                                  : item_read(config, channel.itemId, signal->metric, output);
+            if (read && next != reads.data() + reads.size())
+                *next++ = *read;
+        }
+        if (next == reads.data())
+            continue;
+        const auto now = esp_timer_get_time();
+        if (kind == ControllerKind::Security)
+            refresh_security_status_locked(now);
+        std::sort(reads.data(), next, [](const RegisterRead& left, const RegisterRead& right) {
+            return left.row < right.row;
+        });
+        for (const auto* group = reads.data(); group != next;) {
+            const auto* end = std::find_if(group + 1,
+                                           static_cast<const RegisterRead*>(next),
+                                           [group](const RegisterRead& read) {
+                                               return read.row != group->row;
+                                           });
+            if (group->row == summary)
+                project_security_summary(config, group, end, now);
+            else
+                project_item(kind, config, group, end);
+            group = end;
         }
     }
 }

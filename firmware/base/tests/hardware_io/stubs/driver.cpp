@@ -30,6 +30,7 @@ struct Device {
     std::uint8_t corruptXor = 0;
     bool raw = false;
     bool adc = false;
+    bool ch32 = false;
     std::uint16_t adcConfig = 0x8583;
     std::array<std::uint16_t, 4> adcCounts{};
 };
@@ -45,7 +46,7 @@ std::atomic<std::int64_t> timeUs{1000000};
 std::atomic<std::int64_t> nextReadElapsedUs{0};
 std::atomic<unsigned> workers{0}, busCount{0}, delayMs{0};
 std::array<std::atomic<unsigned>, 2> active{}, peak{};
-std::array<unsigned, 2> busResetFailures{}, busResetAttempts{};
+std::array<unsigned, 2> busCreateFailures{}, busResetFailures{}, busResetAttempts{};
 std::array<int, 64> gpioLevels{};
 int failedGpio = -1;
 
@@ -154,6 +155,14 @@ void set_raw_device(int bus, std::uint8_t address)
     auto& device = devices[bus][address];
     device.present = true;
     device.raw = true;
+}
+
+void set_ch32_device(int bus, std::uint8_t address)
+{
+    const std::lock_guard lock(mutex);
+    auto& device = devices[bus][address];
+    device.present = true;
+    device.ch32 = true;
 }
 
 const std::vector<GpioCall>& gpio_calls()
@@ -318,6 +327,12 @@ unsigned bus_creations()
     return busCount;
 }
 
+void set_bus_create_failures(int bus, unsigned attempts)
+{
+    const std::lock_guard<std::mutex> lock(mutex);
+    busCreateFailures[bus] = attempts;
+}
+
 void set_bus_reset_failures(int bus, unsigned attempts)
 {
     const std::lock_guard<std::mutex> lock(mutex);
@@ -425,6 +440,12 @@ esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t* config, i2c_master_b
     const int index = internal ? 0 : external ? 1 : -1;
     if (index < 0)
         return ESP_ERR_INVALID_ARG;
+    const std::lock_guard<std::mutex> lock(mutex);
+    auto& remaining = busCreateFailures[index];
+    if (remaining > 0) {
+        --remaining;
+        return ESP_FAIL;
+    }
     *output = &buses[index];
     ++busCount;
     return ESP_OK;
@@ -626,6 +647,11 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t handle,
             const auto reg = canonical_register(d, pointer);
             out[i] = reg < 0 ? 0 : read_canonical(d, static_cast<std::uint8_t>(reg));
             pointer = next_register(d, pointer);
+        } else if (d.ch32 && pointer == 0x04) {
+            const auto directions = d.regs[0x02];
+            const auto physical = (d.regs[0x03] & directions) | (d.regs[0x04] & ~directions);
+            out[i] = (physical & ~d.forcedGpioMask) | (d.forcedGpioLevels & d.forcedGpioMask);
+            ++pointer;
         } else
             out[i] = d.regs[pointer++];
     }

@@ -627,6 +627,16 @@ SelectedMeteoReading read_meteo_item(const Item& item, std::vector<MeteoDeviceRe
                 reading.lastSuccessMs,
                 std::move(reading.error)};
     }
+    if (item.sensorType == SensorProtocol::OneWire && !devices) {
+        auto reading = meteo_sensors_read_onewire(item.portId, item.address);
+        if (!reading)
+            return {false, 0.0, std::nullopt, -1, "Выбранный DS18B20 не найден"};
+        return {reading->available,
+                reading->temperatureC,
+                std::nullopt,
+                reading->lastSuccessMs,
+                std::move(reading->error)};
+    }
     auto reading = meteo_sensors_read(item.portId);
     if (item.sensorType == SensorProtocol::Dht22)
         return {reading.available && std::isfinite(reading.humidityPct),
@@ -741,12 +751,13 @@ cJSON* device_reading_json(const MeteoDeviceReading& device, bool enabled, std::
 
 /**
  * @brief Build selected Meteo readings, discovered OneWire devices and the sensor-port catalog.
+ * @param includeOneWireInventory Attach each port's inventory to its first OneWire item.
  * @return Newly allocated JSON object owned by the caller, or nullptr on allocation failure.
  * @pre The caller holds controller_mutex.
  * @note Missing, stale, nonfinite, disabled or service-failed samples remain unavailable and
  * serialize as null.
  */
-cJSON* meteo_status_locked()
+cJSON* meteo_status_locked(bool includeOneWireInventory)
 {
     const auto& config = configurations[index(ControllerKind::Meteo)];
     const auto& board = board_profile_active();
@@ -771,9 +782,16 @@ cJSON* meteo_status_locked()
                 || !add_meteo_bus(root.get(), config.rs485)
                 || !add_meteo_server(root.get(), config.rs485Server))))
         return nullptr;
-    for (const auto& item : config.items) {
+    for (auto current = config.items.cbegin(); current != config.items.cend(); ++current) {
+        const auto& item = *current;
+        const bool includeDevices =
+            includeOneWireInventory && item.sensorType == SensorProtocol::OneWire
+            && std::none_of(config.items.cbegin(), current, [&](const auto& earlier) {
+                   return earlier.sensorType == SensorProtocol::OneWire
+                          && earlier.portId == item.portId;
+               });
         std::vector<MeteoDeviceReading> devices;
-        auto reading = read_meteo_item(item, &devices);
+        auto reading = read_meteo_item(item, includeDevices ? &devices : nullptr);
         const auto last = reading.lastSuccessMs;
         bool available = enabled && reading.available && fresh_measurement(last, now)
                          && std::isfinite(reading.temperatureC);
@@ -808,13 +826,12 @@ cJSON* meteo_status_locked()
         auto* inventory = cJSON_AddArrayToObject(json.get(), "devices");
         if (!inventory)
             return nullptr;
-        if (item.sensorType == SensorProtocol::OneWire)
-            for (const auto& device : devices) {
-                Json value(device_reading_json(device, enabled, now), cJSON_Delete);
-                if (!value || !cJSON_AddItemToArray(inventory, value.get()))
-                    return nullptr;
-                value.release();
-            }
+        for (const auto& device : devices) {
+            Json value(device_reading_json(device, enabled, now), cJSON_Delete);
+            if (!value || !cJSON_AddItemToArray(inventory, value.get()))
+                return nullptr;
+            value.release();
+        }
         if (!cJSON_AddItemToArray(items, json.get()))
             return nullptr;
         json.release();
@@ -899,10 +916,12 @@ bool parse_meteo_item(const cJSON* json, Item& item)
  * old observations for dependent thermostats until a post-edit sample arrives.
  * @param[in] request Borrowed strict replacement document with baseRevision, enabled and items.
  * @param[out] error Failure diagnostic, cleared on success.
+ * @param[in,out] lock Held controller state lock, released briefly during persistence.
  * @return Confirmation, invalid schema/binding, ownership/revision conflict or storage failure.
  * @pre The caller holds controller_mutex after entering the settings writer gate.
  */
-ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
+ControllerResult
+update_meteo_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock)
 {
     const auto module = index(ControllerKind::Meteo);
     const auto& config = configurations[module];
@@ -985,7 +1004,7 @@ ControllerResult update_meteo_locked(const cJSON* request, std::string& error)
         return SocketResult::Conflict;
     }
     ++replacement.revision;
-    if (save(next) != ESP_OK) {
+    if (save(next, &lock) != ESP_OK) {
         error = "Не удалось сохранить настройки Метео";
         return SocketResult::StorageError;
     }

@@ -2,6 +2,7 @@
  * @brief Weekly local-time schedules with monotonic duration and an optional local tank interlock.
  */
 #include "controllers/controller_internal.h"
+#include "controller_status_views.h"
 #include "controllers/controller_event_log.h"
 #include <ctime>
 #include <cstdio>
@@ -224,8 +225,9 @@ void irrigation_off_locked()
 
 /** @brief Start scheduled local runs on a minute transition, then apply valve demand with a fresh
  * water interlock.
+ * @param allow_start Allow new schedule starts and ON transitions with stable bindings.
  */
-void irrigation_step_locked()
+void irrigation_step_locked(bool allow_start)
 {
     const auto module = index(kind);
     const auto& config = configurations[module];
@@ -247,12 +249,13 @@ void irrigation_step_locked()
         auto& r = runtime[i];
         // Require an observed minute edge; booting, enabling or recovering within
         // an already-started minute must never replay the watering event.
-        const bool due = valid && r.irrigationLastMinute >= 0
+        const bool due = allow_start && valid && r.irrigationLastMinute >= 0
                          && minute == r.irrigationLastMinute + 1 && local.tm_sec < 3
                          && date > r.irrigationLastDate
                          && local.tm_hour * 60 + local.tm_min == rule.startMinute
                          && (rule.daysMask & (1u << ((local.tm_wday + 6) % 7)));
-        r.irrigationLastMinute = minute;
+        if (allow_start)
+            r.irrigationLastMinute = minute;
         if (due)
             r.irrigationLastDate = date;
         const bool remote = remote_item_id(rule.tankId);
@@ -323,7 +326,7 @@ void irrigation_step_locked()
                 kIrrigationLog, config.items[i], runtime[i], 0, desired, "реле крана", id);
             continue;
         }
-        if (desired && fresh) {
+        if (allow_start && desired && fresh) {
             const auto& tankId = config.items[i].tankId;
             const auto result = remote_item_id(tankId)
                                     ? open_remote_water_valve(tankId, water_generation, id, until)
@@ -368,6 +371,34 @@ void irrigation_step_locked()
     }
 }
 
+/**
+ * @brief Resolve one irrigation rule's physical valve, schedule countdown and cached water state.
+ * @param config Owning irrigation module.
+ * @param row Valid configuration and runtime row index.
+ * @return Typed feedback and the countdown in whole seconds rounded up.
+ * @pre Hold controller_mutex.
+ */
+IrrigationStatus irrigation_item_status_locked(const Configuration& config, std::size_t row)
+{
+    const auto& rule = config.items[row];
+    const auto& runtime = runtimes[index(ControllerKind::Irrigation)][row];
+    HardwareIoChannelState valve{};
+    const bool fresh =
+        initialized && worker_error == ESP_OK && config.boardId == board_profile_active().id
+        && hardware_io_read_relay(rule.relayId, valve) == ESP_OK && valve.valid && valve.fresh;
+    const auto now = esp_timer_get_time();
+    const auto remaining = std::max<std::int64_t>(0, runtime.irrigationStopUs - now);
+    IrrigationStatus status;
+    if (fresh) {
+        status.actual = remaining > 0 && valve.value;
+        status.valveActual = valve.value;
+    }
+    if (runtime.irrigationWater >= 0 && runtime.irrigationWaterExpiry > now)
+        status.waterAvailable = runtime.irrigationWater == 1;
+    status.remainingSeconds = (remaining + 999'999) / 1'000'000;
+    return status;
+}
+
 /** @brief Export rule settings, cached tank status and confirmed relay feedback.
  * @return Owned JSON module snapshot or nullptr on allocation failure.
  */
@@ -395,22 +426,11 @@ cJSON* irrigation_status_locked()
         const auto& rule = config.items[i];
         const auto& r = runtimes[module][i];
         Json row(irrigation_item_json(rule), cJSON_Delete);
-        HardwareIoChannelState valve{};
-        const bool fresh = initialized && worker_error == ESP_OK && config.boardId == board.id
-                           && hardware_io_read_relay(rule.relayId, valve) == ESP_OK && valve.valid
-                           && valve.fresh;
-        const auto now = esp_timer_get_time();
-        const auto remaining = std::max<std::int64_t>(0, r.irrigationStopUs - now);
-        if (!row
-            || !(fresh ? cJSON_AddBoolToObject(row.get(), "actual", remaining > 0 && valve.value)
-                       : cJSON_AddNullToObject(row.get(), "actual"))
-            || !(fresh ? cJSON_AddBoolToObject(row.get(), "valveActual", valve.value)
-                       : cJSON_AddNullToObject(row.get(), "valveActual"))
-            || !(r.irrigationWater >= 0 && r.irrigationWaterExpiry > now
-                     ? cJSON_AddBoolToObject(row.get(), "waterAvailable", r.irrigationWater == 1)
-                     : cJSON_AddNullToObject(row.get(), "waterAvailable"))
-            || !cJSON_AddNumberToObject(
-                row.get(), "remainingSeconds", (remaining + 999999) / 1000000)
+        const auto status = irrigation_item_status_locked(config, i);
+        if (!row || !add_optional_bool(row.get(), "actual", status.actual)
+            || !add_optional_bool(row.get(), "valveActual", status.valveActual)
+            || !add_optional_bool(row.get(), "waterAvailable", status.waterAvailable)
+            || !cJSON_AddNumberToObject(row.get(), "remainingSeconds", status.remainingSeconds)
             || !(r.error.empty() ? cJSON_AddNullToObject(row.get(), "error")
                                  : cJSON_AddStringToObject(row.get(), "error", r.error.c_str()))
             || !cJSON_AddItemToArray(items, row.get()))
@@ -423,9 +443,12 @@ cJSON* irrigation_status_locked()
 /** @brief Validate and atomically replace irrigation rules after confirming assigned valves OFF.
  * @param request Revisioned replacement settings.
  * @param[out] error Failure diagnostic.
+ * @param[in,out] lock Held controller state lock, released briefly during persistence.
  * @return Confirmed replacement or a validation, claim, I/O or storage refusal.
  */
-ControllerResult update_irrigation_locked(const cJSON* request, std::string& error)
+ControllerResult update_irrigation_locked(const cJSON* request,
+                                          std::string& error,
+                                          std::unique_lock<std::mutex>& lock)
 {
     const auto module = index(ControllerKind::Irrigation);
     const auto& config = configurations[module];
@@ -489,7 +512,7 @@ ControllerResult update_irrigation_locked(const cJSON* request, std::string& err
         inhibit();
         return unavailable(error, "Нельзя подтвердить закрытие крана перед изменением правила");
     }
-    if (save(next) != ESP_OK) {
+    if (save(next, &lock) != ESP_OK) {
         inhibit();
         error = "Не удалось сохранить правила полива";
         return SocketResult::StorageError;
@@ -613,6 +636,7 @@ ControllerResult irrigation_enabled_command(
     SettingsWriteGuard mutation;
     if (!mutation)
         return SocketResult::Conflict;
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (limited
         && (deadlineMs <= 0 || deadlineMs > std::numeric_limits<std::int64_t>::max() / 1000))

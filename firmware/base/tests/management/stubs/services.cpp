@@ -58,7 +58,7 @@ esp_err_t time_service_set_unix(std::int64_t value,
 }
 
 /** @brief Return fake CPU/heap metrics without replacing business storage or controllers. */
-cJSON* system_metrics_json()
+cJSON* system_metrics_json(bool)
 {
     return cJSON_CreateObject();
 }

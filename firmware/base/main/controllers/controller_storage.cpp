@@ -433,12 +433,13 @@ SettingsBytes encode_record(const Configurations& configs)
 
 /**
  * @brief Encode all modules and atomically replace their common settings section.
- * @param[in] configs Complete validated replacement set.
+ * @param[in,out] configs Validated replacement set; carries leak latches observed while writing.
+ * @param[in,out] lock Runtime state lock to release during settings persistence. Null at startup.
  * @return ESP_OK, an encoding/size error, or the settings-store commit error.
  * @pre The caller holds the settings write guard before controller_mutex.
  * @note Runtime configuration is published by the caller only after durable success.
  */
-esp_err_t save(const Configurations& configs)
+esp_err_t save(Configurations& configs, std::unique_lock<std::mutex>* lock)
 {
     const auto bytes = encode_record(configs);
     if (bytes.empty())
@@ -449,11 +450,25 @@ esp_err_t save(const Configurations& configs)
     const auto previous_error = settings_store_get(SettingsSection::Controllers, previous);
     if (previous_error != ESP_OK && previous_error != ESP_ERR_NVS_NOT_FOUND)
         return previous_error;
+    SettingsBytes fallback;
+    const auto fallback_error = settings_store_get_fallback_controllers(fallback);
+    if (fallback_error != ESP_OK)
+        return fallback_error;
     const auto prepared = stage_states(
-        bytes, previous, configs[index(ControllerKind::Security)].securityLatchedZones);
+        bytes, previous, fallback, configs[index(ControllerKind::Security)].securityLatchedZones);
     if (prepared != ESP_OK)
         return prepared;
+    if (lock) {
+        controller_save_active = true;
+        lock->unlock();
+    }
     const auto result = settings_store_set(SettingsSection::Controllers, bytes);
+    if (lock) {
+        lock->lock();
+        controller_save_active = false;
+        if (result == ESP_OK)
+            carry_leak_latches(configs);
+    }
     if (result == ESP_OK)
         activate_state_record(bytes);
     return result;

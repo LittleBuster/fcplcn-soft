@@ -1135,6 +1135,26 @@ void b8_initial_bus_recovery()
     CHECK(io_test::bus_reset_attempts(0) == 3);
 }
 
+void mcp_initial_bus_recovery()
+{
+    io_test::set_bus_create_failures(0, 1);
+    io_test::set_bus_reset_failures(0, 1);
+    hardware_io_init();
+    CHECK(io_test::bus_creations() == 1);  // External bus is unaffected.
+    CHECK(io_test::bus_reset_attempts(0) == 0);
+    invalid("rly-0/1");
+    input_unknown("in-0/1");
+    step(999);
+    CHECK(io_test::bus_creations() == 1);
+    step(1);
+    CHECK(io_test::bus_creations() == 2 && io_test::bus_reset_attempts(0) == 1);
+    invalid("rly-0/1");
+    CHECK(transfer_count(0x20) == 0);
+    step(1000);
+    CHECK(io_test::bus_creations() == 2 && io_test::bus_reset_attempts(0) == 2);
+    confirmed("rly-0/1", false);
+}
+
 void kincony_analog_inputs()
 {
     constexpr std::array<std::uint16_t, 4> counts{0, 10000, 8000, 20000};
@@ -1348,11 +1368,27 @@ void reset_failure()
         CHECK(t.address != 0x20 && t.address != 0x21);
 }
 
+void waveshare_initial_bus_recovery()
+{
+    namespace helper = fcplcn::ch32v003;
+    io_test::set_ch32_device(0, 0x24);
+    io_test::set_bus_reset_failures(0, 3);
+    hardware_io_prepare_i2c();
+    CHECK(io_test::bus_reset_attempts(0) == 3 && io_test::bus_creations() == 1);
+    CHECK(helper::init() == ESP_ERR_INVALID_STATE);
+    hardware_io_init();
+    step(999);
+    CHECK(io_test::bus_reset_attempts(0) == 3);
+    step(1);
+    CHECK(io_test::bus_reset_attempts(0) == 4 && io_test::bus_creations() == 1);
+    CHECK(helper::init() == ESP_OK && helper::set_lcd_reset(false) == ESP_OK);
+}
+
 void waveshare_ch32v003()
 {
     namespace helper = fcplcn::ch32v003;
     constexpr std::uint8_t device = 0x24;
-    io_test::set_present(0, device, true);
+    io_test::set_ch32_device(0, device);
     hardware_io_init();
     const auto reg = [=](std::uint8_t address) {
         return io_test::register_pair(0, device, address) & 0xff;
@@ -1364,21 +1400,21 @@ void waveshare_ch32v003()
     const auto before = io_test::transfers().size();
     CHECK(helper::init() == ESP_OK);
     const auto transactions = io_test::transfers();
-    CHECK(transactions.size() == before + 3);
+    CHECK(transactions.size() == before + 4);
     CHECK(transactions[before].reg == 0x03);  // Preload safe levels before switching direction.
     CHECK(transactions[before + 1].reg == 0x02);
-    CHECK(reg(0x03) == 0x20 && reg(0x02) == 0x6a && reg(0x05) == 255);
-    CHECK(helper::set_lcd_reset(false) == ESP_OK && reg(0x03) == 0x28);
-    CHECK(helper::set_touch_reset(false) == ESP_OK && reg(0x03) == 0x2a);
-    CHECK(helper::init() == ESP_OK && reg(0x03) == 0x2a);
+    CHECK(reg(0x03) == 0x30 && reg(0x02) == 0x6a && reg(0x05) == 255);
+    CHECK(helper::set_lcd_reset(false) == ESP_OK && reg(0x03) == 0x38);
+    CHECK(helper::set_touch_reset(false) == ESP_OK && reg(0x03) == 0x3a);
+    CHECK(helper::init() == ESP_OK && reg(0x03) == 0x3a);
 
     io_test::fail_next_write(0, device);
     CHECK(helper::set_buzzer(true) == ESP_ERR_TIMEOUT);
-    CHECK(helper::set_lcd_reset(true) == ESP_OK && reg(0x03) == 0x22);
-    CHECK(helper::set_buzzer(true) == ESP_OK && reg(0x03) == 0x62);
-    CHECK(helper::set_buzzer(false) == ESP_OK && reg(0x03) == 0x22);
-    CHECK(helper::set_power_hold(false) == ESP_OK && reg(0x03) == 0x02);
-    CHECK(helper::set_power_hold(true) == ESP_OK && reg(0x03) == 0x22);
+    CHECK(helper::set_lcd_reset(true) == ESP_OK && reg(0x03) == 0x32);
+    CHECK(helper::set_buzzer(true) == ESP_OK && reg(0x03) == 0x72);
+    CHECK(helper::set_buzzer(false) == ESP_OK && reg(0x03) == 0x32);
+    CHECK(helper::set_power_hold(false) == ESP_OK && reg(0x03) == 0x12);
+    CHECK(helper::set_power_hold(true) == ESP_OK && reg(0x03) == 0x32);
     CHECK(helper::set_backlight(101) == ESP_ERR_INVALID_ARG);
     CHECK(helper::set_backlight(50) == ESP_OK && reg(0x05) == 128);
     CHECK(helper::set_backlight(100) == ESP_OK && reg(0x05) == 0);
@@ -1389,7 +1425,7 @@ void waveshare_ch32v003()
     CHECK(hardware_i2c_write("board-i2c", device, 0x04, inputs.data(), inputs.size()) == ESP_OK);
     helper::Status status;
     CHECK(helper::read_status(status) == ESP_OK);
-    CHECK(status.pinLevels == 0x85 && status.rtcInterrupt == 1 && status.battery.raw == 336);
+    CHECK(status.pinLevels == 0xa7 && status.rtcInterrupt == 1 && status.battery.raw == 336);
     CHECK(std::abs(status.battery.volts - 336.0F * 9.9F / 1023.0F) < 0.0001F);
 
     helper::BatteryReading battery;
@@ -1397,6 +1433,73 @@ void waveshare_ch32v003()
     constexpr std::uint8_t invalidHigh = 4;
     CHECK(hardware_i2c_write("board-i2c", device, 0x07, &invalidHigh, 1) == ESP_OK);
     CHECK(helper::read_battery(battery) == ESP_ERR_INVALID_RESPONSE && battery.raw == 336);
+}
+
+void waveshare_ch32v003_recovery()
+{
+    namespace helper = fcplcn::ch32v003;
+    constexpr std::uint8_t device = 0x24;
+    io_test::set_ch32_device(0, device);
+    hardware_io_init();
+    CHECK(helper::init() == ESP_OK);
+    CHECK(helper::set_lcd_reset(false) == ESP_OK);
+    CHECK(helper::set_touch_reset(false) == ESP_OK);
+    CHECK(helper::set_backlight(50) == ESP_OK);
+    CHECK(helper::set_buzzer(true) == ESP_OK);
+    const auto reg = [=](std::uint8_t address) {
+        return io_test::register_pair(0, device, address) & 0xff;
+    };
+    CHECK(reg(0x03) == 0x7a);
+
+    // A silent helper reset drops the pin configuration, latch and PWM.
+    const auto gpio_calls = io_test::gpio_calls().size();
+    io_test::corrupt_pair(0, device, 0x02, 0);
+    io_test::corrupt_register(0, device, 0x05, 0);
+    const auto before = io_test::transfers().size();
+    step(999);
+    CHECK(io_test::transfers().size() == before);
+    step(1);
+    auto transactions = io_test::transfers();
+    CHECK(transactions.size() == before + 5);
+    CHECK(transactions[before].operation == "read" && transactions[before].reg == 0x04);
+    CHECK(transactions[before + 1].reg == 0x03 && transactions[before + 1].data.front() == 0x3a);
+    CHECK(transactions[before + 2].reg == 0x02 && transactions[before + 2].data.front() == 0x6a);
+    CHECK(transactions[before + 3].reg == 0x05 && transactions[before + 3].data.front() == 128);
+    CHECK(transactions[before + 4].operation == "read" && transactions[before + 4].reg == 0x04);
+    CHECK(helper::health().error == ESP_OK && helper::health().recoveries == 1);
+    CHECK(helper::health().lcdResetObserved);
+    CHECK(io_test::gpio_calls().size() == gpio_calls);
+    CHECK(reg(0x03) == 0x3a && reg(0x02) == 0x6a && reg(0x05) == 128);
+
+    // A lost write ACK is an uncertain command. The requested power state is
+    // not adopted. Repair a PWM-only drift even if the pin levels still match.
+    io_test::nack_after_next_write_to(0, device, 0x03);
+    CHECK(helper::set_power_hold(false) == ESP_ERR_TIMEOUT);
+    io_test::corrupt_register(0, device, 0x05, 0);
+    CHECK(reg(0x03) == 0x1a);
+    step(1000);
+    CHECK(reg(0x03) == 0x3a && reg(0x05) == 128);
+    CHECK(helper::health().error == ESP_OK && helper::health().recoveries == 2);
+    io_test::corrupt_register(0, device, 0x05, 0);
+    step(1000);
+    CHECK(reg(0x05) == 128 && helper::health().recoveries == 2);
+
+    // Confirm neither an unavailable helper nor electrical drift looks ready.
+    io_test::set_present(0, device, false);
+    step(1000);
+    CHECK(helper::health().error == ESP_ERR_TIMEOUT);
+    auto snapshot = status();
+    auto* io_helper = field(snapshot.get(), "ioHelper");
+    CHECK(cJSON_IsFalse(field(io_helper, "ready")));
+    CHECK(cJSON_IsTrue(field(io_helper, "lcdResetObserved")));
+    CHECK(cJSON_GetNumberValue(field(io_helper, "refreshError")) == ESP_ERR_TIMEOUT);
+    io_test::set_present(0, device, true);
+    io_test::force_gpio(0, device, 0x08, 0);
+    step(1000);
+    CHECK(helper::health().error == ESP_ERR_INVALID_RESPONSE && helper::health().recoveries == 2);
+    io_test::force_gpio(0, device, 0, 0);
+    step(1000);
+    CHECK(helper::health().error == ESP_OK && helper::health().recoveries == 3);
 }
 
 void microsd_lifecycle(bool has_detect)
@@ -1481,8 +1584,12 @@ int main(int argc, char** argv)
     if (name == "b8_microsd_lifecycle" || name == "b16_microsd_lifecycle"
         || name == "legacy_microsd_lifecycle" || name == "waveshare_microsd_lifecycle")
         microsd_lifecycle(name == "b8_microsd_lifecycle");
+    else if (name == "waveshare_initial_bus_recovery")
+        waveshare_initial_bus_recovery();
     else if (name == "waveshare_ch32v003")
         waveshare_ch32v003();
+    else if (name == "waveshare_ch32v003_recovery")
+        waveshare_ch32v003_recovery();
     else if (name == "fake_map")
         fake_map();
     else if (name == "boot_gpio" || name == "legacy_boot_gpio")
@@ -1545,6 +1652,8 @@ int main(int argc, char** argv)
         b8_input_recovery();
     else if (name == "b8_input_recovery_faults")
         b8_input_recovery_faults();
+    else if (name == "mcp_initial_bus_recovery")
+        mcp_initial_bus_recovery();
     else if (name == "b8_initial_bus_recovery")
         b8_initial_bus_recovery();
     else if (name == "b8_analog_inputs" || name == "b16_analog_inputs")

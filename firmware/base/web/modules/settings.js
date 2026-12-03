@@ -613,6 +613,7 @@ export function createSettingsUI(context) {
         ? `${system.chipTemperatureC.toFixed(1)} °C`
         : 'Недоступна',
     );
+    context.renderMemoryMetrics(system.memory);
     text(
       'status-time',
       clock.valid
@@ -660,6 +661,7 @@ export function createSettingsUI(context) {
       }
     } catch (error) {
       if (currentSession(sessionVersion)) {
+        context.renderMemoryMetrics();
         text('connection-badge', 'Нет связи');
         byId('connection-badge').classList.add('offline');
         for (const name of ['wifi', 'ethernet']) {
@@ -701,6 +703,7 @@ export function createSettingsUI(context) {
     state.ioRelayErrors.clear();
     state.ioUncertainRelays.clear();
     hardwareActionNotice('');
+    context.renderMemoryMetrics();
     byId('hardware-error').hidden = true;
     updateHardwarePolling();
     resetControllersSession();

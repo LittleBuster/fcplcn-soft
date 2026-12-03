@@ -527,6 +527,14 @@ async function checkHardware(browser) {
     assert.equal(await page.locator('#hardware-relays [data-channel-id]').count(), 16);
     assert.equal(await page.locator('#hardware-inputs [data-channel-id]').count(), 16);
     assert.equal(await page.locator('#hardware-sensors strong').count(), 8);
+    for (const [memory, free, minimum, largest] of [
+      ['internal', '120 КиБ', '104 КиБ', '64 КиБ'],
+      ['psram', '6,5 МиБ', '6,25 МиБ', '6 МиБ'],
+    ]) {
+      await waitText(page.locator(`#hardware-memory-${memory}-free`), free);
+      await waitText(page.locator(`#hardware-memory-${memory}-minimum`), minimum);
+      await waitText(page.locator(`#hardware-memory-${memory}-largest`), largest);
+    }
     await waitText(badge('in-0/1'), 'HIGH');
     await waitText(badge('in-0/2'), 'LOW');
     assert.match(await page.locator('#hardware-pin-map').textContent(), /rs485-dir/);

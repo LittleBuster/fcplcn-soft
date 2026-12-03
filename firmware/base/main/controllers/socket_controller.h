@@ -27,11 +27,13 @@ struct SecurityCommandFence;
  * @brief Stage replacement states in FRAM while preserving the current flash identity.
  * @param[in] replacement Validated new current-format controller record.
  * @param[in] current Current flash controller section, possibly empty or legacy.
+ * @param[in] fallback Durable internal record, possibly distinct from the current card record.
  * @return ESP_OK after verified FRAM staging, or a record/transport error.
  * @note Exclude controller writers and call before committing replacement flash settings.
  */
 esp_err_t controllers_prepare_restore_states(const SettingsBytes& replacement,
-                                             const SettingsBytes& current);
+                                             const SettingsBytes& current,
+                                             const SettingsBytes& fallback);
 
 /**
  * @brief Export coherent flash settings together with their latest FRAM operative states.
@@ -205,10 +207,10 @@ esp_err_t controllers_init();
 /**
  * @brief Copy one module's config, confirmed state and cached diagnostics under one lock.
  * @param kind Module to inspect.
- * @param includeRemoteSources Include private source catalogues needed by settings editors.
+ * @param includeCatalogues Include source catalogues and OneWire inventories for editors.
  * @return Owned JSON snapshot, or nullptr for an invalid kind/allocation failure.
  */
-cJSON* controller_status_json(ControllerKind kind, bool includeRemoteSources = true);
+cJSON* controller_status_json(ControllerKind kind, bool includeCatalogues = true);
 
 /**
  * @brief Capture all module snapshots and the resource-owner catalog atomically.

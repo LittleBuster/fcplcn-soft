@@ -1082,6 +1082,38 @@
                 <p id="hardware-fram-error" class="field-error" role="status" hidden></p>
               </section>
             </div>
+            <section class="card" aria-labelledby="hardware-memory-title">
+              <h2 id="hardware-memory-title" data-card-icon="chip">Оперативная память</h2>
+              <div class="hardware-detail-grid">
+                <div>
+                  <h3>Внутренняя RAM</h3>
+                  <dl class="status-list">
+                    <div><dt>Свободно сейчас</dt><dd id="hardware-memory-internal-free">—</dd></div>
+                    <div
+                      ><dt>Минимум с запуска</dt
+                      ><dd id="hardware-memory-internal-minimum">—</dd></div
+                    >
+                    <div
+                      ><dt>Самый большой свободный блок</dt
+                      ><dd id="hardware-memory-internal-largest">—</dd></div
+                    >
+                  </dl>
+                </div>
+                <div>
+                  <h3>Внешняя PSRAM</h3>
+                  <dl class="status-list">
+                    <div><dt>Свободно сейчас</dt><dd id="hardware-memory-psram-free">—</dd></div>
+                    <div
+                      ><dt>Минимум с запуска</dt><dd id="hardware-memory-psram-minimum">—</dd></div
+                    >
+                    <div
+                      ><dt>Самый большой свободный блок</dt
+                      ><dd id="hardware-memory-psram-largest">—</dd></div
+                    >
+                  </dl>
+                </div>
+              </div>
+            </section>
             <section
               id="hardware-peripherals-card"
               class="card"
@@ -2426,10 +2458,9 @@
                     ></p>
                     <p id="config-backup-thermostat-legacy" class="hint" role="status" hidden></p>
                     <p class="hint"
-                      >Применение заменит настройки всех контроллеров, привязки датчиков, имя
-                      устройства и веб-учётную запись. Несохранённые правки форм будут потеряны.
-                      Контроллер перезагрузится; затем войдите с логином и паролем из файла. Сеть
-                      может измениться.</p
+                      >Из файла восстановятся настройки контроллеров, привязки датчиков, имя и
+                      параметры сети. Чтобы также восстановить веб-учётную запись, выберите NVS в
+                      настройках хранилища. Контроллер перезагрузится после применения.</p
                     >
                     <div class="button-row"
                       ><button id="config-backup-clear" class="text-button" type="button"

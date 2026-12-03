@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -76,6 +77,15 @@ void meteo_sensors_configure(bool active, const std::vector<MeteoSensorConfig>& 
  * @return Owned value snapshot; unknown ports and driver failure have available=false and an error.
  */
 MeteoPortReading meteo_sensors_read(std::string_view portId);
+
+/**
+ * @brief Copy only one selected OneWire measurement, without copying its port inventory.
+ * @param portId Profile sensor-port name.
+ * @param address Canonical DS18B20 ROM.
+ * @return Owned measurement with freshness and diagnostics, or no value if the ROM is absent.
+ */
+std::optional<MeteoDeviceReading> meteo_sensors_read_onewire(std::string_view portId,
+                                                             std::string_view address);
 
 /**
  * @brief Queue or poll a bounded OneWire discovery; this call performs no bus I/O.

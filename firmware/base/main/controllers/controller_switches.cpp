@@ -249,50 +249,69 @@ bool button_press(Runtime& transient,
 }
 
 /**
+ * @brief Keep safety outputs OFF after a full import has been committed.
+ * @param reason Runtime diagnostic while ordinary controller writes are paused.
+ * @pre Hold controller_mutex. This path does not acquire a settings writer or persist state.
+ */
+void settings_safety_off_locked(std::string_view reason)
+{
+    leaks_off_locked();
+    tanks_off_locked(reason);
+    irrigation_off_locked();
+    const auto module = index(ControllerKind::Thermostats);
+    const auto& config = configurations[module];
+    if (config.boardId != board_profile_active().id)
+        return;
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        auto& runtime = runtimes[module][i];
+        runtime.thermostatDemand = false;
+        runtime.sensorHealthy = false;
+        runtime.error = reason;
+        HardwareIoChannelState relay;
+        if (hardware_io_read_relay(config.items[i].relayId, relay) != ESP_OK || !relay.valid
+            || !relay.fresh || relay.value) {
+            if (hardware_io_set_relay(config.items[i].relayId, false) != ESP_OK)
+                runtime.error += "; выключение не подтверждено";
+        }
+    }
+}
+
+/**
  * @brief Advance saved switches, button edges and autonomous thermostats once.
- * @details Enters the settings writer gate before controller_mutex. Relay recovery resets button
- * baselines and retries are bounded. After a staged import only thermostat safety OFF is
- * requested; the durable imported bundle is never overwritten by this worker.
+ * @details Continue protective control on the current bindings during persistence. Defer new
+ * ON writes and changes to saved states. Once an import is durable, force safety OFF until reboot.
  * @note Called by the dedicated worker and the host-test hook; networking is not required.
  */
 void worker_step()
 {
-    SettingsWriteGuard mutation;
-    if (!mutation) {
-        if (settings_restore_pending()) {
-            std::lock_guard<std::mutex> lock(controller_mutex);
-            leaks_off_locked();
-            tanks_off_locked();
-            irrigation_off_locked();
-            const auto module = index(ControllerKind::Thermostats);
-            const auto& config = configurations[module];
-            if (!initialized || config.boardId != board_profile_active().id)
-                return;
-            // The staged bundle must not be overwritten. Only a safety OFF is
-            // allowed before reboot; switches stay frozen and no NVS is used.
-            for (std::size_t i = 0; i < config.items.size(); ++i) {
-                auto& runtime = runtimes[module][i];
-                runtime.thermostatDemand = false;
-                runtime.sensorHealthy = false;
-                runtime.error = "Импорт сохранён: безопасный OFF до перезагрузки";
-                HardwareIoChannelState relay;
-                if (hardware_io_read_relay(config.items[i].relayId, relay) != ESP_OK || !relay.valid
-                    || !relay.fresh || relay.value) {
-                    if (hardware_io_set_relay(config.items[i].relayId, false) != ESP_OK)
-                        runtime.error += "; выключение не подтверждено";
-                }
-            }
-        }
-        return;
-    }
-    std::lock_guard<std::mutex> lock(controller_mutex);
+    SettingsWriteGuard mutation(SettingsWriteGuard::Mode::Try);
+    std::unique_lock transaction(controller_mutation_mutex, std::defer_lock);
+    if (mutation)
+        static_cast<void>(transaction.try_lock());
+    std::lock_guard lock(controller_mutex);
     if (!initialized)
         return;
+    if (settings_restore_pending()) {
+        if (worker_error == ESP_OK)
+            security_step_locked(false);
+        settings_safety_off_locked("Импорт сохранён: безопасный OFF до перезагрузки");
+        return;
+    }
     if (worker_error != ESP_OK) {
         leaks_off_locked();
         irrigation_off_locked();
         return;
     }
+    if (!mutation || controller_save_active) {
+        security_step_locked(false);
+        leaks_step_locked(false);
+        tanks_step_locked(false);
+        irrigation_step_locked(false);
+        thermostats_step_locked(false);
+        return;
+    }
+    if (!transaction)
+        return;
     for (std::size_t module = 0; module < kRelayControllerCount; ++module) {
         auto& config = configurations[module];
         auto& runtime = runtimes[module];

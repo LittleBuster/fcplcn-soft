@@ -1,8 +1,9 @@
 /**
  * @file settings_store.h
  * @brief Atomic settings bundle and a write gate shared by configuration, auth and controllers.
- * @details Lock order is write gate, module mutex, then store mutex. Restore closes the
- * gate and drains existing writers before generation CAS and a single bundle commit.
+ * @details Lock order is write gate, module mutex, writer mutex, then store mutex. Restore
+ * drains the gate before serializing generation CAS and commit. Readers copy the published
+ * snapshot without waiting for storage callbacks.
  */
 #pragma once
 #include <array>
@@ -41,7 +42,10 @@ struct SettingsStorageStatus {
     bool sdAvailable;  ///< True when the card backend reports a mounted volume.
 };
 
-/** @brief Optional card writer installed by application startup after validating the profile. */
+/**
+ * @brief Optional card writer installed by application startup after validating the profile.
+ * @note Callbacks may read published settings. They must not call a settings mutation.
+ */
 struct SettingsCardBackend {
     bool (*available)();  ///< Query cached mount state before saving.
     esp_err_t (*write)(const SettingsSnapshot&);  ///< Persist the borrowed replacement snapshot.
@@ -49,7 +53,8 @@ struct SettingsCardBackend {
 
 /// Optional storage preparation performed after restore writers drain and generation CAS passes.
 using SettingsRestorePrepare = esp_err_t (*)(const SettingsSnapshot& replacement,
-                                             const SettingsSnapshot& current);
+                                             const SettingsSnapshot& current,
+                                             const SettingsBytes& fallbackControllers);
 
 inline constexpr const char* kSettingsNvsNamespace =
     "fcplcn_state";  ///< Authoritative NVS namespace.
@@ -107,6 +112,12 @@ esp_err_t settings_store_boot_config(SettingsBytes& bytes);
  */
 esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes);
 
+/** @brief Copy the controller section of the durable Flash fallback.
+ * @param[out] bytes Owned fallback record, or empty when no controllers have been saved.
+ * @return ESP_OK or a storage/record error. Thread-safe.
+ */
+esp_err_t settings_store_get_fallback_controllers(SettingsBytes& bytes);
+
 /** @brief Atomically replace one nonempty section without changing the others.
  * @param[in] section Stable section slot.
  * @param[in] bytes Borrowed replacement bytes; copied into the next bundle.
@@ -115,6 +126,12 @@ esp_err_t settings_store_get(SettingsSection section, SettingsBytes& bytes);
  * @note Thread-safe; persistence increments the bundle generation, not module revisions.
  */
 esp_err_t settings_store_set(SettingsSection section, const SettingsBytes& bytes);
+
+/** @brief Make the validated startup account authoritative in Flash.
+ * @return ESP_OK or a storage error. This writes once after an upgrade from older firmware.
+ * @pre Authentication has validated the loaded record and the HTTP service has not started.
+ */
+esp_err_t settings_store_confirm_auth();
 
 /**
  * @brief Save a section to internal Flash regardless of the ordinary save policy.
@@ -137,7 +154,7 @@ esp_err_t settings_store_snapshot(SettingsSnapshot& snapshot);
  * @param[in] prepare Optional preparation of another durable medium before the flash commit.
  * @return ESP_OK, INVALID_STATE on conflict/freeze, or a size/storage error.
  * @pre The caller validated all sections and holds no write guard or module mutex.
- * @note Thread-safe. Existing guarded writers drain before the store lock is acquired.
+ * @note Thread-safe. Existing guarded writers drain before the writer mutex is acquired.
  */
 esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
                                std::uint64_t expectedGeneration,
@@ -157,8 +174,11 @@ bool settings_restore_pending();
  */
 class SettingsWriteGuard {
 public:
+    /** @brief Policy for entering while the restore gate is draining accepted writes. */
+    enum class Mode { Wait, Try };
+
     /** @brief Enter the mutation gate; inspect operator bool() before mutation. */
-    SettingsWriteGuard();
+    explicit SettingsWriteGuard(Mode mode = Mode::Wait);
     /** @brief Release an entered writer and wake a waiting restore when it was the last one. */
     ~SettingsWriteGuard();
 

@@ -309,7 +309,14 @@ function createHardwareMock({ interactive, unixTime, localTime, profile = () => 
         ? {
             lcdReady: true,
             touchReady: true,
-            ioHelper: { batteryVolts: 3.92, error: null },
+            ioHelper: {
+              batteryVolts: 3.92,
+              error: null,
+              ready: true,
+              refreshError: 0,
+              recoveries: 0,
+              lcdResetObserved: false,
+            },
             imu: {
               ...activeProfile.peripherals.imu,
               present: true,

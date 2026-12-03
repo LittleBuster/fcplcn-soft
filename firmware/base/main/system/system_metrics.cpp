@@ -5,6 +5,9 @@
  * read failure does not prevent PLC startup and produces unknown JSON measurements.
  */
 #include "system/system_metrics.h"
+
+#include <cstdint>
+
 #include "hardware/chip_temperature.h"
 #include "esp_log.h"
 #ifdef ESP_PLATFORM
@@ -17,6 +20,31 @@ namespace {
 constexpr char kTag[] = "FCPLCn.metrics";
 
 #ifdef ESP_PLATFORM
+constexpr std::uint32_t kInternalRam = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+constexpr std::uint32_t kPsram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+
+/**
+ * @brief Describe the heap regions usable for byte allocations with these capabilities.
+ * @param[out] memory Parent object for the diagnostic group.
+ * @param[in] name Stable group identifier.
+ * @param[in] caps Required heap capabilities.
+ */
+void add_heap_region(cJSON* memory, const char* name, std::uint32_t caps)
+{
+    if (heap_caps_get_total_size(caps) == 0) {
+        cJSON_AddNullToObject(memory, name);
+        return;
+    }
+    multi_heap_info_t info{};
+    heap_caps_get_info(&info, caps);
+    auto* region = cJSON_AddObjectToObject(memory, name);
+    if (!region)
+        return;
+    cJSON_AddNumberToObject(region, "freeBytes", info.total_free_bytes);
+    cJSON_AddNumberToObject(region, "minimumFreeBytes", info.minimum_free_bytes);
+    cJSON_AddNumberToObject(region, "largestFreeBlockBytes", info.largest_free_block);
+}
+
 /**
  * @brief Translate the SDK reset reason to a stable diagnostic identifier.
  * @param[in] reason Reason captured by the ESP reset controller for this boot.
@@ -78,11 +106,12 @@ void system_metrics_init()
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Read chip temperature and target runtime/reset/heap diagnostics.
+ * @param[in] include_memory Include detailed internal RAM and PSRAM statistics on ESP.
  * @return Caller-owned JSON for cJSON_Delete(), or nullptr if the root cannot be allocated.
  * @note Thread-safe. A failed/non-finite reading is JSON null and is never a control measurement.
  * @endcond
  */
-cJSON* system_metrics_json()
+cJSON* system_metrics_json([[maybe_unused]] bool include_memory)
 {
     auto* json = cJSON_CreateObject();
     if (json == nullptr)
@@ -94,9 +123,14 @@ cJSON* system_metrics_json()
     }
 #ifdef ESP_PLATFORM
     cJSON_AddNumberToObject(json, "minimumFreeHeapBytes", esp_get_minimum_free_heap_size());
-    cJSON_AddNumberToObject(json,
-                            "minimumFreeInternalHeapBytes",
-                            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(
+        json, "minimumFreeInternalHeapBytes", heap_caps_get_minimum_free_size(kInternalRam));
+    if (include_memory) {
+        if (auto* memory = cJSON_AddObjectToObject(json, "memory")) {
+            add_heap_region(memory, "internal", kInternalRam);
+            add_heap_region(memory, "psram", kPsram);
+        }
+    }
     const auto reason = esp_reset_reason();
     cJSON_AddStringToObject(json, "resetReason", reset_name(reason));
     cJSON_AddNumberToObject(json, "resetReasonCode", static_cast<int>(reason));

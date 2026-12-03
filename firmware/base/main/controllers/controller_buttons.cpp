@@ -3,6 +3,7 @@
  * @brief Standalone input debounce, local toggles and ephemeral remote button presses.
  */
 #include "controllers/controller_internal.h"
+#include "controller_status_views.h"
 #include "platform/plc_log.h"
 #include "util/json_parse.h"
 
@@ -422,10 +423,12 @@ cJSON* buttons_item_json(const Item& item)
  * @brief Validate and persist a complete revision-checked button configuration.
  * @param[in] request Borrowed JSON with baseRevision, enabled and items.
  * @param[out] error Failure diagnostic, cleared on success.
+ * @param[in,out] lock Held controller state lock, released briefly during persistence.
  * @return Configuration result. Changed settings are published only after a successful save.
  * @pre Hold controller_mutex and a settings mutation guard.
  */
-ControllerResult update_buttons_locked(const cJSON* request, std::string& error)
+ControllerResult
+update_buttons_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock)
 {
     const auto module = index(ControllerKind::Buttons);
     const auto& before = configurations[module];
@@ -476,7 +479,7 @@ ControllerResult update_buttons_locked(const cJSON* request, std::string& error)
         return SocketResult::Conflict;
     }
     ++candidate.revision;
-    if (save(next) != ESP_OK) {
+    if (save(next, &lock) != ESP_OK) {
         error = "Не удалось сохранить настройки кнопок";
         return SocketResult::StorageError;
     }
@@ -553,6 +556,23 @@ void buttons_step_locked()
 }
 
 /**
+ * @brief Read one freshly confirmed button contact.
+ * @param config Owning buttons module.
+ * @param row Valid configuration row index.
+ * @return The logical press state, or an empty result without fresh hardware feedback.
+ * @pre Hold controller_mutex.
+ */
+std::optional<bool> button_pressed_locked(const Configuration& config, std::size_t row)
+{
+    const auto& button = config.items[row];
+    HardwareIoChannelState value;
+    if (config.boardId != board_profile_active().id
+        || hardware_io_read_input(button.inputId, value) != ESP_OK || !value.valid || !value.fresh)
+        return std::nullopt;
+    return input_contact_closed(button.inputId, value.level);
+}
+
+/**
  * @brief Build a coherent snapshot of button bindings, inputs and runtime diagnostics.
  * @param[in] withTargets Include local targets and the remote catalogue while it is fresh.
  * @return Caller-owned object for cJSON_Delete(), or nullptr on allocation failure.
@@ -599,16 +619,10 @@ cJSON* buttons_status_locked(bool withTargets)
     }
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& button = config.items[i];
-        HardwareIoChannelState value;
-        const bool available = config.boardId == board.id
-                               && hardware_io_read_input(button.inputId, value) == ESP_OK
-                               && value.valid && value.fresh;
+        const auto pressed = button_pressed_locked(config, i);
         Json row(buttons_item_json(button), cJSON_Delete);
-        if (!row || !cJSON_AddBoolToObject(row.get(), "available", available)
-            || !(available
-                     ? cJSON_AddBoolToObject(
-                           row.get(), "pressed", input_contact_closed(button.inputId, value.level))
-                     : cJSON_AddNullToObject(row.get(), "pressed"))
+        if (!row || !cJSON_AddBoolToObject(row.get(), "available", pressed.has_value())
+            || !add_optional_bool(row.get(), "pressed", pressed)
             || !cJSON_AddStringToObject(row.get(), "error", runtimes[module][i].error.c_str())
             || (button.buttonRs485
                 && !cJSON_AddBoolToObject(
@@ -741,8 +755,11 @@ std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& serve
                                             std::int64_t deadlineUs,
                                             std::uint64_t generation)
 {
-    SettingsWriteGuard mutation;
+    SettingsWriteGuard mutation(SettingsWriteGuard::Mode::Try);
     if (!mutation)
+        return kCoilBusy;
+    std::unique_lock transaction(controller_mutation_mutex, std::try_to_lock);
+    if (!transaction)
         return kCoilBusy;
     std::lock_guard lock(controller_mutex);
     // The configuration may change while this request waits for the controller mutex.
@@ -905,6 +922,7 @@ ControllerResult controller_button_set_target_until(ControllerKind kind,
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Автономные контроллеры недоступны");

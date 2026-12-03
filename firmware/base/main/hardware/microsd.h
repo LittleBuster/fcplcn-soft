@@ -101,14 +101,18 @@ esp_err_t probe_mounted_card();
  */
 esp_err_t info(FileSystemInfo& result);
 
+/** @brief Outcome of appending one log batch. */
+struct LogAppendResult {
+    esp_err_t error;  ///< ESP_OK only after a successful write, sync and close.
+    bool mayHaveAppended;  ///< False when a failed attempt left the log data untouched.
+};
+
 /** @brief Append a batch of log records to a dated file in the mounted volume's logs directory.
  * @param[in] day A null-terminated YYYY-MM-DD or unsynced filename stem.
  * @param[in] lines Complete records including their newline bytes.
- * @return ESP_OK after synchronizing and closing the file, ESP_ERR_INVALID_STATE if
- * no write was attempted because the volume is unmounted or busy, ESP_ERR_INVALID_ARG
- * for malformed input, ESP_ERR_NO_MEM for an allocation failure, or ESP_FAIL otherwise.
+ * @return Outcome indicating whether a failed batch can be retried without duplication.
  * @note Call from a background task. Filesystem failures may leave a partially written batch.
  */
-esp_err_t append_log(const char* day, std::string_view lines);
+LogAppendResult append_log(const char* day, std::string_view lines);
 
 }  // namespace fcplcn::microsd

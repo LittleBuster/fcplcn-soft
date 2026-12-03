@@ -295,7 +295,7 @@ bool decode_credentials(const SettingsBytes& bytes, Credentials& credentials)
 }
 
 /**
- * @brief Commit a verifier record as the authentication section of the settings bundle.
+ * @brief Commit an authoritative verifier without replacing the Flash fallback configuration.
  * @param[in] credentials Borrowed validated account settings.
  * @return ESP_OK or the settings-store persistence/freeze error.
  * @pre The caller holds g_mutex; runtime account mutations also hold SettingsWriteGuard.
@@ -553,6 +553,8 @@ esp_err_t auth_init()
             return ESP_FAIL;
         }
         result = save_credentials(credentials);
+    } else if (result == ESP_OK) {
+        result = settings_store_confirm_auth();
     }
     if (result != ESP_OK) {
         return result;

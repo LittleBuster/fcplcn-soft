@@ -1,4 +1,5 @@
 #include "hardware/meteo_codec.h"
+#include "hardware/sensor_ports.h"
 #include "sensors/meteo_sensors.h"
 #include "sensors/ibutton.h"
 #include "hardware/board_profile.h"
@@ -50,6 +51,7 @@ std::function<void()> duringDelay;
 std::function<void()> duringSearch;
 bool openFails = false, conversionReady = true;
 int activeBuses = 0, conversionCount = 0, dhtReads = 0;
+int releaseFailures = 0;
 std::int16_t dhtHumidity = 563, dhtTemperature = -123;
 
 std::uint64_t rom(unsigned serial)
@@ -174,6 +176,13 @@ void multiwire()
     CHECK(result.available && result.devices.size() == 2);
     CHECK(result.devices[0].temperatureC == 23.5 && result.devices[1].temperatureC == -8.25);
     CHECK(result.devices[0].address != result.devices[1].address);
+    const auto selected = meteo_sensors_read_onewire("sens-0/1", meteo_rom_address(rom(2)));
+    CHECK(selected && selected->available && selected->temperatureC == -8.25);
+    CHECK(!meteo_sensors_read_onewire("sens-0/1", meteo_rom_address(rom(3))));
+    clockMs += 16000;
+    const auto stale = meteo_sensors_read_onewire("sens-0/1", selected->address);
+    CHECK(stale && !stale->available && !stale->error.empty()
+          && stale->lastSuccessMs == selected->lastSuccessMs);
     CHECK(conversionCount == 1);
 }
 
@@ -648,6 +657,10 @@ esp_err_t onewire_new_bus_rmt(const onewire_bus_config_t* config,
 
 esp_err_t onewire_bus_del(onewire_bus_handle_t bus)
 {
+    if (releaseFailures > 0) {
+        --releaseFailures;
+        return ESP_ERR_INVALID_STATE;
+    }
     delete bus;
     --activeBuses;
     return ESP_OK;
@@ -730,6 +743,21 @@ esp_err_t onewire_device_iter_get_next(onewire_device_iter_handle_t iter, onewir
     return ESP_OK;
 }
 
+void onewire_release_retry()
+{
+    constexpr int pin = 4;
+    releaseFailures = 3;
+    CHECK(sensor_port_observe_ibutton(pin).available);
+    CHECK(activeBuses == 1);
+    CHECK(!sensor_port_observe_ibutton(5).available);
+    CHECK(activeBuses == 1);
+    CHECK(sensor_port_read_dht22(pin).sampledAtMs < 0 && dhtReads == 0);
+    CHECK(activeBuses == 1);
+    CHECK(sensor_port_observe_ibutton(5).available);
+    CHECK(activeBuses == 0);
+    CHECK(sensor_port_read_dht22(pin).sampledAtMs >= 0 && dhtReads == 1);
+}
+
 int main(int argc, char** argv)
 {
     try {
@@ -741,6 +769,7 @@ int main(int argc, char** argv)
             {"scan_disabled", scan_disabled},
             {"read_faults", read_faults},
             {"conversion_timeout", conversion_timeout},
+            {"onewire_release_retry", onewire_release_retry},
             {"stale", stale},
             {"reconfigure", reconfigure},
             {"parasite", parasite},

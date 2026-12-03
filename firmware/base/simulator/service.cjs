@@ -326,7 +326,7 @@ function createMock({
     const revisions = { config: config.revision, ...controllers.configurationRevisions() };
     const generation = String(++startupGeneration);
     if (target === 'sd') {
-      // The card file has no authority over the device's hardware profile.
+      // The hardware profile and web account belong to internal storage.
       const settings = document.config;
       const activeDisplay = settings.display?.[activeBoardId];
       delete settings.hardware;
@@ -336,11 +336,10 @@ function createMock({
         portableVersion: document.version,
         file: {
           format: 'fcplcn-startup',
-          version: 1,
+          version: 2,
           generation,
           revisions,
           config: settings,
-          user: document.user,
           controllers: document.controllers,
         },
       });
@@ -354,12 +353,7 @@ function createMock({
   function loadCardStartup() {
     const stored = cardStartup.get(activeBoardId);
     if (!configStorage().sdAvailable || !stored) return null;
-    const {
-      config: settings,
-      user,
-      controllers: modules,
-      revisions,
-    } = structuredClone(stored.file);
+    const { config: settings, controllers: modules, revisions } = structuredClone(stored.file);
     const { display, ...config } = settings;
     const displays = { ...nvsStartup?.document.config.display };
     delete displays[activeBoardId];
@@ -370,7 +364,7 @@ function createMock({
       product: product.name,
       boardId: activeBoardId,
       config: { ...config, display: displays, hardware: { boardId: activeBoardId } },
-      user,
+      user: { ...account },
       controllers: modules,
     };
     return validateBackup(document, activeBoardId, controllers, registry)
@@ -436,7 +430,7 @@ function createMock({
           } catch {
             continue;
           }
-          applySettingsDocument(document, revisions.config);
+          applySettingsDocument({ ...document, user: { ...account } }, revisions.config);
           controllers.reboot(activeBoardId);
         }
         bootSource = source;
@@ -671,6 +665,8 @@ function createMock({
         if (storageError) return json({ error: storageError }, 503);
         const destination = configStorage().effectiveTarget;
         const document = JSON.parse(JSON.stringify(data.document));
+        const accountFromFile = destination === 'nvs';
+        if (!accountFromFile) document.user = { ...account };
         document.boardId = activeBoardId;
         document.config.hardware.boardId = activeBoardId;
         restorePending = true;
@@ -687,7 +683,7 @@ function createMock({
           saveStartup(destination);
           void restartFromStartup(true);
         }, 1000).unref();
-        return json({ ok: true, rebootRequired: true });
+        return json({ ok: true, rebootRequired: true, accountFromFile });
       }
       if (request.url === '/api/v1/controllers' && request.method === 'GET') {
         const result = controllers.get();
@@ -795,6 +791,18 @@ function createMock({
           },
           system: {
             chipTemperatureC: readChipTemperature(),
+            memory: {
+              internal: {
+                freeBytes: 120 * 1024,
+                minimumFreeBytes: 104 * 1024,
+                largestFreeBlockBytes: 64 * 1024,
+              },
+              psram: {
+                freeBytes: 6.5 * 1024 * 1024,
+                minimumFreeBytes: 6.25 * 1024 * 1024,
+                largestFreeBlockBytes: 6 * 1024 * 1024,
+              },
+            },
           },
           stateStorage: hardware.stateStorageSnapshot(),
           wifi: {
@@ -943,13 +951,10 @@ function createMock({
         ) {
           return json({ error: 'Некорректный логин или пароль' }, 400);
         }
-        const storageError = configStorageError();
-        if (storageError) return json({ error: storageError }, 503);
         account.username = data.username;
         config.user.username = data.username;
         if ('newPassword' in data)
           Object.assign(account, verifier(data.username, data.newPassword));
-        saveStartup();
         revokeSessions();
         return json({ ok: true, reauthenticate: true });
       }

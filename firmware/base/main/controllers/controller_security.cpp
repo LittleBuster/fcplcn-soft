@@ -5,6 +5,7 @@
  * state memory, so reboot never grants a fresh exit delay or silently clears an existing alarm.
  */
 #include "controllers/controller_internal.h"
+#include "controller_status_views.h"
 #include "platform/plc_log.h"
 
 #include <utility>
@@ -275,16 +276,18 @@ void persist_security_state(std::int64_t nowUs)
  * @brief Persist an intrusion marker before granting its one volatile entry grace period.
  * @param[in] reason Delayed zone identifying the pending intrusion.
  * @param[in] nowUs Current monotonic uptime.
- * @pre Hold controller_mutex and the settings writer guard.
+ * @param[in] allowCommit True when the current identity accepts durable changes.
+ * @pre Hold controller_mutex. Persistence additionally requires the settings writer guard.
  * @note Reboot loses only the grace timer: the durable marker restores an immediate alarm.
  * Failed state memory verification grants no quiet grace and leaves an immediate pending alarm.
  */
-void begin_security_entry(const std::string& reason, std::int64_t nowUs)
+void begin_security_entry(const std::string& reason, std::int64_t nowUs, bool allowCommit)
 {
     security_runtime.alarmReason = reason;
     security_runtime.pendingAlarm = true;
     security_runtime.persistenceRetryAtUs = 0;
-    persist_security_state(nowUs);
+    if (allowCommit)
+        persist_security_state(nowUs);
     security_runtime.entryUntilUs =
         security_configuration().triggered && !security_runtime.pendingAlarm
             ? esp_timer_get_time()
@@ -302,9 +305,10 @@ void begin_security_entry(const std::string& reason, std::int64_t nowUs)
  * @brief Latch an intrusion/fault locally before attempting its durable state memory record.
  * @param[in] reason Human-readable zone or hardware fault causing the alarm.
  * @param[in] nowUs Current monotonic uptime.
- * @pre Hold controller_mutex and the outer settings writer guard.
+ * @param[in] allowCommit True when the current identity accepts durable changes.
+ * @pre Hold controller_mutex. Persistence additionally requires the settings writer guard.
  */
-void trigger_security_alarm(const std::string& reason, std::int64_t nowUs)
+void trigger_security_alarm(const std::string& reason, std::int64_t nowUs, bool allowCommit)
 {
     if (security_runtime.disarmInhibited)
         return;
@@ -318,7 +322,8 @@ void trigger_security_alarm(const std::string& reason, std::int64_t nowUs)
     security_runtime.pendingAlarm = !security_configuration().triggered;
     security_runtime.entryUntilUs = 0;
     security_runtime.exitUntilUs = 0;
-    persist_security_state(nowUs);
+    if (allowCommit)
+        persist_security_state(nowUs);
 }
 
 /**
@@ -383,9 +388,10 @@ void drive_security_siren(bool on, std::int64_t nowUs)
 /**
  * @brief Consume one driver-confirmed physical iButton touch, including ignored/enrollment events.
  * @param[in] nowUs Current monotonic uptime.
- * @pre Hold controller_mutex and the outer settings writer guard.
+ * @param[in] allowChange True when a physical key may change the committed arming permission.
+ * @pre Hold controller_mutex. Permission changes additionally require the settings writer guard.
  */
-void process_security_key(std::int64_t nowUs)
+void process_security_key(std::int64_t nowUs, bool allowChange)
 {
     const auto reader = ibutton_read();
     if (!security_runtime.readerBaseline
@@ -398,6 +404,8 @@ void process_security_key(std::int64_t nowUs)
     if (reader.eventSequence <= security_runtime.consumedEvent)
         return;
     security_runtime.consumedEvent = reader.eventSequence;
+    if (!allowChange)
+        return;
     const auto nowMs = nowUs / 1000;
     if (security_runtime.enrollmentUntilUs > nowUs || !security_reader_fresh(reader, nowMs)
         || reader.eventAtMs < 0 || reader.eventAtMs > nowMs
@@ -675,16 +683,33 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
 }
 
 /**
+ * @brief Commit alarm evidence acquired while the configuration snapshot was being written.
+ * @pre Hold controller_mutex and the settings writer guard after publishing a save result.
+ * @note A local safety record must not inherit the deadline of an unrelated remote settings edit.
+ */
+void flush_security_state_locked()
+{
+    const auto& config = security_configuration();
+    if (!config.enabled || !config.armed || config.boardId != board_profile_active().id
+        || security_runtime.disarmInhibited)
+        return;
+    const OperationContext localOperation{};
+    const ScopedOperationContext localScope(localOperation);
+    persist_security_state(esp_timer_get_time());
+}
+
+/**
  * @brief Advance local guard delays, latched intrusion detection, key permissions and siren I/O.
- * @pre Hold controller_mutex and an outer settings writer guard; invoke every worker iteration.
+ * @param[in] allowCommit True when the current identity accepts durable changes.
+ * @pre Hold controller_mutex. Persistence additionally requires the settings writer guard.
  * @note Input faults and immediate zones bypass entry delay. Closing a delayed zone never
  * cancels its countdown; only confirmed disarming clears the pending intrusion.
  */
-void security_step_locked()
+void security_step_locked(bool allowCommit)
 {
     const auto nowUs = esp_timer_get_time();
     sample_security_zones(nowUs);
-    process_security_key(nowUs);
+    process_security_key(nowUs, allowCommit);
     auto& config = security_configuration();
     if (!config.enabled || config.boardId != board_profile_active().id || !config.armed
         || security_runtime.disarmInhibited) {
@@ -703,12 +728,13 @@ void security_step_locked()
             security_runtime.latchedZones |= std::uint16_t{1} << i;
     }
     if ((config.triggered || security_runtime.pendingAlarm) && security_runtime.entryUntilUs == 0) {
-        persist_security_state(nowUs);
+        if (allowCommit)
+            persist_security_state(nowUs);
         drive_security_siren(true, nowUs);
         return;
     }
     if (security_runtime.entryUntilUs && nowUs >= security_runtime.entryUntilUs)
-        trigger_security_alarm("Истекла задержка входа", nowUs);
+        trigger_security_alarm("Истекла задержка входа", nowUs, allowCommit);
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
         const auto& zone = security_runtime.zones[i];
@@ -716,22 +742,23 @@ void security_step_locked()
             if (exitFinished
                 || (nowUs >= security_runtime.bootGraceUntilUs
                     && (!zone.available || nowUs >= zone.settlingUntilUs)))
-                trigger_security_alarm("Неисправность входа: " + item.name, nowUs);
+                trigger_security_alarm("Неисправность входа: " + item.name, nowUs, allowCommit);
             continue;
         }
         if (!security_active(item, zone.level))
             continue;
         if (exitFinished || !item.entryDelay || config.security.entryDelaySeconds == 0)
-            trigger_security_alarm("Сработал датчик: " + item.name, nowUs);
+            trigger_security_alarm("Сработал датчик: " + item.name, nowUs, allowCommit);
         else if (!config.triggered && !security_runtime.pendingAlarm
                  && security_runtime.entryUntilUs == 0)
-            begin_security_entry("Вход: " + item.name, nowUs);
+            begin_security_entry("Вход: " + item.name, nowUs, allowCommit);
     }
     HardwareIoChannelState relay;
     if (!config.security.sirenRelayId.empty() && nowUs >= security_runtime.bootGraceUntilUs
         && !security_siren_read(relay))
-        trigger_security_alarm("Нет подтверждения реле сирены", nowUs);
-    persist_security_state(nowUs);
+        trigger_security_alarm("Нет подтверждения реле сирены", nowUs, allowCommit);
+    if (allowCommit)
+        persist_security_state(nowUs);
     drive_security_siren((config.triggered || security_runtime.pendingAlarm)
                              && security_runtime.entryUntilUs == 0,
                          nowUs);
@@ -853,10 +880,12 @@ bool parse_security_module(const cJSON* json,
  * @brief Parse and commit all security settings while retaining independent operative flags.
  * @param[in] request Strict replacement settings with an optimistic revision token.
  * @param[out] error Validation, claim, safe-state or storage diagnostic.
+ * @param[in,out] lock Held controller state lock, released briefly during persistence.
  * @return Confirmation or a typed configuration failure.
  * @pre Hold controller_mutex and the settings writer guard.
  */
-ControllerResult update_security_locked(const cJSON* request, std::string& error)
+ControllerResult
+update_security_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock)
 {
     auto& config = security_configuration();
     Configurations next = configurations;
@@ -900,7 +929,7 @@ ControllerResult update_security_locked(const cJSON* request, std::string& error
                 return unavailable(error, "Безопасное выключение реле сирены не подтверждено");
         }
     }
-    if (save(next) != ESP_OK) {
+    if (save(next, &lock) != ESP_OK) {
         error = "Не удалось сохранить настройки охраны";
         if (security_runtime.disarmInhibited)
             security_runtime.storageError =
@@ -923,6 +952,89 @@ ControllerResult update_security_locked(const cJSON* request, std::string& error
 }
 
 /**
+ * @brief Refresh debounced security zone observations before building status.
+ * @param nowUs Current monotonic uptime in microseconds.
+ * @pre Hold controller_mutex.
+ */
+void refresh_security_status_locked(std::int64_t nowUs)
+{
+    sample_security_zones(nowUs);
+}
+
+/**
+ * @brief Read the current guard phase, siren observation and arm eligibility.
+ * @param nowUs Monotonic time of the prepared zone samples.
+ * @return Typed status and the first diagnostic, if any.
+ * @pre Hold controller_mutex and refresh the zone samples.
+ */
+SecurityStatus security_summary_locked(std::int64_t nowUs)
+{
+    const auto& config = security_configuration();
+    SecurityStatus status;
+    status.triggered = config.triggered || security_runtime.pendingAlarm;
+    const bool exiting =
+        config.enabled && config.armed && !status.triggered && security_runtime.exitUntilUs > nowUs;
+    status.entering = config.enabled && config.armed && security_runtime.entryUntilUs > nowUs;
+    status.phase = !config.enabled || !config.armed ? SecurityPhase::Disarmed
+                   : status.entering                ? SecurityPhase::EntryDelay
+                   : status.triggered               ? SecurityPhase::Alarm
+                   : exiting                        ? SecurityPhase::ExitDelay
+                                                    : SecurityPhase::Armed;
+    const auto deadline = exiting           ? security_runtime.exitUntilUs
+                          : status.entering ? security_runtime.entryUntilUs
+                                            : 0;
+    status.remainingSeconds = deadline > nowUs ? (deadline - nowUs + 999'999) / 1'000'000 : 0;
+    status.inhibited = security_runtime.disarmInhibited;
+    HardwareIoChannelState siren;
+    if (security_siren_read(siren))
+        status.sirenActual = siren.value;
+    status.armBlock = security_arm_block(config.security.exitDelaySeconds != 0);
+    status.error = !security_runtime.storageError.empty()  ? security_runtime.storageError.c_str()
+                   : !security_runtime.outputError.empty() ? security_runtime.outputError.c_str()
+                   : !service_error.empty()                ? service_error.c_str()
+                                                           : "";
+    return status;
+}
+
+/**
+ * @brief Resolve a sampled zone's physical level, stable state and alarm latch.
+ * @param row Valid security configuration row index.
+ * @return Typed zone feedback; observation fields remain absent when not confirmed.
+ * @pre Hold controller_mutex and refresh the zone samples.
+ */
+SecurityZoneStatus security_zone_status_locked(std::size_t row)
+{
+    const auto& config = security_configuration();
+    const auto& zone = config.items[row];
+    SecurityZoneStatus status;
+    status.latched = config.enabled && config.armed
+                     && (security_runtime.latchedZones & (std::uint16_t{1} << row)) != 0;
+    if (row >= security_runtime.zones.size())
+        return status;
+    const auto& observed = security_runtime.zones[row];
+    status.available = observed.available && observed.stable;
+    if (observed.available) {
+        status.inputLevel = observed.input.level;
+        status.closed = input_contact_closed(zone.inputId, observed.input.level);
+    }
+    if (status.available)
+        status.active = security_active(zone, observed.level);
+    status.error = observed.error.c_str();
+    return status;
+}
+
+/**
+ * @brief Apply the guard controller's reader freshness limit to a current sample.
+ * @param reading Borrowed iButton observation.
+ * @param nowUs Current monotonic uptime in microseconds.
+ * @return True when the reader's presence observation is still valid.
+ */
+bool security_reader_status_fresh(const IbuttonReading& reading, std::int64_t nowUs)
+{
+    return security_reader_fresh(reading, nowUs / 1000);
+}
+
+/**
  * @brief Build common guard settings, current phase, key permissions and debounced zone states.
  * @param withKeys Include private key inventory and last key diagnostics.
  * @return Owned status object for authenticated web/MQTT reporting, or nullptr on allocation
@@ -934,28 +1046,14 @@ cJSON* security_status_locked(bool withKeys)
     const auto& config = security_configuration();
     const auto& board = board_profile_active();
     const auto nowUs = esp_timer_get_time();
-    sample_security_zones(nowUs);
+    refresh_security_status_locked(nowUs);
+    const auto status = security_summary_locked(nowUs);
     const auto reader = ibutton_read();
-    HardwareIoChannelState siren;
-    const bool sirenAvailable = security_siren_read(siren);
-    const bool triggered = config.triggered || security_runtime.pendingAlarm;
-    const bool exiting =
-        config.enabled && config.armed && !triggered && security_runtime.exitUntilUs > nowUs;
-    const bool entering = config.enabled && config.armed && security_runtime.entryUntilUs > nowUs;
-    const char* phase = !config.enabled || !config.armed ? "disarmed"
-                        : entering                       ? "entry_delay"
-                        : triggered                      ? "alarm"
-                        : exiting                        ? "exit_delay"
-                                                         : "armed";
-    const auto deadline = exiting    ? security_runtime.exitUntilUs
-                          : entering ? security_runtime.entryUntilUs
-                                     : 0;
-    const auto remaining = deadline > nowUs ? (deadline - nowUs + 999'999) / 1'000'000 : 0;
+    constexpr std::array phases{"disarmed", "exit_delay", "armed", "entry_delay", "alarm"};
     const auto enrollmentRemaining =
         security_runtime.enrollmentUntilUs > nowUs
             ? (security_runtime.enrollmentUntilUs - nowUs + 999'999) / 1'000'000
             : 0;
-    const auto armBlock = security_arm_block(config.security.exitDelaySeconds != 0);
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled)
@@ -968,18 +1066,19 @@ cJSON* security_status_locked(bool withKeys)
         || !cJSON_AddNumberToObject(
             root.get(), "entryDelaySeconds", config.security.entryDelaySeconds)
         || !cJSON_AddBoolToObject(root.get(), "armed", config.armed)
-        || !cJSON_AddBoolToObject(root.get(), "triggered", triggered)
-        || !cJSON_AddBoolToObject(root.get(), "pendingEntry", entering)
-        || !cJSON_AddBoolToObject(root.get(), "inhibited", security_runtime.disarmInhibited)
-        || !cJSON_AddStringToObject(root.get(), "phase", phase)
-        || !cJSON_AddNumberToObject(root.get(), "remainingSeconds", static_cast<double>(remaining))
+        || !cJSON_AddBoolToObject(root.get(), "triggered", status.triggered)
+        || !cJSON_AddBoolToObject(root.get(), "pendingEntry", status.entering)
+        || !cJSON_AddBoolToObject(root.get(), "inhibited", status.inhibited)
+        || !cJSON_AddStringToObject(
+            root.get(), "phase", phases[static_cast<std::size_t>(status.phase)])
+        || !cJSON_AddNumberToObject(
+            root.get(), "remainingSeconds", static_cast<double>(status.remainingSeconds))
         || !cJSON_AddNumberToObject(
             root.get(), "enrollmentRemainingSeconds", static_cast<double>(enrollmentRemaining))
-        || !cJSON_AddBoolToObject(root.get(), "readyToArm", armBlock.empty())
-        || !cJSON_AddStringToObject(root.get(), "armBlockReason", armBlock.c_str())
-        || !cJSON_AddBoolToObject(root.get(), "sirenAvailable", sirenAvailable)
-        || !(sirenAvailable ? cJSON_AddBoolToObject(root.get(), "sirenActual", siren.value)
-                            : cJSON_AddNullToObject(root.get(), "sirenActual"))
+        || !cJSON_AddBoolToObject(root.get(), "readyToArm", status.armBlock.empty())
+        || !cJSON_AddStringToObject(root.get(), "armBlockReason", status.armBlock.c_str())
+        || !cJSON_AddBoolToObject(root.get(), "sirenAvailable", status.sirenActual.has_value())
+        || !add_optional_bool(root.get(), "sirenActual", status.sirenActual)
         || !cJSON_AddStringToObject(root.get(), "alarmReason", security_runtime.alarmReason.c_str())
         || (withKeys
             && (!cJSON_AddStringToObject(
@@ -987,11 +1086,7 @@ cJSON* security_status_locked(bool withKeys)
                 || !cJSON_AddStringToObject(
                     root.get(), "lastKeyError", security_runtime.lastKeyError.c_str()))))
         return nullptr;
-    auto* error = !security_runtime.storageError.empty()  ? security_runtime.storageError.c_str()
-                  : !security_runtime.outputError.empty() ? security_runtime.outputError.c_str()
-                  : !service_error.empty()                ? service_error.c_str()
-                                                          : "";
-    if (!cJSON_AddStringToObject(root.get(), "error", error))
+    if (!cJSON_AddStringToObject(root.get(), "error", status.error))
         return nullptr;
     auto* readerJson = cJSON_AddObjectToObject(root.get(), "reader");
     auto* keys = withKeys ? cJSON_AddArrayToObject(root.get(), "keys") : nullptr;
@@ -1002,7 +1097,7 @@ cJSON* security_status_locked(bool withKeys)
     auto* sensors = ports ? cJSON_AddArrayToObject(ports, "sensors") : nullptr;
     if (!readerJson || (withKeys && !keys) || !items || !relays || !inputs || !sensors
         || !cJSON_AddBoolToObject(
-            readerJson, "available", security_reader_fresh(reader, nowUs / 1000))
+            readerJson, "available", security_reader_status_fresh(reader, nowUs))
         || !cJSON_AddBoolToObject(readerJson, "present", reader.present)
         || !cJSON_AddStringToObject(readerJson, "error", reader.error.c_str())
         || !cJSON_AddNumberToObject(
@@ -1021,11 +1116,7 @@ cJSON* security_status_locked(bool withKeys)
     }
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& zone = config.items[i];
-        const auto observed =
-            i < security_runtime.zones.size() ? security_runtime.zones[i] : SecurityZoneRuntime{};
-        const bool available = observed.available && observed.stable;
-        const bool latched = config.enabled && config.armed
-                             && (security_runtime.latchedZones & (std::uint16_t{1} << i)) != 0;
+        const auto observed = security_zone_status_locked(i);
         Json item(cJSON_CreateObject(), cJSON_Delete);
         if (!item || !cJSON_AddStringToObject(item.get(), "id", zone.id.c_str())
             || !cJSON_AddStringToObject(item.get(), "name", zone.name.c_str())
@@ -1033,20 +1124,12 @@ cJSON* security_status_locked(bool withKeys)
             || !cJSON_AddStringToObject(
                 item.get(), "sensorType", security_type_id(zone.securityType))
             || !cJSON_AddBoolToObject(item.get(), "entryDelay", zone.entryDelay)
-            || !cJSON_AddBoolToObject(item.get(), "available", available)
-            || !(observed.available
-                     ? cJSON_AddBoolToObject(item.get(), "inputLevel", observed.input.level)
-                     : cJSON_AddNullToObject(item.get(), "inputLevel"))
-            || !(observed.available ? cJSON_AddBoolToObject(
-                                          item.get(),
-                                          "closed",
-                                          input_contact_closed(zone.inputId, observed.input.level))
-                                    : cJSON_AddNullToObject(item.get(), "closed"))
-            || !(available ? cJSON_AddBoolToObject(
-                                 item.get(), "active", security_active(zone, observed.level))
-                           : cJSON_AddNullToObject(item.get(), "active"))
-            || !cJSON_AddBoolToObject(item.get(), "latched", latched)
-            || !cJSON_AddStringToObject(item.get(), "error", observed.error.c_str())
+            || !cJSON_AddBoolToObject(item.get(), "available", observed.available)
+            || !add_optional_bool(item.get(), "inputLevel", observed.inputLevel)
+            || !add_optional_bool(item.get(), "closed", observed.closed)
+            || !add_optional_bool(item.get(), "active", observed.active)
+            || !cJSON_AddBoolToObject(item.get(), "latched", observed.latched)
+            || !cJSON_AddStringToObject(item.get(), "error", observed.error)
             || !cJSON_AddItemToArray(items, item.get()))
             return nullptr;
         item.release();
@@ -1093,6 +1176,7 @@ ControllerResult security_armed_command(bool armed,
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (timed && (uptimeMs < 0 || uptimeMs > std::numeric_limits<std::int64_t>::max() / 1000))
         return expired(error);
@@ -1176,6 +1260,7 @@ controller_security_scan(std::string_view portId, bool refresh, cJSON*& result, 
         error = "Импорт уже сохранён: ожидается перезагрузка";
         return SocketResult::Conflict;
     }
+    std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (!operation_permitted())
         return expired(error);

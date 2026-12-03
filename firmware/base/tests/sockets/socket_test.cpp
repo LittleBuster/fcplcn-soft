@@ -970,8 +970,14 @@ void meteo_readings()
     REQUIRE(field(item(m.get(), 1), "temperatureC")->valuedouble == -5.5);
     REQUIRE(cJSON_IsNull(field(item(m.get(), 0), "humidityPct")));
     REQUIRE(cJSON_GetArraySize(field(item(m.get(), 0), "devices")) == 2);
+    REQUIRE(cJSON_GetArraySize(field(item(m.get(), 1), "devices")) == 0);
     REQUIRE(field(item(m.get(), 2), "humidityPct")->valuedouble == 56.25);
     REQUIRE(cJSON_GetArraySize(field(item(m.get(), 2), "devices")) == 0);
+    Json compact(controller_status_json(ControllerKind::Meteo, false), cJSON_Delete);
+    REQUIRE(cJSON_GetArraySize(field(item(compact.get(), 0), "devices")) == 0);
+    REQUIRE(cJSON_GetArraySize(field(item(compact.get(), 1), "devices")) == 0);
+    REQUIRE(field(item(compact.get(), 0), "temperatureC")->valuedouble == 21.25);
+    REQUIRE(field(item(compact.get(), 1), "temperatureC")->valuedouble == -5.5);
     bus.devices[0].available = false;
     bus.devices[0].error = "CRC failure";
     meteo_fake::reading("sens-0/1", bus);
@@ -2878,7 +2884,13 @@ void modbus_controller_server()
         5, unknown, 1440,    0,  0,   1,       1,
         1, unknown, unknown};
     std::array<std::uint16_t, expected.size()> registers{};
+    cJSON_Hooks hooks{[](std::size_t) -> void* {
+                          return nullptr;
+                      },
+                      nullptr};
+    cJSON_InitHooks(&hooks);
     modbus_meteo_server_read_channels(server, 0, registers.data(), registers.size());
+    cJSON_InitHooks(nullptr);
     for (std::size_t n = 0; n < registers.size(); ++n)
         if (registers[n] != expected[n])
             throw std::runtime_error("Register " + std::to_string(n) + " got "
@@ -2937,6 +2949,7 @@ int main(int argc, char** argv)
         {"leaks_trip", leaks_trip},
         {"leaks_validation", leaks_validation},
         {"leaks_nc", leaks_nc},
+        {"leaks_staggered", leaks_staggered},
         {"leaks_reboot", leaks_reboot},
         {"leaks_faults", leaks_faults},
         {"leaks_storage", leaks_storage},

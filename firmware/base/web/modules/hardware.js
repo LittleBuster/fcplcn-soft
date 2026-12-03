@@ -38,6 +38,26 @@ export function createHardwareUI(context) {
     return `${storageNumber.format(value)} ${storageUnits[unit]}`;
   }
 
+  /** @brief Render only measured heap values, including an exhausted heap reporting zero. */
+  function renderMemoryMetrics(memory) {
+    for (const kind of ['internal', 'psram']) {
+      const region = memory?.[kind];
+      for (const [suffix, value] of [
+        ['free', region?.freeBytes],
+        ['minimum', region?.minimumFreeBytes],
+        ['largest', region?.largestFreeBlockBytes],
+      ])
+        text(
+          `hardware-memory-${kind}-${suffix}`,
+          byteCount(value)
+            ? bytes(value)
+            : region === null && suffix === 'free'
+              ? 'Недоступна'
+              : '—',
+        );
+    }
+  }
+
   function hardwareActionNotice(message, kind = '') {
     const element = byId('hardware-action-notice');
     element.textContent = message;
@@ -462,10 +482,14 @@ export function createHardwareUI(context) {
     if (touch?.model)
       add(`Тачскрин ${touch.model}`, [...i2c(touch), readiness(snapshot.touchReady)]);
     if (ioHelper?.model) {
-      const voltage = snapshot.ioHelper?.batteryVolts;
+      const live = state.ioFresh ? snapshot.ioHelper : null;
+      const voltage = live?.batteryVolts;
       add(ioHelper.model, [
         ...i2c(ioHelper),
-        state.ioFresh && Number.isFinite(voltage)
+        readiness(live?.ready),
+        Number.isInteger(live?.recoveries) ? `Восстановлений ${live.recoveries}` : '',
+        live?.lcdResetObserved ? 'Обнаружен сброс экрана' : '',
+        Number.isFinite(voltage)
           ? `Батарея ${analogNumber.format(voltage)} В`
           : 'Батарея · нет данных',
       ]);
@@ -758,6 +782,7 @@ export function createHardwareUI(context) {
     renderChannels,
     renderI2c,
     renderHardware,
+    renderMemoryMetrics,
     scheduleHardwarePoll,
     pollHardware,
     updateHardwarePolling,

@@ -52,6 +52,7 @@ namespace {
 using fcplcn::log::Level;
 using fcplcn::log::write;
 RecoveryBootState boot_state{};
+constexpr auto kDisplayRetryUs = 1'000'000;
 
 /**
  * @brief Check whether the running firmware is an unconfirmed OTA trial.
@@ -105,22 +106,36 @@ void service_result(const char* stage, esp_err_t result)
 }
 
 /**
- * @brief Start the one display interface selected by the active hardware profile.
- * @param[in] board Active immutable profile.
- * @pre Board I2C is initialized and SDMMC has not taken the LCD command pins.
+ * @brief Prepare the LCD and release the native SDMMC clock and command pins.
+ * @param board Active immutable profile with shared LCD and SDMMC pins.
+ * @return ESP_OK after the pin handoff, or the helper or panel error.
+ * @pre Board I2C is installed and the host has not started SDMMC.
  */
-void start_board_display(const BoardProfile& board)
+esp_err_t prepare_lcd_card_pins(const BoardProfile& board)
+{
+    const auto helper = board.ch32v003 ? fcplcn::ch32v003::init() : ESP_OK;
+    return helper == ESP_OK ? lcd_boot_prepare() : helper;
+}
+
+/**
+ * @brief Start the display and card services selected by the hardware profile.
+ * @param board Active immutable profile.
+ * @pre Board I2C is initialized and any shared LCD command pins have been released.
+ */
+void start_board_display_and_card(const BoardProfile& board)
 {
     switch (board.displayUi) {
         case BoardDisplayUi::None:
-            return;
+            break;
         case BoardDisplayUi::OledBoot:
             service_result("oled", oled_boot_start());
-            return;
+            break;
         case BoardDisplayUi::MeteoDashboard:
             service_result("lcd", lcd_boot_start());
-            return;
+            break;
     }
+    plc_logger_enable_sd(board.sdSpi.has_value() || board.sdMmc.has_value());
+    service_result("microsd", microsd_monitor_start());
 }
 
 /**
@@ -242,27 +257,23 @@ extern "C" void app_main()
         require_boot("setup_ap", config_prepare_first_ap());
     write(Level::Info, "startup", "Плата %s (%s)", board.name, board.id);
     const bool has_card = board.sdSpi.has_value() || board.sdMmc.has_value();
-    bool card_pins_ready = true;
-    if (board.sdMmc && board.rgbLcd) {
-        // The native SDMMC socket shares command lines with ST7701. Prepare just
-        // the buses and panel before card access, without starting expander I/O.
+    const bool shared_card_pins = board.sdMmc.has_value() && board.rgbLcd.has_value();
+    esp_err_t lcd_pins_error = ESP_OK;
+    if (shared_card_pins) {
+        // Prepare just I2C and the panel before reading the card's startup config.
         hardware_io_prepare_i2c();
-        const auto helper = board.ch32v003 ? fcplcn::ch32v003::init() : ESP_OK;
-        const auto lcd = helper == ESP_OK ? lcd_boot_prepare() : helper;
-        service_result("startup_lcd", lcd);
-        card_pins_ready = lcd == ESP_OK;
+        lcd_pins_error = prepare_lcd_card_pins(board);
+        service_result("startup_lcd", lcd_pins_error);
     }
-    if (has_card && card_pins_ready)
+    if (has_card && lcd_pins_error == ESP_OK)
         try_card_startup(board);
     require_boot("device_config", config_init(first_ap));
     require_boot("authentication", auth_init());
     hardware_io_init();
-    if (board.ch32v003)
+    if (board.ch32v003 && !shared_card_pins)
         service_result("board_io_helper", fcplcn::ch32v003::init());
-    // ST7701 commands and native SDMMC share the clock and data pins.
-    start_board_display(board);
-    plc_logger_enable_sd(has_card);
-    service_result("microsd", microsd_monitor_start());
+    if (lcd_pins_error == ESP_OK)
+        start_board_display_and_card(board);
     service_result("imu", imu_init());
     if (board.can)
         service_result("can", fcplcn::can::start(500'000));
@@ -298,10 +309,23 @@ extern "C" void app_main()
     const auto trial_started_us = esp_timer_get_time();
     std::int64_t next_accept_us = 0;
     std::int64_t next_rollback_us = trial_started_us + 30'000'000;
+    auto next_display_retry_us = trial_started_us + kDisplayRetryUs;
     bool trial_failure_reported = false;
     while (true) {
         firmware_update_poll();
         const auto now_us = esp_timer_get_time();
+        if (lcd_pins_error != ESP_OK && now_us >= next_display_retry_us) {
+            next_display_retry_us = now_us + kDisplayRetryUs;
+            const auto result = prepare_lcd_card_pins(board);
+            if (result != lcd_pins_error)
+                service_result("startup_lcd", result);
+            lcd_pins_error = result;
+            if (result == ESP_OK) {
+                // The startup settings are already active. The recovered socket only mounts.
+                write(Level::Info, "startup", "Экран и microSD готовы после восстановления I2C");
+                start_board_display_and_card(board);
+            }
+        }
         if (pending_ota && controls == ESP_OK && runtime_supervisor_control_ready()
             && now_us >= next_accept_us) {
             // Do not accept a boot merely because tasks were created. Both critical workers
