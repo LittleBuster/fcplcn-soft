@@ -4,6 +4,7 @@
  */
 import { validMeteoItem } from './meteo.js';
 import { validButtonItem } from './buttons.js';
+import { validHeatingSettings } from './heating.js';
 import { validLeakItem } from './leaks.js';
 import { validRs485Server } from './rs485-settings.js';
 import { validSecuritySensorType } from './security.js';
@@ -89,6 +90,13 @@ export function createBackupUI(context) {
           ? `${document.version === 4 ? 'В файле версии 4 нет индивидуальных выключателей: термостаты будут включены без входов кнопок. Общий выключатель модуля сохранится. ' : ''}Минимальные интервалы ON/OFF термостатов фиксированы: 60 секунд. Прежние настройки времени из файла не применяются.`
           : '',
       );
+      const heating = document.controllers.heating;
+      text(
+        'config-backup-heating',
+        heating
+          ? `Тёплый пол · ${heating.floorThermostatIds.length} / Воздух · ${heating.airThermostatIds.length} · модуль ${heating.enabled ? 'включён' : 'выключен'}`
+          : 'Модуль выключен',
+      );
       const irrigation = document.version >= 10 ? document.controllers.irrigation : null;
       text(
         'config-backup-irrigation',
@@ -147,6 +155,7 @@ export function createBackupUI(context) {
     backupMessage('config-backup-notice', '');
     for (const id of [
       'config-backup-irrigation',
+      'config-backup-heating',
       'config-backup-filename',
       'config-backup-device',
       'config-backup-profile',
@@ -176,10 +185,10 @@ export function createBackupUI(context) {
       document.format !== 'fcplcn-config' ||
       !Number.isInteger(document.version) ||
       document.version < 1 ||
-      document.version > 16 ||
+      document.version > 17 ||
       document.product !== productName
     ) {
-      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–16.`);
+      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–17.`);
     }
     const config = document.config;
     if (
@@ -222,10 +231,18 @@ export function createBackupUI(context) {
     const hasRs485Control =
       controlChannels !== undefined ||
       (Array.isArray(buttons) && buttons.some((item) => item?.rs485 !== undefined));
-    if ((document.version === 16) !== hasRs485Control)
+    if (document.version < 17 && (document.version === 16) !== hasRs485Control)
       throw new Error('Проверьте настройки управления по RS-485 и версию файла конфигурации.');
+    const heating = document.controllers?.heating;
+    if (
+      document.version === 17
+        ? !validHeatingSettings(heating) || Object.keys(heating).length !== 6
+        : heating !== undefined
+    )
+      throw new Error('В файле отсутствуют корректные настройки контроллера «Отопление».');
     for (const model of controllers) {
       if (
+        model.isHeating ||
         (model.id === 'lights' && document.version === 1) ||
         (model.isMeteo && document.version < 3) ||
         (model.isThermostat && document.version < 4) ||
@@ -335,6 +352,16 @@ export function createBackupUI(context) {
         throw new Error(`В файле отсутствуют корректные настройки контроллера «${model.title}».`);
       }
     }
+    if (
+      heating &&
+      [...heating.floorThermostatIds, ...heating.airThermostatIds].some(
+        (id) =>
+          !document.controllers.thermostats.items.some(
+            (item) => item.id === id && item.mode === 'heating',
+          ),
+      )
+    )
+      throw new Error('В файле отопление ссылается на отсутствующий термостат в режиме нагрева.');
     return document;
   }
 

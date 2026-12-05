@@ -78,6 +78,8 @@ switch_status_locked(const Configuration& config, std::size_t row, const Runtime
  */
 cJSON* status_locked(ControllerKind kind)
 {
+    if (kind == ControllerKind::Heating)
+        return heating_status_locked();
     if (kind == ControllerKind::Leaks)
         return leaks_status_locked();
     if (kind == ControllerKind::Irrigation)
@@ -201,13 +203,23 @@ cJSON* resources_locked()
                                           : claim_count(configurations, kind, id) > 1))
             return false;
         const auto& security = configurations[index(ControllerKind::Security)].security;
+        const auto& heating = configurations[index(ControllerKind::Heating)].heating;
         const bool siren = kind == ResourceKind::Relay && security.sirenRelayId == id;
         const bool reader = kind == ResourceKind::Sensor && security.readerPortId == id;
+        const bool boiler = kind == ResourceKind::Relay && heating.boilerRelayId == id;
+        const bool pump = kind == ResourceKind::Relay && heating.pumpRelayId == id;
         if (siren || reader) {
             if (!cJSON_AddStringToObject(object.get(), "ownerController", "security")
                 || !cJSON_AddStringToObject(object.get(), "ownerId", siren ? "siren" : "reader")
                 || !cJSON_AddStringToObject(
                     object.get(), "ownerName", siren ? "Сирена" : "Считыватель iButton"))
+                return false;
+        } else if (boiler || pump) {
+            if (!cJSON_AddStringToObject(object.get(), "ownerController", "heating")
+                || !cJSON_AddStringToObject(object.get(), "ownerId", boiler ? "boiler" : "pump")
+                || !cJSON_AddStringToObject(object.get(),
+                                            "ownerName",
+                                            boiler ? "Запрос тепла котлу" : "Насос тёплого пола"))
                 return false;
         } else if (owner) {
             if (!cJSON_AddStringToObject(object.get(), "ownerController", controller_id(owner_kind))

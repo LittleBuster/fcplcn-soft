@@ -26,7 +26,8 @@ async function checkControllerNotices({ browser, createMock, artifacts }) {
     await page.locator('#login-form button').click();
     await page.locator('#app-view').waitFor({ state: 'visible' });
     await page.locator('#tab-controllers').click();
-    await page.locator('#lights-tile-enabled').waitFor({ state: 'visible' });
+    // Measure the settled grid after the first snapshot has rendered optional controllers.
+    await page.locator('#lights-tile-enabled:enabled').waitFor({ state: 'visible' });
   }
   async function toggleModule(id, status = 200) {
     const response = page.waitForResponse(

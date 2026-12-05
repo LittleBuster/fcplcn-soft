@@ -2082,6 +2082,69 @@ void thermostat_clone()
             == ControllerResult::Conflict);
 }
 
+void heating_clone()
+{
+    source();
+    configure_meteo();
+    configure_thermostats(thermostat_items(), true, false);
+    const auto legacy = document();
+    REQUIRE(field(legacy.get(), "version")->valueint == 10);
+    REQUIRE(!field(field(legacy.get(), "controllers"), "heating"));
+
+    auto request = parse(
+        R"({"baseRevision":1,"enabled":true,"boilerRelayId":"rly-0/6","pumpRelayId":"rly-0/7","floorThermostatIds":["heat-1"],"airThermostatIds":["heat-2"],"valveOpenDelaySeconds":240})");
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Heating, request.get(), error)
+            == ControllerResult::Ok);
+    auto revised = copy(request.get());
+    cJSON_SetNumberValue(mutable_field(revised.get(), "baseRevision"), 2);
+    cJSON_SetNumberValue(mutable_field(revised.get(), "valveOpenDelaySeconds"), 300);
+    REQUIRE(controller_update(ControllerKind::Heating, revised.get(), error)
+            == ControllerResult::Ok);
+    const auto startup = snapshot();
+    const auto& record = startup.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(record.size() > 10 && std::string(record.begin(), record.begin() + 8) == "FCCTRL18");
+    REQUIRE(backup_test::relay(0) && !backup_test::relay(5) && !backup_test::relay(6));
+
+    std::string file;
+    REQUIRE(startup_config_encode(startup, file) == ESP_OK);
+    const auto startup_json = parse(file);
+    REQUIRE(field(field(startup_json.get(), "revisions"), "heating")->valueint == 3);
+    SettingsSnapshot loaded;
+    REQUIRE(startup_config_decode(file, startup, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == startup.sections);
+
+    const auto portable = document();
+    REQUIRE(field(portable.get(), "version")->valueint == 17);
+    const auto* heating = field(field(portable.get(), "controllers"), "heating");
+    REQUIRE(heating && !field(heating, "baseRevision") && !field(heating, "items"));
+    REQUIRE(field(heating, "valveOpenDelaySeconds")->valueint == 300);
+    auto invalid = copy(portable.get());
+    auto* invalid_heating = mutable_field(mutable_field(invalid.get(), "controllers"), "heating");
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(
+        invalid_heating, "airThermostatIds", parse(R"(["missing"])").release()));
+    unchanged_after(invalid.get(), BackupResult::Conflict);
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(
+        invalid_heating, "airThermostatIds", parse(R"(["heat-1"])").release()));
+    unchanged_after(invalid.get(), BackupResult::InvalidInput);
+
+    boot();
+    REQUIRE(backup_test::relay(0) && !backup_test::relay(5) && !backup_test::relay(6));
+    const auto restarted = document();
+    REQUIRE(print(field(restarted.get(), "controllers"))
+            == print(field(portable.get(), "controllers")));
+    REQUIRE(controller_update(ControllerKind::Heating, request.get(), error)
+            == ControllerResult::Conflict);
+
+    boot(true, 0x445566);
+    REQUIRE(restore(portable.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    REQUIRE(backup_test::relay(0) && !backup_test::relay(5) && !backup_test::relay(6));
+    const auto restored = document();
+    REQUIRE(print(field(restored.get(), "controllers"))
+            == print(field(portable.get(), "controllers")));
+}
+
 void thermostat_rejection()
 {
     source();
@@ -3423,6 +3486,7 @@ int main(int argc, char** argv)
         {"legacy_v2_backup", legacy_v2_backup},
         {"maximum_meteo", maximum_meteo},
         {"thermostat_clone", thermostat_clone},
+        {"heating_clone", heating_clone},
         {"thermostat_rejection", thermostat_rejection},
         {"thermostat_missing_source", thermostat_missing_source},
         {"legacy_v3_storage", legacy_v3_storage},

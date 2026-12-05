@@ -131,6 +131,7 @@ export function createSettingsUI(context) {
                 state.dirty.has('lights') ||
                 state.dirty.has('meteo') ||
                 state.dirty.has('thermostats') ||
+                state.dirty.has('heating') ||
                 state.dirty.has('tanks') ||
                 state.dirty.has('irrigation') ||
                 state.dirty.has('buttons') ||
@@ -734,10 +735,13 @@ export function createSettingsUI(context) {
     byId('header-actions').hidden = false;
     byId('login-error').hidden = true;
     activateNetworkView('list');
-    const irrigationLink = /^#irrigation(?:\/([a-zA-Z0-9_-]{1,32}))?$/.exec(window.location.hash);
+    const hash = window.location.hash;
+    const irrigationLink = /^#irrigation(?:\/([a-zA-Z0-9_-]{1,32}))?$/.exec(hash);
+    const heatingLink = hash === '#heating';
     state.initialIrrigationRule = irrigationLink?.[1] || '';
-    if (irrigationLink) state.controllersView = 'irrigation';
-    activateTab(irrigationLink ? 'controllers' : 'network');
+    if (heatingLink) state.controllersView = 'heating';
+    else if (irrigationLink) state.controllersView = 'irrigation';
+    activateTab(heatingLink || irrigationLink ? 'controllers' : 'network');
     fillConfig(config);
     notice('');
     fillHardwarePending();

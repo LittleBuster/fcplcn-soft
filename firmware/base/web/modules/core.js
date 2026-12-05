@@ -111,6 +111,12 @@ export function createCoreUI(context) {
       isThermostat: true,
     },
     {
+      id: 'heating',
+      title: 'Отопление',
+      dirtyKey: 'heating',
+      isHeating: true,
+    },
+    {
       id: 'irrigation',
       data: 'irrigation',
       title: 'Полив',
@@ -387,6 +393,8 @@ export function createCoreUI(context) {
       'ntc10k',
       'rs485',
       'heating',
+      'heating-boiler',
+      'heating-pump',
       'cooling',
       'security',
       'security-alarm',

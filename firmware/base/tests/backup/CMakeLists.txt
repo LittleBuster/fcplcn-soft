@@ -40,6 +40,8 @@ add_test(NAME fcplcn_backup_standalone_buttons_clone
     COMMAND fcplcn_backup_tests standalone_buttons_clone)
 add_test(NAME fcplcn_backup_modbus_control_clone
     COMMAND fcplcn_backup_tests modbus_control_clone)
+add_test(NAME fcplcn_backup_heating_clone COMMAND fcplcn_backup_tests heating_clone)
+set_tests_properties(fcplcn_backup_heating_clone PROPERTIES TIMEOUT 20)
 set_tests_properties(fcplcn_backup_modbus_control_clone PROPERTIES TIMEOUT 15)
 set_tests_properties(fcplcn_backup_standalone_buttons_clone PROPERTIES TIMEOUT 20)
 add_test(NAME fcplcn_backup_modbus_meteo_clone

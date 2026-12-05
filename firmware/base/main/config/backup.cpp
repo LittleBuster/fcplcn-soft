@@ -138,6 +138,17 @@ bool valid_controller_fields(const cJSON* controllers, std::uint32_t version)
                 controllers,
                 {"sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"},
                 {"buttons", "leaks"});
+        case 17:
+            return settings_json_fields(controllers,
+                                        {"sockets",
+                                         "lights",
+                                         "meteo",
+                                         "thermostats",
+                                         "security",
+                                         "tanks",
+                                         "irrigation",
+                                         "heating"},
+                                        {"buttons", "leaks"});
         case 13:
             return settings_json_fields(controllers,
                                         {"sockets",
@@ -307,13 +318,14 @@ cJSON* backup_export_json(std::string& error)
     if (!root || !cJSON_AddStringToObject(root.get(), "format", "fcplcn-config")
         || !cJSON_AddNumberToObject(root.get(),
                                     "version",
-                                    backup_has_modbus_control(controllers.get()) ? 16
-                                    : backup_has_modbus_extension(meteo)         ? 15
-                                    : backup_has_ntc(meteo)                      ? 14
-                                    : get(controllers.get(), "leaks")            ? 13
-                                    : buttons                                    ? 12
-                                    : rs485                                      ? 11
-                                                                                 : 10)
+                                    get(controllers.get(), "heating")              ? 17
+                                    : backup_has_modbus_control(controllers.get()) ? 16
+                                    : backup_has_modbus_extension(meteo)           ? 15
+                                    : backup_has_ntc(meteo)                        ? 14
+                                    : get(controllers.get(), "leaks")              ? 13
+                                    : buttons                                      ? 12
+                                    : rs485                                        ? 11
+                                                                                   : 10)
         || !cJSON_AddStringToObject(root.get(), "product", FCPLCN_PRODUCT_NAME)
         || !cJSON_AddStringToObject(root.get(), "boardId", board_profile_active().id)
         || !cJSON_AddStringToObject(root.get(), "sourceDeviceId", device_id().c_str()))
@@ -359,7 +371,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
             {"sourceDeviceId"})
         || !text(get(document, "format"), "fcplcn-config")
         || !text(get(document, "product"), FCPLCN_PRODUCT_NAME)
-        || !integer(get(document, "version"), version) || (version < 1 || version > 16))
+        || !integer(get(document, "version"), version) || (version < 1 || version > 17))
         return invalid(error, "Неизвестный формат, продукт или версия резервной копии");
     if (get(document, "sourceDeviceId") != nullptr
         && (!cJSON_IsString(get(document, "sourceDeviceId"))
@@ -380,7 +392,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
         return invalid(error, "Неизвестный или отсутствующий контроллер в резервной копии");
     const auto* meteo = get(incoming_controllers, "meteo");
     const auto* rs485 = get(meteo, "rs485");
-    if ((version == 16) != backup_has_modbus_control(incoming_controllers))
+    if (version <= 16 && (version == 16) != backup_has_modbus_control(incoming_controllers))
         return invalid(error, "Проверьте управление RS-485 и версию резервной копии");
     if (version < 16 && (version == 15) != backup_has_modbus_extension(meteo))
         return invalid(error, "Проверьте сервер RS-485, датчики Modbus и версию резервной копии");
@@ -484,7 +496,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
     }
     std::uint32_t current_revision, socket_revision, light_revision, meteo_revision,
         thermostat_revision, security_revision, tank_revision, irrigation_revision,
-        buttons_revision, leaks_revision;
+        buttons_revision, leaks_revision, heating_revision;
     if (!config_record_revision(current.sections[0], current_revision, error)
         || !controllers_record_revisions(current.sections[2],
                                          socket_revision,
@@ -496,20 +508,23 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
                                          &tank_revision,
                                          &irrigation_revision,
                                          &buttons_revision,
-                                         &leaks_revision))
+                                         &leaks_revision,
+                                         &heating_revision))
         return BackupResult::StorageError;
     if (base_revision != current_revision || current_revision == UINT32_MAX
         || socket_revision == UINT32_MAX || light_revision == UINT32_MAX
         || meteo_revision == UINT32_MAX || thermostat_revision == UINT32_MAX
         || security_revision == UINT32_MAX || tank_revision == UINT32_MAX
         || irrigation_revision == UINT32_MAX || buttons_revision == UINT32_MAX
-        || leaks_revision == UINT32_MAX)
+        || leaks_revision == UINT32_MAX || heating_revision == UINT32_MAX)
         return conflict(error, "Настройки уже изменились: обновите страницу перед импортом");
     // Old backups on an installation without Buttons keep the old on-media format.
     const auto next_buttons_revision =
         buttons_revision > 1 || get(incoming_controllers, "buttons") ? buttons_revision + 1 : 1;
     const auto next_leaks_revision =
         leaks_revision > 1 || get(incoming_controllers, "leaks") ? leaks_revision + 1 : 1;
+    const auto next_heating_revision =
+        heating_revision > 1 || get(incoming_controllers, "heating") ? heating_revision + 1 : 1;
     if (!config_backup_record(
             get(document, "config"), current_revision + 1, replacement.sections[0], error)
         || !controllers_backup_record(incoming_controllers,
@@ -523,7 +538,8 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
                                       tank_revision + 1,
                                       irrigation_revision + 1,
                                       next_buttons_revision,
-                                      next_leaks_revision))
+                                      next_leaks_revision,
+                                      next_heating_revision))
         return BackupResult::InvalidInput;
     const auto result =
         settings_store_stage(replacement, current.generation, prepare_restore_states);

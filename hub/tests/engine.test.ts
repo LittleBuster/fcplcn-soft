@@ -687,6 +687,41 @@ test('availability loss cannot leave a cached live PLC commandable', async () =>
   }
 });
 
+test('demo heating settings are available through PLC management', async () => {
+  const engine = createEngine({ ...settings(), mode: 'demo' });
+  try {
+    await engine.start();
+    const id = 'fcplcn-demo-living';
+    const route = '/controllers/heating';
+    const initial = await engine.service!(id, 'GET', route);
+    assert.equal(initial.status, 200);
+    assert.ok(!Array.isArray(initial.data));
+    assert.equal(initial.data.supported, true);
+    const catalog = await engine.service!(id, 'GET', '/controllers');
+    assert.ok(!Array.isArray(catalog.data));
+    const free = (catalog.data.resources as Record<string, unknown>[])
+      .filter((entry) => entry.kind === 'relay' && !entry.ownerController)
+      .map((entry) => entry.id);
+    assert.ok(free.length >= 2);
+    const update = await engine.service!(id, 'POST', route, {
+      baseRevision: initial.data.revision,
+      enabled: true,
+      boilerRelayId: free[0],
+      pumpRelayId: free[1],
+      floorThermostatIds: ['thermo-floor'],
+      airThermostatIds: [],
+      valveOpenDelaySeconds: 180,
+    });
+    assert.equal(update.status, 200);
+    assert.ok(!Array.isArray(update.data));
+    assert.deepEqual(update.data.floorThermostatIds, ['thermo-floor']);
+    assert.equal(update.data.boilerActual, false);
+    assert.equal(update.data.pumpActual, false);
+  } finally {
+    await engine.stop();
+  }
+});
+
 test('demo starts without a broker and updates actual output only with simulated acknowledgement', async () => {
   // The acknowledgement includes loopback HTTP and persistence. Allow CPU
   // emulation to finish while keeping the state-before/after-ACK assertions.

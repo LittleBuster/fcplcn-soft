@@ -68,7 +68,7 @@ inline constexpr unsigned kPressConfirmSamples = 3;
 inline constexpr std::uint32_t kLegacyMaxDwellSeconds = 86'400;
 inline constexpr std::int64_t kRetryUs = 1'000'000;
 inline constexpr std::size_t kOperativeControllerCount = 7;
-inline constexpr std::size_t kControllerCount = 9;
+inline constexpr std::size_t kControllerCount = 10;
 inline constexpr std::size_t kButtonsControllerCount = 8;
 inline constexpr std::array<std::uint8_t, 8> kLeaksMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '4'}};
 inline constexpr std::uint8_t kLeaksStorageVersion = 14;
@@ -80,6 +80,9 @@ inline constexpr std::uint8_t kModbusServerStorageVersion = 16;
 inline constexpr std::array<std::uint8_t, 8> kModbusControlMagic{
     {'F', 'C', 'C', 'T', 'R', 'L', '1', '7'}};
 inline constexpr std::uint8_t kModbusControlStorageVersion = 17;
+inline constexpr std::array<std::uint8_t, 8> kHeatingMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '1', '8'}};
+inline constexpr std::uint8_t kHeatingStorageVersion = 18;
 inline constexpr std::size_t kModbusControllerIdBytes = 16;
 inline constexpr std::size_t kModbusControllerItemIdBytes = 2 * kSocketMaxIdBytes + 1;
 inline constexpr std::size_t kModbusControllerMetricBytes = 32;
@@ -111,6 +114,26 @@ struct SecuritySettings {
     std::uint16_t entryDelaySeconds = 15;
     std::uint16_t exitDelaySeconds = 30;
     std::vector<SecurityKey> keys;
+};
+
+/** @brief Persistent exclusive outputs and local thermostats assigned to each heating branch. */
+struct HeatingSettings {
+    std::string boilerRelayId, pumpRelayId;
+    std::vector<std::string> floorThermostatIds, airThermostatIds;
+    std::uint16_t valveOpenDelaySeconds = 180;
+
+    bool operator==(const HeatingSettings& other) const
+    {
+        return boilerRelayId == other.boilerRelayId && pumpRelayId == other.pumpRelayId
+               && floorThermostatIds == other.floorThermostatIds
+               && airThermostatIds == other.airThermostatIds
+               && valveOpenDelaySeconds == other.valveOpenDelaySeconds;
+    }
+
+    bool operator!=(const HeatingSettings& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /** @brief Local leak contact configuration and state-memory alarm latch. */
@@ -174,6 +197,7 @@ struct Configuration {
     ModbusMeteoBusConfig rs485;
     ModbusMeteoServerConfig rs485Server;
     SecuritySettings security;
+    HeatingSettings heating;
     bool armed = false;
     bool triggered = false;
     std::uint16_t securityLatchedZones = 0;  ///< Confirmed state-memory bits in zone order.
@@ -310,6 +334,15 @@ update_leaks_locked(const cJSON* request, std::string& error, std::unique_lock<s
 void leaks_step_locked(bool allow_commit = true);
 void carry_leak_latches(Configurations& replacement);
 void leaks_off_locked();
+
+bool parse_heating_update(const cJSON* request, Configuration& config, std::string& error);
+bool has_heating_settings(const Configuration& config);
+bool valid_heating_thermostats(const Configurations& configs);
+void heating_step_locked(bool allow_start = true);
+bool heating_off_locked();
+bool heating_inhibited_locked();
+void heating_set_inhibit_locked(std::string_view reason);
+cJSON* heating_status_locked();
 
 bool parse_irrigation_item(const cJSON* json, Item& item, bool backup = false);
 cJSON* irrigation_item_json(const Item& item);

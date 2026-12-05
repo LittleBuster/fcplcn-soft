@@ -39,14 +39,14 @@ export function serviceRoute(method: string, path: string): boolean {
   if (method === 'GET')
     return (
       reads.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks)$/.test(
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating)$/.test(
         path,
       )
     );
   return (
     method === 'POST' &&
     (writes.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks)$/.test(
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating)$/.test(
         path,
       ) ||
       /^\/controllers\/(sockets|lights)\/state$/.test(path) ||

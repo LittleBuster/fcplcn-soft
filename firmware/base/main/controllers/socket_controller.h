@@ -108,7 +108,8 @@ enum class ControllerKind : std::size_t {
     Tanks = 5,  ///< Local water-level monitoring and independent drain/fill automation.
     Irrigation = 6,  ///< Weekly watering rules and local tank interlock.
     Buttons = 7,  ///< Standalone digital inputs assigned to controller items.
-    Leaks = 8  ///< Local fail-closed leak protection; only explicit valve commands can open.
+    Leaks = 8,  ///< Local fail-closed leak protection; only explicit valve commands can open.
+    Heating = 9  ///< Boiler heat request and floor circulator from local thermostat demands.
 };
 
 /**
@@ -407,6 +408,7 @@ bool controllers_backup_record(const cJSON* json,
  * @param irrigationRevision Target irrigation configuration revision.
  * @param buttonsRevision Target Buttons configuration revision.
  * @param leaksRevision Target leak protection configuration revision.
+ * @param heatingRevision Target heating coordination revision.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -424,7 +426,8 @@ bool controllers_backup_record(const cJSON* json,
                                std::uint32_t tankRevision = 1,
                                std::uint32_t irrigationRevision = 1,
                                std::uint32_t buttonsRevision = 1,
-                               std::uint32_t leaksRevision = 1);
+                               std::uint32_t leaksRevision = 1,
+                               std::uint32_t heatingRevision = 1);
 
 /**
  * @brief Validate and encode controller backup JSON without live state or storage changes.
@@ -480,6 +483,7 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param irrigationRevision Target irrigation configuration revision.
  * @param buttonsRevision Target Buttons configuration revision.
  * @param leaksRevision Target leak protection configuration revision.
+ * @param heatingRevision Target heating coordination revision.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -497,7 +501,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                             std::uint32_t tankRevision = 1,
                                             std::uint32_t irrigationRevision = 1,
                                             std::uint32_t buttonsRevision = 1,
-                                            std::uint32_t leaksRevision = 1);
+                                            std::uint32_t leaksRevision = 1,
+                                            std::uint32_t heatingRevision = 1);
 
 /**
  * @brief Decode module revisions without taking module locks, doing I/O or changing storage.
@@ -542,6 +547,7 @@ bool controllers_record_revisions(const SettingsBytes& record,
  * @param[out] irrigationRevision Optional irrigation revision destination; nullptr skips it.
  * @param[out] buttonsRevision Optional Buttons revision destination; nullptr skips it.
  * @param[out] leaksRevision Optional leak protection revision destination; nullptr skips it.
+ * @param[out] heatingRevision Optional heating coordination revision destination.
  * @return True for a valid record.
  * @details Missing modules in historical records have initial revision 1.
  */
@@ -555,7 +561,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
                                   std::uint32_t* tankRevision = nullptr,
                                   std::uint32_t* irrigationRevision = nullptr,
                                   std::uint32_t* buttonsRevision = nullptr,
-                                  std::uint32_t* leaksRevision = nullptr);
+                                  std::uint32_t* leaksRevision = nullptr,
+                                  std::uint32_t* heatingRevision = nullptr);
 
 /** @brief Compatibility initialization of the whole engine. @return controllers_init() result. */
 esp_err_t socket_controller_init();

@@ -346,7 +346,7 @@ export function createBootstrapUI(context) {
         state.controllersView = model.id;
         renderControllers();
         byId(`${model.id}-page-title`).focus();
-        if (model.isButtons) context.scheduleControllersPoll(0);
+        if (model.isButtons || model.isHeating) context.scheduleControllersPoll(0);
         if (model.isMeteo)
           for (const item of model.draft) {
             if (
@@ -365,6 +365,14 @@ export function createBootstrapUI(context) {
       byId(`${model.id}-tile-enabled`).addEventListener('click', () => setControllerEnabled(model));
       byId(`${model.id}-enabled`).addEventListener('click', () => setControllerEnabled(model));
       byId(`${model.id}-reload`).addEventListener('click', () => reloadController(model));
+      if (model.isHeating) {
+        context.bindHeating(model);
+        byId('heating-form').addEventListener('submit', (event) => {
+          event.preventDefault();
+          saveController(model);
+        });
+        continue;
+      }
       byId(`${model.id}-add`).addEventListener('click', () => {
         if (!model.loaded || state.controllersBusy || model.draft.length >= 16) return;
         const claims = controllerClaims();

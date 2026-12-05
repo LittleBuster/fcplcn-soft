@@ -255,6 +255,7 @@ bool button_press(Runtime& transient,
  */
 void settings_safety_off_locked(std::string_view reason)
 {
+    heating_off_locked();
     leaks_off_locked();
     tanks_off_locked(reason);
     irrigation_off_locked();
@@ -298,6 +299,7 @@ void worker_step()
         return;
     }
     if (worker_error != ESP_OK) {
+        heating_off_locked();
         leaks_off_locked();
         irrigation_off_locked();
         return;
@@ -308,6 +310,7 @@ void worker_step()
         tanks_step_locked(false);
         irrigation_step_locked(false);
         thermostats_step_locked(false);
+        heating_step_locked(false);
         return;
     }
     if (!transaction)
@@ -393,6 +396,7 @@ void worker_step()
     irrigation_step_locked();
     meteo_log_step_locked();
     thermostats_step_locked();
+    heating_step_locked();
     security_step_locked();
     buttons_step_locked();
 }
@@ -444,6 +448,7 @@ esp_err_t apply_relay_recovery_policies()
 {
     const auto& board = board_profile_active();
     const auto& thermostats = configurations[index(ControllerKind::Thermostats)].items;
+    const auto& heating = configurations[index(ControllerKind::Heating)].heating;
     for (std::size_t i = 0; i < board.relayCount; ++i) {
         const auto* id = board.relays[i].name;
         const auto& tanks = configurations[index(ControllerKind::Tanks)].items;
@@ -465,6 +470,7 @@ esp_err_t apply_relay_recovery_policies()
                            [&](const auto& item) {
                                return item.pumpRelayId == id || item.valveRelayId == id;
                            })
+            || id == heating.boilerRelayId || id == heating.pumpRelayId
             || id == configurations[index(ControllerKind::Security)].security.sirenRelayId
             || std::any_of(thermostats.begin(), thermostats.end(), [&](const auto& item) {
                    return item.relayId == id;

@@ -14,6 +14,7 @@ for (const file of [
   'meteo_mock.cjs',
   'rs485_diagnostics_mock.cjs',
   'thermostats_mock.cjs',
+  'heating_mock.cjs',
   'tanks_mock.cjs',
   'leaks_mock.cjs',
   'irrigation_mock.cjs',

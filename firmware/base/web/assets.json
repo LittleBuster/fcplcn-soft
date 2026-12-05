@@ -9,6 +9,7 @@
   "modules/buttons.js",
   "modules/meteo.js",
   "modules/thermostats.js",
+  "modules/heating.js",
   "modules/security.js",
   "modules/settings.js",
   "modules/rs485-settings.js",

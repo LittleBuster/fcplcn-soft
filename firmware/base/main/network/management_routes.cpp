@@ -120,6 +120,8 @@ bool controller_path(std::string_view path, ControllerKind& kind, std::string_vi
         kind = ControllerKind::Meteo;
     else if (name == "thermostats")
         kind = ControllerKind::Thermostats;
+    else if (name == "heating")
+        kind = ControllerKind::Heating;
     else if (name == "irrigation")
         kind = ControllerKind::Irrigation;
     else if (name == "tanks")

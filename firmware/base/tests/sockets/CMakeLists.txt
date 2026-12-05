@@ -27,6 +27,9 @@ enable_testing()
 add_test(NAME fcplcn_sockets_controller_event_logs
     COMMAND fcplcn_socket_tests controller_event_logs)
 set_tests_properties(fcplcn_sockets_controller_event_logs PROPERTIES TIMEOUT 15)
+add_test(NAME fcplcn_sockets_heating_branches
+    COMMAND fcplcn_socket_tests heating_branches)
+set_tests_properties(fcplcn_sockets_heating_branches PROPERTIES TIMEOUT 15)
 foreach(case standalone_buttons_local standalone_buttons_remote standalone_buttons_mqtt_cas standalone_buttons_rs485 modbus_controller_server modbus_coil_server modbus_control_no_port)
     add_test(NAME fcplcn_sockets_${case} COMMAND fcplcn_socket_tests ${case})
     set_tests_properties(fcplcn_sockets_${case} PROPERTIES TIMEOUT 15)

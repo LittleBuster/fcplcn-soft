@@ -298,19 +298,21 @@ function createMock({
     const savedControllers = controllers.exportSettings();
     return {
       format: 'fcplcn-config',
-      version: usesRs485Controls(savedControllers.meteo, savedControllers.buttons)
-        ? 16
-        : savedControllers.meteo.rs485Server || usesModbusSensorModel(savedControllers.meteo)
-          ? 15
-          : usesNtc(savedControllers.meteo)
-            ? 14
-            : savedControllers.leaks
-              ? 13
-              : savedControllers.buttons
-                ? 12
-                : savedControllers.meteo.rs485
-                  ? 11
-                  : 10,
+      version: savedControllers.heating
+        ? 17
+        : usesRs485Controls(savedControllers.meteo, savedControllers.buttons)
+          ? 16
+          : savedControllers.meteo.rs485Server || usesModbusSensorModel(savedControllers.meteo)
+            ? 15
+            : usesNtc(savedControllers.meteo)
+              ? 14
+              : savedControllers.leaks
+                ? 13
+                : savedControllers.buttons
+                  ? 12
+                  : savedControllers.meteo.rs485
+                    ? 11
+                    : 10,
       product: product.name,
       boardId: config.hardware.boardId,
       sourceDeviceId: identity,
@@ -701,7 +703,7 @@ function createMock({
         return json(result.data, result.status);
       }
       const controllerRoute =
-        /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks)(\/(?:state|scan|enabled|armed|valve))?$/.exec(
+        /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating)(\/(?:state|scan|enabled|armed|valve))?$/.exec(
           request.url,
         );
       if (controllerRoute) {
@@ -734,7 +736,7 @@ function createMock({
           return json(result.data, result.status);
         }
         if (
-          ['meteo', 'thermostats', 'tanks', 'irrigation', 'buttons', 'leaks'].includes(
+          ['meteo', 'thermostats', 'tanks', 'irrigation', 'buttons', 'leaks', 'heating'].includes(
             controllerRoute[1],
           ) &&
           controllerRoute[2]

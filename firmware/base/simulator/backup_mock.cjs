@@ -189,6 +189,7 @@ function validSettings(config, profiles) {
 /** @brief Expand older backup versions with the same default module/mode migration as firmware. */
 function backupControllers(document) {
   return {
+    ...(document.version === 17 ? { heating: document.controllers.heating } : {}),
     ...(document.version >= 12 && document.controllers.buttons
       ? { buttons: document.controllers.buttons }
       : {}),
@@ -228,7 +229,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
     document.format !== 'fcplcn-config' ||
     !Number.isInteger(document.version) ||
     document.version < 1 ||
-    document.version > 16 ||
+    document.version > 17 ||
     document.product !== 'FCPLCn'
   ) {
     return { status: 400, error: 'Неподдерживаемый формат резервной копии' };
@@ -243,7 +244,8 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
     Array.isArray(meteo?.items) && meteo.items.some((item) => item?.sensorType === 'modbus_rtu');
   if (
     !validSettings(document.config, profiles) ||
-    (document.version === 16) !== usesRs485Controls(meteo, document.controllers?.buttons) ||
+    (document.version < 17 &&
+      (document.version === 16) !== usesRs485Controls(meteo, document.controllers?.buttons)) ||
     (document.version < 14 && usesNtc(meteo)) ||
     (document.version < 15 && usesModbusSensorModel(meteo)) ||
     (document.version === 15 && !meteo?.rs485Server && !usesModbusSensorModel(meteo)) ||
@@ -266,6 +268,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
                   'irrigation',
                   ...(document.version === 12 ? ['buttons'] : []),
                   ...(document.version === 13 ? ['leaks'] : []),
+                  ...(document.version === 17 ? ['heating'] : []),
                 ]
               : document.version >= 9
                 ? ['sockets', 'lights', 'meteo', 'thermostats', 'security', 'tanks']

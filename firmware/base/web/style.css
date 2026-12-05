@@ -1607,6 +1607,68 @@ button.controller-visual:disabled {
 .thermostat-module-hint {
   margin: -10px 0 20px;
 }
+.heating-toolbar {
+  justify-content: flex-end;
+}
+.heating-outputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  gap: 16px;
+}
+.heating-output {
+  display: grid;
+  grid-template-columns: minmax(112px, 0.9fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+.heating-output .controller-visual {
+  min-height: 186px;
+  padding: 14px 8px;
+}
+.heating-output .controller-visual-art {
+  width: min(120px, 100%);
+  height: 110px;
+}
+.heating-output .controller-visual[data-state='off'] {
+  border-color: #89515d;
+  background: #261b25;
+}
+.heating-output .controller-visual[data-state='off'] .controller-visual-art,
+.heating-output .controller-visual[data-state='off'] .controller-visual-caption {
+  color: var(--error);
+}
+.heating-output .controller-visual[data-state='on'] .controller-visual-caption {
+  color: var(--success);
+}
+.heating-output-fields {
+  min-width: 0;
+}
+.heating-output-fields h3 {
+  margin-bottom: 12px;
+}
+.heating-output-fields .hint {
+  margin-top: 6px;
+}
+.heating-delay {
+  margin-top: 16px;
+}
+.heating-delay input {
+  width: min(100%, 9rem);
+}
+.heating-group {
+  margin-top: 16px;
+}
+.heating-group .sockets-toolbar {
+  margin-bottom: 10px;
+}
+.heating-thermostat .socket-number {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 420px) {
+  .heating-output {
+    grid-template-columns: 1fr;
+  }
+}
 .security-arm-visual {
   max-width: 580px;
   margin: 22px auto;

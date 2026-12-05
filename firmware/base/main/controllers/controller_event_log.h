@@ -24,7 +24,8 @@ inline const char* controller_log_module(ControllerKind kind)
                                "tanks",
                                "irrigation",
                                "buttons",
-                               "leaks"};
+                               "leaks",
+                               "heating"};
     static_assert(names.size() == kControllerCount);
     return names[index(kind)];
 }

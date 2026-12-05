@@ -3,6 +3,8 @@
  * @brief Strict JSON-object field validation for complete backup schemas.
  */
 #pragma once
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include "cJSON.h"
@@ -40,5 +42,24 @@ inline bool settings_json_fields(const cJSON* object,
     for (auto key : required)
         if (cJSON_GetObjectItemCaseSensitive(object, key) == nullptr)
             return false;
+    return true;
+}
+
+/**
+ * @brief Decode an optional, nonzero baseRevision for revision-checked mutations.
+ * @param[in] object Borrowed command object.
+ * @param[out] revision A validated revision, or zero when legacy callers omit the field.
+ * @return False for a present value outside the integer range [1, UINT32_MAX].
+ */
+inline bool settings_json_optional_revision(const cJSON* object, std::uint32_t& revision)
+{
+    const auto* field = cJSON_GetObjectItemCaseSensitive(object, "baseRevision");
+    revision = 0;
+    if (field == nullptr)
+        return true;
+    if (!cJSON_IsNumber(field) || !std::isfinite(field->valuedouble) || field->valuedouble < 1
+        || field->valuedouble > UINT32_MAX || std::floor(field->valuedouble) != field->valuedouble)
+        return false;
+    revision = static_cast<std::uint32_t>(field->valuedouble);
     return true;
 }

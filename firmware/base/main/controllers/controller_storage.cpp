@@ -35,6 +35,8 @@ namespace fcplcn::controllers::detail {
 inline constexpr std::uint8_t kModbusCpuTemperatureSource = UINT8_MAX;
 inline constexpr std::uint8_t kModbusControllerSource = UINT8_MAX - 1;
 static_assert(kMeteoMaxItems < kModbusControllerSource);
+inline constexpr auto kPreHeatingControllerCount =
+    static_cast<std::size_t>(ControllerKind::Heating);
 
 /** @brief Bounds-checked non-owning reader for ABI-independent controller-record fields. */
 class Reader {
@@ -245,7 +247,8 @@ SettingsBytes encode_record(const Configurations& configs)
     SettingsBytes bytes;
     bytes.reserve(kMaxBlobBytes);
     const auto& meteo = configs[index(ControllerKind::Meteo)];
-    const bool with_v17 = has_rs485_control_settings(configs);
+    const bool with_v18 = has_heating_settings(configs[index(ControllerKind::Heating)]);
+    const bool with_v17 = with_v18 || has_rs485_control_settings(configs);
     const bool with_v16 =
         with_v17 || has_modbus_server_settings(meteo) || has_modbus_sensor_models(meteo);
     const bool with_ntc = with_v16 || has_ntc_settings(meteo);
@@ -253,7 +256,8 @@ SettingsBytes encode_record(const Configurations& configs)
     const bool with_buttons =
         with_leaks || has_buttons_settings(configs[index(ControllerKind::Buttons)]);
     const bool extended = with_buttons || has_modbus_settings(meteo);
-    const auto& magic = with_v17       ? kModbusControlMagic
+    const auto& magic = with_v18       ? kHeatingMagic
+                        : with_v17     ? kModbusControlMagic
                         : with_v16     ? kModbusServerMagic
                         : with_ntc     ? kNtcMagic
                         : with_leaks   ? kLeaksMagic
@@ -261,7 +265,8 @@ SettingsBytes encode_record(const Configurations& configs)
                         : extended     ? kRs485Magic
                                        : kControllerMagic;
     bytes.insert(bytes.end(), magic.begin(), magic.end());
-    bytes.push_back(with_v17       ? kModbusControlStorageVersion
+    bytes.push_back(with_v18       ? kHeatingStorageVersion
+                    : with_v17     ? kModbusControlStorageVersion
                     : with_v16     ? kModbusServerStorageVersion
                     : with_ntc     ? kNtcStorageVersion
                     : with_leaks   ? kLeaksStorageVersion
@@ -277,7 +282,8 @@ SettingsBytes encode_record(const Configurations& configs)
     }));
     bytes.insert(bytes.end(), key.begin(), key.end());
     append_text(bytes, board_id);
-    const auto module_count = with_leaks     ? kControllerCount
+    const auto module_count = with_v18       ? kControllerCount
+                              : with_leaks   ? kPreHeatingControllerCount
                               : with_buttons ? kButtonsControllerCount
                                              : kOperativeControllerCount;
     for (std::size_t module = 0; module < module_count; ++module) {
@@ -285,6 +291,17 @@ SettingsBytes encode_record(const Configurations& configs)
         append_u32(bytes, config.revision);
         bytes.push_back(config.enabled);
         bytes.push_back(static_cast<std::uint8_t>(config.items.size()));
+        if (module == index(ControllerKind::Heating)) {
+            const auto& heating = config.heating;
+            append_text(bytes, heating.boilerRelayId);
+            append_text(bytes, heating.pumpRelayId);
+            append_u16(bytes, heating.valveOpenDelaySeconds);
+            for (const auto* group : {&heating.floorThermostatIds, &heating.airThermostatIds}) {
+                bytes.push_back(static_cast<std::uint8_t>(group->size()));
+                for (const auto& id : *group)
+                    append_text(bytes, id);
+            }
+        }
         if (extended && module == index(ControllerKind::Meteo)) {
             append_u32(bytes, config.rs485.baudRate);
             bytes.push_back(static_cast<std::uint8_t>(config.rs485.parity));
@@ -572,8 +589,10 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     const bool version8 = std::equal(kV8Magic.begin(), kV8Magic.end(), bytes.begin());
     const bool version9 = std::equal(kV9Magic.begin(), kV9Magic.end(), bytes.begin());
     const bool version10 = std::equal(kV10Magic.begin(), kV10Magic.end(), bytes.begin());
+    const bool with_v18 = std::equal(kHeatingMagic.begin(), kHeatingMagic.end(), bytes.begin());
     const bool with_v17 =
-        std::equal(kModbusControlMagic.begin(), kModbusControlMagic.end(), bytes.begin());
+        with_v18
+        || std::equal(kModbusControlMagic.begin(), kModbusControlMagic.end(), bytes.begin());
     const bool with_v16 =
         with_v17 || std::equal(kModbusServerMagic.begin(), kModbusServerMagic.end(), bytes.begin());
     const bool with_ntc = with_v16 || std::equal(kNtcMagic.begin(), kNtcMagic.end(), bytes.begin());
@@ -583,7 +602,8 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
         with_leaks || std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), bytes.begin());
     const bool extended =
         with_buttons || std::equal(kRs485Magic.begin(), kRs485Magic.end(), bytes.begin());
-    const auto& magic = with_v17       ? kModbusControlMagic
+    const auto& magic = with_v18       ? kHeatingMagic
+                        : with_v17     ? kModbusControlMagic
                         : with_v16     ? kModbusServerMagic
                         : with_ntc     ? kNtcMagic
                         : with_leaks   ? kLeaksMagic
@@ -618,6 +638,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                    : version8     ? 8U
                    : version9     ? 9U
                    : version10    ? 10U
+                   : with_v18     ? kHeatingStorageVersion
                    : with_v17     ? kModbusControlStorageVersion
                    : with_v16     ? kModbusServerStorageVersion
                    : with_ntc     ? kNtcStorageVersion
@@ -650,7 +671,8 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                                            : legacy_four  ? 4U
                                            : version10    ? 6U
                                            : version9     ? 5U
-                                           : with_leaks   ? kControllerCount
+                                           : with_v18     ? kControllerCount
+                                           : with_leaks   ? kPreHeatingControllerCount
                                            : with_buttons ? kButtonsControllerCount
                                                           : kOperativeControllerCount);
          ++module) {
@@ -661,6 +683,25 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
             || !reader.byte(count) || count > kSocketMaxItems)
             return ESP_ERR_INVALID_RESPONSE;
         config.enabled = enabled != 0;
+        if (module == index(ControllerKind::Heating)) {
+            auto& heating = config.heating;
+            if (count != 0 || !reader.text(heating.boilerRelayId, 32)
+                || !reader.text(heating.pumpRelayId, 32)
+                || !reader.small_number(heating.valveOpenDelaySeconds))
+                return ESP_ERR_INVALID_RESPONSE;
+            for (auto* group : {&heating.floorThermostatIds, &heating.airThermostatIds}) {
+                std::uint8_t group_count;
+                if (!reader.byte(group_count) || group_count > kSocketMaxItems)
+                    return ESP_ERR_INVALID_RESPONSE;
+                group->reserve(group_count);
+                for (std::size_t row = 0; row < group_count; ++row) {
+                    std::string id;
+                    if (!reader.text(id, kSocketMaxIdBytes))
+                        return ESP_ERR_INVALID_RESPONSE;
+                    group->push_back(std::move(id));
+                }
+            }
+        }
         if (extended && module == index(ControllerKind::Meteo)) {
             std::uint8_t parity;
             if (!reader.number(config.rs485.baudRate) || !reader.byte(parity)
@@ -924,17 +965,50 @@ esp_err_t load(Configurations& result)
 }
 
 /**
+ * @brief Serialize one group of Heating thermostat assignments.
+ * @param[in,out] root Parent object that owns the appended array and its items.
+ * @param[in] field JSON member name for this thermostat group.
+ * @param[in] ids Validated thermostat IDs in configuration order.
+ * @return True when the complete array is attached, or false on allocation failure.
+ */
+bool add_heating_thermostats(cJSON* root, const char* field, const std::vector<std::string>& ids)
+{
+    auto* array = cJSON_AddArrayToObject(root, field);
+    if (!array)
+        return false;
+    for (const auto& id : ids) {
+        Json item(cJSON_CreateString(id.c_str()), cJSON_Delete);
+        if (!item || !cJSON_AddItemToArray(array, item.get()))
+            return false;
+        item.release();
+    }
+    return true;
+}
+
+/**
  * @brief Serialize one module's portable settings and confirmed durable operative states.
  * @param[in] config Validated borrowed module configuration.
  * @param[in] kind Schema selecting switch state, Meteo binding or thermostat fields.
  * @return Owned JSON object, or nullptr on allocation failure.
- * @note Runtime measurements, faults and automatic thermostat relay demand are excluded.
+ * @note Runtime measurements, faults and automatic heating relay demand are excluded.
  */
 cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
 {
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
+    if (kind == ControllerKind::Heating) {
+        const auto& heating = config.heating;
+        if (!cJSON_AddStringToObject(root.get(), "boilerRelayId", heating.boilerRelayId.c_str())
+            || !cJSON_AddStringToObject(root.get(), "pumpRelayId", heating.pumpRelayId.c_str())
+            || !add_heating_thermostats(
+                root.get(), "floorThermostatIds", heating.floorThermostatIds)
+            || !add_heating_thermostats(root.get(), "airThermostatIds", heating.airThermostatIds)
+            || !cJSON_AddNumberToObject(
+                root.get(), "valveOpenDelaySeconds", heating.valveOpenDelaySeconds))
+            return nullptr;
+        return root.release();
+    }
     if (kind == ControllerKind::Meteo
         && ((has_modbus_settings(config) && !add_meteo_bus(root.get(), config.rs485))
             || (has_modbus_server_settings(config)
@@ -1015,8 +1089,90 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
 }
 
 /**
+ * @brief Read one bounded list of thermostat IDs from a Heating settings document.
+ * @param[in] json Borrowed JSON array of thermostat ID strings.
+ * @param[out] ids Destination group, which may contain a partial result on failure.
+ * @return True if the list has a supported size and every ID is syntactically valid.
+ */
+bool parse_heating_thermostats(const cJSON* json, std::vector<std::string>& ids)
+{
+    if (!cJSON_IsArray(json) || cJSON_GetArraySize(json) > static_cast<int>(kSocketMaxItems))
+        return false;
+    const cJSON* item;
+    cJSON_ArrayForEach(item, json)
+    {
+        const auto* id = cJSON_GetStringValue(item);
+        if (!id || !valid_id(id))
+            return false;
+        ids.emplace_back(id);
+    }
+    return true;
+}
+
+/**
+ * @brief Decode and validate the shape of one Heating settings document.
+ * @param[in] json Borrowed settings object for this module.
+ * @param[in,out] parsed Profile and revision context, replaced with validated settings on success.
+ * @param[out] error Diagnostic on failure.
+ * @param[in] backup True when reading portable settings, which cannot contain a request revision.
+ * @return True when the fields and local hardware assignments are valid.
+ * @note The caller verifies the request revision and thermostat references against the full configuration.
+ */
+bool parse_heating_module(const cJSON* json, Configuration& parsed, std::string& error, bool backup)
+{
+    const auto* enabled = cJSON_GetObjectItemCaseSensitive(json, "enabled");
+    const auto* delay = cJSON_GetObjectItemCaseSensitive(json, "valveOpenDelaySeconds");
+    Configuration next;
+    next.boardId = parsed.boardId;
+    next.revision = parsed.revision;
+    auto& heating = next.heating;
+    if (!settings_json_fields(json,
+                              {"enabled",
+                               "boilerRelayId",
+                               "pumpRelayId",
+                               "floorThermostatIds",
+                               "airThermostatIds",
+                               "valveOpenDelaySeconds"},
+                              {"baseRevision"})
+        || (backup && cJSON_HasObjectItem(json, "baseRevision")) || !cJSON_IsBool(enabled)
+        || !cJSON_IsNumber(delay) || !std::isfinite(delay->valuedouble)
+        || std::floor(delay->valuedouble) != delay->valuedouble || delay->valuedouble < 0
+        || delay->valuedouble > UINT16_MAX
+        || !text_field(json, "boilerRelayId", heating.boilerRelayId, 32)
+        || !text_field(json, "pumpRelayId", heating.pumpRelayId, 32)
+        || !parse_heating_thermostats(cJSON_GetObjectItemCaseSensitive(json, "floorThermostatIds"),
+                                      heating.floorThermostatIds)
+        || !parse_heating_thermostats(cJSON_GetObjectItemCaseSensitive(json, "airThermostatIds"),
+                                      heating.airThermostatIds)) {
+        error = "Некорректные параметры отопления";
+        return false;
+    }
+    next.enabled = cJSON_IsTrue(enabled);
+    heating.valveOpenDelaySeconds = static_cast<std::uint16_t>(delay->valuedouble);
+    if (!valid_configuration(next, true, ControllerKind::Heating)) {
+        error =
+            "Проверьте назначение реле, термостатов и задержку открытия клапанов от 1 до 900 секунд";
+        return false;
+    }
+    parsed = std::move(next);
+    return true;
+}
+
+/**
+ * @brief Decode Heating settings from a live configuration update.
+ * @param[in] json Borrowed settings object, which may contain the request revision.
+ * @param[in,out] parsed Profile and revision context, replaced with validated settings on success.
+ * @param[out] error Diagnostic on failure.
+ * @return True if the settings and local hardware assignments are valid.
+ */
+bool parse_heating_update(const cJSON* json, Configuration& parsed, std::string& error)
+{
+    return parse_heating_module(json, parsed, error, false);
+}
+
+/**
  * @brief Decode and validate one portable module section against the active board profile.
- * @param[in] json Borrowed section with enabled and items fields.
+ * @param[in] json Borrowed settings section for this module.
  * @param[in] revision Nonzero local revision to assign to the imported section.
  * @param[out] parsed Decoded configuration; may be partially populated on failure.
  * @param[out] error Failure diagnostic; the caller manages clearing it after success.
@@ -1029,6 +1185,11 @@ bool parse_backup_module(const cJSON* json,
                          std::string& error,
                          ControllerKind kind)
 {
+    if (kind == ControllerKind::Heating) {
+        parsed.boardId = board_profile_active().id;
+        parsed.revision = revision;
+        return parse_heating_module(json, parsed, error, true);
+    }
     if (kind == ControllerKind::Security) {
         parsed = Configuration{};
         parsed.boardId = board_profile_active().id;
@@ -1148,6 +1309,8 @@ cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error)
         return nullptr;
     }
     for (std::size_t module = 0; module < kControllerCount; ++module) {
+        if (module == index(ControllerKind::Heating) && !has_heating_settings(parsed[module]))
+            continue;
         if (module == index(ControllerKind::Leaks) && !has_leaks_settings(parsed[module]))
             continue;
         if (module == index(ControllerKind::Buttons) && !parsed[module].enabled
@@ -1181,6 +1344,7 @@ cJSON* controllers_backup_json(const SettingsBytes& record, std::string& error)
  * @param irrigationRevision Target irrigation configuration revision.
  * @param buttonsRevision Target Buttons configuration revision.
  * @param leaksRevision Target leak protection configuration revision.
+ * @param heatingRevision Target heating configuration revision.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -1199,13 +1363,15 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                             std::uint32_t tankRevision,
                                             std::uint32_t irrigationRevision,
                                             std::uint32_t buttonsRevision,
-                                            std::uint32_t leaksRevision)
+                                            std::uint32_t leaksRevision,
+                                            std::uint32_t heatingRevision)
 {
     const bool has_security = cJSON_GetObjectItemCaseSensitive(json, "security") != nullptr;
     const bool has_tanks = cJSON_GetObjectItemCaseSensitive(json, "tanks") != nullptr;
     const bool has_irrigation = cJSON_HasObjectItem(json, "irrigation");
     const bool has_buttons = cJSON_HasObjectItem(json, "buttons");
     const bool has_leaks = cJSON_HasObjectItem(json, "leaks");
+    const bool has_heating = cJSON_HasObjectItem(json, "heating");
     if (!(has_irrigation ? settings_json_fields(json,
                                                 {"sockets",
                                                  "lights",
@@ -1214,7 +1380,7 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                                  "security",
                                                  "tanks",
                                                  "irrigation"},
-                                                {"buttons", "leaks"})
+                                                {"buttons", "leaks", "heating"})
           : has_tanks
               ? settings_json_fields(
                     json, {"sockets", "lights", "meteo", "thermostats", "security", "tanks"})
@@ -1234,9 +1400,14 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                                                  tankRevision,
                                                                  irrigationRevision,
                                                                  buttonsRevision,
-                                                                 leaksRevision}};
+                                                                 leaksRevision,
+                                                                 heatingRevision}};
     for (std::size_t module = 0; module < kControllerCount; ++module) {
         const auto kind = static_cast<ControllerKind>(module);
+        if (kind == ControllerKind::Heating && !has_heating) {
+            parsed[module].revision = heatingRevision;
+            continue;
+        }
         if (kind == ControllerKind::Leaks && !has_leaks) {
             parsed[module].revision = leaksRevision;
             continue;
@@ -1263,6 +1434,10 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                  error,
                                  kind))
             return SocketResult::InvalidInput;
+    }
+    if (!valid_heating_thermostats(parsed)) {
+        error = "Отоплению можно назначить только местные термостаты в режиме нагрева";
+        return SocketResult::Conflict;
     }
     if (item_count(parsed) > kSocketMaxItems || resource_conflict(parsed, true)) {
         error = "Конфликт назначений реле, входов или датчиков в резервной копии";
@@ -1378,6 +1553,7 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param irrigationRevision Target irrigation configuration revision.
  * @param buttonsRevision Target Buttons configuration revision.
  * @param leaksRevision Target leak protection configuration revision.
+ * @param heatingRevision Target heating configuration revision.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -1396,7 +1572,8 @@ bool controllers_backup_record(const cJSON* json,
                                std::uint32_t tankRevision,
                                std::uint32_t irrigationRevision,
                                std::uint32_t buttonsRevision,
-                               std::uint32_t leaksRevision)
+                               std::uint32_t leaksRevision,
+                               std::uint32_t heatingRevision)
 {
     return controllers_backup_prepare(json,
                                       socketRevision,
@@ -1409,7 +1586,8 @@ bool controllers_backup_record(const cJSON* json,
                                       tankRevision,
                                       irrigationRevision,
                                       buttonsRevision,
-                                      leaksRevision)
+                                      leaksRevision,
+                                      heatingRevision)
            == SocketResult::Ok;
 }
 
@@ -1480,6 +1658,7 @@ bool controllers_backup_record(const cJSON* json,
  * @param[out] irrigationRevision Optional irrigation revision destination; nullptr skips it.
  * @param[out] buttonsRevision Optional Buttons revision destination; nullptr skips it.
  * @param[out] leaksRevision Optional leak protection revision destination; nullptr skips it.
+ * @param[out] heatingRevision Optional heating revision destination; nullptr skips it.
  * @return True for a valid record.
  * @details Missing modules in historical records have initial revision 1.
  * @endcond
@@ -1494,7 +1673,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
                                   std::uint32_t* tankRevision,
                                   std::uint32_t* irrigationRevision,
                                   std::uint32_t* buttonsRevision,
-                                  std::uint32_t* leaksRevision)
+                                  std::uint32_t* leaksRevision,
+                                  std::uint32_t* heatingRevision)
 {
     Configurations parsed;
     if (decode_record(record, parsed) != ESP_OK) {
@@ -1515,6 +1695,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
         *buttonsRevision = parsed[index(ControllerKind::Buttons)].revision;
     if (leaksRevision)
         *leaksRevision = parsed[index(ControllerKind::Leaks)].revision;
+    if (heatingRevision)
+        *heatingRevision = parsed[index(ControllerKind::Heating)].revision;
     return true;
 }
 

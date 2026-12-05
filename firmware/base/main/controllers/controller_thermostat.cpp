@@ -760,6 +760,10 @@ ControllerResult update_thermostats_locked(const cJSON* request,
     }
     for (auto& item : replacement.items)
         item.setpointC = std::round(item.setpointC * 10) / 10;
+    if (!valid_heating_thermostats(next)) {
+        error = "Сначала уберите изменяемый термостат из контроллера отопления";
+        return SocketResult::Conflict;
+    }
     if (item_count(next) > kSocketMaxItems || resource_conflict(next, true)) {
         error = "Реле или вход уже заняты другим элементом";
         return SocketResult::Conflict;
@@ -818,6 +822,23 @@ ControllerResult update_thermostats_locked(const cJSON* request,
                });
         if (!retained)
             add_off(item.relayId);
+    }
+    const auto& heating = configurations[index(ControllerKind::Heating)];
+    const auto affected = [&](const Item& item) {
+        const auto assigned = [&](const auto& ids) {
+            return std::find(ids.begin(), ids.end(), item.id) != ids.end();
+        };
+        return (assigned(heating.heating.floorThermostatIds)
+                || assigned(heating.heating.airThermostatIds))
+               && std::any_of(changes.begin(), changes.end(), [&](const auto& change) {
+                      return change.id == item.relayId;
+                  });
+    };
+    if (heating.enabled && std::any_of(config.items.begin(), config.items.end(), affected)
+        && !heating_off_locked()) {
+        error = "Котёл или насос не подтвердил отключение перед изменением термостата";
+        heating_set_inhibit_locked(error);
+        return SocketResult::Unavailable;
     }
     for (auto& change : changes) {
         HardwareIoChannelState relay;

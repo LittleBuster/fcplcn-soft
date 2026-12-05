@@ -4,12 +4,45 @@
  */
 import { meteoSensorLabel } from './meteo.js';
 
+export function createThermostatVisual(context, options) {
+  const { hardwareElement: element } = context;
+  const visual = context.createControllerVisual(options);
+  visual.classList.add('thermostat-visual');
+  const readings = element(
+    'span',
+    'meteo-readings controller-visual-readings thermostat-visual-readings',
+  );
+  for (const [field, label] of [
+    ['thermostatTemperature', 'Температура'],
+    ['thermostatTarget', 'Уставка'],
+  ]) {
+    const cell = element('span', 'meteo-reading');
+    const reading = element('strong');
+    reading.dataset[field] = '';
+    cell.append(element('span', '', label), reading);
+    readings.append(cell);
+  }
+  visual.append(readings);
+  return visual;
+}
+
+export function renderThermostatReadings(visual, temperature, setpoint) {
+  for (const [field, value, unknown] of [
+    ['temperature', temperature, 'Нет данных'],
+    ['target', setpoint, 'Не задана'],
+  ]) {
+    const reading = visual.querySelector(`[data-thermostat-${field}]`);
+    const known = Number.isFinite(value);
+    reading.textContent = known ? `${value.toFixed(1)} °C` : unknown;
+    reading.classList.toggle('has-value', known);
+  }
+}
+
 export function createThermostatsUI(context) {
   const { controllers, state } = context;
   const controllerOptions = (...args) => context.controllerOptions(...args);
   const controllerSettings = (...args) => context.controllerSettings(...args);
   const controllersActive = (...args) => context.controllersActive(...args);
-  const createControllerVisual = (...args) => context.createControllerVisual(...args);
   const dirty = (...args) => context.dirty(...args);
   const errorMessage = (...args) => context.errorMessage(...args);
   const hardwareElement = (...args) => context.hardwareElement(...args);
@@ -84,11 +117,10 @@ export function createThermostatsUI(context) {
       dirty(model.dirtyKey);
       renderControllers();
     });
-    const toggle = createControllerVisual({
+    const toggle = createThermostatVisual(context, {
       interactive: true,
       onActivate: () => setThermostatEnabled(model, item.id),
     });
-    toggle.classList.add('thermostat-visual');
     toggle.dataset.thermostatEnabled = item.id;
     const controls = hardwareElement('div', 'thermostat-header-controls');
     controls.append(remove);
@@ -161,27 +193,12 @@ export function createThermostatsUI(context) {
     }
     const thresholds = hardwareElement('p', 'notice thermostat-thresholds');
     thresholds.dataset.thermostatThresholds = '';
-    const readings = hardwareElement(
-      'span',
-      'meteo-readings controller-visual-readings thermostat-visual-readings',
-    );
-    for (const [field, label] of [
-      ['temperature', 'Температура'],
-      ['target', 'Уставка'],
-    ]) {
-      const cell = hardwareElement('span', 'meteo-reading');
-      const reading = hardwareElement('strong', '', 'Нет данных');
-      reading.dataset[field === 'temperature' ? 'thermostatTemperature' : 'thermostatTarget'] = '';
-      cell.append(hardwareElement('span', '', label), reading);
-      readings.append(cell);
-    }
     const status = hardwareElement('span', 'badge state-unknown', 'Нет данных');
     status.dataset.thermostatStatus = '';
     const output = hardwareElement('p', 'socket-binding-state');
     output.dataset.thermostatOutput = '';
     const error = hardwareElement('p', 'field-error');
     error.setAttribute('role', 'status');
-    toggle.append(readings);
     card.append(thresholds, status, output, error);
     return card;
   }
@@ -310,20 +327,7 @@ export function createThermostatsUI(context) {
           source?.available === true &&
           Number.isFinite(source.temperatureC));
     const temperature = sensorKnown ? saved.temperatureC : sourceKnown ? source.temperatureC : null;
-    card.querySelector('[data-thermostat-temperature]').textContent = Number.isFinite(temperature)
-      ? `${temperature.toFixed(1)} °C`
-      : 'Нет данных';
-    card.querySelector('[data-thermostat-target]').textContent = Number.isFinite(
-      parameters.setpointC,
-    )
-      ? `${parameters.setpointC.toFixed(1)} °C`
-      : 'Не задана';
-    card
-      .querySelector('[data-thermostat-temperature]')
-      .classList.toggle('has-value', Number.isFinite(temperature));
-    card
-      .querySelector('[data-thermostat-target]')
-      .classList.toggle('has-value', Number.isFinite(parameters.setpointC));
+    renderThermostatReadings(toggle, temperature, parameters.setpointC);
     card.querySelector('[data-thermostat-thresholds]').textContent =
       `${bound ? '' : 'После сохранения: '}${thermostatThresholds(item)} Между порогами сохраняется предыдущее состояние.`;
     const status = card.querySelector('[data-thermostat-status]');

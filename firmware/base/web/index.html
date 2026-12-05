@@ -167,6 +167,10 @@
             d="M13 2c1 5-5 5-3 10 1-2 3-2 4-5 4 4 7 7 5 11a8 8 0 0 1-14 0C2 12 8 8 8 4c2 2 3 2 5-2Z"
           />
         </symbol>
+        <symbol id="icon-heating-boiler" viewBox="0 0 24 24">
+          <rect x="5" y="2" width="14" height="18" rx="3" />
+          <path d="M8 6h8m-7 14v2m6-2v2m-3-7c-2 0-3-2-2-3l2-3c0 2 3 3 2 5-.3.7-1 1-2 1z" />
+        </symbol>
         <symbol id="icon-cooling" viewBox="0 0 24 24">
           <path
             d="M12 1v22M2.5 6.5l19 11m-19 0 19-11M9 3l3 3 3-3M9 21l3-3 3 3M3 10l4-1-1-4m12 14-1-4 4-1M3 14l4 1-1 4M18 5l-1 4 4 1"
@@ -223,6 +227,27 @@
           <path
             class="visual-waves"
             d="M37 34c-13-10 12-15 0-27m27 27c-13-10 12-15 0-27m27 27c-13-10 12-15 0-27"
+          />
+        </symbol>
+        <symbol id="visual-heating-boiler" viewBox="0 0 128 128">
+          <rect class="visual-soft" x="24" y="12" width="80" height="92" rx="12" />
+          <path d="M50 12V5h28v7M38 104v14h9v-14m34 0v14h9v-14M24 37h80M37 91h54" />
+          <rect x="38" y="22" width="29" height="8" rx="3" />
+          <circle class="visual-fill" cx="88" cy="26" r="3" />
+          <path
+            d="M64 82c-9 0-14-6-14-13 0-8 9-11 13-21-1 10 15 13 15 23 0 6-5 11-14 11zm0 0c-4-3-6-7 0-13 0 4 6 6 3 12"
+          />
+        </symbol>
+        <symbol id="visual-heating-pump" viewBox="0 0 128 128">
+          <path
+            class="visual-soft"
+            d="M32 79H13V49h19c5-14 17-22 32-22s27 8 32 22h19v30H96c-5 14-17 22-32 22s-27-8-32-22Z"
+          />
+          <path d="M8 43h10v42H8zm102 0h10v42h-10zM53 28V18h22v10M53 100v10h22v-10" />
+          <circle cx="64" cy="64" r="24" />
+          <circle class="visual-fill" cx="64" cy="64" r="4" />
+          <path
+            d="M64 60c6-11 15-12 16-6 0 4-4 9-12 10m-7 2c-12 1-17-7-12-10 4-3 10 0 14 5m3 7c7 10 3 18-3 15-5-3-5-9-2-15"
           />
         </symbol>
         <symbol id="visual-cooling" viewBox="0 0 128 128">
@@ -1173,6 +1198,8 @@
             <p id="meteo-notice" class="notice" role="status" hidden></p>
             <p id="thermostats-error" class="notice error" role="alert" hidden></p>
             <p id="thermostats-notice" class="notice" role="status" hidden></p>
+            <p id="heating-error" class="notice error" role="alert" hidden></p>
+            <p id="heating-notice" class="notice" role="status" hidden></p>
             <p id="irrigation-error" class="notice error" role="alert" hidden></p>
             <p id="irrigation-notice" class="notice" role="status" hidden></p>
             <p id="tanks-error" class="notice error" role="alert" hidden></p
@@ -1339,6 +1366,45 @@
                       ><span class="module-switch-track" aria-hidden="true"
                         ><span class="module-switch-thumb"></span></span></button
                   ></div>
+                </article>
+                <article class="controller-tile" data-controller-id="heating" hidden>
+                  <button
+                    id="heating-open"
+                    class="controller-open"
+                    type="button"
+                    aria-label="Открыть контроллер Отопление"
+                  >
+                    <svg
+                      class="ui-icon tile-icon"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                      focusable="false"
+                    >
+                      <use href="#icon-heating-boiler"></use>
+                    </svg>
+                    <span class="controller-title">Отопление</span>
+                    <span class="controller-description"
+                      >Котёл, циркуляция тёплого пола и термостаты.</span
+                    >
+                    <span class="controller-open-link"
+                      >Настроить <span aria-hidden="true">→</span></span
+                    >
+                  </button>
+                  <div class="controller-tile-footer">
+                    <span id="heating-tile-status" class="badge state-unknown">Загрузка…</span>
+                    <button
+                      id="heating-tile-enabled"
+                      class="module-toggle"
+                      type="button"
+                      aria-label="Включить модуль Отопление"
+                      aria-pressed="mixed"
+                      disabled
+                    >
+                      <span class="module-switch-track" aria-hidden="true"
+                        ><span class="module-switch-thumb"></span
+                      ></span>
+                    </button>
+                  </div>
                 </article>
                 <article class="controller-tile" data-controller-id="tanks">
                   <button
@@ -1848,6 +1914,124 @@
                 на нижнем датчике и отключается ниже него. Кран открыт ниже выбранного уровня. При
                 выключении мониторинга или недостоверных входах оба выхода отключаются.</p
               >
+            </div>
+
+            <div id="heating-view" hidden>
+              <div class="socket-page-heading">
+                <div>
+                  <button id="heating-back" class="text-button" type="button"
+                    >← Назад к контроллерам</button
+                  >
+                  <h2 id="heating-page-title" tabindex="-1" data-card-icon="heating-boiler"
+                    >Отопление</h2
+                  >
+                </div>
+                <div class="module-control">
+                  <span id="heating-module-status" class="muted">Загрузка…</span>
+                  <button
+                    id="heating-enabled"
+                    class="module-toggle"
+                    type="button"
+                    aria-label="Включить модуль Отопление"
+                    aria-pressed="mixed"
+                    disabled
+                  >
+                    <span class="module-switch-track" aria-hidden="true"
+                      ><span class="module-switch-thumb"></span
+                    ></span>
+                  </button>
+                </div>
+              </div>
+              <p id="heating-conflict" class="notice warning" role="status" hidden>
+                Сохранённые настройки изменились. Загрузите актуальные настройки перед повторным
+                сохранением.
+              </p>
+              <p id="heating-resource-warning" class="notice warning" role="status" hidden></p>
+              <form id="heating-form">
+                <div class="sockets-toolbar heating-toolbar">
+                  <button id="heating-reload" class="text-button" type="button"
+                    >Загрузить сохранённые</button
+                  >
+                </div>
+                <div class="heating-outputs">
+                  <article class="socket-card heating-output">
+                    <div id="heating-boiler-visual"></div>
+                    <div class="heating-output-fields">
+                      <h3>Котёл</h3>
+                      <label for="heating-boiler-relay">Реле запроса тепла</label>
+                      <select
+                        id="heating-boiler-relay"
+                        aria-describedby="heating-boiler-hint"
+                        disabled
+                      ></select>
+                      <p id="heating-boiler-hint" class="hint"
+                        >Состояние реле показывает сигнал на сухом контакте котла.</p
+                      >
+                      <p id="heating-boiler-demand" class="hint" hidden></p>
+                    </div>
+                  </article>
+                  <article class="socket-card heating-output">
+                    <div id="heating-pump-visual"></div>
+                    <div class="heating-output-fields">
+                      <h3>Насос тёплого пола</h3>
+                      <label for="heating-pump-relay">Реле насоса</label>
+                      <select id="heating-pump-relay" disabled></select>
+                      <p id="heating-pump-demand" class="hint" hidden></p>
+                    </div>
+                  </article>
+                </div>
+                <div class="card heating-delay">
+                  <label for="heating-valve-delay">Ожидание открытия привода, с</label>
+                  <input
+                    id="heating-valve-delay"
+                    type="number"
+                    min="1"
+                    max="900"
+                    step="1"
+                    value="180"
+                    aria-describedby="heating-valve-hint"
+                    required
+                    disabled
+                  />
+                  <p id="heating-valve-hint" class="hint"
+                    >Время по паспорту привода. ПЛК ждёт его после подтверждения включения реле
+                    клапана.</p
+                  >
+                </div>
+                <section class="heating-group" aria-labelledby="heating-floor-title">
+                  <div class="sockets-toolbar">
+                    <h3 id="heating-floor-title">Тёплый пол</h3>
+                    <button id="heating-floor-add" class="button secondary" type="button" disabled
+                      >+ Добавить термостат</button
+                    >
+                  </div>
+                  <p id="heating-floor-empty" class="hint" hidden
+                    >Термостаты тёплого пола не назначены.</p
+                  >
+                  <div id="heating-floor-items" class="socket-grid"></div>
+                </section>
+                <section class="heating-group" aria-labelledby="heating-air-title">
+                  <div class="sockets-toolbar">
+                    <h3 id="heating-air-title">Воздух</h3>
+                    <button id="heating-air-add" class="button secondary" type="button" disabled
+                      >+ Добавить термостат</button
+                    >
+                  </div>
+                  <p id="heating-air-empty" class="hint" hidden
+                    >Термостаты радиаторов не назначены.</p
+                  >
+                  <div id="heating-air-items" class="socket-grid"></div>
+                </section>
+                <div class="socket-save-bar">
+                  <div>
+                    <span class="save-state" data-save-state="heating"></span>
+                    <p id="heating-revision" class="hint"></p>
+                  </div>
+                  <button id="heating-save" class="button primary" type="submit" disabled
+                    >Сохранить настройки</button
+                  >
+                </div>
+              </form>
             </div>
 
             <div id="leaks-view" hidden>
@@ -2444,6 +2628,7 @@
                       <div><dt>Светильников</dt><dd id="config-backup-lights">—</dd></div>
                       <div><dt>Датчиков «Метео»</dt><dd id="config-backup-meteo">—</dd></div>
                       <div><dt>Термостатов</dt><dd id="config-backup-thermostats">—</dd></div
+                      ><div><dt>Отопление</dt><dd id="config-backup-heating">—</dd></div
                       ><div><dt>Охрана</dt><dd id="config-backup-security">—</dd></div>
                       <div><dt>Правил полива</dt><dd id="config-backup-irrigation">—</dd></div>
                       <div><dt>Баков</dt><dd id="config-backup-tanks">—</dd></div>

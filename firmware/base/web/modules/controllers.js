@@ -4,11 +4,13 @@
  */
 import { meteoSettings, validMeteoItem } from './meteo.js';
 import { buttonCatalogue, buttonsSettings, validButtonItem } from './buttons.js';
+import { createHeatingUI } from './heating.js';
 import { leakSensorOwner, leakSettings, validLeakItem } from './leaks.js';
 import { validSecuritySensorType } from './security.js';
 
 export function createControllersUI(context) {
   const { controllers, state } = context;
+  const heating = createHeatingUI(context);
   let noticeTimer = null;
   let noticeVersion = 0;
   const api = (...args) => context.api(...args);
@@ -128,6 +130,7 @@ export function createControllersUI(context) {
   }
 
   function validateControllerSnapshot(snapshot, model) {
+    if (model.isHeating) return heating.validateHeatingSnapshot(snapshot);
     if (model.isSecurity) {
       if (
         !snapshot ||
@@ -225,6 +228,7 @@ export function createControllersUI(context) {
    * @note An unchanged saved baseline may advance CAS revision; changed bindings mark a conflict.
    */
   function acceptControllerSnapshot(model, snapshot, replaceDraft = false) {
+    if (model.isHeating) return heating.acceptHeatingSnapshot(model, snapshot, replaceDraft);
     validateControllerSnapshot(snapshot, model);
     model.snapshot = snapshot;
     model.loaded = true;
@@ -253,9 +257,14 @@ export function createControllersUI(context) {
   }
 
   function acceptControllersSnapshot(snapshot, replaceIds = []) {
-    const optional = (model) => model.isIrrigation || model.isButtons || model.isLeaks;
+    const optional = (model) =>
+      model.isIrrigation || model.isButtons || model.isLeaks || model.isHeating;
     const supported = controllers.filter(
-      (model) => !optional(model) || snapshot?.[model.id] !== undefined,
+      (model) =>
+        !optional(model) ||
+        (model.isHeating
+          ? snapshot?.heating?.supported === true
+          : snapshot?.[model.id] !== undefined),
     );
     for (const model of controllers.filter(optional)) {
       const missing = !supported.includes(model);
@@ -320,7 +329,8 @@ export function createControllersUI(context) {
     };
     for (const resource of state.controllerResources) {
       const owner = controllers.find((model) => model.id === resource.ownerController);
-      const known = owner?.snapshot?.items.some(
+      if (owner?.isHeating && owner.snapshot) continue;
+      const known = owner?.snapshot?.items?.some(
         (item) =>
           item.id === resource.ownerId &&
           [
@@ -333,6 +343,10 @@ export function createControllersUI(context) {
       if (!known) add(resource.id, resource.ownerController, resource.ownerId, resource.ownerName);
     }
     for (const model of controllers) {
+      if (model.isHeating) {
+        heating.addHeatingClaims(model, add);
+        continue;
+      }
       if (model.isSecurity)
         for (const source of [model.snapshot, model.common]) {
           add(source?.sirenRelayId, model.id, 'siren', 'Сирена');
@@ -469,20 +483,20 @@ export function createControllersUI(context) {
     const enabled = snapshot?.enabled === true;
     const action = state.controllersAction;
     const ownAction = action?.controllerId === model.id;
-    const resourceConflict = (snapshot?.items || []).some((item) =>
-      [
-        item.relayId,
-        item.inputId,
-        item.portId,
-        item.pumpRelayId,
-        item.valveRelayId,
-        ...(item.levelInputs || []),
-        ...(model.isLeaks ? item.sensors.map(({ inputId }) => inputId) : []),
-      ].some(
-        (id) =>
-          id &&
-          state.controllerResources.some((resource) => resource.id === id && resource.conflict),
-      ),
+    const assignedPorts = model.isHeating
+      ? [snapshot?.boilerRelayId, snapshot?.pumpRelayId]
+      : (snapshot?.items || []).flatMap((item) => [
+          item.relayId,
+          item.inputId,
+          item.portId,
+          item.pumpRelayId,
+          item.valveRelayId,
+          ...(item.levelInputs || []),
+          ...(model.isLeaks ? item.sensors.map(({ inputId }) => inputId) : []),
+        ]);
+    const resourceConflict = assignedPorts.some(
+      (id) =>
+        id && state.controllerResources.some((resource) => resource.id === id && resource.conflict),
     );
     const conflictMessage =
       errorMessage(snapshot?.error) ||
@@ -502,7 +516,11 @@ export function createControllersUI(context) {
         'aria-label',
         `${enabled ? 'Выключить' : 'Включить'} модуль ${model.title}`,
       );
-      button.disabled = !model.loaded || state.controllersBusy || !controllersActive();
+      button.disabled =
+        !model.loaded ||
+        (model.isHeating && !model.fresh) ||
+        state.controllersBusy ||
+        !controllersActive();
     }
     const tileBadge = byId(`${model.id}-tile-status`);
     tileBadge.textContent = !model.loaded
@@ -510,7 +528,9 @@ export function createControllersUI(context) {
       : !model.fresh
         ? 'Нет связи'
         : conflictMessage
-          ? 'Конфликт портов'
+          ? model.isHeating && !resourceConflict
+            ? 'Ошибка'
+            : 'Конфликт портов'
           : enabled
             ? 'Включён'
             : 'Выключен';
@@ -522,7 +542,7 @@ export function createControllersUI(context) {
     byId(`${model.id}-module-status`).textContent = moduleLabel;
     byId(`${model.id}-view`).hidden = state.controllersView !== model.id;
     byId(`${model.id}-conflict`).hidden = !model.conflict;
-    byId(`${model.id}-count`).textContent = `${model.draft.length} из 16`;
+    if (!model.isHeating) byId(`${model.id}-count`).textContent = `${model.draft.length} из 16`;
     byId(`${model.id}-revision`).textContent = model.loaded
       ? `Конфигурация «${model.title}»: ${snapshot.revision}`
       : '';
@@ -537,6 +557,26 @@ export function createControllersUI(context) {
     const warning = byId(`${model.id}-resource-warning`);
     warning.textContent = conflictMessage;
     warning.hidden = !warning.textContent;
+    byId(`${model.id}-save`).disabled =
+      !model.loaded ||
+      state.controllersBusy ||
+      !state.dirty.has(model.dirtyKey) ||
+      (model.isHeating && (!model.fresh || model.conflict));
+    const saving = ownAction && action.kind === 'save';
+    byId(`${model.id}-save`).setAttribute('aria-busy', String(saving));
+    byId(`${model.id}-reload`).disabled = state.controllersBusy;
+    byId(`${model.id}-save`).textContent = saving ? 'Сохранение…' : 'Сохранить настройки';
+    document.querySelector(`[data-save-state="${model.dirtyKey}"]`).textContent = saving
+      ? 'Сохраняем настройки…'
+      : state.dirty.has(model.dirtyKey)
+        ? 'Есть несохранённые изменения'
+        : model.loaded
+          ? 'Все изменения сохранены'
+          : '';
+    if (model.isHeating) {
+      heating.renderHeating(model, claims);
+      return;
+    }
     const relays = snapshot?.ports.relays || [];
     const inputs = snapshot?.ports.inputs || [];
     const freeBinding = model.isLeaks
@@ -554,19 +594,6 @@ export function createControllersUI(context) {
                 : relays.find((id) => !claims.some((claim) => claim.portId === id));
     byId(`${model.id}-add`).disabled =
       !model.loaded || state.controllersBusy || model.draft.length >= 16 || !freeBinding;
-    byId(`${model.id}-save`).disabled =
-      !model.loaded || state.controllersBusy || !state.dirty.has(model.dirtyKey);
-    const saving = ownAction && action.kind === 'save';
-    byId(`${model.id}-save`).setAttribute('aria-busy', String(saving));
-    byId(`${model.id}-reload`).disabled = state.controllersBusy;
-    byId(`${model.id}-save`).textContent = saving ? 'Сохранение…' : 'Сохранить настройки';
-    document.querySelector(`[data-save-state="${model.dirtyKey}"]`).textContent = saving
-      ? 'Сохраняем настройки…'
-      : state.dirty.has(model.dirtyKey)
-        ? 'Есть несохранённые изменения'
-        : model.loaded
-          ? 'Все изменения сохранены'
-          : '';
     byId(`${model.id}-empty`).hidden = model.draft.length > 0;
     const emptyIcon = controllerIcon(model);
     iconHeading(
@@ -947,6 +974,7 @@ export function createControllersUI(context) {
   }
 
   function setControllerEnabled(model) {
+    if (model.isHeating) return heating.writeHeating(model, true);
     if (!model.loaded) return;
     const target = !model.snapshot.enabled;
     controllerCommand(model, 'enabled', '', async (sessionVersion) => {
@@ -985,6 +1013,7 @@ export function createControllersUI(context) {
   }
 
   function saveController(model) {
+    if (model.isHeating) return heating.writeHeating(model);
     controllerCommand(model, 'save', '', async (sessionVersion) => {
       const items = controllerSettings(model.draft, model).map((item) => ({
         ...item,
@@ -1076,6 +1105,7 @@ export function createControllersUI(context) {
   }
 
   return {
+    bindHeating: heating.bindHeating,
     controllersActive,
     controllerNotice,
     controllerSettings,

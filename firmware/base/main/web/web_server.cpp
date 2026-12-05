@@ -489,6 +489,10 @@ esp_err_t socket_error(httpd_req_t* req, SocketResult result, const std::string&
  */
 ControllerKind request_controller(httpd_req_t* req)
 {
+    if (std::strncmp(
+            req->uri, "/api/v1/controllers/heating", sizeof("/api/v1/controllers/heating") - 1)
+        == 0)
+        return ControllerKind::Heating;
     if (std::strncmp(req->uri,
                      "/api/v1/controllers/irrigation",
                      sizeof("/api/v1/controllers/irrigation") - 1)
@@ -1230,6 +1234,8 @@ esp_err_t web_server_start()
         {"/api/v1/controllers/thermostats", HTTP_GET, get_controller},
         {"/api/v1/controllers/thermostats", HTTP_POST, configure_controller},
         {"/api/v1/controllers/thermostats/enabled", HTTP_POST, set_item_enabled},
+        {"/api/v1/controllers/heating", HTTP_GET, get_controller},
+        {"/api/v1/controllers/heating", HTTP_POST, configure_controller},
         {"/api/v1/controllers/security", HTTP_GET, get_controller},
         {"/api/v1/controllers/security", HTTP_POST, configure_controller},
         {"/api/v1/controllers/leaks", HTTP_GET, get_controller},

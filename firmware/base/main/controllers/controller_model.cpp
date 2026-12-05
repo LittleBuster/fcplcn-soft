@@ -119,7 +119,8 @@ const char* controller_id(ControllerKind kind)
                                           "tanks",
                                           "irrigation",
                                           "buttons",
-                                          "leaks"};
+                                          "leaks",
+                                          "heating"};
     static_assert(std::size(ids) == kControllerCount);
     return ids[index(kind)];
 }
@@ -319,6 +320,33 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
         }
     } else if (config.armed || config.triggered)
         return false;
+    if (kind == ControllerKind::Heating) {
+        const auto& heating = config.heating;
+        const auto valid_relay = [&](const std::string& id) {
+            return id.empty() || (id.size() <= 32 && (!check_ports || known_port(id, true)));
+        };
+        const auto unique_ids = [](const std::vector<std::string>& ids) {
+            for (auto item = ids.begin(); item != ids.end(); ++item)
+                if (!valid_id(*item) || std::find(ids.begin(), item, *item) != item)
+                    return false;
+            return true;
+        };
+        if (!config.items.empty() || !valid_relay(heating.boilerRelayId)
+            || !valid_relay(heating.pumpRelayId)
+            || (!heating.boilerRelayId.empty() && heating.boilerRelayId == heating.pumpRelayId)
+            || heating.valveOpenDelaySeconds == 0 || heating.valveOpenDelaySeconds > 900
+            || heating.floorThermostatIds.size() + heating.airThermostatIds.size() > kSocketMaxItems
+            || !unique_ids(heating.floorThermostatIds) || !unique_ids(heating.airThermostatIds))
+            return false;
+        for (const auto& id : heating.floorThermostatIds)
+            if (std::find(heating.airThermostatIds.begin(), heating.airThermostatIds.end(), id)
+                != heating.airThermostatIds.end())
+                return false;
+        return !config.enabled
+               || (!heating.boilerRelayId.empty()
+                   && (!heating.floorThermostatIds.empty() || !heating.airThermostatIds.empty())
+                   && (heating.floorThermostatIds.empty() || !heating.pumpRelayId.empty()));
+    }
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
         if (!valid_id(item.id) || !valid_name(item.name))
@@ -453,6 +481,34 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
     return true;
 }
 
+/**
+ * @brief Verify the thermostat assignments of the Heating module.
+ * @param[in] configs Coherent configuration set with local thermostat definitions.
+ * @return True when every assigned ID resolves to a local thermostat in heating mode.
+ */
+bool valid_heating_thermostats(const Configurations& configs)
+{
+    const auto& heating = configs[index(ControllerKind::Heating)].heating;
+    const auto& thermostats = configs[index(ControllerKind::Thermostats)].items;
+    for (const auto* group : {&heating.floorThermostatIds, &heating.airThermostatIds})
+        for (const auto& id : *group)
+            if (std::none_of(thermostats.begin(), thermostats.end(), [&](const auto& thermostat) {
+                    return thermostat.id == id && thermostat.mode == ThermostatMode::Heating;
+                }))
+                return false;
+    return true;
+}
+
+/**
+ * @brief Determine whether Heating needs its own persisted settings section.
+ * @param[in] config Heating module configuration and its revision.
+ * @return True for an enabled module, non-default settings or a revision beyond the initial one.
+ */
+bool has_heating_settings(const Configuration& config)
+{
+    return config.enabled || config.revision > 1 || config.heating != HeatingSettings{};
+}
+
 // All modules contribute claims here, even while disabled. Future modules can
 // add sensor bindings without changing the catalog or ownership semantics.
 /**
@@ -471,6 +527,9 @@ unsigned claim_count(const Configurations& configs, ResourceKind kind, std::stri
     if ((kind == ResourceKind::Relay && security.sirenRelayId == id)
         || (kind == ResourceKind::Sensor && security.readerPortId == id))
         ++count;
+    const auto& heating = configs[index(ControllerKind::Heating)].heating;
+    if (kind == ResourceKind::Relay)
+        count += (heating.boilerRelayId == id) + (heating.pumpRelayId == id);
     bool irrigation_owner = false;
     for (const auto& config : configs)
         for (const auto& item : config.items) {
@@ -545,8 +604,11 @@ bool sensor_conflict(const Configurations& configs, std::string_view port)
 bool resource_conflict(const Configurations& configs, bool include_inputs)
 {
     const auto& security = configs[index(ControllerKind::Security)].security;
+    const auto& heating = configs[index(ControllerKind::Heating)].heating;
     if (claim_count(configs, ResourceKind::Relay, security.sirenRelayId) > 1
-        || sensor_conflict(configs, security.readerPortId))
+        || claim_count(configs, ResourceKind::Relay, heating.boilerRelayId) > 1
+        || claim_count(configs, ResourceKind::Relay, heating.pumpRelayId) > 1
+        || !valid_heating_thermostats(configs) || sensor_conflict(configs, security.readerPortId))
         return true;
     const auto& tanks = configs[index(ControllerKind::Tanks)].items;
     for (const auto& rule : configs[index(ControllerKind::Irrigation)].items)
@@ -589,6 +651,8 @@ std::size_t item_count(const Configurations& configs)
     result += configs[index(ControllerKind::Thermostats)].items.size();
     result += configs[index(ControllerKind::Leaks)].items.size();
     result += !configs[index(ControllerKind::Security)].security.sirenRelayId.empty();
+    const auto& heating = configs[index(ControllerKind::Heating)].heating;
+    result += !heating.boilerRelayId.empty() + !heating.pumpRelayId.empty();
     for (const auto& item : configs[index(ControllerKind::Tanks)].items)
         result += !item.pumpRelayId.empty() + !item.valveRelayId.empty();
     const auto& rules = configs[index(ControllerKind::Irrigation)].items;
@@ -655,8 +719,8 @@ bool same_binding(const Item& a, const Item& b)
 bool same_configuration(const Configuration& a, const Configuration& b)
 {
     if (a.enabled != b.enabled || a.boardId != b.boardId || a.items.size() != b.items.size()
-        || !modbus_meteo_same_bus(a.rs485, b.rs485) || !(a.rs485Server == b.rs485Server)
-        || a.armed != b.armed || a.triggered != b.triggered
+        || a.heating != b.heating || !modbus_meteo_same_bus(a.rs485, b.rs485)
+        || !(a.rs485Server == b.rs485Server) || a.armed != b.armed || a.triggered != b.triggered
         || a.security.sirenRelayId != b.security.sirenRelayId
         || a.security.readerPortId != b.security.readerPortId
         || a.security.entryDelaySeconds != b.security.entryDelaySeconds

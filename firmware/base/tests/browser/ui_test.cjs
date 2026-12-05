@@ -824,6 +824,10 @@ async function run() {
       await require('./leaks_checks.cjs').checkLeaks({ browser, createMock });
       return;
     }
+    if (process.env.FCPLCN_UI_HEATING_ONLY === '1') {
+      await require('./heating_checks.cjs').checkHeating({ browser, createMock, artifacts });
+      return;
+    }
     if (process.env.FCPLCN_UI_BUTTONS_ONLY === '1') {
       await require('./buttons_checks.cjs').checkButtons({ browser, createMock });
       return;
@@ -1246,6 +1250,7 @@ async function run() {
     await require('./modbus_checks.cjs').checkModbus({ browser, createMock, artifacts });
     await require('./buttons_checks.cjs').checkButtons({ browser, createMock });
     await require('./thermostats_checks.cjs').checkThermostats({ browser, createMock, artifacts });
+    await require('./heating_checks.cjs').checkHeating({ browser, createMock, artifacts });
     await require('./security_checks.cjs').checkSecurity({ browser, createMock, artifacts });
     await require('./tanks_checks.cjs').checkTanks({ browser, createMock, artifacts });
     await require('./leaks_checks.cjs').checkLeaks({ browser, createMock });

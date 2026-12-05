@@ -2295,6 +2295,127 @@ void thermostat_cached_sample()
     REQUIRE(!demand());  // Cache may not cross a physical binding change.
 }
 
+void heating_branches()
+{
+    start();
+    const auto meteoRows =
+        "[" + meteo_row("floor", "sens-0/1") + "," + meteo_row("air", "sens-0/2") + "]";
+    REQUIRE(module_update(ControllerKind::Meteo, meteoRows) == SocketResult::Ok);
+    const auto thermostatRows = "[" + thermostat_row("floor", "rly-0/1", "floor") + ","
+                                + thermostat_row("air", "rly-0/2", "air") + "]";
+    REQUIRE(thermostat_update(thermostatRows) == SocketResult::Ok);
+    const auto configure_heating = [](const std::string& pump, const std::string& floor) {
+        const auto revision = module_revision(ControllerKind::Heating);
+        const auto body =
+            parse("{\"baseRevision\":" + std::to_string(revision)
+                  + ",\"enabled\":true,\"boilerRelayId\":\"rly-0/4\",\"pumpRelayId\":\"" + pump
+                  + "\",\"floorThermostatIds\":" + floor
+                  + R"(,"airThermostatIds":["air"],"valveOpenDelaySeconds":1})");
+        std::string error;
+        return controller_update(ControllerKind::Heating, body.get(), error);
+    };
+    REQUIRE(configure_heating("rly-0/1", R"(["floor"])") == SocketResult::Conflict);
+    REQUIRE(configure_heating("", R"(["floor"])") == SocketResult::InvalidInput);
+    REQUIRE(configure_heating("rly-0/3", R"(["floor"])") == SocketResult::Ok);
+    REQUIRE(socket_test::recovery_policy(2) == HardwareRelayRecovery::Controller);
+    REQUIRE(socket_test::recovery_policy(3) == HardwareRelayRecovery::Controller);
+    std::string error;
+    REQUIRE(controllers_set_relay("rly-0/3", true, error) == ControllerResult::Conflict);
+    REQUIRE(controllers_set_relay("rly-0/4", true, error) == ControllerResult::Conflict);
+    const auto show_outputs = [](bool pump, bool boiler) {
+        const auto status = module(ControllerKind::Heating);
+        REQUIRE(boolean(status.get(), "pumpDemand") == pump);
+        REQUIRE(boolean(status.get(), "boilerDemand") == boiler);
+        REQUIRE(boolean(status.get(), "pumpActual") == pump);
+        REQUIRE(boolean(status.get(), "boilerActual") == boiler);
+    };
+    const auto temperatures = [](double floor, double air) {
+        raw_temperature(floor, true, "sens-0/1", false);
+        raw_temperature(air, true, "sens-0/2");
+    };
+
+    for (unsigned i = 0; i < 65 && !socket_test::relay(0); ++i) {
+        step(960'000);
+        temperatures(19, 23);
+    }
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(1));
+    for (unsigned i = 0; i < 7; ++i)
+        step();
+    show_outputs(false, false);
+    {
+        const auto status = module(ControllerKind::Heating);
+        const auto* floor = cJSON_GetArrayItem(field(status.get(), "thermostats"), 0);
+        REQUIRE(boolean(floor, "demand") && boolean(floor, "valveActual")
+                && !boolean(floor, "ready"));
+    }
+
+    const auto before_start = socket_test::events().size();
+    for (unsigned i = 0; i < 4; ++i)
+        step();
+    show_outputs(true, true);
+    const auto events = socket_test::events();
+    REQUIRE(events.size() == before_start + 2);
+    REQUIRE(events[before_start] == "relay:rly-0/3:on");
+    REQUIRE(events[before_start + 1] == "relay:rly-0/4:on");
+
+    REQUIRE(thermostat_config("[" + thermostat_row("air", "rly-0/2", "air") + ","
+                              + thermostat_row("floor", "rly-0/1", "floor") + "]")
+            == SocketResult::Ok);
+    step();
+    show_outputs(true, true);
+
+    raw_temperature(19, false, "sens-0/1");
+    REQUIRE(demand(1));  // The thermostat still has a cached sample inside its own expiry.
+    show_outputs(false, false);
+    temperatures(19, 23);
+    for (unsigned i = 0; i < 7; ++i)
+        step();
+    show_outputs(false, false);
+    for (unsigned i = 0; i < 4; ++i)
+        step();
+    show_outputs(true, true);
+
+    socket_test::relay_valid(2, false);
+    step();
+    REQUIRE(!socket_test::relay(3));
+    {
+        const auto status = module(ControllerKind::Heating);
+        REQUIRE(cJSON_IsNull(field(status.get(), "pumpActual")));
+        REQUIRE(!boolean(status.get(), "boilerDemand"));
+        REQUIRE(cJSON_IsString(field(status.get(), "error")));
+    }
+    socket_test::relay_valid(2, true);
+    step();
+    show_outputs(false, false);
+    for (unsigned i = 0; i < 12; ++i)
+        step();
+    show_outputs(true, true);
+
+    // Both valves stay live past thermostat minimum ON before the floor closes.
+    for (unsigned i = 0; i < 610; ++i) {
+        if (i % 50 == 0)
+            temperatures(19, 19);
+        step();
+    }
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1));
+    temperatures(23, 19);
+    REQUIRE(!socket_test::relay(0) && socket_test::relay(1));
+    show_outputs(false, true);
+    temperatures(23, 23);
+    REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
+    show_outputs(false, false);
+
+    const auto revision = module_revision(ControllerKind::Heating);
+    meteo_fake::reset();
+    reboot();
+    REQUIRE(module_revision(ControllerKind::Heating) == revision);
+    show_outputs(false, false);
+    REQUIRE(configure_heating("", "[]") == SocketResult::Ok);
+    const auto status = module(ControllerKind::Heating);
+    REQUIRE(module_revision(ControllerKind::Heating) == revision + 1);
+    REQUIRE(cJSON_IsNull(field(status.get(), "pumpActual")));
+}
+
 void button_confirmation()
 {
     start();
@@ -3015,6 +3136,7 @@ int main(int argc, char** argv)
         {"thermostat_dwell", thermostat_dwell},
         {"thermostat_dwell_defaults", thermostat_dwell_defaults},
         {"thermostat_cached_sample", thermostat_cached_sample},
+        {"heating_branches", heating_branches},
         {"button_confirmation", button_confirmation},
         {"fram_states", fram_states},
         {"fram_safe_boot", fram_safe_boot},

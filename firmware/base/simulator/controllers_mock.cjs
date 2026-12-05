@@ -29,6 +29,13 @@ const { createIrrigationMock, isRemoteTank, validateIrrigation } = require('./ir
 const { createTanksMock, validateTank } = require('./tanks_mock.cjs');
 const { createLeaksMock, leakWet, validateLeaks } = require('./leaks_mock.cjs');
 const {
+  createHeatingMock,
+  emptyHeating,
+  heatingThermostatsExist,
+  usesHeating,
+  validHeating,
+} = require('./heating_mock.cjs');
+const {
   createThermostatsMock,
   remoteMeteoReference,
   thermostatSource,
@@ -110,6 +117,7 @@ function createControllersMock({
   const emptySettings = () => ({
     ...Object.fromEntries(ids.map((id) => [id, empty()])),
     security: emptySecurity(),
+    heating: emptyHeating(),
   });
   const inactiveBoards = new Map();
   let settings = emptySettings(),
@@ -337,6 +345,14 @@ function createControllersMock({
             });
       if (bundle.security?.sirenRelayId === resource.id)
         owners.push({ ownerController: 'security', ownerId: 'siren', ownerName: 'Сирена' });
+      if (bundle.heating?.boilerRelayId === resource.id)
+        owners.push({ ownerController: 'heating', ownerId: 'boiler', ownerName: 'Котёл' });
+      if (bundle.heating?.pumpRelayId === resource.id)
+        owners.push({
+          ownerController: 'heating',
+          ownerId: 'pump',
+          ownerName: 'Насос тёплого пола',
+        });
       if (bundle.security?.readerPortId === resource.id)
         owners.push({
           ownerController: 'security',
@@ -382,13 +398,20 @@ function createControllersMock({
     const target = path.resolve(statePath),
       temporary = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    const { buttons, leaks, ...previous } = bundle;
+    const { buttons, leaks, heating, ...previous } = bundle;
     const withButtons = buttons.enabled || buttons.items.length > 0 || buttons.revision > 1;
     const withLeaks = leaks.enabled || leaks.items.length > 0 || leaks.revision > 1;
+    const withHeating = usesHeating(heating) || heating.revision > 1;
     const record = {
-      version: withLeaks ? 12 : withButtons ? 11 : 10,
+      version: withHeating ? 13 : withLeaks ? 12 : withButtons ? 11 : 10,
       boardId,
-      controllers: withLeaks ? bundle : withButtons ? { ...previous, buttons } : previous,
+      controllers: withHeating
+        ? bundle
+        : withLeaks
+          ? { ...previous, buttons, leaks }
+          : withButtons
+            ? { ...previous, buttons }
+            : previous,
     };
     if (latchedZoneIds.length) record.securityLatchedZoneIds = latchedZoneIds;
     if (Object.keys(latchedSensors).length) record.leakLatchedSensors = latchedSensors;
@@ -426,20 +449,22 @@ function createControllersMock({
     )
       settings = { ...clone(record.controllers), thermostats: empty() };
     else if (
-      [4, 5, 6, 7, 8, 9, 10, 11, 12].includes(record.version) &&
+      [4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(record.version) &&
       record.controllers &&
       Object.keys(record.controllers).sort().join(',') ===
-        (record.version === 12
-          ? ids.slice().sort().join(',')
-          : record.version === 11
-            ? withButtonsIds.slice().sort().join(',')
-            : record.version === 10
-              ? legacyIds.slice().sort().join(',')
-              : record.version === 9
-                ? 'lights,meteo,security,sockets,tanks,thermostats'
-                : record.version === 8
-                  ? 'lights,meteo,security,sockets,thermostats'
-                  : 'lights,meteo,sockets,thermostats')
+        (record.version === 13
+          ? [...ids, 'heating'].sort().join(',')
+          : record.version === 12
+            ? ids.slice().sort().join(',')
+            : record.version === 11
+              ? withButtonsIds.slice().sort().join(',')
+              : record.version === 10
+                ? legacyIds.slice().sort().join(',')
+                : record.version === 9
+                  ? 'lights,meteo,security,sockets,tanks,thermostats'
+                  : record.version === 8
+                    ? 'lights,meteo,security,sockets,thermostats'
+                    : 'lights,meteo,sockets,thermostats')
     ) {
       settings = clone(record.controllers);
       if (record.version === 4)
@@ -459,6 +484,15 @@ function createControllersMock({
     settings.irrigation ||= empty();
     settings.buttons ||= empty();
     settings.leaks ||= empty();
+    settings.heating ||= emptyHeating();
+    if (
+      !validHeating(settings.heating, ports.relays) ||
+      !heatingThermostatsExist(settings.heating, settings.thermostats.items) ||
+      !Number.isInteger(settings.heating.revision) ||
+      settings.heating.revision < 1 ||
+      settings.heating.revision > 0xffffffff
+    )
+      throw new Error('Настройки отопления симулятора имеют неверный формат');
     for (const id of ids)
       if (
         validate(settings[id], true, id) ||
@@ -713,12 +747,13 @@ function createControllersMock({
   }
   const exportSettings = () =>
     Object.fromEntries(
-      ids
-        .filter(
+      [
+        ...ids.filter(
           (id) =>
             !['buttons', 'leaks'].includes(id) || settings[id].enabled || settings[id].items.length,
-        )
-        .map((id) => [id, exportModule(id)]),
+        ),
+        ...(usesHeating(settings.heating) ? ['heating'] : []),
+      ].map((id) => [id, exportModule(id)]),
     );
   function availableButtonTargets() {
     return [
@@ -943,6 +978,7 @@ function createControllersMock({
         }
       }
     thermostatDriver.step();
+    heatingDriver.step();
     securityDriver.step();
     tankDriver.step();
     irrigationDriver.step();
@@ -982,6 +1018,12 @@ function createControllersMock({
     observation,
     inhibited: (id) => inhibitedThermostats.has(id),
     persistenceError: (id) => errors.get(key('thermostats', id)),
+  });
+  const heatingDriver = createHeatingMock({
+    hardware,
+    config: () => settings.heating,
+    thermostats: () => thermostatDriver.snapshot(false),
+    now: uptimeMs,
   });
   const securityDriver = createSecurityMock({
     hardware,
@@ -1038,7 +1080,8 @@ function createControllersMock({
     resources,
     tick,
     exportSettings,
-    configurationRevisions: () => Object.fromEntries(ids.map((id) => [id, settings[id].revision])),
+    configurationRevisions: () =>
+      Object.fromEntries([...ids, 'heating'].map((id) => [id, settings[id].revision])),
     modbusServerRegisters: (request) =>
       meteoDriver.serverRegisters(settings.meteo, request, (kind) => snapshot(kind, false, false)),
     modbusCoil,
@@ -1055,6 +1098,7 @@ function createControllersMock({
         irrigation: irrigationDriver.snapshot(false),
         buttons: snapshot('buttons', false),
         leaks: snapshot('leaks'),
+        heating: heatingDriver.snapshot(),
         resources: resources(),
       };
     },
@@ -1066,12 +1110,22 @@ function createControllersMock({
       if (
         !data ||
         Object.keys(data).sort().join(',') !==
-          [...legacyIds, ...['buttons', 'leaks'].filter((id) => Object.hasOwn(data, id))]
+          [...legacyIds, ...['buttons', 'leaks', 'heating'].filter((id) => Object.hasOwn(data, id))]
             .sort()
             .join(',')
       )
         return 'Неполный набор контроллеров';
       for (const id of Object.keys(data)) {
+        if (id === 'heating') {
+          if (
+            !validHeating(data.heating, ports.relays) ||
+            !heatingThermostatsExist(data.heating, data.thermostats.items) ||
+            Object.keys(data.heating).sort().join(',') !==
+              Object.keys(exportModule('heating')).sort().join(',')
+          )
+            return 'Некорректные настройки отопления';
+          continue;
+        }
         const allowed = ['enabled', 'items'];
         if (id === 'meteo' && data.meteo) {
           if ('rs485' in data.meteo) allowed.push('rs485');
@@ -1100,6 +1154,9 @@ function createControllersMock({
             },
           ]),
         );
+        next.heating = data.heating
+          ? { revision: revisions.heating ?? settings.heating.revision + 1, ...clone(data.heating) }
+          : emptyHeating();
         for (const item of next.irrigation.items) item.tankId ??= '';
         for (const item of next.meteo.items) {
           item.address = item.address.toLowerCase();
@@ -1112,6 +1169,7 @@ function createControllersMock({
         }
         const closeError = leaksDriver.prepareConfig({ enabled: false, items: [] });
         if (closeError) throw new Error(closeError);
+        if (!heatingDriver.reset()) throw new Error('Выключение отопления не подтверждено');
         persist(next, [], {});
         leaksDriver.reset();
         thermostatDriver.reset();
@@ -1163,6 +1221,7 @@ function createControllersMock({
         configureInputs();
       }
       leaksDriver.reset();
+      heatingDriver.reset();
       remoteButtonTargets = [];
       remoteButtonTargetsUntil = 0;
       irrigationDriver.setRemoteTanks([]);
@@ -1219,6 +1278,8 @@ function createControllersMock({
       }
     },
     relay(data) {
+      if ([settings.heating.boilerRelayId, settings.heating.pumpRelayId].includes(data?.id))
+        return Promise.resolve(fail('Реле принадлежит автоматике отопления', 409));
       if (settings.leaks.items.some((zone) => zone.relayId === data?.id))
         return Promise.resolve(fail('Реле принадлежит защите от протечек', 409));
       if (settings.irrigation.items.some((rule) => rule.relayId === data?.id))
@@ -1274,6 +1335,7 @@ function createControllersMock({
     },
     close() {
       clearInterval(timer);
+      heatingDriver.reset();
       leaksDriver.reset();
       meteoDriver.reset();
       for (const id of lockedInputs) hardware.unlockInput(id);
@@ -1314,6 +1376,8 @@ function createControllersMock({
             return fail('Бак не найден', 409);
           if (id === 'tanks' && hasMissingTank(settings.irrigation.items, data.items))
             return fail('Бак назначен правилу полива', 409);
+          if (id === 'thermostats' && !heatingThermostatsExist(settings.heating, data.items))
+            return fail('Сначала уберите изменяемый термостат из контроллера отопления', 409);
           if (faults[id].save) {
             if (id === 'irrigation') {
               for (const row of settings.irrigation.items) inhibitedIrrigation.add(row.id);
@@ -1534,6 +1598,50 @@ function createControllersMock({
         });
       },
     };
+  engine.modules.heating = {
+    snapshot: heatingDriver.snapshot,
+    exportSettings: () => exportModule('heating'),
+    get: () => ({ status: 200, data: heatingDriver.snapshot() }),
+    save(data) {
+      return exclusive(() => {
+        if (stagedRestore) return fail('Перезагрузка после восстановления', 503);
+        const fields = Object.keys(exportModule('heating'));
+        if (
+          !validHeating(data, ports.relays) ||
+          Object.keys(data).sort().join(',') !== ['baseRevision', ...fields].sort().join(',') ||
+          !Number.isInteger(data.baseRevision) ||
+          data.baseRevision < 1 ||
+          data.baseRevision > 0xffffffff
+        )
+          return fail('Некорректные настройки отопления');
+        if (data.baseRevision !== settings.heating.revision)
+          return fail('Настройки отопления изменились. Обновите страницу', 409);
+        if (!heatingThermostatsExist(data, settings.thermostats.items))
+          return fail('Выберите существующие термостаты в режиме нагрева', 409);
+        const heating = {
+          revision: data.baseRevision,
+          ...Object.fromEntries(fields.map((field) => [field, clone(data[field])])),
+        };
+        const next = { ...settings, heating };
+        const clash = conflict(next);
+        if (clash) return fail(`Порт ${clash.id} уже назначен: ${clash.ownerName}`, 409);
+        if (JSON.stringify(heating) === JSON.stringify(settings.heating))
+          return { status: 200, data: { ok: true, ...heatingDriver.snapshot() } };
+        if (data.baseRevision === 0xffffffff) return fail('Исчерпана ревизия отопления', 409);
+        if (!heatingDriver.reset(settings.heating, heating))
+          return fail('Выключение котла или насоса не подтверждено', 503);
+        heating.revision++;
+        try {
+          persist(next);
+        } catch (error) {
+          return fail(error.message, 503);
+        }
+        settings = next;
+        heatingDriver.step();
+        return { status: 200, data: { ok: true, ...heatingDriver.snapshot() } };
+      });
+    },
+  };
   engine.modules.leaks.valve = (data) =>
     exclusive(() =>
       stagedRestore && data?.open === true

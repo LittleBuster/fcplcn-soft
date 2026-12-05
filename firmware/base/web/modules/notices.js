@@ -7,6 +7,7 @@ const noticeIds = [
   'meteo-notice',
   'rs485-notice',
   'thermostats-notice',
+  'heating-notice',
   'security-notice',
   'tanks-notice',
   'irrigation-notice',

@@ -226,6 +226,7 @@ const Signal* binding_signal(ControllerKind kind, std::string_view object, std::
         case ControllerKind::Leaks:
             return find_signal(kLeakZoneSignals, metric);
         case ControllerKind::Meteo:
+        case ControllerKind::Heating:
             return nullptr;
     }
     return nullptr;
@@ -642,6 +643,7 @@ void project_item(ControllerKind kind,
             break;
         }
         case ControllerKind::Meteo:
+        case ControllerKind::Heating:
             break;
     }
 }
