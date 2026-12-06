@@ -1,5 +1,7 @@
 /** @file Same-origin HTTP composition for the FCPLCn cloud application. */
 import { createServer, type IncomingMessage } from 'node:http';
+import { lookup } from 'node:dns/promises';
+import { isIP, SocketAddress } from 'node:net';
 import type { Product } from '../../hub/shared/types.js';
 import type { CloudConfig } from './config.js';
 import type { CloudDatabase } from './db.js';
@@ -13,12 +15,15 @@ import type { CloudArtifacts } from './artifacts.js';
 import { createCloudAccounts } from './application/accounts.js';
 import { HubOperations, type CloudBridgeAPI } from './application/hub-operations.js';
 import { publicAuthRoutes, privateAuthRoutes } from './http/auth.js';
+import { adminUserRoutes } from './http/admin.js';
 import { invitationRoutes, homesListRoutes, homeRoutes } from './http/homes.js';
 import { pairingClientRoutes, homePairingRoutes } from './http/pairing.js';
 import { firmwareDownload, homeFirmwareRoutes } from './http/firmware.js';
 import { homeHubRoutes } from './http/hub.js';
 import { requireSession, reply } from './http/request.js';
 import { serveCloudWeb } from './http/web.js';
+import { inboxRoutes, notificationIngestRoute } from './http/notifications.js';
+import { CloudNotifications } from './storage/notifications.js';
 
 export interface CloudServerOptions {
   config: CloudConfig;
@@ -35,6 +40,28 @@ export interface CloudServerOptions {
   mqttReady?: () => boolean;
 }
 const loopback = (host: string) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host);
+function normalizedAddress(address: string): string {
+  const parsed = SocketAddress.parse(isIP(address) === 6 ? `[${address}]:0` : `${address}:0`);
+  const value = parsed?.address ?? address;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
+  return mapped?.[1] ?? value;
+}
+
+/** Caddy overwrites the private header; direct connections never supply their own limiter key. */
+export async function clientAddress(
+  remoteAddress: string | undefined,
+  forwarded: string | string[] | undefined,
+  proxy?: string,
+): Promise<string> {
+  const peer = normalizedAddress(remoteAddress || 'unknown');
+  if (!proxy || typeof forwarded !== 'string' || !isIP(forwarded)) return peer;
+  if (isIP(proxy)) return normalizedAddress(proxy) === peer ? normalizedAddress(forwarded) : peer;
+  const addresses = await lookup(proxy, { all: true }).catch(() => []);
+  return addresses.some(({ address }) => normalizedAddress(address) === peer)
+    ? normalizedAddress(forwarded)
+    : peer;
+}
+
 function originAllowed(request: IncomingMessage, config: CloudConfig): boolean {
   try {
     const configured = new URL(config.publicOrigin),
@@ -65,7 +92,8 @@ function errorBody(error: unknown) {
 }
 export function createCloudServer(options: CloudServerOptions) {
   const { config, db, product, bridge, broker, artifacts } = options;
-  const { auth, homes, initialize } = options.accounts ?? createCloudAccounts(db, config);
+  const { auth, homes, auditResults, initialize } =
+    options.accounts ?? createCloudAccounts(db, config);
   const pairing = new CloudPairing(
     db,
     homes,
@@ -73,8 +101,10 @@ export function createCloudServer(options: CloudServerOptions) {
     (id) => bridge.snapshot(id),
     (id) => bridge.revoke(id),
     options.hubRepository,
+    config.masterKey,
   );
-  const operations = new HubOperations(bridge, homes, pairing);
+  const operations = new HubOperations(bridge, homes, pairing, auditResults);
+  const notifications = new CloudNotifications(db);
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
@@ -96,7 +126,6 @@ export function createCloudServer(options: CloudServerOptions) {
         throw new CloudError('Некорректный адрес');
       }
       const method = request.method || 'GET';
-      const address = request.socket.remoteAddress || 'unknown';
       if (method === 'GET' && (path === '/health' || path === '/ready')) {
         await db.query('SELECT 1');
         if (path === '/ready' && !options.mqttReady?.())
@@ -104,17 +133,25 @@ export function createCloudServer(options: CloudServerOptions) {
         reply(response, 200, { ok: true, product: product.name });
         return;
       }
+      const address = await clientAddress(
+        request.socket.remoteAddress,
+        request.headers['x-fcplcn-client-ip'],
+        config.trustedProxy,
+      );
       const context = { path, method, address, request, response };
       if (await firmwareDownload(context, pairing, artifacts)) return;
       const session = await auth.session(request);
       if (await publicAuthRoutes(context, auth, product, session)) return;
       if (await pairingClientRoutes(context, auth, pairing)) return;
+      if (await notificationIngestRoute(context, auth, notifications)) return;
       if (await invitationRoutes(context, auth, homes, product, session)) return;
 
       if (path.startsWith('/api/')) {
         const current = requireSession(session);
         if (!['GET', 'HEAD'].includes(method)) auth.csrf(request, current);
         if (await privateAuthRoutes(context, auth, product, current)) return;
+        if (await adminUserRoutes(context, homes, current)) return;
+        if (await inboxRoutes(context, current, notifications)) return;
         if (await homesListRoutes(context, homes, current)) return;
         const home = /^\/api\/v1\/homes\/([a-f0-9-]{36})(.*)$/.exec(path);
         if (home) {
@@ -124,7 +161,7 @@ export function createCloudServer(options: CloudServerOptions) {
           if (await homeRoutes(scope, homes, auth, pairing, config.publicOrigin)) return;
           if (await homePairingRoutes(scope, auth, pairing)) return;
           if (await homeFirmwareRoutes(scope, homes, operations, artifacts)) return;
-          if (await homeHubRoutes(scope, product, operations)) return;
+          if (await homeHubRoutes(scope, product, operations, url.searchParams)) return;
         }
         throw new CloudError('Метод API не найден', 404);
       }
@@ -143,6 +180,28 @@ export function createCloudServer(options: CloudServerOptions) {
   server.requestTimeout = 120000;
   server.keepAliveTimeout = 5000;
   server.maxConnections = 256;
+  let auditRetry: ReturnType<typeof setInterval> | undefined;
+  let notificationPrune: ReturnType<typeof setInterval> | undefined;
+  server.on('listening', () => {
+    const prune = () => void notifications.prune().catch(() => {});
+    prune();
+    notificationPrune = setInterval(prune, 3600_000).unref();
+    let writing = false;
+    auditRetry = setInterval(() => {
+      if (writing) return;
+      writing = true;
+      void auditResults
+        .flush()
+        .catch(() => {})
+        .finally(() => {
+          writing = false;
+        });
+    }, 2000).unref();
+  });
+  server.on('close', () => {
+    clearInterval(auditRetry);
+    clearInterval(notificationPrune);
+  });
   const application = Object.assign(server, { auth, homes, pairing }) as typeof server & {
     auth: CloudAuth;
     homes: CloudHomes;

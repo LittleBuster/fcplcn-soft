@@ -1,0 +1,97 @@
+import { Icon } from '../icons';
+import type { CloudNotification, useCloudNotifications } from '../hooks/use-cloud-notifications';
+
+function notificationsByDay(notifications: CloudNotification[]) {
+  const groups = new Map<string, CloudNotification[]>();
+  for (const notification of notifications) {
+    const day = new Date(notification.at).toLocaleDateString('ru-RU', { dateStyle: 'long' });
+    const existing = groups.get(day);
+    if (existing) existing.push(notification);
+    else groups.set(day, [notification]);
+  }
+  return groups;
+}
+
+export function NotificationsPage({
+  inbox,
+  onBack,
+}: {
+  inbox: ReturnType<typeof useCloudNotifications>;
+  onBack: () => void;
+}) {
+  return (
+    <>
+      <section class="section-heading notifications-heading">
+        <h1>Уведомления</h1>
+        <div>
+          {inbox.unread > 0 ? (
+            <button
+              type="button"
+              class="button"
+              disabled={inbox.busy}
+              onClick={() => void inbox.markRead()}
+            >
+              <Icon name="check" />
+              Отметить все прочитанными
+            </button>
+          ) : null}
+          <button type="button" class="button secondary" onClick={onBack}>
+            <Icon name="back" />К дому
+          </button>
+        </div>
+      </section>
+      {inbox.error ? (
+        <div class="notice error" role="status">
+          {inbox.error}
+          <button type="button" class="text-button" onClick={inbox.refresh} disabled={inbox.busy}>
+            Обновить
+          </button>
+        </div>
+      ) : null}
+      {!inbox.notifications && !inbox.error ? <p role="status">Загружаем уведомления…</p> : null}
+      {inbox.notifications?.length === 0 ? (
+        <section class="panel empty-state compact">
+          <Icon name="bell" />
+          <h2>Пока нет уведомлений</h2>
+        </section>
+      ) : null}
+      {inbox.notifications &&
+        Array.from(notificationsByDay(inbox.notifications), ([day, notifications]) => (
+          <section class="notifications-group" key={day}>
+            <h2>{day}</h2>
+            <ul>
+              {notifications.map((notice) => (
+                <li
+                  class={`panel notification-row${notice.read ? '' : ' unread'}`}
+                  data-cloud-notification={notice.id}
+                  key={notice.id}
+                >
+                  <div class="notification-meta">
+                    <strong>
+                      <Icon name="home" />
+                      {notice.homeName}
+                    </strong>
+                    <time dateTime={notice.at}>
+                      {new Date(notice.at).toLocaleTimeString('ru-RU', { timeStyle: 'short' })}
+                    </time>
+                    {!notice.read ? <span class="notification-new">Новое</span> : null}
+                  </div>
+                  <p>{notice.message}</p>
+                  {!notice.read ? (
+                    <button
+                      type="button"
+                      class="text-button"
+                      disabled={inbox.busy}
+                      onClick={() => void inbox.markRead(notice.id)}
+                    >
+                      Отметить прочитанным
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+    </>
+  );
+}

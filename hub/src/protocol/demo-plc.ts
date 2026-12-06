@@ -15,6 +15,7 @@ import type { Server } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import type { ControllerKind, ManagementReply, ManagementRequest } from '../../shared/types.js';
 import { controllerKinds } from '../../shared/types.js';
+import type { PowerAlarmStatus } from '../engine-types.js';
 import type { CommandPacket } from './registry.js';
 import type { ButtonTargetKind } from './buttons.js';
 import type { DemoPreset } from './demo-presets.js';
@@ -56,7 +57,23 @@ interface Fixture {
   config: Data & { revision: number; device: { name: string }; hardware: { boardId: string } };
   activeBoardId: string;
   controllers: {
-    snapshot(): Record<ControllerKind, ModuleData>;
+    snapshot(): Record<ControllerKind, ModuleData> & {
+      heating: {
+        enabled: boolean;
+        boilerRelayId: string;
+        pumpRelayId: string;
+        boilerActual: boolean | null;
+        pumpActual: boolean | null;
+        supplyTemperatureC: number | null;
+        returnTemperatureC: number | null;
+        pumpSupplyTemperatureC: number | null;
+        pumpReturnTemperatureC: number | null;
+        floorTemperatures: { id: string; name: string; temperatureC: number | null }[];
+        boilerProtection: { notify: boolean; powerLineId: string };
+        boilerProtectionAlarm: boolean;
+      };
+      power: Pick<PowerAlarmStatus, 'enabled' | 'items'>;
+    };
     exportSettings(): Record<ControllerKind, Data>;
     irrigationWaterSource(): { id: string; name: string; water: boolean | null }[];
     setRemoteIrrigationTanks(
@@ -75,6 +92,17 @@ interface Fixture {
         name: string;
         deviceName: string;
         temperatureC: number | null;
+        validForMs: number;
+      }[],
+      elapsedMs: number,
+    ): void;
+    boilerPowerSource(): { id: string; name: string; power: boolean | null; validForMs: number }[];
+    setRemoteBoilerPower(
+      rows: {
+        id: string;
+        name: string;
+        deviceName: string;
+        power: boolean | null;
         validForMs: number;
       }[],
       elapsedMs: number,
@@ -131,10 +159,13 @@ export const { demoRoms } = require(
 export const { demoKeys } = require(
   fileURLToPath(new URL('../../firmware/base/simulator/security_mock.cjs', import.meta.url)),
 ) as { demoKeys: string[] };
+const { emptyHeating } = require(
+  fileURLToPath(new URL('../../firmware/base/simulator/heating_mock.cjs', import.meta.url)),
+) as { emptyHeating(): Data };
 const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
 const route =
-  /^\/(?:status|config(?:-storage|\/(?:backup|restore))?|controllers(?:\/(?:buttons|heating|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
+  /^\/(?:status|config(?:-storage|\/(?:backup|restore|factory-reset))?|controllers(?:\/(?:buttons|heating|power|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
 const rs485Service = new Set(['/network/rs485/diagnostics', '/network/rs485/probe']);
 
 /** @brief Own a single virtual PLC; management, automation and telemetry share these exact models. */
@@ -204,15 +235,29 @@ export class DemoPLC {
             ),
           }
         : preset.controllers;
+      const withPower = 'power' in controllers;
+      const withHeating = 'heating' in controllers;
       const withLeaks = 'leaks' in controllers;
+      const empty = { revision: 1, enabled: false, items: [] };
       writeFileSync(
         controllerFile,
         JSON.stringify({
-          version: withLeaks ? 12 : 'buttons' in controllers ? 11 : 10,
+          version: withPower
+            ? 14
+            : withHeating
+              ? 13
+              : withLeaks
+                ? 12
+                : 'buttons' in controllers
+                  ? 11
+                  : 10,
           boardId,
-          controllers: withLeaks
-            ? { buttons: { revision: 1, enabled: false, items: [] }, ...controllers }
-            : controllers,
+          controllers: {
+            ...((withPower || withHeating || withLeaks) && { buttons: empty }),
+            ...((withPower || withHeating) && { leaks: empty }),
+            ...(withPower && { heating: emptyHeating() }),
+            ...controllers,
+          },
         }),
         { mode: 0o600, flag: 'wx' },
       );
@@ -384,8 +429,9 @@ export class DemoPLC {
   }
 
   /** Advertise irrigation support before the first rule so the dashboard can open its editor. */
-  snapshots(): Partial<Record<ControllerKind, ModuleData>> {
-    const snapshot = this.fixture.controllers.snapshot();
+  snapshots(
+    snapshot: ReturnType<Fixture['controllers']['snapshot']>,
+  ): Partial<Record<ControllerKind, ModuleData>> {
     const result: Partial<Record<ControllerKind, ModuleData>> = {};
     for (const kind of controllerKinds) {
       const data = snapshot[kind];
@@ -449,7 +495,11 @@ export class DemoPLC {
         ? await module.armed!({ value: packet.value })
         : kind === 'thermostats' || kind === 'tanks' || kind === 'irrigation'
           ? await module.enabled!({ id: packet.id, value: packet.value })
-          : await module.state!({ id: packet.id, value: packet.value });
+          : await module.state!({
+              id: packet.id,
+              value: packet.value,
+              ...(packet.baseRevision !== undefined && { baseRevision: packet.baseRevision }),
+            });
     if (result.status === 200) {
       if (kind === 'security') this.normalContacts();
       await this.persist();
@@ -508,6 +558,7 @@ export class DemoPLC {
           if (
             request.path === '/reboot' ||
             request.path === '/config/restore' ||
+            request.path === '/config/factory-reset' ||
             request.path === '/firmware/finish'
           )
             this.scheduleReboot();

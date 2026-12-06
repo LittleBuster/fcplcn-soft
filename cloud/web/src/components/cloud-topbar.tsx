@@ -5,6 +5,8 @@ import { Icon } from '../icons';
 
 interface CloudTopbarProps {
   session: CloudSession;
+  isAdmin: boolean;
+  notificationCount?: number;
   homes: HomeView[];
   selected: string;
   view: CloudView;
@@ -16,6 +18,8 @@ interface CloudTopbarProps {
 
 export function CloudTopbar({
   session,
+  isAdmin,
+  notificationCount,
   homes,
   selected,
   view,
@@ -62,13 +66,51 @@ export function CloudTopbar({
             <option value="">Нет домов</option>
           )}
         </select>
-        <button class="icon-button" aria-label="Добавить дом" onClick={onCreateHome}>
-          <Icon name="plus" />
-        </button>
+        {isAdmin ? (
+          <button class="icon-button" aria-label="Добавить дом" onClick={onCreateHome}>
+            <Icon name="plus" />
+          </button>
+        ) : null}
       </div>
       <div class="account-actions">
+        {isAdmin ? (
+          <button
+            type="button"
+            class={`icon-button admin-users-nav${view === 'users' ? ' active' : ''}`}
+            aria-label="Пользователи"
+            aria-current={view === 'users' ? 'page' : undefined}
+            title="Пользователи"
+            data-cloud-nav="users"
+            onClick={() => setView('users')}
+          >
+            <Icon name="users" />
+          </button>
+        ) : null}
+        {notificationCount !== undefined ? (
+          <button
+            type="button"
+            class={`icon-button notification-trigger${view === 'notifications' ? ' active' : ''}`}
+            aria-label={
+              notificationCount > 0
+                ? `Уведомления, непрочитанных: ${notificationCount}`
+                : 'Уведомления'
+            }
+            aria-current={view === 'notifications' ? 'page' : undefined}
+            title="Уведомления"
+            data-cloud-nav="notifications"
+            onClick={() => setView('notifications')}
+          >
+            <Icon name="bell" />
+            {notificationCount > 0 ? (
+              <span class="notification-count" aria-hidden="true">
+                {notificationCount > 99 ? '99+' : notificationCount}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
         <button
           class={view === 'account' ? 'account-button active' : 'account-button'}
+          aria-label="Профиль и безопасность"
           onClick={() => setView('account')}
         >
           <span class="avatar">{session.user?.name.slice(0, 1).toLocaleUpperCase('ru')}</span>

@@ -34,24 +34,30 @@ async function checkDisplaySettings(page, mock, url) {
       humidityScale: 0.1,
     },
   });
-  const room = sensor('room-reading', 'Воздух в комнате', 1, 0);
-  const floor = sensor('floor-reading', 'Пол в комнате', 2);
+  const room = sensor('room-reading', 'Воздух в комнате', 1, 4);
+  const outside = sensor('outside-reading', 'Воздух на улице', 2, 5);
   const saveMeteo = (items) =>
     page.request.post(`${api}/controllers/meteo`, {
       data: { baseRevision: mock.meteo.snapshot().revision, enabled: false, items },
     });
-  assert.equal((await saveMeteo([room, floor])).status(), 200);
+  assert.equal((await saveMeteo([room, outside])).status(), 200);
   const form = page.locator('#display-form');
-  const roomSelect = page.locator('#display-room-sensor');
-  const floorSelect = page.locator('#display-floor-sensor');
+  const roomSelect = form.getByLabel('Первый датчик');
+  const floorSelect = form.getByLabel('Второй датчик');
   await page.locator('#tab-system').click();
   await form.waitFor();
-  await roomSelect.locator('option[value="room-reading"]').waitFor({ state: 'attached' });
-  await floorSelect.locator('option[value="floor-reading"]').waitFor({ state: 'attached' });
-  assert.equal(await floorSelect.locator('option[value="room-reading"]').count(), 0);
-  await floorSelect.selectOption(floor.id);
-  assert.equal(await roomSelect.locator('option[value="floor-reading"]').isDisabled(), true);
+  const firstRoomOption = roomSelect.locator(`option[value="${room.id}"]`);
+  const secondRoomOption = floorSelect.locator(`option[value="${room.id}"]`);
+  const firstOutsideOption = roomSelect.locator(`option[value="${outside.id}"]`);
+  const secondOutsideOption = floorSelect.locator(`option[value="${outside.id}"]`);
+  await firstRoomOption.waitFor({ state: 'attached' });
+  await secondOutsideOption.waitFor({ state: 'attached' });
+  assert.match(await firstRoomOption.textContent(), /Темп\. и влажность/);
+  assert.equal(await secondOutsideOption.textContent(), outside.name);
+  await floorSelect.selectOption(outside.id);
+  assert.equal(await firstOutsideOption.isDisabled(), true);
   await roomSelect.selectOption(room.id);
+  assert.equal(await secondRoomOption.isDisabled(), true);
   const saveDisplay = async () => {
     const saved = page.waitForResponse(
       (response) => response.url() === `${api}/config` && response.request().method() === 'POST',
@@ -62,7 +68,7 @@ async function checkDisplaySettings(page, mock, url) {
   const reply = await saveDisplay();
   assert.equal(reply.status(), 200);
   assert.equal((await reply.json()).rebootRequired, false);
-  const slots = { roomSensorId: room.id, floorSensorId: floor.id };
+  const slots = { roomSensorId: room.id, floorSensorId: outside.id };
   const display = { [waveshareLcd4BoardId]: slots };
   assert.deepEqual(reply.request().postDataJSON().display, display);
   const revision = mock.config.revision;
@@ -70,8 +76,13 @@ async function checkDisplaySettings(page, mock, url) {
     page.request.post(`${api}/config`, { data: { baseRevision, ...patch } });
   assert.equal(
     (
-      await saveConfig({ display: { [waveshareLcd4BoardId]: { roomSensorId: floor.id } } })
+      await saveConfig({ display: { [waveshareLcd4BoardId]: { roomSensorId: outside.id } } })
     ).status(),
+    400,
+  );
+  const duplicate = { roomSensorId: room.id, floorSensorId: room.id };
+  assert.equal(
+    (await saveConfig({ display: { [waveshareLcd4BoardId]: duplicate } })).status(),
     400,
   );
   assert.equal((await saveConfig({ display: { [kinconyBoardId]: slots } })).status(), 400);
@@ -90,11 +101,11 @@ async function checkDisplaySettings(page, mock, url) {
     assert.equal((await page.request.post(`${api}/reboot`, { data: {} })).status(), 200);
     await resumeAfterReboot();
   };
-  assert.equal((await saveMeteo([floor])).status(), 200);
+  assert.equal((await saveMeteo([outside])).status(), 200);
   await reboot();
   await form.getByText('Включите «Метео», чтобы экран получал показания.').waitFor();
   assert.equal(await roomSelect.inputValue(), room.id);
-  assert.equal(await floorSelect.inputValue(), floor.id);
+  assert.equal(await floorSelect.inputValue(), outside.id);
   assert.match(await roomSelect.locator('option:checked').textContent(), /Недоступен/);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
@@ -134,7 +145,7 @@ async function checkDisplaySettings(page, mock, url) {
   await form.waitFor();
   assert.deepEqual(mock.config.display, display);
   assert.equal(await roomSelect.inputValue(), room.id);
-  assert.equal(await floorSelect.inputValue(), floor.id);
+  assert.equal(await floorSelect.inputValue(), outside.id);
 }
 
 /** @brief Select the physical EEPROM profile, reboot, and inspect its real UI contract. */

@@ -5,7 +5,22 @@ export interface CloudUser {
   username: string;
   email: string | null;
   name: string;
+  isAdmin: boolean;
+  notificationsEnabled: boolean;
   totpEnabled: boolean;
+}
+export interface AdminUserView extends Omit<CloudUser, 'totpEnabled'> {
+  homeIds: string[];
+}
+export interface AdminUsersView {
+  users: AdminUserView[];
+  homes: Pick<HomeView, 'id' | 'name'>[];
+}
+export type AdminUserUpdate = Pick<AdminUserView, 'isAdmin' | 'notificationsEnabled' | 'homeIds'>;
+export interface AdminUserCreate extends AdminUserUpdate {
+  username: string;
+  password: string;
+  name?: string;
 }
 export interface CloudSession {
   authenticated: boolean;
@@ -19,6 +34,7 @@ export interface HomeView {
   name: string;
   role: CloudRole;
   securityControl: boolean;
+  canConfigure: boolean;
 }
 export interface MemberView {
   userId: string;
@@ -68,6 +84,7 @@ export interface TOTPSetup {
 export const cloudRoutes = {
   session: '/session',
   homes: '/homes',
+  adminUsers: '/admin/users',
   setup: '/auth/setup',
   login: '/auth/login',
   logout: '/auth/logout',

@@ -15,6 +15,7 @@ import { Icon } from '../icons';
 interface HomeWorkspaceProps {
   home: HomeView;
   session: CloudSession;
+  isAdmin: boolean;
   data: HomeDataModel;
   view: CloudView;
   setView: (view: CloudView) => void;
@@ -30,6 +31,7 @@ interface HomeWorkspaceProps {
 export function HomeWorkspace({
   home,
   session,
+  isAdmin,
   data,
   view,
   setView,
@@ -41,7 +43,7 @@ export function HomeWorkspace({
   portal,
   history,
 }: HomeWorkspaceProps) {
-  const owner = home.role === 'owner';
+  const canConfigure = isAdmin && home.canConfigure === true;
   const activeHub = data.detail?.hubs.find((entry) => !entry.revoked);
 
   return (
@@ -49,7 +51,8 @@ export function HomeWorkspace({
       <HomeNavigation
         home={home}
         activeHub={activeHub}
-        owner={owner}
+        isAdmin={isAdmin}
+        canConfigure={canConfigure}
         online={activeHub?.online === true}
         view={view}
         setView={setView}
@@ -69,32 +72,33 @@ export function HomeWorkspace({
           activeHub={activeHub}
           frame={portal.frame}
           height={portal.height}
-          onConnect={() => setView('connection')}
+          openPult={!isAdmin}
+          onConnect={canConfigure ? () => setView('connection') : undefined}
         />
       ) : null}
-      {view === 'connection' ? (
+      {view === 'connection' && canConfigure ? (
         <ConnectionPage
           home={home}
           detail={data.detail}
-          owner={owner}
+          owner={canConfigure}
           activeHub={activeHub}
           busy={busy}
           act={act}
           draft={connection}
         />
       ) : null}
-      {view === 'access' && owner ? (
+      {view === 'access' && canConfigure ? (
         <AccessPage
           home={home}
           detail={data.detail}
-          owner={owner}
+          owner={canConfigure}
           busy={busy}
           act={act}
           refresh={data.refresh}
           draft={access}
         />
       ) : null}
-      {view === 'firmware' && owner && data.selected ? (
+      {view === 'firmware' && canConfigure && data.selected ? (
         <CloudFirmwarePanel
           key={data.selected}
           homeId={data.selected}

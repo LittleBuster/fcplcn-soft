@@ -415,6 +415,12 @@ async function checkPult() {
     const button = tile.locator('[data-pult-command]');
     const original = await button.getAttribute('aria-pressed');
     assert.ok(['true', 'false'].includes(original));
+    const blueFill = /^linear-gradient\(/;
+    const readFill = () => tile.evaluate((element) => getComputedStyle(element).backgroundImage);
+    const readColor = () => tile.evaluate((element) => getComputedStyle(element).backgroundColor);
+    await expect(tile).toHaveCSS('background-image', original === 'true' ? blueFill : 'none');
+    const originalFill = await readFill();
+    const originalColor = await readColor();
     const beforeNotice = await tile.boundingBox();
     const beforeNoticeHeight = await page.evaluate(() => document.documentElement.scrollHeight);
     let unblock;
@@ -449,6 +455,8 @@ async function checkPult() {
     );
     assert.equal(await button.isDisabled(), true);
     assert.equal(payload.value, original !== 'true', 'Pult submits an explicit new boolean state');
+    await expect(tile).toHaveCSS('background-image', originalFill);
+    await expect(tile).toHaveCSS('background-color', originalColor);
     unblock();
     await page.waitForFunction(
       ({ key, original }) =>
@@ -457,6 +465,9 @@ async function checkPult() {
           ?.getAttribute('aria-pressed') !== original,
       { key, original },
     );
+    await expect(tile).toHaveCSS('background-image', original === 'true' ? 'none' : blueFill);
+    const activeFill = original === 'true' ? originalFill : await readFill();
+    const offColor = original === 'false' ? originalColor : await readColor();
     await page.locator('[data-action-notice]').waitFor();
     assert.deepEqual(await tile.boundingBox(), beforeNotice, 'Confirmation never shifts a tile');
     assert.equal(
@@ -470,11 +481,13 @@ async function checkPult() {
 
     // Old telemetry must remain visibly unknown and must never permit a click.
     const deviceId = await tile.getAttribute('data-device-id');
+    const itemId = await tile.getAttribute('data-item-id');
     await page.route(`${base}/api/v1/overview`, async (route) => {
       const response = await route.fetch();
       const data = await response.json();
       const device = data.devices.find((entry) => entry.id === deviceId);
       device.controllers.lights.fresh = false;
+      device.controllers.lights.data.items.find((item) => item.id === itemId).actual = true;
       await route.fulfill({ response, json: data });
     });
     await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
@@ -486,9 +499,39 @@ async function checkPult() {
     );
     assert.equal(await button.isDisabled(), true);
     assert.equal(await button.getAttribute('aria-pressed'), 'mixed');
+    await expect(tile).toHaveCSS('background-image', 'none');
+    await expect(tile).toHaveCSS('background-color', offColor);
     await page.unroute(`${base}/api/v1/overview`);
     await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
     await page.locator(`[data-pult-tile="${key}"] [data-pult-command]:not([disabled])`).waitFor();
+
+    await page.locator('[data-pult-filter="sockets"]').click();
+    const outlet = page.locator('[data-pult-tile][data-item-id="socket-window"]');
+    const outletButton = outlet.locator('[data-pult-command]');
+    await expect(outletButton).toHaveAttribute('aria-pressed', 'false');
+    await expect(outlet).toHaveCSS('background-image', 'none');
+    for (const enabled of [true, false]) {
+      const [result] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url() === `${base}/api/v1/devices/fcplcn-demo-living/commands` &&
+            response.request().method() === 'POST',
+        ),
+        outletButton.tap(),
+      ]);
+      assert.equal(result.status(), 200);
+      assert.equal((await result.json()).status, 'applied');
+      const { target, ...command } = result.request().postDataJSON();
+      assert.deepEqual(command, {
+        controller: 'sockets',
+        itemId: 'socket-window',
+        value: enabled,
+      });
+      assert.ok(target.bootId && Number.isInteger(target.baseRevision));
+      await expect(outletButton).toHaveAttribute('aria-pressed', String(enabled));
+      await expect(outlet).toHaveCSS('background-image', enabled ? activeFill : 'none');
+    }
+    await page.getByRole('button', { name: 'Закрыть уведомление' }).click();
     await page.locator('[data-pult-filter="all"]').click();
 
     await checkThermostat({ page, base, artifacts });
@@ -511,6 +554,20 @@ async function checkPult() {
         false,
         `${name}: no page overflow`,
       );
+      const livingMeteo = page.locator(
+        '[data-pult-tile][data-controller-kind="meteo"][data-item-id="temp-living"]',
+      );
+      const floorMeteo = page.locator(
+        '[data-pult-tile][data-controller-kind="meteo"][data-item-id="temp-floor"]',
+      );
+      await expect(livingMeteo.locator('.pult-tile-humidity')).toBeVisible();
+      await expect(livingMeteo.getByRole('button', { name: 'График', exact: true })).toBeVisible();
+      const livingBox = await livingMeteo.boundingBox();
+      const floorBox = await floorMeteo.boundingBox();
+      assert.ok(
+        Math.abs(livingBox.width - floorBox.width) <= 1,
+        `${name}: humidity fits in a regular tile`,
+      );
       const small = await page
         .locator('.pult-page button, .pult-header-button')
         .evaluateAll((nodes) =>
@@ -524,6 +581,27 @@ async function checkPult() {
         );
       assert.deepEqual(small, [], `${name}: touch controls are at least 48px high`);
     }
+    const filterStrip = page.getByRole('navigation', { name: 'Оборудование пульта' });
+    const categoryTrigger = page.getByRole('button', { name: 'Все категории оборудования' });
+    const categoryDialog = page.getByRole('dialog', { name: 'Категории оборудования' });
+    const stripBox = await filterStrip.boundingBox();
+    assert.ok(stripBox.height <= 54, 'Equipment filters stay in one row on mobile');
+    await categoryTrigger.tap();
+    await expect(
+      categoryDialog.getByRole('button', { name: `Всё ${total}`, exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await categoryDialog.getByRole('button', { name: /^Отопление / }).tap();
+    await expect(categoryDialog).toBeHidden();
+    await expect(categoryTrigger).toBeFocused();
+    const heatingFilter = page.locator('[data-pult-filter="heating"]');
+    await expect(heatingFilter).toHaveAttribute('aria-pressed', 'true');
+    await expect(heatingFilter).toBeInViewport({ ratio: 1 });
+    await categoryTrigger.tap();
+    await expect(categoryDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(categoryDialog).toBeHidden();
+    await expect(categoryTrigger).toBeFocused();
+    await page.locator('[data-pult-filter="all"]').tap();
     await page.getByRole('button', { name: 'Панель хаба', exact: true }).click();
     await page.locator('[data-nav="overview"].active').waitFor();
     assert.equal(
@@ -541,10 +619,10 @@ async function checkPult() {
       'Reload retains login and pult route',
     );
     assert.deepEqual(errors, []);
-    await require('./tanks.browser.cjs').checkTanks({ page, context, base, artifacts });
+    await require('./tanks.browser.cjs').checkTanks({ page, context, base, artifacts, activeFill });
     await require('./irrigation.browser.cjs').checkIrrigation({ page, base });
     await require('./pult-settings.browser.cjs').checkPultSettings({ page, context, base });
-    await require('./pult-scenes.browser.cjs').checkPultScenes({ page, context, base });
+    await require('./pult-scenes.browser.cjs').checkPultScenes({ page, context, base, activeFill });
     await require('./pult-wake.browser.cjs').checkPultWake({ browser, base });
     console.log(
       'FCPLCn pult checks passed: deep link, room/type filters, security sensors, connection charts, confirmed commands, stale blocking, tablet layouts, wake recovery.',

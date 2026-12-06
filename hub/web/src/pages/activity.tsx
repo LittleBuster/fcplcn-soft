@@ -6,7 +6,6 @@ import { DeviceConnectionHistory } from '../features/activity/connection-history
 import { DeviceOutages } from '../features/activity/outages';
 import { SceneRuns } from '../features/activity/scene-runs';
 import { Icon } from '../icons';
-import { portal } from '../portal';
 import '../features/activity/activity.css';
 
 const sections = [
@@ -38,13 +37,11 @@ export function ActivityPage({ snapshot }: { snapshot: HubSnapshot }) {
       {section === 'scenes' && <SceneRuns runs={snapshot.scenes.runs} />}
       {section === 'outages' && (
         <>
-          {!portal && (
-            <DeviceConnectionHistory
-              devices={snapshot.devices}
-              outages={snapshot.outages ?? []}
-              now={snapshot.now}
-            />
-          )}
+          <DeviceConnectionHistory
+            devices={snapshot.devices}
+            outages={snapshot.outages ?? []}
+            now={snapshot.now}
+          />
           <DeviceOutages outages={snapshot.outages ?? []} now={snapshot.now} />
         </>
       )}

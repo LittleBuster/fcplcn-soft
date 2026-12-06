@@ -68,7 +68,7 @@ inline constexpr unsigned kPressConfirmSamples = 3;
 inline constexpr std::uint32_t kLegacyMaxDwellSeconds = 86'400;
 inline constexpr std::int64_t kRetryUs = 1'000'000;
 inline constexpr std::size_t kOperativeControllerCount = 7;
-inline constexpr std::size_t kControllerCount = 10;
+inline constexpr std::size_t kControllerCount = 11;
 inline constexpr std::size_t kButtonsControllerCount = 8;
 inline constexpr std::array<std::uint8_t, 8> kLeaksMagic{{'F', 'C', 'C', 'T', 'R', 'L', '1', '4'}};
 inline constexpr std::uint8_t kLeaksStorageVersion = 14;
@@ -83,6 +83,23 @@ inline constexpr std::uint8_t kModbusControlStorageVersion = 17;
 inline constexpr std::array<std::uint8_t, 8> kHeatingMagic{
     {'F', 'C', 'C', 'T', 'R', 'L', '1', '8'}};
 inline constexpr std::uint8_t kHeatingStorageVersion = 18;
+inline constexpr std::array<std::uint8_t, 8> kHeatingMonitoringMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '1', '9'}};
+inline constexpr std::uint8_t kHeatingMonitoringStorageVersion = 19;
+inline constexpr std::array<std::uint8_t, 8> kBoilerProtectionMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '2', '0'}};
+inline constexpr std::uint8_t kBoilerProtectionStorageVersion = 20;
+inline constexpr std::array<std::uint8_t, 8> kPowerMagic{{'F', 'C', 'C', 'T', 'R', 'L', '2', '1'}};
+inline constexpr std::uint8_t kPowerStorageVersion = 21;
+inline constexpr std::array<std::uint8_t, 8> kBoilerPowerInterlockMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '2', '2'}};
+inline constexpr std::uint8_t kBoilerPowerInterlockStorageVersion = 22;
+inline constexpr std::array<std::uint8_t, 8> kHeatingPumpDelayMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '2', '3'}};
+inline constexpr std::uint8_t kHeatingPumpDelayStorageVersion = 23;
+inline constexpr std::array<std::uint8_t, 8> kHeatingFloorProbesMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '2', '4'}};
+inline constexpr std::uint8_t kHeatingFloorProbesStorageVersion = 24;
 inline constexpr std::size_t kModbusControllerIdBytes = 16;
 inline constexpr std::size_t kModbusControllerItemIdBytes = 2 * kSocketMaxIdBytes + 1;
 inline constexpr std::size_t kModbusControllerMetricBytes = 32;
@@ -116,18 +133,86 @@ struct SecuritySettings {
     std::vector<SecurityKey> keys;
 };
 
-/** @brief Persistent exclusive outputs and local thermostats assigned to each heating branch. */
+/** @brief Local boiler heat-loss thresholds and optional incident actions. */
+struct BoilerProtectionSettings {
+    double targetC = 0, deltaC = 10;
+    std::uint16_t delaySeconds = 300, restartOffSeconds = 5;
+    bool restart = false, notify = false;
+    std::string powerLineId;
+
+    bool operator==(const BoilerProtectionSettings& other) const
+    {
+        return targetC == other.targetC && deltaC == other.deltaC
+               && delaySeconds == other.delaySeconds && restartOffSeconds == other.restartOffSeconds
+               && restart == other.restart && notify == other.notify
+               && powerLineId == other.powerLineId;
+    }
+};
+
+/** @brief Optional local temperature probe independent of the floor thermostat's control sensor. */
+struct FloorProbeBinding {
+    std::string thermostatId, meteoId;
+
+    bool operator==(const FloorProbeBinding& other) const
+    {
+        return thermostatId == other.thermostatId && meteoId == other.meteoId;
+    }
+};
+
+/** @brief Persistent outputs, thermostat groups, and monitoring probes for Heating. */
 struct HeatingSettings {
     std::string boilerRelayId, pumpRelayId;
     std::vector<std::string> floorThermostatIds, airThermostatIds;
+    std::vector<FloorProbeBinding> floorProbes;
     std::uint16_t valveOpenDelaySeconds = 180;
+    std::optional<std::uint16_t> pumpOnDelaySeconds;
+    std::uint16_t pumpOffDelaySeconds = 0;
+    std::string supplyMeteoId, returnMeteoId, restartRelayId;
+    std::string pumpSupplyMeteoId, pumpReturnMeteoId;
+    BoilerProtectionSettings boilerProtection;
+
+    /** @param id Floor thermostat ID; @return Borrowed Meteo ID or an empty view. */
+    std::string_view floor_probe(std::string_view id) const
+    {
+        const auto binding =
+            std::find_if(floorProbes.begin(), floorProbes.end(), [&](const auto& probe) {
+                return probe.thermostatId == id;
+            });
+        return binding == floorProbes.end() ? std::string_view{} : binding->meteoId;
+    }
+
+    /** @return True when one of the separately configurable pump timings is assigned. */
+    bool has_pump_delays() const
+    {
+        return pumpOnDelaySeconds.has_value() || pumpOffDelaySeconds != 0;
+    }
+
+    /** @return True when the newer controller record is needed for additional assignments. */
+    bool has_monitoring_bindings() const
+    {
+        return !supplyMeteoId.empty() || !returnMeteoId.empty() || !restartRelayId.empty();
+    }
+
+    /** @return True when the protection and pump probe extension must be stored. */
+    bool has_protection_settings() const
+    {
+        return !(boilerProtection == BoilerProtectionSettings{}) || !pumpSupplyMeteoId.empty()
+               || !pumpReturnMeteoId.empty();
+    }
 
     bool operator==(const HeatingSettings& other) const
     {
         return boilerRelayId == other.boilerRelayId && pumpRelayId == other.pumpRelayId
                && floorThermostatIds == other.floorThermostatIds
-               && airThermostatIds == other.airThermostatIds
-               && valveOpenDelaySeconds == other.valveOpenDelaySeconds;
+               && airThermostatIds == other.airThermostatIds && floorProbes == other.floorProbes
+               && valveOpenDelaySeconds == other.valveOpenDelaySeconds
+               && pumpOnDelaySeconds == other.pumpOnDelaySeconds
+               && pumpOffDelaySeconds == other.pumpOffDelaySeconds
+               && supplyMeteoId == other.supplyMeteoId && returnMeteoId == other.returnMeteoId
+               && restartRelayId == other.restartRelayId
+               && pumpSupplyMeteoId == other.pumpSupplyMeteoId
+               && pumpReturnMeteoId == other.pumpReturnMeteoId
+               && boilerProtection == other.boilerProtection;
     }
 
     bool operator!=(const HeatingSettings& other) const
@@ -177,7 +262,8 @@ struct Item {
     SecuritySensorType securityType = SecuritySensorType::Reed;
     bool entryDelay = false;
     std::string pumpRelayId, valveRelayId;
-    std::vector<std::string> levelInputs;
+    std::vector<std::string> levelInputs;  ///< Ordered tank-level contacts or power-phase contacts.
+    bool powerNotify = false;
     unsigned fillLevel = 2;
     std::string tankId;  ///< Empty, local tank ID, or remote device/tank ID.
     std::uint8_t daysMask = 0;
@@ -338,11 +424,51 @@ void leaks_off_locked();
 bool parse_heating_update(const cJSON* request, Configuration& config, std::string& error);
 bool has_heating_settings(const Configuration& config);
 bool valid_heating_thermostats(const Configurations& configs);
+bool valid_heating_probe(const Configurations& configs, std::string_view id);
+bool add_boiler_protection_settings(cJSON* object,
+                                    const BoilerProtectionSettings& settings,
+                                    bool include_unassigned_power = false);
+bool add_pump_delay_settings(cJSON* object, const HeatingSettings& settings);
+bool add_floor_probe_settings(cJSON* object, const HeatingSettings& settings);
+void heating_protection_load_locked();
+void heating_protection_reset_locked();
+cJSON* heating_alarm_status_locked();
 void heating_step_locked(bool allow_start = true);
 bool heating_off_locked();
 bool heating_inhibited_locked();
 void heating_set_inhibit_locked(std::string_view reason);
 cJSON* heating_status_locked();
+bool has_power_settings(const Configuration& config);
+
+/** @brief Admission evidence for a local one- or three-phase power interlock. */
+enum class PowerLineState { Present, Off, Unavailable };
+inline constexpr std::int64_t kPowerInputFreshnessUs = 300'000;
+
+/** @brief Freshness and input epochs of a selected local power line. */
+struct PowerLineEvidence {
+    PowerLineState state = PowerLineState::Unavailable;
+    std::int64_t expiresAtUs = 0;
+    std::uint32_t revision = 0;
+    std::array<std::uint32_t, 3> generations{};
+    std::uint64_t remoteGeneration = 0;
+};
+
+PowerLineEvidence power_line_evidence_locked(std::string_view id);
+PowerLineEvidence remote_power_evidence(std::string_view id);
+bool known_remote_power_line(std::string_view id);
+bool add_remote_power_lines(cJSON* object);
+esp_err_t pulse_remote_boiler_relay(std::string_view source,
+                                    std::uint64_t generation,
+                                    std::string_view relay,
+                                    std::int64_t expiresAtUs,
+                                    std::int64_t cutUs);
+bool parse_power_item(const cJSON* json, Item& item);
+bool add_power_item_settings(cJSON* object, const Item& item);
+void power_reset_locked();
+void power_step_locked();
+cJSON* power_status_locked(bool include_catalogue = true);
+ControllerResult
+update_power_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock);
 
 bool parse_irrigation_item(const cJSON* json, Item& item, bool backup = false);
 cJSON* irrigation_item_json(const Item& item);

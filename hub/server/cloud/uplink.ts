@@ -435,20 +435,43 @@ export class HubCloud {
     if (config.claim)
       throw new HubCloudError('Хаб уже привязан. Сначала отключите прежнюю привязку.', 409);
     const origin = checkedCloudOrigin(body.url, this.options.allowInsecureLoopback);
-    this.store.ensureIdentity();
-    this.pairing = true;
-    try {
-      const response = await this.request(origin + '/api/v1/hubs/claim', {
+    const claimProof = this.store.stagePairing(origin, body.code);
+    const binding = {
+      code: body.code,
+      installationId: config.installationId,
+      name: body.name || config.name,
+    };
+    const post = (claim: typeof binding & { claimProof?: string }) =>
+      this.request(origin + '/api/v1/hubs/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: body.code,
-          installationId: config.installationId,
-          name: body.name || config.name,
-        }),
+        body: JSON.stringify(claim),
         redirect: 'error',
         signal: AbortSignal.timeout(20000),
       });
+    this.pairing = true;
+    try {
+      let response = await post({ ...binding, claimProof });
+      // Older clouds reject extra fields before provisioning. Fall back only to that
+      // precise validation response with otherwise valid legacy fields.
+      if (
+        response.status === 400 &&
+        /^[0-9A-Fa-f-]{20,24}$/.test(binding.code) &&
+        /^[A-Za-z0-9_-]{16,128}$/.test(binding.installationId) &&
+        binding.name.trim() &&
+        Buffer.byteLength(binding.name) <= 96 &&
+        !/[\x00-\x1f\x7f]/.test(binding.name)
+      ) {
+        const rejected = await responseJson(response, 1024).catch(() => null);
+        if (
+          cloudObject(rejected) &&
+          Object.keys(rejected).length === 1 &&
+          rejected.error === 'Укажите код привязки и идентификатор хаба'
+        )
+          response = await post(binding);
+      }
+      if (response.status >= 500)
+        throw new HubCloudError('Не удалось подтвердить привязку. Повторите с тем же кодом.', 503);
       if (!response.ok)
         throw new HubCloudError(
           response.status === 409

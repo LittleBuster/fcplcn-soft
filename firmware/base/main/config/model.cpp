@@ -176,7 +176,7 @@ bool validate_config(const DeviceConfig& c, std::string& error)
             || (!floor.empty() && !fcplcn::valid_controller_item_id(floor)))
             return fail("Некорректный идентификатор датчика для экрана");
         if (!room.empty() && room == floor)
-            return fail("Выберите разные датчики для помещения и тёплого пола");
+            return fail("Выберите разные датчики для экрана");
     }
     const bool ap = c.wifi.enabled && c.wifi.ap.enabled;
     const bool sta = c.wifi.enabled && c.wifi.sta.enabled;

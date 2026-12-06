@@ -21,6 +21,9 @@ async function run() {
   const { SceneScheduler } = await import(
     pathToFileURL(path.join(root, 'dist/server/scheduler.js'))
   );
+  const { ThermostatHistoryStore } = await import(
+    pathToFileURL(path.join(root, 'dist/server/thermostat-history.js'))
+  );
   const product = JSON.parse(await fs.readFile(path.join(root, '../config/product.json'), 'utf8'));
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fcplcn-hub-browser-'));
   const artifacts = path.join(root, '.artifacts');
@@ -42,6 +45,8 @@ async function run() {
     }),
   );
   await engine.start();
+  const thermalHistory = await ThermostatHistoryStore.open(undefined, { demo: true });
+  thermalHistory.observe(engine.snapshot());
   const scenes = new Scenes(engine, { directory, demo: true });
   const scheduler = new SceneScheduler(scenes, { directory });
   scheduler.start();
@@ -51,6 +56,8 @@ async function run() {
     scenes,
     scheduler,
     product,
+    thermostatHistory: (deviceId, thermostatId, period) =>
+      thermalHistory.query(deviceId, thermostatId, period),
     webDir: path.join(root, 'dist/web'),
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -113,7 +120,7 @@ async function run() {
     await page.waitForFunction(
       ({ itemId, target }) =>
         document
-          .querySelector(`[data-item-id="${itemId}"] button`)
+          .querySelector(`[data-item-id="${itemId}"] button[aria-pressed]`)
           ?.getAttribute('aria-pressed') === String(target),
       { itemId: await button.locator('..').getAttribute('data-item-id'), target },
     );
@@ -154,9 +161,14 @@ async function run() {
     await command(light, false);
     await command(light, true);
     await command(page.locator('[data-item-id="socket-window"] button'), true);
-    await command(page.locator('[data-item-id="thermo-floor"] button'), false);
+    await command(page.locator('[data-item-id="thermo-floor"] button[aria-pressed]'), false);
     assert.ok((await page.locator('[data-controller-kind="meteo"] .reading').count()) >= 2);
     await require('./meteo-history.browser.cjs').checkMeteoHistory({ page, base });
+    await require('./thermostat-history.browser.cjs').checkThermostatHistory({
+      page,
+      base,
+      screenshot,
+    });
     await screenshot('hub-controller-desktop');
     await page.getByRole('button', { name: 'Имя и помещение' }).click();
     await page.getByLabel('Название', { exact: true }).fill('Гостиная · проверено');
@@ -321,6 +333,7 @@ async function run() {
     await engine.stop();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+    await thermalHistory.close();
     await fs.rm(directory, { recursive: true, force: true });
   }
 }

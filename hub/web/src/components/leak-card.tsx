@@ -44,6 +44,7 @@ export function LeakCard({
   const relayFeedback =
     confirmation?.observation === observation ? confirmation.valve : item.valveOpen;
   const valve = fresh && typeof relayFeedback === 'boolean' ? relayFeedback : null;
+  const valveStatus = valve === null ? 'unknown' : valve ? 'open' : 'closed';
   const state = leakStatus({ ...item, valveOpen: valve }, fresh, enabled);
   const canSend = canControl && fresh && device.management?.supported;
   const canOpen =
@@ -109,24 +110,41 @@ export function LeakCard({
             <p class={state.alarm ? 'inline-error' : ''}>{state.caption}</p>
           </div>
         </div>
-        <p>Реле крана · {valve === null ? 'нет данных' : valve ? 'включено' : 'выключено'}</p>
+        {openDevice ? (
+          <span class="leak-valve-status" data-leak-valve-status={valveStatus}>
+            {valve === null
+              ? 'Реле крана · нет данных'
+              : `Реле крана ${valve ? 'включено' : 'выключено'}`}
+          </span>
+        ) : (
+          <p>Реле крана · {valve === null ? 'нет данных' : valve ? 'включено' : 'выключено'}</p>
+        )}
         <ul class="leak-sensors" aria-label="Датчики протечки">
-          {state.sensors.map((sensor) => (
-            <li key={text(sensor.id)}>
-              <span>{text(sensor.name, text(sensor.inputId))}</span>
-              <strong class={fresh && sensor.wet === true ? 'inline-error' : ''}>
-                {!fresh || sensor.wet === null ? 'Нет данных' : sensor.wet ? 'Вода' : 'Сухо'}
-                {fresh && sensor.latched === true && sensor.wet !== true ? ' · срабатывал' : ''}
-              </strong>
-            </li>
-          ))}
+          {state.sensors.map((sensor) => {
+            const latched = fresh && sensor.latched === true && sensor.wet !== true;
+            const caption =
+              !fresh || sensor.wet === null ? 'Нет данных' : sensor.wet ? 'Вода' : 'Сухо';
+            return (
+              <li key={text(sensor.id)}>
+                <span>{text(sensor.name, text(sensor.inputId))}</span>
+                <strong
+                  class={
+                    fresh && (sensor.wet === true || (openDevice && latched)) ? 'inline-error' : ''
+                  }
+                >
+                  {openDevice && latched ? 'Срабатывал' : caption}
+                  {!openDevice && latched ? ' · срабатывал' : ''}
+                </strong>
+              </li>
+            );
+          })}
         </ul>
         {fresh && (error || text(item.error)) ? (
           <p class="inline-error" role="status">
             {error || text(item.error)}
           </p>
         ) : null}
-        {canControl ? (
+        {!openDevice && canControl ? (
           <div class="leak-actions">
             <button
               type="button"

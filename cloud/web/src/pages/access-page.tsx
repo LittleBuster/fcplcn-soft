@@ -36,7 +36,8 @@ export function AccessPage({ home, detail, owner, busy, act, refresh, draft }: A
           Доступ к дому
         </h2>
         <p>
-          Права выдаются для этого дома. Настройки оборудования и обновления доступны владельцам.
+          Права выдаются для этого дома. Настройки оборудования и обновления доступны
+          администраторам облака.
         </p>
         <div class="members-list">
           {detail?.members.map((member) => (

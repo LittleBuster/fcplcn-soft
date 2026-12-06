@@ -95,7 +95,7 @@ async function checkMeteo({ browser, createMock, artifacts }) {
   const editItems = () => mock.meteo.exportSettings().items;
   try {
     await login();
-    assert.equal(await page.locator('[data-controller-id]').count(), 10);
+    assert.equal(await page.locator('[data-controller-id]').count(), 11);
     assert.deepEqual(mock.meteo.exportSettings(), { enabled: false, items: [] });
     const enable = response();
     await page.locator('#meteo-tile-enabled').click();

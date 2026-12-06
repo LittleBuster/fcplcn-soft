@@ -18,6 +18,7 @@ export interface CloudConfig {
   publicBrokerUrl: string;
   publicMqttCa?: string;
   allowInsecureLoopback: boolean;
+  trustedProxy?: string;
 }
 function value(env: NodeJS.ProcessEnv, name: string): string {
   const file = env[name + '_FILE'];
@@ -92,5 +93,6 @@ export function loadCloudConfig(env: NodeJS.ProcessEnv = process.env): CloudConf
     publicBrokerUrl: env.FCPLCN_CLOUD_PUBLIC_MQTT_URL || brokerUrl,
     publicMqttCa: certificate(value(env, 'FCPLCN_CLOUD_PUBLIC_MQTT_CA')),
     allowInsecureLoopback: env.FCPLCN_CLOUD_ALLOW_INSECURE_LOOPBACK === '1' && local,
+    trustedProxy: env.FCPLCN_CLOUD_TRUSTED_PROXY || undefined,
   };
 }

@@ -1,10 +1,57 @@
 /** @file Heating outputs, thermostat groups and revisioned controller settings. */
+import {
+  bindBoilerProtection,
+  boilerProtectionSettings,
+  boilerProtectionSettingsError,
+  renderBoilerProtection,
+  usesBoilerProtectionSettings,
+  validBoilerProtectionStatus,
+} from './heating-protection.js';
 import { createThermostatVisual, renderThermostatReadings } from './thermostats.js';
 
 const outputs = {
   boiler: { field: 'boilerRelayId', name: 'Котёл', caption: 'Запрос тепла' },
   pump: { field: 'pumpRelayId', name: 'Насос тёплого пола', caption: 'Циркуляция пола' },
 };
+const relayBindings = {
+  ...outputs,
+  restart: { field: 'restartRelayId', name: 'Перезапуск котла' },
+};
+const probes = {
+  boiler: {
+    supply: { field: 'supplyMeteoId', temperature: 'supplyTemperatureC' },
+    return: { field: 'returnMeteoId', temperature: 'returnTemperatureC' },
+  },
+  pump: {
+    supply: { field: 'pumpSupplyMeteoId', temperature: 'pumpSupplyTemperatureC' },
+    return: { field: 'pumpReturnMeteoId', temperature: 'pumpReturnTemperatureC' },
+  },
+};
+const probeBindings = Object.values(probes).flatMap(Object.values);
+const boilerBindingFields = ['supplyMeteoId', 'returnMeteoId', 'restartRelayId'];
+const pumpSettings = ['pumpSupplyMeteoId', 'pumpReturnMeteoId'];
+const pumpDelays = {
+  pumpOnDelaySeconds: 'heating-pump-on-delay',
+  pumpOffDelaySeconds: 'heating-pump-off-delay',
+};
+const pumpDelayFields = Object.keys(pumpDelays);
+const pumpDelayMessages = {
+  'waiting-on': 'Ожидает включения после открытия контура.',
+  'waiting-off': 'Работает до конца задержки отключения.',
+};
+const optionalSettings = [...boilerBindingFields, ...pumpSettings];
+const backupFields = [
+  'enabled',
+  'boilerRelayId',
+  'pumpRelayId',
+  'floorThermostatIds',
+  'floorProbes',
+  'airThermostatIds',
+  'valveOpenDelaySeconds',
+  ...optionalSettings,
+  ...pumpDelayFields,
+  'boilerProtection',
+];
 const groups = { floor: 'floorThermostatIds', air: 'airThermostatIds' };
 const maxThermostats = 16;
 const minDelaySeconds = 1;
@@ -12,6 +59,43 @@ const maxDelaySeconds = 900;
 const validId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(id);
 const validReading = (value) => value === null || Number.isFinite(value);
 const validRelayState = (value) => value === null || typeof value === 'boolean';
+const validDelay = (value, minimum = minDelaySeconds) =>
+  Number.isInteger(value) && value >= minimum && value <= maxDelaySeconds;
+const supportsPumpDelays = (source) =>
+  Boolean(source && pumpDelayFields.every((field) => Object.hasOwn(source, field)));
+
+function validFloorProbes(bindings, floorIds) {
+  if (!Array.isArray(bindings) || bindings.length > maxThermostats) return false;
+  const assigned = new Set();
+  for (const binding of bindings) {
+    if (
+      !binding ||
+      typeof binding !== 'object' ||
+      Object.keys(binding).length !== 2 ||
+      !validId(binding.thermostatId) ||
+      !validId(binding.meteoId) ||
+      !floorIds.includes(binding.thermostatId) ||
+      assigned.has(binding.thermostatId)
+    )
+      return false;
+    assigned.add(binding.thermostatId);
+  }
+  return true;
+}
+
+function validPumpDelays(source) {
+  if (!pumpDelayFields.some((field) => Object.hasOwn(source, field))) return true;
+  return (
+    supportsPumpDelays(source) &&
+    (source.pumpOnDelaySeconds === null || validDelay(source.pumpOnDelaySeconds)) &&
+    validDelay(source.pumpOffDelaySeconds, 0)
+  );
+}
+
+const isHeatingProbe = (item) =>
+  item.sensorType === 'onewire' ||
+  item.sensorType === 'ntc10k' ||
+  (item.sensorType === 'modbus_rtu' && item.modbus?.sensorModel === 'ntc10k');
 
 const assignedThermostats = (settings) => [
   ...settings.floorThermostatIds,
@@ -23,23 +107,84 @@ function heatingSettings(source) {
     boilerRelayId: source.boilerRelayId,
     pumpRelayId: source.pumpRelayId,
     floorThermostatIds: [...source.floorThermostatIds],
+    ...(Array.isArray(source.floorProbes) && {
+      floorProbes: source.floorThermostatIds.flatMap((id) =>
+        source.floorProbes.filter(({ thermostatId }) => thermostatId === id),
+      ),
+    }),
     airThermostatIds: [...source.airThermostatIds],
     valveOpenDelaySeconds: Number(source.valveOpenDelaySeconds),
+    ...(supportsPumpDelays(source) && {
+      pumpOnDelaySeconds:
+        source.pumpOnDelaySeconds === '' || source.pumpOnDelaySeconds === null
+          ? null
+          : Number(source.pumpOnDelaySeconds),
+      pumpOffDelaySeconds:
+        source.pumpOffDelaySeconds === '' ? NaN : Number(source.pumpOffDelaySeconds),
+    }),
+    ...Object.fromEntries(
+      optionalSettings
+        .filter((field) => Object.hasOwn(source, field))
+        .map((field) => [field, source[field]]),
+    ),
+    ...(source.boilerProtection && {
+      boilerProtection: boilerProtectionSettings(source.boilerProtection),
+    }),
   };
 }
 
 /** @brief Check the common settings shape used by status, backup preview and writes. */
-export function validHeatingSettings(source) {
+export function validHeatingSettings(source, { backupVersion } = {}) {
   if (
     !source ||
+    (backupVersion && Object.keys(source).some((field) => !backupFields.includes(field))) ||
+    (backupVersion && backupVersion < 23 && Object.hasOwn(source, 'floorProbes')) ||
+    (backupVersion === 23 && !source.floorProbes?.length) ||
+    (backupVersion &&
+      backupVersion < 22 &&
+      pumpDelayFields.some((field) => Object.hasOwn(source, field))) ||
+    (backupVersion === 22 && !supportsPumpDelays(source)) ||
+    ((backupVersion === 22 || backupVersion === 23) &&
+      source.pumpOnDelaySeconds === null &&
+      source.pumpOffDelaySeconds === 0) ||
+    !validPumpDelays(source) ||
+    (backupVersion === 17 && optionalSettings.some((field) => Object.hasOwn(source, field))) ||
+    (backupVersion === 18 &&
+      (!boilerBindingFields.some((field) => Boolean(source[field])) ||
+        pumpSettings.some((field) => Object.hasOwn(source, field)))) ||
+    ((backupVersion === 17 || backupVersion === 18) && Object.hasOwn(source, 'boilerProtection')) ||
+    (backupVersion &&
+      backupVersion < 21 &&
+      source.boilerProtection &&
+      Object.hasOwn(source.boilerProtection, 'powerLineId')) ||
+    (backupVersion === 19 &&
+      (!source.boilerProtection ||
+        (!usesBoilerProtectionSettings(source.boilerProtection) &&
+          !pumpSettings.some((field) => Boolean(source[field]))) ||
+        optionalSettings.some((field) => !Object.hasOwn(source, field)))) ||
+    (backupVersion === 21 &&
+      (!source.boilerProtection?.powerLineId ||
+        optionalSettings.some((field) => !Object.hasOwn(source, field)))) ||
+    boilerProtectionSettingsError(source) ||
     typeof source.enabled !== 'boolean' ||
     typeof source.boilerRelayId !== 'string' ||
     typeof source.pumpRelayId !== 'string' ||
     (source.boilerRelayId && source.boilerRelayId === source.pumpRelayId) ||
-    !Number.isInteger(source.valveOpenDelaySeconds) ||
-    source.valveOpenDelaySeconds < minDelaySeconds ||
-    source.valveOpenDelaySeconds > maxDelaySeconds ||
+    (Object.hasOwn(source, 'restartRelayId') &&
+      (typeof source.restartRelayId !== 'string' ||
+        (source.restartRelayId &&
+          [source.boilerRelayId, source.pumpRelayId].includes(source.restartRelayId)))) ||
+    probeBindings.some(
+      ({ field }) =>
+        Object.hasOwn(source, field) && source[field] !== '' && !validId(source[field]),
+    ) ||
+    !validDelay(source.valveOpenDelaySeconds) ||
     !Object.values(groups).every((key) => Array.isArray(source[key]) && source[key].every(validId))
+  )
+    return false;
+  if (
+    Object.hasOwn(source, 'floorProbes') &&
+    !validFloorProbes(source.floorProbes, source.floorThermostatIds)
   )
     return false;
   const ids = assignedThermostats(source);
@@ -56,12 +201,20 @@ export function validHeatingSettings(source) {
 function validateHeatingSnapshot(snapshot) {
   if (
     !validHeatingSettings(snapshot) ||
+    !validBoilerProtectionStatus(snapshot) ||
     typeof snapshot.supported !== 'boolean' ||
     !Number.isSafeInteger(snapshot.revision) ||
     !validRelayState(snapshot.boilerActual) ||
     !validRelayState(snapshot.pumpActual) ||
+    probeBindings.some(
+      ({ temperature }) =>
+        Object.hasOwn(snapshot, temperature) && !validReading(snapshot[temperature]),
+    ) ||
     typeof snapshot.boilerDemand !== 'boolean' ||
     typeof snapshot.pumpDemand !== 'boolean' ||
+    (Object.hasOwn(snapshot, 'pumpDelayState') &&
+      snapshot.pumpDelayState !== null &&
+      !Object.hasOwn(pumpDelayMessages, snapshot.pumpDelayState)) ||
     !Array.isArray(snapshot.thermostats) ||
     !snapshot.thermostats.every(
       (item) =>
@@ -80,9 +233,14 @@ function validateHeatingSnapshot(snapshot) {
 }
 
 export function createHeatingUI(context) {
-  const { state, byId, hardwareElement: element } = context;
+  const { state, byId, controllers, hardwareElement: element } = context;
   const thermostatCatalog = (model) =>
     model.snapshot?.thermostats.filter((item) => item.mode === 'heating') || [];
+  const meteoCatalog = () =>
+    controllers.find((model) => model.isMeteo)?.snapshot?.items.filter(isHeatingProbe) || [];
+  const powerLines = () => controllers.find((model) => model.isPower)?.snapshot?.items || [];
+  const probeSelect = (output, role) =>
+    byId(output === 'boiler' ? `heating-${role}-meteo` : `heating-pump-${role}-meteo`);
 
   function acceptHeatingSnapshot(model, snapshot, replaceDraft) {
     validateHeatingSnapshot(snapshot);
@@ -106,7 +264,7 @@ export function createHeatingUI(context) {
   }
 
   function addHeatingClaims(model, add) {
-    for (const [role, { field, name }] of Object.entries(outputs))
+    for (const [role, { field, name }] of Object.entries(relayBindings))
       for (const config of [model.snapshot, model.draft])
         add(config?.[field], model.id, role, name);
   }
@@ -121,13 +279,52 @@ export function createHeatingUI(context) {
     if (config.boilerRelayId && config.boilerRelayId === config.pumpRelayId)
       throw new Error('Для котла и насоса нужны разные реле.');
     if (
+      config.restartRelayId &&
+      [config.boilerRelayId, config.pumpRelayId].includes(config.restartRelayId)
+    )
+      throw new Error('Для перезапуска котла назначьте отдельное реле.');
+    if (
       selected.length !== new Set(selected).size ||
       selected.some((id) => !catalog.some((item) => item.id === id))
     )
       throw new Error('Выберите разные сохранённые термостаты в режиме нагрева.');
+    const meteo = meteoCatalog();
+    if (
+      probeBindings.some(
+        ({ field }) =>
+          config[field] &&
+          config[field] !== model.snapshot[field] &&
+          !meteo.some(({ id }) => id === config[field]),
+      ) ||
+      config.floorProbes?.some(
+        ({ thermostatId, meteoId }) =>
+          !model.snapshot.floorProbes?.some(
+            (saved) => saved.thermostatId === thermostatId && saved.meteoId === meteoId,
+          ) && !meteo.some(({ id }) => id === meteoId),
+      )
+    )
+      throw new Error('Выберите DS18B20 или NTC-10K из «Метео» этого контроллера.');
+    const protectionError = boilerProtectionSettingsError(config);
+    if (protectionError) throw new Error(protectionError);
+    if (!validPumpDelays(config))
+      throw new Error(
+        'Проверьте задержки насоса. Включение от 1 до 900 с, отключение от 0 до 900 с.',
+      );
+    const lineId = config.boilerProtection?.powerLineId;
+    if (
+      lineId &&
+      lineId !== model.snapshot.boilerProtection?.powerLineId &&
+      ![...powerLines(), ...(model.remotePowerLines || [])].some(({ id }) => id === lineId)
+    )
+      throw new Error('Выберите доступную линию питания из списка.');
+    if (
+      config.boilerProtection?.targetC > 0 &&
+      !meteo.some(({ id }) => id === config.supplyMeteoId)
+    )
+      throw new Error('Для защиты котла выберите датчик подачи в списке местных датчиков.');
     if (!validHeatingSettings(config))
       throw new Error(`Укажите целую задержку от ${minDelaySeconds} до ${maxDelaySeconds} с.`);
-    for (const [role, { field, name }] of Object.entries(outputs)) {
+    for (const [role, { field, name }] of Object.entries(relayBindings)) {
       const id = config[field];
       if (!id) continue;
       const resource = state.controllerResources.find(
@@ -168,20 +365,40 @@ export function createHeatingUI(context) {
 
   function editHeating(model, field, value) {
     model.draft[field] = value;
+    if (field === groups.floor && model.draft.floorProbes)
+      model.draft.floorProbes = model.draft.floorProbes.filter(({ thermostatId }) =>
+        value.includes(thermostatId),
+      );
     context.dirty(model.dirtyKey);
     context.renderControllers();
   }
 
   function bindHeating(model) {
-    for (const [role, { field }] of Object.entries(outputs)) {
-      byId(`heating-${role}-visual`).append(context.createControllerVisual());
+    for (const [output, bindings] of Object.entries(probes)) {
+      const visual = context.createControllerVisual();
+      byId(`heating-${output}-visual`).append(visual);
+      for (const [role, { field }] of Object.entries(bindings)) {
+        const reading = element('span', `heating-temperature heating-temperature-${role}`);
+        const value = element('strong');
+        value.dataset.heatingTemperature = role;
+        reading.append(element('span', '', role === 'supply' ? 'Подача' : 'Обратка'), value);
+        reading.hidden = true;
+        visual.append(reading);
+        probeSelect(output, role).addEventListener('change', (event) =>
+          editHeating(model, field, event.target.value),
+        );
+      }
+    }
+    for (const [role, { field }] of Object.entries(relayBindings))
       byId(`heating-${role}-relay`).addEventListener('change', (event) =>
         editHeating(model, field, event.target.value),
       );
-    }
     byId('heating-valve-delay').addEventListener('input', (event) =>
       editHeating(model, 'valveOpenDelaySeconds', event.target.value),
     );
+    for (const [field, id] of Object.entries(pumpDelays))
+      byId(id).addEventListener('input', (event) => editHeating(model, field, event.target.value));
+    bindBoilerProtection(model, byId, editHeating);
     for (const [group, field] of Object.entries(groups)) {
       byId(`heating-${group}-add`).addEventListener('click', () => {
         editHeating(model, field, [...model.draft[field], '']);
@@ -220,13 +437,47 @@ export function createHeatingUI(context) {
     const label = element('label', '', 'Термостат');
     label.htmlFor = select.id;
     card.append(visual, header, label, select);
+    if (group === 'floor') {
+      const wrapper = element('div', 'heating-floor-probe');
+      const probe = element('select');
+      probe.id = `heating-floor-probe-${index + 1}`;
+      const probeLabel = element('label', '', 'Датчик температуры пола');
+      probeLabel.htmlFor = probe.id;
+      probe.addEventListener('change', () => {
+        const thermostatId = model.draft[field][index];
+        if (!thermostatId || !model.draft.floorProbes) return;
+        const next = model.draft.floorProbes.filter(
+          (binding) => binding.thermostatId !== thermostatId,
+        );
+        if (probe.value) next.push({ thermostatId, meteoId: probe.value });
+        editHeating(model, 'floorProbes', next);
+      });
+      wrapper.append(probeLabel, probe);
+      card.append(wrapper);
+    }
     return card;
+  }
+
+  function renderFloorProbe(card, model, thermostatId, meteo, editingDisabled) {
+    const wrapper = card.querySelector('.heating-floor-probe');
+    const selection = model.draft.floorProbes;
+    wrapper.hidden = !selection;
+    if (!selection) return;
+    const probe = wrapper.querySelector('select');
+    const selected =
+      selection.find((binding) => binding.thermostatId === thermostatId)?.meteoId || '';
+    const options = meteo.map(({ id, name }) => ({ id, label: name || id }));
+    if (selected && !options.some(({ id }) => id === selected))
+      options.push({ id: selected, label: `${selected} · недоступен`, disabled: true });
+    context.groupedOptions(probe, options, selected, 'Без отдельного датчика');
+    probe.disabled = editingDisabled || !thermostatId;
   }
 
   function renderGroup(model, group, catalog, selected, editingDisabled) {
     const field = groups[group];
     const rows = model.loaded ? model.draft[field] : [];
     const list = byId(`heating-${group}-items`);
+    const meteo = group === 'floor' ? meteoCatalog() : [];
     while (list.children.length > rows.length) list.lastElementChild.remove();
     byId(`heating-${group}-empty`).hidden = !model.loaded || rows.length > 0;
     const free = catalog.filter((item) => !selected.includes(item.id)).length;
@@ -254,6 +505,7 @@ export function createHeatingUI(context) {
       if (id && !thermostat) options.push({ id, label: `${title} · недоступен`, disabled: true });
       context.groupedOptions(select, options, id, 'Выберите термостат');
       select.disabled = editingDisabled;
+      if (group === 'floor') renderFloorProbe(card, model, id, meteo, editingDisabled);
       const remove = card.querySelector('button');
       remove.disabled = editingDisabled;
       remove.setAttribute('aria-label', `Удалить термостат «${title}»`);
@@ -292,11 +544,64 @@ export function createHeatingUI(context) {
     }
   }
 
+  function renderProbes(model, output, visual, meteo, editingDisabled) {
+    const snapshot = model.snapshot || {};
+    const bindings = probes[output];
+    const options = meteo.map(({ id, name }) => ({ id, label: name || id }));
+    visual.classList.toggle(
+      'heating-visual-with-probes',
+      Object.values(bindings).some(({ field }) => Object.hasOwn(snapshot, field)),
+    );
+    for (const [role, { field, temperature }] of Object.entries(bindings)) {
+      const supported = Object.hasOwn(snapshot, field);
+      const value = visual.querySelector(`[data-heating-temperature="${role}"]`);
+      const selected = model.loaded ? model.draft[field] || '' : '';
+      const available = selected === snapshot[field] && meteo.some(({ id }) => id === selected);
+      const actual = model.fresh && available ? snapshot[temperature] : null;
+      const known = Number.isFinite(actual);
+      const text = known ? `${actual.toFixed(1)} °C` : '—';
+      if (value.textContent !== text) value.textContent = text;
+      value.classList.toggle('has-value', known);
+      value.parentElement.hidden = !supported;
+
+      const select = probeSelect(output, role);
+      select.parentElement.hidden = !supported;
+      const choices =
+        selected && !meteo.some(({ id }) => id === selected)
+          ? [...options, { id: selected, label: `${selected} · недоступен`, disabled: true }]
+          : options;
+      context.groupedOptions(select, choices, selected, 'Не назначен');
+      select.disabled = editingDisabled || !supported;
+    }
+  }
+
+  function renderRestartRelay(model, relays, claims, editingDisabled) {
+    const snapshot = model.snapshot || {};
+    const restartSupported = Object.hasOwn(snapshot, 'restartRelayId');
+    const restart = byId('heating-restart-relay');
+    restart.parentElement.hidden = !restartSupported;
+    byId('heating-restart-hint').textContent = snapshot.boilerProtection
+      ? 'При включении реле контактор отключает питание котла.'
+      : 'Назначенное реле резервируется для будущей функции перезапуска котла.';
+    context.controllerOptions(
+      restart,
+      relays,
+      model.loaded ? model.draft.restartRelayId || '' : '',
+      model,
+      'restart',
+      claims,
+      true,
+      'Не назначено',
+    );
+    restart.disabled = editingDisabled || !restartSupported;
+  }
+
   function renderHeating(model, claims) {
     const relays = state.controllerResources
       .filter(({ kind }) => kind === 'relay')
       .map(({ id }) => id);
     const editingDisabled = !model.loaded || state.controllersBusy;
+    const meteo = meteoCatalog();
     for (const [role, { field, name, caption }] of Object.entries(outputs)) {
       const saved = model.snapshot?.[field] || '';
       const selected = model.loaded ? model.draft[field] : '';
@@ -313,6 +618,7 @@ export function createHeatingUI(context) {
         detail,
         label: `${name}. ${caption}. ${detail}.`,
       });
+      renderProbes(model, role, visual, meteo, editingDisabled);
       const select = byId(`heating-${role}-relay`);
       context.controllerOptions(
         select,
@@ -326,17 +632,22 @@ export function createHeatingUI(context) {
       );
       select.disabled = editingDisabled;
       const status = byId(`heating-${role}-demand`);
+      const delayState = role === 'pump' ? model.snapshot?.pumpDelayState : null;
       status.textContent = !model.loaded
         ? ''
         : selected !== saved
           ? 'Привязка изменится после сохранения.'
           : model.fresh && saved
-            ? model.snapshot[`${role}Demand`]
-              ? 'Автоматика запрашивает включение.'
-              : 'Запроса на включение нет.'
+            ? (pumpDelayMessages[delayState] ??
+              (model.snapshot[`${role}Demand`]
+                ? 'Автоматика запрашивает включение.'
+                : 'Запроса на включение нет.'))
             : '';
       status.hidden = !status.textContent;
     }
+    renderRestartRelay(model, relays, claims, editingDisabled);
+    renderBoilerProtection(model, context, editingDisabled, powerLines());
+    renderPumpDelays(model, editingDisabled);
     const delay = byId('heating-valve-delay');
     const delayValue = model.loaded ? String(model.draft.valveOpenDelaySeconds) : '180';
     if (delay.value !== delayValue) delay.value = delayValue;
@@ -345,6 +656,22 @@ export function createHeatingUI(context) {
     const selected = model.loaded ? assignedThermostats(model.draft) : [];
     for (const group of Object.keys(groups))
       renderGroup(model, group, catalog, selected, editingDisabled);
+  }
+
+  function renderPumpDelays(model, editingDisabled) {
+    const pumpDelaySupported = supportsPumpDelays(model.snapshot);
+    const pumpDelayDraft = supportsPumpDelays(model.draft);
+    byId('heating-pump-delays').hidden = !pumpDelaySupported;
+    for (const [field, id] of Object.entries(pumpDelays)) {
+      const input = byId(id);
+      const value = String(model.draft[field] ?? '');
+      if (input.value !== value) input.value = value;
+      input.disabled = editingDisabled || !pumpDelaySupported || !pumpDelayDraft;
+    }
+    const inheritedDelay = Number(model.draft.valveOpenDelaySeconds);
+    byId(pumpDelays.pumpOnDelaySeconds).placeholder = String(
+      validDelay(inheritedDelay) ? inheritedDelay : (model.snapshot?.valveOpenDelaySeconds ?? 180),
+    );
   }
 
   return {

@@ -54,6 +54,7 @@ test('the button directory and command router share the live PLC registry', () =
   const status = (id: string, kind: string, fields: Record<string, unknown> = {}) =>
     receive(id, `controllers/${kind}/status`, {
       enabled: true,
+      ...(kind === 'lights' && { revision: 3 }),
       bootId: boot(id),
       commandSequence: 0,
       uptimeMs: 100_000 + now,
@@ -122,6 +123,7 @@ test('the button directory and command router share the live PLC registry', () =
         id: 'item',
         value: true,
         expected: false,
+        baseRevision: 3,
         sequence: 1,
         expiresAtUptimeMs: 102_000,
       },

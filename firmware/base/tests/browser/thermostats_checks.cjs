@@ -153,7 +153,7 @@ async function checkThermostats({ browser, createMock, artifacts }) {
   }
   try {
     await login();
-    assert.equal(await page.locator('[data-controller-id]').count(), 10);
+    assert.equal(await page.locator('[data-controller-id]').count(), 11);
     assert.deepEqual(settings(), { enabled: false, items: [] });
     assert.equal(
       (

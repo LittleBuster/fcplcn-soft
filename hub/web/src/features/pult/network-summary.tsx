@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'preact/hooks';
+import { useId, useRef, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../../shared/types.js';
+import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { Icon } from '../../icons';
-import { portal } from '../../portal';
 import { DeviceConnectionHistory } from '../activity/connection-history';
 import './network-summary.css';
 
@@ -19,14 +19,7 @@ export function PultNetworkSummary({
   const countId = useId();
   const statusId = useId();
 
-  useEffect(() => {
-    if (!open) return;
-    const element = dialog.current;
-    element?.showModal();
-    return () => {
-      if (element?.open) element.close();
-    };
-  }, [open]);
+  useHistoryDialog(dialog, open);
 
   const online = connected
     ? snapshot.devices.filter((device) => device.online && device.status === 'online').length
@@ -34,7 +27,7 @@ export function PultNetworkSummary({
   return (
     <>
       <section
-        class={`pult-summary-card pult-summary-network${portal ? '' : ' pult-summary-with-chart'}`}
+        class="pult-summary-card pult-summary-network pult-summary-with-chart"
         aria-label="Связь с устройствами"
       >
         <span class="pult-summary-icon">
@@ -54,20 +47,18 @@ export function PultNetworkSummary({
                 : 'На связи с хабом'}
           </small>
         </span>
-        {!portal && (
-          <button
-            ref={trigger}
-            type="button"
-            class="button secondary small pult-network-trigger"
-            aria-label="Графики связи"
-            aria-describedby={`${countId} ${statusId}`}
-            aria-haspopup="dialog"
-            title="Графики связи"
-            onClick={() => setOpen(true)}
-          >
-            <Icon name="activity" />
-          </button>
-        )}
+        <button
+          ref={trigger}
+          type="button"
+          class="button secondary small pult-network-trigger"
+          aria-label="Графики связи"
+          aria-describedby={`${countId} ${statusId}`}
+          aria-haspopup="dialog"
+          title="Графики связи"
+          onClick={() => setOpen(true)}
+        >
+          <Icon name="activity" />
+        </button>
       </section>
       {open && (
         <dialog

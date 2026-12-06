@@ -11,6 +11,7 @@ import { plcBoardLabel } from '../board-illustration';
 import { Icon } from '../icons';
 import { DeviceArt } from '../device-art';
 import { IllustrationPicker } from '../illustration-picker';
+import { HeatingHistoryButton } from '../features/heating-history/history-button';
 import { canConfigure, canManageSecurity } from '../portal';
 import {
   deviceName,
@@ -69,6 +70,7 @@ export function DeviceDetail({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const availableKinds = kinds.filter((kind) => device.controllers[kind]);
+  const heating = device.monitoring?.heating;
 
   return (
     <>
@@ -91,6 +93,9 @@ export function DeviceDetail({
           </div>
         </div>
         <div class="detail-actions">
+          {(heating?.boilerAssigned || heating?.pumpAssigned) && (
+            <HeatingHistoryButton deviceId={device.id} name={deviceName(device)} />
+          )}
           <button
             class="button secondary small"
             hidden={!canConfigure}

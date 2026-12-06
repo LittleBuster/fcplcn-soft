@@ -10,6 +10,8 @@
   "modules/meteo.js",
   "modules/thermostats.js",
   "modules/heating.js",
+  "modules/heating-protection.js",
+  "modules/power.js",
   "modules/security.js",
   "modules/settings.js",
   "modules/rs485-settings.js",

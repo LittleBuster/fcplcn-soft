@@ -1,4 +1,5 @@
 /** @file Bounded cloud uplink contract; the local hub remains the sole PLC command authority. */
+import { historyRoute } from './history-routes.js';
 import type { HubSnapshot } from './types.js';
 
 export const CLOUD_PROTOCOL_VERSION = 1;
@@ -86,9 +87,10 @@ export function cloudRoute(method: string, path: string): boolean {
   if (method === 'GET')
     return (
       ['/overview', '/scenes', '/telegram', '/pult/settings'].includes(path) ||
+      Boolean(historyRoute(path)) ||
       /^\/firmware\/jobs\/[a-zA-Z0-9_-]{1,96}$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/diagnostics$/.test(path) ||
-      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/(?:config(?:\/backup)?|status|board-profiles|hardware|controllers(?:\/(?:sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating))?|firmware)$/.test(
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/(?:config(?:\/backup|-storage)?|status|board-profiles|hardware|controllers(?:\/(?:sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating|power))?|firmware)$/.test(
         path,
       )
     );
@@ -98,7 +100,7 @@ export function cloudRoute(method: string, path: string): boolean {
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/security\/key$/.test(path) ||
       /^\/scenes\/[a-zA-Z0-9_-]{1,64}\/run$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/probe$/.test(path) ||
-      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/(?:commands|firmware\/install|service\/(?:login|logout|config(?:\/restore)?|hardware\/(?:scan|relay)|controllers\/(?:(?:sockets|lights|meteo|thermostats|security|tanks)(?:\/(?:state|enabled|armed|scan))?|irrigation(?:\/enabled)?|buttons|leaks(?:\/valve)?|heating)|user|time|reboot|firmware\/(?:begin|chunk|finish|abort)))$/.test(
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/(?:commands|firmware\/install|service\/(?:login|logout|config(?:\/(?:restore|factory-reset)|-storage)?|hardware\/(?:scan|relay)|controllers\/(?:(?:sockets|lights|meteo|thermostats|security|tanks)(?:\/(?:state|enabled|armed|scan))?|irrigation(?:\/enabled)?|buttons|leaks(?:\/valve)?|heating|power)|user|time|reboot|firmware\/(?:begin|chunk|finish|abort)))$/.test(
         path,
       )
     );
@@ -122,7 +124,8 @@ export function cloudPermitted(
   if (!actor || !['owner', 'operator', 'viewer'].includes(actor.role) || !cloudRoute(method, path))
     return false;
   if (actor.role === 'owner') return true;
-  if (method === 'GET') return path === '/overview' || path === '/scenes';
+  if (method === 'GET')
+    return path === '/overview' || path === '/scenes' || Boolean(historyRoute(path));
   if (actor.role !== 'operator') return false;
   if (method === 'POST' && /\/service\/controllers\/leaks\/valve$/.test(path))
     return body?.open === false;

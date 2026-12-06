@@ -1,14 +1,21 @@
 /** @file One local control authority shared by the LAN web, Telegram and authenticated cloud uplink. */
 import { performance } from 'node:perf_hooks';
 import type { HubEngine } from '../src/engine-types.js';
-import type { HubSnapshot, Product, WritableControllerKind } from '../shared/types.js';
+import type {
+  HubSnapshot,
+  Product,
+  SwitchCommandTarget,
+  WritableControllerKind,
+} from '../shared/types.js';
 import type { CloudActor } from '../shared/cloud.js';
+import type { HistoryPeriod, HistoryRoute } from '../shared/history-routes.js';
 import { projectPublicSnapshot } from '../shared/public-snapshot.js';
 import { serviceRoute } from '../src/protocol/management.js';
 import { Scenes } from './scenes.js';
 import type { SceneScheduler } from './scheduler.js';
 import type { DeviceIllustrationId } from '../shared/device-art.js';
 import { HouseSecurity } from './house-security.js';
+import { readHubHistory, type HistoryReaders } from './history-query.js';
 import type { TelegramView } from '../shared/telegram.js';
 import { PultSettings } from './pult-settings.js';
 
@@ -17,7 +24,7 @@ export interface TelegramAPI {
   update(patch: unknown): TelegramView | Promise<TelegramView>;
   test(): Promise<unknown>;
 }
-export interface HubControlOptions {
+export interface HubControlOptions extends HistoryReaders {
   engine: HubEngine;
   scenes: Scenes;
   scheduler?: SceneScheduler;
@@ -45,6 +52,7 @@ export const fail = (message: string, statusCode = 409) =>
 export class HubControl {
   readonly houseSecurity?: HouseSecurity;
   private readonly pult: PultSettings;
+  private historyReaders: HistoryReaders;
   private firmware?: {
     start(deviceId: string, body: Record<string, unknown>): DispatchResult;
     status(jobId: string): DispatchResult;
@@ -55,6 +63,7 @@ export class HubControl {
   private readonly uploads = new Map<string, { bootId: string; until: number }>();
   private readonly timer: ReturnType<typeof setInterval>;
   constructor(private readonly options: HubControlOptions) {
+    this.historyReaders = options;
     this.pult = new PultSettings(options.dataDir);
     this.timer = setInterval(() => this.refresh(), 1000).unref();
     this.houseSecurity =
@@ -77,6 +86,17 @@ export class HubControl {
     status(jobId: string): DispatchResult;
   }): void {
     this.firmware = value;
+  }
+  setHistoryReaders(readers: HistoryReaders): void {
+    this.historyReaders = {
+      meteoHistory: readers.meteoHistory ?? this.historyReaders.meteoHistory,
+      thermostatHistory: readers.thermostatHistory ?? this.historyReaders.thermostatHistory,
+      heatingHistory: readers.heatingHistory ?? this.historyReaders.heatingHistory,
+      connectionOutages: readers.connectionOutages ?? this.historyReaders.connectionOutages,
+    };
+  }
+  readHistory(route: HistoryRoute, period: HistoryPeriod) {
+    return readHubHistory(this.options.engine, this.historyReaders, route, period);
   }
   holdMaintenance(): () => void {
     this.refresh();
@@ -148,6 +168,7 @@ export class HubControl {
     itemId: string,
     value: boolean,
     remainingMs?: number,
+    target?: SwitchCommandTarget,
   ) {
     this.refresh();
     if (this.writing || this.uploads.size)
@@ -158,7 +179,15 @@ export class HubControl {
     try {
       return kind === 'security' && this.houseSecurity
         ? await this.houseSecurity.commandSingle(deviceId, value, remainingMs)
-        : await this.options.engine.command(deviceId, kind, itemId, value, remainingMs);
+        : await this.options.engine.command(
+            deviceId,
+            kind,
+            itemId,
+            value,
+            remainingMs,
+            undefined,
+            target,
+          );
     } finally {
       this.manual--;
       this.notify();

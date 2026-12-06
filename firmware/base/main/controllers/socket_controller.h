@@ -35,6 +35,12 @@ esp_err_t controllers_prepare_restore_states(const SettingsBytes& replacement,
                                              const SettingsBytes& current,
                                              const SettingsBytes& fallback);
 
+/** @brief Encode disabled, unassigned controller modules for the active board.
+ * @param[out] record Owned controller settings section on success.
+ * @return ESP_OK or an encoding error.
+ */
+esp_err_t controllers_factory_record(SettingsBytes& record);
+
 /**
  * @brief Export coherent flash settings together with their latest FRAM operative states.
  * @param[out] snapshot Complete flash snapshot used for the returned controller data.
@@ -109,7 +115,8 @@ enum class ControllerKind : std::size_t {
     Irrigation = 6,  ///< Weekly watering rules and local tank interlock.
     Buttons = 7,  ///< Standalone digital inputs assigned to controller items.
     Leaks = 8,  ///< Local fail-closed leak protection; only explicit valve commands can open.
-    Heating = 9  ///< Boiler heat request and floor circulator from local thermostat demands.
+    Heating = 9,  ///< Boiler heat request and floor circulator from local thermostat demands.
+    Power = 10  ///< Read-only one- or three-phase power monitoring via local dry contacts.
 };
 
 /**
@@ -152,7 +159,8 @@ ControllerResult controller_button_set_target_until(ControllerKind kind,
                                                     bool expected,
                                                     bool value,
                                                     std::int64_t expiresAtUptimeMs,
-                                                    std::string& error);
+                                                    std::string& error,
+                                                    std::uint32_t baseRevision = 0);
 
 /**
  * @brief Explicitly arm or disarm the local security controller.
@@ -214,6 +222,13 @@ esp_err_t controllers_init();
 cJSON* controller_status_json(ControllerKind kind, bool includeCatalogues = true);
 
 /**
+ * @brief Read compact Heating telemetry with the alarm, output states and measured temperatures.
+ * @return Owned JSON object, or nullptr on allocation failure. Free it with cJSON_Delete().
+ * @note Thread-safe. Copies current configuration and observations without hardware writes.
+ */
+cJSON* heating_alarm_status_json();
+
+/**
  * @brief Capture all module snapshots and the resource-owner catalog atomically.
  * @return Owned JSON object, or nullptr on allocation failure.
  * @details Disabled rows keep their claims. Sensors are shared only by distinct
@@ -240,10 +255,14 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
  * @param id Configured item ID.
  * @param on Logical target state.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected switch module revision, or zero for a legacy request.
  * @return Confirmation, disabled/not-found result, or I/O/storage error.
  */
-ControllerResult
-controller_set_state(ControllerKind kind, std::string_view id, bool on, std::string& error);
+ControllerResult controller_set_state(ControllerKind kind,
+                                      std::string_view id,
+                                      bool on,
+                                      std::string& error,
+                                      std::uint32_t baseRevision = 0);
 
 /**
  * @brief Execute a switch SET within an absolute delivery deadline.
@@ -252,6 +271,7 @@ controller_set_state(ControllerKind kind, std::string_view id, bool on, std::str
  * @param on Logical target state.
  * @param expiresAtUptimeMs Monotonic deadline in milliseconds, not a state lease.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected switch module revision, or zero for a legacy request.
  * @return Conflict on expiry; otherwise the normal switch SET result.
  * @details Checks expiry after lock waits, observations and immediately before
  * hardware actuation. An expired ON is never queued for a later recovery.
@@ -260,7 +280,8 @@ ControllerResult controller_set_state_until(ControllerKind kind,
                                             std::string_view id,
                                             bool on,
                                             std::int64_t expiresAtUptimeMs,
-                                            std::string& error);
+                                            std::string& error,
+                                            std::uint32_t baseRevision = 0);
 
 /**
  * @brief Route a raw relay request through its owner while holding the ownership lock.
@@ -409,6 +430,7 @@ bool controllers_backup_record(const cJSON* json,
  * @param buttonsRevision Target Buttons configuration revision.
  * @param leaksRevision Target leak protection configuration revision.
  * @param heatingRevision Target heating coordination revision.
+ * @param powerRevision Target power monitoring revision.
  * @return True on successful validation/encoding.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -427,7 +449,8 @@ bool controllers_backup_record(const cJSON* json,
                                std::uint32_t irrigationRevision = 1,
                                std::uint32_t buttonsRevision = 1,
                                std::uint32_t leaksRevision = 1,
-                               std::uint32_t heatingRevision = 1);
+                               std::uint32_t heatingRevision = 1,
+                               std::uint32_t powerRevision = 1);
 
 /**
  * @brief Validate and encode controller backup JSON without live state or storage changes.
@@ -484,6 +507,7 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
  * @param buttonsRevision Target Buttons configuration revision.
  * @param leaksRevision Target leak protection configuration revision.
  * @param heatingRevision Target heating coordination revision.
+ * @param powerRevision Target power monitoring revision.
  * @return Typed result distinguishing malformed data from resource conflicts.
  * @details Pure structural codecs preserve valid dangling Meteo references as
  * fault-OFF configurations. New local assignments require a known source; qualified remote
@@ -502,7 +526,8 @@ ControllerResult controllers_backup_prepare(const cJSON* json,
                                             std::uint32_t irrigationRevision = 1,
                                             std::uint32_t buttonsRevision = 1,
                                             std::uint32_t leaksRevision = 1,
-                                            std::uint32_t heatingRevision = 1);
+                                            std::uint32_t heatingRevision = 1,
+                                            std::uint32_t powerRevision = 1);
 
 /**
  * @brief Decode module revisions without taking module locks, doing I/O or changing storage.
@@ -548,6 +573,7 @@ bool controllers_record_revisions(const SettingsBytes& record,
  * @param[out] buttonsRevision Optional Buttons revision destination; nullptr skips it.
  * @param[out] leaksRevision Optional leak protection revision destination; nullptr skips it.
  * @param[out] heatingRevision Optional heating coordination revision destination.
+ * @param[out] powerRevision Optional power monitoring revision destination.
  * @return True for a valid record.
  * @details Missing modules in historical records have initial revision 1.
  */
@@ -562,7 +588,8 @@ bool controllers_record_revisions(const SettingsBytes& record,
                                   std::uint32_t* irrigationRevision = nullptr,
                                   std::uint32_t* buttonsRevision = nullptr,
                                   std::uint32_t* leaksRevision = nullptr,
-                                  std::uint32_t* heatingRevision = nullptr);
+                                  std::uint32_t* heatingRevision = nullptr,
+                                  std::uint32_t* powerRevision = nullptr);
 
 /** @brief Compatibility initialization of the whole engine. @return controllers_init() result. */
 esp_err_t socket_controller_init();

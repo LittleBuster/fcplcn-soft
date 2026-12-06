@@ -2,7 +2,7 @@
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CloudUser } from '../shared/api.js';
-import { CloudDatabase, type SQL } from './db.js';
+import { cloudAccessLock, CloudDatabase, type SQL } from './db.js';
 import { CloudError, email, label, only } from './errors.js';
 import { decryptSecret, digest, encryptSecret, secret, verifyTOTP } from './totp.js';
 
@@ -12,7 +12,9 @@ interface UserRow {
   username: string;
   email: string | null;
   default_admin: boolean;
+  is_admin: boolean;
   name: string;
+  notifications_enabled: boolean;
   password_hash: string;
   totp_secret: string | null;
   totp_pending: string | null;
@@ -24,12 +26,17 @@ export interface Authenticated {
   tokenHash: string;
 }
 export const userView = (
-  row: Pick<UserRow, 'id' | 'username' | 'email' | 'name' | 'totp_secret'>,
+  row: Pick<
+    UserRow,
+    'id' | 'username' | 'email' | 'name' | 'is_admin' | 'notifications_enabled' | 'totp_secret'
+  >,
 ): CloudUser => ({
   id: row.id,
   username: row.username,
   email: row.email,
   name: row.name,
+  isAdmin: row.is_admin,
+  notificationsEnabled: row.notifications_enabled,
   totpEnabled: Boolean(row.totp_secret),
 });
 let deriving = 0;
@@ -114,38 +121,79 @@ export class CloudAuth {
   /** Only an empty database receives admin/empty-password; existing accounts are never reset. */
   async initializeDefaultAdmin(): Promise<void> {
     await this.db.transaction(async (sql) => {
-      await sql.query('SELECT pg_advisory_xact_lock(646322)');
+      await sql.query('SELECT pg_advisory_xact_lock($1)', [cloudAccessLock]);
       if ((await sql.query('SELECT 1 FROM cloud_users LIMIT 1')).rowCount) return;
       await sql.query(
-        "INSERT INTO cloud_users(id,username,email,name,password_hash,default_admin) VALUES($1,'admin',NULL,'admin',$2,true)",
+        "INSERT INTO cloud_users(id,username,email,name,password_hash,default_admin,is_admin) VALUES($1,'admin',NULL,'admin',$2,true,true)",
         [randomUUID(), await passwordHash('')],
       );
     });
   }
-  async createUser(sql: SQL, input: Record<string, unknown>): Promise<CloudUser> {
+  async createUser(sql: SQL, input: Record<string, unknown>, isAdmin = false): Promise<CloudUser> {
     const address = email(input.email);
     const account = input.username === undefined ? address : username(input.username);
     if (!label(input.name) || !passwordValid(input.password))
       throw new CloudError('Укажите имя; пароль оставьте пустым или задайте от 10 символов');
-    const id = randomUUID(),
-      hash = await passwordHash(input.password);
+    return this.insertUser(sql, {
+      username: account,
+      email: address,
+      name: input.name.trim(),
+      password: input.password,
+      isAdmin,
+      notificationsEnabled: true,
+    });
+  }
+  async createManagedUser(
+    sql: SQL,
+    input: {
+      username: unknown;
+      password: unknown;
+      name: unknown;
+      isAdmin: boolean;
+      notificationsEnabled: boolean;
+    },
+  ): Promise<CloudUser> {
+    const account = username(input.username);
+    const name = input.name;
+    if (name !== undefined && !label(name))
+      throw new CloudError('Укажите имя пользователя до 96 байт');
+    if (!passwordValid(input.password))
+      throw new CloudError('Пароль должен быть пустым или содержать от 10 символов до 256 байт');
+    return this.insertUser(sql, {
+      username: account,
+      email: null,
+      name: name?.trim() ?? account,
+      password: input.password,
+      isAdmin: input.isAdmin,
+      notificationsEnabled: input.notificationsEnabled,
+    });
+  }
+  private async insertUser(
+    sql: SQL,
+    { password, ...details }: Omit<CloudUser, 'id' | 'totpEnabled'> & { password: string },
+  ): Promise<CloudUser> {
+    const id = randomUUID();
+    const hash = await passwordHash(password);
     try {
       await sql.query(
-        'INSERT INTO cloud_users(id,email,username,name,password_hash) VALUES($1,$2,$3,$4,$5)',
-        [id, address, account, input.name.trim(), hash],
+        `INSERT INTO cloud_users(id,email,username,name,password_hash,is_admin,notifications_enabled)
+         VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          id,
+          details.email,
+          details.username,
+          details.name,
+          hash,
+          details.isAdmin,
+          details.notificationsEnabled,
+        ],
       );
     } catch (error) {
       if ((error as { code?: string }).code === '23505')
         throw new CloudError('Эта учётная запись уже существует. Войдите в неё.', 409);
       throw error;
     }
-    const user = {
-      id,
-      username: account,
-      email: address,
-      name: input.name.trim(),
-      totpEnabled: false,
-    };
+    const user = { id, ...details, totpEnabled: false };
     this.verified.set(user, 1);
     return user;
   }
@@ -155,7 +203,7 @@ export class CloudAuth {
     if (!value.length || !equal(value, this.setupKey))
       throw new CloudError('Неверный ключ первоначальной настройки', 403);
     return this.db.transaction(async (sql) => {
-      await sql.query('SELECT pg_advisory_xact_lock(646322)');
+      await sql.query('SELECT pg_advisory_xact_lock($1)', [cloudAccessLock]);
       const existing = (
         await sql.query<UserRow>(
           'SELECT * FROM cloud_users ORDER BY created_at,id LIMIT 2 FOR UPDATE',
@@ -180,7 +228,7 @@ export class CloudAuth {
         // Compatibility for the previous setup-key flow, before anyone has used the default account.
         await sql.query('DELETE FROM cloud_users WHERE id=$1', [initial.id]);
       }
-      return this.createUser(sql, input);
+      return this.createUser(sql, input, true);
     });
   }
   async login(input: Record<string, unknown>, address: string): Promise<CloudUser> {
@@ -221,7 +269,7 @@ export class CloudAuth {
     const token = randomBytes(32).toString('base64url'),
       csrfToken = randomBytes(32).toString('base64url');
     const tokenHash = digest(token);
-    await this.db.transaction(async (sql) => {
+    const currentUser = await this.db.transaction(async (sql) => {
       const row = (
         await sql.query<UserRow>('SELECT * FROM cloud_users WHERE id=$1 FOR UPDATE', [user.id])
       ).rows[0];
@@ -240,12 +288,13 @@ export class CloudAuth {
       await sql.query('UPDATE cloud_users SET default_admin=false WHERE id=$1 AND default_admin', [
         user.id,
       ]);
+      return userView(row);
     });
     response.setHeader(
       'Set-Cookie',
       `${this.cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${this.secure ? '; Secure' : ''}`,
     );
-    return { user, csrfToken, tokenHash };
+    return { user: currentUser, csrfToken, tokenHash };
   }
   async session(request: IncomingMessage): Promise<Authenticated | null> {
     const token = request.headers.cookie

@@ -1,0 +1,144 @@
+.thermostat-history-chart {
+  --thermostat-actual: var(--amber);
+  --thermostat-setpoint: #a4d5b9;
+  --thermostat-relay-on: #63ceaa;
+  --thermostat-relay-off: #33475e;
+  --thermostat-relay-unknown: #58667a;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #101723;
+}
+
+.thermostat-history-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  color: var(--text);
+}
+
+.thermostat-history-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.thermostat-history-chart > .thermostat-history-legend {
+  margin-top: 6px;
+}
+
+.thermostat-history-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.thermostat-history-legend > span::before {
+  width: 16px;
+  content: '';
+}
+
+.thermostat-history-legend [data-temperature-key='actual']::before {
+  border-top: 2px solid var(--thermostat-actual);
+}
+
+.thermostat-history-legend [data-temperature-key='setpoint']::before {
+  border-top: 2px dashed var(--thermostat-setpoint);
+}
+
+.thermostat-history-legend [data-relay-key]::before {
+  height: 8px;
+  border-radius: 2px;
+}
+
+.thermostat-history-legend [data-relay-key='on']::before {
+  background: var(--thermostat-relay-on);
+}
+
+.thermostat-history-legend [data-relay-key='off']::before {
+  background: var(--thermostat-relay-off);
+}
+
+.thermostat-history-legend [data-relay-key='unknown']::before {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--thermostat-relay-unknown) 0 1px,
+    transparent 1px 4px
+  );
+}
+
+.thermostat-history-chart svg {
+  display: block;
+  width: 100%;
+  height: clamp(224px, calc(100dvh - 232px), 440px);
+  margin-top: 6px;
+}
+
+.thermostat-history-chart svg line {
+  stroke: var(--line);
+}
+
+.thermostat-history-chart svg text {
+  fill: #a4b4ca;
+  font-size: 13px;
+}
+
+.thermostat-history-chart svg .thermostat-history-relay-label {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+.thermostat-history-chart [data-thermostat-actual],
+.thermostat-history-chart [data-thermostat-setpoint] {
+  fill: none;
+  stroke-width: 1.7px;
+  stroke-linejoin: round;
+}
+
+.thermostat-history-chart [data-thermostat-actual] {
+  stroke: var(--thermostat-actual);
+}
+
+.thermostat-history-chart [data-thermostat-setpoint] {
+  stroke: var(--thermostat-setpoint);
+  stroke-dasharray: 6 4;
+}
+
+.thermostat-history-chart [data-thermostat-point] {
+  fill: var(--thermostat-actual);
+}
+
+.thermostat-history-chart [data-thermostat-relay='on'] {
+  fill: var(--thermostat-relay-on);
+}
+
+.thermostat-history-chart [data-thermostat-relay='off'] {
+  fill: var(--thermostat-relay-off);
+}
+
+.thermostat-history-hatch {
+  fill: none;
+  stroke: var(--thermostat-relay-unknown);
+}
+
+.thermostat-history-relay-outline {
+  fill: none;
+  stroke: var(--line);
+  pointer-events: none;
+}
+
+@media (max-width: 520px) {
+  .thermostat-history-chart {
+    padding: 10px 8px;
+  }
+
+  .thermostat-history-chart svg text {
+    font-size: 12px;
+  }
+}

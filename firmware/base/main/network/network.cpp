@@ -14,6 +14,7 @@
 #include "controllers/socket_controller.h"
 #include "network/socket_mqtt.h"
 #include "controllers/security_sync.h"
+#include "controllers/boiler_power.h"
 #include "controllers/irrigation_water.h"
 #include "controllers/thermostat_temperature.h"
 #include "network/mqtt_telemetry.h"
@@ -109,6 +110,8 @@ std::string tank_command_topic;
 std::string tank_ack_topic;
 std::string irrigation_status_topic;
 std::string leak_status_topic;
+std::string heating_status_topic;
+std::string power_status_topic;
 std::string irrigation_command_topic;
 std::string irrigation_ack_topic;
 std::string irrigation_water_request_topic;
@@ -117,6 +120,9 @@ std::string irrigation_water_source_topic;
 std::string thermostat_temperature_request_topic;
 std::string thermostat_temperature_reply_topic;
 std::string thermostat_temperature_source_topic;
+std::string boiler_power_request_topic;
+std::string boiler_power_reply_topic;
+std::string boiler_power_source_topic;
 std::string button_press_topic;
 std::string button_catalogue_request_topic;
 std::string button_catalogue_topic;
@@ -159,6 +165,7 @@ struct Status {
     bool telemetry_refresh_pending = false;
     bool irrigation_water_subscribed = false;
     bool thermostat_temperature_subscribed = false;
+    bool boiler_power_subscribed = false;
     bool button_catalogue_subscribed = false;
     bool socket_commands_ready = false;
     bool socket_subscription_failed = false;
@@ -804,6 +811,7 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         security_sync_connection(true, boot_id);
         irrigation_water_connection(true);
         thermostat_temperature_connection(true);
+        boiler_power_connection(true);
         button_mqtt_connection(true);
         {
             StateLock lock;
@@ -814,6 +822,7 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
             status.telemetry_refresh_pending = false;
             status.irrigation_water_subscribed = false;
             status.thermostat_temperature_subscribed = false;
+            status.boiler_power_subscribed = false;
             status.button_catalogue_subscribed = false;
             status.socket_commands_ready = false;
             status.socket_subscription_failed = false;
@@ -827,12 +836,13 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         const bool failed = event->error_handle != nullptr
                             && event->error_handle->error_type == MQTT_ERROR_TYPE_SUBSCRIBE_FAILED;
         // The SDK exposes each optional filter's SUBACK reason code in request order.
-        if (event->data_len == 3 && event->data != nullptr) {
+        if (event->data_len == 4 && event->data != nullptr) {
             StateLock lock;
             status.irrigation_water_subscribed = static_cast<std::uint8_t>(event->data[0]) < 0x80;
             status.thermostat_temperature_subscribed =
                 static_cast<std::uint8_t>(event->data[1]) < 0x80;
             status.button_catalogue_subscribed = static_cast<std::uint8_t>(event->data[2]) < 0x80;
+            status.boiler_power_subscribed = static_cast<std::uint8_t>(event->data[3]) < 0x80;
             return;
         }
         {
@@ -897,6 +907,17 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
                                                device_id(),
                                                boot_id,
                                                esp_timer_get_time());
+            return;
+        }
+        if (matches(boiler_power_reply_topic)) {
+            if (event->current_data_offset == 0 && event->data != nullptr && event->data_len > 0
+                && event->data_len == event->total_data_len
+                && static_cast<std::size_t>(event->data_len) <= kBoilerPowerReplyMaxBytes)
+                boiler_power_receive(std::string_view(event->data, event->data_len),
+                                     event->retain,
+                                     device_id(),
+                                     boot_id,
+                                     esp_timer_get_time());
             return;
         }
         if (matches(button_catalogue_topic)) {
@@ -966,6 +987,7 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         security_sync_connection(false, boot_id);
         irrigation_water_connection(false);
         thermostat_temperature_connection(false);
+        boiler_power_connection(false);
         button_mqtt_connection(false);
         {
             StateLock lock;
@@ -976,6 +998,7 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
             status.telemetry_refresh_pending = false;
             status.irrigation_water_subscribed = false;
             status.thermostat_temperature_subscribed = false;
+            status.boiler_power_subscribed = false;
             status.button_catalogue_subscribed = false;
             status.socket_commands_ready = false;
             status.socket_subscription_failed = false;
@@ -986,6 +1009,7 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
         security_sync_connection(false, boot_id);
         irrigation_water_connection(false);
         thermostat_temperature_connection(false);
+        boiler_power_connection(false);
         button_mqtt_connection(false);
         auto error = std::string("Local MQTT connection failed");
         if (event->error_handle != nullptr)
@@ -999,6 +1023,7 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data)
             status.telemetry_refresh_pending = false;
             status.irrigation_water_subscribed = false;
             status.thermostat_temperature_subscribed = false;
+            status.boiler_power_subscribed = false;
             status.button_catalogue_subscribed = false;
             status.socket_commands_ready = false;
             status.socket_subscription_failed = false;
@@ -1028,6 +1053,7 @@ void apply_mqtt(const LinuxConfig& cfg)
         security_sync_connection(false, boot_id);
         irrigation_water_connection(false);
         thermostat_temperature_connection(false);
+        boiler_power_connection(false);
         button_mqtt_connection(false);
         StateLock state;
         status.mqtt_connected = false;
@@ -1035,6 +1061,7 @@ void apply_mqtt(const LinuxConfig& cfg)
         status.telemetry_refresh_pending = false;
         status.irrigation_water_subscribed = false;
         status.thermostat_temperature_subscribed = false;
+        status.boiler_power_subscribed = false;
         status.button_catalogue_subscribed = false;
         status.socket_commands_ready = false;
         status.socket_subscription_failed = false;
@@ -1182,6 +1209,8 @@ void publish_controller_status()
         ControllerKind::Tanks,
         ControllerKind::Irrigation,
         ControllerKind::Leaks,
+        ControllerKind::Heating,
+        ControllerKind::Power,
     }};
     const std::array<const std::string*, kMqttTelemetryChannelCount> topics{{
         &socket_status_topic,
@@ -1192,10 +1221,14 @@ void publish_controller_status()
         &tank_status_topic,
         &irrigation_status_topic,
         &leak_status_topic,
+        &heating_status_topic,
+        &power_status_topic,
     }};
     for (std::size_t index = 0; index < kinds.size(); ++index) {
         const auto kind = kinds[index];
-        Json snapshot((kind == ControllerKind::Meteo || kind == ControllerKind::Leaks)
+        Json snapshot(kind == ControllerKind::Heating ? heating_alarm_status_json()
+                      : (kind == ControllerKind::Meteo || kind == ControllerKind::Leaks
+                         || kind == ControllerKind::Power)
                           ? controller_status_json(kind, false)
                           : controller_mqtt_status_json(kind),
                       cJSON_Delete);
@@ -1369,6 +1402,7 @@ void remote_sources_worker(void*)
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     bool advertised_tanks = false;
     bool advertised_temperatures = false;
+    bool advertised_power = false;
     int64_t next_refresh = 0;
     while (true) {
         pause_ms(50);
@@ -1379,13 +1413,14 @@ void remote_sources_worker(void*)
         next_refresh = now + 1000;
         std::lock_guard<std::mutex> lifecycle(mqtt_lifecycle_mutex);
         const auto client = mqtt_client.load();
-        bool water_ready, temperature_ready, buttons_ready;
+        bool water_ready, temperature_ready, power_ready, buttons_ready;
         {
             StateLock lock;
             if (!client || !status.mqtt_connected || !status.socket_commands_ready)
                 continue;
             water_ready = status.irrigation_water_subscribed;
             temperature_ready = status.thermostat_temperature_subscribed;
+            power_ready = status.boiler_power_subscribed;
             buttons_ready = status.button_catalogue_subscribed;
         }
         // QoS 0 sends are prepared immediately and never queued for the next connection.
@@ -1398,6 +1433,10 @@ void remote_sources_worker(void*)
                          cJSON_Delete);
             publish_remote_source_packet(
                 client, thermostat_temperature_request_topic, request.get());
+        }
+        if (power_ready) {
+            Json request(boiler_power_request(boot_id, esp_timer_get_time()), cJSON_Delete);
+            publish_remote_source_packet(client, boiler_power_request_topic, request.get());
         }
         if (buttons_ready)
             request_button_catalogue(client, now);
@@ -1419,6 +1458,10 @@ void remote_sources_worker(void*)
             report(thermostat_temperature_source_topic,
                    Json(thermostat_temperature_source(boot_id), cJSON_Delete),
                    advertised_temperatures);
+        if (power_ready)
+            report(boiler_power_source_topic,
+                   Json(boiler_power_source(boot_id), cJSON_Delete),
+                   advertised_power);
     }
 }
 
@@ -1566,9 +1609,10 @@ void network_manager(void*)
             telemetry_refresh_at = esp_timer_get_time() + kTelemetryRequestIntervalUs;
             const esp_mqtt_topic_t sources[] = {{irrigation_water_reply_topic.c_str(), 0},
                                                 {thermostat_temperature_reply_topic.c_str(), 0},
-                                                {button_catalogue_topic.c_str(), 0}};
+                                                {button_catalogue_topic.c_str(), 0},
+                                                {boiler_power_reply_topic.c_str(), 0}};
             if (client && esp_mqtt5_client_set_subscribe_property(client, &optional) == ESP_OK)
-                static_cast<void>(esp_mqtt_client_subscribe_multiple(client, sources, 3));
+                static_cast<void>(esp_mqtt_client_subscribe_multiple(client, sources, 4));
         }
         if (mqtt_retry_at != 0 && now >= mqtt_retry_at) {
             bool connected;
@@ -1800,6 +1844,8 @@ esp_err_t network_init()
     tank_ack_topic = "fcplcn/" + device_id() + "/controllers/tanks/ack";
     irrigation_status_topic = "fcplcn/" + device_id() + "/controllers/irrigation/status";
     leak_status_topic = "fcplcn/" + device_id() + "/controllers/leaks/status";
+    heating_status_topic = "fcplcn/" + device_id() + "/controllers/heating/status";
+    power_status_topic = "fcplcn/" + device_id() + "/controllers/power/status";
     irrigation_command_topic = "fcplcn/" + device_id() + "/controllers/irrigation/set";
     irrigation_ack_topic = "fcplcn/" + device_id() + "/controllers/irrigation/ack";
     irrigation_water_request_topic = "fcplcn/" + device_id() + "/irrigation-water/request";
@@ -1810,6 +1856,9 @@ esp_err_t network_init()
     thermostat_temperature_reply_topic = "fcplcn/" + device_id() + "/thermostat-temperature/reply";
     thermostat_temperature_source_topic =
         "fcplcn/" + device_id() + "/thermostat-temperature/source";
+    boiler_power_request_topic = "fcplcn/" + device_id() + "/boiler-power/request";
+    boiler_power_reply_topic = "fcplcn/" + device_id() + "/boiler-power/reply";
+    boiler_power_source_topic = "fcplcn/" + device_id() + "/boiler-power/source";
     management_request_topic = "fcplcn/" + device_id() + "/management/request";
     management_reply_topic = "fcplcn/" + device_id() + "/management/reply";
     const auto button_topic = "fcplcn/" + device_id() + "/controllers/buttons/";
@@ -1912,16 +1961,18 @@ cJSON* network_status_json()
     if (!wifi || !cJSON_AddBoolToObject(wifi, "enabled", cfg.wifi.enabled))
         return nullptr;
     const bool ap_enabled = cfg.wifi.enabled && cfg.wifi.ap.enabled;
+    const bool ap_up =
+        ready && ap_enabled && ap_netif != nullptr && esp_netif_is_netif_up(ap_netif);
     auto* ap = cJSON_AddObjectToObject(wifi, "ap");
     esp_netif_ip_info_t ap_ip{};
-    if (ready && ap_enabled)
+    if (ap_up)
         esp_netif_get_ip_info(ap_netif, &ap_ip);
     wifi_sta_list_t stations{};
-    if (ready && ap_enabled)
+    if (ap_up)
         esp_wifi_ap_get_sta_list(&stations);
     uint8_t channel = static_cast<uint8_t>(cfg.wifi.ap.channel);
     wifi_second_chan_t secondary;
-    if (ready && ap_enabled)
+    if (ap_up)
         esp_wifi_get_channel(&channel, &secondary);
     if (!ap || !cJSON_AddBoolToObject(ap, "enabled", ap_enabled)
         || !cJSON_AddStringToObject(ap, "ssid", cfg.wifi.ap.ssid.c_str())

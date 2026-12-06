@@ -6,6 +6,7 @@ import { validMeteoItem } from './meteo.js';
 import { validButtonItem } from './buttons.js';
 import { validHeatingSettings } from './heating.js';
 import { validLeakItem } from './leaks.js';
+import { validPowerItem } from './power.js';
 import { validRs485Server } from './rs485-settings.js';
 import { validSecuritySensorType } from './security.js';
 
@@ -125,6 +126,13 @@ export function createBackupUI(context) {
           ? `${leaks.items.length} · модуль ${leaks.enabled ? 'включён' : 'выключен'}`
           : '0 · модуль выключен',
       );
+      const power = document.controllers.power;
+      text(
+        'config-backup-power',
+        power
+          ? `${power.items.length} · модуль ${power.enabled ? 'включён' : 'выключен'}`
+          : '0 · модуль выключен',
+      );
       const security = document.version >= 8 ? document.controllers.security : null;
       text(
         'config-backup-security',
@@ -167,6 +175,7 @@ export function createBackupUI(context) {
       'config-backup-tanks',
       'config-backup-buttons',
       'config-backup-leaks',
+      'config-backup-power',
     ])
       text(id, '');
     backupMessage('config-backup-profile-warning', '');
@@ -185,10 +194,10 @@ export function createBackupUI(context) {
       document.format !== 'fcplcn-config' ||
       !Number.isInteger(document.version) ||
       document.version < 1 ||
-      document.version > 17 ||
+      document.version > 23 ||
       document.product !== productName
     ) {
-      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–17.`);
+      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–23.`);
     }
     const config = document.config;
     if (
@@ -234,15 +243,36 @@ export function createBackupUI(context) {
     if (document.version < 17 && (document.version === 16) !== hasRs485Control)
       throw new Error('Проверьте настройки управления по RS-485 и версию файла конфигурации.');
     const heating = document.controllers?.heating;
+    const power = document.controllers?.power;
     if (
-      document.version === 17
-        ? !validHeatingSettings(heating) || Object.keys(heating).length !== 6
-        : heating !== undefined
+      document.version === 20
+        ? heating !== undefined &&
+          ![17, 18, 19].some((backupVersion) => validHeatingSettings(heating, { backupVersion }))
+        : document.version >= 17
+          ? !validHeatingSettings(heating, { backupVersion: document.version })
+          : heating !== undefined
     )
       throw new Error('В файле отсутствуют корректные настройки контроллера «Отопление».');
+    if (
+      document.version === 20 || (document.version >= 21 && power !== undefined)
+        ? !object(power) ||
+          Object.keys(power).length !== 2 ||
+          typeof power.enabled !== 'boolean' ||
+          !Array.isArray(power.items) ||
+          power.items.length > 16 ||
+          !power.items.every(
+            (item) => object(item) && Object.keys(item).length === 5 && validPowerItem(item),
+          ) ||
+          new Set(power.items.map(({ id }) => id)).size !== power.items.length ||
+          new Set(power.items.flatMap(({ inputIds }) => inputIds)).size !==
+            power.items.reduce((count, item) => count + item.phaseCount, 0)
+        : power !== undefined
+    )
+      throw new Error('В файле отсутствуют корректные настройки контроллера «Электричество».');
     for (const model of controllers) {
       if (
         model.isHeating ||
+        model.isPower ||
         (model.id === 'lights' && document.version === 1) ||
         (model.isMeteo && document.version < 3) ||
         (model.isThermostat && document.version < 4) ||

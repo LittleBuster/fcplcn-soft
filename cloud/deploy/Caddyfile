@@ -32,5 +32,7 @@ https://{$FCPLCN_PUBLIC_HOST} {
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "same-origin"
 	}
-	reverse_proxy cloud:4100
+	reverse_proxy cloud:4100 {
+		header_up X-FCPLCn-Client-IP {http.request.remote.host}
+	}
 }

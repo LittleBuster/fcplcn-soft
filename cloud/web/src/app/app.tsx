@@ -2,14 +2,15 @@
  * @file Композиция облачной панели FCPLCn.
  * Формы, страницы и фоновые процессы разделены; черновики остаются смонтированными при навигации.
  */
-import { useRef, useState } from 'preact/hooks';
-import type { CloudView } from './types';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { cloudViews, type CloudView } from './types';
 import { useCloudSession } from '../hooks/use-cloud-session';
 import { useHomeData } from '../hooks/use-home-data';
 import { useCloudActions } from '../hooks/use-cloud-actions';
 import { useNotice } from '../hooks/use-notice';
 import { useConnectionDraft, useAccessDraft } from '../hooks/use-home-drafts';
 import { useCloudHistory } from '../hooks/use-cloud-history';
+import { useCloudNotifications } from '../hooks/use-cloud-notifications';
 import { useHubPortal } from '../hooks/use-hub-portal';
 import { invitationToken, useJoinInvitation } from '../hooks/use-join-invitation';
 import { CloudTopbar } from '../components/cloud-topbar';
@@ -19,14 +20,23 @@ import { NoticeBanner } from '../components/notice-banner';
 import { LoadingPage } from '../pages/loading-page';
 import { AuthPage } from '../pages/auth-page';
 import { AccountPage } from '../pages/account-page';
+import { AdminUsersPage } from '../pages/admin-users-page';
+import { NotificationsPage } from '../pages/notifications-page';
 import { EmptyHomePage } from '../pages/empty-home-page';
 import { HomeWorkspace } from './home-workspace';
 import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
 
+const administrativeViews = new Set<CloudView>(['users', 'connection', 'access', 'firmware']);
+
+function locationView(): CloudView {
+  const hash = window.location.hash.slice(1);
+  return cloudViews.find((view) => view === hash) ?? 'control';
+}
+
 export function App() {
   const [error, setError] = useState('');
-  const [view, setView] = useState<CloudView>('control');
+  const [requestedView, setRequestedView] = useState(locationView);
   const [newHome, setNewHome] = useState('');
   const [creating, setCreating] = useState(false);
   const mounted = useRef(true);
@@ -35,9 +45,44 @@ export function App() {
 
   const auth = useCloudSession({
     lifetime,
-    onClear: (resetSelection) => data.clear(resetSelection),
+    onClear: (resetSelection) => {
+      data.clear(resetSelection);
+      setCreating(false);
+      setView('control');
+    },
     onError: setError,
   });
+  const isAdmin = auth.session?.user?.isAdmin === true;
+  const inboxUser =
+    auth.session?.authenticated && auth.session.user?.notificationsEnabled !== false
+      ? (auth.session.user?.id ?? '')
+      : '';
+  const inbox = useCloudNotifications(inboxUser);
+
+  function canVisit(target: CloudView) {
+    if (target === 'notifications') return Boolean(inboxUser);
+    return isAdmin || !administrativeViews.has(target);
+  }
+
+  const view = canVisit(requestedView) ? requestedView : 'control';
+
+  function setView(next: CloudView) {
+    const target = canVisit(next) ? next : 'control';
+    const path = window.location.pathname + window.location.search;
+    window.history.replaceState(null, '', target === 'control' ? path : `${path}#${target}`);
+    setRequestedView(target);
+  }
+
+  useEffect(() => {
+    const onHashChange = () => setRequestedView(locationView());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (auth.session?.authenticated && requestedView !== view) setView(view);
+  }, [auth.session?.authenticated, requestedView, view]);
+
   const data = useHomeData({
     authenticated: Boolean(auth.session?.authenticated),
     lifetime,
@@ -76,6 +121,8 @@ export function App() {
     <div class="cloud-app">
       <CloudTopbar
         session={session}
+        isAdmin={isAdmin}
+        notificationCount={inboxUser ? inbox.unread : undefined}
         homes={data.homes}
         selected={data.selected}
         view={view}
@@ -88,7 +135,7 @@ export function App() {
         onLogout={auth.logout}
       />
       <main class="cloud-main">
-        {creating ? (
+        {creating && isAdmin ? (
           <CreateHomeForm
             newHome={newHome}
             setNewHome={setNewHome}
@@ -124,12 +171,23 @@ export function App() {
             </section>
             <AccountPage session={session} refresh={auth.refreshSession} />
           </>
+        ) : view === 'users' && isAdmin ? (
+          <AdminUsersPage
+            onBack={() => setView('control')}
+            onUserSaved={(userId) => {
+              if (userId === session.user?.id)
+                void auth.refreshSession().catch((cause) => setError(failure(cause)));
+            }}
+          />
+        ) : view === 'notifications' ? (
+          <NotificationsPage inbox={inbox} onBack={() => setView('control')} />
         ) : !home ? (
-          <EmptyHomePage onCreateHome={() => setCreating(true)} />
+          <EmptyHomePage onCreateHome={isAdmin ? () => setCreating(true) : undefined} />
         ) : (
           <HomeWorkspace
             home={home}
             session={session}
+            isAdmin={isAdmin}
             data={data}
             view={view}
             setView={setView}

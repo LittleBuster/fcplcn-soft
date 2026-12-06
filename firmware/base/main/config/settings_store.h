@@ -25,6 +25,13 @@ using SettingsBytes = std::vector<std::uint8_t>;
 struct SettingsSnapshot {
     std::uint64_t generation = 0;  ///< Store-wide CAS token; zero is not a durable generation.
     std::array<SettingsBytes, 3> sections;  ///< Config, authentication and controller records.
+    bool factoryCardPending = false;  ///< Rewrite, rather than load, the first card after reset.
+};
+
+/** @brief Storage policy for a complete configuration replacement. */
+enum class SettingsStageMode {
+    Restore,  ///< Respect the selected medium and its account ownership rules.
+    FactoryReset  ///< Replace NVS defaults, suppressing stale card settings until synchronized.
 };
 
 /** @brief Policy for selecting a medium for ordinary settings saves. */
@@ -76,6 +83,13 @@ esp_err_t settings_store_init();
  * @pre Call before the card writer and ordinary settings consumers start.
  */
 esp_err_t settings_store_load_card(SettingsSnapshot snapshot);
+
+/** @brief Replace the mounted startup file after a factory reset before reading card settings.
+ * @param[in] backend Mounted card callbacks.
+ * @return ESP_OK after synchronizing, or a storage error leaving NVS authoritative.
+ * @pre Call before serving operations or configuring the ordinary card writer.
+ */
+esp_err_t settings_store_sync_factory_card(SettingsCardBackend backend);
 
 /**
  * @brief Enable real card saves after setting up the full running configuration.
@@ -152,13 +166,15 @@ esp_err_t settings_store_snapshot(SettingsSnapshot& snapshot);
  * @param[in] replacement Borrowed replacement sections; its generation is ignored.
  * @param[in] expectedGeneration CAS token from the snapshot used for validation.
  * @param[in] prepare Optional preparation of another durable medium before the flash commit.
+ * @param[in] mode Whether to respect save policy or make factory defaults authoritative.
  * @return ESP_OK, INVALID_STATE on conflict/freeze, or a size/storage error.
  * @pre The caller validated all sections and holds no write guard or module mutex.
  * @note Thread-safe. Existing guarded writers drain before the writer mutex is acquired.
  */
 esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
                                std::uint64_t expectedGeneration,
-                               SettingsRestorePrepare prepare = nullptr);
+                               SettingsRestorePrepare prepare = nullptr,
+                               SettingsStageMode mode = SettingsStageMode::Restore);
 
 /** @brief Check whether a successful full restore is waiting for reboot.
  * @return True after durable staging. Thread-safe, lock-free observation.

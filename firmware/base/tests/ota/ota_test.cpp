@@ -357,6 +357,8 @@ void reboot_gate()
     REQUIRE(ota_test::ends == 0 && ota_test::selections == 0 && firmware_update_busy());
     reboot_allowed = true;
     call("POST", "/firmware/finish", session(id).get());
+    REQUIRE(!firmware_update_prepare_restart(false));
+    REQUIRE(firmware_update_prepare_restart());
 }
 
 /** @brief An incomplete or explicitly aborted upload never selects an image. */

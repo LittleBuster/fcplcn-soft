@@ -138,6 +138,8 @@ void start_board_display_and_card(const BoardProfile& board)
     service_result("microsd", microsd_monitor_start());
 }
 
+esp_err_t write_card_startup(const SettingsSnapshot& snapshot);
+
 /**
  * @brief Try the fitted card before loading runtime settings, account or controllers.
  * @param[in] board Active trusted profile.
@@ -169,13 +171,19 @@ void try_card_startup(const BoardProfile& board)
             service_result("startup_card_mount", result);
         return;
     }
+    SettingsSnapshot fallback, selected;
+    result = settings_store_snapshot(fallback);
+    if (result == ESP_OK && fallback.factoryCardPending) {
+        const auto synchronized =
+            settings_store_sync_factory_card({sd::mounted_volume_available, write_card_startup});
+        service_result("startup_card_factory_reset", synchronized);
+        return;
+    }
     std::string json;
-    result = sd::read_startup_config(json, kStartupConfigMaxBytes);
+    if (result == ESP_OK)
+        result = sd::read_startup_config(json, kStartupConfigMaxBytes);
     if (result == ESP_ERR_NOT_FOUND)
         return;
-    SettingsSnapshot fallback, selected;
-    if (result == ESP_OK)
-        result = settings_store_snapshot(fallback);
     if (result == ESP_OK)
         result = startup_config_decode(json, fallback, selected);
     if (result == ESP_OK)

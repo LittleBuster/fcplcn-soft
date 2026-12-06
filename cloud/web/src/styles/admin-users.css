@@ -1,0 +1,133 @@
+.admin-users-nav.active {
+  border-color: #6189b9;
+  background: #243a54;
+  color: #d3e6ff;
+}
+
+.admin-users-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.admin-users-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-create-user {
+  width: min(560px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  color: inherit;
+}
+
+.admin-create-user::backdrop {
+  background: #080f1cbb;
+}
+
+.admin-create-credentials {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 10px 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.admin-create-credentials p,
+.admin-create-name {
+  grid-column: 1 / -1;
+}
+
+.admin-create-credentials p {
+  margin: 0;
+}
+
+.admin-user-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.admin-user-identity > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-user-identity h2 {
+  margin: 0 0 4px;
+}
+
+.admin-user-identity span:not(.person-avatar) {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.admin-user-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+:is(.admin-user-card, .admin-create-user) .checkbox {
+  min-height: 36px;
+}
+
+.admin-user-homes {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.admin-user-homes legend {
+  padding: 0 4px;
+  color: #c8d8ec;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.admin-user-homes p {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.admin-user-home-list {
+  max-height: 220px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.admin-user-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.admin-user-footer > span {
+  flex: 1 1 140px;
+}
+
+.admin-user-saved {
+  color: #a0dec0;
+}
+
+.admin-user-error {
+  color: #ffb9c4;
+}
+
+@media (max-width: 420px) {
+  .admin-user-footer > span {
+    flex-basis: 100%;
+  }
+}

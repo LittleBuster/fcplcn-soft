@@ -7,6 +7,7 @@ import { Icon, type IconName } from '../../icons';
 import { deviceName, number, temperature, text } from '../../model';
 import type { CommandAction, ConfigureIrrigation } from '../../components/types';
 import { MeteoHistoryButton } from '../meteo/history-button';
+import { ThermostatHistoryButton } from '../thermostat-history/history-button';
 import { pultFresh, pultLabels, type PultEntry } from './model';
 
 interface PultControlTileProps {
@@ -136,7 +137,7 @@ export function PultControlTile({
       ? 'unknown'
       : thermostatState === 'error' || (!thermostat && error)
         ? 'error'
-        : active || (sensor && measurementKnown)
+        : active || (sensor && moduleEnabled && measurementKnown)
           ? 'on'
           : 'off';
 
@@ -194,7 +195,7 @@ export function PultControlTile({
 
   return (
     <article
-      class={`pult-tile pult-kind-${kind} pult-state-${tone}${hasHumidity ? ' pult-has-humidity' : ''}`}
+      class={`pult-tile pult-kind-${kind} pult-state-${tone}`}
       data-pult-tile={entry.key}
       data-device-id={device.id}
       data-controller-kind={kind}
@@ -208,7 +209,6 @@ export function PultControlTile({
           aria-label={`${name}: ${caption}`}
         >
           {contents}
-          <MeteoHistoryButton deviceId={device.id} sensorId={id} name={name} />
         </div>
       ) : (
         <button
@@ -226,17 +226,25 @@ export function PultControlTile({
           {contents}
         </button>
       )}
-      <button
-        class="pult-tile-source"
-        type="button"
-        aria-label={`Открыть контроллер ${deviceName(device)}`}
-        onClick={() => openDevice(device.id)}
-      >
-        <span>{deviceName(device)}</span>
-        <span>
-          {pultLabels[kind]} <Icon name="arrow" />
-        </span>
-      </button>
+      <div class="pult-tile-footer">
+        <button
+          class="pult-tile-source"
+          type="button"
+          aria-label={`Открыть контроллер ${deviceName(device)}`}
+          onClick={() => openDevice(device.id)}
+        >
+          <span>{deviceName(device)}</span>
+          <span>
+            {pultLabels[kind]} <Icon name="arrow" />
+          </span>
+        </button>
+        {sensor ? (
+          <MeteoHistoryButton deviceId={device.id} sensorId={id} name={name} iconOnly />
+        ) : null}
+        {thermostat ? (
+          <ThermostatHistoryButton deviceId={device.id} thermostatId={id} name={name} iconOnly />
+        ) : null}
+      </div>
     </article>
   );
 }

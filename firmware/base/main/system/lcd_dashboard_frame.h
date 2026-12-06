@@ -1,6 +1,6 @@
 /**
  * @file lcd_dashboard_frame.h
- * @brief Frame data and rendering for the local RGB thermostat dashboard.
+ * @brief Frame data and rendering for the local RGB Meteo dashboard.
  */
 #pragma once
 
@@ -18,8 +18,8 @@ inline constexpr int kHeight = 480;  ///< Native dashboard height in pixels.
 /** @brief Dashboard overview or one of its two sensor detail screens. */
 enum class Screen {
     Home,  ///< Overview with the assigned sensor cards.
-    Room,  ///< Room temperature and available humidity.
-    Floor  ///< Floor temperature.
+    Room,  ///< First sensor temperature and available humidity.
+    Floor  ///< Second sensor temperature.
 };
 /** @brief Status of the sensor assigned to a tile. */
 using Status = MeteoReadingStatus;
@@ -47,8 +47,8 @@ struct Tile {
 /** @brief Complete renderer input for one dashboard frame. */
 struct Frame {
     Screen screen = Screen::Home;  ///< Currently displayed page.
-    Tile room;  ///< Room sensor tile state.
-    Tile floor;  ///< Floor sensor tile state.
+    Tile room;  ///< First sensor tile state.
+    Tile floor;  ///< Second sensor tile state.
     std::string ipv4;  ///< Current IP address text, empty when unavailable.
 
     /**

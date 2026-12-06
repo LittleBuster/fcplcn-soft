@@ -23,12 +23,11 @@
 
 namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
-using Revisions = std::array<std::uint32_t, 11>;
 constexpr auto kConfig = static_cast<std::size_t>(SettingsSection::Config);
 constexpr auto kAuth = static_cast<std::size_t>(SettingsSection::Auth);
 constexpr auto kControllers = static_cast<std::size_t>(SettingsSection::Controllers);
 constexpr const char* kFormat = "fcplcn-startup";
-constexpr std::array<const char*, 11> kRevisionNames{"config",
+constexpr std::array<const char*, 12> kRevisionNames{"config",
                                                      "sockets",
                                                      "lights",
                                                      "meteo",
@@ -38,7 +37,10 @@ constexpr std::array<const char*, 11> kRevisionNames{"config",
                                                      "irrigation",
                                                      "buttons",
                                                      "leaks",
-                                                     "heating"};
+                                                     "heating",
+                                                     "power"};
+constexpr std::size_t kRequiredRevisionCount = 10;
+using Revisions = std::array<std::uint32_t, kRevisionNames.size()>;
 
 /**
  * @brief Look up a case-sensitive member without transferring ownership.
@@ -120,7 +122,8 @@ bool snapshot_revisions(const SettingsSnapshot& snapshot, Revisions& revisions)
                                            &revisions[7],
                                            &revisions[8],
                                            &revisions[9],
-                                           &revisions[10]);
+                                           &revisions[10],
+                                           &revisions[11]);
 }
 
 /**
@@ -142,14 +145,16 @@ bool decode_revisions(const cJSON* object, Revisions& revisions)
                                "irrigation",
                                "buttons",
                                "leaks"},
-                              {"heating"}))
+                              {"heating", "power"}))
         return false;
-    for (std::size_t i = 0; i + 1 < revisions.size(); ++i)
-        if (!uint32_field(field(object, kRevisionNames[i]), revisions[i]) || revisions[i] == 0)
+    for (std::size_t i = 0; i < revisions.size(); ++i) {
+        const auto* entry = field(object, kRevisionNames[i]);
+        if (!entry && i >= kRequiredRevisionCount)
+            revisions[i] = 1;
+        else if (!uint32_field(entry, revisions[i]) || revisions[i] == 0)
             return false;
-    revisions.back() = 1;
-    const auto* heating = field(object, kRevisionNames.back());
-    return !heating || (uint32_field(heating, revisions.back()) && revisions.back() != 0);
+    }
+    return true;
 }
 
 /**
@@ -366,11 +371,13 @@ esp_err_t startup_config_encode(const SettingsSnapshot& snapshot, std::string& j
     auto* revision_object = cJSON_AddObjectToObject(document.get(), "revisions");
     if (!revision_object)
         return ESP_ERR_NO_MEM;
-    const auto count =
-        revisions.size() - (revisions.back() == 1 && !field(controllers.get(), "heating"));
-    for (std::size_t i = 0; i < count; ++i)
+    for (std::size_t i = 0; i < revisions.size(); ++i) {
+        if (i >= kRequiredRevisionCount && revisions[i] == 1
+            && !field(controllers.get(), kRevisionNames[i]))
+            continue;
         if (!cJSON_AddNumberToObject(revision_object, kRevisionNames[i], revisions[i]))
             return ESP_ERR_NO_MEM;
+    }
     if (!add_member(document.get(), "config", std::move(config))
         || !add_member(document.get(), "controllers", std::move(controllers))
         || !add_member(
@@ -451,7 +458,8 @@ startup_config_decode(std::string_view json, const SettingsSnapshot& base, Setti
                                    revisions[7],
                                    revisions[8],
                                    revisions[9],
-                                   revisions[10]))
+                                   revisions[10],
+                                   revisions[11]))
         return ESP_ERR_INVALID_RESPONSE;
 
     const auto* identity = field(document.get(), "controllerState");

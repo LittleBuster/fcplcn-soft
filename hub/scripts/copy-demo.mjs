@@ -15,6 +15,8 @@ for (const file of [
   'rs485_diagnostics_mock.cjs',
   'thermostats_mock.cjs',
   'heating_mock.cjs',
+  'boiler_protection_mock.cjs',
+  'power_mock.cjs',
   'tanks_mock.cjs',
   'leaks_mock.cjs',
   'irrigation_mock.cjs',

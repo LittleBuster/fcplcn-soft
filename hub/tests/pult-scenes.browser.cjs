@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
 
-async function checkPultScenes({ page, context, base }) {
+async function checkPultScenes({ page, context, base, activeFill }) {
   const endpoint = base + '/api/v1/scenes';
   const action = {
     id: 'evening-light',
@@ -53,6 +53,7 @@ async function checkPultScenes({ page, context, base }) {
   await expect(scheduledGroup).toBeHidden();
   await expect(instantGroup.locator(timedSelector)).toHaveCount(0);
   await expect(run).not.toHaveAttribute('aria-pressed', /.+/);
+  await expect(run).toHaveCSS('background-image', 'none');
   const topNav = await page.getByRole('navigation', { name: 'Разделы пульта' }).boundingBox();
   const instantBox = await instantFilter.boundingBox();
   const scheduledBox = await scheduledFilter.boundingBox();
@@ -91,12 +92,8 @@ async function checkPultScenes({ page, context, base }) {
   await expect(instantGroup).toBeHidden();
   await expect(scheduledGroup.locator(manualSelector)).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  const fill = () =>
-    toggle.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return [style.backgroundColor, style.backgroundImage];
-    });
-  const activeFill = await fill();
+  await expect(toggle).toHaveCSS('background-image', activeFill);
+  const activeBorder = await toggle.evaluate((element) => getComputedStyle(element).borderColor);
   async function pressSchedule(status = 200) {
     const [response] = await Promise.all([
       page.waitForResponse(
@@ -109,6 +106,7 @@ async function checkPultScenes({ page, context, base }) {
 
   await pressSchedule();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveCSS('background-image', 'none');
   const paused = (await snapshot()).definitions.find((entry) => entry.id === timed.id);
   assert.deepEqual(paused.schedule, { ...schedule, paused: true });
   assert.deepEqual(paused.actions, timed.actions);
@@ -118,7 +116,12 @@ async function checkPultScenes({ page, context, base }) {
   await expect(scheduledFilter).toHaveText(new RegExp(`По расписанию\\s*${scheduledCount}$`));
   await expect(instantGroup).toBeHidden();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  assert.notDeepEqual(await fill(), activeFill, 'Pausing changes the fill of the tile');
+  await expect(toggle).toHaveCSS('background-image', 'none');
+  assert.notEqual(
+    await toggle.evaluate((element) => getComputedStyle(element).borderColor),
+    activeBorder,
+    'Pausing removes the active border',
+  );
 
   await page.route(
     timedEndpoint,
@@ -129,8 +132,10 @@ async function checkPultScenes({ page, context, base }) {
   await pressSchedule(503);
   await expect(page.getByRole('alert')).toContainText('Проверка ошибки сохранения расписания');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveCSS('background-image', 'none');
   await pressSchedule();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toHaveCSS('background-image', activeFill);
   const final = await snapshot();
   const saved = final.definitions.find((entry) => entry.id === timed.id);
   assert.equal(Boolean(saved.schedule.paused), false);

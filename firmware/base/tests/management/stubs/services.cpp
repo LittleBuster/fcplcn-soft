@@ -92,7 +92,7 @@ bool firmware_update_busy()
 }
 
 /** @brief Permit reboot reservation in unrelated storage/controller route regressions. */
-bool firmware_update_prepare_restart()
+bool firmware_update_prepare_restart(bool)
 {
     return true;
 }

@@ -21,6 +21,7 @@ import {
 } from './demo-presets.js';
 import { remoteTankReference } from '../../shared/irrigation.js';
 import { remoteMeteoReference, REMOTE_TEMPERATURE_TOPIC } from '../../shared/remote-temperature.js';
+import { remotePowerReference, REMOTE_BOILER_POWER_TOPIC } from '../../shared/remote-power.js';
 
 type RemoteTank = Parameters<
   DemoPLC['fixture']['controllers']['setRemoteIrrigationTanks']
@@ -33,6 +34,13 @@ type RemoteMeteo = Parameters<DemoPLC['fixture']['controllers']['setRemoteMeteo'
 interface MeteoRound {
   sequence: number;
   rows: Map<string, RemoteMeteo>;
+}
+type RemoteBoilerPower = Parameters<
+  DemoPLC['fixture']['controllers']['setRemoteBoilerPower']
+>[0][number];
+interface PowerRound {
+  sequence: number;
+  rows: Map<string, RemoteBoilerPower>;
 }
 
 /** @brief Start an isolated object; no operation is sent to real MQTT, GPIO or network configuration. */
@@ -72,8 +80,10 @@ export function createDemo(
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const waterRounds = new Map<DemoPLC, WaterRound>();
   const meteoRounds = new Map<DemoPLC, MeteoRound>();
+  const powerRounds = new Map<DemoPLC, PowerRound>();
   let waterSequence = 0;
   let meteoSequence = 0;
+  let powerSequence = 0;
   let waterPollAt = 0;
   let stopped = false;
 
@@ -101,7 +111,8 @@ export function createDemo(
         managementSequence: device.managementSequence,
       }),
     );
-    for (const [kind, data] of Object.entries(device.snapshots()))
+    const snapshot = device.fixture.controllers.snapshot();
+    for (const [kind, data] of Object.entries(device.snapshots(snapshot)))
       registry.receive(
         product.id + '/' + device.preset.id + '/controllers/' + kind + '/status',
         JSON.stringify({
@@ -114,6 +125,34 @@ export function createDemo(
           uptimeMs: up,
         }),
       );
+    const heating = snapshot.heating;
+    registry.receive(
+      `${product.id}/${device.preset.id}/controllers/heating/status`,
+      JSON.stringify({
+        bootId: device.bootId,
+        uptimeMs: up,
+        alarm: heating.boilerProtectionAlarm,
+        notify: heating.boilerProtection.notify,
+        enabled: heating.enabled,
+        boilerAssigned: Boolean(heating.boilerRelayId),
+        pumpAssigned: Boolean(heating.pumpRelayId),
+        boilerActual: heating.boilerActual,
+        pumpActual: heating.pumpActual,
+        supplyTemperatureC: heating.supplyTemperatureC,
+        returnTemperatureC: heating.returnTemperatureC,
+        pumpSupplyTemperatureC: heating.pumpSupplyTemperatureC,
+        pumpReturnTemperatureC: heating.pumpReturnTemperatureC,
+        floorTemperatures: heating.floorTemperatures,
+      }),
+    );
+    registry.receive(
+      `${product.id}/${device.preset.id}/controllers/power/status`,
+      JSON.stringify({
+        ...snapshot.power,
+        bootId: device.bootId,
+        uptimeMs: up,
+      }),
+    );
   }
 
   function exchangeTankReports(): void {
@@ -184,6 +223,34 @@ export function createDemo(
       );
       meteoRounds.delete(device);
       controllers.setRemoteMeteo([...round.rows.values()], performance.now() - started);
+      publish(device);
+    }
+  }
+
+  function exchangeBoilerPowerReports(): void {
+    for (const device of devices)
+      registry.receive(
+        `${product.id}/${device.preset.id}/${REMOTE_BOILER_POWER_TOPIC}/source`,
+        JSON.stringify({
+          bootId: device.bootId,
+          uptimeMs: device.uptimeMs(),
+          items: device.fixture.controllers.boilerPowerSource(),
+        }),
+      );
+    for (const device of devices) {
+      const controllers = device.fixture.controllers;
+      const source = controllers.snapshot().heating.boilerProtection.powerLineId;
+      const reference = remotePowerReference(source);
+      const sources = reference && reference.deviceId !== device.preset.id ? [source] : [];
+      const started = performance.now();
+      const round = { sequence: ++powerSequence, rows: new Map<string, RemoteBoilerPower>() };
+      powerRounds.set(device, round);
+      registry.receive(
+        `${product.id}/${device.preset.id}/${REMOTE_BOILER_POWER_TOPIC}/request`,
+        JSON.stringify({ bootId: device.bootId, sequence: round.sequence, sources }),
+      );
+      powerRounds.delete(device);
+      controllers.setRemoteBoilerPower([...round.rows.values()], performance.now() - started);
       publish(device);
     }
   }
@@ -261,6 +328,7 @@ export function createDemo(
     if (now >= waterPollAt) {
       exchangeTankReports();
       exchangeTemperatureReports();
+      exchangeBoilerPowerReports();
       for (const device of devices)
         device.requestButtonTargets((payload) =>
           registry.receive(
@@ -297,6 +365,7 @@ export function createDemo(
       devices.splice(index, 1);
       waterRounds.delete(device);
       meteoRounds.delete(device);
+      powerRounds.delete(device);
       registry.forgetDevice(deviceId);
       const pending = device.retire();
       retiring.set(deviceId, pending);
@@ -334,6 +403,25 @@ export function createDemo(
             name: reply.name,
             deviceName: reply.sourceName,
             temperatureC: reply.temperatureC,
+            validForMs: reply.validForMs,
+          });
+        return;
+      }
+      if (device && parts[2] === REMOTE_BOILER_POWER_TOPIC && parts[3] === 'reply') {
+        const round = powerRounds.get(device);
+        const reply = JSON.parse(payload);
+        const id = `${reply.source}/${reply.id}`;
+        if (
+          round &&
+          reply.bootId === device.bootId &&
+          reply.sequence === round.sequence &&
+          !round.rows.has(id)
+        )
+          round.rows.set(id, {
+            id,
+            name: reply.name,
+            deviceName: reply.sourceName,
+            power: reply.power,
             validForMs: reply.validForMs,
           });
         return;

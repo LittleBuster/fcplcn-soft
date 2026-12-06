@@ -3,12 +3,14 @@ import { CloudAuth } from '../auth.js';
 import type { CloudConfig } from '../config.js';
 import type { CloudDatabase } from '../db.js';
 import { CloudHomes } from '../users.js';
+import { CloudAuditResults } from '../storage/audit-results.js';
 
 export function createCloudAccounts(db: CloudDatabase, config: CloudConfig) {
   const auth = new CloudAuth(db, config.secureCookies, config.setupKey, config.masterKey);
   const homes = new CloudHomes(db, auth);
+  const auditResults = new CloudAuditResults(config.dataDir, homes);
   let readiness: Promise<void> | undefined;
   // Embedded servers may be constructed before their database migration.
   const initialize = () => (readiness ??= auth.initializeDefaultAdmin());
-  return { auth, homes, initialize };
+  return { auth, homes, auditResults, initialize };
 }

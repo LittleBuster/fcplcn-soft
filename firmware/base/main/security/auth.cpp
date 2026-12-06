@@ -312,6 +312,20 @@ esp_err_t save_credentials(const Credentials& credentials)
 }
 
 /**
+ * @brief Construct the same account for first boot and a confirmed factory reset.
+ * @param[out] credentials Factory name, fresh salt and derived verifier on success.
+ * @return True when derivation succeeds.
+ * @pre The password derivation library has been initialized.
+ */
+bool factory_credentials(Credentials& credentials)
+{
+    credentials.username = fcplcn::factory_username;
+    esp_fill_random(credentials.salt.data(), credentials.salt.size());
+    return derive_password(
+        fcplcn::factory_password, credentials.salt, credentials.iterations, credentials.hash);
+}
+
+/**
  * @brief Load and validate the persisted authentication section.
  * @param[out] credentials Decoded account on success; may change on a final decode failure.
  * @return ESP_OK, the settings-store read error, or ESP_ERR_INVALID_STATE for malformed bytes.
@@ -526,6 +540,25 @@ set_session_cookie(httpd_req_t* request, const Token& token, AuthCookie& cookie,
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Prepare a freshly salted verifier for the factory account.
+ * @param[out] record Owned authentication section on success.
+ * @return ESP_OK or a verifier-derivation error.
+ * @pre Authentication has completed initialization.
+ * @endcond
+ */
+esp_err_t auth_factory_record(SettingsBytes& record)
+{
+    Credentials credentials;
+    if (!factory_credentials(credentials))
+        return ESP_FAIL;
+    auto encoded = encode_credentials(credentials);
+    record.assign(encoded.begin(), encoded.end());
+    wipe(encoded.data(), encoded.size());
+    return ESP_OK;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Load the verifier or initialize the default admin account with an empty password.
  * @return ESP_OK or a cryptographic/storage error; corrupt records fail closed.
  * @pre NVS and settings_store_init() have completed. Call during startup before serving HTTP.
@@ -544,12 +577,7 @@ esp_err_t auth_init()
     Credentials credentials;
     esp_err_t result = load_credentials(credentials);
     if (result == ESP_ERR_NVS_NOT_FOUND) {
-        credentials.username = fcplcn::factory_username;
-        esp_fill_random(credentials.salt.data(), credentials.salt.size());
-        if (!derive_password(fcplcn::factory_password,
-                             credentials.salt,
-                             credentials.iterations,
-                             credentials.hash)) {
+        if (!factory_credentials(credentials)) {
             return ESP_FAIL;
         }
         result = save_credentials(credentials);

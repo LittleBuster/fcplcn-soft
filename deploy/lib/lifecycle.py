@@ -5,13 +5,13 @@ import copy
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
 
 from .backups import make_backup, restore_backup
 from .cloud_endpoint import choose_endpoint, https_origin, normalize_endpoint
 from .common import DeploymentError, atomic_json, docker_prefix, host_platform, point_release, read_json
 from .docker import HUB_DATABASE_VOLUME, Stack, installed_stack
+from .recovery import finish_recovery, pending_recovery, recovery_command, require_recovered, save_recovery
 from .sources import prepare_source
 
 
@@ -73,6 +73,7 @@ def publish(stack, previous=None):
     point_release(stack.state, "current", stack.release)
     if stack.uses_hub_database:
         stack.hub_database_fence.unlink(missing_ok=True)
+    finish_recovery(stack)
 
 
 def prepare_service_update(old, candidate):
@@ -107,6 +108,7 @@ def prepare_service_update(old, candidate):
 
 
 def deploy(args, runner, state, checkout):
+    require_recovered(state)
     path = state / "metadata.json"
     existing_metadata = read_json(path) if path.exists() else None
     old = installed_stack(runner, state) if (state / "current/release.json").is_file() else None
@@ -155,8 +157,12 @@ def deploy(args, runner, state, checkout):
     if not existing_metadata:
         # A failed first start can be retried without mistaking our volumes for foreign data.
         atomic_json(state / "metadata.json", metadata)
+    checkpoint = None
     if old:
         backup = make_backup(old, restart=False)
+        if (record["schema"] != old.record["schema"]
+                or candidate.uses_hub_database != old.uses_hub_database):
+            checkpoint = save_recovery(candidate, "update", backup)
     else:
         candidate.initialize()
     try:
@@ -170,15 +176,13 @@ def deploy(args, runner, state, checkout):
         except DeploymentError:
             print("Не все службы удалось остановить; проверьте status перед повторным запуском.")
         if old:
-            if (record["schema"] == old.record["schema"]
-                    and candidate.uses_hub_database == old.uses_hub_database):
+            if checkpoint is None:
                 old.start()
                 print("Новая версия не запустилась; прежняя версия кода снова работает.")
             else:
                 print("Миграция могла изменить БД. Службы остановлены; автоматического отката БД нет.")
                 print("Для восстановления запустите команду ниже.")
-                print(f"  ./deploy/manage.sh {args.role} restore "
-                      f"--dir {shlex.quote(str(state))} --backup {shlex.quote(str(backup))}")
+                print("  " + recovery_command(state, checkpoint))
         raise
     publish(candidate, old)
     print(f"FCPLCn {args.role} запущен. Версия: {record['revision']}.")
@@ -194,6 +198,7 @@ def deploy(args, runner, state, checkout):
 
 
 def rollback(args, runner, state):
+    require_recovered(state)
     old = installed_stack(runner, state)
     previous = state / "previous/release.json"
     if not previous.is_file():
@@ -278,6 +283,15 @@ def operate(args, runner, state, checkout):
         publish(target, current)
         print("FCPLCn восстановлен из полной резервной копии.")
         return
+    if args.action == "status" and (checkpoint := pending_recovery(state)):
+        validate_identity(args, checkpoint)
+        print("Установка ожидает восстановления данных. Выполните " + recovery_command(state, checkpoint))
+        runner.run(docker_prefix() + ["ps", "--all", "--filter",
+                                     f"label=com.docker.compose.project={checkpoint['project']}"],
+                   capture=False, label="Состояние служб FCPLCn")
+        return
+    if args.action not in ("status", "logs"):
+        require_recovered(state)
     stack = installed_stack(runner, state)
     validate_identity(args, stack.metadata)
     if args.action == "status":

@@ -6,6 +6,7 @@ import type { Authenticated } from '../auth.js';
 import { CloudError } from '../errors.js';
 import type { CloudHomes } from '../users.js';
 import { requireSession, type RequestContext } from './request.js';
+import { cloudHomeRole } from '../application/hub-operations.js';
 
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -58,11 +59,12 @@ export async function serveCloudWeb(
     const current = requireSession(session),
       membership = await homes.membership(current.user.id, portal[1]);
     let source = await readFile(resolve(options.portalDir, 'index.html'), 'utf8');
-    const metas = `<meta name="fcplcn-hub-api-base" content="/api/v1/homes/${portal[1]}/hub"><meta name="fcplcn-cloud-portal" content="true"><meta name="fcplcn-home-id" content="${portal[1]}"><meta name="fcplcn-cloud-role" content="${membership.role}"><meta name="fcplcn-security-control" content="${membership.securityControl}"><meta name="fcplcn-csrf-token" content="${html(current.csrfToken)}">`;
+    const role = cloudHomeRole(membership);
+    const metas = `<meta name="fcplcn-hub-api-base" content="/api/v1/homes/${portal[1]}/hub"><meta name="fcplcn-cloud-portal" content="true"><meta name="fcplcn-home-id" content="${portal[1]}"><meta name="fcplcn-cloud-role" content="${role}"><meta name="fcplcn-security-control" content="${membership.securityControl}"><meta name="fcplcn-csrf-token" content="${html(current.csrfToken)}">`;
     source = source
       .replaceAll('__FCPLCN_HUB_API_BASE__', `/api/v1/homes/${portal[1]}/hub`)
       .replaceAll('__FCPLCN_HOME_ID__', portal[1])
-      .replaceAll('__FCPLCN_CLOUD_ROLE__', membership.role)
+      .replaceAll('__FCPLCN_CLOUD_ROLE__', role)
       .replaceAll('__FCPLCN_SECURITY_CONTROL__', String(membership.securityControl))
       .replaceAll('__FCPLCN_CSRF_TOKEN__', html(current.csrfToken));
     if (!source.includes('name="fcplcn-hub-api-base"'))

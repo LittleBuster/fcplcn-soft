@@ -11,6 +11,7 @@ import { IrrigationCard } from './irrigation-card';
 import { LeakCard } from './leak-card';
 import { TankCard } from './tank-card';
 import { MeteoHistoryButton } from '../features/meteo/history-button';
+import { ThermostatHistoryButton } from '../features/thermostat-history/history-button';
 import { Icon, type IconName } from '../icons';
 import { number, temperature, text, type Row } from '../model';
 import type { CommandAction, ConfigureIrrigation } from './types';
@@ -259,6 +260,9 @@ export function ItemCard({
                 : 'Управление из веба и хаба'}
         </p>
         {sensor ? <MeteoHistoryButton deviceId={device.id} sensorId={id} name={name} /> : null}
+        {thermostat ? (
+          <ThermostatHistoryButton deviceId={device.id} thermostatId={id} name={name} />
+        ) : null}
         {fresh && text(item.error) ? <p class="inline-error">{text(item.error)}</p> : null}
       </div>
     </article>

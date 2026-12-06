@@ -11,6 +11,13 @@ const { fixedUtcOffsetMinutes } = require('./irrigation_mock.cjs');
 const { createControllersMock } = require('./controllers_mock.cjs');
 const { createStaticAssets } = require('./static_assets.cjs');
 const { createFirmwareMock } = require('./firmware_mock.cjs');
+const {
+  usesHeatingExtension,
+  usesHeatingV19,
+  usesHeatingV21,
+  usesHeatingV22,
+  usesHeatingV23,
+} = require('./heating_mock.cjs');
 const { createRs485DiagnosticsMock } = require('./rs485_diagnostics_mock.cjs');
 const { usesModbusSensorModel, usesNtc, usesRs485Controls } = require('./meteo_mock.cjs');
 const {
@@ -91,6 +98,7 @@ function createMock({
   managementToken,
   initialBackup,
   initialFirmware,
+  onFactoryReset,
   sessionNow = Date.now,
   exchangeRs485Coil,
 } = {}) {
@@ -149,6 +157,7 @@ function createMock({
   let backupRequests = 0;
   let restoreRequests = 0;
   let restorePending = false;
+  let factoryResetPending = false;
   let bootTime = Date.now();
   let clockOffset = 0;
   let clockSource = 'ntp';
@@ -201,6 +210,7 @@ function createMock({
     display: {},
     user: { username: account.username },
   };
+  const defaultConfig = structuredClone(config);
   let activeBoardId = config.hardware.boardId;
 
   function merge(target, patch, secrets, prefix = '') {
@@ -282,9 +292,8 @@ function createMock({
     return effectiveTarget === 'sd' && !sdAvailable ? 'Карта microSD недоступна.' : '';
   }
 
-  /** @brief Export saved settings and secrets; UI drafts never enter this document. */
-  function backupDocument() {
-    const settings = JSON.parse(JSON.stringify(config));
+  function portableConfig(source, secrets) {
+    const settings = structuredClone(source);
     delete settings.revision;
     delete settings.user;
     for (const [target, key] of [
@@ -293,26 +302,45 @@ function createMock({
       [settings.linux, 'linux'],
     ]) {
       delete target.passwordSet;
-      target.password = passwords[key];
+      target.password = secrets[key] ?? '';
     }
+    return settings;
+  }
+
+  /** @brief Export saved settings and secrets; UI drafts never enter this document. */
+  function backupDocument() {
+    const settings = portableConfig(config, passwords);
     const savedControllers = controllers.exportSettings();
     return {
       format: 'fcplcn-config',
-      version: savedControllers.heating
-        ? 17
-        : usesRs485Controls(savedControllers.meteo, savedControllers.buttons)
-          ? 16
-          : savedControllers.meteo.rs485Server || usesModbusSensorModel(savedControllers.meteo)
-            ? 15
-            : usesNtc(savedControllers.meteo)
-              ? 14
-              : savedControllers.leaks
-                ? 13
-                : savedControllers.buttons
-                  ? 12
-                  : savedControllers.meteo.rs485
-                    ? 11
-                    : 10,
+      version: usesHeatingV23(savedControllers.heating)
+        ? 23
+        : usesHeatingV22(savedControllers.heating)
+          ? 22
+          : usesHeatingV21(savedControllers.heating)
+            ? 21
+            : savedControllers.power
+              ? 20
+              : savedControllers.heating
+                ? usesHeatingV19(savedControllers.heating)
+                  ? 19
+                  : usesHeatingExtension(savedControllers.heating)
+                    ? 18
+                    : 17
+                : usesRs485Controls(savedControllers.meteo, savedControllers.buttons)
+                  ? 16
+                  : savedControllers.meteo.rs485Server ||
+                      usesModbusSensorModel(savedControllers.meteo)
+                    ? 15
+                    : usesNtc(savedControllers.meteo)
+                      ? 14
+                      : savedControllers.leaks
+                        ? 13
+                        : savedControllers.buttons
+                          ? 12
+                          : savedControllers.meteo.rs485
+                            ? 11
+                            : 10,
       product: product.name,
       boardId: config.hardware.boardId,
       sourceDeviceId: identity,
@@ -444,6 +472,22 @@ function createMock({
     }
   }
 
+  /** @brief Reboot with the factory settings while keeping the active hardware model. */
+  async function finishFactoryReset(document) {
+    try {
+      applySettingsDocument(document);
+      cardStartup.clear();
+      clockOffset = 0;
+      clockSource = 'ntp';
+      saveStartup('nvs');
+      if (configStorage().sdAvailable) saveStartup('sd');
+      await restartFromStartup(true);
+      await onFactoryReset?.();
+    } finally {
+      factoryResetPending = false;
+    }
+  }
+
   // The LAN hub demo reuses this model with a private loopback transport. Ordinary browser
   // fixtures retain their normal login behavior and never enable this transport implicitly.
   if (initialBackup) {
@@ -569,6 +613,8 @@ function createMock({
       }
       if (restorePending && request.method === 'POST')
         return json({ error: 'Восстановление принято, ожидается перезагрузка' }, 503);
+      if (factoryResetPending && request.method === 'POST')
+        return json({ error: 'Заводской сброс принят, ожидается перезагрузка' }, 503);
       if (request.url === '/api/v1/firmware' || request.url.startsWith('/api/v1/firmware/')) {
         if (request.method === 'POST' && rebootTimer)
           return json({ error: 'Перезагрузка уже запланирована' }, 409);
@@ -655,6 +701,35 @@ function createMock({
         backupRequests++;
         return json(backupDocument());
       }
+      if (request.url === '/api/v1/config/factory-reset' && request.method === 'POST') {
+        if (!data || data.confirm !== true || Object.keys(data).length !== 1)
+          return json({ error: 'Подтвердите сброс конфигурации' }, 400);
+        if (rebootTimer) return json({ error: 'Перезагрузка уже запланирована' }, 409);
+        if (config.hardware.boardId !== activeBoardId)
+          return json(
+            { error: 'Сначала перезагрузите PLC, чтобы применить выбранную модель платы' },
+            409,
+          );
+        if (faults.config || faults.restore)
+          return json({ error: faults.config || faults.restore }, 503);
+        const settings = portableConfig(defaultConfig, {});
+        settings.hardware.boardId = activeBoardId;
+        const document = { config: settings, user: verifier('admin', '') };
+        factoryResetPending = true;
+        try {
+          await controllers.stageFactoryReset();
+        } catch (error) {
+          factoryResetPending = false;
+          return json({ error: error.message }, 503);
+        }
+        rebootCount++;
+        rebootTimer = setTimeout(() => {
+          void finishFactoryReset(document).catch(() => {
+            console.error('Симулятор: завершение заводского сброса не подтверждено');
+          });
+        }, 1000).unref();
+        return json({ ok: true, rebootRequired: true });
+      }
       if (request.url === '/api/v1/config/restore' && request.method === 'POST') {
         restoreRequests++;
         if (data.baseRevision !== config.revision)
@@ -703,7 +778,7 @@ function createMock({
         return json(result.data, result.status);
       }
       const controllerRoute =
-        /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating)(\/(?:state|scan|enabled|armed|valve))?$/.exec(
+        /^\/api\/v1\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating|power)(\/(?:state|scan|enabled|armed|valve))?$/.exec(
           request.url,
         );
       if (controllerRoute) {
@@ -736,9 +811,16 @@ function createMock({
           return json(result.data, result.status);
         }
         if (
-          ['meteo', 'thermostats', 'tanks', 'irrigation', 'buttons', 'leaks', 'heating'].includes(
-            controllerRoute[1],
-          ) &&
+          [
+            'meteo',
+            'thermostats',
+            'tanks',
+            'irrigation',
+            'buttons',
+            'leaks',
+            'heating',
+            'power',
+          ].includes(controllerRoute[1]) &&
           controllerRoute[2]
         )
           return json({ error: 'Not found' }, 404);

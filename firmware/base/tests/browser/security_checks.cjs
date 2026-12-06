@@ -87,7 +87,7 @@ async function checkSecurity({ browser, createMock, artifacts }) {
     await page.locator('#login-form button').click();
     await page.locator('#app-view').waitFor({ state: 'visible' });
     await page.locator('#tab-controllers').click();
-    assert.equal(await page.locator('[data-controller-id]').count(), 10);
+    assert.equal(await page.locator('[data-controller-id]').count(), 11);
     await toggleModule('#security-tile-enabled');
     assert.equal(alarm().phase, 'disarmed');
     assert.equal(alarm().readyToArm, false);

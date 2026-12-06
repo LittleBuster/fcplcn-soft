@@ -61,7 +61,7 @@ export async function homeRoutes(
   if (suffix === '' && method === 'GET') {
     reply(response, 200, {
       home: membership,
-      members: membership.role === 'owner' ? await homes.members(current.user.id, homeId) : [],
+      members: membership.canConfigure ? await homes.members(current.user.id, homeId) : [],
       hubs: await pairing.hubs(homeId),
     });
     return true;

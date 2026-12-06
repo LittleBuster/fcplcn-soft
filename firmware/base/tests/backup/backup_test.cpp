@@ -316,6 +316,63 @@ void install_card_writer()
                                    }});
 }
 
+void factory_reset_storage()
+{
+    source();
+    const auto active_board = config_get().hardware.boardId;
+    REQUIRE(backup_test::relay(0));
+    install_card_writer();
+    configure(R"({"device":{"name":"Old card PLC"}})");
+    auto old_card = fake_card();
+    old_card.generation += 50;
+    const auto before = snapshot();
+    std::string error;
+    for (const char* body : {"{}", R"({"confirm":false})", R"({"confirm":true,"extra":1})"})
+        REQUIRE(backup_stage_factory_reset(parse(body).get(), error) == BackupResult::InvalidInput);
+    auto confirmed = parse(R"({"confirm":true})");
+    backup_test::fail_commit();
+    REQUIRE(backup_stage_factory_reset(confirmed.get(), error) == BackupResult::StorageError);
+    REQUIRE(snapshot().generation == before.generation && !settings_restore_pending());
+    REQUIRE(backup_test::relay(0));
+    REQUIRE(backup_stage_factory_reset(confirmed.get(), error) == BackupResult::Ok);
+    REQUIRE(settings_restore_pending() && snapshot().factoryCardPending);
+
+    boot();
+    REQUIRE(config_get().hardware.boardId == active_board);
+    REQUIRE(config_get().device.name == "FCPLCn");
+    REQUIRE(config_get().wifi.enabled && config_get().wifi.ap.enabled);
+    REQUIRE(config_get().ethernet.dhcp && config_get().linux.host.empty());
+    REQUIRE(config_get().linux.username.empty() && config_get().linux.password.empty());
+    REQUIRE(login("admin", "") == AuthResult::Ok);
+    REQUIRE(!backup_test::relay(0));
+    const auto defaults = document();
+    const auto* sockets = field(field(defaults.get(), "controllers"), "sockets");
+    REQUIRE(cJSON_GetArraySize(field(sockets, "items")) == 0);
+    REQUIRE(cJSON_IsFalse(field(sockets, "enabled")));
+
+    REQUIRE(settings_store_load_card(old_card) == ESP_ERR_INVALID_STATE);
+    const SettingsCardBackend failed_card{[] {
+                                              return true;
+                                          },
+                                          [](const SettingsSnapshot&) {
+                                              return ESP_FAIL;
+                                          }};
+    REQUIRE(settings_store_sync_factory_card(failed_card) == ESP_FAIL);
+    REQUIRE(snapshot().factoryCardPending);
+    const SettingsCardBackend resetting_card{[] {
+                                                 return true;
+                                             },
+                                             [](const SettingsSnapshot& next) {
+                                                 fake_card() = next;
+                                                 return ESP_OK;
+                                             }};
+    REQUIRE(settings_store_sync_factory_card(resetting_card) == ESP_OK);
+    REQUIRE(!snapshot().factoryCardPending);
+    REQUIRE(fake_card().sections == snapshot().sections);
+    boot();
+    REQUIRE(!snapshot().factoryCardPending && !backup_test::relay(0));
+}
+
 void startup_account_authority()
 {
     source();
@@ -2143,6 +2200,281 @@ void heating_clone()
     const auto restored = document();
     REQUIRE(print(field(restored.get(), "controllers"))
             == print(field(portable.get(), "controllers")));
+
+    // The v17 shape still loads; saving extra bindings selects v18 portable / FCCTRL19 binary.
+    Json current(controller_status_json(ControllerKind::Heating), cJSON_Delete);
+    const auto monitoring = parse(
+        "{\"baseRevision\":" + std::to_string(field(current.get(), "revision")->valueint)
+        + R"(,"enabled":true,"boilerRelayId":"rly-0/6","pumpRelayId":"rly-0/7","floorThermostatIds":["heat-1"],"airThermostatIds":["heat-2"],"valveOpenDelaySeconds":300,"supplyMeteoId":"boiler","returnMeteoId":"outside","restartRelayId":"rly-0/8"})");
+    REQUIRE(controller_update(ControllerKind::Heating, monitoring.get(), error)
+            == ControllerResult::Ok);
+    const auto new_startup = snapshot();
+    const auto& new_record =
+        new_startup.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(new_record.size() > 10
+            && std::string(new_record.begin(), new_record.begin() + 8) == "FCCTRL19");
+    REQUIRE(startup_config_encode(new_startup, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, new_startup, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == new_startup.sections);
+
+    const auto monitored = document();
+    REQUIRE(field(monitored.get(), "version")->valueint == 18);
+    const auto* monitored_heating = field(field(monitored.get(), "controllers"), "heating");
+    REQUIRE(std::string_view(field(monitored_heating, "supplyMeteoId")->valuestring) == "boiler");
+    REQUIRE(std::string_view(field(monitored_heating, "returnMeteoId")->valuestring) == "outside");
+    REQUIRE(std::string_view(field(monitored_heating, "restartRelayId")->valuestring) == "rly-0/8");
+    REQUIRE(!field(monitored_heating, "supplyTemperatureC"));
+    auto conflict = copy(monitored.get());
+    auto* conflict_heating = mutable_field(mutable_field(conflict.get(), "controllers"), "heating");
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(
+        conflict_heating, "restartRelayId", cJSON_CreateString("rly-0/1")));
+    unchanged_after(conflict.get(), BackupResult::Conflict);
+
+    auto old_monitoring = copy(monitored.get());
+    auto* old_heating =
+        mutable_field(mutable_field(old_monitoring.get(), "controllers"), "heating");
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(
+        old_heating, "returnMeteoId", cJSON_CreateString("room")));
+    boot(true, 0x445576);
+    REQUIRE(restore(old_monitoring.get()) == BackupResult::Ok);
+    boot(false, 0x445576);
+    REQUIRE(backup_test::relay(0) && !backup_test::relay(7));
+    REQUIRE(controllers_set_relay("rly-0/8", true, error) == ControllerResult::Conflict);
+    const auto monitored_restore = document();
+    REQUIRE(print(field(monitored_restore.get(), "controllers"))
+            == print(field(old_monitoring.get(), "controllers")));
+
+    current.reset(controller_status_json(ControllerKind::Heating));
+    const auto protection = parse(
+        "{\"baseRevision\":" + std::to_string(field(current.get(), "revision")->valueint)
+        + R"(,"enabled":true,"boilerRelayId":"rly-0/6","pumpRelayId":"rly-0/7","floorThermostatIds":["heat-1"],"airThermostatIds":["heat-2"],"valveOpenDelaySeconds":300,"pumpSupplyMeteoId":"outside","pumpReturnMeteoId":"boiler","boilerProtection":{"targetC":65.5,"deltaC":10.25,"delaySeconds":120,"restartOffSeconds":7,"restart":true,"notify":true}})");
+    REQUIRE(controller_update(ControllerKind::Heating, protection.get(), error)
+            == ControllerResult::Ok);
+    const auto protected_startup = snapshot();
+    const auto& protected_record =
+        protected_startup.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(protected_record.size() > 10
+            && std::string(protected_record.begin(), protected_record.begin() + 8) == "FCCTRL20");
+    REQUIRE(startup_config_encode(protected_startup, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, protected_startup, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == protected_startup.sections);
+    const auto protected_backup = document();
+    REQUIRE(field(protected_backup.get(), "version")->valueint == 19);
+    const auto* protected_heating = field(field(protected_backup.get(), "controllers"), "heating");
+    REQUIRE(text(protected_heating, "pumpSupplyMeteoId") == "outside");
+    REQUIRE(text(protected_heating, "pumpReturnMeteoId") == "boiler");
+    const auto* saved_guard = field(protected_heating, "boilerProtection");
+    REQUIRE(field(saved_guard, "targetC")->valuedouble == 65.5);
+    REQUIRE(field(saved_guard, "deltaC")->valuedouble == 10.25);
+    REQUIRE(field(saved_guard, "restartOffSeconds")->valueint == 7);
+    REQUIRE(!field(protected_heating, "boilerProtectionAlarm"));
+    boot(true, 0x445586);
+    REQUIRE(restore(protected_backup.get()) == BackupResult::Ok);
+    boot(false, 0x445586);
+    const auto protected_restore = document();
+    REQUIRE(print(field(protected_restore.get(), "controllers"))
+            == print(field(protected_backup.get(), "controllers")));
+
+    boot(true, 0x445589);
+    const auto only_delays = parse(
+        R"({"baseRevision":1,"enabled":false,"boilerRelayId":"","pumpRelayId":"","floorThermostatIds":[],"airThermostatIds":[],"valveOpenDelaySeconds":180,"pumpOnDelaySeconds":null,"pumpOffDelaySeconds":25})");
+    REQUIRE(controller_update(ControllerKind::Heating, only_delays.get(), error)
+            == ControllerResult::Ok);
+    const auto timed = document();
+    REQUIRE(field(timed.get(), "version")->valueint == 22);
+    const auto* timed_controllers = field(timed.get(), "controllers");
+    const auto* timed_heating = field(timed_controllers, "heating");
+    REQUIRE(!field(timed_controllers, "power") && !field(timed_heating, "boilerProtection"));
+    REQUIRE(cJSON_IsNull(field(timed_heating, "pumpOnDelaySeconds")));
+    REQUIRE(field(timed_heating, "pumpOffDelaySeconds")->valueint == 25);
+    REQUIRE(restore(timed.get()) == BackupResult::Ok);
+    boot(false, 0x445589);
+    const auto timed_restored = document();
+    REQUIRE(print(field(timed_restored.get(), "controllers")) == print(timed_controllers));
+
+    auto floor_backup = copy(portable.get());
+    const auto* floor_controllers = field(floor_backup.get(), "controllers");
+    auto* floor_heating =
+        mutable_field(mutable_field(floor_backup.get(), "controllers"), "heating");
+    REQUIRE(cJSON_AddItemToObject(
+        floor_heating,
+        "floorProbes",
+        parse(R"([{"thermostatId":"heat-1","meteoId":"outside"}])").release()));
+    unchanged_after(floor_backup.get(), BackupResult::InvalidInput);
+    cJSON_SetNumberValue(mutable_field(floor_backup.get(), "version"), 23);
+    auto invalid_floor = copy(floor_backup.get());
+    auto* invalid_floor_settings =
+        mutable_field(mutable_field(invalid_floor.get(), "controllers"), "heating");
+    REQUIRE(cJSON_ReplaceItemInObjectCaseSensitive(
+        invalid_floor_settings,
+        "floorProbes",
+        parse(R"([{"thermostatId":"heat-2","meteoId":"outside"}])").release()));
+    unchanged_after(invalid_floor.get(), BackupResult::InvalidInput);
+    REQUIRE(restore(floor_backup.get()) == BackupResult::Ok);
+    boot(false, 0x445589);
+    REQUIRE(backup_test::relay(0));
+    const auto floor_restored = document();
+    REQUIRE(field(floor_restored.get(), "version")->valueint == 23);
+    REQUIRE(print(field(floor_restored.get(), "controllers")) == print(floor_controllers));
+    const auto floor_snapshot = snapshot();
+    const auto& floor_record =
+        floor_snapshot.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(floor_record.size() > 8
+            && std::string(floor_record.begin(), floor_record.begin() + 8) == "FCCTRL24");
+    REQUIRE(startup_config_encode(floor_snapshot, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, floor_snapshot, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == floor_snapshot.sections);
+
+    // The highest portable version can also carry pump delays and a power interlock.
+    auto full_floor = copy(protected_backup.get());
+    auto* full_controllers = mutable_field(full_floor.get(), "controllers");
+    auto* full_heating = mutable_field(full_controllers, "heating");
+    cJSON_SetNumberValue(mutable_field(full_floor.get(), "version"), 23);
+    REQUIRE(cJSON_AddStringToObject(
+        mutable_field(full_heating, "boilerProtection"), "powerLineId", "grid"));
+    REQUIRE(cJSON_AddItemToObject(
+        full_controllers,
+        "power",
+        parse(
+            R"({"enabled":true,"items":[{"id":"grid","name":"Ввод","phaseCount":1,"inputIds":["in-0/2"],"notify":false}]})")
+            .release()));
+    REQUIRE(cJSON_AddNumberToObject(full_heating, "pumpOnDelaySeconds", 8));
+    REQUIRE(cJSON_AddNumberToObject(full_heating, "pumpOffDelaySeconds", 12));
+    REQUIRE(cJSON_AddItemToObject(
+        full_heating,
+        "floorProbes",
+        parse(R"([{"thermostatId":"heat-1","meteoId":"missing"}])").release()));
+    REQUIRE(restore(full_floor.get()) == BackupResult::Ok);
+    boot(false, 0x445589);
+    const auto full_restored = document();
+    REQUIRE(field(full_restored.get(), "version")->valueint == 23);
+    REQUIRE(cJSON_Compare(field(full_restored.get(), "controllers"), full_controllers, true));
+}
+
+void power_clone()
+{
+    source();
+    const auto legacy = document();
+    REQUIRE(field(legacy.get(), "version")->valueint == 10);
+    auto request = parse(
+        R"({"baseRevision":1,"enabled":true,"items":[{"id":"grid","name":"Ввод","phaseCount":3,"inputIds":["in-0/2","in-0/3","in-0/4"],"notify":true}]})");
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Power, request.get(), error) == ControllerResult::Ok);
+    const auto saved = snapshot();
+    const auto& record = saved.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(record.size() > 10 && std::string(record.begin(), record.begin() + 8) == "FCCTRL21");
+    std::string file;
+    REQUIRE(startup_config_encode(saved, file) == ESP_OK);
+    SettingsSnapshot loaded;
+    REQUIRE(startup_config_decode(file, saved, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == saved.sections);
+    const auto startup = parse(file);
+    REQUIRE(field(field(startup.get(), "revisions"), "power")->valueint == 2);
+    REQUIRE(!field(field(startup.get(), "revisions"), "heating"));
+    const auto portable = document();
+    REQUIRE(field(portable.get(), "version")->valueint == 20);
+    const auto* controllers = field(portable.get(), "controllers");
+    REQUIRE(!field(controllers, "heating") && field(controllers, "power"));
+    const auto* line = cJSON_GetArrayItem(field(field(controllers, "power"), "items"), 0);
+    REQUIRE(field(line, "phaseCount")->valueint == 3 && cJSON_IsTrue(field(line, "notify")));
+    REQUIRE(!field(line, "phasePresent") && !field(line, "phaseAlarms"));
+
+    auto bad = copy(portable.get());
+    auto* bad_power = mutable_field(mutable_field(bad.get(), "controllers"), "power");
+    auto* bad_line = cJSON_GetArrayItem(mutable_field(bad_power, "items"), 0);
+    auto* inputs = mutable_field(bad_line, "inputIds");
+    REQUIRE(cJSON_ReplaceItemInArray(inputs, 0, cJSON_CreateString("in-0/1")));
+    unchanged_after(bad.get(), BackupResult::Conflict);
+
+    boot(true, 0x445586);
+    REQUIRE(restore(portable.get()) == BackupResult::Ok);
+    boot(false, 0x445586);
+    const auto recovered = document();
+    REQUIRE(print(field(recovered.get(), "controllers")) == print(controllers));
+    REQUIRE(
+        backup_test::relay(0));  // Power settings do not alter unrelated persisted output states.
+    const auto heating = parse(
+        R"({"baseRevision":1,"enabled":false,"boilerRelayId":"","pumpRelayId":"","floorThermostatIds":[],"airThermostatIds":[],"valveOpenDelaySeconds":180,"boilerProtection":{"targetC":0,"deltaC":10,"delaySeconds":120,"restartOffSeconds":5,"restart":false,"notify":false}})");
+    REQUIRE(controller_update(ControllerKind::Heating, heating.get(), error)
+            == ControllerResult::Ok);
+    const auto combined = document();
+    REQUIRE(field(combined.get(), "version")->valueint == 20);
+    REQUIRE(restore(combined.get()) == BackupResult::Ok);
+    boot(false, 0x445586);
+    const auto combined_restored = document();
+    REQUIRE(print(field(combined_restored.get(), "controllers"))
+            == print(field(combined.get(), "controllers")));
+    Json heating_status(controller_status_json(ControllerKind::Heating), cJSON_Delete);
+    cJSON_SetNumberValue(mutable_field(heating.get(), "baseRevision"),
+                         field(heating_status.get(), "revision")->valueint);
+    REQUIRE(cJSON_AddStringToObject(
+        mutable_field(heating.get(), "boilerProtection"), "powerLineId", "grid"));
+    REQUIRE(controller_update(ControllerKind::Heating, heating.get(), error)
+            == ControllerResult::Ok);
+    const auto protected_snapshot = snapshot();
+    const auto& protected_record =
+        protected_snapshot.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(protected_record.size() > 8
+            && std::string(protected_record.begin(), protected_record.begin() + 8) == "FCCTRL22");
+    REQUIRE(startup_config_encode(protected_snapshot, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, protected_snapshot, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == protected_snapshot.sections);
+    const auto version21 = document();
+    REQUIRE(field(version21.get(), "version")->valueint == 21);
+    auto bad_version = copy(version21.get());
+    cJSON_SetNumberValue(mutable_field(bad_version.get(), "version"), 20);
+    unchanged_after(bad_version.get(), BackupResult::InvalidInput);
+    auto dangling_copy = copy(version21.get());
+    cJSON_DeleteItemFromObjectCaseSensitive(mutable_field(dangling_copy.get(), "controllers"),
+                                            "power");
+    REQUIRE(restore(dangling_copy.get()) == BackupResult::Ok);
+    boot(false, 0x445586);
+    heating_status.reset(controller_status_json(ControllerKind::Heating));
+    REQUIRE(text(field(heating_status.get(), "boilerProtection"), "powerLineId") == "grid");
+    const std::string remote_line = "fcplcn-0123456789abcdef0123456789abcdef/grid";
+    auto* dangling_heating =
+        mutable_field(mutable_field(dangling_copy.get(), "controllers"), "heating");
+    REQUIRE(
+        cJSON_ReplaceItemInObjectCaseSensitive(mutable_field(dangling_heating, "boilerProtection"),
+                                               "powerLineId",
+                                               cJSON_CreateString(remote_line.c_str())));
+    REQUIRE(restore(dangling_copy.get()) == BackupResult::Ok);
+    boot(false, 0x445586);
+    heating_status.reset(controller_status_json(ControllerKind::Heating));
+    REQUIRE(text(field(heating_status.get(), "boilerProtection"), "powerLineId") == remote_line);
+    const auto remote_snapshot = snapshot();
+    REQUIRE(startup_config_encode(remote_snapshot, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, remote_snapshot, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == remote_snapshot.sections);
+
+    auto delays_backup = document();
+    auto* delays_heating =
+        mutable_field(mutable_field(delays_backup.get(), "controllers"), "heating");
+    REQUIRE(cJSON_AddNumberToObject(delays_heating, "pumpOnDelaySeconds", 6));
+    REQUIRE(cJSON_AddNumberToObject(delays_heating, "pumpOffDelaySeconds", 12));
+    cJSON_SetNumberValue(mutable_field(delays_backup.get(), "version"), 22);
+    REQUIRE(restore(delays_backup.get()) == BackupResult::Ok);
+    boot(false, 0x445586);
+    auto delays_restored = document();
+    REQUIRE(field(delays_restored.get(), "version")->valueint == 22);
+    REQUIRE(print(field(delays_restored.get(), "controllers"))
+            == print(field(delays_backup.get(), "controllers")));
+    const auto delays_snapshot = snapshot();
+    const auto& delays_record =
+        delays_snapshot.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(delays_record.size() > 8
+            && std::string(delays_record.begin(), delays_record.begin() + 8) == "FCCTRL23");
+    REQUIRE(startup_config_encode(delays_snapshot, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, delays_snapshot, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == delays_snapshot.sections);
+    REQUIRE(restore(legacy.get()) == BackupResult::Ok);
+    boot(false, 0x445586);
+    Json reset(controller_status_json(ControllerKind::Power), cJSON_Delete);
+    REQUIRE(cJSON_IsFalse(field(reset.get(), "enabled")));
+    REQUIRE(cJSON_GetArraySize(field(reset.get(), "items")) == 0);
+    heating_status.reset(controller_status_json(ControllerKind::Heating));
+    REQUIRE(cJSON_IsNull(field(heating_status.get(), "pumpOnDelaySeconds")));
+    REQUIRE(field(heating_status.get(), "pumpOffDelaySeconds")->valueint == 0);
 }
 
 void thermostat_rejection()
@@ -3441,6 +3773,7 @@ void irrigation_clone()
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {
+        {"factory_reset_storage", factory_reset_storage},
         {"startup_codec", startup_codec},
         {"startup_display_fallback", startup_display_fallback},
         {"startup_storage_policy", startup_storage_policy},
@@ -3487,6 +3820,7 @@ int main(int argc, char** argv)
         {"maximum_meteo", maximum_meteo},
         {"thermostat_clone", thermostat_clone},
         {"heating_clone", heating_clone},
+        {"power_clone", power_clone},
         {"thermostat_rejection", thermostat_rejection},
         {"thermostat_missing_source", thermostat_missing_source},
         {"legacy_v3_storage", legacy_v3_storage},

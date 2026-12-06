@@ -7,7 +7,8 @@ import { roles } from '../lib/presentation';
 interface HomeNavigationProps {
   home: HomeView;
   activeHub: HubView | undefined;
-  owner: boolean;
+  isAdmin: boolean;
+  canConfigure: boolean;
   online: boolean;
   view: CloudView;
   setView: (view: CloudView) => void;
@@ -16,7 +17,8 @@ interface HomeNavigationProps {
 export function HomeNavigation({
   home,
   activeHub,
-  owner,
+  isAdmin,
+  canConfigure,
   online,
   view,
   setView,
@@ -35,7 +37,7 @@ export function HomeNavigation({
               ? 'Хаб на связи. Состояния подтверждаются локальными PLC.'
               : activeHub
                 ? 'Нет свежей связи с хабом. Локальная автоматика продолжает работать.'
-                : 'Привяжите локальный Linux-хаб, чтобы устройства появились в облаке.'}
+                : 'Устройства появятся после подключения хаба.'}
           </p>
         </div>
         <span class={'connection-badge ' + (online ? 'online' : 'offline')}>
@@ -50,27 +52,29 @@ export function HomeNavigation({
           onClick={() => setView('control')}
         >
           <Icon name="home" />
-          Управление
+          {isAdmin ? 'Управление' : 'Пульт'}
         </button>
-        <button
-          data-cloud-nav="connection"
-          class={view === 'connection' ? 'active' : ''}
-          onClick={() => setView('connection')}
-        >
-          <Icon name="hub" />
-          Подключение
-        </button>
-        {owner ? (
+        {canConfigure ? (
+          <button
+            data-cloud-nav="connection"
+            class={view === 'connection' ? 'active' : ''}
+            onClick={() => setView('connection')}
+          >
+            <Icon name="hub" />
+            Подключение
+          </button>
+        ) : null}
+        {canConfigure ? (
           <button
             data-cloud-nav="access"
             class={view === 'access' ? 'active' : ''}
             onClick={() => setView('access')}
           >
             <Icon name="users" />
-            Пользователи
+            Доступ к дому
           </button>
         ) : null}
-        {owner ? (
+        {canConfigure ? (
           <button
             data-cloud-nav="firmware"
             class={view === 'firmware' ? 'active' : ''}

@@ -4,7 +4,7 @@ import type { HubSnapshot } from '../../../../shared/types.js';
 import type { PultSettingsView } from '../../../../shared/pult.js';
 import { Icon } from '../../icons';
 import { deviceName, temperature, text } from '../../model';
-import { canConfigure, portal } from '../../portal';
+import { canConfigure } from '../../portal';
 import { MeteoHistoryButton } from '../meteo/history-button';
 import { pultAirReading, type PultEntry } from './model';
 import { PultNetworkSummary } from './network-summary';
@@ -31,7 +31,6 @@ export function PultSummary({
       ? snapshot.pult
       : accepted;
   const source = settings?.temperatureSource;
-  const historySource = portal ? null : source;
   const entry = source
     ? entries.find(
         (value) =>
@@ -54,7 +53,7 @@ export function PultSummary({
       <div class="pult-summary">
         <PultSecuritySummary snapshot={snapshot} connected={connected} />
         <section
-          class={`pult-summary-card pult-summary-climate${historySource ? ' pult-summary-with-chart' : ''}`}
+          class={`pult-summary-card pult-summary-climate${source ? ' pult-summary-with-chart' : ''}`}
           aria-label="Температура воздуха"
           data-pult-temperature
         >
@@ -92,11 +91,11 @@ export function PultSummary({
               </small>
             ) : null}
           </div>
-          {historySource && (
+          {source && (
             <MeteoHistoryButton
-              key={`${historySource.deviceId}/${historySource.itemId}`}
-              deviceId={historySource.deviceId}
-              sensorId={historySource.itemId}
+              key={`${source.deviceId}/${source.itemId}`}
+              deviceId={source.deviceId}
+              sensorId={source.itemId}
               name={sourceName}
               iconOnly
             />

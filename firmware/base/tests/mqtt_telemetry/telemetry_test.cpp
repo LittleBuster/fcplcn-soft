@@ -131,7 +131,8 @@ int main(int argc, char** argv)
         cJSON_AddStringToObject(value.get(), "oversized", large.c_str());
         require(!mqtt_telemetry_key(value.get(), unchanged) && unchanged == "sentinel",
                 "oversized key accepted");
-        require(!cache.needs_publish(static_cast<MqttTelemetryChannel>(9), original, 0),
+        require(!cache.needs_publish(
+                    static_cast<MqttTelemetryChannel>(kMqttTelemetryChannelCount), original, 0),
                 "invalid channel accepted");
         cache.accepted(kChannel, large, 0);
         require(cache.needs_publish(kChannel, original, 1), "oversized state polluted the cache");

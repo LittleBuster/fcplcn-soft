@@ -31,16 +31,20 @@
         if (busy || document.getElementById('app-view').hidden) return;
         if (!response.ok) throw new Error(data.error || 'Кнопки симулятора недоступны');
         container.replaceChildren();
-        status.textContent = data.inputs.length
-          ? 'Нажмите или отпустите виртуальную кнопку. Привязанные входы сами не изменяются.'
-          : 'Назначьте цифровой вход в модуле «Кнопки», чтобы проверить нажатие.';
+        status.textContent = data.inputs.some(({ power }) => power)
+          ? 'Здесь можно отключить и восстановить виртуальные фазы питания.'
+          : data.inputs.length
+            ? 'Нажмите или отпустите виртуальную кнопку. Привязанные входы сами не изменяются.'
+            : 'Назначьте цифровой вход в модуле «Кнопки», чтобы проверить нажатие.';
         for (const input of data.inputs) {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'button secondary';
           button.dataset.simulatorInput = input.id;
           button.setAttribute('aria-pressed', String(input.pressed));
-          button.textContent = `${input.pressed ? 'Отпустить' : 'Нажать'} ${input.id}`;
+          button.textContent = input.power
+            ? `${input.pressed ? 'Отключить' : 'Восстановить'} ${input.power}`
+            : `${input.pressed ? 'Отпустить' : 'Нажать'} ${input.id}`;
           button.addEventListener('click', async () => {
             if (busy) return;
             busy = true;

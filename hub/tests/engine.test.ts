@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { ActivityActor, DeviceOutage } from '../shared/activity.js';
 import type { EngineOptions } from '../src/engine-types.js';
 import type { CommandView } from '../shared/types.js';
+import { projectPublicDevice } from '../shared/public-device.js';
 import { createEngine } from '../src/engine.js';
 import { HubRegistry } from '../src/protocol/registry.js';
 
@@ -38,6 +39,7 @@ const heartbeat = (sequence = 1, bootId = boot) => ({
 });
 const sockets = (bootId = boot) => ({
   enabled: true,
+  revision: 3,
   commandSequence: 7,
   bootId,
   uptimeMs: 100_000,
@@ -213,6 +215,256 @@ test('hourly history observes only live meteo packets from the current online PL
     assert.deepEqual(collected, []);
     f.receive('controllers/meteo/status', meteo);
     assert.deepEqual(collected, [id]);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('thermostat history observes current live relay reports without coalescing changes', () => {
+  const observed: unknown[] = [];
+  const f = fixture({
+    onThermostats: (device) => observed.push(device.controllers.thermostats?.data.items),
+  });
+  const topic = 'controllers/thermostats/status';
+  const heating = { id: 'floor', name: 'Тёплый пол', actual: true };
+  const idle = { ...heating, actual: false };
+  const report = { enabled: true, bootId: boot, uptimeMs: 100_000, commandSequence: 0 };
+  try {
+    f.receive(topic, { ...report, items: [idle] }, true);
+    f.receive('system/status', heartbeat(), true);
+    assert.deepEqual(observed, []);
+
+    f.receive(topic, { ...report, items: [heating] });
+    assert.deepEqual(observed, []);
+    f.receive('system/status', heartbeat(2));
+    f.advance(100);
+    f.receive(topic, { ...report, uptimeMs: 100_100, items: [idle] });
+    f.receive(topic, { ...report, uptimeMs: 100_200, items: [heating] }, true);
+    assert.deepEqual(observed, [[heating], [idle]]);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('a live leak received before the first heartbeat is reported once the boot is confirmed', () => {
+  const observed: unknown[] = [];
+  const f = fixture({ onLeaks: (deviceId, _name, data) => observed.push([deviceId, data.items]) });
+  const topic = 'controllers/leaks/status';
+  const items = [
+    {
+      id: 'sink',
+      name: 'Мойка',
+      relayId: 'rly-0/1',
+      latched: true,
+      available: true,
+      valveOpen: false,
+      error: null,
+      sensors: [{ id: 'floor', name: 'Под мойкой', inputId: 'in-0/1', contact: 'no', wet: true }],
+    },
+  ];
+  const report = { enabled: true, bootId: boot, uptimeMs: 100_000, items };
+  try {
+    f.receive(topic, report, true);
+    f.receive('system/status', heartbeat(), true);
+    assert.deepEqual(observed, []);
+    f.receive(topic, report);
+    assert.deepEqual(observed, []);
+    f.receive('system/status', heartbeat(2));
+    f.receive('system/status', heartbeat(3));
+    assert.deepEqual(observed, [[id, items]]);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('boiler alarms use live status from the current PLC boot and honor the notification setting', () => {
+  const observed: unknown[] = [];
+  const f = fixture({
+    onHeatingAlarm: (deviceId, _name, active) => observed.push([deviceId, active]),
+  });
+  const topic = 'controllers/heating/status';
+  const alarm = { bootId: boot, uptimeMs: 100_000, alarm: true, notify: true };
+  try {
+    f.receive(topic, alarm, true);
+    f.receive('system/status', heartbeat(), true);
+    f.receive(topic, alarm);
+    assert.deepEqual(observed, []);
+    f.receive('system/status', heartbeat(2));
+    f.receive(topic, { ...alarm, uptimeMs: 99_999, alarm: false });
+    f.receive(topic, { ...alarm, bootId: 'other-boot', alarm: false });
+    f.receive(topic, { ...alarm, uptimeMs: 100_001, notify: false });
+    assert.deepEqual(observed, [
+      [id, true],
+      [id, false],
+    ]);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('power phase alerts accept only validated live observations of the current PLC boot', () => {
+  const observed: unknown[] = [];
+  const f = fixture({
+    onPowerAlarm: (_id, _name, data) => observed.push(data.items[0].phaseAlarms),
+  });
+  const route = 'controllers/power/status';
+  const item = {
+    id: 'line',
+    name: 'Ввод',
+    notify: true,
+    phaseCount: 3,
+    inputIds: ['in-0/1', 'in-0/2', 'in-0/3'],
+    phasePresent: [false, true, true],
+    phaseAlarms: [true, false, false],
+  };
+  const status = { bootId: boot, uptimeMs: 100_000, enabled: true, items: [item] };
+  try {
+    f.receive('system/status', heartbeat());
+    f.receive(route, status, true);
+    f.receive(route, { ...status, items: [{ ...item, phaseAlarms: [true] }] });
+    f.receive(route, { ...status, bootId: 'incorrect' });
+    assert.deepEqual(observed, []);
+    f.receive(route, status);
+    assert.deepEqual(observed, [[true, false, false]]);
+    f.receive(route, { ...status, uptimeMs: 99_999 });
+    assert.equal(observed.length, 1);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('power and heating project only confirmed public observations without Telegram', () => {
+  const archive: { alarm: boolean; boilerActual: boolean | null | undefined; at?: string }[] = [];
+  const f = fixture({
+    onHeating: (device, alarm) =>
+      archive.push({
+        alarm,
+        boilerActual: device.monitoring?.heating?.boilerActual,
+        at: device.heatingReceivedAt,
+      }),
+  });
+  const powerTopic = 'controllers/power/status';
+  const heatingTopic = 'controllers/heating/status';
+  const power = {
+    bootId: boot,
+    uptimeMs: 100_000,
+    enabled: true,
+    items: [
+      {
+        id: 'mains',
+        name: 'Питание котла',
+        notify: false,
+        phaseCount: 3,
+        inputIds: ['in-0/1', 'in-0/2', 'in-0/3'],
+        phasePresent: [true, false, null],
+        phaseAlarms: [false, true, null],
+      },
+    ],
+  };
+  const oldHeating = { bootId: boot, uptimeMs: 100_000, alarm: false, notify: false };
+  const heating = {
+    ...oldHeating,
+    uptimeMs: 100_001,
+    alarm: true,
+    enabled: true,
+    boilerAssigned: true,
+    pumpAssigned: true,
+    boilerActual: true,
+    pumpActual: false,
+    supplyTemperatureC: 52.75,
+    returnTemperatureC: 42.5,
+    pumpSupplyTemperatureC: 33.25,
+    pumpReturnTemperatureC: 28.5,
+    floorTemperatures: [
+      { id: 'kitchen', name: 'Кухня', temperatureC: 26.5, meteoId: 'private-floor-probe' },
+      { id: 'hall', name: 'Прихожая', temperatureC: null },
+    ],
+    restartRelayId: 'private',
+  };
+  const get = () => projectPublicDevice(f.registry.snapshot().devices[0]);
+  try {
+    f.live();
+    f.receive(powerTopic, power, true);
+    f.receive(heatingTopic, oldHeating);
+    assert.equal(get().monitoring, undefined, 'Legacy alarms and retained readings show no tiles');
+
+    f.receive(powerTopic, power);
+    f.receive(heatingTopic, heating);
+    assert.deepEqual(archive, [
+      { alarm: true, boilerActual: true, at: new Date(1000).toISOString() },
+    ]);
+    const view = get();
+    assert.deepEqual(view.monitoring, {
+      power: {
+        fresh: true,
+        enabled: true,
+        items: [{ id: 'mains', name: 'Питание котла', phasePresent: [true, false, null] }],
+      },
+      heating: {
+        fresh: true,
+        enabled: true,
+        boilerAssigned: true,
+        pumpAssigned: true,
+        boilerActual: true,
+        pumpActual: false,
+        supplyTemperatureC: 52.75,
+        returnTemperatureC: 42.5,
+        pumpSupplyTemperatureC: 33.25,
+        pumpReturnTemperatureC: 28.5,
+        floorTemperatures: [
+          { id: 'kitchen', name: 'Кухня', temperatureC: 26.5 },
+          { id: 'hall', name: 'Прихожая', temperatureC: null },
+        ],
+      },
+    });
+    assert.equal(JSON.stringify(view.monitoring).includes('inputIds'), false);
+    assert.equal(JSON.stringify(view.monitoring).includes('private'), false);
+    assert.equal(JSON.stringify(view.monitoring).includes('notify'), false);
+
+    f.receive(heatingTopic, { ...heating, boilerActual: false });
+    assert.equal(
+      get().monitoring?.heating?.boilerActual,
+      true,
+      'Duplicates cannot undo the last sample',
+    );
+    f.receive(powerTopic, { ...power, uptimeMs: 100_002, enabled: false });
+    assert.deepEqual(get().monitoring?.power?.items[0].phasePresent, [null, null, null]);
+    f.receive(powerTopic, { ...power, uptimeMs: 100_003 });
+
+    f.advance(36_000);
+    f.receive('system/status', { ...heartbeat(2), uptimeSec: 136 });
+    assert.equal(get().online, true);
+    assert.equal(get().monitoring?.heating?.fresh, false);
+    assert.equal(get().monitoring?.heating?.boilerActual, null);
+    assert.equal(get().monitoring?.heating?.supplyTemperatureC, null);
+    assert.equal(get().monitoring?.heating?.returnTemperatureC, null);
+    assert.equal(get().monitoring?.heating?.pumpSupplyTemperatureC, null);
+    assert.equal(get().monitoring?.heating?.pumpReturnTemperatureC, null);
+    assert.deepEqual(get().monitoring?.heating?.floorTemperatures, [
+      { id: 'kitchen', name: 'Кухня', temperatureC: null },
+      { id: 'hall', name: 'Прихожая', temperatureC: null },
+    ]);
+    assert.deepEqual(get().monitoring?.power?.items[0].phasePresent, [null, null, null]);
+
+    f.receive('system/status', heartbeat(1, 'boot-new'));
+    f.receive(heatingTopic, { ...heating, uptimeMs: 136_000 });
+    assert.equal(
+      get().monitoring?.heating?.fresh,
+      false,
+      'An observation from a retired boot stays stale',
+    );
+    f.receive(heatingTopic, {
+      ...heating,
+      bootId: 'boot-new',
+      pumpActual: true,
+      supplyTemperatureC: 'invalid',
+    });
+    assert.equal(get().monitoring?.heating?.pumpActual, true);
+    assert.equal(get().monitoring?.heating?.supplyTemperatureC, null);
+    assert.equal(get().monitoring?.heating?.returnTemperatureC, 42.5);
+    f.registry.receive(`fcplcn/${id}/availability`, 'offline');
+    assert.equal(get().monitoring?.heating?.pumpActual, null);
+    assert.equal(get().monitoring?.heating?.boilerAssigned, true);
   } finally {
     f.registry.close();
   }
@@ -461,6 +713,7 @@ test('command sequences start above both firmware counters and ACKs match every 
     const packet = f.publications[0].payload;
     assert.equal(packet.sequence, 8);
     assert.equal(packet.bootId, boot);
+    assert.equal(packet.baseRevision, 3);
     assert.equal(packet.expiresAtUptimeMs, 104_000);
     assert.equal(
       f.registry.snapshot().devices[0].controllers.sockets!.data.items instanceof Array,
@@ -508,6 +761,56 @@ test('command sequences start above both firmware counters and ACKs match every 
       error: 'Реле недоступно',
     });
     assert.equal((await next).status, 'rejected');
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('switch commands reject stale UI targets and a revision changed during journal writes', async () => {
+  const started = deferred();
+  const f = fixture({ activity: { commandStarted: () => started.promise } });
+  try {
+    f.live();
+    await assert.rejects(
+      f.registry.command(id, 'sockets', 'socket-1', true, undefined, undefined, undefined, {
+        bootId: boot,
+        baseRevision: 2,
+      }),
+      /Привязка канала изменилась/,
+    );
+    await assert.rejects(
+      f.registry.command(id, 'sockets', 'socket-1', true, undefined, undefined, undefined, {
+        bootId: 'old-boot',
+        baseRevision: 3,
+      }),
+      /Привязка канала изменилась/,
+    );
+    const pending = f.registry.command(id, 'sockets', 'socket-1', true);
+    f.receive('controllers/sockets/status', { ...sockets(), revision: 4, uptimeMs: 100_001 });
+    started.resolve();
+    assert.match((await pending).error ?? '', /Привязка канала изменилась/);
+    assert.equal(f.publications.length, 0);
+  } finally {
+    started.resolve();
+    f.registry.close();
+  }
+});
+
+test('an ACK observed at the deadline cannot beat a delayed timeout callback', async () => {
+  const f = fixture();
+  try {
+    f.live();
+    const pending = f.registry.command(id, 'sockets', 'socket-1', true);
+    f.advance(f.options.commandTimeoutMs);
+    f.receive('controllers/sockets/ack', {
+      ok: true,
+      bootId: boot,
+      sequence: 8,
+      id: 'socket-1',
+      value: true,
+    });
+    assert.equal((await pending).status, 'unknown');
+    assert.equal(f.registry.snapshot().commands[0].status, 'unknown');
   } finally {
     f.registry.close();
   }
@@ -687,8 +990,8 @@ test('availability loss cannot leave a cached live PLC commandable', async () =>
   }
 });
 
-test('demo heating settings are available through PLC management', async () => {
-  const engine = createEngine({ ...settings(), mode: 'demo' });
+test('demo heating probes, protection and pump timing are available through PLC management', async () => {
+  const engine = createEngine({ ...settings(), mode: 'demo', commandTimeoutMs: 10_000 });
   try {
     await engine.start();
     const id = 'fcplcn-demo-living';
@@ -697,26 +1000,86 @@ test('demo heating settings are available through PLC management', async () => {
     assert.equal(initial.status, 200);
     assert.ok(!Array.isArray(initial.data));
     assert.equal(initial.data.supported, true);
+    assert.equal(initial.data.pumpOnDelaySeconds, null);
+    assert.equal(initial.data.pumpOffDelaySeconds, 0);
     const catalog = await engine.service!(id, 'GET', '/controllers');
     assert.ok(!Array.isArray(catalog.data));
     const free = (catalog.data.resources as Record<string, unknown>[])
       .filter((entry) => entry.kind === 'relay' && !entry.ownerController)
       .map((entry) => entry.id);
-    assert.ok(free.length >= 2);
-    const update = await engine.service!(id, 'POST', route, {
+    assert.ok(free.length >= 3);
+    const heating = {
       baseRevision: initial.data.revision,
       enabled: true,
       boilerRelayId: free[0],
       pumpRelayId: free[1],
+      restartRelayId: free[2],
+      supplyMeteoId: 'temp-floor',
+      returnMeteoId: 'temp-living',
+      pumpSupplyMeteoId: 'temp-floor',
+      pumpReturnMeteoId: 'temp-floor',
+      boilerProtection: {
+        targetC: 60,
+        deltaC: 10,
+        delaySeconds: 300,
+        restartOffSeconds: 5,
+        restart: false,
+        notify: true,
+        powerLineId: '',
+      },
       floorThermostatIds: ['thermo-floor'],
       airThermostatIds: [],
       valveOpenDelaySeconds: 180,
+    };
+    const rejected = await engine.service!(id, 'POST', route, heating);
+    assert.equal(rejected.status, 409);
+    const update = await engine.service!(id, 'POST', route, {
+      ...heating,
+      returnMeteoId: 'temp-floor',
+      pumpOnDelaySeconds: 240,
+      pumpOffDelaySeconds: 20,
     });
     assert.equal(update.status, 200);
     assert.ok(!Array.isArray(update.data));
     assert.deepEqual(update.data.floorThermostatIds, ['thermo-floor']);
     assert.equal(update.data.boilerActual, false);
     assert.equal(update.data.pumpActual, false);
+    // The simulated 1-Wire probe reports once its discovery scan completes.
+    let saved = await engine.service!(id, 'GET', route);
+    for (let attempt = 0; attempt < 80; attempt++) {
+      if (!Array.isArray(saved.data) && saved.data.supplyTemperatureC !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      saved = await engine.service!(id, 'GET', route);
+    }
+    assert.equal(saved.status, 200);
+    assert.ok(!Array.isArray(saved.data));
+    assert.equal(saved.data.restartRelayId, free[2]);
+    assert.equal(saved.data.supplyMeteoId, 'temp-floor');
+    assert.equal(saved.data.returnMeteoId, 'temp-floor');
+    assert.equal(saved.data.supplyTemperatureC, 26.2);
+    assert.equal(saved.data.returnTemperatureC, 26.2);
+    assert.equal(saved.data.pumpSupplyTemperatureC, 26.2);
+    assert.equal(saved.data.pumpReturnTemperatureC, 26.2);
+    assert.deepEqual(saved.data.boilerProtection, heating.boilerProtection);
+    assert.equal(saved.data.pumpOnDelaySeconds, 240);
+    assert.equal(saved.data.pumpOffDelaySeconds, 20);
+    const invalidTiming = await engine.service!(id, 'POST', route, {
+      ...heating,
+      baseRevision: saved.data.revision,
+      returnMeteoId: 'temp-floor',
+      pumpOnDelaySeconds: null,
+      pumpOffDelaySeconds: -1,
+    });
+    assert.equal(invalidTiming.status, 400);
+    const updatedWithLegacyBody = await engine.service!(id, 'POST', route, {
+      ...heating,
+      baseRevision: saved.data.revision,
+      returnMeteoId: 'temp-floor',
+    });
+    assert.equal(updatedWithLegacyBody.status, 200);
+    assert.ok(!Array.isArray(updatedWithLegacyBody.data));
+    assert.equal(updatedWithLegacyBody.data.pumpOnDelaySeconds, 240);
+    assert.equal(updatedWithLegacyBody.data.pumpOffDelaySeconds, 20);
   } finally {
     await engine.stop();
   }

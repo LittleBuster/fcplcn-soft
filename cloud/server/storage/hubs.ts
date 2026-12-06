@@ -1,5 +1,5 @@
 import { CLOUD_MAX_PACKET, type CloudHubView } from '../../../hub/shared/cloud.js';
-import type { CloudDatabase, SQL } from '../db.js';
+import { cloudAccessLock, type CloudDatabase, type SQL } from '../db.js';
 import { CloudError, uuid } from '../errors.js';
 
 interface PairCode {
@@ -43,13 +43,15 @@ export class CloudHubRepository {
 
   // Home membership changes and pair-code consumption serialize on the same home row.
   async lockValidPairCode(sql: SQL, hash: string, homeId?: string): Promise<PairCode> {
+    await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
     await this.lockHome(sql, homeId ?? (await this.validPairCode(sql, hash)).home_id);
     const pair = await this.validPairCode(sql, hash);
-    const owner = await sql.query(
-      "SELECT 1 FROM cloud_members WHERE home_id=$1 AND user_id=$2 AND role='owner'",
+    const administrator = await sql.query(
+      `SELECT 1 FROM cloud_members m JOIN cloud_users u ON u.id=m.user_id
+        WHERE m.home_id=$1 AND m.user_id=$2 AND u.is_admin`,
       [pair.home_id, pair.created_by],
     );
-    if (!owner.rowCount || (homeId && pair.home_id !== homeId))
+    if (!administrator.rowCount || (homeId && pair.home_id !== homeId))
       throw new CloudError('Код привязки отозван', 404);
     return pair;
   }
@@ -62,11 +64,12 @@ export class CloudHubRepository {
       name: string;
       installationId: string;
       publicKey: string | null;
+      claimCodeHash: string | null;
     },
   ): Promise<void> {
     const result = await sql.query(
-      "INSERT INTO cloud_hubs(id,home_id,name,installation_id,public_key,broker_state) VALUES($1,$2,$3,$4,$5,'provisioning') ON CONFLICT DO NOTHING RETURNING id",
-      [hub.id, hub.homeId, hub.name, hub.installationId, hub.publicKey],
+      "INSERT INTO cloud_hubs(id,home_id,name,installation_id,public_key,claim_code_hash,broker_state) VALUES($1,$2,$3,$4,$5,$6,'provisioning') ON CONFLICT DO NOTHING RETURNING id",
+      [hub.id, hub.homeId, hub.name, hub.installationId, hub.publicKey, hub.claimCodeHash],
     );
     if (!result.rowCount)
       throw new CloudError(
@@ -90,6 +93,18 @@ export class CloudHubRepository {
       [id, secretHash],
     );
     return Boolean(rowCount);
+  }
+
+  async recoverableClaim(installationId: string, codeHash: string) {
+    const { rows } = await this.db.query<{
+      id: string;
+      home_id: string;
+      broker_secret_hash: string;
+    }>(
+      "SELECT id,home_id,broker_secret_hash FROM cloud_hubs WHERE installation_id=$1 AND claim_code_hash=$2 AND broker_state='active' AND revoked_at IS NULL AND broker_secret_hash IS NOT NULL",
+      [installationId, codeHash],
+    );
+    return rows[0];
   }
 
   async hubForDisconnect(sql: SQL, id: string, installationId: string) {

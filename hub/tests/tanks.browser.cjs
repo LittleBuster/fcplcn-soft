@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 
-async function checkTanks({ page, context, base, artifacts }) {
+async function checkTanks({ page, context, base, artifacts, activeFill }) {
   await page.locator('[data-pult-filter="tanks"]').click();
   const card = page.locator('[data-controller-kind="tanks"]').first();
   await card.waitFor();
@@ -43,6 +43,7 @@ async function checkTanks({ page, context, base, artifacts }) {
   );
   await expect(card).toHaveAttribute('data-pult-state', 'on');
   await expect(card).toHaveClass(/pult-state-on/);
+  await expect(card).toHaveCSS('background-image', activeFill);
   const paint = () =>
     card.evaluate((element) => {
       const style = getComputedStyle(element);
@@ -92,7 +93,7 @@ async function checkTanks({ page, context, base, artifacts }) {
   await expect(monitoring).toHaveAttribute('aria-pressed', 'false');
   await expect(card).toHaveAttribute('data-pult-state', 'off');
   await expect(card).toHaveClass(/pult-state-off/);
-  await expect.poll(paint).not.toEqual(onPaint);
+  await expect(card).toHaveCSS('background-image', 'none');
   const offPaint = await paint();
   await expect(card.locator('[data-tank-level]')).toHaveAttribute('data-tank-level', 'unknown');
   const read = async () => {
@@ -116,7 +117,7 @@ async function checkTanks({ page, context, base, artifacts }) {
   await expect(monitoring).toHaveAttribute('aria-pressed', 'true');
   await expect(card).toHaveAttribute('data-pult-state', 'on');
   await expect.poll(paint).toEqual(onPaint);
-  assert.notDeepEqual(onPaint, offPaint, 'Confirmed monitoring uses a visibly active background');
+  assert.notEqual(onPaint[2], offPaint[2], 'Confirmed monitoring changes the tank border');
   await expect(card.locator('[data-tank-level]')).toHaveAttribute('data-tank-level', '50');
   await outputs('on', 'on');
 
@@ -158,6 +159,7 @@ async function checkTanks({ page, context, base, artifacts }) {
       await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
       await expect(status).toHaveText('Ошибка бака');
       await expect(card).toHaveAttribute('data-pult-state', 'error');
+      await expect(card).toHaveCSS('background-image', 'none');
       await expect(status).toHaveAttribute('title', fault);
     }
     issue = null;
@@ -186,9 +188,14 @@ async function checkTanks({ page, context, base, artifacts }) {
         .locator('.pult-controls > [data-pult-tile]')
         .evaluateAll((elements) =>
           elements.map((element) => {
+            const kind = element.dataset.controllerKind;
+            const previousAlignment = element.style.alignSelf;
+            // Measure the tank itself when a taller tile in its row stretches the grid items.
+            if (kind === 'tanks') element.style.alignSelf = 'start';
             const box = element.getBoundingClientRect();
+            if (kind === 'tanks') element.style.alignSelf = previousAlignment;
             return {
-              kind: element.dataset.controllerKind,
+              kind,
               width: box.width,
               height: box.height,
               top: box.top,
@@ -237,7 +244,8 @@ async function checkTanks({ page, context, base, artifacts }) {
     await expect(monitoring).toHaveAttribute('aria-pressed', 'mixed');
     await expect(card).toHaveAttribute('data-pult-state', 'unknown');
     await expect(card).toHaveClass(/pult-state-unknown/);
-    assert.notDeepEqual(await paint(), onPaint, 'Stale monitoring never keeps its active color');
+    await expect(card).toHaveCSS('border-top-style', 'dashed');
+    assert.deepEqual((await paint()).slice(0, 2), offPaint.slice(0, 2));
     assert.equal(await card.locator('[data-tank-water]').count(), 0);
     await outputs('unknown', 'unknown');
   } finally {

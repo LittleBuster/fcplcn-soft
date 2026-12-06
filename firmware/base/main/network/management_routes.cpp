@@ -101,7 +101,7 @@ bool string_field(const cJSON* root,
  * @param[in] path Complete relative service path.
  * @param[out] kind Selected controller family.
  * @param[out] suffix Remaining operation suffix.
- * @return True for one of the five supported families.
+ * @return True for a supported compiled controller family.
  */
 bool controller_path(std::string_view path, ControllerKind& kind, std::string_view& suffix)
 {
@@ -122,6 +122,8 @@ bool controller_path(std::string_view path, ControllerKind& kind, std::string_vi
         kind = ControllerKind::Thermostats;
     else if (name == "heating")
         kind = ControllerKind::Heating;
+    else if (name == "power")
+        kind = ControllerKind::Power;
     else if (name == "irrigation")
         kind = ControllerKind::Irrigation;
     else if (name == "tanks")
@@ -162,7 +164,8 @@ ManagementRouteResult controller_failure(ControllerResult result, const std::str
  */
 ManagementRouteResult controller_response(ControllerKind kind)
 {
-    auto* data = controller_status_json(kind, kind == ControllerKind::Meteo);
+    auto* data = controller_status_json(
+        kind, kind == ControllerKind::Meteo || kind == ControllerKind::Power);
     if (!data || !cJSON_AddBoolToObject(data, "ok", true)) {
         cJSON_Delete(data);
         return failure(500, "Не удалось прочитать состояния контроллера");
@@ -320,9 +323,13 @@ controller_route(const ManagementRequest& request, ControllerKind kind, std::str
                || (suffix == "/enabled"
                    && (kind == ControllerKind::Thermostats || kind == ControllerKind::Tanks
                        || kind == ControllerKind::Irrigation))) {
-        if (!settings_json_fields(body, {"id", "value"})
-            || !string_field(body, "id", id, kSocketMaxIdBytes) || !cJSON_IsBool(value))
-            return failure(400, "Укажите ID элемента и состояние true/false");
+        std::uint32_t base_revision;
+        const bool valid_fields =
+            suffix == "/state" ? settings_json_fields(body, {"id", "value"}, {"baseRevision"})
+                               : settings_json_fields(body, {"id", "value"});
+        if (!valid_fields || !string_field(body, "id", id, kSocketMaxIdBytes)
+            || !cJSON_IsBool(value) || !settings_json_optional_revision(body, base_revision))
+            return failure(400, "Проверьте ID, состояние и ревизию канала");
         result = kind == ControllerKind::Irrigation
                      ? controller_irrigation_set_enabled_until(
                            id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message)
@@ -332,8 +339,12 @@ controller_route(const ManagementRequest& request, ControllerKind kind, std::str
                  : kind == ControllerKind::Thermostats
                      ? controller_thermostat_set_enabled_until(
                            id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message)
-                     : controller_set_state_until(
-                           kind, id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message);
+                     : controller_set_state_until(kind,
+                                                  id,
+                                                  cJSON_IsTrue(value),
+                                                  request.expiresAtUptimeMs,
+                                                  message,
+                                                  base_revision);
     } else if (suffix == "/valve" && kind == ControllerKind::Leaks) {
         result = controller_leak_set_valve_until(body, request.expiresAtUptimeMs, message);
     } else if (suffix == "/armed" && kind == ControllerKind::Security) {
@@ -584,17 +595,20 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
         cJSON_AddNumberToObject(response, "revision", config_get().revision);
         return {200, response, {}};
     }
-    if (request.path == "/reboot" || request.path == "/config/restore") {
-        if (!firmware_update_prepare_restart())
+    const bool restore = request.path == "/config/restore";
+    const bool factory = request.path == "/config/factory-reset";
+    if (request.path == "/reboot" || restore || factory) {
+        if (!firmware_update_prepare_restart(request.path == "/reboot"))
             return failure(409, "Во время загрузки прошивки перезагрузка и импорт недоступны");
         if (!hooks.reserveReboot || !hooks.reserveReboot()) {
             firmware_update_cancel_restart();
             return failure(503, "Не удалось подготовить перезагрузку");
         }
         bool account_from_file = false;
-        if (request.path == "/config/restore") {
+        if (restore || factory) {
             std::string error;
-            const auto result = backup_stage_restore(body, error, &account_from_file);
+            const auto result = factory ? backup_stage_factory_reset(body, error)
+                                        : backup_stage_restore(body, error, &account_from_file);
             if (result != BackupResult::Ok) {
                 firmware_update_cancel_restart();
                 return failure(!operation_permitted()                 ? 409
@@ -605,10 +619,10 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
             }
         }
         auto* response = success();
-        if (request.path == "/config/restore") {
+        if (restore || factory)
             cJSON_AddBoolToObject(response, "rebootRequired", true);
+        if (restore)
             cJSON_AddBoolToObject(response, "accountFromFile", account_from_file);
-        }
         return {200, response, {false, false, true}};
     }
     return failure(404, "Неизвестный путь управления");

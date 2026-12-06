@@ -363,32 +363,22 @@ void chevron(std::uint16_t* pixels, int x, int y, bool left, Color color)
 }
 
 /**
- * @brief Draw a line icon identifying the room or floor sensor.
+ * @brief Draw a thermometer icon in the selected slot colour.
  * @param[in,out] pixels Full screen draw buffer.
  * @param[in] x Left of the 34-pixel icon tile.
  * @param[in] y Top of the 34-pixel icon tile.
- * @param[in] room True for the thermometer. False for heating coils.
+ * @param[in] room True for the first slot. False for the second slot.
  */
 void sensor_icon(std::uint16_t* pixels, int x, int y, bool room)
 {
     const auto accent = room ? kCyan : kAmber;
-    rounded(pixels, {x, y, 34, 34}, 10, room ? rgb(32, 63, 76) : rgb(59, 52, 48));
-    if (room) {
-        const auto inside = rgb(32, 63, 76);
-        rounded(pixels, {x + 12, y + 5, 9, 19}, 4, accent);
-        rounded(pixels, {x + 14, y + 7, 5, 17}, 2, inside);
-        dot(pixels, x + 16, y + 23, 6, accent);
-        dot(pixels, x + 16, y + 23, 4, inside);
-        stroke(pixels, x + 16, y + 15, x + 16, y + 23, accent);
-        return;
-    }
-    stroke(pixels, x + 7, y + 26, x + 27, y + 26, accent);
-    for (auto i = 0; i < 3; ++i) {
-        const auto coil = x + 10 + 7 * i;
-        stroke(pixels, coil - 1, y + 21, coil + 1, y + 17, accent);
-        stroke(pixels, coil + 1, y + 17, coil - 1, y + 13, accent);
-        stroke(pixels, coil - 1, y + 13, coil + 1, y + 9, accent);
-    }
+    const auto inside = room ? rgb(32, 63, 76) : rgb(59, 52, 48);
+    rounded(pixels, {x, y, 34, 34}, 10, inside);
+    rounded(pixels, {x + 12, y + 5, 9, 19}, 4, accent);
+    rounded(pixels, {x + 14, y + 7, 5, 17}, 2, inside);
+    dot(pixels, x + 16, y + 23, 6, accent);
+    dot(pixels, x + 16, y + 23, 4, inside);
+    stroke(pixels, x + 16, y + 15, x + 16, y + 23, accent);
 }
 
 /**
@@ -421,10 +411,6 @@ void status_line(std::uint16_t* pixels, int x, int y, Status status)
         case Status::Fresh:
             label = "Свежее показание";
             color = kGreen;
-            break;
-        case Status::Incompatible:
-            label = "Нужен датчик температуры";
-            color = kCoral;
             break;
         case Status::Disabled:
             label = "Метео выключено";
@@ -485,18 +471,18 @@ void metric(std::uint16_t* pixels,
 
 /**
  * @brief Get the human-facing name of a dashboard slot.
- * @param[in] room True for the room slot. False for the floor slot.
+ * @param[in] room True for the first slot. False for the second slot.
  * @return Immutable Russian label.
  */
 std::string_view slot_title(bool room)
 {
-    return room ? "Помещение" : "Тёплый пол";
+    return room ? "Первый датчик" : "Второй датчик";
 }
 
 /**
  * @brief Derive the home card bounds from the current assignments.
  * @param[in] frame Current sensor slots.
- * @param[in] room True for the room slot. False for the floor slot.
+ * @param[in] room True for the first slot. False for the second slot.
  * @return Visible card rectangle, or an empty rectangle for an unassigned slot.
  */
 Rect home_target(const Frame& frame, bool room)
@@ -514,7 +500,7 @@ Rect home_target(const Frame& frame, bool room)
  * @brief Draw a sensor name, live readings and status on a tappable home card.
  * @param[in,out] pixels Full screen draw buffer.
  * @param[in] tile Slot readings.
- * @param[in] room True for the room slot. False for the floor slot.
+ * @param[in] room True for the first slot. False for the second slot.
  * @param[in] rect Layout and tap bounds resolved from both assignments.
  */
 void home_card(std::uint16_t* pixels, const Tile& tile, bool room, Rect rect)
@@ -611,7 +597,7 @@ void home(std::uint16_t* pixels, const Frame& frame, std::string_view product_na
  * @brief Draw a focused sensor view and an explicit return target.
  * @param[in,out] pixels Full screen draw buffer.
  * @param[in] tile Slot readings.
- * @param[in] room True for the room slot. False for the floor slot.
+ * @param[in] room True for the first slot. False for the second slot.
  */
 void detail(std::uint16_t* pixels, const Tile& tile, bool room)
 {
@@ -619,7 +605,7 @@ void detail(std::uint16_t* pixels, const Tile& tile, bool room)
     chevron(pixels, 32, 39, true, kBlue);
     text(pixels, 50, 31, "Назад", 2, kText, 100);
     sensor_icon(pixels, 177, 22, room);
-    text(pixels, 224, 29, slot_title(room), 3, kText, 228);
+    text(pixels, 224, 29, slot_title(room), 3, kText, 240);
     card(pixels,
          kDetailCard,
          22,

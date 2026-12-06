@@ -1050,11 +1050,11 @@ update_meteo_locked(const cJSON* request, std::string& error, std::unique_lock<s
 /**
  * @brief Resolve one display assignment without passing cached values across binding changes.
  * @param[in] id Selected Meteo item ID, or empty.
- * @param[in] temperatureOnly True to require an item configured without humidity.
+ * @param[in] includeHumidity Include a fresh humidity reading when the sensor supports it.
  * @return Name, availability state and fresh measurements for the selected item.
  * @pre The caller holds controller_mutex.
  */
-MeteoDisplayReading display_reading_locked(std::string_view id, bool temperatureOnly)
+MeteoDisplayReading display_reading_locked(std::string_view id, bool includeHumidity)
 {
     MeteoDisplayReading result;
     if (id.empty())
@@ -1075,13 +1075,6 @@ MeteoDisplayReading display_reading_locked(std::string_view id, bool temperature
     }
 
     result.name = item->name;
-    const bool humidity =
-        item->sensorType == SensorProtocol::Dht22
-        || (item->sensorType == SensorProtocol::ModbusRtu && item->modbus.humidityRegister >= 0);
-    if (temperatureOnly && humidity) {
-        result.status = MeteoReadingStatus::Incompatible;
-        return result;
-    }
     if (!config.enabled) {
         result.status = MeteoReadingStatus::Disabled;
         return result;
@@ -1103,7 +1096,7 @@ MeteoDisplayReading display_reading_locked(std::string_view id, bool temperature
 
     result.status = MeteoReadingStatus::Fresh;
     result.temperatureC = sample.temperatureC;
-    if (humidity && sample.humidityPct && std::isfinite(*sample.humidityPct)
+    if (includeHumidity && sample.humidityPct && std::isfinite(*sample.humidityPct)
         && *sample.humidityPct >= 0 && *sample.humidityPct <= 100)
         result.humidityPct = sample.humidityPct;
     return result;
@@ -1114,8 +1107,8 @@ MeteoDisplayReading display_reading_locked(std::string_view id, bool temperature
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Read both display sensors from one locked Meteo configuration.
- * @param[in] roomId Saved Meteo ID for the room card, or empty.
- * @param[in] floorId Saved ID for the temperature-only floor card, or empty.
+ * @param[in] roomId Saved Meteo ID for the first card, or empty.
+ * @param[in] floorId Saved Meteo ID for the second card, or empty.
  * @return Owned display readings with fresh data only.
  * @endcond
  */
@@ -1124,7 +1117,7 @@ MeteoDisplayReadings controller_meteo_display_readings(std::string_view roomId,
 {
     using namespace fcplcn::controllers::detail;
     std::lock_guard lock(controller_mutex);
-    return {display_reading_locked(roomId, false), display_reading_locked(floorId, true)};
+    return {display_reading_locked(roomId, true), display_reading_locked(floorId, false)};
 }
 
 /**

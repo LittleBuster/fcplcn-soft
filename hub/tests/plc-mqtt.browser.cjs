@@ -1,4 +1,4 @@
-/** @file Проверяет настройку индивидуального и общего доступа MQTT из локальной панели. */
+/** @file Проверяет смену пароля PLC и настройку общего доступа MQTT. */
 'use strict';
 const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
@@ -6,10 +6,12 @@ const { expect } = require('@playwright/test');
 async function checkPlcMqtt({ page, base }) {
   const deviceId = 'fcplcn-001122334455';
   const endpoint = base + '/api/v1/plc-mqtt';
+  const discoveryEndpoint = base + '/api/v1/plc-discovery/';
   const sharedEndpoint = endpoint + '/shared';
   const disableEndpoint = sharedEndpoint + '/disable';
   const requests = [];
   const sharedRequests = [];
+  const discoveryRequests = [];
   const viewport = page.viewportSize();
   const recordRequest = (request) => {
     if (request.method() !== 'POST') return;
@@ -17,6 +19,7 @@ async function checkPlcMqtt({ page, base }) {
     if (url === endpoint) requests.push(request.postDataJSON());
     if (url === sharedEndpoint || url === disableEndpoint)
       sharedRequests.push(request.postDataJSON());
+    if (url.startsWith(discoveryEndpoint)) discoveryRequests.push(url);
   };
   page.on('request', recordRequest);
   try {
@@ -40,33 +43,49 @@ async function checkPlcMqtt({ page, base }) {
       false,
     );
     await individualMode.click();
-    await dialog.getByLabel('Идентификатор PLC').fill(deviceId);
-    await dialog.getByRole('button', { name: 'Создать учётную запись' }).click();
     const password = dialog.getByLabel('Пароль MQTT', { exact: true });
-    await expect(password).toHaveValue(/^[A-Za-z0-9_-]{24,}$/);
-    const originalPassword = await password.inputValue();
-    assert.deepEqual(requests, [{ deviceId, replace: false }]);
+    const replace = dialog.getByRole('button', { name: 'Сменить пароль', exact: true });
+    await expect(
+      dialog.getByText('Отдельных учётных записей пока нет.', { exact: true }),
+    ).toBeVisible();
+    await expect(dialog.getByText(/Добавляйте PLC в разделе «Новые устройства»/)).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Найти PLC', exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole('combobox', { name: 'Контроллер в сети' })).toHaveCount(0);
+    await expect(dialog.getByLabel('Идентификатор PLC')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Создать учётную запись' })).toHaveCount(0);
+    await expect(replace).toHaveCount(0);
+    await expect(password).toHaveCount(0);
+    assert.deepEqual(requests, []);
+    assert.equal(
+      await dialog.evaluate((element) => element.scrollWidth > element.clientWidth),
+      false,
+    );
 
     await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await expect(trigger).toBeFocused();
+    const seeded = await page.request.post(endpoint, {
+      headers: { Origin: base },
+      data: { deviceId, replace: false },
+    });
+    assert.equal(seeded.status(), 200);
+    const { password: originalPassword } = await seeded.json();
+    assert.ok(/^[A-Za-z0-9_-]{24,}$/.test(originalPassword));
+
     await trigger.click();
     await expect(sharedMode).toHaveAttribute('aria-pressed', 'true');
     await individualMode.click();
-    await dialog.getByRole('button', { name: deviceId, exact: true }).click();
-    await expect(dialog.getByLabel('Идентификатор PLC')).toHaveValue(deviceId);
+    const account = dialog.getByRole('button', { name: deviceId, exact: true });
+    await account.click();
+    await expect(account).toHaveAttribute('aria-pressed', 'true');
     await expect(password).toHaveCount(0);
-    const replace = dialog.getByRole('button', { name: 'Сменить пароль' });
     page.once('dialog', (prompt) => prompt.dismiss());
     await replace.click();
-    assert.equal(requests.length, 1);
+    assert.deepEqual(requests, []);
     page.once('dialog', (prompt) => prompt.accept());
     await replace.click();
     await expect(password).toHaveValue(/^[A-Za-z0-9_-]{24,}$/);
     await expect(password).not.toHaveValue(originalPassword);
-    assert.deepEqual(requests, [
-      { deviceId, replace: false },
-      { deviceId, replace: true },
-    ]);
+    assert.deepEqual(requests, [{ deviceId, replace: true }]);
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
 
@@ -115,11 +134,13 @@ async function checkPlcMqtt({ page, base }) {
     ]);
     await individualMode.click();
     await expect(dialog.getByRole('button', { name: deviceId, exact: true })).toBeVisible();
+    await expect(password).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
+    assert.deepEqual(discoveryRequests, []);
 
     console.log(
-      'FCPLCn PLC MQTT browser passed: live demo API, individual and shared accounts, password handling, port, and mobile layout.',
+      'FCPLCn PLC MQTT browser passed: enrollment guidance, existing account rotation, shared access, and mobile layout.',
     );
   } finally {
     page.off('request', recordRequest);

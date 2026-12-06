@@ -26,7 +26,6 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
   const dialog = useRef<HTMLDialogElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const title = useId();
-  const choices = useId();
   const [settings, setSettings] = useState<MqttAccounts | null>(null);
   const [mode, setMode] = useState<'individual' | 'shared'>('shared');
   const [deviceId, setDeviceId] = useState('');
@@ -34,9 +33,7 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copyStatus, setCopyStatus] = useState('');
-  const identifier = deviceId.trim();
-  const valid = /^[A-Za-z0-9_-]{1,64}$/.test(identifier);
-  const replace = settings?.accounts.includes(identifier) ?? false;
+  const selected = settings?.accounts.includes(deviceId) ?? false;
 
   useEffect(() => {
     const element = dialog.current;
@@ -70,14 +67,13 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
     setError('');
   }
 
-  async function issue() {
-    if (!settings?.enabled || !valid || busy) return;
+  async function rotatePassword() {
+    if (!settings?.enabled || !selected || busy) return;
     if (
-      replace &&
       !window.confirm(
         settings.simulated
-          ? `Сменить пароль PLC ${identifier} в демо?`
-          : `Сменить пароль PLC ${identifier}? Для восстановления связи сохраните новый пароль во вкладке «Хаб» на контроллере.`,
+          ? `Сменить пароль PLC ${deviceId} в демо?`
+          : `Сменить пароль PLC ${deviceId}? Для восстановления связи сохраните новый пароль во вкладке «Хаб» на контроллере.`,
       )
     )
       return;
@@ -88,13 +84,11 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
     try {
       const result = await api<PlcMqttCredentials>(endpoint, {
         method: 'POST',
-        ...jsonBody({ deviceId: identifier, replace }),
+        ...jsonBody({ deviceId, replace: true }),
       });
-      if (!replace)
-        setSettings({ ...settings, accounts: [...settings.accounts, result.deviceId].sort() });
       setCredentials(result);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Не удалось выдать пароль.');
+      setError(failure instanceof Error ? failure.message : 'Не удалось сменить пароль.');
     } finally {
       setBusy(false);
     }
@@ -155,13 +149,15 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
           {settings.simulated && (
             <p class="hint">Учётные данные сохраняются в демо. Виртуальные PLC уже подключены.</p>
           )}
-          <p>
-            {settings.simulated
-              ? 'Для реального подключения откройте'
-              : 'В веб-панели PLC откройте'}{' '}
-            вкладку «Хаб» и укажите локальный IP хаба, порт <strong>{settings.port}</strong> и
-            выбранные здесь учётные данные.
-          </p>
+          {mode === 'shared' && (
+            <p>
+              {settings.simulated
+                ? 'Для реального подключения откройте'
+                : 'В веб-панели PLC откройте'}{' '}
+              вкладку «Хаб» и укажите локальный IP хаба, порт <strong>{settings.port}</strong> и
+              выбранные здесь учётные данные.
+            </p>
+          )}
           <div class="plc-mqtt-modes" role="group" aria-label="Учётные записи MQTT">
             <button
               type="button"
@@ -192,50 +188,49 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
             />
           ) : (
             <div class="plc-mqtt-individual">
-              <form
-                class="plc-mqtt-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void issue();
-                }}
-              >
-                <label>
-                  Идентификатор PLC
-                  <input
-                    list={choices}
-                    value={deviceId}
-                    maxLength={64}
-                    autoCapitalize="none"
-                    autoComplete="off"
-                    spellcheck={false}
-                    placeholder="fcplcn-001122334455"
-                    aria-invalid={Boolean(identifier && !valid)}
-                    disabled={busy}
-                    onInput={(event) => selectDevice(event.currentTarget.value)}
-                    required
-                  />
-                </label>
-                <datalist id={choices}>
-                  {devices.map((device) => (
-                    <option key={device.id} value={device.id}>
-                      {device.name}
-                    </option>
-                  ))}
-                </datalist>
-                <p>
-                  {identifier && !valid
-                    ? 'Допустимы латинские буквы, цифры, дефис и подчёркивание.'
-                    : 'Идентификатор указан в верхней части веб-панели PLC.'}
-                </p>
-                <button type="submit" class="button" disabled={busy || !valid}>
+              <p class="hint">
+                Добавляйте PLC в разделе «Новые устройства». Хаб сам создаст учётную запись MQTT и
+                передаст её контроллеру.
+              </p>
+              {settings.accounts.length ? (
+                <section aria-label="Учётные записи PLC">
+                  <h3>Учётные записи PLC</h3>
+                  <ul class="plc-mqtt-accounts">
+                    {settings.accounts.map((id) => (
+                      <li key={id}>
+                        <button
+                          type="button"
+                          class={deviceId === id ? 'button small' : 'button secondary small'}
+                          aria-pressed={deviceId === id}
+                          title={devices.find((device) => device.id === id)?.name}
+                          disabled={busy}
+                          onClick={() => selectDevice(id)}
+                        >
+                          {id}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : (
+                <p>Отдельных учётных записей пока нет.</p>
+              )}
+              {selected && (
+                <button
+                  type="button"
+                  class="button secondary"
+                  disabled={busy}
+                  onClick={() => void rotatePassword()}
+                >
                   <Icon name="key" />
-                  {busy ? 'Сохраняем…' : replace ? 'Сменить пароль' : 'Создать учётную запись'}
+                  {busy ? 'Сохраняем…' : 'Сменить пароль'}
                 </button>
-              </form>
+              )}
               {credentials && (
                 <section class="plc-mqtt-credentials" aria-label="Данные для подключения PLC">
                   <p role="status">
-                    Сохраните пароль в настройках PLC. После закрытия он больше не показывается.
+                    Сохраните пароль во вкладке «Хаб» на PLC. После закрытия он больше не
+                    показывается.
                   </p>
                   <p class="plc-mqtt-username">
                     Логин MQTT <code>{credentials.username}</code>
@@ -258,25 +253,6 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
                     <Icon name="copy" /> Скопировать пароль
                   </button>
                   {copyStatus && <p role="status">{copyStatus}</p>}
-                </section>
-              )}
-              {settings.accounts.length > 0 && (
-                <section aria-label="Учётные записи PLC">
-                  <h3>Учётные записи PLC</h3>
-                  <ul class="plc-mqtt-accounts">
-                    {settings.accounts.map((id) => (
-                      <li key={id}>
-                        <button
-                          type="button"
-                          class="button secondary small"
-                          disabled={busy}
-                          onClick={() => selectDevice(id)}
-                        >
-                          {id}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
                 </section>
               )}
             </div>

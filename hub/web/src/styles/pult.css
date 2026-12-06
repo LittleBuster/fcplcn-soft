@@ -1,6 +1,7 @@
 /* Крупные touch-элементы домашнего пульта; все правила ограничены его страницей. */
 .pult-page {
   --pult-on-accent: #9cdbb9;
+  --pult-active-tile-fill: linear-gradient(145deg, #253e56, #1a2d42);
   font-size: 16px;
 }
 .pult-page .pult-summary {
@@ -19,7 +20,7 @@
   min-height: 128px;
   border: 1px solid #2d4054;
   border-radius: 18px;
-  background: linear-gradient(135deg, #1b2a36, #17222d);
+  background: var(--panel);
 }
 .pult-page .pult-summary-security {
   position: relative;
@@ -124,6 +125,54 @@
 .pult-security-dialog .equipment-copy h3 {
   overflow-wrap: anywhere;
 }
+.pult-floor-dialog {
+  width: min(560px, calc(100% - 24px));
+}
+.pult-floor-dialog .pult-summary-dialog-header h2 .icon {
+  flex-shrink: 0;
+}
+.pult-floor-device {
+  margin-bottom: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pult-floor-circuits {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pult-floor-circuits li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+}
+.pult-floor-circuits li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pult-floor-circuits strong {
+  color: #f1c291;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pult-floor-missing {
+  margin-top: 16px;
+  color: var(--muted);
+}
+.pult-floor-missing h3 {
+  margin-bottom: 8px;
+  font-size: 15px;
+}
+.pult-floor-missing strong {
+  color: var(--muted);
+}
 
 .pult-page .pult-summary-with-chart {
   position: relative;
@@ -204,7 +253,6 @@
 }
 .pult-page .pult-summary-card.pult-summary-alarm {
   border-color: #b75d6d;
-  background: linear-gradient(135deg, #392430, #241f2d);
 }
 .pult-page .pult-summary-alarm strong,
 .pult-page .pult-summary-alarm .pult-summary-icon {
@@ -292,6 +340,80 @@
   background: #294159;
   color: #a9c3e3;
 }
+.pult-page .pult-equipment-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.pult-page .pult-filters.pult-filter-strip {
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.pult-page .pult-filter-strip::-webkit-scrollbar {
+  display: none;
+}
+.pult-page :is(.pult-filter-strip, .pult-category-list) button {
+  gap: 7px;
+  font-size: 14px;
+}
+.pult-page .pult-filter-strip button {
+  flex: none;
+  padding: 8px 11px;
+  border-radius: 11px;
+  white-space: nowrap;
+}
+.pult-page .pult-filter-strip button:focus-visible {
+  outline-offset: -2px;
+}
+.pult-page :is(.pult-filter-strip, .pult-category-list) button .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+.pult-page .pult-category-trigger {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 11px;
+  color: #a9c3e3;
+}
+.pult-page .pult-category-dialog {
+  width: min(460px, calc(100% - 24px));
+  padding: 12px;
+}
+.pult-page .pult-category-dialog .button {
+  min-height: 48px;
+}
+.pult-page .pult-category-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+  gap: 5px;
+  margin: 0;
+}
+.pult-page .pult-category-list button {
+  justify-content: flex-start;
+  min-width: 0;
+  padding: 6px;
+  border-radius: 10px;
+  text-align: left;
+}
+.pult-page .pult-category-list button > span {
+  flex: none;
+  min-width: 19px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0 3px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
 .pult-page .pult-controls {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -305,7 +427,7 @@
   border: 1px solid #34465b;
   border-radius: 18px;
   overflow: hidden;
-  background: linear-gradient(145deg, #1b2939, #172332);
+  background: var(--panel);
 }
 .pult-page .pult-tile-face {
   display: flex;
@@ -351,6 +473,172 @@
 .pult-page .pult-tile-power .icon {
   width: 18px;
   height: 18px;
+}
+.pult-page .pult-monitoring-top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.pult-page .pult-monitoring-phases {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.pult-page .pult-monitoring-phase {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 24px;
+  padding: 5px 3px;
+  border: 1px solid #35495b;
+  border-radius: 7px;
+  color: #a4b8cb;
+  background: #101b2860;
+  font-size: 11px;
+  line-height: 1;
+}
+.pult-page .pult-monitoring-outputs {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #b1c6dd33;
+  font-size: 12px;
+  line-height: 1.25;
+  color: #a4b8cb;
+}
+.pult-page .pult-monitoring-outputs [data-heating-output] {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(min-content, 1fr) minmax(0, auto);
+  align-items: baseline;
+  gap: 5px;
+}
+.pult-page .pult-monitoring-outputs strong {
+  color: #cfdeed;
+  font-weight: 600;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.pult-page .pult-boiler-temperatures.pult-tile-readings {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  margin: 0 0 0 auto;
+}
+.pult-page .pult-boiler-temperatures dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.pult-page .pult-boiler-temperatures dd {
+  margin: 0;
+}
+.pult-page .pult-pump-temperatures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 6px 0 0 12px;
+}
+.pult-page .pult-pump-temperatures dt {
+  font-size: 11px;
+}
+.pult-page .pult-pump-temperatures dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 3px;
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.pult-page .pult-pump-temperatures dd small {
+  font-size: 10px;
+  font-weight: 400;
+}
+.pult-page
+  .pult-tile
+  :is([data-boiler-temperature='supply'], [data-pump-temperature='supply'])[data-available='true'] {
+  color: #ff8b79;
+}
+.pult-page
+  .pult-tile
+  :is([data-boiler-temperature='return'], [data-pump-temperature='return'])[data-available='true'] {
+  color: #87c8ff;
+}
+.pult-page
+  .pult-tile
+  :is([data-boiler-temperature], [data-pump-temperature])[data-available='false'] {
+  color: #8da1b7;
+}
+.pult-page .pult-floor-trigger {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 10px;
+  padding: 6px 8px;
+  border: 1px solid #738aa350;
+  border-radius: 9px;
+  background: #101b2860;
+  color: #cfdeed;
+  text-align: left;
+  font-size: 12px;
+}
+.pult-page .pult-floor-trigger:hover {
+  border-color: #9db0c8;
+}
+.pult-page .pult-floor-trigger small {
+  display: block;
+  color: #a4b8cb;
+  font-size: 11px;
+}
+.pult-page .pult-floor-trigger > strong {
+  color: #f1c291;
+  font-size: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pult-page .pult-floor-trigger > strong[data-available='false'] {
+  color: #8da1b7;
+}
+.pult-page .pult-floor-trigger .icon {
+  width: 14px;
+  height: 14px;
+  color: #9db0c8;
+}
+.pult-page .pult-monitoring-dot {
+  align-self: center;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: #8297ad;
+}
+.pult-page [data-reading-state='on'] > .pult-monitoring-dot {
+  background: #52f77c;
+  box-shadow: 0 0 8px #52f77c55;
+}
+.pult-page [data-reading-state='outage'] > .pult-monitoring-dot {
+  background: #ff8291;
+  box-shadow: 0 0 8px #ff829155;
+}
+.pult-page [data-reading-state='unknown'] > .pult-monitoring-dot {
+  border-color: #8297ad;
+  background: transparent;
+}
+.pult-page [data-reading-state='disabled'] > .pult-monitoring-dot,
+.pult-page [data-reading-state='unassigned'] > .pult-monitoring-dot {
+  opacity: 0.4;
 }
 .pult-page .pult-tank-top {
   display: grid;
@@ -492,9 +780,38 @@
   width: 15px;
   height: 15px;
 }
+.pult-page .pult-tile-footer {
+  display: flex;
+}
+.pult-page .pult-tile-footer > .pult-tile-source {
+  flex: 1;
+  min-width: 0;
+}
+.pult-page .pult-tile-footer > :is(.meteo-history-trigger-icon, .thermostat-history-trigger-icon) {
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  flex: 0 0 48px;
+  min-height: 48px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid #34465b;
+  border-left: 1px solid #34465b;
+  border-radius: 0;
+  background: #111e2b40;
+  color: #a4c6ee;
+}
+.pult-page
+  .pult-tile-footer
+  > :is(.meteo-history-trigger-icon, .thermostat-history-trigger-icon):hover {
+  background: #283c54;
+}
 .pult-page .pult-tile.pult-state-on {
   border-color: #537963;
-  background: linear-gradient(135deg, #263b35, #1b2b2c);
+}
+.pult-page .pult-tile.pult-state-on:not(.pult-kind-meteo) {
+  background: var(--pult-active-tile-fill);
 }
 .pult-page .pult-state-on .pult-tile-icon,
 .pult-page .pult-state-on .pult-tile-state {
@@ -542,7 +859,6 @@
   border-color: #a2ddb9;
 }
 .pult-page .pult-kind-lights.pult-state-on {
-  background: linear-gradient(135deg, #42382a, #2e2b29);
   border-color: #8b7351;
 }
 .pult-page .pult-kind-lights.pult-state-on .pult-tile-icon,
@@ -555,7 +871,6 @@
   color: #443622;
 }
 .pult-page .pult-kind-meteo.pult-state-on {
-  background: linear-gradient(135deg, #20333b, #192b35);
   border-color: #3c6671;
 }
 .pult-page .pult-kind-meteo.pult-state-on .pult-tile-icon,
@@ -563,13 +878,7 @@
   color: #8bced5;
 }
 .pult-page :is(.pult-kind-tanks, .pult-kind-irrigation).pult-state-on {
-  background:
-    radial-gradient(ellipse at 15% 0%, #54bded20, transparent 72%),
-    linear-gradient(135deg, #20394b, #182b3a);
   border-color: #4e91b1;
-  box-shadow:
-    inset 0 0 28px #6ccfff0c,
-    0 0 18px #36b8f018;
 }
 .pult-page .pult-kind-tanks.pult-state-on .pult-tile-state,
 .pult-page .pult-kind-irrigation.pult-state-on .irrigation-state {
@@ -581,7 +890,6 @@
   border-color: #a2def3;
 }
 .pult-page .pult-tile.pult-state-unknown {
-  background: #17212e;
   border-style: dashed;
 }
 .pult-page .pult-state-unknown .pult-tile-icon,
@@ -590,6 +898,21 @@
 }
 .pult-page .pult-tile.pult-state-error {
   border-color: #9f626c;
+}
+.pult-page .pult-kind-power.pult-state-error :is(.pult-tile-icon, .pult-tile-state) {
+  color: #ff9aa7;
+}
+.pult-page .pult-kind-heating.pult-state-on {
+  border-color: #8d6e52;
+}
+.pult-page .pult-kind-heating.pult-state-on :is(.pult-tile-icon, .pult-tile-state) {
+  color: #f1c291;
+}
+.pult-page .pult-tile.pult-state-warning {
+  border-color: #796548;
+}
+.pult-page .pult-state-warning .pult-tile-state {
+  color: #f1c291;
 }
 .pult-page .pult-tile-error {
   font-size: 12px;
@@ -634,7 +957,7 @@
   color: #9badc4;
 }
 @media (hover: hover) {
-  .pult-page .pult-tile-face:not(:disabled):not(.pult-tile-sensor):hover {
+  .pult-page .pult-tile-face:not(:disabled):not(.pult-tile-sensor, .pult-monitoring-face):hover {
     background: #c1dcff07;
   }
   .pult-page .pult-rooms button:hover,
@@ -755,9 +1078,43 @@
     height: 18px;
   }
 }
+@media (min-width: 381px) and (max-width: 480px) {
+  .pult-page .pult-kind-meteo .pult-tile-top {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  .pult-page .pult-kind-meteo .pult-tile-icon .icon {
+    width: 38px;
+    height: 38px;
+  }
+  .pult-page .pult-kind-meteo [data-pult-reading] {
+    font-size: 23px;
+  }
+  .pult-page .pult-kind-meteo .pult-tile-humidity {
+    font-size: 16px;
+  }
+  .pult-page .pult-kind-meteo .pult-tile-reading small {
+    margin-left: 2px;
+    font-size: 11px;
+  }
+}
 @media (max-width: 480px) {
-  .pult-page .pult-has-humidity {
-    grid-column: 1/-1;
+  .pult-page .pult-monitoring-top .pult-tile-icon .icon {
+    width: 36px;
+    height: 36px;
+  }
+}
+@media (min-width: 381px) and (max-width: 480px) {
+  .pult-page .pult-floor-trigger {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+  .pult-page .pult-floor-trigger > strong {
+    grid-column: 1;
+  }
+  .pult-page .pult-floor-trigger .icon {
+    grid-column: 2;
+    grid-row: 1 / span 2;
   }
 }
 @media (max-width: 380px) {

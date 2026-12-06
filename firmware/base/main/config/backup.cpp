@@ -139,6 +139,8 @@ bool valid_controller_fields(const cJSON* controllers, std::uint32_t version)
                 {"sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"},
                 {"buttons", "leaks"});
         case 17:
+        case 18:
+        case 19:
             return settings_json_fields(controllers,
                                         {"sockets",
                                          "lights",
@@ -149,6 +151,30 @@ bool valid_controller_fields(const cJSON* controllers, std::uint32_t version)
                                          "irrigation",
                                          "heating"},
                                         {"buttons", "leaks"});
+        case 20:
+            return settings_json_fields(controllers,
+                                        {"sockets",
+                                         "lights",
+                                         "meteo",
+                                         "thermostats",
+                                         "security",
+                                         "tanks",
+                                         "irrigation",
+                                         "power"},
+                                        {"buttons", "leaks", "heating"});
+        case 21:
+        case 22:
+        case 23:
+            return settings_json_fields(controllers,
+                                        {"sockets",
+                                         "lights",
+                                         "meteo",
+                                         "thermostats",
+                                         "security",
+                                         "tanks",
+                                         "irrigation",
+                                         "heating"},
+                                        {"buttons", "leaks", "power"});
         case 13:
             return settings_json_fields(controllers,
                                         {"sockets",
@@ -226,6 +252,18 @@ bool backup_has_modbus_control(const cJSON* controllers)
             return true;
     }
     return false;
+}
+
+/**
+ * @brief Distinguish the extended Heating schema from the legacy portable v17 document.
+ * @param[in] controllers Borrowed controller backup sections.
+ * @return True when one of the extended Heating fields is present.
+ */
+bool backup_has_heating_monitoring(const cJSON* controllers)
+{
+    const auto* heating = get(controllers, "heating");
+    return get(heating, "supplyMeteoId") || get(heating, "returnMeteoId")
+           || get(heating, "restartRelayId");
 }
 
 /**
@@ -313,19 +351,27 @@ cJSON* backup_export_json(std::string& error)
     }
     Json root(cJSON_CreateObject(), cJSON_Delete);
     const auto* meteo = get(controllers.get(), "meteo");
+    const auto* heating = get(controllers.get(), "heating");
+    const auto* guard = get(heating, "boilerProtection");
     const bool rs485 = get(meteo, "rs485") != nullptr;
     const bool buttons = get(controllers.get(), "buttons") != nullptr;
     if (!root || !cJSON_AddStringToObject(root.get(), "format", "fcplcn-config")
         || !cJSON_AddNumberToObject(root.get(),
                                     "version",
-                                    get(controllers.get(), "heating")              ? 17
-                                    : backup_has_modbus_control(controllers.get()) ? 16
-                                    : backup_has_modbus_extension(meteo)           ? 15
-                                    : backup_has_ntc(meteo)                        ? 14
-                                    : get(controllers.get(), "leaks")              ? 13
-                                    : buttons                                      ? 12
-                                    : rs485                                        ? 11
-                                                                                   : 10)
+                                    get(heating, "floorProbes")                        ? 23
+                                    : get(heating, "pumpOnDelaySeconds")               ? 22
+                                    : get(guard, "powerLineId")                        ? 21
+                                    : get(controllers.get(), "power")                  ? 20
+                                    : get(heating, "boilerProtection")                 ? 19
+                                    : backup_has_heating_monitoring(controllers.get()) ? 18
+                                    : heating                                          ? 17
+                                    : backup_has_modbus_control(controllers.get())     ? 16
+                                    : backup_has_modbus_extension(meteo)               ? 15
+                                    : backup_has_ntc(meteo)                            ? 14
+                                    : get(controllers.get(), "leaks")                  ? 13
+                                    : buttons                                          ? 12
+                                    : rs485                                            ? 11
+                                                                                       : 10)
         || !cJSON_AddStringToObject(root.get(), "product", FCPLCN_PRODUCT_NAME)
         || !cJSON_AddStringToObject(root.get(), "boardId", board_profile_active().id)
         || !cJSON_AddStringToObject(root.get(), "sourceDeviceId", device_id().c_str()))
@@ -371,7 +417,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
             {"sourceDeviceId"})
         || !text(get(document, "format"), "fcplcn-config")
         || !text(get(document, "product"), FCPLCN_PRODUCT_NAME)
-        || !integer(get(document, "version"), version) || (version < 1 || version > 17))
+        || !integer(get(document, "version"), version) || (version < 1 || version > 23))
         return invalid(error, "Неизвестный формат, продукт или версия резервной копии");
     if (get(document, "sourceDeviceId") != nullptr
         && (!cJSON_IsString(get(document, "sourceDeviceId"))
@@ -390,6 +436,46 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
     const auto* incoming_controllers = get(document, "controllers");
     if (!valid_controller_fields(incoming_controllers, version))
         return invalid(error, "Неизвестный или отсутствующий контроллер в резервной копии");
+    const auto* heating = get(incoming_controllers, "heating");
+    const auto* floor_probes = get(heating, "floorProbes");
+    if (version == 23 ? !cJSON_IsArray(floor_probes) || !floor_probes->child
+                      : floor_probes != nullptr)
+        return invalid(error, "Проверьте датчики температуры пола и версию резервной копии");
+    const auto* pump_on = get(heating, "pumpOnDelaySeconds");
+    const auto* pump_off = get(heating, "pumpOffDelaySeconds");
+    const bool expect_delays = version == 22 || (version == 23 && (pump_on || pump_off));
+    if (expect_delays
+            ? (!cJSON_IsNull(pump_on) && !cJSON_IsNumber(pump_on)) || !cJSON_IsNumber(pump_off)
+                  || (cJSON_IsNull(pump_on) && pump_off->valuedouble == 0)
+            : pump_on || pump_off)
+        return invalid(error, "Проверьте задержки насоса и версию резервной копии");
+    const auto* guard = get(heating, "boilerProtection");
+    const auto* power_line = get(guard, "powerLineId");
+    const auto* power_line_id = cJSON_GetStringValue(power_line);
+    if ((version == 21 || (version >= 22 && power_line)) ? !power_line_id || !*power_line_id
+                                                         : power_line != nullptr)
+        return invalid(error, "Проверьте линию питания котла и версию резервной копии");
+    const auto* pump_supply = get(heating, "pumpSupplyMeteoId");
+    const auto* pump_return = get(heating, "pumpReturnMeteoId");
+    const bool monitoring = backup_has_heating_monitoring(incoming_controllers);
+    const bool protection =
+        version == 19 || version == 21
+        || ((version == 20 || version >= 22) && (guard || pump_supply || pump_return));
+    if ((version < 20 && (version >= 18) != monitoring) || (protection && !monitoring))
+        return invalid(error, "Проверьте привязки подачи, обратки и версию резервной копии");
+    if (monitoring) {
+        const auto* supply = cJSON_GetStringValue(get(heating, "supplyMeteoId"));
+        const auto* return_pipe = cJSON_GetStringValue(get(heating, "returnMeteoId"));
+        const auto* restart = cJSON_GetStringValue(get(heating, "restartRelayId"));
+        if (!supply || !return_pipe || !restart
+            || (!protection && !*supply && !*return_pipe && !*restart))
+            return invalid(error, "Неполные привязки контроллера отопления в резервной копии");
+    }
+    if (protection
+            ? !cJSON_IsObject(guard) || !cJSON_IsString(pump_supply) || !cJSON_IsString(pump_return)
+            : guard || pump_supply || pump_return)
+        return invalid(error,
+                       "Проверьте параметры защиты котла и датчики насоса в резервной копии");
     const auto* meteo = get(incoming_controllers, "meteo");
     const auto* rs485 = get(meteo, "rs485");
     if (version <= 16 && (version == 16) != backup_has_modbus_control(incoming_controllers))
@@ -496,7 +582,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
     }
     std::uint32_t current_revision, socket_revision, light_revision, meteo_revision,
         thermostat_revision, security_revision, tank_revision, irrigation_revision,
-        buttons_revision, leaks_revision, heating_revision;
+        buttons_revision, leaks_revision, heating_revision, power_revision;
     if (!config_record_revision(current.sections[0], current_revision, error)
         || !controllers_record_revisions(current.sections[2],
                                          socket_revision,
@@ -509,14 +595,16 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
                                          &irrigation_revision,
                                          &buttons_revision,
                                          &leaks_revision,
-                                         &heating_revision))
+                                         &heating_revision,
+                                         &power_revision))
         return BackupResult::StorageError;
     if (base_revision != current_revision || current_revision == UINT32_MAX
         || socket_revision == UINT32_MAX || light_revision == UINT32_MAX
         || meteo_revision == UINT32_MAX || thermostat_revision == UINT32_MAX
         || security_revision == UINT32_MAX || tank_revision == UINT32_MAX
         || irrigation_revision == UINT32_MAX || buttons_revision == UINT32_MAX
-        || leaks_revision == UINT32_MAX || heating_revision == UINT32_MAX)
+        || leaks_revision == UINT32_MAX || heating_revision == UINT32_MAX
+        || power_revision == UINT32_MAX)
         return conflict(error, "Настройки уже изменились: обновите страницу перед импортом");
     // Old backups on an installation without Buttons keep the old on-media format.
     const auto next_buttons_revision =
@@ -525,6 +613,8 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
         leaks_revision > 1 || get(incoming_controllers, "leaks") ? leaks_revision + 1 : 1;
     const auto next_heating_revision =
         heating_revision > 1 || get(incoming_controllers, "heating") ? heating_revision + 1 : 1;
+    const auto next_power_revision =
+        power_revision > 1 || get(incoming_controllers, "power") ? power_revision + 1 : 1;
     if (!config_backup_record(
             get(document, "config"), current_revision + 1, replacement.sections[0], error)
         || !controllers_backup_record(incoming_controllers,
@@ -539,7 +629,8 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
                                       irrigation_revision + 1,
                                       next_buttons_revision,
                                       next_leaks_revision,
-                                      next_heating_revision))
+                                      next_heating_revision,
+                                      next_power_revision))
         return BackupResult::InvalidInput;
     const auto result =
         settings_store_stage(replacement, current.generation, prepare_restore_states);
@@ -563,6 +654,54 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
     fcplcn::log::write(fcplcn::log::Level::Info,
                        "backup",
                        "Резервная копия сохранена для восстановления после перезапуска");
+    error.clear();
+    return BackupResult::Ok;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Stage factory defaults while preserving the active board and suppressing stale card data.
+ * @param[in] request Exact confirmation object with a true "confirm" flag.
+ * @param[out] error Diagnostic on failure; cleared on success.
+ * @return Restore outcome. Success freezes mutations until reboot.
+ * @pre Authentication has succeeded and a reboot worker is reserved.
+ * @endcond
+ */
+BackupResult backup_stage_factory_reset(const cJSON* request, std::string& error)
+{
+    if (!settings_json_fields(request, {"confirm"}) || !cJSON_IsTrue(get(request, "confirm")))
+        return invalid(error, "Подтвердите сброс конфигурации");
+    if (settings_restore_pending())
+        return conflict(error, "Перезагрузка уже запланирована");
+
+    SettingsSnapshot current;
+    if (settings_store_snapshot(current) != ESP_OK) {
+        error = "Не удалось прочитать текущие настройки";
+        return BackupResult::StorageError;
+    }
+    if (config_get().hardware.boardId != board_profile_active().id)
+        return conflict(error, "Сначала перезагрузите PLC, чтобы применить выбранную модель платы");
+
+    SettingsSnapshot replacement;
+    if (config_factory_record(replacement.sections[0]) != ESP_OK
+        || auth_factory_record(replacement.sections[1]) != ESP_OK
+        || controllers_factory_record(replacement.sections[2]) != ESP_OK) {
+        error = "Не удалось подготовить заводские настройки";
+        return BackupResult::StorageError;
+    }
+    const auto result = settings_store_stage(
+        replacement, current.generation, prepare_restore_states, SettingsStageMode::FactoryReset);
+    if (result == ESP_ERR_INVALID_STATE)
+        return conflict(error, "Настройки изменились или уже ожидается перезагрузка");
+    if (result != ESP_OK) {
+        fcplcn::log::write(
+            fcplcn::log::Level::Error, "backup", "Сброс конфигурации: %s", esp_err_to_name(result));
+        error = "Не удалось сохранить заводские настройки";
+        return BackupResult::StorageError;
+    }
+    fcplcn::log::write(fcplcn::log::Level::Info,
+                       "backup",
+                       "Заводская конфигурация сохранена. Ожидается перезагрузка");
     error.clear();
     return BackupResult::Ok;
 }

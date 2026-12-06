@@ -13,3 +13,9 @@ await cp(
   new URL('cloud/server/migrations/', output),
   { recursive: true },
 );
+if (directory === 'dist-test')
+  await cp(
+    new URL('../../hub/server/migrations/', import.meta.url),
+    new URL('hub/server/migrations/', output),
+    { recursive: true },
+  );

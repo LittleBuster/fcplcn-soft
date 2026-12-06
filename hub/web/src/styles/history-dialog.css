@@ -1,0 +1,8 @@
+/* The cloud iframe follows its content height, which can exceed the outer viewport. */
+dialog.history-dialog-in-frame {
+  position: fixed;
+  inset-block-start: var(--history-dialog-top, 12px);
+  inset-block-end: var(--history-dialog-bottom, 12px);
+  max-height: var(--history-dialog-max-height, calc(100% - 24px));
+  overscroll-behavior: contain;
+}

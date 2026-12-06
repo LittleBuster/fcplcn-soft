@@ -8,14 +8,25 @@ import { join, resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { HubSnapshot } from '../../hub/shared/types.js';
-import type { CloudActor, CloudHubView, CloudMethod } from '../../hub/shared/cloud.js';
+import type { CloudActor, CloudClaim, CloudHubView, CloudMethod } from '../../hub/shared/cloud.js';
+import {
+  enqueueCloudNotifications,
+  HubCloudNotifications,
+} from '../../hub/server/cloud/notifications.js';
+import { HubDatabase } from '../../hub/server/database.js';
 import { CloudDatabase } from '../server/db.js';
 import { createCloudServer } from '../server/http.js';
 import { CloudBridgeError } from '../server/bridge.js';
 import { CloudHubRepository } from '../server/storage/hubs.js';
 import type { CloudConfig } from '../server/config.js';
 import { totp } from '../server/totp.js';
-import type { CloudSession, HomeView } from '../shared/api.js';
+import type {
+  AdminUserCreate,
+  AdminUsersView,
+  AdminUserView,
+  CloudSession,
+  HomeView,
+} from '../shared/api.js';
 import { deferred } from './deferred.js';
 
 const databaseUrl = process.env.FCPLCN_CLOUD_TEST_DATABASE_URL;
@@ -291,12 +302,17 @@ async function fixture(t: TestContext, defaultAdmin = false) {
       };
     },
   };
+  const issuedCredentials = (id: string, password: string) => ({
+    username: id,
+    password,
+    brokerUrl: config.publicBrokerUrl,
+  });
   const broker = {
-    async provision(id: string) {
-      const password = randomBytes(32).toString('base64url');
+    credentials: issuedCredentials,
+    async provision(id: string, password = randomBytes(32).toString('base64url')) {
       credentials.set(id, password);
       await duringBrokerProvision?.(id);
-      return { username: id, password, brokerUrl: config.publicBrokerUrl };
+      return issuedCredentials(id, password);
     },
     async revoke(id: string) {
       await duringBrokerRevoke?.(id);
@@ -412,6 +428,7 @@ async function fixture(t: TestContext, defaultAdmin = false) {
   }
   return {
     db,
+    schema,
     get server() {
       return server;
     },
@@ -1036,6 +1053,55 @@ test(
   },
 );
 test(
+  'an activated pairing can be recovered after restart only by its original installation and proof',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const response = await f.owner.call(`/api/v1/homes/${home.id}/pairing`, {});
+    assert.equal(response.status, 201);
+    const { code } = (await response.json()) as { code: string };
+    const anon = f.client();
+    const request = {
+      code,
+      installationId: 'installation_' + randomBytes(12).toString('hex'),
+      claimProof: randomBytes(32).toString('base64url'),
+    };
+    let provisions = 0;
+    f.duringBrokerProvision(async () => {
+      provisions++;
+    });
+    const issued = await anon.call('/api/v1/hubs/claim', request);
+    assert.equal(issued.status, 200);
+    const initial = (await issued.json()) as CloudClaim;
+    await f.db.query("UPDATE cloud_pair_codes SET expires_at=now()-interval '1 minute'");
+    await f.restart();
+
+    for (const payload of [
+      { ...request, claimProof: randomBytes(32).toString('base64url') },
+      { ...request, claimProof: undefined },
+      { ...request, installationId: 'another_installation_123456' },
+    ]) {
+      assert.equal((await anon.call('/api/v1/hubs/claim', payload)).status, 404);
+    }
+    const retried = await anon.call('/api/v1/hubs/claim', request);
+    assert.equal(retried.status, 200);
+    assert.deepEqual(await retried.json(), initial);
+    assert.equal(provisions, 1);
+    assert.equal(f.credentials.get(initial.hubId), initial.broker.password);
+    assert.notEqual(initial.broker.password, request.claimProof);
+    assert.equal(
+      (await f.db.query("SELECT id FROM cloud_audit WHERE operation='hub.claim'")).rowCount,
+      1,
+    );
+    assert.equal(
+      (await f.owner.call(`/api/v1/homes/${home.id}/hubs/${initial.hubId}`, {}, 'DELETE')).status,
+      200,
+    );
+    assert.equal((await anon.call('/api/v1/hubs/claim', request)).status, 404);
+  },
+);
+test(
   'TOTP enrollment confirms password and current codes; recovery codes are consumed once',
   options,
   async (t) => {
@@ -1121,6 +1187,347 @@ test(
 );
 
 test(
+  'cloud alarms reach only eligible home members, deduplicate across retries and persist unread state',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home('Дом с тревогами');
+    const other = await f.home('Другой дом');
+    const hub = await f.claim(home.id);
+    const { installation_id: installationId } = (
+      await f.db.query('SELECT installation_id FROM cloud_hubs WHERE id=$1', [hub.hubId])
+    ).rows[0];
+    const member = f.client();
+    const outsider = f.client();
+    const invite = await f.invite(home.id, 'operator');
+    const otherInvite = await f.invite(other.id, 'viewer', false, 'outsider@example.test');
+    const memberSession = await member.session(
+      await member.call('/api/v1/invites/accept', {
+        token: invite,
+        email: 'member@example.test',
+        name: 'Участник',
+        password: 'Member-password-123',
+      }),
+    );
+    await outsider.session(
+      await outsider.call('/api/v1/invites/accept', {
+        token: otherInvite,
+        email: 'outsider@example.test',
+        name: 'Другой дом',
+        password: 'Outsider-password-123',
+      }),
+    );
+    const configure = (notificationsEnabled: boolean, homeIds = [home.id]) =>
+      f.owner.call(
+        `/api/v1/admin/users/${memberSession.user!.id}`,
+        { isAdmin: false, notificationsEnabled, homeIds },
+        'PATCH',
+      );
+    const notification = (message: string) => ({
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      message,
+    });
+    const ingest = (event: ReturnType<typeof notification>, token = hub.broker.password) =>
+      fetch(
+        `http://127.0.0.1:${(f.server.address() as AddressInfo).port}/api/v1/hubs/notifications`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+          body: JSON.stringify({ hubId: hub.hubId, installationId, events: [event] }),
+        },
+      );
+    const inbox = (client = member) =>
+      client.call('/api/v1/notifications').then(async (reply) => {
+        assert.equal(reply.status, 200);
+        return (await reply.json()) as {
+          unread: number;
+          notifications: { id: string; homeId: string; message: string; read: boolean }[];
+        };
+      });
+
+    assert.equal((await configure(false)).status, 200);
+    const first = notification('Тревога, пока уведомления выключены');
+    assert.equal((await ingest(first, randomBytes(32).toString('base64url'))).status, 401);
+    assert.equal((await ingest(first)).status, 200);
+    assert.equal((await ingest(first)).status, 200);
+    assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
+    assert.equal((await inbox(f.owner)).unread, 1);
+    assert.deepEqual(await inbox(outsider), { unread: 0, notifications: [] });
+
+    assert.equal((await configure(true)).status, 200);
+    assert.equal((await ingest(first)).status, 200);
+    assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
+    const second = notification('Протечка\nКотельная');
+    await f.restart();
+    const origin = `http://127.0.0.1:${(f.server.address() as AddressInfo).port}`;
+    const local = new HubDatabase(databaseUrl!, { schema: f.schema });
+    const publisher = await HubCloudNotifications.open(local, {
+      privateConfig: () => ({
+        version: 1,
+        revision: 1,
+        installationId,
+        enabled: true,
+        url: origin,
+        name: 'Дом с тревогами',
+        claim: {
+          protocolVersion: 1,
+          homeId: home.id,
+          hubId: hub.hubId,
+          broker: {
+            username: hub.hubId,
+            password: hub.broker.password,
+            brokerUrl: 'mqtts://localhost:8883',
+          },
+        },
+      }),
+    });
+    try {
+      const target = { hubId: hub.hubId, installationId, origin };
+      await enqueueCloudNotifications(local, target, new Date(second.at), [second]);
+      publisher.start();
+      const pending = async () =>
+        (await local.query('SELECT 1 FROM hub_cloud_notification_outbox')).rowCount;
+      for (let attempt = 0; attempt < 120 && (await pending()); attempt++)
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(await pending(), 0, 'Cloud acknowledged and cleared the persisted hub event');
+    } finally {
+      await publisher.stop();
+      await local.close();
+    }
+    assert.equal((await ingest(second)).status, 200);
+    const delivered = await inbox();
+    assert.equal(delivered.unread, 1);
+    assert.equal(delivered.notifications.length, 1);
+    assert.equal(delivered.notifications[0].message, second.message);
+    assert.equal(delivered.notifications[0].homeId, home.id);
+    const { id } = delivered.notifications[0];
+    assert.equal(
+      (await member.call('/api/v1/notifications/read', { id }, 'PATCH', undefined, false)).status,
+      403,
+    );
+    assert.equal((await member.call('/api/v1/notifications/read', { id }, 'PATCH')).status, 200);
+    assert.equal((await inbox()).unread, 0);
+    assert.equal((await inbox()).notifications[0].read, true);
+    assert.equal((await inbox(f.owner)).unread, 2);
+
+    assert.equal((await configure(true, [])).status, 200);
+    assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
+    assert.equal((await configure(true)).status, 200);
+    assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
+    assert.equal(
+      (await f.owner.call(`/api/v1/homes/${home.id}/hubs/${hub.hubId}`, {}, 'DELETE')).status,
+      200,
+    );
+    assert.equal((await ingest(notification('Отозванный хаб'))).status, 401);
+  },
+);
+
+test(
+  'an administrator can create a scoped user who can sign in without an invitation',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home('Назначенный дом');
+    const otherHome = await f.home('Другой дом');
+    const route = '/api/v1/admin/users';
+    const account: AdminUserCreate = {
+      username: '  HOUSE.User  ',
+      password: 'Direct-password-123',
+      isAdmin: false,
+      notificationsEnabled: false,
+      homeIds: [home.id.toUpperCase()],
+    };
+    const client = f.client();
+    assert.equal((await client.call(route, account)).status, 401);
+    assert.equal((await f.owner.call(route, account, 'POST', undefined, false)).status, 403);
+    const created = await f.owner.call(route, account);
+    assert.equal(created.status, 201);
+    const { user } = (await created.json()) as { user: AdminUserView };
+    assert.deepEqual(user, {
+      id: user.id,
+      username: 'house.user',
+      email: null,
+      name: 'house.user',
+      isAdmin: false,
+      notificationsEnabled: false,
+      homeIds: [home.id],
+    });
+    const login = await client.call('/api/v1/auth/login', {
+      username: 'HOUSE.USER',
+      password: account.password,
+    });
+    assert.equal(login.status, 200);
+    const session = await client.session(login);
+    assert.equal(session.user!.id, user.id);
+    assert.equal(session.user!.notificationsEnabled, false);
+    const { homes } = (await client.call('/api/v1/homes').then((r) => r.json())) as {
+      homes: HomeView[];
+    };
+    assert.deepEqual(homes, [
+      { ...home, role: 'operator', securityControl: false, canConfigure: false },
+    ]);
+    assert.equal((await client.call(`/api/v1/homes/${otherHome.id}`)).status, 404);
+    assert.equal((await client.call(route, { ...account, username: 'unauthorized' })).status, 403);
+    assert.equal((await f.owner.call(route, { ...account, username: 'house.USER' })).status, 409);
+
+    const admin = await f.owner.call(route, {
+      username: 'new.admin',
+      password: '',
+      name: ' Новый администратор ',
+      isAdmin: true,
+      notificationsEnabled: true,
+      homeIds: [],
+    });
+    assert.equal(admin.status, 201);
+    const { user: newAdmin } = (await admin.json()) as { user: AdminUserView };
+    assert.equal(newAdmin.name, 'Новый администратор');
+    assert.deepEqual(newAdmin.homeIds, []);
+    const privileged = f.client();
+    const adminLogin = await privileged.call('/api/v1/auth/login', {
+      username: newAdmin.username,
+      password: '',
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal((await privileged.session(adminLogin)).user!.isAdmin, true);
+    assert.equal((await privileged.call(route)).status, 200);
+    assert.equal((await privileged.call(`/api/v1/homes/${home.id}`)).status, 404);
+  },
+);
+
+test('cloud user creation rolls the user back when a home assignment fails', options, async (t) => {
+  const f = await fixture(t);
+  const home = await f.home();
+  const route = '/api/v1/admin/users';
+  const account: AdminUserCreate = {
+    username: 'rollback-test',
+    password: 'Direct-password-123',
+    isAdmin: false,
+    notificationsEnabled: true,
+    homeIds: [home.id],
+  };
+  assert.equal((await f.owner.call(route, { ...account, password: 'short' })).status, 400);
+  assert.equal((await f.owner.call(route, { ...account, password: undefined })).status, 400);
+  assert.equal((await f.owner.call(route, { ...account, email: 'not-accepted@test' })).status, 400);
+  assert.equal(
+    (await f.owner.call(route, { ...account, homeIds: [home.id, home.id.toUpperCase()] })).status,
+    400,
+  );
+  assert.equal(
+    (await f.owner.call(route, { ...account, homeIds: [randomUUID(), home.id] })).status,
+    404,
+  );
+  await f.db.query(
+    "ALTER TABLE cloud_audit ADD CONSTRAINT reject_assignment CHECK (operation <> 'member.assign')",
+  );
+  assert.equal((await f.owner.call(route, account)).status, 503);
+  const { users } = (await f.owner.call(route).then((r) => r.json())) as AdminUsersView;
+  assert.equal(users.length, 1);
+  assert.equal(users[0].id, f.ownerSession.user!.id);
+});
+
+test(
+  'cloud administrators assign explicit home access without changing existing membership roles',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const ownerId = f.ownerSession.user!.id;
+    assert.equal(f.ownerSession.user!.isAdmin, true);
+    assert.equal(f.ownerSession.user!.notificationsEnabled, true);
+    const first = await f.home('Первый дом');
+    const second = await f.home('Второй дом');
+    const third = await f.home('Третий дом');
+    const member = f.client();
+    const invite = await f.invite(first.id, 'owner');
+    const accepted = await member.call('/api/v1/invites/accept', {
+      token: invite,
+      email: 'member@example.test',
+      name: 'Участник',
+      password: 'Member-password-123',
+    });
+    assert.equal(accepted.status, 200);
+    const memberId = (await member.session(accepted)).user!.id;
+    const users = '/api/v1/admin/users';
+    const update = (isAdmin: boolean, notificationsEnabled: boolean, homeIds: string[]) => ({
+      isAdmin,
+      notificationsEnabled,
+      homeIds,
+    });
+    assert.equal((await member.call(users)).status, 403);
+    assert.equal(
+      (await member.call(`${users}/${memberId}`, update(true, true, [first.id]), 'PATCH')).status,
+      403,
+    );
+    assert.equal((await member.call('/api/v1/homes', { name: 'Без доступа' })).status, 403);
+    assert.equal((await member.call(`/api/v1/homes/${first.id}/members`)).status, 403);
+    const listHomes = async () =>
+      (await member.call('/api/v1/homes').then((r) => r.json())) as { homes: HomeView[] };
+    const { homes } = await listHomes();
+    assert.deepEqual(homes, [{ ...first, canConfigure: false }]);
+    assert.equal(
+      (await f.owner.call(`${users}/${ownerId}`, update(false, true, []), 'PATCH')).status,
+      409,
+    );
+
+    const list = (await f.owner.call(users).then((r) => r.json())) as AdminUsersView;
+    assert.equal(list.homes.length, 3);
+    assert.deepEqual(
+      list.users.find((user) => user.id === memberId),
+      {
+        id: memberId,
+        username: 'member@example.test',
+        email: 'member@example.test',
+        name: 'Участник',
+        isAdmin: false,
+        notificationsEnabled: true,
+        homeIds: [first.id],
+      },
+    );
+    const assignment = update(true, false, [first.id, second.id.toUpperCase()]);
+    assert.equal(
+      (await f.owner.call(`${users}/${memberId}`, assignment, 'PATCH', undefined, false)).status,
+      403,
+    );
+    const changed = await f.owner.call(`${users}/${memberId}`, assignment, 'PATCH');
+    assert.equal(changed.status, 200);
+    const { user } = (await changed.json()) as { user: AdminUserView };
+    assert.equal(user.isAdmin, true);
+    assert.equal(user.notificationsEnabled, false);
+    assert.deepEqual(user.homeIds, [first.id, second.id].sort());
+    const fresh = await member.session(await member.call('/api/v1/session'));
+    assert.equal(fresh.user!.isAdmin, true);
+    assert.equal(fresh.user!.notificationsEnabled, false);
+    const { homes: assigned } = await listHomes();
+    assert.deepEqual(
+      assigned.map(({ id, role, canConfigure }) => ({ id, role, canConfigure })),
+      [
+        { id: first.id, role: 'owner', canConfigure: true },
+        { id: second.id, role: 'operator', canConfigure: true },
+      ],
+    );
+    assert.equal((await member.call(`/api/v1/homes/${second.id}/members`)).status, 200);
+    assert.equal((await member.call(`/api/v1/homes/${third.id}`)).status, 404);
+    assert.equal(
+      (await member.call(`${users}/${ownerId}`, update(false, true, [first.id]), 'PATCH')).status,
+      200,
+    );
+    assert.equal((await f.owner.call(users)).status, 403);
+    assert.equal((await f.owner.call(`/api/v1/homes/${second.id}`)).status, 404);
+    assert.equal((await f.owner.call(`/api/v1/homes/${first.id}/members`)).status, 403);
+    assert.equal(
+      (await member.call(`${users}/${memberId}`, update(false, false, []), 'PATCH')).status,
+      409,
+    );
+
+    await f.db.migrate();
+    const after = (await member.call(users).then((r) => r.json())) as AdminUsersView;
+    assert.equal(after.users.find((user) => user.id === ownerId)?.isAdmin, false);
+    assert.equal(after.users.find((user) => user.id === memberId)?.notificationsEnabled, false);
+    assert.ok(after.homes.some((home) => home.id === third.id));
+  },
+);
+
+test(
   "removing an owner invalidates that owner's unused invitations and pairing codes",
   options,
   async (t) => {
@@ -1135,11 +1542,25 @@ test(
       password: 'Coowner-password-123',
     });
     assert.equal(accepted.status, 200);
-    await coowner.session(accepted);
+    const coownerId = (await coowner.session(accepted)).user!.id;
     const outstanding = await f.invite(home.id, 'viewer', false, 'newperson@example.test');
     const pair = (await f.owner
       .call(`/api/v1/homes/${home.id}/pairing`, {})
       .then((response) => response.json())) as { code: string };
+    assert.equal(
+      (
+        await f.owner.call(
+          `/api/v1/admin/users/${coownerId}`,
+          {
+            isAdmin: true,
+            notificationsEnabled: true,
+            homeIds: [home.id],
+          },
+          'PATCH',
+        )
+      ).status,
+      200,
+    );
     assert.equal(
       (
         await coowner.call(
@@ -1249,11 +1670,25 @@ test(
       password: 'Otherowner-password-123',
     });
     assert.equal(accepted.status, 200);
-    await other.session(accepted);
+    const otherId = (await other.session(accepted)).user!.id;
+    assert.equal(
+      (
+        await f.owner.call(
+          `/api/v1/admin/users/${otherId}`,
+          {
+            isAdmin: true,
+            notificationsEnabled: true,
+            homeIds: [home.id],
+          },
+          'PATCH',
+        )
+      ).status,
+      200,
+    );
     f.duringRequest(async () => {
       const change = await other.call(
-        `/api/v1/homes/${home.id}/members/${f.ownerSession.user!.id}`,
-        { role: 'viewer', securityControl: false },
+        `/api/v1/admin/users/${f.ownerSession.user!.id}`,
+        { isAdmin: false, notificationsEnabled: true, homeIds: [] },
         'PATCH',
       );
       assert.equal(change.status, 200);
@@ -1262,7 +1697,7 @@ test(
       `/api/v1/homes/${home.id}/hub/devices/fcplcn-test/commands`,
       { controller: 'sockets', itemId: 'outlet', value: true },
     );
-    assert.equal(command.status, 403, 'Revoked actor does not receive a newly privileged response');
+    assert.equal(command.status, 404, 'Revoked actor does not receive a newly privileged response');
     const entries = (
       await f.db.query('SELECT status FROM cloud_audit WHERE home_id=$1 AND operation=$2', [
         home.id,

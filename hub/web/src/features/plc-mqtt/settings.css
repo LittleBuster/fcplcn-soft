@@ -69,7 +69,9 @@
   min-width: 0;
 }
 
-.plc-mqtt-shared > button {
+.plc-mqtt-individual > button,
+.plc-mqtt-shared > button,
+.plc-mqtt-credentials > button {
   justify-self: start;
 }
 
@@ -88,11 +90,6 @@
 .plc-mqtt-form > p {
   color: var(--muted);
   font-size: 12px;
-}
-
-.plc-mqtt-form > button,
-.plc-mqtt-credentials > button {
-  justify-self: start;
 }
 
 .plc-mqtt-credentials {

@@ -1,15 +1,20 @@
 /** @file Cancellable private-chat polling; checkpoints precede every possible PLC operation. */
+import { join } from 'node:path';
+import { DurableQueue } from '../../shared/durable-queue.js';
 import { formatTelegramMessage } from '../../shared/telegram-format.js';
 import type { TelegramContact, TelegramRuntimeStatus } from '../../shared/telegram.js';
 import { TelegramAPIError, TelegramClient, type TelegramTransport } from './client.js';
 import { TelegramMenu, type TelegramActions } from './menu.js';
 import { type HubTelegramStore, telegramChatId } from './store.js';
 import { withActivity } from '../activity-context.js';
+import type { CloudNotificationTarget } from '../cloud/notifications.js';
+import type { PowerAlarmStatus } from '../../src/engine-types.js';
 import { rows, itemName, text } from '../../shared/controller-items.js';
 import {
   alarmTokenHash,
   DemoTelegramAlarmStore,
   deviceAlarmSources,
+  type TelegramAlarm,
   type TelegramAlarmAudience,
   type TelegramAlarmResult,
   type TelegramAlarmStore,
@@ -25,6 +30,8 @@ export interface TelegramBotOptions {
   pollingTimeout?: number;
   settleMs?: number;
   alarms?: TelegramAlarmStore;
+  observationDirectory?: string;
+  cloudNotificationTarget?: () => CloudNotificationTarget | undefined;
 }
 interface Message {
   chatId: string;
@@ -44,6 +51,17 @@ interface Context {
 interface Alarm {
   id: string;
   lines: string[];
+  heading?: string;
+  group?: { key: string; size: number; lines: string[] };
+}
+interface AlarmObservation {
+  source: string;
+  events: TelegramAlarm[];
+  held?: string[];
+  recovered?: TelegramAlarm[];
+  audience: TelegramAlarmAudience;
+  at: number;
+  cloudTarget?: CloudNotificationTarget;
 }
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -106,8 +124,11 @@ export class TelegramBot {
   private readonly factory: (token: string) => TelegramTransport;
   private readonly denied = new Map<string, number>();
   private readonly alarms: TelegramAlarmStore;
+  private readonly alarmObservations: DurableQueue<AlarmObservation>;
+  private observationAudience: TelegramAlarmAudience = { tokenHash: '', chatIds: [] };
   private readonly observedAlarms = new Map<string, string>();
   private alarmWrites: Promise<void> = Promise.resolve();
+  private alarmObservationTask?: Promise<void>;
   private alarmTask: Promise<void> | null = null;
   private alarmTimer?: ReturnType<typeof setInterval>;
   private acceptingAlarms = true;
@@ -129,11 +150,15 @@ export class TelegramBot {
     this.now = options.now || Date.now;
     this.factory = options.transportFactory || ((token) => new TelegramClient(token));
     this.alarms = options.alarms || new DemoTelegramAlarmStore();
+    this.alarmObservations = new DurableQueue(
+      options.observationDirectory && join(options.observationDirectory, 'pending-telegram-alarms'),
+    );
+    this.rememberObservationAudience();
   }
 
   start(): void {
     this.acceptingAlarms = true;
-    this.alarmTimer ??= setInterval(() => void this.flushAlarms(), 2000).unref();
+    this.alarmTimer ??= setInterval(() => void this.retryAlarms(), 2000).unref();
     this.reload();
   }
 
@@ -147,6 +172,7 @@ export class TelegramBot {
     this.denied.clear();
     const config = this.store.config();
     const audience = this.alarmAudience(config.token);
+    this.rememberObservationAudience();
     if (this.alarms.cancelRevoked) this.writeAlarms(() => this.alarms.cancelRevoked!(audience));
     this.status = {
       state: this.store.error ? 'error' : 'disabled',
@@ -196,7 +222,12 @@ export class TelegramBot {
     this.task = null;
     this.status = { ...this.status, state: 'disabled', error: this.store.error };
     // Transport is required to honor its abort signal. The public HTTP transport always does.
-    await Promise.all([pending, this.alarmWrites, this.alarmTask]);
+    await Promise.all([
+      pending,
+      this.alarmWrites,
+      this.alarmObservationTask?.catch(() => {}),
+      this.alarmTask,
+    ]);
   }
 
   snapshot(): TelegramRuntimeStatus {
@@ -263,11 +294,77 @@ export class TelegramBot {
     return this.notifyAlarms(source, deviceName, '🚨 Тревога охраны', [{ id: 'alarm', lines }]);
   }
 
+  async notifyHeatingAlarm(deviceId: string, deviceName: string, active: boolean) {
+    return this.notifyAlarms(
+      `${deviceId}/heating`,
+      deviceName,
+      '⚠️ Температура подачи котла ниже порога',
+      active ? [{ id: 'boiler-low-supply', lines: ['ПЛК подтвердил запрос тепла.'] }] : [],
+    );
+  }
+
+  notifyPowerAlarm(deviceId: string, deviceName: string, { enabled, items }: PowerAlarmStatus) {
+    const active: Alarm[] = [];
+    const held: string[] = [];
+    const recovered: Alarm[] = [];
+    if (enabled)
+      for (const { id, name, notify, inputIds, phaseAlarms, phasePresent } of items) {
+        if (!notify) continue;
+        const label = safeText(name, 128);
+        const threePhase = inputIds.length === 3;
+        const outageGroup =
+          threePhase && phaseAlarms.every((alarm) => alarm === true)
+            ? { key: id, size: 3, lines: [label, 'Отключились все три фазы'] }
+            : undefined;
+        const recoveryGroup =
+          threePhase && phasePresent.every((present) => present === true)
+            ? { key: id, size: 3, lines: [label, 'Все три фазы восстановлены'] }
+            : undefined;
+        for (const [phase, alarm] of phaseAlarms.entries()) {
+          const phaseName = `L${phase + 1}`;
+          const key = `${id}/${phaseName}/${inputIds[phase]}`;
+          if (alarm === true)
+            active.push({
+              id: key,
+              lines: [label, threePhase ? `Пропала фаза ${phaseName}` : 'Питание отключено'],
+              group: outageGroup,
+            });
+          else if (phasePresent[phase] === true)
+            recovered.push({
+              id: key,
+              heading: '✅ Питание восстановлено',
+              lines: [label, ...(threePhase ? [`Вернулась фаза ${phaseName}`] : [])],
+              group: recoveryGroup,
+            });
+          else held.push(key);
+        }
+      }
+    return this.notifyAlarms(
+      `${deviceId}/power`,
+      deviceName,
+      '⚡ Пропало питание',
+      active,
+      held,
+      recovered,
+    );
+  }
+
   private alarmAudience(
     token: string | null,
     tokenHash = alarmTokenHash(token),
   ): TelegramAlarmAudience {
-    return { tokenHash, chatIds: token ? this.store.config().chats.map(({ chatId }) => chatId) : [] };
+    return {
+      tokenHash,
+      chatIds: token ? this.store.config().chats.map(({ chatId }) => chatId) : [],
+    };
+  }
+
+  private rememberObservationAudience(): void {
+    // PostgreSQL rechecks the audience before creating a delivery. Keep its last
+    // known value for journaling while an unavailable store disables commands.
+    if (this.store.error) return;
+    const config = this.store.config();
+    this.observationAudience = this.alarmAudience(config.enabled ? config.token : null);
   }
 
   private reportAlarmStorageError() {
@@ -284,6 +381,7 @@ export class TelegramBot {
 
   async forgetDeviceAlarms(deviceId: string): Promise<void> {
     const pending = this.alarmWrites.then(async () => {
+      await this.flushAlarmObservations();
       await this.alarms.forgetDevice(deviceId);
       for (const source of deviceAlarmSources(deviceId)) this.observedAlarms.delete(source);
     });
@@ -292,27 +390,76 @@ export class TelegramBot {
   }
 
   /** Journal edges independently of Telegram connectivity. Resolving an alarm keeps its deliveries. */
-  private async notifyAlarms(source: string, deviceName: string, heading: string, active: Alarm[]) {
+  private async notifyAlarms(
+    source: string,
+    deviceName: string,
+    heading: string,
+    active: Alarm[],
+    held: string[] = [],
+    recovered: Alarm[] = [],
+  ) {
     if (!this.acceptingAlarms) return;
-    const config = this.store.config();
     const at = this.now();
-    const audience = this.alarmAudience(config.enabled && !this.store.error ? config.token : null);
+    this.rememberObservationAudience();
+    const audience = this.observationAudience;
+    const cloudTarget = this.options.cloudNotificationTarget?.();
     const time = new Date(at).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
-    const events = active.map(({ id, lines }) => ({
+    const message = (title: string, lines: string[]) =>
+      formatTelegramMessage([title, safeText(deviceName, 96), `Время фиксации: ${time}`, ...lines]);
+    const event = ({ id, heading: title = heading, lines, group }: Alarm) => ({
       key: id,
-      message: formatTelegramMessage([
-        heading,
-        safeText(deviceName, 96),
-        `Время фиксации: ${time}`,
-        ...lines,
-      ]),
-    }));
-    const keys = JSON.stringify(events.map(({ key }) => key).sort());
+      message: message(title, lines),
+      ...(group && {
+        group: { key: group.key, size: group.size, message: message(title, group.lines) },
+      }),
+    });
+    const events = active.map(event);
+    const recoveries = recovered.map(event);
+    const keys = JSON.stringify([
+      events.map(({ key }) => key).sort(),
+      [...held].sort(),
+      recoveries.map(({ key }) => key).sort(),
+    ]);
     await this.writeAlarms(async () => {
       if (keys === this.observedAlarms.get(source)) return;
-      await this.alarms.observe(source, events, audience, at);
+      try {
+        await this.alarmObservations.append({
+          source,
+          events,
+          held,
+          recovered: recoveries,
+          audience,
+          at,
+          cloudTarget,
+        });
+      } catch {
+        // A local write failure should still allow journaling to a reachable database.
+        await this.flushAlarmObservations();
+        await this.alarms.observe(source, events, audience, at, held, recoveries, cloudTarget);
+      }
       this.observedAlarms.set(source, keys);
     });
+    await this.retryAlarms();
+  }
+
+  private flushAlarmObservations(): Promise<void> {
+    this.alarmObservationTask ??= this.alarmObservations
+      .drain(({ source, events, audience, at, held, recovered, cloudTarget }) =>
+        this.alarms.observe(source, events, audience, at, held, recovered, cloudTarget),
+      )
+      .finally(() => {
+        this.alarmObservationTask = undefined;
+      });
+    return this.alarmObservationTask;
+  }
+
+  private async retryAlarms(): Promise<void> {
+    try {
+      await this.flushAlarmObservations();
+      this.alarmStorageError = false;
+    } catch {
+      this.reportAlarmStorageError();
+    }
     await this.flushAlarms();
   }
 

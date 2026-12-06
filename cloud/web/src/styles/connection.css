@@ -13,14 +13,40 @@
   opacity: 0.6;
 }
 
+.hub-row.online {
+  border-color: #3b6654;
+  background: linear-gradient(110deg, #19312d, #142132 72%);
+}
+
 .hub-row > div {
   display: grid;
   gap: 6px;
 }
 
-.hub-row > div > span {
+.hub-row-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   font-size: 12px;
   color: #96b2cd;
+}
+
+.hub-row-status::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.hub-row.online .hub-row-status {
+  color: #99d8b8;
+  font-weight: 600;
+}
+
+.hub-row.online .hub-row-status::before {
+  box-shadow: 0 0 8px #8fd8b44d;
 }
 
 .hub-row > .icon-button {
@@ -37,6 +63,12 @@
   display: grid;
   place-items: center;
   flex: none;
+}
+
+.hub-row.online .hub-art {
+  color: #a0dec0;
+  background: #234537;
+  border-color: #477a64;
 }
 
 .hub-art > .icon {

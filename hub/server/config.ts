@@ -101,7 +101,16 @@ export function engineOptions(
   product: Product,
   storage: Pick<
     EngineOptions,
-    'labels' | 'onLabelsChanged' | 'onMeteo' | 'onLeaks' | 'onSecurityAlarm' | 'activity'
+    | 'labels'
+    | 'onLabelsChanged'
+    | 'onMeteo'
+    | 'onThermostats'
+    | 'onLeaks'
+    | 'onSecurityAlarm'
+    | 'onHeatingAlarm'
+    | 'onHeating'
+    | 'onPowerAlarm'
+    | 'activity'
   >,
 ): EngineOptions {
   return {

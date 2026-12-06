@@ -1,11 +1,14 @@
 /** @file Durable alarm journal and leased Telegram deliveries on the Linux hub. */
 import { randomUUID } from 'node:crypto';
 import type { HubDatabase, HubSql } from '../database.js';
+import { enqueueCloudNotifications, type CloudNotificationTarget } from '../cloud/notifications.js';
 import {
   alarmClaimLimit,
   alarmLeaseMs,
   alarmTokenHash,
   deviceAlarmSources,
+  newAlarmDeliveries,
+  recoveredAlarmDeliveries,
   type TelegramAlarm,
   type TelegramAlarmAudience,
   type TelegramAlarmDelivery,
@@ -39,37 +42,86 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     active: TelegramAlarm[],
     audience: TelegramAlarmAudience,
     at: number,
+    held: string[] = [],
+    recovered: TelegramAlarm[] = [],
+    cloudTarget?: CloudNotificationTarget,
   ) {
-    const observed = active.map(({ key, message }) => ({ id: randomUUID(), key, message }));
     await this.database.transaction(async (sql) => {
       // Grant updates lock the same row before canceling pending deliveries.
       await sql.query('SELECT id FROM hub_telegram_settings WHERE id = 1 FOR SHARE');
-      await sql.query(
+      if (source.endsWith('/power'))
+        await sql.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [source]);
+      let previous: Set<string> | undefined;
+      if (recovered.length || active.some(({ group }) => group)) {
+        const { rows } = await sql.query<{ alarm_key: string }>(
+          'SELECT alarm_key FROM hub_telegram_alarms WHERE source = $1 AND resolved_at IS NULL',
+          [source],
+        );
+        previous = new Set(rows.map(({ alarm_key }) => alarm_key));
+      }
+      const stillActive = new Set([...active.map(({ key }) => key), ...held]);
+      const recoveries = recoveredAlarmDeliveries(
+        recovered.filter(({ key }) => !stillActive.has(key)),
+        previous,
+      );
+      const observed = [
+        ...newAlarmDeliveries(active, previous).map((incident) => ({
+          ...incident,
+          recovered_from: null,
+        })),
+        ...recoveries
+          .filter(({ deliver }) => deliver)
+          .map((incident) => ({
+            ...incident,
+            key: `recovered/${incident.key}`,
+            recovered_from: incident.key,
+          })),
+      ].map((incident) => ({
+        id: randomUUID(),
+        ...incident,
+      }));
+      const observedAt = new Date(at);
+      const deliverable = observed.filter(({ deliver }) => deliver);
+      const { rows } = await sql.query<{ id: string }>(
         `WITH resolved AS (
          UPDATE hub_telegram_alarms SET resolved_at = $3
           WHERE source = $1 AND resolved_at IS NULL AND NOT (alarm_key = ANY($2::text[]))
+         RETURNING alarm_key
        ), incidents AS (
-         INSERT INTO hub_telegram_alarms(id, source, alarm_key, observed_at, message)
-         SELECT item.id, $1, item.key, $3, item.message
-           FROM jsonb_to_recordset($4::jsonb) AS item(id uuid, key text, message text)
+         INSERT INTO hub_telegram_alarms(id, source, alarm_key, observed_at, resolved_at, message)
+         SELECT item.id, $1, item.key, $3, CASE WHEN item.recovered_from IS NOT NULL THEN $3 END, item.message
+           FROM jsonb_to_recordset($4::jsonb) AS item(id uuid, key text, message text, recovered_from text)
+          WHERE item.recovered_from IS NULL
+             OR EXISTS (SELECT 1 FROM resolved WHERE alarm_key = item.recovered_from)
          ON CONFLICT (source, alarm_key) WHERE resolved_at IS NULL DO NOTHING
          RETURNING id
-       )
-       INSERT INTO hub_telegram_alarm_deliveries(event_id, chat_id, token_hash, next_attempt_at)
-       SELECT incidents.id, approved.chat_id, settings.token_hash, $3
-         FROM incidents CROSS JOIN hub_telegram_settings settings
-         JOIN hub_telegram_users approved ON approved.settings_id = settings.id
-        WHERE settings.enabled AND settings.token_hash = $5
-          AND approved.chat_id = ANY($6::text[])`,
+       ), telegram_deliveries AS (
+         INSERT INTO hub_telegram_alarm_deliveries(event_id, chat_id, token_hash, next_attempt_at)
+         SELECT incidents.id, approved.chat_id, settings.token_hash, $3
+           FROM incidents CROSS JOIN hub_telegram_settings settings
+           JOIN hub_telegram_users approved ON approved.settings_id = settings.id
+          WHERE settings.enabled AND settings.token_hash = $5 AND incidents.id = ANY($7::uuid[])
+            AND approved.chat_id = ANY($6::text[])
+       ) SELECT id FROM incidents`,
         [
           source,
-          active.map(({ key }) => key),
-          new Date(at),
+          [...stillActive],
+          observedAt,
           JSON.stringify(observed),
           audience.tokenHash,
           audience.chatIds,
+          deliverable.map(({ id }) => id),
         ],
       );
+      if (cloudTarget && rows.length) {
+        const inserted = new Set(rows.map(({ id }) => id));
+        await enqueueCloudNotifications(
+          sql,
+          cloudTarget,
+          observedAt,
+          deliverable.filter(({ id }) => inserted.has(id)),
+        );
+      }
     });
   }
 

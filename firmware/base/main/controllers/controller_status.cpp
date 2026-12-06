@@ -80,6 +80,8 @@ cJSON* status_locked(ControllerKind kind)
 {
     if (kind == ControllerKind::Heating)
         return heating_status_locked();
+    if (kind == ControllerKind::Power)
+        return power_status_locked();
     if (kind == ControllerKind::Leaks)
         return leaks_status_locked();
     if (kind == ControllerKind::Irrigation)
@@ -99,6 +101,7 @@ cJSON* status_locked(ControllerKind kind)
     const auto& runtime = runtimes[module];
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
+        || !cJSON_AddNumberToObject(root.get(), "commandRevisionVersion", 1)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
@@ -208,18 +211,25 @@ cJSON* resources_locked()
         const bool reader = kind == ResourceKind::Sensor && security.readerPortId == id;
         const bool boiler = kind == ResourceKind::Relay && heating.boilerRelayId == id;
         const bool pump = kind == ResourceKind::Relay && heating.pumpRelayId == id;
+        const bool restart = kind == ResourceKind::Relay && heating.restartRelayId == id;
         if (siren || reader) {
             if (!cJSON_AddStringToObject(object.get(), "ownerController", "security")
                 || !cJSON_AddStringToObject(object.get(), "ownerId", siren ? "siren" : "reader")
                 || !cJSON_AddStringToObject(
                     object.get(), "ownerName", siren ? "Сирена" : "Считыватель iButton"))
                 return false;
-        } else if (boiler || pump) {
+        } else if (boiler || pump || restart) {
             if (!cJSON_AddStringToObject(object.get(), "ownerController", "heating")
-                || !cJSON_AddStringToObject(object.get(), "ownerId", boiler ? "boiler" : "pump")
+                || !cJSON_AddStringToObject(object.get(),
+                                            "ownerId",
+                                            boiler ? "boiler"
+                                            : pump ? "pump"
+                                                   : "restart")
                 || !cJSON_AddStringToObject(object.get(),
                                             "ownerName",
-                                            boiler ? "Запрос тепла котлу" : "Насос тёплого пола"))
+                                            boiler ? "Запрос тепла котлу"
+                                            : pump ? "Насос тёплого пола"
+                                                   : "Перезапуск котла"))
                 return false;
         } else if (owner) {
             if (!cJSON_AddStringToObject(object.get(), "ownerController", controller_id(owner_kind))

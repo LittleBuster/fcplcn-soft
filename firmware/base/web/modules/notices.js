@@ -13,6 +13,7 @@ const noticeIds = [
   'irrigation-notice',
   'buttons-notice',
   'leaks-notice',
+  'power-notice',
   'firmware-notice',
   'config-backup-notice',
 ];

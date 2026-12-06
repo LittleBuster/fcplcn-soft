@@ -101,12 +101,15 @@ pattern write fcplcn/%u/irrigation-water/source
 pattern write fcplcn/%u/irrigation-water/request
 pattern write fcplcn/%u/thermostat-temperature/source
 pattern write fcplcn/%u/thermostat-temperature/request
+pattern write fcplcn/%u/boiler-power/source
+pattern write fcplcn/%u/boiler-power/request
 pattern read fcplcn/%u/controllers/+/set
 pattern read fcplcn/%u/controllers/security/hub
 pattern read fcplcn/%u/controllers/buttons/catalogue
 pattern read fcplcn/%u/management/request
 pattern read fcplcn/%u/irrigation-water/reply
 pattern read fcplcn/%u/thermostat-temperature/reply
+pattern read fcplcn/%u/boiler-power/reply
 # All authenticated PLC accounts may receive the hub's status refresh request.
 pattern read fcplcn/hub/status/request
 
@@ -124,12 +127,15 @@ topic read fcplcn/+/irrigation-water/source
 topic read fcplcn/+/irrigation-water/request
 topic read fcplcn/+/thermostat-temperature/source
 topic read fcplcn/+/thermostat-temperature/request
+topic read fcplcn/+/boiler-power/source
+topic read fcplcn/+/boiler-power/request
 topic write fcplcn/+/controllers/+/set
 topic write fcplcn/+/controllers/security/hub
 topic write fcplcn/+/controllers/buttons/catalogue
 topic write fcplcn/+/management/request
 topic write fcplcn/+/irrigation-water/reply
 topic write fcplcn/+/thermostat-temperature/reply
+topic write fcplcn/+/boiler-power/reply
 topic write fcplcn/hub/status/request
 EOF
     chmod 640 "$acl_file"

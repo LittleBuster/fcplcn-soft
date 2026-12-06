@@ -1,7 +1,7 @@
 /** @file Public cloud HTTP → PostgreSQL auth → TLS MQTT → hub → virtual PLC, including OTA. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,7 +9,17 @@ import { pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { EngineOptions, HubEngine } from '../../hub/src/engine-types.js';
 import type { HubSnapshot, SceneDefinition, ScenesSnapshot } from '../../hub/shared/types.js';
+import type { ConnectionFleetHistory } from '../../hub/shared/activity.js';
+import type { HeatingHistory } from '../../hub/shared/heating-history.js';
+import type { MeteoHistory } from '../../hub/shared/meteo-history.js';
+import type { ThermostatHistory } from '../../hub/shared/thermostat-history.js';
+import { ActivityJournal } from '../../hub/server/activity-journal.js';
 import { HubControl } from '../../hub/server/control.js';
+import { HubDatabase } from '../../hub/server/database.js';
+import { HeatingHistoryStore } from '../../hub/server/heating-history.js';
+import { PostgresMeteoHistoryStore } from '../../hub/server/meteo-postgres.js';
+import { createMeteoHistoryQuery } from '../../hub/server/meteo-query.js';
+import { ThermostatHistoryStore } from '../../hub/server/thermostat-history.js';
 import { Scenes } from '../../hub/server/scenes.js';
 import { HubCloudStore } from '../../hub/server/cloud/store.js';
 import { HubCloud } from '../../hub/server/cloud/uplink.js';
@@ -50,6 +60,7 @@ test(
     const schema = 'cloud_e2e_' + randomBytes(8).toString('hex');
     const adminDb = new CloudDatabase(env.FCPLCN_CLOUD_TEST_DATABASE_URL);
     const db = new CloudDatabase(env.FCPLCN_CLOUD_TEST_DATABASE_URL, { schema });
+    const historyDb = new HubDatabase(env.FCPLCN_CLOUD_TEST_DATABASE_URL, { schema });
     const cloudDir = join(directory, 'cloud'),
       hubDir = join(directory, 'hub');
     await Promise.all([mkdir(cloudDir), mkdir(hubDir)]);
@@ -99,6 +110,10 @@ test(
     let uplink: HubCloud | undefined,
       installer: CloudFirmwareInstaller | undefined,
       hubId = '';
+    let meteoHistory: PostgresMeteoHistoryStore | undefined;
+    let thermostatHistory: ThermostatHistoryStore | undefined;
+    let heatingHistory: HeatingHistoryStore | undefined;
+    let connectionJournal: ActivityJournal | undefined;
     t.after(async () => {
       await installer?.stop();
       await uplink?.stop();
@@ -110,6 +125,13 @@ test(
       if (hubId) await broker.revoke(hubId).catch(() => {});
       await bridge.stop();
       await broker.stop();
+      await Promise.all([
+        meteoHistory?.close(),
+        thermostatHistory?.close(),
+        heatingHistory?.close(),
+        connectionJournal?.close(),
+      ]);
+      await historyDb.close();
       await db.close();
       await adminDb.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       await adminDb.close();
@@ -203,7 +225,24 @@ test(
     });
     await engine.start();
     scenes = new Scenes(engine, { directory: hubDir, demo: true });
-    control = new HubControl({ engine, scenes, product, mode: 'demo' });
+    meteoHistory = await PostgresMeteoHistoryStore.open(historyDb, hubDir);
+    thermostatHistory = await ThermostatHistoryStore.open(historyDb);
+    heatingHistory = await HeatingHistoryStore.open(historyDb);
+    connectionJournal = await ActivityJournal.open(historyDb);
+    control = new HubControl({
+      engine,
+      scenes,
+      product,
+      mode: 'demo',
+      meteoHistory: createMeteoHistoryQuery(
+        meteoHistory,
+        (id) => engine?.snapshot().devices.find((device) => device.id === id),
+        () => undefined,
+      ),
+      thermostatHistory: thermostatHistory.query.bind(thermostatHistory),
+      heatingHistory: heatingHistory.query.bind(heatingHistory),
+      connectionOutages: connectionJournal.readConnectionOutages.bind(connectionJournal),
+    });
     const store = new HubCloudStore(hubDir, true);
     uplink = new HubCloud(store, control, { allowInsecureLoopback: true, publishIntervalMs: 100 });
     installer = new CloudFirmwareInstaller({
@@ -238,6 +277,161 @@ test(
     assert.equal(overview.status, 200);
     const live = (await overview.json()) as HubSnapshot;
     assert.equal(live.devices.length, 3);
+    const powerSource = 'fcplcn-demo-utility';
+    const powerRoute = `${hub}/devices/${powerSource}/service/controllers/power`;
+    const heatingRoute = `${hub}/devices/${living}/service/controllers/heating`;
+    const powerSettings = await owner.call(powerRoute);
+    assert.equal(powerSettings.status, 200);
+    const power = (await powerSettings.json()) as { revision: number; items: Data[] };
+    const sourceResources = (await (
+      await owner.call(`${hub}/devices/${powerSource}/service/controllers`)
+    ).json()) as { resources: { id: string; kind: string; ownerController: string | null }[] };
+    const freeInput = sourceResources.resources.find(
+      ({ kind, ownerController }) => kind === 'input' && !ownerController,
+    );
+    assert.ok(freeInput, 'Source PLC has an unassigned input for the test power line');
+    const items = power.items.map(({ id, name, phaseCount, inputIds, notify }) => ({
+      id,
+      name,
+      phaseCount,
+      inputIds,
+      notify,
+    }));
+    const line = {
+      id: 'e2e-boiler-line',
+      name: 'Питание котла',
+      phaseCount: 1,
+      inputIds: [freeInput.id],
+      notify: true,
+    };
+    const powerDraft = { baseRevision: power.revision, enabled: true, items: [...items, line] };
+    const powerSaved = await owner.call(powerRoute, powerDraft);
+    assert.equal(powerSaved.status, 200, await powerSaved.clone().text());
+    const persistedPower = (await powerSaved.json()) as { revision: number };
+    const powerAgain = (await (await owner.call(powerRoute)).json()) as { items: Data[] };
+    assert.deepEqual(powerAgain.items.find(({ id }) => id === line.id)?.phasePresent, [true]);
+    assert.equal(powerAgain.items.find(({ id }) => id === line.id)?.notify, true);
+
+    const meteoRoute = `${hub}/devices/${living}/service/controllers/meteo`;
+    const meteoSettings = await owner.call(meteoRoute);
+    assert.equal(meteoSettings.status, 200);
+    const meteo = (await meteoSettings.json()) as {
+      revision: number;
+      items: (Data & { devices: { address: string; temperatureC: number | null }[] })[];
+    };
+    const supply = meteo.items.find(({ id }) => id === 'temp-floor');
+    assert.ok(supply);
+    const returnProbe = supply.devices.find(({ address }) => address !== supply.address);
+    assert.ok(returnProbe, 'A second DS18B20 is available on the virtual controller bus');
+    assert.equal(typeof returnProbe.temperatureC, 'number');
+    assert.notEqual(returnProbe.temperatureC, 26.2);
+    const meteoSaved = await owner.call(meteoRoute, {
+      baseRevision: meteo.revision,
+      enabled: true,
+      items: [
+        ...meteo.items.map(({ id, name, portId, sensorType, address }) => ({
+          id,
+          name,
+          portId,
+          sensorType,
+          address,
+        })),
+        {
+          id: 'e2e-boiler-return',
+          name: 'Обратка котла',
+          portId: supply.portId,
+          sensorType: 'onewire',
+          address: returnProbe.address,
+        },
+      ],
+    });
+    assert.equal(meteoSaved.status, 200, await meteoSaved.text());
+
+    const powerLineId = `${powerSource}/${line.id}`;
+    async function readHeating() {
+      const response = await owner.call(heatingRoute);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json()) as {
+        revision: number;
+        remotePowerLines: { id: string; name: string }[];
+        boilerProtection: { powerLineId: string };
+        boilerProtectionState: string;
+        pumpOnDelaySeconds: number | null;
+        pumpOffDelaySeconds: number;
+        supplyTemperatureC: number | null;
+        returnTemperatureC: number | null;
+        pumpSupplyTemperatureC: number | null;
+        pumpReturnTemperatureC: number | null;
+        floorProbes: { thermostatId: string; meteoId: string }[];
+      };
+    }
+    await until(
+      async () => (await readHeating()).remotePowerLines.some(({ id }) => id === powerLineId),
+      'Remote Power line did not reach the private Heating editor',
+    );
+    const heating = await readHeating();
+    const floorCircuit = {
+      id: 'thermo-floor',
+      name: 'Тёплый пол',
+      temperatureC: returnProbe.temperatureC,
+    };
+    const heatingDraft = {
+      baseRevision: heating.revision,
+      enabled: false,
+      boilerRelayId: 'rly-0/14',
+      pumpRelayId: 'rly-0/15',
+      floorThermostatIds: [floorCircuit.id],
+      airThermostatIds: [],
+      valveOpenDelaySeconds: 30,
+      pumpOnDelaySeconds: 7,
+      pumpOffDelaySeconds: 25,
+      supplyMeteoId: 'temp-floor',
+      returnMeteoId: 'e2e-boiler-return',
+      pumpSupplyMeteoId: 'temp-floor',
+      pumpReturnMeteoId: 'e2e-boiler-return',
+      floorProbes: [{ thermostatId: floorCircuit.id, meteoId: 'e2e-boiler-return' }],
+      boilerProtection: {
+        targetC: 60,
+        deltaC: 10,
+        delaySeconds: 30,
+        restartOffSeconds: 5,
+        restart: false,
+        notify: false,
+        powerLineId,
+      },
+    };
+    const heatingSaved = await owner.call(heatingRoute, heatingDraft);
+    assert.equal(heatingSaved.status, 200, await heatingSaved.clone().text());
+    const heatingAgain = await readHeating();
+    assert.equal(heatingAgain.pumpOnDelaySeconds, 7);
+    assert.equal(heatingAgain.pumpOffDelaySeconds, 25);
+    assert.equal(heatingAgain.boilerProtection.powerLineId, powerLineId);
+    assert.equal(heatingAgain.supplyTemperatureC, 26.2);
+    assert.equal(heatingAgain.pumpSupplyTemperatureC, 26.2);
+    assert.deepEqual(heatingAgain.floorProbes, heatingDraft.floorProbes);
+    await until(
+      async () => (await readHeating()).pumpReturnTemperatureC === returnProbe.temperatureC,
+      'The configured return probe never produced a fresh sample at the pump',
+    );
+    const powerDisabled = await owner.call(powerRoute, {
+      ...powerDraft,
+      baseRevision: persistedPower.revision,
+      enabled: false,
+    });
+    assert.equal(powerDisabled.status, 200, await powerDisabled.clone().text());
+    await until(
+      async () => (await readHeating()).boilerProtectionState === 'power-unavailable',
+      'Heating did not suspend its guard when the remote Power module became unavailable',
+    );
+    const disabledPower = (await powerDisabled.json()) as { revision: number };
+    const powerRestored = await owner.call(powerRoute, {
+      ...powerDraft,
+      baseRevision: disabledPower.revision,
+    });
+    assert.equal(powerRestored.status, 200, await powerRestored.text());
+    t.diagnostic(
+      'Power and Heating GET/POST crossed the paired TLS uplink, including pump timing and remote power guard.',
+    );
     const command = await owner.call(hub + '/devices/' + living + '/commands', {
       controller: 'sockets',
       itemId: 'socket-tv',
@@ -392,8 +586,69 @@ test(
     });
     assert.equal(accepted.status, 200);
     await viewer.remember(accepted);
-    assert.equal((await viewer.call(hub + '/overview')).status, 200);
+    await until(async () => {
+      const response = await viewer.call(hub + '/overview');
+      assert.equal(response.status, 200);
+      const snapshot = (await response.json()) as HubSnapshot;
+      const power = snapshot.devices.find(({ id }) => id === powerSource)?.monitoring?.power;
+      const heating = snapshot.devices.find(({ id }) => id === living)?.monitoring?.heating;
+      if (!power?.fresh || !heating?.fresh) return false;
+      assert.equal(power.enabled, true);
+      assert.deepEqual(
+        power.items.find(({ id }) => id === line.id),
+        {
+          id: line.id,
+          name: line.name,
+          phasePresent: [true],
+        },
+      );
+      assert.deepEqual(heating, {
+        fresh: true,
+        enabled: false,
+        boilerAssigned: true,
+        pumpAssigned: true,
+        boilerActual: false,
+        pumpActual: false,
+        supplyTemperatureC: 26.2,
+        returnTemperatureC: returnProbe.temperatureC,
+        pumpSupplyTemperatureC: 26.2,
+        pumpReturnTemperatureC: returnProbe.temperatureC,
+        floorTemperatures: [floorCircuit],
+      });
+      return true;
+    }, 'Power and Heating monitoring did not reach the Cloud viewer');
     assert.equal((await viewer.call(service + '/config')).status, 403);
+    for (const [route, draft] of [
+      [powerRoute, powerDraft],
+      [heatingRoute, heatingDraft],
+    ] as const) {
+      assert.equal((await viewer.call(route)).status, 403);
+      assert.equal((await viewer.call(route, draft)).status, 403);
+    }
+    const operatorEmail = 'operator@e2e.example.test';
+    const operatorInvitation = await owner.call(root + '/invites', {
+      email: operatorEmail,
+      role: 'operator',
+      securityControl: false,
+    });
+    assert.equal(operatorInvitation.status, 201);
+    const operator = client();
+    const operatorAccepted = await operator.call('/invites/accept', {
+      token: ((await operatorInvitation.json()) as { token: string }).token,
+      email: operatorEmail,
+      name: 'Оператор',
+      password: 'E2E-operator-password-123',
+    });
+    assert.equal(operatorAccepted.status, 200);
+    await operator.remember(operatorAccepted);
+    assert.equal((await operator.call(hub + '/overview')).status, 200);
+    for (const [route, draft] of [
+      [powerRoute, powerDraft],
+      [heatingRoute, heatingDraft],
+    ] as const) {
+      assert.equal((await operator.call(route)).status, 403);
+      assert.equal((await operator.call(route, draft)).status, 403);
+    }
     assert.equal(
       (
         await viewer.call(hub + '/devices/' + living + '/commands', {
@@ -414,6 +669,90 @@ test(
       .call('/homes', { name: 'Другой дом' })
       .then((response) => response.json())) as HomeView;
     assert.equal((await viewer.call('/homes/' + other.id)).status, 404);
+
+    const observed = engine.snapshot().devices.find(({ id }) => id === living);
+    assert.ok(observed);
+    const meteoReport = observed.controllers.meteo;
+    assert.ok(meteoReport?.fresh);
+    await meteoHistory.record(living, meteoReport.data, meteoReport.receivedAt);
+    thermostatHistory.observeDevice(observed);
+    heatingHistory.observeDevice(observed, false);
+    const outage = {
+      id: randomUUID(),
+      deviceId: living,
+      deviceName: observed.name,
+      offlineAt: new Date(Date.now() - 180_000).toISOString(),
+      onlineAt: new Date(Date.now() - 120_000).toISOString(),
+      reason: 'timeout' as const,
+    };
+    connectionJournal.outageChanged(outage);
+
+    const meteoChart = `/devices/${living}/meteo/temp-floor/history`;
+    const thermostatChart = `/devices/${living}/thermostats/thermo-floor/history`;
+    const heatingChart = `/devices/${living}/heating/history`;
+    const deviceConnection = `/devices/${living}/connection-history`;
+    const fleetConnection = '/devices/connection-history';
+    const histories = [
+      meteoChart,
+      thermostatChart,
+      heatingChart,
+      deviceConnection,
+      fleetConnection,
+    ];
+    for (const route of histories) {
+      const path = hub + route;
+      assert.equal((await anonymous.call(`${path}?period=week`)).status, 401);
+      assert.equal((await viewer.call(`/homes/${other.id}/hub${route}?period=week`)).status, 404);
+      assert.equal((await owner.call(path, { period: 'day' }, 'POST')).status, 404);
+      for (const [session, period, query] of [
+        [owner, 'day', ''],
+        [viewer, 'day', '?period=day'],
+        [viewer, 'week', '?period=week'],
+        [operator, 'week', '?period=week'],
+      ] as const) {
+        const reply = await session.call(path + query);
+        assert.equal(reply.status, 200, await reply.clone().text());
+        const chart = (await reply.json()) as
+          MeteoHistory | ThermostatHistory | HeatingHistory | ConnectionFleetHistory;
+        assert.equal(chart.period, period);
+        if ('from' in chart)
+          assert.equal(
+            Date.parse(chart.to) - Date.parse(chart.from),
+            (period === 'day' ? 24 : 168) * 3_600_000,
+          );
+        if (route === meteoChart) {
+          const meteo = chart as MeteoHistory;
+          assert.equal(meteo.points.length, period === 'day' ? 24 : 168);
+          assert.ok(meteo.points.some(({ temperatureC }) => temperatureC === 26.2));
+        } else if (route === thermostatChart) {
+          const thermostat = chart as ThermostatHistory;
+          assert.equal(thermostat.thermostatName, 'Тёплый пол');
+          assert.ok(thermostat.points.some(({ temperatureC }) => temperatureC === 26.2));
+        } else if (route === heatingChart) {
+          const heating = chart as HeatingHistory;
+          assert.ok(heating.points.some(({ pumpSupplyC }) => pumpSupplyC === 26.2));
+          assert.deepEqual(heating.circuits, [{ id: floorCircuit.id, name: floorCircuit.name }]);
+        } else {
+          const connection = chart as ConnectionFleetHistory;
+          assert.deepEqual(connection.outages, [outage]);
+          if (route === fleetConnection)
+            assert.ok(connection.devices.some(({ id }) => id === living));
+          else assert.equal(Object.hasOwn(connection, 'devices'), false);
+        }
+      }
+    }
+    for (const query of [
+      '?period=',
+      '?period=month',
+      '?period=day&period=week',
+      '?period=day&path=/devices/fcplcn-demo-living/service/config',
+    ])
+      assert.equal((await viewer.call(hub + heatingChart + query)).status, 400);
+    assert.equal((await viewer.call(hub + heatingChart + '/extra?period=week')).status, 404);
+    assert.equal((await viewer.call(hub + '/scenes?period=ignored&extra=1')).status, 200);
+    t.diagnostic(
+      'All five heating, thermostat, meteo and connection history requests crossed TLS for Cloud roles.',
+    );
 
     const image = env.FCPLCN_CLOUD_TEST_FIRMWARE
       ? await readFile(env.FCPLCN_CLOUD_TEST_FIRMWARE)
@@ -485,6 +824,9 @@ test(
       () => !bridge.snapshot(hubId).online,
       'Cloud did not expire disconnected hub state',
     );
+    const offlineHistory = await viewer.call(`${hub}${heatingChart}?period=week`);
+    assert.equal(offlineHistory.status, 503);
+    assert.match(await offlineHistory.text(), /График недоступен/);
     const commandCount = engine.snapshot().commands.length;
     assert.equal(
       (
@@ -500,6 +842,18 @@ test(
       .call(hub + '/overview')
       .then((response) => response.json())) as HubSnapshot;
     assert.equal(offline.devices.find((device) => device.id === living)?.online, false);
+    const stalePower = offline.devices.find(({ id }) => id === powerSource)?.monitoring?.power;
+    const staleHeating = offline.devices.find(({ id }) => id === living)?.monitoring?.heating;
+    assert.equal(stalePower?.fresh, false);
+    assert.deepEqual(stalePower.items.find(({ id }) => id === line.id)?.phasePresent, [null]);
+    assert.equal(staleHeating?.fresh, false);
+    assert.equal(staleHeating.boilerActual, null);
+    assert.equal(staleHeating.pumpActual, null);
+    assert.equal(staleHeating.supplyTemperatureC, null);
+    assert.equal(staleHeating.returnTemperatureC, null);
+    assert.equal(staleHeating.pumpSupplyTemperatureC, null);
+    assert.equal(staleHeating.pumpReturnTemperatureC, null);
+    assert.deepEqual(staleHeating.floorTemperatures, [{ ...floorCircuit, temperatureC: null }]);
     uplink.start();
     await until(() => bridge.snapshot(hubId).online, 'Hub did not recover its outbound connection');
     await sleep(150);

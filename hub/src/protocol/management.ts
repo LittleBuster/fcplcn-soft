@@ -22,6 +22,7 @@ const writes = new Set([
   '/config',
   '/config-storage',
   '/config/restore',
+  '/config/factory-reset',
   '/hardware/relay',
   '/hardware/scan',
   '/user',
@@ -39,14 +40,14 @@ export function serviceRoute(method: string, path: string): boolean {
   if (method === 'GET')
     return (
       reads.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating)$/.test(
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating|power)$/.test(
         path,
       )
     );
   return (
     method === 'POST' &&
     (writes.has(path) ||
-      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating)$/.test(
+      /^\/controllers\/(sockets|lights|meteo|thermostats|security|tanks|irrigation|buttons|leaks|heating|power)$/.test(
         path,
       ) ||
       /^\/controllers\/(sockets|lights)\/state$/.test(path) ||

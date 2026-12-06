@@ -6,6 +6,8 @@
 @import './styles/home.css';
 @import './styles/connection.css';
 @import './styles/access.css';
+@import './styles/admin-users.css';
+@import './styles/notifications.css';
 @import './styles/account.css';
 @import './styles/history.css';
 @import './styles/footer.css';

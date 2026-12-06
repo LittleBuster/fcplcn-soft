@@ -394,20 +394,22 @@ export function createBootstrapUI(context) {
                   ? context.newTankBinding(model, claims)
                   : model.isMeteo
                     ? newMeteoBinding(model, claims)
-                    : {
-                        relayId: model.snapshot.ports.relays.find(
-                          (id) => !claims.some((claim) => claim.portId === id),
-                        ),
-                        ...(model.isThermostat
-                          ? {
-                              meteoId: '',
-                              inputId: '',
-                              mode: 'heating',
-                              setpointC: 22,
-                              hysteresisC: 1,
-                            }
-                          : { inputId: '' }),
-                      };
+                    : model.isPower
+                      ? context.newPowerBinding(model, claims)
+                      : {
+                          relayId: model.snapshot.ports.relays.find(
+                            (id) => !claims.some((claim) => claim.portId === id),
+                          ),
+                          ...(model.isThermostat
+                            ? {
+                                meteoId: '',
+                                inputId: '',
+                                mode: 'heating',
+                                setpointC: 22,
+                                hysteresisC: 1,
+                              }
+                            : { inputId: '' }),
+                        };
         if (
           !binding ||
           (model.isSecurity
@@ -416,6 +418,7 @@ export function createBootstrapUI(context) {
               !model.isTank &&
               !model.isIrrigation &&
               !model.isButtons &&
+              !model.isPower &&
               !binding.relayId)
         )
           return;
@@ -505,6 +508,39 @@ export function createBootstrapUI(context) {
         if (currentSession(sessionVersion)) notice(error.message, 'error');
       } finally {
         button.disabled = false;
+      }
+    });
+
+    byId('factory-reset').addEventListener('click', async (event) => {
+      if (
+        !window.confirm(
+          'Сбросить ПЛК до заводских настроек? Настройки сети, MQTT, учётной записи и контроллеров будут удалены. ПЛК перезагрузится.',
+        )
+      )
+        return;
+
+      const button = event.currentTarget;
+      const sessionVersion = state.sessionVersion;
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      try {
+        const response = await post('/config/factory-reset', { confirm: true });
+        if (!currentSession(sessionVersion)) return;
+        if (response.ok !== true || response.rebootRequired !== true)
+          throw new Error('ПЛК не подтвердил сброс и перезагрузку.');
+
+        const embedded = document.documentElement.dataset.fcplcnHubEmbedded === 'true';
+        showLogin(
+          embedded
+            ? 'Сброс принят. ПЛК перезагружается. Для повторной привязки удалите прежнюю запись ПЛК из хаба и добавьте его через «Новые устройства».'
+            : 'Сброс принят. После перезагрузки подключитесь к ПЛК и войдите как admin с пустым паролем.',
+          'admin',
+        );
+      } catch (error) {
+        if (currentSession(sessionVersion)) notice(error.message, 'error');
+      } finally {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
       }
     });
 

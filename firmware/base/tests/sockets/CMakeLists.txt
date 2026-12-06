@@ -30,7 +30,17 @@ set_tests_properties(fcplcn_sockets_controller_event_logs PROPERTIES TIMEOUT 15)
 add_test(NAME fcplcn_sockets_heating_branches
     COMMAND fcplcn_socket_tests heating_branches)
 set_tests_properties(fcplcn_sockets_heating_branches PROPERTIES TIMEOUT 15)
-foreach(case standalone_buttons_local standalone_buttons_remote standalone_buttons_mqtt_cas standalone_buttons_rs485 modbus_controller_server modbus_coil_server modbus_control_no_port)
+add_test(NAME fcplcn_sockets_heating_pump_delays COMMAND fcplcn_socket_tests heating_pump_delays)
+set_tests_properties(fcplcn_sockets_heating_pump_delays PROPERTIES TIMEOUT 15)
+add_test(NAME fcplcn_sockets_heating_monitoring_bindings
+    COMMAND fcplcn_socket_tests heating_monitoring_bindings)
+set_tests_properties(fcplcn_sockets_heating_monitoring_bindings PROPERTIES TIMEOUT 15)
+add_test(NAME fcplcn_sockets_heating_boiler_protection
+    COMMAND fcplcn_socket_tests heating_boiler_protection)
+set_tests_properties(fcplcn_sockets_heating_boiler_protection PROPERTIES TIMEOUT 15)
+add_test(NAME fcplcn_sockets_power_monitoring COMMAND fcplcn_socket_tests power_monitoring)
+set_tests_properties(fcplcn_sockets_power_monitoring PROPERTIES TIMEOUT 15)
+foreach(case standalone_buttons_local standalone_buttons_remote standalone_buttons_mqtt_cas standalone_buttons_rs485 modbus_controller_server modbus_coil_server modbus_control_no_port mqtt_revision_fence)
     add_test(NAME fcplcn_sockets_${case} COMMAND fcplcn_socket_tests ${case})
     set_tests_properties(fcplcn_sockets_${case} PROPERTIES TIMEOUT 15)
 endforeach()

@@ -3,6 +3,7 @@ import mqtt, { type MqttClient } from 'mqtt';
 import type { EngineOptions, HubEngine } from './engine-types.js';
 import type { ManagementRequest } from '../shared/types.js';
 import { REMOTE_TEMPERATURE_TOPIC } from '../shared/remote-temperature.js';
+import { REMOTE_BOILER_POWER_TOPIC } from '../shared/remote-power.js';
 import { EngineError, HubRegistry } from './protocol/registry.js';
 import { ManagementClient, ManagementError } from './protocol/management.js';
 import { clearRetainedPlc } from './protocol/retained-plc.js';
@@ -185,6 +186,8 @@ export function createEngine(options: EngineOptions): HubEngine {
             `${options.product.id}/+/irrigation-water/request`,
             `${options.product.id}/+/${REMOTE_TEMPERATURE_TOPIC}/source`,
             `${options.product.id}/+/${REMOTE_TEMPERATURE_TOPIC}/request`,
+            `${options.product.id}/+/${REMOTE_BOILER_POWER_TOPIC}/source`,
+            `${options.product.id}/+/${REMOTE_BOILER_POWER_TOPIC}/request`,
             ...buttonTopics.map((topic) => `${options.product.id}/+/${topic}`),
           ],
           { qos: 0, rap: true, rh: 2 },
@@ -202,7 +205,11 @@ export function createEngine(options: EngineOptions): HubEngine {
           management.receive(parts[1], payload, packet.retain);
         else {
           registry.receive(topic, payload, packet.retain);
-          if (parts[2] !== 'irrigation-water' && parts[2] !== REMOTE_TEMPERATURE_TOPIC)
+          if (
+            parts[2] !== 'irrigation-water' &&
+            parts[2] !== REMOTE_TEMPERATURE_TOPIC &&
+            parts[2] !== REMOTE_BOILER_POWER_TOPIC
+          )
             management.observe();
         }
       });
@@ -263,8 +270,8 @@ export function createEngine(options: EngineOptions): HubEngine {
         if (device.management) device.management.busy = management.busy(device.id);
       return snapshot;
     },
-    command: (deviceId, kind, itemId, value, timeoutMs, fence) =>
-      registry.command(deviceId, kind, itemId, value, timeoutMs, fence),
+    command: (deviceId, kind, itemId, value, timeoutMs, fence, target) =>
+      registry.command(deviceId, kind, itemId, value, timeoutMs, fence, undefined, target),
     sendSecurityLease: (deviceId, input) =>
       securityReady
         ? registry.sendSecurityLease(deviceId, input)

@@ -6,14 +6,15 @@ import type { CommandAction, ConfigureIrrigation } from '../components/types';
 import { deviceName } from '../model';
 import { Icon } from '../icons';
 import { PultControlTile } from '../features/pult/control-tile';
+import { PultEquipmentFilters } from '../features/pult/equipment-filters';
+import { PultMonitoringTile } from '../features/pult/monitoring-tile';
 import { PultScenes, type PultSceneActions } from '../features/pult/scenes';
 import type { SceneGroup } from '../features/scenes/types';
 import { PultSummary } from '../features/pult/summary';
 import {
   pultEntries,
   pultIcons,
-  pultKinds,
-  pultLabels,
+  pultMonitoringEntries,
   type PultFilter,
 } from '../features/pult/model';
 import '../styles/pult.css';
@@ -50,7 +51,8 @@ export function PultPage({
 }: PultPageProps) {
   const [selectedRoom, setRoom] = useState('');
   const [filter, setFilter] = useState<PultFilter>('all');
-  const entries = pultEntries(snapshot);
+  const controlEntries = pultEntries(snapshot);
+  const entries = [...controlEntries, ...pultMonitoringEntries(snapshot)];
   const rooms = [...new Set(entries.map((entry) => entry.room))];
   // Удалённое помещение не оставляет пульт в невидимом устаревшем фильтре.
   const room = rooms.includes(selectedRoom) ? selectedRoom : '';
@@ -68,7 +70,6 @@ export function PultPage({
             (!room || (device.room || deviceName(device)) === room),
         )
       : [];
-  const filters: PultFilter[] = ['all', ...pultKinds];
 
   function selectRoom(value: string) {
     setRoom(value);
@@ -79,7 +80,7 @@ export function PultPage({
     <div class="pult-page" data-pult>
       <PultSummary
         snapshot={snapshot}
-        entries={entries}
+        entries={controlEntries}
         connected={connected}
         onPultSettingsSaved={onPultSettingsSaved}
       />
@@ -141,42 +142,30 @@ export function PultPage({
                   : 'устройств'}
             </span>
           </div>
-          <nav class="pult-filters" aria-label="Оборудование пульта">
-            {filters.map((kind) => {
-              const count =
-                kind === 'all'
-                  ? roomEntries.length
-                  : roomEntries.filter((entry) => entry.kind === kind).length;
-              return (
-                <button
-                  key={kind}
-                  type="button"
-                  class={filter === kind ? 'active' : ''}
-                  aria-pressed={filter === kind}
-                  data-pult-filter={kind}
-                  onClick={() => setFilter(kind)}
-                >
-                  <Icon name={pultIcons[kind]} />
-                  {pultLabels[kind]}
-                  <span>{count}</span>
-                </button>
-              );
-            })}
-          </nav>
+          <PultEquipmentFilters entries={roomEntries} filter={filter} onSelect={setFilter} />
           {visible.length ? (
             <div class="pult-controls">
-              {visible.map((entry) => (
-                <PultControlTile
-                  key={entry.key}
-                  entry={entry}
-                  pending={pending.has(`${entry.device.id}/${entry.kind}`)}
-                  connected={connected}
-                  controlsBlocked={controlsBlocked}
-                  configureIrrigation={configureIrrigation}
-                  onCommand={onCommand}
-                  openDevice={openDevice}
-                />
-              ))}
+              {visible.map((entry) =>
+                entry.kind === 'power' || entry.kind === 'heating' ? (
+                  <PultMonitoringTile
+                    key={entry.key}
+                    entry={entry}
+                    connected={connected && hubAvailable}
+                    openDevice={openDevice}
+                  />
+                ) : (
+                  <PultControlTile
+                    key={entry.key}
+                    entry={entry}
+                    pending={pending.has(`${entry.device.id}/${entry.kind}`)}
+                    connected={connected}
+                    controlsBlocked={controlsBlocked}
+                    configureIrrigation={configureIrrigation}
+                    onCommand={onCommand}
+                    openDevice={openDevice}
+                  />
+                ),
+              )}
             </div>
           ) : (
             <section class="pult-empty" role="status">
@@ -193,7 +182,7 @@ export function PultPage({
                   ? 'Выберите PLC для настройки первого правила полива.'
                   : entries.length
                     ? 'Выберите другое помещение или вид оборудования.'
-                    : 'Настроенные на PLC свет, розетки, климат, датчики, баки и полив появятся на пульте автоматически.'}
+                    : 'Настроенное на ПЛК оборудование появится на пульте автоматически.'}
               </p>
               {irrigationDevices.map((device) => (
                 <button

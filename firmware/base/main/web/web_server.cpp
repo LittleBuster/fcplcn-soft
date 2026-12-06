@@ -493,6 +493,9 @@ ControllerKind request_controller(httpd_req_t* req)
             req->uri, "/api/v1/controllers/heating", sizeof("/api/v1/controllers/heating") - 1)
         == 0)
         return ControllerKind::Heating;
+    if (std::strncmp(req->uri, "/api/v1/controllers/power", sizeof("/api/v1/controllers/power") - 1)
+        == 0)
+        return ControllerKind::Power;
     if (std::strncmp(req->uri,
                      "/api/v1/controllers/irrigation",
                      sizeof("/api/v1/controllers/irrigation") - 1)
@@ -522,7 +525,9 @@ ControllerKind request_controller(httpd_req_t* req)
  */
 esp_err_t controller_response(httpd_req_t* req, ControllerKind kind)
 {
-    Json response(controller_status_json(kind, kind == ControllerKind::Meteo), cJSON_Delete);
+    Json response(controller_status_json(
+                      kind, kind == ControllerKind::Meteo || kind == ControllerKind::Power),
+                  cJSON_Delete);
     if (!response || !cJSON_AddBoolToObject(response.get(), "ok", true))
         return error(
             req, "500 Internal Server Error", "Не удалось прочитать состояния контроллера");
@@ -593,11 +598,15 @@ esp_err_t set_controller_state(httpd_req_t* req)
         return ESP_OK;
     std::string id;
     const auto* desired = cJSON_GetObjectItemCaseSensitive(body.get(), "value");
-    if (!get_string(body.get(), "id", id, kSocketMaxIdBytes) || !cJSON_IsBool(desired))
-        return error(req, "400 Bad Request", "Укажите ID элемента и состояние true/false");
+    std::uint32_t base_revision;
+    if (!settings_json_fields(body.get(), {"id", "value"}, {"baseRevision"})
+        || !get_string(body.get(), "id", id, kSocketMaxIdBytes) || !cJSON_IsBool(desired)
+        || !settings_json_optional_revision(body.get(), base_revision))
+        return error(req, "400 Bad Request", "Проверьте ID, состояние и ревизию канала");
     std::string message;
     const auto kind = request_controller(req);
-    const auto result = controller_set_state(kind, id, cJSON_IsTrue(desired), message);
+    const auto result =
+        controller_set_state(kind, id, cJSON_IsTrue(desired), message, base_revision);
     if (result != SocketResult::Ok)
         return socket_error(req, result, message);
     return controller_response(req, kind);
@@ -1075,23 +1084,25 @@ esp_err_t download_backup(httpd_req_t* req)
 }
 
 /**
- * @brief Validate and atomically stage a full backup, then schedule the required reboot.
+ * @brief Stage a full backup or factory reset, then schedule the required reboot.
  * @param[in] req Borrowed ESP-IDF request handled by the HTTP server task.
  * @return SDK response-send result, or ESP_OK when a guard/parser has already answered.
- * @note Reserves the reboot task before commit. A successful import freezes mutations and schedules
- * restart after the reply.
+ * @note Reserves the reboot task before commit. Success freezes mutations and schedules restart
+ * after the reply.
  */
-esp_err_t restore_backup(httpd_req_t* req)
+esp_err_t replace_configuration(httpd_req_t* req)
 {
     if (!require(req))
         return ESP_OK;
     if (reboot_pending.load())
         return error(req, "409 Conflict", "Перезагрузка уже запланирована");
-    auto body = read_json(req, kBackupMaxRequestBytes);
+    const bool factory = std::strcmp(req->uri, "/api/v1/config/factory-reset") == 0;
+    auto body = read_json(req, factory ? 128 : kBackupMaxRequestBytes);
     if (!body)
         return ESP_OK;
-    if (!firmware_update_prepare_restart())
-        return error(req, "409 Conflict", "Во время загрузки прошивки импорт недоступен");
+    if (!firmware_update_prepare_restart(false))
+        return error(
+            req, "409 Conflict", "Во время загрузки прошивки замена конфигурации недоступна");
     // Reserve an idle worker before committing: task-allocation failure must
     // not leave an accepted import stranded without its scheduled reboot.
     if (!reserve_restart()) {
@@ -1100,7 +1111,8 @@ esp_err_t restore_backup(httpd_req_t* req)
     }
     std::string message;
     bool account_from_file = false;
-    const auto result = backup_stage_restore(body.get(), message, &account_from_file);
+    const auto result = factory ? backup_stage_factory_reset(body.get(), message)
+                                : backup_stage_restore(body.get(), message, &account_from_file);
     if (result != BackupResult::Ok) {
         firmware_update_cancel_restart();
         return error(req,
@@ -1111,7 +1123,8 @@ esp_err_t restore_backup(httpd_req_t* req)
     }
     auto* response = ok();
     cJSON_AddBoolToObject(response, "rebootRequired", true);
-    cJSON_AddBoolToObject(response, "accountFromFile", account_from_file);
+    if (!factory)
+        cJSON_AddBoolToObject(response, "accountFromFile", account_from_file);
     const auto sent = send_json(req, response);
     if (!reboot_pending.exchange(true))
         xTaskNotifyGive(restart_task);
@@ -1208,7 +1221,8 @@ esp_err_t web_server_start()
         {"/api/v1/config-storage", HTTP_GET, get_config_storage},
         {"/api/v1/config-storage", HTTP_POST, set_config_storage},
         {"/api/v1/config/backup", HTTP_GET, download_backup},
-        {"/api/v1/config/restore", HTTP_POST, restore_backup},
+        {"/api/v1/config/restore", HTTP_POST, replace_configuration},
+        {"/api/v1/config/factory-reset", HTTP_POST, replace_configuration},
         {"/api/v1/board-profiles", HTTP_GET, get_board_profiles},
         {"/api/v1/hardware", HTTP_GET, get_hardware},
         {"/api/v1/hardware/relay", HTTP_POST, set_relay},
@@ -1236,6 +1250,8 @@ esp_err_t web_server_start()
         {"/api/v1/controllers/thermostats/enabled", HTTP_POST, set_item_enabled},
         {"/api/v1/controllers/heating", HTTP_GET, get_controller},
         {"/api/v1/controllers/heating", HTTP_POST, configure_controller},
+        {"/api/v1/controllers/power", HTTP_GET, get_controller},
+        {"/api/v1/controllers/power", HTTP_POST, configure_controller},
         {"/api/v1/controllers/security", HTTP_GET, get_controller},
         {"/api/v1/controllers/security", HTTP_POST, configure_controller},
         {"/api/v1/controllers/leaks", HTTP_GET, get_controller},

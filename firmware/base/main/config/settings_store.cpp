@@ -2,6 +2,7 @@
  * @file settings_store.cpp
  * @brief CRC-protected whole-device settings and restore/mutation synchronization.
  * @details Three opaque sections share a versioned, length-delimited little-endian NVS blob.
+ * A factory reset keeps the internal snapshot authoritative until its startup file is rewritten.
  * Decode validates bounds and CRC before publishing RAM state. Migration keeps legacy
  * bytes until the authoritative bundle is committed; staging closes the writer gate,
  * waits without holding module or store locks, then serializes a generation CAS and commit.
@@ -46,7 +47,7 @@ struct SaveResult {
     bool localAuth = false;
 };
 
-enum class SaveMode { Normal, ForceNvs, Restore };
+enum class SaveMode { Normal, ForceNvs, Restore, FactoryReset };
 
 using fcplcn::util::crc32;
 
@@ -90,6 +91,7 @@ bool read_number(const SettingsBytes& bytes,
  * @param[in] snapshot Borrowed coherent snapshot to serialize.
  * @param[out] bytes Complete encoded record on success; unchanged when the size limit is rejected.
  * @param[in] localAuth Encode the marker for an authoritative internal account.
+ * @note Version 3 includes local account authority and a pending factory card rewrite.
  * @return ESP_OK or ESP_ERR_INVALID_SIZE if the record exceeds the NVS bundle budget.
  * @note The codec does not increment generations, access Flash or publish global state.
  */
@@ -102,7 +104,7 @@ esp_err_t encode(const SettingsSnapshot& snapshot, SettingsBytes& bytes, bool lo
         size += section.size();
     }
     bytes.assign(std::begin(kMagic), std::end(kMagic));
-    number(bytes, localAuth ? 2 : 1, 2);
+    number(bytes, snapshot.factoryCardPending ? 3 : localAuth ? 2 : 1, 2);
     number(bytes, snapshot.generation, 8);
     for (const auto& section : snapshot.sections)
         number(bytes, section.size(), 4);
@@ -127,7 +129,7 @@ esp_err_t decode(const SettingsBytes& bytes, SettingsSnapshot& result, bool* loc
         return ESP_ERR_INVALID_RESPONSE;
     std::size_t offset = 8;
     std::uint64_t version, generation;
-    if (!read_number(bytes, offset, version, 2) || (version != 1 && version != 2)
+    if (!read_number(bytes, offset, version, 2) || version < 1 || version > 3
         || !read_number(bytes, offset, generation, 8) || generation == 0)
         return ESP_ERR_INVALID_RESPONSE;
     std::array<std::uint64_t, 3> lengths{};
@@ -137,10 +139,11 @@ esp_err_t decode(const SettingsBytes& bytes, SettingsSnapshot& result, bool* loc
             return ESP_ERR_INVALID_RESPONSE;
         total += static_cast<std::size_t>(length);
     }
-    if (total != bytes.size() || (version == 2 && lengths[kAuthSection] == 0))
+    if (total != bytes.size() || (version >= 2 && lengths[kAuthSection] == 0))
         return ESP_ERR_INVALID_RESPONSE;
     SettingsSnapshot snapshot;
     snapshot.generation = generation;
+    snapshot.factoryCardPending = version == 3;
     for (std::size_t i = 0; i < lengths.size(); ++i) {
         snapshot.sections[i].assign(bytes.begin() + offset, bytes.begin() + offset + lengths[i]);
         offset += static_cast<std::size_t>(lengths[i]);
@@ -151,7 +154,7 @@ esp_err_t decode(const SettingsBytes& bytes, SettingsSnapshot& result, bool* loc
         return ESP_ERR_INVALID_RESPONSE;
     result = std::move(snapshot);
     if (localAuth)
-        *localAuth = version == 2;
+        *localAuth = version >= 2;
     return ESP_OK;
 }
 
@@ -200,7 +203,7 @@ esp_err_t read_blob(const char* space, const char* key, SettingsBytes& bytes, bo
 esp_err_t persist(const SettingsSnapshot& snapshot, bool localAuth = false)
 {
     SettingsBytes bytes;
-    if (localAuth && snapshot.sections[kAuthSection].empty())
+    if ((localAuth || snapshot.factoryCardPending) && snapshot.sections[kAuthSection].empty())
         return ESP_ERR_INVALID_STATE;
     auto result = encode(snapshot, bytes, localAuth);
     if (result != ESP_OK)
@@ -214,6 +217,25 @@ esp_err_t persist(const SettingsSnapshot& snapshot, bool localAuth = false)
         result = nvs_commit(handle);
     nvs_close(handle);
     return result;
+}
+
+/**
+ * @brief Remove the card-reset marker only after the startup file has been written.
+ * @return ESP_OK or an error retaining the marker.
+ * @pre The caller holds writer_mutex.
+ */
+esp_err_t confirm_factory_card_sync()
+{
+    SettingsBytes stored;
+    auto result = read_blob(kSettingsNvsNamespace, kSettingsNvsKey, stored);
+    if (result != ESP_OK)
+        return result;
+    SettingsSnapshot fallback;
+    result = decode(stored, fallback);
+    if (result != ESP_OK)
+        return result;
+    fallback.factoryCardPending = false;
+    return operation_permitted() ? persist(fallback, true) : ESP_ERR_INVALID_STATE;
 }
 
 /**
@@ -267,6 +289,12 @@ SaveResult persist_settings(SettingsSnapshot& snapshot,
                             SaveMode mode = SaveMode::Normal)
 {
     const auto backend = card_backend;
+    if (mode == SaveMode::FactoryReset) {
+        snapshot.factoryCardPending = backend.write != nullptr;
+        if (!operation_permitted())
+            return {ESP_ERR_INVALID_STATE};
+        return {persist(snapshot, true), true, true};
+    }
     const bool available =
         mode != SaveMode::ForceNvs && target != SettingsSaveTarget::Nvs && card_available(backend);
     if (!operation_permitted())
@@ -286,6 +314,11 @@ SaveResult persist_settings(SettingsSnapshot& snapshot,
     auto result = encode(snapshot, checked);
     if (result == ESP_OK)
         result = operation_permitted() ? backend.write(snapshot) : ESP_ERR_INVALID_STATE;
+    if (result == ESP_OK && snapshot.factoryCardPending) {
+        result = confirm_factory_card_sync();
+        if (result == ESP_OK)
+            snapshot.factoryCardPending = false;
+    }
     if (result != ESP_OK)
         fcplcn::log::write(fcplcn::log::Level::Error,
                            "config",
@@ -482,7 +515,8 @@ esp_err_t settings_store_boot_config(SettingsBytes& bytes)
 esp_err_t settings_store_load_card(SettingsSnapshot snapshot)
 {
     const std::lock_guard writer(writer_mutex);
-    if (!initialized || card_backend.write || pending.load() || snapshot.generation == 0)
+    if (!initialized || card_backend.write || pending.load() || snapshot.generation == 0
+        || current.factoryCardPending)
         return ESP_ERR_INVALID_STATE;
     // Older files carried the only copy of an account on some installations. Authenticate it
     // once at upgrade, but only if no authoritative local account or newer internal copy exists.
@@ -491,11 +525,36 @@ esp_err_t settings_store_load_card(SettingsSnapshot snapshot)
         snapshot.sections[kAuthSection] = current.sections[kAuthSection];
     SettingsBytes checked;
     snapshot.generation = std::max(snapshot.generation, current.generation);
+    snapshot.factoryCardPending = false;
     const auto result = encode(snapshot, checked);
     if (result == ESP_OK) {
         const std::lock_guard lock(store_mutex);
         current = std::move(snapshot);
         startup_source = SettingsSaveTarget::Sd;
+    }
+    return result;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Overwrite stale card settings from the factory-reset NVS snapshot.
+ * @param[in] backend Mounted card callbacks.
+ * @return ESP_OK or an error retaining NVS boot authority.
+ * @pre Called during startup before the ordinary card writer is registered.
+ * @endcond
+ */
+esp_err_t settings_store_sync_factory_card(SettingsCardBackend backend)
+{
+    const std::lock_guard writer(writer_mutex);
+    if (!initialized || card_backend.write || !current.factoryCardPending
+        || !card_available(backend) || !backend.write)
+        return ESP_ERR_INVALID_STATE;
+    auto result = backend.write(current);
+    if (result == ESP_OK)
+        result = confirm_factory_card_sync();
+    if (result == ESP_OK) {
+        const std::lock_guard lock(store_mutex);
+        current.factoryCardPending = false;
     }
     return result;
 }
@@ -551,6 +610,7 @@ esp_err_t settings_store_set_target(SettingsSaveTarget target, bool saveCurrent)
     if (!operation_permitted())
         return ESP_ERR_INVALID_STATE;
     SaveResult saved{ESP_OK};
+    bool factory_card_pending = current.factoryCardPending;
     if (saveCurrent) {
         const auto result = initialize_writer_locked();
         if (result != ESP_OK)
@@ -559,6 +619,7 @@ esp_err_t settings_store_set_target(SettingsSaveTarget target, bool saveCurrent)
         saved = persist_settings(snapshot, target);
         if (saved.error != ESP_OK)
             return saved.error;
+        factory_card_pending = snapshot.factoryCardPending;
     } else {
         if (target == SettingsSaveTarget::Sd && !card_available(card_backend))
             return ESP_ERR_NOT_FOUND;
@@ -567,6 +628,7 @@ esp_err_t settings_store_set_target(SettingsSaveTarget target, bool saveCurrent)
     }
     const std::lock_guard lock(store_mutex);
     publish_flash(current, saved);
+    current.factoryCardPending = factory_card_pending;
     save_target = target;
     return ESP_OK;
 }
@@ -723,6 +785,8 @@ esp_err_t settings_store_set_nvs(SettingsSection section, const SettingsBytes& b
  * @param[in] replacement Borrowed replacement sections; its generation is ignored.
  * @param[in] expectedGeneration CAS token from the snapshot used for validation.
  * @param[in] prepare Optional durable preparation after writers drain and generation CAS passes.
+ * @param[in] mode Restore to the selected storage or stage factory defaults in Flash and
+ * suppress stale card settings until the card is synchronized.
  * @return ESP_OK, INVALID_STATE on conflict/freeze, or a size/storage error.
  * @pre The caller validated all sections and holds no write guard or module mutex.
  * @note Thread-safe. Existing guarded writers drain before the writer mutex is acquired.
@@ -730,7 +794,8 @@ esp_err_t settings_store_set_nvs(SettingsSection section, const SettingsBytes& b
  */
 esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
                                std::uint64_t expectedGeneration,
-                               SettingsRestorePrepare prepare)
+                               SettingsRestorePrepare prepare,
+                               SettingsStageMode mode)
 {
     std::unique_lock<std::mutex> gate(gate_mutex);
     gate_condition.wait(gate, [] {
@@ -760,7 +825,12 @@ esp_err_t settings_store_stage(const SettingsSnapshot& replacement,
         if (result == ESP_OK) {
             SettingsSnapshot next = replacement;
             next.generation = current.generation + 1;
-            const auto saved = persist_settings(next, save_target, SaveMode::Restore);
+            next.factoryCardPending = current.factoryCardPending;
+            const auto saved =
+                persist_settings(next,
+                                 save_target,
+                                 mode == SettingsStageMode::FactoryReset ? SaveMode::FactoryReset
+                                                                         : SaveMode::Restore);
             result = saved.error;
             if (result == ESP_OK) {
                 const std::lock_guard lock(store_mutex);

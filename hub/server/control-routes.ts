@@ -1,7 +1,9 @@
 /** @file Shared route adapter for the LAN API and the correlated cloud protocol. */
 import { cloudPermitted, type CloudMethod } from '../shared/cloud.js';
-import type { WritableControllerKind } from '../shared/types.js';
+import type { SwitchCommandTarget, WritableControllerKind } from '../shared/types.js';
+import { isRecord } from '../shared/controller-items.js';
 import { isDeviceIllustrationId } from '../shared/device-art.js';
+import { HISTORY_PERIOD_ERROR, historyRoute, isHistoryPeriod } from '../shared/history-routes.js';
 import { projectPublicScenes } from '../shared/public-snapshot.js';
 import { type DispatchOptions, type DispatchResult, type HubControl, fail } from './control.js';
 import { validLabel } from './storage.js';
@@ -20,6 +22,17 @@ export async function dispatchHubRoute(
     throw fail('Нет разрешения на эту операцию', 403);
   if (options.signal?.aborted || (options.remainingMs !== undefined && options.remainingMs < 250))
     throw fail('Срок запроса истёк до отправки', 408);
+  const history = method === 'GET' ? historyRoute(path) : undefined;
+  if (history) {
+    if (
+      !isRecord(body) ||
+      Object.keys(body).length !== 1 ||
+      !Object.hasOwn(body, 'period') ||
+      !isHistoryPeriod(body.period)
+    )
+      throw fail(HISTORY_PERIOD_ERROR, 400);
+    return control.readHistory(history, body.period);
+  }
   if (method === 'GET' && path === '/overview')
     return { status: 200, data: control.overview(Boolean(options.actor)) };
   if (method === 'GET' && path === '/pult/settings')
@@ -126,7 +139,7 @@ export async function dispatchHubRoute(
   }
   if (device && method === 'POST' && device[2]) {
     if (
-      !only(body, ['controller', 'itemId', 'value']) ||
+      !only(body, ['controller', 'itemId', 'value', 'target']) ||
       !['sockets', 'lights', 'thermostats', 'security', 'tanks', 'irrigation'].includes(
         String(body.controller),
       ) ||
@@ -135,6 +148,20 @@ export async function dispatchHubRoute(
       typeof body.value !== 'boolean'
     )
       throw fail('Укажите контроллер, элемент и явное значение true/false', 400);
+    const target = body.target;
+    if (
+      target !== undefined &&
+      ((body.controller !== 'sockets' && body.controller !== 'lights') ||
+        !isRecord(target) ||
+        !only(target, ['bootId', 'baseRevision']) ||
+        typeof target.bootId !== 'string' ||
+        !/^[a-zA-Z0-9_-]{1,96}$/.test(target.bootId) ||
+        typeof target.baseRevision !== 'number' ||
+        !Number.isInteger(target.baseRevision) ||
+        target.baseRevision < 1 ||
+        target.baseRevision > 0xffff_ffff)
+    )
+      throw fail('Укажите корректную ревизию канала', 400);
     return {
       status: 200,
       data: await control.command(
@@ -143,6 +170,7 @@ export async function dispatchHubRoute(
         body.itemId,
         body.value,
         options.remainingMs,
+        target as SwitchCommandTarget | undefined,
       ),
     };
   }

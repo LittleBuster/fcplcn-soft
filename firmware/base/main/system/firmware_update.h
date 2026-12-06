@@ -37,9 +37,10 @@ FirmwareUpdateResult firmware_update_request(std::string_view method,
 bool firmware_update_busy();
 
 /** @brief Reserve reboot/restore before its commit, excluding simultaneous OTA begin.
+ * @param[in] allowVerifiedImage Whether a normal reboot may activate an already verified image.
  * @return False during receive or another pending restart; otherwise closes the upload gate.
  */
-bool firmware_update_prepare_restart();
+bool firmware_update_prepare_restart(bool allowVerifiedImage = true);
 
 /** @brief Release a failed reboot/restore reservation; a verified image remains reserved. */
 void firmware_update_cancel_restart();

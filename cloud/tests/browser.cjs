@@ -21,7 +21,14 @@ async function checkLeaks({ page, portal, base, homeId, request }) {
   const sensors = card.getByRole('list', { name: 'Датчики протечки' });
   await expect(sensors.getByRole('listitem')).toHaveCount(2);
   await expect(sensors.getByText('Сухо', { exact: true })).toHaveCount(2);
-  await expect(card).toContainText('Реле крана · выключено');
+  await expect(card.locator('[data-leak-valve-status="closed"]')).toHaveText(
+    'Реле крана выключено',
+  );
+  await expect(card.locator('[data-leak-valve]')).toHaveCount(0);
+
+  await card.getByRole('button', { name: /Котельная.*Протечки/ }).click();
+  await portal.locator('[data-module-tab="leaks"]').click();
+  const detail = portal.locator(`[data-module="leaks"] [data-item-id="${id}"]`);
   const current = await request(route);
   assert.equal(current.status(), 200, await current.text());
   const baseRevision = (await current.json()).revision;
@@ -30,7 +37,7 @@ async function checkLeaks({ page, portal, base, homeId, request }) {
     const pending = page.waitForResponse(
       (reply) => reply.url() === valveUrl && reply.request().method() === 'POST',
     );
-    const command = card.locator(`[data-leak-valve="${open ? 'open' : 'close'}"]`);
+    const command = detail.locator(`[data-leak-valve="${open ? 'open' : 'close'}"]`);
     if (open) {
       const confirmed = page.waitForEvent('dialog').then(async (dialog) => {
         const message = dialog.message();
@@ -49,12 +56,11 @@ async function checkLeaks({ page, portal, base, homeId, request }) {
     const response = await result.json();
     assert.equal(response.ok, true);
     assert.equal(response.items.find((zone) => zone.id === id).valveOpen, open);
-    await expect(card).toContainText(`Реле крана · ${open ? 'включено' : 'выключено'}`);
+    await expect(detail).toContainText(`Реле крана · ${open ? 'включено' : 'выключено'}`);
   }
   await setValve(true);
   await setValve(false);
 
-  await card.getByRole('button', { name: /Котельная.*Протечки/ }).click();
   await portal.locator(`[data-plc-configure="${deviceId}"]`).click();
   const editor = portal.frameLocator('[data-plc-settings-frame]');
   await expect(editor.locator('#app-view')).toBeVisible();
@@ -72,7 +78,84 @@ async function checkLeaks({ page, portal, base, homeId, request }) {
   assert.equal((await saved.json()).items.find((item) => item.id === id).valveOpen, false);
   await portal.locator('[data-plc-settings-back]').click();
   console.log(
-    'FCPLCn cloud leak browser passed: owner Pult card and confirmed open/close over the cloud API, NO/NC settings in the embedded PLC editor.',
+    'FCPLCn cloud leak browser passed: Pult valve status, confirmed open/close from device detail, NO/NC settings in the embedded PLC editor.',
+  );
+}
+
+async function checkDirectUserCreation({ page, browser, base, homeId, request, session }) {
+  const previous = page.viewportSize();
+  const login = 'direct-operator';
+  const password = 'FCPLCn-direct-operator-123';
+  const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
+  try {
+    await page.setViewportSize({ width: 390, height: 900 });
+    const anotherHome = await request('/homes', { name: 'Дом без выдачи доступа' });
+    assert.equal(anotherHome.status(), 201);
+    await page.locator('[data-cloud-nav="users"]').click();
+    const open = page.getByRole('button', { name: 'Создать пользователя', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Создать пользователя', exact: true });
+    const passwordInput = dialog.getByLabel('Пароль', { exact: true });
+    await open.click();
+    await expect(dialog).toBeVisible();
+    await passwordInput.fill(password);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(open).toBeFocused();
+    await open.click();
+    await expect(dialog).toBeVisible();
+    await expect(passwordInput).toHaveValue('');
+    assert.equal(
+      await dialog.evaluate((element) => element.scrollWidth > element.clientWidth),
+      false,
+      'New user dialog fits a phone screen',
+    );
+    await dialog.getByLabel('Логин', { exact: true }).fill(login.toUpperCase());
+    await passwordInput.fill(password);
+    await expect(dialog.getByLabel('Администратор', { exact: true })).not.toBeChecked();
+    await dialog.getByLabel('Получать уведомления в облаке').uncheck();
+    await dialog.getByLabel('Дом FCPLCn', { exact: true }).check();
+    await expect(dialog.getByLabel('Дом без выдачи доступа', { exact: true })).not.toBeChecked();
+    const responsePromise = page.waitForResponse(
+      (response) =>
+        response.url() === base + '/api/v1/admin/users' && response.request().method() === 'POST',
+    );
+    await dialog.getByRole('button', { name: 'Создать', exact: true }).click();
+    const response = await responsePromise;
+    assert.equal(response.status(), 201, await response.text());
+    const { user } = await response.json();
+    assert.equal(user.username, login);
+    assert.equal(user.isAdmin, false);
+    assert.equal(user.notificationsEnabled, false);
+    assert.deepEqual(user.homeIds, [homeId]);
+    assert.equal('password' in user, false);
+    assert.equal('password_hash' in user, false);
+    await expect(dialog).toBeHidden();
+    await expect(open).toBeFocused();
+    const userCard = page.locator(`[data-admin-user="${user.id}"]`);
+    await expect(userCard).toBeVisible();
+    await expect(userCard.getByLabel('Дом FCPLCn', { exact: true })).toBeChecked();
+
+    const member = await context.newPage();
+    await member.goto(base);
+    await member.getByLabel('Логин', { exact: true }).fill(login);
+    await member.getByLabel('Пароль', { exact: true }).fill(password);
+    await member.getByRole('button', { name: 'Войти', exact: true }).click();
+    await expect(member.locator('#selected-home option')).toHaveCount(1);
+    await expect(member.locator('#selected-home')).toHaveValue(homeId);
+    await expect(
+      member
+        .frameLocator('[data-hub-portal]')
+        .getByRole('heading', { name: 'Пульт.', exact: true }),
+    ).toBeVisible();
+    await expect(member.locator('[data-cloud-nav="users"]')).toHaveCount(0);
+    await expect(member.locator('[data-cloud-nav="notifications"]')).toHaveCount(0);
+    assert.equal((await session(context)).user.id, user.id);
+  } finally {
+    await context.close();
+    await page.setViewportSize(previous);
+  }
+  console.log(
+    'FCPLCn direct cloud user creation passed: mobile dialog, grants, private credentials and first sign-in.',
   );
 }
 
@@ -116,6 +199,7 @@ async function run() {
   const securityOnly = process.env.FCPLCN_CLOUD_BROWSER_SECURITY_ONLY === '1';
   const noticesOnly = process.env.FCPLCN_CLOUD_BROWSER_NOTICES_ONLY === '1';
   const leaksOnly = process.env.FCPLCN_CLOUD_BROWSER_LEAKS_ONLY === '1';
+  const newUserOnly = process.env.FCPLCN_CLOUD_BROWSER_NEW_USER_ONLY === '1';
   let server, engine, scenes, control, installer, browser, page, securityHarness;
   try {
     await db.migrate();
@@ -333,6 +417,22 @@ async function run() {
     assert.equal(claim.status(), 200, await claim.text());
     await expect(page.locator('.connection-badge')).toContainText('Дом на связи');
     await shot('cloud-connection-desktop');
+    if (
+      newUserOnly ||
+      (!illustrationOnly &&
+        !securityOnly &&
+        !noticesOnly &&
+        !leaksOnly &&
+        process.env.FCPLCN_CLOUD_BROWSER_RESIZE_ONLY !== '1')
+    ) {
+      await checkDirectUserCreation({ page, browser, base, homeId, request, session });
+      if (newUserOnly) {
+        assert.deepEqual(errors, []);
+        assert.deepEqual(external, []);
+        return;
+      }
+      await page.locator('.cloud-topbar .brand').click();
+    }
     await page.locator('[data-cloud-nav="control"]').click();
     const portal = page.frameLocator('[data-hub-portal]');
     await portal.locator('[data-device-id="fcplcn-demo-living"]').waitFor();
@@ -453,6 +553,16 @@ async function run() {
       await plc.locator('#rs485-probe-submit').click();
       await expect(plc.locator('#rs485-probe-result')).toContainText('217 · 0x00D9');
       await plc.locator('#tab-system').click();
+      const storageTarget = plc.locator('#config-storage-target');
+      await expect(storageTarget).toBeEnabled();
+      const storageSaved = page.waitForResponse(
+        (reply) =>
+          reply.url().endsWith('/service/config-storage') && reply.request().method() === 'POST',
+      );
+      await storageTarget.selectOption('nvs');
+      assert.equal((await storageSaved).status(), 200);
+      await expect(storageTarget).toHaveValue('nvs');
+      await expect(plc.locator('#config-storage-effective')).toHaveText('NVS');
       await plc.locator('#device-name').fill('PLC через облако');
       const savedConfig = page.waitForResponse(
         (reply) => reply.url().endsWith('/service/config') && reply.request().method() === 'POST',
@@ -558,6 +668,13 @@ async function run() {
     assert.equal((await session(legacy)).user.username, 'viewer@example.test');
     await legacy.close();
     const readPortal = visitor.frameLocator('[data-hub-portal]');
+    await expect(readPortal.getByRole('heading', { name: 'Пульт.', exact: true })).toBeVisible();
+    await expect(visitor.locator('[data-cloud-nav="users"]')).toHaveCount(0);
+    await expect(visitor.locator('[data-cloud-nav="connection"]')).toHaveCount(0);
+    await expect(visitor.locator('[data-cloud-nav="notifications"]')).toHaveCount(1);
+    const openViewerOverview = () =>
+      readPortal.getByRole('button', { name: 'Панель хаба', exact: true }).click();
+    await openViewerOverview();
     await readPortal.locator('[data-device-id="fcplcn-demo-living"]').click();
     await expect(readPortal.locator('[data-item-id="light-main"] button')).toBeDisabled();
     assert.equal(await readPortal.locator('[data-security-demo-touch]').count(), 0);
@@ -609,6 +726,29 @@ async function run() {
       'Another home is not disclosed to the observer',
     );
     const third = await request('/homes', { name: 'Тестовый дом' }).then((reply) => reply.json());
+    await page.locator('[data-cloud-nav="users"]').click();
+    const viewerSettings = page
+      .locator('[data-admin-user]')
+      .filter({ hasText: 'viewer@example.test' });
+    const viewerNotifications = viewerSettings.getByLabel('Получать уведомления в облаке');
+    const viewerSecondHome = viewerSettings.getByLabel('Другой дом', { exact: true });
+    await viewerSecondHome.check();
+    await viewerNotifications.uncheck();
+    await viewerSettings.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(viewerSettings.getByRole('status')).toHaveText('Изменения сохранены');
+    await expect(visitor.locator('#selected-home option')).toHaveCount(2);
+    await expect(visitor.locator('[data-cloud-nav="notifications"]')).toHaveCount(0, {
+      timeout: 12000,
+    });
+    await viewerSecondHome.uncheck();
+    await viewerNotifications.check();
+    await viewerSettings.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(viewerSettings.getByRole('status')).toHaveText('Изменения сохранены');
+    await expect(visitor.locator('#selected-home option')).toHaveCount(1);
+    await expect(visitor.locator('[data-cloud-nav="notifications"]')).toHaveCount(1, {
+      timeout: 12000,
+    });
+    await page.locator('.cloud-topbar .brand').click();
     const homeSelect = page.locator('#selected-home');
     for (const action of [
       {
@@ -695,6 +835,7 @@ async function run() {
     );
     await expect(visitor.locator('.eyebrow').first()).toContainText('Пользователь');
     assert.equal(await visitor.locator('[data-cloud-nav="firmware"]').count(), 0);
+    await openViewerOverview();
     await readPortal.locator('[data-device-id="fcplcn-demo-living"]').click();
     await expect(readPortal.locator('[data-item-id="light-main"] button')).toBeEnabled();
     assert.equal(await readPortal.locator('[data-security-demo-touch]').count(), 0);
@@ -739,6 +880,7 @@ async function run() {
         ).status(),
         200,
       );
+      await openViewerOverview();
       await expect(readPortal.locator('[data-device-id="fcplcn-demo-living"]')).toBeVisible();
       await readPortal.locator('[data-device-id="fcplcn-demo-living"]').click();
       await expect(readPortal.locator('[data-security-demo-touch]')).toBeEnabled();

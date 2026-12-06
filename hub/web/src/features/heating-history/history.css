@@ -1,0 +1,192 @@
+.heating-history-dialog {
+  width: min(840px, calc(100% - 24px));
+  overscroll-behavior: contain;
+}
+.heating-history-dialog :is(.meteo-history-period, .heating-history-tabs) > button,
+.heating-history-dialog .meteo-history-heading > button {
+  min-height: 44px;
+}
+.heating-history-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.heating-history-demo {
+  margin: -4px 0 12px;
+}
+.heating-history-chart {
+  --heating-history-supply: #ff8b79;
+  --heating-history-return: #87c8ff;
+  --heating-history-delta: #a4d5b9;
+  --heating-history-floor-min: #87c8ff;
+  --heating-history-floor-max: #f1c291;
+  --heating-history-on: #63ceaa;
+  --heating-history-off: #33475e;
+  --heating-history-alarm: #ff8b98;
+  --heating-history-unknown: #58667a;
+  margin: 0;
+  padding: 12px 10px 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #101723;
+}
+.heating-history-caption,
+.heating-history-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.heating-history-caption {
+  justify-content: space-between;
+  font-size: 15px;
+}
+.heating-history-legend,
+.heating-history-muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+.heating-history-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.heating-history-legend > span::before {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--series-color);
+  content: '';
+}
+.heating-history-legend > [data-heating-state-key]::before {
+  height: 8px;
+}
+.heating-history-legend [data-heating-state-key='unknown']::before {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--heating-history-unknown) 0 1px,
+    transparent 1px 4px
+  );
+}
+.heating-history-chart svg {
+  display: block;
+  width: 100%;
+  height: clamp(174px, calc(100dvh - 365px), 330px);
+  margin-top: 6px;
+}
+.heating-history-chart.heating-history-work svg {
+  height: 170px;
+}
+.heating-history-chart svg line {
+  stroke: var(--line);
+}
+.heating-history-chart svg text {
+  fill: #a4b4ca;
+  font-size: 12px;
+}
+.heating-history-chart .heating-history-lane-label {
+  fill: var(--text);
+}
+.heating-history-chart [data-heating-series='supply'] {
+  --series-color: var(--heating-history-supply);
+}
+.heating-history-chart [data-heating-series='return'] {
+  --series-color: var(--heating-history-return);
+}
+.heating-history-chart :is([data-heating-series='delta'], [data-heating-series='floor']) {
+  --series-color: var(--heating-history-delta);
+}
+.heating-history-chart [data-heating-series='min'] {
+  --series-color: var(--heating-history-floor-min);
+}
+.heating-history-chart [data-heating-series='max'] {
+  --series-color: var(--heating-history-floor-max);
+}
+.heating-history-trace {
+  fill: none;
+  stroke: var(--series-color);
+  stroke-width: 1.65px;
+  stroke-linejoin: round;
+}
+.heating-history-chart [data-heating-point] {
+  fill: var(--series-color);
+}
+.heating-history-chart [data-heating-state-key='on'] {
+  --series-color: var(--heating-history-on);
+}
+.heating-history-chart [data-heating-state-key='off'] {
+  --series-color: var(--heating-history-off);
+}
+.heating-history-chart [data-heating-state-key='alarm'],
+.heating-history-chart [data-heating-lane='alarmOn'] {
+  --heating-history-on: var(--heating-history-alarm);
+  --series-color: var(--heating-history-alarm);
+}
+.heating-history-chart [data-heating-interval='on'] {
+  fill: var(--heating-history-on);
+}
+.heating-history-chart [data-heating-interval='off'] {
+  fill: var(--heating-history-off);
+}
+.heating-history-hatch {
+  fill: none;
+  stroke: var(--heating-history-unknown);
+}
+.heating-history-lane-outline {
+  fill: none;
+  stroke: var(--line);
+  pointer-events: none;
+}
+.heating-history-delta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 44px;
+  margin: 4px 0;
+}
+.heating-history-circuit {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.heating-history-circuit select {
+  width: min(100%, 300px);
+  min-height: 42px;
+}
+.pult-page .pult-tile-footer > .heating-history-trigger-footer {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  min-height: 48px;
+  padding: 0 10px;
+  border: 0;
+  border-top: 1px solid #34465b;
+  border-left: 1px solid #34465b;
+  background: #111e2b40;
+  color: #a4c6ee;
+  font-size: 12px;
+}
+.pult-page .pult-tile-footer > .heating-history-trigger-footer:hover {
+  background: #283c54;
+}
+.heating-history-trigger-footer .icon {
+  width: 16px;
+  height: 16px;
+}
+@media (max-width: 480px) {
+  .heating-history-chart {
+    padding-inline: 8px;
+  }
+  .heating-history-chart svg text {
+    font-size: 11px;
+  }
+  .pult-page .pult-tile-footer > .heating-history-trigger-footer {
+    padding-inline: 8px;
+    font-size: 11px;
+  }
+}

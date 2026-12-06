@@ -648,6 +648,28 @@ void controller_policy()
     step(301);
     confirmed("rly-0/1", false);
     confirmed("rly-0/2", true);  // A fresh-looking read cannot replay stale controller ON.
+
+    constexpr auto pulse = 50'000;
+    const auto start_deadline = esp_timer_get_time() + 100'000;
+    CHECK(hardware_io_pulse_relay("rly-0/2", start_deadline, pulse) == ESP_ERR_INVALID_STATE);
+    CHECK(hardware_io_pulse_relay("rly-0/1", start_deadline, pulse) == ESP_OK);
+    confirmed("rly-0/1", true);
+    CHECK(hardware_io_pulse_relay("rly-0/1", start_deadline, pulse) == ESP_ERR_INVALID_STATE);
+    CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_ERR_INVALID_STATE);
+    CHECK(hardware_io_set_relay_recovery("rly-0/1", HardwareRelayRecovery::Buffered)
+          == ESP_ERR_INVALID_STATE);
+    step(30);
+    confirmed("rly-0/1", true);
+    step(20);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/2", true);
+
+    CHECK(hardware_io_pulse_relay("rly-0/1", esp_timer_get_time() + 100'000, pulse) == ESP_OK);
+    io_test::fail_next_read(0, 0x20);
+    step(50);
+    step(1000);
+    confirmed("rly-0/1", false);
+    confirmed("rly-0/2", true);
     CHECK(hardware_io_set_relay("rly-0/1", true) == ESP_OK);
     io_test::advance(301);
     HardwareIoChannelState expired;

@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../shared/types.js';
 import { Icon } from '../icons';
+import { canConfigure } from '../portal';
 
 interface PultHeadingProps {
   snapshot: HubSnapshot | null;
@@ -74,7 +75,7 @@ export function PultHeading({ snapshot, refreshing, refresh, onBack }: PultHeadi
           aria-label="Панель хаба"
           title="Панель хаба"
         >
-          <Icon name="settings" />
+          <Icon name={canConfigure ? 'settings' : 'home'} />
           <span>Панель хаба</span>
         </button>
       </div>

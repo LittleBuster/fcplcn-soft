@@ -14,6 +14,7 @@ export type IconName =
   | 'plc'
   | 'activity'
   | 'settings'
+  | 'filter'
   | 'arrow'
   | 'back'
   | 'search'
@@ -25,6 +26,8 @@ export type IconName =
   | 'thermometer'
   | 'thermistor'
   | 'heating'
+  | 'boiler'
+  | 'electricity'
   | 'cooling'
   | 'shield'
   | 'alarm'
@@ -49,6 +52,16 @@ export type IconName =
   | 'key';
 
 const drawings: Record<IconName, ComponentChildren> = {
+  filter: <path d="M3 6h18M6 12h12m-9 6h6" />,
+  electricity: (
+    <path d="M10 22h4M8 22l3-14m5 14L13 8M4 13l8-5 8 5H4Zm2-6 6-5 6 5H6Zm0 0v3m12-3v3M4 13v3m16-3v3" />
+  ),
+  boiler: (
+    <>
+      <rect x="4.5" y="3.5" width="15" height="16" rx="2.5" />
+      <path d="M8.5 19.5V22m7-2.5V22m-4.8-8.5c-1.6-2.2 1.6-3.4 1.3-5.8 2.4 2.2 3.2 3.8 2.4 5.3-.6 1.4-2.7 2-3.7.5ZM8 16.8h8" />
+    </>
+  ),
   droplet: (
     <path d="M12 2c-2.8 4.3-7 8.3-7 12.4a7 7 0 0 0 14 0C19 10.3 14.8 6.3 12 2ZM8 15a4 4 0 0 0 4 4" />
   ),

@@ -1,4 +1,3 @@
-.leak-card.pult-state-error,
 .leak-card.state-error {
   border-color: #9c575e;
   background-color: #40272b;
@@ -44,6 +43,68 @@
 .leak-actions {
   gap: 8px;
 }
-.pult-tile .leak-actions > .button {
-  min-height: 48px;
+.pult-kind-leaks .leak-content {
+  flex: 1;
+  align-content: start;
+  gap: 8px;
+  padding: 14px;
+}
+.pult-kind-leaks .leak-heading {
+  align-items: center;
+  gap: 8px;
+}
+.pult-kind-leaks .leak-heading > svg {
+  width: 28px;
+  height: 28px;
+}
+.pult-kind-leaks .leak-heading h3 {
+  font-size: 1rem;
+  line-height: 1.25;
+}
+.pult-kind-leaks .leak-heading p {
+  font-size: 0.8125rem;
+}
+.pult-kind-leaks.pult-state-error .leak-heading > svg {
+  color: var(--red);
+}
+.leak-valve-status {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  padding: 3px 8px;
+  background: #101e2c70;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+.leak-valve-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.leak-valve-status[data-leak-valve-status='open'] {
+  color: #a7e4c4;
+}
+.leak-valve-status[data-leak-valve-status='closed'] {
+  color: var(--amber);
+}
+.leak-valve-status[data-leak-valve-status='unknown']::before {
+  background: transparent;
+  border: 1px solid currentColor;
+}
+.pult-kind-leaks .leak-sensors {
+  gap: 2px;
+  color: #9db0c8;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.pult-kind-leaks .leak-sensors li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
 }

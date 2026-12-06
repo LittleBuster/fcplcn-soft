@@ -8,6 +8,17 @@ const {
   withoutLegacyThermostatDurations,
 } = require('./thermostat_policy.cjs');
 const crypto = require('node:crypto');
+const {
+  heatingExtensionFields,
+  heatingFieldsMatch,
+  heatingTimingFields,
+  heatingV19Fields,
+  usesHeatingExtension,
+  usesHeatingV19,
+  usesHeatingV21,
+  usesHeatingV22,
+  usesHeatingV23,
+} = require('./heating_mock.cjs');
 const { emptySecurity } = require('./security_mock.cjs');
 const { normalizeBoardId, waveshareLcd4BoardId } = require('./board_profiles_mock.cjs');
 const { usesModbusSensorModel, usesNtc, usesRs485Controls } = require('./meteo_mock.cjs');
@@ -189,7 +200,12 @@ function validSettings(config, profiles) {
 /** @brief Expand older backup versions with the same default module/mode migration as firmware. */
 function backupControllers(document) {
   return {
-    ...(document.version === 17 ? { heating: document.controllers.heating } : {}),
+    ...(document.version >= 17 && document.controllers.heating
+      ? { heating: document.controllers.heating }
+      : {}),
+    ...(document.version >= 20 && Object.hasOwn(document.controllers, 'power')
+      ? { power: document.controllers.power }
+      : {}),
     ...(document.version >= 12 && document.controllers.buttons
       ? { buttons: document.controllers.buttons }
       : {}),
@@ -229,7 +245,7 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
     document.format !== 'fcplcn-config' ||
     !Number.isInteger(document.version) ||
     document.version < 1 ||
-    document.version > 17 ||
+    document.version > 23 ||
     document.product !== 'FCPLCn'
   ) {
     return { status: 400, error: 'Неподдерживаемый формат резервной копии' };
@@ -240,6 +256,13 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
   )
     return { status: 409, error: 'Профиль резервной копии не совпадает с активной платой' };
   const meteo = document.controllers?.meteo;
+  const heating = document.controllers?.heating;
+  const guard = heating?.boilerProtection;
+  const heatingFields = usesHeatingV19(heating)
+    ? heatingV19Fields
+    : usesHeatingExtension(heating)
+      ? heatingExtensionFields
+      : [];
   const hasModbus =
     Array.isArray(meteo?.items) && meteo.items.some((item) => item?.sensorType === 'modbus_rtu');
   if (
@@ -268,15 +291,53 @@ function validateBackup(document, activeBoardId, controllers, profiles) {
                   'irrigation',
                   ...(document.version === 12 ? ['buttons'] : []),
                   ...(document.version === 13 ? ['leaks'] : []),
-                  ...(document.version === 17 ? ['heating'] : []),
+                  ...(document.version >= 17 && document.version !== 20 ? ['heating'] : []),
+                  ...(document.version === 20 ? ['power'] : []),
                 ]
               : document.version >= 9
                 ? ['sockets', 'lights', 'meteo', 'thermostats', 'security', 'tanks']
                 : document.version >= 8
                   ? ['sockets', 'lights', 'meteo', 'thermostats', 'security']
                   : ['sockets', 'lights', 'meteo', 'thermostats'],
-      document.version >= 14 ? ['buttons', 'leaks'] : document.version === 13 ? ['buttons'] : [],
+      document.version === 20
+        ? ['buttons', 'leaks', 'heating']
+        : document.version >= 21
+          ? ['buttons', 'leaks', 'power']
+          : document.version >= 14
+            ? ['buttons', 'leaks']
+            : document.version === 13
+              ? ['buttons']
+              : [],
     ) ||
+    (document.version === 17 && !heatingFieldsMatch(document.controllers.heating, [], [])) ||
+    (document.version === 18 &&
+      (!heatingFieldsMatch(document.controllers.heating, heatingExtensionFields, []) ||
+        !usesHeatingExtension(document.controllers.heating))) ||
+    (document.version === 19 &&
+      (!heatingFieldsMatch(document.controllers.heating, heatingV19Fields, []) ||
+        !usesHeatingV19(document.controllers.heating))) ||
+    (document.version === 20 &&
+      Object.hasOwn(document.controllers, 'heating') &&
+      !heatingFieldsMatch(heating, heatingFields, [])) ||
+    (document.version < 21 && guard && Object.hasOwn(guard, 'powerLineId')) ||
+    (document.version === 21 &&
+      (!heatingFieldsMatch(heating, heatingV19Fields, []) || !usesHeatingV21(heating))) ||
+    (document.version === 22 &&
+      (!heatingFieldsMatch(heating, [...heatingFields, ...heatingTimingFields], []) ||
+        !usesHeatingV22(heating) ||
+        (guard && Object.hasOwn(guard, 'powerLineId') && !usesHeatingV21(heating)))) ||
+    (document.version === 23 &&
+      (!usesHeatingV23(heating) ||
+        !heatingFieldsMatch(
+          heating,
+          [
+            ...heatingFields,
+            ...(usesHeatingV22(heating) ? heatingTimingFields : []),
+            'floorProbes',
+          ],
+          [],
+        ) ||
+        (guard && Object.hasOwn(guard, 'powerLineId') && !usesHeatingV21(heating)))) ||
     (document.version === 11
       ? !object(meteo, ['enabled', 'items', 'rs485'])
       : document.version >= 12

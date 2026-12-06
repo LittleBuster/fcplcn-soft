@@ -14,17 +14,16 @@ import type { TelegramView } from '../shared/telegram.js';
 import { HubControl, type TelegramAPI } from './control.js';
 export type { TelegramAPI } from './control.js';
 import type { CloudMethod, HubCloudView } from '../shared/cloud.js';
+import {
+  HISTORY_PERIOD_ERROR,
+  historyPeriodFromQuery,
+  historyRoute,
+} from '../shared/history-routes.js';
 import { TelegramAPIError } from './telegram/client.js';
-import type { ReadMeteoHistory } from './meteo-query.js';
+import type { HistoryReaders } from './history-query.js';
 import { withActivity } from './activity-context.js';
 import { PlcMqttAccounts, PlcMqttError } from './plc-mqtt.js';
 import { PlcDiscovery, PlcDiscoveryError } from './plc-discovery.js';
-import {
-  connectionFleetHistory,
-  connectionHistory,
-  connectionHistoryRange,
-  type ReadConnectionOutages,
-} from './connection-history.js';
 
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -94,7 +93,7 @@ export interface HubCloudAPI {
   disconnect(): Promise<HubCloudView>;
 }
 
-export interface ServerOptions {
+export interface ServerOptions extends HistoryReaders {
   config: HubConfig;
   engine: HubEngine;
   product: Product;
@@ -108,8 +107,6 @@ export interface ServerOptions {
   control?: HubControl;
   cloud?: HubCloudAPI;
   credentials?: HubCredentials;
-  meteoHistory?: ReadMeteoHistory;
-  connectionOutages?: ReadConnectionOutages;
   clearDeviceHistory?: (deviceId: string) => Promise<void>;
 }
 
@@ -128,6 +125,8 @@ export function createHubServer({
   cloud,
   credentials,
   meteoHistory,
+  thermostatHistory,
+  heatingHistory,
   connectionOutages,
   clearDeviceHistory,
 }: ServerOptions) {
@@ -165,6 +164,12 @@ export function createHubServer({
       telegram,
       onBusy: onManualCommandBusy,
     });
+  controls.setHistoryReaders({
+    meteoHistory,
+    thermostatHistory,
+    heatingHistory,
+    connectionOutages,
+  });
   onControlReady?.(controls);
   const discovery = new PlcDiscovery({
     engine,
@@ -402,51 +407,6 @@ export function createHubServer({
           return;
         }
         const relative = path.slice('/api/v1'.length);
-        const history =
-          /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/meteo\/([a-zA-Z0-9_-]{1,32})\/history$/.exec(
-            relative,
-          );
-        if (method === 'GET' && history) {
-          const period = url.searchParams.get('period') ?? 'day';
-          if (period !== 'day' && period !== 'week') {
-            reply(response, 400, { error: 'Выберите график за сутки или за неделю' });
-          } else if (!meteoHistory) {
-            reply(response, 503, { error: 'История метеодатчиков недоступна' });
-          } else {
-            reply(response, 200, await meteoHistory(history[1], history[2], period));
-          }
-          return;
-        }
-        const connection = /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/connection-history$/.exec(
-          relative,
-        );
-        if (method === 'GET' && (connection || relative === '/devices/connection-history')) {
-          const period = url.searchParams.get('period') ?? 'day';
-          if (period !== 'day' && period !== 'week') {
-            reply(response, 400, { error: 'Выберите график за сутки или за неделю' });
-            return;
-          }
-          const deviceId = connection?.[1] ?? null;
-          const range = connectionHistoryRange(period);
-          try {
-            const stored = (await connectionOutages?.(deviceId, range.from, range.to)) ?? [];
-            const snapshot = engine.snapshot();
-            const current = snapshot.outages ?? [];
-            const history = connectionHistory(deviceId, range, [...stored, ...current]);
-            if (deviceId === null) {
-              reply(response, 200, connectionFleetHistory(history, snapshot.devices));
-            } else if (
-              !history.outages.length &&
-              !snapshot.devices.some(({ id }) => id === deviceId) &&
-              !current.some((outage) => outage.deviceId === deviceId)
-            ) {
-              reply(response, 404, { error: 'PLC не найден' });
-            } else reply(response, 200, history);
-          } catch {
-            reply(response, 503, { error: 'История связи с PLC недоступна' });
-          }
-          return;
-        }
         const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
         const maximum = relative.includes('/service/')
           ? 40 * 1024
@@ -455,7 +415,17 @@ export function createHubServer({
             : relative === '/telegram'
               ? 24 * 1024
               : 8192;
-        const payload = mutating ? await body(request, maximum) : {};
+        let payload: Record<string, unknown> = {};
+        if (method === 'GET' && historyRoute(relative)) {
+          const period = historyPeriodFromQuery(url.searchParams);
+          if (!period) {
+            reply(response, 400, { error: HISTORY_PERIOD_ERROR });
+            return;
+          }
+          payload = { period };
+        } else if (mutating) {
+          payload = await body(request, maximum);
+        }
         const abort = new AbortController();
         const cancel = () => {
           if (!response.writableFinished) abort.abort();

@@ -274,6 +274,83 @@ test('security notifications require a full alarm and preserve the current chat 
   }
 });
 
+test('Telegram sends one notification per boiler temperature incident', async () => {
+  const f = fixture();
+  try {
+    f.bot.start();
+    await until(() => f.bot.snapshot().state === 'running');
+    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', true);
+    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', true);
+    assert.equal(f.transport.sent.length, 1);
+    assert.match(f.transport.sent[0].reply.text, /Температура подачи котла ниже порога/);
+    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', false);
+    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', true);
+    assert.equal(f.transport.sent.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('power notifications report individual losses and recoveries, combining simultaneous changes', async () => {
+  const f = fixture();
+  const report = (
+    phasePresent: (boolean | null)[],
+    phaseAlarms = phasePresent.map((phase) => (phase === null ? null : !phase)),
+    notify = true,
+    inputIds = phasePresent.map((_, phase) => `in-0/${phase + 1}`),
+  ) =>
+    f.bot.notifyPowerAlarm('fcplcn-boiler', 'Котельная', {
+      bootId: 'live',
+      uptimeMs: 1000,
+      enabled: true,
+      items: [{ id: 'mains', name: 'Ввод <дом>', notify, inputIds, phasePresent, phaseAlarms }],
+    });
+  const messages = () => f.transport.sent.map(({ reply }) => reply.text);
+  try {
+    f.bot.start();
+    await until(() => f.bot.snapshot().state === 'running');
+    await report([false, true, true], [false, false, false]);
+    await report([true, true, true]);
+    assert.equal(messages().length, 0);
+    await report([false, true, true]);
+    assert.equal(messages().length, 1);
+    assert.match(messages().at(-1)!, /Ввод &lt;дом&gt;.*Пропала фаза L1/s);
+    await report([null, true, true]);
+    await report([false, true, true]);
+    assert.equal(messages().length, 1);
+    await report([true, true, true]);
+    await report([true, true, true]);
+    assert.equal(messages().length, 2);
+    assert.match(messages().at(-1)!, /Вернулась фаза L1/);
+
+    await report([false, false, false]);
+    assert.equal(messages().length, 3);
+    assert.match(messages().at(-1)!, /Отключились все три фазы/);
+    await report([false, true, false]);
+    assert.equal(messages().length, 4);
+    assert.match(messages().at(-1)!, /Вернулась фаза L2/);
+    await report([false, false, false]);
+    assert.equal(messages().length, 5);
+    assert.match(messages().at(-1)!, /Пропала фаза L2/);
+    await report([true, true, true]);
+    assert.equal(messages().length, 6);
+    assert.match(messages().at(-1)!, /Все три фазы восстановлены/);
+
+    await report([false, true, true]);
+    await report([true, true, true], [false, false, false], true, ['in-0/4', 'in-0/2', 'in-0/3']);
+    await report([false, false, false], [true, true, true], false);
+    assert.equal(messages().length, 7, 'rebinding and disabling cannot report a recovery');
+    await report([false]);
+    assert.equal(messages().length, 8);
+    assert.match(messages().at(-1)!, /Питание отключено/);
+    await report([true]);
+    assert.equal(messages().length, 9);
+    assert.match(messages().at(-1)!, /Питание восстановлено/);
+  } finally {
+    await f.close();
+  }
+});
+
 test('private last-contact pairing is visible before authorization; groups and forged people cannot control', async () => {
   const f = fixture();
   try {

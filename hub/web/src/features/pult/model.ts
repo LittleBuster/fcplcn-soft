@@ -4,7 +4,7 @@ import type { PultTemperatureSource } from '../../../../shared/pult.js';
 import type { IconName } from '../../icons';
 import { deviceName, number, rows, text, type Row } from '../../model';
 
-export const pultKinds = [
+const controlKinds = [
   'lights',
   'sockets',
   'thermostats',
@@ -13,6 +13,7 @@ export const pultKinds = [
   'irrigation',
   'leaks',
 ] as const;
+export const pultKinds = [...controlKinds, 'power', 'heating'] as const;
 export type PultKind = (typeof pultKinds)[number];
 export type PultFilter = PultKind | 'all';
 
@@ -25,6 +26,8 @@ export const pultLabels: Record<PultFilter, string> = {
   tanks: 'Баки',
   irrigation: 'Полив',
   leaks: 'Протечки',
+  power: 'Электричество',
+  heating: 'Отопление',
 };
 export const pultIcons: Record<PultFilter, IconName> = {
   all: 'home',
@@ -35,20 +38,35 @@ export const pultIcons: Record<PultFilter, IconName> = {
   tanks: 'tank',
   irrigation: 'irrigation',
   leaks: 'droplet',
+  power: 'electricity',
+  heating: 'boiler',
 };
 
-export interface PultEntry {
+interface PultTileLocation {
   key: string;
-  kind: PultKind;
   device: DeviceView;
-  module: ControllerView;
-  item: Row;
   room: string;
 }
 
+export interface PultEntry extends PultTileLocation {
+  kind: (typeof controlKinds)[number];
+  module: ControllerView;
+  item: Row;
+}
+
+type Monitoring = NonNullable<DeviceView['monitoring']>;
+type PowerMonitoring = NonNullable<Monitoring['power']>;
+type HeatingMonitoring = NonNullable<Monitoring['heating']>;
+
+export type PultMonitoringEntry = PultTileLocation &
+  (
+    | { kind: 'power'; module: PowerMonitoring; line: PowerMonitoring['items'][number] }
+    | { kind: 'heating'; module: HeatingMonitoring }
+  );
+
 /** Преобразует снимок в устойчивый порядок каналов, сохраняя их исходный PLC и модуль. */
 export function pultEntries(snapshot: HubSnapshot): PultEntry[] {
-  return pultKinds.flatMap((kind) =>
+  return controlKinds.flatMap((kind) =>
     snapshot.devices.flatMap((device) => {
       const module = device.controllers[kind];
       if (!module) return [];
@@ -66,8 +84,30 @@ export function pultEntries(snapshot: HubSnapshot): PultEntry[] {
   );
 }
 
+export function pultMonitoringEntries(snapshot: HubSnapshot): PultMonitoringEntry[] {
+  const entries: PultMonitoringEntry[] = [];
+  for (const device of snapshot.devices) {
+    const power = device.monitoring?.power;
+    const heating = device.monitoring?.heating;
+    const room = device.room || deviceName(device);
+    if (power)
+      for (const line of power.items)
+        entries.push({
+          key: `${device.id}/power/${line.id}`,
+          kind: 'power',
+          device,
+          room,
+          module: power,
+          line,
+        });
+    if (heating && (heating.boilerAssigned || heating.pumpAssigned))
+      entries.push({ key: `${device.id}/heating`, kind: 'heating', device, room, module: heating });
+  }
+  return entries;
+}
+
 /** Проверяет свежесть устройства и модуля; потеря соединения отменяет знание состояния. */
-export function pultFresh(entry: PultEntry, connected: boolean): boolean {
+export function pultFresh(entry: PultEntry | PultMonitoringEntry, connected: boolean): boolean {
   return connected && entry.device.online && entry.device.status === 'online' && entry.module.fresh;
 }
 

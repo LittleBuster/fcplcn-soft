@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { MeteoHistory, MeteoHistoryPeriod } from '../../../../shared/meteo-history.js';
 import { api } from '../../api';
+import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { Icon } from '../../icons';
-import { portal } from '../../portal';
 import { MeteoHistoryChart } from './history-chart';
 import './history.css';
 
@@ -29,13 +29,7 @@ function MeteoHistoryDialog({
   const [period, setPeriod] = useState<MeteoHistoryPeriod>('day');
   const [result, setResult] = useState<RequestState | null>(null);
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => {
-      if (element?.open) element.close();
-    };
-  }, []);
+  useHistoryDialog(dialog);
 
   useEffect(() => {
     setResult(null);
@@ -118,7 +112,7 @@ export function MeteoHistoryButton({
   ...sensor
 }: SensorRef & { iconOnly?: boolean }) {
   const [open, setOpen] = useState(false);
-  if (portal || !sensor.sensorId) return null;
+  if (!sensor.sensorId) return null;
   return (
     <>
       <button

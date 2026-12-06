@@ -378,6 +378,220 @@ button:focus-visible {
   gap: 20px;
   align-items: start;
 }
+.hub-connection-card {
+  --connection-color: var(--muted);
+  --connection-panel: var(--input);
+  display: grid;
+  gap: 14px;
+}
+.hub-connection-card[data-connection-state='connected'] {
+  --connection-color: var(--success);
+  --connection-panel: #142a26;
+  border-color: #478364;
+  box-shadow:
+    inset 0 1px 0 #91d6ad20,
+    0 6px 26px #34745626;
+}
+.hub-connection-card[data-connection-state='offline'] {
+  --connection-color: var(--warning);
+  border-color: #78653b;
+}
+.hub-connection-card h2,
+.hub-connection-card .field-error,
+.hub-connection-card .hint {
+  margin: 0;
+}
+.hub-connection-diagram {
+  margin: 0;
+  padding: 2px 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--connection-panel);
+}
+.hub-connection-diagram svg {
+  display: block;
+  width: 100%;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.hub-connection-devices {
+  stroke: #7494b6;
+  stroke-width: 2;
+}
+.hub-connection-device-body {
+  fill: var(--surface);
+}
+.hub-connection-wire,
+.hub-connection-indicator {
+  stroke: var(--connection-color);
+  stroke-width: 2;
+}
+.hub-connection-indicator circle {
+  fill: var(--connection-panel);
+}
+.hub-connection-indicator path {
+  stroke-width: 2.5;
+}
+.hub-connection-led {
+  fill: var(--connection-color);
+  stroke: none;
+}
+.hub-connection-wire {
+  stroke-dasharray: 4 5;
+}
+.hub-connection-check,
+.hub-connection-card[data-connection-state='connected'] .hub-connection-pause {
+  display: none;
+}
+.hub-connection-card[data-connection-state='connected'] .hub-connection-wire {
+  stroke-dasharray: none;
+}
+.hub-connection-card[data-connection-state='connected'] .hub-connection-check {
+  display: inline;
+}
+.hub-connection-labels {
+  display: grid;
+  grid-template-columns: 7fr 4fr 7fr;
+  margin-top: -6px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: center;
+}
+.hub-connection-labels > :last-child {
+  grid-column: 3;
+}
+.hub-connection-summary {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+  text-align: center;
+}
+.hub-connection-state {
+  color: var(--connection-color);
+  font-size: 1.11rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.hub-connection-state::before {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 0.1em;
+  content: '';
+}
+.hub-connection-card[data-connection-state='connected'] .hub-connection-state::before {
+  box-shadow: 0 0 10px #82dfa57d;
+}
+.hub-connection-address {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.hub-connection-address:empty {
+  display: none;
+}
+.wifi-status-card:is([data-ap-state='on'], [data-sta-state='on']) {
+  border-color: #478364;
+  box-shadow:
+    inset 0 1px 0 #91d6ad20,
+    0 6px 26px #34745626;
+}
+.wifi-mode-diagrams,
+.wifi-mode-diagram {
+  display: none;
+}
+.wifi-status-card:where(
+    [data-ap-state='on'],
+    [data-ap-state='waiting'],
+    [data-sta-state='on'],
+    [data-sta-state='waiting']
+  )
+  .wifi-mode-diagrams {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.wifi-mode-diagram {
+  --wifi-signal-color: var(--warning);
+  --wifi-mode-border: #78653b;
+  --wifi-mode-bg: #292518;
+  --wifi-wire-dash: 3 4;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 6px 10px;
+  border: 1px solid var(--wifi-mode-border);
+  border-radius: 10px;
+  background: var(--wifi-mode-bg);
+  text-align: center;
+}
+.wifi-status-card:is([data-ap-state='on'], [data-ap-state='waiting']) [data-wifi-mode='ap'],
+.wifi-status-card:is([data-sta-state='on'], [data-sta-state='waiting']) [data-wifi-mode='sta'] {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+}
+.wifi-status-card[data-ap-state='on'] [data-wifi-mode='ap'],
+.wifi-status-card[data-sta-state='on'] [data-wifi-mode='sta'] {
+  --wifi-signal-color: var(--success);
+  --wifi-mode-border: #3c634f;
+  --wifi-mode-bg: #142a26;
+  --wifi-wire-dash: none;
+}
+.wifi-mode-diagram > svg {
+  display: block;
+  width: min(100%, 196px);
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wifi-mode-diagram > figcaption {
+  color: var(--wifi-signal-color);
+  font-size: 0.84rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.wifi-diagram-device {
+  stroke: #7494b6;
+}
+.wifi-diagram-device rect {
+  fill: var(--surface);
+}
+.wifi-diagram-signal {
+  stroke: var(--wifi-signal-color);
+}
+.wifi-diagram-indicator {
+  fill: var(--wifi-signal-color);
+  stroke: none;
+}
+.wifi-diagram-wire {
+  stroke-dasharray: var(--wifi-wire-dash);
+}
+.wifi-status-card[data-ap-state='on'] #status-ap-enabled,
+.wifi-status-card[data-sta-state='on'] #status-sta-connected {
+  color: var(--success);
+  font-weight: 650;
+}
+.wifi-status-card[data-ap-state='waiting'] #status-ap-enabled,
+.wifi-status-card[data-sta-state='waiting'] #status-sta-connected {
+  color: var(--warning);
+  font-weight: 650;
+}
+@media (max-width: 480px) {
+  .wifi-status-card .wifi-mode-diagrams {
+    grid-auto-flow: row;
+  }
+}
 /* Nested Network views and controller landing tiles. */
 .network-heading {
   margin: 5px 0 22px;
@@ -1083,6 +1297,20 @@ input[type='file']::file-selector-button {
 .controller-tile.module-on {
   border-color: #39785d;
 }
+.controller-tile.module-off:not(.security-alarm) {
+  --line: #3a3c3f;
+  --text: #c5c8ce;
+  --muted: #a1a7b0;
+  --accent: #b6b8bd;
+}
+.controller-tile.module-off:not(.security-alarm) .module-switch-track {
+  border-color: #56585d;
+}
+.controller-tile.module-off:not(.security-alarm)
+  .module-toggle:not([aria-busy='true'])
+  .module-switch-thumb {
+  background: #a9abb0;
+}
 .controller-open {
   display: flex;
   flex-direction: column;
@@ -1610,9 +1838,75 @@ button.controller-visual:disabled {
 .heating-toolbar {
   justify-content: flex-end;
 }
+.power-card .controller-visual {
+  min-height: 236px;
+  padding: 18px 12px 12px;
+}
+.power-card .controller-visual-art {
+  width: min(112px, 100%);
+  height: 106px;
+}
+.power-phases,
+.power-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(88px, 100%), 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.power-phases[data-phase-count='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.power-phase {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--input);
+  color: var(--muted);
+}
+.power-phase strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.power-phase strong::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+}
+.power-phase[data-state='online'] {
+  color: var(--success);
+  border-color: #3e6457;
+}
+.power-phase[data-state='outage'] {
+  color: var(--warning);
+}
+.power-phase[data-state='outage'][data-confirmed-loss='true'] {
+  color: var(--error);
+  border-color: #75444e;
+}
+.power-phase-label {
+  line-height: 1.25;
+  font-size: 0.73rem;
+  overflow-wrap: anywhere;
+}
+.power-status {
+  margin-top: 10px;
+}
+.power-inputs > div {
+  min-width: 0;
+}
 .heating-outputs {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  align-items: start;
   gap: 16px;
 }
 .heating-output {
@@ -1628,6 +1922,115 @@ button.controller-visual:disabled {
 .heating-output .controller-visual-art {
   width: min(120px, 100%);
   height: 110px;
+}
+.heating-boiler-output,
+.heating-output:has(.heating-visual-with-probes) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.heating-output-sensors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: 0 12px;
+}
+.heating-protection-live {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--input);
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.heating-protection-live p[data-state='normal'] {
+  color: var(--success);
+}
+.heating-protection-live p[data-state='waiting'],
+.heating-protection-live p[data-state='sensor-unavailable'],
+.heating-protection-live p[data-state='power-off'],
+.heating-protection-live p[data-state='power-unavailable'],
+.heating-protection-live p[data-state='pulsing'],
+.heating-protection-live p[data-state='unavailable'] {
+  color: var(--warning);
+}
+.heating-protection-live p[data-alarm='true'] {
+  color: var(--alarm);
+  font-weight: 650;
+}
+.heating-protection {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.heating-protection legend {
+  padding-right: 8px;
+  color: var(--text);
+  font-weight: 650;
+}
+.heating-protection-fields,
+.heating-pump-delays {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 0 12px;
+}
+.heating-protection-fields > div,
+.heating-pump-delays > div {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  min-width: 0;
+}
+.heating-protection-threshold output {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: var(--input);
+  color: var(--warning);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.heating-output .heating-visual-with-probes {
+  display: grid;
+  grid-template:
+    'supply equipment return' auto
+    'status status status' auto
+    / minmax(0, 1fr) clamp(58px, 25%, 110px) minmax(0, 1fr);
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+}
+.heating-visual-with-probes .controller-visual-art {
+  grid-area: equipment;
+}
+.heating-visual-with-probes .controller-visual-copy {
+  grid-area: status;
+}
+.heating-temperature {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  min-width: 0;
+}
+.heating-temperature strong {
+  font-size: clamp(0.94rem, 3.5vw, 1.24rem);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.heating-temperature-supply {
+  grid-area: supply;
+}
+.heating-temperature-return {
+  grid-area: return;
+}
+.heating-temperature-supply .has-value {
+  color: var(--alarm);
+}
+.heating-temperature-return .has-value {
+  color: #87c8ff;
 }
 .heating-output .controller-visual[data-state='off'] {
   border-color: #89515d;
@@ -1649,6 +2052,9 @@ button.controller-visual:disabled {
 .heating-output-fields .hint {
   margin-top: 6px;
 }
+.heating-pump-delays {
+  margin-top: 8px;
+}
 .heating-delay {
   margin-top: 16px;
 }
@@ -1663,6 +2069,9 @@ button.controller-visual:disabled {
 }
 .heating-thermostat .socket-number {
   overflow-wrap: anywhere;
+}
+.heating-floor-probe {
+  margin-top: 12px;
 }
 @media (max-width: 420px) {
   .heating-output {
@@ -1978,7 +2387,7 @@ footer {
 .tank-toolbar .button-row {
   margin: 0;
 }
-:is(#tanks-add, #irrigation-add) {
+#irrigation-add {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1998,7 +2407,7 @@ footer {
   .tank-toolbar .button-row {
     width: 100%;
   }
-  :is(#tanks-add, #irrigation-add) {
+  #irrigation-add {
     flex: 1;
   }
 }

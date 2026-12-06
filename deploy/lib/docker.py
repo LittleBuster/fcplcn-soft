@@ -359,6 +359,14 @@ class Stack:
     def stop(self):
         self.compose(["stop", "--timeout", "60"], label="Остановка служб для согласованной копии")
 
+    def stop_project(self):
+        # A partial restore may have replaced the env files Compose requires to parse the stack.
+        containers = self.runner.output(self.prefix + ["ps", "--quiet", "--filter",
+                                                       f"label=com.docker.compose.project={self.project}"]).splitlines()
+        if containers:
+            self.runner.run(self.prefix + ["stop", "--time", "60", *containers],
+                            label="Остановка служб перед повторным восстановлением")
+
     def start(self, *, verify_https=False):
         pull = ["--pull", "never"] if self.record.get("serviceImages") else []
         self.compose(["up", "--detach", "--no-build", *pull, "--wait", "--wait-timeout", "180"],
@@ -380,6 +388,7 @@ class Stack:
             self.runner.run(self.prefix + ["run", "--rm", "--network", "none", "--user", "0:0",
                             "-v", mount + ":/data:ro", HELPER_IMAGE, "tar", "-czpf", "-", "-C", "/data", "."],
                             stdout=stream, label="Сохранение постоянных данных")
+            os.fsync(stream.fileno())
 
     def archive_image(self, target):
         with Path(target).open("wb") as stream:
@@ -387,12 +396,14 @@ class Stack:
             images = list(dict.fromkeys(self.image_ids().values()))
             self.runner.run(self.prefix + ["image", "save", *images],
                             stdout=stream, label="Сохранение точных образов")
+            os.fsync(stream.fileno())
 
     def restore_archive(self, mount, archive):
         with Path(archive).open("rb") as stream:
             self.runner.run(self.prefix + ["run", "--rm", "--interactive", "--network", "none",
                             "--user", "0:0", "-v", mount + ":/data", HELPER_IMAGE, "sh", "-ec",
-                            "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; tar -xzpf - -C /data"],
+                            "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; "
+                            "tar -xzpf - -C /data; sync -f /data"],
                             stdin=stream, label="Восстановление постоянных данных")
 
 

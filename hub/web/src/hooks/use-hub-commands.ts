@@ -37,9 +37,17 @@ export function useHubCommands(auth: HubSession, data: HubSnapshotState, notices
     setNotice(null);
     setClearSceneNoticeToken((value) => value + 1);
     try {
+      const device = snapshot?.devices.find((entry) => entry.id === deviceId);
+      const baseRevision = device?.controllers[controller]?.data.revision;
+      const target =
+        (controller === 'sockets' || controller === 'lights') &&
+        device?.bootId &&
+        typeof baseRevision === 'number'
+          ? { bootId: device.bootId, baseRevision }
+          : undefined;
       const result = await api<CommandView>(`/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: 'POST',
-        ...jsonBody({ controller, itemId, value }),
+        ...jsonBody({ controller, itemId, value, ...(target && { target }) }),
       });
       if (version !== sessionVersion.current) return;
       setNotice(
@@ -55,11 +63,13 @@ export function useHubCommands(auth: HubSession, data: HubSnapshotState, notices
       );
       await refresh();
     } catch (error) {
-      if (version === sessionVersion.current)
+      if (version === sessionVersion.current) {
         setNotice({
           tone: 'error',
           text: error instanceof Error ? error.message : 'Не удалось отправить команду',
         });
+        if (controller === 'sockets' || controller === 'lights') await refresh();
+      }
     } finally {
       if (version === sessionVersion.current)
         setPending((items) => {

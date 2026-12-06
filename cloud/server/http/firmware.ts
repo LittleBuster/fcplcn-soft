@@ -51,7 +51,8 @@ export async function homeFirmwareRoutes(
   }
   const install = /^\/firmware\/([a-f0-9-]{36})\/install$/.exec(suffix);
   if (install && method === 'POST') {
-    if (membership.role !== 'owner') throw new CloudError('Действие доступно владельцу дома', 403);
+    if (!membership.canConfigure)
+      throw new CloudError('Действие доступно администратору облака', 403);
     if (!artifacts) throw new CloudError('Служба прошивок недоступна', 503);
     const value = await body(request);
     if (

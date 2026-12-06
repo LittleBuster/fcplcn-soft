@@ -2,7 +2,16 @@
 import { dispatchHubRoute } from '../server/control-routes.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { HubCloudStore, checkedClaim, checkedCloudOrigin } from '../server/cloud/store.js';
@@ -55,7 +64,7 @@ test('Cloud credentials are private, identity is durable and disabled defaults d
   const directory = temporary();
   try {
     const store = new HubCloudStore(directory);
-    store.ensureIdentity();
+    store.stagePairing('https://cloud.example', 'ABCD-EF01-2345-6789-ABCD');
     const identity = store.privateConfig().installationId;
     assert.equal(store.publicConfig().enabled, false);
     assert.equal(new HubCloudStore(directory).privateConfig().installationId, identity);
@@ -116,6 +125,79 @@ test('Cloud URL parsing and corrupt/symlink credentials fail closed without eras
   }
 });
 
+test('Pairing retries reuse a proof saved before HTTPS, including after local save failure', async () => {
+  const directory = temporary();
+  const origin = 'https://cloud.example';
+  const path = join(directory, 'cloud.json');
+  const backup = join(directory, 'saved-attempt.json');
+  const input = { url: origin, code: 'ABCD-EF01-2345-6789-ABCD' };
+  const attempts: Record<string, unknown>[] = [];
+  const fetchClaim = (async (_url, init) => {
+    const outbound = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    attempts.push(outbound);
+    const staged = new HubCloudStore(directory).privateConfig();
+    assert.equal(staged.pendingPair?.proof, outbound.claimProof, 'Save proof before sending claim');
+    assert.equal(staged.installationId, outbound.installationId);
+    if (attempts.length === 1) throw new Error('Claim HTTP response lost');
+    if (attempts.length === 2) {
+      renameSync(path, backup);
+      mkdirSync(path);
+    }
+    return Response.json(claim);
+  }) as typeof fetch;
+  const control = {} as HubControl;
+  let cloud = new HubCloud(new HubCloudStore(directory), control, { request: fetchClaim });
+  try {
+    await assert.rejects(cloud.pair(input), /Не удалось связаться/);
+    await cloud.stop();
+    const restarted = new HubCloudStore(directory);
+    cloud = new HubCloud(restarted, control, { request: fetchClaim });
+    await assert.rejects(cloud.pair(input), /Не удалось сохранить привязку/);
+    assert.equal(restarted.error, null);
+    assert.equal(restarted.publicConfig().paired, false);
+    rmSync(path, { recursive: true });
+    renameSync(backup, path);
+    assert.equal((await cloud.pair(input)).config.paired, true);
+    assert.deepEqual(attempts, Array(3).fill(attempts[0]));
+    assert.equal(new HubCloudStore(directory).privateConfig().pendingPair, undefined);
+  } finally {
+    await cloud.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Pairing supports older clouds only after the explicit legacy schema rejection', async () => {
+  const directory = temporary();
+  const attempts: Record<string, unknown>[] = [];
+  let legacy = false;
+  const request = (async (_url, init) => {
+    const data = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    attempts.push(data);
+    if (!legacy) return Response.json({ error: 'Другой ответ' }, { status: 400 });
+    if (data.claimProof)
+      return Response.json({ error: 'Укажите код привязки и идентификатор хаба' }, { status: 400 });
+    return Response.json(claim);
+  }) as typeof fetch;
+  const store = new HubCloudStore(directory);
+  const cloud = new HubCloud(store, {} as HubControl, { request });
+  const input = { url: 'https://cloud.example', code: 'ABCD-EF01-2345-6789-ABCD' };
+  try {
+    await assert.rejects(cloud.pair(input), /Код привязки отклонён/);
+    assert.equal(attempts.length, 1, 'A generic 400 does not retry without a proof');
+    legacy = true;
+    assert.equal((await cloud.pair(input)).config.paired, true);
+    assert.equal(attempts.length, 3);
+    assert.deepEqual(attempts[1], attempts[0]);
+    const { claimProof, ...legacyFields } = attempts[1];
+    assert.equal(typeof claimProof, 'string');
+    assert.deepEqual(attempts[2], legacyFields);
+    assert.equal(store.privateConfig().pendingPair, undefined);
+  } finally {
+    await cloud.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('Remote role allowlist does not expose private services or maintenance to a viewer/operator', () => {
   const viewer = { userId: 'v', role: 'viewer' as const },
     operator = { userId: 'o', role: 'operator' as const };
@@ -135,12 +217,21 @@ test('Remote role allowlist does not expose private services or maintenance to a
   assert.equal(cloudPermitted(owner, 'POST', rs485 + '/probe'), true);
   assert.equal(cloudRoute('POST', rs485 + '/diagnostics'), false);
   assert.equal(cloudRoute('GET', rs485 + '/probe'), false);
+  const configStorage = '/devices/fcplcn-test/service/config-storage';
+  assert.equal(cloudPermitted(owner, 'GET', configStorage), true);
+  assert.equal(cloudPermitted(owner, 'POST', configStorage), true);
+  const factoryReset = '/devices/fcplcn-test/service/config/factory-reset';
+  assert.equal(cloudPermitted(owner, 'POST', factoryReset, { confirm: true }), true);
+  assert.equal(cloudRoute('GET', factoryReset), false);
   for (const actor of [viewer, operator]) {
     assert.equal(cloudPermitted(actor, 'GET', '/pult/settings'), false);
     assert.equal(cloudPermitted(actor, 'PUT', '/pult/settings'), false);
     assert.equal(cloudPermitted(actor, 'PUT', '/scenes/scene-test/schedule'), false);
     assert.equal(cloudPermitted(actor, 'GET', rs485 + '/diagnostics'), false);
     assert.equal(cloudPermitted(actor, 'POST', rs485 + '/probe'), false);
+    assert.equal(cloudPermitted(actor, 'GET', configStorage), false);
+    assert.equal(cloudPermitted(actor, 'POST', configStorage), false);
+    assert.equal(cloudPermitted(actor, 'POST', factoryReset, { confirm: true }), false);
   }
   for (const path of [
     '/telegram',
@@ -168,6 +259,29 @@ test('Remote role allowlist does not expose private services or maintenance to a
   );
   assert.equal(cloudRoute('POST', '/cloud/pair'), false);
   assert.equal(cloudRoute('GET', '/arbitrary/url'), false);
+});
+
+test('all graph types are read-only for cloud home members', () => {
+  const methods = ['POST', 'PUT', 'PATCH', 'DELETE'];
+  const device = '/devices/fcplcn-test';
+  const routes = [
+    device + '/meteo/sensor-1/history',
+    device + '/thermostats/room-1/history',
+    device + '/heating/history',
+    device + '/connection-history',
+    '/devices/connection-history',
+  ];
+  for (const role of ['owner', 'operator', 'viewer'] as const) {
+    const actor = { userId: 'member', role };
+    for (const path of routes) {
+      assert.equal(cloudPermitted(actor, 'GET', path, { period: 'day' }), true);
+      assert.equal(cloudPermitted(actor, 'GET', path, { period: 'week' }), true);
+      for (const method of methods) assert.equal(cloudPermitted(actor, method, path), false);
+      assert.equal(cloudPermitted(actor, 'GET', path + '?period=week'), false);
+      assert.equal(cloudPermitted(actor, 'GET', path + '\n'), false);
+      assert.equal(cloudPermitted(actor, 'GET', path + '/other'), false);
+    }
+  }
 });
 
 test('The local authority inspects live scene security and reserves maintenance across transports', async () => {

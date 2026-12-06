@@ -18,6 +18,7 @@ std::string relay_read_hook_id;
 void (*relay_read_hook)() = nullptr;
 std::array<HardwareIoChannelState, 16> relays, inputs;
 std::array<HardwareRelayRecovery, 16> recovery_policies{};
+std::array<std::int64_t, 16> pulse_ends{};
 unsigned recovery_policy_call_count = 0;
 using Bytes = std::vector<unsigned char>;
 using Values = std::map<std::string, Bytes>;
@@ -53,6 +54,7 @@ int index(std::string_view id, bool relay)
 
 void initialize_channels()
 {
+    pulse_ends.fill(0);
     for (auto* group : {&relays, &inputs})
         for (auto& c : *group) {
             const auto generation = c.generation + 1;
@@ -126,6 +128,14 @@ void advance(std::int64_t us, bool sample)
 {
     std::lock_guard<std::mutex> lock(mutex);
     now += us;
+    for (std::size_t i = 0; i < relays.size(); ++i) {
+        if (pulse_ends[i] != 0 && now >= pulse_ends[i]) {
+            pulse_ends[i] = 0;
+            relays[i].value = relays[i].level = false;
+            relays[i].updatedAtUs = now;
+            event_log.push_back("relay:rly-0/" + std::to_string(i + 1) + ":off");
+        }
+    }
     if (sample)
         for (auto* group : {&relays, &inputs})
             for (auto& c : *group)
@@ -363,6 +373,8 @@ esp_err_t hardware_io_set_relay(std::string_view id, bool on)
     if (!relays[i].valid)
         return ESP_ERR_INVALID_STATE;
     event_log.push_back(std::string("relay:") + std::string(id) + (on ? ":on" : ":off"));
+    if (!on)
+        pulse_ends[i] = 0;
     relays[i].value = relays[i].level = on;
     relays[i].updatedAtUs = now;
     if (write_after_apply_error) {
@@ -387,6 +399,29 @@ esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t
             return ESP_ERR_TIMEOUT;
     }
     return hardware_io_set_relay(id, on);
+}
+
+esp_err_t hardware_io_pulse_relay(std::string_view id, std::int64_t expiresAtUs, std::int64_t cutUs)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const int i = index(id, true);
+        if (i < 0)
+            return ESP_ERR_NOT_FOUND;
+        if (cutUs <= 0 || cutUs > 60'000'000)
+            return ESP_ERR_INVALID_ARG;
+        if (recovery_policies[i] != HardwareRelayRecovery::Controller || pulse_ends[i] != 0)
+            return ESP_ERR_INVALID_STATE;
+    }
+    const auto result = hardware_io_set_relay_until(id, true, expiresAtUs);
+    if (result != ESP_OK) {
+        if (result != ESP_ERR_TIMEOUT)
+            hardware_io_set_relay(id, false);
+        return result;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    pulse_ends[index(id, true)] = now + cutUs;
+    return ESP_OK;
 }
 
 esp_err_t nvs_open(const char* ns, nvs_open_mode_t mode, nvs_handle_t* out)

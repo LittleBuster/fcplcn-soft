@@ -136,6 +136,7 @@ export function createSettingsUI(context) {
                 state.dirty.has('irrigation') ||
                 state.dirty.has('buttons') ||
                 state.dirty.has('leaks') ||
+                state.dirty.has('power') ||
                 state.dirty.has('security')
               : state.dirty.has(key);
       element.hidden = !isMarked;
@@ -224,21 +225,14 @@ export function createSettingsUI(context) {
     for (const { key, elementId } of displayFields) {
       const select = byId(elementId);
       const selected = display ? display[key] || '' : select.value;
-      const eligible = sensors.filter((sensor) => key !== 'floorSensorId' || !hasHumidity(sensor));
       select.replaceChildren(new Option('Не выбран', ''));
-      for (const sensor of eligible) {
+      for (const sensor of sensors) {
         const label = sensor.name || sensor.id;
-        select.add(
-          new Option(hasHumidity(sensor) ? `${label} · Темп. и влажность` : label, sensor.id),
-        );
+        const showsHumidity = key === 'roomSensorId' && hasHumidity(sensor);
+        select.add(new Option(showsHumidity ? `${label} · Темп. и влажность` : label, sensor.id));
       }
-      if (selected && !eligible.some((sensor) => sensor.id === selected)) {
-        const sensor = sensors.find((item) => item.id === selected);
-        const label = sensor
-          ? `${sensor.name || selected} · не подходит для пола`
-          : displaySensors
-            ? `Недоступен: ${selected}`
-            : `Назначен: ${selected}`;
+      if (selected && !sensors.some((sensor) => sensor.id === selected)) {
+        const label = displaySensors ? `Недоступен: ${selected}` : `Назначен: ${selected}`;
         select.add(new Option(label, selected));
       }
       select.value = selected;
@@ -288,18 +282,12 @@ export function createSettingsUI(context) {
     const display = {};
     for (const { key, elementId } of displayFields) {
       const id = value(elementId);
-      if (
-        id &&
-        saved[key] !== id &&
-        !displaySensors?.some(
-          (sensor) => sensor.id === id && (key !== 'floorSensorId' || !hasHumidity(sensor)),
-        )
-      )
+      if (id && saved[key] !== id && !displaySensors?.some((sensor) => sensor.id === id))
         throw new Error('Выберите датчик из доступных в списке.');
       display[key] = id;
     }
     if (display.roomSensorId && display.roomSensorId === display.floorSensorId)
-      throw new Error('Выберите отдельный датчик для помещения и для тёплого пола.');
+      throw new Error('Выберите разные датчики для двух карточек.');
     return { display: { [boardId]: display } };
   }
 
@@ -462,6 +450,10 @@ export function createSettingsUI(context) {
     element.className = `badge state-${kind}`;
   }
 
+  function wifiAccessPointActive(ap) {
+    return ap.enabled === true && Boolean(ap.ip) && ap.ip !== '0.0.0.0';
+  }
+
   function fillNetworkSummary(wifi, ethernet, ethernetAvailable) {
     const ap = wifi.ap || {};
     const sta = wifi.sta || {};
@@ -471,16 +463,17 @@ export function createSettingsUI(context) {
       text('network-wifi-details', 'Состояние WiFi недоступно');
     } else {
       const error = wifi.enabled ? errorMessage(sta.error) : '';
+      const apActive = wifiAccessPointActive(ap);
       networkBadge(
         'network-wifi-status',
         !wifi.enabled
           ? 'Выключен'
           : error
             ? 'Ошибка STA'
-            : ap.enabled || sta.connected
+            : apActive || sta.connected
               ? 'Работает'
               : 'Нет подключения',
-        !wifi.enabled ? 'off' : error ? 'error' : ap.enabled || sta.connected ? 'on' : 'unknown',
+        !wifi.enabled ? 'off' : error ? 'error' : apActive || sta.connected ? 'on' : 'unknown',
       );
       const connections = [];
       if (wifi.enabled && ap.enabled) connections.push(`AP: ${ap.ssid || '—'}`);
@@ -491,7 +484,7 @@ export function createSettingsUI(context) {
           (wifi.enabled ? 'Нет активных подключений' : 'Радиомодуль выключен'),
       );
       const addresses = [];
-      if (wifi.enabled && ap.enabled && ap.ip) addresses.push(`AP ${ap.ip}`);
+      if (wifi.enabled && apActive) addresses.push(`AP ${ap.ip}`);
       if (wifi.enabled && sta.connected && sta.ip) addresses.push(`STA ${sta.ip}`);
       text(
         'network-wifi-details',
@@ -541,10 +534,78 @@ export function createSettingsUI(context) {
     }
   }
 
-  function fillStatus(status) {
-    const wifi = status.wifi || {};
+  /** @brief Render the MQTT link from the controller's latest status response. */
+  function renderHubConnection(linux) {
+    const host = typeof linux?.host === 'string' ? linux.host : undefined;
+    let connection = 'unknown';
+    let label = 'Статус недоступен';
+    if (host !== undefined) {
+      if (!host) {
+        connection = 'unconfigured';
+        label = 'Хаб не настроен';
+      } else if (typeof linux.connected === 'boolean') {
+        connection = linux.connected ? 'connected' : 'offline';
+        label = linux.connected ? 'MQTT подключён' : 'Нет связи по MQTT';
+      }
+    }
+
+    const hostLabel = host?.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    const address = hostLabel ? `${hostLabel}:${linux.port || 1883}` : '';
+    const status = byId('status-linux');
+    const endpoint = byId('status-linux-address');
+    byId('hub-connection-card').dataset.connectionState = connection;
+    if (status.textContent !== label) status.textContent = label;
+    if (endpoint.textContent !== address) endpoint.textContent = address;
+    fieldError('status-linux-error', linux?.error, 'MQTT');
+  }
+
+  function renderWifiStatus(wifi = {}) {
     const ap = wifi.ap || {};
     const sta = wifi.sta || {};
+    const known = typeof wifi.enabled === 'boolean';
+    const apEnabled = wifi.enabled === true && ap.enabled === true;
+    const staEnabled = wifi.enabled === true && sta.enabled === true;
+    const apActive = apEnabled && wifiAccessPointActive(ap);
+    const staActive = staEnabled && sta.connected === true;
+    const apState = !known ? 'unknown' : !apEnabled ? 'off' : apActive ? 'on' : 'waiting';
+    const staState = !known ? 'unknown' : !staEnabled ? 'off' : staActive ? 'on' : 'waiting';
+    const card = byId('wifi-status-card');
+    card.dataset.apState = apState;
+    card.dataset.staState = staState;
+
+    text('status-wifi-enabled', known ? onOff(wifi.enabled) : 'Нет данных');
+    text(
+      'status-ap-enabled',
+      {
+        unknown: 'Нет данных',
+        off: 'Выключена',
+        waiting: 'Ожидает запуска',
+        on: 'Работает',
+      }[apState],
+    );
+    text('status-ap-ssid', apEnabled ? ap.ssid : '—');
+    text('status-ap-ip', apActive ? ap.ip : '—');
+    text('status-ap-clients', apActive ? ap.clients : '—');
+    text(
+      'status-sta-connected',
+      {
+        unknown: 'Нет данных',
+        off: 'Выключено',
+        waiting: 'Нет подключения',
+        on: 'Подключено',
+      }[staState],
+    );
+    text('status-sta-ssid', staEnabled ? sta.ssid : '—');
+    text('status-sta-ip', staActive && sta.ip !== '0.0.0.0' ? sta.ip : '—');
+    text(
+      'status-sta-rssi',
+      staActive && Number.isFinite(sta.rssi) && sta.rssi > -127 ? `${sta.rssi} dBm` : '—',
+    );
+    fieldError('status-sta-error', staEnabled ? sta.error : '', 'Подключение STA');
+  }
+
+  function fillStatus(status) {
+    const wifi = status.wifi || {};
     const ethernet = status.ethernet || {};
     const clock = status.time || {};
     const linux = status.linux || {};
@@ -553,22 +614,7 @@ export function createSettingsUI(context) {
     const hardware = status.hardware || {};
     const ethernetAvailable = hardware.capabilities?.ethernet !== false;
     fillNetworkSummary(wifi, ethernet, ethernetAvailable);
-    text('status-wifi-enabled', onOff(wifi.enabled));
-    text('status-ap-enabled', ap.enabled ? 'Работает' : 'Выключена');
-    text('status-ap-ssid', ap.enabled ? ap.ssid : '—');
-    text('status-ap-ip', ap.enabled ? ap.ip : '—');
-    text('status-ap-clients', ap.enabled ? ap.clients : '—');
-    text(
-      'status-sta-connected',
-      !sta.enabled ? 'Выключено' : sta.connected ? 'Подключено' : 'Нет подключения',
-    );
-    text('status-sta-ssid', sta.ssid);
-    text('status-sta-ip', sta.connected ? sta.ip : '—');
-    text(
-      'status-sta-rssi',
-      sta.connected && Number.isFinite(sta.rssi) && sta.rssi > -127 ? `${sta.rssi} dBm` : '—',
-    );
-    fieldError('status-sta-error', sta.error, 'Подключение STA');
+    renderWifiStatus(wifi);
     text('status-ethernet-enabled', onOff(ethernet.enabled));
     text(
       'status-ethernet-link',
@@ -629,13 +675,7 @@ export function createSettingsUI(context) {
       ] || clock.source,
     );
     text('status-external-rtc', clock.externalRtcPresent ? 'Подключён' : 'Не используется');
-    text(
-      'status-linux',
-      !linux.host
-        ? 'Не настроен'
-        : `${linux.host}:${linux.port || 1883} · ${linux.connected ? 'MQTT подключён' : 'Нет MQTT-соединения'}`,
-    );
-    fieldError('status-linux-error', linux.error, 'MQTT');
+    renderHubConnection(linux);
     text(
       'device-summary',
       [device.name, device.id, device.mac].filter(Boolean).join(' · ') || 'Локальное управление',
@@ -663,6 +703,8 @@ export function createSettingsUI(context) {
     } catch (error) {
       if (currentSession(sessionVersion)) {
         context.renderMemoryMetrics();
+        renderHubConnection();
+        renderWifiStatus();
         text('connection-badge', 'Нет связи');
         byId('connection-badge').classList.add('offline');
         for (const name of ['wifi', 'ethernet']) {
@@ -738,11 +780,15 @@ export function createSettingsUI(context) {
     const hash = window.location.hash;
     const irrigationLink = /^#irrigation(?:\/([a-zA-Z0-9_-]{1,32}))?$/.exec(hash);
     const heatingLink = hash === '#heating';
+    const powerLink = hash === '#power';
     state.initialIrrigationRule = irrigationLink?.[1] || '';
     if (heatingLink) state.controllersView = 'heating';
+    else if (powerLink) state.controllersView = 'power';
     else if (irrigationLink) state.controllersView = 'irrigation';
-    activateTab(heatingLink || irrigationLink ? 'controllers' : 'network');
+    activateTab(heatingLink || powerLink || irrigationLink ? 'controllers' : 'network');
     fillConfig(config);
+    renderHubConnection();
+    renderWifiStatus();
     notice('');
     fillHardwarePending();
     loadBoardProfiles();

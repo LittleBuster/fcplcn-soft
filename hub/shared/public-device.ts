@@ -1,5 +1,6 @@
 /** @file Telemetry explicitly available in LAN and cloud snapshots. */
 import { isRecord } from './controller-items.js';
+import { projectPublicMonitoring } from './monitoring.js';
 import { publicFields, publicRows, publicValues } from './public-fields.js';
 import { controllerKinds, type ControllerKind, type DeviceView } from './types.js';
 
@@ -156,6 +157,10 @@ export function projectPublicDevice(device: DeviceView): DeviceView {
       }
     }
   }
+  const monitoring = projectPublicMonitoring(
+    device.monitoring,
+    device.online === true && device.status === 'online',
+  );
   return {
     ...publicFields(device, [
       'id',
@@ -172,6 +177,7 @@ export function projectPublicDevice(device: DeviceView): DeviceView {
       'uptimeSec',
     ]),
     controllers,
+    ...(monitoring && { monitoring }),
     ...(isRecord(device.management) && {
       management: publicFields(device.management, ['version', 'supported', 'busy', 'sequence']),
     }),

@@ -279,6 +279,30 @@ void config()
 void controllers()
 {
     Fixture f;
+    const std::string power_rows =
+        R"([{"id":"grid","name":"Grid","phaseCount":1,"inputIds":["in-0/8"],"notify":true}])";
+    const auto confirm_power = [](const ManagementOutcome& outcome, bool enabled) {
+        REQUIRE(status(outcome) == 200);
+        const auto response = parse(outcome.payload);
+        const auto* data = field(response.get(), "data");
+        REQUIRE(cJSON_IsTrue(field(data, "ok")));
+        REQUIRE(cJSON_IsBool(field(data, "enabled")));
+        REQUIRE(static_cast<bool>(cJSON_IsTrue(field(data, "enabled"))) == enabled);
+        const auto* inputs = field(field(data, "ports"), "inputs");
+        REQUIRE(cJSON_IsArray(inputs));
+        REQUIRE(cJSON_GetArraySize(inputs) >= 8);
+        REQUIRE(std::string_view(cJSON_GetStringValue(cJSON_GetArrayItem(inputs, 7))) == "in-0/8");
+    };
+    confirm_power(f.configure("power", power_rows), true);
+    confirm_power(f.call("POST",
+                         "/controllers/power",
+                         "{\"baseRevision\":" + std::to_string(f.revision("power"))
+                             + R"(,"enabled":false,"items":)" + power_rows + "}"),
+                  false);
+    confirm_power(f.configure("power", power_rows), true);
+    REQUIRE(status(f.call("GET", "/controllers/power")) == 200);
+    REQUIRE(status(f.call("POST", "/controllers/power/state", R"({"id":"grid","value":true})"))
+            == 404);
     REQUIRE(status(f.configure("sockets",
                                R"([{"id":"plug","name":"Plug","relayId":"rly-0/1","inputId":""}])"))
             == 200);
@@ -288,7 +312,15 @@ void controllers()
     REQUIRE(status(f.configure("lights",
                                R"([{"id":"lamp","name":"Lamp","relayId":"rly-0/2","inputId":""}])"))
             == 200);
-    REQUIRE(status(f.call("POST", "/controllers/lights/state", R"({"id":"lamp","value":true})"))
+    const auto light_revision = f.revision("lights");
+    const auto light_packet = [](unsigned revision) {
+        return R"({"id":"lamp","value":true,"baseRevision":)" + std::to_string(revision) + "}";
+    };
+    REQUIRE(status(f.call("POST", "/controllers/lights/state", light_packet(0))) == 400);
+    REQUIRE(status(f.call("POST", "/controllers/lights/state", light_packet(light_revision - 1)))
+            == 409);
+    REQUIRE(!backup_test::relay(1));
+    REQUIRE(status(f.call("POST", "/controllers/lights/state", light_packet(light_revision)))
             == 200);
     REQUIRE(backup_test::relay(1));
     REQUIRE(
@@ -521,6 +553,29 @@ void restore()
             == 409);
 }
 
+/** @brief Require confirmation and reboot reservation for a trusted-hub factory reset. */
+void factory_reset()
+{
+    Fixture f;
+    constexpr const char* route = "/config/factory-reset";
+    REQUIRE(status(f.call("POST", route, R"({"confirm":false})")) == 400);
+    REQUIRE(!settings_restore_pending());
+    reserve_allowed = false;
+    REQUIRE(status(f.call("POST", route, R"({"confirm":true})")) == 503);
+    REQUIRE(!settings_restore_pending());
+    reserve_allowed = true;
+    const auto request = f.request("POST", route, R"({"confirm":true})");
+    const auto accepted = f.process(request);
+    REQUIRE(status(accepted) == 200);
+    REQUIRE(accepted.deferred.reboot && settings_restore_pending());
+    const auto response = parse(accepted.payload);
+    REQUIRE(cJSON_IsTrue(field(field(response.get(), "data"), "rebootRequired")));
+    const auto commits = backup_test::nvs_commits();
+    const auto replay = f.process(request);
+    REQUIRE(replay.payload == accepted.payload && !replay.deferred.reboot);
+    REQUIRE(backup_test::nvs_commits() == commits);
+}
+
 /** @brief Preserve retain/offset/size/timeout checks across arbitrarily fragmented MQTT payloads.
  */
 void fragments()
@@ -741,6 +796,7 @@ int main(int argc, char** argv)
         {"time", clock_case},
         {"backup", backup},
         {"restore", restore},
+        {"factory_reset", factory_reset},
         {"fragments", fragments},
         {"large", large},
         {"generation", generation}};

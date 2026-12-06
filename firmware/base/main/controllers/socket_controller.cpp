@@ -67,6 +67,8 @@ esp_err_t controllers_init()
         service_error = "Сохранённые контроллеры относятся к другой аппаратной плате";
     for (std::size_t module = 0; module < kControllerCount; ++module)
         runtimes[module].assign(configurations[module].items.size(), Runtime{});
+    heating_protection_load_locked();
+    power_reset_locked();
     heating_set_inhibit_locked({});
     heating_off_locked();
     leaks_off_locked();
@@ -92,11 +94,15 @@ esp_err_t controllers_init()
  * @param id Configured item ID.
  * @param on Logical target state.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected switch module revision, or zero for a legacy request.
  * @return Confirmation, disabled/not-found result, or I/O/storage error.
  * @endcond
  */
-ControllerResult
-controller_set_state(ControllerKind kind, std::string_view id, bool on, std::string& error)
+ControllerResult controller_set_state(ControllerKind kind,
+                                      std::string_view id,
+                                      bool on,
+                                      std::string& error,
+                                      std::uint32_t baseRevision)
 {
     if (!valid_kind(kind)) {
         error = "Неизвестный контроллер";
@@ -105,7 +111,7 @@ controller_set_state(ControllerKind kind, std::string_view id, bool on, std::str
     if (kind == ControllerKind::Meteo || kind == ControllerKind::Thermostats
         || kind == ControllerKind::Security || kind == ControllerKind::Tanks
         || kind == ControllerKind::Irrigation || kind == ControllerKind::Leaks
-        || kind == ControllerKind::Heating) {
+        || kind == ControllerKind::Heating || kind == ControllerKind::Power) {
         error = "Этот контроллер не поддерживает ручное SET";
         return SocketResult::InvalidInput;
     }
@@ -119,6 +125,10 @@ controller_set_state(ControllerKind kind, std::string_view id, bool on, std::str
     if (!initialized)
         return unavailable(error, "Контроллер ещё не запущен");
     const auto& config = configurations[index(kind)];
+    if (baseRevision != 0 && baseRevision != config.revision) {
+        error = "Привязка канала изменилась. Обновите состояние";
+        return SocketResult::Conflict;
+    }
     for (std::size_t i = 0; i < config.items.size(); ++i)
         if (id == config.items[i].id)
             return set_state_locked(kind, i, on, error);
@@ -134,6 +144,7 @@ controller_set_state(ControllerKind kind, std::string_view id, bool on, std::str
  * @param on Logical target state.
  * @param expiresAtUptimeMs Monotonic deadline in milliseconds, not a state lease.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected switch module revision, or zero for a legacy request.
  * @return Conflict on expiry; otherwise the normal switch SET result.
  * @details Checks expiry after lock waits, observations and immediately before
  * hardware actuation. An expired ON is never queued for a later recovery.
@@ -143,7 +154,8 @@ ControllerResult controller_set_state_until(ControllerKind kind,
                                             std::string_view id,
                                             bool on,
                                             std::int64_t expiresAtUptimeMs,
-                                            std::string& error)
+                                            std::string& error,
+                                            std::uint32_t baseRevision)
 {
     if (!valid_kind(kind)) {
         error = "Неизвестный контроллер";
@@ -152,7 +164,7 @@ ControllerResult controller_set_state_until(ControllerKind kind,
     if (kind == ControllerKind::Meteo || kind == ControllerKind::Thermostats
         || kind == ControllerKind::Security || kind == ControllerKind::Tanks
         || kind == ControllerKind::Irrigation || kind == ControllerKind::Leaks
-        || kind == ControllerKind::Heating) {
+        || kind == ControllerKind::Heating || kind == ControllerKind::Power) {
         error = "Этот контроллер не поддерживает ручное SET";
         return SocketResult::InvalidInput;
     }
@@ -175,6 +187,10 @@ ControllerResult controller_set_state_until(ControllerKind kind,
     if (!initialized)
         return unavailable(error, "Контроллер ещё не запущен");
     const auto& config = configurations[index(kind)];
+    if (baseRevision != 0 && baseRevision != config.revision) {
+        error = "Привязка канала изменилась. Обновите состояние";
+        return SocketResult::Conflict;
+    }
     for (std::size_t i = 0; i < config.items.size(); ++i)
         if (id == config.items[i].id)
             return set_state_locked(kind, i, on, error, deadlineUs);
@@ -253,7 +269,8 @@ ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::s
         return SocketResult::Conflict;
     }
     const auto& heating = configurations[index(ControllerKind::Heating)].heating;
-    if (relayId == heating.boilerRelayId || relayId == heating.pumpRelayId) {
+    if (relayId == heating.boilerRelayId || relayId == heating.pumpRelayId
+        || relayId == heating.restartRelayId) {
         error = "Реле принадлежит автоматике отопления";
         return SocketResult::Conflict;
     }
@@ -324,7 +341,6 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
     }
     auto next = configurations;
     auto& replacement = next[module];
-    replacement = Configuration{};
     replacement.boardId = board_profile_active().id;
     replacement.revision = revision;
     if (!parse_heating_update(request, replacement, error))
@@ -333,8 +349,36 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         error = "Выберите существующие термостаты в режиме нагрева";
         return SocketResult::Conflict;
     }
+    const auto& power_line = replacement.heating.boilerProtection.powerLineId;
+    const auto& lines = next[index(ControllerKind::Power)].items;
+    if (!power_line.empty() && power_line != config.heating.boilerProtection.powerLineId
+        && (remote_item_id(power_line)
+                ? !known_remote_power_line(power_line)
+                : std::none_of(lines.begin(), lines.end(), [&](const auto& line) {
+                      return line.id == power_line;
+                  }))) {
+        error = "Выберите существующую линию в «Электричестве»";
+        return SocketResult::Conflict;
+    }
+    const auto valid_probe = [&](const std::string& id, const std::string& previous) {
+        return id.empty() || id == previous || valid_heating_probe(next, id);
+    };
+    if (!valid_probe(replacement.heating.supplyMeteoId, config.heating.supplyMeteoId)
+        || !valid_probe(replacement.heating.returnMeteoId, config.heating.returnMeteoId)
+        || !valid_probe(replacement.heating.pumpSupplyMeteoId, config.heating.pumpSupplyMeteoId)
+        || !valid_probe(replacement.heating.pumpReturnMeteoId, config.heating.pumpReturnMeteoId)) {
+        error = "Для подачи и обратки выберите местный датчик DS18B20 или NTC-10K";
+        return SocketResult::Conflict;
+    }
+    for (const auto& probe : replacement.heating.floorProbes) {
+        if (probe.meteoId != config.heating.floor_probe(probe.thermostatId)
+            && !valid_heating_probe(next, probe.meteoId)) {
+            error = "Для температуры пола выберите местный датчик DS18B20 или NTC-10K";
+            return SocketResult::Conflict;
+        }
+    }
     if (item_count(next) > kSocketMaxItems || resource_conflict(next, true)) {
-        error = "Реле котла или насоса уже назначено другой автоматике";
+        error = "Реле отопления уже назначено другой автоматике";
         return SocketResult::Conflict;
     }
     const bool unchanged = same_configuration(config, replacement);
@@ -347,7 +391,7 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         return SocketResult::Conflict;
     }
     if (!heating_off_locked()) {
-        error = "Отключение котла или насоса перед изменением настроек не подтверждено";
+        error = "Отключение реле отопления перед изменением настроек не подтверждено";
         heating_set_inhibit_locked(error);
         return SocketResult::Unavailable;
     }
@@ -356,12 +400,13 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         error.clear();
         return SocketResult::Ok;
     }
-    for (const auto* relay :
-         {&replacement.heating.boilerRelayId, &replacement.heating.pumpRelayId}) {
+    for (const auto* relay : {&replacement.heating.boilerRelayId,
+                              &replacement.heating.pumpRelayId,
+                              &replacement.heating.restartRelayId}) {
         if (relay->empty()
             || (config.boardId == replacement.boardId
-                && (*relay == config.heating.boilerRelayId
-                    || *relay == config.heating.pumpRelayId)))
+                && (*relay == config.heating.boilerRelayId || *relay == config.heating.pumpRelayId
+                    || *relay == config.heating.restartRelayId)))
             continue;
         if (hardware_io_set_relay(*relay, false) != ESP_OK) {
             error = "Отключение назначаемого реле отопления не подтверждено";
@@ -369,6 +414,12 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
             return SocketResult::Unavailable;
         }
     }
+    const auto& old_guard = config.heating.boilerProtection;
+    const auto& new_guard = replacement.heating.boilerProtection;
+    const bool reset_protection =
+        old_guard.targetC != new_guard.targetC || old_guard.deltaC != new_guard.deltaC
+        || old_guard.delaySeconds != new_guard.delaySeconds
+        || config.heating.supplyMeteoId != replacement.heating.supplyMeteoId;
     ++replacement.revision;
     if (save(next, &lock) != ESP_OK) {
         error = "Не удалось сохранить настройки отопления";
@@ -376,6 +427,8 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         return SocketResult::StorageError;
     }
     configurations = std::move(next);
+    if (reset_protection)
+        heating_protection_reset_locked();
     const auto policy_error = apply_relay_recovery_policies();
     if (policy_error != ESP_OK) {
         worker_error = policy_error;
@@ -447,6 +500,8 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
         return report(update_leaks_locked(request, error, lock));
     if (kind == ControllerKind::Heating)
         return report(update_heating(request, error, lock));
+    if (kind == ControllerKind::Power)
+        return report(update_power_locked(request, error, lock));
     if (kind == ControllerKind::Irrigation)
         return report(update_irrigation_locked(request, error, lock));
     if (kind == ControllerKind::Tanks)
@@ -613,6 +668,8 @@ cJSON* controller_status_json(ControllerKind kind, bool includeCatalogues)
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (kind == ControllerKind::Buttons)
         return buttons_status_locked(includeCatalogues);
+    if (kind == ControllerKind::Power)
+        return power_status_locked(includeCatalogues);
     Json result(kind == ControllerKind::Meteo ? meteo_status_locked(includeCatalogues)
                                               : status_locked(kind),
                 cJSON_Delete);
@@ -622,10 +679,26 @@ cJSON* controller_status_json(ControllerKind kind, bool includeCatalogues)
     if (result && kind == ControllerKind::Thermostats && includeCatalogues
         && !add_remote_meteo(result.get()))
         return nullptr;
+    if (result && kind == ControllerKind::Heating && includeCatalogues
+        && !add_remote_power_lines(result.get()))
+        return nullptr;
     if (result && kind == ControllerKind::Meteo && includeCatalogues
         && !add_modbus_controller_catalog_locked(result.get()))
         return nullptr;
     return result.release();
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Read compact Heating alarm, output and measured-temperature telemetry under the lock.
+ * @return Owned JSON object, or nullptr on allocation failure.
+ * @note Output feedback and probe temperatures are null when missing or stale.
+ * @endcond
+ */
+cJSON* heating_alarm_status_json()
+{
+    std::lock_guard lock(controller_mutex);
+    return heating_alarm_status_locked();
 }
 
 /**

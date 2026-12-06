@@ -7,7 +7,7 @@ import {
   type DeviceIllustrationId,
 } from '../../shared/device-art.js';
 import type { DeviceOutage } from '../../shared/activity.js';
-import type { EngineOptions, EngineSnapshot } from '../engine-types.js';
+import type { EngineOptions, EngineSnapshot, PowerAlarmStatus } from '../engine-types.js';
 import {
   controllerKinds,
   type CommandView,
@@ -15,6 +15,7 @@ import {
   type ControllerView,
   type DeviceLabel,
   type DeviceView,
+  type SwitchCommandTarget,
   type WritableControllerKind,
 } from '../../shared/types.js';
 import type {
@@ -25,9 +26,12 @@ import type {
 import { validIrrigationTelemetry } from '../../shared/irrigation.js';
 import { validTankTelemetry } from '../../shared/tanks.js';
 import { validLeakTelemetry } from '../../shared/leaks.js';
+import { heatingMonitorState, projectPublicMonitoring } from '../../shared/monitoring.js';
 import { DeviceVisibility } from './device-visibility.js';
 import { RemoteWaterDirectory } from './remote-water.js';
 import { RemoteTemperatureDirectory } from './remote-temperature.js';
+import { RemotePowerDirectory } from './remote-power.js';
+import { REMOTE_BOILER_POWER_TOPIC } from '../../shared/remote-power.js';
 import { REMOTE_TEMPERATURE_TOPIC } from '../../shared/remote-temperature.js';
 import { SecurityLeases } from './security-leases.js';
 import {
@@ -55,6 +59,46 @@ export { EngineError, type RegistryTransport } from './registry-state.js';
 const MAX_DEVICES = 256;
 const MAX_ACTIVITY_ENTRIES = 100;
 const MAX_MESSAGE_BYTES = 65_536;
+const UNCONFIRMED_COMMAND = 'PLC не подтвердил команду; проверьте фактическое состояние';
+
+function powerAlarmStatus(
+  data: Record<string, unknown>,
+): data is PowerAlarmStatus & Record<string, unknown> {
+  if (
+    !identifier(data.bootId, 96) ||
+    !integer(data.uptimeMs) ||
+    typeof data.enabled !== 'boolean' ||
+    !Array.isArray(data.items) ||
+    data.items.length > 16
+  )
+    return false;
+  const ids = new Set<string>();
+  return data.items.every((item: unknown) => {
+    if (
+      !object(item) ||
+      typeof item.id !== 'string' ||
+      !identifier(item.id, 32) ||
+      ids.has(item.id) ||
+      !text(item.name, 128) ||
+      typeof item.notify !== 'boolean' ||
+      (item.phaseCount !== 1 && item.phaseCount !== 3) ||
+      !Array.isArray(item.inputIds) ||
+      item.inputIds.length !== item.phaseCount ||
+      new Set(item.inputIds).size !== item.phaseCount ||
+      item.inputIds.some((input: unknown) => !text(input, 32) || !input) ||
+      !Array.isArray(item.phasePresent) ||
+      item.phasePresent.length !== item.phaseCount ||
+      !Array.isArray(item.phaseAlarms) ||
+      item.phaseAlarms.length !== item.phaseCount ||
+      [...item.phasePresent, ...item.phaseAlarms].some(
+        (phase: unknown) => phase !== null && typeof phase !== 'boolean',
+      )
+    )
+      return false;
+    ids.add(item.id);
+    return true;
+  });
+}
 const sequenceFields: Record<WritableControllerKind, string> = {
   sockets: 'socketCommandSequence',
   lights: 'lightCommandSequence',
@@ -69,6 +113,7 @@ export interface CommandPacket extends Partial<SecurityCommandFence> {
   id: string;
   value: boolean;
   expected?: boolean;
+  baseRevision?: number;
   sequence: number;
   expiresAtUptimeMs: number;
 }
@@ -145,6 +190,7 @@ export class HubRegistry {
   private readonly security: SecurityLeases;
   private readonly water: RemoteWaterDirectory;
   private readonly temperatures: RemoteTemperatureDirectory;
+  private readonly powerLines: RemotePowerDirectory;
   private readonly buttons: ButtonRouting;
 
   constructor(
@@ -176,6 +222,7 @@ export class HubRegistry {
     };
     this.water = new RemoteWaterDirectory(remote);
     this.temperatures = new RemoteTemperatureDirectory(remote);
+    this.powerLines = new RemotePowerDirectory(remote);
     this.buttons = new ButtonRouting({
       ...remote,
       controller: (device, kind) => this.controllerView(device, kind, now()),
@@ -212,6 +259,7 @@ export class HubRegistry {
     }
     this.water.forget(id);
     this.temperatures.forget(id);
+    this.powerLines.forget(id);
     this.buttons.forget(id);
     this.security.invalidate(id, true);
     this.finishDevice(id, 'PLC удалён из хаба; результат команды неизвестен');
@@ -278,6 +326,8 @@ export class HubRegistry {
           this.openOutage(device, 'availability');
         this.security.invalidate(id);
         if (device.heartbeat) device.heartbeat.live = false;
+        if (device.heatingAlarm) device.heatingAlarm.live = false;
+        if (device.powerAlarm) device.powerAlarm.live = false;
         for (const observation of device.controllers.values()) observation.live = false;
         this.finishDevice(id, 'PLC отключён; результат команды неизвестен');
       }
@@ -285,12 +335,19 @@ export class HubRegistry {
     }
     if (
       parts.length === 4 &&
-      (parts[2] === 'irrigation-water' || parts[2] === REMOTE_TEMPERATURE_TOPIC)
+      (parts[2] === 'irrigation-water' ||
+        parts[2] === REMOTE_TEMPERATURE_TOPIC ||
+        parts[2] === REMOTE_BOILER_POWER_TOPIC)
     ) {
       if (retained || Buffer.byteLength(payload) > 4096) return;
       const data = decode(payload);
       if (!data) return;
-      const directory = parts[2] === 'irrigation-water' ? this.water : this.temperatures;
+      const directory =
+        parts[2] === 'irrigation-water'
+          ? this.water
+          : parts[2] === REMOTE_TEMPERATURE_TOPIC
+            ? this.temperatures
+            : this.powerLines;
       if (parts[3] === 'source') directory.report(id, data);
       if (parts[3] === 'request') directory.reply(id, data);
       return;
@@ -306,6 +363,14 @@ export class HubRegistry {
     if (!data) return;
     if (heartbeat) {
       this.heartbeat(id, data, retained);
+      return;
+    }
+    if (route === 'controllers/heating/status') {
+      if (!retained) this.receiveHeatingStatus(id, data);
+      return;
+    }
+    if (route === 'controllers/power/status') {
+      if (!retained && powerAlarmStatus(data)) this.receivePowerStatus(id, data);
       return;
     }
     if (
@@ -444,6 +509,7 @@ export class HubRegistry {
     budgetMs?: number,
     fence?: SecurityCommandFence,
     button?: { expected: boolean; kind: ButtonTargetKind; source: string; input: string },
+    target?: SwitchCommandTarget,
   ): Promise<CommandView> {
     const timeoutMs =
       budgetMs === undefined
@@ -473,6 +539,11 @@ export class HubRegistry {
     const heartbeat = device.heartbeat!;
     const leaseDeadline = this.security.commandDeadline(device, kind, fence);
     const bootId = heartbeat.data.bootId as string;
+    const revision = kind === 'sockets' || kind === 'lights' ? module.data.revision : undefined;
+    if (revision !== undefined && (!integer(revision, MAX_SEQUENCE) || revision === 0))
+      throw new EngineError('PLC передал некорректную ревизию канала', 503);
+    if (target && (target.bootId !== bootId || target.baseRevision !== revision))
+      throw new EngineError('Привязка канала изменилась. Обновите состояние');
     const last = device.sequences.get(kind);
     const heartbeatSequence = heartbeat.data[sequenceFields[kind]] as number;
     if (!integer(heartbeatSequence, MAX_SEQUENCE))
@@ -497,6 +568,7 @@ export class HubRegistry {
       value,
       sequence,
       expiresAtUptimeMs: Math.min(deadline, leaseDeadline),
+      ...(revision !== undefined && { baseRevision: revision }),
       ...(button && heartbeat.data.buttonCommandVersion === 1 && { expected: button.expected }),
       ...(fence
         ? {
@@ -536,12 +608,7 @@ export class HubRegistry {
     this.history.splice(MAX_ACTIVITY_ENTRIES);
     const result = new Promise<CommandView>((resolve) => {
       const timer = setTimeout(
-        () =>
-          this.finish(
-            pendingKey,
-            'unknown',
-            'PLC не подтвердил команду; проверьте фактическое состояние',
-          ),
+        () => this.finish(pendingKey, 'unknown', UNCONFIRMED_COMMAND),
         timeoutMs,
       );
       this.pending.set(pendingKey, {
@@ -593,6 +660,11 @@ export class HubRegistry {
             if (remaining < (budgetMs === undefined ? 1 : 250))
               throw new EngineError('Срок ожидания истёк до отправки команды', 408);
             const current = this.commandTarget(device, kind, itemId, value);
+            if (
+              (kind === 'sockets' || kind === 'lights') &&
+              current.module.data.revision !== revision
+            )
+              throw new EngineError('Привязка канала изменилась. Обновите состояние');
             if (
               button &&
               buttonTargetValue(button.kind, current.module, itemId) !== button.expected
@@ -765,7 +837,13 @@ export class HubRegistry {
       device.availability = 'online';
       this.recoverOutage(id);
       // The first live controller packet can arrive just before the heartbeat.
-      if (!hadLiveBoot) this.reportSecurityAlarm(device, at);
+      if (!hadLiveBoot) {
+        this.reportSecurityAlarm(device, at);
+        this.reportLeakAlarm(device, at);
+        this.reportHeating(device, at);
+        this.reportPowerAlarm(device, at);
+        this.reportThermostats(device, at);
+      }
     }
   }
 
@@ -808,12 +886,8 @@ export class HubRegistry {
     };
     device.controllers.set(kind, observation);
     if (kind === 'security') this.reportSecurityAlarm(device, observation.at);
-    if (
-      kind === 'leaks' &&
-      !retained &&
-      this.liveHeartbeat(device, observation.at)?.data.bootId === data.bootId
-    )
-      this.options.onLeaks?.(id, this.labels[id]?.name || id, observation.data);
+    if (kind === 'leaks') this.reportLeakAlarm(device, observation.at);
+    if (kind === 'thermostats' && !retained) this.reportThermostats(device, observation.at);
     if (
       this.options.onMeteo &&
       kind === 'meteo' &&
@@ -822,6 +896,107 @@ export class HubRegistry {
       this.liveHeartbeat(device, observation.at)?.data.bootId === data.bootId
     )
       this.options.onMeteo(id, observation.data, observation.wall);
+  }
+
+  private reportThermostats(device: Device, at: number): void {
+    if (!this.options.onThermostats) return;
+    const thermostats = this.controllerView(device, 'thermostats', at);
+    if (thermostats?.fresh) {
+      this.options.onThermostats({
+        id: device.id,
+        name: this.labels[device.id]?.name || device.id,
+        online: true,
+        bootId: thermostats.data.bootId as string,
+        connectionGeneration: device.connectionGeneration,
+        controllers: { thermostats },
+      });
+    }
+  }
+
+  private reportLeakAlarm(device: Device, at: number): void {
+    if (!this.options.onLeaks) return;
+    const leaks = this.controllerView(device, 'leaks', at);
+    if (leaks?.fresh)
+      this.options.onLeaks(device.id, this.labels[device.id]?.name || device.id, leaks.data);
+  }
+
+  private receiveHeatingStatus(id: string, data: Record<string, unknown>): void {
+    if (
+      !identifier(data.bootId, 96) ||
+      !integer(data.uptimeMs) ||
+      typeof data.alarm !== 'boolean' ||
+      typeof data.notify !== 'boolean'
+    )
+      return;
+    const device = this.device(id);
+    if (!device || device.retiredBoots.has(data.bootId)) return;
+    const previous = device.heatingAlarm;
+    if (previous?.data.bootId === data.bootId && data.uptimeMs <= previous.data.uptimeMs) return;
+    const at = this.now();
+    const monitoring = heatingMonitorState(data);
+    device.heatingAlarm = {
+      data: {
+        bootId: data.bootId,
+        uptimeMs: data.uptimeMs,
+        alarm: data.alarm,
+        notify: data.notify,
+        ...(monitoring && { monitoring }),
+      },
+      at,
+      wall: this.wallNow(),
+      live: true,
+      epoch: this.epoch,
+    };
+    this.reportHeating(device, at);
+  }
+
+  private isLiveMonitor(
+    device: Device,
+    observation: Observation<{ bootId: string }> | undefined,
+    at: number,
+  ): boolean {
+    return (
+      observation?.live === true &&
+      observation.epoch === this.epoch &&
+      at - observation.at <= this.options.staleAfterMs &&
+      this.liveHeartbeat(device, at)?.data.bootId === observation.data.bootId
+    );
+  }
+
+  private reportHeating(device: Device, at: number): void {
+    const alarm = device.heatingAlarm;
+    if (!alarm || !this.isLiveMonitor(device, alarm, at)) return;
+    const name = this.labels[device.id]?.name || device.id;
+    this.options.onHeatingAlarm?.(device.id, name, alarm.data.alarm && alarm.data.notify);
+    if (alarm.data.monitoring)
+      this.options.onHeating?.(
+        {
+          id: device.id,
+          name,
+          online: true,
+          bootId: alarm.data.bootId,
+          connectionGeneration: device.connectionGeneration,
+          heatingReceivedAt: alarm.wall,
+          monitoring: { heating: { ...alarm.data.monitoring, fresh: true } },
+        },
+        alarm.data.alarm,
+      );
+  }
+
+  private receivePowerStatus(id: string, data: PowerAlarmStatus): void {
+    const device = this.device(id);
+    if (!device || device.retiredBoots.has(data.bootId)) return;
+    const previous = device.powerAlarm;
+    if (previous?.data.bootId === data.bootId && data.uptimeMs <= previous.data.uptimeMs) return;
+    const at = this.now();
+    device.powerAlarm = { data, at, wall: this.wallNow(), live: true, epoch: this.epoch };
+    this.reportPowerAlarm(device, at);
+  }
+
+  private reportPowerAlarm(device: Device, at: number): void {
+    const alarm = device.powerAlarm;
+    if (alarm && this.isLiveMonitor(device, alarm, at))
+      this.options.onPowerAlarm?.(device.id, this.labels[device.id]?.name || device.id, alarm.data);
   }
 
   private reportSecurityAlarm(device: Device, at: number): void {
@@ -854,6 +1029,10 @@ export class HubRegistry {
       (data.error !== undefined && !text(data.error, 1024))
     )
       return;
+    if (this.now() >= pending.deadline) {
+      this.finish(key, 'unknown', UNCONFIRMED_COMMAND);
+      return;
+    }
     this.finish(
       key,
       data.ok ? 'applied' : 'rejected',
@@ -896,6 +1075,21 @@ export class HubRegistry {
       }
     }
     const label = this.labels[device.id];
+    const heating = device.heatingAlarm?.data.monitoring;
+    const power = device.powerAlarm?.data;
+    const monitoring = projectPublicMonitoring(
+      {
+        heating: heating && {
+          ...heating,
+          fresh: this.isLiveMonitor(device, device.heatingAlarm, at),
+        },
+        power: power && {
+          ...power,
+          fresh: this.isLiveMonitor(device, device.powerAlarm, at),
+        },
+      },
+      live,
+    );
     return {
       id: device.id,
       name: label?.name || device.id,
@@ -921,6 +1115,7 @@ export class HubRegistry {
           (live ? Math.floor((this.now() - heartbeat.at) / 1000) : 0)
         : null,
       controllers,
+      ...(monitoring && { monitoring }),
       management: {
         version: integer(heartbeat?.data.managementVersion, 255)
           ? (heartbeat!.data.managementVersion as number)

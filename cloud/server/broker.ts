@@ -160,9 +160,11 @@ export class BrokerAdmin {
       );
     });
   }
-  async provision(hubId: string): Promise<CloudBrokerCredentials> {
+  async provision(
+    hubId: string,
+    password = randomBytes(32).toString('base64url'),
+  ): Promise<CloudBrokerCredentials> {
     if (!cloudHubId(hubId)) throw new Error('Некорректный идентификатор хаба');
-    const password = randomBytes(32).toString('base64url');
     const prefix = `fcplcn-cloud/v1/hubs/${hubId}`,
       role = 'fcplcn-hub-' + hubId;
     // Mosquitto 2.0 dynamic-security does not expand %u. Literal per-hub ACLs also prevent wildcard escalation.
@@ -188,6 +190,9 @@ export class BrokerAdmin {
       clientid: hubId,
       roles: [{ rolename: role, priority: 1 }],
     });
+    return this.credentials(hubId, password);
+  }
+  credentials(hubId: string, password: string): CloudBrokerCredentials {
     return {
       username: hubId,
       password,

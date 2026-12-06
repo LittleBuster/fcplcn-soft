@@ -101,6 +101,16 @@ export function createCoreUI(context) {
       isMeteo: true,
     },
     {
+      id: 'power',
+      data: 'power',
+      title: 'Электричество',
+      singular: 'Линия',
+      object: 'линию',
+      empty: 'Линии электропитания ещё не добавлены',
+      dirtyKey: 'power',
+      isPower: true,
+    },
+    {
       id: 'thermostats',
       data: 'thermostat',
       title: 'Термостат',
@@ -336,6 +346,7 @@ export function createCoreUI(context) {
     if (model.isButtons) return { name: 'push-button', tone: '' };
     if (model.isTank) return { name: 'tank', tone: 'sensor' };
     if (model.isLeaks) return { name: 'leak', tone: 'sensor' };
+    if (model.isPower) return { name: 'power-line', tone: '' };
     if (model.isThermostat) return { name: item?.mode || 'probe', tone: item?.mode || '' };
     return { name: model.id === 'lights' ? 'light' : 'plug', tone: '' };
   }
@@ -395,6 +406,8 @@ export function createCoreUI(context) {
       'heating',
       'heating-boiler',
       'heating-pump',
+      'power-single',
+      'power-three',
       'cooling',
       'security',
       'security-alarm',

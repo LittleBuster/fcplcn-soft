@@ -8,12 +8,17 @@
 #include "controllers/controller_status_views.h"
 #include "config/settings_store.h"
 #include "platform/plc_log.h"
+#include "nvs.h"
+#include <limits>
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
 namespace {
 constexpr std::int64_t kRelayFreshnessUs = 300'000;
 constexpr char kHeatingLog[] = "heating";
+constexpr char kProtectionNvsKey[] = "boiler_alert";
+constexpr std::uint8_t kAlarmMarker = 1;
+constexpr std::uint8_t kAttemptMarker = 3;
 
 /** @brief A valid relay observation and the end of its usable observation period. */
 struct RelayReading {
@@ -27,6 +32,7 @@ struct ValveReading {
     RelayReading relay;
     std::optional<double> temperatureC;
     bool demand = false;
+    bool healthy = false;
     bool confirmedOpen = false;
     std::int64_t expiresAtUs = 0;
 };
@@ -39,10 +45,39 @@ struct ValveWait {
     std::uint32_t generation = 0;
 };
 
-/** @brief Latest evidence expiry of any ready valve in each heating branch. */
+/** @brief Latest ready paths and full evidence needed to authorize normal pump run-on. */
 struct ReadyPaths {
     std::int64_t floor = 0;
     std::int64_t air = 0;
+    std::int64_t floorHealthyUntilUs = 0;
+    std::int64_t floorOpeningUntilUs = 0;
+    std::array<std::uint32_t, kSocketMaxItems> floorGenerations{};
+    bool floorDemand = false;
+};
+
+/** @brief Pump run-on is valid only after an uninterrupted, properly serviced floor demand. */
+struct FloorPumpTiming {
+    std::int64_t offAtUs = 0;
+    std::int64_t evidenceUntilUs = 0;
+    std::int64_t openingUntilUs = 0;
+    std::uint32_t thermostatRevision = 0;
+    std::array<std::uint32_t, kSocketMaxItems> generations{};
+    bool wasFloorDriven = false;
+};
+
+/** @brief Debounced heat-loss evidence and the confirmed FLASH safety marker. */
+struct BoilerProtectionRuntime {
+    std::int64_t coldSinceUs = -1;
+    std::int64_t evidenceUntilUs = 0;
+    std::int64_t cutUntilUs = 0;
+    std::uint32_t revision = 0, boilerGeneration = 0;
+    std::uint32_t powerRevision = 0;
+    std::array<std::uint32_t, 3> powerGenerations{};
+    std::uint64_t remotePowerGeneration = 0;
+    std::string source;
+    std::optional<std::uint8_t> marker;
+    const char* state = "off";
+    bool alarm = false, attempted = false, clearPending = false;
 };
 
 /** @brief Controller-only timing and confirmed output state, guarded by controller_mutex. */
@@ -53,7 +88,9 @@ struct HeatingRuntime {
     bool outputsConfirmed = false;
     bool boilerDemand = false;
     bool pumpDemand = false;
+    FloorPumpTiming floorPump;
     std::string error, inhibit;
+    BoilerProtectionRuntime protection;
 };
 
 HeatingRuntime heating;
@@ -73,6 +110,125 @@ RelayReading read_relay(std::string_view id)
         || now - state.updatedAtUs >= kRelayFreshnessUs)
         return {};
     return {state.value, state.generation, state.updatedAtUs + kRelayFreshnessUs};
+}
+
+/**
+ * @brief Read the private incident marker independently of portable configuration.
+ * @return Confirmed empty, alarm, or consumed marker; nullopt on NVS failure/corruption.
+ * @pre Settings NVS initialized. The caller holds controller_mutex.
+ */
+std::optional<std::uint8_t> read_protection_marker()
+{
+    nvs_handle_t handle;
+    auto result = nvs_open(kSettingsNvsNamespace, NVS_READONLY, &handle);
+    if (result == ESP_ERR_NVS_NOT_FOUND)
+        return 0;
+    if (result != ESP_OK)
+        return std::nullopt;
+    std::uint8_t value = 0;
+    std::size_t count = sizeof(value);
+    result = nvs_get_blob(handle, kProtectionNvsKey, &value, &count);
+    nvs_close(handle);
+    if (result == ESP_ERR_NVS_NOT_FOUND)
+        return 0;
+    if (result == ESP_OK && count == sizeof(value)
+        && (value == 0 || value == kAlarmMarker || value == kAttemptMarker))
+        return value;
+    return std::nullopt;
+}
+
+/**
+ * @brief Confirm a durable marker update before allowing a physical restart cut.
+ * @param marker Empty incident, alarm, or alarm with its one restart attempt consumed.
+ * @return True only after commit and matching readback.
+ * @pre Hold controller_mutex and the settings mutation gate.
+ */
+bool persist_protection_marker(std::uint8_t marker)
+{
+    auto& stored = heating.protection.marker;
+    if (stored == marker)
+        return true;
+    nvs_handle_t handle;
+    auto result = nvs_open(kSettingsNvsNamespace, NVS_READWRITE, &handle);
+    if (result == ESP_OK) {
+        result = nvs_set_blob(handle, kProtectionNvsKey, &marker, sizeof(marker));
+        if (result == ESP_OK)
+            result = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (result == ESP_OK && read_protection_marker() == marker) {
+        stored = marker;
+        return true;
+    }
+    stored.reset();
+    fcplcn::log::write(fcplcn::log::Level::Error,
+                       kHeatingLog,
+                       "Не удалось подтвердить память защиты котла. Перезапуск заблокирован");
+    return false;
+}
+
+/**
+ * @brief Resolve a compatible local, fresh and uncached pipe sensor measurement.
+ * @param id Saved local Meteo item ID, or empty for an unassigned probe.
+ * @return A fresh measurement with its source signature and deadline, or unavailable.
+ * @pre Hold controller_mutex.
+ */
+TemperatureSample probe_temperature(std::string_view id)
+{
+    if (!id.empty() && valid_heating_probe(configurations, id)) {
+        auto sample = temperature_sample(id);
+        if (sample.available && !sample.cached && esp_timer_get_time() < sample.expiresAtUs)
+            return sample;
+    }
+    return {};
+}
+
+/**
+ * @brief Report a local supply or return temperature for the selected Heating probe.
+ * @param[in,out] object Owned status object to extend.
+ * @param[in] field JSON field name for the probe value.
+ * @param[in] id Local saved Meteo identifier, or empty for an unassigned probe.
+ * @param[in] sameBoard Whether these settings belong to the active board.
+ * @return Added number for a fresh measurement, JSON null when unavailable, or nullptr on OOM.
+ * @pre Hold controller_mutex. The probe is read independently of Heating outputs and enable state.
+ */
+cJSON* add_probe_temperature(cJSON* object, const char* field, std::string_view id, bool sameBoard)
+{
+    const auto sample = sameBoard ? probe_temperature(id) : TemperatureSample{};
+    return sample.available ? cJSON_AddNumberToObject(object, field, sample.value)
+                            : cJSON_AddNullToObject(object, field);
+}
+
+/**
+ * @brief Add the measured surface temperature of each configured floor circuit.
+ * @param[in,out] object Owned Heating status object to extend.
+ * @param[in] settings Heating assignments whose floor order is used for the rows.
+ * @param[in] sameBoard Whether these settings belong to the active board.
+ * @return True when the array and all its rows were added.
+ * @pre Hold controller_mutex.
+ */
+bool add_floor_temperatures(cJSON* object, const HeatingSettings& settings, bool sameBoard)
+{
+    auto* readings = cJSON_AddArrayToObject(object, "floorTemperatures");
+    if (!readings)
+        return false;
+    const auto& thermostats = configurations[index(ControllerKind::Thermostats)].items;
+    for (const auto& id : settings.floorThermostatIds) {
+        const auto thermostat =
+            std::find_if(thermostats.begin(), thermostats.end(), [&](const auto& item) {
+                return item.id == id;
+            });
+        const auto& name = thermostat == thermostats.end() ? id : thermostat->name;
+        Json row(cJSON_CreateObject(), cJSON_Delete);
+        if (!row || !cJSON_AddStringToObject(row.get(), "id", id.c_str())
+            || !cJSON_AddStringToObject(row.get(), "name", name.c_str())
+            || !add_probe_temperature(
+                row.get(), "temperatureC", settings.floor_probe(id), sameBoard)
+            || !cJSON_AddItemToArray(readings, row.get()))
+            return false;
+        row.release();
+    }
+    return true;
 }
 
 /**
@@ -100,26 +256,29 @@ ValveReading read_valve(const Configuration& thermostats, std::size_t row)
     if (row >= runtimes_for_thermostats.size())
         return result;
     const auto& runtime = runtimes_for_thermostats[row];
-    result.demand = thermostats.enabled && item.enabled && item.mode == ThermostatMode::Heating
-                    && runtime.sensorHealthy && !runtime.inhibited && runtime.thermostatDemand
-                    && runtime.sensorSignature == sample.signature;
-    result.confirmedOpen = result.demand && now < result.expiresAtUs && runtime.seenRelay
-                           && result.relay.actual == true
-                           && result.relay.generation == runtime.relayGeneration
-                           && runtime.transitionValue && runtime.transitionAtUs >= 0;
+    const bool regulating = thermostats.enabled && item.enabled
+                            && item.mode == ThermostatMode::Heating && runtime.sensorHealthy
+                            && !runtime.inhibited && runtime.sensorSignature == sample.signature;
+    result.demand = regulating && runtime.thermostatDemand;
+    result.healthy = regulating && now < result.expiresAtUs && runtime.seenRelay
+                     && result.relay.actual == runtime.thermostatDemand
+                     && result.relay.generation == runtime.relayGeneration
+                     && runtime.transitionValue == runtime.thermostatDemand
+                     && runtime.transitionAtUs >= 0;
+    result.confirmedOpen = result.healthy && result.demand;
     return result;
 }
 
 /**
  * @brief Check whether the hold time has elapsed without a known interruption.
- * @param[in] settings Heating assignments and valve-opening delay.
+ * @param[in] opening_delay_seconds Effective floor start or radiator valve-opening delay.
  * @param[in] valve Latest evidence for this valve.
  * @param[in] thermostat Runtime tracking the confirmed thermostat output transition.
  * @param[in] wait Opening interval observed by the heating worker.
  * @param[in] now Monotonic uptime in microseconds.
  * @return True when the relay has stayed confirmed ON for the opening delay.
  */
-bool valve_ready(const HeatingSettings& settings,
+bool valve_ready(std::uint16_t opening_delay_seconds,
                  const ValveReading& valve,
                  const Runtime& thermostat,
                  const ValveWait& wait,
@@ -128,8 +287,20 @@ bool valve_ready(const HeatingSettings& settings,
     return valve.confirmedOpen && now < valve.expiresAtUs && wait.sinceUs >= 0
            && now < wait.expiresAtUs && wait.generation == valve.relay.generation
            && wait.transitionAtUs == thermostat.transitionAtUs
-           && now - wait.sinceUs
-                  >= static_cast<std::int64_t>(settings.valveOpenDelaySeconds) * 1'000'000;
+           && now - wait.sinceUs >= static_cast<std::int64_t>(opening_delay_seconds) * 1'000'000;
+}
+
+/**
+ * @brief Use one opening wait for each branch, inheriting the older shared setting when unset.
+ * @param settings Current Heating timing settings.
+ * @param slot Position in the ordered floor and radiator assignments.
+ * @return Valve preparation time in seconds.
+ */
+std::uint16_t valve_delay(const HeatingSettings& settings, std::size_t slot)
+{
+    return slot < settings.floorThermostatIds.size()
+               ? settings.pumpOnDelaySeconds.value_or(settings.valveOpenDelaySeconds)
+               : settings.valveOpenDelaySeconds;
 }
 
 /**
@@ -163,6 +334,10 @@ ReadyPaths ready_paths(const Configuration& config, const Configuration& thermos
     const auto& settings = config.heating;
     const auto& thermostat_runtime = runtimes[index(ControllerKind::Thermostats)];
     const auto count = std::min(thermostats.items.size(), thermostat_runtime.size());
+    const auto floor_count = settings.floorThermostatIds.size();
+    std::size_t floor_observed = 0;
+    if (floor_count)
+        paths.floorHealthyUntilUs = std::numeric_limits<std::int64_t>::max();
     for (std::size_t row = 0; row < count; ++row) {
         const auto slot = valve_slot(settings, thermostats.items[row].id);
         if (slot >= heating.valves.size())
@@ -172,6 +347,14 @@ ReadyPaths ready_paths(const Configuration& config, const Configuration& thermos
         const auto valve = read_valve(thermostats, row);
         const auto& runtime = thermostat_runtime[row];
         const auto now = esp_timer_get_time();
+        const bool floor = slot < floor_count;
+        if (floor) {
+            ++floor_observed;
+            paths.floorHealthyUntilUs =
+                std::min(paths.floorHealthyUntilUs, valve.healthy ? valve.expiresAtUs : 0);
+            paths.floorGenerations[slot] = valve.relay.generation;
+            paths.floorDemand |= valve.demand;
+        }
         if (!valve.confirmedOpen) {
             wait = {};
             continue;
@@ -181,11 +364,14 @@ ReadyPaths ready_paths(const Configuration& config, const Configuration& thermos
             wait = {now, runtime.transitionAtUs, valve.expiresAtUs, valve.relay.generation};
         else
             wait.expiresAtUs = valve.expiresAtUs;
-        if (valve_ready(settings, valve, runtime, wait, now)) {
-            auto& expiry = slot < settings.floorThermostatIds.size() ? paths.floor : paths.air;
+        if (valve_ready(valve_delay(settings, slot), valve, runtime, wait, now)) {
+            auto& expiry = floor ? paths.floor : paths.air;
             expiry = std::max(expiry, valve.expiresAtUs);
-        }
+        } else if (floor)
+            paths.floorOpeningUntilUs = std::max(paths.floorOpeningUntilUs, valve.expiresAtUs);
     }
+    if (floor_observed != floor_count)
+        paths.floorHealthyUntilUs = 0;
     return paths;
 }
 
@@ -261,7 +447,7 @@ bool apply_output(std::string_view id,
 }
 
 /**
- * @brief Revoke heating demand and attempt both OFFs, switching the boiler off first.
+ * @brief Revoke heating demand and de-energize all assigned relays, starting with the boiler.
  * @param[in] config Heating settings whose outputs must be brought to OFF.
  * @param[in] error Diagnostic that initiated shutdown, if any.
  * @return True when every assigned output confirms OFF.
@@ -269,27 +455,34 @@ bool apply_output(std::string_view id,
 bool safe_off(const Configuration& config, std::string_view error)
 {
     heating.valves = {};
+    heating.floorPump = {};
     heating.boilerDemand = false;
     heating.pumpDemand = false;
     const auto& settings = config.heating;
     bool confirmed = settings.boilerRelayId.empty() && settings.pumpRelayId.empty();
+    bool restartOff = settings.restartRelayId.empty();
     if (config.boardId == board_profile_active().id) {
         const bool boilerOff =
             apply_output(settings.boilerRelayId, "Запрос котла", heating.boiler, false);
         const bool pumpOff = apply_output(settings.pumpRelayId, "Насос", heating.pump, false);
+        RelayReading restart;
+        restartOff = apply_output(settings.restartRelayId, "Перезапуск котла", restart, false);
         confirmed = boilerOff && pumpOff;
     }
+    if (heating.protection.cutUntilUs != 0)
+        heating.protection.cutUntilUs = restartOff ? 0 : esp_timer_get_time();
     heating.outputsConfirmed = confirmed;
-    if (confirmed)
+    if (confirmed && restartOff)
         report_error(error);
     else {
         std::string message(error);
         if (!message.empty())
             message += ". ";
-        message += "Выключение реле отопления не подтверждено";
+        message += confirmed ? "Выключение реле перезапуска котла не подтверждено"
+                             : "Выключение реле отопления не подтверждено";
         report_error(message);
     }
-    return confirmed;
+    return confirmed && restartOff;
 }
 
 /**
@@ -318,6 +511,220 @@ std::int64_t boiler_permit(const ReadyPaths& paths, const RelayReading& pump)
 }
 
 /**
+ * @brief Continue a previously running floor pump briefly after a normal end of demand.
+ * @param settings Current Heating timing configuration.
+ * @param paths Fresh valve observations and readiness per branch.
+ * @param pump Latest confirmed circulation relay feedback.
+ * @param thermostat_revision Current thermostat configuration epoch.
+ * @param now Current monotonic time.
+ * @param allow_start Whether the module can energize previously OFF outputs.
+ * @return Deadline for pump ON, or zero. Run-on never creates any boiler authorization.
+ * @pre Hold controller_mutex and confirm the pump's current feedback first.
+ */
+std::int64_t pump_permit(const HeatingSettings& settings,
+                         const ReadyPaths& paths,
+                         const RelayReading& pump,
+                         std::uint32_t thermostat_revision,
+                         std::int64_t now,
+                         bool allow_start)
+{
+    auto& timing = heating.floorPump;
+    const bool ready = now < paths.floor;
+    const bool regular = ready && (allow_start || pump.actual == true);
+    auto permit = regular ? paths.floor : 0;
+    if (!ready && !paths.floorDemand && settings.pumpOffDelaySeconds && pump.actual == true
+        && now < timing.evidenceUntilUs && now < paths.floorHealthyUntilUs
+        && timing.thermostatRevision == thermostat_revision
+        && timing.generations == paths.floorGenerations) {
+        if (timing.wasFloorDriven)
+            timing.offAtUs =
+                now + static_cast<std::int64_t>(settings.pumpOffDelaySeconds) * 1'000'000;
+        if (now < timing.offAtUs)
+            permit = std::min({timing.offAtUs, paths.floorHealthyUntilUs, pump.expiresAtUs});
+    }
+    if (regular || now >= permit)
+        timing.offAtUs = 0;
+    timing.wasFloorDriven = regular;
+    timing.evidenceUntilUs = now < permit ? paths.floorHealthyUntilUs : 0;
+    timing.openingUntilUs = !ready ? paths.floorOpeningUntilUs : 0;
+    timing.thermostatRevision = thermostat_revision;
+    timing.generations = paths.floorGenerations;
+    return permit;
+}
+
+/**
+ * @brief Get immediate confirmation of the selected power line, or no added constraint.
+ * @param guard Current boiler protection settings.
+ * @return Presence, expiry and epochs of the selected local or remote line.
+ * @pre Hold controller_mutex.
+ */
+PowerLineEvidence boiler_power_evidence(const BoilerProtectionSettings& guard)
+{
+    if (guard.powerLineId.empty())
+        return {PowerLineState::Present, std::numeric_limits<std::int64_t>::max()};
+    return remote_item_id(guard.powerLineId) ? remote_power_evidence(guard.powerLineId)
+                                             : power_line_evidence_locked(guard.powerLineId);
+}
+
+/**
+ * @brief Report why the configured power interlock prevents evaluation.
+ * @param power Most recent line evidence.
+ * @param now Current monotonic time.
+ * @return A stable API status string when blocked, or nullptr when freshly powered.
+ */
+const char* power_interlock_state(const PowerLineEvidence& power, std::int64_t now)
+{
+    if (power.state == PowerLineState::Unavailable || now >= power.expiresAtUs)
+        return "power-unavailable";
+    return power.state == PowerLineState::Off ? "power-off" : nullptr;
+}
+
+/**
+ * @brief Consume the restart attempt, then cut power only after revalidating evidence.
+ * @param config Current Heating configuration, held stable by the settings gate.
+ * @param request Last fresh feedback of the boiler request relay.
+ * @param initial_power Fresh power-line admission before the durable attempt marker.
+ * @pre Hold controller_mutex and the settings mutation gate.
+ */
+void try_restart_boiler(const Configuration& config,
+                        const RelayReading& request,
+                        const PowerLineEvidence& initial_power)
+{
+    const auto& settings = config.heating;
+    const auto& guard = settings.boilerProtection;
+    auto& protection = heating.protection;
+    protection.attempted = true;
+    if (!persist_protection_marker(kAttemptMarker))
+        return;
+    const auto confirmed = read_relay(settings.boilerRelayId);
+    const auto sample = probe_temperature(settings.supplyMeteoId);
+    if (!heating.boilerDemand || confirmed.actual != true
+        || confirmed.generation != request.generation || !sample.available
+        || sample.value > guard.targetC - guard.deltaC)
+        return;
+    if (power_interlock_state(boiler_power_evidence(guard), esp_timer_get_time())
+        || !safe_off(config, {}))
+        return;
+    const auto current_power = boiler_power_evidence(guard);
+    const auto now = esp_timer_get_time();
+    const auto until = std::min({request.expiresAtUs,
+                                 confirmed.expiresAtUs,
+                                 sample.expiresAtUs,
+                                 initial_power.expiresAtUs,
+                                 current_power.expiresAtUs});
+    if (power_interlock_state(current_power, now) || now >= until
+        || current_power.revision != initial_power.revision
+        || current_power.generations != initial_power.generations
+        || current_power.remoteGeneration != initial_power.remoteGeneration)
+        return;
+    const auto cutUs = static_cast<std::int64_t>(guard.restartOffSeconds) * 1'000'000;
+    // The hardware worker independently expires ON even if settings block this task.
+    protection.cutUntilUs = esp_timer_get_time() + cutUs;
+    const auto result = remote_item_id(guard.powerLineId)
+                            ? pulse_remote_boiler_relay(guard.powerLineId,
+                                                        current_power.remoteGeneration,
+                                                        settings.restartRelayId,
+                                                        until,
+                                                        cutUs)
+                            : hardware_io_pulse_relay(settings.restartRelayId, until, cutUs);
+    if (result != ESP_OK) {
+        safe_off(config, "Реле перезапуска котла не подтвердило отключение питания");
+        return;
+    }
+    fcplcn::log::write(fcplcn::log::Level::Warning, kHeatingLog, "Выполняется перезапуск котла");
+}
+
+/**
+ * @brief Update debounce, hysteretic incident latch and the once-per-incident response.
+ * @param config Current Heating configuration.
+ * @param sample Latest compatible local boiler supply observation.
+ * @param allow_commit Whether this step can persist state or start a restart.
+ * @pre Hold controller_mutex. For a commit, also hold the settings mutation gate.
+ */
+void update_protection(const Configuration& config,
+                       const TemperatureSample& sample,
+                       bool allow_commit)
+{
+    auto& protection = heating.protection;
+    const auto& settings = config.heating;
+    const auto& guard = settings.boilerProtection;
+    if (guard.targetC == 0) {
+        protection.state = "off";
+        protection.coldSinceUs = -1;
+        return;
+    }
+    const auto power = boiler_power_evidence(guard);
+    const auto now = esp_timer_get_time();
+    if (const auto* interlock = power_interlock_state(power, now)) {
+        protection.state = interlock;
+        protection.coldSinceUs = -1;
+        return;
+    }
+    const bool fresh = sample.available && now < sample.expiresAtUs;
+    if (protection.alarm && fresh && sample.value >= guard.targetC) {
+        protection.alarm = false;
+        protection.clearPending = true;
+        protection.coldSinceUs = -1;
+        fcplcn::log::write(
+            fcplcn::log::Level::Info, kHeatingLog, "Температура подачи восстановилась");
+    }
+    if (allow_commit && protection.clearPending) {
+        if (persist_protection_marker(0))
+            protection.attempted = false;
+        protection.clearPending = false;
+    }
+
+    const auto request = heating.boilerDemand ? read_relay(settings.boilerRelayId) : RelayReading{};
+    const bool requesting = heating.boilerDemand && request.actual == true
+                            && request.generation == heating.boiler.generation;
+    const bool cold = fresh && sample.value <= guard.targetC - guard.deltaC;
+    const auto delayUs = static_cast<std::int64_t>(guard.delaySeconds) * 1'000'000;
+    if (!requesting || !cold)
+        protection.coldSinceUs = -1;
+    else {
+        if (protection.coldSinceUs < 0 || now >= protection.evidenceUntilUs
+            || protection.revision != config.revision
+            || protection.boilerGeneration != request.generation
+            || protection.powerRevision != power.revision
+            || protection.powerGenerations != power.generations
+            || protection.remotePowerGeneration != power.remoteGeneration
+            || protection.source != sample.signature) {
+            protection.coldSinceUs = now;
+            protection.revision = config.revision;
+            protection.boilerGeneration = request.generation;
+            protection.powerRevision = power.revision;
+            protection.powerGenerations = power.generations;
+            protection.remotePowerGeneration = power.remoteGeneration;
+            protection.source = sample.signature;
+        }
+        protection.evidenceUntilUs =
+            std::min({sample.expiresAtUs, request.expiresAtUs, power.expiresAtUs});
+        if (!protection.alarm && now - protection.coldSinceUs >= delayUs) {
+            protection.alarm = true;
+            fcplcn::log::write(fcplcn::log::Level::Warning,
+                               kHeatingLog,
+                               "Котёл не прогрел подачу. Температура %.1f °C, задано %.1f °C",
+                               sample.value,
+                               guard.targetC);
+        }
+    }
+
+    if (protection.alarm && allow_commit && !protection.clearPending && protection.marker) {
+        if (guard.restart && !protection.attempted && requesting && cold
+            && protection.coldSinceUs >= 0 && now - protection.coldSinceUs >= delayUs
+            && read_relay(settings.restartRelayId).actual == false)
+            try_restart_boiler(config, request, power);
+        else if (*protection.marker == 0)
+            persist_protection_marker(kAlarmMarker);
+    }
+    protection.state = protection.alarm ? "alarm"
+                       : !fresh         ? "sensor-unavailable"
+                       : !requesting    ? "idle"
+                       : cold           ? "waiting"
+                                        : "normal";
+}
+
+/**
  * @brief Serialize an ordered list of thermostat IDs as a JSON array property.
  * @param[in,out] object JSON parent that receives the new array.
  * @param[in] key Array property name.
@@ -340,9 +747,9 @@ bool add_assignments(cJSON* object, const char* key, const std::vector<std::stri
 }  // namespace
 
 /**
- * @brief Shut down the current configuration before a change, verifying both outputs.
+ * @brief Shut down the current configuration before a change, verifying assigned relays.
  * @pre Hold controller_mutex.
- * @return True when both assigned outputs confirm OFF.
+ * @return True when all assigned relays confirm OFF.
  */
 bool heating_off_locked()
 {
@@ -374,11 +781,11 @@ void heating_set_inhibit_locked(std::string_view reason)
 }
 
 /**
- * @brief Execute a local heating control cycle.
+ * @brief Execute ordinary heating control without starting a restart.
  * @param[in] allow_start Whether the module can energize previously OFF outputs.
  * @pre Hold controller_mutex and step the thermostat controller first.
  */
-void heating_step_locked(bool allow_start)
+static void run_heating_cycle(bool allow_start)
 {
     const auto& config = configurations[index(ControllerKind::Heating)];
     const auto& settings = config.heating;
@@ -400,6 +807,13 @@ void heating_step_locked(bool allow_start)
         || (!settings.floorThermostatIds.empty() && settings.pumpRelayId.empty())) {
         safe_off(config, "Неверная привязка реле отопления");
         return;
+    }
+    if (!settings.restartRelayId.empty() && read_relay(settings.restartRelayId).actual == true) {
+        RelayReading restart;
+        if (!apply_output(settings.restartRelayId, "Перезапуск котла", restart, false)) {
+            safe_off(config, "Реле перезапуска котла неожиданно включено");
+            return;
+        }
     }
 
     const auto boiler = read_relay(settings.boilerRelayId);
@@ -424,8 +838,11 @@ void heating_step_locked(bool allow_start)
         return;
     }
 
-    const bool pumpDemand = now < paths.floor && (allow_start || pump.actual == true);
-    if (!apply_output(settings.pumpRelayId, "Насос", heating.pump, pumpDemand, paths.floor)) {
+    now = esp_timer_get_time();
+    const auto pump_deadline =
+        pump_permit(settings, paths, pump, thermostats.revision, now, allow_start);
+    const bool pumpDemand = now < pump_deadline;
+    if (!apply_output(settings.pumpRelayId, "Насос", heating.pump, pumpDemand, pump_deadline)) {
         safe_off(config, "Реле насоса не подтвердило переключение");
         return;
     }
@@ -469,6 +886,106 @@ void heating_step_locked(bool allow_start)
 }
 
 /**
+ * @brief Rebuild the runtime guard from the controller's local durable incident marker.
+ * @pre Hold controller_mutex at initialization after loading controller settings.
+ */
+void heating_protection_load_locked()
+{
+    auto& protection = heating.protection;
+    protection = {};
+    protection.marker = read_protection_marker();
+    protection.alarm = protection.marker.value_or(0) != 0;
+    protection.attempted = protection.marker == kAttemptMarker;
+    const auto& guard = configurations[index(ControllerKind::Heating)].heating.boilerProtection;
+    if (guard.restart)
+        protection.cutUntilUs = std::max<std::int64_t>(1, esp_timer_get_time());
+    if (guard.targetC != 0)
+        protection.state = protection.alarm ? "alarm" : "idle";
+}
+
+/**
+ * @brief Reset an incident after explicit changes to the boiler protection criteria.
+ * @pre Hold controller_mutex and the settings mutation gate after committing the configuration.
+ */
+void heating_protection_reset_locked()
+{
+    auto& protection = heating.protection;
+    protection.alarm = false;
+    protection.coldSinceUs = -1;
+    protection.clearPending = false;
+    if (persist_protection_marker(0))
+        protection.attempted = false;
+    protection.state =
+        configurations[index(ControllerKind::Heating)].heating.boilerProtection.targetC == 0
+            ? "off"
+            : "idle";
+}
+
+/**
+ * @brief Advance heat control or a bounded restart, then evaluate boiler protection.
+ * @param allow_start Whether the settings gate permits new actuator or persistence actions.
+ * @pre Hold controller_mutex and, when allow_start is true, the settings mutation gate.
+ */
+void heating_step_locked(bool allow_start)
+{
+    const auto& config = configurations[index(ControllerKind::Heating)];
+    const auto& settings = config.heating;
+    const auto& guard = settings.boilerProtection;
+    const auto sample = guard.targetC != 0 && config.boardId == board_profile_active().id
+                            ? probe_temperature(settings.supplyMeteoId)
+                            : TemperatureSample{};
+    const auto cutUntil = heating.protection.cutUntilUs;
+    if (cutUntil == 0)
+        run_heating_cycle(allow_start);
+    else {
+        const auto now = esp_timer_get_time();
+        if (now >= cutUntil || !config.enabled || !heating.inhibit.empty() || !sample.available
+            || now >= sample.expiresAtUs || sample.value >= guard.targetC
+            || read_relay(settings.restartRelayId).actual != true
+            || read_relay(settings.boilerRelayId).actual != false
+            || (!settings.pumpRelayId.empty() && read_relay(settings.pumpRelayId).actual != false))
+            safe_off(config, {});
+    }
+    update_protection(config, sample, allow_start);
+}
+
+/**
+ * @brief Report compact Heating telemetry for alarms and the read-only hub dashboard.
+ * @return Owned object with alarm, output status and measured temperatures, or nullptr on OOM.
+ * @pre Hold controller_mutex.
+ */
+cJSON* heating_alarm_status_locked()
+{
+    const auto& config = configurations[index(ControllerKind::Heating)];
+    const auto& settings = config.heating;
+    const auto& guard = settings.boilerProtection;
+    const bool sameBoard = config.boardId == board_profile_active().id;
+    const auto boiler = sameBoard ? read_relay(settings.boilerRelayId) : RelayReading{};
+    const auto pump = sameBoard ? read_relay(settings.pumpRelayId) : RelayReading{};
+    Json snapshot(cJSON_CreateObject(), cJSON_Delete);
+    if (!snapshot
+        || !cJSON_AddBoolToObject(
+            snapshot.get(), "alarm", guard.targetC != 0 && heating.protection.alarm)
+        || !cJSON_AddBoolToObject(snapshot.get(), "notify", guard.notify)
+        || !cJSON_AddBoolToObject(snapshot.get(), "enabled", config.enabled)
+        || !cJSON_AddBoolToObject(snapshot.get(), "boilerAssigned", !settings.boilerRelayId.empty())
+        || !cJSON_AddBoolToObject(snapshot.get(), "pumpAssigned", !settings.pumpRelayId.empty())
+        || !add_optional_bool(snapshot.get(), "boilerActual", boiler.actual)
+        || !add_optional_bool(snapshot.get(), "pumpActual", pump.actual)
+        || !add_probe_temperature(
+            snapshot.get(), "supplyTemperatureC", settings.supplyMeteoId, sameBoard)
+        || !add_probe_temperature(
+            snapshot.get(), "returnTemperatureC", settings.returnMeteoId, sameBoard)
+        || !add_probe_temperature(
+            snapshot.get(), "pumpSupplyTemperatureC", settings.pumpSupplyMeteoId, sameBoard)
+        || !add_probe_temperature(
+            snapshot.get(), "pumpReturnTemperatureC", settings.pumpReturnMeteoId, sameBoard)
+        || !add_floor_temperatures(snapshot.get(), settings, sameBoard))
+        return nullptr;
+    return snapshot.release();
+}
+
+/**
  * @brief Project current configuration, evidence and output feedback without making writes.
  * @pre Hold controller_mutex.
  * @return Newly allocated JSON status object, or nullptr if allocation fails.
@@ -486,16 +1003,70 @@ cJSON* heating_status_locked()
                                && heating.heatingRevision == config.revision;
     const auto boiler = sameBoard ? read_relay(settings.boilerRelayId) : RelayReading{};
     const auto pump = sameBoard ? read_relay(settings.pumpRelayId) : RelayReading{};
+    const auto now = esp_timer_get_time();
+    const auto& timing = heating.floorPump;
+    const bool current_pump_timing = timingCurrent
+                                     && timing.thermostatRevision == thermostats.revision
+                                     && matches_output(settings.pumpRelayId, pump, heating.pump);
+    const char* pump_delay_state = nullptr;
+    if (current_pump_timing && pump.actual == true && now < timing.offAtUs
+        && now < timing.evidenceUntilUs)
+        pump_delay_state = "waiting-off";
+    else if (current_pump_timing && pump.actual == false && now < timing.openingUntilUs)
+        pump_delay_state = "waiting-on";
+    const auto& protection = heating.protection;
+    const auto& guard = settings.boilerProtection;
+    const auto restart =
+        sameBoard && guard.restart ? read_relay(settings.restartRelayId) : RelayReading{};
+    const bool pulsing = protection.cutUntilUs > esp_timer_get_time() && restart.actual == true;
+    const auto* interlock = guard.targetC != 0 ? power_interlock_state(boiler_power_evidence(guard),
+                                                                       esp_timer_get_time())
+                                               : nullptr;
+    const bool restart_available =
+        guard.restart && protection.marker && (pulsing || (!interlock && restart.actual == false));
+    const char* restart_state = pulsing                               ? "pulsing"
+                                : guard.restart && !restart_available ? "unavailable"
+                                : protection.attempted                ? "attempted"
+                                                                      : "idle";
     Json result{cJSON_CreateObject(), cJSON_Delete};
     if (!result || !cJSON_AddNumberToObject(result.get(), "revision", config.revision)
         || !cJSON_AddBoolToObject(result.get(), "supported", supported)
         || !cJSON_AddBoolToObject(result.get(), "enabled", config.enabled)
         || !cJSON_AddStringToObject(result.get(), "boilerRelayId", settings.boilerRelayId.c_str())
         || !cJSON_AddStringToObject(result.get(), "pumpRelayId", settings.pumpRelayId.c_str())
+        || !cJSON_AddStringToObject(result.get(), "restartRelayId", settings.restartRelayId.c_str())
+        || !cJSON_AddStringToObject(result.get(), "supplyMeteoId", settings.supplyMeteoId.c_str())
+        || !cJSON_AddStringToObject(result.get(), "returnMeteoId", settings.returnMeteoId.c_str())
+        || !cJSON_AddStringToObject(
+            result.get(), "pumpSupplyMeteoId", settings.pumpSupplyMeteoId.c_str())
+        || !cJSON_AddStringToObject(
+            result.get(), "pumpReturnMeteoId", settings.pumpReturnMeteoId.c_str())
+        || !add_probe_temperature(
+            result.get(), "supplyTemperatureC", settings.supplyMeteoId, sameBoard)
+        || !add_probe_temperature(
+            result.get(), "returnTemperatureC", settings.returnMeteoId, sameBoard)
+        || !add_probe_temperature(
+            result.get(), "pumpSupplyTemperatureC", settings.pumpSupplyMeteoId, sameBoard)
+        || !add_probe_temperature(
+            result.get(), "pumpReturnTemperatureC", settings.pumpReturnMeteoId, sameBoard)
+        || !add_boiler_protection_settings(result.get(), guard, true)
+        || !cJSON_AddStringToObject(
+            result.get(), "boilerProtectionState", interlock ? interlock : protection.state)
+        || !cJSON_AddBoolToObject(
+            result.get(), "boilerProtectionAlarm", guard.targetC != 0 && protection.alarm)
+        || !cJSON_AddBoolToObject(
+            result.get(), "boilerProtectionRestartAvailable", restart_available)
+        || !cJSON_AddStringToObject(result.get(), "boilerProtectionRestartState", restart_state)
         || !cJSON_AddNumberToObject(
             result.get(), "valveOpenDelaySeconds", settings.valveOpenDelaySeconds)
+        || !add_pump_delay_settings(result.get(), settings)
+        || !(pump_delay_state
+                 ? cJSON_AddStringToObject(result.get(), "pumpDelayState", pump_delay_state)
+                 : cJSON_AddNullToObject(result.get(), "pumpDelayState"))
         || !add_assignments(result.get(), "floorThermostatIds", settings.floorThermostatIds)
         || !add_assignments(result.get(), "airThermostatIds", settings.airThermostatIds)
+        || !add_floor_probe_settings(result.get(), settings)
+        || !add_floor_temperatures(result.get(), settings, sameBoard)
         || !add_optional_bool(result.get(), "boilerActual", boiler.actual)
         || !add_optional_bool(result.get(), "pumpActual", pump.actual)
         || !cJSON_AddBoolToObject(result.get(), "boilerDemand", heating.boilerDemand)
@@ -513,7 +1084,7 @@ cJSON* heating_status_locked()
         const auto slot = valve_slot(settings, item.id);
         const bool ready = timingCurrent && slot < heating.valves.size()
                            && row < thermostat_runtime.size()
-                           && valve_ready(settings,
+                           && valve_ready(valve_delay(settings, slot),
                                           valve,
                                           thermostat_runtime[row],
                                           heating.valves[slot],

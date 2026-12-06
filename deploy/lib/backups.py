@@ -8,8 +8,9 @@ import shutil
 import tarfile
 import tempfile
 
-from .common import DeploymentError, atomic_json, read_json, sha256_file
+from .common import DeploymentError, atomic_json, read_json, sha256_file, sync_directory
 from .docker import Stack
+from .recovery import pending_recovery, save_recovery
 
 
 def validate_archive(path):
@@ -61,10 +62,12 @@ def make_backup(stack, *, restart=True):
         for archive in temporary.iterdir():
             manifest["archives"][archive.name] = sha256_file(archive)
         atomic_json(temporary / "manifest.json", manifest)
+        sync_directory(temporary)
         destination = root / (stamp + "-" + stack.record["revision"][:20])
         if destination.exists():
             destination = root / (destination.name + "-" + temporary.name[-6:])
         os.replace(temporary, destination)
+        sync_directory(root)
         completed = True
         print(f"Резервная копия сохранена: {destination}")
         return destination
@@ -116,21 +119,31 @@ def extract_source(archive, destination):
 
 def restore_backup(runner, state, metadata, backup, *, current=None, confirm=None):
     """Restore a matching installation without deleting Docker volumes."""
+    checkpoint = pending_recovery(state)
+    if checkpoint and any(checkpoint[key] != metadata[key] for key in ("role", "project", "platform")):
+        raise DeploymentError("Незавершённое восстановление относится к другой установке FCPLCn.")
     directory, manifest = load_backup(backup, role=metadata["role"], project=metadata["project"])
+    digest = sha256_file(directory / "manifest.json")
     record = manifest["release"]
     revision = record.get("revision", "")
     if not revision or Path(revision).name != revision or revision in (".", ".."):
         raise DeploymentError("В копии некорректный идентификатор релиза.")
     if manifest["metadata"].get("platform") != metadata.get("platform"):
         raise DeploymentError("Физическую копию базы можно восстановить только на той же архитектуре.")
+    if any(manifest["metadata"].get(key) != metadata[key] for key in ("role", "project")):
+        raise DeploymentError("Настройки в копии относятся к другому типу установки или Docker проекту.")
     if confirm:
         confirm("Текущие данные будут заменены полной резервной копией. Продолжить?")
     release = Path(state) / "releases" / revision
     if not (release / "source").exists():
-        extract_source(directory / "source.tar.gz", release / "source")
+        release.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".restore-source-", dir=release.parent) as staged:
+            source = Path(staged) / "source"
+            extract_source(directory / "source.tar.gz", source)
+            release.mkdir(exist_ok=True)
+            os.replace(source, release / "source")
     target_metadata = dict(manifest["metadata"])
     target = Stack(runner, state, target_metadata, record)
-    target.write_override()
     images = list(dict.fromkeys(target.image_ids().values()))
     if not all(isinstance(image, str) and image.startswith("sha256:") for image in images):
         raise DeploymentError("Копия не содержит точные идентификаторы Docker образов.")
@@ -151,10 +164,16 @@ def restore_backup(runner, state, metadata, backup, *, current=None, confirm=Non
         raise DeploymentError("Список volumes копии не совпадает с установленным проектом.")
     dormant_database = (target.role == "hub" and not target.uses_hub_database
                         and target.volume_exists(target.hub_database_volume))
-    if current:
+    applied = bool(checkpoint and checkpoint["phase"] == "restored" and checkpoint["digest"] == digest)
+    if not applied:
+        target.prepare_archive_helper()
+    if checkpoint:
+        safety = checkpoint["safety"]
+        target.stop_project()
+    elif current:
         safety = make_backup(current, restart=False)
-        print(f"Перед восстановлением сохранены текущие данные: {safety}")
     else:
+        safety = None
         # Do not overwrite an existing unknown installation that lacks metadata/current.
         if dormant_database:
             raise DeploymentError("Найден существующий PostgreSQL без управляемой установки. Автозамена отменена.")
@@ -162,24 +181,27 @@ def restore_backup(runner, state, metadata, backup, *, current=None, confirm=Non
             found = runner.run(target.prefix + ["volume", "inspect", volume], check=False)
             if found.returncode == 0:
                 raise DeploymentError("Найден существующий volume без управляемой установки. Автозамена отменена.")
-    if dormant_database:
-        # This volume contains a later copy of the imported state. A future migration
-        # must never treat it as the database for the restored, now-writable legacy files.
-        atomic_json(target.hub_database_fence, {"version": 1})
+    if safety is not None:
+        print(f"Исходные данные сохранены в резервной копии {safety}")
+    save_recovery(target, "restored" if applied else "restoring", safety, source=directory, digest=digest)
     try:
-        runtime = Path(state) / "runtime"
-        runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
-        target.restore_archive(str(runtime), directory / "runtime.tar.gz")
-        for volume, filename in manifest["volumes"].items():
-            runner.run(target.prefix + ["volume", "create", volume], label="Подготовка volume для восстановления")
-            target.restore_archive(volume, directory / filename)
-        atomic_json(release / "release.json", record)
-        atomic_json(Path(state) / "metadata.json", target_metadata)
+        target.write_override()
+        if not applied:
+            if dormant_database:
+                # Do not let a future migration adopt a later database for the restored legacy files.
+                atomic_json(target.hub_database_fence, {"version": 1})
+            runtime = Path(state) / "runtime"
+            runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target.restore_archive(str(runtime), directory / "runtime.tar.gz")
+            for volume, filename in manifest["volumes"].items():
+                runner.run(target.prefix + ["volume", "create", volume], label="Подготовка volume для восстановления")
+                target.restore_archive(volume, directory / filename)
+            save_recovery(target, "restored", safety, source=directory, digest=digest)
         target.start()
         return target
     except BaseException:
         try:
-            target.stop()
+            target.stop_project()
         except DeploymentError:
             print("Не удалось остановить все службы; проверьте status перед продолжением восстановления.")
         print("Восстановление прервано; используйте сохранённую копию для восстановления.")

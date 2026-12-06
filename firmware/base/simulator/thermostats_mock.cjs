@@ -16,7 +16,7 @@ function validTemperature(value) {
   return Number.isFinite(value) && value >= -55 && value <= 125;
 }
 
-function publishableMeteo(observation) {
+function isFreshMeteoObservation(observation) {
   return (
     observation?.enabled &&
     !observation.readFailed &&
@@ -149,7 +149,7 @@ function createThermostatsMock({
         state.generation = source.generation;
         state.cached = null;
       }
-      const directHealthy = publishableMeteo(source);
+      const directHealthy = isFreshMeteoObservation(source);
       if (directHealthy)
         state.cached = {
           temperatureC: source.temperatureC,
@@ -312,9 +312,10 @@ function createThermostatsMock({
 
 module.exports = {
   createThermostatsMock,
+  isFreshMeteoObservation,
   remoteMeteoReference,
   thermostatSource(item, observation) {
-    const validForMs = publishableMeteo(observation)
+    const validForMs = isFreshMeteoObservation(observation)
       ? Math.max(0, Math.min(remoteValidMs, Math.floor(localFreshMs - observation.ageMs)))
       : 0;
     return {

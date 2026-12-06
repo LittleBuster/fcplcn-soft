@@ -6,15 +6,18 @@ import {
   type CloudHubView,
   type CloudMethod,
 } from '../../../hub/shared/cloud.js';
+import { historyRoute } from '../../../hub/shared/history-routes.js';
+import { projectPublicMonitoring } from '../../../hub/shared/monitoring.js';
 import type { HubSnapshot } from '../../../hub/shared/types.js';
 import { parsePublicSnapshot } from '../../../hub/shared/public-snapshot.js';
-import type { HomeView } from '../../shared/api.js';
+import type { CloudRole, HomeView } from '../../shared/api.js';
 import type { Authenticated } from '../auth.js';
 import type { CloudArtifacts } from '../artifacts.js';
 import { CloudBridgeError } from '../bridge.js';
 import { CloudError, object } from '../errors.js';
 import type { CloudPairing } from '../pairing.js';
 import type { CloudHomes } from '../users.js';
+import type { AuditOutcome, CloudAuditResults } from '../storage/audit-results.js';
 
 interface HubResult {
   status: number;
@@ -29,11 +32,12 @@ export interface CloudBridgeAPI {
     path: string,
     body: Record<string, unknown> | undefined,
     actor: CloudActor,
+    signal?: AbortSignal,
+    authorizeAtSend?: () => Promise<CloudActor>,
   ): Promise<HubResult>;
   revoke(hubId: string): void;
 }
 
-type AuditOutcome = 'confirmed' | 'accepted' | 'partial' | 'rejected' | 'unknown';
 const outcomeMessage: Record<AuditOutcome, string> = {
   confirmed: 'Хаб подтвердил выполнение команды.',
   accepted: 'Хаб принял команду.',
@@ -59,22 +63,26 @@ function auditOutcome(result: HubResult): AuditOutcome {
   return 'confirmed';
 }
 
+export function cloudHomeRole(membership: HomeView): CloudRole {
+  if (membership.canConfigure) return 'owner';
+  return membership.role === 'viewer' ? 'viewer' : 'operator';
+}
+
 function actorFor(current: Authenticated, membership: HomeView): CloudActor {
   return {
     userId: current.user.id,
     displayName: current.user.name || current.user.username,
-    role: membership.role,
+    role: cloudHomeRole(membership),
     securityControl: membership.securityControl,
   };
 }
 
 export class HubOperations {
-  private auditRetries = 0;
-
   constructor(
     private readonly bridge: CloudBridgeAPI,
     private readonly homes: CloudHomes,
     private readonly pairing: CloudPairing,
+    private readonly auditResults: CloudAuditResults,
   ) {}
 
   async overview(homeId: string): Promise<HubSnapshot> {
@@ -90,6 +98,8 @@ export class HubOperations {
         device.online = false;
         device.status = 'stale';
         for (const module of Object.values(device.controllers)) if (module) module.fresh = false;
+        if (device.monitoring)
+          device.monitoring = projectPublicMonitoring(device.monitoring, false);
       }
     }
     result.cloud = {
@@ -110,22 +120,38 @@ export class HubOperations {
     const actor = actorFor(current, membership);
     if (!cloudPermitted(actor, method, path, payload))
       throw new CloudError('Недостаточно прав для этого действия', 403);
-    if (method === 'GET' && path === '/overview')
-      return { status: 200, data: await this.overview(membership.id) };
+    if (method === 'GET' && path === '/overview') {
+      const data = await this.overview(membership.id);
+      await this.homes.membership(current.user.id, membership.id);
+      return { status: 200, data };
+    }
     const hubId = await this.pairing.active(membership.id);
     const live = hubId && this.bridge.snapshot(hubId);
     if (!hubId || !live || !live.online)
-      throw new CloudError('Хаб не в сети. Команда не отправлена.', 503);
+      throw new CloudError(
+        method === 'GET' && historyRoute(path)
+          ? 'Хаб не в сети. График недоступен.'
+          : 'Хаб не в сети. Команда не отправлена.',
+        503,
+      );
     const run = /^\/scenes\/([a-zA-Z0-9_-]{1,64})\/run$/.exec(path);
-    if (run && actor.role === 'operator' && !actor.securityControl) {
-      const definition = live.snapshot?.scenes.definitions.find((item) => item.id === run[1]);
-      if (
-        !definition ||
-        ['home', 'away'].includes(run[1]) ||
-        definition.actions.some((item) => item.controller === 'security')
-      )
-        throw new CloudError('Нет разрешения управлять охраной в этом сценарии', 403);
-    }
+    const authorize = (candidate: CloudActor) => {
+      if (!cloudPermitted(candidate, method, path, payload))
+        throw new CloudError('Недостаточно прав для этого действия', 403);
+      if (run && candidate.role === 'operator' && !candidate.securityControl) {
+        const definition = this.bridge
+          .snapshot(hubId)
+          .snapshot?.scenes.definitions.find((item) => item.id === run[1]);
+        if (
+          !definition ||
+          ['home', 'away'].includes(run[1]) ||
+          definition.actions.some((item) => item.controller === 'security')
+        )
+          throw new CloudError('Нет разрешения управлять охраной в этом сценарии', 403);
+      }
+      return candidate;
+    };
+    authorize(actor);
     const result = await this.dispatch(
       membership.id,
       hubId,
@@ -133,6 +159,8 @@ export class HubOperations {
       path,
       payload,
       actor,
+      async () =>
+        authorize(actorFor(current, await this.homes.membership(current.user.id, membership.id))),
     );
     return this.afterDispatch(result, method !== 'GET', async () => {
       const fresh = await this.homes.membership(current.user.id, membership.id);
@@ -160,6 +188,7 @@ export class HubOperations {
       `/devices/${deviceId}/firmware/install`,
       { artifactId: artifact.id, ticket, size: artifact.size, sha256: artifact.sha256 },
       actorFor(current, membership),
+      async () => actorFor(current, await this.homes.membership(current.user.id, homeId, true)),
       { operation: 'firmware.install', target: deviceId },
     );
     return this.afterDispatch(result, true, () =>
@@ -177,6 +206,8 @@ export class HubOperations {
       `/firmware/jobs/${jobId}`,
       undefined,
       actorFor(current, membership),
+      undefined,
+      async () => actorFor(current, await this.homes.membership(current.user.id, homeId, true)),
     );
     await this.homes.membership(current.user.id, homeId, true);
     return result;
@@ -189,6 +220,7 @@ export class HubOperations {
     path: string,
     payload: Record<string, unknown> | undefined,
     actor: CloudActor,
+    authorizeAtSend: () => Promise<CloudActor>,
     audit = { operation: method + ' ' + path, target: hubId },
   ): Promise<HubResult> {
     const auditId =
@@ -197,7 +229,15 @@ export class HubOperations {
         : await this.homes.audit(homeId, actor.userId, audit.operation, audit.target, 'pending');
     let result: HubResult;
     try {
-      result = await this.bridge.request(hubId, method, path, payload, actor);
+      result = await this.bridge.request(
+        hubId,
+        method,
+        path,
+        payload,
+        actor,
+        undefined,
+        authorizeAtSend,
+      );
     } catch (error) {
       if (auditId)
         await this.finishAudit(
@@ -212,18 +252,9 @@ export class HubOperations {
 
   private async finishAudit(id: string, outcome: AuditOutcome): Promise<void> {
     try {
-      await this.homes.finishAudit(id, outcome);
+      await this.auditResults.record(id, outcome);
     } catch {
-      // Retry only the idempotent audit update, never the command.
       console.warn('FCPLCn: не удалось сохранить результат команды в журнале облака.');
-      if (this.auditRetries >= 64) return;
-      this.auditRetries++;
-      setTimeout(() => {
-        void this.homes
-          .finishAudit(id, outcome)
-          .catch(() => {})
-          .finally(() => this.auditRetries--);
-      }, 2000).unref();
     }
   }
 

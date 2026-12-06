@@ -17,6 +17,7 @@ import {
 } from '../../hub/shared/cloud.js';
 import { projectCloudState } from '../../hub/shared/public-snapshot.js';
 import { checkedBrokerUrl } from './broker.js';
+import { CloudError } from './errors.js';
 
 export interface CloudBridgeOptions {
   brokerUrl: string;
@@ -97,8 +98,10 @@ interface Entry {
   path: string;
   body?: Record<string, unknown>;
   actor: CloudActor;
+  authorizeAtSend?: () => Promise<CloudActor>;
   sequence: number;
   expires: number;
+  dispatching: boolean;
   sent: boolean;
   timer: ReturnType<typeof setTimeout>;
   resolve(value: { status: number; data: unknown }): void;
@@ -367,6 +370,7 @@ export class CloudBridge {
     body: Record<string, unknown> | undefined,
     actor: CloudActor,
     signal?: AbortSignal,
+    authorizeAtSend?: () => Promise<CloudActor>,
   ): Promise<{ status: number; data: unknown }> {
     if (!cloudHubId(hubId) || !cloudPermitted(actor, method, path, body))
       throw new CloudBridgeError('Нет разрешения на эту операцию', 403);
@@ -392,8 +396,10 @@ export class CloudBridge {
         path,
         ...(body === undefined ? {} : { body: structuredClone(body) }),
         actor: structuredClone(actor),
+        authorizeAtSend,
         sequence: 0,
         expires: performance.now() + (this.options.requestTimeoutMs ?? 10000),
+        dispatching: false,
         sent: false,
         resolve,
         reject,
@@ -425,10 +431,35 @@ export class CloudBridge {
       queue.push(entry);
       this.queues.set(hubId, queue);
       signal?.addEventListener('abort', entry.cancel, { once: true });
-      if (queue.length === 1) this.dispatch(entry);
+      if (queue.length === 1) void this.dispatch(entry);
     });
   }
-  private dispatch(entry: Entry): void {
+  private async dispatch(entry: Entry): Promise<void> {
+    if (entry.dispatching || this.queues.get(entry.hubId)?.[0] !== entry) return;
+    entry.dispatching = true;
+    let actor = entry.actor;
+    if (entry.authorizeAtSend) {
+      try {
+        actor = await entry.authorizeAtSend();
+      } catch (error) {
+        this.fail(
+          entry,
+          error instanceof CloudError || error instanceof CloudBridgeError
+            ? new CloudBridgeError(error.message, error.statusCode)
+            : new CloudBridgeError('Не удалось проверить доступ. Запрос не отправлен'),
+        );
+        return;
+      }
+    }
+    // A disconnect, queue deadline or cancellation may have removed the entry while authorizing.
+    if (this.queues.get(entry.hubId)?.[0] !== entry) return;
+    if (
+      actor.userId !== entry.actor.userId ||
+      !cloudPermitted(actor, entry.method, entry.path, entry.body)
+    ) {
+      this.fail(entry, new CloudBridgeError('Недостаточно прав для этого действия', 403));
+      return;
+    }
     const row = this.liveObservation(entry.hubId),
       remaining = Math.floor(entry.expires - performance.now());
     if (
@@ -452,7 +483,7 @@ export class CloudBridge {
       method: entry.method,
       path: entry.path,
       ...(entry.body === undefined ? {} : { body: entry.body }),
-      actor: entry.actor,
+      actor,
     };
     entry.sent = true;
     this.client.publish(
@@ -511,10 +542,12 @@ export class CloudBridge {
     if (index < 0) return;
     queue.splice(index, 1);
     if (!queue.length) this.queues.delete(entry.hubId);
-    else if (index === 0)
+    else if (index === 0) {
+      const next = queue[0];
       queueMicrotask(() => {
-        if (this.queues.get(entry.hubId)?.[0] === queue[0]) this.dispatch(queue[0]);
+        void this.dispatch(next);
       });
+    }
   }
   private fail(entry: Entry, error: Error): void {
     if (!this.queues.get(entry.hubId)?.includes(entry)) return;

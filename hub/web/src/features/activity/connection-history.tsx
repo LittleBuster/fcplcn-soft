@@ -92,7 +92,7 @@ export function DeviceConnectionHistory({
   }, [allSelected, archived, selected, period, key, newestEvent, fleetStatus, minute]);
 
   const current = result.key === key ? result : undefined;
-  const fleet = allSelected ? result.fleetHistory : undefined;
+  const fleet = allSelected && !current?.error ? result.fleetHistory : undefined;
   const options = Array.from(deviceNames).sort((a, b) => a[1].localeCompare(b[1], 'ru'));
   return (
     <section class="panel connection-history" aria-labelledby={titleId ?? heading}>

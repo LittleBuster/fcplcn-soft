@@ -1,6 +1,7 @@
 #include "controllers/socket_controller.h"
 #include "controllers/meteo_readings.h"
 #include "controllers/irrigation_water.h"
+#include "controllers/boiler_power.h"
 #include "controllers/thermostat_temperature.h"
 #include "network/socket_mqtt.h"
 #include "controllers/security_sync.h"
@@ -819,6 +820,53 @@ void lights_mqtt()
     REQUIRE(controller_mqtt_sequence(ControllerKind::Lights) == 1);
 }
 
+void mqtt_revision_fence()
+{
+    start();
+    configure();
+    const auto old_socket_revision = revision();
+    const auto light = ControllerKind::Lights;
+    REQUIRE(module_update(light,
+                          R"([{"id":"socket-1","name":"Lamp","relayId":"rly-0/2","inputId":""}])")
+            == SocketResult::Ok);
+    const auto old_light_revision = module_revision(light);
+    configure(R"([{"id":"socket-1","name":"Socket","relayId":"rly-0/3","inputId":""}])");
+    REQUIRE(module_update(light,
+                          R"([{"id":"socket-1","name":"Lamp","relayId":"rly-0/4","inputId":""}])")
+            == SocketResult::Ok);
+    step();
+    socket_mqtt_test_reset();
+
+    const auto packet = [](unsigned sequence, unsigned revision, bool button = false) {
+        auto payload = mqtt_payload(sequence, true);
+        payload.pop_back();
+        return payload + ",\"baseRevision\":" + std::to_string(revision)
+               + (button ? ",\"expected\":false}" : "}");
+    };
+    std::string error;
+    REQUIRE(
+        controller_set_state(ControllerKind::Sockets, "socket-1", true, error, old_socket_revision)
+        == SocketResult::Conflict);
+    auto ack = mqtt(packet(1, old_socket_revision));
+    REQUIRE(!boolean(ack.get(), "ok") && !socket_test::relay(2));
+
+    const auto button_command = [&](unsigned sequence, unsigned revision) {
+        const auto payload = packet(sequence, revision, true);
+        return Json(controller_mqtt_command(light, payload, false, "test-boot", 1000),
+                    cJSON_Delete);
+    };
+    ack = button_command(1, old_light_revision);
+    REQUIRE(!boolean(ack.get(), "ok") && !socket_test::relay(3));
+    ack = button_command(1, module_revision(light));
+    REQUIRE(!boolean(ack.get(), "ok") && !boolean(ack.get(), "duplicate")
+            && !socket_test::relay(3));
+
+    ack = mqtt(packet(2, revision()));
+    REQUIRE(boolean(ack.get(), "ok") && socket_test::relay(2));
+    ack = button_command(2, module_revision(light));
+    REQUIRE(boolean(ack.get(), "ok") && socket_test::relay(3));
+}
+
 std::string sensor_rom(unsigned serial)
 {
     unsigned char bytes[8] = {0x28,
@@ -952,6 +1000,7 @@ void meteo_readings()
                       + meteo_row("b", "sens-0/1", "onewire", b) + ","
                       + meteo_row("humidity", "sens-0/2") + "]";
     REQUIRE(module_update(ControllerKind::Meteo, rows) == SocketResult::Ok);
+    socket_test::advance(20'000);
     const auto now = esp_timer_get_time() / 1000;
     MeteoPortReading bus;
     bus.available = true;
@@ -973,6 +1022,14 @@ void meteo_readings()
     REQUIRE(cJSON_GetArraySize(field(item(m.get(), 1), "devices")) == 0);
     REQUIRE(field(item(m.get(), 2), "humidityPct")->valuedouble == 56.25);
     REQUIRE(cJSON_GetArraySize(field(item(m.get(), 2), "devices")) == 0);
+    const auto display = controller_meteo_display_readings("b", "humidity");
+    REQUIRE(display.room.status == MeteoReadingStatus::Fresh);
+    REQUIRE(display.room.temperatureC == -5.5 && !display.room.humidityPct);
+    REQUIRE(display.floor.status == MeteoReadingStatus::Fresh);
+    REQUIRE(display.floor.temperatureC == 25.5 && !display.floor.humidityPct);
+    const auto swapped = controller_meteo_display_readings("humidity", "b");
+    REQUIRE(swapped.room.temperatureC == 25.5 && swapped.room.humidityPct == 56.25);
+    REQUIRE(swapped.floor.temperatureC == -5.5 && !swapped.floor.humidityPct);
     Json compact(controller_status_json(ControllerKind::Meteo, false), cJSON_Delete);
     REQUIRE(cJSON_GetArraySize(field(item(compact.get(), 0), "devices")) == 0);
     REQUIRE(cJSON_GetArraySize(field(item(compact.get(), 1), "devices")) == 0);
@@ -1356,8 +1413,9 @@ void modbus_meteo_thermostat()
     REQUIRE(display.floor.temperatureC == 17 && !display.floor.humidityPct);
     display = controller_meteo_display_readings("", "warmer");
     REQUIRE(display.room.status == MeteoReadingStatus::Unassigned);
-    REQUIRE(display.floor.status == MeteoReadingStatus::Incompatible);
-    REQUIRE(!display.floor.temperatureC && !display.floor.humidityPct);
+    REQUIRE(display.floor.status == MeteoReadingStatus::Fresh);
+    REQUIRE(display.floor.name == "Тёплый датчик");
+    REQUIRE(display.floor.temperatureC == 27 && !display.floor.humidityPct);
     REQUIRE(controller_meteo_display_readings("colder", "").room.temperatureC == 17);
     auto thermostat = module(ControllerKind::Thermostats);
     REQUIRE(boolean(item(thermostat.get()), "sensorAvailable"));
@@ -2298,6 +2356,14 @@ void thermostat_cached_sample()
 void heating_branches()
 {
     start();
+    {
+        const Json telemetry(heating_alarm_status_json(), cJSON_Delete);
+        REQUIRE(!boolean(telemetry.get(), "enabled"));
+        REQUIRE(!boolean(telemetry.get(), "boilerAssigned"));
+        REQUIRE(!boolean(telemetry.get(), "pumpAssigned"));
+        REQUIRE(cJSON_IsNull(field(telemetry.get(), "boilerActual")));
+        REQUIRE(cJSON_IsNull(field(telemetry.get(), "pumpActual")));
+    }
     const auto meteoRows =
         "[" + meteo_row("floor", "sens-0/1") + "," + meteo_row("air", "sens-0/2") + "]";
     REQUIRE(module_update(ControllerKind::Meteo, meteoRows) == SocketResult::Ok);
@@ -2306,11 +2372,11 @@ void heating_branches()
     REQUIRE(thermostat_update(thermostatRows) == SocketResult::Ok);
     const auto configure_heating = [](const std::string& pump, const std::string& floor) {
         const auto revision = module_revision(ControllerKind::Heating);
-        const auto body =
-            parse("{\"baseRevision\":" + std::to_string(revision)
-                  + ",\"enabled\":true,\"boilerRelayId\":\"rly-0/4\",\"pumpRelayId\":\"" + pump
-                  + "\",\"floorThermostatIds\":" + floor
-                  + R"(,"airThermostatIds":["air"],"valveOpenDelaySeconds":1})");
+        const auto body = parse(
+            "{\"baseRevision\":" + std::to_string(revision)
+            + ",\"enabled\":true,\"boilerRelayId\":\"rly-0/4\",\"pumpRelayId\":\"" + pump
+            + "\",\"floorThermostatIds\":" + floor
+            + R"(,"airThermostatIds":["air"],"valveOpenDelaySeconds":1,"restartRelayId":"rly-0/5"})");
         std::string error;
         return controller_update(ControllerKind::Heating, body.get(), error);
     };
@@ -2328,6 +2394,16 @@ void heating_branches()
         REQUIRE(boolean(status.get(), "boilerDemand") == boiler);
         REQUIRE(boolean(status.get(), "pumpActual") == pump);
         REQUIRE(boolean(status.get(), "boilerActual") == boiler);
+        const Json telemetry(heating_alarm_status_json(), cJSON_Delete);
+        REQUIRE(boolean(telemetry.get(), "enabled"));
+        REQUIRE(!boolean(telemetry.get(), "notify"));
+        REQUIRE(boolean(telemetry.get(), "boilerAssigned"));
+        REQUIRE(boolean(telemetry.get(), "pumpAssigned"));
+        REQUIRE(boolean(telemetry.get(), "pumpActual") == pump);
+        REQUIRE(boolean(telemetry.get(), "boilerActual") == boiler);
+        REQUIRE(field(telemetry.get(), "boilerRelayId") == nullptr);
+        REQUIRE(field(telemetry.get(), "pumpRelayId") == nullptr);
+        REQUIRE(field(telemetry.get(), "boilerProtection") == nullptr);
     };
     const auto temperatures = [](double floor, double air) {
         raw_temperature(floor, true, "sens-0/1", false);
@@ -2357,6 +2433,15 @@ void heating_branches()
     REQUIRE(events.size() == before_start + 2);
     REQUIRE(events[before_start] == "relay:rly-0/3:on");
     REQUIRE(events[before_start + 1] == "relay:rly-0/4:on");
+
+    socket_test::relay_valid(4, false);
+    step();
+    show_outputs(true, true);
+    socket_test::relay_valid(4, true);
+    socket_test::physical_relay(4, true);
+    step();
+    REQUIRE(!socket_test::relay(4));
+    show_outputs(true, true);
 
     REQUIRE(thermostat_config("[" + thermostat_row("air", "rly-0/2", "air") + ","
                               + thermostat_row("floor", "rly-0/1", "floor") + "]")
@@ -2414,6 +2499,601 @@ void heating_branches()
     const auto status = module(ControllerKind::Heating);
     REQUIRE(module_revision(ControllerKind::Heating) == revision + 1);
     REQUIRE(cJSON_IsNull(field(status.get(), "pumpActual")));
+    {
+        const Json telemetry(heating_alarm_status_json(), cJSON_Delete);
+        REQUIRE(!boolean(telemetry.get(), "pumpAssigned"));
+        REQUIRE(cJSON_IsNull(field(telemetry.get(), "pumpActual")));
+        REQUIRE(boolean(telemetry.get(), "boilerAssigned"));
+        REQUIRE(!boolean(telemetry.get(), "boilerActual"));
+    }
+    socket_test::advance(300'000, false);
+    const Json stale(heating_alarm_status_json(), cJSON_Delete);
+    REQUIRE(boolean(stale.get(), "boilerAssigned"));
+    REQUIRE(cJSON_IsNull(field(stale.get(), "boilerActual")));
+}
+
+void heating_pump_delays()
+{
+    start();
+    const auto meteo =
+        "[" + meteo_row("floor", "sens-0/1") + "," + meteo_row("air", "sens-0/2") + "]";
+    REQUIRE(module_update(ControllerKind::Meteo, meteo) == SocketResult::Ok);
+    REQUIRE(thermostat_update("[" + thermostat_row("floor", "rly-0/1", "floor") + ","
+                              + thermostat_row("air", "rly-0/2", "air") + "]")
+            == SocketResult::Ok);
+    const auto configure_delays = [](const std::string& additional) {
+        const auto revision = module_revision(ControllerKind::Heating);
+        const auto body = parse(
+            "{\"baseRevision\":" + std::to_string(revision)
+            + R"(,"enabled":true,"boilerRelayId":"rly-0/4","pumpRelayId":"rly-0/3","floorThermostatIds":["floor"],"airThermostatIds":["air"],"valveOpenDelaySeconds":3)"
+            + additional + "}");
+        std::string error;
+        return controller_update(ControllerKind::Heating, body.get(), error);
+    };
+    REQUIRE(configure_delays(R"(,"pumpOnDelaySeconds":1)") == SocketResult::InvalidInput);
+    REQUIRE(configure_delays(R"(,"pumpOnDelaySeconds":0,"pumpOffDelaySeconds":2)")
+            == SocketResult::InvalidInput);
+    REQUIRE(configure_delays(R"(,"pumpOnDelaySeconds":1,"pumpOffDelaySeconds":2)")
+            == SocketResult::Ok);
+    REQUIRE(configure_delays("") == SocketResult::Ok);
+    const auto settings = module(ControllerKind::Heating);
+    REQUIRE(field(settings.get(), "pumpOnDelaySeconds")->valueint == 1);
+    REQUIRE(field(settings.get(), "pumpOffDelaySeconds")->valueint == 2);
+
+    const auto drive = [](double floor, double air, unsigned cycles) {
+        for (unsigned cycle = 0; cycle < cycles; ++cycle) {
+            raw_temperature(floor, true, "sens-0/1", false);
+            raw_temperature(air, true, "sens-0/2", false);
+            step(60'000);
+        }
+    };
+    const auto waiting = [](std::string_view expected) {
+        const auto status = module(ControllerKind::Heating);
+        const auto* value = cJSON_GetStringValue(field(status.get(), "pumpDelayState"));
+        return value && value == expected;
+    };
+    for (unsigned cycle = 0; cycle < 650 && !socket_test::relay(0); ++cycle)
+        drive(19, 19, 1);
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1) && waiting("waiting-on"));
+    drive(19, 19, 9);
+    REQUIRE(!socket_test::relay(2) && !socket_test::relay(3));
+    drive(19, 19, 1);
+    REQUIRE(socket_test::relay(2) && socket_test::relay(3));  // One second, not one plus three.
+    const auto first = module(ControllerKind::Heating);
+    const auto* valves = field(first.get(), "thermostats");
+    REQUIRE(boolean(cJSON_GetArrayItem(valves, 0), "ready"));
+    REQUIRE(!boolean(cJSON_GetArrayItem(valves, 1), "ready"));
+
+    drive(19, 19, 610);
+    drive(23, 19, 1);
+    REQUIRE(!socket_test::relay(0) && socket_test::relay(2) && waiting("waiting-off"));
+    REQUIRE(socket_test::relay(3));  // The ready radiator can still request heat on its own.
+    drive(23, 19, 19);
+    REQUIRE(socket_test::relay(2));
+    drive(23, 19, 1);
+    REQUIRE(!socket_test::relay(2) && socket_test::relay(3));
+
+    REQUIRE(configure_delays(R"(,"pumpOnDelaySeconds":1,"pumpOffDelaySeconds":65)")
+            == SocketResult::Ok);
+    drive(19, 23, 1210);
+    REQUIRE(socket_test::relay(2) && !socket_test::relay(1) && socket_test::relay(3));
+    drive(23, 23, 1);
+    REQUIRE(!socket_test::relay(0) && socket_test::relay(2) && !socket_test::relay(3));
+    REQUIRE(waiting("waiting-off"));
+    for (unsigned cycle = 0; cycle < 620 && !socket_test::relay(0); ++cycle)
+        drive(19, 23, 1);
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(2) && !socket_test::relay(3));
+    REQUIRE(waiting("waiting-on"));  // Renewed demand must first re-confirm an open floor path.
+    drive(19, 23, 610);
+    REQUIRE(socket_test::relay(2) && socket_test::relay(3));
+    drive(23, 23, 1);
+    REQUIRE(waiting("waiting-off") && socket_test::relay(2) && !socket_test::relay(3));
+    raw_temperature(23, false, "sens-0/1");
+    REQUIRE(!socket_test::relay(2) && !socket_test::relay(3));
+}
+
+void heating_monitoring_bindings()
+{
+    start(kKinconyB8BoardProfileId);
+    const auto telemetry = [] {
+        return Json(heating_alarm_status_json(), cJSON_Delete);
+    };
+    {
+        const auto unassigned = telemetry();
+        REQUIRE(cJSON_IsNull(field(unassigned.get(), "supplyTemperatureC")));
+        REQUIRE(cJSON_IsNull(field(unassigned.get(), "returnTemperatureC")));
+        REQUIRE(cJSON_IsArray(field(unassigned.get(), "floorTemperatures")));
+        REQUIRE(cJSON_GetArraySize(field(unassigned.get(), "floorTemperatures")) == 0);
+    }
+    const auto rom = sensor_rom(1);
+    const auto supply = meteo_row("supply", "sens-0/1", "onewire", rom);
+    const std::string returnProbe = R"({"id":"return","name":"NTC","portId":"sensA-0/1",
+        "sensorType":"ntc10k","address":"","ntc":{"beta":3950,"referenceMv":1260}})";
+    const auto modbus = [](const std::string& id, int address, const std::string& model) {
+        return "{\"id\":\"" + id + "\",\"name\":\"" + id
+               + R"(","portId":"rs485","sensorType":"modbus_rtu","address":"",
+                    "modbus":{"address":)"
+               + std::to_string(address) + R"(,"channel":1,"function":4,"temperatureRegister":0,
+                    "temperatureScale":0.1,"humidityRegister":null,"humidityScale":0.1)"
+               + model + "}}";
+    };
+    const auto meteoRows = "[" + supply + "," + returnProbe + "," + meteo_row("air", "sens-0/2")
+                           + "," + modbus("generic", 7, "") + ","
+                           + modbus("rs-ntc", 8, R"(,"sensorModel":"ntc10k")") + ","
+                           + modbus("fcplcn", 9, R"(,"sensorModel":"fcplcn")") + "]";
+    REQUIRE(module_update(ControllerKind::Meteo, meteoRows) == SocketResult::Ok);
+    configure();
+    REQUIRE(thermostat_config("[" + thermostat_row("floor", "rly-0/6", "air") + ","
+                              + thermostat_row("floor-extra", "rly-0/7", "air") + ","
+                              + thermostat_row("air", "rly-0/8", "air") + "]")
+            == SocketResult::Ok);
+
+    const auto change = [](const std::string& additional,
+                           const std::string& floor = R"(["floor","floor-extra"])") {
+        const auto revision = module_revision(ControllerKind::Heating);
+        const auto body = parse(
+            "{\"baseRevision\":" + std::to_string(revision)
+            + R"(,"enabled":false,"boilerRelayId":"rly-0/4","pumpRelayId":"","floorThermostatIds":)"
+            + floor + R"(,"airThermostatIds":["air"],"valveOpenDelaySeconds":180)" + additional
+            + "}");
+        std::string error;
+        return controller_update(ControllerKind::Heating, body.get(), error);
+    };
+    REQUIRE(change(R"(,"supplyMeteoId":"another-plc/supply")") == SocketResult::InvalidInput);
+    REQUIRE(change(R"(,"supplyMeteoId":"missing")") == SocketResult::Conflict);
+    REQUIRE(change(R"(,"supplyMeteoId":"air")") == SocketResult::Conflict);
+    REQUIRE(change(R"(,"returnMeteoId":"generic")") == SocketResult::Conflict);
+    REQUIRE(change(R"(,"returnMeteoId":"fcplcn")") == SocketResult::Conflict);
+    REQUIRE(change(R"(,"pumpReturnMeteoId":"air")") == SocketResult::Conflict);
+    REQUIRE(change(R"(,"floorProbes":[{"thermostatId":"air","meteoId":"supply"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(change(R"(,"floorProbes":[{"thermostatId":"floor","meteoId":"air"}])")
+            == SocketResult::Conflict);
+    REQUIRE(change(R"(,"floorProbes":[{"thermostatId":"floor","meteoId":"missing"}])")
+            == SocketResult::Conflict);
+    REQUIRE(change(R"(,"floorProbes":[{"thermostatId":"floor","meteoId":"another-plc/supply"}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(
+        change(
+            R"(,"floorProbes":[{"thermostatId":"floor","meteoId":"return"},{"thermostatId":"floor","meteoId":"supply"}])")
+        == SocketResult::InvalidInput);
+    REQUIRE(change(R"(,"restartRelayId":"rly-0/4")") == SocketResult::InvalidInput);
+    REQUIRE(change(R"(,"restartRelayId":"rly-0/1")") == SocketResult::Conflict);
+    std::string error;
+    REQUIRE(controllers_set_relay("rly-0/5", true, error) == SocketResult::Ok);
+    REQUIRE(socket_test::relay(4));
+    const auto writes_before_assignment = socket_test::events().size();
+    REQUIRE(
+        change(
+            R"(,"supplyMeteoId":"supply","returnMeteoId":"return","restartRelayId":"rly-0/5","pumpSupplyMeteoId":"return","pumpReturnMeteoId":"supply","floorProbes":[{"thermostatId":"floor","meteoId":"supply"}])")
+        == SocketResult::Ok);
+    REQUIRE(!socket_test::relay(4));
+    REQUIRE(socket_test::recovery_policy(4) == HardwareRelayRecovery::Controller);
+    REQUIRE(controllers_set_relay("rly-0/5", true, error) == SocketResult::Conflict);
+    REQUIRE(update(R"([{"id":"socket-1","name":"Кухня","relayId":"rly-0/5","inputId":""}])")
+            == SocketResult::Conflict);
+
+    const auto old_revision = module_revision(ControllerKind::Heating);
+    REQUIRE(change("") == SocketResult::Ok);
+    REQUIRE(module_revision(ControllerKind::Heating) == old_revision);
+    const auto readSupply = [&](bool available) {
+        socket_test::advance(20'000);
+        const auto now = esp_timer_get_time() / 1000;
+        MeteoPortReading bus;
+        bus.available = true;
+        bus.lastSuccessMs = now;
+        bus.devices = {{rom, available, 47.5, now, available ? "" : "CRC fault"}};
+        meteo_fake::reading("sens-0/1", bus);
+    };
+    raw_temperature(22, true, "sens-0/2");
+    readSupply(true);
+    analog_fake::reading("sensA-0/1", {1.26F, esp_timer_get_time()});
+    auto reading = module(ControllerKind::Heating);
+    REQUIRE(!boolean(reading.get(), "enabled"));
+    REQUIRE(field(reading.get(), "supplyTemperatureC")->valuedouble == 47.5);
+    REQUIRE(std::abs(cJSON_GetNumberValue(field(reading.get(), "returnTemperatureC")) - 25.0)
+            < 0.001);
+    REQUIRE(std::abs(cJSON_GetNumberValue(field(reading.get(), "pumpSupplyTemperatureC")) - 25.0)
+            < 0.001);
+    REQUIRE(cJSON_GetNumberValue(field(reading.get(), "pumpReturnTemperatureC")) == 47.5);
+    {
+        const auto fresh = telemetry();
+        REQUIRE(!boolean(fresh.get(), "enabled"));
+        REQUIRE(cJSON_GetNumberValue(field(fresh.get(), "supplyTemperatureC")) == 47.5);
+        REQUIRE(std::abs(cJSON_GetNumberValue(field(fresh.get(), "returnTemperatureC")) - 25.0)
+                < 0.001);
+        REQUIRE(field(fresh.get(), "supplyMeteoId") == nullptr);
+        REQUIRE(field(fresh.get(), "returnMeteoId") == nullptr);
+        REQUIRE(std::abs(cJSON_GetNumberValue(field(fresh.get(), "pumpSupplyTemperatureC")) - 25.0)
+                < 0.001);
+        REQUIRE(cJSON_GetNumberValue(field(fresh.get(), "pumpReturnTemperatureC")) == 47.5);
+        REQUIRE(field(fresh.get(), "floorProbes") == nullptr);
+        const auto* floors = field(fresh.get(), "floorTemperatures");
+        REQUIRE(cJSON_GetArraySize(floors) == 2);
+        const auto* floor = cJSON_GetArrayItem(floors, 0);
+        REQUIRE(std::string_view(cJSON_GetStringValue(field(floor, "id"))) == "floor");
+        REQUIRE(std::string_view(cJSON_GetStringValue(field(floor, "name"))) == "floor");
+        REQUIRE(cJSON_GetNumberValue(field(floor, "temperatureC")) == 47.5);
+        REQUIRE(cJSON_IsNull(field(cJSON_GetArrayItem(floors, 1), "temperatureC")));
+    }
+    readSupply(false);
+    reading = module(ControllerKind::Heating);
+    REQUIRE(cJSON_IsNull(field(reading.get(), "supplyTemperatureC")));
+    REQUIRE(cJSON_IsNull(field(telemetry().get(), "supplyTemperatureC")));
+    REQUIRE(cJSON_IsNull(field(cJSON_GetArrayItem(field(telemetry().get(), "floorTemperatures"), 0),
+                               "temperatureC")));
+
+    REQUIRE(change(R"(,"returnMeteoId":"rs-ntc")") == SocketResult::Ok);
+    socket_test::advance(20'000);
+    modbus_meteo_fake::reading("rs-ntc",
+                               {true, 35.25, std::nullopt, esp_timer_get_time() / 1000, ""});
+    reading = module(ControllerKind::Heating);
+    REQUIRE(cJSON_GetNumberValue(field(reading.get(), "returnTemperatureC")) == 35.25);
+    REQUIRE(cJSON_GetNumberValue(field(telemetry().get(), "returnTemperatureC")) == 35.25);
+    socket_test::advance(120'000'000, false);
+    REQUIRE(cJSON_IsNull(field(telemetry().get(), "returnTemperatureC")));
+
+    // Replacing a configured probe with a DHT22 retains its ID without reporting new air readings.
+    REQUIRE(module_update(ControllerKind::Meteo, "[" + meteo_row("supply", "sens-0/1") + "]")
+            == SocketResult::Ok);
+    raw_temperature(47.5);
+    reading = module(ControllerKind::Heating);
+    REQUIRE(cJSON_IsNull(field(reading.get(), "supplyTemperatureC")));
+    REQUIRE(cJSON_IsNull(field(reading.get(), "returnTemperatureC")));
+    REQUIRE(cJSON_IsNull(field(telemetry().get(), "supplyTemperatureC")));
+    REQUIRE(std::string_view(field(reading.get(), "supplyMeteoId")->valuestring) == "supply");
+    REQUIRE(cJSON_GetArraySize(field(reading.get(), "floorProbes")) == 1);
+    REQUIRE(change(R"(,"supplyMeteoId":"supply")") == SocketResult::Ok);
+
+    reboot();
+    REQUIRE(!socket_test::relay(4));
+    REQUIRE(controllers_set_relay("rly-0/5", true, error) == SocketResult::Conflict);
+    reading = module(ControllerKind::Heating);
+    REQUIRE(std::string_view(field(reading.get(), "supplyMeteoId")->valuestring) == "supply");
+    const auto writes = socket_test::events();
+    REQUIRE(std::find(writes.begin() + writes_before_assignment, writes.end(), "relay:rly-0/5:on")
+            == writes.end());
+    const auto* binding = cJSON_GetArrayItem(field(reading.get(), "floorProbes"), 0);
+    REQUIRE(std::string_view(cJSON_GetStringValue(field(binding, "meteoId"))) == "supply");
+    REQUIRE(change("", R"(["floor-extra"])") == SocketResult::Ok);
+    reading = module(ControllerKind::Heating);
+    REQUIRE(cJSON_GetArraySize(field(reading.get(), "floorProbes")) == 0);
+    REQUIRE(change(R"(,"supplyMeteoId":"","returnMeteoId":"","restartRelayId":"","floorProbes":[])")
+            == SocketResult::Ok);
+    REQUIRE(socket_test::recovery_policy(4) == HardwareRelayRecovery::Buffered);
+}
+
+void heating_boiler_protection()
+{
+    start();
+    const auto rom = sensor_rom(47);
+    REQUIRE(module_update(ControllerKind::Meteo,
+                          "[" + meteo_row("room") + ","
+                              + meteo_row("supply", "sens-0/2", "onewire", rom) + "]")
+            == SocketResult::Ok);
+    REQUIRE(thermostat_update("[" + thermostat_row("air", "rly-0/1", "room") + "]")
+            == SocketResult::Ok);
+    const auto configure_guard = [](std::string guard, std::string source = "supply") {
+        const auto revision = module_revision(ControllerKind::Heating);
+        auto body = parse(
+            "{\"baseRevision\":" + std::to_string(revision)
+            + R"(,"enabled":true,"boilerRelayId":"rly-0/4","pumpRelayId":"","restartRelayId":"rly-0/5","floorThermostatIds":[],"airThermostatIds":["air"],"valveOpenDelaySeconds":1,"supplyMeteoId":")"
+            + source + "\"" + guard + "}");
+        std::string error;
+        return controller_update(ControllerKind::Heating, body.get(), error);
+    };
+    const std::string guard =
+        R"(,"boilerProtection":{"targetC":60,"deltaC":10,"delaySeconds":10,"restartOffSeconds":1,"restart":true,"notify":true})";
+    REQUIRE(configure_guard(guard, "") == SocketResult::InvalidInput);
+    REQUIRE(configure_guard(guard, "room") == SocketResult::Conflict);
+    REQUIRE(
+        configure_guard(
+            R"(,"boilerProtection":{"targetC":60,"deltaC":10,"delaySeconds":10.5,"restartOffSeconds":1,"restart":true,"notify":true})")
+        == SocketResult::InvalidInput);
+    REQUIRE(configure_guard(guard) == SocketResult::Ok);
+    REQUIRE(configure_guard("") == SocketResult::Ok);  // An older editor preserves protection.
+    const auto drive = [&](double temperature, unsigned cycles, bool available = true) {
+        for (unsigned index = 0; index < cycles; ++index) {
+            socket_test::advance(100'000);
+            const auto now = esp_timer_get_time() / 1000;
+            MeteoPortReading room;
+            room.available = true;
+            room.lastSuccessMs = now;
+            room.temperatureC = 19;
+            meteo_fake::reading("sens-0/1", room);
+            MeteoPortReading supply;
+            supply.available = true;
+            supply.lastSuccessMs = now;
+            supply.devices = {{rom, available, temperature, now, available ? "" : "CRC fault"}};
+            meteo_fake::reading("sens-0/2", supply);
+            socket_controller_test_step();
+        }
+    };
+    const auto status_is = [](const char* key, std::string_view expected) {
+        const auto status = module(ControllerKind::Heating);
+        const auto* value = cJSON_GetStringValue(field(status.get(), key));
+        return value && value == expected;
+    };
+    const auto alarm = [] {
+        Json status(heating_alarm_status_json(), cJSON_Delete);
+        REQUIRE(boolean(status.get(), "notify"));
+        return boolean(status.get(), "alarm");
+    };
+    const auto cuts = [] {
+        const auto events = socket_test::events();
+        return std::count(events.begin(), events.end(), "relay:rly-0/5:on");
+    };
+
+    drive(50, 120);
+    REQUIRE(status_is("boilerProtectionState", "idle") && !alarm() && cuts() == 0);
+    drive(61, 550);
+    REQUIRE(socket_test::relay(3) && status_is("boilerProtectionState", "normal"));
+    drive(50, 80);
+    REQUIRE(status_is("boilerProtectionState", "waiting") && !alarm());
+    drive(0, 1, false);
+    REQUIRE(status_is("boilerProtectionState", "sensor-unavailable") && !alarm());
+    drive(50, 100);
+    REQUIRE(!alarm() && cuts() == 0);
+    drive(50, 1);
+    REQUIRE(alarm() && status_is("boilerProtectionRestartState", "pulsing"));
+    REQUIRE(!socket_test::relay(3) && socket_test::relay(4) && cuts() == 1);
+    socket_test::advance(1'000'000);  // GPIO safety expires without another Heating cycle.
+    REQUIRE(!socket_test::relay(4));
+    reboot();
+    REQUIRE(alarm() && status_is("boilerProtectionRestartState", "attempted"));
+    drive(50, 730);
+    REQUIRE(alarm() && socket_test::relay(3) && !socket_test::relay(4) && cuts() == 1);
+    drive(0, 1, false);
+    REQUIRE(alarm());
+    drive(59, 1);
+    REQUIRE(alarm());
+    drive(60, 1);
+    REQUIRE(!alarm() && status_is("boilerProtectionRestartState", "idle"));
+
+    drive(50, 100);
+    socket_test::fail_commit();
+    drive(50, 1);
+    REQUIRE(alarm() && status_is("boilerProtectionRestartState", "unavailable"));
+    drive(50, 30);
+    REQUIRE(cuts() == 1 && !socket_test::relay(4));
+
+    drive(60, 1);  // Clear the earlier incident after the injected one-off NVS failure.
+    const std::string power_rows =
+        R"([{"id":"grid","name":"Ввод","phaseCount":3,"inputIds":["in-0/2","in-0/3","in-0/4"],"notify":true}])";
+    REQUIRE(module_update(ControllerKind::Power, power_rows) == SocketResult::Ok);
+    auto with_power = [&](std::string_view id) {
+        return guard.substr(0, guard.size() - 1) + ",\"powerLineId\":\"" + std::string(id) + "\"}";
+    };
+    REQUIRE(configure_guard(with_power("missing")) == SocketResult::Conflict);
+    REQUIRE(configure_guard(with_power("grid")) == SocketResult::Ok);
+    REQUIRE(configure_guard(guard) == SocketResult::Ok);  // Legacy nested body keeps the binding.
+    const auto set_phase = [](unsigned index, bool present, bool known = true) {
+        const auto level = board_profile_active().inputs[index].activeHigh;
+        socket_test::input(index, present ? level : !level, known);
+    };
+    set_phase(1, false);
+    set_phase(2, true);
+    set_phase(3, true);
+    drive(50, 130);
+    REQUIRE(socket_test::relay(3) && status_is("boilerProtectionState", "power-off"));
+    REQUIRE(!alarm() && cuts() == 1);
+    set_phase(1, false, false);
+    drive(50, 1);
+    REQUIRE(status_is("boilerProtectionState", "power-unavailable") && !alarm());
+    set_phase(1, true);
+    drive(50, 90);
+    REQUIRE(status_is("boilerProtectionState", "waiting"));
+    set_phase(2, false);
+    drive(50, 1);
+    REQUIRE(status_is("boilerProtectionState", "power-off"));
+    set_phase(2, true);
+    drive(50, 100);
+    REQUIRE(!alarm() && cuts() == 1);
+    drive(50, 1);
+    REQUIRE(alarm() && cuts() == 2 && socket_test::relay(4));
+    set_phase(1, false);  // A downstream line naturally loses power during the cut.
+    drive(50, 5);
+    REQUIRE(status_is("boilerProtectionState", "power-off"));
+    REQUIRE(status_is("boilerProtectionRestartState", "pulsing") && socket_test::relay(4));
+    drive(50, 5);
+    REQUIRE(!socket_test::relay(4) && cuts() == 2);
+    drive(60, 10);
+    REQUIRE(alarm() && status_is("boilerProtectionState", "power-off"));
+    REQUIRE(module_update(ControllerKind::Power, "[]") == SocketResult::Ok);
+    drive(60, 10);
+    REQUIRE(alarm() && status_is("boilerProtectionState", "power-unavailable"));
+    REQUIRE(configure_guard(guard) == SocketResult::Ok);
+    reboot();
+    REQUIRE(alarm() && status_is("boilerProtectionState", "power-unavailable"));
+    const auto saved = module(ControllerKind::Heating);
+    const auto* binding = field(field(saved.get(), "boilerProtection"), "powerLineId");
+    REQUIRE(std::string_view(cJSON_GetStringValue(binding)) == "grid");
+    REQUIRE(module_update(ControllerKind::Power, power_rows) == SocketResult::Ok);
+    set_phase(1, true);
+    set_phase(2, true);
+    set_phase(3, true);
+    drive(60, 1);
+    REQUIRE(!alarm() && cuts() == 2);
+
+    const std::string remote_plc = "fcplcn-0123456789abcdef0123456789abcdef";
+    const std::string qualified = remote_plc + "/grid";
+    const auto request_power = [](std::string_view expected) {
+        Json request(boiler_power_request("boot-guard", esp_timer_get_time()), cJSON_Delete);
+        REQUIRE(request);
+        const auto* sources = field(request.get(), "sources");
+        REQUIRE(cJSON_GetArraySize(sources) == (expected.empty() ? 0 : 1));
+        if (!expected.empty())
+            REQUIRE(cJSON_GetStringValue(cJSON_GetArrayItem(sources, 0)) == expected);
+        return static_cast<unsigned>(cJSON_GetNumberValue(field(request.get(), "sequence")));
+    };
+    const auto reply_power = [&](unsigned sequence,
+                                 std::string_view power,
+                                 unsigned duration,
+                                 bool retained = false,
+                                 std::string_view own_id = "fcplcn-own") {
+        const auto packet =
+            R"({"bootId":"boot-guard","sequence":)" + std::to_string(sequence) + R"(,"source":")"
+            + remote_plc + R"(","sourceName":"Котельная","id":"grid","name":"Ввод","power":)"
+            + std::string(power) + R"(,"validForMs":)" + std::to_string(duration) + "}";
+        return boiler_power_receive(packet, retained, own_id, "boot-guard", esp_timer_get_time());
+    };
+    drive(61, 650);  // Re-establish the thermostat's confirmed demand after the previous reboot.
+    REQUIRE(socket_test::relay(3));
+    boiler_power_connection(true);
+    const auto discover = request_power("");
+    REQUIRE(configure_guard(with_power(qualified)) == SocketResult::Conflict);
+    REQUIRE(!reply_power(discover, "true", 3000, true));
+    REQUIRE(!reply_power(discover, "true", 3000, false, remote_plc));
+    REQUIRE(!reply_power(discover, "true", 3001));
+    REQUIRE(reply_power(discover, "null", 0));
+    REQUIRE(!reply_power(discover, "true", 3000));
+    const auto editor = module(ControllerKind::Heating);
+    const auto* catalogue = field(editor.get(), "remotePowerLines");
+    REQUIRE(cJSON_GetArraySize(catalogue) == 1);
+    REQUIRE(cJSON_GetStringValue(field(cJSON_GetArrayItem(catalogue, 0), "id")) == qualified);
+    Json compact(controller_status_json(ControllerKind::Heating, false), cJSON_Delete);
+    REQUIRE(!field(compact.get(), "remotePowerLines"));
+    REQUIRE(configure_guard(with_power(qualified)) == SocketResult::Ok);
+    REQUIRE(status_is("boilerProtectionState", "power-unavailable"));
+    REQUIRE(reply_power(request_power(qualified), "false", 3000));
+    drive(50, 10);
+    REQUIRE(status_is("boilerProtectionState", "power-off") && !alarm());
+    const auto late = request_power(qualified);
+    drive(50, 5);
+    REQUIRE(reply_power(late, "true", 400));  // Metadata is accepted after the power grant expires.
+    REQUIRE(status_is("boilerProtectionState", "power-unavailable"));
+    REQUIRE(socket_test::relay(3));
+    for (unsigned sample = 0; sample < 100; ++sample) {
+        if (sample % 10 == 0)
+            REQUIRE(reply_power(request_power(qualified), "true", 3000));
+        drive(50, 1);
+    }
+    REQUIRE(!alarm() && cuts() == 2);
+    drive(50, 1);
+    REQUIRE(alarm() && cuts() == 3 && socket_test::relay(4));
+    const auto before_disconnect = request_power(qualified);
+    boiler_power_connection(false);
+    REQUIRE(!reply_power(before_disconnect, "true", 3000));
+    drive(50, 5);
+    REQUIRE(status_is("boilerProtectionState", "power-unavailable") && socket_test::relay(4));
+    drive(50, 5);
+    REQUIRE(!socket_test::relay(4) && cuts() == 3);
+    drive(60, 1);
+    REQUIRE(alarm());
+    reboot();
+    const auto restored = module(ControllerKind::Heating);
+    REQUIRE(cJSON_GetStringValue(field(field(restored.get(), "boilerProtection"), "powerLineId"))
+            == qualified);
+    REQUIRE(alarm() && status_is("boilerProtectionState", "power-unavailable"));
+}
+
+void power_monitoring()
+{
+    start(kFcplc080806BoardProfileId);  // Closed contacts are explicitly active HIGH on this board.
+    const auto kind = ControllerKind::Power;
+    auto status = module(kind);
+    REQUIRE(boolean(status.get(), "supported") && !boolean(status.get(), "enabled"));
+    configure(with_input);
+    REQUIRE(module_update(
+                kind,
+                R"([{"id":"bad","name":"Bad","phaseCount":1,"inputIds":["in-0/1"],"notify":true}])")
+            == SocketResult::Conflict);
+    REQUIRE(module_update(
+                kind,
+                R"([{"id":"bad","name":"Bad","phaseCount":3,"inputIds":["in-0/2"],"notify":true}])")
+            == SocketResult::InvalidInput);
+    REQUIRE(
+        module_update(
+            kind,
+            R"([{"id":"bad","name":"Bad","phaseCount":3,"inputIds":["in-0/2","in-0/2","in-0/3"],"notify":true}])")
+        == SocketResult::InvalidInput);
+    const std::string rows =
+        R"([{"id":"grid","name":"Ввод","phaseCount":3,"inputIds":["in-0/2","in-0/3","in-0/4"],"notify":true},
+            {"id":"backup","name":"Резерв","phaseCount":1,"inputIds":["in-0/5"],"notify":false}])";
+    const auto relay_events = [] {
+        auto events = socket_test::events();
+        events.erase(std::remove_if(events.begin(),
+                                    events.end(),
+                                    [](const auto& event) {
+                                        return event.compare(0, 6, "relay:") != 0;
+                                    }),
+                     events.end());
+        return events;
+    };
+    const auto before = relay_events();
+    REQUIRE(module_update(kind, rows) == SocketResult::Ok);
+    REQUIRE(update(R"([{"id":"socket-1","name":"Кухня","relayId":"rly-0/1","inputId":"in-0/3"}])")
+            == SocketResult::Conflict);
+    auto phase = [](const cJSON* row, const char* field_name, int index) {
+        return cJSON_GetArrayItem(field(row, field_name), index);
+    };
+    auto advance = [](unsigned samples) {
+        for (unsigned sample = 0; sample < samples; ++sample)
+            step();
+    };
+    for (unsigned input = 1; input < 5; ++input)
+        socket_test::input(input, true);
+    step();
+    status = module(kind);
+    REQUIRE(std::string_view(cJSON_GetStringValue(field(item(status.get()), "status")))
+            == "online");
+    REQUIRE(cJSON_IsTrue(phase(item(status.get()), "phasePresent", 0)));
+    REQUIRE(cJSON_IsTrue(phase(item(status.get(), 1), "phasePresent", 0)));
+    REQUIRE(cJSON_GetArraySize(field(field(status.get(), "ports"), "inputs")) == 8);
+    Json power_source(boiler_power_source("boot-source"), cJSON_Delete);
+    REQUIRE(boolean(item(power_source.get()), "power"));
+    REQUIRE(cJSON_GetNumberValue(field(item(power_source.get()), "validForMs")) == 3000);
+
+    socket_test::input(2, false);
+    advance(29);
+    socket_test::input(3, false);
+    step();
+    status = module(kind);
+    REQUIRE(std::string_view(cJSON_GetStringValue(field(item(status.get()), "status")))
+            == "outage");
+    REQUIRE(cJSON_IsFalse(phase(item(status.get()), "phasePresent", 1)));
+    REQUIRE(cJSON_IsFalse(phase(item(status.get()), "phaseAlarms", 1)));
+    power_source.reset(boiler_power_source("boot-source"));
+    REQUIRE(cJSON_IsFalse(field(item(power_source.get()), "power")));
+    REQUIRE(cJSON_GetNumberValue(field(item(power_source.get()), "validForMs")) > 0);
+    step();
+    status.reset(controller_status_json(kind, false));
+    REQUIRE(!field(status.get(), "ports"));
+    REQUIRE(cJSON_IsTrue(phase(item(status.get()), "phaseAlarms", 1)));
+    REQUIRE(cJSON_IsFalse(phase(item(status.get()), "phaseAlarms", 2)));
+
+    socket_test::input(2, false, false);
+    step();
+    status = module(kind);
+    REQUIRE(cJSON_IsNull(phase(item(status.get()), "phasePresent", 1)));
+    REQUIRE(cJSON_IsNull(phase(item(status.get()), "phaseAlarms", 1)));
+    REQUIRE(std::string_view(cJSON_GetStringValue(field(item(status.get()), "status")))
+            == "outage");
+    socket_test::input(3, true);
+    step();
+    status = module(kind);
+    REQUIRE(std::string_view(cJSON_GetStringValue(field(item(status.get()), "status")))
+            == "unknown");
+
+    socket_test::input(2, false);
+    advance(20);
+    step(500'000);  // Fresh again, but the missing sampling interval breaks continuity.
+    advance(11);
+    status = module(kind);
+    REQUIRE(cJSON_IsFalse(phase(item(status.get()), "phaseAlarms", 1)));
+    step(300'000, false);
+    status = module(kind);
+    REQUIRE(cJSON_IsNull(phase(item(status.get()), "phaseAlarms", 1)));
+    REQUIRE(module_update(kind, rows, false) == SocketResult::Ok);
+    status = module(kind);
+    REQUIRE(std::string_view(cJSON_GetStringValue(field(item(status.get()), "status")))
+            == "disabled");
+    REQUIRE(cJSON_IsNull(phase(item(status.get()), "phasePresent", 1)));
+    REQUIRE(relay_events() == before);
+    reboot();
+    status = module(kind);
+    REQUIRE(!boolean(status.get(), "enabled") && boolean(item(status.get()), "notify"));
+    REQUIRE(cJSON_GetArraySize(field(item(status.get()), "inputIds")) == 3);
 }
 
 void button_confirmation()
@@ -3105,6 +3785,7 @@ int main(int argc, char** argv)
         {"modbus_meteo_thermostat", modbus_meteo_thermostat},
         {"modbus_meteo_server", modbus_meteo_server},
         {"modbus_controller_server", modbus_controller_server},
+        {"mqtt_revision_fence", mqtt_revision_fence},
         {"standalone_buttons_local", standalone_buttons_local},
         {"standalone_buttons_remote", standalone_buttons_remote},
         {"standalone_buttons_rs485", standalone_buttons_rs485},
@@ -3137,6 +3818,10 @@ int main(int argc, char** argv)
         {"thermostat_dwell_defaults", thermostat_dwell_defaults},
         {"thermostat_cached_sample", thermostat_cached_sample},
         {"heating_branches", heating_branches},
+        {"heating_pump_delays", heating_pump_delays},
+        {"heating_monitoring_bindings", heating_monitoring_bindings},
+        {"heating_boiler_protection", heating_boiler_protection},
+        {"power_monitoring", power_monitoring},
         {"button_confirmation", button_confirmation},
         {"fram_states", fram_states},
         {"fram_safe_boot", fram_safe_boot},

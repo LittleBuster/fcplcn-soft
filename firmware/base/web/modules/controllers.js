@@ -5,12 +5,15 @@
 import { meteoSettings, validMeteoItem } from './meteo.js';
 import { buttonCatalogue, buttonsSettings, validButtonItem } from './buttons.js';
 import { createHeatingUI } from './heating.js';
+import { remotePowerCatalogue } from './heating-protection.js';
 import { leakSensorOwner, leakSettings, validLeakItem } from './leaks.js';
+import { createPowerUI, powerSettings, validatePowerSnapshot } from './power.js';
 import { validSecuritySensorType } from './security.js';
 
 export function createControllersUI(context) {
   const { controllers, state } = context;
   const heating = createHeatingUI(context);
+  const power = createPowerUI(context);
   let noticeTimer = null;
   let noticeVersion = 0;
   const api = (...args) => context.api(...args);
@@ -69,6 +72,7 @@ export function createControllersUI(context) {
 
   /** @brief Build a settings-only DTO; runtime readings and thermostat enabled flags stay out. */
   function controllerSettings(items, model) {
+    if (model?.isPower) return powerSettings(items);
     if (model?.isLeaks) return leakSettings(items);
     if (model?.isButtons) return buttonsSettings(items);
     if (model?.isSecurity)
@@ -131,6 +135,7 @@ export function createControllersUI(context) {
 
   function validateControllerSnapshot(snapshot, model) {
     if (model.isHeating) return heating.validateHeatingSnapshot(snapshot);
+    if (model.isPower) return validatePowerSnapshot(snapshot);
     if (model.isSecurity) {
       if (
         !snapshot ||
@@ -258,12 +263,12 @@ export function createControllersUI(context) {
 
   function acceptControllersSnapshot(snapshot, replaceIds = []) {
     const optional = (model) =>
-      model.isIrrigation || model.isButtons || model.isLeaks || model.isHeating;
+      model.isIrrigation || model.isButtons || model.isLeaks || model.isHeating || model.isPower;
     const supported = controllers.filter(
       (model) =>
         !optional(model) ||
-        (model.isHeating
-          ? snapshot?.heating?.supported === true
+        (model.isHeating || model.isPower
+          ? snapshot?.[model.id]?.supported === true
           : snapshot?.[model.id] !== undefined),
     );
     for (const model of controllers.filter(optional)) {
@@ -274,6 +279,7 @@ export function createControllersUI(context) {
         model.snapshot = null;
         if (model.isIrrigation) model.remoteTanks = [];
         if (model.isButtons) model.buttonTargets = [];
+        if (model.isHeating) model.remotePowerLines = [];
         if (state.controllersView === model.id) state.controllersView = '';
       }
     }
@@ -338,6 +344,7 @@ export function createControllersUI(context) {
             item.inputId,
             item.portId,
             ...(owner.isLeaks ? item.sensors.map(({ inputId }) => inputId) : []),
+            ...(owner.isPower ? item.inputIds : []),
           ].includes(resource.id),
       );
       if (!known) add(resource.id, resource.ownerController, resource.ownerId, resource.ownerName);
@@ -353,7 +360,12 @@ export function createControllersUI(context) {
           add(source?.readerPortId, model.id, 'reader', 'Считыватель iButton');
         }
       for (const item of [...(model.snapshot?.items || []), ...model.draft]) {
-        for (const port of [item.pumpRelayId, item.valveRelayId, ...(item.levelInputs || [])])
+        for (const port of [
+          item.pumpRelayId,
+          item.valveRelayId,
+          ...(item.levelInputs || []),
+          ...(item.inputIds || []),
+        ])
           add(port, model.id, item.id, item.name);
         add(item.relayId, model.id, item.id, item.name);
         add(item.inputId, model.id, item.id, item.name);
@@ -484,7 +496,7 @@ export function createControllersUI(context) {
     const action = state.controllersAction;
     const ownAction = action?.controllerId === model.id;
     const assignedPorts = model.isHeating
-      ? [snapshot?.boilerRelayId, snapshot?.pumpRelayId]
+      ? [snapshot?.boilerRelayId, snapshot?.pumpRelayId, snapshot?.restartRelayId]
       : (snapshot?.items || []).flatMap((item) => [
           item.relayId,
           item.inputId,
@@ -492,6 +504,7 @@ export function createControllersUI(context) {
           item.pumpRelayId,
           item.valveRelayId,
           ...(item.levelInputs || []),
+          ...(model.isPower ? item.inputIds : []),
           ...(model.isLeaks ? item.sensors.map(({ inputId }) => inputId) : []),
         ]);
     const resourceConflict = assignedPorts.some(
@@ -518,7 +531,7 @@ export function createControllersUI(context) {
       );
       button.disabled =
         !model.loaded ||
-        (model.isHeating && !model.fresh) ||
+        ((model.isHeating || model.isPower) && !model.fresh) ||
         state.controllersBusy ||
         !controllersActive();
     }
@@ -528,7 +541,7 @@ export function createControllersUI(context) {
       : !model.fresh
         ? 'Нет связи'
         : conflictMessage
-          ? model.isHeating && !resourceConflict
+          ? (model.isHeating || model.isPower) && !resourceConflict
             ? 'Ошибка'
             : 'Конфликт портов'
           : enabled
@@ -536,9 +549,12 @@ export function createControllersUI(context) {
             : 'Выключен';
     tileBadge.className = `badge ${!model.fresh ? 'state-unknown' : conflictMessage ? 'state-error' : enabled ? 'state-on' : 'state-off'}`;
     tileBadge.title = conflictMessage;
-    document
-      .querySelector(`[data-controller-id="${model.id}"]`)
-      .classList.toggle('module-on', model.loaded && enabled);
+    const tile = document.querySelector(`[data-controller-id="${model.id}"]`);
+    tile.classList.toggle('module-on', model.loaded && enabled);
+    tile.classList.toggle(
+      'module-off',
+      model.loaded && model.fresh && !enabled && !conflictMessage,
+    );
     byId(`${model.id}-module-status`).textContent = moduleLabel;
     byId(`${model.id}-view`).hidden = state.controllersView !== model.id;
     byId(`${model.id}-conflict`).hidden = !model.conflict;
@@ -561,7 +577,7 @@ export function createControllersUI(context) {
       !model.loaded ||
       state.controllersBusy ||
       !state.dirty.has(model.dirtyKey) ||
-      (model.isHeating && (!model.fresh || model.conflict));
+      ((model.isHeating || model.isPower) && (!model.fresh || model.conflict));
     const saving = ownAction && action.kind === 'save';
     byId(`${model.id}-save`).setAttribute('aria-busy', String(saving));
     byId(`${model.id}-reload`).disabled = state.controllersBusy;
@@ -577,7 +593,7 @@ export function createControllersUI(context) {
       heating.renderHeating(model, claims);
       return;
     }
-    const relays = snapshot?.ports.relays || [];
+    const relays = snapshot?.ports?.relays || [];
     const inputs = snapshot?.ports.inputs || [];
     const freeBinding = model.isLeaks
       ? context.newLeakBinding(model, claims)
@@ -591,7 +607,9 @@ export function createControllersUI(context) {
               ? context.newTankBinding(model, claims)
               : model.isMeteo
                 ? newMeteoBinding(model, claims)
-                : relays.find((id) => !claims.some((claim) => claim.portId === id));
+                : model.isPower
+                  ? power.newPowerBinding(model, claims)
+                  : relays.find((id) => !claims.some((claim) => claim.portId === id));
     byId(`${model.id}-add`).disabled =
       !model.loaded || state.controllersBusy || model.draft.length >= 16 || !freeBinding;
     byId(`${model.id}-empty`).hidden = model.draft.length > 0;
@@ -624,7 +642,9 @@ export function createControllersUI(context) {
                     ? context.createButtonCard(model, item)
                     : model.isLeaks
                       ? context.createLeakCard(model, item)
-                      : createControllerCard(model, item);
+                      : model.isPower
+                        ? power.createPowerCard(model, item)
+                        : createControllerCard(model, item);
         container.append(card);
       }
       retained.add(item.id);
@@ -641,6 +661,10 @@ export function createControllersUI(context) {
       remove.disabled = state.controllersBusy;
       const name = card.querySelector(`[data-${model.data}-field="name"]`);
       if (name.value !== item.name) name.value = item.name;
+      if (model.isPower) {
+        power.renderPowerCard(card, model, item, claims);
+        continue;
+      }
       if (model.isSecurity) {
         renderSecurityCard(card, model, item, claims);
         continue;
@@ -774,9 +798,11 @@ export function createControllersUI(context) {
 
   async function refreshRemoteCatalogue(sessionVersion, generation) {
     const view = state.controllersView;
-    if (view !== 'irrigation' && view !== 'thermostats' && view !== 'buttons') return;
+    if (!['irrigation', 'thermostats', 'buttons', 'heating'].includes(view)) return;
     const model = controllers.find((entry) => entry.id === view);
     if (!model?.loaded) return;
+    if (model.isHeating && !Object.hasOwn(model.snapshot?.boilerProtection || {}, 'powerLineId'))
+      return;
     // Remote catalogues are only needed in the open editor.
     const reply = await api(`/controllers/${view}`, {}, false).catch(() => null);
     if (
@@ -788,6 +814,8 @@ export function createControllersUI(context) {
       if (view === 'thermostats')
         model.remoteMeteo = Array.isArray(reply?.remoteMeteo) ? reply.remoteMeteo : [];
       else if (view === 'buttons') model.buttonTargets = buttonCatalogue(reply?.targets);
+      else if (view === 'heating')
+        model.remotePowerLines = remotePowerCatalogue(reply?.remotePowerLines);
       else if (reply) model.remoteTanks = Array.isArray(reply.remoteTanks) ? reply.remoteTanks : [];
       renderControllers();
     }
@@ -943,6 +971,7 @@ export function createControllersUI(context) {
     const target = !saved.actual;
     const relayId = saved.relayId;
     const inputId = saved.inputId;
+    const baseRevision = model.snapshot.revision;
     controllerCommand(model, 'state', id, async (sessionVersion) => {
       const current = model.snapshot?.items.find((item) => item.id === id);
       if (
@@ -953,9 +982,17 @@ export function createControllersUI(context) {
         typeof current.actual !== 'boolean'
       )
         throw new Error('Обновите состояние перед отправкой команды.');
-      if (current.relayId !== relayId || current.inputId !== inputId)
+      if (
+        model.snapshot.revision !== baseRevision ||
+        current.relayId !== relayId ||
+        current.inputId !== inputId
+      )
         throw new Error('Привязка изменилась. Проверьте актуальные настройки перед управлением.');
-      const response = await post(`/controllers/${model.id}/state`, { id, value: target });
+      const response = await post(`/controllers/${model.id}/state`, {
+        id,
+        value: target,
+        ...(model.snapshot.commandRevisionVersion === 1 && { baseRevision }),
+      });
       if (!state.authenticated || sessionVersion !== state.sessionVersion) return;
       if (response.ok !== true) throw new Error('Контроллер не подтвердил изменение состояния.');
       model.errors.delete(id);
@@ -992,7 +1029,7 @@ export function createControllersUI(context) {
         model,
         target
           ? `Модуль «${model.title}» включён.`
-          : `Модуль «${model.title}» выключен.${model.isMeteo || model.isButtons ? '' : ' Все его выходы выключаются.'}`,
+          : `Модуль «${model.title}» выключен.${model.isMeteo || model.isButtons || model.isPower ? '' : ' Все его выходы выключаются.'}`,
         'success',
       );
     });
@@ -1033,6 +1070,8 @@ export function createControllersUI(context) {
         context.validateButtonsSettings(model, items, claims);
       } else if (model.isLeaks) {
         context.validateLeaksSettings(model, items, claims);
+      } else if (model.isPower) {
+        power.validatePowerSettings(model, items, claims);
       } else if (model.isTank) {
         context.validateTankSettings(model, items, claims);
       } else if (model.isThermostat) {
@@ -1095,6 +1134,7 @@ export function createControllersUI(context) {
         ...(model.isIrrigation ? { remoteTanks: [] } : {}),
         ...(model.isButtons ? { buttonTargets: [] } : {}),
         ...(model.isThermostat ? { remoteMeteo: [] } : {}),
+        ...(model.isHeating ? { remotePowerLines: [] } : {}),
       });
       model.errors.clear();
       model.uncertain.clear();
@@ -1106,6 +1146,7 @@ export function createControllersUI(context) {
 
   return {
     bindHeating: heating.bindHeating,
+    newPowerBinding: power.newPowerBinding,
     controllersActive,
     controllerNotice,
     controllerSettings,

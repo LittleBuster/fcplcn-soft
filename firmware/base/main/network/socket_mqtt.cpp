@@ -10,6 +10,7 @@
 #include "util/json_parse.h"
 #include "controllers/security_sync.h"
 #include "config/model.h"
+#include "config/settings_json.h"
 #include "cJSON.h"
 #include <array>
 #include <algorithm>
@@ -29,6 +30,7 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
  */
 struct CommandState {
     std::uint32_t sequence = 0;
+    std::uint32_t baseRevision = 0;
     std::string id, error;
     std::string fence;
     bool value = false, ok = false;
@@ -158,6 +160,10 @@ cJSON* controller_mqtt_command(ControllerKind kind,
         return reject("invalid_command");
     if (deadline <= uptimeMs || deadline > uptimeMs + 60'000)
         return reject("expired_or_invalid_deadline");
+    std::uint32_t baseRevision;
+    if (!settings_json_optional_revision(json.get(), baseRevision)
+        || (baseRevision != 0 && kind != ControllerKind::Sockets && kind != ControllerKind::Lights))
+        return reject("invalid_base_revision");
     const auto sequence = static_cast<std::uint32_t>(next);
     if (kind == ControllerKind::Security && std::string_view(id->valuestring) != "alarm")
         return reject("invalid_security_id");
@@ -200,15 +206,20 @@ cJSON* controller_mqtt_command(ControllerKind kind,
     if (sequence == state->sequence) {
         if (state->id != id->valuestring || state->value != on || state->expected != expected
             || state->deadline != static_cast<std::int64_t>(deadline)
-            || state->fence != fenceIdentity)
+            || state->fence != fenceIdentity || state->baseRevision != baseRevision)
             return ack(bootId, sequence, id->valuestring, on, false, "sequence_conflict");
         return ack(bootId, sequence, state->id, state->value, state->ok, state->error, true);
     }
     std::string error;
     const auto result =
         expected.has_value()
-            ? controller_button_set_target_until(
-                  kind, id->valuestring, *expected, on, static_cast<std::int64_t>(deadline), error)
+            ? controller_button_set_target_until(kind,
+                                                 id->valuestring,
+                                                 *expected,
+                                                 on,
+                                                 static_cast<std::int64_t>(deadline),
+                                                 error,
+                                                 baseRevision)
         : kind == ControllerKind::Security
             ? (fenced ? controller_security_set_hub_armed_until(
                             on, static_cast<std::int64_t>(deadline), fence, error)
@@ -223,9 +234,14 @@ cJSON* controller_mqtt_command(ControllerKind kind,
         : kind == ControllerKind::Thermostats
             ? controller_thermostat_set_enabled_until(
                   id->valuestring, on, static_cast<std::int64_t>(deadline), error)
-            : controller_set_state_until(
-                  kind, id->valuestring, on, static_cast<std::int64_t>(deadline), error);
+            : controller_set_state_until(kind,
+                                         id->valuestring,
+                                         on,
+                                         static_cast<std::int64_t>(deadline),
+                                         error,
+                                         baseRevision);
     state->sequence = sequence;
+    state->baseRevision = baseRevision;
     state->id = id->valuestring;
     state->value = on;
     state->expected = expected;

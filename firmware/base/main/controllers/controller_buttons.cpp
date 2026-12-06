@@ -901,6 +901,7 @@ bool controller_buttons_receive_catalogue(std::string_view payload,
  * @param[in] value Requested state, which must differ from expected.
  * @param[in] expiresAtUptimeMs Absolute deadline in this PLC's monotonic uptime milliseconds.
  * @param[out] error Failure diagnostic.
+ * @param[in] baseRevision Expected target configuration revision, or zero for a legacy request.
  * @return Result of the serialized target operation or command validation.
  * @note Acquires the settings mutation guard before controller_mutex.
  */
@@ -909,7 +910,8 @@ ControllerResult controller_button_set_target_until(ControllerKind kind,
                                                     bool expected,
                                                     bool value,
                                                     std::int64_t expiresAtUptimeMs,
-                                                    std::string& error)
+                                                    std::string& error,
+                                                    std::uint32_t baseRevision)
 {
     if (!buttons_target_kind(kind) || !valid_id(itemId) || expected == value) {
         error = "Некорректное действие кнопки";
@@ -926,5 +928,9 @@ ControllerResult controller_button_set_target_until(ControllerKind kind,
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Автономные контроллеры недоступны");
+    if (baseRevision != 0 && baseRevision != configurations[index(kind)].revision) {
+        error = "Привязка канала изменилась. Обновите состояние";
+        return SocketResult::Conflict;
+    }
     return apply_target(kind, itemId, expected, value, expiresAtUptimeMs * 1000, error);
 }

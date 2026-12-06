@@ -2,6 +2,7 @@
 import type { DeviceIllustrationId } from './device-art.js';
 import type { PultSettingsView } from './pult.js';
 import type { ActivityActor, DeviceOutage } from './activity.js';
+import type { DeviceMonitoringView } from './monitoring.js';
 export type {
   SecurityCommandFence,
   SecurityLeaseInput,
@@ -40,6 +41,12 @@ export interface ControllerView {
   data: Record<string, unknown>;
 }
 
+/** Switch identity recorded when a LAN or cloud card is rendered. */
+export interface SwitchCommandTarget {
+  bootId: string;
+  baseRevision: number;
+}
+
 export interface DeviceView extends DeviceLabel {
   id: string;
   boardId: string;
@@ -52,6 +59,7 @@ export interface DeviceView extends DeviceLabel {
   lastSeenAt: string | null;
   uptimeSec: number | null;
   controllers: Partial<Record<ControllerKind, ControllerView>>;
+  monitoring?: DeviceMonitoringView;
   management?: { version: number; supported: boolean; busy: boolean; sequence: number };
 }
 

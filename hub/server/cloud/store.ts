@@ -1,8 +1,7 @@
 /** @file Private, atomic cloud pairing credentials. Defaults never open an external connection. */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
-  existsSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -24,6 +23,7 @@ export interface CloudSettings {
   url: string;
   name: string;
   claim: CloudClaim | null;
+  pendingPair?: { origin: string; codeHash: string; proof: string };
 }
 export class HubCloudError extends Error {
   constructor(
@@ -142,6 +142,19 @@ export class HubCloudStore {
         throw new Error('invalid');
       if (value.url) checkedCloudOrigin(value.url, allowInsecureLoopback);
       if (value.claim) checkedClaim(value.claim, allowInsecureLoopback);
+      if (value.pendingPair !== undefined) {
+        const pending = value.pendingPair;
+        if (
+          value.claim ||
+          !cloudObject(pending) ||
+          pending.origin !== checkedCloudOrigin(pending.origin, allowInsecureLoopback) ||
+          typeof pending.codeHash !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(pending.codeHash) ||
+          typeof pending.proof !== 'string' ||
+          !/^[A-Za-z0-9_-]{43}$/.test(pending.proof)
+        )
+          throw new Error('invalid pending claim');
+      }
       this.value = value as unknown as CloudSettings;
       chmodSync(this.path, 0o600);
     } catch {
@@ -155,7 +168,7 @@ export class HubCloudStore {
   private healthy(): void {
     if (this.failure) throw new HubCloudError(this.failure, 503);
   }
-  private commit(next: CloudSettings): void {
+  private commit(next: CloudSettings, retryPairing = false): void {
     this.healthy();
     const temporary = this.path + '.' + randomUUID() + '.tmp';
     let descriptor: number | undefined;
@@ -180,6 +193,10 @@ export class HubCloudStore {
       } catch {
         /* An absent temporary file is already cleaned. */
       }
+      // The proof was already saved before the cloud call. Keep the staged settings
+      // available so a temporary failure during the final save can be retried.
+      if (retryPairing)
+        throw new HubCloudError('Не удалось сохранить привязку. Повторите с тем же кодом.', 503);
       this.failure = 'Не удалось сохранить настройки облака. Подключение остановлено.';
       throw new HubCloudError(this.failure, 503);
     }
@@ -192,9 +209,16 @@ export class HubCloudStore {
     }
     return value;
   }
-  ensureIdentity(): void {
+  stagePairing(origin: string, code: string): string {
     this.healthy();
-    if (!existsSync(this.path)) this.commit(structuredClone(this.value));
+    const codeHash = createHash('sha256')
+      .update(code.replaceAll('-', '').toUpperCase())
+      .digest('hex');
+    const prior = this.value.pendingPair;
+    if (prior?.origin === origin && prior.codeHash === codeHash) return prior.proof;
+    const proof = randomBytes(32).toString('base64url');
+    this.commit({ ...this.value, pendingPair: { origin, codeHash, proof } });
+    return proof;
   }
   publicConfig() {
     const value = this.value;
@@ -211,14 +235,16 @@ export class HubCloudStore {
   pair(url: string, claim: unknown, name: string): void {
     this.healthy();
     const checked = checkedClaim(claim, this.allowInsecureLoopback);
-    this.commit({
+    const next = {
       ...this.value,
       revision: this.value.revision + 1,
       enabled: true,
       url: checkedCloudOrigin(url, this.allowInsecureLoopback),
       claim: checked,
       name: name.slice(0, 96) || this.value.name,
-    });
+    };
+    delete next.pendingPair;
+    this.commit(next, Boolean(this.value.pendingPair));
   }
   update(body: unknown): void {
     this.healthy();
@@ -239,6 +265,13 @@ export class HubCloudStore {
   }
   disconnect(): void {
     this.healthy();
-    this.commit({ ...this.value, revision: this.value.revision + 1, enabled: false, claim: null });
+    const next = {
+      ...this.value,
+      revision: this.value.revision + 1,
+      enabled: false,
+      claim: null,
+    };
+    delete next.pendingPair;
+    this.commit(next);
   }
 }

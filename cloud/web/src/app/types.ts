@@ -1,7 +1,17 @@
 /** @file Типы оболочки облачной панели и её адресованных операций. */
 import type { CloudSession, HomeDetail, HomeView } from '../../../shared/api.js';
 
-export type CloudView = 'control' | 'access' | 'connection' | 'history' | 'account' | 'firmware';
+export const cloudViews = [
+  'control',
+  'access',
+  'connection',
+  'history',
+  'account',
+  'firmware',
+  'users',
+  'notifications',
+] as const;
+export type CloudView = (typeof cloudViews)[number];
 export type Notice = { kind: 'error' | 'success' | 'warning'; text: string };
 export type CloudAction = <T = unknown>(
   path: string,

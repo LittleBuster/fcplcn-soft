@@ -53,8 +53,8 @@
   background: #8d9eb3;
 }
 .pult-page .pult-scene-tile[aria-pressed='true'] {
+  background: var(--pult-active-tile-fill);
   border-color: #537963;
-  background: linear-gradient(135deg, #263b35, #1b2b2c);
 }
 .pult-scene-tile[aria-pressed='true'] :is(.pult-scene-top, .pult-scene-action) {
   color: var(--pult-on-accent);

@@ -15,7 +15,6 @@ enum class MeteoReadingStatus {
     Unavailable,  ///< A current usable measurement is unavailable.
     Stale,  ///< The last successful observation expired.
     Fresh,  ///< A current temperature measurement is available.
-    Incompatible,  ///< This display slot requires a temperature-only sensor.
     Disabled  ///< The Meteo module is switched off.
 };
 
@@ -27,16 +26,16 @@ struct MeteoDisplayReading {
     std::optional<double> humidityPct;  ///< Fresh humidity percentage when supported by the item.
 };
 
-/** @brief Room and floor snapshots collected under the same controller lock. */
+/** @brief Both display snapshots collected under the same controller lock. */
 struct MeteoDisplayReadings {
-    MeteoDisplayReading room;  ///< Room temperature and optional humidity.
-    MeteoDisplayReading floor;  ///< Floor temperature without humidity.
+    MeteoDisplayReading room;  ///< First sensor temperature and optional humidity.
+    MeteoDisplayReading floor;  ///< Second sensor temperature.
 };
 
 /**
  * @brief Read the two display assignments from the current local Meteo configuration and cache.
- * @param[in] roomId Saved Meteo ID for room temperature and optional humidity, or empty.
- * @param[in] floorId Saved ID for a temperature-only floor sensor, or empty.
+ * @param[in] roomId Saved Meteo ID for the first card, or empty.
+ * @param[in] floorId Saved Meteo ID for the second card, or empty.
  * @return Owned snapshots. Fresh measurements alone contain values.
  * @note Acquires the controller mutex and performs no bus I/O or network requests.
  */

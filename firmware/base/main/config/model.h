@@ -22,8 +22,8 @@ struct HardwareConfig {
 
 /** @brief Stable Meteo item references for the local touchscreen dashboard. */
 struct DisplayConfig {
-    std::string roomSensorId;  ///< Local Meteo item ID, or empty when unassigned.
-    std::string floorSensorId;  ///< Local temperature-only Meteo item ID, or empty when unassigned.
+    std::string roomSensorId;  ///< First local Meteo item ID, or empty when unassigned.
+    std::string floorSensorId;  ///< Second local Meteo item ID, or empty when unassigned.
 };
 
 /** @brief Settings indexed by canonical board profile rather than by hardware activation. */

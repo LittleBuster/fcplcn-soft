@@ -87,6 +87,12 @@ AuthResult auth_change_user(const std::string& current_password,
  */
 std::string auth_get_username();
 
+/** @brief Prepare a freshly salted verifier for the factory account without applying it.
+ * @param[out] record Owned authentication section on success.
+ * @return ESP_OK or a verifier-derivation error.
+ */
+esp_err_t auth_factory_record(SettingsBytes& record);
+
 /** @brief Validate a complete portable password-verifier backup section.
  * @param[in] json Borrowed object; all five verifier fields are required and duplicates rejected.
  * @param[out] record Caller-owned encoded bytes; cleared before validation.

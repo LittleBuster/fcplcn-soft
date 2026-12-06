@@ -6,6 +6,7 @@ type Name =
   | 'cloud'
   | 'home'
   | 'users'
+  | 'bell'
   | 'hub'
   | 'shield'
   | 'arrow'
@@ -39,6 +40,7 @@ const paths: Record<Name, ComponentChildren> = {
       <path d="M2 22v-3a7 7 0 0 1 14 0v3m1-18a4 4 0 0 1 0 8m2 3a6 6 0 0 1 3 5v2" />
     </>
   ),
+  bell: <path d="M10 21h4M5 17h14l-2-3V9a5 5 0 0 0-5-5v-2m0 2a5 5 0 0 0-5 5v5Z" />,
   hub: (
     <>
       <rect x="4" y="4" width="16" height="16" rx="4" />

@@ -93,6 +93,12 @@ esp_err_t config_update(const cJSON* patch,
  */
 esp_err_t config_reset_networks();
 
+/** @brief Encode factory device settings for the active board without saving them.
+ * @param[out] record Owned device settings section on success.
+ * @return ESP_OK or a MAC read or memory allocation error.
+ */
+esp_err_t config_factory_record(SettingsBytes& record);
+
 /** @brief Obtain the immutable hardware-derived identifier.
  * @return Borrowed reference with process lifetime after config_init().
  * @pre Initialization has completed and is not running concurrently.

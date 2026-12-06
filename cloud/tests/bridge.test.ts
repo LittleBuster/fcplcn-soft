@@ -362,6 +362,47 @@ test(
       200,
     );
     assert.equal(calls, 4);
+    hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const first = bridge.request(
+      hubId,
+      'POST',
+      '/devices/fcplcn-cloud-test/commands',
+      { controller: 'sockets', itemId: 'socket-1', value: true },
+      actor,
+    );
+    await until(() => calls === 5);
+    let revoked = false,
+      permissionChecks = 0;
+    const denied = assert.rejects(
+      bridge.request(
+        hubId,
+        'POST',
+        '/devices/fcplcn-cloud-test/commands',
+        { controller: 'sockets', itemId: 'socket-1', value: false },
+        actor,
+        undefined,
+        async () => {
+          permissionChecks++;
+          return { ...actor, role: revoked ? 'viewer' : 'owner' };
+        },
+      ),
+      { statusCode: 403, unknown: false },
+    );
+    await sleep(20);
+    assert.equal(
+      permissionChecks,
+      0,
+      'Recheck permissions when the request reaches the queue head',
+    );
+    revoked = true;
+    hold = null;
+    release();
+    assert.equal((await first).status, 200);
+    await denied;
+    assert.equal(permissionChecks, 1);
+    assert.equal(calls, 5, 'The permission change prevents the queued command reaching the hub');
     bridge.revoke(hubId);
     await admin.revoke(hubId);
     assert.equal(bridge.snapshot(hubId).online, false);

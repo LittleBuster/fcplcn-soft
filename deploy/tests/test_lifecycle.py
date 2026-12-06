@@ -22,6 +22,7 @@ from lib.cloud_endpoint import normalize_endpoint, wait_for_cloud_https
 from lib.common import DOCKER_ENVIRONMENT, DeploymentError, atomic_json, deployment_lock, docker_prefix, host_platform, point_release, read_json
 from lib.docker import HUB_DATABASE_CREDENTIALS, Stack
 from lib.lifecycle import deploy, initial_metadata, operate, renew_certificates, rollback, selected_ports, validate_identity
+from lib.recovery import pending_recovery, save_recovery
 from lib.sources import default_image, github_repository, prepare_source, schema_digest, tree_digest
 
 spec = importlib.util.spec_from_file_location("fcplcn_cli", DEPLOY / "fcplcn.py")
@@ -433,6 +434,7 @@ class LifecycleTests(unittest.TestCase):
         self.run_update(args, next_record)
         active = read_json(self.state / "current/release.json")
         self.assertIn("db", active["serviceImages"])
+        self.assertFalse((self.state / ".deployment-recovery.json").exists())
         self.assertTrue(candidate.hub_database_env.is_file())
         self.assertEqual(runtime.read_text(), "FCPLCN_HUB_MQTT_PASSWORD=legacy-password\n")
         copies = list((self.state / "backups").glob("*/manifest.json"))
@@ -698,10 +700,91 @@ class LifecycleTests(unittest.TestCase):
             backup = make_backup(self.stack)
         with patch("lib.backups.make_backup", return_value=self.root / "safety"), \
              patch.object(Stack, "start", side_effect=DeploymentError("unhealthy")), \
-             patch.object(Stack, "stop") as stop, contextlib.redirect_stdout(io.StringIO()):
+             patch.object(Stack, "stop_project") as stop, contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(DeploymentError):
                 restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
         stop.assert_called_once()
+        self.assertEqual(pending_recovery(self.state)["phase"], "restored")
+        atomic_json(self.stack.release / "release.json", self.record)
+        atomic_json(self.state / "metadata.json", self.metadata)
+        point_release(self.state, "current", self.stack.release)
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             patch("lib.backups.make_backup") as backup_again, \
+             patch.object(Stack, "restore_archive") as restore_again, \
+             contextlib.redirect_stdout(io.StringIO()):
+            operate(self.args("hub", "restore", "--backup", str(backup), "--yes"),
+                    self.runner, self.state, self.root)
+        backup_again.assert_not_called()
+        restore_again.assert_not_called()
+        self.assertIsNone(pending_recovery(self.state))
+
+    def test_interrupted_legacy_restore_reuses_original_safety_copy(self):
+        self.update_fixture()
+        with contextlib.redirect_stdout(io.StringIO()):
+            legacy = make_backup(self.stack)
+        current_record = dict(self.record, revision="d" * 40, content="e" * 64)
+        current = Stack(self.runner, self.state, self.metadata, current_record)
+        self.enable_hub_database(current)
+        current.prepare_hub_environment()
+        atomic_json(current.release / "release.json", current_record)
+        point_release(self.state, "current", current.release)
+        self.runner.config = self.hub_database_compose()
+        runtime = str(self.state / "runtime")
+        args = self.args("hub", "restore", "--backup", str(legacy), "--yes")
+
+        def partial_restore(_stack, mount, _archive):
+            if mount == runtime:
+                current.hub_database_env.unlink()
+            else:
+                raise DeploymentError("Имитированный сбой при восстановлении тома")
+
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             patch("lib.backups.make_backup", wraps=make_backup) as backup, \
+             contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(Stack, "restore_archive", partial_restore):
+                with self.assertRaisesRegex(DeploymentError, "сбой при восстановлении тома"):
+                    operate(args, self.runner, self.state, self.root)
+            checkpoint = pending_recovery(self.state)
+            self.assertEqual(checkpoint["phase"], "restoring")
+            self.assertFalse(current.hub_database_env.exists())
+            self.assertEqual((self.state / "current").resolve(), current.release)
+            safety = Path(checkpoint["safety"])
+            self.assertIn("test_hub-db-data", load_backup(safety, role="hub", project="test")[1]["volumes"])
+            with patch.object(Stack, "restore_archive") as retry:
+                operate(args, self.runner, self.state, self.root)
+            self.assertEqual(backup.call_count, 1)
+            self.assertEqual([call.args[0] for call in retry.call_args_list],
+                             [runtime, "test_broker-data", "test_hub-data"])
+        self.assertEqual((self.state / "current").resolve(), self.stack.release)
+        self.assertTrue(safety.is_dir())
+        self.assertIsNone(pending_recovery(self.state))
+
+    def test_interrupted_restore_to_empty_host_recognizes_its_own_volumes(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+        state = self.root / "fresh"
+        state.mkdir()
+        self.runner.config["volumes"] = {}
+        args = self.args("hub", "restore", "--backup", str(backup), "--project", "test", "--yes")
+
+        def partial_restore(_stack, mount, _archive):
+            if mount == "test_broker-data":
+                self.runner.config["volumes"]["broker-data"] = {"name": mount}
+                raise DeploymentError("Имитированный сбой при восстановлении тома")
+
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             patch("lib.backups.make_backup") as safety, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(Stack, "restore_archive", partial_restore):
+                with self.assertRaisesRegex(DeploymentError, "сбой при восстановлении тома"):
+                    operate(args, self.runner, state, self.root)
+            self.assertFalse((state / "current").exists())
+            self.assertIsNone(pending_recovery(state)["safety"])
+            with patch.object(Stack, "restore_archive") as retry:
+                operate(args, self.runner, state, self.root)
+            self.assertEqual(retry.call_count, 3)
+        safety.assert_not_called()
+        self.assertIsNone(pending_recovery(state))
+        self.assertEqual(read_json(state / "current/release.json"), self.record)
 
     def test_cloud_changed_migration_never_automatically_reverts_database(self):
         metadata = dict(self.metadata, role="cloud", domain="cloud.example.com")
@@ -713,17 +796,45 @@ class LifecycleTests(unittest.TestCase):
         }
         next_record = dict(self.record, revision="c" * 40, content="d" * 64, schema="new-schema")
         args = self.args("cloud", "update", "--repo", "https://github.com/test/repository")
+        safety = self.root / "copy"
+
+        def fail_start():
+            checkpoint = pending_recovery(self.state)
+            self.assertEqual(checkpoint["phase"], "update")
+            self.assertEqual(checkpoint["safety"], str(safety))
+            raise DeploymentError("unhealthy")
+
         with patch("lib.lifecycle.host_platform", return_value="linux/arm64"), \
              patch("lib.lifecycle.prepare_source", return_value=next_record), \
-             patch("lib.lifecycle.make_backup", return_value=self.root / "copy"), \
+             patch("lib.lifecycle.make_backup", return_value=safety), \
              patch.object(Stack, "prepare_image"), patch.object(Stack, "pin_release"), \
              patch.object(Stack, "stop"), \
-             patch.object(Stack, "start", side_effect=DeploymentError("unhealthy")) as start, \
+             patch.object(Stack, "start", side_effect=fail_start) as start, \
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(DeploymentError):
                 deploy(args, self.runner, self.state, self.root)
         self.assertEqual(start.call_count, 1)
         self.assertEqual((self.state / "current").resolve(), self.stack.release.resolve())
+        self.runner.calls.clear()
+        for action in ("install", "update", "rollback", "backup", "certificates"):
+            with self.subTest(action=action):
+                with self.assertRaisesRegex(DeploymentError, "ожидает восстановления.*restore"):
+                    operate(self.args("cloud", action), self.runner, self.state, self.root)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_published_upgrade_ignores_checkpoint_left_before_cleanup(self):
+        self.update_fixture()
+        record = dict(self.record, revision="c" * 40, schema="new-schema")
+        target = Stack(self.runner, self.state, self.metadata, record)
+        save_recovery(target, "update", self.root / "copy")
+        self.assertIsNotNone(pending_recovery(self.state))
+        atomic_json(target.release / "release.json", record)
+        point_release(self.state, "current", target.release)
+        self.assertIsNone(pending_recovery(self.state))
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             patch.object(Stack, "start", autospec=True) as start, contextlib.redirect_stdout(io.StringIO()):
+            deploy(self.args("hub", "install"), self.runner, self.state, self.root)
+        self.assertEqual(start.call_args.args[0].record, record)
 
     def test_first_install_rejects_foreign_volumes_before_build(self):
         args = self.args("hub", "install", "--project", "test")

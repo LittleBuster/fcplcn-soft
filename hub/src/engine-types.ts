@@ -13,8 +13,23 @@ import type {
   DeviceView,
   ManagementReply,
   Product,
+  SwitchCommandTarget,
   WritableControllerKind,
 } from '../shared/types.js';
+
+export interface PowerAlarmStatus {
+  bootId: string;
+  uptimeMs: number;
+  enabled: boolean;
+  items: {
+    id: string;
+    name: string;
+    notify: boolean;
+    inputIds: string[];
+    phasePresent: (boolean | null)[];
+    phaseAlarms: (boolean | null)[];
+  }[];
+}
 
 export interface EngineSnapshot {
   broker: { connected: boolean; error: string | null };
@@ -34,6 +49,7 @@ export interface HubEngine {
     value: boolean,
     timeoutMs?: number,
     fence?: SecurityCommandFence,
+    target?: SwitchCommandTarget,
   ): Promise<CommandView>;
   sendSecurityLease?(deviceId: string, input: SecurityLeaseInput): Promise<SecurityCommandFence>;
   onSecurityTouch?(handler: (event: SecurityTouchEvent) => void): () => void;
@@ -70,9 +86,24 @@ export interface EngineOptions {
   labels: Record<string, DeviceLabel>;
   onLabelsChanged(labels: Record<string, DeviceLabel>): void;
   onMeteo?(deviceId: string, data: Record<string, unknown>, receivedAt: string): void;
+  onThermostats?(
+    device: Pick<
+      DeviceView,
+      'id' | 'name' | 'online' | 'controllers' | 'bootId' | 'connectionGeneration'
+    >,
+  ): void;
   onLeaks?(deviceId: string, deviceName: string, data: Record<string, unknown>): void;
   /** Current live security status, including all-clear observations. */
   onSecurityAlarm?(deviceId: string, deviceName: string, data: Record<string, unknown>): void;
+  onHeatingAlarm?(deviceId: string, deviceName: string, active: boolean): void;
+  onHeating?(
+    device: Pick<
+      DeviceView,
+      'id' | 'name' | 'online' | 'bootId' | 'connectionGeneration' | 'monitoring'
+    > & { heatingReceivedAt?: string },
+    protectionAlarm: boolean,
+  ): void;
+  onPowerAlarm?(deviceId: string, deviceName: string, data: PowerAlarmStatus): void;
   activity?: EngineActivityHooks;
   demoDataDir?: string;
   deviceRegistryDataDir?: string;

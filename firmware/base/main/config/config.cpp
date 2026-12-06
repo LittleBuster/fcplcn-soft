@@ -563,6 +563,27 @@ esp_err_t saved_board_id(const cJSON* config, std::string& boardId)
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Encode default settings and the MAC-based access point for the active board.
+ * @param[out] record Owned device section on success.
+ * @return ESP_OK or a MAC read or memory allocation error.
+ * @endcond
+ */
+esp_err_t config_factory_record(SettingsBytes& record)
+{
+    DeviceConfig defaults;
+    defaults.hardware.boardId = board_profile_active().id;
+    const auto result = device_defaults(defaults);
+    if (result != ESP_OK)
+        return result;
+    const auto encoded = compact(defaults);
+    if (encoded.empty())
+        return ESP_ERR_NO_MEM;
+    record.assign(encoded.begin(), encoded.end());
+    return ESP_OK;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Resolve bootstrap hardware from internal metadata before any card or profile GPIO access.
  * @param[out] boardId ID of a compiled board profile on success.
  * @param[out] firstAp Optional flag for first normal startup with the AP enabled.

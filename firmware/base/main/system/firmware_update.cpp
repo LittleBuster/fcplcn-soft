@@ -476,14 +476,16 @@ bool firmware_update_busy()
 
 /** @brief Reserve reboot/restore before its commit, excluding simultaneous OTA begin.
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @param[in] allowVerifiedImage Whether a normal reboot may activate an already verified image.
  * @return False during receive or another pending restart; otherwise closes the upload gate.
  * @endcond
  */
-bool firmware_update_prepare_restart()
+bool firmware_update_prepare_restart(bool allowVerifiedImage)
 {
     std::lock_guard<std::mutex> lock(update_mutex);
     expire();
-    if (state == UploadState::Receiving || (restart_reserved && state != UploadState::Ready))
+    if (state == UploadState::Receiving || (!allowVerifiedImage && state == UploadState::Ready)
+        || (restart_reserved && state != UploadState::Ready))
         return false;
     restart_reserved = true;
     return true;

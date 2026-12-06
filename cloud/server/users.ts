@@ -1,7 +1,15 @@
 /** @file Home-scoped membership, invitation and audit transactions. */
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { CloudRole, CloudUser, HomeDetail, HomeView, MemberView } from '../shared/api.js';
-import { CloudDatabase, type SQL } from './db.js';
+import type {
+  AdminUserUpdate,
+  AdminUsersView,
+  AdminUserView,
+  CloudRole,
+  CloudUser,
+  HomeView,
+  MemberView,
+} from '../shared/api.js';
+import { cloudAccessLock, CloudDatabase, type SQL } from './db.js';
 import { CloudError, email, label, object, only, uuid } from './errors.js';
 import { digest } from './totp.js';
 import type { CloudAuth } from './auth.js';
@@ -11,40 +19,209 @@ interface Membership {
   name: string;
   role: CloudRole;
   security_control: boolean;
+  is_admin: boolean;
+}
+interface AdminUserRow {
+  id: string;
+  username: string;
+  email: string | null;
+  name: string;
+  is_admin: boolean;
+  notifications_enabled: boolean;
+  home_ids: string[];
+}
+const adminUserProjection = `
+  SELECT u.id,u.username,u.email,u.name,u.is_admin,u.notifications_enabled,
+         ARRAY(SELECT m.home_id FROM cloud_members m WHERE m.user_id=u.id ORDER BY m.home_id) AS home_ids
+  FROM cloud_users u`;
+const adminUserView = (row: AdminUserRow): AdminUserView => ({
+  id: row.id,
+  username: row.username,
+  email: row.email,
+  name: row.name,
+  isAdmin: row.is_admin,
+  notificationsEnabled: row.notifications_enabled,
+  homeIds: row.home_ids,
+});
+const userAccessFields = ['isAdmin', 'notificationsEnabled', 'homeIds'];
+function adminUserAccess(input: Record<string, unknown>): AdminUserUpdate {
+  const { isAdmin, notificationsEnabled, homeIds } = input;
+  if (
+    typeof isAdmin !== 'boolean' ||
+    typeof notificationsEnabled !== 'boolean' ||
+    !Array.isArray(homeIds) ||
+    !homeIds.every(uuid)
+  )
+    throw new CloudError('Укажите права администратора, настройки уведомлений и список домов');
+  const normalized = homeIds.map((id) => id.toLowerCase());
+  if (new Set(normalized).size !== normalized.length)
+    throw new CloudError('Дом указан несколько раз');
+  return { isAdmin, notificationsEnabled, homeIds: normalized };
 }
 export const homeView = (row: Membership): HomeView => ({
   id: row.id,
   name: row.name,
   role: row.role,
-  securityControl: row.role === 'owner' || row.security_control,
+  securityControl: row.is_admin || row.role === 'owner' || row.security_control,
+  canConfigure: row.is_admin,
 });
 export class CloudHomes {
   constructor(
     readonly db: CloudDatabase,
     readonly auth: CloudAuth,
   ) {}
+  async requireAdmin(actor: string, sql: SQL = this.db): Promise<void> {
+    if (!(await sql.query('SELECT 1 FROM cloud_users WHERE id=$1 AND is_admin', [actor])).rowCount)
+      throw new CloudError('Действие доступно администратору облака', 403);
+  }
+  async lockConfiguration(sql: SQL, actor: string, homeId: string): Promise<HomeView> {
+    if (!uuid(homeId)) throw new CloudError('Дом не найден', 404);
+    await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
+    await sql.query('SELECT id FROM cloud_homes WHERE id=$1 FOR UPDATE', [homeId]);
+    return this.membership(actor, homeId, true, sql);
+  }
+  async adminUsers(actor: string): Promise<AdminUsersView> {
+    return this.db.transaction(async (sql) => {
+      await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
+      await this.requireAdmin(actor, sql);
+      const users = await sql.query<AdminUserRow>(
+        adminUserProjection + ' ORDER BY lower(u.name),u.id',
+      );
+      const homes = await sql.query<{ id: string; name: string }>(
+        'SELECT id,name FROM cloud_homes ORDER BY lower(name),id',
+      );
+      return { users: users.rows.map(adminUserView), homes: homes.rows };
+    });
+  }
+  async createAdminUser(actor: string, input: Record<string, unknown>): Promise<AdminUserView> {
+    if (!only(input, ['username', 'password', 'name', ...userAccessFields]))
+      throw new CloudError('Некорректные поля создания пользователя');
+    const { isAdmin, notificationsEnabled, homeIds } = adminUserAccess(input);
+    return this.db.transaction(async (sql) => {
+      await sql.query('SELECT pg_advisory_xact_lock($1)', [cloudAccessLock]);
+      await this.requireAdmin(actor, sql);
+      await this.lockAssignedHomes(sql, homeIds);
+      const user = await this.auth.createManagedUser(sql, {
+        username: input.username,
+        name: input.name,
+        password: input.password,
+        isAdmin,
+        notificationsEnabled,
+      });
+      await this.assignHomes(sql, actor, user.id, homeIds);
+      return adminUserView(await this.adminUserRow(sql, user.id));
+    });
+  }
+  async updateAdminUser(
+    actor: string,
+    userId: string,
+    input: Record<string, unknown>,
+  ): Promise<AdminUserView> {
+    if (!uuid(userId)) throw new CloudError('Пользователь не найден', 404);
+    if (!only(input, userAccessFields)) throw new CloudError('Некорректные поля настроек доступа');
+    const { isAdmin, notificationsEnabled, homeIds } = adminUserAccess(input);
+    const assigned = new Set(homeIds);
+    return this.db.transaction(async (sql) => {
+      // The bootstrap and all administrator changes share this lock. The actor is
+      // checked again here so an in-flight call cannot write after a demotion.
+      await sql.query('SELECT pg_advisory_xact_lock($1)', [cloudAccessLock]);
+      await this.requireAdmin(actor, sql);
+      const user = await this.adminUserRow(sql, userId);
+      if (
+        user.is_admin &&
+        !isAdmin &&
+        !(await sql.query('SELECT 1 FROM cloud_users WHERE is_admin AND id<>$1 LIMIT 1', [userId]))
+          .rowCount
+      )
+        throw new CloudError('В облаке должен остаться хотя бы один администратор', 409);
+
+      // Lock homes in the same scope as invite and member changes before
+      // inspecting roles. Existing memberships are never recreated with new roles.
+      const lockedHomes = await this.lockAssignedHomes(sql, homeIds, user.home_ids);
+      const current = await sql.query<{ home_id: string }>(
+        'SELECT home_id FROM cloud_members WHERE user_id=$1 AND home_id=ANY($2::uuid[])',
+        [userId, lockedHomes],
+      );
+      const existing = new Set(current.rows.map((row) => row.home_id));
+      for (const { home_id: homeId } of current.rows) {
+        if (assigned.has(homeId)) continue;
+        await sql.query('DELETE FROM cloud_members WHERE home_id=$1 AND user_id=$2', [
+          homeId,
+          userId,
+        ]);
+        await this.revokeConfigurationTokens(sql, userId, homeId);
+        await this.audit(homeId, actor, 'member.remove', userId, 'applied', null, sql);
+      }
+      await this.assignHomes(
+        sql,
+        actor,
+        userId,
+        homeIds.filter((id) => !existing.has(id)),
+      );
+      await sql.query('UPDATE cloud_users SET is_admin=$2,notifications_enabled=$3 WHERE id=$1', [
+        userId,
+        isAdmin,
+        notificationsEnabled,
+      ]);
+      if (user.is_admin && !isAdmin) await this.revokeConfigurationTokens(sql, userId);
+      return adminUserView(await this.adminUserRow(sql, userId));
+    });
+  }
+  private async adminUserRow(sql: SQL, userId: string): Promise<AdminUserRow> {
+    const { rows } = await sql.query<AdminUserRow>(adminUserProjection + ' WHERE u.id=$1', [
+      userId,
+    ]);
+    if (!rows[0]) throw new CloudError('Пользователь не найден', 404);
+    return rows[0];
+  }
+  private async lockAssignedHomes(
+    sql: SQL,
+    required: string[],
+    previous: string[] = [],
+  ): Promise<string[]> {
+    const { rows } = await sql.query<{ id: string }>(
+      'SELECT id FROM cloud_homes WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+      [[...new Set([...required, ...previous])]],
+    );
+    const locked = new Set(rows.map(({ id }) => id));
+    if (required.some((id) => !locked.has(id))) throw new CloudError('Дом не найден', 404);
+    return [...locked];
+  }
+  private async assignHomes(sql: SQL, actor: string, userId: string, homeIds: string[]) {
+    for (const homeId of homeIds) {
+      await sql.query(
+        "INSERT INTO cloud_members(home_id,user_id,role,security_control) VALUES($1,$2,'operator',false)",
+        [homeId, userId],
+      );
+      await this.audit(homeId, actor, 'member.assign', userId, 'applied', null, sql);
+    }
+  }
   async membership(
     userId: string,
     homeId: string,
-    owner = false,
+    configure = false,
     sql: SQL = this.db,
   ): Promise<HomeView> {
     if (!uuid(homeId)) throw new CloudError('Дом не найден', 404);
     const row = (
       await sql.query<Membership>(
-        'SELECT h.id,h.name,m.role,m.security_control FROM cloud_homes h JOIN cloud_members m ON m.home_id=h.id WHERE h.id=$1 AND m.user_id=$2',
+        `SELECT h.id,h.name,m.role,m.security_control,u.is_admin
+         FROM cloud_homes h JOIN cloud_members m ON m.home_id=h.id
+         JOIN cloud_users u ON u.id=m.user_id WHERE h.id=$1 AND m.user_id=$2`,
         [homeId, userId],
       )
     ).rows[0];
     if (!row) throw new CloudError('Дом не найден', 404);
-    if (owner && row.role !== 'owner')
-      throw new CloudError('Действие доступно владельцу дома', 403);
+    if (configure && !row.is_admin)
+      throw new CloudError('Действие доступно администратору облака', 403);
     return homeView(row);
   }
   async list(userId: string): Promise<HomeView[]> {
     return (
       await this.db.query<Membership>(
-        'SELECT h.id,h.name,m.role,m.security_control FROM cloud_homes h JOIN cloud_members m ON m.home_id=h.id WHERE m.user_id=$1 ORDER BY h.created_at,h.id',
+        `SELECT h.id,h.name,m.role,m.security_control,u.is_admin
+         FROM cloud_homes h JOIN cloud_members m ON m.home_id=h.id
+         JOIN cloud_users u ON u.id=m.user_id WHERE m.user_id=$1 ORDER BY h.created_at,h.id`,
         [userId],
       )
     ).rows.map(homeView);
@@ -52,6 +229,8 @@ export class CloudHomes {
   async create(userId: string, name: unknown): Promise<HomeView> {
     if (!label(name)) throw new CloudError('Укажите название дома до 96 байт');
     return this.db.transaction(async (sql) => {
+      await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
+      await this.requireAdmin(userId, sql);
       await sql.query('SELECT id FROM cloud_users WHERE id=$1 FOR UPDATE', [userId]);
       if (
         Number(
@@ -70,14 +249,16 @@ export class CloudHomes {
         "INSERT INTO cloud_members(home_id,user_id,role,security_control) VALUES($1,$2,'owner',true)",
         [id, userId],
       );
-      return { id, name: name.trim(), role: 'owner', securityControl: true };
+      return { id, name: name.trim(), role: 'owner', securityControl: true, canConfigure: true };
     });
   }
   async rename(userId: string, homeId: string, name: unknown): Promise<HomeView> {
-    await this.membership(userId, homeId, true);
     if (!label(name)) throw new CloudError('Укажите название дома до 96 байт');
-    await this.db.query('UPDATE cloud_homes SET name=$2 WHERE id=$1', [homeId, name.trim()]);
-    return this.membership(userId, homeId);
+    return this.db.transaction(async (sql) => {
+      const home = await this.lockConfiguration(sql, userId, homeId);
+      await sql.query('UPDATE cloud_homes SET name=$2 WHERE id=$1', [homeId, name.trim()]);
+      return { ...home, name: name.trim() };
+    });
   }
   async members(userId: string, homeId: string): Promise<MemberView[]> {
     await this.membership(userId, homeId, true);
@@ -119,8 +300,7 @@ export class CloudHomes {
     )
       throw new CloudError('Укажите роль и доступ к охране');
     await this.db.transaction(async (sql) => {
-      await sql.query('SELECT id FROM cloud_homes WHERE id=$1 FOR UPDATE', [homeId]);
-      await this.membership(actor, homeId, true, sql);
+      await this.lockConfiguration(sql, actor, homeId);
       const current = (
         await sql.query('SELECT role FROM cloud_members WHERE home_id=$1 AND user_id=$2', [
           homeId,
@@ -156,53 +336,72 @@ export class CloudHomes {
           ],
         );
       }
-      if (current.role === 'owner' && (remove || (patch as { role: string }).role !== 'owner')) {
-        await sql.query(
-          'DELETE FROM cloud_invites WHERE home_id=$1 AND created_by=$2 AND consumed_at IS NULL',
-          [homeId, userId],
-        );
-        await sql.query(
-          'DELETE FROM cloud_pair_codes WHERE home_id=$1 AND created_by=$2 AND used_at IS NULL',
-          [homeId, userId],
-        );
-      }
+      if (remove) await this.revokeConfigurationTokens(sql, userId, homeId);
+      await this.audit(
+        homeId,
+        actor,
+        remove ? 'member.remove' : 'member.update',
+        userId,
+        'applied',
+        null,
+        sql,
+      );
     });
-    await this.audit(homeId, actor, remove ? 'member.remove' : 'member.update', userId, 'applied');
+  }
+  private async revokeConfigurationTokens(
+    sql: SQL,
+    userId: string,
+    homeId?: string,
+  ): Promise<void> {
+    await sql.query(
+      'DELETE FROM cloud_invites WHERE created_by=$1 AND ($2::uuid IS NULL OR home_id=$2) AND consumed_at IS NULL',
+      [userId, homeId ?? null],
+    );
+    await sql.query(
+      'DELETE FROM cloud_pair_codes WHERE created_by=$1 AND ($2::uuid IS NULL OR home_id=$2) AND used_at IS NULL',
+      [userId, homeId ?? null],
+    );
   }
   async invite(userId: string, homeId: string, input: Record<string, unknown>, origin: string) {
-    await this.membership(userId, homeId, true);
-    if (
-      !only(input, ['email', 'role', 'securityControl']) ||
-      !['owner', 'operator', 'viewer'].includes(String(input.role)) ||
-      typeof input.securityControl !== 'boolean'
-    )
-      throw new CloudError('Укажите роль приглашённого пользователя');
-    const address = input.email === undefined || input.email === '' ? null : email(input.email);
-    const token = randomBytes(32).toString('base64url');
-    const result = await this.db.query(
-      "INSERT INTO cloud_invites(token_hash,home_id,email,role,security_control,created_by,expires_at) VALUES($1,$2,$3,$4,$5,$6,now()+interval '7 days') RETURNING expires_at",
-      [
-        digest(token),
-        homeId,
-        address,
-        input.role,
-        input.role === 'owner' || (input.role === 'operator' && input.securityControl),
-        userId,
-      ],
-    );
-    await this.audit(homeId, userId, 'invite.create', 'invitation', 'applied');
-    return {
-      token,
-      url: `${origin}/?invite=${token}`,
-      expiresAt: result.rows[0].expires_at.toISOString(),
-    };
+    return this.db.transaction(async (sql) => {
+      await this.lockConfiguration(sql, userId, homeId);
+      if (
+        !only(input, ['email', 'role', 'securityControl']) ||
+        !['owner', 'operator', 'viewer'].includes(String(input.role)) ||
+        typeof input.securityControl !== 'boolean'
+      )
+        throw new CloudError('Укажите роль приглашённого пользователя');
+      const address = input.email === undefined || input.email === '' ? null : email(input.email);
+      const token = randomBytes(32).toString('base64url');
+      const { rows } = await sql.query<{ expires_at: Date }>(
+        "INSERT INTO cloud_invites(token_hash,home_id,email,role,security_control,created_by,expires_at) VALUES($1,$2,$3,$4,$5,$6,now()+interval '7 days') RETURNING expires_at",
+        [
+          digest(token),
+          homeId,
+          address,
+          input.role,
+          input.role === 'owner' || (input.role === 'operator' && input.securityControl),
+          userId,
+        ],
+      );
+      await this.audit(homeId, userId, 'invite.create', 'invitation', 'applied', null, sql);
+      return {
+        token,
+        url: `${origin}/?invite=${token}`,
+        expiresAt: rows[0].expires_at.toISOString(),
+      };
+    });
   }
   async invitation(token: string) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token))
       throw new CloudError('Приглашение не найдено или истекло', 404);
     const row = (
       await this.db.query(
-        'SELECT i.role,i.email,h.name FROM cloud_invites i JOIN cloud_homes h ON h.id=i.home_id WHERE i.token_hash=$1 AND i.consumed_at IS NULL AND i.expires_at>now()',
+        `SELECT i.role,i.email,h.name FROM cloud_invites i
+         JOIN cloud_homes h ON h.id=i.home_id
+         JOIN cloud_members m ON m.home_id=i.home_id AND m.user_id=i.created_by
+         JOIN cloud_users u ON u.id=m.user_id AND u.is_admin
+         WHERE i.token_hash=$1 AND i.consumed_at IS NULL AND i.expires_at>now()`,
         [digest(token)],
       )
     ).rows[0];
@@ -220,6 +419,7 @@ export class CloudHomes {
     )
       throw new CloudError('Укажите действующее приглашение');
     return this.db.transaction(async (sql) => {
+      await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
       let invite = (
         await sql.query(
           'SELECT * FROM cloud_invites WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now()',
@@ -238,7 +438,8 @@ export class CloudHomes {
       if (
         !(
           await sql.query(
-            "SELECT 1 FROM cloud_members WHERE home_id=$1 AND user_id=$2 AND role='owner'",
+            `SELECT 1 FROM cloud_members m JOIN cloud_users u ON u.id=m.user_id
+             WHERE m.home_id=$1 AND m.user_id=$2 AND u.is_admin`,
             [invite.home_id, invite.created_by],
           )
         ).rowCount

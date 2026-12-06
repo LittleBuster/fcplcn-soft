@@ -46,6 +46,7 @@ constexpr std::int64_t kRecoveryIntervalUs = 1'000'000;
 constexpr int kEarlyBusAttempts = 3;
 constexpr int kEarlyBusRetryMs = 20;
 constexpr std::int64_t kFreshnessUs = 300'000;
+constexpr std::int64_t kMaximumRelayPulseUs = 60'000'000;
 constexpr std::int64_t kScanLimitUs = 15'000'000;
 constexpr std::size_t kMaxTransfer = 128;
 constexpr std::size_t kMaxMemoryTransfer = 32;
@@ -89,6 +90,7 @@ struct ExpanderState {
     std::uint16_t desired = 0;
     std::uint16_t safeOff = 0;
     std::uint16_t controllerMask = 0;
+    std::array<std::int64_t, 16> pulseEndsUs{};
     std::uint16_t gpio = 0;
     std::int64_t updatedUs = -1;
     std::int64_t lastAttemptUs = -1;
@@ -380,6 +382,11 @@ void invalidate(ExpanderState& expander, esp_err_t error)
         ++expander.generation;
     expander.desired = static_cast<std::uint16_t>((expander.desired & ~expander.controllerMask)
                                                   | (expander.safeOff & expander.controllerMask));
+    expander.repairNow |=
+        std::any_of(expander.pulseEndsUs.begin(), expander.pulseEndsUs.end(), [](auto end) {
+            return end != 0;
+        });
+    expander.pulseEndsUs.fill(0);
     expander.valid = false;
     expander.error = error;
     expander.lastAttemptUs = esp_timer_get_time();
@@ -482,6 +489,11 @@ esp_err_t read_expander(ExpanderState& expander, std::uint16_t expected_latch, E
     if (pcf && reason == ExpanderRead::Poll && (gpio & profile.inputMask) != profile.inputMask) {
         // A PCF8575 read cannot distinguish a real LOW from a corrupted input
         // latch. Release the inputs with the relay image we just verified.
+        const auto now = esp_timer_get_time();
+        if (std::any_of(expander.pulseEndsUs.begin(), expander.pulseEndsUs.end(), [now](auto end) {
+                return end != 0 && now >= end;
+            }))
+            return ESP_ERR_INVALID_RESPONSE;
         const auto initial = gpio;
         if ((error = write_expander_latch(*bus, profile, expected_latch)) != ESP_OK
             || (error = read_pcf8575(*bus, profile.address, gpio)) != ESP_OK)
@@ -682,6 +694,48 @@ void recover_bus(BusState& bus, std::int64_t now)
 }
 
 /**
+ * @brief Revoke expired relay pulses before any subsequent output write.
+ * @param[in,out] expander Relay intent and pulse deadlines.
+ * @param[in] now Current monotonic time in microseconds.
+ * @return True when one or more requested relay states changed to OFF.
+ * @pre Hold state_mutex.
+ */
+bool expire_relay_pulses(ExpanderState& expander, std::int64_t now)
+{
+    std::uint16_t expired = 0;
+    for (std::size_t pin = 0; pin < expander.pulseEndsUs.size(); ++pin) {
+        auto& deadline = expander.pulseEndsUs[pin];
+        if (deadline != 0 && now >= deadline) {
+            expired |= static_cast<std::uint16_t>(1U << pin);
+            deadline = 0;
+        }
+    }
+    expander.desired =
+        static_cast<std::uint16_t>((expander.desired & ~expired) | (expander.safeOff & expired));
+    return expired != 0;
+}
+
+/**
+ * @brief Apply the OFF intent of expired pulses from the I/O worker.
+ * @param[in,out] expander Active expander and its desired OFF bits.
+ * @pre Hold state_mutex and revoke expired pulse intent first.
+ */
+void confirm_expired_pulses_off(ExpanderState& expander)
+{
+    auto* bus = find_bus(expander.profile->i2cBusId);
+    auto error = bus ? read_expander(expander, expander.latch, ExpanderRead::BeforeWrite)
+                     : ESP_ERR_INVALID_STATE;
+    if (error == ESP_OK)
+        error = write_expander_latch(*bus, *expander.profile, expander.desired);
+    if (error == ESP_OK)
+        error = read_expander(expander, expander.desired, ExpanderRead::AfterWrite);
+    if (error != ESP_OK) {
+        invalidate(expander, error);
+        expander.repairNow = true;
+    }
+}
+
+/**
  * @brief Recover unavailable buses, sample expanders and interleave an asynchronous scan.
  * @details Responsive readback drift gets one immediate repair attempt; failed
  * repairs fall back to one-second retries. Locks are released between expanders
@@ -699,6 +753,8 @@ void worker_step()
         std::lock_guard<std::mutex> lock(state_mutex);
         auto& expander = expanders[i];
         const auto now = esp_timer_get_time();
+        if (expire_relay_pulses(expander, now) && expander.valid)
+            confirm_expired_pulses_off(expander);
         expire_cached(expander, now);
         const auto interval = expander.valid ? kSampleIntervalUs : kRecoveryIntervalUs;
         if (!expander.repairNow && expander.lastAttemptUs >= 0
@@ -715,7 +771,7 @@ void worker_step()
                                     : initialize_expander(i);
         if (error != ESP_OK) {
             invalidate(expander, error);
-            if (was_valid && error == ESP_ERR_INVALID_RESPONSE) {
+            if (was_valid && (error == ESP_ERR_INVALID_RESPONSE || expander.repairNow)) {
                 // Responsive chip with changed readback: one immediate bounded
                 // repair. Failed repairs fall back to the one-second cadence.
                 const auto repair = initialize_expander(i);
@@ -1242,6 +1298,7 @@ namespace {
  * @param[in] id Borrowed semantic relay identifier from the active profile.
  * @param[in] on Requested logical relay state, independent of electrical polarity.
  * @param[in] deadlineUs Monotonic acceptance deadline in microseconds; zero disables expiry.
+ * @param[in] pulseUs Optional independent OFF deadline interval in microseconds.
  * @return ESP_OK only for confirmed write/readback, or a name/state/expiry/I2C error.
  * @note Acquires state_mutex across validation and the bounded prerequisite/write/readback
  * sequence.
@@ -1251,7 +1308,8 @@ namespace {
  * This deadline applies to acceptance and does not limit Buffered recovery.
  * No failed ON is deferred.
  */
-esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
+esp_err_t
+set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs, std::int64_t pulseUs = 0)
 {
     std::lock_guard<std::mutex> lock(state_mutex);
     if (!operation_permitted() || (deadlineUs != 0 && esp_timer_get_time() >= deadlineUs))
@@ -1267,6 +1325,13 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
             return ESP_ERR_INVALID_ARG;
         auto& expander = expanders[relay.expanderIndex];
         const auto bit = static_cast<std::uint16_t>(1U << relay.pin);
+        auto& pulse_end = expander.pulseEndsUs[relay.pin];
+        if (on
+            && (pulse_end != 0
+                || (pulseUs != 0
+                    && ((expander.controllerMask & bit) == 0
+                        || ((expander.latch ^ expander.safeOff) & bit) != 0))))
+            return ESP_ERR_INVALID_STATE;
         const auto previous_desired = expander.desired;
         // A failed OFF must still cancel a pending recovery ON. A failed or
         // expired ON, in contrast, must never become a deferred command.
@@ -1281,11 +1346,9 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
         esp_err_t error = read_expander(expander, expander.latch, ExpanderRead::BeforeWrite);
         if (error != ESP_OK) {
             invalidate(expander, error);
-            expander.repairNow = error == ESP_ERR_INVALID_RESPONSE;
+            expander.repairNow |= error == ESP_ERR_INVALID_RESPONSE;
             return error;
         }
-        const auto next = static_cast<std::uint16_t>(
-            on == relay.activeHigh ? expander.desired | bit : expander.desired & ~bit);
         auto* bus = find_bus(expander.profile->i2cBusId);
         if (bus == nullptr) {
             invalidate(expander, ESP_ERR_INVALID_STATE);
@@ -1293,7 +1356,8 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
         }
         // Waiting for the mutex or the prerequisite I2C read may have consumed
         // the entire delivery window. Do not emit a late latch write.
-        if (!operation_permitted() || (deadlineUs != 0 && esp_timer_get_time() >= deadlineUs)) {
+        const auto now = esp_timer_get_time();
+        if (!operation_permitted() || (deadlineUs != 0 && now >= deadlineUs)) {
             // The healthy pre-read consumed the delivery window; no command
             // was accepted. In particular, do not defer an expired OFF into a
             // later repair. I/O failures above still retain the OFF revocation.
@@ -1301,12 +1365,17 @@ esp_err_t set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs)
                 expander.desired = previous_desired;
             return ESP_ERR_TIMEOUT;
         }
+        const bool expired_pulse = expire_relay_pulses(expander, now);
+        const auto next = static_cast<std::uint16_t>(
+            on == relay.activeHigh ? expander.desired | bit : expander.desired & ~bit);
+        pulse_end = pulseUs == 0 ? 0 : now + pulseUs;
         error = write_expander_latch(*bus, *expander.profile, next);
         if (error == ESP_OK)
             error = read_expander(expander, next, ExpanderRead::AfterWrite);
-        if (error != ESP_OK)
+        if (error != ESP_OK) {
             invalidate(expander, error);
-        else
+            expander.repairNow |= expired_pulse;
+        } else
             expander.desired = next;
         return error;
     }
@@ -1350,6 +1419,25 @@ esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Confirm a bounded relay pulse with independent OFF in the I/O worker.
+ * @param id Controller-owned relay assigned to the pulse.
+ * @param expiresAtUs Latest monotonic time in microseconds at which ON may start.
+ * @param cutUs Requested ON duration in microseconds, at most 60 seconds.
+ * @return ESP_OK after verified ON, or an error without deferred ON intent.
+ * @details A second ON cannot extend a pulse. OFF always takes precedence.
+ * @endcond
+ */
+esp_err_t hardware_io_pulse_relay(std::string_view id, std::int64_t expiresAtUs, std::int64_t cutUs)
+{
+    if (cutUs <= 0 || cutUs > kMaximumRelayPulseUs)
+        return ESP_ERR_INVALID_ARG;
+    if (expiresAtUs <= 0)
+        return ESP_ERR_TIMEOUT;
+    return set_relay_impl(id, true, expiresAtUs, cutUs);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Register recovery ownership without actuating the output.
  * @param id Profile relay name.
  * @param policy Buffered intent or fresh-controller-decision recovery.
@@ -1379,8 +1467,11 @@ esp_err_t hardware_io_set_relay_recovery(std::string_view id, HardwareRelayRecov
             if (!expander.valid)
                 expander.desired = static_cast<std::uint16_t>((expander.desired & ~bit)
                                                               | (expander.safeOff & bit));
-        } else
+        } else {
+            if (expander.pulseEndsUs[relay.pin] != 0)
+                return ESP_ERR_INVALID_STATE;
             expander.controllerMask &= static_cast<std::uint16_t>(~bit);
+        }
         return ESP_OK;
     }
     return ESP_ERR_NOT_FOUND;

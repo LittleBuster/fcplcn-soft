@@ -21,6 +21,7 @@ async function main(): Promise<void> {
   try {
     await db.migrate();
     await accounts.initialize();
+    await accounts.auditResults.flush();
     // Single cloud instance: an unfinished pre-dispatch intent must never be replayed on restart.
     await accounts.homes.recoverPendingAudit();
   } catch (error) {

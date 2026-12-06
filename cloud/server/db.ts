@@ -2,6 +2,8 @@
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import { readFile, readdir } from 'node:fs/promises';
 
+export const cloudAccessLock = 646322;
+
 export interface SQL {
   query<T extends QueryResultRow = QueryResultRow>(
     text: string,

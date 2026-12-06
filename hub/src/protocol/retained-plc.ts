@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import mqtt from 'mqtt';
 import { controllerKinds } from '../../shared/types.js';
 import { REMOTE_TEMPERATURE_TOPIC } from '../../shared/remote-temperature.js';
+import { REMOTE_BOILER_POWER_TOPIC } from '../../shared/remote-power.js';
 import type { EngineOptions } from '../engine-types.js';
 import { EngineError } from './registry-state.js';
 
@@ -14,6 +15,8 @@ export function clearRetainedPlc(options: EngineOptions, deviceId: string): Prom
     `${prefix}/availability`,
     `${prefix}/system/status`,
     ...controllerKinds.map((kind) => `${prefix}/controllers/${kind}/status`),
+    `${prefix}/controllers/heating/status`,
+    `${prefix}/controllers/power/status`,
     ...controllerKinds
       .filter((kind) => kind !== 'meteo' && kind !== 'leaks')
       .map((kind) => `${prefix}/controllers/${kind}/set`),
@@ -21,6 +24,7 @@ export function clearRetainedPlc(options: EngineOptions, deviceId: string): Prom
     `${prefix}/management/request`,
     `${prefix}/irrigation-water/reply`,
     `${prefix}/${REMOTE_TEMPERATURE_TOPIC}/reply`,
+    `${prefix}/${REMOTE_BOILER_POWER_TOPIC}/reply`,
   ];
 
   return new Promise<void>((resolve, reject) => {

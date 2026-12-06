@@ -1,0 +1,134 @@
+.notification-trigger {
+  position: relative;
+}
+
+.notification-trigger.active {
+  border-color: #6189b9;
+  background: #243a54;
+  color: #d3e6ff;
+}
+
+.notification-count {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  min-width: 18px;
+  height: 18px;
+  place-items: center;
+  padding: 0 3px;
+  border-radius: 9px;
+  background: #a4c9f8;
+  color: #10233c;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.notifications-heading > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.notifications-group h2 {
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.notifications-group ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-row {
+  padding: 14px 18px;
+  overflow-wrap: anywhere;
+}
+
+.notification-row.unread {
+  border-color: #4a678c;
+  background: #1b2c41;
+}
+
+.notification-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: #a9bfdc;
+  font-size: 13px;
+}
+
+.notification-meta strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.notification-meta .icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.notification-new {
+  color: #b7d5ff;
+  font-size: 12px;
+}
+
+.notification-row p {
+  margin: 8px 0 0;
+  color: #d7e4f6;
+  white-space: pre-wrap;
+}
+
+.notification-row .text-button {
+  min-height: 36px;
+  margin: 2px 0 -8px -7px;
+}
+
+@media (max-width: 430px) {
+  .cloud-topbar:has(.notification-trigger) {
+    column-gap: 10px;
+  }
+
+  .cloud-topbar .brand {
+    gap: 8px;
+  }
+
+  .cloud-topbar .brand-symbol {
+    width: 34px;
+    height: 34px;
+    flex: none;
+  }
+
+  .cloud-topbar .brand strong {
+    font-size: 19px;
+  }
+
+  .cloud-topbar .brand small {
+    display: none;
+  }
+
+  .cloud-topbar .account-actions {
+    gap: 4px;
+  }
+
+  .cloud-topbar .account-actions :is(.icon-button, .account-button) {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .cloud-topbar .account-actions .avatar {
+    width: 32px;
+    height: 32px;
+  }
+}

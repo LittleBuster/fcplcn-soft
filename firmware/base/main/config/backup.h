@@ -44,3 +44,11 @@ cJSON* backup_export_json(std::string& error);
  */
 BackupResult
 backup_stage_restore(const cJSON* request, std::string& error, bool* accountFromFile = nullptr);
+
+/** @brief Stage confirmed factory defaults using the active board and reset-safe storage.
+ * @param[in] request Exact confirmation object with a true "confirm" flag.
+ * @param[out] error Diagnostic on failure; cleared on success.
+ * @return Restore outcome. Success makes defaults durable and requires reboot.
+ * @pre The caller has authenticated the request and reserved the reboot worker.
+ */
+BackupResult backup_stage_factory_reset(const cJSON* request, std::string& error);

@@ -89,6 +89,14 @@ esp_err_t hardware_io_set_relay(std::string_view id, bool on);
  * does not become recovery intent. I/O-failed OFF still cancels buffered ON.
  */
 esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t expiresAtUs);
+/** @brief Energize a controller-owned relay for a bounded interval handled by the I/O worker.
+ * @param[in] id Controller-owned relay assigned to the pulse.
+ * @param[in] expiresAtUs Latest monotonic time in microseconds at which ON may start.
+ * @param[in] cutUs Requested ON duration in microseconds, at most 60 seconds.
+ * @return ESP_OK after verified ON, or an error without deferred ON intent.
+ */
+esp_err_t
+hardware_io_pulse_relay(std::string_view id, std::int64_t expiresAtUs, std::int64_t cutUs);
 
 /** @brief Permission to restore an ON intent after uncertainty or expander repair. */
 enum class HardwareRelayRecovery {

@@ -1,0 +1,214 @@
+/** @file Durable HTTPS delivery of confirmed alarm notifications to the paired cloud. */
+import type { HubDatabase, HubSql } from '../database.js';
+import { applyHubMigrations } from '../migrations.js';
+import type { CloudSettings, HubCloudStore } from './store.js';
+
+export interface CloudNotificationTarget {
+  hubId: string;
+  installationId: string;
+  origin: string;
+}
+
+interface CloudNotification {
+  id: string;
+  message: string;
+}
+
+const batchSize = 8;
+const pollMs = 5000;
+const requestTimeoutMs = 5000;
+const maximumRequestBytes = 80 * 1024;
+const maximumReplyBytes = 1024;
+
+export function cloudNotificationTarget(
+  config: CloudSettings,
+): CloudNotificationTarget | undefined {
+  if (!config.enabled || !config.claim || !config.url) return;
+  return { hubId: config.claim.hubId, installationId: config.installationId, origin: config.url };
+}
+
+function identity(target: CloudNotificationTarget) {
+  return [target.hubId, target.installationId, target.origin];
+}
+
+/** Convert only the markup and escapes emitted by formatTelegramMessage to plain text. */
+function plainMessage(message: string): string {
+  return message
+    .replace(/<\/?(?:b|i|code|blockquote)>/g, '')
+    .replace(/&(amp|lt|gt);/g, (entity) =>
+      entity === '&amp;' ? '&' : entity === '&lt;' ? '<' : '>',
+    )
+    .replaceAll('\0', '')
+    .slice(0, 4096)
+    .replace(/[\uD800-\uDBFF]$/u, '')
+    .trim();
+}
+
+/** Called under the alarm journal transaction, after filtering actual new incidents. */
+export async function enqueueCloudNotifications(
+  sql: HubSql,
+  target: CloudNotificationTarget,
+  observedAt: Date,
+  incidents: CloudNotification[],
+): Promise<void> {
+  const rows = incidents
+    .map(({ id, message }) => ({ id, message: plainMessage(message) }))
+    .filter(({ message }) => message.length > 0);
+  if (!rows.length) return;
+  await sql.query(
+    `INSERT INTO hub_cloud_notification_outbox
+       (event_id, hub_id, installation_id, cloud_origin, observed_at, message)
+     SELECT item.id, $1, $2, $3, $4, item.message
+       FROM jsonb_to_recordset($5::jsonb) AS item(id uuid, message text)
+     ON CONFLICT (event_id) DO NOTHING`,
+    [...identity(target), observedAt, JSON.stringify(rows)],
+  );
+}
+
+async function acknowledged(response: Response): Promise<boolean> {
+  if (response.status !== 200 || !response.body) {
+    await response.body?.cancel();
+    return false;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maximumReplyBytes) {
+        await reader.cancel();
+        return false;
+      }
+      chunks.push(value);
+    }
+    const reply = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+    return Boolean(reply && typeof reply === 'object' && 'ok' in reply && reply.ok === true);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export class HubCloudNotifications {
+  private readonly request: typeof fetch;
+  private interval?: ReturnType<typeof setInterval>;
+  private lifecycle?: AbortController;
+  private task?: Promise<void>;
+  private reportedFailure = false;
+
+  private constructor(
+    private readonly database: HubDatabase,
+    private readonly store: Pick<HubCloudStore, 'privateConfig'>,
+    request = fetch,
+  ) {
+    this.request = request;
+  }
+
+  static async open(
+    database: HubDatabase,
+    store: Pick<HubCloudStore, 'privateConfig'>,
+    request?: typeof fetch,
+  ) {
+    await database.transaction(async (sql) => {
+      await sql.query('SELECT pg_advisory_xact_lock(646339)');
+      await applyHubMigrations(sql, 'cloudNotifications');
+    });
+    return new HubCloudNotifications(database, store, request);
+  }
+
+  start(): void {
+    if (this.lifecycle) return;
+    this.lifecycle = new AbortController();
+    this.interval = setInterval(() => this.tick(), pollMs).unref();
+    this.tick();
+  }
+
+  async stop(): Promise<void> {
+    clearInterval(this.interval);
+    this.interval = undefined;
+    this.lifecycle?.abort();
+    await this.task;
+    this.lifecycle = undefined;
+  }
+
+  private tick(): void {
+    const signal = this.lifecycle?.signal;
+    if (this.task || !signal || signal.aborted) return;
+    this.task = this.deliver(signal)
+      .then(() => {
+        this.reportedFailure = false;
+      })
+      .catch(() => {
+        if (!signal.aborted && !this.reportedFailure) {
+          this.reportedFailure = true;
+          console.error('Уведомления не переданы в облако. Хаб повторит отправку.');
+        }
+      })
+      .finally(() => {
+        this.task = undefined;
+      });
+  }
+
+  private async deliver(signal: AbortSignal): Promise<void> {
+    await this.database.query(
+      "DELETE FROM hub_cloud_notification_outbox WHERE observed_at < now() - interval '7 days'",
+    );
+    const config = this.store.privateConfig();
+    const target = cloudNotificationTarget(config);
+    if (!target || signal.aborted) return;
+    await this.database.transaction(async (sql) => {
+      // One bounded attempt per pairing, even when two processes overlap during a restart.
+      const { rows: locks } = await sql.query<{ acquired: boolean }>(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':cloud-notifications:' || $1, 0)) AS acquired",
+        [target.hubId],
+      );
+      if (!locks[0]?.acquired || signal.aborted) return;
+      const { rows } = await sql.query<CloudNotification & { at: Date }>(
+        `SELECT event_id AS id, observed_at AS at, message
+           FROM hub_cloud_notification_outbox
+          WHERE hub_id = $1 AND installation_id = $2 AND cloud_origin = $3
+            AND observed_at >= now() - interval '7 days'
+          ORDER BY observed_at, event_id LIMIT $4`,
+        [...identity(target), batchSize],
+      );
+      const current = this.store.privateConfig();
+      const destination = cloudNotificationTarget(current);
+      if (
+        !rows.length ||
+        signal.aborted ||
+        !destination ||
+        destination.hubId !== target.hubId ||
+        destination.installationId !== target.installationId ||
+        destination.origin !== target.origin ||
+        !current.claim
+      )
+        return;
+      const events = rows.map(({ id, at, message }) => ({ id, at: at.toISOString(), message }));
+      const payload = { hubId: target.hubId, installationId: target.installationId, events };
+      let body = JSON.stringify(payload);
+      while (Buffer.byteLength(body) > maximumRequestBytes && events.length > 1) {
+        events.pop();
+        body = JSON.stringify(payload);
+      }
+      const response = await this.request(target.origin + '/api/v1/hubs/notifications', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + current.claim.broker.password,
+        },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]),
+      });
+      if (!(await acknowledged(response))) throw new Error('Cloud notifications not acknowledged');
+      await sql.query(
+        `DELETE FROM hub_cloud_notification_outbox
+          WHERE hub_id = $1 AND installation_id = $2 AND cloud_origin = $3
+            AND event_id = ANY($4::uuid[])`,
+        [...identity(target), events.map(({ id }) => id)],
+      );
+    });
+  }
+}

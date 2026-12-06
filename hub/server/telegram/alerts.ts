@@ -1,9 +1,11 @@
 /** @file Per-incident Telegram delivery contract and local demo implementation. */
 import { createHash, randomUUID } from 'node:crypto';
+import type { CloudNotificationTarget } from '../cloud/notifications.js';
 
 export interface TelegramAlarm {
   key: string;
   message: string;
+  group?: { key: string; size: number; message: string };
 }
 
 export interface TelegramAlarmAudience {
@@ -27,6 +29,9 @@ export interface TelegramAlarmStore {
     active: TelegramAlarm[],
     audience: TelegramAlarmAudience,
     at: number,
+    held?: string[],
+    recovered?: TelegramAlarm[],
+    cloudTarget?: CloudNotificationTarget,
   ): Promise<void>;
   cancelRevoked?(audience: TelegramAlarmAudience): Promise<void>;
   forgetDevice(deviceId: string): Promise<void>;
@@ -38,6 +43,32 @@ export const alarmTokenHash = (token: string | null) =>
   token ? createHash('sha256').update(token).digest('hex') : '';
 export const alarmClaimLimit = 12;
 export const alarmLeaseMs = 60_000;
+
+/** Deliver one message for a complete group without losing the individual phase keys. */
+function groupAlarmDeliveries(incidents: TelegramAlarm[]) {
+  const groupCounts = new Map<string, number>();
+  const sentGroups = new Set<string>();
+  for (const { group } of incidents)
+    if (group) groupCounts.set(group.key, (groupCounts.get(group.key) ?? 0) + 1);
+  return incidents.map(({ key, message, group }) => {
+    if (!group || groupCounts.get(group.key) !== group.size) return { key, message, deliver: true };
+    const deliver = !sentGroups.has(group.key);
+    sentGroups.add(group.key);
+    return { key, message: deliver ? group.message : message, deliver };
+  });
+}
+
+export function newAlarmDeliveries(active: TelegramAlarm[], previous?: ReadonlySet<string>) {
+  return groupAlarmDeliveries(active.filter(({ key }) => !previous?.has(key)));
+}
+
+/** Recovery messages require a previously recorded incident for the same phase. */
+export function recoveredAlarmDeliveries(
+  recovered: TelegramAlarm[],
+  previous?: ReadonlySet<string>,
+) {
+  return groupAlarmDeliveries(recovered.filter(({ key }) => previous?.has(key)));
+}
 
 /** Virtual PLCs can exercise the same queue without a database. */
 export class DemoTelegramAlarmStore implements TelegramAlarmStore {
@@ -52,10 +83,23 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
     active: TelegramAlarm[],
     audience: TelegramAlarmAudience,
     at: number,
+    held: string[] = [],
+    recovered: TelegramAlarm[] = [],
   ) {
     const previous = this.active.get(source);
-    for (const alarm of active) {
-      if (previous?.has(alarm.key)) continue;
+    const stillActive = new Set([
+      ...active.map(({ key }) => key),
+      ...held.filter((key) => previous?.has(key)),
+    ]);
+    const deliveries = [
+      ...newAlarmDeliveries(active, previous),
+      ...recoveredAlarmDeliveries(
+        recovered.filter(({ key }) => !stillActive.has(key)),
+        previous,
+      ),
+    ];
+    for (const alarm of deliveries) {
+      if (!alarm.deliver) continue;
       const eventId = randomUUID();
       for (const chatId of audience.chatIds) {
         this.pending.set(`${eventId}/${chatId}`, {
@@ -70,7 +114,7 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
         });
       }
     }
-    if (active.length) this.active.set(source, new Set(active.map(({ key }) => key)));
+    if (stillActive.size) this.active.set(source, stillActive);
     else this.active.delete(source);
   }
 
@@ -117,5 +161,5 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
 }
 
 export function deviceAlarmSources(deviceId: string): string[] {
-  return [`${deviceId}/leaks`, `${deviceId}/security`];
+  return [`${deviceId}/leaks`, `${deviceId}/security`, `${deviceId}/heating`, `${deviceId}/power`];
 }

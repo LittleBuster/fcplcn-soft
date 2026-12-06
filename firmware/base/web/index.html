@@ -55,6 +55,22 @@
           <path class="visual-soft" d="M64 13 107 29v31c0 25-18 44-43 56-25-12-43-31-43-56V29z" />
           <path d="M64 38c10 14 17 23 17 32a17 17 0 0 1-34 0c0-9 7-18 17-32zM56 72a8 8 0 0 0 8 7" />
         </symbol>
+        <symbol id="icon-power-line" viewBox="0 0 24 24">
+          <path d="M6 22 10 3h4l4 19M3 8h18M5 13h14M8 16l8 3m0-3-8 3M3 8v3m18-3v3M5 13v3m14-3v3" />
+        </symbol>
+        <symbol id="visual-power-single" viewBox="0 0 128 128">
+          <path class="visual-soft" d="M31 25h8v87h-8zM89 25h8v87h-8z" />
+          <path
+            d="M35 21v95m58-95v95M20 31h30m28 0h30M24 32v11m22-11v11m36-11v11m22-11v11M7 43c35 0 47 15 57 15s22-15 57-15M14 116h100"
+          />
+          <path d="m66 66-10 15h8l-3 15 12-19h-9z" />
+        </symbol>
+        <symbol id="visual-power-three" viewBox="0 0 128 128">
+          <path class="visual-soft" d="m42 114 15-99h14l15 99z" />
+          <path
+            d="M42 114 57 15h14l15 99M17 33h94M12 52h104M19 72h90M49 73l29 17-34 18m35-35L50 90l34 18M31 115h66M17 33v8m94-8v8M12 52v9m104-9v9M19 72v9m90-9v9M4 40q7 2 13 1m94 0q6 1 13-1M4 61h8m104 0h8M4 81h15m90 0h15"
+          />
+        </symbol>
         <symbol id="icon-wifi" viewBox="0 0 24 24">
           <path d="M3 8a15 15 0 0 1 18 0M6 12a10 10 0 0 1 12 0M9 16a5 5 0 0 1 6 0" />
           <circle cx="12" cy="20" r="1" />
@@ -631,8 +647,52 @@
                   >
                 </form>
 
-                <aside class="card status-card" aria-labelledby="wifi-status-title">
+                <aside
+                  id="wifi-status-card"
+                  class="card status-card wifi-status-card"
+                  data-ap-state="unknown"
+                  data-sta-state="unknown"
+                  aria-labelledby="wifi-status-title"
+                >
                   <h2 id="wifi-status-title" data-card-icon="activity">Состояние WiFi</h2>
+                  <div class="wifi-mode-diagrams" aria-hidden="true">
+                    <figure class="wifi-mode-diagram" data-wifi-mode="ap">
+                      <svg viewBox="0 0 196 94" focusable="false">
+                        <path
+                          class="wifi-diagram-device"
+                          d="m87 80 11-37 11 37M91 68h14m-11-11h8M82 81h32m-25 5h18"
+                        />
+                        <g class="wifi-diagram-signal">
+                          <path
+                            d="M75 16a31 31 0 0 0 0 45m9-38a21 21 0 0 0 0 31m7-24a12 12 0 0 0 0 17m30-31a31 31 0 0 1 0 45m-9-38a21 21 0 0 1 0 31m-7-24a12 12 0 0 1 0 17"
+                          />
+                          <circle class="wifi-diagram-indicator" cx="98" cy="38" r="3" />
+                        </g>
+                      </svg>
+                      <figcaption>Точка доступа AP</figcaption>
+                    </figure>
+                    <figure class="wifi-mode-diagram" data-wifi-mode="sta">
+                      <svg viewBox="0 0 196 94" focusable="false">
+                        <g class="wifi-diagram-device">
+                          <path d="M21 54V33m41 21V33" />
+                          <rect x="14" y="54" width="56" height="23" rx="6" />
+                          <path d="M20 77v4m44-4v4M23 61h38m-7 8h7" />
+                          <rect x="126" y="45" width="56" height="33" rx="6" />
+                          <rect x="148" y="55" width="12" height="13" rx="2" />
+                          <path d="M135 51v5m7-5v5m24-5v5m7-5v5m-38 11v5m7-5v5m24-5v5m7-5v5" />
+                        </g>
+                        <g class="wifi-diagram-signal">
+                          <path class="wifi-diagram-wire" d="M70 65h19m18 0h19" />
+                          <path
+                            d="M83 47a22 22 0 0 1 30 0m-25 5a15 15 0 0 1 20 0m-15 5a8 8 0 0 1 10 0"
+                          />
+                          <circle class="wifi-diagram-indicator" cx="98" cy="65" r="2.5" />
+                          <circle class="wifi-diagram-indicator" cx="26" cy="69" r="2" />
+                        </g>
+                      </svg>
+                      <figcaption>Клиент STA</figcaption>
+                    </figure>
+                  </div>
                   <dl class="status-list">
                     <div><dt>Радиомодуль</dt><dd id="status-wifi-enabled">—</dd></div>
                     <div><dt>Точка доступа</dt><dd id="status-ap-enabled">—</dd></div>
@@ -986,11 +1046,57 @@
                   ></div
                 >
               </form>
-              <aside class="card status-card" aria-labelledby="hub-status-title">
+              <aside
+                id="hub-connection-card"
+                class="card hub-connection-card"
+                data-connection-state="unknown"
+                aria-labelledby="hub-status-title"
+              >
                 <h2 id="hub-status-title" data-card-icon="link">Состояние подключения</h2>
-                <dl class="status-list"
-                  ><div><dt>Подключение к хабу</dt><dd id="status-linux">—</dd></div></dl
-                >
+                <figure class="hub-connection-diagram" aria-hidden="true">
+                  <svg viewBox="0 0 360 112" focusable="false">
+                    <path class="hub-connection-wire" d="M124 57h35m42 0h35" />
+                    <g class="hub-connection-devices">
+                      <rect
+                        class="hub-connection-device-body"
+                        x="16"
+                        y="24"
+                        width="108"
+                        height="66"
+                        rx="11"
+                      />
+                      <path
+                        d="M29 36h82M29 78h82M35 32v8m14-8v8m14-8v8m14-8v8m14-8v8m14-8v8M35 74v8m14-8v8m14-8v8m14-8v8m14-8v8m14-8v8"
+                      />
+                      <rect x="54" y="48" width="26" height="18" rx="4" />
+                      <path d="M34 59h8v-5h12m26 6h12v-6h10m-75 3h7" />
+                      <circle class="hub-connection-led" cx="105" cy="54" r="2.5" />
+                      <rect
+                        class="hub-connection-device-body"
+                        x="236"
+                        y="30"
+                        width="108"
+                        height="54"
+                        rx="12"
+                      />
+                      <path d="M247 43h86M247 70h86m-79-14h22m32-2h10v7h-10zM251 84v5m78-5v5" />
+                      <circle class="hub-connection-led" cx="288" cy="57" r="2.5" />
+                      <circle cx="298" cy="57" r="2.5" />
+                    </g>
+                    <g class="hub-connection-indicator">
+                      <circle cx="180" cy="57" r="20" />
+                      <path class="hub-connection-pause" d="M175 57h10" />
+                      <path class="hub-connection-check" d="m171 57 6 6 12-12" />
+                    </g>
+                  </svg>
+                  <figcaption class="hub-connection-labels"
+                    ><span>ПЛК</span><span>Хаб</span></figcaption
+                  >
+                </figure>
+                <div class="hub-connection-summary" role="status">
+                  <span id="status-linux" class="hub-connection-state">Ожидание данных</span>
+                  <code id="status-linux-address" class="hub-connection-address"></code>
+                </div>
                 <p id="status-linux-error" class="field-error" role="status" hidden></p>
                 <p class="hint">Автономная логика PLC продолжает работать, если хаб недоступен.</p>
               </aside>
@@ -1210,6 +1316,8 @@
             <p id="buttons-notice" class="notice" role="status" hidden></p>
             <p id="leaks-error" class="notice error" role="alert" hidden></p>
             <p id="leaks-notice" class="notice" role="status" hidden></p>
+            <p id="power-error" class="notice error" role="alert" hidden></p>
+            <p id="power-notice" class="notice" role="status" hidden></p>
             <div id="controllers-list-view">
               <div class="controllers-heading"
                 ><div
@@ -1442,6 +1550,43 @@
                       ><span class="module-switch-track" aria-hidden="true"
                         ><span class="module-switch-thumb"></span></span></button
                   ></div>
+                </article>
+                <article class="controller-tile" data-controller-id="power" hidden>
+                  <button
+                    id="power-open"
+                    class="controller-open"
+                    type="button"
+                    aria-label="Открыть контроллер Электричество"
+                  >
+                    <svg
+                      class="ui-icon tile-icon"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                      focusable="false"
+                    >
+                      <use href="#icon-power-line"></use>
+                    </svg>
+                    <span class="controller-title">Электричество</span>
+                    <span class="controller-description">Контроль питания и пропадания фаз.</span>
+                    <span class="controller-open-link"
+                      >Настроить <span aria-hidden="true">→</span></span
+                    >
+                  </button>
+                  <div class="controller-tile-footer">
+                    <span id="power-tile-status" class="badge state-unknown">Загрузка…</span>
+                    <button
+                      id="power-tile-enabled"
+                      class="module-toggle"
+                      type="button"
+                      aria-label="Включить модуль Электричество"
+                      aria-pressed="mixed"
+                      disabled
+                    >
+                      <span class="module-switch-track" aria-hidden="true"
+                        ><span class="module-switch-thumb"></span
+                      ></span>
+                    </button>
+                  </div>
                 </article>
                 <article class="controller-tile" data-controller-id="leaks" hidden>
                   <button
@@ -1889,8 +2034,8 @@
                   ><div class="button-row"
                     ><button id="tanks-reload" class="text-button" type="button"
                       >Загрузить настройки</button
-                    ><button id="tanks-add" class="button primary" type="button" disabled
-                      ><span class="tank-add-icon" aria-hidden="true">+</span> Добавить бак</button
+                    ><button id="tanks-add" class="button secondary" type="button" disabled
+                      >+ Добавить бак</button
                     ></div
                   ></div
                 ><div id="tanks-empty" class="card sockets-empty"
@@ -1954,8 +2099,12 @@
                   >
                 </div>
                 <div class="heating-outputs">
-                  <article class="socket-card heating-output">
+                  <article class="socket-card heating-output heating-boiler-output">
                     <div id="heating-boiler-visual"></div>
+                    <div id="heating-protection-live" class="heating-protection-live" hidden>
+                      <p id="heating-protection-status" role="status"></p>
+                      <p id="heating-protection-restart-status" role="status" hidden></p>
+                    </div>
                     <div class="heating-output-fields">
                       <h3>Котёл</h3>
                       <label for="heating-boiler-relay">Реле запроса тепла</label>
@@ -1968,7 +2117,124 @@
                         >Состояние реле показывает сигнал на сухом контакте котла.</p
                       >
                       <p id="heating-boiler-demand" class="hint" hidden></p>
+                      <div class="heating-output-sensors">
+                        <div hidden>
+                          <label for="heating-supply-meteo">Датчик подачи</label>
+                          <select id="heating-supply-meteo" disabled></select>
+                        </div>
+                        <div hidden>
+                          <label for="heating-return-meteo">Датчик обратки</label>
+                          <select id="heating-return-meteo" disabled></select>
+                        </div>
+                      </div>
                     </div>
+                    <fieldset id="heating-protection" class="heating-protection" hidden disabled>
+                      <legend>Защита котла</legend>
+                      <fieldset data-boiler-protection-settings hidden disabled>
+                        <div class="heating-protection-fields">
+                          <div>
+                            <label for="heating-protection-target"
+                              >Целевая температура подачи, °C</label
+                            >
+                            <input
+                              id="heating-protection-target"
+                              type="number"
+                              min="0"
+                              max="125"
+                              step="any"
+                              aria-describedby="heating-protection-target-hint"
+                              required
+                            />
+                            <p id="heating-protection-target-hint" class="hint"
+                              >0 выключает защиту.</p
+                            >
+                          </div>
+                          <div>
+                            <label for="heating-protection-delta">Допустимое отклонение, °C</label>
+                            <input
+                              id="heating-protection-delta"
+                              type="number"
+                              min="0.5"
+                              max="50"
+                              step="any"
+                              required
+                            />
+                          </div>
+                          <div>
+                            <label for="heating-protection-delay">Время ожидания нагрева, с</label>
+                            <input
+                              id="heating-protection-delay"
+                              type="number"
+                              min="10"
+                              max="3600"
+                              step="1"
+                              required
+                            />
+                          </div>
+                          <div class="heating-protection-threshold">
+                            <label for="heating-protection-threshold">Порог тревоги</label>
+                            <output
+                              id="heating-protection-threshold"
+                              for="heating-protection-target heating-protection-delta"
+                              >—</output
+                            >
+                          </div>
+                        </div>
+                        <p class="hint"
+                          >Во время запроса тепла ПЛК ждёт, пока подача достигнет порога.</p
+                        >
+                        <div hidden>
+                          <label for="heating-protection-power-line">Линия питания котла</label>
+                          <select
+                            id="heating-protection-power-line"
+                            aria-describedby="heating-protection-power-hint"
+                            disabled
+                          ></select>
+                          <p id="heating-protection-power-hint" class="hint"
+                            >ПЛК проверяет нагрев и разрешает перезапуск, когда подтверждено питание
+                            на всех фазах выбранной линии. Данные от других контроллеров передаёт
+                            хаб.</p
+                          >
+                        </div>
+                      </fieldset>
+                      <div hidden>
+                        <label for="heating-restart-relay">Реле перезапуска котла</label>
+                        <select
+                          id="heating-restart-relay"
+                          aria-describedby="heating-restart-hint"
+                          disabled
+                        ></select>
+                        <p id="heating-restart-hint" class="hint"
+                          >При включении реле контактор отключает питание котла.</p
+                        >
+                      </div>
+                      <fieldset data-boiler-protection-settings hidden disabled>
+                        <label class="check">
+                          <input id="heating-protection-restart" type="checkbox" />
+                          Перезапуск котла
+                        </label>
+                        <div hidden>
+                          <p class="hint"
+                            >ПЛК делает одну попытку перезапуска при каждой новой тревоге.</p
+                          >
+                          <label for="heating-protection-restart-off">Отключение питания, с</label>
+                          <input
+                            id="heating-protection-restart-off"
+                            type="number"
+                            min="1"
+                            max="60"
+                            step="1"
+                            required
+                            disabled
+                          />
+                        </div>
+                        <label class="check">
+                          <input id="heating-protection-notify" type="checkbox" />
+                          Уведомление
+                        </label>
+                        <p class="hint">Хаб отправляет тревогу через настроенный Telegram-бот.</p>
+                      </fieldset>
+                    </fieldset>
                   </article>
                   <article class="socket-card heating-output">
                     <div id="heating-pump-visual"></div>
@@ -1977,6 +2243,50 @@
                       <label for="heating-pump-relay">Реле насоса</label>
                       <select id="heating-pump-relay" disabled></select>
                       <p id="heating-pump-demand" class="hint" hidden></p>
+                      <div class="heating-output-sensors">
+                        <div hidden>
+                          <label for="heating-pump-supply-meteo">Датчик подачи пола</label>
+                          <select id="heating-pump-supply-meteo" disabled></select>
+                        </div>
+                        <div hidden>
+                          <label for="heating-pump-return-meteo">Датчик обратки пола</label>
+                          <select id="heating-pump-return-meteo" disabled></select>
+                        </div>
+                      </div>
+                      <div id="heating-pump-delays" class="heating-pump-delays" hidden>
+                        <div>
+                          <label for="heating-pump-on-delay">Задержка включения, с</label>
+                          <input
+                            id="heating-pump-on-delay"
+                            type="number"
+                            min="1"
+                            max="900"
+                            step="1"
+                            aria-describedby="heating-pump-on-hint"
+                            disabled
+                          />
+                          <p id="heating-pump-on-hint" class="hint">
+                            Пустое поле использует общую задержку открытия привода.
+                          </p>
+                        </div>
+                        <div>
+                          <label for="heating-pump-off-delay">Задержка отключения, с</label>
+                          <input
+                            id="heating-pump-off-delay"
+                            type="number"
+                            min="0"
+                            max="900"
+                            step="1"
+                            aria-describedby="heating-pump-off-hint"
+                            required
+                            disabled
+                          />
+                          <p id="heating-pump-off-hint" class="hint">
+                            После штатного закрытия контуров насос ещё работает заданное время. При
+                            ошибке отключается сразу.
+                          </p>
+                        </div>
+                      </div>
                     </div>
                   </article>
                 </div>
@@ -1994,8 +2304,8 @@
                     disabled
                   />
                   <p id="heating-valve-hint" class="hint"
-                    >Время по паспорту привода. ПЛК ждёт его после подтверждения включения реле
-                    клапана.</p
+                    >Задержка для радиаторов и значение по умолчанию для тёплого пола. Выберите
+                    время по паспорту привода.</p
                   >
                 </div>
                 <section class="heating-group" aria-labelledby="heating-floor-title">
@@ -2028,6 +2338,68 @@
                     <p id="heating-revision" class="hint"></p>
                   </div>
                   <button id="heating-save" class="button primary" type="submit" disabled
+                    >Сохранить настройки</button
+                  >
+                </div>
+              </form>
+            </div>
+
+            <div id="power-view" hidden>
+              <div class="socket-page-heading">
+                <div>
+                  <button id="power-back" class="text-button" type="button"
+                    >← Назад к контроллерам</button
+                  >
+                  <h2 id="power-page-title" tabindex="-1" data-card-icon="power-line"
+                    >Электричество</h2
+                  >
+                </div>
+                <div class="module-control">
+                  <span id="power-module-status" class="muted">Загрузка…</span>
+                  <button
+                    id="power-enabled"
+                    class="module-toggle"
+                    type="button"
+                    aria-label="Включить модуль Электричество"
+                    aria-pressed="mixed"
+                    disabled
+                  >
+                    <span class="module-switch-track" aria-hidden="true"
+                      ><span class="module-switch-thumb"></span
+                    ></span>
+                  </button>
+                </div>
+              </div>
+              <p class="hint"
+                >Замкнутый сухой контакт реле контроля означает наличие питания на фазе.</p
+              >
+              <p id="power-conflict" class="notice warning" role="status" hidden>
+                Сохранённые настройки изменились. Загрузите их перед повторным сохранением.
+              </p>
+              <p id="power-resource-warning" class="notice warning" role="status" hidden></p>
+              <form id="power-form">
+                <div class="sockets-toolbar">
+                  <span id="power-count" class="muted">0 из 16</span>
+                  <div class="button-row">
+                    <button id="power-reload" class="text-button" type="button"
+                      >Загрузить сохранённые</button
+                    >
+                    <button id="power-add" class="button secondary" type="button" disabled
+                      >+ Добавить линию</button
+                    >
+                  </div>
+                </div>
+                <div id="power-empty" class="card sockets-empty">
+                  <h3 data-card-icon="power-line">Линии электропитания ещё не добавлены</h3>
+                  <p class="muted">Добавьте линию и назначьте цифровой вход каждой фазы.</p>
+                </div>
+                <div id="power-items" class="socket-grid"></div>
+                <div class="socket-save-bar">
+                  <div>
+                    <span class="save-state" data-save-state="power"></span>
+                    <p id="power-revision" class="hint"></p>
+                  </div>
+                  <button id="power-save" class="button primary" type="submit" disabled
                     >Сохранить настройки</button
                   >
                 </div>
@@ -2395,18 +2767,18 @@
                   <p class="hint"
                     >Чтобы показать одну карточку, оставьте второй датчик невыбранным.</p
                   >
-                  <label for="display-room-sensor">Датчик помещения</label>
+                  <label for="display-room-sensor">Первый датчик</label>
                   <select id="display-room-sensor" aria-describedby="display-room-hint">
                     <option value="">Не выбран</option>
                   </select>
                   <p id="display-room-hint" class="hint"
                     >Температура и, если доступна, влажность.</p
                   >
-                  <label for="display-floor-sensor">Датчик тёплого пола</label>
+                  <label for="display-floor-sensor">Второй датчик</label>
                   <select id="display-floor-sensor" aria-describedby="display-floor-hint">
                     <option value="">Не выбран</option>
                   </select>
-                  <p id="display-floor-hint" class="hint">Только датчики температуры.</p>
+                  <p id="display-floor-hint" class="hint">На карточке отображается температура.</p>
                   <p id="display-sensor-note" class="hint" role="status" hidden></p>
                   <div class="form-actions">
                     <span class="save-state" data-save-state="display"></span>
@@ -2634,6 +3006,7 @@
                       <div><dt>Баков</dt><dd id="config-backup-tanks">—</dd></div>
                       <div><dt>Кнопок</dt><dd id="config-backup-buttons">—</dd></div>
                       <div><dt>Зон защиты от протечки</dt><dd id="config-backup-leaks">—</dd></div>
+                      <div><dt>Линий электропитания</dt><dd id="config-backup-power">—</dd></div>
                     </dl>
                     <p
                       id="config-backup-profile-warning"
@@ -2659,6 +3032,16 @@
                       ></div
                     >
                   </div>
+                </section>
+                <section class="card" aria-labelledby="factory-reset-title">
+                  <h2 id="factory-reset-title" data-card-icon="restart">Заводские настройки</h2>
+                  <p class="muted">
+                    Сброс удалит настройки сети, MQTT, учётной записи и контроллеров. ПЛК
+                    перезагрузится с заводской конфигурацией для выбранной модели.
+                  </p>
+                  <button id="factory-reset" class="button danger" type="button">
+                    Сбросить до заводских
+                  </button>
                 </section>
               </div>
             </div>

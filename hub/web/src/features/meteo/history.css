@@ -3,10 +3,6 @@
   margin-top: 10px;
 }
 
-.pult-page .pult-tile-sensor .meteo-history-trigger {
-  min-height: 48px;
-}
-
 .meteo-history-dialog {
   /* The two plots share the height left after the header, controls and captions. */
   --meteo-plot-height: clamp(106px, calc(50dvh - 168px), 280px);

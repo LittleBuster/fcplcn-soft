@@ -1,5 +1,5 @@
 /** @file One-use, expiring home claims and individually revocable hub identities. */
-import { createPublicKey, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { CloudBrokerCredentials, CloudHubView } from '../../hub/shared/cloud.js';
 import type { CloudDatabase } from './db.js';
 import { CloudError, label, only, uuid } from './errors.js';
@@ -9,7 +9,8 @@ import type { CloudHomes } from './users.js';
 import type { HubView } from '../shared/api.js';
 
 export interface HubProvisioner {
-  provision(hubId: string): Promise<CloudBrokerCredentials>;
+  provision(hubId: string, password?: string): Promise<CloudBrokerCredentials>;
+  credentials(hubId: string, password: string): CloudBrokerCredentials;
   revoke(hubId: string): Promise<unknown>;
 }
 export class CloudPairing {
@@ -24,24 +25,26 @@ export class CloudPairing {
     readonly live: (id: string) => Pick<CloudHubView, 'online' | 'lastSeenAt'>,
     readonly disconnectHub: (id: string) => void,
     private readonly hubsStore = new CloudHubRepository(db),
+    private readonly claimKey: Buffer,
   ) {}
   async create(actor: string, homeId: string) {
     const code = randomBytes(10).toString('hex').toUpperCase();
     const expiresAt = await this.db.transaction(async (sql) => {
-      await this.hubsStore.lockHome(sql, homeId);
-      await this.homes.membership(actor, homeId, true, sql);
+      await this.homes.lockConfiguration(sql, actor, homeId);
       return this.hubsStore.createCode(sql, digest(code), homeId, actor);
     });
     return { code: code.match(/.{1,4}/g)!.join('-'), expiresAt: expiresAt.toISOString() };
   }
   async claim(input: Record<string, unknown>) {
     if (
-      !only(input, ['code', 'installationId', 'name', 'publicKey']) ||
+      !only(input, ['code', 'installationId', 'name', 'publicKey', 'claimProof']) ||
       typeof input.code !== 'string' ||
       !/^[0-9A-Fa-f-]{20,24}$/.test(input.code) ||
       typeof input.installationId !== 'string' ||
       !/^[A-Za-z0-9_-]{16,128}$/.test(input.installationId) ||
       (input.name !== undefined && !label(input.name)) ||
+      (input.claimProof !== undefined &&
+        (typeof input.claimProof !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(input.claimProof))) ||
       (input.publicKey !== undefined &&
         (typeof input.publicKey !== 'string' || input.publicKey.length > 4096))
     )
@@ -54,8 +57,28 @@ export class CloudPairing {
       }
     }
     const codeHash = digest(input.code.replaceAll('-', '').toUpperCase());
-    const hubId = randomUUID();
     const installationId = input.installationId;
+    const proof = input.claimProof as string | undefined;
+    if (proof) {
+      const current = await this.hubsStore.recoverableClaim(installationId, codeHash);
+      if (current) {
+        const password = this.claimPassword(current.id, proof);
+        const hash = digest(password);
+        if (
+          hash.length !== current.broker_secret_hash.length ||
+          !timingSafeEqual(Buffer.from(hash), Buffer.from(current.broker_secret_hash))
+        )
+          throw new CloudError('Код привязки неверен, использован или истёк', 404);
+        return {
+          protocolVersion: 1,
+          hubId: current.id,
+          homeId: current.home_id,
+          broker: this.provisioner.credentials(current.id, password),
+        };
+      }
+    }
+
+    const hubId = randomUUID();
     this.provisioning.add(hubId);
     try {
       const homeId = await this.db.transaction(async (sql) => {
@@ -66,11 +89,15 @@ export class CloudPairing {
           name: String(input.name || 'FCPLCn Хаб'),
           installationId,
           publicKey: input.publicKey ? String(input.publicKey) : null,
+          claimCodeHash: proof ? codeHash : null,
         });
         return pair.home_id;
       });
 
-      const broker = await this.provisioner.provision(hubId);
+      const broker = await this.provisioner.provision(
+        hubId,
+        proof ? this.claimPassword(hubId, proof) : undefined,
+      );
       const secretHash = digest(broker.password);
       try {
         await this.db.transaction(async (sql) => {
@@ -94,6 +121,12 @@ export class CloudPairing {
     } finally {
       this.provisioning.delete(hubId);
     }
+  }
+  /** Reconstruct the broker password for an authenticated retry without storing the proof. */
+  private claimPassword(hubId: string, proof: string): string {
+    return createHmac('sha256', this.claimKey)
+      .update(`fcplcn-cloud-pair-credential-v1:${hubId}:${proof}`)
+      .digest('base64url');
   }
   authorized(hubId: string): Promise<boolean> {
     return this.hubsStore.authorized(hubId);
@@ -143,8 +176,7 @@ export class CloudPairing {
   async revoke(actor: string, homeId: string, hubId: string): Promise<void> {
     if (!uuid(hubId)) throw new CloudError('Хаб не найден', 404);
     await this.db.transaction(async (sql) => {
-      await this.hubsStore.lockHome(sql, homeId);
-      await this.homes.membership(actor, homeId, true, sql);
+      await this.homes.lockConfiguration(sql, actor, homeId);
       if (!(await this.hubsStore.homeHubExists(sql, hubId, homeId)))
         throw new CloudError('Хаб не найден', 404);
       if (await this.hubsStore.retire(sql, hubId))

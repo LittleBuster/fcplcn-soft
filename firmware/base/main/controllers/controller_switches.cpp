@@ -292,6 +292,7 @@ void worker_step()
     std::lock_guard lock(controller_mutex);
     if (!initialized)
         return;
+    power_step_locked();
     if (settings_restore_pending()) {
         if (worker_error == ESP_OK)
             security_step_locked(false);
@@ -471,6 +472,7 @@ esp_err_t apply_relay_recovery_policies()
                                return item.pumpRelayId == id || item.valveRelayId == id;
                            })
             || id == heating.boilerRelayId || id == heating.pumpRelayId
+            || id == heating.restartRelayId
             || id == configurations[index(ControllerKind::Security)].security.sirenRelayId
             || std::any_of(thermostats.begin(), thermostats.end(), [&](const auto& item) {
                    return item.relayId == id;

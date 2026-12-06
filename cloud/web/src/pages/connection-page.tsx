@@ -39,13 +39,16 @@ export function ConnectionPage({
         {detail?.hubs.length ? (
           <div class="hub-list">
             {detail.hubs.map((hub) => (
-              <div class={'hub-row ' + (hub.revoked ? 'revoked' : '')} key={hub.id}>
+              <div
+                class={`hub-row${hub.revoked ? ' revoked' : hub.online ? ' online' : ''}`}
+                key={hub.id}
+              >
                 <span class="hub-art">
                   <Icon name="hub" />
                 </span>
                 <div>
                   <strong>{hub.name || 'Linux-хаб'}</strong>
-                  <span>
+                  <span class="hub-row-status">
                     {hub.revoked ? 'Доступ отозван' : hub.online ? 'На связи' : 'Не в сети'}
                   </span>
                   <small>Последние данные: {date(hub.lastSeenAt)}</small>

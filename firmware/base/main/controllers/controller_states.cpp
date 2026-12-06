@@ -285,6 +285,25 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
                  && record[8] == kModbusControlStorageVersion)
              || (std::equal(kHeatingMagic.begin(), kHeatingMagic.end(), record.begin())
                  && record[8] == kHeatingStorageVersion)
+             || (std::equal(
+                     kHeatingMonitoringMagic.begin(), kHeatingMonitoringMagic.end(), record.begin())
+                 && record[8] == kHeatingMonitoringStorageVersion)
+             || (std::equal(
+                     kBoilerProtectionMagic.begin(), kBoilerProtectionMagic.end(), record.begin())
+                 && record[8] == kBoilerProtectionStorageVersion)
+             || (std::equal(kPowerMagic.begin(), kPowerMagic.end(), record.begin())
+                 && record[8] == kPowerStorageVersion)
+             || (std::equal(kBoilerPowerInterlockMagic.begin(),
+                            kBoilerPowerInterlockMagic.end(),
+                            record.begin())
+                 && record[8] == kBoilerPowerInterlockStorageVersion)
+             || (std::equal(
+                     kHeatingPumpDelayMagic.begin(), kHeatingPumpDelayMagic.end(), record.begin())
+                 && record[8] == kHeatingPumpDelayStorageVersion)
+             || (std::equal(kHeatingFloorProbesMagic.begin(),
+                            kHeatingFloorProbesMagic.end(),
+                            record.begin())
+                 && record[8] == kHeatingFloorProbesStorageVersion)
              || (std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), record.begin())
                  && record[8] == kLeaksStorageVersion)
              || (std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), record.begin())
@@ -321,7 +340,8 @@ StateJournalPayload encode_states(const Configurations& configs)
     const bool leaks = has_ntc_settings(meteo) || has_modbus_server_settings(meteo)
                        || has_modbus_sensor_models(meteo) || has_rs485_control_settings(configs)
                        || has_leaks_settings(configs[index(ControllerKind::Leaks)])
-                       || has_heating_settings(configs[index(ControllerKind::Heating)]);
+                       || has_heating_settings(configs[index(ControllerKind::Heating)])
+                       || has_power_settings(configs[index(ControllerKind::Power)]);
     StateJournalPayload payload{static_cast<std::uint8_t>(kPackedStateFlag | (leaks ? 5 : 4))};
     for (std::size_t module = 0; module < kOperativeControllerCount; ++module) {
         const auto& config = configs[module];
@@ -365,10 +385,15 @@ esp_err_t apply_states(const StateJournalPayload& payload,
                        Configurations& configs,
                        std::uint8_t recordVersion)
 {
-    const bool leaks = recordVersion == kLeaksStorageVersion || recordVersion == kNtcStorageVersion
-                       || recordVersion == kModbusServerStorageVersion
-                       || recordVersion == kModbusControlStorageVersion
-                       || recordVersion == kHeatingStorageVersion;
+    const bool leaks =
+        recordVersion == kLeaksStorageVersion || recordVersion == kNtcStorageVersion
+        || recordVersion == kModbusServerStorageVersion
+        || recordVersion == kModbusControlStorageVersion || recordVersion == kHeatingStorageVersion
+        || recordVersion == kHeatingMonitoringStorageVersion
+        || recordVersion == kBoilerProtectionStorageVersion || recordVersion == kPowerStorageVersion
+        || recordVersion == kBoilerPowerInterlockStorageVersion
+        || recordVersion == kHeatingPumpDelayStorageVersion
+        || recordVersion == kHeatingFloorProbesStorageVersion;
     // FCCTRL12/13 retain v11 state layout. FCCTRL14 and later append the leak section.
     if (leaks || recordVersion == kRs485StorageVersion || recordVersion == kButtonsStorageVersion)
         recordVersion = kControllerStorageVersion;
@@ -861,6 +886,8 @@ cJSON* controllers_backup_snapshot(SettingsSnapshot& snapshot, std::string& erro
             && parsed[module].items.empty())
             continue;
         if (kind == ControllerKind::Heating && !has_heating_settings(parsed[module]))
+            continue;
+        if (kind == ControllerKind::Power && !has_power_settings(parsed[module]))
             continue;
         Json object(backup_module_json(parsed[module], kind), cJSON_Delete);
         if (!object || !cJSON_AddItemToObject(root.get(), controller_id(kind), object.get()))
