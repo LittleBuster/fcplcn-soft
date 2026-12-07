@@ -140,7 +140,10 @@ export function createCloudServer(options: CloudServerOptions) {
       );
       const context = { path, method, address, request, response };
       if (await firmwareDownload(context, pairing, artifacts)) return;
-      const session = await auth.session(request);
+      const session = await auth.session(
+        request,
+        method === 'GET' && path === '/api/v1/session' ? response : undefined,
+      );
       if (await publicAuthRoutes(context, auth, product, session)) return;
       if (await pairingClientRoutes(context, auth, pairing)) return;
       if (await notificationIngestRoute(context, auth, notifications)) return;

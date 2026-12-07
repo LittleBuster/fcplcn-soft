@@ -7,9 +7,14 @@ import {
   controllerModuleDetails,
   controllerModuleSummaryLines,
   itemName,
+  monitoringSections,
+  monitoringUnavailable,
   telegramLevelChoiceLabels,
+  telegramMonitoringKinds,
+  telegramMonitoringTitles,
   telegramSettingLabels,
   telegramTankChoiceLabel,
+  type TelegramMonitoringKind,
 } from '../../../../shared/telegram-controller-status.js';
 import { formatTelegramMessage } from '../../../../shared/telegram-format.js';
 import type { ControllerKind, HubSnapshot } from '../../../../shared/types.js';
@@ -45,6 +50,8 @@ type PreviewPage =
   | { view: 'home' | 'scenes' | 'scheduled' }
   | { view: 'scene'; sceneId: string }
   | { view: 'device'; deviceId: string }
+  | { view: 'monitoring'; deviceId: string; monitoringKind: TelegramMonitoringKind }
+  | { view: 'boiler-protection'; deviceId: string }
   | {
       view: 'module' | 'module-settings';
       deviceId: string;
@@ -80,7 +87,8 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
   const module = kind && device?.controllers[kind];
   const items = rows(module ? module.data.items : undefined);
   const item = 'itemId' in page ? items.find((row) => row.id === page.itemId) : undefined;
-  const freshDevice = snapshot?.broker.connected === true && device?.status === 'online';
+  const freshDevice =
+    snapshot?.broker.connected === true && device?.online === true && device.status === 'online';
   const moduleEnabled = Boolean(module && module.data.enabled === true);
   const fresh = freshDevice && Boolean(module && module.fresh);
   let title = device ? `🏡 ${deviceName(device)}` : '🏠 Мой дом';
@@ -107,6 +115,11 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
     key(id, label, () => navigate(target));
   const demoAction = (id: string, label: string) =>
     key(id, label, () => setNotice(`Пример действия · ${label}`));
+  const chartButtons = (prefix: string) =>
+    keyboard.push([
+      demoAction('chart-day', `${prefix} 24 часа`),
+      demoAction('chart-week', `${prefix} 7 дней`),
+    ]);
   const split = (keys: PreviewKey[], columns = 2) => {
     for (let offset = 0; offset < keys.length; offset += columns)
       keyboard.push(keys.slice(offset, offset + columns));
@@ -178,6 +191,36 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
       link('scenes', '🎬 Сценарии', { view: 'scenes' }),
       link('scheduled', '🗓 По расписанию', { view: 'scheduled' }),
     ]);
+    if (devices.length) chartButtons('📶 Связь ·');
+  } else if (page.view === 'boiler-protection') {
+    subtitle = '🛡 Защита котла';
+    lines.push('Актуальные сведения о защите загружаются при запросе из бота.');
+    back = link('back', '⬅️ Отопление', {
+      view: 'monitoring',
+      deviceId: device.id,
+      monitoringKind: 'heating',
+    });
+  } else if (page.view === 'monitoring') {
+    const { monitoringKind } = page;
+    subtitle = freshDevice ? '🟢 На связи' : '⚫ Нет свежей связи с PLC';
+    for (const section of monitoringSections(device.monitoring, monitoringKind, freshDevice))
+      addControllerBlock(section);
+    if (monitoringKind === 'heating') {
+      chartButtons('📈');
+      if (
+        freshDevice &&
+        device.management?.supported &&
+        device.monitoring?.heating?.fresh &&
+        device.monitoring.heating.enabled
+      )
+        keyboard.push([
+          link('boiler-protection', '🛡 Защита котла', {
+            view: 'boiler-protection',
+            deviceId: device.id,
+          }),
+        ]);
+    }
+    back = link('back', '⬅️ Контроллеры', { view: 'device', deviceId: device.id });
   } else if (!kind || !module) {
     lines.push(freshDevice ? '🟢 На связи' : '⚫ Нет свежей связи с PLC');
     const available = kinds.filter((entry) => device.controllers[entry]);
@@ -195,7 +238,23 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
         });
       }),
     );
-    if (!available.length) lines.push('Ожидаем данные контроллеров.');
+    const monitoring = telegramMonitoringKinds.filter((entry) => device.monitoring?.[entry]);
+    split(
+      monitoring.map((entry) => {
+        const label = telegramMonitoringTitles[entry];
+        addControllerBlock([
+          label,
+          monitoringUnavailable(device.monitoring?.[entry], freshDevice) ?? 'Состояние: включено',
+        ]);
+        return link(entry, label, {
+          view: 'monitoring',
+          deviceId: device.id,
+          monitoringKind: entry,
+        });
+      }),
+    );
+    if (!available.length && !monitoring.length) lines.push('Ожидаем данные контроллеров.');
+    chartButtons('📶 Связь ·');
     back = link('back', '⬅️ Устройства', { view: 'home' });
   } else {
     back = link('back', '⬅️ Контроллеры', { view: 'device', deviceId: device.id });
@@ -338,6 +397,7 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
         }
         if (settings[kind] && canConfigure)
           keyboard.push([link('settings', '⚙️ Настроить', settingsPage)]);
+        if (kind === 'meteo' || kind === 'thermostats') chartButtons('📈');
       }
     }
   }

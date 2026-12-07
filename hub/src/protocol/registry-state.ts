@@ -1,7 +1,6 @@
 /** @file Shared registry observation state and wire validation. */
 import type { ControllerKind, WritableControllerKind } from '../../shared/types.js';
-import type { HeatingMonitorState } from '../../shared/monitoring.js';
-import type { PowerAlarmStatus } from '../engine-types.js';
+import type { HeatingAlarmStatus, PowerAlarmStatus } from '../engine-types.js';
 
 export const MAX_SEQUENCE = 0xffff_ffff;
 export const reservedKeys = new Set(['__proto__', 'prototype', 'constructor']);
@@ -17,14 +16,6 @@ export interface Observation<T = Record<string, unknown>> {
   wall: string;
   live: boolean;
   epoch: number;
-}
-
-export interface HeatingAlarmStatus {
-  bootId: string;
-  uptimeMs: number;
-  alarm: boolean;
-  notify: boolean;
-  monitoring?: HeatingMonitorState;
 }
 
 export interface Device {

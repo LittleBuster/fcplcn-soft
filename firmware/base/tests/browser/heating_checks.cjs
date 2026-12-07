@@ -611,12 +611,14 @@ async function checkBoilerProtection({
   await page.locator('#heating-protection-restart-status[data-state="pulsing"]').waitFor();
   assert.equal(contactorValue(), true);
   assert.equal((await getHeating()).boilerActual, false);
+  assert.equal((await getHeating()).boilerProtectionRestartOutcome, 'pulsing');
 
   const reopened = createMock({ statePath });
   try {
     const restored = reopened.controllers.modules.heating.snapshot();
     assert.equal(restored.boilerProtectionAlarm, true);
     assert.equal(restored.boilerProtectionRestartState, 'attempted');
+    assert.equal(restored.boilerProtectionRestartOutcome, 'unconfirmed');
     assert.equal(restored.pumpSupplyMeteoId, 'supply');
     assert.equal(
       reopened.hardware.snapshot().relays.find(({ id }) => id === armed.restartRelayId).value,
@@ -631,11 +633,13 @@ async function checkBoilerProtection({
   await expectOutput('boiler', 'on');
   mock.controllers.advanceHeatingTime(10001);
   assert.equal(contactorValue(), false);
+  assert.equal((await getHeating()).boilerProtectionRestartOutcome, 'relay-cycle-confirmed');
   mock.setMeteoTemperature('supply', 49, { ageMs: 15001 });
   assert.equal((await getHeating()).boilerProtectionAlarm, true);
   mock.setMeteoTemperature('supply', 60);
   await status('normal');
   assert.equal((await getHeating()).boilerProtectionRestartState, 'idle');
+  assert.equal((await getHeating()).boilerProtectionRecovered, true);
 
   mock.setMeteoTemperature('supply', 49);
   mock.controllers.advanceHeatingTime(10001);
@@ -643,6 +647,7 @@ async function checkBoilerProtection({
   mock.setMeteoTemperature('supply', 49, { ageMs: 15001 });
   assert.equal(contactorValue(), false);
   assert.equal((await getHeating()).boilerProtectionAlarm, true);
+  assert.equal((await getHeating()).boilerProtectionRestartOutcome, 'interrupted');
   await restart.uncheck();
   await target.fill('0');
   const disabled = await save();

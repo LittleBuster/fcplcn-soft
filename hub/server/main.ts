@@ -14,6 +14,7 @@ import { PostgresTelegramStore } from './telegram/postgres-store.js';
 import { TelegramBot } from './telegram/bot.js';
 import { PostgresTelegramAlarmStore } from './telegram/postgres-alerts.js';
 import { createTelegramMeteoChart } from './telegram/meteo.js';
+import { createTelegramHistoryChart } from './telegram/history.js';
 import { HubControl } from './control.js';
 import { HubCloudStore } from './cloud/store.js';
 import { HubCloud } from './cloud/uplink.js';
@@ -112,6 +113,7 @@ async function startHub(
   let onSecurityAlarm: EngineOptions['onSecurityAlarm'];
   let onHeatingAlarm: EngineOptions['onHeatingAlarm'];
   let onPowerAlarm: EngineOptions['onPowerAlarm'];
+  let onConnection: NonNullable<EngineOptions['activity']>['outageChanged'];
   const engine = createEngine(
     engineOptions(config, product, {
       labels,
@@ -126,8 +128,11 @@ async function startHub(
           outages: journal.outages,
           commandStarted: (command) => journal.commandStarted(command),
           commandFinished: (command) => journal.commandFinished(command),
-          outageChanged: (outage) => journal.outageChanged(outage),
         }),
+        outageChanged: (outage) => {
+          journal?.outageChanged(outage);
+          onConnection?.(outage);
+        },
       },
       onMeteo: async (id, data, receivedAt) => {
         try {
@@ -181,6 +186,10 @@ async function startHub(
       houseStatus: () => controls.houseSecurity?.snapshot(),
       service: (deviceId, method, path, body) => controls.service(deviceId, method, path, body),
       meteoChart: readMeteoHistory && createTelegramMeteoChart(readMeteoHistory),
+      historyChart: createTelegramHistoryChart(
+        (route, period) => controls.readHistory(route, period),
+        () => engine.snapshot(),
+      ),
       async setSceneSchedule(id, revision, enabled) {
         await controls.setSceneSchedule(id, revision, enabled);
       },
@@ -204,6 +213,9 @@ async function startHub(
   };
   onPowerAlarm = (...arguments_) => {
     void telegramBot.notifyPowerAlarm(...arguments_).catch(() => {});
+  };
+  onConnection = (outage) => {
+    void telegramBot.notifyConnection(outage).catch(() => {});
   };
   const observeHistory = () => {
     const snapshot = engine.snapshot();

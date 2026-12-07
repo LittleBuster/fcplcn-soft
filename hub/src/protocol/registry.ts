@@ -7,7 +7,12 @@ import {
   type DeviceIllustrationId,
 } from '../../shared/device-art.js';
 import type { DeviceOutage } from '../../shared/activity.js';
-import type { EngineOptions, EngineSnapshot, PowerAlarmStatus } from '../engine-types.js';
+import type {
+  BoilerProtectionReport,
+  EngineOptions,
+  EngineSnapshot,
+  PowerAlarmStatus,
+} from '../engine-types.js';
 import {
   controllerKinds,
   type CommandView,
@@ -60,6 +65,28 @@ const MAX_DEVICES = 256;
 const MAX_ACTIVITY_ENTRIES = 100;
 const MAX_MESSAGE_BYTES = 65_536;
 const UNCONFIRMED_COMMAND = 'PLC не подтвердил команду; проверьте фактическое состояние';
+
+function boilerProtectionReport(value: unknown): BoilerProtectionReport | undefined {
+  if (!object(value)) return;
+  const { targetC, thresholdC, recovered, restartEnabled, restartOutcome } = value;
+  if (
+    typeof targetC !== 'number' ||
+    !(targetC >= 5 && targetC <= 125) ||
+    typeof thresholdC !== 'number' ||
+    !(thresholdC > 0 && thresholdC <= targetC - 0.5) ||
+    typeof recovered !== 'boolean' ||
+    typeof restartEnabled !== 'boolean'
+  )
+    return;
+  switch (restartOutcome) {
+    case 'idle':
+    case 'pulsing':
+    case 'relay-cycle-confirmed':
+    case 'interrupted':
+    case 'unconfirmed':
+      return { targetC, thresholdC, recovered, restartEnabled, restartOutcome };
+  }
+}
 
 function powerAlarmStatus(
   data: Record<string, unknown>,
@@ -934,6 +961,7 @@ export class HubRegistry {
     if (previous?.data.bootId === data.bootId && data.uptimeMs <= previous.data.uptimeMs) return;
     const at = this.now();
     const monitoring = heatingMonitorState(data);
+    const protection = boilerProtectionReport(data.protection);
     device.heatingAlarm = {
       data: {
         bootId: data.bootId,
@@ -941,6 +969,7 @@ export class HubRegistry {
         alarm: data.alarm,
         notify: data.notify,
         ...(monitoring && { monitoring }),
+        ...(protection && { protection }),
       },
       at,
       wall: this.wallNow(),
@@ -967,7 +996,7 @@ export class HubRegistry {
     const alarm = device.heatingAlarm;
     if (!alarm || !this.isLiveMonitor(device, alarm, at)) return;
     const name = this.labels[device.id]?.name || device.id;
-    this.options.onHeatingAlarm?.(device.id, name, alarm.data.alarm && alarm.data.notify);
+    this.options.onHeatingAlarm?.(device.id, name, alarm.data);
     if (alarm.data.monitoring)
       this.options.onHeating?.(
         {

@@ -1,6 +1,7 @@
 /** @file In-process hub engine contract and runtime options. */
 import type { ActivityContext, DeviceOutage } from '../shared/activity.js';
 import type { DeviceIllustrationId } from '../shared/device-art.js';
+import type { HeatingMonitorState } from '../shared/monitoring.js';
 import type { DiscoveredPlc } from '../shared/plc-discovery.js';
 import type {
   SecurityCommandFence,
@@ -29,6 +30,23 @@ export interface PowerAlarmStatus {
     phasePresent: (boolean | null)[];
     phaseAlarms: (boolean | null)[];
   }[];
+}
+
+export interface BoilerProtectionReport {
+  targetC: number;
+  thresholdC: number;
+  recovered: boolean;
+  restartEnabled: boolean;
+  restartOutcome: 'idle' | 'pulsing' | 'relay-cycle-confirmed' | 'interrupted' | 'unconfirmed';
+}
+
+export interface HeatingAlarmStatus {
+  bootId: string;
+  uptimeMs: number;
+  alarm: boolean;
+  notify: boolean;
+  monitoring?: HeatingMonitorState;
+  protection?: BoilerProtectionReport;
 }
 
 export interface EngineSnapshot {
@@ -95,7 +113,7 @@ export interface EngineOptions {
   onLeaks?(deviceId: string, deviceName: string, data: Record<string, unknown>): void;
   /** Current live security status, including all-clear observations. */
   onSecurityAlarm?(deviceId: string, deviceName: string, data: Record<string, unknown>): void;
-  onHeatingAlarm?(deviceId: string, deviceName: string, active: boolean): void;
+  onHeatingAlarm?(deviceId: string, deviceName: string, data: HeatingAlarmStatus): void;
   onHeating?(
     device: Pick<
       DeviceView,

@@ -14,6 +14,7 @@ import {
 } from '../server/telegram/client.js';
 import type { TelegramActions } from '../server/telegram/menu.js';
 import type { CommandView, SceneRun } from '../shared/types.js';
+import type { HeatingAlarmStatus } from '../src/engine-types.js';
 
 const token = '123456:abcdefghijklmnopqrstuvwxyz_0123456789';
 const stamp = Math.floor(Date.now() / 1000) * 1000;
@@ -274,18 +275,94 @@ test('security notifications require a full alarm and preserve the current chat 
   }
 });
 
-test('Telegram sends one notification per boiler temperature incident', async () => {
+test('Telegram reports boiler evidence, relay outcome and confirmed recovery once', async () => {
   const f = fixture();
+  const protection = {
+    targetC: 65,
+    thresholdC: 55,
+    recovered: false,
+    restartEnabled: true,
+    restartOutcome: 'pulsing' as const,
+  };
+  const alarm: HeatingAlarmStatus = {
+    bootId: 'boiler-boot',
+    uptimeMs: 10_000,
+    alarm: true,
+    notify: true,
+    monitoring: {
+      enabled: true,
+      boilerAssigned: true,
+      pumpAssigned: true,
+      boilerActual: true,
+      pumpActual: false,
+      supplyTemperatureC: 42.5,
+    },
+    protection,
+  };
+  const report = (data: HeatingAlarmStatus) =>
+    f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', data);
   try {
     f.bot.start();
     await until(() => f.bot.snapshot().state === 'running');
-    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', true);
-    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', true);
+    await report(alarm);
+    await report(alarm);
     assert.equal(f.transport.sent.length, 1);
-    assert.match(f.transport.sent[0].reply.text, /Температура подачи котла ниже порога/);
-    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', false);
-    await f.bot.notifyHeatingAlarm('fcplcn-boiler', 'Котельная', true);
+    assert.match(f.transport.sent[0].reply.text, /Температура подачи котла ниже порога.*42,5 °C/s);
+    assert.match(f.transport.sent[0].reply.text, /Порог тревоги: 55 °C/);
+    const restarted: HeatingAlarmStatus = {
+      ...alarm,
+      protection: { ...protection, restartOutcome: 'relay-cycle-confirmed' },
+    };
+    await report(restarted);
+    await report(restarted);
     assert.equal(f.transport.sent.length, 2);
+    assert.match(f.transport.sent[1].reply.text, /Результат автоперезапуска котла/);
+    const recovered: HeatingAlarmStatus = {
+      ...restarted,
+      alarm: false,
+      monitoring: { ...alarm.monitoring!, supplyTemperatureC: 66 },
+      protection: { ...restarted.protection!, recovered: true },
+    };
+    await report(recovered);
+    await report(recovered);
+    assert.equal(f.transport.sent.length, 3);
+    assert.match(f.transport.sent[2].reply.text, /Температура подачи котла восстановилась.*66 °C/s);
+    await report({ ...alarm, protection: undefined });
+    assert.equal(f.transport.sent.length, 4, 'legacy firmware still reports low temperature');
+    await report({ ...alarm, alarm: false, protection: { ...protection, recovered: false } });
+    assert.equal(f.transport.sent.length, 4, 'configuration changes are not thermal recovery');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Telegram announces PLC disconnection and fresh recovery once per outage', async () => {
+  const f = fixture();
+  const outage = {
+    id: 'outage-1',
+    deviceId: 'fcplcn-boiler',
+    deviceName: 'Котельная',
+    offlineAt: new Date(stamp - 85_000).toISOString(),
+    onlineAt: null,
+    reason: 'timeout' as const,
+  };
+  const closed = { ...outage, onlineAt: new Date(stamp - 2000).toISOString() };
+  try {
+    f.bot.start();
+    await until(() => f.bot.snapshot().state === 'running');
+    await f.bot.notifyConnection(closed);
+    assert.equal(f.transport.sent.length, 0, 'only a recorded loss can produce a recovery');
+    await f.bot.notifyConnection(outage);
+    await f.bot.notifyConnection(outage);
+    assert.equal(f.transport.sent.length, 1);
+    assert.match(f.transport.sent[0].reply.text, /Потеряна связь с ПЛК.*Котельная/s);
+    await f.bot.notifyConnection(closed);
+    await f.bot.notifyConnection(closed);
+    assert.equal(f.transport.sent.length, 2);
+    assert.match(
+      f.transport.sent[1].reply.text,
+      /Связь с ПЛК восстановлена.*Без связи: 1 мин 23 с/s,
+    );
   } finally {
     await f.close();
   }

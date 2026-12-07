@@ -3,14 +3,21 @@ import { irrigationDays } from '../../shared/irrigation.js';
 import { leakStatus, validLeakRevision } from '../../shared/leaks.js';
 import { createHash } from 'node:crypto';
 import type { MeteoHistoryPeriod } from '../../shared/meteo-history.js';
+import type { HistoryPeriod } from '../../shared/history-routes.js';
 import {
+  boilerProtectionLines,
   controllerItemDetails,
   controllerItemStatusLines,
   controllerModuleDetails,
   controllerModuleSummaryLines,
   itemName,
+  monitoringSections,
+  monitoringUnavailable,
   rows,
+  telegramMonitoringKinds,
+  telegramMonitoringTitles,
   text,
+  type TelegramMonitoringKind,
 } from '../../shared/telegram-controller-status.js';
 import { formatTelegramMessage } from '../../shared/telegram-format.js';
 import type { TelegramControllerSettingsActions } from './controller-settings.js';
@@ -33,6 +40,7 @@ import type {
   WritableControllerKind,
 } from '../../shared/types.js';
 import type { TelegramPhoto, TelegramReply } from './client.js';
+import type { TelegramHistoryRoute } from './history.js';
 
 export interface TelegramActions {
   snapshot(): EngineSnapshot;
@@ -51,17 +59,28 @@ export interface TelegramActions {
     itemId: string,
     period: MeteoHistoryPeriod,
   ): Promise<TelegramPhoto | null>;
+  historyChart?(route: TelegramHistoryRoute, period: HistoryPeriod): Promise<TelegramPhoto | null>;
   service?: TelegramControllerSettingsActions['service'];
 }
 
 type Row = Record<string, unknown>;
 type Page = {
   view:
-    'home' | 'scenes' | 'scheduled' | 'scene' | 'device' | 'module' | 'module-settings' | 'item';
+    | 'home'
+    | 'scenes'
+    | 'scheduled'
+    | 'scene'
+    | 'device'
+    | 'monitoring'
+    | 'boiler-protection'
+    | 'module'
+    | 'module-settings'
+    | 'item';
   sceneId?: string;
   details?: boolean;
   deviceId?: string;
   kind?: ControllerKind;
+  monitoringKind?: TelegramMonitoringKind;
   itemId?: string;
   page: number;
 };
@@ -69,6 +88,7 @@ type Action =
   | SettingsAction
   | { type: 'schedule'; id: string; revision: number; enabled: boolean }
   | { type: 'meteo-chart'; deviceId: string; itemId: string; period: MeteoHistoryPeriod }
+  | { type: 'history-chart'; route: TelegramHistoryRoute; period: HistoryPeriod }
   | { type: 'page'; page: Page }
   | { type: 'scene'; id: string }
   | {
@@ -217,7 +237,10 @@ export class TelegramMenu {
       return this.render(session);
     }
     if (input === '/id') return this.render(session, `Ваш Chat ID: ${chatId}`);
-    if (input === '🔄 Обновить') return this.render(session);
+    if (input === '🔄 Обновить')
+      return session.page.view === 'boiler-protection'
+        ? this.renderBoilerProtection(session, permitted)
+        : this.render(session);
     const action = session.actions.get(input);
     if (!action) {
       const editor = session.editor;
@@ -236,6 +259,8 @@ export class TelegramMenu {
     if (action.type === 'page') {
       session.page = action.page;
       session.editor = undefined;
+      if (session.page.view === 'boiler-protection')
+        return this.renderBoilerProtection(session, permitted);
     } else if (action.type === 'leak-valve') {
       try {
         const snapshot = this.actions.snapshot();
@@ -288,14 +313,13 @@ export class TelegramMenu {
         notice =
           '⚠️ ' + text(error instanceof Error ? error.message : '', 'Команда не отправлена.');
       }
-    } else if (action.type === 'meteo-chart') {
+    } else if (action.type === 'meteo-chart' || action.type === 'history-chart') {
       if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');
       try {
-        const chart = await this.actions.meteoChart?.(
-          action.deviceId,
-          action.itemId,
-          action.period,
-        );
+        const chart =
+          action.type === 'meteo-chart'
+            ? await this.actions.meteoChart?.(action.deviceId, action.itemId, action.period)
+            : await this.actions.historyChart?.(action.route, action.period);
         if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');
         if (chart) return { ...this.render(session), chart };
         notice = 'За этот период ещё нет показаний.';
@@ -460,8 +484,46 @@ export class TelegramMenu {
     return this.render(session, notice);
   }
 
+  /** @brief Read boiler protection details only for the current authorized live connection. */
+  private async renderBoilerProtection(
+    session: Session,
+    permitted: () => boolean,
+  ): Promise<TelegramReply> {
+    const page = session.page;
+    const liveDevice = () => {
+      if (page !== session.page || !permitted()) return;
+      const { broker, devices } = this.actions.snapshot();
+      const device = devices.find(({ id }) => id === page.deviceId);
+      if (
+        broker.connected &&
+        device?.online &&
+        device.status === 'online' &&
+        device.bootId &&
+        device.management?.supported &&
+        device.monitoring?.heating?.fresh &&
+        device.monitoring.heating.enabled
+      )
+        return device;
+    };
+    const before = liveDevice();
+    if (!this.actions.service || !before) return this.render(session);
+    try {
+      const result = await this.actions.service(before.id, 'GET', '/controllers/heating');
+      const after = liveDevice();
+      if (
+        result.status === 200 &&
+        after?.bootId === before.bootId &&
+        after?.connectionGeneration === before.connectionGeneration
+      )
+        return this.render(session, '', boilerProtectionLines(result.data));
+    } catch {
+      // Management can be busy, or the current connection may have closed during the request.
+    }
+    return this.render(session);
+  }
+
   /** @brief Build bounded text and a native persistent reply keyboard from the latest snapshot. */
-  private render(session: Session, notice = ''): TelegramReply {
+  private render(session: Session, notice = '', protection?: string[]): TelegramReply {
     session.actions = new Map();
     const keyboard: string[][] = [];
     const lines: string[] = [];
@@ -494,6 +556,17 @@ export class TelegramMenu {
       if ((session.page.page + 1) * pageSize < count)
         row.push(nav('Следующие ▶️', { ...session.page, page: session.page.page + 1 }));
       if (row.length) keyboard.push(row);
+    };
+    const historyButtons = (route: TelegramHistoryRoute) => {
+      if (!this.actions.historyChart) return;
+      const chart = { type: 'history-chart' as const, route };
+      const prefix = route.kind === 'connection' ? '📶 Связь · ' : '📈 ';
+      const suffix =
+        ' · ' + tag(route.kind, route.deviceId ?? '', 'itemId' in route ? route.itemId : '');
+      keyboard.push([
+        add(prefix + '24 часа' + suffix, { ...chart, period: 'day' }),
+        add(prefix + '7 дней' + suffix, { ...chart, period: 'week' }),
+      ]);
     };
     const snapshot = this.actions.snapshot();
     const device = snapshot.devices.find((entry) => entry.id === session.page.deviceId);
@@ -550,6 +623,7 @@ export class TelegramMenu {
       }
       if (!snapshot.devices.length) lines.push('PLC пока не обнаружены.');
       pages(snapshot.devices.length);
+      historyButtons({ kind: 'connection', deviceId: null });
       keyboard.push([
         nav('🎬 Сценарии', { view: 'scenes', page: 0 }),
         nav('🗓 По расписанию', { view: 'scheduled', page: 0 }),
@@ -627,7 +701,51 @@ export class TelegramMenu {
             });
           }),
         );
-        if (!available.length) lines.push('Ожидаем данные контроллеров.');
+        const monitoring = telegramMonitoringKinds.filter((kind) => device.monitoring?.[kind]);
+        split(
+          monitoring.map((kind) => {
+            const title = telegramMonitoringTitles[kind];
+            const monitor = device.monitoring?.[kind];
+            section(title, monitoringUnavailable(monitor, freshDevice) ?? 'Состояние: включено');
+            return nav(title, {
+              view: 'monitoring',
+              deviceId: device.id,
+              monitoringKind: kind,
+              page: 0,
+            });
+          }),
+        );
+        if (!available.length && !monitoring.length) lines.push('Ожидаем данные контроллеров.');
+        historyButtons({ kind: 'connection', deviceId: device.id });
+      } else if (session.page.view === 'boiler-protection') {
+        section('🛡 Защита котла', ...(protection ?? ['Нет свежих данных о защите котла.']));
+      } else if (session.page.view === 'monitoring') {
+        const kind = session.page.monitoringKind;
+        if (kind) {
+          for (const [title, ...details] of monitoringSections(
+            device.monitoring,
+            kind,
+            freshDevice,
+          ))
+            section(title, ...details);
+          if (kind === 'heating') {
+            historyButtons({ kind: 'heating', deviceId: device.id });
+            if (
+              this.actions.service &&
+              freshDevice &&
+              device.management?.supported &&
+              device.monitoring?.heating?.fresh &&
+              device.monitoring.heating.enabled
+            )
+              keyboard.push([
+                nav('🛡 Защита котла', {
+                  view: 'boiler-protection',
+                  deviceId: device.id,
+                  page: 0,
+                }),
+              ]);
+          }
+        }
       } else {
         const kind = session.page.kind!;
         const module = device.controllers[kind];
@@ -729,6 +847,7 @@ export class TelegramMenu {
                   add('📈 7 дней' + suffix, { ...chart, period: 'week' }),
                 ]);
               }
+              if (kind === 'thermostats') historyButtons({ kind, deviceId: device.id, itemId });
               if (
                 binary &&
                 fresh &&
@@ -876,11 +995,18 @@ export class TelegramMenu {
             }
           : session.page.view === 'module-settings'
             ? { ...session.page, view: 'module' as const }
-            : session.page.view === 'module'
-              ? { view: 'device' as const, deviceId: session.page.deviceId, page: 0 }
-              : session.page.view === 'scene'
-                ? { view: 'scheduled' as const, page: 0 }
-                : home();
+            : session.page.view === 'boiler-protection'
+              ? {
+                  view: 'monitoring' as const,
+                  deviceId: session.page.deviceId,
+                  monitoringKind: 'heating' as const,
+                  page: 0,
+                }
+              : session.page.view === 'module' || session.page.view === 'monitoring'
+                ? { view: 'device' as const, deviceId: session.page.deviceId, page: 0 }
+                : session.page.view === 'scene'
+                  ? { view: 'scheduled' as const, page: 0 }
+                  : home();
       keyboard.push([nav('⬅️ Назад', back), '🏠 Главное']);
     }
     keyboard.push(['🔄 Обновить']);

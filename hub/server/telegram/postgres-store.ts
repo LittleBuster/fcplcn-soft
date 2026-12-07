@@ -110,10 +110,10 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     return database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646332)');
       await applyHubMigrations(sql, 'telegram');
-      await applyHubMigrations(sql, 'telegramAlarms');
       const settings = await sql.query<SettingsRow>(
         'SELECT * FROM hub_telegram_settings WHERE id = 1 FOR UPDATE',
       );
+      await applyHubMigrations(sql, 'telegramAlarms');
       const row = settings.rows[0];
       if (row) {
         const existingCiphertext = isSealedTelegramToken(row.token) ? row.token : null;

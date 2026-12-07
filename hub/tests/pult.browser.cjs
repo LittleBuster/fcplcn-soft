@@ -7,6 +7,8 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium, expect } = require('@playwright/test');
 
+const amberIcon = 'rgb(242, 204, 132)';
+
 /** View the same rolling connection history without leaving the current Pult filter. */
 async function checkConnectionHistory(page) {
   const summary = page.getByRole('region', { name: 'Связь с устройствами', exact: true });
@@ -238,6 +240,7 @@ async function checkThermostat({ page, base, artifacts }) {
         await dot.evaluate((element) => getComputedStyle(element).backgroundColor),
       );
       if (entry.state === 'heating') {
+        await expect(tile.locator('svg[data-icon="heating"]')).toHaveCSS('color', amberIcon);
         await expect(reading).toContainText('19,4');
         await expect(setpoint).toContainText('21');
         await expect(tile).toContainText('Задано');
@@ -266,6 +269,11 @@ async function checkThermostat({ page, base, artifacts }) {
           styles.targetColor,
           'Target and current temperatures use distinct colors',
         );
+      }
+      if (entry.state === 'cooling') {
+        const icon = tile.locator('svg[data-icon="cooling"]');
+        await expect(icon).toBeVisible();
+        await expect(icon).not.toHaveCSS('color', amberIcon);
       }
       if (entry.state === 'waiting') {
         await expect(reading).toContainText('—');
@@ -413,12 +421,27 @@ async function checkPult() {
     const tile = tiles.first();
     const key = await tile.getAttribute('data-pult-tile');
     const button = tile.locator('[data-pult-command]');
+    const power = button.locator('.pult-tile-power');
     const original = await button.getAttribute('aria-pressed');
     assert.ok(['true', 'false'].includes(original));
     const blueFill = /^linear-gradient\(/;
+    const activeBorder = 'rgb(83, 121, 99)';
+    const activeButtonFill = 'rgb(162, 221, 185)';
+    async function expectActivePalette(card, control) {
+      await expect(card).toHaveCSS('border-top-color', activeBorder);
+      await expect(control).toHaveCSS('background-color', activeButtonFill);
+    }
+    async function expectActiveLight() {
+      await expectActivePalette(tile, power);
+      await expect(tile.locator('svg[data-icon="light"]')).toHaveCSS('color', amberIcon);
+      const state = tile.locator('.pult-tile-state');
+      await expect(state).toHaveText('Включено');
+      await expect(state).toHaveCSS('color', 'rgb(156, 219, 185)');
+    }
     const readFill = () => tile.evaluate((element) => getComputedStyle(element).backgroundImage);
     const readColor = () => tile.evaluate((element) => getComputedStyle(element).backgroundColor);
     await expect(tile).toHaveCSS('background-image', original === 'true' ? blueFill : 'none');
+    if (original === 'true') await expectActiveLight();
     const originalFill = await readFill();
     const originalColor = await readColor();
     const beforeNotice = await tile.boundingBox();
@@ -466,6 +489,7 @@ async function checkPult() {
       { key, original },
     );
     await expect(tile).toHaveCSS('background-image', original === 'true' ? 'none' : blueFill);
+    if (original === 'false') await expectActiveLight();
     const activeFill = original === 'true' ? originalFill : await readFill();
     const offColor = original === 'false' ? originalColor : await readColor();
     await page.locator('[data-action-notice]').waitFor();
@@ -501,6 +525,8 @@ async function checkPult() {
     assert.equal(await button.getAttribute('aria-pressed'), 'mixed');
     await expect(tile).toHaveCSS('background-image', 'none');
     await expect(tile).toHaveCSS('background-color', offColor);
+    await expect(tile).not.toHaveCSS('border-top-color', activeBorder);
+    await expect(power).not.toHaveCSS('background-color', activeButtonFill);
     await page.unroute(`${base}/api/v1/overview`);
     await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
     await page.locator(`[data-pult-tile="${key}"] [data-pult-command]:not([disabled])`).waitFor();
@@ -530,6 +556,7 @@ async function checkPult() {
       assert.ok(target.bootId && Number.isInteger(target.baseRevision));
       await expect(outletButton).toHaveAttribute('aria-pressed', String(enabled));
       await expect(outlet).toHaveCSS('background-image', enabled ? activeFill : 'none');
+      if (enabled) await expectActivePalette(outlet, outletButton.locator('.pult-tile-power'));
     }
     await page.getByRole('button', { name: 'Закрыть уведомление' }).click();
     await page.locator('[data-pult-filter="all"]').click();
@@ -619,10 +646,23 @@ async function checkPult() {
       'Reload retains login and pult route',
     );
     assert.deepEqual(errors, []);
-    await require('./tanks.browser.cjs').checkTanks({ page, context, base, artifacts, activeFill });
-    await require('./irrigation.browser.cjs').checkIrrigation({ page, base });
+    await require('./tanks.browser.cjs').checkTanks({
+      page,
+      context,
+      base,
+      artifacts,
+      activeFill,
+      expectActivePalette,
+    });
+    await require('./irrigation.browser.cjs').checkIrrigation({ page, base, expectActivePalette });
     await require('./pult-settings.browser.cjs').checkPultSettings({ page, context, base });
-    await require('./pult-scenes.browser.cjs').checkPultScenes({ page, context, base, activeFill });
+    await require('./pult-scenes.browser.cjs').checkPultScenes({
+      page,
+      context,
+      base,
+      activeFill,
+      expectActivePalette,
+    });
     await require('./pult-wake.browser.cjs').checkPultWake({ browser, base });
     console.log(
       'FCPLCn pult checks passed: deep link, room/type filters, security sensors, connection charts, confirmed commands, stale blocking, tablet layouts, wake recovery.',

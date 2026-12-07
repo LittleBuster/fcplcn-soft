@@ -77,7 +77,9 @@ struct BoilerProtectionRuntime {
     std::string source;
     std::optional<std::uint8_t> marker;
     const char* state = "off";
+    const char* restartOutcome = "idle";
     bool alarm = false, attempted = false, clearPending = false;
+    bool recovered = false, pulseConfirmed = false;
 };
 
 /** @brief Controller-only timing and confirmed output state, guarded by controller_mutex. */
@@ -454,6 +456,9 @@ bool apply_output(std::string_view id,
  */
 bool safe_off(const Configuration& config, std::string_view error)
 {
+    auto& protection = heating.protection;
+    const bool pulseElapsed =
+        protection.pulseConfirmed && esp_timer_get_time() >= protection.cutUntilUs;
     heating.valves = {};
     heating.floorPump = {};
     heating.boilerDemand = false;
@@ -469,8 +474,15 @@ bool safe_off(const Configuration& config, std::string_view error)
         restartOff = apply_output(settings.restartRelayId, "Перезапуск котла", restart, false);
         confirmed = boilerOff && pumpOff;
     }
-    if (heating.protection.cutUntilUs != 0)
-        heating.protection.cutUntilUs = restartOff ? 0 : esp_timer_get_time();
+    if (protection.cutUntilUs != 0) {
+        protection.cutUntilUs = restartOff ? 0 : esp_timer_get_time();
+        if (protection.pulseConfirmed) {
+            protection.restartOutcome = !restartOff    ? "unconfirmed"
+                                        : pulseElapsed ? "relay-cycle-confirmed"
+                                                       : "interrupted";
+            protection.pulseConfirmed = false;
+        }
+    }
     heating.outputsConfirmed = confirmed;
     if (confirmed && restartOff)
         report_error(error);
@@ -594,6 +606,7 @@ void try_restart_boiler(const Configuration& config,
     const auto& guard = settings.boilerProtection;
     auto& protection = heating.protection;
     protection.attempted = true;
+    protection.restartOutcome = "unconfirmed";
     if (!persist_protection_marker(kAttemptMarker))
         return;
     const auto confirmed = read_relay(settings.boilerRelayId);
@@ -631,6 +644,8 @@ void try_restart_boiler(const Configuration& config,
         safe_off(config, "Реле перезапуска котла не подтвердило отключение питания");
         return;
     }
+    protection.pulseConfirmed = true;
+    protection.restartOutcome = "pulsing";
     fcplcn::log::write(fcplcn::log::Level::Warning, kHeatingLog, "Выполняется перезапуск котла");
 }
 
@@ -663,6 +678,7 @@ void update_protection(const Configuration& config,
     const bool fresh = sample.available && now < sample.expiresAtUs;
     if (protection.alarm && fresh && sample.value >= guard.targetC) {
         protection.alarm = false;
+        protection.recovered = true;
         protection.clearPending = true;
         protection.coldSinceUs = -1;
         fcplcn::log::write(
@@ -701,6 +717,8 @@ void update_protection(const Configuration& config,
             std::min({sample.expiresAtUs, request.expiresAtUs, power.expiresAtUs});
         if (!protection.alarm && now - protection.coldSinceUs >= delayUs) {
             protection.alarm = true;
+            protection.recovered = false;
+            protection.restartOutcome = "idle";
             fcplcn::log::write(fcplcn::log::Level::Warning,
                                kHeatingLog,
                                "Котёл не прогрел подачу. Температура %.1f °C, задано %.1f °C",
@@ -896,6 +914,8 @@ void heating_protection_load_locked()
     protection.marker = read_protection_marker();
     protection.alarm = protection.marker.value_or(0) != 0;
     protection.attempted = protection.marker == kAttemptMarker;
+    if (protection.attempted)
+        protection.restartOutcome = "unconfirmed";
     const auto& guard = configurations[index(ControllerKind::Heating)].heating.boilerProtection;
     if (guard.restart)
         protection.cutUntilUs = std::max<std::int64_t>(1, esp_timer_get_time());
@@ -911,6 +931,8 @@ void heating_protection_reset_locked()
 {
     auto& protection = heating.protection;
     protection.alarm = false;
+    protection.recovered = false;
+    protection.restartOutcome = "idle";
     protection.coldSinceUs = -1;
     protection.clearPending = false;
     if (persist_protection_marker(0))
@@ -982,6 +1004,16 @@ cJSON* heating_alarm_status_locked()
             snapshot.get(), "pumpReturnTemperatureC", settings.pumpReturnMeteoId, sameBoard)
         || !add_floor_temperatures(snapshot.get(), settings, sameBoard))
         return nullptr;
+    if (sameBoard && guard.targetC != 0) {
+        auto* protection = cJSON_AddObjectToObject(snapshot.get(), "protection");
+        if (!protection || !cJSON_AddNumberToObject(protection, "targetC", guard.targetC)
+            || !cJSON_AddNumberToObject(protection, "thresholdC", guard.targetC - guard.deltaC)
+            || !cJSON_AddBoolToObject(protection, "recovered", heating.protection.recovered)
+            || !cJSON_AddBoolToObject(protection, "restartEnabled", guard.restart)
+            || !cJSON_AddStringToObject(
+                protection, "restartOutcome", heating.protection.restartOutcome))
+            return nullptr;
+    }
     return snapshot.release();
 }
 
@@ -1057,6 +1089,10 @@ cJSON* heating_status_locked()
         || !cJSON_AddBoolToObject(
             result.get(), "boilerProtectionRestartAvailable", restart_available)
         || !cJSON_AddStringToObject(result.get(), "boilerProtectionRestartState", restart_state)
+        || !cJSON_AddStringToObject(
+            result.get(), "boilerProtectionRestartOutcome", protection.restartOutcome)
+        || !cJSON_AddBoolToObject(
+            result.get(), "boilerProtectionRecovered", guard.targetC != 0 && protection.recovered)
         || !cJSON_AddNumberToObject(
             result.get(), "valveOpenDelaySeconds", settings.valveOpenDelaySeconds)
         || !add_pump_delay_settings(result.get(), settings)

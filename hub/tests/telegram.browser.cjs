@@ -207,6 +207,49 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
       const press = (label) => preview.getByRole('button', { name: label, exact: true }).click();
       await press('⬅️ Устройства');
       await press('🏡 Котельная');
+      const overviewUrl = base + '/api/v1/overview';
+      const withMonitoring = async (route) => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        const boiler = snapshot.devices.find(({ name }) => name === 'Котельная');
+        boiler.monitoring = {
+          power: {
+            enabled: true,
+            fresh: true,
+            items: [{ id: 'mains', name: 'Ввод котельной', phasePresent: [true, false, null] }],
+          },
+          heating: {
+            enabled: true,
+            fresh: true,
+            boilerAssigned: true,
+            boilerActual: true,
+            pumpAssigned: true,
+            pumpActual: false,
+            supplyTemperatureC: 52.3,
+            returnTemperatureC: 44,
+            pumpSupplyTemperatureC: 35,
+            pumpReturnTemperatureC: 31,
+            floorTemperatures: [{ id: 'hall', name: 'Прихожая', temperatureC: 24 }],
+          },
+        };
+        await route.fulfill({ response, json: snapshot });
+      };
+      await page.route(overviewUrl, withMonitoring);
+      try {
+        await press('⚡ Электричество');
+        await expect(message).toContainText('Ввод котельной');
+        await expect(message).toContainText('L1: есть · L2: нет · L3: нет данных');
+        await press('⬅️ Контроллеры');
+        await press('♨️ Отопление');
+        await expect(message).toContainText('Насос тёплого пола: реле выключено');
+        await expect(message).toContainText('Подача: 52,3 °C · Обратка: 44 °C');
+        await expect(message).toContainText('Прихожая: 24 °C');
+        await press('📈 7 дней');
+        await expect(preview.getByRole('status')).toContainText('Пример действия · 📈 7 дней');
+        await press('⬅️ Контроллеры');
+      } finally {
+        await page.unroute(overviewUrl, withMonitoring);
+      }
       await press('🛢 Баки');
       await expect(message.locator('b').filter({ hasText: 'Бак с водой' })).toBeVisible();
       assert.match(

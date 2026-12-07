@@ -1,6 +1,9 @@
 /* Крупные touch-элементы домашнего пульта; все правила ограничены его страницей. */
 .pult-page {
   --pult-on-accent: #9cdbb9;
+  --pult-on-border: #537963;
+  --pult-on-control-fill: #a2ddb9;
+  --pult-on-control-text: #142a22;
   --pult-active-tile-fill: linear-gradient(145deg, #253e56, #1a2d42);
   font-size: 16px;
 }
@@ -808,7 +811,7 @@
   background: #283c54;
 }
 .pult-page .pult-tile.pult-state-on {
-  border-color: #537963;
+  border-color: var(--pult-on-border);
 }
 .pult-page .pult-tile.pult-state-on:not(.pult-kind-meteo) {
   background: var(--pult-active-tile-fill);
@@ -816,6 +819,12 @@
 .pult-page .pult-state-on .pult-tile-icon,
 .pult-page .pult-state-on .pult-tile-state {
   color: var(--pult-on-accent);
+}
+.pult-page
+  .pult-state-on
+  .pult-tile-icon
+  > :is([data-icon='light'], [data-icon='heating'], [data-icon='boiler']) {
+  color: var(--amber);
 }
 .pult-page [data-tank-output] > .pult-state-dot {
   color: #8497aa;
@@ -853,41 +862,19 @@
   background: transparent;
   border: 1px solid currentColor;
 }
-.pult-page .pult-state-on .pult-tile-power {
-  color: #142a22;
-  background: #a2ddb9;
-  border-color: #a2ddb9;
-}
-.pult-page .pult-kind-lights.pult-state-on {
-  border-color: #8b7351;
-}
-.pult-page .pult-kind-lights.pult-state-on .pult-tile-icon,
-.pult-page .pult-kind-lights.pult-state-on .pult-tile-state {
-  color: #f4d18b;
-}
-.pult-page .pult-kind-lights.pult-state-on .pult-tile-power {
-  background: #f4d18b;
-  border-color: #f4d18b;
-  color: #443622;
-}
-.pult-page .pult-kind-meteo.pult-state-on {
-  border-color: #3c6671;
+.pult-page .pult-state-on .pult-tile-power,
+.pult-page .pult-tile .irrigation-face[aria-pressed='true'] .irrigation-switch {
+  color: var(--pult-on-control-text);
+  background: var(--pult-on-control-fill);
+  border-color: var(--pult-on-control-fill);
 }
 .pult-page .pult-kind-meteo.pult-state-on .pult-tile-icon,
 .pult-page .pult-kind-meteo.pult-state-on .pult-tile-state {
   color: #8bced5;
 }
-.pult-page :is(.pult-kind-tanks, .pult-kind-irrigation).pult-state-on {
-  border-color: #4e91b1;
-}
 .pult-page .pult-kind-tanks.pult-state-on .pult-tile-state,
 .pult-page .pult-kind-irrigation.pult-state-on .irrigation-state {
   color: #9bdcf2;
-}
-.pult-page .pult-kind-tanks.pult-state-on .pult-tile-power {
-  color: #173547;
-  background: #a2def3;
-  border-color: #a2def3;
 }
 .pult-page .pult-tile.pult-state-unknown {
   border-style: dashed;
@@ -902,10 +889,7 @@
 .pult-page .pult-kind-power.pult-state-error :is(.pult-tile-icon, .pult-tile-state) {
   color: #ff9aa7;
 }
-.pult-page .pult-kind-heating.pult-state-on {
-  border-color: #8d6e52;
-}
-.pult-page .pult-kind-heating.pult-state-on :is(.pult-tile-icon, .pult-tile-state) {
+.pult-page .pult-kind-heating.pult-state-on .pult-tile-state {
   color: #f1c291;
 }
 .pult-page .pult-tile.pult-state-warning {

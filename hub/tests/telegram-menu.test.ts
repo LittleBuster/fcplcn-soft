@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatTelegramMessage } from '../shared/telegram-format.js';
+import type { DeviceMonitoringView } from '../shared/monitoring.js';
 import type { EngineSnapshot } from '../src/engine-types.js';
 import type { CommandView, SceneRun } from '../shared/types.js';
 import { TelegramMenu, type TelegramActions } from '../server/telegram/menu.js';
@@ -144,6 +145,116 @@ async function sockets(menu: TelegramMenu, chat = '42') {
     () => true,
   );
 }
+
+test('Telegram exposes read-only phase, boiler, pump and floor readings on each PLC', async () => {
+  const f = fixture();
+  const device = f.snapshot.devices[0];
+  const monitoring: Required<DeviceMonitoringView> = {
+    power: {
+      enabled: true,
+      fresh: true,
+      items: [
+        { id: 'mains', name: 'Ввод <дом>', phasePresent: [true, false, null] },
+        { id: 'garage', name: 'Гараж', phasePresent: [true] },
+      ],
+    },
+    heating: {
+      enabled: true,
+      fresh: true,
+      boilerAssigned: true,
+      pumpAssigned: true,
+      boilerActual: true,
+      pumpActual: false,
+      supplyTemperatureC: 52.3,
+      returnTemperatureC: 44,
+      pumpSupplyTemperatureC: 35,
+      pumpReturnTemperatureC: null,
+      floorTemperatures: [{ id: 'kitchen', name: 'Кухня', temperatureC: 22.8 }],
+    },
+  };
+  device.monitoring = monitoring;
+  const press = (label: string) => f.menu.handle('42', label, () => true);
+  const home = await press('/start');
+  const controllers = await press(buttons(home).find((label) => label.startsWith('🏡'))!);
+  assert.ok(buttons(controllers).includes('⚡ Электричество'));
+  assert.ok(buttons(controllers).includes('♨️ Отопление'));
+  const power = await press('⚡ Электричество');
+  assert.match(power.text, /Ввод &lt;дом&gt;/);
+  assert.match(power.text, /L1: есть · L2: нет · L3: нет данных/);
+  assert.match(power.text, /Гараж<\/b>\nПитание: есть/);
+
+  monitoring.power.enabled = false;
+  const disabled = await press('🔄 Обновить');
+  assert.match(disabled.text, /модуль выключен/);
+  assert.doesNotMatch(disabled.text, /L1: есть/);
+  await press('⬅️ Назад');
+  const heating = await press('♨️ Отопление');
+  assert.match(heating.text, /Котёл: реле включено/);
+  assert.match(heating.text, /Насос тёплого пола: реле выключено/);
+  assert.match(heating.text, /Подача: 52,3 °C · Обратка: 44 °C/);
+  assert.match(heating.text, /Подача: 35 °C · Обратка: —/);
+  assert.match(heating.text, /Кухня: 22,8 °C/);
+
+  monitoring.heating.fresh = false;
+  const stale = await press('🔄 Обновить');
+  assert.match(stale.text, /данные устарели/);
+  assert.doesNotMatch(stale.text, /52,3|22,8|реле включено/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('boiler protection details use read-only management and discard a replaced PLC connection', async () => {
+  const f = fixture();
+  const device = f.snapshot.devices[0];
+  device.monitoring = {
+    heating: {
+      enabled: true,
+      fresh: true,
+      boilerAssigned: true,
+      pumpAssigned: true,
+      boilerActual: null,
+      pumpActual: null,
+    },
+  };
+  device.management = { version: 1, sequence: 0, supported: true, busy: false };
+  device.connectionGeneration = 10;
+  const serviceCalls: unknown[][] = [];
+  let reconnect = false;
+  f.actions.service = async (...args) => {
+    serviceCalls.push(args);
+    if (reconnect) device.connectionGeneration = 11;
+    return {
+      status: 200,
+      data: {
+        enabled: true,
+        boilerProtectionState: 'power-off',
+        boilerProtectionAlarm: false,
+        boilerProtectionRestartState: 'attempted',
+        boilerProtectionRestartOutcome: 'relay-cycle-confirmed',
+        boilerProtection: { targetC: 55, deltaC: 5, restart: true, notify: true },
+        supplyTemperatureC: 42,
+      },
+    };
+  };
+  const press = (label: string) => f.menu.handle('42', label, () => true);
+  const home = await press('/start');
+  await press(buttons(home).find((label) => label.startsWith('🏡'))!);
+  const heating = await press('♨️ Отопление');
+  assert.ok(buttons(heating).includes('🛡 Защита котла'));
+  const protection = await press('🛡 Защита котла');
+  assert.match(protection.text, /нет питания на линии котла/);
+  assert.match(protection.text, /Температура подачи: 42 °C/);
+  assert.match(protection.text, /Порог тревоги: 50 °C/);
+  assert.match(protection.text, /Результат перезапуска: переключение реле подтверждено/);
+  assert.deepEqual(serviceCalls, [['fcplcn-one', 'GET', '/controllers/heating']]);
+
+  reconnect = true;
+  const stale = await press('🔄 Обновить');
+  assert.match(stale.text, /Нет свежих данных о защите котла/);
+  assert.doesNotMatch(stale.text, /42 °C|50 °C/);
+  assert.deepEqual(f.calls, []);
+  const back = await press('⬅️ Назад');
+  assert.ok(buttons(back).includes('🛡 Защита котла'));
+});
 
 test('menu formats Telegram headings and escapes configured device names', async () => {
   const f = fixture();

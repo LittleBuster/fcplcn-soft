@@ -83,6 +83,8 @@ function createBoilerProtectionMock({
   let pendingOff = false;
   let restartFailed = false;
   let volatileAlarm = false;
+  let recovered = false;
+  let restartOutcome = 'idle';
 
   function persist(value) {
     try {
@@ -126,8 +128,16 @@ function createBoilerProtectionMock({
     )
       return true;
 
+    const elapsed = pulseUntil !== null && time >= pulseUntil;
+    const wasPulsing = pulseUntil !== null;
     pulseUntil = null;
     pendingOff = !setRelay(restartRelayId, false);
+    if (wasPulsing)
+      restartOutcome = pendingOff
+        ? 'unconfirmed'
+        : elapsed
+          ? 'relay-cycle-confirmed'
+          : 'interrupted';
     restartFailed ||= pendingOff;
     return pendingOff;
   }
@@ -147,6 +157,7 @@ function createBoilerProtectionMock({
     }
     if (supply !== null && supply >= protection.targetC) {
       lowSince = null;
+      if (incident() || volatileAlarm) recovered = true;
       volatileAlarm = false;
       if (!incident() || persist(null)) restartFailed = false;
       return;
@@ -161,8 +172,11 @@ function createBoilerProtectionMock({
 
     // Never cut power without saving the attempt first. Persistence failure leaves an alarm only.
     volatileAlarm = !persist({ attempted: false });
+    recovered = false;
+    restartOutcome = 'idle';
     if (!protection.restart) return;
     restartFailed = true;
+    restartOutcome = 'unconfirmed';
     if (volatileAlarm || !restartAvailable(current) || relay(current.restartRelayId) !== false)
       return;
     if (!persist({ attempted: true }) || !stopHeating()) return;
@@ -171,6 +185,7 @@ function createBoilerProtectionMock({
       return;
     }
     restartFailed = false;
+    restartOutcome = 'pulsing';
     pulseUntil = time + protection.restartOffSeconds * 1000;
   }
 
@@ -199,6 +214,9 @@ function createBoilerProtectionMock({
       boilerProtectionAlarm: alarm,
       boilerProtectionRestartState: restartState,
       boilerProtectionRestartAvailable: available,
+      boilerProtectionRecovered: recovered,
+      boilerProtectionRestartOutcome:
+        restartOutcome === 'idle' && incident()?.attempted ? 'unconfirmed' : restartOutcome,
     };
   }
 
@@ -213,6 +231,8 @@ function createBoilerProtectionMock({
       pendingOff = false;
       restartFailed = false;
       volatileAlarm = false;
+      recovered = false;
+      restartOutcome = 'idle';
     },
   };
 }

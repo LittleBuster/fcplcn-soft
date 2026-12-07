@@ -25,6 +25,9 @@ export interface Authenticated {
   csrfToken: string;
   tokenHash: string;
 }
+const sessionLifetimeSeconds = 365 * 24 * 60 * 60;
+const sessionRenewalThresholdSeconds = sessionLifetimeSeconds - 24 * 60 * 60;
+
 export const userView = (
   row: Pick<
     UserRow,
@@ -282,36 +285,66 @@ export class CloudAuth {
         [user.id],
       );
       await sql.query(
-        "INSERT INTO cloud_sessions(token_hash,user_id,csrf_token,expires_at) VALUES($1,$2,$3,now()+interval '12 hours')",
-        [tokenHash, user.id, csrfToken],
+        'INSERT INTO cloud_sessions(token_hash,user_id,csrf_token,expires_at) VALUES($1,$2,$3,now()+make_interval(secs => $4))',
+        [tokenHash, user.id, csrfToken, sessionLifetimeSeconds],
       );
       await sql.query('UPDATE cloud_users SET default_admin=false WHERE id=$1 AND default_admin', [
         user.id,
       ]);
       return userView(row);
     });
-    response.setHeader(
-      'Set-Cookie',
-      `${this.cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${this.secure ? '; Secure' : ''}`,
-    );
+    this.writeSessionCookie(response, token, sessionLifetimeSeconds);
     return { user: currentUser, csrfToken, tokenHash };
   }
-  async session(request: IncomingMessage): Promise<Authenticated | null> {
+  private writeSessionCookie(response: ServerResponse, token: string, maxAge: number): void {
+    response.setHeader(
+      'Set-Cookie',
+      `${this.cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${this.secure ? '; Secure' : ''}`,
+    );
+  }
+  private async lookupSession(tokenHash: string) {
+    return (
+      await this.db.query<UserRow & { csrf_token: string; remaining_seconds: number }>(
+        `SELECT u.*,s.csrf_token,
+                floor(extract(epoch FROM s.expires_at-now()))::double precision AS remaining_seconds
+           FROM cloud_sessions s JOIN cloud_users u ON u.id=s.user_id
+          WHERE s.token_hash=$1 AND s.expires_at>now()`,
+        [tokenHash],
+      )
+    ).rows[0];
+  }
+  /** The session endpoint extends valid sessions at most once a day. */
+  async session(
+    request: IncomingMessage,
+    refreshCookie?: ServerResponse,
+  ): Promise<Authenticated | null> {
     const token = request.headers.cookie
       ?.split(';')
       .map((part) => part.trim())
       .find((part) => part.startsWith(this.cookieName + '='))
       ?.slice(this.cookieName.length + 1);
     if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-    const row = (
-      await this.db.query<UserRow & { csrf_token: string }>(
-        'SELECT u.*,s.csrf_token FROM cloud_sessions s JOIN cloud_users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()',
-        [digest(token)],
-      )
-    ).rows[0];
-    return row
-      ? { user: userView(row), csrfToken: row.csrf_token, tokenHash: digest(token) }
-      : null;
+    const tokenHash = digest(token);
+    let row = await this.lookupSession(tokenHash);
+    if (!row) return null;
+    if (refreshCookie && row.remaining_seconds <= sessionRenewalThresholdSeconds) {
+      await this.db.query(
+        `UPDATE cloud_sessions SET expires_at=clock_timestamp()+make_interval(secs => $2)
+          WHERE token_hash=$1 AND expires_at>clock_timestamp()
+            AND expires_at<=clock_timestamp()+make_interval(secs => $3)`,
+        [tokenHash, sessionLifetimeSeconds, sessionRenewalThresholdSeconds],
+      );
+      // Another request may have already extended or revoked the session.
+      row = await this.lookupSession(tokenHash);
+      if (!row) return null;
+    }
+    if (refreshCookie)
+      this.writeSessionCookie(
+        refreshCookie,
+        token,
+        Math.min(row.remaining_seconds, sessionLifetimeSeconds),
+      );
+    return { user: userView(row), csrfToken: row.csrf_token, tokenHash };
   }
   csrf(request: IncomingMessage, session: Authenticated): void {
     const token = request.headers['x-fcplcn-csrf'];
@@ -320,10 +353,7 @@ export class CloudAuth {
   }
   async logout(session: Authenticated, response: ServerResponse): Promise<void> {
     await this.db.query('DELETE FROM cloud_sessions WHERE token_hash=$1', [session.tokenHash]);
-    response.setHeader(
-      'Set-Cookie',
-      `${this.cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${this.secure ? '; Secure' : ''}`,
-    );
+    this.writeSessionCookie(response, '', 0);
   }
   async setupTOTP(
     session: Authenticated,

@@ -1,14 +1,14 @@
 /** @file Exercise the durable alert journal and real scheduling with an isolated Bot API transport. */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { HubDatabase } from '../server/database.js';
 import { TelegramBot, type TelegramActions } from '../server/telegram/bot.js';
-import { alarmTokenHash } from '../server/telegram/alerts.js';
+import { alarmTokenHash, DemoTelegramAlarmStore } from '../server/telegram/alerts.js';
 import type { TelegramReply, TelegramTransport } from '../server/telegram/client.js';
 import { PostgresTelegramAlarmStore } from '../server/telegram/postgres-alerts.js';
 import { PostgresTelegramStore } from '../server/telegram/postgres-store.js';
@@ -32,6 +32,135 @@ async function until(predicate: () => boolean | Promise<boolean>) {
     await delay(25);
   }
 }
+
+test('the demo queue keeps recovery behind a retry without delaying another chat', async () => {
+  const alarms = new DemoTelegramAlarmStore();
+  const audience = { tokenHash: 'test', chatIds: ['42', '43'] };
+  const source = 'fcplcn-garage/power';
+  const loss = { key: 'L1', message: 'Питание пропало' };
+  const recovery = { ...loss, message: 'Питание восстановлено' };
+  await alarms.observe(source, [loss], audience, 1000);
+  await alarms.observe(source, [], audience, 1000, [], [recovery]);
+
+  const first = await alarms.claim(audience, 1000);
+  assert.deepEqual(
+    first.map(({ chatId, message }) => [chatId, message]),
+    [
+      ['42', loss.message],
+      ['43', loss.message],
+    ],
+  );
+  await alarms.finish(first[0], 2000);
+  await alarms.finish(first[1], 'delivered');
+
+  const ready = await alarms.claim(audience, 1001);
+  assert.deepEqual(
+    ready.map(({ chatId, message }) => [chatId, message]),
+    [['43', recovery.message]],
+  );
+  await alarms.finish(ready[0], 'delivered');
+  const retry = await alarms.claim(audience, 2000);
+  assert.deepEqual(
+    retry.map(({ chatId, message }) => [chatId, message]),
+    [['42', loss.message]],
+  );
+  await alarms.finish(retry[0], 'delivered');
+  assert.deepEqual(
+    (await alarms.claim(audience, 2001)).map(({ chatId, message }) => [chatId, message]),
+    [['42', recovery.message]],
+  );
+});
+
+test(
+  'PostgreSQL keeps alarm order across migration, equal timestamps and a chat retry',
+  { skip: !databaseUrl },
+  async () => {
+    if (!databaseUrl) return;
+    const directory = await mkdtemp(join(tmpdir(), 'fcplcn-telegram-order-'));
+    const schema = 'telegram_alarm_test_' + randomBytes(8).toString('hex');
+    const admin = new HubDatabase(databaseUrl);
+    const database = new HubDatabase(databaseUrl, { schema });
+    const reopened = new HubDatabase(databaseUrl, { schema });
+    const token = '123456:alarm-test-abcdefghijklmnop';
+    const audience = { tokenHash: alarmTokenHash(token), chatIds: ['42', '43'] };
+    const source = 'fcplcn-garage/power';
+    const now = 1765000000000;
+    const describe = ({ chatId, message }: { chatId: string; message: string }) => [
+      chatId,
+      message,
+    ];
+    try {
+      await admin.query(`CREATE SCHEMA "${schema}"`);
+      await database.query(
+        await readFile(
+          new URL('../server/migrations/007_telegram_alarms.sql', import.meta.url),
+          'utf8',
+        ),
+      );
+      // UUID order used to put the recovery ahead of the outage at the same timestamp.
+      await database.query(
+        `INSERT INTO hub_telegram_alarms (id, source, alarm_key, observed_at, resolved_at, message)
+         VALUES ('00000000-0000-4000-8000-000000000002', $1, 'L1', $2, $2, 'Отключение'),
+                ('00000000-0000-4000-8000-000000000001', $1, 'recovered/L1', $2, $2, 'Восстановление');
+        `,
+        [source, new Date(now)],
+      );
+      await database.query(
+        `INSERT INTO hub_telegram_alarm_deliveries (event_id, chat_id, token_hash, next_attempt_at)
+         SELECT id, recipient, $1, observed_at FROM hub_telegram_alarms
+          CROSS JOIN unnest($2::text[]) AS recipient`,
+        [audience.tokenHash, audience.chatIds],
+      );
+      const store = await PostgresTelegramStore.open(database, directory);
+      await store.update({
+        baseRevision: 1,
+        enabled: true,
+        token,
+        chats: [
+          { chatId: '42', name: 'Дом' },
+          { chatId: '43', name: 'Гараж' },
+        ],
+      });
+      const alarms = new PostgresTelegramAlarmStore(database);
+      const afterRestart = new PostgresTelegramAlarmStore(reopened);
+      const loss = { key: 'L1', message: 'Новое отключение' };
+      const recovery = { ...loss, message: 'Новое восстановление' };
+      const anotherLoss = { key: 'L2', message: 'Отключилась фаза L2' };
+      await alarms.observe(source, [loss, anotherLoss], audience, now);
+      await alarms.observe(source, [], audience, now, [], [recovery]);
+
+      const firstClaims = await Promise.all([
+        alarms.claim(audience, now),
+        afterRestart.claim(audience, now),
+      ]);
+      const first = firstClaims.flat().sort((a, b) => a.chatId.localeCompare(b.chatId));
+      assert.deepEqual(first.map(describe), [
+        ['42', 'Отключение'],
+        ['43', 'Отключение'],
+      ]);
+      await alarms.finish(first[0], now + 30_000, now);
+      await alarms.finish(first[1], 'delivered', now);
+
+      for (const message of ['Восстановление', loss.message, anotherLoss.message, recovery.message]) {
+        const ready = await afterRestart.claim(audience, now + 1000);
+        assert.deepEqual(ready.map(describe), [['43', message]]);
+        await afterRestart.finish(ready[0], 'delivered', now + 1000);
+      }
+      assert.deepEqual(await alarms.claim(audience, now + 1000), []);
+      const retry = await afterRestart.claim(audience, now + 30_000);
+      assert.deepEqual(retry.map(describe), [['42', 'Отключение']]);
+      await afterRestart.finish(retry[0], 'delivered', now + 30_000);
+      const next = await alarms.claim(audience, now + 30_000);
+      assert.deepEqual(next.map(describe), [['42', 'Восстановление']]);
+    } finally {
+      await reopened.close();
+      await database.close();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test(
   'PostgreSQL queues a combined power alert once and keeps each phase incident independent',

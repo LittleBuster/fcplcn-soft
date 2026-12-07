@@ -47,10 +47,9 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     cloudTarget?: CloudNotificationTarget,
   ) {
     await this.database.transaction(async (sql) => {
-      // Grant updates lock the same row before canceling pending deliveries.
-      await sql.query('SELECT id FROM hub_telegram_settings WHERE id = 1 FOR SHARE');
-      if (source.endsWith('/power'))
-        await sql.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [source]);
+      // Serializing journal writes makes queue positions visible in commit order.
+      // Grant updates lock this row before canceling pending deliveries.
+      await sql.query('SELECT id FROM hub_telegram_settings WHERE id = 1 FOR NO KEY UPDATE');
       let previous: Set<string> | undefined;
       if (recovered.length || active.some(({ group }) => group)) {
         const { rows } = await sql.query<{ alarm_key: string }>(
@@ -102,6 +101,7 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
            JOIN hub_telegram_users approved ON approved.settings_id = settings.id
           WHERE settings.enabled AND settings.token_hash = $5 AND incidents.id = ANY($7::uuid[])
             AND approved.chat_id = ANY($6::text[])
+          ORDER BY array_position($7::uuid[], incidents.id), approved.chat_id
        ) SELECT id FROM incidents`,
         [
           source,
@@ -128,15 +128,22 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
   async claim({ tokenHash, chatIds }: TelegramAlarmAudience, at: number) {
     if (!chatIds.length) return [];
     const lease = randomUUID();
+    // Choose the oldest pending event before checking eligibility for retry.
+    // A leased event or an event in backoff holds only its recipient's queue.
     const result = await this.database.query<TelegramAlarmDelivery>(
       `WITH due AS (
          SELECT d.event_id, d.chat_id
-           FROM hub_telegram_alarm_deliveries d
-           JOIN hub_telegram_users u ON u.chat_id = d.chat_id
+           FROM hub_telegram_users u
            JOIN hub_telegram_settings s ON s.id = u.settings_id
-          WHERE d.state = 'pending' AND d.token_hash = $1 AND s.token_hash = d.token_hash
-            AND s.enabled AND d.chat_id = ANY($2::text[]) AND d.next_attempt_at <= $3
-          ORDER BY d.next_attempt_at, d.event_id, d.chat_id
+           CROSS JOIN LATERAL (
+             SELECT event_id FROM hub_telegram_alarm_deliveries
+              WHERE state = 'pending' AND token_hash = $1 AND chat_id = u.chat_id
+              ORDER BY queue_position LIMIT 1
+           ) head
+           JOIN hub_telegram_alarm_deliveries d ON d.event_id = head.event_id AND d.chat_id = u.chat_id
+          WHERE s.enabled AND s.token_hash = $1 AND u.chat_id = ANY($2::text[])
+            AND d.state = 'pending' AND d.next_attempt_at <= $3
+          ORDER BY d.queue_position
           LIMIT $4 FOR UPDATE OF d SKIP LOCKED
        ), claimed AS (
          UPDATE hub_telegram_alarm_deliveries d

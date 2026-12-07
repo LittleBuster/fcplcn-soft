@@ -132,19 +132,20 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
   }
 
   async claim({ tokenHash, chatIds }: TelegramAlarmAudience, at: number) {
-    const due = [...this.pending.values()]
-      .filter(
-        (item) => item.tokenHash === tokenHash && item.due <= at && chatIds.includes(item.chatId),
-      )
-      .sort((left, right) => left.due - right.due)
-      .slice(0, alarmClaimLimit);
-    return due.map((item) => {
+    const due: TelegramAlarmDelivery[] = [];
+    const recipients = new Set(chatIds);
+    for (const item of this.pending.values()) {
+      // Map iteration preserves enqueue order, including for a delayed retry.
+      if (item.tokenHash !== tokenHash || !recipients.delete(item.chatId) || item.due > at)
+        continue;
       item.lease = randomUUID();
       item.due = at + alarmLeaseMs;
       item.attempts++;
       const { eventId, chatId, lease, message, attempts } = item;
-      return { eventId, chatId, lease, message, attempts };
-    });
+      due.push({ eventId, chatId, lease, message, attempts });
+      if (due.length === alarmClaimLimit) break;
+    }
+    return due;
   }
 
   async finish({ eventId, chatId, lease }: TelegramAlarmDelivery, result: TelegramAlarmResult) {
@@ -161,5 +162,5 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
 }
 
 export function deviceAlarmSources(deviceId: string): string[] {
-  return [`${deviceId}/leaks`, `${deviceId}/security`, `${deviceId}/heating`, `${deviceId}/power`];
+  return ['leaks', 'security', 'heating', 'power', 'connection'].map((module) => `${deviceId}/${module}`);
 }

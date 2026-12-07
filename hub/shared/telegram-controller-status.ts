@@ -9,6 +9,7 @@ import {
 } from './controller-items.js';
 import { irrigationDays, irrigationRuleState, remoteTankReference } from './irrigation.js';
 import { leakStatus } from './leaks.js';
+import type { DeviceMonitoringView } from './monitoring.js';
 import type { ControllerKind, ControllerView, DeviceView } from './types.js';
 
 export { itemName, rows, text } from './controller-items.js';
@@ -35,6 +36,136 @@ export const reading = (value: unknown, unit = ' °C') =>
 
 const state = (value: unknown, on: string, off: string) =>
   value === true ? on : value === false ? off : 'нет данных';
+
+export const telegramMonitoringTitles = {
+  power: '⚡ Электричество',
+  heating: '♨️ Отопление',
+};
+export type TelegramMonitoringKind = keyof typeof telegramMonitoringTitles;
+export const telegramMonitoringKinds = ['power', 'heating'] as const;
+
+const heatingProtectionStates = new Map([
+  ['off', 'защита выключена'],
+  ['idle', 'ожидает запроса тепла'],
+  ['sensor-unavailable', 'датчик подачи недоступен'],
+  ['power-off', 'нет питания на линии котла'],
+  ['power-unavailable', 'питание котла не подтверждено'],
+  ['waiting', 'ожидает нагрева подачи'],
+  ['normal', 'температура подачи в норме'],
+  ['alarm', 'подача не нагревается'],
+]);
+
+const heatingRestartStates = new Map([
+  ['idle', 'ожидает'],
+  ['pulsing', 'реле перезапуска включено'],
+  ['attempted', 'попытка выполнена'],
+  ['unavailable', 'недоступен'],
+]);
+
+const heatingRestartOutcomes = new Map([
+  ['idle', 'попыток не было'],
+  ['pulsing', 'реле перезапуска включено'],
+  ['relay-cycle-confirmed', 'переключение реле подтверждено'],
+  ['interrupted', 'перезапуск прерван'],
+  ['unconfirmed', 'переключение реле не подтверждено'],
+]);
+
+export const heatingProtectionStateLabel = (value: unknown) =>
+  (typeof value === 'string' && heatingProtectionStates.get(value)) || 'нет данных';
+
+export const heatingRestartStateLabel = (value: unknown) =>
+  (typeof value === 'string' && heatingRestartStates.get(value)) || 'нет данных';
+
+export const heatingRestartOutcomeLabel = (value: unknown) =>
+  typeof value === 'string' ? heatingRestartOutcomes.get(value) : undefined;
+
+/** Use only the read-only fields needed to explain the current protection decision. */
+export function boilerProtectionLines(value: unknown): string[] {
+  if (!isRecord(value) || !isRecord(value.boilerProtection))
+    return ['Данные о защите котла недоступны.'];
+  if (value.enabled !== true) return ['Контроллер отопления выключен.'];
+
+  const { targetC, deltaC, restart, notify } = value.boilerProtection;
+  const status = heatingProtectionStateLabel(value.boilerProtectionState);
+  const lines = [`Состояние: ${status}${value.boilerProtectionAlarm === true ? ' · тревога' : ''}`];
+  if (targetC === 0) return lines;
+
+  lines.push(`Температура подачи: ${reading(value.supplyTemperatureC)}`);
+  if (numeric(targetC)) lines.push(`Целевая температура: ${reading(targetC)}`);
+  if (numeric(targetC) && numeric(deltaC))
+    lines.push(`Порог тревоги: ${reading(targetC - deltaC)}`);
+  if (typeof notify === 'boolean') lines.push(`Уведомления: ${notify ? 'включены' : 'выключены'}`);
+  if (typeof restart === 'boolean') {
+    lines.push(
+      `Автоперезапуск: ${restart ? heatingRestartStateLabel(value.boilerProtectionRestartState) : 'выключен'}`,
+    );
+    const outcome = heatingRestartOutcomeLabel(value.boilerProtectionRestartOutcome);
+    if (restart && outcome) lines.push(`Результат перезапуска: ${outcome}`);
+  }
+  return lines;
+}
+
+type StatusSection = [heading: string, ...details: string[]];
+
+export function monitoringUnavailable(
+  module: { fresh: boolean; enabled: boolean } | undefined,
+  freshDevice: boolean,
+): string | null {
+  if (!module) return 'Показания пока недоступны.';
+  if (!freshDevice || !module.fresh) return 'Состояние: данные устарели';
+  if (!module.enabled) return 'Состояние: модуль выключен';
+  return null;
+}
+
+export function monitoringSections(
+  monitoring: DeviceMonitoringView | undefined,
+  kind: TelegramMonitoringKind,
+  freshDevice: boolean,
+): StatusSection[] {
+  const module = monitoring?.[kind];
+  const title = telegramMonitoringTitles[kind];
+  const unavailable = monitoringUnavailable(module, freshDevice);
+  if (unavailable) return [[title, unavailable]];
+
+  if (kind === 'power') {
+    const items = monitoring?.power?.items ?? [];
+    if (!items.length) return [[title, 'Линии не добавлены.']];
+    return [
+      [title],
+      ...items.map(({ id, name, phasePresent }): StatusSection => [
+        text(name, id),
+        phasePresent
+          .map((present, index) => {
+            const label = phasePresent.length === 1 ? 'Питание' : `L${index + 1}`;
+            return `${label}: ${state(present, 'есть', 'нет')}`;
+          })
+          .join(' · '),
+      ]),
+    ];
+  }
+
+  const heating = monitoring?.heating;
+  if (!heating) return [[title, 'Показания пока недоступны.']];
+  const relay = (assigned: boolean, actual: boolean | null) =>
+    assigned ? state(actual, 'реле включено', 'реле выключено') : 'реле не назначено';
+  const sections: StatusSection[] = [
+    [
+      title,
+      `Котёл: ${relay(heating.boilerAssigned, heating.boilerActual)}`,
+      `Подача: ${reading(heating.supplyTemperatureC)} · Обратка: ${reading(heating.returnTemperatureC)}`,
+      `Насос тёплого пола: ${relay(heating.pumpAssigned, heating.pumpActual)}`,
+      `Подача: ${reading(heating.pumpSupplyTemperatureC)} · Обратка: ${reading(heating.pumpReturnTemperatureC)}`,
+    ],
+  ];
+  if (heating.floorTemperatures?.length)
+    sections.push([
+      'Температура пола по комнатам',
+      ...heating.floorTemperatures.map(
+        ({ id, name, temperatureC }) => `${text(name, id)}: ${reading(temperatureC)}`,
+      ),
+    ]);
+  return sections;
+}
 
 const mode = (value: unknown) =>
   value === 'heating' ? '🔥 Нагрев' : value === 'cooling' ? '❄️ Охлаждение' : 'не задан';

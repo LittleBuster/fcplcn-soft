@@ -126,13 +126,23 @@ export function createDemo(
         }),
       );
     const heating = snapshot.heating;
+    const guard = heating.boilerProtection;
     registry.receive(
       `${product.id}/${device.preset.id}/controllers/heating/status`,
       JSON.stringify({
         bootId: device.bootId,
         uptimeMs: up,
         alarm: heating.boilerProtectionAlarm,
-        notify: heating.boilerProtection.notify,
+        notify: guard.notify,
+        ...(guard.targetC && {
+          protection: {
+            targetC: guard.targetC,
+            thresholdC: guard.targetC - guard.deltaC,
+            recovered: heating.boilerProtectionRecovered,
+            restartEnabled: guard.restart,
+            restartOutcome: heating.boilerProtectionRestartOutcome,
+          },
+        }),
         enabled: heating.enabled,
         boilerAssigned: Boolean(heating.boilerRelayId),
         pumpAssigned: Boolean(heating.pumpRelayId),

@@ -177,7 +177,7 @@ export class TelegramClient implements TelegramTransport {
       upload.set(
         'photo',
         new Blob([Uint8Array.from(reply.chart.photo)], { type: 'image/png' }),
-        'meteo.png',
+        'graph.png',
       );
       upload.set('caption', reply.chart.caption.slice(0, 1024));
       upload.set('reply_markup', JSON.stringify(reply.reply_markup));

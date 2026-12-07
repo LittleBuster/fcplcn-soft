@@ -15,7 +15,7 @@ import type { Server } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import type { ControllerKind, ManagementReply, ManagementRequest } from '../../shared/types.js';
 import { controllerKinds } from '../../shared/types.js';
-import type { PowerAlarmStatus } from '../engine-types.js';
+import type { BoilerProtectionReport, PowerAlarmStatus } from '../engine-types.js';
 import type { CommandPacket } from './registry.js';
 import type { ButtonTargetKind } from './buttons.js';
 import type { DemoPreset } from './demo-presets.js';
@@ -69,8 +69,16 @@ interface Fixture {
         pumpSupplyTemperatureC: number | null;
         pumpReturnTemperatureC: number | null;
         floorTemperatures: { id: string; name: string; temperatureC: number | null }[];
-        boilerProtection: { notify: boolean; powerLineId: string };
+        boilerProtection: {
+          notify: boolean;
+          powerLineId: string;
+          targetC: number;
+          deltaC: number;
+          restart: boolean;
+        };
         boilerProtectionAlarm: boolean;
+        boilerProtectionRecovered: boolean;
+        boilerProtectionRestartOutcome: BoilerProtectionReport['restartOutcome'];
       };
       power: Pick<PowerAlarmStatus, 'enabled' | 'items'>;
     };

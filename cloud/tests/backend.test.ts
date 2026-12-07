@@ -859,6 +859,148 @@ test(
     );
   },
 );
+
+function sessionCookieLifetime(response: Response, expectedCookie?: string) {
+  const header = response.headers.get('set-cookie');
+  assert.ok(header, 'Authenticated response sets the session cookie');
+  if (expectedCookie)
+    assert.ok(header.split(';')[0] === expectedCookie, 'Refresh preserves the existing token');
+  const age = /(?:^|;\s*)Max-Age=(\d+)(?:;|$)/.exec(header);
+  assert.ok(age, 'Session cookie has an explicit max age');
+  return Number(age[1]);
+}
+
+test(
+  'cloud sessions persist across restart and renew their server expiry at most once a day',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const client = f.client();
+    const login = await client.call('/api/v1/auth/login', {
+      username: 'owner@example.test',
+      password: 'Owner-password-123',
+    });
+    const lifetime = 365 * 24 * 60 * 60;
+    assert.equal(login.status, 200);
+    assert.equal(sessionCookieLifetime(login), lifetime);
+    const original = await client.session(login);
+    const cookie = client.cookie();
+    const readExpiry = async () =>
+      (
+        await f.db.query<{ expiry: string }>(
+          'SELECT expires_at::text AS expiry FROM cloud_sessions WHERE csrf_token=$1',
+          [original.csrfToken],
+        )
+      ).rows[0]?.expiry;
+    const ageSession = (age: string) =>
+      f.db.query(
+        `UPDATE cloud_sessions SET created_at=now()-$2::interval,
+          expires_at=now()+interval '31536000 seconds'-$2::interval WHERE csrf_token=$1`,
+        [original.csrfToken, age],
+      );
+    async function refresh() {
+      const response = await client.call('/api/v1/session');
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const age = sessionCookieLifetime(response, cookie);
+      const view = await client.session(response);
+      assert.equal(view.authenticated, true);
+      assert.equal(view.user!.id, original.user!.id);
+      assert.ok(view.csrfToken === original.csrfToken, 'Refresh preserves the CSRF token');
+      return age;
+    }
+
+    await ageSession('23 hours');
+    const expiry = await readExpiry();
+    const remaining = await refresh();
+    assert.ok(Math.abs(remaining - (lifetime - 23 * 60 * 60)) <= 10);
+    assert.equal(await readExpiry(), expiry, 'Frequent reads leave database expiry unchanged');
+
+    await ageSession('25 hours');
+    const before = await readExpiry();
+    await f.restart();
+    assert.equal((await client.call('/api/v1/homes')).status, 200);
+    assert.equal(await readExpiry(), before, 'Ordinary authenticated reads do not renew expiry');
+    const refreshedAges = await Promise.all([refresh(), refresh(), refresh()]);
+    assert.ok(refreshedAges.every((age) => age >= lifetime - 10 && age <= lifetime));
+    const after = await readExpiry();
+    assert.ok(after && before && Date.parse(after) > Date.parse(before));
+    await refresh();
+    assert.equal(await readExpiry(), after, 'Repeating a refresh does not write another expiry');
+
+    assert.equal(
+      (
+        await f.owner.call('/api/v1/auth/account', {
+          username: 'owner@example.test',
+          currentPassword: 'Owner-password-123',
+          password: 'Replacement-password-123',
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await client.session(await client.call('/api/v1/session'))).authenticated, false);
+    assert.equal((await client.call('/api/v1/homes')).status, 401);
+  },
+);
+
+test(
+  'a still-valid legacy session renews, while expired and logged-out sessions stay invalid',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const cookie = f.owner.cookie();
+    const legacy = f.ownerSession;
+    const oldExpiry = (
+      await f.db.query<{ expiry: string }>(
+        `UPDATE cloud_sessions SET created_at=now()-interval '1 hour',
+          expires_at=now()+interval '11 hours' WHERE csrf_token=$1 RETURNING expires_at::text AS expiry`,
+        [legacy.csrfToken],
+      )
+    ).rows[0].expiry;
+    const renewed = await f.owner.call('/api/v1/session');
+    assert.equal(renewed.status, 200);
+    const lifetime = sessionCookieLifetime(renewed, cookie);
+    assert.ok(lifetime >= 31536000 - 10 && lifetime <= 31536000);
+    const view = await f.owner.session(renewed);
+    assert.equal(view.authenticated, true);
+    assert.ok(
+      view.csrfToken === legacy.csrfToken,
+      'Renewing a legacy session keeps its CSRF token',
+    );
+    const currentExpiry = (
+      await f.db.query<{ expiry: string }>(
+        'SELECT expires_at::text AS expiry FROM cloud_sessions WHERE csrf_token=$1',
+        [legacy.csrfToken],
+      )
+    ).rows[0].expiry;
+    assert.ok(Date.parse(currentExpiry) > Date.parse(oldExpiry));
+
+    const loggedOut = await f.owner.call('/api/v1/auth/logout', {});
+    assert.equal(loggedOut.status, 200);
+    assert.equal(sessionCookieLifetime(loggedOut), 0);
+    assert.equal(
+      (await f.owner.session(await f.owner.call('/api/v1/session'))).authenticated,
+      false,
+    );
+
+    const login = await f.owner.call('/api/v1/auth/login', {
+      username: 'owner@example.test',
+      password: 'Owner-password-123',
+    });
+    assert.equal(login.status, 200);
+    const expired = await f.owner.session(login);
+    await f.db.query(
+      "UPDATE cloud_sessions SET expires_at=now()-interval '1 second' WHERE csrf_token=$1",
+      [expired.csrfToken],
+    );
+    const anonymous = await f.owner.call('/api/v1/session');
+    assert.equal(anonymous.status, 200);
+    assert.doesNotMatch(anonymous.headers.get('set-cookie') || '', /Max-Age=[1-9]/);
+    assert.equal((await f.owner.session(anonymous)).authenticated, false);
+    assert.equal((await f.owner.call('/api/v1/homes')).status, 401);
+  },
+);
+
 test(
   'home memberships isolate tenants, viewer reads and owner-only private PLC configuration',
   options,

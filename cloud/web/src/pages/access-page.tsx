@@ -15,9 +15,19 @@ interface AccessPageProps {
   act: CloudAction;
   refresh: () => Promise<void>;
   draft: ReturnType<typeof useAccessDraft>;
+  onManageUsers: () => void;
 }
 
-export function AccessPage({ home, detail, owner, busy, act, refresh, draft }: AccessPageProps) {
+export function AccessPage({
+  home,
+  detail,
+  owner,
+  busy,
+  act,
+  refresh,
+  draft,
+  onManageUsers,
+}: AccessPageProps) {
   const {
     invitation,
     setInvitation,
@@ -39,6 +49,12 @@ export function AccessPage({ home, detail, owner, busy, act, refresh, draft }: A
           Права выдаются для этого дома. Настройки оборудования и обновления доступны
           администраторам облака.
         </p>
+        <div>
+          <button type="button" class="button secondary" onClick={onManageUsers}>
+            <Icon name="users" />
+            Настроить доступ к домам
+          </button>
+        </div>
         <div class="members-list">
           {detail?.members.map((member) => (
             <MemberRow

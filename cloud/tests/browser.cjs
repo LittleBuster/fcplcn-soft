@@ -91,7 +91,8 @@ async function checkDirectUserCreation({ page, browser, base, homeId, request, s
     await page.setViewportSize({ width: 390, height: 900 });
     const anotherHome = await request('/homes', { name: 'Дом без выдачи доступа' });
     assert.equal(anotherHome.status(), 201);
-    await page.locator('[data-cloud-nav="users"]').click();
+    await page.locator('[data-cloud-nav="access"]').click();
+    await page.getByRole('button', { name: 'Настроить доступ к домам', exact: true }).click();
     const open = page.getByRole('button', { name: 'Создать пользователя', exact: true });
     const dialog = page.getByRole('dialog', { name: 'Создать пользователя', exact: true });
     const passwordInput = dialog.getByLabel('Пароль', { exact: true });

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 
-async function checkTanks({ page, context, base, artifacts, activeFill }) {
+async function checkTanks({ page, context, base, artifacts, activeFill, expectActivePalette }) {
   await page.locator('[data-pult-filter="tanks"]').click();
   const card = page.locator('[data-controller-kind="tanks"]').first();
   await card.waitFor();
@@ -51,6 +51,7 @@ async function checkTanks({ page, context, base, artifacts, activeFill }) {
     });
   const onPaint = await paint();
   const monitoring = card.locator('[data-tank-monitoring]');
+  await expectActivePalette(card, monitoring.locator('.pult-tile-power'));
   const commandEndpoint = base + '/api/v1/devices/fcplcn-demo-utility/commands';
   let release;
   const gate = new Promise((resolve) => {

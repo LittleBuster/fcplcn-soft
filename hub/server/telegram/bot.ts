@@ -8,8 +8,10 @@ import { TelegramMenu, type TelegramActions } from './menu.js';
 import { type HubTelegramStore, telegramChatId } from './store.js';
 import { withActivity } from '../activity-context.js';
 import type { CloudNotificationTarget } from '../cloud/notifications.js';
-import type { PowerAlarmStatus } from '../../src/engine-types.js';
+import type { HeatingAlarmStatus, PowerAlarmStatus } from '../../src/engine-types.js';
+import type { DeviceOutage } from '../../shared/activity.js';
 import { rows, itemName, text } from '../../shared/controller-items.js';
+import { heatingRestartOutcomeLabel } from '../../shared/telegram-controller-status.js';
 import {
   alarmTokenHash,
   DemoTelegramAlarmStore,
@@ -67,6 +69,8 @@ const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const safeText = (value: unknown, limit: number) =>
   typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, limit) : '';
+const temperature = (value: number) =>
+  `${value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} °C`;
 
 /** @brief Trust only genuine human private messages; group membership never grants PLC access. */
 function privateMessage(update: Record<string, unknown>): Message | null {
@@ -294,12 +298,112 @@ export class TelegramBot {
     return this.notifyAlarms(source, deviceName, '🚨 Тревога охраны', [{ id: 'alarm', lines }]);
   }
 
-  async notifyHeatingAlarm(deviceId: string, deviceName: string, active: boolean) {
+  notifyHeatingAlarm(deviceId: string, deviceName: string, data: HeatingAlarmStatus) {
+    const source = `${deviceId}/heating`;
+    const heading = '⚠️ Температура подачи котла ниже порога';
+    if (!data.notify) return this.notifyAlarms(source, deviceName, heading, []);
+
+    const { monitoring, protection } = data;
+    const supply = monitoring?.supplyTemperatureC;
+    const readings = [
+      ...(typeof supply === 'number' ? [`Подача: ${temperature(supply)}`] : []),
+      ...(protection
+        ? [
+            `Порог тревоги: ${temperature(protection.thresholdC)}`,
+            `Целевая температура: ${temperature(protection.targetC)}`,
+          ]
+        : []),
+    ];
+    const outcome = protection?.restartOutcome;
+    const result =
+      outcome && outcome !== 'idle' && outcome !== 'pulsing'
+        ? heatingRestartOutcomeLabel(outcome)
+        : undefined;
+    const alarmId = 'boiler-low-supply';
+    if (data.alarm) {
+      const active: Alarm[] = [
+        {
+          id: alarmId,
+          lines: [
+            'ПЛК подтвердил запрос тепла.',
+            ...readings,
+            ...(protection
+              ? [`Автоперезапуск: ${protection.restartEnabled ? 'включён' : 'выключен'}`]
+              : []),
+          ],
+        },
+      ];
+      if (result)
+        active.push({
+          id: 'boiler-restart-result',
+          heading: '🔄 Результат автоперезапуска котла',
+          lines: [`Реле: ${result}`],
+        });
+      const held = result ? [] : ['boiler-restart-result'];
+      return this.notifyAlarms(source, deviceName, heading, active, held);
+    }
     return this.notifyAlarms(
-      `${deviceId}/heating`,
+      source,
       deviceName,
-      '⚠️ Температура подачи котла ниже порога',
-      active ? [{ id: 'boiler-low-supply', lines: ['ПЛК подтвердил запрос тепла.'] }] : [],
+      heading,
+      [],
+      [],
+      protection?.recovered
+        ? [
+            {
+              id: alarmId,
+              heading: '✅ Температура подачи котла восстановилась',
+              lines: [...readings, ...(result ? [`Реле: ${result}`] : [])],
+            },
+          ]
+        : [],
+    );
+  }
+
+  notifyConnection(outage: DeviceOutage) {
+    const offline = '⚠️ Потеряна связь с ПЛК';
+    const source = `${outage.deviceId}/connection`;
+    if (!outage.onlineAt)
+      return this.notifyAlarms(
+        source,
+        outage.deviceName,
+        offline,
+        [
+          {
+            id: outage.id,
+            lines: [
+              outage.reason === 'timeout'
+                ? 'Хаб перестал получать сообщения о состоянии ПЛК.'
+                : 'Локальный брокер сообщил об отключении ПЛК.',
+            ],
+          },
+        ],
+        [],
+        [],
+        { at: Date.parse(outage.offlineAt), cloud: false },
+      );
+
+    const onlineAt = Date.parse(outage.onlineAt);
+    const seconds = Math.max(0, Math.round((onlineAt - Date.parse(outage.offlineAt)) / 1000));
+    const duration = [
+      ...(seconds >= 3600 ? [`${Math.floor(seconds / 3600)} ч`] : []),
+      ...(seconds >= 60 ? [`${Math.floor(seconds / 60) % 60} мин`] : []),
+      `${seconds % 60} с`,
+    ].join(' ');
+    return this.notifyAlarms(
+      source,
+      outage.deviceName,
+      offline,
+      [],
+      [],
+      [
+        {
+          id: outage.id,
+          heading: '✅ Связь с ПЛК восстановлена',
+          lines: [`Без связи: ${duration}`],
+        },
+      ],
+      { at: onlineAt, cloud: false },
     );
   }
 
@@ -397,12 +501,15 @@ export class TelegramBot {
     active: Alarm[],
     held: string[] = [],
     recovered: Alarm[] = [],
+    timing: { at?: number; cloud?: boolean } = {},
   ) {
     if (!this.acceptingAlarms) return;
-    const at = this.now();
+    const at = timing.at ?? this.now();
+    if (!Number.isFinite(at)) return;
     this.rememberObservationAudience();
     const audience = this.observationAudience;
-    const cloudTarget = this.options.cloudNotificationTarget?.();
+    const cloudTarget =
+      timing.cloud === false ? undefined : this.options.cloudNotificationTarget?.();
     const time = new Date(at).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
     const message = (title: string, lines: string[]) =>
       formatTelegramMessage([title, safeText(deviceName, 96), `Время фиксации: ${time}`, ...lines]);

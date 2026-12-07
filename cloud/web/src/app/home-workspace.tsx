@@ -96,6 +96,7 @@ export function HomeWorkspace({
           act={act}
           refresh={data.refresh}
           draft={access}
+          onManageUsers={() => setView('users')}
         />
       ) : null}
       {view === 'firmware' && canConfigure && data.selected ? (

@@ -1,14 +1,12 @@
 /** @file Render Telegram weather charts as PNG on the hub. */
-import { readFile } from 'node:fs/promises';
-import { initWasm, Resvg } from '@resvg/resvg-wasm';
 import type { MeteoHistory } from '../shared/meteo-history.js';
+import { chartFontFamily, renderChartImage } from './chart-image.js';
 
 const width = 960;
 const left = 112;
 const right = width - 70;
 const panelHeight = 244;
 const legend = { ink: '#e7effa', muted: '#aebfd5', grid: '#314662' };
-const fontFamily = 'FCPLCn Chart Sans';
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const clock = new Intl.DateTimeFormat('ru-RU', {
   hour: '2-digit',
@@ -16,16 +14,6 @@ const clock = new Intl.DateTimeFormat('ru-RU', {
   hourCycle: 'h23',
 });
 const date = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit' });
-let rendererFont: Promise<Uint8Array> | undefined;
-
-async function prepareRenderer(): Promise<Uint8Array> {
-  const [wasm, font] = await Promise.all([
-    readFile(new URL(import.meta.resolve('@resvg/resvg-wasm/index_bg.wasm'))),
-    readFile(new URL('./assets/fcplcn-chart-sans.ttf', import.meta.url)),
-  ]);
-  await initWasm(wasm);
-  return font;
-}
 
 const escape = (value: string) =>
   value
@@ -158,7 +146,7 @@ export function meteoChartSvg(history: MeteoHistory): string {
     return `${date.format(value)} ${clock.format(value)}`;
   };
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" font-family="${fontFamily}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" font-family="${chartFontFamily}">`,
     `<rect width="${width}" height="${height}" fill="#101a2a"/>`,
     label('ПОКАЗАНИЯ ПО ЧАСАМ', 45, 46, 18, '#9fc5fb'),
     label(history.period === 'day' ? '24 ЧАСА' : '7 ДНЕЙ', width - 46, 46, 18, '#9fc5fb', 'end'),
@@ -174,19 +162,6 @@ export function meteoChartSvg(history: MeteoHistory): string {
   ].join('');
 }
 
-export async function renderMeteoChart(history: MeteoHistory): Promise<Buffer> {
-  const font = await (rendererFont ??= prepareRenderer());
-  const renderer = new Resvg(meteoChartSvg(history), {
-    font: { fontBuffers: [font], defaultFontFamily: fontFamily },
-  });
-  try {
-    const chart = renderer.render();
-    try {
-      return Buffer.from(chart.asPng());
-    } finally {
-      chart.free();
-    }
-  } finally {
-    renderer.free();
-  }
+export function renderMeteoChart(history: MeteoHistory): Promise<Buffer> {
+  return renderChartImage(meteoChartSvg(history));
 }

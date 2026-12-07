@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
 
-async function checkIrrigation({ page, base }) {
+async function checkIrrigation({ page, base, expectActivePalette }) {
   const sprinkler = page.locator('[data-pult-tile] .irrigation-symbol').first();
   const light = page.locator('.pult-kind-lights .pult-tile-icon .icon').first();
   await expect(sprinkler).toBeVisible();
@@ -55,6 +55,7 @@ async function checkIrrigation({ page, base }) {
     await refresh();
     await expect(state).toHaveText('Идёт полив');
     await expect(garden).toHaveAttribute('data-pult-state', 'on');
+    await expectActivePalette(garden, toggle.locator('.irrigation-switch'));
     stale = true;
     await refresh();
     await expect(toggle).toBeDisabled();

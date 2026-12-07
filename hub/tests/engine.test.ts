@@ -280,10 +280,18 @@ test('a live leak received before the first heartbeat is reported once the boot 
 test('boiler alarms use live status from the current PLC boot and honor the notification setting', () => {
   const observed: unknown[] = [];
   const f = fixture({
-    onHeatingAlarm: (deviceId, _name, active) => observed.push([deviceId, active]),
+    onHeatingAlarm: (deviceId, _name, data) =>
+      observed.push([deviceId, data.alarm && data.notify, data.protection]),
   });
   const topic = 'controllers/heating/status';
-  const alarm = { bootId: boot, uptimeMs: 100_000, alarm: true, notify: true };
+  const protection = {
+    targetC: 65,
+    thresholdC: 55,
+    recovered: false,
+    restartEnabled: true,
+    restartOutcome: 'pulsing',
+  };
+  const alarm = { bootId: boot, uptimeMs: 100_000, alarm: true, notify: true, protection };
   try {
     f.receive(topic, alarm, true);
     f.receive('system/status', heartbeat(), true);
@@ -292,10 +300,15 @@ test('boiler alarms use live status from the current PLC boot and honor the noti
     f.receive('system/status', heartbeat(2));
     f.receive(topic, { ...alarm, uptimeMs: 99_999, alarm: false });
     f.receive(topic, { ...alarm, bootId: 'other-boot', alarm: false });
-    f.receive(topic, { ...alarm, uptimeMs: 100_001, notify: false });
+    f.receive(topic, {
+      ...alarm,
+      uptimeMs: 100_001,
+      notify: false,
+      protection: { ...protection, restartOutcome: 'invalid' },
+    });
     assert.deepEqual(observed, [
-      [id, true],
-      [id, false],
+      [id, true, protection],
+      [id, false, undefined],
     ]);
   } finally {
     f.registry.close();

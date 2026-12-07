@@ -7,7 +7,7 @@ const migrations = {
   activity: ['002_activity.sql'],
   scenes: ['003_scene_journal.sql'],
   telegram: ['004_telegram.sql'],
-  telegramAlarms: ['007_telegram_alarms.sql'],
+  telegramAlarms: ['007_telegram_alarms.sql', '011_telegram_alarm_order.sql'],
   meteo: ['005_meteo.sql', '006_meteo_sensor_names.sql'],
   thermostatHistory: ['008_thermostat_history.sql'],
   heatingHistory: ['009_heating_history.sql'],

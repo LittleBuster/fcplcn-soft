@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
 
-async function checkPultScenes({ page, context, base, activeFill }) {
+async function checkPultScenes({ page, context, base, activeFill, expectActivePalette }) {
   const endpoint = base + '/api/v1/scenes';
   const action = {
     id: 'evening-light',
@@ -93,6 +93,7 @@ async function checkPultScenes({ page, context, base, activeFill }) {
   await expect(scheduledGroup.locator(manualSelector)).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(toggle).toHaveCSS('background-image', activeFill);
+  await expectActivePalette(toggle, toggle.locator('.pult-scene-switch'));
   const activeBorder = await toggle.evaluate((element) => getComputedStyle(element).borderColor);
   async function pressSchedule(status = 200) {
     const [response] = await Promise.all([
