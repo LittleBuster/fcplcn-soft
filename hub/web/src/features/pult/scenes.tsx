@@ -5,7 +5,8 @@ import { ActionNotice } from '../../app/notices';
 import { Icon } from '../../icons';
 import { canConfigure } from '../../portal';
 import { weekdays } from '../scenes/editor-options';
-import { runLabels, scenes } from '../scenes/labels';
+import { runLabel, scenes } from '../scenes/labels';
+import { RunResult } from '../scenes/run-result';
 import type { SceneGroup } from '../scenes/types';
 import { useSceneRun } from '../scenes/use-scene-run';
 import './scenes.css';
@@ -104,6 +105,13 @@ export function PultScenes({
     scheduled: snapshot.definitions.filter((entry) => entry.schedule?.enabled),
   };
   const visible = groups[group];
+  const current = runner.current;
+  const automationResult =
+    current &&
+    current.id === runner.visibleRunId &&
+    current.results.some(({ controller }) => controller === 'leaks' || controller === 'heating')
+      ? current
+      : null;
   const configBlocked =
     !canConfigure || !hubAvailable || runner.busy || manualBusy || Boolean(runner.storageError);
   return (
@@ -145,6 +153,7 @@ export function PultScenes({
               const builtin = scenes.find((entry) => entry.id === scene.id);
               const running =
                 runner.starting === scene.id || snapshot.activeRun?.sceneId === scene.id;
+              const permission = runner.restriction(scene.id);
               const result =
                 runner.current?.sceneId === scene.id && runner.current.id === runner.visibleRunId
                   ? runner.current
@@ -156,7 +165,7 @@ export function PultScenes({
                   class="pult-tile pult-scene-tile"
                   data-pult-scene={scene.id}
                   aria-busy={running}
-                  disabled={runner.blocked || !runner.allowed(scene.id)}
+                  disabled={runner.blocked || Boolean(permission)}
                   onClick={() => void runner.run(scene.id)}
                 >
                   <span class="pult-scene-top">
@@ -166,7 +175,11 @@ export function PultScenes({
                   <strong class="pult-tile-name">{scene.name}</strong>
                   <span class="pult-scene-caption">{builtin?.caption || scene.description}</span>
                   <span class="pult-scene-action" aria-live="polite">
-                    {running ? 'Выполняется…' : result ? runLabels[result.status] : 'Запустить'}
+                    {running
+                      ? 'Выполняется…'
+                      : result
+                        ? runLabel(result)
+                        : permission || 'Запустить'}
                   </span>
                 </button>
               );
@@ -180,6 +193,17 @@ export function PultScenes({
           </p>
         )}
       </section>
+      {automationResult && (
+        <div data-scene-current role={automationResult.status === 'failed' ? 'alert' : 'status'}>
+          <RunResult
+            key={automationResult.id}
+            run={automationResult}
+            collapsible
+            onDismiss={() => runner.setVisibleRunId(null)}
+            onDetailsChange={runner.setNoticeDetailsOpen}
+          />
+        </div>
+      )}
       {runner.storageError || snapshot.scheduler?.error ? (
         <p class="notice error" role="alert">
           {runner.storageError || snapshot.scheduler?.error}

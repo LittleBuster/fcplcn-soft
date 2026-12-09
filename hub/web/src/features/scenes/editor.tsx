@@ -23,7 +23,7 @@ export function SceneEditor(props: SceneEditorProps) {
     setSchedule,
     saving,
     error,
-    actionKinds,
+    kindsFor,
     selectable,
     targets,
     defaultTarget,
@@ -65,7 +65,7 @@ export function SceneEditor(props: SceneEditorProps) {
           actions={actions}
           setActions={setActions}
           saving={saving}
-          actionKinds={actionKinds}
+          kindsFor={kindsFor}
           selectable={selectable}
           targets={targets}
           defaultTarget={defaultTarget}

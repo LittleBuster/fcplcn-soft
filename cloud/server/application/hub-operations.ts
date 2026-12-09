@@ -8,6 +8,7 @@ import {
 } from '../../../hub/shared/cloud.js';
 import { historyRoute } from '../../../hub/shared/history-routes.js';
 import { projectPublicMonitoring } from '../../../hub/shared/monitoring.js';
+import { sceneRequiresOwner } from '../../../hub/shared/scene-targets.js';
 import type { HubSnapshot } from '../../../hub/shared/types.js';
 import { parsePublicSnapshot } from '../../../hub/shared/public-snapshot.js';
 import type { CloudRole, HomeView } from '../../shared/api.js';
@@ -138,14 +139,20 @@ export class HubOperations {
     const authorize = (candidate: CloudActor) => {
       if (!cloudPermitted(candidate, method, path, payload))
         throw new CloudError('Недостаточно прав для этого действия', 403);
-      if (run && candidate.role === 'operator' && !candidate.securityControl) {
+      if (run && candidate.role === 'operator') {
         const definition = this.bridge
           .snapshot(hubId)
           .snapshot?.scenes.definitions.find((item) => item.id === run[1]);
+        if (!definition) throw new CloudError('Сценарий недоступен', 403);
+        if (sceneRequiresOwner(definition.actions))
+          throw new CloudError(
+            'Для управления отоплением или открытия выбранных кранов нужны права владельца',
+            403,
+          );
         if (
-          !definition ||
-          ['home', 'away'].includes(run[1]) ||
-          definition.actions.some((item) => item.controller === 'security')
+          !candidate.securityControl &&
+          (['home', 'away'].includes(run[1]) ||
+            definition.actions.some((item) => item.controller === 'security'))
         )
           throw new CloudError('Нет разрешения управлять охраной в этом сценарии', 403);
       }

@@ -1,22 +1,17 @@
 /** @file Built-in modes and the constraints on persisted and edited scene definitions. */
 import {
+  sceneControllerKinds,
   sceneIds,
   type SceneDefinition,
   type SceneAction,
+  type SceneControllerKind,
   type SceneSchedule,
 } from '../../shared/types.js';
+import { heatingSceneItemId } from '../../shared/scene-targets.js';
 import { SceneError, object, text, identifier, revision, only } from './validation.js';
 
 const MAX_ACTIONS = 64;
 export const MAX_SCENES = 32;
-export const writableSceneControllers = [
-  'sockets',
-  'lights',
-  'thermostats',
-  'security',
-  'tanks',
-  'irrigation',
-];
 
 export function fixedDefinitions(demo: boolean): SceneDefinition[] {
   return [
@@ -131,7 +126,7 @@ export function decodeActions(value: unknown, sceneId: string): SceneAction[] {
       !/^fcplcn-[a-zA-Z0-9_-]{1,96}$/.test(row.deviceId) ||
       !identifier(row.itemId, 32) ||
       typeof row.value !== 'boolean' ||
-      !writableSceneControllers.includes(row.controller as string)
+      !sceneControllerKinds.includes(row.controller as SceneControllerKind)
     )
       throw new SceneError('Проверьте устройство, канал и состояние каждого действия', 400);
     const action = row as unknown as SceneAction;
@@ -143,6 +138,10 @@ export function decodeActions(value: unknown, sceneId: string): SceneAction[] {
         'В режимах «Я дома» и «Ушел» охрана управляется общим действием; в остальных сценариях выберите канал alarm',
         400,
       );
+    if (action.controller === 'leaks' && (sceneId === 'home' || sceneId === 'away'))
+      throw new SceneError('В режимах «Я дома» и «Ушел» кранами управляет общее действие', 400);
+    if (action.controller === 'heating' && action.itemId !== heatingSceneItemId)
+      throw new SceneError('Выберите автоматику отопления PLC', 400);
     const target = `${action.deviceId}/${action.controller}/${action.itemId}`;
     if (ids.has(action.id) || targets.has(target))
       throw new SceneError('Один канал можно назначить в сценарий только один раз', 400);

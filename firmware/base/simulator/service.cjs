@@ -792,12 +792,17 @@ function createMock({
         if (controllerRoute[2] === '/valve') {
           if (controllerRoute[1] !== 'leaks' || request.method !== 'POST')
             return json({ error: 'Not found' }, 404);
-          const result = await module.valve(data);
+          const result = await module.valve(data, trustedManagement);
           return json(result.data, result.status);
         }
         if (controllerRoute[2] === '/enabled') {
           if (
-            !['thermostats', 'tanks', 'irrigation'].includes(controllerRoute[1]) ||
+            ![
+              'thermostats',
+              'tanks',
+              'irrigation',
+              ...(trustedManagement ? ['heating'] : []),
+            ].includes(controllerRoute[1]) ||
             request.method !== 'POST'
           )
             return json({ error: 'Not found' }, 404);

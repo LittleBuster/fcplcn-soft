@@ -129,7 +129,8 @@ SocketResult controller_leak_set_valve(const cJSON* request, std::string& error)
 
 /**
  * @brief Execute an explicit valve command within its management delivery deadline.
- * @param[in] request Exact id/open object with mandatory baseRevision for opening.
+ * @param[in] request Exact id/open object with baseRevision and optional automatic flag for
+ * opening.
  * @param[in] expiresAtUptimeMs Absolute monotonic command deadline in milliseconds.
  * @param[out] error Failure diagnostic, cleared on success.
  * @return Confirmed operation or a validation, configuration, hardware or storage error.
@@ -323,6 +324,15 @@ ControllerResult controller_thermostat_set_enabled_until(std::string_view id,
                                                          bool enabled,
                                                          std::int64_t expiresAtUptimeMs,
                                                          std::string& error);
+
+/**
+ * @brief Pause or resume the configured heating controller through a private service request.
+ * @param[in] request Borrowed exact value/baseRevision object.
+ * @param[out] error Failure diagnostic.
+ * @return Confirmation only when the mode is persisted and required shutdown is confirmed.
+ * @pre The private service operation context is active before waiting for the settings lock.
+ */
+ControllerResult controller_heating_set_enabled(const cJSON* request, std::string& error);
 
 /**
  * @brief Queue/poll a OneWire discovery without changing saved Meteo configuration.

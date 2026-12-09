@@ -1,7 +1,8 @@
 /** @file Ручной запуск и подтверждение сценария в панели хаба и на планшете. */
 import { useState } from 'preact/hooks';
+import { sceneRequiresOwner } from '../../../../shared/scene-targets.js';
 import type { SceneId } from '../../../../shared/types.js';
-import { canControl, canManageSecurity } from '../../portal';
+import { canConfigure, canControl, canManageSecurity } from '../../portal';
 import type { ScenesPanelProps } from './types';
 import { useRunNotice } from './use-run-notice';
 
@@ -28,17 +29,23 @@ export function useSceneRun({
 
   const blocked = !canControl || busy || unavailable || manualBusy || Boolean(storageError);
 
-  /** Проверяет право управления охраной для встроенных и пользовательских сценариев. */
-  const allowed = (id: string) =>
-    canManageSecurity ||
-    (!['home', 'away'].includes(id) &&
-      !snapshot.definitions
-        .find((entry) => entry.id === id)
-        ?.actions.some((entry) => entry.controller === 'security'));
+  /** Указывает необходимое право запуска для сценариев с защищёнными действиями. */
+  function restriction(id: string): string {
+    const actions = snapshot.definitions.find((entry) => entry.id === id)?.actions ?? [];
+    if (!canConfigure && sceneRequiresOwner(actions)) return 'Только для владельца дома';
+    if (
+      !canManageSecurity &&
+      (id === 'home' ||
+        id === 'away' ||
+        actions.some(({ controller }) => controller === 'security'))
+    )
+      return 'Требуется доступ к охране';
+    return '';
+  }
 
   /** Запускает один разрешённый сценарий и принимает результат только пока панель открыта. */
   async function run(id: SceneId) {
-    if (blocked || !allowed(id)) return;
+    if (blocked || restriction(id)) return;
     setStarting(id);
     setError('');
     setVisibleRunId(null);
@@ -64,7 +71,7 @@ export function useSceneRun({
     storageError,
     busy,
     blocked,
-    allowed,
+    restriction,
     run,
   };
 }

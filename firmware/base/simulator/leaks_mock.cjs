@@ -246,9 +246,12 @@ function createLeaksMock({ hardware, configuration, resources, latches, saveLatc
 
   const fail = (status, error) => ({ status, data: { error } });
   const okay = () => ({ status: 200, data: { ok: true, ...snapshot() } });
-  function valve(data) {
+  /** @brief Execute an explicit valve command, preserving alarms on automatic opening. */
+  function valve(data, trustedManagement) {
     const hasRevision = data != null && Object.hasOwn(data, 'baseRevision');
+    const hasAutomatic = data != null && Object.hasOwn(data, 'automatic');
     const keys = hasRevision ? ['id', 'open', 'baseRevision'] : ['id', 'open'];
+    if (hasAutomatic) keys.push('automatic');
     if (
       !fields(data, keys) ||
       !validId(data.id) ||
@@ -257,6 +260,8 @@ function createLeaksMock({ hardware, configuration, resources, latches, saveLatc
       (hasRevision && !validRevision(data.baseRevision))
     )
       return fail(400, 'Некорректная команда клапана');
+    if (hasAutomatic && (!trustedManagement || !data.open || typeof data.automatic !== 'boolean'))
+      return fail(400, 'Поле automatic true/false разрешено только в сервисной команде открытия');
     const module = configuration();
     if (data.open && data.baseRevision !== module.revision)
       return fail(
@@ -284,9 +289,22 @@ function createLeaksMock({ hardware, configuration, resources, latches, saveLatc
         503,
         saveError || row.error || 'Открытие возможно после подтверждения сухих датчиков',
       );
+    if (data.automatic === true) {
+      for (const zone of module.items) {
+        const peer = runtime.get(zone.id);
+        if (peer.latched.size)
+          return fail(409, 'Зафиксирована протечка. Откройте кран вручную после проверки');
+        if (!peer.dryReady)
+          return fail(
+            409,
+            'Для автоматического открытия нужны свежие сухие датчики во всех зонах PLC',
+          );
+      }
+    }
     const error = drive(zone.relayId, true);
     if (error) return failedOpening(error);
     row.open = true;
+    if (data.automatic === true) return okay();
     const previous = row.latched;
     row.latched = new Set();
     retryAt = 0;

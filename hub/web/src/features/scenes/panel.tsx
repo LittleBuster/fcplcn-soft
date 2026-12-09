@@ -28,7 +28,7 @@ export function ScenesPanel(props: ScenesPanelProps) {
     storageError,
     busy,
     blocked,
-    allowed,
+    restriction,
     run,
     edit,
     create,
@@ -44,7 +44,7 @@ export function ScenesPanel(props: ScenesPanelProps) {
           snapshot={snapshot}
           starting={starting}
           blocked={blocked}
-          allowed={allowed}
+          restriction={restriction}
           run={run}
           edit={edit}
           busy={busy}
@@ -62,7 +62,7 @@ export function ScenesPanel(props: ScenesPanelProps) {
           grouped={grouped}
           edit={edit}
           blocked={blocked}
-          allowed={allowed}
+          restriction={restriction}
           run={run}
         />
       ) : null}
@@ -101,8 +101,8 @@ export function ScenesPanel(props: ScenesPanelProps) {
         </div>
       ) : !snapshot.runs.length ? (
         <p class="scene-first-hint">
-          «Я дома» снимает охрану, «Ушел» ставит на охрану. Дополнительные действия можно настроить
-          у каждой кнопки.
+          После протечки «Я дома» оставит воду перекрытой. Дополнительные действия можно настроить у
+          каждой кнопки.
         </p>
       ) : null}
       {expanded && snapshot.runs.length ? <SceneHistory runs={snapshot.runs} /> : null}

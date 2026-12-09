@@ -153,6 +153,26 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
   await expect(page).toHaveURL(base + '/#pult/scenes');
   await expect(run).toBeVisible();
   await expect(scheduledGroup).toBeHidden();
+
+  const [awayStarted] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url() === endpoint + '/away/run' && response.request().method() === 'POST',
+    ),
+    instantGroup.locator('[data-pult-scene="away"]').tap(),
+  ]);
+  assert.equal(awayStarted.status(), 202, await awayStarted.text());
+  const away = await awayStarted.json();
+  const awayResult = page.locator(`[data-scene-current] [data-scene-run-id="${away.id}"]`);
+  const details = awayResult.locator('details');
+  await details.locator('summary').tap();
+  const water = details.locator('[data-scene-result-id="water:fcplcn-demo-utility:leak-boiler"]');
+  await expect(water).toBeVisible();
+  await expect(water).toContainText('Закрыть кран · Ввод воды в котельной');
+  await expect(water).toHaveAttribute('data-result-status', 'applied');
+  await awayResult.locator('[data-scene-dismiss]').tap();
+  await expect(awayResult).toBeHidden();
+
   await page.locator('[data-pult-room="all"]').tap();
   await expect(page).toHaveURL(base + '/#pult');
   await expect(page.locator('[data-pult-tile]').first()).toBeVisible();

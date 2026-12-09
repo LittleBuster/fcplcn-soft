@@ -1352,6 +1352,7 @@ function createControllersMock({
       heatingClockOffset = 0;
       powerClockOffset = 0;
       leaksDriver.reset();
+      heatingDriver.clearInhibit();
       heatingDriver.reset();
       powerDriver.reset();
       powerDriver.clearRemote();
@@ -1784,6 +1785,52 @@ function createControllersMock({
     snapshot: heatingDriver.snapshot,
     exportSettings: () => exportModule('heating'),
     get: () => ({ status: 200, data: heatingDriver.snapshot(true) }),
+    enabled(data) {
+      return exclusive(() => {
+        if (
+          !data ||
+          typeof data !== 'object' ||
+          Array.isArray(data) ||
+          Object.keys(data).length !== 2 ||
+          typeof data.value !== 'boolean' ||
+          !Number.isInteger(data.baseRevision) ||
+          data.baseRevision < 1 ||
+          data.baseRevision > 0xffffffff
+        )
+          return fail('Укажите режим отопления true/false и ревизию настроек');
+        if (stagedRestore) return fail('Перезагрузка после восстановления', 409);
+        const current = settings.heating;
+        const { baseRevision, value } = data;
+        if (baseRevision !== current.revision)
+          return fail('Настройки отопления изменились. Обновите страницу', 409);
+        if (!current.boilerRelayId)
+          return fail('Назначьте реле запроса котла в настройках отопления', 409);
+        if (value && heatingDriver.inhibited())
+          return fail(
+            'Возобновление отопления заблокировано. Проверьте и сохраните настройки',
+            409,
+          );
+        const heating = { ...current, enabled: value };
+        if (!validHeating(heating, ports.relays))
+          return fail('Проверьте назначение контуров отопления и реле', 409);
+        const changed = current.enabled !== value;
+        if (changed && baseRevision === 0xffffffff) return fail('Исчерпана ревизия отопления', 409);
+        if ((!value || changed) && !heatingDriver.stopForMode())
+          return fail('Выключение реле отопления не подтверждено', 503);
+        if (changed) {
+          heating.revision++;
+          const next = { ...settings, heating };
+          try {
+            persist(next);
+          } catch (error) {
+            heatingDriver.latchInhibit(error.message);
+            return fail(error.message, 503);
+          }
+          settings = next;
+        }
+        return { status: 200, data: { ok: true, ...heatingDriver.snapshot() } };
+      });
+    },
     save(data) {
       return exclusive(() => {
         if (stagedRestore) return fail('Перезагрузка после восстановления', 503);
@@ -1828,8 +1875,12 @@ function createControllersMock({
         const next = { ...settings, heating };
         const clash = conflict(next);
         if (clash) return fail(`Порт ${clash.id} уже назначен: ${clash.ownerName}`, 409);
-        if (JSON.stringify(heating) === JSON.stringify(settings.heating))
+        if (JSON.stringify(heating) === JSON.stringify(settings.heating)) {
+          if (heatingDriver.inhibited() && !heatingDriver.stopForMode())
+            return fail('Выключение реле отопления не подтверждено', 503);
+          heatingDriver.clearInhibit();
           return { status: 200, data: { ok: true, ...heatingDriver.snapshot() } };
+        }
         if (baseRevision === 0xffffffff) return fail('Исчерпана ревизия отопления', 409);
         if (!heatingDriver.reset(settings.heating, heating))
           return fail('Выключение реле отопления не подтверждено', 503);
@@ -1844,16 +1895,17 @@ function createControllersMock({
         }
         settings = next;
         heatingIncident = nextIncident;
+        heatingDriver.clearInhibit();
         heatingDriver.step();
         return { status: 200, data: { ok: true, ...heatingDriver.snapshot() } };
       });
     },
   };
-  engine.modules.leaks.valve = (data) =>
+  engine.modules.leaks.valve = (data, trustedManagement) =>
     exclusive(() =>
       stagedRestore && data?.open === true
         ? fail('Перезагрузка после восстановления', 409)
-        : leaksDriver.valve(data),
+        : leaksDriver.valve(data, trustedManagement),
     );
   engine.modules.security = {
     snapshot: () => snapshot('security'),

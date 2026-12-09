@@ -1,6 +1,6 @@
 import type { SceneRun } from '../../../../shared/types.js';
 import { Empty } from '../../components/common';
-import { readableError, runLabels } from '../scenes/labels';
+import { readableError, runLabel } from '../scenes/labels';
 import { SceneActionResults } from '../scenes/run-result';
 import { activityActorLabel, activityDateTime } from './labels';
 
@@ -27,9 +27,7 @@ export function SceneRuns({ runs }: { runs: SceneRun[] }) {
           >
             <header class="activity-record-heading">
               <h2>{run.name}</h2>
-              <span class={`activity-status scene-status-${run.status}`}>
-                {runLabels[run.status]}
-              </span>
+              <span class={`activity-status scene-status-${run.status}`}>{runLabel(run)}</span>
             </header>
             <dl class="activity-facts">
               <div>

@@ -1,6 +1,8 @@
 /** @file Plan, dispatch and track one explicit multi-PLC scene at a time. */
 import { randomUUID } from 'node:crypto';
 import type { ActivityActor } from '../../shared/activity.js';
+import { rows } from '../../shared/controller-items.js';
+import { sceneTargetChannels } from '../../shared/scene-targets.js';
 import type { HubEngine, EngineSnapshot } from '../../src/engine-types.js';
 import type {
   DeviceView,
@@ -8,19 +10,16 @@ import type {
   SceneActionResult,
   SceneId,
   SceneRun,
-  WritableControllerKind,
   CommandView,
 } from '../../shared/types.js';
 import { currentActivity, withActivity } from '../activity-context.js';
 import { findDefinition } from './definition.js';
-import { SceneError, object, readable } from './validation.js';
+import { SceneError, readable, revision } from './validation.js';
 import { resultStatus } from './run.js';
 import { MAX_RUNS, type SceneStore } from './store.js';
-
-interface PlannedTarget {
-  result: SceneActionResult;
-  bootId: string | null;
-}
+import { checkHeatingTarget, operateHeating } from './heating.js';
+import { sameConnection, type PlannedTarget } from './service-action.js';
+import { checkWaterTarget, operateWater, planWater } from './water.js';
 /** The house coordinator owns current guard intent; scenes own each explicit run and its extras. */
 export interface HouseSceneHooks {
   inventory(snapshot: EngineSnapshot, trigger: 'manual' | 'schedule'): DeviceView[];
@@ -53,11 +52,11 @@ export class SceneRuntime {
   run(id: SceneId, trigger: 'manual' | 'schedule' = 'manual'): SceneRun {
     if (this.store.hasJournal)
       throw new SceneError('Для журнала PostgreSQL используйте startRun', 503);
-    const { run, planned } = this.plan(id, trigger);
+    const { run, planned, water } = this.plan(id, trigger);
     const next = [run, ...this.store.runs].slice(0, MAX_RUNS);
     this.store.savePlan(next);
     try {
-      this.activate(run, planned, next);
+      this.activate(run, planned, water, next);
     } catch (error) {
       this.store.savePlan(this.store.runs);
       throw error;
@@ -73,7 +72,7 @@ export class SceneRuntime {
   ): Promise<SceneRun> {
     if (signal?.aborted) throw new SceneError('Срок запроса истёк до отправки', 408);
     if (!this.store.hasJournal) return this.run(id, trigger);
-    const { run, planned } = this.plan(id, trigger);
+    const { run, planned, water } = this.plan(id, trigger);
     const next = [run, ...this.store.runs].slice(0, MAX_RUNS);
     this.active = run;
     try {
@@ -88,7 +87,7 @@ export class SceneRuntime {
         throw error;
       }
       try {
-        this.activate(run, planned, next);
+        this.activate(run, planned, water, next);
       } catch (error) {
         await this.store.persistRun(run);
         throw error;
@@ -107,6 +106,7 @@ export class SceneRuntime {
     const definition = findDefinition(this.store.definitions, id);
     const snapshot = this.engine.snapshot();
     const planned: PlannedTarget[] = [];
+    const water = id === 'home' || id === 'away' ? planWater(snapshot, id === 'home') : [];
     if (id === 'home' || id === 'away') {
       for (const device of this.houseSecurity?.inventory(snapshot, trigger) || snapshot.devices) {
         if (!device.controllers.security) continue;
@@ -121,7 +121,7 @@ export class SceneRuntime {
               value: id === 'away',
             },
             'security',
-            snapshot.broker.connected,
+            snapshot,
           ),
         );
       }
@@ -132,7 +132,7 @@ export class SceneRuntime {
           snapshot.devices.find((device) => device.id === action.deviceId),
           { ...action, id: `configured:${action.id}` },
           'configured',
-          snapshot.broker.connected,
+          snapshot,
         ),
       );
     const origin: ActivityActor | undefined =
@@ -145,27 +145,33 @@ export class SceneRuntime {
       name: readable(origin.name, 'Хаб', 256),
       ...(origin.id && { id: readable(origin.id, '', 256) }),
     };
+    const results = [...planned, ...water].map((target) => target.result);
     const run: SceneRun = {
       id: randomUUID(),
       sceneId: id,
       name: definition.name,
       trigger,
       ...(actor && { actor }),
-      status: planned.some((target) => target.result.status === 'pending') ? 'running' : 'empty',
+      status: results.some((result) => result.status === 'pending') ? 'running' : 'empty',
       startedAt: new Date().toISOString(),
       completedAt: null,
-      results: planned.map((target) => target.result),
+      results,
       error: null,
     };
     if (run.status !== 'running') {
       run.status = resultStatus(run);
       run.completedAt = new Date().toISOString();
     }
-    return { run, planned };
+    return { run, planned, water };
   }
 
   /** Dispatch only after the caller has committed the complete plan. */
-  private activate(run: SceneRun, planned: PlannedTarget[], next: SceneRun[]): void {
+  private activate(
+    run: SceneRun,
+    planned: PlannedTarget[],
+    water: PlannedTarget[],
+    next: SceneRun[],
+  ): void {
     this.store.runs = next;
     if ((run.sceneId === 'home' || run.sceneId === 'away') && this.houseSecurity) {
       try {
@@ -178,7 +184,8 @@ export class SceneRuntime {
     if (run.status === 'running') {
       this.active = run;
       const generation = ++this.generation;
-      const execute = () => Promise.resolve().then(() => this.execute(run, planned, generation));
+      const execute = () =>
+        Promise.resolve().then(() => this.execute(run, planned, water, generation));
       void (run.actor
         ? withActivity({ actor: run.actor, sceneRunId: run.id }, execute)
         : execute());
@@ -238,212 +245,166 @@ export class SceneRuntime {
 
   private target(
     device: DeviceView | undefined,
-    action: Omit<SceneAction, 'controller'> & { controller: WritableControllerKind },
+    action: SceneAction,
     source: 'security' | 'configured',
-    brokerConnected: boolean,
+    snapshot: EngineSnapshot,
   ): PlannedTarget {
-    const module = device?.controllers[action.controller];
-    const items = module?.data.items;
-    const item = Array.isArray(items)
-      ? (items.find((item: unknown) => object(item) && item.id === action.itemId) as
-          Record<string, unknown> | undefined)
-      : undefined;
+    const { controller } = action;
+    const module = controller === 'heating' ? undefined : device?.controllers[controller];
+    const channel = sceneTargetChannels(device, controller).find(({ id }) => id === action.itemId);
     const result: SceneActionResult = {
       ...action,
       deviceName: readable(device?.name, action.deviceId, 128),
-      itemName:
-        action.controller === 'security' ? 'Охрана' : readable(item?.name, action.itemId, 128),
+      itemName: controller === 'security' ? 'Охрана' : readable(channel?.name, action.itemId, 128),
       source,
       status: 'pending',
       error: null,
     };
-    if (!device || !module || (action.controller !== 'security' && !item)) {
+    const target: PlannedTarget = {
+      result,
+      bootId: device?.bootId ?? null,
+      connectionGeneration: device?.connectionGeneration,
+      revision:
+        controller === 'heating' ? device?.monitoring?.heating?.revision : module?.data.revision,
+    };
+    if (!channel) {
       result.status = 'unavailable';
       result.error = 'Устройство или канал больше не найден';
-    } else if (action.controller === 'security' && module.data.enabled !== true) {
+    } else if (controller === 'heating' || controller === 'leaks') {
+      const blocked =
+        controller === 'heating'
+          ? checkHeatingTarget(snapshot, device, target)
+          : checkWaterTarget(snapshot, device, target);
+      if (blocked) Object.assign(result, blocked);
+    } else if (controller === 'security' && module?.data.enabled !== true) {
       result.status = 'skipped';
       result.error = 'Модуль охраны выключен; сценарий не включает его автоматически';
     } else if (
       this.houseSecurity &&
-      action.controller === 'security' &&
-      (!Array.isArray(items) || !items.length)
+      controller === 'security' &&
+      !rows(module?.data.items).length
     ) {
       result.status = 'skipped';
       result.error = 'Охрана не настроена; добавьте датчики на PLC';
-    } else if (!brokerConnected || !device.online || !module.fresh || !device.bootId) {
+    } else if (!module?.fresh || !sameConnection(snapshot, device, target)) {
       result.status = 'unavailable';
       result.error = 'Нет свежей связи с PLC; действие не отправлено';
     }
-    return { result, bootId: device?.bootId ?? null };
+    return target;
   }
 
-  /** @brief Keep the security phase before extras, then preserve the user's exact list order. */
-  private async execute(
+  private async dispatchTarget(
     run: SceneRun,
-    planned: PlannedTarget[],
-    generation: number,
-  ): Promise<void> {
-    if (this.houseSecurity && (run.sceneId === 'home' || run.sceneId === 'away')) {
-      await this.executeHouse(run, planned, generation);
-      return;
-    }
-    let uncertain = false;
+    target: PlannedTarget,
+    live: () => boolean,
+    coordinatedSecurity = false,
+  ): Promise<SceneActionResult['status']> {
+    const { result } = target;
+    const snapshot = this.engine.snapshot();
+    const current = snapshot.devices.find(({ id }) => id === result.deviceId);
+    const module =
+      result.controller === 'heating' ? undefined : current?.controllers[result.controller];
+    this.inFlight.add(result.id);
     try {
-      for (const target of planned) {
-        if (this.stopped || this.generation !== generation) return;
-        const result = target.result;
-        if (result.status !== 'pending') continue;
-        const snapshot = this.engine.snapshot();
-        const current = snapshot.devices.find((device) => device.id === result.deviceId);
-        const module = current?.controllers[result.controller];
-        if (uncertain || !snapshot.broker.connected) {
-          uncertain = true;
-          result.status = 'unavailable';
-          result.error =
-            'Связь или результат предыдущей команды неизвестны; запустите сценарий заново после проверки';
-        } else if (
-          !current?.online ||
-          !module?.fresh ||
-          !target.bootId ||
-          current.bootId !== target.bootId
-        ) {
-          result.status = 'unavailable';
-          result.error =
-            current?.bootId !== target.bootId
-              ? 'PLC перезапущен после начала сценария; действие не отправлено'
-              : 'Данные PLC устарели; действие не отправлено';
-        } else if (result.controller === 'security' && module.data.enabled !== true) {
-          result.status = 'skipped';
-          result.error = 'Модуль охраны выключен; сценарий не включает его автоматически';
-        } else {
-          this.inFlight.add(result.id);
-          try {
-            const command =
-              result.controller === 'security' && this.houseSecurity
-                ? await this.houseSecurity.singleCommand(result.deviceId, result.value)
-                : await this.engine.command(
-                    result.deviceId,
-                    result.controller,
-                    result.itemId,
-                    result.value,
-                  );
-            if (this.stopped || this.generation !== generation) return;
-            result.commandId = command.id;
-            result.status = command.status === 'pending' ? 'unknown' : command.status;
-            result.error = command.error ? readable(command.error, 'PLC отклонил команду') : null;
-            if (result.status === 'unknown') uncertain = true;
-          } catch (error) {
-            if (this.stopped || this.generation !== generation) return;
-            result.status = 'rejected';
-            result.error = readable((error as Error).message, 'PLC отклонил команду');
-            if (!this.engine.snapshot().broker.connected) uncertain = true;
-          } finally {
-            if (this.generation === generation) this.inFlight.delete(result.id);
-          }
-        }
-        await this.store.persistRun(run);
-      }
-      if (this.stopped || this.generation !== generation) return;
-      run.status = resultStatus(run);
-      run.completedAt = new Date().toISOString();
-      await this.store.persistRun(run);
-      this.active = null;
-    } catch (error) {
-      if (this.stopped || this.generation !== generation) return;
-      this.store.storageError = readable(
-        (error as Error).message,
-        'Не удалось записать результат сценария',
-      );
-      run.status = 'interrupted';
-      run.completedAt = new Date().toISOString();
-      run.error = `Результат не сохранён: ${this.store.storageError}`;
-      for (const result of run.results)
-        if (result.status === 'pending') {
-          result.status = 'unavailable';
-          result.error = 'Сценарий остановлен из-за ошибки хранения';
-        }
-      this.active = null;
-      this.inFlight.clear();
-      await this.store.archiveInterruption(run);
-    }
-  }
-
-  /** Guard acknowledgements never delay configured contactors/lights or replay them on recovery. */
-  private async executeHouse(
-    run: SceneRun,
-    planned: PlannedTarget[],
-    generation: number,
-  ): Promise<void> {
-    const live = () => !this.stopped && this.generation === generation;
-    const execute = async (target: PlannedTarget, security: boolean): Promise<boolean> => {
-      const result = target.result;
-      if (!live() || result.status !== 'pending') return true;
-      const snapshot = this.engine.snapshot(),
-        current = snapshot.devices.find((device) => device.id === result.deviceId);
-      const module = current?.controllers[result.controller];
-      if (
-        !snapshot.broker.connected ||
-        !current?.online ||
-        !module?.fresh ||
-        current.bootId !== target.bootId
-      ) {
+      if (result.controller === 'heating') await operateHeating(this.engine, target, live);
+      else if (result.controller === 'leaks') await operateWater(this.engine, target, live);
+      else if (!module?.fresh || !sameConnection(snapshot, current, target)) {
         result.status = 'unavailable';
-        result.error = 'Нет свежей связи с PLC; действие не отправлено';
+        result.error =
+          current?.bootId !== target.bootId
+            ? 'PLC перезапущен после начала сценария; действие не отправлено'
+            : 'Связь с PLC изменилась или данные устарели; действие не отправлено';
+      } else if (result.controller === 'security' && module.data.enabled !== true) {
+        result.status = 'skipped';
+        result.error = 'Модуль охраны выключен; сценарий не включает его автоматически';
       } else {
-        this.inFlight.add(result.id);
-        try {
-          const command = security
-            ? await this.houseSecurity!.command(result.deviceId, result.value)
+        const switchTarget =
+          (result.controller === 'sockets' || result.controller === 'lights') &&
+          target.bootId &&
+          revision(target.revision)
+            ? { bootId: target.bootId, baseRevision: target.revision }
+            : undefined;
+        const command =
+          result.controller === 'security' && this.houseSecurity
+            ? await (coordinatedSecurity
+                ? this.houseSecurity.command(result.deviceId, result.value)
+                : this.houseSecurity.singleCommand(result.deviceId, result.value))
             : await this.engine.command(
                 result.deviceId,
                 result.controller,
                 result.itemId,
                 result.value,
+                undefined,
+                undefined,
+                switchTarget,
               );
-          if (!live()) return false;
-          result.commandId = command.id;
-          result.status = command.status === 'pending' ? 'unknown' : command.status;
-          result.error = command.error ? readable(command.error, 'PLC отклонил действие') : null;
-        } catch (error) {
-          if (!live()) return false;
-          result.status = 'rejected';
-          result.error = readable((error as Error).message, 'PLC отклонил действие');
-        } finally {
-          if (live()) this.inFlight.delete(result.id);
-        }
+        if (!live()) return result.status;
+        result.commandId = command.id;
+        result.status = command.status === 'pending' ? 'unknown' : command.status;
+        result.error = command.error ? readable(command.error, 'PLC отклонил действие') : null;
       }
-      if (!live()) return false;
-      await this.store.persistRun(run);
-      return result.status !== 'unknown' && this.engine.snapshot().broker.connected;
+    } catch (error) {
+      if (!live()) return result.status;
+      result.status = 'rejected';
+      result.error = readable((error as Error).message, 'PLC отклонил действие');
+    } finally {
+      if (live()) this.inFlight.delete(result.id);
+    }
+    if (live()) await this.store.persistRun(run);
+    return result.status;
+  }
+
+  private async execute(
+    run: SceneRun,
+    planned: PlannedTarget[],
+    water: PlannedTarget[],
+    generation: number,
+  ): Promise<void> {
+    const current = () => !this.stopped && this.generation === generation && this.active === run;
+    const live = () => current() && run.status === 'running';
+    const executeSequentially = async (targets: PlannedTarget[]) => {
+      let safe = true;
+      let canOpenWater = true;
+      for (const target of targets) {
+        if (!live()) return;
+        const { result } = target;
+        if (result.status !== 'pending') continue;
+        const valve = result.controller === 'leaks';
+        if ((!safe && !(valve && !result.value)) || (valve && result.value && !canOpenWater)) {
+          result.status = 'unavailable';
+          result.error = safe
+            ? 'Открытие остановлено. Предыдущий кран не подтвердил открытие'
+            : 'Предыдущее действие не подтвердилось или связь потеряна; действие не отправлено';
+          await this.store.persistRun(run);
+          continue;
+        }
+        const status = await this.dispatchTarget(run, target, live);
+        safe = safe && status !== 'unknown' && this.engine.snapshot().broker.connected;
+        if (valve && result.value && status !== 'applied') canOpenWater = false;
+      }
     };
     try {
-      await Promise.all([
-        Promise.all(
-          planned
-            .filter((target) => target.result.source === 'security')
-            .map((target) => execute(target, true)),
-        ),
-        (async () => {
-          let safe = true;
-          for (const target of planned.filter((item) => item.result.source === 'configured')) {
-            if (!live()) return;
-            if (!safe && target.result.status === 'pending') {
-              target.result.status = 'unavailable';
-              target.result.error = 'Результат предыдущего дополнительного действия неизвестен';
-              await this.store.persistRun(run);
-              continue;
-            }
-            safe = await execute(target, false);
-          }
-        })(),
-      ]);
+      if (this.houseSecurity && (run.sceneId === 'home' || run.sceneId === 'away')) {
+        await Promise.all([
+          this.executeWater(run, water, generation),
+          Promise.all(
+            planned
+              .filter(({ result }) => result.source === 'security' && result.status === 'pending')
+              .map((target) => this.dispatchTarget(run, target, live, true)),
+          ),
+          executeSequentially(planned.filter(({ result }) => result.source === 'configured')),
+        ]);
+      } else {
+        if (water.length) await this.executeWater(run, water, generation);
+        await executeSequentially(planned);
+      }
       if (!live()) return;
       run.status = resultStatus(run);
       run.completedAt = new Date().toISOString();
       await this.store.persistRun(run);
-      this.active = null;
+      if (current()) this.active = null;
     } catch (error) {
-      if (!live()) return;
+      if (!current()) return;
       this.store.storageError = readable(
         (error as Error).message,
         'Не удалось сохранить результат',
@@ -458,8 +419,62 @@ export class SceneRuntime {
         }
       this.active = null;
       this.inFlight.clear();
-      ++this.generation; // Stop the parallel branch before it can dispatch another extra action.
+      ++this.generation;
       await this.store.archiveInterruption(run);
     }
+  }
+
+  /** Require successful confirmation before another opening; try every independent close. */
+  private async executeWater(run: SceneRun, targets: PlannedTarget[], generation: number) {
+    const live = () =>
+      !this.stopped &&
+      this.generation === generation &&
+      this.active === run &&
+      run.status === 'running';
+    const execute = async (target: PlannedTarget) => {
+      const { result } = target;
+      this.inFlight.add(result.id);
+      try {
+        await operateWater(this.engine, target, live);
+      } finally {
+        if (live()) this.inFlight.delete(result.id);
+      }
+      if (live()) await this.store.persistRun(run);
+    };
+    const pending = targets.filter(({ result }) => result.status === 'pending');
+    if (run.sceneId === 'home') {
+      let confirmed = true;
+      for (const target of pending) {
+        if (!live()) return;
+        if (!confirmed) {
+          target.result.status = 'unavailable';
+          target.result.error = 'Открытие остановлено. Предыдущий кран не подтвердил открытие';
+          await this.store.persistRun(run);
+          continue;
+        }
+        await execute(target);
+        confirmed = target.result.status === 'applied';
+      }
+      return;
+    }
+    // One outstanding request per PLC. An unreachable PLC does not delay the first
+    // close requests on other PLCs or occupy every slot of the management transport.
+    const byDevice = new Map<string, PlannedTarget[]>();
+    for (const target of pending) {
+      const id = target.result.deviceId;
+      const list = byDevice.get(id) ?? [];
+      list.push(target);
+      byDevice.set(id, list);
+    }
+    const groups = [...byDevice.values()];
+    for (let index = 0; index < groups.length && live(); index += 8)
+      await Promise.all(
+        groups.slice(index, index + 8).map(async (group) => {
+          for (const target of group) {
+            if (!live()) return;
+            await execute(target);
+          }
+        }),
+      );
   }
 }

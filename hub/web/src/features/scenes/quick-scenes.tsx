@@ -8,7 +8,7 @@ import type { ScenesPanelModel } from './use-scenes-panel';
 
 interface QuickScenesProps extends Pick<
   ScenesPanelModel,
-  'starting' | 'blocked' | 'allowed' | 'run' | 'edit' | 'busy' | 'storageError'
+  'starting' | 'blocked' | 'restriction' | 'run' | 'edit' | 'busy' | 'storageError'
 > {
   snapshot: ScenesSnapshot;
 }
@@ -18,7 +18,7 @@ export function QuickScenes({
   snapshot,
   starting,
   blocked,
-  allowed,
+  restriction,
   run,
   edit,
   busy,
@@ -37,6 +37,7 @@ export function QuickScenes({
         {scenes.map((scene) => {
           const definition = snapshot.definitions.find((entry) => entry.id === scene.id);
           const running = starting === scene.id || snapshot.activeRun?.sceneId === scene.id;
+          const permission = restriction(scene.id);
           return (
             <article
               class={`scene-card scene-${scene.id} ${running ? 'scene-running' : ''}`}
@@ -47,7 +48,7 @@ export function QuickScenes({
                 class="scene-run-button"
                 data-scene-run={scene.id}
                 onClick={() => void run(scene.id)}
-                disabled={blocked || !definition || !allowed(scene.id)}
+                disabled={blocked || !definition || Boolean(permission)}
                 aria-busy={running}
               >
                 <span class="scene-art">
@@ -57,7 +58,7 @@ export function QuickScenes({
                   <strong>{scene.name}</strong>
                   <span>{scene.caption}</span>
                   <span class="scene-start-label">
-                    {running ? 'Выполняем…' : 'Запустить сценарий'}
+                    {running ? 'Выполняем…' : permission || 'Запустить сценарий'}
                     <Icon name={running ? 'refresh' : 'arrow'} />
                   </span>
                 </span>

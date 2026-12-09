@@ -89,6 +89,7 @@ export interface HubEngine {
     body?: Record<string, unknown>,
     signal?: AbortSignal,
     timeoutMs?: number,
+    admit?: (snapshot: EngineSnapshot) => void,
   ): Promise<ManagementReply>;
 }
 

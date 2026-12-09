@@ -1050,12 +1050,12 @@ test(
   },
 );
 test(
-  'invites are single-use, owner removal is guarded and operator security covers custom scenes',
+  'invites are single-use and roles constrain security, water and heating scenes',
   options,
   async (t) => {
     const f = await fixture(t),
       home = await f.home();
-    await f.claim(home.id);
+    const hub = await f.claim(home.id);
     const token = await f.invite(home.id, 'operator', false);
     const member = f.client(),
       accepted = await member.call('/api/v1/invites/accept', {
@@ -1126,6 +1126,65 @@ test(
     );
     assert.equal(
       (await member.call(`/api/v1/homes/${home.id}/hub/scenes/prepare/run`, {})).status,
+      200,
+    );
+    const definitions = f.views.get(hub.hubId)!.snapshot!.scenes.definitions;
+    definitions.push(
+      {
+        id: 'scene-open-water',
+        name: 'Открыть воду',
+        description: '',
+        revision: 1,
+        actions: [
+          {
+            id: 'water',
+            deviceId: 'fcplcn-test',
+            controller: 'leaks',
+            itemId: 'water',
+            value: true,
+          },
+        ],
+      },
+      {
+        id: 'scene-close-water',
+        name: 'Закрыть воду',
+        description: '',
+        revision: 1,
+        actions: [
+          {
+            id: 'water',
+            deviceId: 'fcplcn-test',
+            controller: 'leaks',
+            itemId: 'water',
+            value: false,
+          },
+        ],
+      },
+      {
+        id: 'scene-heat',
+        name: 'Возобновить отопление',
+        description: '',
+        revision: 1,
+        actions: [
+          {
+            id: 'heat',
+            deviceId: 'fcplcn-test',
+            controller: 'heating',
+            itemId: 'automation',
+            value: true,
+          },
+        ],
+      },
+    );
+    for (const scene of ['scene-open-water', 'scene-heat']) {
+      const run = `/api/v1/homes/${home.id}/hub/scenes/${scene}/run`;
+      const before = f.requests.length;
+      assert.equal((await member.call(run, {})).status, 403);
+      assert.equal(f.requests.length, before);
+      assert.equal((await f.owner.call(run, {})).status, 200);
+    }
+    assert.equal(
+      (await member.call(`/api/v1/homes/${home.id}/hub/scenes/scene-close-water/run`, {})).status,
       200,
     );
     assert.equal(

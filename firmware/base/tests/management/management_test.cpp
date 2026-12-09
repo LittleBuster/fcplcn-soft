@@ -687,32 +687,66 @@ void generation()
     REQUIRE(backup_test::nvs_commits() == commits);
 }
 
-/** @brief Exercise explicit leak valve service through the production MQTT management envelope. */
+/** @brief Exercise manual and automatic valve commands through the MQTT management envelope. */
 void leaks()
 {
     Fixture f;
     const auto rows =
-        R"([{"id":"water","name":"Вода","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Пол","inputId":"in-0/1","contact":"no"}]}])";
+        R"([{"id":"water","name":"Вода","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Пол","inputId":"in-0/1","contact":"no"}]},)"
+        R"({"id":"utility","name":"Подсобная","relayId":"rly-0/2","sensors":[{"id":"pipe","name":"Труба","inputId":"in-0/2","contact":"no"}]}])";
     REQUIRE(status(f.configure("leaks", rows)) == 200);
-    const auto revision = f.revision("leaks");
-    const auto open = [&](const std::string& base_revision) {
+    const auto revision = std::to_string(f.revision("leaks"));
+    const auto open = [&](const std::string& base_revision,
+                          const std::string& id = "water",
+                          const std::string& extra = "") {
         return f.call("POST",
                       "/controllers/leaks/valve",
-                      "{\"id\":\"water\",\"open\":true,\"baseRevision\":" + base_revision + "}");
+                      "{\"id\":\"" + id + "\",\"open\":true,\"baseRevision\":" + base_revision
+                          + extra + "}");
+    };
+    const auto automatic = [&]() {
+        return open(revision, "water", R"(,"automatic":true)");
     };
     REQUIRE(status(f.call("POST", "/controllers/leaks/valve", R"({"id":"water","open":true})"))
             == 400);
     for (const auto* invalid : {"0", "-1", "1.5", "4294967296", "true", "\"2\"", "null"})
         REQUIRE(status(open(invalid)) == 400);
-    REQUIRE(status(open(std::to_string(revision - 1))) == 409);
-    REQUIRE(status(open(std::to_string(revision))) == 503);
+    REQUIRE(status(open(revision, "water", R"(,"automatic":"true")")) == 400);
+    REQUIRE(status(f.call("POST",
+                          "/controllers/leaks/valve",
+                          R"({"id":"water","open":false,"automatic":true})"))
+            == 400);
+    REQUIRE(status(open(std::to_string(std::stoul(revision) - 1))) == 409);
+    REQUIRE(status(open(revision)) == 503);
     for (unsigned n = 0; n < 4; ++n)
         step();
-    auto opened = open(std::to_string(revision));
+    backup_test::input(1, true, false);
+    REQUIRE(status(automatic()) == 409 && !backup_test::relay(0));
+    backup_test::input(1, true);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+
+    backup_test::input(1, false);
+    REQUIRE(status(automatic()) == 409 && !backup_test::relay(0));
+    step();
+    backup_test::input(1, true);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    const auto latched = parse(automatic().payload);
+    REQUIRE(field(latched.get(), "status")->valueint == 409 && !backup_test::relay(0));
+    const auto* reason = cJSON_GetStringValue(field(field(latched.get(), "data"), "error"));
+    REQUIRE(reason
+            && std::string_view(reason).find("Зафиксирована протечка") != std::string_view::npos);
+    REQUIRE(status(open(revision, "utility")) == 200 && backup_test::relay(1));
+
+    const auto commits = backup_test::fram_commits();
+    const auto opened = automatic();
     REQUIRE(status(opened) == 200 && backup_test::relay(0));
+    REQUIRE(backup_test::fram_commits() == commits);
     auto value = parse(opened.payload);
     const auto* data = field(value.get(), "data");
     REQUIRE(cJSON_IsTrue(field(data, "ok")) && field(data, "ports"));
+    REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(field(data, "items"), 0), "valveOpen")));
     REQUIRE(status(f.call("POST", "/controllers/leaks/state", R"({"id":"water","value":true})"))
             == 404);
     REQUIRE(status(f.call("POST", "/hardware/relay", R"({"id":"rly-0/1","value":true})")) == 409);
@@ -722,7 +756,7 @@ void leaks()
     backup_test::input(0, false);
     step();
     REQUIRE(!backup_test::relay(0));
-    REQUIRE(status(open(std::to_string(revision))) == 503);
+    REQUIRE(status(open(revision)) == 503);
     REQUIRE(status(f.call("POST", "/controllers/leaks/valve", R"({"id":"water","open":false})"))
             == 200);
     const auto read = f.call("GET", "/controllers/leaks");
@@ -730,6 +764,74 @@ void leaks()
     value = parse(read.payload);
     REQUIRE(cJSON_IsTrue(
         field(cJSON_GetArrayItem(field(field(value.get(), "data"), "items"), 0), "latched")));
+}
+
+/** @brief Confirm mode changes without bypassing output ownership or fault and incident latches. */
+void heating_scene()
+{
+    Fixture f;
+    constexpr const char* route = "/controllers/heating/enabled";
+    const auto toggle = [&](unsigned revision, bool enabled) {
+        return f.call("POST",
+                      route,
+                      R"({"baseRevision":)" + std::to_string(revision) + R"(,"value":)"
+                          + (enabled ? "true}" : "false}"));
+    };
+    const auto configure = [&](unsigned revision, bool complete = true) {
+        return f.call("POST",
+                      "/controllers/heating",
+                      R"({"baseRevision":)" + std::to_string(revision)
+                          + R"(,"enabled":false,"boilerRelayId":"rly-0/4","pumpRelayId":"",)"
+                            R"("floorThermostatIds":[],"airThermostatIds":)"
+                          + (complete ? R"(["heat"])" : "[]") + R"(,"valveOpenDelaySeconds":2})");
+    };
+    REQUIRE(status(toggle(f.revision("heating"), true)) == 409);
+    REQUIRE(status(configure(f.revision("heating"), false)) == 200);
+    REQUIRE(status(toggle(f.revision("heating"), true)) == 409 && !backup_test::relay(3));
+    REQUIRE(
+        status(f.configure(
+            "meteo",
+            R"([{"id":"room","name":"Room","sensorType":"dht22","portId":"sens-0/1","address":""}])"))
+        == 200);
+    REQUIRE(
+        status(f.configure(
+            "thermostats",
+            R"([{"id":"heat","name":"Heat","relayId":"rly-0/3","meteoId":"room","inputId":"","mode":"heating","setpointC":22,"hysteresisC":1}])"))
+        == 200);
+    REQUIRE(status(configure(f.revision("heating"))) == 200);
+    auto revision = f.revision("heating");
+    REQUIRE(status(toggle(revision - 1, true)) == 409);
+    REQUIRE(status(f.call("POST", route, R"({"value":true})")) == 400);
+    const auto body = R"({"baseRevision":)" + std::to_string(revision);
+    REQUIRE(status(f.call("POST", route, body + R"(,"value":1})")) == 400);
+    REQUIRE(status(f.call("POST", route, body + R"(,"value":true,"restart":true})")) == 400);
+
+    backup_test::raw_put(kSettingsNvsNamespace, "boiler_alert", {3});
+    const auto result = toggle(revision, true);
+    REQUIRE(status(result) == 200 && !backup_test::relay(3));
+    auto value = parse(result.payload);
+    const auto* data = field(value.get(), "data");
+    REQUIRE(cJSON_IsTrue(field(data, "ok")) && cJSON_IsTrue(field(data, "enabled")));
+    ++revision;
+    REQUIRE(static_cast<unsigned>(field(data, "revision")->valuedouble) == revision);
+    REQUIRE(status(toggle(revision, true)) == 200 && f.revision("heating") == revision);
+    value.reset(heating_alarm_status_json());
+    REQUIRE(cJSON_IsTrue(field(value.get(), "sceneControl")));
+    REQUIRE(static_cast<unsigned>(field(value.get(), "revision")->valuedouble) == revision);
+
+    REQUIRE(hardware_io_set_relay("rly-0/4", true) == ESP_OK);
+    backup_test::fail_commit();
+    REQUIRE(status(toggle(revision, false)) == 503 && !backup_test::relay(3));
+    REQUIRE(f.revision("heating") == revision);
+    REQUIRE(status(toggle(revision, true)) == 409);
+    REQUIRE(status(toggle(revision, false)) == 200);
+    ++revision;
+    REQUIRE(status(toggle(revision, false)) == 200 && f.revision("heating") == revision);
+    REQUIRE(status(toggle(revision, true)) == 409);
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "boiler_alert")
+            == std::vector<unsigned char>{3});
+    REQUIRE(status(configure(revision)) == 200);
+    REQUIRE(status(toggle(revision, true)) == 200 && !backup_test::relay(3));
 }
 
 std::size_t allocation_calls = 0;
@@ -784,6 +886,7 @@ int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {
         {"leaks", leaks},
+        {"heating_scene", heating_scene},
         {"reads", reads},
         {"status_allocation_failures", status_allocation_failures},
         {"validation", validation},

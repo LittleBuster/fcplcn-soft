@@ -1,46 +1,36 @@
 /** @file Выбор PLC и канала для новой либо изменённой строки действия. */
 
+import { sceneTargetChannels } from '../../../../shared/scene-targets.js';
 import type { DeviceView, SceneAction } from '../../../../shared/types.js';
-import { rows, text } from '../../model';
 
 /** Подбирает цели из текущего снимка, не изменяя устройства или черновик сценария. */
 export function createEditorTargets(
   devices: DeviceView[],
-  actionKinds: SceneAction['controller'][],
+  actionKinds: readonly SceneAction['controller'][],
 ) {
-  const selectable = devices.filter((device) =>
-    actionKinds.some((kind) =>
-      kind === 'security'
-        ? Boolean(device.controllers.security)
-        : rows(device.controllers[kind]?.data.items).length,
-    ),
-  );
+  const kindsFor = (device?: DeviceView) =>
+    actionKinds.filter((kind) => sceneTargetChannels(device, kind).length);
+  const selectable = devices.filter((device) => kindsFor(device).length);
 
-  /** Возвращает каналы выбранного модуля; у охраны есть одна общая цель alarm. */
+  /** Возвращает доступные каналы выбранного модуля. */
   function targets(deviceId: string, kind: SceneAction['controller']) {
-    return kind === 'security'
-      ? [{ id: 'alarm', name: 'Охрана PLC' }]
-      : rows(devices.find((device) => device.id === deviceId)?.controllers[kind]?.data.items);
+    return sceneTargetChannels(
+      devices.find((device) => device.id === deviceId),
+      kind,
+    );
   }
 
   /** Подбирает существующее устройство и первый доступный канал для новой строки действия. */
   function defaultTarget(deviceId?: string, controller?: SceneAction['controller']) {
     const device = devices.find((entry) => entry.id === deviceId) || selectable[0];
-    const kind =
-      controller ||
-      actionKinds.find((entry) =>
-        entry === 'security'
-          ? Boolean(device?.controllers.security)
-          : rows(device?.controllers[entry]?.data.items).length,
-      ) ||
-      'lights';
+    const kind = controller ?? kindsFor(device)[0] ?? 'lights';
     return {
       deviceId: device?.id || '',
       controller: kind,
-      itemId:
-        kind === 'security' ? 'alarm' : text(rows(device?.controllers[kind]?.data.items)[0]?.id),
+      itemId: sceneTargetChannels(device, kind)[0]?.id ?? '',
+      ...(kind === 'leaks' && { value: false }),
     };
   }
 
-  return { selectable, targets, defaultTarget };
+  return { selectable, kindsFor, targets, defaultTarget };
 }

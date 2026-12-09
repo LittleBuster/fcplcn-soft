@@ -325,14 +325,14 @@ export function createEngine(options: EngineOptions): HubEngine {
           }),
     rename: (deviceId, name, room, illustrationId) =>
       registry.rename(deviceId, name, room, illustrationId),
-    service: (deviceId, method, path, body, signal, timeoutMs) => {
+    service: (deviceId, method, path, body, signal, timeoutMs, admit) => {
       if (!managementReady)
         return Promise.reject(
           new ManagementError(
             'Канал настройки недоступен. Проверьте соединение и права MQTT-брокера',
           ),
         );
-      return management.request(deviceId, method, path, body, signal, timeoutMs);
+      return management.request(deviceId, method, path, body, signal, timeoutMs, admit);
     },
   };
 }

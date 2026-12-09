@@ -147,10 +147,21 @@ export interface HouseSecurityView {
 export const sceneIds = ['home', 'away', 'prepare'] as const;
 export type BuiltinSceneId = (typeof sceneIds)[number];
 export type SceneId = string;
+export const sceneControllerKinds = [
+  'sockets',
+  'lights',
+  'thermostats',
+  'security',
+  'tanks',
+  'irrigation',
+  'leaks',
+  'heating',
+] as const;
+export type SceneControllerKind = (typeof sceneControllerKinds)[number];
 export interface SceneAction {
   id: string;
   deviceId: string;
-  controller: WritableControllerKind;
+  controller: SceneControllerKind;
   itemId: string;
   value: boolean;
 }
@@ -177,11 +188,11 @@ export interface SceneActionResult {
   id: string;
   deviceId: string;
   deviceName: string;
-  controller: WritableControllerKind;
+  controller: SceneControllerKind;
   itemId: string;
   itemName: string;
   value: boolean;
-  source: 'security' | 'configured';
+  source: 'security' | 'configured' | 'water';
   status: 'pending' | 'applied' | 'rejected' | 'unknown' | 'unavailable' | 'skipped';
   error: string | null;
   commandId?: string;

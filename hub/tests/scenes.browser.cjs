@@ -37,6 +37,22 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   const overview = () => context.request.get(base + '/api/v1/overview').then((r) => r.json());
   const data = (snapshot, device, kind) =>
     snapshot.devices.find((entry) => entry.id === device).controllers[kind].data;
+  const utility = 'fcplcn-demo-utility';
+  const waterZone = 'leak-boiler';
+  const waterAction = `water:${utility}:${waterZone}`;
+  async function assertWaterAction({ overview, run }, open) {
+    const result = run.results.find(({ id }) => id === waterAction);
+    assert.equal(result?.source, 'water');
+    assert.equal(result?.controller, 'leaks');
+    assert.equal(result?.value, open);
+    assert.equal(result?.status, 'applied', result?.error);
+    const zone = data(overview, utility, 'leaks').items.find(({ id }) => id === waterZone);
+    assert.equal(zone?.valveOpen, open);
+    const row = page.locator(`[data-scene-current] [data-scene-result-id="${waterAction}"]`);
+    assert.ok(
+      (await row.textContent()).includes(`${open ? 'Открыть' : 'Закрыть'} кран · ${zone.name}`),
+    );
+  }
   async function configure(id, actions) {
     await page.locator(`[data-scene-settings="${id}"]`).click();
     const editor = page.locator(`[data-scene-editor="${id}"]`);
@@ -116,6 +132,7 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   assert.equal((await (await manualResponse).json()).status, 'applied');
   await page.locator('.notice.success .notice-dismiss').waitFor();
   const home = await run('home');
+  await assertWaterAction(home, true);
   assert.equal(
     await page.locator('.notice.success .notice-dismiss').count(),
     0,
@@ -135,6 +152,7 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     { deviceId: living, controller: 'sockets', itemId: 'socket-window', value: true },
   ]);
   const away = await run('away');
+  await assertWaterAction(away, false);
   assert.ok(
     away.overview.devices
       .filter((entry) => entry.controllers.security)
@@ -200,6 +218,23 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     await page.locator('[data-scenes-group="scheduled"]').textContent(),
     /По расписанию/,
   );
+  const heatingRoute = '/controllers/heating';
+  const heating = await engine.service(utility, 'GET', heatingRoute);
+  const { data: catalogue } = await engine.service(utility, 'GET', '/controllers');
+  const boilerRelayId = catalogue.resources.find(
+    ({ kind, ownerController }) => kind === 'relay' && !ownerController,
+  ).id;
+  const heatingConfigured = await engine.service(utility, 'POST', heatingRoute, {
+    baseRevision: heating.data.revision,
+    enabled: true,
+    boilerRelayId,
+    pumpRelayId: heating.data.pumpRelayId,
+    floorThermostatIds: heating.data.floorThermostatIds,
+    airThermostatIds: ['thermo-room'],
+    valveOpenDelaySeconds: heating.data.valveOpenDelaySeconds,
+  });
+  assert.equal(heatingConfigured.status, 200, JSON.stringify(heatingConfigured.data));
+
   await page.locator('[data-scene-create]').click();
   let customEditor = page.locator('[data-scene-editor="new"]');
   await customEditor.locator('[data-scene-name]').fill('Вечер · проверка расписания');
@@ -207,7 +242,7 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     .locator('[data-scene-description]')
     .fill('Свой сценарий с явным часовым поясом');
   await customEditor.locator('[data-scene-add]').click();
-  let customAction = customEditor.locator('[data-scene-action-id]').last();
+  const customAction = customEditor.locator('[data-scene-action-id]').last();
   for (const [field, value] of Object.entries({
     deviceId: living,
     controller: 'lights',
@@ -215,6 +250,33 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     value: 'true',
   }))
     await customAction.locator(`[data-scene-field="${field}"]`).selectOption(value);
+  assert.equal(
+    await customAction.locator('[data-scene-field="controller"] option[value="leaks"]').count(),
+    0,
+  );
+  await customEditor.locator('[data-scene-add]').click();
+  const leakAction = customEditor.locator('[data-scene-action-id]').last();
+  await leakAction.locator('[data-scene-field="deviceId"]').selectOption(utility);
+  await leakAction.locator('[data-scene-field="controller"]').selectOption('leaks');
+  assert.equal(await leakAction.locator('[data-scene-field="itemId"]').inputValue(), waterZone);
+  assert.equal(await leakAction.locator('[data-scene-field="value"]').inputValue(), 'false');
+  assert.equal(
+    await leakAction.locator('[data-scene-field="value"] option:checked').textContent(),
+    'Закрыть кран',
+  );
+  await customEditor.locator('[data-scene-add]').click();
+  const heatingAction = customEditor.locator('[data-scene-action-id]').last();
+  await heatingAction.locator('[data-scene-field="deviceId"]').selectOption(utility);
+  await heatingAction.locator('[data-scene-field="controller"]').selectOption('heating');
+  assert.equal(
+    await heatingAction.locator('[data-scene-field="itemId"]').inputValue(),
+    'automation',
+  );
+  await heatingAction.locator('[data-scene-field="value"]').selectOption('false');
+  assert.equal(
+    await heatingAction.locator('[data-scene-field="value"] option:checked').textContent(),
+    'Приостановить отопление',
+  );
   const createdResponse = page.waitForResponse(
     (response) => response.url().endsWith('/scenes') && response.request().method() === 'POST',
   );
@@ -303,6 +365,24 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     );
   }
   const customRun = await run(custom.id);
+  const heatingResult = customRun.run.results.find(({ controller }) => controller === 'heating');
+  assert.equal(heatingResult?.status, 'applied');
+  const valveResult = customRun.run.results.find(({ controller }) => controller === 'leaks');
+  assert.equal(valveResult?.status, 'applied');
+  const resultRow = (id) => page.locator(`[data-scene-current] [data-scene-result-id="${id}"]`);
+  assert.match(await resultRow(heatingResult.id).textContent(), /Приостановить отопление/);
+  assert.match(
+    await resultRow(valveResult.id).textContent(),
+    /Закрыть кран · Ввод воды в котельной/,
+  );
+  const pausedHeating = await engine.service(utility, 'GET', heatingRoute);
+  assert.equal(pausedHeating.data.enabled, false);
+  assert.equal(pausedHeating.data.boilerActual, false);
+  const resumedHeating = await engine.service(utility, 'POST', heatingRoute + '/enabled', {
+    baseRevision: pausedHeating.data.revision,
+    value: true,
+  });
+  assert.equal(resumedHeating.status, 200, JSON.stringify(resumedHeating.data));
   assert.equal(
     customRun.run.trigger,
     'manual',

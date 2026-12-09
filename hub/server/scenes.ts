@@ -1,6 +1,7 @@
 /** @file Public hub scene service for edits, execution and snapshots. */
 import { randomUUID } from 'node:crypto';
 import type { HubEngine } from '../src/engine-types.js';
+import { sceneTargetChannels } from '../shared/scene-targets.js';
 import type {
   SceneAction,
   SceneDefinition,
@@ -162,16 +163,8 @@ export class Scenes {
   private knownTargets(actions: SceneAction[]): void {
     const devices = this.engine.snapshot().devices;
     for (const action of actions) {
-      const module = devices.find((device) => device.id === action.deviceId)?.controllers[
-        action.controller
-      ];
-      const items = module?.data.items;
-      if (
-        !module ||
-        (action.controller !== 'security' &&
-          (!Array.isArray(items) ||
-            !items.some((item: unknown) => object(item) && item.id === action.itemId)))
-      )
+      const device = devices.find((entry) => entry.id === action.deviceId);
+      if (!sceneTargetChannels(device, action.controller).some(({ id }) => id === action.itemId))
         throw new SceneError('Выберите существующий канал обнаруженного PLC', 400);
     }
   }

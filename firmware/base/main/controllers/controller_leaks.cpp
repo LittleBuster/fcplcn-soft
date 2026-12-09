@@ -1,9 +1,9 @@
 /**
  * @file controller_leaks.cpp
- * @brief Autonomous, fail-closed water leak protection with explicit human reopening.
- * @details Energized relay opens a normally closed valve. No network, scene, button or
- * persisted ON value participates in the safety loop. Fresh wet inputs close immediately;
- * dry recovery never restores a previous open permission.
+ * @brief Autonomous, fail-closed water leak protection with explicit valve commands.
+ * @details Energized relay opens a normally closed valve. Fresh wet inputs close immediately;
+ * dry recovery never restores a previous open permission. A scene can request opening only
+ * while every local zone is dry and no alarm is latched. Clearing an alarm remains manual.
  */
 #include "controllers/controller_internal.h"
 #include "controller_status_views.h"
@@ -96,6 +96,27 @@ bool leak_dry(const Item& item, const Runtime& runtime)
 }
 
 /**
+ * @brief Find the reason an automatic opening is barred by any local zone.
+ * @param[in] config Current leak protection configuration.
+ * @return A constant diagnostic, or nullptr if all zones are confirmed dry and alarm-free.
+ * @pre Hold controller_mutex so the worker cannot change latches during this check.
+ */
+const char* automatic_open_refusal(const Configuration& config)
+{
+    const auto& states = runtimes[index(ControllerKind::Leaks)];
+    for (std::size_t i = 0; i < config.items.size(); ++i) {
+        const auto& zone = config.items[i];
+        if (std::any_of(zone.leakSensors.begin(), zone.leakSensors.end(), [](const auto& sensor) {
+                return sensor.latched;
+            }))
+            return "Зафиксирована протечка. Откройте кран вручную после проверки";
+        if (states[i].leakLatchDirty || !leak_dry(zone, states[i]))
+            return "Для автоматического открытия нужны свежие сухие датчики во всех зонах PLC";
+    }
+    return nullptr;
+}
+
+/**
  * @brief Accept only exact unsigned 32-bit configuration revisions greater than zero.
  * @param[in] revision Optional borrowed JSON value.
  * @return True when the value is a valid configuration revision.
@@ -138,7 +159,8 @@ ControllerResult valve_failure(const Item& item,
 
 /**
  * @brief Apply an explicit valve command under both mutation and controller locks.
- * @param[in] request Exact id/open object with mandatory baseRevision for opening.
+ * @param[in] request Exact id/open object with baseRevision for opening and optional management
+ * automatic flag.
  * @param[out] error Failure diagnostic, cleared on success.
  * @param[in] limited Whether the command has a delivery deadline.
  * @param[in] deadlineMs Absolute monotonic uptime deadline in milliseconds, if limited.
@@ -150,13 +172,19 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
     std::string id;
     const auto* desired = cJSON_GetObjectItemCaseSensitive(request, "open");
     const auto* revision = cJSON_GetObjectItemCaseSensitive(request, "baseRevision");
-    if (!settings_json_fields(request, {"id", "open"}, {"baseRevision"})
+    const auto* automaticField = cJSON_GetObjectItemCaseSensitive(request, "automatic");
+    if (!settings_json_fields(request, {"id", "open"}, {"baseRevision", "automatic"})
         || !text_field(request, "id", id, kSocketMaxIdBytes) || id.empty()
         || !cJSON_IsBool(desired)) {
         error = "Укажите ID клапана и open true/false";
         return SocketResult::InvalidInput;
     }
     const bool open = cJSON_IsTrue(desired);
+    if (automaticField && (!limited || !open || !cJSON_IsBool(automaticField))) {
+        error = "Поле automatic true/false разрешено только в сервисной команде открытия";
+        return SocketResult::InvalidInput;
+    }
+    const bool automatic = cJSON_IsTrue(automaticField);
     if ((open || revision) && !leak_revision(revision)) {
         error = "Укажите корректную ревизию baseRevision";
         return SocketResult::InvalidInput;
@@ -223,6 +251,12 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
                                  "Состояние клапана изменилось; требуется новая проверка входов",
                                  leak_close(item, runtime));
         }
+        if (automatic) {
+            if (const auto* reason = automatic_open_refusal(config)) {
+                error = reason;
+                return SocketResult::Conflict;
+            }
+        }
         if (deadline_expired(deadline))
             return expired(error);
         const bool changedOutput = !relay.value;
@@ -236,48 +270,61 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
                                  "Открытие клапана не подтверждено",
                                  leak_close(item, runtime));
         }
-        auto next = configurations;
         bool changed = false;
-        for (auto& sensor : next[module].items[i].leakSensors) {
-            changed |= sensor.latched;
-            sensor.latched = false;
-        }
-        if (changed && save_states(next) != ESP_OK) {
-            const bool closed = leak_close(item, runtime);
-            runtime.leakLatchDirty = true;
-            return valve_failure(item,
-                                 runtime,
-                                 error,
-                                 "Не удалось сохранить сброс протечки",
-                                 closed,
-                                 SocketResult::StorageError);
-        }
-        // Committing the latch may wait for state-memory I/O. It grants no
-        // extension to input freshness or to the human command's deadline.
-        if (!leak_dry(item, runtime) || !leak_relay(item, relay) || !relay.value
-            || relay.generation != runtime.relayGeneration || deadline_expired(deadline)) {
-            const bool closed = leak_close(item, runtime);
-            for (auto& sensor : item.leakSensors) {
-                HardwareIoChannelState input;
-                bool wet = false;
-                if (leak_input(sensor, input, wet) && wet && !sensor.latched) {
-                    sensor.latched = true;
-                    runtime.leakLatchDirty = true;
-                }
+        if (automatic) {
+            if (const auto* reason = automatic_open_refusal(config))
+                return valve_failure(item, runtime, error, reason, leak_close(item, runtime));
+            if (!leak_relay(item, relay) || !relay.value
+                || relay.generation != runtime.relayGeneration || deadline_expired(deadline)) {
+                return valve_failure(item,
+                                     runtime,
+                                     error,
+                                     "Открытие клапана не подтверждено",
+                                     leak_close(item, runtime));
             }
-            // Restore the previous latch after closing; no failed operation may
-            // erase the reason the water was shut off.
-            const OperationContext safetyContext{};
-            ScopedOperationContext safety(safetyContext);
-            if (changed || runtime.leakLatchDirty)
-                runtime.leakLatchDirty = save_states(configurations) != ESP_OK;
-            return valve_failure(item,
-                                 runtime,
-                                 error,
-                                 "Проверка безопасности после сохранения не пройдена",
-                                 closed && leak_relay(item, relay) && !relay.value);
+        } else {
+            auto next = configurations;
+            for (auto& sensor : next[module].items[i].leakSensors) {
+                changed |= sensor.latched;
+                sensor.latched = false;
+            }
+            if (changed && save_states(next) != ESP_OK) {
+                const bool closed = leak_close(item, runtime);
+                runtime.leakLatchDirty = true;
+                return valve_failure(item,
+                                     runtime,
+                                     error,
+                                     "Не удалось сохранить сброс протечки",
+                                     closed,
+                                     SocketResult::StorageError);
+            }
+            // Committing the latch may wait for state-memory I/O. It grants no
+            // extension to input freshness or to the human command's deadline.
+            if (!leak_dry(item, runtime) || !leak_relay(item, relay) || !relay.value
+                || relay.generation != runtime.relayGeneration || deadline_expired(deadline)) {
+                const bool closed = leak_close(item, runtime);
+                for (auto& sensor : item.leakSensors) {
+                    HardwareIoChannelState input;
+                    bool wet = false;
+                    if (leak_input(sensor, input, wet) && wet && !sensor.latched) {
+                        sensor.latched = true;
+                        runtime.leakLatchDirty = true;
+                    }
+                }
+                // Restore the previous latch after closing; no failed operation may
+                // erase the reason the water was shut off.
+                const OperationContext safetyContext{};
+                ScopedOperationContext safety(safetyContext);
+                if (changed || runtime.leakLatchDirty)
+                    runtime.leakLatchDirty = save_states(configurations) != ESP_OK;
+                return valve_failure(item,
+                                     runtime,
+                                     error,
+                                     "Проверка безопасности после сохранения не пройдена",
+                                     closed && leak_relay(item, relay) && !relay.value);
+            }
+            configurations = std::move(next);
         }
-        configurations = std::move(next);
         runtime.leakOpen = true;
         runtime.seenRelay = true;
         runtime.relayGeneration = relay.generation;
@@ -292,7 +339,7 @@ valve_command(const cJSON* request, std::string& error, bool limited, std::int64
                               "реле клапана",
                               committed.relayId,
                               changedOutput,
-                              "ручное открытие");
+                              automatic ? "открытие сценарием" : "ручное открытие");
         log_controller_fault(kLeakLog, committed, runtime, {});
         if (changed)
             fcplcn::log::write(fcplcn::log::Level::Info,
@@ -744,7 +791,8 @@ ControllerResult controller_leak_set_valve(const cJSON* request, std::string& er
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Execute an explicit management valve command before its delivery expiry.
- * @param[in] request Exact id/open object with mandatory baseRevision for opening.
+ * @param[in] request Exact id/open object with baseRevision and optional automatic flag for
+ * opening.
  * @param[in] expiresAtUptimeMs Absolute monotonic uptime deadline in milliseconds.
  * @param[out] error Failure diagnostic, cleared on success.
  * @return Confirmed operation or a validation, configuration, hardware or storage error.

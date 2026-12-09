@@ -4,7 +4,8 @@
 const assert = require('node:assert/strict');
 
 async function checkLeaks({ browser, createMock }) {
-  const mock = createMock({ interactive: true });
+  const managementToken = 'test-only-fcplcn-leak-management-token';
+  const mock = createMock({ interactive: true, managementToken });
   await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${mock.server.address().port}`;
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
@@ -20,6 +21,11 @@ async function checkLeaks({ browser, createMock }) {
       requests.push(request.postDataJSON());
   });
   const post = (url, data) => context.request.post(base + url, { data });
+  const runScene = (data) =>
+    context.request.post(base + valveRoute, {
+      data,
+      headers: { 'x-fcplcn-management-token': managementToken },
+    });
   const response = (url) =>
     page.waitForResponse(
       (reply) => reply.url() === base + url && reply.request().method() === 'POST',
@@ -131,6 +137,14 @@ async function checkLeaks({ browser, createMock }) {
     await wet(1, false);
     await reading(1, 'Сухо · срабатывал');
     await valveText('Реле крана выключено');
+    await card.locator('[data-leak-open]:enabled').waitFor();
+    const sceneOpening = { id, open: true, baseRevision, automatic: true };
+    assert.equal((await post(valveRoute, sceneOpening)).status(), 400);
+    const refused = await runScene(sceneOpening);
+    assert.equal(refused.status(), 409);
+    assert.match((await refused.json()).error, /Зафиксирована протечка/);
+    await latchText('Срабатывание сохранено');
+    await valveText('Реле крана выключено');
     await confirmOpen(true);
     await valveText('Реле крана включено');
     await latchText('Срабатывания нет');
@@ -144,7 +158,10 @@ async function checkLeaks({ browser, createMock }) {
     await reading(0, 'Сухо');
     await valveText('Реле крана выключено');
 
-    await confirmOpen(true);
+    await card.locator('[data-leak-open]:enabled').waitFor();
+    const openedByScene = await runScene(sceneOpening);
+    assert.equal(openedByScene.status(), 200, await openedByScene.text());
+    assert.equal((await openedByScene.json()).items[0].valveOpen, true);
     mock.setHardwareFaults({ relays: 'I/O read failed' });
     await valveText('Нет данных реле крана');
     const closeFault = response(valveRoute);
@@ -198,7 +215,7 @@ async function checkLeaks({ browser, createMock }) {
     assert.equal(after.items[0].valveOpen, false);
     assert.deepEqual(errors, []);
     console.log(
-      'FCPLCn leak UI checks passed: exclusive ports, dry/wet and latched status, confirmed manual opening, automatic closure on leakage or lost input, explicit close and backup preview v13.',
+      'FCPLCn leak UI checks passed: exclusive ports, dry/wet and latched status, manual and scenario opening, automatic closure on leakage or lost input, explicit close and backup preview v13.',
     );
   } finally {
     await context.close();

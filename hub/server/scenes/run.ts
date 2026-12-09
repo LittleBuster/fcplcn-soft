@@ -1,11 +1,16 @@
 /** @file Scene results, persisted run format and outcome reconciliation after a restart. */
 import type { ActivityActor } from '../../shared/activity.js';
-import type { SceneActionResult, SceneRun } from '../../shared/types.js';
+import {
+  sceneControllerKinds,
+  type SceneActionResult,
+  type SceneControllerKind,
+  type SceneRun,
+} from '../../shared/types.js';
 import type { RecordedSceneCommand } from './journal.js';
-import { writableSceneControllers } from './definition.js';
 import { identifier, object, only, readable, text } from './validation.js';
 
-const MAX_RESULTS = 320;
+// Up to 256 PLCs with 16 water zones each, plus security and configured actions.
+const MAX_RESULTS = 320 + 256 * 16;
 const runStates = ['running', 'completed', 'partial', 'failed', 'empty', 'interrupted'];
 const resultStates = ['pending', 'applied', 'rejected', 'unknown', 'unavailable', 'skipped'];
 
@@ -105,14 +110,16 @@ export function decodeRun(value: unknown): SceneRun {
         'error',
         'commandId',
       ]) ||
-      !text(result.id, 128) ||
+      !text(result.id, result.source === 'water' ? 160 : 128) ||
       !text(result.deviceId, 104) ||
       !text(result.deviceName, 128) ||
-      !writableSceneControllers.includes(result.controller as string) ||
+      !(result.source === 'water'
+        ? result.controller === 'leaks' && (value.sceneId === 'home' || value.sceneId === 'away')
+        : sceneControllerKinds.includes(result.controller as SceneControllerKind)) ||
       !identifier(result.itemId, 32) ||
       !text(result.itemName, 128) ||
       typeof result.value !== 'boolean' ||
-      !['security', 'configured'].includes(result.source as string) ||
+      !['security', 'configured', 'water'].includes(result.source as string) ||
       !resultStates.includes(result.status as string) ||
       !(result.error === null || text(result.error, 512)) ||
       !(result.commandId === undefined || text(result.commandId, 64))

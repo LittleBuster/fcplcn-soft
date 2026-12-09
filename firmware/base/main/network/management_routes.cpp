@@ -345,6 +345,8 @@ controller_route(const ManagementRequest& request, ControllerKind kind, std::str
                                                   request.expiresAtUptimeMs,
                                                   message,
                                                   base_revision);
+    } else if (suffix == "/enabled" && kind == ControllerKind::Heating) {
+        result = controller_heating_set_enabled(body, message);
     } else if (suffix == "/valve" && kind == ControllerKind::Leaks) {
         result = controller_leak_set_valve_until(body, request.expiresAtUptimeMs, message);
     } else if (suffix == "/armed" && kind == ControllerKind::Security) {

@@ -1,6 +1,7 @@
 /** @file Локальный черновик сценария, выбор целей и сохранение с проверкой ревизии. */
 
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { sceneControllerKinds } from '../../../../shared/types.js';
 import type { SceneAction, SceneDefinition, SceneSchedule } from '../../../../shared/types.js';
 import { api, jsonBody } from '../../api';
 import { createEditorTargets } from './editor-targets';
@@ -42,12 +43,13 @@ export function useSceneEditor({
     dialog.current?.showModal();
   }, []);
 
-  const actionKinds: SceneAction['controller'][] =
-    definition.id === 'home' || definition.id === 'away'
-      ? standardKinds
-      : [...standardKinds, 'security'];
+  const actionKinds =
+    definition.id === 'home' || definition.id === 'away' ? standardKinds : sceneControllerKinds;
 
-  const { selectable, targets, defaultTarget } = createEditorTargets(devices, actionKinds);
+  const { selectable, kindsFor, targets, defaultTarget } = createEditorTargets(
+    devices,
+    actionKinds,
+  );
 
   /** Обновляет только выбранную строку черновика действий. */
   function change(id: string, patch: Partial<SceneAction>) {
@@ -126,7 +128,7 @@ export function useSceneEditor({
     setSchedule,
     saving,
     error,
-    actionKinds,
+    kindsFor,
     selectable,
     targets,
     defaultTarget,

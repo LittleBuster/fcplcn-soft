@@ -10,6 +10,7 @@ import type {
 import type { CloudActor } from '../shared/cloud.js';
 import type { HistoryPeriod, HistoryRoute } from '../shared/history-routes.js';
 import { projectPublicSnapshot } from '../shared/public-snapshot.js';
+import { sceneRequiresOwner } from '../shared/scene-targets.js';
 import { serviceRoute } from '../src/protocol/management.js';
 import { Scenes } from './scenes.js';
 import type { SceneScheduler } from './scheduler.js';
@@ -207,14 +208,20 @@ export class HubControl {
       throw fail('Дождитесь подтверждения текущей команды PLC');
     if ((id === 'home' || id === 'away') && this.houseSecurity?.busy)
       throw fail('Дождитесь завершения текущего действия охраны');
-    if (actor && actor.role !== 'owner' && !actor.securityControl) {
+    if (actor && actor.role !== 'owner') {
       const definition = this.options.scenes
         .snapshot()
         .definitions.find((entry) => entry.id === id);
+      if (definition && sceneRequiresOwner(definition.actions))
+        throw fail(
+          'Для управления отоплением или открытия выбранных кранов нужны права владельца',
+          403,
+        );
       if (
-        id === 'home' ||
-        id === 'away' ||
-        definition?.actions.some((entry) => entry.controller === 'security')
+        !actor.securityControl &&
+        (id === 'home' ||
+          id === 'away' ||
+          definition?.actions.some((entry) => entry.controller === 'security'))
       )
         throw fail('Нет разрешения управлять охраной', 403);
     }

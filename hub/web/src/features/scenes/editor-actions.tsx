@@ -2,7 +2,8 @@
 
 import type { SceneAction } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
-import { deviceName, text, titles } from '../../model';
+import { deviceName } from '../../model';
+import { sceneActionText, sceneControllerTitle } from './labels';
 import type { SceneEditorProps } from './types';
 import type { SceneEditorModel } from './use-scene-editor';
 
@@ -12,7 +13,7 @@ type EditorActionsProps = Pick<SceneEditorProps, 'definition' | 'devices' | 'dis
     | 'actions'
     | 'setActions'
     | 'saving'
-    | 'actionKinds'
+    | 'kindsFor'
     | 'selectable'
     | 'targets'
     | 'defaultTarget'
@@ -28,7 +29,7 @@ export function EditorActions({
   actions,
   setActions,
   saving,
-  actionKinds,
+  kindsFor,
   selectable,
   targets,
   defaultTarget,
@@ -40,6 +41,7 @@ export function EditorActions({
       <div class="scene-action-editor-list">
         {actions.map((action, index) => {
           const device = devices.find((entry) => entry.id === action.deviceId);
+          const kinds = kindsFor(device);
           const items = targets(action.deviceId, action.controller);
           const exists = items.some((item) => item.id === action.itemId);
           return (
@@ -51,7 +53,7 @@ export function EditorActions({
             >
               <legend>Действие {index + 1}</legend>
               <div class="scene-action-row-heading">
-                <span>{titles[action.controller]}</span>
+                <span>{sceneControllerTitle(action.controller)}</span>
                 <div>
                   <button
                     type="button"
@@ -92,10 +94,12 @@ export function EditorActions({
                       change(action.id, defaultTarget(event.currentTarget.value))
                     }
                   >
-                    {!device ? (
-                      <option value={action.deviceId}>{action.deviceId || 'Выберите PLC'}</option>
+                    {!device || !selectable.includes(device) ? (
+                      <option value={action.deviceId}>
+                        {device ? deviceName(device) : action.deviceId || 'Выберите PLC'}
+                      </option>
                     ) : null}
-                    {devices.map((entry) => (
+                    {selectable.map((entry) => (
                       <option key={entry.id} value={entry.id}>
                         {deviceName(entry)}
                         {entry.room ? ` · ${entry.room}` : ''}
@@ -118,9 +122,14 @@ export function EditorActions({
                       )
                     }
                   >
-                    {actionKinds.map((kind) => (
+                    {!kinds.includes(action.controller) && (
+                      <option value={action.controller}>
+                        {sceneControllerTitle(action.controller)} · нет данных
+                      </option>
+                    )}
+                    {kinds.map((kind) => (
                       <option value={kind} key={kind}>
-                        {titles[kind]}
+                        {sceneControllerTitle(kind)}
                       </option>
                     ))}
                   </select>
@@ -131,6 +140,7 @@ export function EditorActions({
                     data-scene-field="itemId"
                     value={action.itemId}
                     onChange={(event) => change(action.id, { itemId: event.currentTarget.value })}
+                    required
                   >
                     {!exists ? (
                       <option value={action.itemId}>
@@ -138,8 +148,8 @@ export function EditorActions({
                       </option>
                     ) : null}
                     {items.map((item) => (
-                      <option key={text(item.id)} value={text(item.id)}>
-                        {text(item.name, text(item.id))}
+                      <option key={item.id} value={item.id}>
+                        {item.name || item.id}
                       </option>
                     ))}
                   </select>
@@ -153,27 +163,19 @@ export function EditorActions({
                       change(action.id, { value: event.currentTarget.value === 'true' })
                     }
                   >
-                    <option value="true">
-                      {action.controller === 'security'
-                        ? 'Поставить на охрану'
-                        : action.controller === 'tanks'
-                          ? 'Включить мониторинг'
-                          : action.controller === 'irrigation'
-                            ? 'Включить правило'
-                            : 'Включить'}
-                    </option>
-                    <option value="false">
-                      {action.controller === 'security'
-                        ? 'Снять охрану'
-                        : action.controller === 'tanks'
-                          ? 'Выключить мониторинг'
-                          : action.controller === 'irrigation'
-                            ? 'Выключить правило'
-                            : 'Выключить'}
-                    </option>
+                    <option value="true">{sceneActionText(action.controller, true)}</option>
+                    <option value="false">{sceneActionText(action.controller, false)}</option>
                   </select>
                 </label>
               </div>
+              {action.controller === 'heating' ? (
+                <p class="scene-editor-hint">Котлом и насосом управляет автоматика ПЛК.</p>
+              ) : action.controller === 'leaks' && action.value ? (
+                <p class="scene-editor-hint">
+                  Открытие блокируется при протечке, сохранённой тревоге или недостоверных
+                  показаниях.
+                </p>
+              ) : null}
             </fieldset>
           );
         })}
@@ -184,7 +186,7 @@ export function EditorActions({
           <p>
             Действия не настроены.
             {definition.id === 'home' || definition.id === 'away'
-              ? ' Штатное действие с охраной сохранится.'
+              ? ' Действия с охраной и кранами выполняются автоматически.'
               : ' Добавьте хотя бы одно устройство.'}
           </p>
         </div>
@@ -199,8 +201,8 @@ export function EditorActions({
             ...values,
             {
               id: `action-${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`,
-              ...defaultTarget(),
               value: true,
+              ...defaultTarget(),
             },
           ])
         }

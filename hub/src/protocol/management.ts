@@ -55,6 +55,7 @@ export function serviceRoute(method: string, path: string): boolean {
         '/controllers/thermostats/enabled',
         '/controllers/tanks/enabled',
         '/controllers/irrigation/enabled',
+        '/controllers/heating/enabled',
         '/controllers/leaks/valve',
       ].includes(path) ||
       path === '/controllers/security/armed' ||
@@ -87,6 +88,7 @@ interface Entry {
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
   signal?: AbortSignal;
+  admit?: (snapshot: EngineSnapshot) => void;
   abort(): void;
 }
 
@@ -115,6 +117,7 @@ export class ManagementClient {
     body?: Record<string, unknown>,
     signal?: AbortSignal,
     budgetMs?: number,
+    admit?: (snapshot: EngineSnapshot) => void,
   ): Promise<ManagementReply> {
     const timeoutMs =
       budgetMs === undefined ? this.timeoutMs : Math.min(this.timeoutMs, Math.floor(budgetMs));
@@ -192,6 +195,7 @@ export class ManagementClient {
           timeoutMs,
         ),
         signal,
+        admit,
         abort: () =>
           this.fail(
             entry,
@@ -298,6 +302,13 @@ export class ManagementClient {
         entry,
         new ManagementError('PLC недоступен или срок запроса истёк. Настройки не отправлены'),
       );
+      return;
+    }
+    try {
+      // Scene safety predicates must be checked when a queued request actually leaves the hub.
+      entry.admit?.(snapshot);
+    } catch (error) {
+      this.fail(entry, error instanceof Error ? error : new ManagementError('Запрос заблокирован'));
       return;
     }
     const reserved = this.sequences.get(entry.deviceId);

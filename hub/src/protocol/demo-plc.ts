@@ -60,6 +60,8 @@ interface Fixture {
     snapshot(): Record<ControllerKind, ModuleData> & {
       heating: {
         enabled: boolean;
+        revision: number;
+        sceneControl?: true;
         boilerRelayId: string;
         pumpRelayId: string;
         boilerActual: boolean | null;
@@ -173,7 +175,7 @@ const { emptyHeating } = require(
 const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
 const route =
-  /^\/(?:status|config(?:-storage|\/(?:backup|restore|factory-reset))?|controllers(?:\/(?:buttons|heating|power|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
+  /^\/(?:status|config(?:-storage|\/(?:backup|restore|factory-reset))?|controllers(?:\/(?:buttons|heating(?:\/enabled)?|power|leaks(?:\/valve)?|(?:sockets|lights|meteo|thermostats|security|tanks|irrigation)(?:\/(?:state|enabled|armed|scan))?))?|hardware(?:\/(?:scan|relay))?|firmware(?:\/(?:begin|chunk|finish|abort))?|board-profiles|user|time|reboot)$/;
 const rs485Service = new Set(['/network/rs485/diagnostics', '/network/rs485/probe']);
 
 /** @brief Own a single virtual PLC; management, automation and telemetry share these exact models. */

@@ -144,6 +144,8 @@ export function createDemo(
           },
         }),
         enabled: heating.enabled,
+        sceneControl: heating.sceneControl,
+        revision: heating.revision,
         boilerAssigned: Boolean(heating.boilerRelayId),
         pumpAssigned: Boolean(heating.pumpRelayId),
         boilerActual: heating.boilerActual,

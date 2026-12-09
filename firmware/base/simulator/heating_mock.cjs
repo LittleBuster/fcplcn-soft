@@ -233,6 +233,7 @@ function createHeatingMock({
   let pumpRunOnUntil = null;
   let pumpDelayState = null;
   let error = '';
+  let inhibit = '';
   const protection = createBoilerProtectionMock({
     relay,
     setRelay: set,
@@ -323,6 +324,13 @@ function createHeatingMock({
     const time = now();
     const supply = temperature(current.supplyMeteoId);
     const holdBoiler = protection.holdBoiler(current, time, supply);
+    if (inhibit) {
+      error = '';
+      stop();
+      error ||= inhibit;
+      protection.observe(current, time, supply, false);
+      return;
+    }
     if (thermostatRevision !== observed.revision) {
       opening.clear();
       resetPumpDelay();
@@ -407,6 +415,28 @@ function createHeatingMock({
 
   return {
     step,
+    inhibited: () => Boolean(inhibit),
+    clearInhibit() {
+      if (error === inhibit) error = '';
+      inhibit = '';
+    },
+    latchInhibit(reason) {
+      inhibit = reason;
+      error = reason;
+    },
+    stopForMode() {
+      const current = config();
+      error = '';
+      protection.holdBoiler(
+        { ...current, enabled: false },
+        now(),
+        temperature(current.supplyMeteoId),
+      );
+      const stopped = stop();
+      if (!stopped) inhibit = error;
+      else error = inhibit;
+      return stopped;
+    },
     enforcePulseDeadline() {
       const current = config();
       protection.holdBoiler(current, now(), temperature(current.supplyMeteoId));
@@ -428,6 +458,7 @@ function createHeatingMock({
       return {
         ...current,
         supported: hardware.snapshot().relays.length > 0,
+        sceneControl: true,
         boilerActual,
         pumpActual: relay(current.pumpRelayId),
         boilerDemand,

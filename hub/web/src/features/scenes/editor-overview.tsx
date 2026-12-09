@@ -36,7 +36,6 @@ export function EditorOverview({
   saving,
 }: EditorOverviewProps) {
   const armsHouse = definition.id === 'home' || definition.id === 'away';
-  const actionIcon = definition.id === 'prepare' ? 'car' : 'prepare';
   return (
     <>
       <div class="scene-editor-heading">
@@ -82,16 +81,16 @@ export function EditorOverview({
           </label>
         </div>
       ) : null}
-      <div class="scene-fixed-action">
-        <Icon name={armsHouse ? 'shield' : actionIcon} />
-        <p>
-          {definition.id === 'home'
-            ? 'Сначала снять охрану со всех известных PLC с модулем охраны.'
-            : definition.id === 'away'
-              ? 'Сначала поставить под охрану все известные PLC с модулем охраны. Каждый PLC проверит свои датчики и применит настроенную задержку выхода.'
-              : 'Выберите устройства: освещение, розетки, термостаты или охрану конкретного PLC.'}
-        </p>
-      </div>
+      {armsHouse && (
+        <div class="scene-fixed-action">
+          <Icon name="shield" />
+          <p>
+            {definition.id === 'home'
+              ? 'Снять охрану и открыть краны в зонах с включённой защитой. Протечка в любой зоне дома или отсутствие свежих показаний исправных датчиков блокирует открытие воды.'
+              : 'Поставить дом под охрану и закрыть краны в настроенных зонах. Каждый PLC применит настроенную задержку выхода.'}
+          </p>
+        </div>
+      )}
       <div class="scene-editor-section">
         <h3>
           {armsHouse ? 'Дополнительные действия' : 'Действия'}
@@ -99,9 +98,8 @@ export function EditorOverview({
         </h3>
         <p>
           {armsHouse
-            ? 'Выполняются по порядку после действий с охраной. Например: включить контактор при возвращении и выключить при уходе.'
-            : 'Выполняются последовательно в указанном порядке.'}{' '}
-          Логика термостата остаётся на PLC.
+            ? 'Выполняются в указанном порядке. Например, можно включить свет при возвращении и выключить розетки при уходе.'
+            : 'Выполняются последовательно в указанном порядке.'}
         </p>
       </div>
       {!isNew && latestRevision !== definition.revision ? (

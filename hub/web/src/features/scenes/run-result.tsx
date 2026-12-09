@@ -3,7 +3,7 @@
 import type { SceneRun } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { time } from '../../model';
-import { actionLabel, readableError, resultLabels, runLabels } from './labels';
+import { actionLabel, readableError, resultLabels, runLabel } from './labels';
 
 export function SceneActionResults({ results }: { results: SceneRun['results'] }) {
   return (
@@ -21,7 +21,11 @@ export function SceneActionResults({ results }: { results: SceneRun['results'] }
             <p>{actionLabel(result)}</p>
             {result.error ? <p class="scene-result-error">{readableError(result.error)}</p> : null}
           </div>
-          <span class="scene-result-status">{resultLabels[result.status]}</span>
+          <span class="scene-result-status">
+            {result.source === 'water' && result.status === 'unavailable'
+              ? 'Недоступно'
+              : resultLabels[result.status]}
+          </span>
         </div>
       ))}
     </div>
@@ -68,7 +72,7 @@ export function RunResult({
         </span>
         <div>
           <strong>
-            {run.name} <span>· {runLabels[run.status]}</span>
+            {run.name} <span>· {runLabel(run)}</span>
           </strong>
           <p>
             {run.results.length

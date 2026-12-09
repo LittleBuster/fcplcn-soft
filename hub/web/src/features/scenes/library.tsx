@@ -17,7 +17,7 @@ interface SceneLibraryProps extends Pick<
   | 'grouped'
   | 'edit'
   | 'blocked'
-  | 'allowed'
+  | 'restriction'
   | 'run'
 > {
   snapshot: ScenesSnapshot;
@@ -34,7 +34,7 @@ export function SceneLibrary({
   grouped,
   edit,
   blocked,
-  allowed,
+  restriction,
   run,
 }: SceneLibraryProps) {
   return (
@@ -83,6 +83,7 @@ export function SceneLibrary({
         {grouped.map((definition) => {
           const builtin = scenes.some((scene) => scene.id === definition.id);
           const groupIcon = definition.schedule?.enabled ? 'clock' : 'activity';
+          const permission = restriction(definition.id);
           return (
             <article
               class="scene-library-card panel"
@@ -131,11 +132,11 @@ export function SceneLibrary({
                 class="button secondary small"
                 data-scene-run={definition.id}
                 data-scene-run-again={builtin ? definition.id : undefined}
-                disabled={blocked || !allowed(definition.id)}
+                disabled={blocked || Boolean(permission)}
                 onClick={() => void run(definition.id)}
               >
                 <Icon name="power" />
-                Запустить сейчас
+                {permission || 'Запустить сейчас'}
               </button>
             </article>
           );

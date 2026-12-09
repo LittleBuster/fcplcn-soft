@@ -23,6 +23,8 @@ export interface HeatingMonitorState extends HeatingProbeReadings {
   pumpAssigned: boolean;
   boilerActual: ObservedState;
   pumpActual: ObservedState;
+  sceneControl?: true;
+  revision?: number;
   /** Omitted by PLC firmware that does not publish per-zone floor observations. */
   floorTemperatures?: FloorTemperatureView[];
 }
@@ -89,6 +91,7 @@ export function heatingMonitorState(value: unknown, fresh = true): HeatingMonito
     if (Object.hasOwn(value, key)) temperatures[key] = fresh ? probeReading(value[key]) : null;
   }
   const floors = floorTemperatures(value.floorTemperatures, fresh);
+  const revision = value.revision;
   return {
     enabled,
     boilerAssigned,
@@ -97,6 +100,11 @@ export function heatingMonitorState(value: unknown, fresh = true): HeatingMonito
     pumpActual: fresh && pumpAssigned ? pumpActual : null,
     ...temperatures,
     ...(floors && { floorTemperatures: floors }),
+    ...(value.sceneControl === true &&
+      typeof revision === 'number' &&
+      Number.isInteger(revision) &&
+      revision >= 1 &&
+      revision <= 0xffff_ffff && { sceneControl: true, revision }),
   };
 }
 

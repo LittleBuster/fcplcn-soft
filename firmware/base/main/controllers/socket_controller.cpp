@@ -323,10 +323,14 @@ namespace {
  * @param request Exact settings document with the last observed revision.
  * @param[out] error Operation diagnostic.
  * @param[in,out] lock Shared controller lock, temporarily released by the settings writer.
+ * @param mode_only Whether the request is limited to changing the operating mode without
+ * replacing assignments or acknowledging an existing fault.
  * @return Confirmed persistent settings or a validation, I/O or storage error.
  */
-ControllerResult
-update_heating(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock)
+ControllerResult update_heating(const cJSON* request,
+                                std::string& error,
+                                std::unique_lock<std::mutex>& lock,
+                                bool mode_only = false)
 {
     const auto module = index(ControllerKind::Heating);
     const auto& config = configurations[module];
@@ -341,10 +345,30 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
     }
     auto next = configurations;
     auto& replacement = next[module];
-    replacement.boardId = board_profile_active().id;
-    replacement.revision = revision;
-    if (!parse_heating_update(request, replacement, error))
-        return SocketResult::InvalidInput;
+    if (mode_only) {
+        const auto* value = cJSON_GetObjectItemCaseSensitive(request, "value");
+        if (!settings_json_fields(request, {"value", "baseRevision"}) || !cJSON_IsBool(value)) {
+            error = "Укажите режим отопления true/false и ревизию настроек";
+            return SocketResult::InvalidInput;
+        }
+        if (config.boardId != board_profile_active().id || config.heating.boilerRelayId.empty()) {
+            error = "Назначьте реле запроса котла в настройках отопления";
+            return SocketResult::Conflict;
+        }
+        replacement.enabled = cJSON_IsTrue(value);
+        if (!valid_configuration(replacement, true, ControllerKind::Heating)) {
+            error = "Проверьте назначение контуров отопления и реле";
+            return SocketResult::Conflict;
+        }
+        if (replacement.enabled && heating_inhibited_locked()) {
+            error = "Возобновление отопления заблокировано. Проверьте и сохраните настройки";
+            return SocketResult::Conflict;
+        }
+    } else {
+        replacement.boardId = board_profile_active().id;
+        if (!parse_heating_update(request, replacement, error))
+            return SocketResult::InvalidInput;
+    }
     if (!valid_heating_thermostats(next)) {
         error = "Выберите существующие термостаты в режиме нагрева";
         return SocketResult::Conflict;
@@ -382,7 +406,7 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         return SocketResult::Conflict;
     }
     const bool unchanged = same_configuration(config, replacement);
-    if (unchanged && !heating_inhibited_locked()) {
+    if (unchanged && !heating_inhibited_locked() && (!mode_only || replacement.enabled)) {
         error.clear();
         return SocketResult::Ok;
     }
@@ -396,7 +420,8 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         return SocketResult::Unavailable;
     }
     if (unchanged) {
-        heating_set_inhibit_locked({});
+        if (!mode_only)
+            heating_set_inhibit_locked({});
         error.clear();
         return SocketResult::Ok;
     }
@@ -420,6 +445,11 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         old_guard.targetC != new_guard.targetC || old_guard.deltaC != new_guard.deltaC
         || old_guard.delaySeconds != new_guard.delaySeconds
         || config.heating.supplyMeteoId != replacement.heating.supplyMeteoId;
+    if (mode_only && !operation_permitted()) {
+        if (!replacement.enabled && config.enabled)
+            heating_set_inhibit_locked("Отопление остановлено. Сохранение режима не подтверждено");
+        return expired(error);
+    }
     ++replacement.revision;
     if (save(next, &lock) != ESP_OK) {
         error = "Не удалось сохранить настройки отопления";
@@ -427,6 +457,15 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
         return SocketResult::StorageError;
     }
     configurations = std::move(next);
+    // The dedicated command never changes ownership or acknowledges faults and incidents.
+    if (mode_only) {
+        fcplcn::log::write(fcplcn::log::Level::Info,
+                           "heating",
+                           "Сценарий: автоматика отопления %s",
+                           configurations[module].enabled ? "разрешена" : "приостановлена");
+        error.clear();
+        return SocketResult::Ok;
+    }
     if (reset_protection)
         heating_protection_reset_locked();
     const auto policy_error = apply_relay_recovery_policies();
@@ -444,6 +483,30 @@ update_heating(const cJSON* request, std::string& error, std::unique_lock<std::m
 }
 
 }  // namespace
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Save a revision-checked heating permission without writing an ON output.
+ * @param[in] request Borrowed exact value/baseRevision object.
+ * @param[out] error Failure diagnostic.
+ * @return Confirmed settings or a validation, conflict, storage or output error.
+ * @endcond
+ */
+ControllerResult controller_heating_set_enabled(const cJSON* request, std::string& error)
+{
+    SettingsWriteGuard mutation;
+    if (!mutation) {
+        error = "Импорт уже сохранён: ожидается перезагрузка";
+        return SocketResult::Conflict;
+    }
+    std::lock_guard transaction(controller_mutation_mutex);
+    std::unique_lock lock(controller_mutex);
+    if (!operation_permitted())
+        return expired(error);
+    if (!initialized || worker_error != ESP_OK)
+        return unavailable(error, "Автономные контроллеры недоступны");
+    return update_heating(request, error, lock, true);
+}
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS

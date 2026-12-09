@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { request as httpRequest } from 'node:http';
+import { rows } from '../shared/controller-items.js';
 import type { Product, SceneDefinition, ScenesSnapshot } from '../shared/types.js';
 import { createEngine } from '../src/engine.js';
 import { loadConfig, engineOptions } from '../server/config.js';
@@ -160,6 +161,13 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
     const resumed = (await resumedResponse.json()) as SceneDefinition;
     assert.deepEqual(resumed.schedule, { ...schedule, paused: false });
     assert.equal((await snapshot()).runs.length, 0, 'Toggling schedules never runs their actions');
+    const dryValveReady = () => {
+      const leaks = engine.snapshot().devices.find(({ id }) => id === 'fcplcn-demo-utility')
+        ?.controllers.leaks;
+      return leaks?.fresh && rows(leaks.data.items)[0]?.available === true;
+    };
+    for (let attempt = 0; attempt < 100 && !dryValveReady(); ++attempt) await wait(20);
+    assert.ok(dryValveReady(), 'Demo PLC must publish a confirmed dry valve before the scene');
     const started = await request('/scenes/home/run', 'POST', {});
     assert.equal(started.status, 202);
     assert.equal(
@@ -174,7 +182,9 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
     );
     assert.equal((await request('/scenes/away/run', 'POST', {})).status, 409);
     await idle();
-    assert.equal((await snapshot()).runs[0].status, 'completed');
+    const result = (await snapshot()).runs[0];
+    assert.equal(result.status, 'completed', JSON.stringify(result.results));
+    assert.equal(result.results.find(({ source }) => source === 'water')?.status, 'applied');
     assert.equal(
       engine.snapshot().devices.find((device) => device.id === 'fcplcn-demo-living')?.controllers
         .sockets?.data.items instanceof Array,

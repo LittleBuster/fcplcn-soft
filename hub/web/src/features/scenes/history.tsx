@@ -2,7 +2,7 @@
 
 import type { SceneRun } from '../../../../shared/types.js';
 import { activityActorLabel, activityDateTime } from '../activity/labels';
-import { runLabels } from './labels';
+import { runLabel } from './labels';
 import { RunResult } from './run-result';
 
 /** Отображает историю отдельно от текущего уведомления. */
@@ -13,7 +13,7 @@ export function SceneHistory({ runs }: { runs: SceneRun[] }) {
       {runs.slice(0, 20).map((run) => (
         <details class="scene-history-run" key={run.id}>
           <summary>
-            {run.name} · {runLabels[run.status]} ·{' '}
+            {run.name} · {runLabel(run)} ·{' '}
             <time dateTime={run.startedAt}>{activityDateTime(run.startedAt)}</time> ·{' '}
             {activityActorLabel(run.actor, run.trigger === 'schedule' ? 'Расписание' : undefined)}
           </summary>
