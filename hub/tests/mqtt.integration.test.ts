@@ -7,6 +7,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
 import mqtt, { type IPublishPacket, type MqttClient } from 'mqtt';
+import { HubCloudStore } from '../server/cloud/store.js';
+import { HubCloud } from '../server/cloud/uplink.js';
+import type { HubControl } from '../server/control.js';
+import {
+  CLOUD_TOPIC_PREFIX,
+  type CloudReply,
+  type CloudRequest,
+  type CloudState,
+} from '../shared/cloud.js';
+import type { HubSnapshot } from '../shared/types.js';
 import { createEngine } from '../src/engine.js';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,7 +83,7 @@ async function brokerFixture(t: TestContext) {
     await stopBroker();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { url: `mqtt://127.0.0.1:${port}`, startBroker, stopBroker };
+  return { url: `mqtt://127.0.0.1:${port}`, directory, startBroker, stopBroker };
 }
 
 function plcTelemetry(deviceId: string) {
@@ -102,6 +112,101 @@ function plcTelemetry(deviceId: string) {
     });
   return { heartbeat, status };
 }
+
+test(
+  'the same cloud uplink resumes telemetry and requests after repeated MQTT reconnects',
+  { timeout: 20_000 },
+  async (t) => {
+    const fixture = await brokerFixture(t);
+    if (!fixture) return;
+    const { url, directory, startBroker } = fixture;
+    const hubId = 'hub-reconnect-test';
+    const topic = `${CLOUD_TOPIC_PREFIX}/${hubId}`;
+    const store = new HubCloudStore(directory, true);
+    store.pair(
+      'https://cloud.example',
+      {
+        protocolVersion: 1,
+        hubId,
+        homeId: 'home-reconnect-test',
+        broker: { username: hubId, password: 'fixture-only-'.repeat(3), brokerUrl: url },
+      },
+      'Reconnect test hub',
+    );
+    const control = {
+      overview: (): HubSnapshot => ({
+        broker: { connected: true, error: null },
+        devices: [],
+        commands: [],
+        product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+        mode: 'mqtt',
+        now: new Date().toISOString(),
+        scenes: { definitions: [], activeRun: null, runs: [] },
+      }),
+    } as HubControl;
+    const uplink = new HubCloud(store, control);
+    await startBroker();
+    const observer = await mqtt.connectAsync(url, { protocolVersion: 5, reconnectPeriod: 0 });
+    const hellos: CloudState[] = [];
+    const replies = new Map<string, CloudReply>();
+    try {
+      observer.on('message', (received, payload) => {
+        if (received === `${topic}/hello`)
+          hellos.push(JSON.parse(payload.toString()) as CloudState);
+        if (received === `${topic}/reply`) {
+          const reply = JSON.parse(payload.toString()) as CloudReply;
+          replies.set(reply.id, reply);
+        }
+      });
+      await observer.subscribeAsync([`${topic}/hello`, `${topic}/reply`]);
+      uplink.start();
+      const sessionIds = new Set<string>();
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (attempt > 1) {
+          // A client ID takeover closes the uplink socket without rebuilding its MQTT client.
+          const takeover = await mqtt.connectAsync(url, {
+            protocolVersion: 5,
+            reconnectPeriod: 0,
+            clientId: hubId,
+          });
+          try {
+            await until(() => uplink.sessionId() === null);
+          } finally {
+            await end(takeover);
+          }
+        }
+        await until(() => hellos.length >= attempt || uplink.snapshot().status.state === 'error');
+        const { state, error } = uplink.snapshot().status;
+        assert.equal(state, 'online', error ?? undefined);
+        const hello = hellos[attempt - 1];
+        assert.equal(uplink.sessionId(), hello.sessionId);
+        assert.equal(hello.sequence, 1);
+        assert.equal(sessionIds.has(hello.sessionId), false);
+        sessionIds.add(hello.sessionId);
+
+        const request: CloudRequest = {
+          version: 1,
+          id: `overview-${attempt}`,
+          hubId,
+          sessionId: hello.sessionId,
+          sequence: 1,
+          expiresAtUptimeMs: hello.uptimeMs + 5000,
+          method: 'GET',
+          path: '/overview',
+          actor: { userId: 'observer', role: 'viewer' },
+        };
+        await observer.publishAsync(`${topic}/request`, JSON.stringify(request));
+        await until(() => replies.has(request.id));
+        const reply = replies.get(request.id)!;
+        assert.equal(reply.status, 200);
+        assert.equal(reply.sessionId, hello.sessionId);
+      }
+    } finally {
+      await uplink.stop();
+      await end(observer);
+    }
+  },
+);
 
 test(
   'an already connected PLC refreshes cached state on hub startup and broker reconnect',

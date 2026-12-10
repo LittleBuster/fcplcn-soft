@@ -142,6 +142,7 @@ export class HubCloud {
       clean: true,
       queueQoSZero: false,
       reconnectPeriod: 2000,
+      resubscribe: false, // The connect handler waits for this session's SUBACK.
       connectTimeout: 10000,
       rejectUnauthorized: true,
       ...(credentials.ca ? { ca: credentials.ca } : {}),
