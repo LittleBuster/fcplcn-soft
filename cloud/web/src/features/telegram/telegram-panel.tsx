@@ -1,6 +1,8 @@
 /** @file Страница Telegram: подключение, доступ, состояние и пример меню. */
-import type { HubSnapshot } from '../../../../shared/types.js';
-import { Icon } from '../../icons';
+import { useEffect, useState } from 'preact/hooks';
+import type { HubSnapshot } from '../../../../../hub/shared/types.js';
+import { Icon } from '../../../../../hub/web/src/icons';
+import { api } from '../../api';
 import { useTelegramSettings } from './use-telegram-settings';
 import { MenuPreview } from './menu-preview';
 import { ConnectionCard } from './connection-card';
@@ -9,21 +11,43 @@ import { AccessCard } from './access-card';
 import '../../telegram.css';
 
 /** Соединяет формы и живые статусы; состояние черновика принадлежит общему хуку страницы. */
-export function TelegramPanel({ snapshot }: { snapshot: HubSnapshot | null }) {
-  const settings = useTelegramSettings();
-  const {
-    view,
-    revision,
-    loadError,
-    notice,
-    setNotice,
-    conflict,
-    dirty,
-    busy,
-    initialLoading,
-    load,
-    save,
-  } = settings;
+export function TelegramPanel({ homeId, paired }: { homeId: string; paired: boolean }) {
+  const settings = useTelegramSettings(homeId);
+  const [snapshot, setSnapshot] = useState<HubSnapshot | null>(null);
+
+  useEffect(() => {
+    if (!paired) {
+      setSnapshot(null);
+      return;
+    }
+    const request = new AbortController();
+    let loading = false;
+    async function refresh() {
+      if (loading || document.hidden) return;
+      loading = true;
+      try {
+        const next = await api<HubSnapshot>(
+          `/homes/${encodeURIComponent(homeId)}/hub/overview`,
+          undefined,
+          'GET',
+          request.signal,
+        );
+        if (!request.signal.aborted) setSnapshot(next);
+      } catch {
+        if (!request.signal.aborted) setSnapshot(null);
+      } finally {
+        loading = false;
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => {
+      request.abort();
+      window.clearInterval(timer);
+    };
+  }, [homeId, paired]);
+  const { view, revision, loadError, notice, setNotice, dirty, busy, initialLoading, load, save } =
+    settings;
   const state = view?.status.state || 'disabled';
   const stateText = {
     disabled: 'Бот выключен',
@@ -43,11 +67,10 @@ export function TelegramPanel({ snapshot }: { snapshot: HubSnapshot | null }) {
           </span>
         </div>
         <div>
-          <p class="eyebrow">Дом в сообщениях</p>
           <h2>Управление через Telegram</h2>
           <p>
-            Сценарии, устройства и их состояния — в одном боте. Доступ получают только добавленные
-            вами люди.
+            Настройте бота для выбранного дома и задайте, кто сможет управлять устройствами и
+            получать уведомления.
           </p>
         </div>
         <span class={`telegram-state state-${state}`}>
@@ -66,7 +89,7 @@ export function TelegramPanel({ snapshot }: { snapshot: HubSnapshot | null }) {
           <Icon name={notice.kind === 'error' ? 'alarm' : 'check'} />
           <span>{notice.text}</span>
           <button
-            class="notice-dismiss"
+            class="icon-button"
             type="button"
             aria-label="Закрыть уведомление Telegram"
             onClick={() => setNotice(null)}
@@ -75,7 +98,7 @@ export function TelegramPanel({ snapshot }: { snapshot: HubSnapshot | null }) {
           </button>
         </div>
       ) : null}
-      {conflict || knownRevisionChanged ? (
+      {knownRevisionChanged ? (
         <div class="notice warning" role="status">
           <Icon name="refresh" />
           <span>
@@ -94,10 +117,16 @@ export function TelegramPanel({ snapshot }: { snapshot: HubSnapshot | null }) {
       <div class="telegram-layout">
         <div class="telegram-forms">
           <ConnectionCard settings={settings} />
+          {view && !view.config.tokenConfigured && (
+            <p class="telegram-hint">
+              Если бот уже настроен на хабе, его настройки появятся здесь после обновления и
+              подключения хаба к облаку.
+            </p>
+          )}
           <LastContactCard settings={settings} />
           <AccessCard settings={settings} />
           <div class="telegram-save-bar">
-            <span>{dirty ? 'Есть несохранённые изменения' : 'Настройки хранятся на хабе'}</span>
+            <span>{dirty ? 'Есть несохранённые изменения' : 'Настройки хранятся в облаке'}</span>
             <button
               class="button secondary"
               type="button"
@@ -110,7 +139,7 @@ export function TelegramPanel({ snapshot }: { snapshot: HubSnapshot | null }) {
             <button
               class="button"
               type="button"
-              disabled={!view || busy || !dirty || conflict || knownRevisionChanged}
+              disabled={!view || busy || !dirty || knownRevisionChanged}
               onClick={() => void save()}
             >
               <Icon name="check" />

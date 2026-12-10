@@ -104,15 +104,16 @@ export function HubLayout({
             <Icon name="activity" />
             Журнал событий
           </button>
-          <button
-            class={view === 'telegram' ? 'nav-item active' : 'nav-item'}
-            onClick={() => navigate('telegram')}
-            data-nav="telegram"
-            hidden={!canConfigure}
-          >
-            <Icon name="telegram" />
-            Telegram
-          </button>
+          {!portal && canConfigure ? (
+            <button
+              class={view === 'telegram' ? 'nav-item active' : 'nav-item'}
+              onClick={() => navigate('telegram')}
+              data-nav="telegram"
+            >
+              <Icon name="telegram" />
+              Telegram
+            </button>
+          ) : null}
           {!portal ? (
             <>
               <button

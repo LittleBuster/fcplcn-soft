@@ -3,6 +3,7 @@
  * Формы, страницы и фоновые процессы разделены; черновики остаются смонтированными при навигации.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
+import type { CloudSession } from '../../../shared/api.js';
 import { cloudViews, type CloudView } from './types';
 import { useCloudSession } from '../hooks/use-cloud-session';
 import { useHomeData } from '../hooks/use-home-data';
@@ -27,7 +28,13 @@ import { HomeWorkspace } from './home-workspace';
 import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
 
-const administrativeViews = new Set<CloudView>(['users', 'connection', 'access', 'firmware']);
+const administrativeViews = new Set<CloudView>([
+  'users',
+  'connection',
+  'access',
+  'firmware',
+  'telegram',
+]);
 
 function locationView(): CloudView {
   const hash = window.location.hash.slice(1);
@@ -39,6 +46,8 @@ export function App() {
   const [requestedView, setRequestedView] = useState(locationView);
   const [newHome, setNewHome] = useState('');
   const [creating, setCreating] = useState(false);
+  const [passwordPromptUser, setPasswordPromptUser] = useState('');
+  const shownPasswordPrompts = useRef(new Set<string>());
   const mounted = useRef(true);
   const generation = useRef(0);
   const lifetime = { mounted, generation };
@@ -68,13 +77,34 @@ export function App() {
 
   function setView(next: CloudView) {
     const target = canVisit(next) ? next : 'control';
+    if (target !== 'account') setPasswordPromptUser('');
     const path = window.location.pathname + window.location.search;
     window.history.replaceState(null, '', target === 'control' ? path : `${path}#${target}`);
     setRequestedView(target);
   }
 
+  function acceptLogin(value: CloudSession, usedEmptyPassword: boolean) {
+    auth.acceptSession(value);
+    const userId = value.authenticated ? value.user?.id : undefined;
+    if (!usedEmptyPassword || !userId || shownPasswordPrompts.current.has(userId)) return;
+    shownPasswordPrompts.current.add(userId);
+    const key = `fcplcn-cloud:password-prompted:${userId}`;
+    try {
+      if (window.localStorage.getItem(key)) return;
+      window.localStorage.setItem(key, '1');
+    } catch {
+      // The in-memory marker still applies when browser storage is unavailable.
+    }
+    setPasswordPromptUser(userId);
+    setView('account');
+  }
+
   useEffect(() => {
-    const onHashChange = () => setRequestedView(locationView());
+    const onHashChange = () => {
+      const target = locationView();
+      if (target !== 'account') setPasswordPromptUser('');
+      setRequestedView(target);
+    };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
@@ -112,10 +142,11 @@ export function App() {
     );
   }
   if (!session.authenticated) {
-    return <AuthPage session={session} invite={invite} onSession={auth.acceptSession} />;
+    return <AuthPage session={session} invite={invite} onSession={acceptLogin} />;
   }
 
   const home = data.detail?.home || data.homes.find((entry) => entry.id === data.selected);
+  const passwordPrompt = session.user?.id === passwordPromptUser;
 
   return (
     <div class="cloud-app">
@@ -163,13 +194,24 @@ export function App() {
             <section class="section-heading">
               <div>
                 <span class="eyebrow">Личная учётная запись</span>
-                <h1>Профиль и безопасность</h1>
+                <h1>{passwordPrompt ? 'Задайте пароль' : 'Профиль и безопасность'}</h1>
               </div>
               <button class="button secondary" onClick={() => setView('control')}>
-                <Icon name="back" />К дому
+                <Icon name="back" />
+                {passwordPrompt ? 'Позже' : 'К дому'}
               </button>
             </section>
-            <AccountPage session={session} refresh={auth.refreshSession} />
+            {passwordPrompt ? (
+              <p class="notice warning" role="status">
+                Вы вошли с пустым паролем. Задайте пароль для облачной панели.
+              </p>
+            ) : null}
+            <AccountPage
+              session={session}
+              refresh={auth.refreshSession}
+              passwordPrompt={passwordPrompt}
+              onPasswordChanged={() => setPasswordPromptUser('')}
+            />
           </>
         ) : view === 'users' && isAdmin ? (
           <AdminUsersPage

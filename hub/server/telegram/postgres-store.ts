@@ -1,5 +1,6 @@
 /** @file PostgreSQL-backed Telegram access and before-action checkpoints. */
 import { randomUUID } from 'node:crypto';
+import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TelegramContact, TelegramStoreView } from '../../shared/telegram.js';
 import type { HubDatabase, HubSql } from '../database.js';
@@ -170,6 +171,21 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     return this.enqueue(async () => {
       await this.commit(this.nextUpdate(input));
       return this.snapshot();
+    });
+  }
+
+  finishCloudTransfer(source: StoredTelegram): Promise<void> {
+    return this.enqueue(async () => {
+      const next = this.clearedCloudTransfer(source);
+      if (!next) return;
+      await this.commit(next);
+      const file = join(this.directory, 'telegram.json');
+      try {
+        const old = readTelegramFile(file);
+        if (old?.config.token && old.config.token === source.config.token) unlinkSync(file);
+      } catch {
+        // The current PostgreSQL state was already cleared. Preserve an unreadable legacy file.
+      }
     });
   }
 

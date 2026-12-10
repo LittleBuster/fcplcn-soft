@@ -150,6 +150,10 @@ async function standalone() {
       .getByLabel('Пароль', { exact: true })
       .fill(process.env.FCPLCN_CLOUD_RESIZE_PASSWORD || '');
     await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    const later = page.getByRole('button', { name: 'Позже', exact: true });
+    const control = page.locator('[data-cloud-nav="control"]');
+    await expect(later.or(control).first()).toBeVisible();
+    if (await later.isVisible()) await later.click();
     await checkPortalResize({ page, artifacts: path.resolve(__dirname, '../.artifacts') });
   } finally {
     await browser.close();

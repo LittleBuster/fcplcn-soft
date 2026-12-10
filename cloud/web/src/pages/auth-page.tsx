@@ -8,7 +8,7 @@ import { failure, roles } from '../lib/presentation';
 /** Данные формы входа, первого запуска или принятия приглашения. */
 interface AuthProps {
   session: CloudSession;
-  onSession: (value: CloudSession) => void;
+  onSession: (value: CloudSession, usedEmptyPassword: boolean) => void;
   invite: string;
 }
 
@@ -64,20 +64,22 @@ export function AuthPage({ session, onSession, invite }: AuthProps) {
           setBusy(true);
           setError('');
           try {
-            if (invite) await api('/invites/accept', { token: invite, email, name, password });
-            else if (session.setupRequired)
-              await api('/auth/setup', { setupKey, email, name, password });
-            else
-              await api('/auth/login', {
+            let next: CloudSession;
+            if (create) {
+              if (invite) await api('/invites/accept', { token: invite, email, name, password });
+              else await api('/auth/setup', { setupKey, email, name, password });
+              next = await api<CloudSession>('/session');
+            } else {
+              next = await api<CloudSession>('/auth/login', {
                 username,
                 password,
                 ...(totp.trim() ? { totp: totp.trim() } : {}),
               });
-            const next = await api<CloudSession>('/session');
+            }
             sessionToken(next.csrfToken);
             setPassword('');
             setTotp('');
-            onSession(next);
+            onSession(next, !create && password === '');
           } catch (error) {
             setError(failure(error));
           } finally {

@@ -205,6 +205,20 @@ export abstract class TelegramState {
     return this.storageError;
   }
 
+  /** Private one-way export for the authenticated migration to the paired cloud. */
+  cloudTransferState(): StoredTelegram | undefined {
+    const { config, lastContact } = this.state;
+    if (this.storageError || (!config.token && !config.chats.length && !lastContact)) return;
+    return structuredClone(this.state);
+  }
+
+  protected clearedCloudTransfer(source: StoredTelegram): StoredTelegram | undefined {
+    if (this.storageError || JSON.stringify(this.state) !== JSON.stringify(source)) return;
+    const next = defaultTelegramState();
+    next.config.revision = Math.min(this.state.config.revision + 1, MAX_REVISION);
+    return next;
+  }
+
   /** Return a clone of the public form. The token and replay cursor are never included. */
   snapshot(): TelegramStoreView {
     return {
@@ -381,6 +395,11 @@ export class TelegramStore extends TelegramState implements HubTelegramStore {
   update(input: unknown): TelegramStoreView {
     this.commit(this.nextUpdate(input));
     return this.snapshot();
+  }
+
+  finishCloudTransfer(source: StoredTelegram): void {
+    const next = this.clearedCloudTransfer(source);
+    if (next) this.commit(next);
   }
 
   observeContact(value: TelegramContact, current?: () => boolean): void {

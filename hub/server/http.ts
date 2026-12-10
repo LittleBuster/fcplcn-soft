@@ -10,16 +10,13 @@ import { CredentialStore, type HubCredentials } from './credentials.js';
 import { isLoopback, type HubConfig } from './config.js';
 import { Scenes } from './scenes.js';
 import type { SceneScheduler } from './scheduler.js';
-import type { TelegramView } from '../shared/telegram.js';
-import { HubControl, type TelegramAPI } from './control.js';
-export type { TelegramAPI } from './control.js';
+import { HubControl } from './control.js';
 import type { CloudMethod, HubCloudView } from '../shared/cloud.js';
 import {
   HISTORY_PERIOD_ERROR,
   historyPeriodFromQuery,
   historyRoute,
 } from '../shared/history-routes.js';
-import { TelegramAPIError } from './telegram/client.js';
 import type { HistoryReaders } from './history-query.js';
 import { withActivity } from './activity-context.js';
 import { PlcMqttAccounts, PlcMqttError } from './plc-mqtt.js';
@@ -102,7 +99,6 @@ export interface ServerOptions extends HistoryReaders {
   scheduler?: SceneScheduler;
   onManualCommandBusy?: (busy: boolean) => void;
   plcDir?: string;
-  telegram?: TelegramAPI;
   onControlReady?: (actions: HubControl) => void;
   control?: HubControl;
   cloud?: HubCloudAPI;
@@ -119,7 +115,6 @@ export function createHubServer({
   scheduler,
   onManualCommandBusy,
   plcDir,
-  telegram,
   onControlReady,
   control: suppliedControl,
   cloud,
@@ -161,7 +156,6 @@ export function createHubServer({
       product,
       mode: config.mode,
       dataDir: config.dataDir,
-      telegram,
       onBusy: onManualCommandBusy,
     });
   controls.setHistoryReaders({
@@ -412,9 +406,7 @@ export function createHubServer({
           ? 40 * 1024
           : relative.startsWith('/scenes')
             ? 32 * 1024
-            : relative === '/telegram'
-              ? 24 * 1024
-              : 8192;
+            : 8192;
         let payload: Record<string, unknown> = {};
         if (method === 'GET' && historyRoute(relative)) {
           const period = historyPeriodFromQuery(url.searchParams);
@@ -479,10 +471,7 @@ export function createHubServer({
       if (!response.headersSent)
         reply(response, status, {
           error:
-            status < 500 ||
-            error instanceof TelegramAPIError ||
-            error instanceof PlcMqttError ||
-            error instanceof PlcDiscoveryError
+            status < 500 || error instanceof PlcMqttError || error instanceof PlcDiscoveryError
               ? failure.message
               : 'Не удалось выполнить запрос',
         });

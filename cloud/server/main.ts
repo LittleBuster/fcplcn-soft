@@ -69,6 +69,7 @@ async function main(): Promise<void> {
     await server.ready;
     // This deployment runs one cloud instance, so any reservations left on boot were interrupted.
     await server.pairing.reconcilePending({ recoverProvisioning: true });
+    await server.telegram.start();
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(config.port, config.host, () => {
@@ -77,7 +78,7 @@ async function main(): Promise<void> {
       });
     });
   })().catch(async (error) => {
-    await Promise.all([bridge.stop(), broker.stop()]);
+    await Promise.all([server.telegram.stop(), bridge.stop(), broker.stop()]);
     await db.close();
     throw error;
   });
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
     const deadline = setTimeout(() => process.exit(1), 12000).unref();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await server.telegram.stop();
     await Promise.all([bridge.stop(), broker.stop()]);
     await db.close();
     clearTimeout(deadline);

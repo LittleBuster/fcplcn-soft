@@ -386,6 +386,7 @@ async function checkPult() {
   try {
     await page.goto(base + '/#pult');
     await page.getByRole('button', { name: 'Войти в хаб' }).click();
+    await page.locator('[data-password-setup]').getByRole('button', { name: 'Позже' }).click();
     await page.locator('[data-pult]').waitFor();
     await page.locator('[data-pult-command]:not([disabled])').first().waitFor();
     assert.equal(

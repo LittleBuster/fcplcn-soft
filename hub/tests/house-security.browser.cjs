@@ -373,6 +373,7 @@ async function standalone() {
   try {
     await page.goto(base);
     await page.getByRole('button', { name: 'Войти в хаб' }).click();
+    await page.locator('[data-password-setup]').getByRole('button', { name: 'Позже' }).click();
     await page.locator('[data-device-id]').first().waitFor();
     await checkHouseSecurity({
       page,

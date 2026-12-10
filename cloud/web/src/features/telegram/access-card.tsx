@@ -1,5 +1,5 @@
 /** @file Именной список разрешённых чатов и черновик нового пользователя. */
-import { Icon } from '../../icons';
+import { Icon } from '../../../../../hub/web/src/icons';
 import { date } from './model';
 import type { TelegramSettings } from './use-telegram-settings';
 

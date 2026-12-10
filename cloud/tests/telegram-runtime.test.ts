@@ -1,0 +1,228 @@
+/** @file Cloud bot credentials, migration races and single-session control dispatch. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { CloudHubView } from '../../hub/shared/cloud.js';
+import type { HubSnapshot } from '../../hub/shared/types.js';
+import type { StoredTelegram } from '../../hub/server/telegram/store.js';
+import type { CloudBridgeAPI } from '../server/application/hub-operations.js';
+import { CloudDatabase } from '../server/db.js';
+import { CloudTelegram } from '../server/telegram/index.js';
+import { CloudTelegramActions } from '../server/telegram/actions.js';
+import { CloudTelegramStore } from '../server/telegram/store.js';
+
+const databaseUrl = process.env.FCPLCN_CLOUD_TEST_DATABASE_URL;
+const credential = '12345678:' + 'T'.repeat(35);
+const chatId = '1800222001';
+
+test(
+  'Telegram homes encrypt bot secrets and acknowledge an identical concurrent migration without overwriting later grants',
+  {
+    skip: !databaseUrl,
+  },
+  async () => {
+    const schema = 'telegram_' + randomBytes(8).toString('hex');
+    const admin = new CloudDatabase(databaseUrl!);
+    const db = new CloudDatabase(databaseUrl!, { schema });
+    const first = randomUUID(),
+      second = randomUUID(),
+      hub = randomUUID();
+    const masterKey = randomBytes(32);
+    const runtime = new CloudTelegram({
+      db,
+      masterKey,
+      productName: 'FCPLCn',
+      activeHub: async () => null,
+      bridge: {
+        snapshot: () => ({ online: false, lastSeenAt: null, sessionId: null, snapshot: null }),
+        async request() {
+          throw new Error('No requests should leave the test');
+        },
+        revoke() {},
+      },
+      transportFactory: () => ({
+        async identity() {
+          return { id: 12345678, username: 'test_bot', name: 'Проверка' };
+        },
+        async webhook() {
+          return false;
+        },
+        async updates() {
+          throw new Error('Poller should start only with the application');
+        },
+        async send() {
+          throw new Error('Testing must not send a message');
+        },
+      }),
+    });
+    try {
+      await admin.query(`CREATE SCHEMA ${schema}`);
+      await db.migrate();
+      await db.query("INSERT INTO cloud_homes(id,name) VALUES($1,'Первый дом'),($2,'Второй дом')", [
+        first,
+        second,
+      ]);
+      await db.query(
+        "INSERT INTO cloud_hubs(id,home_id,name,installation_id) VALUES($1,$2,'Хаб','fake-installation')",
+        [hub, first],
+      );
+      assert.equal((await runtime.snapshot(first)).config.tokenConfigured, false);
+      const state: StoredTelegram = {
+        version: 1,
+        config: {
+          revision: 3,
+          enabled: true,
+          token: credential,
+          chats: [{ chatId, label: 'Доступ', name: '', username: '', lastSeenAt: null }],
+        },
+        lastContact: null,
+        cursor: { tokenHash: createHash('sha256').update(credential).digest('hex'), updateId: 407 },
+      };
+      const authorize = async () => ({ homeId: first, hubId: hub });
+      const results = await Promise.all([
+        runtime.importLegacy(state, authorize),
+        runtime.importLegacy(state, authorize),
+      ]);
+      assert.deepEqual(results, ['imported', 'imported']);
+      const view = await runtime.snapshot(first);
+      assert.equal(view.config.revision, 3);
+      assert.equal(view.config.chats[0].chatId, chatId);
+      assert.equal(view.config.tokenConfigured, true);
+      assert.ok(!JSON.stringify(view).includes(credential));
+      const stored = await db.query('SELECT state FROM cloud_telegram_settings WHERE home_id=$1', [
+        first,
+      ]);
+      assert.ok(!JSON.stringify(stored.rows).includes(credential));
+      const priorStore = await CloudTelegramStore.open(db, masterKey, first);
+      assert.equal(priorStore.config().token, credential);
+      assert.equal(priorStore.cursor(), 407);
+      assert.equal(
+        (await CloudTelegramStore.open(db, randomBytes(32), first)).config().enabled,
+        false,
+      );
+      assert.deepEqual(await runtime.test(first), {
+        ok: true,
+        botUsername: 'test_bot',
+        botName: 'Проверка',
+      });
+      assert.equal((await runtime.snapshot(second)).config.tokenConfigured, false);
+      await assert.rejects(
+        runtime.update(second, {
+          baseRevision: 1,
+          enabled: false,
+          token: credential.replace(/T+$/, 'S'.repeat(35)),
+          chats: [],
+        }),
+        /уже подключён к другому дому/,
+      );
+      await runtime.update(first, { baseRevision: 3, enabled: false, chats: [] });
+      assert.equal(await runtime.importLegacy(state, authorize), 'imported');
+      assert.deepEqual((await runtime.snapshot(first)).config.chats, []);
+      const recovered = await CloudTelegramStore.open(db, masterKey, first);
+      assert.equal(recovered.cursor(), 407);
+      assert.equal(recovered.allowed(chatId), false);
+    } finally {
+      await runtime.stop();
+      await db.close();
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.close();
+    }
+  },
+);
+
+test('Telegram dispatch checks the current home and live PLC again at send and renders charts from hub history', async () => {
+  const snapshot: HubSnapshot = {
+    broker: { connected: true, error: null },
+    devices: [
+      {
+        id: 'fcplcn-cloud-plc',
+        name: 'Котельная',
+        room: '',
+        boardId: '',
+        firmwareVersion: '',
+        bootId: 'original-boot',
+        status: 'online',
+        online: true,
+        connectionGeneration: 1,
+        lastSeenAt: null,
+        uptimeSec: 1,
+        controllers: {
+          lights: { kind: 'lights', fresh: true, receivedAt: '', data: { revision: 7 } },
+        },
+      },
+    ],
+    commands: [],
+    product: { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' },
+    mode: 'mqtt',
+    now: '',
+    scenes: { definitions: [], activeRun: null, runs: [] },
+  };
+  const first: CloudHubView = { online: true, lastSeenAt: null, sessionId: 's1', snapshot };
+  let paired = 'hub-a',
+    switchedDuringSend = false,
+    revoked = false;
+  const published: string[] = [];
+  const bridge: CloudBridgeAPI = {
+    snapshot: () => first,
+    revoke() {},
+    async request(hubId, method, path, body, actor, signal, authorize) {
+      assert.equal(hubId, 'hub-a');
+      assert.equal(signal?.aborted, false);
+      assert.equal(actor.source, 'telegram');
+      assert.equal(actor.userId, chatId);
+      if (switchedDuringSend) paired = 'hub-b';
+      await authorize!();
+      published.push(path);
+      if (method === 'POST') {
+        assert.deepEqual(body?.target, { bootId: 'original-boot', baseRevision: 7 });
+        return { status: 200, data: { status: 'applied' } };
+      }
+      assert.deepEqual(body, { period: 'day' });
+      return {
+        status: 200,
+        data: {
+          deviceName: 'Котельная',
+          sensorName: 'Подача',
+          period: 'day',
+          points: [{ hour: new Date().toISOString(), temperatureC: 25, humidityPct: null }],
+        },
+      };
+    },
+  };
+  const gateway = new CloudTelegramActions('home-a', { activeHub: async () => paired, bridge });
+  let reset = 0;
+  const context = {
+    chatId,
+    name: 'Хозяин',
+    permitted: () => !revoked,
+    signal: new AbortController().signal,
+    resetMenus: () => {
+      ++reset;
+    },
+  };
+  await gateway.withChat(context, async () => {
+    assert.equal(gateway.actions.snapshot().devices[0].id, 'fcplcn-cloud-plc');
+    assert.equal(
+      (await gateway.actions.command('fcplcn-cloud-plc', 'lights', 'one', true)).status,
+      'applied',
+    );
+    const chart = await gateway.actions.meteoChart!('fcplcn-cloud-plc', 'supply', 'day');
+    assert.deepEqual(chart?.photo.subarray(0, 8), Buffer.from('89504e470d0a1a0a', 'hex'));
+    switchedDuringSend = true;
+    await assert.rejects(
+      gateway.actions.command('fcplcn-cloud-plc', 'lights', 'one', true),
+      /Связь с хабом изменилась/,
+    );
+    revoked = true;
+    await assert.rejects(
+      gateway.actions.command('fcplcn-cloud-plc', 'lights', 'one', false),
+      /Доступ Telegram отозван/,
+    );
+  });
+  assert.deepEqual(published, [
+    '/devices/fcplcn-cloud-plc/commands',
+    '/devices/fcplcn-cloud-plc/meteo/supply/history',
+  ]);
+  await gateway.withChat(context, async () => {});
+  assert.equal(reset, 2);
+});

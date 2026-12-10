@@ -17,6 +17,7 @@ type Name =
   | 'key'
   | 'copy'
   | 'clock'
+  | 'telegram'
   | 'trash'
   | 'plus'
   | 'lock';
@@ -79,6 +80,12 @@ const paths: Record<Name, ComponentChildren> = {
     <>
       <circle cx="12" cy="12" r="10" />
       <path d="M12 5v7l4 3" />
+    </>
+  ),
+  telegram: (
+    <>
+      <path d="m3 10 18-7-5 18-5-7-8-4Z" />
+      <path d="m11 14 6-7m-6 7v6l4-4" />
     </>
   ),
   trash: <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />,

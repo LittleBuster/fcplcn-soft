@@ -149,6 +149,11 @@ async function checkDirectUserCreation({ page, browser, base, homeId, request, s
         .getByRole('heading', { name: 'Пульт.', exact: true }),
     ).toBeVisible();
     await expect(member.locator('[data-cloud-nav="users"]')).toHaveCount(0);
+    await expect(member.locator('[data-cloud-nav="telegram"]')).toHaveCount(0);
+    assert.equal(
+      (await request(`/homes/${homeId}/telegram`, undefined, 'GET', context)).status(),
+      403,
+    );
     await expect(member.locator('[data-cloud-nav="notifications"]')).toHaveCount(0);
     assert.equal((await session(context)).user.id, user.id);
   } finally {
@@ -201,6 +206,7 @@ async function run() {
   const noticesOnly = process.env.FCPLCN_CLOUD_BROWSER_NOTICES_ONLY === '1';
   const leaksOnly = process.env.FCPLCN_CLOUD_BROWSER_LEAKS_ONLY === '1';
   const newUserOnly = process.env.FCPLCN_CLOUD_BROWSER_NEW_USER_ONLY === '1';
+  const telegramOnly = process.env.FCPLCN_CLOUD_BROWSER_TELEGRAM_ONLY === '1';
   let server, engine, scenes, control, installer, browser, page, securityHarness;
   try {
     await db.migrate();
@@ -313,10 +319,31 @@ async function run() {
     page = await owner.newPage();
     page.setDefaultTimeout(15000);
     const errors = [],
-      external = [];
+      external = [],
+      expectedHttpErrors = new Set();
+    const expectHttpError = (url, status) => {
+      const expected = { url, status, remaining: 1 };
+      expectedHttpErrors.add(expected);
+      return () => expectedHttpErrors.delete(expected);
+    };
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
-      if (message.type() === 'error') errors.push(message.text());
+      if (message.type() !== 'error') return;
+      for (const expected of expectedHttpErrors) {
+        if (
+          expected.remaining &&
+          message.location().url === expected.url &&
+          message
+            .text()
+            .startsWith(
+              `Failed to load resource: the server responded with a status of ${expected.status} (`,
+            )
+        ) {
+          expected.remaining--;
+          return;
+        }
+      }
+      errors.push(message.text());
     });
     page.on('request', (request) => {
       if (!request.url().startsWith(base)) external.push(request.url());
@@ -354,12 +381,34 @@ async function run() {
     await expect(page.getByLabel('Логин', { exact: true })).toHaveValue('admin');
     await expect(page.getByLabel('Пароль', { exact: true })).toHaveValue('');
     assert.equal((await session()).setupRequired, false);
+
+    const skipPassword = await browser.newContext();
+    const skipPage = await skipPassword.newPage();
+    try {
+      await skipPage.goto(base);
+      const login = skipPage.getByRole('button', { name: 'Войти', exact: true });
+      await login.click();
+      await expect(skipPage.getByRole('heading', { name: 'Задайте пароль' })).toBeVisible();
+      await skipPage.getByRole('button', { name: 'Позже' }).click();
+      const start = skipPage.getByRole('heading', { name: 'Ваш первый дом' });
+      await expect(start).toBeVisible();
+      await skipPage.getByRole('button', { name: 'Выйти из облака' }).click();
+      await login.click();
+      await expect(start).toBeVisible();
+    } finally {
+      await skipPassword.close();
+    }
+
     await page.getByRole('button', { name: 'Войти', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Ваш первый дом' })).toBeVisible();
-    await page.locator('.account-button').click();
+    await expect(page.getByRole('heading', { name: 'Задайте пароль' })).toBeVisible();
+    await expect(
+      page.getByRole('checkbox', { name: 'Изменить пароль', exact: true }),
+    ).toBeChecked();
+    await expect(
+      page.getByRole('button', { name: 'Сохранить учётные данные', exact: true }),
+    ).toBeDisabled();
     await page.getByLabel('Логин', { exact: true }).fill('sergey');
     await expect(page.getByLabel('Текущий пароль', { exact: true })).toHaveValue('');
-    await page.getByRole('checkbox', { name: 'Изменить пароль', exact: true }).check();
     await page.getByLabel('Новый пароль', { exact: true }).fill('FCPLCn-owner-password-123');
     await expect(page.getByLabel('Логин', { exact: true })).toHaveValue('sergey');
     const credentialsSaved = page.waitForResponse(
@@ -372,6 +421,7 @@ async function run() {
     assert.equal(accountReply.status(), 200);
     assert.equal((await accountReply.json()).user.username, 'sergey');
     await expect.poll(async () => (await session()).user?.username).toBe('sergey');
+    await expect(page.getByRole('heading', { name: 'Профиль и безопасность' })).toBeVisible();
     const defaultId = (await session()).user.id;
     await shot('cloud-account-desktop');
     const oldLogin = await browser.newContext();
@@ -418,6 +468,37 @@ async function run() {
     assert.equal(claim.status(), 200, await claim.text());
     await expect(page.locator('.connection-badge')).toContainText('Дом на связи');
     await shot('cloud-connection-desktop');
+    if (
+      telegramOnly ||
+      (!newUserOnly &&
+        !illustrationOnly &&
+        !securityOnly &&
+        !noticesOnly &&
+        !leaksOnly &&
+        process.env.FCPLCN_CLOUD_BROWSER_RESIZE_ONLY !== '1')
+    ) {
+      const settings = await request(`/homes/${homeId}/telegram`);
+      assert.equal(settings.status(), 200, await settings.text());
+      const telegram = await settings.json();
+      assert.equal(telegram.config.enabled, false);
+      assert.equal(telegram.config.tokenConfigured, false);
+      assert.equal(Object.hasOwn(telegram.config, 'token'), false);
+      await require('./telegram.browser.cjs').checkTelegram({
+        page,
+        base,
+        homeId,
+        artifacts,
+        expectHttpError,
+      });
+      const portal = page.frameLocator('[data-hub-portal]');
+      await portal.locator('[data-device-id="fcplcn-demo-living"]').waitFor();
+      await expect(portal.locator('[data-nav="telegram"]')).toHaveCount(0);
+      if (telegramOnly) {
+        assert.deepEqual(errors, []);
+        assert.deepEqual(external, []);
+        return;
+      }
+    }
     if (
       newUserOnly ||
       (!illustrationOnly &&

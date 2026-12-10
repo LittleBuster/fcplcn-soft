@@ -1,11 +1,12 @@
 /** @file Черновик Telegram, отменяемый опрос и сохранение с проверкой ревизии. */
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { TelegramView } from '../../../../shared/telegram.js';
-import { api, ApiError, jsonBody } from '../../api';
+import type { TelegramView } from '../../../../../hub/shared/telegram.js';
+import { api, APIError } from '../../api';
 import { chatIdValid, type ChatDraft } from './model';
 
 /** Сохраняет несохранённые поля при опросе и отбрасывает ответы устаревших запросов. */
-export function useTelegramSettings() {
+export function useTelegramSettings(homeId: string) {
+  const endpoint = `/homes/${encodeURIComponent(homeId)}/telegram`;
   // Последний ответ сервера и независимый от опроса черновик настроек.
   const [view, setView] = useState<TelegramView | null>(null);
   const [revision, setRevision] = useState(0);
@@ -21,7 +22,6 @@ export function useTelegramSettings() {
   const [initialLoading, setInitialLoading] = useState(true);
   const [notice, setNotice] = useState<{ text: string; kind: string } | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [conflict, setConflict] = useState(false);
 
   // Защита от перекрытия запросов и применения ответа после сохранения или закрытия панели.
   const mounted = useRef(true);
@@ -49,7 +49,6 @@ export function useTelegramSettings() {
     setRemoveToken(false);
     dirtyRef.current = false;
     setDirty(false);
-    setConflict(false);
   }
 
   /** Обновляет состояние бота; замена черновика допускается только по явной перезагрузке. */
@@ -62,7 +61,7 @@ export function useTelegramSettings() {
     const version = loadVersion.current;
     loading.current = true;
     try {
-      const next = await api<TelegramView>('/telegram', { signal });
+      const next = await api<TelegramView>(endpoint, undefined, 'GET', signal);
       if (!mounted.current || signal?.aborted || version !== loadVersion.current) return;
       setView(next);
       setLoadError('');
@@ -153,15 +152,13 @@ export function useTelegramSettings() {
     setBusy(true);
     setNotice(null);
     loadVersion.current++;
+    let rereadRevision = false;
     try {
-      const next = await api<TelegramView>('/telegram', {
-        method: 'POST',
-        ...jsonBody({
-          baseRevision: revision,
-          enabled,
-          chats,
-          ...(token.trim() ? { token: token.trim() } : removeToken ? { token: null } : {}),
-        }),
+      const next = await api<TelegramView>(endpoint, {
+        baseRevision: revision,
+        enabled,
+        chats,
+        ...(token.trim() ? { token: token.trim() } : removeToken ? { token: null } : {}),
       });
       if (!mounted.current) return;
       setView(next);
@@ -169,14 +166,17 @@ export function useTelegramSettings() {
       setNotice({ kind: 'success', text: 'Настройки Telegram сохранены.' });
     } catch (error) {
       if (!mounted.current) return;
-      if (error instanceof ApiError && error.status === 409) setConflict(true);
+      rereadRevision = error instanceof APIError && error.status === 409;
       setNotice({
         kind: 'error',
         text: error instanceof Error ? error.message : 'Не удалось сохранить настройки',
       });
     } finally {
       busyRef.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        setBusy(false);
+        if (rereadRevision) void load();
+      }
     }
   }
 
@@ -186,7 +186,7 @@ export function useTelegramSettings() {
     setTesting(true);
     setNotice(null);
     try {
-      await api('/telegram/test', { method: 'POST', ...jsonBody({}) });
+      await api(endpoint + '/test', {});
       if (mounted.current) {
         setNotice({ kind: 'success', text: 'Telegram подтвердил токен бота.' });
         await load();
@@ -224,7 +224,6 @@ export function useTelegramSettings() {
     notice,
     setNotice,
     loadError,
-    conflict,
     changed,
     load,
     addChat,

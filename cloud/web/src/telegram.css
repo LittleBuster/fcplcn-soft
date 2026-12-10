@@ -6,3 +6,18 @@
 @import './features/telegram/styles/access.css';
 @import './features/telegram/styles/preview.css';
 @import './features/telegram/styles/responsive.css';
+
+.telegram-page {
+  --accent: var(--blue);
+  --line: var(--border);
+  --green: #99d8b8;
+  --amber: #ebcf8c;
+  --red: #f0a3b1;
+}
+
+.telegram-state .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}

@@ -1,0 +1,209 @@
+/** @file Route Telegram menu operations only to the same paired home and live hub session. */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { CloudActor, CloudMethod } from '../../../hub/shared/cloud.js';
+import type { HistoryPeriod, HistoryRoute } from '../../../hub/shared/history-routes.js';
+import type { MeteoHistory } from '../../../hub/shared/meteo-history.js';
+import type { CommandView, HubSnapshot, SceneRun } from '../../../hub/shared/types.js';
+import type { EngineSnapshot } from '../../../hub/src/engine-types.js';
+import type { TelegramActions, TelegramChatContext } from '../../../hub/server/telegram/bot.js';
+import { createTelegramHistoryChart } from '../../../hub/server/telegram/history.js';
+import { createTelegramMeteoChart } from '../../../hub/server/telegram/meteo.js';
+import type { CloudBridgeAPI } from '../application/hub-operations.js';
+import { CloudBridgeError } from '../bridge.js';
+import { CloudError, object } from '../errors.js';
+import type { CloudHomes } from '../users.js';
+import type { AuditOutcome, CloudAuditResults } from '../storage/audit-results.js';
+
+export interface TelegramHubOptions {
+  activeHub(homeId: string): Promise<string | null>;
+  bridge: CloudBridgeAPI;
+  audit?: Pick<CloudHomes, 'audit'>;
+  auditResults?: Pick<CloudAuditResults, 'record'>;
+}
+
+interface ChatSession extends TelegramChatContext {
+  hubId: string | null;
+  sessionId: string | null;
+}
+
+const disconnected: EngineSnapshot = {
+  broker: { connected: false, error: 'Хаб не в сети' },
+  devices: [],
+  commands: [],
+};
+
+function requireReply<T>(result: { status: number; data: unknown }): T {
+  if (result.status >= 400)
+    throw new CloudError(
+      object(result.data) && typeof result.data.error === 'string'
+        ? result.data.error
+        : 'Хаб не подтвердил операцию',
+      result.status,
+    );
+  return result.data as T;
+}
+
+function historyPath(route: HistoryRoute): string {
+  if (route.kind === 'connection')
+    return route.deviceId
+      ? `/devices/${route.deviceId}/connection-history`
+      : '/devices/connection-history';
+  if (route.kind === 'heating') return `/devices/${route.deviceId}/heating/history`;
+  return `/devices/${route.deviceId}/${route.kind}/${route.itemId}/history`;
+}
+
+function auditOutcome({ status, data }: { status: number; data: unknown }): AuditOutcome {
+  const state = object(data) ? data.status : null;
+  if (state === 'unknown' || (object(data) && data.unknown === true)) return 'unknown';
+  if (status >= 400 || state === 'rejected' || state === 'failed') return 'rejected';
+  if (state === 'partial') return 'partial';
+  if (status === 202 || state === 'pending' || state === 'running') return 'accepted';
+  return 'confirmed';
+}
+
+export class CloudTelegramActions {
+  private readonly chat = new AsyncLocalStorage<ChatSession>();
+  private lastConnection?: string;
+
+  constructor(
+    private readonly homeId: string,
+    private readonly options: TelegramHubOptions,
+  ) {}
+
+  withChat = async <T>(chat: TelegramChatContext, operation: () => Promise<T>): Promise<T> => {
+    const hubId = await this.options.activeHub(this.homeId).catch(() => null);
+    const view = hubId ? this.options.bridge.snapshot(hubId) : null;
+    const sessionId = view?.online ? view.sessionId : null;
+    const connection = sessionId ? `${hubId}/${sessionId}` : '';
+    if (this.lastConnection !== connection) {
+      chat.resetMenus();
+      this.lastConnection = connection;
+    }
+    return this.chat.run({ ...chat, hubId, sessionId }, operation);
+  };
+
+  private live(session = this.chat.getStore()): HubSnapshot | undefined {
+    if (!session?.hubId || !session.sessionId || !session.permitted() || session.signal.aborted)
+      return;
+    const current = this.options.bridge.snapshot(session.hubId);
+    return current.online && current.sessionId === session.sessionId
+      ? (current.snapshot ?? undefined)
+      : undefined;
+  }
+
+  private async request(
+    method: CloudMethod,
+    path: string,
+    body?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) {
+    const session = this.chat.getStore();
+    if (!session?.permitted()) throw new CloudError('Доступ Telegram отозван', 403);
+    const { hubId } = session;
+    const snapshot = this.live(session);
+    if (!hubId || !snapshot) throw new CloudError('Хаб не в сети. Команда не отправлена.', 503);
+    const actor: CloudActor = {
+      userId: session.chatId,
+      displayName: session.name.slice(0, 128),
+      role: 'owner',
+      securityControl: true,
+      source: 'telegram',
+    };
+    const deviceId = /^\/devices\/(fcplcn-[a-zA-Z0-9_-]+)\/(?:commands$|service\/)/.exec(path)?.[1];
+    const device = snapshot.devices.find(({ id }) => id === deviceId);
+    const authorize = async () => {
+      const currentHub = await this.options.activeHub(this.homeId);
+      const current = this.live(session);
+      if (currentHub !== hubId || !current)
+        throw new CloudError('Связь с хабом изменилась. Команда не отправлена.', 503);
+      if (method !== 'GET' && deviceId) {
+        const plc = current.devices.find(({ id }) => id === deviceId);
+        if (
+          !plc?.online ||
+          !device?.online ||
+          plc.bootId !== device.bootId ||
+          plc.connectionGeneration !== device.connectionGeneration
+        )
+          throw new CloudError('Связь с ПЛК изменилась. Команда не отправлена.', 503);
+      }
+      return actor;
+    };
+    await authorize();
+    const auditId =
+      method !== 'GET' && this.options.audit
+        ? await this.options.audit.audit(
+            this.homeId,
+            null,
+            `${method} ${path}`,
+            hubId,
+            'pending',
+            `Telegram · ${session.name} (${session.chatId})`,
+          )
+        : undefined;
+    const finish = async (outcome: AuditOutcome) => {
+      if (auditId && this.options.auditResults)
+        await this.options.auditResults.record(auditId, outcome).catch(() => {});
+    };
+    try {
+      const result = await this.options.bridge.request(
+        hubId,
+        method,
+        path,
+        body,
+        actor,
+        signal && signal !== session.signal
+          ? AbortSignal.any([signal, session.signal])
+          : session.signal,
+        authorize,
+      );
+      await finish(auditOutcome(result));
+      return result;
+    } catch (error) {
+      await finish(error instanceof CloudBridgeError && !error.unknown ? 'rejected' : 'unknown');
+      throw error;
+    }
+  }
+
+  private readHistory = (route: HistoryRoute, period: HistoryPeriod) =>
+    this.request('GET', historyPath(route), { period });
+
+  readonly actions: TelegramActions = {
+    snapshot: () => this.live() ?? disconnected,
+    scenes: () => this.live()?.scenes ?? { definitions: [], activeRun: null, runs: [] },
+    houseStatus: () => this.live()?.houseSecurity,
+    command: async (deviceId, controller, itemId, value) => {
+      const device = this.live()?.devices.find(({ id }) => id === deviceId);
+      const revision = device?.controllers[controller]?.data.revision;
+      const target =
+        (controller === 'lights' || controller === 'sockets') &&
+        device?.bootId &&
+        typeof revision === 'number' &&
+        Number.isInteger(revision) &&
+        revision >= 1 &&
+        revision <= 0xffff_ffff
+          ? { bootId: device.bootId, baseRevision: revision }
+          : undefined;
+      return requireReply<CommandView>(
+        await this.request('POST', `/devices/${deviceId}/commands`, {
+          controller,
+          itemId,
+          value,
+          ...(target && { target }),
+        }),
+      );
+    },
+    runScene: async (id, signal) =>
+      requireReply<SceneRun>(await this.request('POST', `/scenes/${id}/run`, {}, signal)),
+    setSceneSchedule: async (id, baseRevision, enabled) => {
+      requireReply(await this.request('PUT', `/scenes/${id}/schedule`, { baseRevision, enabled }));
+    },
+    service: (deviceId, method, path, body) =>
+      this.request(method, `/devices/${deviceId}/service${path}`, body),
+    meteoChart: createTelegramMeteoChart(async (deviceId, itemId, period) =>
+      requireReply<MeteoHistory>(
+        await this.readHistory({ kind: 'meteo', deviceId, itemId }, period),
+      ),
+    ),
+    historyChart: createTelegramHistoryChart(this.readHistory, () => this.live() ?? disconnected),
+  };
+}

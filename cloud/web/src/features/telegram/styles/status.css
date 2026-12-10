@@ -6,6 +6,10 @@
   min-width: 0;
 }
 
+.telegram-page > .notice {
+  margin-bottom: 16px;
+}
+
 .telegram-intro {
   display: flex;
   align-items: center;

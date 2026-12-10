@@ -1,4 +1,4 @@
-/** @file Telegram configuration contracts; the bot token stays exclusively on the hub. */
+/** @file Public Telegram configuration contracts; credentials are never part of a view. */
 
 export interface TelegramAllowedChat {
   chatId: string;

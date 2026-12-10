@@ -1,5 +1,5 @@
 /** @file Подключение бота и работа с секретным токеном. */
-import { Icon } from '../../icons';
+import { Icon } from '../../../../../hub/web/src/icons';
 import { date } from './model';
 import type { TelegramSettings } from './use-telegram-settings';
 
@@ -39,7 +39,7 @@ export function ConnectionCard({ settings }: { settings: TelegramSettings }) {
       <label class="telegram-switch-row">
         <span>
           <strong>Включить Telegram</strong>
-          <small>Бот работает на хабе и управляет PLC через локальную сеть.</small>
+          <small>Бот работает в облаке и отправляет команды PLC через подключённый хаб.</small>
         </span>
         <input
           type="checkbox"

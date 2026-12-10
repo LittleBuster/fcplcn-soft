@@ -1,4 +1,4 @@
-/** @file Administrator Telegram settings and one shared control gate for web and bot actions. */
+/** @file The retired hub settings endpoint and shared control gates used by Telegram. */
 import { dispatchHubRoute } from '../server/control-routes.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,14 +10,10 @@ import { createEngine } from '../src/engine.js';
 import { loadConfig, engineOptions } from '../server/config.js';
 import { createHubServer } from '../server/http.js';
 import { Scenes } from '../server/scenes.js';
-import { TelegramStore } from '../server/telegram/store.js';
-import { TelegramAPIError } from '../server/telegram/client.js';
 import type { HubControl } from '../server/control.js';
 import { TelegramMenu } from '../server/telegram/menu.js';
-import type { TelegramRuntimeStatus, TelegramView } from '../shared/telegram.js';
 
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
-const token = '123456789:' + 'A'.repeat(35);
 
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-telegram-http-'));
@@ -37,17 +33,7 @@ async function fixture(t: TestContext) {
   );
   await engine.start();
   const scenes = new Scenes(engine, { directory, demo: true });
-  const store = new TelegramStore(directory);
-  const status: TelegramRuntimeStatus = {
-    state: 'disabled',
-    botUsername: '',
-    botName: '',
-    lastPollAt: null,
-    error: null,
-  };
   let actions!: HubControl;
-  let checks = 0;
-  let checkError: TelegramAPIError | null = null;
   let schedulerBusy = false;
   const server = createHubServer({
     config,
@@ -55,18 +41,6 @@ async function fixture(t: TestContext) {
     engine,
     scenes,
     webDir: directory,
-    telegram: {
-      snapshot: () => ({ ...store.snapshot(), status }),
-      update(patch) {
-        store.update(patch);
-        return { ...store.snapshot(), status };
-      },
-      async test() {
-        checks++;
-        if (checkError) throw checkError;
-        return { ok: true };
-      },
-    },
     onControlReady(value) {
       actions = value;
     },
@@ -102,73 +76,28 @@ async function fixture(t: TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   return {
-    store,
     actions,
     engine,
     call,
     login,
-    checks: () => checks,
     busy: () => schedulerBusy,
-    testError(error: TelegramAPIError) {
-      checkError = error;
-    },
   };
 }
 
-test('Telegram settings require administrator login, reject cross-site writes and never expose the token', async (t) => {
+test('Telegram administration is retired on the LAN hub', async (t) => {
   const f = await fixture(t);
   assert.equal((await f.call('/api/v1/telegram')).status, 401);
-  assert.equal((await f.call('/api/v1/telegram', {})).status, 401);
-  assert.equal((await f.call('/api/v1/telegram/test', {})).status, 401);
-  assert.equal(f.checks(), 0);
   await f.login();
-  const initial = await f.call('/api/v1/telegram');
-  assert.equal(initial.headers.get('cache-control'), 'no-store');
-  const view = (await initial.json()) as TelegramView;
-  const patch = {
-    baseRevision: view.config.revision,
-    enabled: true,
-    token,
-    chats: [{ chatId: '12345678901', name: 'Сергей' }],
-  };
-  assert.equal((await f.call('/api/v1/telegram', patch, 'https://external.invalid')).status, 403);
-  const saved = await f.call('/api/v1/telegram', patch);
-  assert.equal(saved.status, 200);
-  const serialized = await saved.text();
-  assert.equal(serialized.includes(token), false);
-  const confirmed = JSON.parse(serialized);
-  assert.equal(confirmed.config.tokenConfigured, true);
-  assert.equal(confirmed.config.chats[0].name, 'Сергей');
-  assert.equal((await f.call('/api/v1/telegram', patch)).status, 409);
-  f.store.observeContact({
-    chatId: '9988776655',
-    name: 'Анна',
-    username: 'anna_fcplcn',
-    receivedAt: new Date().toISOString(),
-  });
-  const latest = (await f
-    .call('/api/v1/telegram')
-    .then((response) => response.json())) as TelegramView;
-  assert.ok(latest.lastContact);
-  assert.equal(latest.lastContact.chatId, '9988776655');
-  assert.equal(latest.lastContact.username, 'anna_fcplcn');
-  assert.equal(f.store.allowed('9988776655'), false, 'Discovery never grants access');
-  assert.equal((await f.call('/api/v1/telegram/test', { token })).status, 400);
-  assert.equal(f.checks(), 0);
-  assert.equal((await f.call('/api/v1/telegram/test', {})).status, 200);
-  assert.equal(f.checks(), 1);
-  f.testError(new TelegramAPIError('Telegram отклонил токен бота', 401));
-  const rejected = await f.call('/api/v1/telegram/test', {});
-  assert.equal(rejected.status, 400, 'A bad bot token does not expire the administrator session');
-  assert.match(((await rejected.json()) as { error: string }).error, /отклонил токен/);
-  f.testError(new TelegramAPIError('Нет связи с Telegram'));
-  const disconnected = await f.call('/api/v1/telegram/test', {});
-  assert.equal(disconnected.status, 503);
-  assert.equal(((await disconnected.json()) as { error: string }).error, 'Нет связи с Telegram');
-  assert.equal((await f.call('/api/v1/telegram')).status, 200);
-  const overview = await f.call('/api/v1/overview').then((response) => response.text());
-  assert.equal(overview.includes(token), false);
-  assert.equal(overview.includes('9988776655'), false);
+  for (const [path, payload] of [
+    ['/api/v1/telegram', undefined],
+    ['/api/v1/telegram', {}],
+    ['/api/v1/telegram/test', {}],
+  ] as const) {
+    const response = await f.call(path, payload);
+    assert.equal(response.status, 410);
+    assert.match(((await response.json()) as { error: string }).error, /в облаке FCPLCn/);
+  }
+  assert.equal((await f.call('/api/v1/telegram', {}, 'https://external.invalid')).status, 403);
 });
 
 test('Trusted bot actions share OTA, scene and manual-command locks with the web and scheduler', async (t) => {

@@ -76,6 +76,17 @@ export function HomeNavigation({
         ) : null}
         {canConfigure ? (
           <button
+            type="button"
+            data-cloud-nav="telegram"
+            class={view === 'telegram' ? 'active' : ''}
+            onClick={() => setView('telegram')}
+          >
+            <Icon name="telegram" />
+            Telegram
+          </button>
+        ) : null}
+        {canConfigure ? (
+          <button
             data-cloud-nav="firmware"
             class={view === 'firmware' ? 'active' : ''}
             onClick={() => setView('firmware')}

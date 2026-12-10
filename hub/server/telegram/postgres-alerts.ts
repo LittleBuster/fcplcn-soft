@@ -35,7 +35,10 @@ async function cancelRevoked(sql: HubSql, { tokenHash, chatIds }: TelegramAlarmA
 }
 
 export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
-  constructor(private readonly database: HubDatabase) {}
+  constructor(
+    private readonly database: HubDatabase,
+    private readonly deliverLocally = true,
+  ) {}
 
   async observe(
     source: string,
@@ -47,9 +50,10 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     cloudTarget?: CloudNotificationTarget,
   ) {
     await this.database.transaction(async (sql) => {
-      // Serializing journal writes makes queue positions visible in commit order.
-      // Grant updates lock this row before canceling pending deliveries.
-      await sql.query('SELECT id FROM hub_telegram_settings WHERE id = 1 FOR NO KEY UPDATE');
+      // A pairing upgrade keeps the old observation journal and all active incident keys.
+      await sql.query('SELECT pg_advisory_xact_lock(646345)');
+      if (this.deliverLocally)
+        await sql.query('SELECT id FROM hub_telegram_settings WHERE id = 1 FOR NO KEY UPDATE');
       let previous: Set<string> | undefined;
       if (recovered.length || active.some(({ group }) => group)) {
         const { rows } = await sql.query<{ alarm_key: string }>(
@@ -94,7 +98,9 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
              OR EXISTS (SELECT 1 FROM resolved WHERE alarm_key = item.recovered_from)
          ON CONFLICT (source, alarm_key) WHERE resolved_at IS NULL DO NOTHING
          RETURNING id
-       ), telegram_deliveries AS (
+       )${
+         this.deliverLocally
+           ? `, telegram_deliveries AS (
          INSERT INTO hub_telegram_alarm_deliveries(event_id, chat_id, token_hash, next_attempt_at)
          SELECT incidents.id, approved.chat_id, settings.token_hash, $3
            FROM incidents CROSS JOIN hub_telegram_settings settings
@@ -102,15 +108,17 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
           WHERE settings.enabled AND settings.token_hash = $5 AND incidents.id = ANY($7::uuid[])
             AND approved.chat_id = ANY($6::text[])
           ORDER BY array_position($7::uuid[], incidents.id), approved.chat_id
-       ) SELECT id FROM incidents`,
+       )`
+           : ''
+       } SELECT id FROM incidents`,
         [
           source,
           [...stillActive],
           observedAt,
           JSON.stringify(observed),
-          audience.tokenHash,
-          audience.chatIds,
-          deliverable.map(({ id }) => id),
+          ...(this.deliverLocally
+            ? [audience.tokenHash, audience.chatIds, deliverable.map(({ id }) => id)]
+            : []),
         ],
       );
       if (cloudTarget && rows.length) {
@@ -120,6 +128,7 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
           cloudTarget,
           observedAt,
           deliverable.filter(({ id }) => inserted.has(id)),
+          !this.deliverLocally,
         );
       }
     });

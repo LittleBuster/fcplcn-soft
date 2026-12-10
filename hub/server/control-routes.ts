@@ -55,14 +55,8 @@ export async function dispatchHubRoute(
   const job = /^\/firmware\/jobs\/([a-zA-Z0-9_-]{1,96})$/.exec(path);
   if (method === 'POST' && installation) return control.installFirmware(installation[1], body);
   if (method === 'GET' && job) return control.firmwareStatus(job[1]);
-  if (method === 'GET' && path === '/telegram')
-    return { status: 200, data: control.telegramSettings() };
-  if (method === 'POST' && path === '/telegram')
-    return { status: 200, data: await control.updateTelegram(body) };
-  if (method === 'POST' && path === '/telegram/test') {
-    if (Object.keys(body).length) throw fail('Проверка использует сохранённый токен бота', 400);
-    return { status: 200, data: await control.testTelegram() };
-  }
+  if (path === '/telegram' || path === '/telegram/test')
+    throw fail('Настройки Telegram доступны в разделе дома в облаке FCPLCn', 410);
   const service = /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/service(\/.*)$/.exec(path);
   if (service && (method === 'GET' || method === 'POST'))
     return control.service(

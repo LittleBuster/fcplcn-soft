@@ -1,0 +1,219 @@
+/** @file Per-home Telegram grants and a replay cursor committed before every action. */
+import { createHmac, randomUUID } from 'node:crypto';
+import type { TelegramContact, TelegramStoreView } from '../../../hub/shared/telegram.js';
+import {
+  decodeTelegramState,
+  defaultTelegramState,
+  TelegramState,
+  telegramStorageError,
+  TelegramStoreError,
+  type HubTelegramStore,
+  type StoredTelegram,
+} from '../../../hub/server/telegram/store.js';
+import { openTelegramToken, sealTelegramToken } from '../../../hub/server/telegram/token-cipher.js';
+import type { CloudDatabase, SQL } from '../db.js';
+import { cancelRevokedCloudTelegramAlerts } from '../storage/telegram-alerts.js';
+
+interface SettingsRow {
+  state: StoredTelegram;
+  change_id: string;
+}
+
+type LegacyImport = { homeId: string; state: 'imported' | 'existing'; changed: boolean };
+
+function homeKey(masterKey: Buffer, homeId: string) {
+  return createHmac('sha256', masterKey).update(`fcplcn-cloud/telegram/v1/${homeId}`).digest();
+}
+
+function storageValues(
+  homeId: string,
+  state: StoredTelegram,
+  token: string | null,
+  change: string,
+) {
+  return [
+    homeId,
+    { ...state, config: { ...state.config, token } },
+    state.config.token?.split(':', 1)[0] ?? null,
+    change,
+  ];
+}
+
+function duplicateBot(error: unknown): boolean {
+  return (
+    (error as { constraint?: string } | null)?.constraint === 'cloud_telegram_settings_bot_id_key'
+  );
+}
+
+/** Only this paired hub may author an import. Its acknowledgement survives lost HTTP replies. */
+export async function importLegacyTelegram(
+  database: CloudDatabase,
+  masterKey: Buffer,
+  input: unknown,
+  authorize: (sql: SQL) => Promise<{ homeId: string; hubId: string }>,
+): Promise<LegacyImport> {
+  try {
+    return await database.transaction(async (sql) => {
+      const { homeId, hubId } = await authorize(sql);
+      const received = () =>
+        sql.query('SELECT 1 FROM cloud_telegram_imports WHERE home_id=$1 AND hub_id=$2', [
+          homeId,
+          hubId,
+        ]);
+      if ((await received()).rowCount) return { homeId, state: 'imported', changed: false };
+      const state = decodeTelegramState(input);
+      const sealed =
+        state.config.token && sealTelegramToken(state.config.token, homeKey(masterKey, homeId));
+      const inserted = await sql.query(
+        `INSERT INTO cloud_telegram_settings(home_id,state,bot_id,change_id) VALUES($1,$2,$3,$4)
+         ON CONFLICT DO NOTHING`,
+        storageValues(homeId, state, sealed, randomUUID()),
+      );
+      if (inserted.rowCount !== 1) {
+        if ((await received()).rowCount) return { homeId, state: 'imported', changed: false };
+        const existing = await sql.query('SELECT 1 FROM cloud_telegram_settings WHERE home_id=$1', [
+          homeId,
+        ]);
+        if (existing.rowCount) return { homeId, state: 'existing', changed: false };
+        throw new TelegramStoreError('Этот бот уже подключён к другому дому', 409);
+      }
+      await sql.query('INSERT INTO cloud_telegram_imports(home_id,hub_id) VALUES($1,$2)', [
+        homeId,
+        hubId,
+      ]);
+      return { homeId, state: 'imported', changed: true };
+    });
+  } catch (error) {
+    if (duplicateBot(error))
+      throw new TelegramStoreError('Этот бот уже подключён к другому дому', 409);
+    throw error;
+  }
+}
+
+export class CloudTelegramStore extends TelegramState implements HubTelegramStore {
+  private pending: Promise<unknown> = Promise.resolve();
+
+  private constructor(
+    private readonly database: CloudDatabase,
+    readonly homeId: string,
+    private readonly key: Buffer,
+    state: StoredTelegram,
+    private changeId: string | null,
+    private sealedToken: string | null,
+  ) {
+    super(state);
+  }
+
+  static async open(database: CloudDatabase, masterKey: Buffer, homeId: string) {
+    const key = homeKey(masterKey, homeId);
+    const { rows } = await database.query<SettingsRow>(
+      'SELECT state,change_id FROM cloud_telegram_settings WHERE home_id=$1',
+      [homeId],
+    );
+    const saved = rows[0];
+    if (!saved)
+      return new CloudTelegramStore(database, homeId, key, defaultTelegramState(), null, null);
+    try {
+      const sealed = saved.state.config.token;
+      const token = sealed === null ? null : openTelegramToken(sealed, key);
+      const decoded = decodeTelegramState({
+        ...saved.state,
+        config: { ...saved.state.config, token },
+      });
+      return new CloudTelegramStore(database, homeId, key, decoded, saved.change_id, sealed);
+    } catch {
+      const store = new CloudTelegramStore(
+        database,
+        homeId,
+        key,
+        defaultTelegramState(),
+        saved.change_id,
+        null,
+      );
+      store.storageError = telegramStorageError;
+      return store;
+    }
+  }
+
+  update(input: unknown): Promise<TelegramStoreView> {
+    return this.enqueue(async () => {
+      await this.commit(this.nextUpdate(input));
+      return this.snapshot();
+    });
+  }
+
+  observeContact(value: TelegramContact, current?: () => boolean): Promise<void> {
+    return this.enqueue(async () => {
+      if (current?.() !== false) await this.commit(this.nextContact(value));
+    });
+  }
+
+  bootstrapCheckpoint(updateId: number, current?: () => boolean): Promise<void> {
+    return this.enqueue(async () => {
+      if (current?.() === false) return;
+      const next = this.nextBootstrapCheckpoint(updateId);
+      if (next) await this.commit(next);
+    });
+  }
+
+  checkpoint(updateId: number, current?: () => boolean): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (current?.() === false) return false;
+      const next = this.nextCheckpoint(updateId);
+      if (!next) return false;
+      await this.commit(next);
+      return true;
+    });
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(operation);
+    this.pending = result.catch(() => {});
+    return result;
+  }
+
+  private async commit(next: StoredTelegram): Promise<void> {
+    this.serialized(next);
+    const changeId = randomUUID();
+    try {
+      const nextToken = next.config.token;
+      const sealedToken =
+        nextToken === this.state.config.token
+          ? this.sealedToken
+          : nextToken && sealTelegramToken(nextToken, this.key);
+      const ids = next.config.chats.map(({ chatId }) => chatId);
+      const previousIds = this.state.config.chats.map(({ chatId }) => chatId);
+      await this.database.transaction(async (sql) => {
+        const values = storageValues(this.homeId, next, sealedToken, changeId);
+        const result =
+          this.changeId === null
+            ? await sql.query(
+                `INSERT INTO cloud_telegram_settings(home_id,state,bot_id,change_id) VALUES($1,$2,$3,$4)
+               ON CONFLICT(home_id) DO NOTHING`,
+                values,
+              )
+            : await sql.query(
+                'UPDATE cloud_telegram_settings SET state=$2,bot_id=$3,change_id=$4 WHERE home_id=$1 AND change_id=$5',
+                [...values, this.changeId],
+              );
+        if (result.rowCount !== 1) throw new Error('Telegram settings changed elsewhere');
+        if (
+          nextToken !== this.state.config.token ||
+          JSON.stringify(ids) !== JSON.stringify(previousIds)
+        )
+          await cancelRevokedCloudTelegramAlerts(sql, this.homeId, {
+            tokenHash: next.cursor.tokenHash,
+            chatIds: ids,
+          });
+      });
+      this.state = next;
+      this.changeId = changeId;
+      this.sealedToken = sealedToken;
+    } catch (error) {
+      if (duplicateBot(error))
+        throw new TelegramStoreError('Этот бот уже подключён к другому дому', 409);
+      this.storageError = telegramStorageError;
+      throw new TelegramStoreError(telegramStorageError, 503);
+    }
+  }
+}

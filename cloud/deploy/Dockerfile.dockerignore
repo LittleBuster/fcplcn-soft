@@ -6,6 +6,8 @@
 !hub/package-lock.json
 !hub/vite.config.ts
 !hub/shared/**
+!hub/server/**
+!hub/src/**
 !hub/web/**
 !hub/scripts/copy-plc-web.mjs
 !cloud/

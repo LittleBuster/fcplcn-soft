@@ -32,7 +32,7 @@ function identity(target: CloudNotificationTarget) {
 }
 
 /** Convert only the markup and escapes emitted by formatTelegramMessage to plain text. */
-function plainMessage(message: string): string {
+export function plainMessage(message: string): string {
   return message
     .replace(/<\/?(?:b|i|code|blockquote)>/g, '')
     .replace(/&(amp|lt|gt);/g, (entity) =>
@@ -50,6 +50,7 @@ export async function enqueueCloudNotifications(
   target: CloudNotificationTarget,
   observedAt: Date,
   incidents: CloudNotification[],
+  telegram = false,
 ): Promise<void> {
   const rows = incidents
     .map(({ id, message }) => ({ id, message: plainMessage(message) }))
@@ -57,11 +58,11 @@ export async function enqueueCloudNotifications(
   if (!rows.length) return;
   await sql.query(
     `INSERT INTO hub_cloud_notification_outbox
-       (event_id, hub_id, installation_id, cloud_origin, observed_at, message)
-     SELECT item.id, $1, $2, $3, $4, item.message
+       (event_id, hub_id, installation_id, cloud_origin, observed_at, message, telegram)
+     SELECT item.id, $1, $2, $3, $4, item.message, $6
        FROM jsonb_to_recordset($5::jsonb) AS item(id uuid, message text)
      ON CONFLICT (event_id) DO NOTHING`,
-    [...identity(target), observedAt, JSON.stringify(rows)],
+    [...identity(target), observedAt, JSON.stringify(rows), telegram],
   );
 }
 
@@ -102,6 +103,7 @@ export class HubCloudNotifications {
     private readonly database: HubDatabase,
     private readonly store: Pick<HubCloudStore, 'privateConfig'>,
     request = fetch,
+    private readonly mayDeliver = () => true,
   ) {
     this.request = request;
   }
@@ -110,12 +112,13 @@ export class HubCloudNotifications {
     database: HubDatabase,
     store: Pick<HubCloudStore, 'privateConfig'>,
     request?: typeof fetch,
+    mayDeliver?: () => boolean,
   ) {
     await database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646339)');
       await applyHubMigrations(sql, 'cloudNotifications');
     });
-    return new HubCloudNotifications(database, store, request);
+    return new HubCloudNotifications(database, store, request, mayDeliver);
   }
 
   start(): void {
@@ -157,7 +160,7 @@ export class HubCloudNotifications {
     );
     const config = this.store.privateConfig();
     const target = cloudNotificationTarget(config);
-    if (!target || signal.aborted) return;
+    if (!target || signal.aborted || !this.mayDeliver()) return;
     await this.database.transaction(async (sql) => {
       // One bounded attempt per pairing, even when two processes overlap during a restart.
       const { rows: locks } = await sql.query<{ acquired: boolean }>(
@@ -165,8 +168,8 @@ export class HubCloudNotifications {
         [target.hubId],
       );
       if (!locks[0]?.acquired || signal.aborted) return;
-      const { rows } = await sql.query<CloudNotification & { at: Date }>(
-        `SELECT event_id AS id, observed_at AS at, message
+      const { rows } = await sql.query<CloudNotification & { at: Date; telegram: boolean }>(
+        `SELECT event_id AS id, observed_at AS at, message, telegram
            FROM hub_cloud_notification_outbox
           WHERE hub_id = $1 AND installation_id = $2 AND cloud_origin = $3
             AND observed_at >= now() - interval '7 days'
@@ -178,6 +181,7 @@ export class HubCloudNotifications {
       if (
         !rows.length ||
         signal.aborted ||
+        !this.mayDeliver() ||
         !destination ||
         destination.hubId !== target.hubId ||
         destination.installationId !== target.installationId ||
@@ -185,7 +189,12 @@ export class HubCloudNotifications {
         !current.claim
       )
         return;
-      const events = rows.map(({ id, at, message }) => ({ id, at: at.toISOString(), message }));
+      const events = rows.map(({ id, at, message, telegram }) => ({
+        id,
+        at: at.toISOString(),
+        message,
+        ...(telegram && { telegram: true }),
+      }));
       const payload = { hubId: target.hubId, installationId: target.installationId, events };
       let body = JSON.stringify(payload);
       while (Buffer.byteLength(body) > maximumRequestBytes && events.length > 1) {

@@ -17,21 +17,14 @@ import type { SceneScheduler } from './scheduler.js';
 import type { DeviceIllustrationId } from '../shared/device-art.js';
 import { HouseSecurity } from './house-security.js';
 import { readHubHistory, type HistoryReaders } from './history-query.js';
-import type { TelegramView } from '../shared/telegram.js';
 import { PultSettings } from './pult-settings.js';
 
-export interface TelegramAPI {
-  snapshot(): TelegramView;
-  update(patch: unknown): TelegramView | Promise<TelegramView>;
-  test(): Promise<unknown>;
-}
 export interface HubControlOptions extends HistoryReaders {
   engine: HubEngine;
   scenes: Scenes;
   scheduler?: SceneScheduler;
   product: Product;
   mode: 'demo' | 'mqtt';
-  telegram?: TelegramAPI;
   onBusy?: (busy: boolean) => void;
   dataDir?: string;
   houseSecurity?: HouseSecurity;
@@ -339,19 +332,6 @@ export class HubControl {
   firmwareStatus(jobId: string) {
     if (!this.firmware) throw fail('Служба установки прошивок не запущена', 503);
     return this.firmware.status(jobId);
-  }
-  private telegram() {
-    if (!this.options.telegram) throw fail('Служба Telegram не запущена', 503);
-    return this.options.telegram;
-  }
-  telegramSettings() {
-    return this.telegram().snapshot();
-  }
-  updateTelegram(body: Record<string, unknown>) {
-    return this.telegram().update(body);
-  }
-  testTelegram() {
-    return this.telegram().test();
   }
   createScene(...args: Parameters<Scenes['create']>) {
     return this.options.scenes.create(...args);

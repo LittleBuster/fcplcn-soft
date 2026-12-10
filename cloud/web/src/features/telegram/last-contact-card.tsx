@@ -1,5 +1,5 @@
 /** @file Последний собеседник и явное добавление доступа. */
-import { Icon } from '../../icons';
+import { Icon } from '../../../../../hub/web/src/icons';
 import { date } from './model';
 import type { TelegramSettings } from './use-telegram-settings';
 

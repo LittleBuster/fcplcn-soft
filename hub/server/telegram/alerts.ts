@@ -23,7 +23,13 @@ export interface TelegramAlarmDelivery {
 
 export type TelegramAlarmResult = 'delivered' | 'failed' | number;
 
-export interface TelegramAlarmStore {
+export interface TelegramAlarmDeliveryStore {
+  cancelRevoked?(audience: TelegramAlarmAudience): Promise<void>;
+  claim(audience: TelegramAlarmAudience, at: number): Promise<TelegramAlarmDelivery[]>;
+  finish(delivery: TelegramAlarmDelivery, result: TelegramAlarmResult, at: number): Promise<void>;
+}
+
+export interface TelegramAlarmStore extends TelegramAlarmDeliveryStore {
   observe(
     source: string,
     active: TelegramAlarm[],
@@ -33,10 +39,7 @@ export interface TelegramAlarmStore {
     recovered?: TelegramAlarm[],
     cloudTarget?: CloudNotificationTarget,
   ): Promise<void>;
-  cancelRevoked?(audience: TelegramAlarmAudience): Promise<void>;
   forgetDevice(deviceId: string): Promise<void>;
-  claim(audience: TelegramAlarmAudience, at: number): Promise<TelegramAlarmDelivery[]>;
-  finish(delivery: TelegramAlarmDelivery, result: TelegramAlarmResult, at: number): Promise<void>;
 }
 
 export const alarmTokenHash = (token: string | null) =>
@@ -162,5 +165,7 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
 }
 
 export function deviceAlarmSources(deviceId: string): string[] {
-  return ['leaks', 'security', 'heating', 'power', 'connection'].map((module) => `${deviceId}/${module}`);
+  return ['leaks', 'security', 'heating', 'power', 'connection'].map(
+    (module) => `${deviceId}/${module}`,
+  );
 }

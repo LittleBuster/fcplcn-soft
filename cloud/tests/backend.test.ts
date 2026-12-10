@@ -1,19 +1,21 @@
 /** @file PostgreSQL-backed cloud auth, home isolation and private operation authorization. */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { HubSnapshot } from '../../hub/shared/types.js';
+import type { TelegramView } from '../../hub/shared/telegram.js';
 import type { CloudActor, CloudClaim, CloudHubView, CloudMethod } from '../../hub/shared/cloud.js';
 import {
   enqueueCloudNotifications,
   HubCloudNotifications,
 } from '../../hub/server/cloud/notifications.js';
 import { HubDatabase } from '../../hub/server/database.js';
+import { defaultTelegramState } from '../../hub/server/telegram/store.js';
 import { CloudDatabase } from '../server/db.js';
 import { createCloudServer } from '../server/http.js';
 import { CloudBridgeError } from '../server/bridge.js';
@@ -32,6 +34,89 @@ import { deferred } from './deferred.js';
 const databaseUrl = process.env.FCPLCN_CLOUD_TEST_DATABASE_URL;
 const options = { skip: !databaseUrl, timeout: 30000 };
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
+
+test(
+  'Telegram settings and paired-hub migration are isolated by home and never return credentials',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const other = await f.home('Другой дом');
+    const hub = await f.claim(home.id);
+    const installationId = (
+      await f.db.query('SELECT installation_id FROM cloud_hubs WHERE id=$1', [hub.hubId])
+    ).rows[0].installation_id;
+    const token = '987654321:' + 'A'.repeat(35);
+    const state = defaultTelegramState();
+    state.config = {
+      revision: 3,
+      enabled: false,
+      token,
+      chats: [
+        { chatId: '123456789', label: 'Получатель', name: '', username: '', lastSeenAt: null },
+      ],
+    };
+    state.cursor = { tokenHash: createHash('sha256').update(token).digest('hex'), updateId: 40 };
+    const origin = 'http://127.0.0.1:' + (f.server.address() as AddressInfo).port;
+    const transfer = (password: string, install = installationId) =>
+      fetch(origin + '/api/v1/hubs/telegram/import', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + password, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hubId: hub.hubId, installationId: install, state }),
+      });
+    const settings = `/api/v1/homes/${home.id}/telegram`;
+    const view = (path = settings) =>
+      f.owner.call(path).then((out) => out.json() as Promise<TelegramView>);
+    assert.equal((await f.client().call(settings)).status, 401);
+    assert.equal((await view()).config.tokenConfigured, false);
+    assert.equal((await transfer('a'.repeat(40))).status, 401);
+    assert.equal((await transfer(hub.broker.password, 'wrong_installation_id')).status, 401);
+    assert.equal((await f.db.query('SELECT 1 FROM cloud_telegram_settings')).rowCount, 0);
+
+    const response = await transfer(hub.broker.password);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, status: 'imported' });
+    const current = await f.owner.call(settings);
+    assert.equal(current.headers.get('cache-control'), 'no-store');
+    const publicView = await current.text();
+    assert.ok(!publicView.includes(token));
+    assert.equal(JSON.parse(publicView).config.chats[0].name, 'Получатель');
+    assert.equal((await view(`/api/v1/homes/${other.id}/telegram`)).config.tokenConfigured, false);
+    const stored = (
+      await f.db.query('SELECT state FROM cloud_telegram_settings WHERE home_id=$1', [home.id])
+    ).rows[0].state;
+    assert.ok(!JSON.stringify(stored).includes(token));
+    const edit = {
+      baseRevision: 3,
+      enabled: false,
+      chats: [{ chatId: '123456789', name: 'Изменено в облаке' }],
+    };
+    assert.equal(
+      (await f.owner.call(settings, edit, 'POST', 'https://external.invalid')).status,
+      403,
+    );
+    assert.equal((await f.owner.call(settings, edit)).status, 200);
+    assert.equal((await f.owner.call(settings, edit)).status, 409);
+    assert.equal((await f.owner.call(settings + '/test', { token })).status, 400);
+    assert.deepEqual(await transfer(hub.broker.password).then((out) => out.json()), {
+      ok: true,
+      status: 'imported',
+    });
+    assert.equal((await view()).config.chats[0].name, 'Изменено в облаке');
+
+    const invite = await f.invite(home.id, 'operator');
+    const operator = f.client();
+    await operator.session(
+      await operator.call('/api/v1/invites/accept', {
+        token: invite,
+        email: 'member@example.test',
+        name: 'Оператор',
+        password: 'Member-password-123',
+      }),
+    );
+    assert.equal((await operator.call(settings)).status, 403);
+  },
+);
 
 test(
   'a durable pending intent exists before actuation and completes in the same row',

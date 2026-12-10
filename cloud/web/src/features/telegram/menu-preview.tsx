@@ -1,6 +1,6 @@
 /** @file Предпросмотр обычной клавиатуры Telegram и операций на виртуальных кнопках. */
 import { useState } from 'preact/hooks';
-import { irrigationDays } from '../../../../shared/irrigation.js';
+import { irrigationDays } from '../../../../../hub/shared/irrigation.js';
 import {
   controllerItemDetails,
   controllerItemStatusLines,
@@ -15,11 +15,11 @@ import {
   telegramSettingLabels,
   telegramTankChoiceLabel,
   type TelegramMonitoringKind,
-} from '../../../../shared/telegram-controller-status.js';
-import { formatTelegramMessage } from '../../../../shared/telegram-format.js';
-import type { ControllerKind, HubSnapshot } from '../../../../shared/types.js';
-import { Icon } from '../../icons';
-import { deviceName, kinds, rows, text, titles } from '../../model';
+} from '../../../../../hub/shared/telegram-controller-status.js';
+import { formatTelegramMessage } from '../../../../../hub/shared/telegram-format.js';
+import type { ControllerKind, HubSnapshot } from '../../../../../hub/shared/types.js';
+import { Icon } from '../../../../../hub/web/src/icons';
+import { deviceName, kinds, rows, text, titles } from '../../../../../hub/web/src/model';
 
 const emojis: Record<ControllerKind, string> = {
   sockets: '🔌',
@@ -435,7 +435,7 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
           </div>
         ))}
       </div>
-      <p class="telegram-preview-caption">Локальный предпросмотр команд и показаний.</p>
+      <p class="telegram-preview-caption">Предпросмотр команд и показаний.</p>
     </aside>
   );
 }

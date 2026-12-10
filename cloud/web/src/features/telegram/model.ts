@@ -1,5 +1,5 @@
 /** @file Типы черновика и проверка полей Telegram. */
-import type { TelegramAllowedChat } from '../../../../shared/telegram.js';
+import type { TelegramAllowedChat } from '../../../../../hub/shared/telegram.js';
 
 export type ChatDraft = Pick<TelegramAllowedChat, 'chatId' | 'name'>;
 

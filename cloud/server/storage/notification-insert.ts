@@ -1,0 +1,26 @@
+/** @file Atomically record paired hub incidents and the home recipients at first receipt. */
+import type { SQL } from '../db.js';
+
+export async function insertCloudNotifications(
+  sql: SQL,
+  { hubId, homeId }: { hubId: string; homeId: string },
+  events: { id: string; at: string; message: string }[],
+) {
+  const { rows } = await sql.query<{ id: string; event_id: string }>(
+    `WITH inserted AS (
+       INSERT INTO cloud_notifications (hub_id,home_id,event_id,observed_at,message)
+       SELECT $1,$2,event.id,event.at,event.message
+         FROM jsonb_to_recordset($3::jsonb) AS event(id uuid, at timestamptz, message text)
+       ON CONFLICT (hub_id,event_id) DO NOTHING
+       RETURNING id,home_id,event_id
+     ), receipts AS (
+       INSERT INTO cloud_notification_receipts (notification_id,home_id,user_id)
+       SELECT n.id,n.home_id,m.user_id FROM inserted n
+         JOIN cloud_members m ON m.home_id=n.home_id
+         JOIN cloud_users u ON u.id=m.user_id AND u.notifications_enabled
+     )
+     SELECT id,event_id FROM inserted ORDER BY array_position($4::uuid[],event_id)`,
+    [hubId, homeId, JSON.stringify(events), events.map(({ id }) => id)],
+  );
+  return rows;
+}

@@ -9,6 +9,7 @@ export type CloudMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export interface CloudActor {
   userId: string;
   displayName?: string;
+  source?: 'telegram';
   role: 'owner' | 'operator' | 'viewer';
   securityControl?: boolean;
 }
@@ -86,7 +87,7 @@ export const cloudObject = (value: unknown): value is Record<string, unknown> =>
 export function cloudRoute(method: string, path: string): boolean {
   if (method === 'GET')
     return (
-      ['/overview', '/scenes', '/telegram', '/pult/settings'].includes(path) ||
+      ['/overview', '/scenes', '/pult/settings'].includes(path) ||
       Boolean(historyRoute(path)) ||
       /^\/firmware\/jobs\/[a-zA-Z0-9_-]{1,96}$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/diagnostics$/.test(path) ||
@@ -96,7 +97,7 @@ export function cloudRoute(method: string, path: string): boolean {
     );
   if (method === 'POST')
     return (
-      ['/scenes', '/telegram', '/telegram/test'].includes(path) ||
+      path === '/scenes' ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/security\/key$/.test(path) ||
       /^\/scenes\/[a-zA-Z0-9_-]{1,64}\/run$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/probe$/.test(path) ||

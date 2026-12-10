@@ -8,6 +8,7 @@ export const cloudViews = [
   'history',
   'account',
   'firmware',
+  'telegram',
   'users',
   'notifications',
 ] as const;

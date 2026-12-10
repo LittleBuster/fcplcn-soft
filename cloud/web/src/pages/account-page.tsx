@@ -10,16 +10,18 @@ import { copy, failure } from '../lib/presentation';
 interface AccountProps {
   session: CloudSession;
   refresh: () => Promise<void>;
+  passwordPrompt: boolean;
+  onPasswordChanged: () => void;
 }
 
 /** Настраивает логин, пароль и TOTP, не передавая секреты во встроенную панель хаба. */
-export function AccountPage({ session, refresh }: AccountProps) {
+export function AccountPage({ session, refresh, passwordPrompt, onPasswordChanged }: AccountProps) {
   const [username, setUsername] = useState(
     session.user?.username || session.user?.email || 'admin',
   );
   const [password, setPassword] = useState('');
   const [next, setNext] = useState('');
-  const [changePassword, setChangePassword] = useState(false);
+  const [changePassword, setChangePassword] = useState(passwordPrompt);
 
   const [code, setCode] = useState('');
   const [setup, setSetup] = useState<TOTPSetup | null>(null);
@@ -114,7 +116,7 @@ export function AccountPage({ session, refresh }: AccountProps) {
           <input
             type="checkbox"
             checked={changePassword}
-            disabled={busy}
+            disabled={busy || passwordPrompt}
             onChange={(event) => setChangePassword(event.currentTarget.checked)}
           />
           Изменить пароль
@@ -134,7 +136,9 @@ export function AccountPage({ session, refresh }: AccountProps) {
         ) : null}
         {changePassword ? (
           <p class="hint">
-            Пустой новый пароль сохраняет вход без пароля. Непустой — от 10 символов.
+            {passwordPrompt
+              ? 'Пароль должен содержать не менее 10 символов.'
+              : 'Пустой новый пароль сохраняет вход без пароля. Непустой — от 10 символов.'}
           </p>
         ) : null}
         <button
@@ -142,6 +146,7 @@ export function AccountPage({ session, refresh }: AccountProps) {
           disabled={
             busy ||
             !username.trim() ||
+            (passwordPrompt && next.length < 10) ||
             (changePassword && next.length > 0 && next.length < 10) ||
             (!changePassword && username === (session.user?.username || session.user?.email))
           }
@@ -155,6 +160,7 @@ export function AccountPage({ session, refresh }: AccountProps) {
                 ...(code ? { code } : {}),
               },
               (value) => {
+                if (changePassword) onPasswordChanged();
                 if (typeof value.user?.username === 'string') setUsername(value.user.username);
                 setPassword('');
                 setNext('');

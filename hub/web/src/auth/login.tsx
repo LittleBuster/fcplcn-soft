@@ -10,7 +10,7 @@ export function Login({
   initialUsername,
 }: {
   session: SessionView;
-  onLogin: (session: SessionView) => void;
+  onLogin: (session: SessionView, emptyPassword: boolean) => void;
   initialUsername: string;
 }) {
   const [username, setUsername] = useState(initialUsername);
@@ -36,7 +36,7 @@ export function Login({
               ...jsonBody({ username, password }),
             });
             setPassword('');
-            onLogin(result);
+            onLogin(result, password === '');
           } catch (error) {
             setError(error instanceof Error ? error.message : 'Не удалось войти');
           } finally {

@@ -1,4 +1,5 @@
 /** @file Компоновка разделов выбранного дома; формы и фоновые процессы живут в своих модулях. */
+import { lazy, Suspense } from 'preact/compat';
 import type { HomeDataModel, CloudView, CloudAction } from './types';
 import type { CloudSession, HomeView } from '../../../shared/api.js';
 import type { useConnectionDraft, useAccessDraft } from '../hooks/use-home-drafts';
@@ -11,6 +12,12 @@ import { ControlPage } from '../pages/control-page';
 import { HistoryPage } from '../pages/history-page';
 import { CloudFirmwarePanel } from '../firmware';
 import { Icon } from '../icons';
+
+const TelegramPanel = lazy(() =>
+  import('../features/telegram/telegram-panel').then(({ TelegramPanel }) => ({
+    default: TelegramPanel,
+  })),
+);
 
 interface HomeWorkspaceProps {
   home: HomeView;
@@ -105,6 +112,11 @@ export function HomeWorkspace({
           homeId={data.selected}
           csrfToken={session.csrfToken}
         />
+      ) : null}
+      {view === 'telegram' && canConfigure ? (
+        <Suspense fallback={<p role="status">Загружаем настройки Telegram…</p>}>
+          <TelegramPanel key={home.id} homeId={home.id} paired={Boolean(activeHub)} />
+        </Suspense>
       ) : null}
       {view === 'history' ? <HistoryPage history={history} /> : null}
     </>

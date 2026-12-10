@@ -2,7 +2,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '../src/engine.js';
-import type { EngineOptions } from '../src/engine-types.js';
 import type { Product } from '../shared/types.js';
 import { engineOptions, loadConfig, type HubConfig } from './config.js';
 import { LabelStore } from './storage.js';
@@ -11,14 +10,16 @@ import { Scenes } from './scenes.js';
 import { SceneScheduler } from './scheduler.js';
 import { TelegramStore } from './telegram/store.js';
 import { PostgresTelegramStore } from './telegram/postgres-store.js';
-import { TelegramBot } from './telegram/bot.js';
-import { PostgresTelegramAlarmStore } from './telegram/postgres-alerts.js';
-import { createTelegramMeteoChart } from './telegram/meteo.js';
-import { createTelegramHistoryChart } from './telegram/history.js';
 import { HubControl } from './control.js';
 import { HubCloudStore } from './cloud/store.js';
 import { HubCloud } from './cloud/uplink.js';
 import { cloudNotificationTarget, HubCloudNotifications } from './cloud/notifications.js';
+import { HubAlarmPublisher } from './cloud/alarm-publisher.js';
+import { HubTelegramMigration } from './cloud/telegram-migration.js';
+import {
+  acknowledgeLegacyTelegramDeliveries,
+  readLegacyTelegramDeliveries,
+} from './cloud/telegram-deliveries.js';
 import { CloudFirmwareInstaller } from './cloud/firmware.js';
 import { CredentialStore, PostgresCredentialStore } from './credentials.js';
 import { HubDatabase } from './database.js';
@@ -106,14 +107,35 @@ async function startHub(
   const store = new LabelStore(config.dataDir);
   const allowInsecureLoopback = process.env.FCPLCN_CLOUD_ALLOW_INSECURE_LOOPBACK === '1';
   const cloudStore = new HubCloudStore(config.dataDir, allowInsecureLoopback);
-  const cloudNotifications = database && (await HubCloudNotifications.open(database, cloudStore));
+  const migration = new HubTelegramMigration(
+    telegramStore,
+    cloudStore,
+    database &&
+      (async (state, send) => {
+        const { tokenHash } = state.cursor;
+        if (!tokenHash || !state.config.chats.length) return true;
+        const chatIds = state.config.chats.map(({ chatId }) => chatId);
+        for (let batch = 0; batch < 8; batch++) {
+          const deliveries = await readLegacyTelegramDeliveries(database, tokenHash, chatIds);
+          if (!deliveries.length) return true;
+          await send(deliveries);
+          await acknowledgeLegacyTelegramDeliveries(database, tokenHash, deliveries);
+        }
+        return false;
+      }),
+  );
+  const cloudNotifications =
+    database &&
+    (await HubCloudNotifications.open(database, cloudStore, undefined, () =>
+      migration.canDeliverNotifications(),
+    ));
+  const alarmPublisher =
+    database &&
+    (await HubAlarmPublisher.open(database, config.dataDir, () =>
+      cloudNotificationTarget(cloudStore.privateConfig()),
+    ));
   let labels = store.load();
   let meteoWriteError = false;
-  let onLeaks: EngineOptions['onLeaks'];
-  let onSecurityAlarm: EngineOptions['onSecurityAlarm'];
-  let onHeatingAlarm: EngineOptions['onHeatingAlarm'];
-  let onPowerAlarm: EngineOptions['onPowerAlarm'];
-  let onConnection: NonNullable<EngineOptions['activity']>['outageChanged'];
   const engine = createEngine(
     engineOptions(config, product, {
       labels,
@@ -131,7 +153,7 @@ async function startHub(
         }),
         outageChanged: (outage) => {
           journal?.outageChanged(outage);
-          onConnection?.(outage);
+          void alarmPublisher?.notifyConnection(outage).catch(() => {});
         },
       },
       onMeteo: async (id, data, receivedAt) => {
@@ -145,10 +167,18 @@ async function startHub(
       },
       onThermostats: (device) => thermostatHistory.observeDevice(device),
       onHeating: (device, alarm) => heatingHistory.observeDevice(device, alarm),
-      onLeaks: (...arguments_) => onLeaks?.(...arguments_),
-      onSecurityAlarm: (...arguments_) => onSecurityAlarm?.(...arguments_),
-      onHeatingAlarm: (...arguments_) => onHeatingAlarm?.(...arguments_),
-      onPowerAlarm: (...arguments_) => onPowerAlarm?.(...arguments_),
+      onLeaks: (...arguments_) => {
+        void alarmPublisher?.notifyLeaks(...arguments_).catch(() => {});
+      },
+      onSecurityAlarm: (...arguments_) => {
+        void alarmPublisher?.notifySecurityAlarm(...arguments_).catch(() => {});
+      },
+      onHeatingAlarm: (...arguments_) => {
+        void alarmPublisher?.notifyHeatingAlarm(...arguments_).catch(() => {});
+      },
+      onPowerAlarm: (...arguments_) => {
+        void alarmPublisher?.notifyPowerAlarm(...arguments_).catch(() => {});
+      },
     }),
   );
   const readMeteoHistory = history
@@ -175,48 +205,6 @@ async function startHub(
     await engine.stop();
     throw error;
   }
-  let controls!: HubControl;
-  const telegramBot = new TelegramBot(
-    telegramStore,
-    {
-      snapshot: () => engine.snapshot(),
-      scenes: () => scenes.snapshot(),
-      command: (deviceId, kind, itemId, value) => controls.command(deviceId, kind, itemId, value),
-      runScene: (id, signal) => controls.startScene(id, undefined, signal),
-      houseStatus: () => controls.houseSecurity?.snapshot(),
-      service: (deviceId, method, path, body) => controls.service(deviceId, method, path, body),
-      meteoChart: readMeteoHistory && createTelegramMeteoChart(readMeteoHistory),
-      historyChart: createTelegramHistoryChart(
-        (route, period) => controls.readHistory(route, period),
-        () => engine.snapshot(),
-      ),
-      async setSceneSchedule(id, revision, enabled) {
-        await controls.setSceneSchedule(id, revision, enabled);
-      },
-    },
-    {
-      productName: product.name,
-      alarms: database && new PostgresTelegramAlarmStore(database),
-      observationDirectory: database ? config.dataDir : undefined,
-      cloudNotificationTarget:
-        cloudNotifications && (() => cloudNotificationTarget(cloudStore.privateConfig())),
-    },
-  );
-  onLeaks = (...arguments_) => {
-    void telegramBot.notifyLeaks(...arguments_).catch(() => {});
-  };
-  onSecurityAlarm = (...arguments_) => {
-    void telegramBot.notifySecurityAlarm(...arguments_).catch(() => {});
-  };
-  onHeatingAlarm = (...arguments_) => {
-    void telegramBot.notifyHeatingAlarm(...arguments_).catch(() => {});
-  };
-  onPowerAlarm = (...arguments_) => {
-    void telegramBot.notifyPowerAlarm(...arguments_).catch(() => {});
-  };
-  onConnection = (outage) => {
-    void telegramBot.notifyConnection(outage).catch(() => {});
-  };
   const observeHistory = () => {
     const snapshot = engine.snapshot();
     thermostatHistory.observe(snapshot);
@@ -226,7 +214,7 @@ async function startHub(
     await engine.start();
     observeHistory();
   } catch (error) {
-    await Promise.all([telegramBot.stop(), engine.stop(), scenes.stop()]);
+    await Promise.all([alarmPublisher?.stop(), engine.stop(), scenes.stop()]);
     throw error;
   }
   if (history instanceof MeteoHistoryStore) {
@@ -236,24 +224,13 @@ async function startHub(
       console.error('Не удалось создать демонстрационную историю метеодатчиков.');
     }
   }
-  const telegramView = () => ({ ...telegramStore.snapshot(), status: telegramBot.snapshot() });
-  const telegram = {
-    snapshot: telegramView,
-    async update(patch: unknown) {
-      await telegramStore.update(patch);
-      telegramBot.reload();
-      return telegramView();
-    },
-    test: () => telegramBot.test(),
-  };
-  controls = new HubControl({
+  const controls = new HubControl({
     engine,
     scenes,
     scheduler,
     product,
     mode: config.mode,
     dataDir: config.dataDir,
-    telegram,
     meteoHistory: readMeteoHistory,
     thermostatHistory: (deviceId, thermostatId, period) =>
       thermostatHistory.query(deviceId, thermostatId, period),
@@ -283,16 +260,12 @@ async function startHub(
     scheduler,
     control: controls,
     cloud,
-    telegram,
     clearDeviceHistory: async (deviceId) => {
       await history?.forgetDevice(deviceId);
       await thermostatHistory.removeDevice(deviceId);
       await heatingHistory.removeDevice(deviceId);
       await journal?.forgetDevice(deviceId);
-      await telegramBot.forgetDeviceAlarms(deviceId);
-    },
-    onControlReady: (value) => {
-      controls = value;
+      await alarmPublisher?.forgetDeviceAlarms(deviceId);
     },
     onManualCommandBusy: (busy) => {
       manualBusy = busy;
@@ -307,13 +280,14 @@ async function startHub(
   }).catch(async (error) => {
     await scenes.stop();
     await engine.stop();
-    await telegramBot.stop();
+    await alarmPublisher?.stop();
     throw error;
   });
   const observationTimer = setInterval(observeHistory, 1_000).unref();
   scheduler.start();
-  telegramBot.start();
+  alarmPublisher?.start();
   cloud.start();
+  migration.start();
   cloudNotifications?.start();
   console.log(`${product.name} · ${product.fullName} · Хаб`);
   console.log(
@@ -335,7 +309,8 @@ async function startHub(
     await firmware.stop();
     await cloudNotifications?.stop();
     await cloud.stop();
-    await telegramBot.stop();
+    await migration.stop();
+    await alarmPublisher?.stop();
     server.closeAllConnections();
     await Promise.all([
       engine.stop(),

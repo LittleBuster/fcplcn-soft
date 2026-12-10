@@ -321,6 +321,8 @@ export class HubCloud {
       !cloudObject(request.actor) ||
       typeof request.actor.userId !== 'string' ||
       request.actor.userId.length > 128 ||
+      (request.actor.source !== undefined &&
+        (request.actor.source !== 'telegram' || !/^[1-9]\d{0,15}$/.test(request.actor.userId))) ||
       (request.actor.displayName !== undefined &&
         (typeof request.actor.displayName !== 'string' ||
           request.actor.displayName.length > 128)) ||
@@ -351,14 +353,14 @@ export class HubCloud {
       const signal = AbortSignal.any([connectionSignal, timeout]);
       try {
         if (!live() || signal.aborted) return;
-        const result = await withActivity(
-          { actor: cloudActivityActor(request.actor.userId, request.actor.displayName) },
-          () =>
-            dispatchHubRoute(this.control, request.method, request.path, request.body || {}, {
-              actor: request.actor,
-              signal,
-              remainingMs: remaining,
-            }),
+        const actor = cloudActivityActor(request.actor.userId, request.actor.displayName);
+        if (request.actor.source === 'telegram') actor.source = 'telegram';
+        const result = await withActivity({ actor }, () =>
+          dispatchHubRoute(this.control, request.method, request.path, request.body || {}, {
+            actor: request.actor,
+            signal,
+            remainingMs: remaining,
+          }),
         );
         reply = {
           version: 1,

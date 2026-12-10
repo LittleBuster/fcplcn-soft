@@ -1,15 +1,16 @@
 /** @file Durable alarm delivery and per-user read state, scoped by current home membership. */
-import { timingSafeEqual } from 'node:crypto';
 import { cloudAccessLock, type CloudDatabase } from '../db.js';
 import { CloudError, object, only, uuid } from '../errors.js';
-import { digest } from '../totp.js';
+import { insertCloudNotifications } from './notification-insert.js';
+import { authenticatePairedHub } from './paired-hub-auth.js';
+import { enqueueCloudTelegramNotifications } from './telegram-alerts.js';
 
 const retention = "interval '30 days'";
 
 function notificationEvent(input: unknown) {
   if (
     !object(input) ||
-    !only(input, ['id', 'at', 'message']) ||
+    !only(input, ['id', 'at', 'message', 'telegram']) ||
     !uuid(input.id) ||
     typeof input.at !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.at) ||
@@ -17,56 +18,32 @@ function notificationEvent(input: unknown) {
     typeof input.message !== 'string' ||
     !input.message.trim() ||
     input.message.length > 4096 ||
-    input.message.includes('\0')
+    input.message.includes('\0') ||
+    (input.telegram !== undefined && typeof input.telegram !== 'boolean')
   )
     throw new CloudError('Некорректное событие хаба');
-  return { id: input.id, at: input.at, message: input.message };
+  return { id: input.id, at: input.at, message: input.message, telegram: input.telegram === true };
 }
 
 export class CloudNotifications {
   constructor(private readonly db: CloudDatabase) {}
 
   async receive(input: Record<string, unknown>, authorization: unknown): Promise<void> {
-    if (
-      !only(input, ['hubId', 'installationId', 'events']) ||
-      !uuid(input.hubId) ||
-      typeof input.installationId !== 'string' ||
-      !/^[A-Za-z0-9_-]{16,128}$/.test(input.installationId) ||
-      typeof authorization !== 'string' ||
-      !/^Bearer [A-Za-z0-9_-]{32,128}$/.test(authorization)
-    )
+    if (!only(input, ['hubId', 'installationId', 'events']))
       throw new CloudError('Необходима индивидуальная авторизация хаба', 401);
-    if (!Array.isArray(input.events) || !input.events.length || input.events.length > 8)
-      throw new CloudError('Укажите от одного до восьми событий хаба');
-
-    const events = input.events.map(notificationEvent);
-    const hash = Buffer.from(digest(authorization.slice(7)));
     await this.db.transaction(async (sql) => {
       // Serialize recipient selection with edits to notification flags and home grants.
       await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
-      const { rows } = await sql.query<{ home_id: string; broker_secret_hash: string }>(
-        `SELECT home_id,broker_secret_hash FROM cloud_hubs
-          WHERE id=$1 AND installation_id=$2 AND broker_state='active'
-            AND revoked_at IS NULL AND broker_secret_hash IS NOT NULL FOR SHARE`,
-        [input.hubId, input.installationId],
-      );
-      const hub = rows[0];
-      const expected = hub && Buffer.from(hub.broker_secret_hash);
-      if (!expected || expected.length !== hash.length || !timingSafeEqual(hash, expected))
-        throw new CloudError('Необходима индивидуальная авторизация хаба', 401);
-      await sql.query(
-        `WITH inserted AS (
-           INSERT INTO cloud_notifications (hub_id,home_id,event_id,observed_at,message)
-           SELECT $1,$2,event.id,event.at,event.message
-             FROM jsonb_to_recordset($3::jsonb) AS event(id uuid, at timestamptz, message text)
-           ON CONFLICT (hub_id,event_id) DO NOTHING
-           RETURNING id,home_id
-         )
-         INSERT INTO cloud_notification_receipts (notification_id,home_id,user_id)
-         SELECT n.id,n.home_id,m.user_id FROM inserted n
-           JOIN cloud_members m ON m.home_id=n.home_id
-           JOIN cloud_users u ON u.id=m.user_id AND u.notifications_enabled`,
-        [input.hubId, hub.home_id, JSON.stringify(events)],
+      const { hubId, homeId } = await authenticatePairedHub(sql, input, authorization);
+      if (!Array.isArray(input.events) || !input.events.length || input.events.length > 8)
+        throw new CloudError('Укажите от одного до восьми событий хаба');
+      const events = input.events.map(notificationEvent);
+      const added = await insertCloudNotifications(sql, { hubId, homeId }, events);
+      const requested = new Set(events.filter(({ telegram }) => telegram).map(({ id }) => id));
+      await enqueueCloudTelegramNotifications(
+        sql,
+        homeId,
+        added.filter(({ event_id }) => requested.has(event_id)).map(({ id }) => id),
       );
     });
   }

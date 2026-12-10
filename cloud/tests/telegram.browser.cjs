@@ -5,9 +5,12 @@ const path = require('node:path');
 const { expect } = require('@playwright/test');
 
 /** Exercise the shipped page against a private deterministic settings API. */
-async function checkTelegram({ page, base, artifacts, expectHttpError }) {
-  const endpoint = base + '/api/v1/telegram';
+async function checkTelegram({ page, base, homeId, artifacts, expectHttpError }) {
+  const endpoint = `${base}/api/v1/homes/${homeId}/telegram`;
+  const overviewUrl = `${base}/api/v1/homes/${homeId}/hub/overview`;
+  const viewport = page.viewportSize();
   const fakeToken = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const takenToken = '135792468:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
   let privateToken = '987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
   let nextConflict = false;
   const saved = [];
@@ -37,8 +40,12 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   const settings = async (route) => {
     if (route.request().method() === 'GET') return json(route, model);
+    assert.equal(route.request().method(), 'POST');
+    assert.ok(route.request().headers()['x-fcplcn-csrf']);
     const body = route.request().postDataJSON();
     saved.push(body);
+    if (body.token === takenToken)
+      return json(route, { error: 'Этот бот уже подключён к другому дому' }, 409);
     if (nextConflict || body.baseRevision !== model.config.revision) {
       nextConflict = false;
       model.config.revision++;
@@ -66,6 +73,7 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
   };
   const test = async (route) => {
     assert.equal(route.request().method(), 'POST');
+    assert.ok(route.request().headers()['x-fcplcn-csrf']);
     assert.deepEqual(route.request().postDataJSON(), {});
     model.status = {
       state: 'running',
@@ -80,7 +88,7 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
   await page.route(endpoint + '/test', test);
   try {
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.locator('[data-nav="telegram"]').click();
+    await page.locator('[data-cloud-nav="telegram"]').click();
     const panel = page.locator('[data-telegram-settings]');
     await expect(panel.getByRole('heading', { name: 'Подключение бота' })).toBeVisible();
     const token = page.locator('#telegram-token');
@@ -139,14 +147,14 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
     await panel.getByRole('button', { name: 'Проверить соединение' }).click();
     await expect(panel.getByText('Telegram подтвердил токен бота.')).toBeVisible();
     await page.screenshot({
-      path: path.join(artifacts, 'hub-telegram-desktop.png'),
+      path: path.join(artifacts, 'cloud-telegram-desktop.png'),
       fullPage: true,
       animations: 'disabled',
     });
 
     await page.setViewportSize({ width: 390, height: 900 });
     await page.screenshot({
-      path: path.join(artifacts, 'hub-telegram-mobile.png'),
+      path: path.join(artifacts, 'cloud-telegram-mobile.png'),
       fullPage: true,
       animations: 'disabled',
     });
@@ -157,7 +165,7 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
     );
     const preview = panel.getByRole('complementary', { name: 'Пример меню Telegram' });
     const message = preview.locator('[data-telegram-preview-message]');
-    const house = await page.request.get(base + '/api/v1/overview').then((reply) => reply.json());
+    const house = await page.request.get(overviewUrl).then((reply) => reply.json());
     const keyboardRows = preview.locator('.telegram-keyboard > div');
     await expect(keyboardRows.first().getByRole('button')).toHaveText([
       '🏠 Я дома',
@@ -207,7 +215,6 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
       const press = (label) => preview.getByRole('button', { name: label, exact: true }).click();
       await press('⬅️ Устройства');
       await press('🏡 Котельная');
-      const overviewUrl = base + '/api/v1/overview';
       const withMonitoring = async (route) => {
         const response = await route.fetch();
         const snapshot = await response.json();
@@ -300,6 +307,21 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
       page.off('request', collectMutation);
     }
 
+    await token.fill(takenToken);
+    const allowDuplicate = expectHttpError?.(endpoint, 409);
+    try {
+      await panel.getByRole('button', { name: 'Сохранить Telegram' }).click();
+      await expect(panel.getByText('Этот бот уже подключён к другому дому')).toBeVisible();
+    } finally {
+      allowDuplicate?.();
+    }
+    await expect(token).toHaveValue(takenToken);
+    await expect(
+      panel.getByText('Настройки изменились в другом окне.', { exact: false }),
+    ).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Сохранить Telegram' })).toBeEnabled();
+    await token.fill('');
+
     nextConflict = true;
     await panel.getByLabel('Имя для 12345678').fill('Несохранённое имя');
     const permit = expectHttpError?.(endpoint, 409);
@@ -329,7 +351,8 @@ async function checkTelegram({ page, base, artifacts, expectHttpError }) {
       'FCPLCn Telegram browser checks passed: private token handling, named access list, latest sender, explicit grants, preserved drafts, CAS recovery, keyboard hierarchy preview and mobile layout.',
     );
   } finally {
-    await page.locator('[data-nav="overview"]').click();
+    await page.locator('[data-cloud-nav="control"]').click();
+    await page.setViewportSize(viewport);
     await page.unroute(endpoint, settings);
     await page.unroute(endpoint + '/test', test);
   }

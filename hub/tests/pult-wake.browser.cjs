@@ -83,6 +83,8 @@ async function checkPultWake({ browser, base, username = 'admin', password = '' 
     await page.getByLabel('Логин', { exact: true }).fill(username);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
     await page.getByRole('button', { name: 'Войти в хаб' }).click();
+    if (!password)
+      await page.locator('[data-password-setup]').getByRole('button', { name: 'Позже' }).click();
     await fresh(marker);
 
     // A read that never settles must stop blocking refresh after the eight-second deadline.

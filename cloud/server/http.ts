@@ -24,6 +24,12 @@ import { requireSession, reply } from './http/request.js';
 import { serveCloudWeb } from './http/web.js';
 import { inboxRoutes, notificationIngestRoute } from './http/notifications.js';
 import { CloudNotifications } from './storage/notifications.js';
+import { CloudTelegram } from './telegram/index.js';
+import {
+  homeTelegramRoutes,
+  telegramImportRoutes,
+  type CloudTelegramAPI,
+} from './http/telegram.js';
 
 export interface CloudServerOptions {
   config: CloudConfig;
@@ -38,6 +44,7 @@ export interface CloudServerOptions {
   accounts?: ReturnType<typeof createCloudAccounts>;
   hubRepository?: CloudHubRepository;
   mqttReady?: () => boolean;
+  telegram?: CloudTelegramAPI;
 }
 const loopback = (host: string) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host);
 function normalizedAddress(address: string): string {
@@ -105,6 +112,17 @@ export function createCloudServer(options: CloudServerOptions) {
   );
   const operations = new HubOperations(bridge, homes, pairing, auditResults);
   const notifications = new CloudNotifications(db);
+  const telegram =
+    options.telegram ??
+    new CloudTelegram({
+      db,
+      masterKey: config.masterKey,
+      productName: product.name,
+      bridge,
+      activeHub: (homeId) => pairing.active(homeId),
+      audit: homes,
+      auditResults,
+    });
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
@@ -147,6 +165,7 @@ export function createCloudServer(options: CloudServerOptions) {
       if (await publicAuthRoutes(context, auth, product, session)) return;
       if (await pairingClientRoutes(context, auth, pairing)) return;
       if (await notificationIngestRoute(context, auth, notifications)) return;
+      if (await telegramImportRoutes(context, auth, db, telegram)) return;
       if (await invitationRoutes(context, auth, homes, product, session)) return;
 
       if (path.startsWith('/api/')) {
@@ -164,6 +183,7 @@ export function createCloudServer(options: CloudServerOptions) {
           if (await homeRoutes(scope, homes, auth, pairing, config.publicOrigin)) return;
           if (await homePairingRoutes(scope, auth, pairing)) return;
           if (await homeFirmwareRoutes(scope, homes, operations, artifacts)) return;
+          if (await homeTelegramRoutes(scope, homes, telegram)) return;
           if (await homeHubRoutes(scope, product, operations, url.searchParams)) return;
         }
         throw new CloudError('Метод API не найден', 404);
@@ -205,10 +225,11 @@ export function createCloudServer(options: CloudServerOptions) {
     clearInterval(auditRetry);
     clearInterval(notificationPrune);
   });
-  const application = Object.assign(server, { auth, homes, pairing }) as typeof server & {
+  const application = Object.assign(server, { auth, homes, pairing, telegram }) as typeof server & {
     auth: CloudAuth;
     homes: CloudHomes;
     pairing: CloudPairing;
+    telegram: CloudTelegramAPI;
     readonly ready: Promise<void>;
   };
   Object.defineProperty(application, 'ready', { get: initialize });

@@ -6,10 +6,17 @@ import { Icon } from './icons';
 import './account.css';
 
 /** Редактирует логин и пароль; после подтверждённого сохранения запрашивает повторный вход. */
-export function AccountPanel({ onChanged }: { onChanged: (username: string) => void }) {
+export function AccountPanel({
+  onChanged,
+  onLater,
+}: {
+  onChanged: (username: string) => void;
+  onLater?: () => void;
+}) {
+  const firstLogin = Boolean(onLater);
   const [username, setUsername] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
-  const [changePassword, setChangePassword] = useState(false);
+  const [changePassword, setChangePassword] = useState(firstLogin);
   const [newPassword, setNewPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [ready, setReady] = useState(false);
@@ -47,8 +54,17 @@ export function AccountPanel({ onChanged }: { onChanged: (username: string) => v
         </span>
         <div>
           <span class="eyebrow">Ваш локальный доступ</span>
-          <h2>Учётная запись хаба</h2>
-          <p>Измените логин и пароль для входа в этот хаб.</p>
+          {firstLogin ? (
+            <>
+              <h1>Задайте пароль для хаба</h1>
+              <p>Сейчас вход в локальную панель открыт с пустым паролем.</p>
+            </>
+          ) : (
+            <>
+              <h2>Учётная запись хаба</h2>
+              <p>Измените логин и пароль для входа в этот хаб.</p>
+            </>
+          )}
         </div>
       </article>
       <form
@@ -87,43 +103,47 @@ export function AccountPanel({ onChanged }: { onChanged: (username: string) => v
           }
         }}
       >
-        <h2>
-          <Icon name="shield" /> Данные для входа
-        </h2>
-        <label>
-          Логин
-          <input
-            name="username"
-            autoComplete="username"
-            value={username}
-            onInput={(event) => setUsername(event.currentTarget.value)}
-            maxLength={64}
-            required
-            disabled={busy || !ready}
-          />
-        </label>
-        <label>
-          Текущий пароль
-          <input
-            name="currentPassword"
-            type="password"
-            autoComplete="current-password"
-            value={currentPassword}
-            onInput={(event) => setCurrentPassword(event.currentTarget.value)}
-            maxLength={256}
-            disabled={busy || !ready}
-          />
-        </label>
-        <p class="account-hint">Если пароль ещё не задан, оставьте текущий пароль пустым.</p>
-        <label class="account-checkbox">
-          <input
-            type="checkbox"
-            checked={changePassword}
-            onChange={(event) => setChangePassword(event.currentTarget.checked)}
-            disabled={busy || !ready}
-          />
-          Изменить пароль
-        </label>
+        {firstLogin ? null : (
+          <>
+            <h2>
+              <Icon name="shield" /> Данные для входа
+            </h2>
+            <label>
+              Логин
+              <input
+                name="username"
+                autoComplete="username"
+                value={username}
+                onInput={(event) => setUsername(event.currentTarget.value)}
+                maxLength={64}
+                required
+                disabled={busy || !ready}
+              />
+            </label>
+            <label>
+              Текущий пароль
+              <input
+                name="currentPassword"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onInput={(event) => setCurrentPassword(event.currentTarget.value)}
+                maxLength={256}
+                disabled={busy || !ready}
+              />
+            </label>
+            <p class="account-hint">Если пароль ещё не задан, оставьте текущий пароль пустым.</p>
+            <label class="account-checkbox">
+              <input
+                type="checkbox"
+                checked={changePassword}
+                onChange={(event) => setChangePassword(event.currentTarget.checked)}
+                disabled={busy || !ready}
+              />
+              Изменить пароль
+            </label>
+          </>
+        )}
         {changePassword ? (
           <div class="account-passwords">
             <label>
@@ -136,6 +156,7 @@ export function AccountPanel({ onChanged }: { onChanged: (username: string) => v
                 onInput={(event) => setNewPassword(event.currentTarget.value)}
                 minLength={8}
                 maxLength={256}
+                required={firstLogin}
                 disabled={busy}
               />
             </label>
@@ -148,11 +169,12 @@ export function AccountPanel({ onChanged }: { onChanged: (username: string) => v
                 value={confirmation}
                 onInput={(event) => setConfirmation(event.currentTarget.value)}
                 maxLength={256}
+                required={firstLogin}
                 disabled={busy}
               />
             </label>
             <p class="account-hint">
-              От 8 символов. Чтобы убрать пароль, оставьте оба поля пустыми.
+              От 8 символов.{firstLogin ? '' : ' Чтобы убрать пароль, оставьте оба поля пустыми.'}
             </p>
           </div>
         ) : null}
@@ -163,10 +185,17 @@ export function AccountPanel({ onChanged }: { onChanged: (username: string) => v
           </div>
         ) : null}
         <p class="account-hint">После сохранения потребуется войти заново на всех устройствах.</p>
-        <button class="button" disabled={busy || !ready}>
-          <Icon name={busy ? 'refresh' : 'check'} />
-          {busy ? 'Сохраняем…' : 'Сохранить учётную запись'}
-        </button>
+        <div class="account-actions">
+          <button class="button" disabled={busy || !ready}>
+            <Icon name={busy ? 'refresh' : 'check'} />
+            {busy ? 'Сохраняем…' : firstLogin ? 'Задать пароль' : 'Сохранить учётную запись'}
+          </button>
+          {onLater && (
+            <button type="button" class="button secondary" onClick={onLater} disabled={busy}>
+              Позже
+            </button>
+          )}
+        </div>
       </form>
     </section>
   );

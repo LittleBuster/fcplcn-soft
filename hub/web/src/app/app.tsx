@@ -1,4 +1,5 @@
 /** @file Сборка локальной панели хаба и того же интерфейса в облачном портале. */
+import { useState } from 'preact/hooks';
 import { useHubSession } from '../hooks/use-hub-session';
 import { useHubSnapshot } from '../hooks/use-hub-snapshot';
 import { useHubNotices } from '../hooks/use-hub-notices';
@@ -11,7 +12,6 @@ import { NewDevicesPage } from '../pages/new-devices';
 import { PultPage } from '../pages/pult';
 import { ScenesPanel } from '../scenes';
 import { DevicePage } from '../pages/device';
-import { TelegramPanel } from '../telegram';
 import { CloudPanel } from '../cloud';
 import { AccountPanel } from '../account';
 import { HouseSecurityStatus } from '../house-security';
@@ -24,13 +24,27 @@ import { ActionNotice, ConnectionNotice } from './notices';
 import { Icon } from '../icons';
 import { canConfigure, canControl, portal } from '../portal';
 
+/** Запоминает предложение для этого хаба в текущем браузере. */
+function offerPasswordOnce() {
+  const key = 'fcplcn-hub-password-offered';
+  try {
+    if (localStorage.getItem(key)) return false;
+    localStorage.setItem(key, 'true');
+  } catch {
+    // Предложение доступно и в браузере с отключённым локальным хранилищем.
+  }
+  return true;
+}
+
 /** Соединяет страницы и хуки; автоматизация и MQTT выполняются независимо от браузера. */
 export function App() {
   usePortalHeight();
+  const [passwordOffer, setPasswordOffer] = useState(false);
   const navigation = useHubNavigation(() => notices.setNotice(null));
 
   // Сброс интерфейса идёт до ожидания ответа logout, чтобы старые данные сразу закрылись.
   const auth = useHubSession(() => {
+    setPasswordOffer(false);
     notices.setNotice(null);
     commands.setPending(new Set());
     commands.setSceneStarting(false);
@@ -57,6 +71,10 @@ export function App() {
   const selected = devices.find((device) => device.id === selectedId);
   const brokerConnected = Boolean(snapshot?.broker.connected && !loadError && data.connectionFresh);
   const clearNotice = () => notices.setNotice(null);
+  function accountChanged(username: string) {
+    auth.setLoginUsername(username);
+    void logout(false);
+  }
 
   if (!session) return <StartupPage initialError={initialError} loadSession={loadSession} />;
   if (!session.authenticated)
@@ -64,11 +82,18 @@ export function App() {
       <Login
         session={session}
         initialUsername={loginUsername}
-        onLogin={(value) => {
+        onLogin={(value, emptyPassword) => {
           auth.acceptLogin(value);
           clearNotice();
+          setPasswordOffer(!portal && value.authenticated && emptyPassword && offerPasswordOnce());
         }}
       />
+    );
+  if (passwordOffer)
+    return (
+      <main class="account-first-login" data-password-setup>
+        <AccountPanel onChanged={accountChanged} onLater={() => setPasswordOffer(false)} />
+      </main>
     );
 
   return (
@@ -110,7 +135,18 @@ export function App() {
         />
       ) : null}
       {view === 'telegram' ? (
-        <TelegramPanel snapshot={snapshot} />
+        <div class="notice" data-telegram-moved>
+          <Icon name="cloud" />
+          <span>
+            Бот Telegram работает в облачной панели FCPLCn. Откройте нужный дом в облаке и выберите
+            вкладку «Telegram».
+            <br />
+            <button class="text-button" type="button" onClick={() => navigate('cloud')}>
+              <Icon name="cloud" />
+              Подключение к облаку
+            </button>
+          </span>
+        </div>
       ) : view === 'cloud' ? (
         <CloudPanel />
       ) : view === 'new-devices' && !portal ? (
@@ -124,12 +160,7 @@ export function App() {
           }}
         />
       ) : view === 'account' && !portal ? (
-        <AccountPanel
-          onChanged={(username) => {
-            auth.setLoginUsername(username);
-            void logout(false);
-          }}
-        />
+        <AccountPanel onChanged={accountChanged} />
       ) : !snapshot ? (
         <div class="loading-panel panel">
           <Icon name="refresh" />

@@ -8,6 +8,8 @@ COPY config/product.json ./config/product.json
 COPY firmware/base/web ./firmware/base/web
 COPY hub/vite.config.ts ./hub/
 COPY hub/shared ./hub/shared
+COPY hub/server ./hub/server
+COPY hub/src ./hub/src
 COPY hub/web ./hub/web
 COPY hub/scripts/copy-plc-web.mjs ./hub/scripts/
 COPY cloud/tsconfig*.json cloud/vite.config.ts ./cloud/

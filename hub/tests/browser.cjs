@@ -130,6 +130,15 @@ async function run() {
     await page.getByLabel('Логин', { exact: true }).fill('admin');
     await page.getByLabel('Пароль', { exact: true }).fill(config.password);
     await page.getByRole('button', { name: 'Войти в хаб' }).click();
+    const passwordSetup = page.locator('[data-password-setup]');
+    await expect(
+      passwordSetup.getByRole('heading', { name: 'Задайте пароль для хаба' }),
+    ).toBeVisible();
+    await expect(passwordSetup.getByLabel('Новый пароль', { exact: true })).toHaveAttribute(
+      'required',
+      '',
+    );
+    await passwordSetup.getByRole('button', { name: 'Позже' }).click();
     await page.waitForSelector('[data-device-id="fcplcn-demo-living"]');
     assert.equal(await page.locator('[data-device-id]').count(), 3);
     assert.equal(await page.locator('.board-art').count(), 3);
@@ -254,12 +263,15 @@ async function run() {
     await require('./scenes.browser.cjs').checkScenes({ page, context, base, engine, artifacts });
     const restoredScenes = new Scenes(engine, { directory, demo: true });
     assert.deepEqual(restoredScenes.snapshot().definitions, scenes.snapshot().definitions);
-    await require('./telegram.browser.cjs').checkTelegram({
-      page,
-      base,
-      artifacts,
-      expectHttpError,
-    });
+    await page.locator('[data-nav="telegram"]').click();
+    await page.locator('[data-telegram-moved]').waitFor();
+    assert.match(await page.locator('[data-telegram-moved]').textContent(), /облачной панели/);
+    assert.equal(await page.locator('[data-telegram-settings]').count(), 0);
+    await page
+      .locator('[data-telegram-moved]')
+      .getByRole('button', { name: 'Подключение к облаку' })
+      .click();
+    await page.locator('[data-cloud-settings]').waitFor();
     await require('./cloud.browser.cjs').checkCloudSettings({ page, base, artifacts });
     await require('./plc-mqtt.browser.cjs').checkPlcMqtt({ page, base });
     await require('./new-devices.browser.cjs').checkNewDevices({ page, base, expectHttpError });
@@ -310,6 +322,7 @@ async function run() {
     await page.getByRole('button', { name: 'Войти в хаб' }).waitFor();
     await page.getByRole('button', { name: 'Войти в хаб' }).click();
     await page.getByRole('button', { name: 'Выйти', exact: true }).waitFor();
+    await expect(passwordSetup).toHaveCount(0);
     await page.getByRole('button', { name: 'Выйти', exact: true }).click();
     await page.getByRole('button', { name: 'Войти в хаб' }).waitFor();
     assert.equal(
@@ -317,6 +330,28 @@ async function run() {
       401,
       'Logout revokes the server session',
     );
+    const freshBrowser = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    try {
+      const firstLogin = await freshBrowser.newPage();
+      await firstLogin.goto(base);
+      await firstLogin.getByLabel('Логин', { exact: true }).fill('owner');
+      await firstLogin.getByRole('button', { name: 'Войти в хаб' }).click();
+      const setup = firstLogin.locator('[data-password-setup]');
+      await setup.getByLabel('Новый пароль', { exact: true }).fill('fcplcn-first-login-check');
+      await setup
+        .getByLabel('Повторите новый пароль', { exact: true })
+        .fill('fcplcn-first-login-check');
+      await setup.getByRole('button', { name: 'Задать пароль' }).click();
+      await expect(firstLogin.getByLabel('Логин', { exact: true })).toHaveValue('owner');
+      await firstLogin.getByLabel('Пароль', { exact: true }).fill('fcplcn-first-login-check');
+      await firstLogin.getByRole('button', { name: 'Войти в хаб' }).click();
+      await expect(firstLogin.getByRole('button', { name: 'Выйти', exact: true })).toBeVisible();
+      await firstLogin.reload();
+      await expect(firstLogin.getByRole('button', { name: 'Выйти', exact: true })).toBeVisible();
+      await expect(setup).toHaveCount(0);
+    } finally {
+      await freshBrowser.close();
+    }
     assert.deepEqual(external, [], 'No fonts, images, scripts or telemetry from outside the hub');
     assert.deepEqual(errors, []);
     await require('./house-security.browser.cjs').checkLocalHouseSecurity();

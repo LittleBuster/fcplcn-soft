@@ -14,6 +14,7 @@ import type { HeatingHistory } from '../../hub/shared/heating-history.js';
 import type { MeteoHistory } from '../../hub/shared/meteo-history.js';
 import type { ThermostatHistory } from '../../hub/shared/thermostat-history.js';
 import { ActivityJournal } from '../../hub/server/activity-journal.js';
+import { currentActivity } from '../../hub/server/activity-context.js';
 import { HubControl } from '../../hub/server/control.js';
 import { HubDatabase } from '../../hub/server/database.js';
 import { HeatingHistoryStore } from '../../hub/server/heating-history.js';
@@ -33,6 +34,7 @@ import { CloudHubRepository } from '../server/storage/hubs.js';
 import { CloudArtifacts, type ArtifactView } from '../server/artifacts.js';
 import { createCloudServer } from '../server/http.js';
 import type { CloudSession, HomeView } from '../shared/api.js';
+import { CloudTelegramActions } from '../server/telegram/actions.js';
 
 type Data = Record<string, unknown>;
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
@@ -222,6 +224,7 @@ test(
       commandTimeoutMs: 8000,
       labels: {},
       onLabelsChanged() {},
+      activity: { context: currentActivity },
     });
     await engine.start();
     scenes = new Scenes(engine, { directory: hubDir, demo: true });
@@ -439,6 +442,26 @@ test(
     });
     assert.equal(command.status, 200);
     assert.equal(((await command.json()) as { status: string }).status, 'applied');
+    const telegram = new CloudTelegramActions(home.id, {
+      bridge,
+      activeHub: (homeId) => server.pairing.active(homeId),
+    });
+    const telegramCommand = await telegram.withChat(
+      {
+        chatId: '123456789',
+        name: 'Испытательный чат',
+        permitted: () => true,
+        signal: AbortSignal.timeout(8000),
+        resetMenus() {},
+      },
+      () => telegram.actions.command(living, 'sockets', 'socket-tv', false),
+    );
+    assert.equal(telegramCommand.status, 'applied');
+    assert.deepEqual(engine.snapshot().commands.find(({ id }) => id === telegramCommand.id)?.actor, {
+      source: 'telegram',
+      id: '123456789',
+      name: 'Испытательный чат',
+    });
     const tankService = hub + '/devices/fcplcn-demo-utility/service/controllers/tanks';
     for (const enabled of [false, true]) {
       const permission = await owner.call(hub + '/devices/fcplcn-demo-utility/commands', {
@@ -605,6 +628,8 @@ test(
       assert.deepEqual(heating, {
         fresh: true,
         enabled: false,
+        sceneControl: true,
+        revision: heatingAgain.revision,
         boilerAssigned: true,
         pumpAssigned: true,
         boilerActual: false,
