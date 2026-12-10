@@ -45,6 +45,13 @@ async function checkStaticAssets({ createMock }) {
     assert.match(index.body.toString(), /<script type="module" src="\/app\.js\?v=[a-f0-9]{24}">/);
     const script = index.body.toString().match(/src="(\/app\.js\?v=[a-f0-9]{24})"/)[1];
     const version = script.split('=')[1];
+    assert.ok(
+      index.body.toString().includes(`rel="icon" href="/favicon.svg?v=${version}" type="image/svg+xml"`),
+    );
+    const favicon = await get(`/favicon.svg?v=${version}`, { 'Accept-Encoding': 'identity' });
+    assert.equal(favicon.status, 200);
+    assert.equal(favicon.headers['content-type'], 'image/svg+xml');
+    assert.deepEqual(favicon.body, fs.readFileSync(path.join(web, 'favicon.svg')));
     const identity = await get(script, { 'Accept-Encoding': 'identity' });
     const compressed = await get(script, { 'Accept-Encoding': 'gzip' });
     assert.equal(compressed.headers['content-encoding'], 'gzip');
@@ -120,6 +127,7 @@ async function checkStaticAssets({ createMock }) {
         fs.readFileSync(files[0], 'utf8'),
         new RegExp(`web_asset_version\\[\\] = "${version}"`),
       );
+      assert.match(fs.readFileSync(files[0], 'utf8'), /"\/favicon\.svg", "image\/svg\+xml"/);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 
+from lib.terminal_menu import choose, heading
 
 ACTIONS = {
     "1": ("Установить", "install"),
@@ -19,26 +20,6 @@ ROLES = {
     "2": ("Хаб (hub) · локальная сеть", "hub"),
 }
 PRODUCT_FILE = Path(__file__).resolve().parents[2] / "config/product.json"
-
-
-def heading(value):
-    if sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ:
-        return f"\033[1;36m{value}\033[0m"
-    return value
-
-
-def choose(title, choices, prompt, back):
-    print(f"\n{heading(title)}")
-    for number, (label, _) in choices.items():
-        print(f"  {number} — {label}")
-    print(f"  0 — {back}\n")
-    while True:
-        answer = input(f"{prompt} [0]: ").strip() or "0"
-        if answer == "0":
-            return None
-        if answer in choices:
-            return choices[answer][1]
-        print("Введите номер пункта меню.", file=sys.stderr)
 
 
 def main(argv=None):

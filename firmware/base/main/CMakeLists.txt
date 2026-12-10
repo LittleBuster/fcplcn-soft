@@ -68,9 +68,10 @@ add_custom_command(
 )
 set(FCPLCN_SETUP_DIR "${CMAKE_CURRENT_LIST_DIR}/../setup_web")
 set(FCPLCN_BOARD_ART_DIR "${FCPLCN_WEB_DIR}/board-art")
+set(FCPLCN_FAVICON "${FCPLCN_WEB_DIR}/favicon.svg")
 set(FCPLCN_SETUP_INPUTS
     "${FCPLCN_SETUP_DIR}/login.html" "${FCPLCN_SETUP_DIR}/board.html"
-    "${FCPLCN_SETUP_DIR}/setup.css" "${FCPLCN_SETUP_DIR}/setup.js")
+    "${FCPLCN_SETUP_DIR}/setup.css" "${FCPLCN_SETUP_DIR}/setup.js" "${FCPLCN_FAVICON}")
 foreach(FCPLCN_PROFILE IN LISTS FCPLCN_REGISTERED_BOOT_BOARDS)
     list(APPEND FCPLCN_SETUP_INPUTS "${FCPLCN_BOARD_ART_DIR}/${FCPLCN_PROFILE}.svg")
 endforeach()
@@ -79,7 +80,7 @@ add_custom_command(
     OUTPUT "${FCPLCN_SETUP_HEADER}"
     COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_setup.py"
             "${FCPLCN_SETUP_DIR}" "${FCPLCN_BOARD_ART_DIR}"
-            "${FCPLCN_ROOT}/config/product.json" "${FCPLCN_SETUP_HEADER}"
+            "${FCPLCN_FAVICON}" "${FCPLCN_ROOT}/config/product.json" "${FCPLCN_SETUP_HEADER}"
             ${FCPLCN_REGISTERED_BOOT_BOARDS}
     DEPENDS ${FCPLCN_SETUP_INPUTS}
             "${FCPLCN_ROOT}/config/product.json" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_setup.py"

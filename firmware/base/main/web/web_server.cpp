@@ -1132,7 +1132,7 @@ esp_err_t replace_configuration(httpd_req_t* req)
 }
 
 /**
- * @brief Serve the embedded HTML, JavaScript or CSS with common browser-isolation headers.
+ * @brief Serve embedded interface assets with common browser-isolation headers.
  * @param[in] req Borrowed ESP-IDF request handled by the HTTP server task.
  * @return SDK response-send result, or ESP_OK when a guard/parser has already answered.
  * @note Assets are public so the login UI can load; API authorization is enforced by the individual
@@ -1209,6 +1209,7 @@ esp_err_t web_server_start()
     } routes[] = {
         {"/", HTTP_GET, asset},
         {"/index.html", HTTP_GET, asset},
+        {"/favicon.svg", HTTP_GET, asset},
         {"/app.js", HTTP_GET, asset},
         {"/style.css", HTTP_GET, asset},
         {"/modules/*", HTTP_GET, asset},

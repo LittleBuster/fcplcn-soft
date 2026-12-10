@@ -29,6 +29,7 @@ def prepared_source(web, filename, product, version):
         source = re.sub(r'<title>[^<]*</title>', lambda _: title, source, count=1)
         source = re.sub(r'(data-product-text="(name|fullName)"\s*>)[^<]*',
                         lambda match: match[1] + product_text[match[2]], source)
+        source = source.replace('href="/favicon.svg"', f'href="/favicon.svg?v={version}"')
         source = source.replace('href="/style.css"', f'href="/style.css?v={version}"')
         source = source.replace('src="/app.js"', f'src="/app.js?v={version}"')
     return source.encode('utf-8')
@@ -68,8 +69,12 @@ def main():
         symbol = f'web_asset_{index}'
         byte_array(chunks, symbol + '_identity', data)
         byte_array(chunks, symbol + '_gzip', compressed)
-        mime = 'application/javascript; charset=utf-8' if filename.endswith('.js') else (
-            'text/css; charset=utf-8' if filename.endswith('.css') else 'text/html; charset=utf-8')
+        mime = {
+            '.css': 'text/css; charset=utf-8',
+            '.html': 'text/html; charset=utf-8',
+            '.js': 'application/javascript; charset=utf-8',
+            '.svg': 'image/svg+xml',
+        }[Path(filename).suffix]
         identity_etag = hashlib.sha256(data).hexdigest()
         gzip_etag = hashlib.sha256(compressed).hexdigest()
         entries.append(f'    {{"/{filename}", "{mime}", {symbol}_identity, {len(data)}, '

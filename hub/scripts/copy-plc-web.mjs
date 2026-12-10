@@ -40,6 +40,7 @@ for (const asset of assets) {
       '<head>\n    <meta name="fcplcn-api-base" content="__FCPLCN_API_BASE__" />\n    <meta name="fcplcn-hub-embedded" content="true" />',
     );
     text = text
+      .replace('href="/favicon.svg"', 'href="/plc-assets/favicon.svg"')
       .replace('href="/style.css"', 'href="/plc-assets/style.css"')
       .replace('src="/app.js"', 'src="/plc-assets/app.js"');
     text = text.replace(

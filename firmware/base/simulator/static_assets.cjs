@@ -7,6 +7,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const mimeTypes = {
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
 
 /** @brief Parse a coding preference, respecting explicit q=0 over wildcard fallback. */
 function encodingQuality(header, coding) {
@@ -93,6 +99,7 @@ function createStaticAssets({
           /(data-product-text="(name|fullName)"\s*>)[^<]*/g,
           (_match, marker, key) => marker + productText[key],
         )
+        .replace('href="/favicon.svg"', `href="/favicon.svg?v=${version}"`)
         .replace('href="/style.css"', `href="/style.css?v=${version}"`)
         .replace('src="/app.js"', `src="/app.js?v=${version}"`);
     const identity = Buffer.from(transform(filename, source));
@@ -105,11 +112,7 @@ function createStaticAssets({
       identityEtag: etag(identity),
       gzipEtag: etag(gzip),
       html: filename === 'index.html',
-      mime: filename.endsWith('.js')
-        ? 'application/javascript; charset=utf-8'
-        : filename.endsWith('.css')
-          ? 'text/css; charset=utf-8'
-          : 'text/html; charset=utf-8',
+      mime: mimeTypes[path.extname(filename)],
     });
   }
   return {

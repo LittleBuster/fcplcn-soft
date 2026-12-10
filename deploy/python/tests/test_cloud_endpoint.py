@@ -23,19 +23,21 @@ class CloudAddressMenuTest(unittest.TestCase):
              contextlib.redirect_stdout(output):
             metadata = self.install_metadata()
         self.assertEqual(metadata["domain"], "cloud.example.com")
-        self.assertIn("1. DNS-имя", output.getvalue())
-        self.assertIn("2. Публичный IP", output.getvalue())
+        self.assertIn("1 — DNS-имя", output.getvalue())
+        self.assertIn("2 — Публичный IP", output.getvalue())
         self.assertIn("DNS-имя", read.call_args.args[0])
 
     def test_interactive_ip_mode_retries_invalid_choices_and_addresses(self):
         output = io.StringIO()
+        errors = io.StringIO()
         inputs = ["other", "1", "1.1.1.1", "2", "cloud.example.com", "2", "192.168.1.1",
                   "2", "[2606:4700:0:0::1111]"]
         with patch("lib.lifecycle.sys.stdin.isatty", return_value=True), \
-             patch("builtins.input", side_effect=inputs), contextlib.redirect_stdout(output):
+             patch("builtins.input", side_effect=inputs), contextlib.redirect_stdout(output), \
+             contextlib.redirect_stderr(errors):
             metadata = self.install_metadata()
         self.assertEqual(metadata["domain"], "2606:4700::1111")
-        self.assertIn("Введите 1, 2 или 0.", output.getvalue())
+        self.assertIn("Введите номер пункта меню.", errors.getvalue())
         self.assertIn("Укажите DNS-имя", output.getvalue())
         self.assertEqual(output.getvalue().count("Укажите публичный IPv4"), 2)
 

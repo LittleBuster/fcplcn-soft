@@ -7,14 +7,19 @@ are intercepted, so these checks are safe on a developer's Mac and in Linux CI.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from pathlib import Path
 import pty
+import select
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 import unittest
 
 
@@ -209,6 +214,57 @@ class PlatformBoundaryTests(unittest.TestCase):
             os.close(slave)
             os.close(master)
 
+    def arrow_terminal_cli(self, replies, *arguments):
+        """Drive the real menu only after each prompt renders in a full terminal."""
+        master, slave = pty.openpty()
+        process = None
+        output = bytearray()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            original_mode = termios.tcgetattr(slave)
+            command = ["/bin/bash", str(INSTALLER), *arguments]
+            process = subprocess.Popen(
+                command, cwd=self.directory, env={**self.environment, "TERM": "xterm-256color", "NO_COLOR": "1"},
+                stdin=slave, stdout=slave, stderr=slave,
+            )
+
+            def read_output(timeout):
+                if select.select([master], [], [], timeout)[0]:
+                    output.extend(os.read(master, 4096))
+                    return True
+                return False
+
+            consumed = 0
+            for prompt, keys in replies:
+                expected = prompt.encode("utf-8")
+                deadline = time.monotonic() + 10
+                while (index := output.find(expected, consumed)) < 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not read_output(remaining):
+                        self.fail(f"Menu prompt {prompt!r} did not render:\n{output.decode(errors='replace')}")
+                consumed = index + len(expected)
+                os.write(master, keys)
+
+            deadline = time.monotonic() + 10
+            while process.poll() is None:
+                if time.monotonic() >= deadline:
+                    self.fail(f"Installer did not exit:\n{output.decode(errors='replace')}")
+                read_output(0.1)
+            while read_output(0):
+                pass
+            restored_mode = termios.tcgetattr(slave)
+            # Darwin can set the transient pending-input flag when returning to canonical mode.
+            restored_mode[3] &= ~getattr(termios, "PENDIN", 0)
+            original_mode[3] &= ~getattr(termios, "PENDIN", 0)
+            self.assertEqual(restored_mode, original_mode, "Terminal mode was not restored")
+            return subprocess.CompletedProcess(command, process.returncode, output.decode("utf-8"), "")
+        finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            os.close(slave)
+            os.close(master)
+
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -281,6 +337,31 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assert_success(result)
         self.assertEqual(result.stderr.count("Введите номер пункта меню."), 1)
         self.assertIn("FCPLCn hub, действие update", result.stdout)
+        self.assert_no_mutations()
+
+    def test_arrow_keys_select_update_and_hub_in_real_terminal(self):
+        destination = self.directory / "deployment must not exist"
+        result = self.arrow_terminal_cli((
+            ("Выберите действие", b"\x1b[B"),
+            ("› 2 — Обновить", b"\x1b[A"),
+            ("› 1 — Установить", b"\x1b[B"),
+            ("› 2 — Обновить", b"\r"),
+            ("Выберите компонент", b"\x1bOB"),
+            ("› 2 — Хаб", b"\r"),
+        ), "--dry-run", "--dir", str(destination))
+        self.assert_success(result)
+        self.assertIn("FCPLCn hub, действие update", result.stdout)
+        self.assertFalse(destination.exists())
+        self.assert_no_mutations()
+
+    def test_escape_returns_to_actions_and_quits_in_real_terminal(self):
+        result = self.arrow_terminal_cli((
+            ("Выберите действие", b"\r"),
+            ("Выберите компонент", b"\x1b"),
+            ("Выберите действие", b"\x1b"),
+        ), "--dry-run")
+        self.assert_success(result)
+        self.assertNotIn("Проверка без изменений", result.stdout)
         self.assert_no_mutations()
 
     def test_missing_role_fails_safely_without_a_terminal(self):

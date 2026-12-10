@@ -33,6 +33,7 @@
 #include "freertos/task.h"
 
 namespace {
+namespace setup_assets = fcplcn::setup_assets;
 constexpr char kTag[] = FCPLCN_PRODUCT_NAME ".recovery";
 constexpr std::size_t kTokenLength = 32;
 constexpr std::string_view kTokenField = "token=";
@@ -41,7 +42,7 @@ constexpr std::size_t kMaxBoardIdLength = 63;
 constexpr std::string_view kSetupCookie = "fcplcn_setup=";
 constexpr std::int64_t kSetupSessionUs = 15 * 60 * 1'000'000LL;
 constexpr char kRecoveryPolicy[] =
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 constexpr char kSetupPolicy[] =
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 using FormToken = std::array<char, kTokenLength + 1>;
@@ -65,6 +66,29 @@ void headers(httpd_req_t* request, const char* policy = kRecoveryPolicy)
     httpd_resp_set_hdr(request, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(request, "X-Frame-Options", "DENY");
     httpd_resp_set_hdr(request, "Content-Security-Policy", policy);
+}
+
+/**
+ * @brief Send the shared PLC favicon after applying the service's response restrictions.
+ * @param[in] request Borrowed ESP-IDF favicon request.
+ * @return SDK response-send status.
+ */
+esp_err_t send_favicon(httpd_req_t* request)
+{
+    httpd_resp_set_type(request, "image/svg+xml");
+    const auto svg = setup_assets::favicon_svg;
+    return httpd_resp_send(request, svg.data(), svg.size());
+}
+
+/**
+ * @brief Serve the public recovery favicon.
+ * @param[in] request Borrowed ESP-IDF favicon request.
+ * @return SDK response-send status.
+ */
+esp_err_t recovery_favicon(httpd_req_t* request)
+{
+    headers(request);
+    return send_favicon(request);
 }
 
 /**
@@ -96,7 +120,8 @@ esp_err_t index(httpd_req_t* request)
         page,
         sizeof(page),
         "<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<title>%s — восстановление</title><style>body{color:#edf2fa;background:#101820;font:18px system-ui;max-width:720px;margin:8vh auto;padding:24px}"
+        "<title>%s — восстановление</title><link rel=icon href='/favicon.svg' type='image/svg+xml'>"
+        "<style>body{color:#edf2fa;background:#101820;font:18px system-ui;max-width:720px;margin:8vh auto;padding:24px}"
         "main{background:#1b2836;padding:28px;border-radius:20px}button,a{color:#a5dfed}button{background:#263b4b;padding:14px;border:1px solid #5f8b9c;border-radius:10px;font:inherit}code{word-break:break-all}</style>"
         "<main><h1>%s</h1><h2>Аварийный режим</h2><p>Аппаратные драйверы и автономные контроллеры не запущены. Настройки и учётная запись сохранены.</p>"
         "<p>%s</p>"
@@ -324,8 +349,6 @@ bool is_setup_host(httpd_req_t* request)
     const std::string_view value(host.data());
     return value == "192.168.4.1" || value == "192.168.4.1:80";
 }
-
-namespace setup_assets = fcplcn::setup_assets;
 
 /**
  * @brief Apply first-run response restrictions and permit its bundled UI assets.
@@ -560,7 +583,7 @@ esp_err_t select_board(httpd_req_t* request)
 }
 
 /**
- * @brief Serve only built-in setup CSS, JavaScript and registered board illustrations.
+ * @brief Serve only built-in setup assets and registered board illustrations.
  * @param[in] request Borrowed GET request for an exact or wildcard setup asset route.
  * @return Response-send result.
  */
@@ -570,6 +593,8 @@ esp_err_t setup_asset(httpd_req_t* request)
     if (!is_setup_host(request))
         return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Open http://192.168.4.1");
     const std::string_view path(request->uri);
+    if (path == "/favicon.svg")
+        return send_favicon(request);
     if (path == "/setup.css") {
         httpd_resp_set_type(request, "text/css; charset=utf-8");
         return httpd_resp_send(
@@ -745,8 +770,9 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
         stop_ap(ap);
     } else {
         generate_token(reboot_token);
-        const std::array<httpd_uri_t, 3> routes{{
+        const std::array<httpd_uri_t, 4> routes{{
             {.uri = "/", .method = HTTP_GET, .handler = index, .user_ctx = nullptr},
+            {.uri = "/favicon.svg", .method = HTTP_GET, .handler = recovery_favicon, .user_ctx = nullptr},
             {.uri = "/api/v1/status", .method = HTTP_GET, .handler = status, .user_ctx = nullptr},
             {.uri = "/api/v1/reboot", .method = HTTP_POST, .handler = reboot, .user_ctx = nullptr},
         }};
@@ -776,12 +802,13 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
         stop_ap(ap);
     } else {
         generate_token(login_token);
-        const std::array<httpd_uri_t, 6> routes{{
+        const std::array<httpd_uri_t, 7> routes{{
             {.uri = "/", .method = HTTP_GET, .handler = setup_index, .user_ctx = nullptr},
             {.uri = "/login", .method = HTTP_POST, .handler = login_setup, .user_ctx = nullptr},
             {.uri = "/setup", .method = HTTP_POST, .handler = select_board, .user_ctx = nullptr},
             {.uri = "/setup.css", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
             {.uri = "/setup.js", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
+            {.uri = "/favicon.svg", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
             {.uri = "/boards/*", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
         }};
         const auto http = start_server(routes, true);

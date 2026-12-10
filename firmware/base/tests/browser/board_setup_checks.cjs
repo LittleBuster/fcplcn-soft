@@ -45,6 +45,8 @@ async function checkBoardSetup({ browser, artifacts }) {
       if (req.url === '/') return send(res, 200, render(signedIn ? 'board.html' : 'login.html'));
       if (req.url === '/setup.css')
         return send(res, 200, render('setup.css'), 'text/css; charset=utf-8');
+      if (req.url === '/favicon.svg')
+        return send(res, 200, fs.readFileSync(path.join(base, 'web', 'favicon.svg')), 'image/svg+xml');
       if (signedIn && req.url === '/setup.js')
         return send(res, 200, render('setup.js'), 'application/javascript; charset=utf-8');
       if (signedIn && asset && defaultProfiles.some((profile) => profile.boardId === asset[1]))
@@ -83,6 +85,11 @@ async function checkBoardSetup({ browser, artifacts }) {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    const icon = page.locator('head link[rel="icon"]');
+    assert.equal(await icon.getAttribute('href'), '/favicon.svg');
+    const favicon = await context.request.get(new URL('/favicon.svg', page.url()).href);
+    assert.equal(favicon.status(), 200);
+    assert.equal(favicon.headers()['content-type'], 'image/svg+xml');
     const username = page.getByLabel('Логин');
     const password = page.getByLabel('Пароль');
     const signIn = page.getByRole('button', { name: 'Войти', exact: true });
@@ -101,6 +108,7 @@ async function checkBoardSetup({ browser, artifacts }) {
     await password.fill('');
     await signIn.click();
     await model.waitFor();
+    assert.equal(await icon.getAttribute('href'), '/favicon.svg');
     assert.deepEqual(loginForms.at(-1), { token: csrf, username: 'admin', password: '' });
     assert.equal(await model.inputValue(), '');
     const placeholder = page.locator('#board-preview-placeholder');
