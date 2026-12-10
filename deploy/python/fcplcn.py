@@ -22,7 +22,7 @@ def ip_argument(value):
 def parser():
     command = argparse.ArgumentParser(description="Установка и обслуживание FCPLCn без удаления постоянных данных.")
     command.add_argument("role", choices=("cloud", "hub"))
-    command.add_argument("action", choices=("install", "update", "status", "logs", "backup", "rollback", "restore", "doctor", "plc", "certificates"))
+    command.add_argument("action", choices=("install", "update", "remove", "status", "logs", "backup", "rollback", "restore", "doctor", "plc", "certificates"))
     command.add_argument("--dir", type=Path, help="Постоянный каталог установки вне исходников")
     command.add_argument("--repo", help="GitHub URL исходников; токены в URL не допускаются")
     command.add_argument("--ref", help="Ветка, тег или commit; по умолчанию main")
@@ -47,7 +47,7 @@ def parser():
 def main(arguments=None, runner=None):
     args = parser().parse_args(arguments)
     state = (args.dir or default_state(args.role)).expanduser().resolve()
-    checkout = Path(__file__).resolve().parent.parent
+    checkout = Path(__file__).resolve().parents[2]
     if args.dry_run:
         print(f"Проверка без изменений: FCPLCn {args.role}, действие {args.action}.")
         print(f"Постоянный каталог: {state}")

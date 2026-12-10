@@ -132,15 +132,66 @@ fcplcn_find_python() {
     FCPLCN_PYTHON=
     local candidate
     for candidate in python3 /opt/homebrew/opt/python@3.12/bin/python3.12 \
-        /usr/local/opt/python@3.12/bin/python3.12 /usr/local/bin/python3; do
+        /usr/local/opt/python@3.12/bin/python3.12 /usr/local/bin/python3 /usr/bin/python3; do
         if command -v "$candidate" >/dev/null 2>&1 &&
-            "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+            "$candidate" -c 'import ssl, sys, zlib; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
             FCPLCN_PYTHON=$(command -v "$candidate")
             export FCPLCN_PYTHON
             return 0
         fi
     done
     return 1
+}
+
+fcplcn_prepare_host() {
+    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin"
+    export PATH
+    fcplcn_detect_platform || return 1
+    # Bind mounts and the private state directory must belong to this machine.
+    FCPLCN_DOCKER_SUDO=0
+    export FCPLCN_DOCKER_SUDO
+    if [ -n "${DOCKER_CONTEXT:-}${DOCKER_HOST:-}" ] || command -v docker >/dev/null 2>&1; then
+        fcplcn_require_local_docker || return 1
+    fi
+}
+
+fcplcn_require_python() {
+    local dry_run=$1 action=${2:-} python_package missing_python=0 missing_git=0
+    fcplcn_find_python || missing_python=1
+    if [ "$action" = update ] && ! git --version >/dev/null 2>&1; then
+        missing_git=1
+    fi
+    [ "$missing_python:$missing_git" != 0:0 ] || return 0
+    if [ "$dry_run" = 1 ]; then
+        fcplcn_fail 'Для меню требуется Python 3.10+ с поддержкой TLS и gzip. Переустановите Python или запустите пробный режим с указанием действия и компонента.'
+        return 1
+    fi
+
+    case "$fcplcn_system:$fcplcn_os_base" in
+        Linux:arch) python_package=python ;;
+        Linux:*) python_package=python3 ;;
+        Darwin:*) python_package=python@3.12 ;;
+    esac
+    set --
+    if [ "$missing_python" = 1 ]; then set -- "$@" "$python_package"; fi
+    if [ "$missing_git" = 1 ]; then set -- "$@" git; fi
+    case "$fcplcn_system:$fcplcn_os_base" in
+        Linux:arch) fcplcn_arch_install_packages ca-certificates "$@" || return 1 ;;
+        Linux:*) fcplcn_linux_install_packages ca-certificates "$@" || return 1 ;;
+        Darwin:*)
+            fcplcn_macos_brew || return 1
+            brew install "$@" || return 1 ;;
+    esac
+    fcplcn_find_python || { fcplcn_fail 'Требуется Python 3.10+ с поддержкой TLS и gzip.'; return 1; }
+    if [ "$missing_git" = 1 ] && ! git --version >/dev/null 2>&1; then
+        fcplcn_fail 'Для обновления требуется Git.'
+        return 1
+    fi
+}
+
+fcplcn_prepare_python() {
+    fcplcn_prepare_host || return 1
+    fcplcn_require_python "${1:-0}"
 }
 
 fcplcn_select_docker_access() {
@@ -161,9 +212,7 @@ fcplcn_select_docker_access() {
 fcplcn_bootstrap() {
     local role action dry_run
     role=$1; action=$2; dry_run=$3
-    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin"
-    export PATH
-    fcplcn_detect_platform || return 1
+    fcplcn_prepare_host || return 1
     FCPLCN_LOW_MEMORY=0
     if [ "$fcplcn_system" = Linux ] && [ -r /proc/meminfo ]; then
         local memory_mb
@@ -175,19 +224,13 @@ fcplcn_bootstrap() {
     fi
     export FCPLCN_LOW_MEMORY
     fcplcn_note "FCPLCn: $role · $fcplcn_system $fcplcn_os_base $fcplcn_os_codename · $FCPLCN_PLATFORM"
-    # Reject a remote engine before installing any local prerequisite. Bind
-    # mounts and the private state directory must belong to this same machine.
-    FCPLCN_DOCKER_SUDO=0
-    export FCPLCN_DOCKER_SUDO
-    if [ -n "${DOCKER_HOST:-}" ] || command -v docker >/dev/null 2>&1; then
-        fcplcn_require_local_docker || return 1
-    fi
     if [ "$dry_run" = 1 ]; then
         case "$action:$fcplcn_system:$fcplcn_os_base" in
             install:Linux:arch) fcplcn_note 'План: проверить Python 3.10+, Git, Docker Engine и Compose. Недостающие зависимости установить через pacman.' ;;
             install:Linux:*) fcplcn_note 'План: проверить Python 3.10+, Git, Docker Engine и Compose; отсутствующие зависимости установить из apt и официального репозитория Docker.' ;;
             install:Darwin:*) fcplcn_note 'План: проверить Python, Git и Docker; при необходимости установить Homebrew и Docker Desktop. Первый запуск Desktop подтверждается в его окне.' ;;
             update:*) fcplcn_note 'План: получить образы выбранного компонента и создать копию перед перезапуском контейнеров.' ;;
+            remove:*) fcplcn_note 'План: удалить контейнеры выбранного компонента с сохранением настроек, хранилищ и резервных копий.' ;;
         esac
         fcplcn_find_python || :
         return 0
@@ -198,13 +241,11 @@ fcplcn_bootstrap() {
             Linux:*) fcplcn_linux_dependencies || return 1 ;;
             Darwin:*) fcplcn_macos_dependencies || return 1 ;;
         esac
+    elif [ "$action" = update ] || [ "$action" = remove ]; then
+        fcplcn_require_python 0 "$action" || return 1
     fi
     fcplcn_find_python || { fcplcn_fail 'Требуется Python 3.10+. Для установки зависимостей используйте ./install.sh.'; return 1; }
     command -v docker >/dev/null 2>&1 || { fcplcn_fail 'Требуется Docker. Для установки зависимостей используйте ./install.sh.'; return 1; }
-    if [ "$action" = update ] && ! command -v git >/dev/null 2>&1; then
-        fcplcn_fail 'Для обновления требуется Git.'
-        return 1
-    fi
     # doctor never triggers a sudo password prompt or starts a service.
     if [ "$action" = doctor ]; then
         docker info >/dev/null 2>&1 || { fcplcn_fail 'Docker недоступен текущему пользователю; проверьте службу или запустите doctor через sudo на Linux.'; return 1; }

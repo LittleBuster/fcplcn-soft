@@ -18,12 +18,11 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 PLATFORM = ROOT / "deploy" / "platform.sh"
 INSTALLER = ROOT / "install.sh"
-UPDATER = ROOT / "update.sh"
 MANAGER = ROOT / "deploy" / "manage.sh"
-ROLE_ENTRY_POINTS = ((INSTALLER, "install"), (UPDATER, "update"))
+ACTIONS = (("1", "install"), ("2", "update"), ("3", "remove"))
 
 
 # Use the actual Python executable for the doubles: neither PATH nor the host's
@@ -67,12 +66,23 @@ elif name == "root-command":
     if args and args[0] == "tee":
         Path(os.environ["FCPLCN_TEST_REPOSITORY"]).write_text(sys.stdin.read(), encoding="utf-8")
     installing = args[:2] in (["apt-get", "install"], ["pacman", "-S"])
+    if installing and set(args[2:]) & {"python", "python3"}:
+        Path(os.environ["FCPLCN_TEST_PYTHON_INSTALLED"]).touch()
+    if installing and "git" in args[2:]:
+        Path(os.environ["FCPLCN_TEST_GIT_INSTALLED"]).touch()
     if installing and set(args[2:]) & {"docker-compose", "docker-compose-v2", "docker-compose-plugin"}:
         Path(os.environ["FCPLCN_TEST_COMPOSE_INSTALLED"]).touch()
     if args[:3] == ["systemctl", "enable", "--now"] and args[-1] in ("docker", "docker.service"):
         Path(os.environ["FCPLCN_TEST_DOCKER_STARTED"]).touch()
     if args[:2] == ["docker", "info"]:
         docker_info()
+elif name == "brew" and args == ["install", "python@3.12"]:
+    Path(os.environ["FCPLCN_TEST_PYTHON_INSTALLED"]).touch()
+elif name == "git" and args == ["--version"]:
+    if (os.environ.get("FCPLCN_TEST_GIT_MISSING") == "1"
+            and not Path(os.environ["FCPLCN_TEST_GIT_INSTALLED"]).exists()):
+        sys.exit(1)
+    print("git version 2.45.0")
 elif name == "sw_vers":
     print("26.1")
 elif name == "docker":
@@ -143,6 +153,8 @@ class PlatformBoundaryTests(unittest.TestCase):
             "FCPLCN_TEST_COMPOSE_INSTALLED": str(self.directory / "compose-installed"),
             "FCPLCN_TEST_DOCKER_STARTED": str(self.directory / "docker-started"),
             "FCPLCN_TEST_ROOT_COMMAND": str(self.bin / "root-command"),
+            "FCPLCN_TEST_PYTHON_INSTALLED": str(self.directory / "python-installed"),
+            "FCPLCN_TEST_GIT_INSTALLED": str(self.directory / "git-installed"),
             "FCPLCN_PYTHON": sys.executable,
             "PYTHONDONTWRITEBYTECODE": "1",
         })
@@ -202,7 +214,8 @@ class PlatformBoundaryTests(unittest.TestCase):
 
     def assert_no_mutations(self):
         forbidden = {"sudo", "curl", "brew", "apt", "apt-get", "pacman", "systemctl", "service", "hdiutil", "open", "git"}
-        self.assertFalse([call for call in self.calls() if call[0] in forbidden], self.calls())
+        self.assertFalse([call for call in self.calls()
+                          if call[0] in forbidden and call != ["git", "--version"]], self.calls())
         allowed_docker = (("compose", "version"), ("context", "show"), ("context", "inspect"), ("info",), ("version",))
         self.assertFalse([
             call for call in self.calls()
@@ -231,7 +244,7 @@ class PlatformBoundaryTests(unittest.TestCase):
 
     def test_help_works_on_unsupported_host_without_dependencies(self):
         self.environment["FCPLCN_TEST_SYSTEM"] = "Windows_NT"
-        for script in (INSTALLER, UPDATER, MANAGER):
+        for script in (INSTALLER, MANAGER):
             with self.subTest(script=script.name):
                 result = self.cli(script, "--help")
                 self.assert_success(result)
@@ -239,50 +252,49 @@ class PlatformBoundaryTests(unittest.TestCase):
                 self.assertIn("hub", result.stdout)
         self.assertEqual(self.calls(), [])
 
-    def test_single_role_menu_dispatches_each_entry_point_for_both_components(self):
-        for script, action in ROLE_ENTRY_POINTS:
+    def test_unified_menu_dispatches_each_action_for_both_components(self):
+        for operation, action in ACTIONS:
             for choice, role in (("1", "cloud"), ("2", "hub")):
                 with self.subTest(role=role, action=action):
                     destination = self.directory / "deployment must not exist"
                     result = self.terminal_cli(
-                        script, choice + "\n",
+                        INSTALLER, f"{operation}\n{choice}\n",
                         "--dry-run", "--dir", str(destination),
                     )
                     self.assert_success(result)
-                    self.assertIn("1. cloud", result.stdout)
-                    self.assertIn("2. hub", result.stdout)
-                    self.assertIn("0. Выход", result.stdout)
-                    self.assertNotIn("Выберите действие", result.stdout)
+                    self.assertIn("1 — Установить", result.stdout)
+                    self.assertIn("2 — Обновить", result.stdout)
+                    self.assertIn("3 — Удалить", result.stdout)
+                    self.assertIn("Выберите компонент", result.stdout)
                     self.assertIn(f"FCPLCn {role}, действие {action}", result.stdout)
                     self.assertFalse(destination.exists())
         self.assert_no_mutations()
 
-    def test_menu_exit_never_reaches_platform_or_dependencies(self):
-        for script, _ in ROLE_ENTRY_POINTS:
-            with self.subTest(script=script.name):
-                self.assert_success(self.terminal_cli(script, "0\n"))
-        self.assertEqual(self.calls(), [])
+    def test_menu_exit_does_not_start_a_deployment(self):
+        result = self.terminal_cli(INSTALLER, "0\n")
+        self.assert_success(result)
+        self.assertIn("0 — Выход", result.stdout)
+        self.assert_no_mutations()
 
     def test_invalid_menu_choices_retry_before_dispatching(self):
-        result = self.terminal_cli(UPDATER, "wrong\n2\n", "--dry-run")
+        result = self.terminal_cli(INSTALLER, "wrong\n2\n", "update", "--dry-run")
         self.assert_success(result)
-        self.assertEqual(result.stdout.count("Введите 1, 2 или 0."), 1)
+        self.assertEqual(result.stderr.count("Введите номер пункта меню."), 1)
         self.assertIn("FCPLCn hub, действие update", result.stdout)
         self.assert_no_mutations()
 
     def test_missing_role_fails_safely_without_a_terminal(self):
-        for script, _ in ROLE_ENTRY_POINTS:
-            with self.subTest(script=script.name):
-                result = self.cli(script, "--dry-run")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(script.name, result.stderr)
+        for action in ((), ("update",)):
+            result = self.cli(INSTALLER, *action, "--dry-run")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(INSTALLER.name, result.stderr)
         self.assertEqual(self.calls(), [])
 
-    def test_old_install_update_command_redirects_to_the_updater(self):
+    def test_role_first_update_runs_through_the_unified_installer(self):
         result = self.cli(INSTALLER, "hub", "update", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("update.sh", result.stderr)
-        self.assertEqual(self.calls(), [])
+        self.assert_success(result)
+        self.assertIn("FCPLCn hub, действие update", result.stdout)
+        self.assert_no_mutations()
 
     def test_legacy_explicit_install_syntax_is_supported(self):
         result = self.cli(INSTALLER, "hub", "install", "--dry-run")
@@ -297,7 +309,7 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assert_no_mutations()
 
     def test_unsupported_update_action_fails_before_bootstrap(self):
-        result = self.cli(UPDATER, "hub", "install", "--dry-run")
+        result = self.cli(INSTALLER, "update", "hub", "install", "--dry-run")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls(), [])
 
@@ -543,13 +555,55 @@ fcplcn_bootstrap hub update 0
                 self.assert_success(result)
         self.assert_no_mutations()
 
+    def test_menu_bootstraps_only_python_with_each_platform_package_manager(self):
+        for system, release, expected in (
+                ("Linux", "ID=debian\nVERSION_CODENAME=trixie\n",
+                 ["root-command", "apt-get", "install", "-y", "ca-certificates", "python3"]),
+                ("Linux", "ID=arch\n",
+                 ["root-command", "pacman", "-S", "--needed", "--noconfirm", "ca-certificates", "python"]),
+                ("Darwin", "", ["brew", "install", "python@3.12"])):
+            with self.subTest(system=system, release=release):
+                self.release(release)
+                self.environment["FCPLCN_TEST_SYSTEM"] = system
+                Path(self.environment["FCPLCN_TEST_PYTHON_INSTALLED"]).unlink(missing_ok=True)
+                self.calls_file.unlink(missing_ok=True)
+                result = self.shell('''
+fcplcn_find_python() { [ -f "$FCPLCN_TEST_PYTHON_INSTALLED" ]; }
+fcplcn_root_cmd() { "$FCPLCN_TEST_ROOT_COMMAND" "$@"; }
+fcplcn_macos_brew() { return 0; }
+fcplcn_prepare_python
+''')
+                self.assert_success(result)
+                calls = self.calls()
+                self.assertIn(expected, calls)
+                self.assertFalse(any(call[0] == "docker" and call[1] != "context" for call in calls))
+
+    def test_menu_dry_run_without_python_never_installs_it(self):
+        result = self.shell("fcplcn_find_python() { return 1; }; fcplcn_prepare_python 1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Python 3.10+", result.stderr)
+        self.assert_no_mutations()
+
+    def test_update_installs_missing_python_and_git_without_replacing_docker(self):
+        self.environment["FCPLCN_TEST_GIT_MISSING"] = "1"
+        result = self.shell('''
+fcplcn_find_python() { [ -f "$FCPLCN_TEST_PYTHON_INSTALLED" ]; }
+fcplcn_root_cmd() { "$FCPLCN_TEST_ROOT_COMMAND" "$@"; }
+fcplcn_bootstrap hub update 0
+''')
+        self.assert_success(result)
+        self.assertEqual([call for call in self.calls() if call[0] == "root-command"], [
+            ["root-command", "apt-get", "update"],
+            ["root-command", "apt-get", "install", "-y", "ca-certificates", "python3", "git"],
+        ])
+
     def test_cli_dry_run_does_not_create_a_deployment(self):
         before = sorted(str(path.relative_to(self.home)) for path in self.home.rglob("*"))
         state = self.directory / "deployment"
-        for script, action in ROLE_ENTRY_POINTS:
+        for _, action in ACTIONS:
             for role in ("hub", "cloud"):
                 with self.subTest(role=role, action=action):
-                    result = self.cli(script, role, "--dry-run", "--dir", str(state))
+                    result = self.cli(INSTALLER, action, role, "--dry-run", "--dir", str(state))
                     self.assert_success(result)
                     self.assertIn(f"FCPLCn {role}, действие {action}", result.stdout)
                     self.assertNotIn("Выберите пункт", result.stdout)

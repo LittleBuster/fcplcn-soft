@@ -16,12 +16,15 @@ fcplcn_cli_error() {
 }
 
 fcplcn_deployment_usage() {
-    local action=$1
-    cat <<HELP
+    cat <<'HELP'
 FCPLCn — Future City PLC Next
 
-Использование: ./$action.sh [cloud|hub] [ОПЦИИ]
-Без аргументов: 1. cloud / 2. hub / 0. Выход.
+Использование: ./install.sh [install|update|remove] [cloud|hub] [ОПЦИИ]
+Без аргументов откроется меню выбора действия и компонента.
+
+  install   Установить FCPLCn или запустить сохранённую установку.
+  update    Обновить выбранную установку с резервной копией.
+  remove    Удалить контейнеры, сохранив настройки, базы и резервные копии.
 
   --repo URL --ref main  Версия исходников из GitHub.
   --dir PATH             Постоянный каталог установки.
@@ -30,74 +33,88 @@ FCPLCn — Future City PLC Next
   --yes                  Запуск без дополнительных вопросов.
   --dry-run              Показать план без изменений.
   --help                 Показать справку.
-HELP
-    if [ "$action" = install ]; then
-        cat <<'HELP'
+
+Параметры новой установки
   --domain NAME          Публичный домен облака.
   --ip ADDRESS           Публичный IPv4 или IPv6 облака вместо домена.
   --project NAME         Имя проекта Docker Compose.
   --http-port N          Внешний HTTP-порт новой установки (80).
   --https-port N         Внешний HTTPS-порт новой установки облака (443).
   --mqtt-port N          Внешний MQTT-порт (hub 1883, cloud 8883 с TLS).
+
+Обслуживание: ./deploy/manage.sh --help
+Документация: deploy/README.md
 HELP
-    fi
-    printf '\nОбслуживание: ./deploy/manage.sh --help\nДокументация: deploy/README.md\n'
 }
 
 fcplcn_deployment_command() {
-    local action=$1 title=$2 role=${3:-}
-    shift 2
+    local action= role= argument dry_run=0
     if fcplcn_wants_help "$@"; then
-        fcplcn_deployment_usage "$action"
+        fcplcn_deployment_usage
         return
     fi
-    case "$role" in
-        cloud|hub|1|2|0) shift ;;
-        ''|--*) role= ;;
-        *) fcplcn_cli_error 'Укажите cloud (1) или hub (2).'; return 2 ;;
+    case "${1:-}" in
+        install|update|remove) action=$1; shift ;;
     esac
-    if [ -z "$role" ]; then
-        if [ ! -t 0 ]; then
-            fcplcn_cli_error "Для выбора компонента запустите ./$action.sh в терминале или укажите cloud / hub."
-            return 2
-        fi
-        while :; do
-            printf '\nFCPLCn — %s\n  1. cloud — облако / VPS\n  2. hub   — локальный хаб\n  0. Выход\nВыберите пункт: ' "$title"
-            IFS= read -r role || return 0
-            case "$role" in
-                1|2|cloud|hub|0) break ;;
-                *) printf '%s\n' 'Введите 1, 2 или 0.' ;;
-            esac
-        done
-    fi
-    case "$role" in
-        1|cloud) role=cloud ;;
-        2|hub) role=hub ;;
+    case "${1:-}" in
+        1|cloud) role=cloud; shift ;;
+        2|hub) role=hub; shift ;;
         0) return 0 ;;
     esac
-    if [ "$action" = install ] && [ "${1:-}" = install ]; then
-        shift
+    # Existing calls such as ./install.sh hub and ./install.sh hub install remain valid.
+    if [ -n "$role" ] && [ -z "$action" ]; then
+        case "${1:-}" in
+            install|update|remove) action=$1; shift ;;
+            *) action=install ;;
+        esac
     fi
     case "${1:-}" in
-        ''|--*) fcplcn_dispatch "$role" "$action" "$@" ;;
-        update) fcplcn_cli_error "Для обновления используйте ./update.sh $role." ;;
+        ''|--*) ;;
         status|logs|backup|rollback|restore|doctor|plc|certificates)
-            fcplcn_cli_error "Для обслуживания используйте ./deploy/manage.sh $role $1." ;;
-        *) fcplcn_cli_error "Неизвестный аргумент: $1. Справка: ./$action.sh --help." ;;
+            fcplcn_cli_error "Для обслуживания используйте ./deploy/manage.sh ${role:-hub} $1."
+            return 2 ;;
+        *) fcplcn_cli_error "Неизвестный аргумент: $1. Справка: ./install.sh --help."
+            return 2 ;;
     esac
+    if [ -n "$role" ]; then
+        fcplcn_dispatch "$role" "$action" "$@"
+        return
+    fi
+    if [ ! -t 0 ]; then
+        fcplcn_cli_error 'Откройте меню в терминале или укажите действие и компонент, например ./install.sh update hub.'
+        return 2
+    fi
+    for argument in "$@"; do
+        case "$argument" in --dry-run) dry_run=1 ;; esac
+    done
+    fcplcn_prepare_python "$dry_run" || return 1
+    if [ -n "$action" ]; then
+        set -- --action "$action" "$fcplcn_source_dir/install.sh" "$@"
+    else
+        set -- "$fcplcn_source_dir/install.sh" "$@"
+    fi
+    exec "$FCPLCN_PYTHON" "$fcplcn_source_dir/deploy/python/menu.py" "$@"
 }
 
 fcplcn_dispatch() {
-    local role=$1 action=$2 dry_run=0 argument
+    local role=$1 action=$2 dry_run=0 argument prepare=0
     shift 2
     for argument in "$@"; do
         case "$argument" in --dry-run) dry_run=1 ;; esac
     done
-    fcplcn_bootstrap "$role" "$action" "$dry_run"
+    case "$action:$dry_run" in install:0|update:0) prepare=1 ;; esac
+    if [ "$prepare" = 1 ]; then
+        printf '\n[>] Подготовка системы · Python, Git и Docker Compose\n'
+    fi
+    if ! fcplcn_bootstrap "$role" "$action" "$dry_run"; then
+        if [ "$prepare" = 1 ]; then printf '[!] Сбой подготовки системы\n' >&2; fi
+        return 1
+    fi
+    if [ "$prepare" = 1 ]; then printf '[+] Система готова\n'; fi
     if [ -z "${FCPLCN_PYTHON:-}" ]; then
         [ "$dry_run" = 1 ] && return 0
         fcplcn_fail 'Требуется Python 3.10 или новее.'
         return 1
     fi
-    exec "$FCPLCN_PYTHON" "$fcplcn_source_dir/deploy/fcplcn.py" "$role" "$action" "$@"
+    exec "$FCPLCN_PYTHON" "$fcplcn_source_dir/deploy/python/fcplcn.py" "$role" "$action" "$@"
 }

@@ -60,6 +60,16 @@ fcplcn_linux_package_installed() {
     [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || :)" = installed ]
 }
 
+fcplcn_linux_install_packages() {
+    if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null 2>&1; then
+        fcplcn_fail 'Запустите install.sh от root или установите sudo.'
+        return 1
+    fi
+    fcplcn_note "Устанавливаю пакеты через apt: $*."
+    fcplcn_root_cmd apt-get update || return 1
+    fcplcn_root_cmd apt-get install -y "$@"
+}
+
 fcplcn_linux_dependencies() {
     local missing dependency conflicts
     missing=0
@@ -68,12 +78,7 @@ fcplcn_linux_dependencies() {
     done
     fcplcn_find_python || missing=1
     if [ "$missing" = 1 ] || ! command -v docker >/dev/null 2>&1; then
-        if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null 2>&1; then
-            fcplcn_fail 'Запустите install.sh от root или установите sudo.'; return 1
-        fi
-        fcplcn_note 'Устанавливаю системные зависимости через apt.'
-        fcplcn_root_cmd apt-get update || return 1
-        fcplcn_root_cmd apt-get install -y ca-certificates curl gnupg git openssl python3 tar || return 1
+        fcplcn_linux_install_packages ca-certificates curl gnupg git openssl python3 tar || return 1
     fi
     # Debian 13 splits out the CLI, which docker.io only recommends.
     if [ "$fcplcn_os_base:$fcplcn_os_codename" = debian:trixie ] &&

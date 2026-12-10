@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 # Install host prerequisites from the configured Arch repositories.
 
+fcplcn_arch_install_packages() {
+    command -v pacman >/dev/null 2>&1 ||
+        { fcplcn_fail 'Для установки зависимостей на Arch требуется pacman.'; return 1; }
+    if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null 2>&1; then
+        fcplcn_fail 'Запустите install.sh от root или установите sudo.'
+        return 1
+    fi
+    fcplcn_note "Устанавливаю пакеты Arch через pacman: $*."
+    # A database refresh requires a full distribution upgrade on Arch.
+    # Use the host's synchronized package database without upgrading the OS.
+    if ! fcplcn_root_cmd pacman -S --needed --noconfirm "$@"; then
+        fcplcn_fail 'Pacman не установил зависимости. Проверьте базы пакетов, зеркала и подписи для вашего образа Arch / Orange Pi OS (Arch).'
+        return 1
+    fi
+}
+
 fcplcn_arch_dependencies() {
     local dependency missing=0
     for dependency in curl git openssl tar; do
@@ -21,19 +37,7 @@ fcplcn_arch_dependencies() {
     fi
 
     if [ "$#" -ne 0 ]; then
-        command -v pacman >/dev/null 2>&1 ||
-            { fcplcn_fail 'Для установки зависимостей на Arch требуется pacman.'; return 1; }
-        if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null 2>&1; then
-            fcplcn_fail 'Запустите install.sh от root или установите sudo.'
-            return 1
-        fi
-        fcplcn_note "Устанавливаю пакеты Arch через pacman: $*."
-        # A database refresh requires a full distribution upgrade on Arch.
-        # Use the host's synchronized package database without upgrading the OS.
-        if ! fcplcn_root_cmd pacman -S --needed --noconfirm "$@"; then
-            fcplcn_fail 'Pacman не установил зависимости. Проверьте базы пакетов, зеркала и подписи для вашего образа Arch / Orange Pi OS (Arch).'
-            return 1
-        fi
+        fcplcn_arch_install_packages "$@" || return 1
     fi
 
     if ! docker info >/dev/null 2>&1 && ! fcplcn_root_cmd docker info >/dev/null 2>&1; then

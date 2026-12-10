@@ -2,11 +2,16 @@
 # Docker Desktop runs Linux containers natively on Apple Silicon, including M5.
 
 fcplcn_macos_brew() {
-    if command -v brew >/dev/null 2>&1; then return 0; fi
     if [ "$(id -u)" = 0 ]; then
         fcplcn_fail 'На macOS запускайте install.sh от обычного пользователя, без sudo.'
         return 1
     fi
+    if ! xcode-select -p >/dev/null 2>&1; then
+        xcode-select --install || :
+        fcplcn_fail 'Открыта установка Apple Command Line Tools. Завершите её в окне macOS и повторите install.sh.'
+        return 1
+    fi
+    if command -v brew >/dev/null 2>&1; then return 0; fi
     local brew_installer
     brew_installer=$(mktemp -t fcplcn-homebrew) || return 1
     if ! curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh \
@@ -32,11 +37,6 @@ fcplcn_macos_dependencies() {
         need_brew=1
     fi
     if [ "$need_brew" = 1 ]; then
-        if ! xcode-select -p >/dev/null 2>&1; then
-            xcode-select --install || :
-            fcplcn_fail 'Открыта установка Apple Command Line Tools. Завершите её в окне macOS и повторите install.sh.'
-            return 1
-        fi
         fcplcn_macos_brew || return 1
         fcplcn_find_python || brew install python@3.12 || return 1
         # The system git executable may be a Command Line Tools launcher.

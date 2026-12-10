@@ -15,8 +15,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-DEPLOY = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(DEPLOY))
+PYTHON_SCRIPTS = Path(__file__).resolve().parents[1]
+ROOT = PYTHON_SCRIPTS.parent.parent
+sys.path.insert(0, str(PYTHON_SCRIPTS))
 from lib.backups import load_backup, make_backup, restore_backup, validate_archive
 from lib.cloud_endpoint import normalize_endpoint, wait_for_cloud_https
 from lib.common import DOCKER_ENVIRONMENT, DeploymentError, atomic_json, deployment_lock, docker_prefix, host_platform, point_release, read_json
@@ -25,7 +26,7 @@ from lib.lifecycle import deploy, initial_metadata, operate, renew_certificates,
 from lib.recovery import pending_recovery, save_recovery
 from lib.sources import default_image, github_repository, prepare_source, schema_digest, tree_digest
 
-spec = importlib.util.spec_from_file_location("fcplcn_cli", DEPLOY / "fcplcn.py")
+spec = importlib.util.spec_from_file_location("fcplcn_cli", PYTHON_SCRIPTS / "fcplcn.py")
 cli = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cli)
 
@@ -146,6 +147,33 @@ class LifecycleTests(unittest.TestCase):
             record = prepare_source(self.runner, self.state, source, role="hub")
         self.assertTrue(record["revision"].startswith("local-"))
 
+    def test_pinned_cloud_release_can_start_with_a_private_checkout(self):
+        metadata = {**self.metadata, "role": "cloud", "domain": "cloud.example.com"}
+        stack = Stack(self.runner, self.state, metadata, self.record.copy())
+        source = stack.source / "cloud/deploy"
+        source.mkdir(parents=True)
+        for name, mode in (("mosquitto.conf", 0o600), ("Caddyfile", 0o600),
+                           ("postgres-init.sh", 0o700)):
+            path = source / name
+            path.touch()
+            path.chmod(mode)
+        secret = self.state / "runtime/secret"
+        secret.touch(mode=0o600)
+
+        stack.pin_release()
+        mounted = stack.source / "cloud/deploy"
+        self.assertEqual((mounted / "mosquitto.conf").stat().st_mode & 0o777, 0o644)
+        self.assertEqual((mounted / "Caddyfile").stat().st_mode & 0o777, 0o644)
+        self.assertEqual((mounted / "postgres-init.sh").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((source / "mosquitto.conf").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(secret.stat().st_mode & 0o777, 0o600)
+
+        # A previously pinned release or restored backup may still have the private modes.
+        (mounted / "mosquitto.conf").chmod(0o600)
+        stack.start()
+        self.assertEqual((mounted / "mosquitto.conf").stat().st_mode & 0o777, 0o644)
+        self.assertFalse(self.runner.calls[-1][1]["capture"])
+
     def test_registry_uses_full_sha_and_owner(self):
         record = dict(self.record, repo="git@github.com:MyOwner/fcplcn-soft.git")
         self.assertEqual(default_image("hub", record, "linux/arm64"),
@@ -235,7 +263,7 @@ class LifecycleTests(unittest.TestCase):
     def test_sudo_environment_allowlist_covers_all_compose_variables(self):
         referenced = set()
         for role in ("hub", "cloud"):
-            compose = DEPLOY.parent / role / "deploy/compose.yaml"
+            compose = ROOT / role / "deploy/compose.yaml"
             referenced.update(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)", compose.read_text()))
         self.assertTrue(referenced.issubset(set(DOCKER_ENVIRONMENT)), referenced - set(DOCKER_ENVIRONMENT))
 
@@ -420,6 +448,46 @@ class LifecycleTests(unittest.TestCase):
              patch("lib.lifecycle.prepare_source", return_value=dict(record or self.record)), \
              contextlib.redirect_stdout(io.StringIO()):
             deploy(args, self.runner, self.state, self.root)
+
+    def test_remove_keeps_installation_and_limits_docker_teardown_to_its_project(self):
+        self.update_fixture("cloud")
+        sentinel = self.state / "runtime/config"
+        sentinel.write_text("keep")
+        backup = self.state / "backups/prior/manifest.json"
+        backup.parent.mkdir(parents=True)
+        backup.write_text("keep")
+
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            args = self.args("cloud", "remove", "--yes")
+            operate(args, self.runner, self.state, self.root)
+            operate(args, self.runner, self.state, self.root)
+
+        self.assertEqual(len(self.runner.calls), 2)
+        for command, _ in self.runner.calls:
+            self.assertEqual(command[command.index("--project-name") + 1], "test")
+            self.assertEqual(command[command.index("down"):], ["down", "--timeout", "60"])
+        self.assertEqual(read_json(self.state / "metadata.json"), self.metadata)
+        self.assertEqual(read_json(self.state / "current/release.json"), self.record)
+        self.assertEqual(sentinel.read_text(), "keep")
+        self.assertEqual(backup.read_text(), "keep")
+
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             patch.object(Stack, "start", autospec=True) as start, \
+             contextlib.redirect_stdout(io.StringIO()):
+            operate(self.args("cloud", "install"), self.runner, self.state, self.root)
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[0].record, self.record)
+
+    def test_remove_rejects_wrong_role_and_requires_confirmation(self):
+        self.update_fixture()
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]):
+            with self.assertRaisesRegex(DeploymentError, "другому типу"):
+                operate(self.args("cloud", "remove", "--yes"), self.runner, self.state, self.root)
+            with patch("lib.lifecycle.sys.stdin.isatty", return_value=False):
+                with self.assertRaisesRegex(DeploymentError, "явное --yes"):
+                    operate(self.args("hub", "remove"), self.runner, self.state, self.root)
+        self.assertEqual(self.runner.calls, [])
 
     def test_legacy_hub_update_adds_only_its_postgresql_volume(self):
         args = self.update_fixture()
@@ -797,6 +865,7 @@ class LifecycleTests(unittest.TestCase):
         next_record = dict(self.record, revision="c" * 40, content="d" * 64, schema="new-schema")
         args = self.args("cloud", "update", "--repo", "https://github.com/test/repository")
         safety = self.root / "copy"
+        transcript = io.StringIO()
 
         def fail_start():
             checkpoint = pending_recovery(self.state)
@@ -810,17 +879,21 @@ class LifecycleTests(unittest.TestCase):
              patch.object(Stack, "prepare_image"), patch.object(Stack, "pin_release"), \
              patch.object(Stack, "stop"), \
              patch.object(Stack, "start", side_effect=fail_start) as start, \
-             contextlib.redirect_stdout(io.StringIO()):
+             contextlib.redirect_stdout(transcript), contextlib.redirect_stderr(transcript):
             with self.assertRaises(DeploymentError):
                 deploy(args, self.runner, self.state, self.root)
+        failure = "[!] [============......] 4/6  Сбой на этапе «Запуск контейнеров и проверка готовности»."
+        self.assertLess(transcript.getvalue().index(failure), transcript.getvalue().index("Для восстановления"))
+        self.assertNotIn("6/6", transcript.getvalue())
         self.assertEqual(start.call_count, 1)
         self.assertEqual((self.state / "current").resolve(), self.stack.release.resolve())
         self.runner.calls.clear()
-        for action in ("install", "update", "rollback", "backup", "certificates"):
+        for action in ("install", "update", "remove", "rollback", "backup", "certificates"):
             with self.subTest(action=action):
                 with self.assertRaisesRegex(DeploymentError, "ожидает восстановления.*restore"):
                     operate(self.args("cloud", action), self.runner, self.state, self.root)
         self.assertEqual(self.runner.calls, [])
+        self.assertEqual(pending_recovery(self.state)["safety"], str(safety))
 
     def test_published_upgrade_ignores_checkpoint_left_before_cleanup(self):
         self.update_fixture()
@@ -847,8 +920,9 @@ class LifecycleTests(unittest.TestCase):
         source = self.source_fixture()
         args = self.args("hub", "install", "--project", "fresh", "--source-build")
         with patch("lib.lifecycle.host_platform", return_value="linux/arm64"), \
-             contextlib.redirect_stdout(io.StringIO()):
+             contextlib.redirect_stdout(io.StringIO()) as output:
             deploy(args, self.runner, self.state, source)
+        self.assertIn("[+] [==================] 6/6  Сохранение активного релиза", output.getvalue())
         record = read_json(self.state / "current/release.json")
         self.assertIn("-img-", record["revision"])
         override = read_json(self.state / "current/installer.compose.json")

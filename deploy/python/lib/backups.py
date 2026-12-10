@@ -29,8 +29,9 @@ def validate_archive(path):
         raise DeploymentError("Архив резервной копии повреждён или недоступен.") from error
 
 
-def make_backup(stack, *, restart=True):
+def make_backup(stack, *, restart=True, report=None):
     """Stop the full stack, archive all volumes, and recover on backup errors."""
+    report = report or (lambda message: None)
     root = stack.state / "backups"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -44,21 +45,26 @@ def make_backup(stack, *, restart=True):
     completed = False
     try:
         # Preserve the exact pinned images, including local builds without a registry.
+        report("Архивирую Docker-образы текущей версии.")
         stack.archive_image(temporary / "application-image.tar")
         # Stop even when Compose reports a partially started stack.
         stopped = True
+        report("Останавливаю службы для согласованной копии данных.")
         stack.stop()
         manifest = {"version": 1, "created": stamp, "role": stack.role,
                     "project": stack.project, "metadata": stack.metadata,
                     "release": stack.record, "archives": {}, "volumes": {}}
         for index, volume in enumerate(volumes):
+            report(f"Сохраняю том {index + 1}/{len(volumes)} · {volume}.")
             stack.runner.run(stack.prefix + ["volume", "inspect", volume],
                              label="Проверка постоянного volume")
             filename = f"volume-{index:02}.tar.gz"
             stack.archive(volume, temporary / filename)
             manifest["volumes"][volume] = filename
+        report("Сохраняю настройки и исходники текущего релиза.")
         stack.archive(str(stack.state / "runtime"), temporary / "runtime.tar.gz")
         stack.archive(str(stack.source), temporary / "source.tar.gz")
+        report("Вычисляю контрольные суммы архивов.")
         for archive in temporary.iterdir():
             manifest["archives"][archive.name] = sha256_file(archive)
         atomic_json(temporary / "manifest.json", manifest)
@@ -69,7 +75,7 @@ def make_backup(stack, *, restart=True):
         os.replace(temporary, destination)
         sync_directory(root)
         completed = True
-        print(f"Резервная копия сохранена: {destination}")
+        print(f"Резервная копия сохранена: {destination}", flush=True)
         return destination
     finally:
         if stopped and was_running and (restart or not completed):

@@ -1,4 +1,4 @@
-"""Installation, reviewed GitHub updates, code rollback and operator commands."""
+"""Installation, updates, removal, rollback and operator commands."""
 from __future__ import annotations
 
 import copy
@@ -11,6 +11,7 @@ from .backups import make_backup, restore_backup
 from .cloud_endpoint import choose_endpoint, https_origin, normalize_endpoint
 from .common import DeploymentError, atomic_json, docker_prefix, host_platform, point_release, read_json
 from .docker import HUB_DATABASE_VOLUME, Stack, installed_stack
+from .progress import DeploymentProgress
 from .recovery import finish_recovery, pending_recovery, recovery_command, require_recovered, save_recovery
 from .sources import prepare_source
 
@@ -108,69 +109,99 @@ def prepare_service_update(old, candidate):
 
 
 def deploy(args, runner, state, checkout):
-    require_recovered(state)
-    path = state / "metadata.json"
-    existing_metadata = read_json(path) if path.exists() else None
-    old = installed_stack(runner, state) if (state / "current/release.json").is_file() else None
-    if existing_metadata:
-        validate_identity(args, existing_metadata)
-    if args.action == "update" and not old:
-        raise DeploymentError(f"Сначала запустите ./install.sh {args.role}.")
-    if args.action == "install" and old:
-        print(f"FCPLCn уже установлен. Для обновления используйте ./update.sh {args.role}.")
-        old.start()
+    progress = DeploymentProgress(6)
+    with progress.stage("Проверка параметров и текущей установки"):
+        require_recovered(state)
+        path = state / "metadata.json"
+        existing_metadata = read_json(path) if path.exists() else None
+        old = installed_stack(runner, state) if (state / "current/release.json").is_file() else None
+        if existing_metadata:
+            validate_identity(args, existing_metadata)
+        if args.action == "update" and not old:
+            raise DeploymentError(f"Сначала запустите ./install.sh install {args.role}.")
+        restart = args.action == "install" and old is not None
+        if restart:
+            progress.total = 2
+        else:
+            metadata = copy.deepcopy(existing_metadata or initial_metadata(args, host_platform()))
+            metadata["ports"] = selected_ports(args, metadata.get("ports", {}))
+            if not existing_metadata:
+                prefix = docker_prefix()
+                suffixes = (["hub-data", "broker-data", HUB_DATABASE_VOLUME] if args.role == "hub" else
+                            ["private", "broker", "cloud", "database", "caddy-data", "caddy-config"])
+                for suffix in suffixes:
+                    result = runner.run(prefix + ["volume", "inspect", metadata["project"] + "_" + suffix],
+                                        check=False)
+                    if result.returncode == 0:
+                        raise DeploymentError("Найдены данные прежней неуправляемой установки. Сохраните их и выберите другой --project; автоматическая замена отменена.")
+    readiness = "Запуск контейнеров и проверка готовности"
+    if restart:
+        with progress.stage(readiness):
+            old.start()
+        print(f"FCPLCn {args.role} запущен с сохранёнными настройками. "
+              f"Для обновления используйте ./install.sh update {args.role}.")
         return
-    metadata = copy.deepcopy(existing_metadata or initial_metadata(args, host_platform()))
-    metadata["ports"] = selected_ports(args, metadata.get("ports", {}))
-    if not existing_metadata:
-        prefix = docker_prefix()
-        suffixes = (["hub-data", "broker-data", HUB_DATABASE_VOLUME] if args.role == "hub" else
-                    ["private", "broker", "cloud", "database", "caddy-data", "caddy-config"])
-        for suffix in suffixes:
-            result = runner.run(prefix + ["volume", "inspect", metadata["project"] + "_" + suffix], check=False)
-            if result.returncode == 0:
-                raise DeploymentError("Найдены данные прежней неуправляемой установки. Сохраните их и выберите другой --project; автоматическая замена отменена.")
-    remote = args.repo or (old.record.get("repo") if old else None)
-    if args.action == "update" and not remote:
-        raise DeploymentError("Для обновления укажите --repo https://github.com/owner/repository.git.")
-    record = prepare_source(runner, state, checkout, role=args.role, repo=remote,
-                            ref=args.ref or (old.record.get("ref", "main") if old else "main"),
-                            fetch=args.action == "update" or bool(args.repo))
-    candidate = Stack(runner, state, metadata, record)
-    if old:
-        candidate.prepare_hub_database()
-    # All downloads/builds finish before interrupting a running installation.
-    candidate.prepare_image(image=args.image, source_build=args.source_build)
-    if not old and args.role == "cloud":
-        candidate.prepare_acme_http_port()
-    if old:
-        old_ids, new_ids = prepare_service_update(old, candidate)
-        if (record["content"] == old.record["content"]
-                and record["imageId"] == old.record["imageId"] and old_ids == new_ids
-                and metadata.get("ports") == old.metadata.get("ports")):
-            print("Все образы FCPLCn уже актуальны. Данные и службы не изменены.")
-            return
-    elif candidate.uses_hub_database:
-        candidate.prepare_hub_environment()
-        candidate.pull_services(candidate.resolved_config(override=False))
-    candidate.pin_release()
-    if not existing_metadata:
-        # A failed first start can be retried without mistaking our volumes for foreign data.
-        atomic_json(state / "metadata.json", metadata)
+
+    with progress.stage("Подготовка исходников FCPLCn"):
+        remote = args.repo or (old.record.get("repo") if old else None)
+        if args.action == "update" and not remote:
+            raise DeploymentError("Для обновления укажите --repo https://github.com/owner/repository.git.")
+        fetch = args.action == "update" or bool(args.repo)
+        progress.note("Получаю выбранную версию из GitHub." if fetch else "Копирую локальные исходники.")
+        record = prepare_source(runner, state, checkout, role=args.role, repo=remote,
+                                ref=args.ref or (old.record.get("ref", "main") if old else "main"),
+                                fetch=fetch)
+        progress.note(f"Версия исходников {record['revision']}.")
+
+    up_to_date = False
+    with progress.stage("Подготовка Docker-образов и проверка совместимости"):
+        candidate = Stack(runner, state, metadata, record)
+        if old:
+            candidate.prepare_hub_database()
+        # All downloads/builds finish before interrupting a running installation.
+        progress.note("Подготавливаю образ приложения.")
+        candidate.prepare_image(image=args.image, source_build=args.source_build)
+        if not old and args.role == "cloud":
+            candidate.prepare_acme_http_port()
+        if old:
+            progress.note("Проверяю постоянные хранилища и получаю образы служебных контейнеров.")
+            old_ids, new_ids = prepare_service_update(old, candidate)
+            up_to_date = (record["content"] == old.record["content"]
+                          and record["imageId"] == old.record["imageId"] and old_ids == new_ids
+                          and metadata.get("ports") == old.metadata.get("ports"))
+        elif candidate.uses_hub_database:
+            progress.note("Получаю образы PostgreSQL и MQTT-брокера.")
+            candidate.prepare_hub_environment()
+            candidate.pull_services(candidate.resolved_config(override=False))
+        if up_to_date:
+            progress.total = 3
+        else:
+            candidate.pin_release()
+            if not existing_metadata:
+                # A failed first start can be retried without mistaking our volumes for foreign data.
+                atomic_json(state / "metadata.json", metadata)
+    if up_to_date:
+        print("Все образы FCPLCn уже актуальны. Данные и службы не изменены.")
+        return
+
     checkpoint = None
     if old:
-        backup = make_backup(old, restart=False)
-        if (record["schema"] != old.record["schema"]
-                or candidate.uses_hub_database != old.uses_hub_database):
-            checkpoint = save_recovery(candidate, "update", backup)
+        with progress.stage("Резервная копия перед обновлением"):
+            backup = make_backup(old, restart=False, report=progress.note)
+            if (record["schema"] != old.record["schema"]
+                    or candidate.uses_hub_database != old.uses_hub_database):
+                checkpoint = save_recovery(candidate, "update", backup)
     else:
-        candidate.initialize()
+        with progress.stage("Подготовка настроек и хранилищ новой установки"):
+            candidate.initialize()
     try:
-        if not old and args.role == "cloud":
-            candidate.start(verify_https=True)
-        else:
-            candidate.start()
+        with progress.stage(readiness):
+            if not old and args.role == "cloud":
+                candidate.start(verify_https=True)
+            else:
+                candidate.start()
     except BaseException:
+        progress.note("Останавливаю службы новой версии после ошибки запуска.")
         try:
             candidate.stop()
         except DeploymentError:
@@ -184,7 +215,8 @@ def deploy(args, runner, state, checkout):
                 print("Для восстановления запустите команду ниже.")
                 print("  " + recovery_command(state, checkpoint))
         raise
-    publish(candidate, old)
+    with progress.stage("Сохранение активного релиза"):
+        publish(candidate, old)
     print(f"FCPLCn {args.role} запущен. Версия: {record['revision']}.")
     ports = metadata["ports"]
     if args.role == "hub":
@@ -300,6 +332,11 @@ def operate(args, runner, state, checkout):
     elif args.action == "logs":
         stack.compose(["logs", "--tail", "100"] + (["--follow"] if args.follow else []),
                       capture=False, label="Журнал служб")
+    elif args.action == "remove":
+        confirm(f"Удалить контейнеры и сети FCPLCn {stack.role} (проект {stack.project})? "
+                "Базы, настройки и резервные копии сохранятся.", args.yes)
+        stack.remove()
+        print(f"Контейнеры FCPLCn {stack.role} удалены. Постоянные данные сохранены в {state} и томах Docker.")
     elif args.action == "backup":
         make_backup(stack)
     elif args.action == "rollback":

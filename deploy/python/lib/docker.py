@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 
 from .common import DeploymentError, atomic_json, docker_prefix, read_json
@@ -17,6 +18,10 @@ from .sources import default_image
 HELPER_IMAGE = "alpine:3.23"
 HUB_DATABASE_VOLUME = "hub-db-data"
 HUB_DATABASE_CREDENTIALS = ("FCPLCN_HUB_DATABASE_PASSWORD", "FCPLCN_HUB_DATABASE_ADMIN_PASSWORD")
+SOURCE_MOUNTS = {
+    "cloud": ("mosquitto.conf", "Caddyfile", "postgres-init.sh"),
+    "hub": ("mosquitto.conf", "run-broker.sh", "setup-broker.sh", "postgres-init.sh"),
+}
 
 
 class Stack:
@@ -227,14 +232,14 @@ class Stack:
             )
         exact_local = bool(image and re.fullmatch(r"sha256:[a-f0-9]{64}", image))
         if source_build or local:
-            print("Собираем образ из исходников; настройки работающей установки сохраняются.")
+            print("Собираем образ из исходников.", flush=True)
             self.runner.run(self.prefix + ["build", "--platform", self.metadata["platform"],
                             "--build-arg", "FCPLCN_NODE_RUNTIME_IMAGE=node:24.22.3-bookworm-slim", "-t", selected,
                             "-f", self.source / self.role / "deploy/Dockerfile", self.source],
-                            label="Сборка образа FCPLCn")
+                            capture=False, label="Сборка образа FCPLCn")
         elif not exact_local:
             self.runner.run(self.prefix + ["pull", "--platform", self.metadata["platform"], selected],
-                            label="Загрузка готового образа FCPLCn")
+                            capture=False, label="Загрузка готового образа FCPLCn")
         self.record["imageId"] = self.image_id(selected)
         return selected
 
@@ -282,7 +287,7 @@ class Stack:
         images = {}
         for service, image in self.service_images(config).items():
             self.runner.run(self.prefix + ["pull", "--platform", self.metadata["platform"], image],
-                            label=f"Загрузка образа службы {service}")
+                            capture=False, label=f"Загрузка образа службы {service}")
             images[service] = self.image_id(image)
         self.record["serviceImages"] = images
         return images
@@ -338,7 +343,30 @@ class Stack:
                     or saved.get("serviceImages", {}) != self.record.get("serviceImages", {})):
                 raise DeploymentError("Не совпадает идентификатор неизменяемого релиза.")
             self.record.update(saved)
+        self.prepare_source_mounts()
         self.write_override()
+
+    def prepare_source_mounts(self):
+        # A Git checkout made under umask 077 is private even after a file is bind-mounted.
+        # These versioned files must be readable by the service UIDs inside their containers.
+        directory = self.source / self.role / "deploy"
+        for name in SOURCE_MOUNTS[self.role]:
+            path = directory / name
+            try:
+                original = path.lstat().st_mode
+                if not stat.S_ISREG(original):
+                    raise DeploymentError(f"Файл для контейнера {name} должен быть обычным файлом.")
+                mode = stat.S_IMODE(original)
+                readable = mode | 0o444
+                if mode & stat.S_IXUSR:
+                    readable |= 0o111
+                if mode != readable:
+                    path.chmod(readable)
+            except FileNotFoundError:
+                # Older releases can use a different set of bind mounts.
+                continue
+            except OSError as error:
+                raise DeploymentError(f"Не удалось настроить права доступа к {name}.") from error
 
     def image_ids(self):
         return {self.role: self.record["imageId"], **self.record.get("serviceImages", {})}
@@ -359,6 +387,10 @@ class Stack:
     def stop(self):
         self.compose(["stop", "--timeout", "60"], label="Остановка служб для согласованной копии")
 
+    def remove(self):
+        # Compose down preserves named volumes and images unless explicitly asked to remove them.
+        self.compose(["down", "--timeout", "60"], capture=False, label="Удаление контейнеров FCPLCn")
+
     def stop_project(self):
         # A partial restore may have replaced the env files Compose requires to parse the stack.
         containers = self.runner.output(self.prefix + ["ps", "--quiet", "--filter",
@@ -368,9 +400,10 @@ class Stack:
                             label="Остановка служб перед повторным восстановлением")
 
     def start(self, *, verify_https=False):
+        self.prepare_source_mounts()
         pull = ["--pull", "never"] if self.record.get("serviceImages") else []
         self.compose(["up", "--detach", "--no-build", *pull, "--wait", "--wait-timeout", "180"],
-                     label="Запуск и проверка готовности FCPLCn")
+                     capture=False, label="Запуск и проверка готовности FCPLCn")
         endpoint = self.metadata.get("domain", "")
         if self.role == "cloud" and (verify_https or endpoint_ip(endpoint) is not None):
             port = self.metadata.get("ports", {}).get("https", 443)
