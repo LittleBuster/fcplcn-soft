@@ -4,12 +4,22 @@ from __future__ import annotations
 from contextlib import contextmanager
 import os
 import sys
+import threading
+import time
+
+from .console_style import interactive, paint, terminal_size, truncate
 
 
-def _write(line, stream):
+def _write(line, stream, end="\n"):
     # A closed output pipe must not interrupt a deployment or its recovery path.
     try:
-        print(line, file=stream, flush=True)
+        print(line, end=end, file=stream, flush=True)
+    except UnicodeEncodeError:
+        encoding = stream.encoding or "ascii"
+        try:
+            print(line.encode(encoding, "replace").decode(encoding), end=end, file=stream, flush=True)
+        except (OSError, ValueError):
+            pass
     except (OSError, ValueError):
         pass
 
@@ -19,28 +29,93 @@ class DeploymentProgress:
         self.total = total
         self.completed = 0
 
-    def _render(self, status, title, stream):
-        width = 18
-        filled = width * self.completed // self.total
-        marker, color = {"running": (">", 36), "done": ("+", 32), "failed": ("!", 31)}[status]
-        marker = f"[{marker}]"
-        if not stream.closed and stream.isatty() and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ:
-            marker = f"\033[1;{color}m{marker}\033[0m"
-        bar = "=" * filled + "." * (width - filled)
-        _write(f"{marker} [{bar}] {self.completed}/{self.total}  {title}", stream)
+    def _bar(self, stream):
+        count = f"{self.completed}/{self.total}"
+        width = max(1, terminal_size(stream).columns - 1)
+        cells = max(0, min(20, width - len(count) - 4))
+        if not cells:
+            _write(paint(truncate(count, width), "accent", stream), stream)
+            return
+        done = cells * self.completed // self.total
+        bar = paint("█" * done + "░" * (cells - done), "accent", stream)
+        _write(f"  {bar}  {count}", stream)
+
+    def _render(self, status, title, stream, elapsed=0):
+        if not interactive(stream):
+            filled = 18 * self.completed // self.total
+            marker = {"running": ">", "done": "+", "failed": "!"}[status]
+            bar = "=" * filled + "." * (18 - filled)
+            _write(f"[{marker}] [{bar}] {self.completed}/{self.total}  {title}", stream)
+        elif status == "running":
+            _write("\n" + paint("  ━━ " + title, "accent", stream), stream)
+            if self.completed == 0:
+                self._bar(stream)
+        else:
+            self._result(title, status == "done", elapsed, stream)
+            self._bar(stream)
+
+    @staticmethod
+    def _result(title, success, elapsed, stream):
+        symbol = paint("✓" if success else "✕", "success" if success else "error", stream)
+        duration = paint(f"  ·  {elapsed:.1f} с", "muted", stream)
+        _write(f"  {symbol} {title}{duration}", stream)
 
     @contextmanager
     def stage(self, title):
+        started = time.monotonic()
         self._render("running", title, sys.stdout)
         try:
             yield
         except BaseException:
-            self._render("failed", f"Сбой на этапе «{title}».", sys.stderr)
+            self._render("failed", f"Сбой на этапе «{title}».", sys.stderr, time.monotonic() - started)
             raise
         else:
             self.completed += 1
-            self._render("done", title, sys.stdout)
+            self._render("done", title, sys.stdout, time.monotonic() - started)
+
+    @contextmanager
+    def activity(self, title, *, animate=True):
+        """Animate a quiet operation outside any prompt or streamed output."""
+        stream = sys.stdout
+        # Privileged Docker commands can prompt directly on the controlling terminal.
+        if not animate or not interactive(stream) or os.environ.get("FCPLCN_DOCKER_SUDO") == "1":
+            self.note(title)
+            yield
+            return
+
+        started = time.monotonic()
+        stop = threading.Event()
+        drawn = False
+
+        def display():
+            nonlocal drawn
+            frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+            index = 0
+            while not stop.wait(0.10):
+                duration = f"  {int(time.monotonic() - started)} с"
+                width = max(1, terminal_size(stream).columns - 1)
+                line = f"  {frames[index]} {truncate(title, width - len(duration) - 4)}{duration}"
+                _write("\r\x1b[2K" + paint(truncate(line, width), "accent", stream), stream, end="")
+                drawn = True
+                index = (index + 1) % len(frames)
+
+        worker = threading.Thread(target=display, daemon=True)
+        success = False
+        worker.start()
+        try:
+            yield
+            success = True
+        finally:
+            stop.set()
+            worker.join()
+            if drawn:
+                _write("\r\x1b[2K", stream, end="")
+            self._result(title, success, time.monotonic() - started, stream if success else sys.stderr)
 
     @staticmethod
     def note(message):
-        _write(f"    · {message}", sys.stdout)
+        stream = sys.stdout
+        if interactive(stream):
+            _write("  " + paint("●", "accent", stream) + " " + message, stream)
+        else:
+            _write(f"    · {message}", stream)

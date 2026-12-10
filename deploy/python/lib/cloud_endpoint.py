@@ -45,12 +45,13 @@ def normalize_endpoint(endpoint):
 def choose_endpoint():
     """Select the address type and collect a valid public cloud endpoint."""
     choices = {
-        "1": ("DNS-имя", ("Введите DNS-имя облака: ", dns_name)),
-        "2": ("Публичный IP", ("Введите публичный IPv4 или IPv6 облака: ", public_ip)),
+        "1": ("DNS-имя", "Домен, который указывает на VPS", ("Введите DNS-имя облака: ", dns_name)),
+        "2": ("Публичный IP", "IPv4 или IPv6 сервера", ("Введите публичный IPv4 или IPv6 облака: ", public_ip)),
     }
     while True:
         try:
-            selection = choose("Адрес облака", choices, "Выберите тип адреса", "Отменить установку")
+            selection = choose("Адрес облака", choices, "Выберите тип адреса",
+                               "Отменить установку", "Закрыть настройку облака")
             if selection is None:
                 raise DeploymentError("Операция отменена.")
             prompt, validate = selection

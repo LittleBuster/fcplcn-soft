@@ -214,17 +214,22 @@ class PlatformBoundaryTests(unittest.TestCase):
             os.close(slave)
             os.close(master)
 
-    def arrow_terminal_cli(self, replies, *arguments):
+    def arrow_terminal_cli(self, replies, *arguments, color=False, columns=80):
         """Drive the real menu only after each prompt renders in a full terminal."""
         master, slave = pty.openpty()
         process = None
         output = bytearray()
         try:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
             original_mode = termios.tcgetattr(slave)
             command = ["/bin/bash", str(INSTALLER), *arguments]
+            environment = {**self.environment, "TERM": "xterm-256color"}
+            if color:
+                environment.pop("NO_COLOR", None)
+            else:
+                environment["NO_COLOR"] = "1"
             process = subprocess.Popen(
-                command, cwd=self.directory, env={**self.environment, "TERM": "xterm-256color", "NO_COLOR": "1"},
+                command, cwd=self.directory, env=environment,
                 stdin=slave, stdout=slave, stderr=slave,
             )
 
@@ -343,26 +348,63 @@ class PlatformBoundaryTests(unittest.TestCase):
         destination = self.directory / "deployment must not exist"
         result = self.arrow_terminal_cli((
             ("Выберите действие", b"\x1b[B"),
-            ("› 2 — Обновить", b"\x1b[A"),
-            ("› 1 — Установить", b"\x1b[B"),
-            ("› 2 — Обновить", b"\r"),
+            ("  › Обновить", b"\x1b[A"),
+            ("  › Установить", b"\x1b[B"),
+            ("  › Обновить", b"\r"),
             ("Выберите компонент", b"\x1bOB"),
-            ("› 2 — Хаб", b"\r"),
+            ("  › Хаб (hub)", b"\r"),
         ), "--dry-run", "--dir", str(destination))
         self.assert_success(result)
         self.assertIn("FCPLCn hub, действие update", result.stdout)
         self.assertFalse(destination.exists())
         self.assert_no_mutations()
 
-    def test_escape_returns_to_actions_and_quits_in_real_terminal(self):
+    def test_escape_returns_to_actions_and_q_quits_in_real_terminal(self):
         result = self.arrow_terminal_cli((
             ("Выберите действие", b"\r"),
             ("Выберите компонент", b"\x1b"),
-            ("Выберите действие", b"\x1b"),
+            ("Выберите действие", b"q"),
         ), "--dry-run")
         self.assert_success(result)
         self.assertNotIn("Проверка без изменений", result.stdout)
         self.assert_no_mutations()
+
+    def test_terminal_menu_highlights_both_lines_of_the_selected_item(self):
+        result = self.arrow_terminal_cli((
+            ("  › Установить", b"\x1b[B"),
+            ("  › Обновить", b"q"),
+        ), "--dry-run", color=True)
+        self.assert_success(result)
+        self.assertIn("↑ ↓  выбор     Enter  открыть     Esc / Q", result.stdout)
+        self.assertNotIn("1 — Установить", result.stdout)
+        self.assertNotIn("2 — Обновить", result.stdout)
+        highlighted_rows = self.highlighted_menu_rows(result.stdout)
+        self.assertEqual(len(highlighted_rows), 4, result.stdout)
+        for index, title in ((0, "  › Установить"), (2, "  › Обновить")):
+            title_row, subtitle_row = highlighted_rows[index:index + 2]
+            self.assertEqual(title_row.rstrip(), title)
+            self.assertTrue(subtitle_row.strip())
+            self.assertEqual(len(title_row), len(subtitle_row))
+            self.assertGreater(len(title_row), 50)
+        self.assert_no_mutations()
+
+    def test_narrow_terminal_menu_keeps_one_line_per_item(self):
+        result = self.arrow_terminal_cli((
+            ("  › Установить", b"q"),
+        ), "--dry-run", color=True, columns=35)
+        self.assert_success(result)
+        highlighted_rows = self.highlighted_menu_rows(result.stdout)
+        self.assertEqual(len(highlighted_rows), 1, result.stdout)
+        self.assertEqual(highlighted_rows[0].rstrip(), "  › Установить")
+        self.assertLess(len(highlighted_rows[0]), 35)
+        self.assert_no_mutations()
+
+    @staticmethod
+    def highlighted_menu_rows(output):
+        selected = "\x1b[1;97;44m"
+        reset = "\x1b[0m"
+        return [line.split(selected, 1)[1].split(reset, 1)[0]
+                for line in output.splitlines() if selected in line]
 
     def test_missing_role_fails_safely_without_a_terminal(self):
         for action in ((), ("update",)):

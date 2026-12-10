@@ -147,10 +147,12 @@ def deploy(args, runner, state, checkout):
         if args.action == "update" and not remote:
             raise DeploymentError("Для обновления укажите --repo https://github.com/owner/repository.git.")
         fetch = args.action == "update" or bool(args.repo)
-        progress.note("Получаю выбранную версию из GitHub." if fetch else "Копирую локальные исходники.")
-        record = prepare_source(runner, state, checkout, role=args.role, repo=remote,
-                                ref=args.ref or (old.record.get("ref", "main") if old else "main"),
-                                fetch=fetch)
+        source_activity = "Получаю выбранную версию из GitHub" if fetch else "Копирую локальные исходники"
+        # Git may ask for credentials directly in the terminal.
+        with progress.activity(source_activity, animate=not fetch):
+            record = prepare_source(runner, state, checkout, role=args.role, repo=remote,
+                                    ref=args.ref or (old.record.get("ref", "main") if old else "main"),
+                                    fetch=fetch)
         progress.note(f"Версия исходников {record['revision']}.")
 
     up_to_date = False
@@ -187,13 +189,14 @@ def deploy(args, runner, state, checkout):
     checkpoint = None
     if old:
         with progress.stage("Резервная копия перед обновлением"):
-            backup = make_backup(old, restart=False, report=progress.note)
+            backup = make_backup(old, restart=False, activity=progress.activity)
             if (record["schema"] != old.record["schema"]
                     or candidate.uses_hub_database != old.uses_hub_database):
                 checkpoint = save_recovery(candidate, "update", backup)
     else:
         with progress.stage("Подготовка настроек и хранилищ новой установки"):
-            candidate.initialize()
+            with progress.activity("Подготавливаю конфигурацию служб"):
+                candidate.initialize()
     try:
         with progress.stage(readiness):
             if not old and args.role == "cloud":

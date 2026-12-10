@@ -7,15 +7,7 @@ import sys
 import termios
 import tty
 
-
-def supports_arrows():
-    return sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM") not in (None, "", "dumb")
-
-
-def heading(value):
-    if sys.stdout.isatty() and os.environ.get("TERM") not in (None, "", "dumb") and "NO_COLOR" not in os.environ:
-        return f"\033[1;36m{value}\033[0m"
-    return value
+from .console_style import display_width, interactive, paint, terminal_size, truncate
 
 
 def _read_key(fd):
@@ -26,71 +18,99 @@ def _read_key(fd):
         return key
     if os.read(fd, 1) not in (b"[", b"O"):
         return None
-    # Consume the complete CSI or SS3 key so numeric modifiers are never shortcuts.
+    # Consume modifiers with the escape sequence, keeping the next key in stdin.
+    parameters = b""
     while select.select([fd], [], [], 0.12)[0]:
         char = os.read(fd, 1)
         if not char:
             raise EOFError
         if b"@" <= char <= b"~":
-            return {b"A": b"up", b"B": b"down"}.get(char)
+            if char == b"~":
+                return {b"1": b"home", b"4": b"end"}.get(parameters)
+            return {b"A": b"up", b"B": b"down", b"H": b"home", b"F": b"end"}.get(char)
+        if len(parameters) < 12:
+            parameters += char
     return None
 
 
-def _draw_options(options, selected, replace=False):
-    try:
-        width = os.get_terminal_size(sys.stdout.fileno()).columns or 80
-    except OSError:
-        width = 80
-    lines = []
-    for index, (number, label, _) in enumerate(options):
-        marker = "›" if index == selected else " "
-        line = f"{marker} {number} — {label}"[:max(1, width - 1)]
-        lines.append(f"\r\033[2K{heading(line) if index == selected else line}\n")
-    prefix = f"\033[{len(options)}A" if replace else ""
-    print(prefix + "".join(lines), end="", flush=True)
+def _menu_lines(options, selected, title, prompt, back, size):
+    width = max(1, min(76, size.columns - 2))
+    compact = size.lines < 6 + 3 * len(options) or width < 42
+
+    def row(text, style=None, fill=False):
+        text = truncate(text, width)
+        if fill:
+            text += " " * (width - display_width(text))
+        return paint(text, style, sys.stdout) if style else text
+
+    lines = [row(f"  {title}", "bold"), row(f"  {prompt}", "muted"), ""]
+    for index, (_, label, detail, _) in enumerate(options):
+        active = index == selected
+        prefix = "  › " if active else "    "
+        lines.append(row(prefix + label, "selected" if active else None, active))
+        if not compact:
+            lines.extend((row("    " + detail, "selected" if active else "muted", active), ""))
+    lines.extend(("", row(f"  ↑ ↓  выбор     Enter  открыть     Esc / Q  {back.lower()}", "muted")))
+    return lines
 
 
-def _choose_with_arrows(choices, prompt, back):
-    options = [(number, label, value) for number, (label, value) in choices.items()]
-    options.append(("0", back, None))
-    shortcuts = {number.encode(): index for index, (number, _, _) in enumerate(options)}
+def _choose_with_arrows(title, options, prompt, back):
+    shortcuts = {number.encode(): index for index, (number, _, _, _) in enumerate(options)}
     fd = sys.stdin.fileno()
     original = termios.tcgetattr(fd)
     selected = 0
+    rendered = 0
+    dimensions = None
     try:
         tty.setcbreak(fd, termios.TCSANOW)
-        print(f"{prompt} · ↑/↓ переключить · Enter выбрать · Esc {back.lower()}")
-        _draw_options(options, selected)
+        print("\n\x1b[?25l", end="", flush=True)
         while True:
+            size = terminal_size(sys.stdout)
+            if dimensions is not None and size != dimensions:
+                # Resizing can reflow previous rows, so start a fresh frame.
+                print()
+                rendered = 0
+            dimensions = size
+            lines = _menu_lines(options, selected, title, prompt, back, size)
+            if rendered:
+                print(f"\x1b[{rendered}A", end="")
+            print("".join(f"\r\x1b[2K{line}\n" for line in lines), end="", flush=True)
+            rendered = len(lines) if len(lines) < size.lines else 0
             key = _read_key(fd)
             if key in (b"\n", b"\r"):
-                return options[selected][2]
-            if key == b"\x1b":
+                return options[selected][3]
+            if key in (b"\x1b", b"q", b"Q"):
                 return None
-            previous = selected
             if key == b"up":
                 selected = (selected - 1) % len(options)
-            elif key == b"down":
+            elif key in (b"down", b"\t"):
                 selected = (selected + 1) % len(options)
+            elif key == b"home":
+                selected = 0
+            elif key == b"end":
+                selected = len(options) - 1
             elif key in shortcuts:
                 selected = shortcuts[key]
-            if selected != previous:
-                _draw_options(options, selected, replace=True)
     finally:
-        termios.tcsetattr(fd, termios.TCSANOW, original)
+        try:
+            termios.tcsetattr(fd, termios.TCSANOW, original)
+        finally:
+            print("\x1b[?25h", flush=True)
 
 
-def choose(title, choices, prompt, back):
-    print(f"\n{heading(title)}")
-    if supports_arrows():
-        return _choose_with_arrows(choices, prompt, back)
-    for number, (label, _) in choices.items():
+def choose(title, choices, prompt, back, back_detail):
+    if interactive(sys.stdout):
+        options = [(number, *item) for number, item in choices.items()]
+        options.append(("0", back, back_detail, None))
+        return _choose_with_arrows(title, options, prompt, back)
+    print(f"\n{title}")
+    for number, (label, _, _) in choices.items():
         print(f"  {number} — {label}")
     print(f"  0 — {back}\n")
     while True:
         answer = input(f"{prompt} [0]: ").strip() or "0"
-        if answer == "0":
+        if answer in ("0", "q", "Q"):
             return None
         if answer in choices:
-            return choices[answer][1]
+            return choices[answer][2]
         print("Введите номер пункта меню.", file=sys.stderr)

@@ -97,20 +97,40 @@ fcplcn_deployment_command() {
 }
 
 fcplcn_dispatch() {
-    local role=$1 action=$2 dry_run=0 argument prepare=0
+    local role=$1 action=$2 dry_run=0 argument prepare=0 terminal=0
+    local accent= success= error= reset=
     shift 2
     for argument in "$@"; do
         case "$argument" in --dry-run) dry_run=1 ;; esac
     done
     case "$action:$dry_run" in install:0|update:0) prepare=1 ;; esac
+    if [ "$prepare" = 1 ] && [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
+        terminal=1
+        if [ -z "${NO_COLOR+x}" ]; then
+            accent='\033[96m'; success='\033[92m'; reset='\033[0m'
+            if [ -t 2 ]; then error='\033[91m'; fi
+        fi
+    fi
     if [ "$prepare" = 1 ]; then
-        printf '\n[>] Подготовка системы · Python, Git и Docker Compose\n'
+        if [ "$terminal" = 1 ]; then
+            printf '\n  %b━━ Подготовка системы%b\n    Python, Git и Docker Compose\n' "$accent" "$reset"
+        else
+            printf '\n[>] Подготовка системы · Python, Git и Docker Compose\n'
+        fi
     fi
     if ! fcplcn_bootstrap "$role" "$action" "$dry_run"; then
-        if [ "$prepare" = 1 ]; then printf '[!] Сбой подготовки системы\n' >&2; fi
+        if [ "$terminal" = 1 ] && [ -t 2 ]; then
+            printf '  %b✕%b Сбой подготовки системы\n' "$error" "$reset" >&2
+        elif [ "$prepare" = 1 ]; then
+            printf '[!] Сбой подготовки системы\n' >&2
+        fi
         return 1
     fi
-    if [ "$prepare" = 1 ]; then printf '[+] Система готова\n'; fi
+    if [ "$terminal" = 1 ]; then
+        printf '  %b✓%b Система готова\n' "$success" "$reset"
+    elif [ "$prepare" = 1 ]; then
+        printf '[+] Система готова\n'
+    fi
     if [ -z "${FCPLCN_PYTHON:-}" ]; then
         [ "$dry_run" = 1 ] && return 0
         fcplcn_fail 'Требуется Python 3.10 или новее.'

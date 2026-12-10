@@ -7,17 +7,17 @@ import os
 from pathlib import Path
 import sys
 
-from lib.terminal_menu import choose, heading
+from lib.terminal_menu import choose
 
 ACTIONS = {
-    "1": ("Установить", "install"),
-    "2": ("Обновить", "update"),
-    "3": ("Удалить", "remove"),
+    "1": ("Установить", "Подготовить систему и запустить FCPLCn", "install"),
+    "2": ("Обновить", "Новая версия с резервной копией настроек и данных", "update"),
+    "3": ("Удалить", "Убрать контейнеры, сохранив настройки и базы", "remove"),
 }
 ACTION_TITLES = {"install": "Установка", "update": "Обновление", "remove": "Удаление"}
 ROLES = {
-    "1": ("Облако (cloud) · VPS", "cloud"),
-    "2": ("Хаб (hub) · локальная сеть", "hub"),
+    "1": ("Облако (cloud)", "Удалённое управление домом через VPS", "cloud"),
+    "2": ("Хаб (hub)", "Управление ПЛК в домашней сети", "hub"),
 }
 PRODUCT_FILE = Path(__file__).resolve().parents[2] / "config/product.json"
 
@@ -31,20 +31,18 @@ def main(argv=None):
 
     try:
         product = json.loads(PRODUCT_FILE.read_text(encoding="utf-8"))
-        title = f"{product['name']} · {product['fullName']}"
+        title = f"{product['name']}  /  {product['fullName']}"
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(f"Не удалось прочитать {PRODUCT_FILE.name}: {error}", file=sys.stderr)
         return 1
 
-    rule = "─" * (len(title) + 2)
-    print(f"\n{heading(f'╭{rule}╮')}\n{heading(f'│ {title} │')}\n{heading(f'╰{rule}╯')}")
     try:
         while True:
-            action = arguments.action or choose("Действие", ACTIONS, "Выберите действие", "Выход")
+            action = arguments.action or choose(title, ACTIONS, "Выберите действие", "Выход", "Завершить работу")
             if action is None:
                 return 0
-            cancel = "Выход" if arguments.action else "Назад"
-            role = choose(ACTION_TITLES[action], ROLES, "Выберите компонент", cancel)
+            back = ("Выход", "Завершить работу") if arguments.action else ("Назад", "Вернуться к выбору действия")
+            role = choose(f"{ACTION_TITLES[action]}  /  {product['name']}", ROLES, "Выберите компонент", *back)
             if role is not None:
                 print(flush=True)
                 os.execv("/bin/bash", ["bash", arguments.installer, action, role, *arguments.options])

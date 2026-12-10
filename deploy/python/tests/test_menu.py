@@ -28,7 +28,7 @@ class InstallerMenuTests(unittest.TestCase):
         arguments = [self.installer, "--dir", "/path with spaces", "--dry-run"]
         result, output, errors, _, execute = self.run_menu(["invalid", "1", "0", "2", "2"], arguments)
         self.assertEqual(result, 17)
-        self.assertIn("FCPLCn · Future City PLC Next", output)
+        self.assertIn("FCPLCn  /  Future City PLC Next", output)
         self.assertIn("1 — Установить", output)
         self.assertIn("2 — Обновить", output)
         self.assertIn("3 — Удалить", output)

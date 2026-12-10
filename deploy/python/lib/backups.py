@@ -1,6 +1,7 @@
 """Consistent cold backups and explicit, validated full-state restoration."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import datetime
 import os
 from pathlib import Path, PurePosixPath
@@ -29,9 +30,8 @@ def validate_archive(path):
         raise DeploymentError("Архив резервной копии повреждён или недоступен.") from error
 
 
-def make_backup(stack, *, restart=True, report=None):
+def make_backup(stack, *, restart=True, activity=nullcontext):
     """Stop the full stack, archive all volumes, and recover on backup errors."""
-    report = report or (lambda message: None)
     root = stack.state / "backups"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -45,35 +45,35 @@ def make_backup(stack, *, restart=True, report=None):
     completed = False
     try:
         # Preserve the exact pinned images, including local builds without a registry.
-        report("Архивирую Docker-образы текущей версии.")
-        stack.archive_image(temporary / "application-image.tar")
+        with activity("Архивирую Docker-образы текущей версии"):
+            stack.archive_image(temporary / "application-image.tar")
         # Stop even when Compose reports a partially started stack.
         stopped = True
-        report("Останавливаю службы для согласованной копии данных.")
-        stack.stop()
+        with activity("Останавливаю службы для согласованной копии данных"):
+            stack.stop()
         manifest = {"version": 1, "created": stamp, "role": stack.role,
                     "project": stack.project, "metadata": stack.metadata,
                     "release": stack.record, "archives": {}, "volumes": {}}
         for index, volume in enumerate(volumes):
-            report(f"Сохраняю том {index + 1}/{len(volumes)} · {volume}.")
-            stack.runner.run(stack.prefix + ["volume", "inspect", volume],
-                             label="Проверка постоянного volume")
             filename = f"volume-{index:02}.tar.gz"
-            stack.archive(volume, temporary / filename)
+            with activity(f"Сохраняю том {index + 1}/{len(volumes)} · {volume}"):
+                stack.runner.run(stack.prefix + ["volume", "inspect", volume],
+                                 label="Проверка постоянного volume")
+                stack.archive(volume, temporary / filename)
             manifest["volumes"][volume] = filename
-        report("Сохраняю настройки и исходники текущего релиза.")
-        stack.archive(str(stack.state / "runtime"), temporary / "runtime.tar.gz")
-        stack.archive(str(stack.source), temporary / "source.tar.gz")
-        report("Вычисляю контрольные суммы архивов.")
-        for archive in temporary.iterdir():
-            manifest["archives"][archive.name] = sha256_file(archive)
-        atomic_json(temporary / "manifest.json", manifest)
-        sync_directory(temporary)
-        destination = root / (stamp + "-" + stack.record["revision"][:20])
-        if destination.exists():
-            destination = root / (destination.name + "-" + temporary.name[-6:])
-        os.replace(temporary, destination)
-        sync_directory(root)
+        with activity("Сохраняю настройки и исходники текущего релиза"):
+            stack.archive(str(stack.state / "runtime"), temporary / "runtime.tar.gz")
+            stack.archive(str(stack.source), temporary / "source.tar.gz")
+        with activity("Вычисляю контрольные суммы и сохраняю копию"):
+            for archive in temporary.iterdir():
+                manifest["archives"][archive.name] = sha256_file(archive)
+            atomic_json(temporary / "manifest.json", manifest)
+            sync_directory(temporary)
+            destination = root / (stamp + "-" + stack.record["revision"][:20])
+            if destination.exists():
+                destination = root / (destination.name + "-" + temporary.name[-6:])
+            os.replace(temporary, destination)
+            sync_directory(root)
         completed = True
         print(f"Резервная копия сохранена: {destination}", flush=True)
         return destination

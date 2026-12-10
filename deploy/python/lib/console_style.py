@@ -1,0 +1,69 @@
+"""Display primitives for the installer's terminal menus and progress."""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import unicodedata
+
+
+PALETTE = {
+    "accent": "\x1b[96m",
+    "muted": "\x1b[90m",
+    "success": "\x1b[92m",
+    "error": "\x1b[91m",
+    "bold": "\x1b[1m",
+    "selected": "\x1b[1;97;44m",
+}
+RESET = "\x1b[0m"
+
+
+def interactive(stream):
+    try:
+        return (stream.isatty() and sys.stdin.isatty()
+                and os.environ.get("TERM") not in (None, "", "dumb"))
+    except (OSError, ValueError):
+        return False
+
+
+def paint(text, style, stream):
+    if interactive(stream) and "NO_COLOR" not in os.environ:
+        return PALETTE[style] + text + RESET
+    return text
+
+
+def terminal_size(stream):
+    try:
+        size = os.get_terminal_size(stream.fileno())
+        if size.columns > 0 and size.lines > 0:
+            return size
+    except (AttributeError, OSError, ValueError):
+        pass
+    return shutil.get_terminal_size((80, 24))
+
+
+def _cells(char):
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
+def display_width(text):
+    return sum(map(_cells, text))
+
+
+def truncate(text, width):
+    text = "".join(char for char in text.replace("\n", " ").replace("\t", " ")
+                   if unicodedata.category(char) not in ("Cc", "Cf", "Cs"))
+    if width <= 0:
+        return ""
+    if display_width(text) <= width:
+        return text
+    result = []
+    remaining = width - 1
+    for char in text:
+        remaining -= _cells(char)
+        if remaining < 0:
+            break
+        result.append(char)
+    return "".join(result) + "…"
