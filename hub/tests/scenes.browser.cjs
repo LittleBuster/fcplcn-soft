@@ -53,7 +53,7 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
       (await row.textContent()).includes(`${open ? 'Открыть' : 'Закрыть'} кран · ${zone.name}`),
     );
   }
-  async function configure(id, actions) {
+  async function configure(id, actions, appearance) {
     await page.locator(`[data-scene-settings="${id}"]`).click();
     const editor = page.locator(`[data-scene-editor="${id}"]`);
     await editor.waitFor();
@@ -65,6 +65,9 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
       for (const field of ['deviceId', 'controller', 'itemId', 'value'])
         await row.locator(`[data-scene-field="${field}"]`).selectOption(String(action[field]));
     }
+    for (const [field, value] of Object.entries(appearance ?? {})) {
+      await editor.locator(`[data-scene-${field}-option="${value}"]`).click();
+    }
     const response = page.waitForResponse(
       (r) => r.url().endsWith(`/scenes/${id}`) && r.request().method() === 'PUT',
     );
@@ -73,6 +76,7 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     assert.equal(saved.status(), 200, await saved.text());
     await editor.waitFor({ state: 'hidden' });
     const definition = (await overview()).scenes.definitions.find((entry) => entry.id === id);
+    if (appearance) assert.deepEqual(definition.appearance, appearance);
     assert.equal(definition.actions.length, actions.length);
     for (let i = 0; i < actions.length; i++) {
       for (const key of ['deviceId', 'controller', 'itemId', 'value'])
@@ -116,9 +120,11 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     1,
   );
   const living = 'fcplcn-demo-living';
-  await configure('home', [
-    { deviceId: living, controller: 'sockets', itemId: 'socket-window', value: false },
-  ]);
+  await configure(
+    'home',
+    [{ deviceId: living, controller: 'sockets', itemId: 'socket-window', value: false }],
+    { color: 'cyan', icon: 'coffee' },
+  );
   await page.locator('[data-device-id="fcplcn-demo-living"]').click();
   assert.equal(
     await page.locator('.scene-cards .scene-card').count(),
@@ -241,6 +247,11 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   await customEditor
     .locator('[data-scene-description]')
     .fill('Свой сценарий с явным часовым поясом');
+  await customEditor.locator('[data-scene-color-option="violet"]').click();
+  await customEditor.locator('[data-scene-icon-option="moon"]').click();
+  await customEditor
+    .locator('.scene-appearance-preview[data-scene-color="violet"] [data-icon="moon"]')
+    .waitFor();
   await customEditor.locator('[data-scene-add]').click();
   const customAction = customEditor.locator('[data-scene-action-id]').last();
   for (const [field, value] of Object.entries({
@@ -284,6 +295,7 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   const created = await createdResponse;
   assert.ok([200, 201].includes(created.status()), await created.text());
   const custom = await created.json();
+  assert.deepEqual(custom.appearance, { color: 'violet', icon: 'moon' });
   await customEditor.waitFor({ state: 'hidden' });
   const customCard = () => page.locator(`[data-scene-definition-id="${custom.id}"]`);
   await customCard().waitFor();
@@ -309,7 +321,15 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator(`[data-scene-settings="${custom.id}"]`).click();
   customEditor = page.locator(`[data-scene-editor="${custom.id}"]`);
+  assert.equal(
+    await customEditor.locator('[data-scene-icon-option="moon"] input').isChecked(),
+    true,
+  );
+  await customEditor.locator('[data-scene-icon-option="default"]').click();
   await customEditor.locator('[data-scene-mode="scheduled"]').check();
+  await customEditor
+    .locator('.scene-appearance-preview[data-scene-color="violet"] [data-icon="clock"]')
+    .waitFor();
   const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const nextWeekday = new Intl.DateTimeFormat('en', {
     timeZone: 'Asia/Novosibirsk',
@@ -342,10 +362,16 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   const scheduled = await scheduledResponse;
   assert.equal(scheduled.status(), 200, await scheduled.text());
   await customEditor.waitFor({ state: 'hidden' });
-  assert.deepEqual(
-    (await overview()).scenes.definitions.find((entry) => entry.id === custom.id).schedule,
-    { enabled: true, days: [nextDay], time: '12:34', timeZone: 'Asia/Novosibirsk' },
+  const scheduledScene = (await overview()).scenes.definitions.find(
+    (entry) => entry.id === custom.id,
   );
+  assert.deepEqual(scheduledScene.schedule, {
+    enabled: true,
+    days: [nextDay],
+    time: '12:34',
+    timeZone: 'Asia/Novosibirsk',
+  });
+  assert.deepEqual(scheduledScene.appearance, { color: 'violet' });
   await page.locator('[data-scenes-group="scheduled"]').click();
   await customCard().waitFor();
   assert.match(await customCard().textContent(), /12:34/);

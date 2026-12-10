@@ -3,6 +3,7 @@
 import type { ScenesSnapshot } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { canConfigure } from '../../portal';
+import { resolveSceneAppearance } from './appearance';
 import { weekdays } from './editor-options';
 import { scenes, readableError } from './labels';
 import type { ScenesPanelModel } from './use-scenes-panel';
@@ -82,18 +83,20 @@ export function SceneLibrary({
       <div class="scene-library-grid">
         {grouped.map((definition) => {
           const builtin = scenes.some((scene) => scene.id === definition.id);
-          const groupIcon = definition.schedule?.enabled ? 'clock' : 'activity';
+          const appearance = resolveSceneAppearance(definition);
           const permission = restriction(definition.id);
           return (
             <article
-              class="scene-library-card panel"
+              class="scene-library-card panel scene-appearance"
               key={definition.id}
               data-scene-definition-id={definition.id}
               data-scene-id={builtin ? undefined : definition.id}
+              data-scene-color={appearance.color}
+              data-scene-icon={appearance.icon}
             >
               <div class="scene-library-card-heading">
                 <span class="scene-library-icon">
-                  <Icon name={definition.id === 'prepare' ? 'car' : groupIcon} />
+                  <Icon name={appearance.icon} />
                 </span>
                 <div>
                   <h3>{definition.name}</h3>

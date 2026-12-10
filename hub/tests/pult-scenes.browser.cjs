@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
 
-async function checkPultScenes({ page, context, base, activeFill, expectActivePalette }) {
+async function checkPultScenes({ page, context, base }) {
   const endpoint = base + '/api/v1/scenes';
   const action = {
     id: 'evening-light',
@@ -13,9 +13,9 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
     value: true,
   };
   const schedule = { enabled: true, days: [2, 4], time: '19:25', timeZone: 'UTC' };
-  async function create(name, schedule) {
+  async function create(name, schedule, appearance) {
     const response = await context.request.post(endpoint, {
-      data: { name, description: '', actions: [action], schedule },
+      data: { name, description: '', actions: [action], schedule, appearance },
     });
     assert.equal(response.status(), 201, await response.text());
     return response.json();
@@ -28,7 +28,10 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
 
   // Older versions of the scene editor stored a disabled schedule object for instant scenes.
   const manual = await create('Вечерний свет вручную', { ...schedule, enabled: false });
-  const timed = await create('Вечерний свет по времени', schedule);
+  const timed = await create('Вечерний свет по времени', schedule, {
+    color: 'violet',
+    icon: 'moon',
+  });
   const initial = await snapshot();
   const instantCount = initial.definitions.filter((scene) => !scene.schedule?.enabled).length;
   const scheduledCount = initial.definitions.length - instantCount;
@@ -40,6 +43,13 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
   const timedSelector = `[data-pult-scene="${timed.id}"]`;
   const run = instantGroup.locator(manualSelector);
   const toggle = scheduledGroup.locator(timedSelector);
+  const manualCard = instantGroup
+    .locator('.scene-card')
+    .filter({ has: page.locator(manualSelector) });
+  const timedCard = scheduledGroup
+    .locator('.scene-card')
+    .filter({ has: page.locator(timedSelector) });
+  const scheduleSwitch = toggle.locator('.pult-scene-switch');
   const timedEndpoint = endpoint + '/' + timed.id + '/schedule';
 
   await page.goto(base + '/#pult');
@@ -53,7 +63,11 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
   await expect(scheduledGroup).toBeHidden();
   await expect(instantGroup.locator(timedSelector)).toHaveCount(0);
   await expect(run).not.toHaveAttribute('aria-pressed', /.+/);
-  await expect(run).toHaveCSS('background-image', 'none');
+  await expect(manualCard).toHaveCSS('background-image', /linear-gradient/);
+  await expect(manualCard).toHaveAttribute('data-scene-color', 'blue');
+  await expect(
+    instantGroup.locator('.scene-card').filter({ has: page.locator('[data-pult-scene="away"]') }),
+  ).toHaveAttribute('data-scene-color', 'green');
   const topNav = await page.getByRole('navigation', { name: 'Разделы пульта' }).boundingBox();
   const instantBox = await instantFilter.boundingBox();
   const scheduledBox = await scheduledFilter.boundingBox();
@@ -68,6 +82,23 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
     await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
     false,
     'Scene tiles and the room tabs fit the mobile viewport',
+  );
+
+  await manualCard.locator('[data-pult-scene-edit]').tap();
+  const editor = page.locator(`[data-scene-editor="${manual.id}"]`);
+  await expect(editor).toBeVisible();
+  await editor.locator('[data-scene-color-option="rose"]').click();
+  await editor.locator('[data-scene-icon-option="coffee"]').click();
+  await editor.locator('[data-scene-save]').click();
+  await expect(editor).toBeHidden();
+  await expect(manualCard).toHaveAttribute('data-scene-color', 'rose');
+  await expect(manualCard.locator('.scene-art [data-icon="coffee"]')).toBeVisible();
+  assert.deepEqual(
+    (await snapshot()).definitions.find((scene) => scene.id === manual.id).appearance,
+    {
+      color: 'rose',
+      icon: 'coffee',
+    },
   );
 
   const [started] = await Promise.all([
@@ -92,9 +123,15 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
   await expect(instantGroup).toBeHidden();
   await expect(scheduledGroup.locator(manualSelector)).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await expect(toggle).toHaveCSS('background-image', activeFill);
-  await expectActivePalette(toggle, toggle.locator('.pult-scene-switch'));
-  const activeBorder = await toggle.evaluate((element) => getComputedStyle(element).borderColor);
+  await expect(timedCard).toHaveAttribute('data-scene-color', 'violet');
+  await expect(timedCard.locator('.scene-art [data-icon="moon"]')).toBeVisible();
+  const timedFill = await timedCard.evaluate(
+    (element) => getComputedStyle(element).backgroundImage,
+  );
+  assert.match(timedFill, /linear-gradient/);
+  const enabledSwitchColor = await scheduleSwitch.evaluate(
+    (element) => getComputedStyle(element).backgroundColor,
+  );
   async function pressSchedule(status = 200) {
     const [response] = await Promise.all([
       page.waitForResponse(
@@ -107,22 +144,22 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
 
   await pressSchedule();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await expect(toggle).toHaveCSS('background-image', 'none');
+  await expect(timedCard).toHaveCSS('background-image', timedFill);
+  assert.notEqual(
+    await scheduleSwitch.evaluate((element) => getComputedStyle(element).backgroundColor),
+    enabledSwitchColor,
+  );
   const paused = (await snapshot()).definitions.find((entry) => entry.id === timed.id);
   assert.deepEqual(paused.schedule, { ...schedule, paused: true });
   assert.deepEqual(paused.actions, timed.actions);
+  assert.deepEqual(paused.appearance, timed.appearance);
   await page.reload();
   await expect(page).toHaveURL(base + '/#pult/scenes/scheduled');
   await expect(scheduledFilter).toHaveAttribute('aria-pressed', 'true');
   await expect(scheduledFilter).toHaveText(new RegExp(`По расписанию\\s*${scheduledCount}$`));
   await expect(instantGroup).toBeHidden();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await expect(toggle).toHaveCSS('background-image', 'none');
-  assert.notEqual(
-    await toggle.evaluate((element) => getComputedStyle(element).borderColor),
-    activeBorder,
-    'Pausing removes the active border',
-  );
+  await expect(timedCard).toHaveCSS('background-image', timedFill);
 
   await page.route(
     timedEndpoint,
@@ -133,10 +170,10 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
   await pressSchedule(503);
   await expect(page.getByRole('alert')).toContainText('Проверка ошибки сохранения расписания');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await expect(toggle).toHaveCSS('background-image', 'none');
+  await expect(timedCard).toHaveCSS('background-image', timedFill);
   await pressSchedule();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await expect(toggle).toHaveCSS('background-image', activeFill);
+  await expect(scheduleSwitch).toHaveCSS('background-color', enabledSwitchColor);
   const final = await snapshot();
   const saved = final.definitions.find((entry) => entry.id === timed.id);
   assert.equal(Boolean(saved.schedule.paused), false);
@@ -152,6 +189,7 @@ async function checkPultScenes({ page, context, base, activeFill, expectActivePa
   await instantFilter.tap();
   await expect(page).toHaveURL(base + '/#pult/scenes');
   await expect(run).toBeVisible();
+  await expect(manualCard).toHaveAttribute('data-scene-color', 'rose');
   await expect(scheduledGroup).toBeHidden();
 
   const [awayStarted] = await Promise.all([

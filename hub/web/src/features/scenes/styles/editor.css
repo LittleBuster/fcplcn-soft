@@ -96,6 +96,148 @@
   color: #a3bcd9;
 }
 
+.scene-appearance-editor {
+  display: grid;
+  gap: 14px;
+  margin: 20px 0;
+  padding: 14px;
+  border: 1px solid #38506e;
+  border-radius: 10px;
+  background: #142031;
+}
+
+.scene-appearance-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.scene-appearance-heading h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.scene-appearance-heading p {
+  color: #a8bedb;
+  font-size: 11px;
+  margin-top: 3px;
+}
+
+.scene-appearance-preview {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  height: 42px;
+  border: 1px solid var(--scene-border);
+  border-radius: 9px;
+  background: var(--scene-bg-start);
+  color: var(--scene-accent);
+}
+
+.scene-appearance-preview .icon {
+  width: 25px;
+  height: 25px;
+}
+
+.scene-appearance-group {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.scene-appearance-group > legend {
+  margin-bottom: 7px;
+  color: #a8bedb;
+  font-size: 12px;
+}
+
+.scene-appearance-group:disabled {
+  opacity: 0.6;
+}
+
+.scene-appearance-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scene-appearance-icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
+  gap: 6px;
+}
+
+.scene-appearance-option {
+  position: relative;
+}
+
+.scene-appearance-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+
+.scene-color-swatch,
+.scene-icon-choice {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  border: 1px solid #38506e;
+  border-radius: 7px;
+  background: var(--input);
+  text-align: center;
+}
+
+.scene-color-swatch {
+  width: 38px;
+  height: 38px;
+}
+
+.scene-color-swatch::before {
+  content: '';
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--scene-accent);
+}
+
+.scene-appearance-option[data-scene-color-option='default'] .scene-color-swatch::before {
+  content: none;
+}
+
+.scene-icon-choice {
+  grid-template-rows: 22px 1fr;
+  gap: 4px;
+  min-height: 100%;
+  padding: 5px 3px;
+  font-size: 10px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.scene-color-swatch .icon,
+.scene-icon-choice .icon {
+  width: 20px;
+  height: 20px;
+  color: var(--scene-accent);
+}
+
+.scene-appearance-option input:checked + span {
+  border-color: var(--scene-accent);
+  background: var(--scene-bg-start);
+  color: var(--text);
+}
+
+.scene-appearance-option input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.scene-appearance-option input:disabled + span {
+  cursor: default;
+}
+
 .scene-editor-section {
   margin: 23px 0 16px;
 }

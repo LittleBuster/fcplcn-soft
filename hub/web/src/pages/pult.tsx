@@ -47,6 +47,8 @@ export function PultPage({
   onSelectSceneGroup,
   onRun,
   onSchedule,
+  onSaved,
+  onDeleted,
   hubAvailable,
 }: PultPageProps) {
   const [selectedRoom, setRoom] = useState('');
@@ -123,11 +125,14 @@ export function PultPage({
           group={sceneGroup}
           onSelectGroup={onSelectSceneGroup}
           snapshot={snapshot.scenes}
+          devices={snapshot.devices}
           connected={connected}
           hubAvailable={hubAvailable}
           manualBusy={controlsBlocked || pending.size > 0}
           onRun={onRun}
           onSchedule={onSchedule}
+          onSaved={onSaved}
+          onDeleted={onDeleted}
         />
       ) : (
         <>

@@ -1,6 +1,7 @@
 /** @file Диалог редактирования сценария: поля, действия, расписание и подтверждение сохранения. */
 
 import type { SceneEditorProps } from './types';
+import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { useSceneEditor } from './use-scene-editor';
 import { EditorOverview } from './editor-overview';
 import { EditorActions } from './editor-actions';
@@ -19,6 +20,8 @@ export function SceneEditor(props: SceneEditorProps) {
     setName,
     description,
     setDescription,
+    appearance,
+    setAppearance,
     schedule,
     setSchedule,
     saving,
@@ -32,6 +35,7 @@ export function SceneEditor(props: SceneEditorProps) {
     save,
     remove,
   } = useSceneEditor(props);
+  useHistoryDialog(dialog);
   return (
     <dialog
       ref={dialog}
@@ -56,6 +60,9 @@ export function SceneEditor(props: SceneEditorProps) {
           setName={setName}
           description={description}
           setDescription={setDescription}
+          appearance={appearance}
+          setAppearance={setAppearance}
+          schedule={schedule}
           saving={saving}
         />
         <EditorActions

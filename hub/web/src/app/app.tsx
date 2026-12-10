@@ -183,6 +183,8 @@ export function App() {
           onSelectSceneGroup={navigation.selectPultSceneGroup}
           onRun={scenes.runScene}
           onSchedule={scenes.setScheduleEnabled}
+          onSaved={scenes.acceptSceneDefinition}
+          onDeleted={scenes.deleteSceneDefinition}
         />
       ) : configuringId || selected ? (
         <DevicePage

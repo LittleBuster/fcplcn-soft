@@ -3,7 +3,9 @@
 import type { ScenesSnapshot } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { canConfigure } from '../../portal';
+import { resolveSceneAppearance } from './appearance';
 import { scenes } from './labels';
+import { SceneCard } from './scene-card';
 import type { ScenesPanelModel } from './use-scenes-panel';
 
 interface QuickScenesProps extends Pick<
@@ -39,42 +41,19 @@ export function QuickScenes({
           const running = starting === scene.id || snapshot.activeRun?.sceneId === scene.id;
           const permission = restriction(scene.id);
           return (
-            <article
-              class={`scene-card scene-${scene.id} ${running ? 'scene-running' : ''}`}
+            <SceneCard
               key={scene.id}
-              data-scene-id={scene.id}
-            >
-              <button
-                class="scene-run-button"
-                data-scene-run={scene.id}
-                onClick={() => void run(scene.id)}
-                disabled={blocked || !definition || Boolean(permission)}
-                aria-busy={running}
-              >
-                <span class="scene-art">
-                  <Icon name={scene.icon} />
-                </span>
-                <span class="scene-card-copy">
-                  <strong>{scene.name}</strong>
-                  <span>{scene.caption}</span>
-                  <span class="scene-start-label">
-                    {running ? 'Выполняем…' : permission || 'Запустить сценарий'}
-                    <Icon name={running ? 'refresh' : 'arrow'} />
-                  </span>
-                </span>
-              </button>
-              <button
-                class="scene-settings-button"
-                hidden={!canConfigure}
-                data-scene-settings={scene.id}
-                onClick={() => definition && edit(definition)}
-                disabled={busy || !definition || Boolean(storageError)}
-                aria-label={`Настроить сценарий ${scene.name}`}
-                title={`Настроить ${scene.name}`}
-              >
-                <Icon name="settings" />
-              </button>
-            </article>
+              id={scene.id}
+              name={scene.name}
+              caption={scene.caption}
+              appearance={resolveSceneAppearance(definition ?? scene)}
+              action={running ? 'Выполняем…' : permission || 'Запустить сценарий'}
+              onAction={() => void run(scene.id)}
+              disabled={blocked || !definition || Boolean(permission)}
+              busy={running}
+              onEdit={canConfigure && definition ? () => edit(definition) : undefined}
+              editDisabled={busy || Boolean(storageError)}
+            />
           );
         })}
       </div>

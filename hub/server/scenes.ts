@@ -15,6 +15,7 @@ import {
   MAX_SCENES,
   checkRevision,
   decodeActions,
+  decodeAppearance,
   decodeSchedule,
   findDefinition,
   sceneMetadata,
@@ -53,11 +54,18 @@ export class Scenes {
   }
 
   /** @brief Create a user-named scene; this operation stores settings without running commands. */
-  create(name: string, description: string, actions: unknown, schedule?: unknown): SceneDefinition {
+  create(
+    name: string,
+    description: string,
+    actions: unknown,
+    schedule?: unknown,
+    appearance?: unknown,
+  ): SceneDefinition {
     this.runtime.assertIdle();
     if (this.store.definitions.length >= MAX_SCENES)
       throw new SceneError('Можно создать не более 32 сценариев вместе с режимами', 400);
     const metadata = sceneMetadata(name, description);
+    const style = decodeAppearance(appearance);
     const definition: SceneDefinition = {
       id: `scene-${randomUUID()}`,
       ...metadata,
@@ -65,6 +73,7 @@ export class Scenes {
       builtin: false,
       actions: decodeActions(actions, 'custom'),
       schedule: decodeSchedule(schedule),
+      ...(style && { appearance: style }),
     };
     this.knownTargets(definition.actions);
     const next = [...this.store.definitions, definition];
@@ -77,12 +86,17 @@ export class Scenes {
     id: SceneId,
     baseRevision: number,
     actions: unknown,
-    metadata: { name?: unknown; description?: unknown; schedule?: unknown } = {},
+    metadata: {
+      name?: unknown;
+      description?: unknown;
+      schedule?: unknown;
+      appearance?: unknown;
+    } = {},
   ): SceneDefinition {
     this.runtime.assertIdle();
     const current = findDefinition(this.store.definitions, id);
     checkRevision(current, baseRevision);
-    if (!object(metadata) || !only(metadata, ['name', 'description', 'schedule']))
+    if (!object(metadata) || !only(metadata, ['name', 'description', 'schedule', 'appearance']))
       throw new SceneError('Неизвестные поля сценария', 400);
     if (
       current.builtin &&
@@ -105,6 +119,11 @@ export class Scenes {
           ? (current.schedule ?? null)
           : decodeSchedule(metadata.schedule, current.schedule?.paused),
     };
+    if (metadata.appearance !== undefined) {
+      const appearance = decodeAppearance(metadata.appearance);
+      if (appearance) copy.appearance = appearance;
+      else delete copy.appearance;
+    }
     this.knownTargets(copy.actions);
     return this.replaceDefinition(copy);
   }

@@ -1,6 +1,7 @@
 /** @file Локальный черновик сценария, выбор целей и сохранение с проверкой ревизии. */
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
+import type { SceneAppearance } from '../../../../shared/scene-appearance.js';
 import { sceneControllerKinds } from '../../../../shared/types.js';
 import type { SceneAction, SceneDefinition, SceneSchedule } from '../../../../shared/types.js';
 import { api, jsonBody } from '../../api';
@@ -29,6 +30,9 @@ export function useSceneEditor({
 
   const [name, setName] = useState(definition.name);
   const [description, setDescription] = useState(definition.description);
+  const [appearance, setAppearance] = useState<SceneAppearance>(() => ({
+    ...definition.appearance,
+  }));
   const [schedule, setSchedule] = useState<SceneSchedule>(() => ({
     enabled: definition.schedule?.enabled ?? false,
     days: [...(definition.schedule?.days || [1, 2, 3, 4, 5])],
@@ -38,10 +42,6 @@ export function useSceneEditor({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
 
   const actionKinds =
     definition.id === 'home' || definition.id === 'away' ? standardKinds : sceneControllerKinds;
@@ -76,9 +76,15 @@ export function useSceneEditor({
     setSaving(true);
     setError('');
     try {
+      const appearanceChanged =
+        appearance.color !== definition.appearance?.color ||
+        appearance.icon !== definition.appearance?.icon;
       const editable = {
         actions,
         schedule: { ...schedule, days: [...schedule.days].sort((a, b) => a - b) },
+        ...(appearanceChanged
+          ? { appearance: appearance.color || appearance.icon ? appearance : null }
+          : {}),
         ...(!builtin ? { name: name.trim(), description: description.trim() } : {}),
       };
       onSaved(
@@ -124,6 +130,8 @@ export function useSceneEditor({
     setName,
     description,
     setDescription,
+    appearance,
+    setAppearance,
     schedule,
     setSchedule,
     saving,

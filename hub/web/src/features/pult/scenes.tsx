@@ -1,17 +1,20 @@
 /** @file Планшетные плитки для немедленного запуска и переключения расписаний. */
 import { useState } from 'preact/hooks';
-import type { SceneDefinition, ScenesSnapshot } from '../../../../shared/types.js';
+import type { DeviceView, SceneDefinition, ScenesSnapshot } from '../../../../shared/types.js';
 import { ActionNotice } from '../../app/notices';
 import { Icon } from '../../icons';
 import { canConfigure } from '../../portal';
+import { resolveSceneAppearance } from '../scenes/appearance';
+import { SceneEditor } from '../scenes/editor';
 import { weekdays } from '../scenes/editor-options';
 import { runLabel, scenes } from '../scenes/labels';
 import { RunResult } from '../scenes/run-result';
-import type { SceneGroup } from '../scenes/types';
+import { SceneCard } from '../scenes/scene-card';
+import type { SceneEditorProps, SceneGroup } from '../scenes/types';
 import { useSceneRun } from '../scenes/use-scene-run';
 import './scenes.css';
 
-export interface PultSceneActions {
+export interface PultSceneActions extends Pick<SceneEditorProps, 'onSaved' | 'onDeleted'> {
   onRun: (id: string) => Promise<void>;
   onSchedule: (scene: SceneDefinition, enabled: boolean) => Promise<void>;
 }
@@ -20,6 +23,7 @@ interface PultScenesProps extends PultSceneActions {
   group: SceneGroup;
   onSelectGroup: (group: SceneGroup) => void;
   snapshot: ScenesSnapshot;
+  devices: DeviceView[];
   connected: boolean;
   hubAvailable: boolean;
   manualBusy: boolean;
@@ -36,11 +40,13 @@ function ScheduleTile({
   disabled,
   onSchedule,
   onError,
+  onEdit,
 }: {
   scene: SceneDefinition;
   disabled: boolean;
   onSchedule: PultSceneActions['onSchedule'];
   onError: (message: string) => void;
+  onEdit?: () => void;
 }) {
   const [saving, setSaving] = useState(false);
   const schedule = scene.schedule;
@@ -64,28 +70,20 @@ function ScheduleTile({
   }
 
   return (
-    <button
-      type="button"
-      class="pult-tile pult-scene-tile"
-      data-pult-scene={scene.id}
-      aria-pressed={enabled}
-      aria-busy={saving}
+    <SceneCard
+      pult
+      id={scene.id}
+      name={scene.name}
+      caption={`${days} · ${schedule.time} · ${schedule.timeZone}`}
+      appearance={resolveSceneAppearance(scene)}
+      action={saving ? 'Сохраняем…' : enabled ? 'Расписание включено' : 'Расписание выключено'}
+      scheduleEnabled={enabled}
+      busy={saving}
       disabled={disabled || saving}
-      onClick={() => void toggle()}
-    >
-      <span class="pult-scene-top">
-        <Icon name={scene.id === 'prepare' ? 'car' : 'clock'} />
-        <span class="pult-scene-switch" aria-hidden="true" />
-      </span>
-      <strong class="pult-tile-name">{scene.name}</strong>
-      <span class="pult-scene-caption">
-        {days} · {schedule.time} · {schedule.timeZone}
-      </span>
-      <span class="pult-scene-action">
-        <span class="pult-state-dot" />
-        {saving ? 'Сохраняем…' : enabled ? 'Расписание включено' : 'Расписание выключено'}
-      </span>
-    </button>
+      onAction={() => void toggle()}
+      onEdit={onEdit}
+      editDisabled={disabled || saving}
+    />
   );
 }
 
@@ -93,12 +91,16 @@ export function PultScenes({
   group,
   onSelectGroup,
   snapshot,
+  devices,
   connected,
   hubAvailable,
   manualBusy,
   onRun,
   onSchedule,
+  onSaved,
+  onDeleted,
 }: PultScenesProps) {
+  const [editing, setEditing] = useState<SceneDefinition | null>(null);
   const runner = useSceneRun({ snapshot, unavailable: !connected, manualBusy, onRun });
   const groups = {
     instant: snapshot.definitions.filter((entry) => !entry.schedule?.enabled),
@@ -138,8 +140,9 @@ export function PultScenes({
       </nav>
       <section data-pult-scene-group={group} aria-labelledby={`pult-scene-filter-${group}`}>
         {visible.length ? (
-          <div class="pult-controls pult-scene-grid">
+          <div class="scene-cards pult-scene-grid">
             {visible.map((scene) => {
+              const edit = canConfigure ? () => setEditing(scene) : undefined;
               if (group === 'scheduled')
                 return (
                   <ScheduleTile
@@ -148,6 +151,7 @@ export function PultScenes({
                     disabled={configBlocked}
                     onSchedule={onSchedule}
                     onError={runner.setError}
+                    onEdit={edit}
                   />
                 );
               const builtin = scenes.find((entry) => entry.id === scene.id);
@@ -159,29 +163,26 @@ export function PultScenes({
                   ? runner.current
                   : null;
               return (
-                <button
+                <SceneCard
                   key={scene.id}
-                  type="button"
-                  class="pult-tile pult-scene-tile"
-                  data-pult-scene={scene.id}
-                  aria-busy={running}
-                  disabled={runner.blocked || Boolean(permission)}
-                  onClick={() => void runner.run(scene.id)}
-                >
-                  <span class="pult-scene-top">
-                    <Icon name={builtin?.icon || 'activity'} />
-                    <Icon name="arrow" />
-                  </span>
-                  <strong class="pult-tile-name">{scene.name}</strong>
-                  <span class="pult-scene-caption">{builtin?.caption || scene.description}</span>
-                  <span class="pult-scene-action" aria-live="polite">
-                    {running
+                  pult
+                  id={scene.id}
+                  name={scene.name}
+                  caption={builtin?.caption || scene.description}
+                  appearance={resolveSceneAppearance(scene)}
+                  action={
+                    running
                       ? 'Выполняется…'
                       : result
                         ? runLabel(result)
-                        : permission || 'Запустить'}
-                  </span>
-                </button>
+                        : permission || 'Запустить сценарий'
+                  }
+                  busy={running}
+                  disabled={runner.blocked || Boolean(permission)}
+                  onAction={() => void runner.run(scene.id)}
+                  onEdit={edit}
+                  editDisabled={configBlocked}
+                />
               );
             })}
           </div>
@@ -213,6 +214,28 @@ export function PultScenes({
         notice={runner.error ? { tone: 'error', text: runner.error } : null}
         onDismiss={() => runner.setError('')}
       />
+      {canConfigure && editing && (
+        <SceneEditor
+          key={editing.id}
+          definition={editing}
+          devices={devices}
+          latestRevision={
+            snapshot.definitions.find(({ id }) => id === editing.id)?.revision ?? editing.revision
+          }
+          disabled={configBlocked}
+          onClose={() => setEditing(null)}
+          onSaved={(definition) => {
+            onSaved(definition);
+            const nextGroup = definition.schedule?.enabled ? 'scheduled' : 'instant';
+            if (nextGroup !== group) onSelectGroup(nextGroup);
+            setEditing(null);
+          }}
+          onDeleted={(id) => {
+            onDeleted(id);
+            setEditing(null);
+          }}
+        />
+      )}
     </>
   );
 }

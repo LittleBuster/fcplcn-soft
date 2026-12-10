@@ -1,6 +1,7 @@
 /** @file Название сценария, штатное действие дома и предупреждение о конфликте ревизий. */
 
 import { Icon } from '../../icons';
+import { EditorAppearance } from './editor-appearance';
 import type { SceneEditorProps } from './types';
 import type { SceneEditorModel } from './use-scene-editor';
 
@@ -17,6 +18,9 @@ type EditorOverviewProps = Pick<
     | 'setName'
     | 'description'
     | 'setDescription'
+    | 'appearance'
+    | 'setAppearance'
+    | 'schedule'
     | 'saving'
   >;
 
@@ -33,6 +37,9 @@ export function EditorOverview({
   setName,
   description,
   setDescription,
+  appearance,
+  setAppearance,
+  schedule,
   saving,
 }: EditorOverviewProps) {
   const armsHouse = definition.id === 'home' || definition.id === 'away';
@@ -91,6 +98,13 @@ export function EditorOverview({
           </p>
         </div>
       )}
+      <EditorAppearance
+        sceneId={definition.id}
+        schedule={schedule}
+        appearance={appearance}
+        onChange={setAppearance}
+        disabled={saving || disabled}
+      />
       <div class="scene-editor-section">
         <h3>
           {armsHouse ? 'Дополнительные действия' : 'Действия'}

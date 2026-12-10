@@ -8,6 +8,34 @@ const { randomBytes, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { chromium, expect } = require('@playwright/test');
 
+/** @brief Save a scene's appearance through the owner Pult and check the same card on the hub overview. */
+async function checkSceneAppearance(page, portal) {
+  await portal.locator('[data-nav="pult"]').click();
+  await portal.locator('[data-pult-tab="scenes"]').click();
+  const homeScene = portal.locator('[data-pult-scene="home"]').locator('..');
+  await expect(homeScene).toHaveAttribute('data-scene-color', 'blue');
+  await homeScene.locator('[data-pult-scene-edit="home"]').click();
+  const editor = portal.locator('[data-scene-editor="home"]');
+  await editor.locator('[data-scene-color-option="violet"]').click();
+  await editor.locator('[data-scene-icon-option="moon"]').click();
+  const save = editor.locator('[data-scene-save]');
+  await expect(save).toBeEnabled();
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (reply) => reply.url().endsWith('/hub/scenes/home') && reply.request().method() === 'PUT',
+    ),
+    save.click(),
+  ]);
+  assert.equal(saved.status(), 200, await saved.text());
+  await expect(editor).toBeHidden();
+  await expect(homeScene).toHaveAttribute('data-scene-color', 'violet');
+  await expect(homeScene.locator('.scene-art [data-icon="moon"]')).toBeVisible();
+  await portal.getByRole('button', { name: 'Панель хаба', exact: true }).click();
+  const quickHome = portal.locator('.scene-card[data-scene-id="home"]');
+  await expect(quickHome).toHaveAttribute('data-scene-color', 'violet');
+  await expect(quickHome.locator('.scene-art [data-icon="moon"]')).toBeVisible();
+}
+
 /** @brief Exercise a dry zone through the cloud owner portal and its embedded PLC editor. */
 async function checkLeaks({ page, portal, base, homeId, request }) {
   const deviceId = 'fcplcn-demo-utility';
@@ -614,6 +642,7 @@ async function run() {
         return;
       }
       assert.equal(await portal.locator('.scene-cards .scene-card').count(), 3);
+      await checkSceneAppearance(page, portal);
       await portal.locator('[data-device-id="fcplcn-demo-living"]').click();
       assert.equal(await portal.locator('.scene-cards .scene-card').count(), 0);
       const light = portal.locator('[data-item-id="light-main"] button');
@@ -754,6 +783,9 @@ async function run() {
     await expect(visitor.locator('[data-cloud-nav="users"]')).toHaveCount(0);
     await expect(visitor.locator('[data-cloud-nav="connection"]')).toHaveCount(0);
     await expect(visitor.locator('[data-cloud-nav="notifications"]')).toHaveCount(1);
+    await readPortal.locator('[data-pult-tab="scenes"]').click();
+    await expect(readPortal.locator('[data-pult-scene="home"]')).toBeDisabled();
+    await expect(readPortal.locator('[data-pult-scene-edit]')).toHaveCount(0);
     const openViewerOverview = () =>
       readPortal.getByRole('button', { name: 'Панель хаба', exact: true }).click();
     await openViewerOverview();

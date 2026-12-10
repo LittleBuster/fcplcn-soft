@@ -4,6 +4,7 @@ import type { CloudState } from './cloud.js';
 import { isRecord } from './controller-items.js';
 import { projectPublicDevice } from './public-device.js';
 import { publicFields, publicRows, publicValues } from './public-fields.js';
+import { projectSceneAppearance } from './scene-appearance.js';
 import type { HouseSecurityView, HubSnapshot, ScenesSnapshot } from './types.js';
 
 const cloudActorNames = {
@@ -52,19 +53,23 @@ export function projectPublicScenes(scenes: ScenesSnapshot, cloud = false): Scen
   });
   return {
     ...publicFields(scenes, ['storageError']),
-    definitions: publicRows(scenes.definitions, (definition) => ({
-      ...publicFields(definition, ['id', 'name', 'description', 'revision', 'builtin']),
-      actions: publicRows(definition.actions, (action) =>
-        publicFields(action, ['id', 'deviceId', 'controller', 'itemId', 'value']),
-      ),
-      ...(definition.schedule === null && { schedule: null }),
-      ...(isRecord(definition.schedule) && {
-        schedule: {
-          ...publicFields(definition.schedule, ['enabled', 'paused', 'time', 'timeZone']),
-          days: publicValues(definition.schedule.days),
-        },
-      }),
-    })),
+    definitions: publicRows(scenes.definitions, (definition) => {
+      const appearance = projectSceneAppearance(definition.appearance);
+      return {
+        ...publicFields(definition, ['id', 'name', 'description', 'revision', 'builtin']),
+        actions: publicRows(definition.actions, (action) =>
+          publicFields(action, ['id', 'deviceId', 'controller', 'itemId', 'value']),
+        ),
+        ...(definition.schedule === null && { schedule: null }),
+        ...(isRecord(definition.schedule) && {
+          schedule: {
+            ...publicFields(definition.schedule, ['enabled', 'paused', 'time', 'timeZone']),
+            days: publicValues(definition.schedule.days),
+          },
+        }),
+        ...(appearance && { appearance }),
+      };
+    }),
     activeRun: isRecord(scenes.activeRun) ? projectRun(scenes.activeRun) : null,
     runs: publicRows(scenes.runs, projectRun),
     ...(isRecord(scenes.scheduler) && {

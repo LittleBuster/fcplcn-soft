@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { request as httpRequest } from 'node:http';
 import { rows } from '../shared/controller-items.js';
-import type { Product, SceneDefinition, ScenesSnapshot } from '../shared/types.js';
+import { projectCloudState } from '../shared/public-snapshot.js';
+import type { HubSnapshot, Product, SceneDefinition, ScenesSnapshot } from '../shared/types.js';
 import { createEngine } from '../src/engine.js';
 import { loadConfig, engineOptions } from '../server/config.js';
 import { createHubServer } from '../server/http.js';
@@ -77,6 +78,7 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
       ['Я дома', 'Ушел', 'Готовлюсь'],
     );
     const home = initial.definitions.find((scene) => scene.id === 'home')!;
+    assert.equal(home.appearance, undefined);
     const action = {
       id: 'contactor',
       deviceId: 'fcplcn-demo-living',
@@ -87,6 +89,7 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
     const edit = await request('/scenes/home', 'PUT', {
       baseRevision: home.revision,
       actions: [action],
+      appearance: { color: 'violet', icon: 'moon' },
     });
     assert.equal(edit.status, 200);
     assert.equal(((await edit.json()) as SceneDefinition).actions[0].value, true);
@@ -95,6 +98,7 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
       409,
     );
     const changedHome = (await snapshot()).definitions.find((scene) => scene.id === 'home')!;
+    assert.deepEqual(changedHome.appearance, { color: 'violet', icon: 'moon' });
     assert.ok(
       (await request('/scenes/home', 'DELETE', { baseRevision: changedHome.revision })).status >=
         400,
@@ -110,11 +114,44 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
       description: 'Включить подсветку',
       actions: [{ ...action, id: 'evening', controller: 'lights', itemId: 'light-evening' }],
       schedule,
+      appearance: { icon: 'light' },
     });
     assert.equal(created.status, 201);
     const custom = (await created.json()) as SceneDefinition;
     assert.match(custom.id, /^scene-/);
     assert.deepEqual(custom.schedule, schedule);
+    assert.deepEqual(custom.appearance, { icon: 'light' });
+    for (const appearance of [
+      { color: '#ffffff' },
+      { icon: '<svg/>' },
+      { icon: 'light', extra: true },
+    ]) {
+      assert.equal(
+        (
+          await request('/scenes/' + custom.id, 'PUT', {
+            baseRevision: custom.revision,
+            actions: custom.actions,
+            appearance,
+          })
+        ).status,
+        400,
+      );
+    }
+    const overview = (await (await request('/overview')).json()) as HubSnapshot;
+    const outbound = projectCloudState({
+      version: 1,
+      hubId: 'hub-test',
+      sessionId: 'session-test',
+      sequence: 1,
+      uptimeMs: 42,
+      requestSequence: 0,
+      snapshot: overview,
+    });
+    assert.deepEqual(
+      outbound?.snapshot.scenes.definitions.find((scene) => scene.id === 'home')?.appearance,
+      changedHome.appearance,
+      'Cloud snapshot carries the saved card appearance',
+    );
     const invalid = await request('/scenes/' + custom.id, 'PUT', {
       baseRevision: custom.revision,
       actions: custom.actions,
@@ -150,10 +187,15 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
     assert.equal(editedResponse.status, 200);
     const edited = (await editedResponse.json()) as SceneDefinition;
     assert.deepEqual(edited.schedule, paused.schedule, 'Editing a schedule preserves a pause');
+    assert.deepEqual(edited.appearance, custom.appearance, 'Legacy PUT preserves appearance');
     const reconstructed = new Scenes(engine, { directory });
     assert.deepEqual(
       reconstructed.snapshot().definitions.find((scene) => scene.id === custom.id)?.schedule,
       paused.schedule,
+    );
+    assert.deepEqual(
+      reconstructed.snapshot().definitions.find((scene) => scene.id === custom.id)?.appearance,
+      custom.appearance,
     );
     await reconstructed.stop();
     const resumedResponse = await setSchedule(edited.revision, true);
@@ -225,8 +267,16 @@ test('HTTP persists editable actions and schedules, protects builtins and serial
     assert.equal(manualBusy, true);
     assert.equal((await request('/scenes/prepare/run', 'POST', {})).status, 409);
     assert.equal((await manual).status, 200);
-    const deletion = await request('/scenes/' + custom.id, 'DELETE', {
+    const resetResponse = await request('/scenes/' + custom.id, 'PUT', {
       baseRevision: resumed.revision,
+      actions: custom.actions,
+      appearance: null,
+    });
+    assert.equal(resetResponse.status, 200);
+    const reset = (await resetResponse.json()) as SceneDefinition;
+    assert.equal(Object.hasOwn(reset, 'appearance'), false);
+    const deletion = await request('/scenes/' + custom.id, 'DELETE', {
+      baseRevision: reset.revision,
     });
     assert.equal(deletion.status, 200);
     assert.equal(

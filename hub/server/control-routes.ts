@@ -68,7 +68,7 @@ export async function dispatchHubRoute(
     );
   if (method === 'POST' && path === '/scenes') {
     if (
-      !only(body, ['name', 'description', 'actions', 'schedule']) ||
+      !only(body, ['name', 'description', 'actions', 'schedule', 'appearance']) ||
       typeof body.name !== 'string' ||
       (body.description !== undefined && typeof body.description !== 'string')
     )
@@ -80,6 +80,7 @@ export async function dispatchHubRoute(
         (body.description as string) || '',
         body.actions,
         body.schedule,
+        body.appearance,
       ),
     };
   }
@@ -98,7 +99,7 @@ export async function dispatchHubRoute(
     return { status: 202, data: await control.startScene(scene[1], options.actor, options.signal) };
   }
   if (scene && method === 'PUT' && !scene[2]) {
-    if (!only(body, ['baseRevision', 'actions', 'name', 'description', 'schedule']))
+    if (!only(body, ['baseRevision', 'actions', 'name', 'description', 'schedule', 'appearance']))
       throw fail('Неизвестное поле сценария', 400);
     return {
       status: 200,
@@ -106,6 +107,7 @@ export async function dispatchHubRoute(
         ...('name' in body ? { name: body.name } : {}),
         ...('description' in body ? { description: body.description } : {}),
         ...('schedule' in body ? { schedule: body.schedule } : {}),
+        ...('appearance' in body ? { appearance: body.appearance } : {}),
       }),
     };
   }

@@ -661,8 +661,6 @@ async function checkPult() {
       page,
       context,
       base,
-      activeFill,
-      expectActivePalette,
     });
     await require('./pult-wake.browser.cjs').checkPultWake({ browser, base });
     console.log(

@@ -41,6 +41,16 @@ export type IconName =
   | 'refresh'
   | 'room'
   | 'power'
+  | 'moon'
+  | 'sunrise'
+  | 'bed'
+  | 'movie'
+  | 'music'
+  | 'coffee'
+  | 'vacuum'
+  | 'suitcase'
+  | 'party'
+  | 'pets'
   | 'telegram'
   | 'person'
   | 'person-add'
@@ -313,6 +323,50 @@ const drawings: Record<IconName, ComponentChildren> = {
   power: (
     <>
       <path d="M12 2v9m-5-7a9 9 0 1 0 10 0" />
+    </>
+  ),
+  moon: <path d="M20.2 15.2A8.7 8.7 0 0 1 8.8 3.8 8.8 8.8 0 1 0 20.2 15.2ZM17.5 3.5v5M15 6h5" />,
+  sunrise: <path d="M6.5 16a5.5 5.5 0 0 1 11 0M3 16h18M6 20h12M12 3.5v3m-7.5 1 2 2m13-2-2 2" />,
+  bed: <path d="M3 19V7m0 9h18v3M3 12h16a2 2 0 0 1 2 2v2M6.5 12V9.5h4V12" />,
+  movie: (
+    <>
+      <rect x="3" y="6" width="18" height="14" rx="2" />
+      <path d="M3 10h18M8 6l-2 4m8-4-2 4m8-4-2 4m-8 2.5 4.5 2.5-4.5 2.5Z" />
+    </>
+  ),
+  music: (
+    <>
+      <path d="M9 17V6l10-3v11M9 9l10-3" />
+      <ellipse cx="6.5" cy="17" rx="2.5" ry="2" />
+      <ellipse cx="16.5" cy="14" rx="2.5" ry="2" />
+    </>
+  ),
+  coffee: (
+    <path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5Zm13 1h2a2 2 0 0 1 0 4h-2M3 21h16M8 3v2m4-2v2" />
+  ),
+  vacuum: (
+    <>
+      <circle cx="12" cy="11.5" r="8" />
+      <circle cx="12" cy="9" r="1.7" />
+      <path d="M7 14.5h10M7.5 18l-2 2.5m11-2.5 2 2.5" />
+    </>
+  ),
+  suitcase: (
+    <>
+      <rect x="3" y="7" width="18" height="13" rx="2" />
+      <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M8 7v13m8-13v13" />
+    </>
+  ),
+  party: (
+    <path d="m4 20 3.5-11 7.5 7.5L4 20Zm2-6 4 4m2-11c0-2 1.5-3 3-3m2 8c0-2 1.5-3 3-3m-1-6v4m-2-2h4M10 4l.2.2m9 10 .2.2" />
+  ),
+  pets: (
+    <>
+      <ellipse cx="5.1" cy="9.8" rx="1.6" ry="2.2" transform="rotate(-20 5.1 9.8)" />
+      <ellipse cx="9.4" cy="6.5" rx="1.6" ry="2.3" />
+      <ellipse cx="14.6" cy="6.5" rx="1.6" ry="2.3" />
+      <ellipse cx="18.9" cy="9.8" rx="1.6" ry="2.2" transform="rotate(20 18.9 9.8)" />
+      <path d="M12 11.6c-2.2 0-5.8 3.8-5.8 6 0 1.5 1 2.4 2.4 2.4 1.2 0 2.1-.7 3.4-.7s2.2.7 3.4.7c1.4 0 2.4-.9 2.4-2.4 0-2.2-3.6-6-5.8-6Z" />
     </>
   ),
 };

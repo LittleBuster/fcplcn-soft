@@ -7,6 +7,12 @@ import {
   type SceneControllerKind,
   type SceneSchedule,
 } from '../../shared/types.js';
+import {
+  isSceneColor,
+  isSceneIcon,
+  projectSceneAppearance,
+  type SceneAppearance,
+} from '../../shared/scene-appearance.js';
 import { heatingSceneItemId } from '../../shared/scene-targets.js';
 import { SceneError, object, text, identifier, revision, only } from './validation.js';
 
@@ -74,6 +80,19 @@ const legacyBuiltinDescriptions: Record<string, string> = {
   away: 'Поставить все PLC на охрану, затем выполнить назначенные действия.',
   prepare: 'Выполнить назначенные действия света, розеток, термостатов и охраны.',
 };
+
+/** @brief Accept independently configured colors and icons, with empty appearance as defaults. */
+export function decodeAppearance(value: unknown): SceneAppearance | undefined {
+  if (value === undefined || value === null) return;
+  if (
+    !object(value) ||
+    !only(value, ['color', 'icon']) ||
+    (Object.hasOwn(value, 'color') && !isSceneColor(value.color)) ||
+    (Object.hasOwn(value, 'icon') && !isSceneIcon(value.icon))
+  )
+    throw new SceneError('Выберите цвет и значок сценария из каталога', 400);
+  return projectSceneAppearance(value);
+}
 
 /** @brief Validate wall-clock scheduling data; execution/once-per-slot claims belong to the scheduler. */
 export function decodeSchedule(value: unknown, previouslyPaused?: boolean): SceneSchedule | null {
@@ -192,7 +211,16 @@ export function decodeDefinitions(rows: unknown[]): {
   const definitions: SceneDefinition[] = rows.map((value: unknown) => {
     if (
       !object(value) ||
-      !only(value, ['id', 'name', 'description', 'revision', 'actions', 'builtin', 'schedule']) ||
+      !only(value, [
+        'id',
+        'name',
+        'description',
+        'revision',
+        'actions',
+        'builtin',
+        'schedule',
+        'appearance',
+      ]) ||
       !identifier(value.id) ||
       !revision(value.revision) ||
       (value.builtin !== undefined && typeof value.builtin !== 'boolean')
@@ -214,6 +242,7 @@ export function decodeDefinitions(rows: unknown[]): {
     if (!expected && (value.builtin === true || !String(value.id).startsWith('scene-')))
       throw new Error('Некорректный пользовательский сценарий');
     if (legacy) normalized = true;
+    const appearance = decodeAppearance(value.appearance);
     return {
       id: value.id,
       ...sceneMetadata(value.name, expected ? expected.description : value.description),
@@ -221,6 +250,7 @@ export function decodeDefinitions(rows: unknown[]): {
       builtin: Boolean(expected),
       actions: decodeActions(value.actions, value.id),
       schedule: decodeSchedule(value.schedule),
+      ...(appearance && { appearance }),
     };
   });
   if (

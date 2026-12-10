@@ -3,6 +3,7 @@ import type { DeviceIllustrationId } from './device-art.js';
 import type { PultSettingsView } from './pult.js';
 import type { ActivityActor, DeviceOutage } from './activity.js';
 import type { DeviceMonitoringView } from './monitoring.js';
+import type { SceneAppearance } from './scene-appearance.js';
 export type {
   SecurityCommandFence,
   SecurityLeaseInput,
@@ -173,6 +174,7 @@ export interface SceneDefinition {
   actions: SceneAction[];
   builtin?: boolean;
   schedule?: SceneSchedule | null;
+  appearance?: SceneAppearance;
 }
 export interface SceneSchedule {
   /** A weekly schedule is configured. Older manual scenes can carry an inactive schedule draft. */
