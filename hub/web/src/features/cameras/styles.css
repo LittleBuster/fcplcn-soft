@@ -1,0 +1,468 @@
+.cameras-page,
+.camera-card-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.cameras-heading,
+.camera-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cameras-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.cameras-heading h1 {
+  font-size: clamp(24px, 3vw, 36px);
+  letter-spacing: -0.035em;
+}
+
+.cameras-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.camera-card-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+}
+
+.camera-card {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  padding: clamp(12px, 2vw, 16px);
+}
+
+.camera-add-card {
+  width: min(100%, 620px);
+}
+
+.camera-card h2 {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.camera-card-heading > span {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: 1px solid #3b5573;
+  border-radius: 9px;
+  color: var(--accent);
+  background: #203149;
+}
+
+.camera-card-heading .icon {
+  width: 19px;
+  height: 19px;
+}
+
+.cameras-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 28px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.cameras-empty > .icon {
+  width: 35px;
+  height: 35px;
+  color: var(--accent);
+}
+
+.cameras-loading {
+  padding: 12px 0;
+  color: var(--muted);
+}
+
+.camera-preview {
+  display: grid;
+  gap: 9px;
+}
+
+.camera-thumbnail {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--accent);
+  background: radial-gradient(ellipse at center, #203447, #111a26 80%);
+}
+
+.camera-thumbnail[aria-haspopup='dialog'] {
+  cursor: zoom-in;
+}
+
+.camera-thumbnail:hover,
+.camera-thumbnail:focus-visible {
+  border-color: var(--accent);
+}
+
+.camera-thumbnail > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: cover;
+}
+
+.camera-thumbnail-placeholder {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 12px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.camera-thumbnail-placeholder > .icon {
+  width: 36px;
+  height: 36px;
+}
+
+.camera-thumbnail-name {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 18px 10px 8px;
+  background: linear-gradient(transparent, #060c14eb);
+  color: var(--text);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.cameras-pult .camera-card {
+  border-radius: 17px;
+}
+
+.pult-page .cameras-pult .cameras-heading {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+.cameras-pult .camera-thumbnail-placeholder {
+  padding-bottom: 30px;
+}
+
+.cameras-pult .camera-preview-actions .button {
+  min-height: 40px;
+  font-size: 11px;
+}
+
+.camera-preview-actions,
+.camera-preview-photo-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-preview-actions {
+  flex-wrap: wrap;
+}
+
+.camera-preview-photo-actions > time,
+.camera-photo-footer > time {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.camera-settings {
+  border-top: 1px solid var(--line);
+}
+
+.camera-settings > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 10px 0 0;
+  color: var(--accent);
+  cursor: pointer;
+  list-style: none;
+}
+
+.camera-settings > summary::-webkit-details-marker {
+  display: none;
+}
+
+.camera-settings > summary > .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.camera-settings-marker {
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border: solid var(--accent);
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+
+.camera-settings[open] .camera-settings-marker {
+  transform: rotate(225deg);
+}
+
+.camera-settings[open] > .camera-settings-form {
+  margin-top: 13px;
+}
+
+.camera-settings-form,
+.camera-settings-form > fieldset,
+.camera-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.camera-settings-form > fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.camera-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+}
+
+.camera-fields label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.camera-fields :is(input, select):not([type='checkbox']) {
+  width: 100%;
+  min-width: 0;
+  min-height: 39px;
+}
+
+.camera-fields .camera-clear-password {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+}
+
+.camera-rtsp-authentication {
+  grid-column: 1 / -1;
+}
+
+.camera-discovery-form,
+.camera-discovery-results,
+.camera-discovery-results ul {
+  display: grid;
+  gap: 10px;
+}
+
+.camera-discovery-form > button {
+  justify-self: start;
+}
+
+.camera-discovery-results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.camera-discovery-results li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--input);
+}
+
+.camera-discovery-results li > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.camera-discovery-results li span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.camera-clear-password input {
+  accent-color: var(--accent);
+}
+
+.camera-profile-search {
+  white-space: normal;
+}
+
+.camera-form-hint,
+.camera-error,
+.camera-saved {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.camera-form-hint {
+  color: var(--muted);
+}
+
+.camera-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.camera-error,
+.button.camera-delete {
+  color: var(--red);
+}
+
+.camera-saved {
+  margin-top: 10px;
+  color: var(--green);
+}
+
+.camera-media-dialog {
+  position: fixed;
+  inset: 12px;
+  width: min(1800px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  height: calc(100dvh - 24px);
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: clamp(8px, 2vw, 18px);
+  border: 1px solid #34465e;
+  border-radius: 13px;
+  background: #0e1621;
+  color: var(--text);
+}
+
+.camera-media-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.camera-media-dialog::backdrop {
+  background: #050b14e0;
+}
+
+.camera-media-header,
+.camera-media-actions,
+.camera-photo-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 12px;
+}
+
+.camera-media-header h2 {
+  font-size: clamp(16px, 3vw, 22px);
+  overflow-wrap: anywhere;
+}
+
+.camera-media-header {
+  flex-wrap: wrap;
+}
+
+.camera-media-actions {
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.camera-media-actions select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 38px;
+}
+
+.camera-photo-footer {
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.camera-photo-footer .camera-error {
+  flex-basis: 100%;
+}
+
+.camera-photo-full {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #060c14;
+}
+
+.camera-photo-full > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.camera-video-player {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #060c14;
+}
+
+.camera-video-player video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.camera-video-resolution {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.camera-video-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 14px;
+  color: var(--muted);
+  text-align: center;
+}
+
+:is(.camera-thumbnail, .camera-photo-full)[aria-disabled='true'] {
+  cursor: progress;
+}
+
+@media (max-width: 375px) {
+  .camera-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

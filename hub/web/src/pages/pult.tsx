@@ -5,6 +5,7 @@ import type { PultSettingsView } from '../../../shared/pult.js';
 import type { CommandAction, ConfigureIrrigation } from '../components/types';
 import { deviceName } from '../model';
 import { Icon } from '../icons';
+import { CamerasPage } from '../features/cameras/page';
 import { PultControlTile } from '../features/pult/control-tile';
 import { PultEquipmentFilters } from '../features/pult/equipment-filters';
 import { PultMonitoringTile } from '../features/pult/monitoring-tile';
@@ -22,6 +23,8 @@ import '../styles/pult.css';
 interface PultPageProps extends PultSceneActions {
   sceneGroup: SceneGroup | null;
   onSelectSceneGroup: (group: SceneGroup | null) => void;
+  camerasOpen: boolean;
+  onSelectCameras: () => void;
   hubAvailable: boolean;
   snapshot: HubSnapshot;
   pending: Set<string>;
@@ -45,6 +48,8 @@ export function PultPage({
   onPultSettingsSaved,
   sceneGroup,
   onSelectSceneGroup,
+  camerasOpen,
+  onSelectCameras,
   onRun,
   onSchedule,
   onSaved,
@@ -60,6 +65,7 @@ export function PultPage({
   const room = rooms.includes(selectedRoom) ? selectedRoom : '';
   const roomEntries = entries.filter((entry) => !room || entry.room === room);
   const visible = roomEntries.filter((entry) => filter === 'all' || entry.kind === filter);
+  const showingEquipment = !sceneGroup && !camerasOpen;
   const irrigationDevices =
     (filter === 'irrigation' || (filter === 'all' && !entries.length)) &&
     configureIrrigation &&
@@ -75,7 +81,7 @@ export function PultPage({
 
   function selectRoom(value: string) {
     setRoom(value);
-    if (sceneGroup) onSelectSceneGroup(null);
+    if (!showingEquipment) onSelectSceneGroup(null);
   }
 
   return (
@@ -89,8 +95,8 @@ export function PultPage({
       <nav class="pult-rooms" aria-label="Разделы пульта">
         <button
           type="button"
-          class={!sceneGroup && !room ? 'active' : ''}
-          aria-pressed={!sceneGroup && !room}
+          class={showingEquipment && !room ? 'active' : ''}
+          aria-pressed={showingEquipment && !room}
           data-pult-room="all"
           onClick={() => selectRoom('')}
         >
@@ -107,12 +113,22 @@ export function PultPage({
           <Icon name="prepare" />
           Сценарии
         </button>
+        <button
+          type="button"
+          class={camerasOpen ? 'active' : ''}
+          aria-pressed={camerasOpen}
+          data-pult-tab="cameras"
+          onClick={onSelectCameras}
+        >
+          <Icon name="camera" />
+          Камеры
+        </button>
         {rooms.map((value) => (
           <button
             key={value}
             type="button"
-            class={!sceneGroup && room === value ? 'active' : ''}
-            aria-pressed={!sceneGroup && room === value}
+            class={showingEquipment && room === value ? 'active' : ''}
+            aria-pressed={showingEquipment && room === value}
             data-pult-room={value}
             onClick={() => selectRoom(value)}
           >
@@ -120,7 +136,9 @@ export function PultPage({
           </button>
         ))}
       </nav>
-      {sceneGroup ? (
+      {camerasOpen ? (
+        <CamerasPage compact />
+      ) : sceneGroup ? (
         <PultScenes
           group={sceneGroup}
           onSelectGroup={onSelectSceneGroup}

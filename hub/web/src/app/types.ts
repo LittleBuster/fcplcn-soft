@@ -6,7 +6,7 @@ export type View =
   | 'new-devices'
   | 'activity'
   | 'scenes'
-  | 'telegram'
+  | 'cameras'
   | 'cloud'
   | 'account';
 export type Notice = { tone: 'success' | 'error' | 'warning'; text: string };

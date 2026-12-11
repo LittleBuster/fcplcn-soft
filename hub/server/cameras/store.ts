@@ -1,0 +1,174 @@
+/** @file Atomically retain private camera settings in the hub's backed-up data volume. */
+import { randomUUID } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { isRecord } from '../../shared/controller-items.js';
+import { identifier } from '../../src/protocol/registry-state.js';
+import {
+  cameraId,
+  CameraError,
+  MAX_CAMERAS,
+  readStoredCamera,
+  type StoredCamera,
+} from './config.js';
+
+const MAX_FILE_BYTES = 256 * 1024;
+export const MAX_CAMERA_BINDINGS = 1024;
+const unavailable = 'Не удалось прочитать или сохранить настройки камер на хабе';
+
+export interface StoredCameraBinding {
+  deviceId: string;
+  zoneId: string;
+  cameraId: string;
+}
+
+interface CameraStoreState {
+  cameras: StoredCamera[];
+  bindings: StoredCameraBinding[];
+}
+
+function readBindings(value: unknown, cameraIds: Set<string>): StoredCameraBinding[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_CAMERA_BINDINGS)
+    throw new Error('Invalid security camera bindings');
+  const keys = new Set<string>();
+  return value.map((input: unknown) => {
+    if (!isRecord(input) || Object.keys(input).length !== 3)
+      throw new Error('Invalid security camera binding');
+    const { deviceId, zoneId, cameraId: id } = input;
+    if (
+      !identifier(deviceId, 103) ||
+      !/^fcplcn-[a-zA-Z0-9_-]{1,96}$/.test(deviceId) ||
+      !identifier(zoneId, 32) ||
+      !cameraId(id) ||
+      !cameraIds.has(id)
+    )
+      throw new Error('Invalid security camera binding');
+    const key = `${deviceId}/${zoneId}`;
+    if (keys.has(key)) throw new Error('Duplicate security camera binding');
+    keys.add(key);
+    return { deviceId, zoneId, cameraId: id };
+  });
+}
+
+export class CameraStore {
+  private value: CameraStoreState = { cameras: [], bindings: [] };
+  private unavailable = false;
+
+  constructor(private readonly directory?: string) {
+    if (!directory) return;
+    try {
+      this.value = this.read(directory);
+    } catch {
+      this.unavailable = true;
+    }
+  }
+
+  get cameras(): readonly StoredCamera[] {
+    if (this.unavailable) throw new CameraError(unavailable, 503);
+    return this.value.cameras;
+  }
+
+  get bindings(): readonly StoredCameraBinding[] {
+    if (this.unavailable) throw new CameraError(unavailable, 503);
+    return this.value.bindings;
+  }
+
+  save(cameras: readonly StoredCamera[], bindings = this.bindings): void {
+    if (this.unavailable) throw new CameraError(unavailable, 503);
+    const ids = new Set(cameras.map(({ id }) => id));
+    const next = {
+      cameras: [...cameras],
+      bindings: bindings.filter(({ cameraId }) => ids.has(cameraId)),
+    };
+    if (this.directory) this.write(this.directory, next);
+    this.value = next;
+  }
+
+  private read(directory: string): CameraStoreState {
+    let descriptor: number;
+    try {
+      descriptor = openSync(
+        join(directory, 'cameras.json'),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { cameras: [], bindings: [] };
+      throw error;
+    }
+    try {
+      const stat = fstatSync(descriptor);
+      if (
+        !stat.isFile() ||
+        stat.size > MAX_FILE_BYTES ||
+        (stat.mode & 0o777) !== 0o600 ||
+        (process.getuid && stat.uid !== process.getuid())
+      )
+        throw new Error('Invalid camera store');
+      const value: unknown = JSON.parse(readFileSync(descriptor, 'utf8'));
+      if (
+        !isRecord(value) ||
+        value.version !== 1 ||
+        !Array.isArray(value.cameras) ||
+        value.cameras.length > MAX_CAMERAS
+      )
+        throw new Error('Invalid camera store');
+      const cameras = value.cameras.map(readStoredCamera);
+      const ids = new Set(cameras.map(({ id }) => id));
+      if (ids.size !== cameras.length) throw new Error('Duplicate camera identifier');
+      return { cameras, bindings: readBindings(value.bindings, ids) };
+    } finally {
+      closeSync(descriptor);
+    }
+  }
+
+  private write(directory: string, state: CameraStoreState): void {
+    const path = join(directory, 'cameras.json');
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    let renamed = false;
+    try {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const encoded = JSON.stringify({ version: 1, ...state }) + '\n';
+      if (Buffer.byteLength(encoded) > MAX_FILE_BYTES)
+        throw new Error('Camera store exceeds bound');
+      const file = openSync(temporary, 'wx', 0o600);
+      try {
+        writeFileSync(file, encoded);
+        fsyncSync(file);
+      } finally {
+        closeSync(file);
+      }
+      renameSync(temporary, path);
+      renamed = true;
+      const parent = openSync(directory, 'r');
+      try {
+        fsyncSync(parent);
+      } finally {
+        closeSync(parent);
+      }
+    } catch {
+      // If the rename succeeded, a restart must recover the authoritative file.
+      if (renamed) this.unavailable = true;
+      throw new CameraError(unavailable, 503);
+    } finally {
+      if (!renamed) {
+        try {
+          unlinkSync(temporary);
+        } catch {
+          /* A failed open or successful cleanup leaves no temporary file. */
+        }
+      }
+    }
+  }
+}

@@ -26,7 +26,10 @@ export const reply = (response: ServerResponse, status: number, data: unknown) =
   });
   response.end(JSON.stringify(data));
 };
-export async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+export async function body(
+  request: IncomingMessage,
+  maximum = 80 * 1024,
+): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json')
     throw new CloudError('Нужен запрос application/json', 415);
   const chunks: Buffer[] = [];
@@ -39,7 +42,7 @@ export async function body(request: IncomingMessage): Promise<Record<string, unk
     for await (const chunk of request) {
       const bytes = Buffer.from(chunk as Uint8Array);
       size += bytes.length;
-      if (size > 80 * 1024) throw new CloudError('Запрос слишком большой', 413);
+      if (size > maximum) throw new CloudError('Запрос слишком большой', 413);
       chunks.push(bytes);
     }
   } finally {

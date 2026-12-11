@@ -72,7 +72,12 @@ test(
     const a = await home(['100', '101']),
       b = await home(['100']);
     const old = event('Доставлялось старым ботом');
-    const outage = { ...event('Пропало <питание>'), telegram: true };
+    const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0xff, 0xd9]);
+    const outage = {
+      ...event('Пропало <питание>'),
+      telegram: true,
+      jpeg: image.toString('base64'),
+    };
     const recovery = { ...event('Питание восстановлено'), telegram: true };
     await a.receive([old, outage, recovery]);
     await a.receive([old, outage, recovery]);
@@ -81,6 +86,7 @@ test(
     const first = await a.claim(['100', '101'], now);
     assert.deepEqual(first.map(({ chatId }) => chatId).sort(), ['100', '101']);
     assert.ok(first.every(({ message }) => message.includes('&lt;питание&gt;')));
+    assert.ok(first.every(({ jpeg }) => jpeg?.equals(image)));
     assert.deepEqual(await a.claim(['100', '101'], now), []);
     await Promise.all(
       first.map((delivery) =>
@@ -91,6 +97,10 @@ test(
     assert.equal(next.length, 1);
     assert.equal(next[0].chatId, '101');
     assert.match(next[0].message, /восстановлено/);
+    assert.equal(next[0].jpeg, undefined);
+    const retry = await a.claim(['100'], now + 1000);
+    assert.equal(retry.length, 1);
+    assert.deepEqual(retry[0].jpeg, image);
     await db.transaction(async (sql) => {
       await sql.query('UPDATE cloud_telegram_settings SET state=$2 WHERE home_id=$1', [
         a.homeId,

@@ -1,12 +1,17 @@
 /** @file Cancellable private-chat polling; checkpoints precede every possible PLC operation. */
 import { formatTelegramMessage } from '../../shared/telegram-format.js';
 import type { TelegramContact, TelegramRuntimeStatus } from '../../shared/telegram.js';
-import { TelegramAPIError, TelegramClient, type TelegramTransport } from './client.js';
+import {
+  TelegramAPIError,
+  TelegramClient,
+  type TelegramReply,
+  type TelegramTransport,
+} from './client.js';
 import { TelegramMenu, type TelegramActions } from './menu.js';
 import { type HubTelegramStore, telegramChatId } from './store.js';
 import { withActivity } from '../activity-context.js';
 import { AlarmObservationRecorder } from './alarm-recorder.js';
-import type { CloudNotificationTarget } from '../cloud/notifications.js';
+import { plainMessage, type CloudNotificationTarget } from '../cloud/notifications.js';
 import {
   alarmTokenHash,
   DemoTelegramAlarmStore,
@@ -315,11 +320,30 @@ export class TelegramBot {
         let result: TelegramAlarmResult = this.now();
         if (this.current(context) && this.store.allowed(delivery.chatId)) {
           try {
-            await context.transport.send(
-              delivery.chatId,
-              { text: delivery.message, parse_mode: 'HTML', reply_markup: {} },
-              context.abort.signal,
-            );
+            const text: TelegramReply = {
+              text: delivery.message,
+              parse_mode: 'HTML',
+              reply_markup: {},
+            };
+            const picture = delivery.jpeg && {
+              photo: delivery.jpeg,
+              caption: plainMessage(delivery.message),
+            };
+            const send = (reply: TelegramReply) =>
+              context.transport.send(delivery.chatId, reply, context.abort.signal);
+            try {
+              await send(picture ? { ...text, alarmPhoto: picture } : text);
+            } catch (error) {
+              if (
+                !picture ||
+                !(error instanceof TelegramAPIError) ||
+                (error.code !== 400 && error.code !== 413)
+              )
+                throw error;
+              if (!this.current(context) || !this.store.allowed(delivery.chatId)) throw error;
+              // A rejected photo must not prevent the original alarm text from arriving.
+              await send(text);
+            }
             result = 'delivered';
           } catch (failure) {
             if (this.current(context)) {

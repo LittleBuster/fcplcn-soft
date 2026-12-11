@@ -13,6 +13,12 @@ import type { SceneScheduler } from './scheduler.js';
 import { HubControl } from './control.js';
 import type { CloudMethod, HubCloudView } from '../shared/cloud.js';
 import {
+  cameraMediaType,
+  cameraRoute,
+  cameraSnapshotQuery,
+  cameraStreamRoute,
+} from '../shared/cameras.js';
+import {
   HISTORY_PERIOD_ERROR,
   historyPeriodFromQuery,
   historyRoute,
@@ -155,6 +161,7 @@ export function createHubServer({
       scheduler,
       product,
       mode: config.mode,
+      demoLanCameras: config.demoLanCameras,
       dataDir: config.dataDir,
       onBusy: onManualCommandBusy,
     });
@@ -175,6 +182,7 @@ export function createHubServer({
     clearAutomation: (deviceId) => {
       scenes.forgetDevice(deviceId);
       controls.houseSecurity?.forgetDevice(deviceId);
+      controls.cameras.forgetSecurityDevice(deviceId);
     },
     clearDeviceHistory,
   });
@@ -191,7 +199,7 @@ export function createHubServer({
     response.setHeader('Referrer-Policy', 'same-origin');
     response.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     );
     try {
       if (!allowedOrigin(request, config)) {
@@ -401,6 +409,19 @@ export function createHubServer({
           return;
         }
         const relative = path.slice('/api/v1'.length);
+        const stream = cameraStreamRoute(method, relative);
+        if (stream?.kind === 'media') {
+          const bytes = await controls.cameras.streams.media(stream.id, stream.filename);
+          if (!response.destroyed) {
+            response.writeHead(200, {
+              'Content-Type': cameraMediaType(stream.filename),
+              'Content-Length': bytes.length,
+              'Cache-Control': 'no-store',
+            });
+            response.end(bytes);
+          }
+          return;
+        }
         const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
         const maximum = relative.includes('/service/')
           ? 40 * 1024
@@ -415,6 +436,13 @@ export function createHubServer({
             return;
           }
           payload = { period };
+        } else if (cameraRoute(method, relative)?.kind === 'snapshot') {
+          const query = cameraSnapshotQuery(url.searchParams);
+          if (!query) {
+            reply(response, 400, { error: 'Некорректные параметры снимка камеры' });
+            return;
+          }
+          payload = query;
         } else if (mutating) {
           payload = await body(request, maximum);
         }
@@ -429,6 +457,7 @@ export function createHubServer({
             () =>
               dispatchHubRoute(controls, method as CloudMethod, relative, payload, {
                 signal: abort.signal,
+                localHost: request.headers.host,
               }),
           );
           if (!response.destroyed) reply(response, result.status, result.data);

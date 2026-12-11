@@ -11,6 +11,7 @@ export interface HubConfig {
   password: string;
   dataDir: string;
   mode: 'demo' | 'mqtt';
+  demoLanCameras?: boolean;
   brokerUrl: string;
   databaseUrl?: string;
   mqttUsername?: string;
@@ -83,6 +84,7 @@ export function loadConfig(
     port,
     password,
     mode,
+    ...(mode === 'demo' && env.FCPLCN_HUB_DEMO_LAN_CAMERAS === '1' && { demoLanCameras: true }),
     brokerUrl,
     databaseUrl: mode === 'mqtt' ? databaseUrl(env) : undefined,
     dataDir: resolve(env.FCPLCN_HUB_DATA_DIR || './data'),

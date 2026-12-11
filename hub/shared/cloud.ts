@@ -1,5 +1,12 @@
 /** @file Bounded cloud uplink contract; the local hub remains the sole PLC command authority. */
 import { historyRoute } from './history-routes.js';
+import {
+  cameraRoute,
+  cameraSecurityRoute,
+  cameraSnapshotOptions,
+  cameraStreamGrant,
+  cameraStreamRoute,
+} from './cameras.js';
 import type { HubSnapshot } from './types.js';
 
 export const CLOUD_PROTOCOL_VERSION = 1;
@@ -85,6 +92,12 @@ export const cloudObject = (value: unknown): value is Record<string, unknown> =>
 
 /** Exact application allowlist; the uplink cannot issue arbitrary HTTP, MQTT or shell operations. */
 export function cloudRoute(method: string, path: string): boolean {
+  if (
+    cameraRoute(method, path) ||
+    cameraSecurityRoute(method, path) ||
+    cameraStreamRoute(method, path)?.kind === 'stop'
+  )
+    return true;
   if (method === 'GET')
     return (
       ['/overview', '/scenes', '/pult/settings'].includes(path) ||
@@ -124,9 +137,18 @@ export function cloudPermitted(
 ): boolean {
   if (!actor || !['owner', 'operator', 'viewer'].includes(actor.role) || !cloudRoute(method, path))
     return false;
+  const camera = cameraRoute(method, path);
+  if (camera?.kind === 'snapshot') return cameraSnapshotOptions(body ?? {});
+  if (camera?.kind === 'stream') return actor.source !== 'telegram' && cameraStreamGrant(body);
+  if (cameraStreamRoute(method, path)?.kind === 'stop')
+    return actor.source !== 'telegram' && (!body || Object.keys(body).length === 0);
+  if (cameraSecurityRoute(method, path))
+    return actor.source !== 'telegram' && actor.role === 'owner';
   if (actor.role === 'owner') return true;
   if (method === 'GET')
-    return path === '/overview' || path === '/scenes' || Boolean(historyRoute(path));
+    return (
+      path === '/overview' || path === '/scenes' || Boolean(historyRoute(path)) || Boolean(camera)
+    );
   if (actor.role !== 'operator') return false;
   if (method === 'POST' && /\/service\/controllers\/leaks\/valve$/.test(path))
     return body?.open === false;

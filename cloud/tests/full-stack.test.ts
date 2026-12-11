@@ -13,6 +13,7 @@ import type { ConnectionFleetHistory } from '../../hub/shared/activity.js';
 import type { HeatingHistory } from '../../hub/shared/heating-history.js';
 import type { MeteoHistory } from '../../hub/shared/meteo-history.js';
 import type { ThermostatHistory } from '../../hub/shared/thermostat-history.js';
+import { cameraPlaylistSegments, type CameraView } from '../../hub/shared/cameras.js';
 import { ActivityJournal } from '../../hub/server/activity-journal.js';
 import { currentActivity } from '../../hub/server/activity-context.js';
 import { HubControl } from '../../hub/server/control.js';
@@ -280,6 +281,45 @@ test(
     assert.equal(overview.status, 200);
     const live = (await overview.json()) as HubSnapshot;
     assert.equal(live.devices.length, 3);
+    if (env.FCPLCN_TEST_HLS_PLAYBACK === '1') {
+      const created = await owner.call(hub + '/cameras', {
+        name: 'Камера HLS',
+        host: '192.168.10.25',
+        protocol: 'rtsp',
+        onvifPort: 80,
+        rtspPort: 554,
+        rtspPath: '/stream{channel0}',
+        rtspAuthentication: 'query',
+        channel: '1',
+        username: 'test',
+        password: 'test-camera',
+      });
+      assert.equal(created.status, 201, await created.clone().text());
+      const camera = (await created.json()) as CameraView;
+      const started = await owner.call(`${hub}/cameras/${camera.id}/stream`, { allowHevc: true });
+      assert.equal(started.status, 202, await started.clone().text());
+      const { id } = (await started.json()) as { id: string };
+      const stream = `${hub}/camera-streams/${id}`;
+      await until(
+        async () => {
+          const status = await owner.call(stream + '/status');
+          return status.ok && ((await status.json()) as { ready: boolean }).ready;
+        },
+        'Cloud did not receive an HLS playlist from the paired hub over HTTP',
+        18000,
+      );
+      const playlist = await owner.call(stream + '/index.m3u8');
+      assert.equal(playlist.status, 200);
+      assert.equal(playlist.headers.get('cache-control'), 'no-store');
+      const filenames = cameraPlaylistSegments(new Uint8Array(await playlist.arrayBuffer()));
+      const segment = await owner.call(stream + '/' + filenames.at(-1));
+      assert.equal(segment.status, 200);
+      assert.equal(new Uint8Array(await segment.arrayBuffer())[0], 0x47);
+      assert.equal((await anonymous.call(stream + '/index.m3u8')).status, 401);
+      assert.equal((await owner.call(stream, {}, 'DELETE')).status, 200);
+      assert.equal((await owner.call(stream + '/index.m3u8')).status, 404);
+      t.diagnostic('A TLS-MQTT control request started HLS and the hub relayed TS over HTTP.');
+    }
     const powerSource = 'fcplcn-demo-utility';
     const powerRoute = `${hub}/devices/${powerSource}/service/controllers/power`;
     const heatingRoute = `${hub}/devices/${living}/service/controllers/heating`;
@@ -457,11 +497,14 @@ test(
       () => telegram.actions.command(living, 'sockets', 'socket-tv', false),
     );
     assert.equal(telegramCommand.status, 'applied');
-    assert.deepEqual(engine.snapshot().commands.find(({ id }) => id === telegramCommand.id)?.actor, {
-      source: 'telegram',
-      id: '123456789',
-      name: 'Испытательный чат',
-    });
+    assert.deepEqual(
+      engine.snapshot().commands.find(({ id }) => id === telegramCommand.id)?.actor,
+      {
+        source: 'telegram',
+        id: '123456789',
+        name: 'Испытательный чат',
+      },
+    );
     const tankService = hub + '/devices/fcplcn-demo-utility/service/controllers/tanks';
     for (const enabled of [false, true]) {
       const permission = await owner.call(hub + '/devices/fcplcn-demo-utility/commands', {

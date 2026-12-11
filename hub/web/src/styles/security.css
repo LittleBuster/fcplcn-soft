@@ -106,3 +106,20 @@
   font-size: 11px;
   line-height: 1.8;
 }
+.security-zone-camera {
+  display: grid;
+  gap: 7px;
+  margin-top: 12px;
+  color: var(--muted);
+}
+
+.security-zone-camera span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.security-zone-camera select {
+  min-width: 0;
+  width: 100%;
+}

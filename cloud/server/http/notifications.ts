@@ -10,7 +10,7 @@ export async function notificationIngestRoute(
 ): Promise<boolean> {
   if (method !== 'POST' || path !== '/api/v1/hubs/notifications') return false;
   auth.limiter.take('notifications-ingest:' + address, 160);
-  await notifications.receive(await body(request), request.headers.authorization);
+  await notifications.receive(await body(request, 2 * 1024 * 1024), request.headers.authorization);
   reply(response, 200, { ok: true });
   return true;
 }

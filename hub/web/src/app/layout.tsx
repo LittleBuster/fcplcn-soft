@@ -4,7 +4,7 @@ import type { SessionView, HubSnapshot, DeviceView } from '../../../shared/types
 import type { View } from './types';
 import { Icon } from '../icons';
 import { time } from '../model';
-import { canConfigure, portal } from '../portal';
+import { portal } from '../portal';
 import './pult-layout.css';
 
 interface HubLayoutProps {
@@ -96,6 +96,16 @@ export function HubLayout({
             <Icon name="prepare" />
             Сценарии
           </button>
+          {!portal && (
+            <button
+              class={view === 'cameras' ? 'nav-item active' : 'nav-item'}
+              onClick={() => navigate('cameras')}
+              data-nav="cameras"
+            >
+              <Icon name="camera" />
+              Камеры
+            </button>
+          )}
           <button
             class={view === 'activity' ? 'nav-item active' : 'nav-item'}
             onClick={() => navigate('activity')}
@@ -104,16 +114,6 @@ export function HubLayout({
             <Icon name="activity" />
             Журнал событий
           </button>
-          {!portal && canConfigure ? (
-            <button
-              class={view === 'telegram' ? 'nav-item active' : 'nav-item'}
-              onClick={() => navigate('telegram')}
-              data-nav="telegram"
-            >
-              <Icon name="telegram" />
-              Telegram
-            </button>
-          ) : null}
           {!portal ? (
             <>
               <button
@@ -174,8 +174,8 @@ export function HubLayout({
                         ? 'Новые устройства'
                         : view === 'scenes'
                           ? 'Сценарии'
-                          : view === 'telegram'
-                            ? 'Telegram'
+                          : view === 'cameras'
+                            ? 'Камеры'
                             : view === 'cloud'
                               ? 'Облако'
                               : view === 'account'

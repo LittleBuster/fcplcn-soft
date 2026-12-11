@@ -63,6 +63,7 @@ struct SecurityRuntime {
     bool sirenError = false;
     std::optional<bool> loggedSiren;
     std::string alarmReason;
+    std::string alarmZoneId;
     std::string storageError;
     std::string outputError;
     std::string lastKeyName;
@@ -275,15 +276,20 @@ void persist_security_state(std::int64_t nowUs)
 /**
  * @brief Persist an intrusion marker before granting its one volatile entry grace period.
  * @param[in] reason Delayed zone identifying the pending intrusion.
+ * @param[in] zoneId Stable identity of the sensor that started the entry delay.
  * @param[in] nowUs Current monotonic uptime.
  * @param[in] allowCommit True when the current identity accepts durable changes.
  * @pre Hold controller_mutex. Persistence additionally requires the settings writer guard.
  * @note Reboot loses only the grace timer: the durable marker restores an immediate alarm.
  * Failed state memory verification grants no quiet grace and leaves an immediate pending alarm.
  */
-void begin_security_entry(const std::string& reason, std::int64_t nowUs, bool allowCommit)
+void begin_security_entry(const std::string& reason,
+                          const std::string& zoneId,
+                          std::int64_t nowUs,
+                          bool allowCommit)
 {
     security_runtime.alarmReason = reason;
+    security_runtime.alarmZoneId = zoneId;
     security_runtime.pendingAlarm = true;
     security_runtime.persistenceRetryAtUs = 0;
     if (allowCommit)
@@ -306,17 +312,24 @@ void begin_security_entry(const std::string& reason, std::int64_t nowUs, bool al
  * @param[in] reason Human-readable zone or hardware fault causing the alarm.
  * @param[in] nowUs Current monotonic uptime.
  * @param[in] allowCommit True when the current identity accepts durable changes.
+ * @param[in] zoneId Intrusion sensor, or empty for a hardware fault.
  * @pre Hold controller_mutex. Persistence additionally requires the settings writer guard.
  */
-void trigger_security_alarm(const std::string& reason, std::int64_t nowUs, bool allowCommit)
+void trigger_security_alarm(const std::string& reason,
+                            std::int64_t nowUs,
+                            bool allowCommit,
+                            const std::string& zoneId = {})
 {
     if (security_runtime.disarmInhibited)
         return;
     const bool newAlarm = !security_configuration().triggered && !security_runtime.pendingAlarm;
     if (newAlarm || security_runtime.entryUntilUs != 0)
         fcplcn::log::write(fcplcn::log::Level::Warning, "security", "Тревога: %s", reason.c_str());
-    if (!security_configuration().triggered && !security_runtime.pendingAlarm) {
+    if (newAlarm || security_runtime.entryUntilUs != 0) {
         security_runtime.alarmReason = reason;
+        security_runtime.alarmZoneId = zoneId;
+    }
+    if (newAlarm) {
         security_runtime.persistenceRetryAtUs = 0;
     }
     security_runtime.pendingAlarm = !security_configuration().triggered;
@@ -670,6 +683,7 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
         security_runtime.entryUntilUs = 0;
         security_runtime.exitUntilUs = 0;
         security_runtime.alarmReason.clear();
+        security_runtime.alarmZoneId.clear();
     }
     security_runtime.disarmInhibited = false;
     security_runtime.storageError.clear();
@@ -734,7 +748,8 @@ void security_step_locked(bool allowCommit)
         return;
     }
     if (security_runtime.entryUntilUs && nowUs >= security_runtime.entryUntilUs)
-        trigger_security_alarm("Истекла задержка входа", nowUs, allowCommit);
+        trigger_security_alarm(
+            "Истекла задержка входа", nowUs, allowCommit, security_runtime.alarmZoneId);
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
         const auto& zone = security_runtime.zones[i];
@@ -748,10 +763,10 @@ void security_step_locked(bool allowCommit)
         if (!security_active(item, zone.level))
             continue;
         if (exitFinished || !item.entryDelay || config.security.entryDelaySeconds == 0)
-            trigger_security_alarm("Сработал датчик: " + item.name, nowUs, allowCommit);
+            trigger_security_alarm("Сработал датчик: " + item.name, nowUs, allowCommit, item.id);
         else if (!config.triggered && !security_runtime.pendingAlarm
                  && security_runtime.entryUntilUs == 0)
-            begin_security_entry("Вход: " + item.name, nowUs, allowCommit);
+            begin_security_entry("Вход: " + item.name, item.id, nowUs, allowCommit);
     }
     HardwareIoChannelState relay;
     if (!config.security.sirenRelayId.empty() && nowUs >= security_runtime.bootGraceUntilUs
@@ -1080,6 +1095,9 @@ cJSON* security_status_locked(bool withKeys)
         || !cJSON_AddBoolToObject(root.get(), "sirenAvailable", status.sirenActual.has_value())
         || !add_optional_bool(root.get(), "sirenActual", status.sirenActual)
         || !cJSON_AddStringToObject(root.get(), "alarmReason", security_runtime.alarmReason.c_str())
+        || (!security_runtime.alarmZoneId.empty()
+            && !cJSON_AddStringToObject(
+                root.get(), "alarmZoneId", security_runtime.alarmZoneId.c_str()))
         || (withKeys
             && (!cJSON_AddStringToObject(
                     root.get(), "lastKeyName", security_runtime.lastKeyName.c_str())

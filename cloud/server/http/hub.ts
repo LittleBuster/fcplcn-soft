@@ -5,6 +5,7 @@ import {
   HISTORY_PERIOD_ERROR,
 } from '../../../hub/shared/history-routes.js';
 import type { Product } from '../../../hub/shared/types.js';
+import { cameraRoute, cameraSnapshotQuery } from '../../../hub/shared/cameras.js';
 import { cloudHomeRole, type HubOperations } from '../application/hub-operations.js';
 import { CloudError } from '../errors.js';
 import { body, reply, type HomeContext } from './request.js';
@@ -39,13 +40,36 @@ export async function homeHubRoutes(
   }
   if (!suffix.startsWith('/hub/')) return false;
   const path = suffix.slice(4);
+  const camera = cameraRoute(method, path);
+  const snapshot =
+    camera?.kind === 'snapshot' && query.size > 0 ? cameraSnapshotQuery(query) : undefined;
+  if (snapshot === null) throw new CloudError('Некорректные параметры снимка камеры');
   const payload =
     method === 'GET' && historyRoute(path)
       ? { period: historyPeriod(query) }
       : ['GET', 'HEAD'].includes(method)
-        ? undefined
+        ? snapshot
         : await body(request);
-  const result = await operations.forward(current, membership, method, path, payload);
-  reply(response, result.status, result.data);
+  const abort =
+    camera?.kind === 'snapshot' || camera?.kind === 'profiles' ? new AbortController() : null;
+  const cancel = () => {
+    if (!response.writableFinished) abort?.abort();
+  };
+  if (abort) response.once('close', cancel);
+  try {
+    const result = await operations.forward(
+      current,
+      membership,
+      method,
+      path,
+      payload,
+      abort?.signal,
+    );
+    if (!response.destroyed) reply(response, result.status, result.data);
+  } catch (error) {
+    if (!abort?.signal.aborted) throw error;
+  } finally {
+    if (abort) response.off('close', cancel);
+  }
   return true;
 }

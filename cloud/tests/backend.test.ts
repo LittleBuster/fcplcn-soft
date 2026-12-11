@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { HubSnapshot } from '../../hub/shared/types.js';
 import type { TelegramView } from '../../hub/shared/telegram.js';
 import type { CloudActor, CloudClaim, CloudHubView, CloudMethod } from '../../hub/shared/cloud.js';
+import { cameraRoute, cameraStreamGrant } from '../../hub/shared/cameras.js';
 import {
   enqueueCloudNotifications,
   HubCloudNotifications,
@@ -360,7 +361,13 @@ async function fixture(t: TestContext, defaultAdmin = false) {
   };
   const views = new Map<string, CloudHubView>(),
     credentials = new Map<string, string>(),
-    requests: { hubId: string; method: CloudMethod; path: string; actor: CloudActor }[] = [];
+    requests: {
+      hubId: string;
+      method: CloudMethod;
+      path: string;
+      body?: Record<string, unknown>;
+      actor: CloudActor;
+    }[] = [];
   let duringRequest: (() => Promise<void>) | null = null;
   let duringBrokerProvision: ((id: string) => Promise<void>) | undefined;
   let duringBrokerRevoke: ((id: string) => Promise<void>) | undefined;
@@ -374,11 +381,13 @@ async function fixture(t: TestContext, defaultAdmin = false) {
       hubId: string,
       method: CloudMethod,
       path: string,
-      _body: unknown,
+      body: Record<string, unknown> | undefined,
       actor: CloudActor,
     ) {
-      requests.push({ hubId, method, path, actor });
+      requests.push({ hubId, method, path, body, actor });
       if (duringRequest) await duringRequest();
+      if (cameraRoute(method, path)?.kind === 'stream' && cameraStreamGrant(body))
+        return { status: 202, data: { id: body.id } };
       return {
         status: 200,
         data: path.includes('/config/backup')
@@ -1134,6 +1143,52 @@ test(
     );
   },
 );
+test('home viewers can choose camera viewing quality through the cloud', options, async (t) => {
+  const f = await fixture(t);
+  const home = await f.home();
+  await f.claim(home.id);
+  const viewer = f.client();
+  const member = await viewer.call('/api/v1/invites/accept', {
+    token: await f.invite(home.id, 'viewer'),
+    email: 'member@example.test',
+    name: 'Наблюдатель',
+    password: 'Viewer-password-123',
+  });
+  assert.equal(member.status, 200);
+  await viewer.session(member);
+
+  const hub = `/api/v1/homes/${home.id}/hub`;
+  const camera = `/cameras/${randomUUID()}`;
+  const snapshot = `${camera}/snapshot`;
+  assert.equal((await viewer.call(hub + snapshot + '?quality=low')).status, 200);
+  assert.equal(f.requests.at(-1)?.path, snapshot);
+  assert.equal(f.requests.at(-1)?.actor.role, 'viewer');
+  assert.deepEqual(f.requests.at(-1)?.body, { quality: 'low' });
+  assert.equal((await f.owner.call(hub + snapshot)).status, 200);
+  assert.equal(f.requests.at(-1)?.body, undefined);
+  const beforeInvalid = f.requests.length;
+  for (const query of ['?quality=bad', '?quality=low&quality=medium', '?quality=low&other=1'])
+    assert.equal((await viewer.call(hub + snapshot + query)).status, 400);
+  assert.equal((await viewer.call(hub + camera + '/stream', { quality: 'bad' })).status, 400);
+  assert.equal(f.requests.length, beforeInvalid);
+
+  const started = await viewer.call(hub + camera + '/stream', {
+    quality: 'medium',
+    allowHevc: true,
+  });
+  assert.equal(started.status, 202);
+  const grant = f.requests.at(-1)?.body;
+  assert.ok(cameraStreamGrant(grant));
+  assert.equal(grant.quality, 'medium');
+  assert.equal(grant.allowHevc, true);
+  assert.deepEqual(await started.json(), { id: grant.id });
+  const stream = `${hub}/camera-streams/${grant.id}`;
+  assert.equal((await f.owner.call(stream, {}, 'DELETE')).status, 404);
+  assert.equal((await viewer.call(stream, {}, 'DELETE')).status, 200);
+  assert.equal(f.requests.at(-1)?.path, `/camera-streams/${grant.id}`);
+  assert.equal((await viewer.call(`${stream}/status`)).status, 404);
+});
+
 test(
   'invites are single-use and roles constrain security, water and heating scenes',
   options,
@@ -1544,7 +1599,28 @@ test(
     assert.equal((await configure(true)).status, 200);
     assert.equal((await ingest(first)).status, 200);
     assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
-    const second = notification('Протечка\nКотельная');
+    const sample = await readFile(
+      new URL('../../hub/server/assets/camera-demo.jpg', import.meta.url),
+    );
+    const applicationMarker = Buffer.concat([
+      Buffer.from([0xff, 0xe2, 0xff, 0xff]),
+      Buffer.alloc(65533),
+    ]);
+    const jpeg = Buffer.concat([sample.subarray(0, 2), applicationMarker, sample.subarray(2)]);
+    const second = {
+      ...notification('Тревога охраны\nВходная дверь'),
+      telegram: true,
+      jpeg: jpeg.toString('base64'),
+    };
+    const oversizedJpeg = Buffer.concat([
+      sample.subarray(0, 2),
+      ...Array.from({ length: 12 }, () => applicationMarker),
+      sample.subarray(2),
+    ]);
+    const oversized = { ...second, jpeg: oversizedJpeg.toString('base64') };
+    const rejected = await ingest(oversized);
+    assert.equal(rejected.status, 400);
+    assert.deepEqual(await rejected.json(), { error: 'Недопустимый размер снимка тревоги' });
     await f.restart();
     const origin = `http://127.0.0.1:${(f.server.address() as AddressInfo).port}`;
     const local = new HubDatabase(databaseUrl!, { schema: f.schema });
@@ -1570,7 +1646,7 @@ test(
     });
     try {
       const target = { hubId: hub.hubId, installationId, origin };
-      await enqueueCloudNotifications(local, target, new Date(second.at), [second]);
+      await enqueueCloudNotifications(local, target, new Date(second.at), [second], true);
       publisher.start();
       const pending = async () =>
         (await local.query('SELECT 1 FROM hub_cloud_notification_outbox')).rowCount;
@@ -1587,6 +1663,15 @@ test(
     assert.equal(delivered.notifications.length, 1);
     assert.equal(delivered.notifications[0].message, second.message);
     assert.equal(delivered.notifications[0].homeId, home.id);
+    assert.equal('jpeg' in delivered.notifications[0], false);
+    const { rows: attachments } = await f.db.query<{ jpeg: Buffer }>(
+      'SELECT jpeg FROM cloud_notifications WHERE hub_id=$1 AND event_id=$2',
+      [hub.hubId, second.id],
+    );
+    assert.deepEqual(
+      attachments.map((entry) => entry.jpeg),
+      [jpeg],
+    );
     const { id } = delivered.notifications[0];
     assert.equal(
       (await member.call('/api/v1/notifications/read', { id }, 'PATCH', undefined, false)).status,

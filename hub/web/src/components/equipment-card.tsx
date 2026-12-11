@@ -1,5 +1,6 @@
 /** @file Показания и управление отдельной розеткой, лампой, датчиком или термостатом. */
 
+import type { ComponentChildren } from 'preact';
 import type {
   ControllerKind,
   ControllerView,
@@ -21,11 +22,13 @@ export function SecurityZoneCard({
   module,
   item,
   connected,
+  children,
 }: {
   device: DeviceView;
   module: ControllerView;
   item: Row;
   connected: boolean;
+  children?: ComponentChildren;
 }) {
   const id = text(item.id);
   const name = text(item.name, id);
@@ -61,6 +64,7 @@ export function SecurityZoneCard({
         <span class="port-label">{text(item.inputId)}</span>
         <p>{label}</p>
         {fresh && text(item.error) ? <p class="inline-error">{text(item.error)}</p> : null}
+        {children}
       </div>
     </article>
   );

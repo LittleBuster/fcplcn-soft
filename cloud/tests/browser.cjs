@@ -235,6 +235,7 @@ async function run() {
   const leaksOnly = process.env.FCPLCN_CLOUD_BROWSER_LEAKS_ONLY === '1';
   const newUserOnly = process.env.FCPLCN_CLOUD_BROWSER_NEW_USER_ONLY === '1';
   const telegramOnly = process.env.FCPLCN_CLOUD_BROWSER_TELEGRAM_ONLY === '1';
+  const camerasOnly = process.env.FCPLCN_CLOUD_BROWSER_CAMERAS_ONLY === '1';
   let server, engine, scenes, control, installer, browser, page, securityHarness;
   try {
     await db.migrate();
@@ -281,7 +282,28 @@ async function run() {
       async request(id, method, route, body, actor) {
         assert.equal(id, linkedId);
         try {
-          return await dispatchHubRoute(control, method, route, body, { actor });
+          return await dispatchHubRoute(control, method, route, body, {
+            actor,
+            cameraUpload: async (stream, ticket, file, content, signal) => {
+              const response = await fetch(
+                `${config.publicOrigin}/api/v1/camera-media/${stream}/${file}`,
+                {
+                  method: 'PUT',
+                  headers: {
+                    Authorization: 'Bearer ' + ticket,
+                    'Content-Type':
+                      file === 'index.m3u8' ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
+                  },
+                  body: content,
+                  signal,
+                },
+              );
+              if (!response.ok)
+                throw Object.assign(new Error('Media intake rejected'), {
+                  statusCode: response.status,
+                });
+            },
+          });
         } catch (error) {
           return { status: error.statusCode || 503, data: { error: error.message } };
         }
@@ -371,10 +393,11 @@ async function run() {
           return;
         }
       }
-      errors.push(message.text());
+    errors.push(`${message.text()} ${message.location().url}`);
     });
     page.on('request', (request) => {
-      if (!request.url().startsWith(base)) external.push(request.url());
+      if (!request.url().startsWith(base) && !request.url().startsWith('data:image/jpeg;base64,'))
+        external.push(request.url());
     });
     async function shot(name) {
       await page.screenshot({
@@ -496,6 +519,57 @@ async function run() {
     assert.equal(claim.status(), 200, await claim.text());
     await expect(page.locator('.connection-badge')).toContainText('Дом на связи');
     await shot('cloud-connection-desktop');
+    let cameraId;
+    if (
+      camerasOnly ||
+      (!telegramOnly &&
+        !newUserOnly &&
+        !illustrationOnly &&
+        !securityOnly &&
+        !noticesOnly &&
+        !leaksOnly &&
+        process.env.FCPLCN_CLOUD_BROWSER_RESIZE_ONLY !== '1')
+    ) {
+      await page.locator('[data-cloud-nav="cameras"]').click();
+      const camerasBrowser = require('../../hub/tests/cameras.browser.cjs');
+      const cameraScope = page.frameLocator('[data-hub-portal]');
+      const cameraPrefix = `/api/v1/homes/${homeId}/hub/cameras`;
+      cameraId = await camerasBrowser.checkCameraPage({
+        page,
+        scope: cameraScope,
+        expect,
+        prefix: cameraPrefix,
+        screenshot: () => shot('cloud-camera-photo'),
+      });
+      await page.locator('[data-cloud-nav="control"]').click();
+      await cameraScope.locator('[data-nav="pult"]').click();
+      await cameraScope.locator('[data-pult-tab="cameras"]').click();
+      await expect(
+        cameraScope.locator(
+          `[data-pult-cameras] [data-camera-card="${cameraId}"] [data-camera-thumbnail] img`,
+        ),
+      ).toBeVisible();
+      await expect(cameraScope.locator('[data-pult-cameras] [data-camera-settings]')).toHaveCount(
+        0,
+      );
+      if (process.env.FCPLCN_TEST_HLS_PLAYBACK === '1')
+        await camerasBrowser.checkCameraPlayback({
+          page,
+          scope: cameraScope,
+          expect,
+          id: cameraId,
+          prefix: cameraPrefix,
+        });
+      await cameraScope.getByRole('button', { name: 'Панель хаба', exact: true }).click();
+      await camerasBrowser.checkSecurityCamera({ page, scope: cameraScope, expect, id: cameraId });
+      if (camerasOnly) {
+        assert.deepEqual(errors, []);
+        assert.deepEqual(external, []);
+        console.log('FCPLCn cloud cameras passed: profiles, private settings and fresh JPEGs.');
+        return;
+      }
+      await page.locator('[data-cloud-nav="connection"]').click();
+    }
     if (
       telegramOnly ||
       (!newUserOnly &&
@@ -786,6 +860,23 @@ async function run() {
     await readPortal.locator('[data-pult-tab="scenes"]').click();
     await expect(readPortal.locator('[data-pult-scene="home"]')).toBeDisabled();
     await expect(readPortal.locator('[data-pult-scene-edit]')).toHaveCount(0);
+    if (cameraId) {
+      await visitor.locator('[data-cloud-nav="cameras"]').click();
+      const camera = readPortal.locator(`[data-camera-card="${cameraId}"]`);
+      await expect(camera).toContainText('Камера у ворот');
+      await expect(camera.locator('[data-camera-settings]')).toHaveCount(0);
+      await expect(readPortal.locator('[data-camera-add]')).toHaveCount(0);
+      await expect(camera.locator('[data-camera-thumbnail] img')).toBeVisible();
+      const cameraRoute = `/homes/${homeId}/hub/cameras`;
+      const list = await request(cameraRoute, undefined, 'GET', viewer);
+      assert.deepEqual(Object.keys((await list.json()).cameras[0]).sort(), [
+        'id',
+        'name',
+        'revision',
+      ]);
+      assert.equal((await request(cameraRoute, {}, 'POST', viewer)).status(), 403);
+      await visitor.locator('[data-cloud-nav="control"]').click();
+    }
     const openViewerOverview = () =>
       readPortal.getByRole('button', { name: 'Панель хаба', exact: true }).click();
     await openViewerOverview();

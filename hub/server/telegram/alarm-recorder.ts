@@ -7,6 +7,7 @@ import type { HeatingAlarmStatus, PowerAlarmStatus } from '../../src/engine-type
 import type { DeviceOutage } from '../../shared/activity.js';
 import { rows, itemName, text } from '../../shared/controller-items.js';
 import { heatingRestartOutcomeLabel } from '../../shared/telegram-controller-status.js';
+import { SecurityAlarmPhotos, type SecurityAlarmCapture } from './alarm-photos.js';
 import {
   deviceAlarmSources,
   type TelegramAlarm,
@@ -20,6 +21,7 @@ export interface AlarmRecorderOptions {
   cloudNotificationTarget?: () => CloudNotificationTarget | undefined;
   publishConnections?: boolean;
   audience?: () => TelegramAlarmAudience;
+  captureSecurityAttachment?: SecurityAlarmCapture;
 }
 
 interface Alarm {
@@ -36,6 +38,7 @@ interface AlarmObservation {
   audience: TelegramAlarmAudience;
   at: number;
   cloudTarget?: CloudNotificationTarget;
+  photoId?: string;
 }
 const safeText = (value: unknown, limit: number) =>
   typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, limit) : '';
@@ -46,6 +49,7 @@ const temperature = (value: number) =>
 export class AlarmObservationRecorder {
   private readonly now: () => number;
   private readonly alarmObservations: DurableQueue<AlarmObservation>;
+  private readonly photos: SecurityAlarmPhotos;
   private readonly observedAlarms = new Map<string, string>();
   private alarmWrites: Promise<void> = Promise.resolve();
   private alarmObservationTask?: Promise<void>;
@@ -61,6 +65,10 @@ export class AlarmObservationRecorder {
     this.alarmObservations = new DurableQueue(
       options.observationDirectory && join(options.observationDirectory, 'pending-telegram-alarms'),
     );
+    this.photos = new SecurityAlarmPhotos(
+      options.observationDirectory,
+      options.captureSecurityAttachment,
+    );
   }
 
   start(): void {
@@ -71,6 +79,7 @@ export class AlarmObservationRecorder {
 
   async stop(): Promise<void> {
     this.acceptingAlarms = false;
+    this.photos.abort();
     clearInterval(this.alarmTimer);
     this.alarmTimer = undefined;
     await this.alarmWrites;
@@ -138,7 +147,31 @@ export class AlarmObservationRecorder {
           : `⚠️ ${itemName(zone)} · нет данных`,
       ),
     ];
-    return this.notifyAlarms(source, deviceName, '🚨 Тревога охраны', [{ id: 'alarm', lines }]);
+    // Older firmware identifies the actual sensor in the reason, including a delayed entry.
+    // Hardware faults and restored latches have no fresh attributable camera trigger.
+    const rawReason = data.alarmReason;
+    const byReason = zones.filter(
+      ({ name }) =>
+        typeof name === 'string' &&
+        (rawReason === `Сработал датчик: ${name}` || rawReason === `Вход: ${name}`),
+    );
+    const actualZone =
+      typeof data.alarmZoneId === 'string' && data.alarmZoneId
+        ? data.alarmZoneId
+        : byReason.length === 1 && typeof byReason[0].id === 'string'
+          ? byReason[0].id
+          : undefined;
+    return this.notifyAlarms(
+      source,
+      deviceName,
+      '🚨 Тревога охраны',
+      [{ id: 'alarm', lines }],
+      [],
+      [],
+      {
+        ...(actualZone && { photo: { deviceId, zoneId: actualZone } }),
+      },
+    );
   }
 
   notifyHeatingAlarm(deviceId: string, deviceName: string, data: HeatingAlarmStatus) {
@@ -320,7 +353,7 @@ export class AlarmObservationRecorder {
     active: Alarm[],
     held: string[] = [],
     recovered: Alarm[] = [],
-    timing: { at?: number; cloud?: boolean } = {},
+    timing: { at?: number; cloud?: boolean; photo?: { deviceId: string; zoneId: string } } = {},
   ) {
     if (!this.acceptingAlarms) return;
     const at = timing.at ?? this.now();
@@ -349,31 +382,51 @@ export class AlarmObservationRecorder {
     ]);
     await this.writeAlarms(async () => {
       if (keys === this.observedAlarms.get(source)) return;
+      const photoId =
+        cloudTarget && timing.photo
+          ? this.photos.start(timing.photo.deviceId, timing.photo.zoneId)
+          : undefined;
+      const observation = {
+        source,
+        events,
+        held,
+        recovered: recoveries,
+        audience,
+        at,
+        cloudTarget,
+        photoId,
+      };
       try {
-        await this.alarmObservations.append({
-          source,
-          events,
-          held,
-          recovered: recoveries,
-          audience,
-          at,
-          cloudTarget,
-        });
+        await this.alarmObservations.append(observation);
       } catch {
         // A local write failure should still allow journaling to a reachable database.
         await this.flushAlarmObservations();
-        await this.alarms.observe(source, events, audience, at, held, recoveries, cloudTarget);
+        await this.recordObservation(observation);
       }
       this.observedAlarms.set(source, keys);
     });
     await this.retryAlarms();
   }
 
+  private async recordObservation({
+    source,
+    events,
+    audience,
+    at,
+    held,
+    recovered,
+    cloudTarget,
+    photoId,
+  }: AlarmObservation) {
+    const jpeg = photoId && (await this.photos.read(photoId));
+    const enriched = jpeg ? events.map((event) => ({ ...event, jpeg })) : events;
+    await this.alarms.observe(source, enriched, audience, at, held, recovered, cloudTarget);
+    if (photoId) await this.photos.remove(photoId);
+  }
+
   private flushAlarmObservations(): Promise<void> {
     this.alarmObservationTask ??= this.alarmObservations
-      .drain(({ source, events, audience, at, held, recovered, cloudTarget }) =>
-        this.alarms.observe(source, events, audience, at, held, recovered, cloudTarget),
-      )
+      .drain((observation) => this.recordObservation(observation))
       .finally(() => {
         this.alarmObservationTask = undefined;
       });

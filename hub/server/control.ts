@@ -8,7 +8,9 @@ import type {
   WritableControllerKind,
 } from '../shared/types.js';
 import type { CloudActor } from '../shared/cloud.js';
+import type { CameraMediaUpload } from '../shared/cameras.js';
 import type { HistoryPeriod, HistoryRoute } from '../shared/history-routes.js';
+import { rows } from '../shared/controller-items.js';
 import { projectPublicSnapshot } from '../shared/public-snapshot.js';
 import { sceneRequiresOwner } from '../shared/scene-targets.js';
 import { serviceRoute } from '../src/protocol/management.js';
@@ -18,6 +20,7 @@ import type { DeviceIllustrationId } from '../shared/device-art.js';
 import { HouseSecurity } from './house-security.js';
 import { readHubHistory, type HistoryReaders } from './history-query.js';
 import { PultSettings } from './pult-settings.js';
+import { CameraService, type CameraBackend } from './cameras/service.js';
 
 export interface HubControlOptions extends HistoryReaders {
   engine: HubEngine;
@@ -28,12 +31,16 @@ export interface HubControlOptions extends HistoryReaders {
   onBusy?: (busy: boolean) => void;
   dataDir?: string;
   houseSecurity?: HouseSecurity;
+  cameraBackend?: CameraBackend;
+  demoLanCameras?: boolean;
 }
 export interface DispatchOptions {
   signal?: AbortSignal;
   remainingMs?: number;
   actor?: CloudActor;
   maintenance?: boolean;
+  cameraUpload?: CameraMediaUpload;
+  localHost?: string;
 }
 export interface DispatchResult {
   status: number;
@@ -45,6 +52,7 @@ export const fail = (message: string, statusCode = 409) =>
 /** Authority never queues offline actions or bypasses the PLC's own ownership and deadline checks. */
 export class HubControl {
   readonly houseSecurity?: HouseSecurity;
+  readonly cameras: CameraService;
   private readonly pult: PultSettings;
   private historyReaders: HistoryReaders;
   private firmware?: {
@@ -59,6 +67,17 @@ export class HubControl {
   constructor(private readonly options: HubControlOptions) {
     this.historyReaders = options;
     this.pult = new PultSettings(options.dataDir);
+    this.cameras = new CameraService(
+      options.dataDir,
+      options.mode === 'demo' && !options.demoLanCameras,
+      options.cameraBackend,
+      (deviceId) => {
+        const device = options.engine.snapshot().devices.find(({ id }) => id === deviceId);
+        if (!device) return;
+        const zones = rows(device.controllers.security?.data.items);
+        return new Set(zones.flatMap(({ id }) => (typeof id === 'string' ? [id] : [])));
+      },
+    );
     this.timer = setInterval(() => this.refresh(), 1000).unref();
     this.houseSecurity =
       options.houseSecurity ||
@@ -74,6 +93,7 @@ export class HubControl {
   close(): void {
     clearInterval(this.timer);
     this.houseSecurity?.stop();
+    this.cameras.close();
   }
   setFirmware(value: {
     start(deviceId: string, body: Record<string, unknown>): DispatchResult;

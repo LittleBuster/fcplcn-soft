@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { TelegramBot } from '../server/telegram/bot.js';
 import { TelegramStore } from '../server/telegram/store.js';
+import type { TelegramAlarmDeliveryStore, TelegramAlarmResult } from '../server/telegram/alerts.js';
 import {
   TelegramAPIError,
   TelegramClient,
@@ -87,7 +88,7 @@ class Transport implements TelegramTransport {
     this.sent.push({ chatId, reply });
   }
 }
-function fixture() {
+function fixture(alarms?: TelegramAlarmDeliveryStore) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-telegram-bot-'));
   const store = new TelegramStore(directory);
   store.update({ baseRevision: 1, enabled: true, token, chats: [{ chatId: '42', name: '' }] });
@@ -159,6 +160,7 @@ function fixture() {
     },
   };
   const bot = new TelegramBot(store, actions, {
+    ...(alarms && { alarms }),
     transportFactory: () => transport,
     now: () => stamp,
     backoffMs: 1,
@@ -270,6 +272,49 @@ test('security notifications require a full alarm and preserve the current chat 
     });
     assert.equal(f.transport.sent.length, 3);
     assert.match(f.transport.sent.at(-1)!.reply.text, /Нет подтверждения реле сирены/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Telegram retries a rejected security photo as text in the same leased delivery', async () => {
+  const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0xff, 0xd9]);
+  const results: TelegramAlarmResult[] = [];
+  let claimed = false;
+  const f = fixture({
+    async claim() {
+      if (claimed) return [];
+      claimed = true;
+      return [
+        {
+          eventId: 'incident',
+          chatId: '42',
+          lease: 'lease',
+          message: '<b>Тревога &amp; вход</b>',
+          jpeg: image,
+          attempts: 1,
+        },
+      ];
+    },
+    async finish(_delivery, result) {
+      results.push(result);
+    },
+  });
+  const submissions: TelegramReply[] = [];
+  const originalSend = f.transport.send.bind(f.transport);
+  f.transport.send = async (chatId, reply) => {
+    submissions.push(reply);
+    if (reply.alarmPhoto) throw new TelegramAPIError('Rejected photo fixture', 400);
+    await originalSend(chatId, reply);
+  };
+  try {
+    f.bot.start();
+    await until(() => results.length === 1);
+    assert.deepEqual(results, ['delivered']);
+    assert.deepEqual(submissions[0].alarmPhoto, { photo: image, caption: 'Тревога & вход' });
+    assert.equal(submissions[1].alarmPhoto, undefined);
+    assert.equal(submissions[1].text, '<b>Тревога &amp; вход</b>');
+    assert.equal(f.transport.sent.length, 1);
   } finally {
     await f.close();
   }
@@ -618,6 +663,17 @@ test('HTTPS transport fixes the host, forbids redirects, uses native keyboard an
   assert.ok(file instanceof File);
   assert.equal(file.type, 'image/png');
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), photo);
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  await client.send(
+    '42',
+    { text: 'Тревога', alarmPhoto: { photo: jpeg, caption: 'Тревога' }, reply_markup: {} },
+    signal,
+  );
+  const camera = (requests[3].init.body as FormData).get('photo');
+  assert.ok(camera instanceof File);
+  assert.equal(camera.type, 'image/jpeg');
+  assert.equal(camera.name, 'camera.jpg');
+  assert.deepEqual(Buffer.from(await camera.arrayBuffer()), jpeg);
   const failing = new TelegramClient(token, (async () => {
     throw new Error('Failed https://api.telegram.org/bot' + token);
   }) as typeof fetch);

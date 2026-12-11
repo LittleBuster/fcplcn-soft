@@ -5,6 +5,7 @@ import type { CloudNotificationTarget } from '../cloud/notifications.js';
 export interface TelegramAlarm {
   key: string;
   message: string;
+  jpeg?: string;
   group?: { key: string; size: number; message: string };
 }
 
@@ -18,6 +19,7 @@ export interface TelegramAlarmDelivery {
   chatId: string;
   lease: string;
   message: string;
+  jpeg?: Buffer;
   attempts: number;
 }
 
@@ -53,11 +55,12 @@ function groupAlarmDeliveries(incidents: TelegramAlarm[]) {
   const sentGroups = new Set<string>();
   for (const { group } of incidents)
     if (group) groupCounts.set(group.key, (groupCounts.get(group.key) ?? 0) + 1);
-  return incidents.map(({ key, message, group }) => {
-    if (!group || groupCounts.get(group.key) !== group.size) return { key, message, deliver: true };
+  return incidents.map(({ key, message, group, jpeg }) => {
+    if (!group || groupCounts.get(group.key) !== group.size)
+      return { key, message, ...(jpeg && { jpeg }), deliver: true };
     const deliver = !sentGroups.has(group.key);
     sentGroups.add(group.key);
-    return { key, message: deliver ? group.message : message, deliver };
+    return { key, message: deliver ? group.message : message, ...(jpeg && { jpeg }), deliver };
   });
 }
 

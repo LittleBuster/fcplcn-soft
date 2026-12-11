@@ -97,6 +97,10 @@
   background: #0e1620;
 }
 
+.portal-host .camera-portal-frame {
+  min-height: max(850px, 100dvh);
+}
+
 /* Пустые состояния, создание дома и принятие приглашения. */
 .empty-state {
   padding: 65px 30px;

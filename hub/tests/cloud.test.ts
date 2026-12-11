@@ -261,6 +261,42 @@ test('Remote role allowlist does not expose private services or maintenance to a
   assert.equal(cloudRoute('GET', '/arbitrary/url'), false);
 });
 
+test('Camera snapshots and names are readable by home members, with settings reserved for owners', () => {
+  const camera = '/cameras/531c0dfc-d9a0-4b89-a211-5e1c5836ffc4';
+  const snapshot = camera + '/snapshot';
+  const stream = camera + '/stream';
+  const grant = { id: 'a936cf08-a9ab-447e-9ef5-a204e3a2814a', ticket: 'a'.repeat(43) };
+  const configuration = [
+    ['POST', '/cameras'],
+    ['POST', '/cameras/profiles'],
+    ['PUT', camera],
+    ['DELETE', camera],
+  ];
+  for (const role of ['owner', 'viewer', 'operator'] as const) {
+    const actor = { userId: 'camera-test', role };
+    assert.equal(cloudPermitted(actor, 'GET', '/cameras'), true);
+    assert.equal(cloudPermitted(actor, 'GET', snapshot), true);
+    assert.equal(cloudPermitted(actor, 'GET', snapshot, { quality: 'low' }), true);
+    assert.equal(cloudPermitted(actor, 'GET', snapshot, { quality: '4K' }), false);
+    assert.equal(cloudPermitted(actor, 'GET', snapshot, { host: '192.168.10.70' }), false);
+    assert.equal(cloudPermitted(actor, 'POST', stream, grant), true);
+    assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, quality: 'medium' }), true);
+    assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, quality: 4 }), false);
+    assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, allowHevc: true }), true);
+    assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, allowHevc: 'true' }), false);
+    assert.equal(
+      cloudPermitted(actor, 'POST', stream, { ...grant, url: 'rtsp://example.test' }),
+      false,
+    );
+    for (const [method, path] of configuration) {
+      assert.equal(cloudPermitted(actor, method, path), role === 'owner');
+    }
+    assert.equal(cloudPermitted(actor, 'POST', snapshot), false);
+    assert.equal(cloudPermitted(actor, 'GET', snapshot + '?url=http://localhost'), false);
+    assert.equal(cloudPermitted(actor, 'GET', '/cameras/arbitrary/snapshot'), false);
+  }
+});
+
 test('all graph types are read-only for cloud home members', () => {
   const methods = ['POST', 'PUT', 'PATCH', 'DELETE'];
   const device = '/devices/fcplcn-test';

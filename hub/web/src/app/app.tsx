@@ -15,6 +15,7 @@ import { DevicePage } from '../pages/device';
 import { CloudPanel } from '../cloud';
 import { AccountPanel } from '../account';
 import { HouseSecurityStatus } from '../house-security';
+import { CamerasPage } from '../features/cameras/page';
 import { ActivityPage } from '../pages/activity';
 import { StartupPage } from '../pages/startup';
 import { Login } from '../auth/login';
@@ -95,6 +96,12 @@ export function App() {
         <AccountPanel onChanged={accountChanged} onLater={() => setPasswordOffer(false)} />
       </main>
     );
+  if (portal && view === 'cameras')
+    return (
+      <main class="main-content">
+        <CamerasPage />
+      </main>
+    );
 
   return (
     <HubLayout
@@ -106,14 +113,18 @@ export function App() {
       navigate={navigate}
       logout={logout}
     >
-      <PageHeading
-        snapshot={snapshot}
-        selected={selected}
-        navigation={navigation}
-        refreshing={refreshing}
-        refresh={refresh}
-      />
-      <ConnectionNotice snapshot={snapshot} loadError={loadError} />
+      {view !== 'cameras' && (
+        <>
+          <PageHeading
+            snapshot={snapshot}
+            selected={selected}
+            navigation={navigation}
+            refreshing={refreshing}
+            refresh={refresh}
+          />
+          <ConnectionNotice snapshot={snapshot} loadError={loadError} />
+        </>
+      )}
       <ActionNotice notice={notices.notice} onDismiss={clearNotice} />
       {snapshot &&
       !configuringId &&
@@ -134,19 +145,8 @@ export function App() {
           showQuick={view === 'overview' && !selected && !configuringId}
         />
       ) : null}
-      {view === 'telegram' ? (
-        <div class="notice" data-telegram-moved>
-          <Icon name="cloud" />
-          <span>
-            Бот Telegram работает в облачной панели FCPLCn. Откройте нужный дом в облаке и выберите
-            вкладку «Telegram».
-            <br />
-            <button class="text-button" type="button" onClick={() => navigate('cloud')}>
-              <Icon name="cloud" />
-              Подключение к облаку
-            </button>
-          </span>
-        </div>
+      {view === 'cameras' ? (
+        <CamerasPage />
       ) : view === 'cloud' ? (
         <CloudPanel />
       ) : view === 'new-devices' && !portal ? (
@@ -180,7 +180,9 @@ export function App() {
           onPultSettingsSaved={data.acceptPultSettings}
           hubAvailable={data.connectionFresh && !loadError && snapshot.cloud?.online !== false}
           sceneGroup={navigation.pultSceneGroup}
-          onSelectSceneGroup={navigation.selectPultSceneGroup}
+          onSelectSceneGroup={navigation.selectPultSection}
+          camerasOpen={navigation.pultCameras}
+          onSelectCameras={() => navigation.selectPultSection('cameras')}
           onRun={scenes.runScene}
           onSchedule={scenes.setScheduleEnabled}
           onSaved={scenes.acceptSceneDefinition}

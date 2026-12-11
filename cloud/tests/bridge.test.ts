@@ -16,6 +16,11 @@ import { Scenes } from '../../hub/server/scenes.js';
 import type { EngineSnapshot, HubEngine } from '../../hub/src/engine-types.js';
 import type { CommandView } from '../../hub/shared/types.js';
 import type { CloudRequest, CloudState } from '../../hub/shared/cloud.js';
+import {
+  MAX_CAMERA_JPEG_BYTES,
+  type CameraSnapshot,
+  type CameraView,
+} from '../../hub/shared/cameras.js';
 import { deferred } from './deferred.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -38,44 +43,48 @@ function isolatedBroker() {
     publicCa: pem(env.FCPLCN_CLOUD_PUBLIC_MQTT_CA),
   };
 }
-test('both cloud MQTT clients regain readiness after TLS reconnect', { timeout: 15000 }, async (t) => {
-  const options = isolatedBroker();
-  if (!options) {
-    t.skip('Set the isolated TLS/dynamic-security broker variables');
-    return;
-  }
-  const endpoint = new URL(options.brokerUrl);
-  const connections = new Set<Socket>();
-  const relay = createServer((socket) => {
-    const upstream = connect({
-      host: endpoint.hostname.replace(/^\[|\]$/g, ''),
-      port: Number(endpoint.port || 8883),
+test(
+  'both cloud MQTT clients regain readiness after TLS reconnect',
+  { timeout: 15000 },
+  async (t) => {
+    const options = isolatedBroker();
+    if (!options) {
+      t.skip('Set the isolated TLS/dynamic-security broker variables');
+      return;
+    }
+    const endpoint = new URL(options.brokerUrl);
+    const connections = new Set<Socket>();
+    const relay = createServer((socket) => {
+      const upstream = connect({
+        host: endpoint.hostname.replace(/^\[|\]$/g, ''),
+        port: Number(endpoint.port || 8883),
+      });
+      connections.add(socket);
+      upstream.on('error', () => socket.destroy());
+      upstream.on('close', () => socket.destroy());
+      socket.on('error', () => upstream.destroy());
+      socket.on('close', () => {
+        connections.delete(socket);
+        upstream.destroy();
+      });
+      socket.pipe(upstream).pipe(socket);
     });
-    connections.add(socket);
-    upstream.on('error', () => socket.destroy());
-    upstream.on('close', () => socket.destroy());
-    socket.on('error', () => upstream.destroy());
-    socket.on('close', () => {
-      connections.delete(socket);
-      upstream.destroy();
+    await new Promise<void>((resolve) => relay.listen(0, '127.0.0.1', resolve));
+    const brokerUrl = `mqtts://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+    const admin = new BrokerAdmin({ ...options, brokerUrl });
+    const bridge = new CloudBridge({ ...options, brokerUrl });
+    t.after(async () => {
+      await Promise.all([admin.stop(), bridge.stop()]);
+      for (const socket of connections) socket.destroy();
+      await new Promise<void>((resolve) => relay.close(() => resolve()));
     });
-    socket.pipe(upstream).pipe(socket);
-  });
-  await new Promise<void>((resolve) => relay.listen(0, '127.0.0.1', resolve));
-  const brokerUrl = `mqtts://127.0.0.1:${(relay.address() as AddressInfo).port}`;
-  const admin = new BrokerAdmin({ ...options, brokerUrl });
-  const bridge = new CloudBridge({ ...options, brokerUrl });
-  t.after(async () => {
-    await Promise.all([admin.stop(), bridge.stop()]);
+    await Promise.all([admin.start(), bridge.start()]);
+    assert.equal(admin.isReady && bridge.isReady, true);
     for (const socket of connections) socket.destroy();
-    await new Promise<void>((resolve) => relay.close(() => resolve()));
-  });
-  await Promise.all([admin.start(), bridge.start()]);
-  assert.equal(admin.isReady && bridge.isReady, true);
-  for (const socket of connections) socket.destroy();
-  await until(() => !admin.isReady && !bridge.isReady);
-  await until(() => admin.isReady && bridge.isReady);
-});
+    await until(() => !admin.isReady && !bridge.isReady);
+    await until(() => admin.isReady && bridge.isReady);
+  },
+);
 test(
   'TLS cloud↔hub RPC is scoped, correlated, deadline bounded and never replays across reconnect',
   { timeout: 30000 },
@@ -201,11 +210,30 @@ test(
       },
     };
     const scenes = new Scenes(engine);
+    const fixture = readFileSync(
+      new URL('../../hub/server/assets/camera-demo.jpg', import.meta.url),
+    );
+    const jpeg = Buffer.alloc(MAX_CAMERA_JPEG_BYTES);
+    fixture.copy(jpeg, 0, 0, 2);
+    // Pad the JPEG with legal comment segments to exercise the exact cloud transport limit.
+    const commentEnd = jpeg.length - fixture.length + 2;
+    const commentCount = Math.ceil((commentEnd - 2) / 65537);
+    for (let index = 0, offset = 2; index < commentCount; index++) {
+      const length = Math.floor((commentEnd - offset) / (commentCount - index));
+      jpeg.writeUInt16BE(0xfffe, offset);
+      jpeg.writeUInt16BE(length - 2, offset + 2);
+      offset += length;
+    }
+    fixture.copy(jpeg, commentEnd, 2);
     const control = new HubControl({
       engine,
       scenes,
       product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
       mode: 'demo',
+      cameraBackend: {
+        listChannels: async () => [],
+        capture: async () => jpeg,
+      },
     });
     const store = new HubCloudStore(directory, true);
     store.pair(
@@ -296,7 +324,43 @@ test(
     );
     assert.equal((privateReply.data as { password: string }).password, 'private-test-secret');
     assert.equal(JSON.stringify(bridge.snapshot(hubId)).includes('private-test-secret'), false);
-    await until(() => Boolean(lastState && lastState.requestSequence >= 2));
+    const cameraPassword = 'private-camera-test-password';
+    const createdCamera = await bridge.request(
+      hubId,
+      'POST',
+      '/cameras',
+      {
+        name: 'Камера TLS',
+        host: '192.168.10.20',
+        protocol: 'onvif',
+        onvifPort: 80,
+        rtspPort: 554,
+        rtspPath: '',
+        channel: 'main',
+        username: 'test-camera-user',
+        password: cameraPassword,
+      },
+      actor,
+    );
+    assert.equal(createdCamera.status, 201);
+    assert.equal(JSON.stringify(createdCamera.data).includes(cameraPassword), false);
+    const camera = createdCamera.data as CameraView;
+    const viewer = { userId: 'camera-viewer', role: 'viewer' as const };
+    const cameras = await bridge.request(hubId, 'GET', '/cameras', undefined, viewer);
+    assert.deepEqual(cameras.data, {
+      cameras: [{ id: camera.id, name: camera.name, revision: camera.revision }],
+    });
+    const photo = await bridge.request(
+      hubId,
+      'GET',
+      `/cameras/${camera.id}/snapshot`,
+      undefined,
+      viewer,
+    );
+    assert.equal(photo.status, 200);
+    assert.deepEqual(Buffer.from((photo.data as CameraSnapshot).jpeg, 'base64'), jpeg);
+    await until(() => Boolean(lastState && lastState.requestSequence >= 5));
+    assert.doesNotMatch(JSON.stringify(lastState), /private-camera-test-password|Камера TLS|jpeg/);
     const observed = lastState as unknown as CloudState;
     const request: CloudRequest = {
       version: 1,

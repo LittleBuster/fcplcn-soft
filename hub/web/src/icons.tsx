@@ -11,6 +11,7 @@ export type IconName =
   | 'away'
   | 'prepare'
   | 'car'
+  | 'camera'
   | 'plc'
   | 'activity'
   | 'settings'
@@ -62,6 +63,12 @@ export type IconName =
   | 'key';
 
 const drawings: Record<IconName, ComponentChildren> = {
+  camera: (
+    <>
+      <path d="M3 7h4l2-3h6l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
+      <circle cx="12" cy="13" r="4" />
+    </>
+  ),
   filter: <path d="M3 6h18M6 12h12m-9 6h6" />,
   electricity: (
     <path d="M10 22h4M8 22l3-14m5 14L13 8M4 13l8-5 8 5H4Zm2-6 6-5 6 5H6Zm0 0v3m12-3v3M4 13v3m16-3v3" />

@@ -11,7 +11,11 @@ const migrations = {
   meteo: ['005_meteo.sql', '006_meteo_sensor_names.sql'],
   thermostatHistory: ['008_thermostat_history.sql'],
   heatingHistory: ['009_heating_history.sql'],
-  cloudNotifications: ['010_cloud_notification_outbox.sql', '012_cloud_notification_telegram.sql'],
+  cloudNotifications: [
+    '010_cloud_notification_outbox.sql',
+    '012_cloud_notification_telegram.sql',
+    '013_cloud_notification_jpeg.sql',
+  ],
 };
 
 /** Apply the store's idempotent migrations under its existing startup lock and transaction. */

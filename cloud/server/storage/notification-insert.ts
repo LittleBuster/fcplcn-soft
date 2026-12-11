@@ -4,13 +4,13 @@ import type { SQL } from '../db.js';
 export async function insertCloudNotifications(
   sql: SQL,
   { hubId, homeId }: { hubId: string; homeId: string },
-  events: { id: string; at: string; message: string }[],
+  events: { id: string; at: string; message: string; jpeg?: string }[],
 ) {
   const { rows } = await sql.query<{ id: string; event_id: string }>(
     `WITH inserted AS (
-       INSERT INTO cloud_notifications (hub_id,home_id,event_id,observed_at,message)
-       SELECT $1,$2,event.id,event.at,event.message
-         FROM jsonb_to_recordset($3::jsonb) AS event(id uuid, at timestamptz, message text)
+       INSERT INTO cloud_notifications (hub_id,home_id,event_id,observed_at,message,jpeg)
+       SELECT $1,$2,event.id,event.at,event.message,decode(event.jpeg,'base64')
+         FROM jsonb_to_recordset($3::jsonb) AS event(id uuid, at timestamptz, message text, jpeg text)
        ON CONFLICT (hub_id,event_id) DO NOTHING
        RETURNING id,home_id,event_id
      ), receipts AS (

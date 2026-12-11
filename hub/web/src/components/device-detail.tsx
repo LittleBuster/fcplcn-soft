@@ -27,6 +27,7 @@ import {
 import { Badge, Empty } from './common';
 import { ItemCard } from './equipment-card';
 import { SecurityPanel } from './security-panel';
+import { SecurityZoneGrid } from './security-zone-grid';
 import type { CommandAction, ConfigureIrrigation } from './types';
 
 /** Объединяет управление оборудованием, сведения о PLC и черновики имени и иллюстрации. */
@@ -290,6 +291,14 @@ export function DeviceDetail({
                       ? 'Датчики охраны ещё не настроены на PLC.'
                       : 'В этом модуле пока нет настроенных устройств.'}
                   </div>
+                ) : kind === 'security' && filter === 'security' ? (
+                  <SecurityZoneGrid
+                    key={device.id}
+                    device={device}
+                    module={module}
+                    items={items}
+                    connected={connected}
+                  />
                 ) : (
                   <div class="equipment-grid">
                     {items.map((item) => (

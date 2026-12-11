@@ -3,6 +3,7 @@ import type { CloudSession, HomeDetail, HomeView } from '../../../shared/api.js'
 
 export const cloudViews = [
   'control',
+  'cameras',
   'access',
   'connection',
   'history',

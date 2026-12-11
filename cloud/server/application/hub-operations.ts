@@ -7,6 +7,7 @@ import {
   type CloudMethod,
 } from '../../../hub/shared/cloud.js';
 import { historyRoute } from '../../../hub/shared/history-routes.js';
+import { cameraRoute } from '../../../hub/shared/cameras.js';
 import { projectPublicMonitoring } from '../../../hub/shared/monitoring.js';
 import { sceneRequiresOwner } from '../../../hub/shared/scene-targets.js';
 import type { HubSnapshot } from '../../../hub/shared/types.js';
@@ -116,6 +117,7 @@ export class HubOperations {
     method: string,
     path: string,
     payload?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<HubResult> {
     if (!cloudRoute(method, path)) throw new CloudError('Удалённый метод не поддерживается', 404);
     const actor = actorFor(current, membership);
@@ -128,13 +130,15 @@ export class HubOperations {
     }
     const hubId = await this.pairing.active(membership.id);
     const live = hubId && this.bridge.snapshot(hubId);
-    if (!hubId || !live || !live.online)
+    if (!hubId || !live || !live.online) {
+      if (cameraRoute(method, path)) throw new CloudError('Хаб не в сети. Камеры недоступны.', 503);
       throw new CloudError(
         method === 'GET' && historyRoute(path)
           ? 'Хаб не в сети. График недоступен.'
           : 'Хаб не в сети. Команда не отправлена.',
         503,
       );
+    }
     const run = /^\/scenes\/([a-zA-Z0-9_-]{1,64})\/run$/.exec(path);
     const authorize = (candidate: CloudActor) => {
       if (!cloudPermitted(candidate, method, path, payload))
@@ -168,6 +172,8 @@ export class HubOperations {
       actor,
       async () =>
         authorize(actorFor(current, await this.homes.membership(current.user.id, membership.id))),
+      undefined,
+      signal,
     );
     return this.afterDispatch(result, method !== 'GET', async () => {
       const fresh = await this.homes.membership(current.user.id, membership.id);
@@ -229,6 +235,7 @@ export class HubOperations {
     actor: CloudActor,
     authorizeAtSend: () => Promise<CloudActor>,
     audit = { operation: method + ' ' + path, target: hubId },
+    signal?: AbortSignal,
   ): Promise<HubResult> {
     const auditId =
       method === 'GET'
@@ -242,7 +249,7 @@ export class HubOperations {
         path,
         payload,
         actor,
-        undefined,
+        signal,
         authorizeAtSend,
       );
     } catch (error) {

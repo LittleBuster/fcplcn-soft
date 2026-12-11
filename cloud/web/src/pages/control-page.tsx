@@ -8,7 +8,7 @@ interface ControlPageProps {
   activeHub: HubView | undefined;
   frame: RefObject<HTMLIFrameElement | null>;
   height: number;
-  openPult: boolean;
+  startAt: 'overview' | 'pult' | 'cameras';
   onConnect?: () => void;
 }
 
@@ -17,17 +17,20 @@ export function ControlPage({
   activeHub,
   frame,
   height,
-  openPult,
+  startAt,
   onConnect,
 }: ControlPageProps) {
   return activeHub ? (
     <div class="portal-host">
       <iframe
         ref={frame}
-        key={`${home.id}:${home.role}:${home.securityControl}:${home.canConfigure}:${openPult}`}
+        class={startAt === 'cameras' ? 'camera-portal-frame' : undefined}
+        key={`${home.id}:${home.role}:${home.securityControl}:${home.canConfigure}:${startAt}`}
         title={'Управление домом ' + home.name}
         data-hub-portal
-        src={'/portal/' + encodeURIComponent(home.id) + (openPult ? '#pult' : '')}
+        src={
+          '/portal/' + encodeURIComponent(home.id) + (startAt === 'overview' ? '' : '#' + startAt)
+        }
         style={{ height: height + 'px' }}
       />
     </div>
@@ -35,7 +38,11 @@ export function ControlPage({
     <section class="panel empty-state compact">
       <Icon name="hub" />
       <h2>{onConnect ? 'Добавьте хаб вашего дома' : 'Хаб не подключён'}</h2>
-      <p>После привязки хаба появятся устройства и сценарии этого дома.</p>
+      <p>
+        {startAt === 'cameras'
+          ? 'Подключите хаб этого дома, чтобы получать снимки с его камер.'
+          : 'После привязки хаба появятся устройства и сценарии этого дома.'}
+      </p>
       {onConnect ? (
         <button class="button" onClick={onConnect}>
           Подключить хаб

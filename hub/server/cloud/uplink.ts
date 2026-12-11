@@ -16,6 +16,7 @@ import { HubControl } from '../control.js';
 import { HubCloudStore, HubCloudError, checkedCloudOrigin } from './store.js';
 import { cloudActivityActor, withActivity } from '../activity-context.js';
 import { projectCloudState } from '../../shared/public-snapshot.js';
+import { cameraMediaType, cameraRoute, type CameraMediaUpload } from '../../shared/cameras.js';
 
 interface Context {
   generation: number;
@@ -330,6 +331,8 @@ export class HubCloud {
       !cloudPermitted(request.actor, request.method, request.path, request.body)
     )
       return;
+    const camera = cameraRoute(request.method, request.path);
+    const cameraSnapshot = camera?.kind === 'snapshot';
     const signature = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const existing = context.cache.get(request.id);
     if (existing) {
@@ -361,6 +364,9 @@ export class HubCloud {
             actor: request.actor,
             signal,
             remainingMs: remaining,
+            ...(camera?.kind === 'stream' && {
+              cameraUpload: this.cameraUploader(config.url, connectionSignal),
+            }),
           }),
         );
         reply = {
@@ -392,16 +398,39 @@ export class HubCloud {
     }
     if (!live()) return;
     // Private configuration/backup replies stay only in this bounded RAM duplicate cache, never telemetry.
+    // A one-shot picture has no replay value; the sequence check rejects an old request.
     if (Buffer.byteLength(JSON.stringify(reply)) > CLOUD_MAX_PACKET)
       reply = {
         ...reply,
         status: 413,
         data: { error: 'Ответ слишком велик. Запросите меньшую часть истории.' },
       };
-    context.cache.set(request.id, { signature, reply });
-    while (context.cache.size > 16) context.cache.delete(context.cache.keys().next().value!);
+    if (!cameraSnapshot) {
+      context.cache.set(request.id, { signature, reply });
+      while (context.cache.size > 16) context.cache.delete(context.cache.keys().next().value!);
+    }
     this.respond(context, reply);
     this.publish(context, 'state');
+  }
+  private cameraUploader(origin: string, connectionSignal: AbortSignal): CameraMediaUpload {
+    return async (id, ticket, filename, content, signal) => {
+      if (connectionSignal.aborted) throw new HubCloudError('Облачная сессия завершена', 410);
+      const response = await this.request(
+        `${origin}/api/v1/camera-media/${encodeURIComponent(id)}/${encodeURIComponent(filename)}`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: 'Bearer ' + ticket,
+            'Content-Type': cameraMediaType(filename),
+          },
+          body: Buffer.from(content),
+          redirect: 'error',
+          signal: AbortSignal.any([signal, connectionSignal, AbortSignal.timeout(6000)]),
+        },
+      );
+      await response.body?.cancel();
+      if (!response.ok) throw new HubCloudError('Облако не приняло сегмент видео', response.status);
+    };
   }
   private respond(context: Context, reply: CloudReply): void {
     if (

@@ -20,6 +20,9 @@ RUN npm run build && npm prune --omit=dev
 
 # Run the production assets on the selected target CPU with Node.js 24.
 FROM ${FCPLCN_NODE_RUNTIME_IMAGE} AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     FCPLCN_HUB_HOST=0.0.0.0 \
     FCPLCN_HUB_PORT=3000 \

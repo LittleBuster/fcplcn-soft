@@ -285,19 +285,34 @@ test(
         },
         'Дом',
       );
-      const received: { message: string; telegram?: boolean }[] = [];
+      const received: { id: string; message: string; telegram?: boolean; jpeg?: string }[] = [];
+      const photos: { id: string; jpeg: string }[] = [];
+      const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0xff, 0xd9]);
+      const observedSensors: [string, string][] = [];
       let mayDeliver = false;
       outbox = await HubCloudNotifications.open(
         database,
         store,
         async (_url, init) => {
-          received.push(...JSON.parse(String(init?.body)).events);
+          const events: typeof received = JSON.parse(String(init?.body)).events;
+          const photo = events.find((event) => event.jpeg);
+          if (photo) {
+            photos.push({ id: photo.id, jpeg: photo.jpeg! });
+            return Response.json({ error: 'Old cloud fixture' }, { status: 400 });
+          }
+          received.push(...events);
           return Response.json({ ok: true });
         },
         () => mayDeliver,
       );
-      publisher = await HubAlarmPublisher.open(database, directory, () =>
-        cloudNotificationTarget(store.privateConfig()),
+      publisher = await HubAlarmPublisher.open(
+        database,
+        directory,
+        () => cloudNotificationTarget(store.privateConfig()),
+        async (deviceId, zoneId) => {
+          observedSensors.push([deviceId, zoneId]);
+          return jpeg;
+        },
       );
       const outage = {
         id: randomUUID(),
@@ -311,12 +326,29 @@ test(
         items: [{ id: 'cabinet', name: 'Шкаф', latched: true, valveOpen: false }],
       });
       await publisher.notifyLeaks(outage.deviceId, outage.deviceName, { items: [] });
+      await publisher.notifySecurityAlarm(outage.deviceId, outage.deviceName, {
+        enabled: true,
+        armed: true,
+        triggered: true,
+        phase: 'alarm',
+        alarmReason: 'Сработал датчик: Вход',
+        items: [{ id: 'door', name: 'Вход', latched: true }],
+      });
       await publisher.notifyConnection(outage);
       await publisher.notifyConnection({
         ...outage,
         onlineAt: new Date(Date.now() + 1000).toISOString(),
       });
       await publisher.stop();
+      assert.deepEqual(observedSensors, [[outage.deviceId, 'door']]);
+      assert.deepEqual(
+        (
+          await database.query(
+            'SELECT jpeg FROM hub_cloud_notification_outbox WHERE jpeg IS NOT NULL',
+          )
+        ).rows,
+        [{ jpeg }],
+      );
       const localBot = await database.query<{ exists: boolean }>(
         "SELECT to_regclass('hub_telegram_settings') IS NOT NULL AS exists",
       );
@@ -327,7 +359,15 @@ test(
       await outbox.stop();
       mayDeliver = true;
       outbox.start();
-      await until(() => received.length === 3);
+      await until(() => received.length === 4);
+      assert.equal(photos.length, 1);
+      assert.equal(photos[0].jpeg, jpeg.toString('base64'));
+      assert.ok(
+        received.some(
+          ({ id, message, jpeg }) =>
+            id === photos[0].id && !jpeg && message.includes('Тревога охраны'),
+        ),
+      );
       assert.ok(received.every(({ telegram }) => telegram === true));
       assert.ok(received.some(({ message }) => message.includes('Обнаружена протечка')));
       assert.ok(received.some(({ message }) => message.includes('Потеряна связь')));

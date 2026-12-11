@@ -73,13 +73,13 @@ export function HomeWorkspace({
           </button>
         </div>
       ) : null}
-      {view === 'control' ? (
+      {view === 'control' || view === 'cameras' ? (
         <ControlPage
           home={home}
           activeHub={activeHub}
           frame={portal.frame}
           height={portal.height}
-          openPult={!isAdmin}
+          startAt={view === 'cameras' ? 'cameras' : isAdmin ? 'overview' : 'pult'}
           onConnect={canConfigure ? () => setView('connection') : undefined}
         />
       ) : null}

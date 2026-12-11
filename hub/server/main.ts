@@ -15,6 +15,7 @@ import { HubCloudStore } from './cloud/store.js';
 import { HubCloud } from './cloud/uplink.js';
 import { cloudNotificationTarget, HubCloudNotifications } from './cloud/notifications.js';
 import { HubAlarmPublisher } from './cloud/alarm-publisher.js';
+import type { SecurityAlarmCapture } from './telegram/alarm-photos.js';
 import { HubTelegramMigration } from './cloud/telegram-migration.js';
 import {
   acknowledgeLegacyTelegramDeliveries,
@@ -129,10 +130,14 @@ async function startHub(
     (await HubCloudNotifications.open(database, cloudStore, undefined, () =>
       migration.canDeliverNotifications(),
     ));
+  let captureAlarmPhoto: SecurityAlarmCapture | undefined;
   const alarmPublisher =
     database &&
-    (await HubAlarmPublisher.open(database, config.dataDir, () =>
-      cloudNotificationTarget(cloudStore.privateConfig()),
+    (await HubAlarmPublisher.open(
+      database,
+      config.dataDir,
+      () => cloudNotificationTarget(cloudStore.privateConfig()),
+      async (...arguments_) => captureAlarmPhoto?.(...arguments_),
     ));
   let labels = store.load();
   let meteoWriteError = false;
@@ -210,26 +215,13 @@ async function startHub(
     thermostatHistory.observe(snapshot);
     heatingHistory.observe(snapshot);
   };
-  try {
-    await engine.start();
-    observeHistory();
-  } catch (error) {
-    await Promise.all([alarmPublisher?.stop(), engine.stop(), scenes.stop()]);
-    throw error;
-  }
-  if (history instanceof MeteoHistoryStore) {
-    try {
-      history.seedDemo(engine.snapshot().devices);
-    } catch {
-      console.error('Не удалось создать демонстрационную историю метеодатчиков.');
-    }
-  }
   const controls = new HubControl({
     engine,
     scenes,
     scheduler,
     product,
     mode: config.mode,
+    demoLanCameras: config.demoLanCameras,
     dataDir: config.dataDir,
     meteoHistory: readMeteoHistory,
     thermostatHistory: (deviceId, thermostatId, period) =>
@@ -240,6 +232,22 @@ async function startHub(
       manualBusy = busy;
     },
   });
+  captureAlarmPhoto = (...arguments_) => controls.cameras.captureSecurityAttachment(...arguments_);
+  try {
+    await engine.start();
+    observeHistory();
+  } catch (error) {
+    controls.close();
+    await Promise.all([alarmPublisher?.stop(), engine.stop(), scenes.stop()]);
+    throw error;
+  }
+  if (history instanceof MeteoHistoryStore) {
+    try {
+      history.seedDemo(engine.snapshot().devices);
+    } catch {
+      console.error('Не удалось создать демонстрационную историю метеодатчиков.');
+    }
+  }
   const cloud = new HubCloud(cloudStore, controls, { allowInsecureLoopback });
   const firmware = new CloudFirmwareInstaller({
     control: controls,

@@ -4,13 +4,30 @@ import { CloudError, object, only, uuid } from '../errors.js';
 import { insertCloudNotifications } from './notification-insert.js';
 import { authenticatePairedHub } from './paired-hub-auth.js';
 import { enqueueCloudTelegramNotifications } from './telegram-alerts.js';
+import { MAX_ALARM_CAMERA_JPEG_BYTES } from '../../../hub/shared/cameras.js';
 
 const retention = "interval '30 days'";
+
+function alarmJpeg(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || value.length > 4 * Math.ceil(MAX_ALARM_CAMERA_JPEG_BYTES / 3))
+    throw new CloudError('Недопустимый размер снимка тревоги');
+  const image = Buffer.from(value, 'base64');
+  if (
+    image.length < 4 ||
+    image.length > MAX_ALARM_CAMERA_JPEG_BYTES ||
+    image.toString('base64') !== value ||
+    image.readUInt16BE(0) !== 0xffd8 ||
+    image.readUInt16BE(image.length - 2) !== 0xffd9
+  )
+    throw new CloudError('Снимок тревоги должен быть в формате JPEG');
+  return value;
+}
 
 function notificationEvent(input: unknown) {
   if (
     !object(input) ||
-    !only(input, ['id', 'at', 'message', 'telegram']) ||
+    !only(input, ['id', 'at', 'message', 'telegram', 'jpeg']) ||
     !uuid(input.id) ||
     typeof input.at !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.at) ||
@@ -19,10 +36,17 @@ function notificationEvent(input: unknown) {
     !input.message.trim() ||
     input.message.length > 4096 ||
     input.message.includes('\0') ||
-    (input.telegram !== undefined && typeof input.telegram !== 'boolean')
+    (input.telegram !== undefined && typeof input.telegram !== 'boolean') ||
+    (input.jpeg !== undefined && input.telegram !== true)
   )
     throw new CloudError('Некорректное событие хаба');
-  return { id: input.id, at: input.at, message: input.message, telegram: input.telegram === true };
+  return {
+    id: input.id,
+    at: input.at,
+    message: input.message,
+    telegram: input.telegram === true,
+    jpeg: alarmJpeg(input.jpeg),
+  };
 }
 
 export class CloudNotifications {

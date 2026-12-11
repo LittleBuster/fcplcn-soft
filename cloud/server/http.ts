@@ -20,6 +20,8 @@ import { invitationRoutes, homesListRoutes, homeRoutes } from './http/homes.js';
 import { pairingClientRoutes, homePairingRoutes } from './http/pairing.js';
 import { firmwareDownload, homeFirmwareRoutes } from './http/firmware.js';
 import { homeHubRoutes } from './http/hub.js';
+import { homeCameraRoutes, uploadCameraMedia } from './http/cameras.js';
+import { CloudCameraMedia } from './camera-media.js';
 import { requireSession, reply } from './http/request.js';
 import { serveCloudWeb } from './http/web.js';
 import { inboxRoutes, notificationIngestRoute } from './http/notifications.js';
@@ -111,6 +113,7 @@ export function createCloudServer(options: CloudServerOptions) {
     config.masterKey,
   );
   const operations = new HubOperations(bridge, homes, pairing, auditResults);
+  const cameraMedia = new CloudCameraMedia();
   const notifications = new CloudNotifications(db);
   const telegram =
     options.telegram ??
@@ -157,6 +160,7 @@ export function createCloudServer(options: CloudServerOptions) {
         config.trustedProxy,
       );
       const context = { path, method, address, request, response };
+      if (await uploadCameraMedia(context, cameraMedia)) return;
       if (await firmwareDownload(context, pairing, artifacts)) return;
       const session = await auth.session(
         request,
@@ -184,6 +188,7 @@ export function createCloudServer(options: CloudServerOptions) {
           if (await homePairingRoutes(scope, auth, pairing)) return;
           if (await homeFirmwareRoutes(scope, homes, operations, artifacts)) return;
           if (await homeTelegramRoutes(scope, homes, telegram)) return;
+          if (await homeCameraRoutes(scope, cameraMedia, pairing, operations)) return;
           if (await homeHubRoutes(scope, product, operations, url.searchParams)) return;
         }
         throw new CloudError('Метод API не найден', 404);
@@ -205,10 +210,12 @@ export function createCloudServer(options: CloudServerOptions) {
   server.maxConnections = 256;
   let auditRetry: ReturnType<typeof setInterval> | undefined;
   let notificationPrune: ReturnType<typeof setInterval> | undefined;
+  let cameraPrune: ReturnType<typeof setInterval> | undefined;
   server.on('listening', () => {
     const prune = () => void notifications.prune().catch(() => {});
     prune();
     notificationPrune = setInterval(prune, 3600_000).unref();
+    cameraPrune = setInterval(() => cameraMedia.expire(), 5000).unref();
     let writing = false;
     auditRetry = setInterval(() => {
       if (writing) return;
@@ -224,6 +231,8 @@ export function createCloudServer(options: CloudServerOptions) {
   server.on('close', () => {
     clearInterval(auditRetry);
     clearInterval(notificationPrune);
+    clearInterval(cameraPrune);
+    cameraMedia.clear();
   });
   const application = Object.assign(server, { auth, homes, pairing, telegram }) as typeof server & {
     auth: CloudAuth;

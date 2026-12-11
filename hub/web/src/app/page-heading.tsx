@@ -43,13 +43,11 @@ export function PageHeading({
             ? 'Новые устройства'
             : view === 'scenes'
               ? 'Сценарии'
-              : view === 'telegram'
-                ? 'Telegram'
-                : view === 'cloud'
-                  ? 'Облако'
-                  : view === 'account'
-                    ? 'Учётная запись'
-                    : 'Мой дом';
+              : view === 'cloud'
+                ? 'Облако'
+                : view === 'account'
+                  ? 'Учётная запись'
+                  : 'Мой дом';
   const date = snapshot
     ? new Date(snapshot.now).toLocaleDateString('ru-RU', {
         day: 'numeric',
@@ -92,16 +90,14 @@ export function PageHeading({
                     ? 'Поиск PLC в локальной сети и подключение к хабу.'
                     : view === 'scenes'
                       ? 'Мгновенные действия и запуск по выбранным дням и времени.'
-                      : view === 'telegram'
-                        ? 'Подключение бота и настройки пользователей доступны в облаке.'
-                        : view === 'cloud'
-                          ? 'Связь с вашей облачной панелью FCPLCn.'
-                          : view === 'account'
-                            ? 'Логин и пароль для локального доступа к хабу.'
-                            : 'Ваш дом на связи. Управляйте привычными вещами.'}
+                      : view === 'cloud'
+                        ? 'Связь с вашей облачной панелью FCPLCn.'
+                        : view === 'account'
+                          ? 'Логин и пароль для локального доступа к хабу.'
+                          : 'Ваш дом на связи. Управляйте привычными вещами.'}
         </p>
       </div>
-      {view !== 'telegram' && view !== 'cloud' && view !== 'account' && view !== 'new-devices' ? (
+      {view !== 'cloud' && view !== 'account' && view !== 'new-devices' ? (
         <button
           class={`button secondary refresh-button ${refreshing ? 'refreshing' : ''}`}
           onClick={() => void refresh()}

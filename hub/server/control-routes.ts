@@ -1,5 +1,6 @@
 /** @file Shared route adapter for the LAN API and the correlated cloud protocol. */
 import { cloudPermitted, type CloudMethod } from '../shared/cloud.js';
+import { cameraRoute, cameraSecurityRoute, cameraStreamRoute } from '../shared/cameras.js';
 import type { SwitchCommandTarget, WritableControllerKind } from '../shared/types.js';
 import { isRecord } from '../shared/controller-items.js';
 import { isDeviceIllustrationId } from '../shared/device-art.js';
@@ -22,6 +23,25 @@ export async function dispatchHubRoute(
     throw fail('Нет разрешения на эту операцию', 403);
   if (options.signal?.aborted || (options.remainingMs !== undefined && options.remainingMs < 250))
     throw fail('Срок запроса истёк до отправки', 408);
+  const camera = cameraRoute(method, path);
+  if (camera) return control.cameras.dispatch(camera, body, options);
+  const binding = cameraSecurityRoute(method, path);
+  if (binding) {
+    if (options.actor && (options.actor.role !== 'owner' || options.actor.source === 'telegram'))
+      throw fail('Камеры охраны доступны владельцу дома', 403);
+    if (binding.kind === 'update')
+      return { status: 200, data: control.cameras.updateSecurityBinding(binding.deviceId, body) };
+    if (Object.keys(body).length) throw fail('Запрос камер охраны не принимает параметры', 400);
+    return { status: 200, data: control.cameras.securityBindings(binding.deviceId) };
+  }
+  const stream = cameraStreamRoute(method, path);
+  if (stream?.kind === 'status' || stream?.kind === 'stop') {
+    if (Object.keys(body).length) throw fail('Запрос видеопотока не принимает параметры', 400);
+    if (stream.kind === 'status')
+      return { status: 200, data: control.cameras.streams.status(stream.id) };
+    await control.cameras.streams.stop(stream.id, options);
+    return { status: 200, data: { ok: true } };
+  }
   const history = method === 'GET' ? historyRoute(path) : undefined;
   if (history) {
     if (

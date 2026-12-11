@@ -115,7 +115,7 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
           source,
           [...stillActive],
           observedAt,
-          JSON.stringify(observed),
+          JSON.stringify(observed.map(({ jpeg: _, ...incident }) => incident)),
           ...(this.deliverLocally
             ? [audience.tokenHash, audience.chatIds, deliverable.map(({ id }) => id)]
             : []),

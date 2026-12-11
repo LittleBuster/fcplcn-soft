@@ -12,12 +12,14 @@ export interface CloudNotificationTarget {
 interface CloudNotification {
   id: string;
   message: string;
+  jpeg?: string;
 }
 
 const batchSize = 8;
 const pollMs = 5000;
 const requestTimeoutMs = 5000;
 const maximumRequestBytes = 80 * 1024;
+const maximumPhotoRequestBytes = 2 * 1024 * 1024;
 const maximumReplyBytes = 1024;
 
 export function cloudNotificationTarget(
@@ -53,14 +55,18 @@ export async function enqueueCloudNotifications(
   telegram = false,
 ): Promise<void> {
   const rows = incidents
-    .map(({ id, message }) => ({ id, message: plainMessage(message) }))
+    .map(({ id, message, jpeg }) => ({
+      id,
+      message: plainMessage(message),
+      ...(telegram && jpeg && { jpeg }),
+    }))
     .filter(({ message }) => message.length > 0);
   if (!rows.length) return;
   await sql.query(
     `INSERT INTO hub_cloud_notification_outbox
-       (event_id, hub_id, installation_id, cloud_origin, observed_at, message, telegram)
-     SELECT item.id, $1, $2, $3, $4, item.message, $6
-       FROM jsonb_to_recordset($5::jsonb) AS item(id uuid, message text)
+       (event_id, hub_id, installation_id, cloud_origin, observed_at, message, telegram, jpeg)
+     SELECT item.id, $1, $2, $3, $4, item.message, $6, decode(item.jpeg, 'base64')
+       FROM jsonb_to_recordset($5::jsonb) AS item(id uuid, message text, jpeg text)
      ON CONFLICT (event_id) DO NOTHING`,
     [...identity(target), observedAt, JSON.stringify(rows), telegram],
   );
@@ -168,8 +174,10 @@ export class HubCloudNotifications {
         [target.hubId],
       );
       if (!locks[0]?.acquired || signal.aborted) return;
-      const { rows } = await sql.query<CloudNotification & { at: Date; telegram: boolean }>(
-        `SELECT event_id AS id, observed_at AS at, message, telegram
+      const { rows } = await sql.query<
+        Omit<CloudNotification, 'jpeg'> & { at: Date; telegram: boolean; jpeg: Buffer | null }
+      >(
+        `SELECT event_id AS id, observed_at AS at, message, telegram, jpeg
            FROM hub_cloud_notification_outbox
           WHERE hub_id = $1 AND installation_id = $2 AND cloud_origin = $3
             AND observed_at >= now() - interval '7 days'
@@ -189,28 +197,62 @@ export class HubCloudNotifications {
         !current.claim
       )
         return;
-      const events = rows.map(({ id, at, message, telegram }) => ({
+      const events = rows.map(({ id, at, message, telegram, jpeg }) => ({
         id,
         at: at.toISOString(),
         message,
         ...(telegram && { telegram: true }),
+        ...(telegram && jpeg && { jpeg: jpeg.toString('base64') }),
       }));
       const payload = { hubId: target.hubId, installationId: target.installationId, events };
+      const limit = events.some(({ jpeg }) => jpeg)
+        ? maximumPhotoRequestBytes
+        : maximumRequestBytes;
       let body = JSON.stringify(payload);
-      while (Buffer.byteLength(body) > maximumRequestBytes && events.length > 1) {
+      while (Buffer.byteLength(body) > limit && events.length > 1) {
         events.pop();
         body = JSON.stringify(payload);
       }
-      const response = await this.request(target.origin + '/api/v1/hubs/notifications', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + current.claim.broker.password,
+      const hasPhoto = events.some(({ jpeg }) => jpeg);
+      const authorization = 'Bearer ' + current.claim.broker.password;
+      const send = (body: string, timeout: number) =>
+        this.request(target.origin + '/api/v1/hubs/notifications', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: authorization,
+          },
+          body,
+          redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+        });
+      let response = await send(body, hasPhoto ? 9000 : requestTimeoutMs).catch(
+        (error: unknown) => {
+          if (
+            hasPhoto &&
+            !signal.aborted &&
+            error instanceof Error &&
+            error.name === 'TimeoutError'
+          )
+            return undefined;
+          throw error;
         },
-        body,
-        redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]),
-      });
+      );
+      // Older cloud versions reject the attachment field. A slow upload must not hide the alarm.
+      if (hasPhoto && (!response || response.status === 400 || response.status === 413)) {
+        await response?.body?.cancel();
+        const textEvents = events.map(({ jpeg: _, ...event }) => event);
+        while (
+          Buffer.byteLength(JSON.stringify({ ...payload, events: textEvents })) >
+            maximumRequestBytes &&
+          textEvents.length > 1
+        ) {
+          textEvents.pop();
+          events.pop();
+        }
+        response = await send(JSON.stringify({ ...payload, events: textEvents }), requestTimeoutMs);
+      }
+      if (!response) throw new Error('Cloud notifications not acknowledged');
       if (!(await acknowledged(response))) throw new Error('Cloud notifications not acknowledged');
       await sql.query(
         `DELETE FROM hub_cloud_notification_outbox

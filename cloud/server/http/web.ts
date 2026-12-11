@@ -72,7 +72,7 @@ export async function serveCloudWeb(
     response.setHeader('X-Frame-Options', 'SAMEORIGIN');
     response.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
     );
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',

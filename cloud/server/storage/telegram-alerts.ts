@@ -147,7 +147,7 @@ export class CloudTelegramAlarmStore implements TelegramAlarmDeliveryStore {
            FROM due WHERE (d.notification_id,d.chat_id)=(due.notification_id,due.chat_id)
          RETURNING d.notification_id,d.chat_id,d.attempts,d.lease
        )
-       SELECT c.notification_id AS "eventId",c.chat_id AS "chatId",c.attempts,c.lease,n.message
+       SELECT c.notification_id AS "eventId",c.chat_id AS "chatId",c.attempts,c.lease,n.message,n.jpeg
          FROM claimed c JOIN cloud_notifications n ON n.id=c.notification_id`,
       [
         this.homeId,
@@ -159,9 +159,10 @@ export class CloudTelegramAlarmStore implements TelegramAlarmDeliveryStore {
         new Date(at + alarmLeaseMs),
       ],
     );
-    return rows.map(({ message, ...target }) => ({
+    return rows.map(({ message, jpeg, ...target }) => ({
       ...target,
       message: formatTelegramMessage(message.split('\n')),
+      ...(jpeg && { jpeg }),
     }));
   }
 

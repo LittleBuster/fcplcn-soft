@@ -4,23 +4,30 @@ import type { ControllerKind } from '../../../shared/types.js';
 import type { View } from '../app/types';
 import type { SceneGroup } from '../features/scenes/types';
 
-const sceneHashes: Record<SceneGroup, string> = {
+type PultSection = SceneGroup | 'cameras' | null;
+
+const pultHashes: Record<NonNullable<PultSection>, string> = {
   instant: '#pult/scenes',
   scheduled: '#pult/scenes/scheduled',
+  cameras: '#pult/cameras',
 };
 
-function sceneGroupFromHash(): SceneGroup | null {
-  if (window.location.hash === sceneHashes.instant) return 'instant';
-  if (window.location.hash === sceneHashes.scheduled) return 'scheduled';
+function pultSectionFromHash(): PultSection {
+  if (window.location.hash === pultHashes.instant) return 'instant';
+  if (window.location.hash === pultHashes.scheduled) return 'scheduled';
+  if (window.location.hash === pultHashes.cameras) return 'cameras';
   return null;
 }
 
-const isPult = () => window.location.hash === '#pult' || sceneGroupFromHash() !== null;
+function viewFromHash(): View {
+  if (window.location.hash === '#pult' || pultSectionFromHash() !== null) return 'pult';
+  return window.location.hash === '#cameras' ? 'cameras' : 'overview';
+}
 
 /** Держит выбор PLC и фильтры отдельно от серверных данных. */
 export function useHubNavigation(clearNotice: () => void) {
-  const [view, setView] = useState<View>(isPult() ? 'pult' : 'overview');
-  const [pultSceneGroup, setPultSceneGroup] = useState(sceneGroupFromHash);
+  const [view, setView] = useState<View>(viewFromHash);
+  const [pultSection, setPultSection] = useState(pultSectionFromHash);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<ControllerKind | 'all'>('all');
   const [query, setQuery] = useState('');
@@ -43,8 +50,8 @@ export function useHubNavigation(clearNotice: () => void) {
     const followLink = () => {
       setConfiguringId(null);
       setSelectedId(null);
-      setPultSceneGroup(sceneGroupFromHash());
-      setView(isPult() ? 'pult' : 'overview');
+      setPultSection(pultSectionFromHash());
+      setView(viewFromHash());
       window.scrollTo({ top: 0, behavior: 'instant' });
     };
     window.addEventListener('hashchange', followLink);
@@ -55,20 +62,22 @@ export function useHubNavigation(clearNotice: () => void) {
   function navigate(next: View) {
     setConfiguringId(null);
     setView(next);
-    setPultSceneGroup(null);
+    setPultSection(null);
     setSelectedId(null);
     window.history.replaceState(
       null,
       '',
-      next === 'pult' ? '#pult' : window.location.pathname + window.location.search,
+      next === 'pult' || next === 'cameras'
+        ? `#${next}`
+        : window.location.pathname + window.location.search,
     );
     window.scrollTo({ top: 0, behavior: 'instant' });
     clearNotice();
   }
 
-  function selectPultSceneGroup(group: SceneGroup | null) {
-    setPultSceneGroup(group);
-    window.history.replaceState(null, '', group ? sceneHashes[group] : '#pult');
+  function selectPultSection(section: PultSection) {
+    setPultSection(section);
+    window.history.replaceState(null, '', section ? pultHashes[section] : '#pult');
     clearNotice();
   }
 
@@ -98,8 +107,9 @@ export function useHubNavigation(clearNotice: () => void) {
     configureIrrigation,
     setConfiguringId,
     navigate,
-    pultSceneGroup,
-    selectPultSceneGroup,
+    pultSceneGroup: pultSection === 'cameras' ? null : pultSection,
+    pultCameras: pultSection === 'cameras',
+    selectPultSection,
     openDevice,
   };
 }

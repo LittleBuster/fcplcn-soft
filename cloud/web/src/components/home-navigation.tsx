@@ -54,6 +54,15 @@ export function HomeNavigation({
           <Icon name="home" />
           {isAdmin ? 'Управление' : 'Пульт'}
         </button>
+        <button
+          type="button"
+          data-cloud-nav="cameras"
+          class={view === 'cameras' ? 'active' : ''}
+          onClick={() => setView('cameras')}
+        >
+          <Icon name="camera" />
+          Камеры
+        </button>
         {canConfigure ? (
           <button
             data-cloud-nav="connection"

@@ -91,10 +91,11 @@ async function run() {
         return;
       }
     }
-    errors.push(message.text());
+    errors.push(`${message.text()} ${message.location().url}`);
   });
   page.on('request', (request) => {
-    if (!request.url().startsWith(base)) external.push(request.url());
+    if (!request.url().startsWith(base) && !request.url().startsWith('data:image/jpeg;base64,'))
+      external.push(request.url());
   });
   const overview = () => context.request.get(base + '/api/v1/overview').then((r) => r.json());
   async function screenshot(name) {
@@ -142,6 +143,45 @@ async function run() {
     await page.waitForSelector('[data-device-id="fcplcn-demo-living"]');
     assert.equal(await page.locator('[data-device-id]').count(), 3);
     assert.equal(await page.locator('.board-art').count(), 3);
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Главное меню' })
+        .getByRole('button', { name: 'Telegram' }),
+    ).toHaveCount(0);
+    await page.locator('[data-nav="cameras"]').click();
+    const camerasBrowser = require('./cameras.browser.cjs');
+    const cameraId = await camerasBrowser.checkCameraPage({
+      page,
+      scope: page,
+      expect,
+      prefix: '/api/v1/cameras',
+      screenshot: () => screenshot('hub-camera-photo'),
+    });
+    await page.locator('[data-nav="pult"]').click();
+    await page.locator('[data-pult-tab="cameras"]').click();
+    await expect(
+      page.locator(
+        `[data-pult-cameras] [data-camera-card="${cameraId}"] [data-camera-thumbnail] img`,
+      ),
+    ).toBeVisible();
+    await expect(page.locator('[data-pult-cameras] [data-camera-settings]')).toHaveCount(0);
+    if (process.env.FCPLCN_TEST_HLS_PLAYBACK === '1')
+      await camerasBrowser.checkCameraPlayback({
+        page,
+        scope: page,
+        expect,
+        id: cameraId,
+        prefix: '/api/v1/cameras',
+      });
+    await page.getByRole('button', { name: 'Панель хаба', exact: true }).click();
+    await camerasBrowser.checkSecurityCamera({ page, scope: page, expect, id: cameraId });
+    if (process.env.FCPLCN_HUB_BROWSER_CAMERAS_ONLY === '1') {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(external, []);
+      console.log('FCPLCn hub cameras passed: discovery, snapshots, Pult and security binding.');
+      return;
+    }
+    await page.locator('[data-nav="overview"]').click();
     await require('./illustration.browser.cjs').checkIllustration({
       page,
       artifacts,
@@ -263,14 +303,7 @@ async function run() {
     await require('./scenes.browser.cjs').checkScenes({ page, context, base, engine, artifacts });
     const restoredScenes = new Scenes(engine, { directory, demo: true });
     assert.deepEqual(restoredScenes.snapshot().definitions, scenes.snapshot().definitions);
-    await page.locator('[data-nav="telegram"]').click();
-    await page.locator('[data-telegram-moved]').waitFor();
-    assert.match(await page.locator('[data-telegram-moved]').textContent(), /облачной панели/);
-    assert.equal(await page.locator('[data-telegram-settings]').count(), 0);
-    await page
-      .locator('[data-telegram-moved]')
-      .getByRole('button', { name: 'Подключение к облаку' })
-      .click();
+    await page.locator('[data-nav="cloud"]').click();
     await page.locator('[data-cloud-settings]').waitFor();
     await require('./cloud.browser.cjs').checkCloudSettings({ page, base, artifacts });
     await require('./plc-mqtt.browser.cjs').checkPlcMqtt({ page, base });

@@ -4,6 +4,7 @@ import type { ComponentChildren } from 'preact';
 /** Закрытый набор имён, чтобы опечатка в значке обнаруживалась при сборке. */
 type Name =
   | 'cloud'
+  | 'camera'
   | 'home'
   | 'users'
   | 'bell'
@@ -24,6 +25,12 @@ type Name =
 
 /** Геометрия значков в общей системе координат 24 × 24. */
 const paths: Record<Name, ComponentChildren> = {
+  camera: (
+    <>
+      <path d="M3 7h4l2-3h6l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
+      <circle cx="12" cy="13" r="4" />
+    </>
+  ),
   cloud: (
     <>
       <path d="M6 18a5 5 0 1 1 1-10 7 7 0 0 1 13 2 4 4 0 0 1-1 8H6Z" />
