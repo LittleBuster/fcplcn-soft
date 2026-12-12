@@ -1,5 +1,6 @@
 /** @file Route Telegram menu operations only to the same paired home and live hub session. */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { cameraRoute, MAX_CAMERA_JPEG_BYTES } from '../../../hub/shared/cameras.js';
 import type { CloudActor, CloudMethod } from '../../../hub/shared/cloud.js';
 import type { HistoryPeriod, HistoryRoute } from '../../../hub/shared/history-routes.js';
 import type { MeteoHistory } from '../../../hub/shared/meteo-history.js';
@@ -10,7 +11,8 @@ import { createTelegramHistoryChart } from '../../../hub/server/telegram/history
 import { createTelegramMeteoChart } from '../../../hub/server/telegram/meteo.js';
 import type { CloudBridgeAPI } from '../application/hub-operations.js';
 import { CloudBridgeError } from '../bridge.js';
-import { CloudError, object } from '../errors.js';
+import { decodeCameraJpeg } from '../camera-jpeg.js';
+import { CloudError, label, object } from '../errors.js';
 import type { CloudHomes } from '../users.js';
 import type { AuditOutcome, CloudAuditResults } from '../storage/audit-results.js';
 
@@ -41,6 +43,12 @@ function requireReply<T>(result: { status: number; data: unknown }): T {
       result.status,
     );
   return result.data as T;
+}
+
+function cameraSnapshotPath(id: unknown): string | undefined {
+  if (typeof id !== 'string') return;
+  const path = `/cameras/${id}/snapshot`;
+  if (cameraRoute('GET', path)?.kind === 'snapshot') return path;
 }
 
 function historyPath(route: HistoryRoute): string {
@@ -102,16 +110,18 @@ export class CloudTelegramActions {
     const { hubId } = session;
     const snapshot = this.live(session);
     if (!hubId || !snapshot) throw new CloudError('Хаб не в сети. Команда не отправлена.', 503);
+    const camera = cameraRoute(method, path);
     const actor: CloudActor = {
       userId: session.chatId,
       displayName: session.name.slice(0, 128),
-      role: 'owner',
-      securityControl: true,
+      role: camera ? 'viewer' : 'owner',
+      securityControl: !camera,
       source: 'telegram',
     };
     const deviceId = /^\/devices\/(fcplcn-[a-zA-Z0-9_-]+)\/(?:commands$|service\/)/.exec(path)?.[1];
     const device = snapshot.devices.find(({ id }) => id === deviceId);
     const authorize = async () => {
+      if (!session.permitted()) throw new CloudError('Доступ Telegram отозван', 403);
       const currentHub = await this.options.activeHub(this.homeId);
       const current = this.live(session);
       if (currentHub !== hubId || !current)
@@ -157,6 +167,7 @@ export class CloudTelegramActions {
         authorize,
       );
       await finish(auditOutcome(result));
+      if (camera) await authorize();
       return result;
     } catch (error) {
       await finish(error instanceof CloudBridgeError && !error.unknown ? 'rejected' : 'unknown');
@@ -171,6 +182,29 @@ export class CloudTelegramActions {
     snapshot: () => this.live() ?? disconnected,
     scenes: () => this.live()?.scenes ?? { definitions: [], activeRun: null, runs: [] },
     houseStatus: () => this.live()?.houseSecurity,
+    cameras: async () => {
+      const data = requireReply<unknown>(await this.request('GET', '/cameras'));
+      if (!object(data) || !Array.isArray(data.cameras))
+        throw new CloudError('Хаб вернул некорректный список камер', 502);
+      return data.cameras.map((camera: unknown) => {
+        if (
+          !object(camera) ||
+          typeof camera.id !== 'string' ||
+          !cameraSnapshotPath(camera.id) ||
+          !label(camera.name)
+        )
+          throw new CloudError('Хаб вернул некорректный список камер', 502);
+        return { id: camera.id, name: camera.name };
+      });
+    },
+    cameraSnapshot: async (id) => {
+      const path = cameraSnapshotPath(id);
+      if (!path) throw new CloudError('Камера не найдена', 404);
+      const data = requireReply<unknown>(await this.request('GET', path));
+      const image = decodeCameraJpeg(object(data) ? data.jpeg : undefined, MAX_CAMERA_JPEG_BYTES);
+      if (!image) throw new CloudError('Хаб вернул некорректный снимок камеры', 502);
+      return image;
+    },
     command: async (deviceId, controller, itemId, value) => {
       const device = this.live()?.devices.find(({ id }) => id === deviceId);
       const revision = device?.controllers[controller]?.data.revision;

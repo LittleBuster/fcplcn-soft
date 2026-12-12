@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { CloudHubView } from '../../hub/shared/cloud.js';
+import { cloudPermitted, type CloudHubView } from '../../hub/shared/cloud.js';
+import { MAX_CAMERA_JPEG_BYTES } from '../../hub/shared/cameras.js';
 import type { HubSnapshot } from '../../hub/shared/types.js';
 import type { StoredTelegram } from '../../hub/server/telegram/store.js';
 import type { CloudBridgeAPI } from '../server/application/hub-operations.js';
@@ -225,4 +226,91 @@ test('Telegram dispatch checks the current home and live PLC again at send and r
   ]);
   await gateway.withChat(context, async () => {});
   assert.equal(reset, 2);
+});
+
+test('Telegram cameras use read-only home-scoped RPC and check access before returning JPEGs', async () => {
+  const camera = { id: randomUUID(), name: 'Калитка' };
+  const snapshotPath = `/cameras/${camera.id}/snapshot`;
+  const jpeg = Buffer.from('ffd8ffe00000ffd9', 'hex');
+  let encoded = jpeg.toString('base64');
+  let paired = 'hub-a';
+  let revokeOnReply = false;
+  let switchOnReply = false;
+  let permitted = true;
+  const calls: string[] = [];
+  const snapshot: HubSnapshot = {
+    broker: { connected: true, error: null },
+    devices: [],
+    commands: [],
+    product: { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' },
+    mode: 'mqtt',
+    now: '',
+    scenes: { definitions: [], activeRun: null, runs: [] },
+  };
+  const gateway = new CloudTelegramActions('home-a', {
+    activeHub: async (homeId) => {
+      assert.equal(homeId, 'home-a');
+      return paired;
+    },
+    bridge: {
+      snapshot: () => ({ online: true, sessionId: 'running', lastSeenAt: null, snapshot }),
+      revoke() {},
+      async request(hubId, method, path, body, actor, signal, authorize) {
+        assert.equal(hubId, 'hub-a');
+        assert.equal(method, 'GET');
+        assert.equal(body, undefined);
+        assert.equal(actor.userId, chatId);
+        assert.equal(actor.source, 'telegram');
+        assert.equal(actor.role, 'viewer');
+        assert.equal(signal?.aborted, false);
+        assert.equal(cloudPermitted(actor, method, path, body), true);
+        await authorize!();
+        calls.push(path);
+        if (path === '/cameras')
+          return {
+            status: 200,
+            data: { cameras: [{ ...camera, settings: { host: '192.168.10.1' } }] },
+          };
+        assert.equal(path, snapshotPath);
+        if (revokeOnReply) permitted = false;
+        if (switchOnReply) paired = 'hub-b';
+        return { status: 200, data: { jpeg: encoded } };
+      },
+    },
+  });
+  const { cameras, cameraSnapshot } = gateway.actions;
+  assert.ok(cameras && cameraSnapshot);
+  const chat = {
+    chatId,
+    name: 'Семья',
+    permitted: () => permitted,
+    signal: new AbortController().signal,
+    resetMenus() {},
+  };
+  await assert.rejects(cameras(), /Доступ Telegram отозван/);
+  await gateway.withChat(chat, async () => {
+    assert.deepEqual(await cameras(), [camera]);
+    assert.deepEqual(await cameraSnapshot(camera.id), jpeg);
+    assert.deepEqual(await cameraSnapshot(camera.id), jpeg);
+    assert.deepEqual(calls, ['/cameras', snapshotPath, snapshotPath]);
+    await assert.rejects(cameraSnapshot(camera.id + '/../../bypass'), /Камера не найдена/);
+    assert.equal(calls.length, 3);
+
+    for (const invalid of ['invalid', encoded + '\n', 'A'.repeat(MAX_CAMERA_JPEG_BYTES * 2)]) {
+      encoded = invalid;
+      await assert.rejects(cameraSnapshot(camera.id), /некорректный снимок/);
+    }
+    encoded = jpeg.toString('base64');
+    revokeOnReply = true;
+    await assert.rejects(cameraSnapshot(camera.id), /Доступ Telegram отозван/);
+    permitted = true;
+    revokeOnReply = false;
+    switchOnReply = true;
+    await assert.rejects(cameraSnapshot(camera.id), /Связь с хабом изменилась/);
+  });
+  const telegram = { userId: chatId, role: 'viewer', source: 'telegram' } as const;
+  assert.equal(cloudPermitted(telegram, 'GET', snapshotPath, { channel: 'other' }), false);
+  assert.equal(cloudPermitted(telegram, 'GET', snapshotPath, { host: '192.168.10.1' }), false);
+  assert.equal(cloudPermitted(telegram, 'POST', '/cameras/discover'), false);
+  assert.equal(cloudPermitted({ ...telegram, role: 'owner' }, 'GET', '/cameras'), false);
 });

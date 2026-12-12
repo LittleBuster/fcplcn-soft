@@ -11,6 +11,7 @@ export interface TelegramReply {
   parse_mode?: 'HTML';
   chart?: TelegramPhoto;
   alarmPhoto?: TelegramPhoto;
+  cameraPhoto?: TelegramPhoto;
   reply_markup: {
     keyboard?: string[][];
     resize_keyboard?: boolean;
@@ -172,16 +173,17 @@ export class TelegramClient implements TelegramTransport {
   }
 
   async send(chatId: string, reply: TelegramReply, signal: AbortSignal): Promise<void> {
-    const photo = reply.alarmPhoto ?? reply.chart;
+    const jpeg = reply.cameraPhoto ?? reply.alarmPhoto;
+    const photo = jpeg ?? reply.chart;
     if (photo) {
       const upload = new FormData();
       upload.set('chat_id', chatId);
       upload.set(
         'photo',
         new Blob([Uint8Array.from(photo.photo)], {
-          type: reply.alarmPhoto ? 'image/jpeg' : 'image/png',
+          type: jpeg ? 'image/jpeg' : 'image/png',
         }),
-        reply.alarmPhoto ? 'camera.jpg' : 'graph.png',
+        jpeg ? 'camera.jpg' : 'graph.png',
       );
       upload.set('caption', photo.caption.slice(0, 1024).replace(/[\uD800-\uDBFF]$/u, ''));
       upload.set('reply_markup', JSON.stringify(reply.reply_markup));

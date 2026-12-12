@@ -60,13 +60,17 @@ export interface TelegramActions {
     period: MeteoHistoryPeriod,
   ): Promise<TelegramPhoto | null>;
   historyChart?(route: TelegramHistoryRoute, period: HistoryPeriod): Promise<TelegramPhoto | null>;
+  cameras?(): Promise<CameraEntry[]>;
+  cameraSnapshot?(id: string): Promise<Buffer>;
   service?: TelegramControllerSettingsActions['service'];
 }
 
+type CameraEntry = { id: string; name: string };
 type Row = Record<string, unknown>;
 type Page = {
   view:
     | 'home'
+    | 'cameras'
     | 'scenes'
     | 'scheduled'
     | 'scene'
@@ -89,6 +93,7 @@ type Action =
   | { type: 'schedule'; id: string; revision: number; enabled: boolean }
   | { type: 'meteo-chart'; deviceId: string; itemId: string; period: MeteoHistoryPeriod }
   | { type: 'history-chart'; route: TelegramHistoryRoute; period: HistoryPeriod }
+  | { type: 'camera-photo'; camera: CameraEntry }
   | { type: 'page'; page: Page }
   | { type: 'scene'; id: string }
   | {
@@ -123,6 +128,7 @@ interface Session {
   actions: Map<string, Action>;
   updated: number;
   lastRun?: string;
+  cameras?: CameraEntry[];
   editor?: SettingEditor;
   confirmLeak?: boolean;
 }
@@ -157,6 +163,7 @@ const icons: Record<ControllerKind, string> = {
   leaks: '💧',
 };
 const pageSize = 12;
+const cameraMenu = '📷 Камеры';
 const home = (): Page => ({ view: 'home', page: 0 });
 // Include the complete target identity: names, ordinals and item IDs alone can repeat across PLCs.
 const tag = (...parts: string[]) =>
@@ -237,10 +244,12 @@ export class TelegramMenu {
       return this.render(session);
     }
     if (input === '/id') return this.render(session, `Ваш Chat ID: ${chatId}`);
-    if (input === '🔄 Обновить')
-      return session.page.view === 'boiler-protection'
-        ? this.renderBoilerProtection(session, permitted)
-        : this.render(session);
+    if (input === '🔄 Обновить') {
+      if (session.page.view === 'boiler-protection')
+        return this.renderBoilerProtection(session, permitted);
+      if (session.page.view === 'cameras') return this.renderCameras(session, permitted);
+      return this.render(session);
+    }
     const action = session.actions.get(input);
     if (!action) {
       const editor = session.editor;
@@ -261,6 +270,24 @@ export class TelegramMenu {
       session.editor = undefined;
       if (session.page.view === 'boiler-protection')
         return this.renderBoilerProtection(session, permitted);
+      if (session.page.view === 'cameras') return this.renderCameras(session, permitted);
+    } else if (action.type === 'camera-photo') {
+      const { camera } = action;
+      const page = session.page;
+      if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');
+      try {
+        const photo = await this.actions.cameraSnapshot?.(camera.id);
+        if (page !== session.page || !permitted())
+          return this.render(session, 'Запрос устарел или доступ отозван.');
+        if (photo)
+          return {
+            ...this.render(session),
+            cameraPhoto: { photo, caption: `📷 ${camera.name}` },
+          };
+      } catch {
+        // Do not expose private camera or connection details in the chat.
+      }
+      notice = '⚠️ Не удалось получить снимок с камеры.';
     } else if (action.type === 'leak-valve') {
       try {
         const snapshot = this.actions.snapshot();
@@ -522,9 +549,28 @@ export class TelegramMenu {
     return this.render(session);
   }
 
+  private async renderCameras(session: Session, permitted: () => boolean): Promise<TelegramReply> {
+    session.cameras = undefined;
+    if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');
+    const page = session.page;
+    try {
+      const cameras = await this.actions.cameras?.();
+      if (page !== session.page || !permitted())
+        return this.render(session, 'Запрос устарел или доступ отозван.');
+      if (cameras) {
+        session.cameras = cameras;
+        return this.render(session);
+      }
+    } catch {
+      // Camera access or availability can change while the hub is responding.
+    }
+    return this.render(session, '⚠️ Не удалось получить список камер.');
+  }
+
   /** @brief Build bounded text and a native persistent reply keyboard from the latest snapshot. */
   private render(session: Session, notice = '', protection?: string[]): TelegramReply {
     session.actions = new Map();
+    if (session.page.view !== 'cameras') session.cameras = undefined;
     const keyboard: string[][] = [];
     const lines: string[] = [];
     const headings = new Set<number>();
@@ -570,7 +616,10 @@ export class TelegramMenu {
     };
     const snapshot = this.actions.snapshot();
     const device = snapshot.devices.find((entry) => entry.id === session.page.deviceId);
-    if (!['home', 'scenes', 'scheduled', 'scene'].includes(session.page.view) && !device) {
+    if (
+      !['home', 'cameras', 'scenes', 'scheduled', 'scene'].includes(session.page.view) &&
+      !device
+    ) {
       session.page = home();
       session.editor = undefined;
       notice = notice || 'Устройство больше не найдено.';
@@ -628,6 +677,22 @@ export class TelegramMenu {
         nav('🎬 Сценарии', { view: 'scenes', page: 0 }),
         nav('🗓 По расписанию', { view: 'scheduled', page: 0 }),
       ]);
+      if (this.actions.cameras && this.actions.cameraSnapshot)
+        keyboard.push([nav(cameraMenu, { view: 'cameras', page: 0 })]);
+    } else if (session.page.view === 'cameras') {
+      lines.push(cameraMenu);
+      const cameras = session.cameras;
+      if (cameras) {
+        if (!cameras.length) lines.push('Камеры пока не добавлены.');
+        for (const camera of paginate(cameras))
+          keyboard.push([
+            add(`📷 ${camera.name} · ${tag('camera', camera.id)}`, {
+              type: 'camera-photo',
+              camera,
+            }),
+          ]);
+        pages(cameras.length);
+      }
     } else if (session.page.view === 'scenes' || session.page.view === 'scheduled') {
       const scheduled = session.page.view === 'scheduled';
       lines.push(scheduled ? '🗓 Сценарии по расписанию' : '🎬 Мгновенные сценарии');

@@ -5,6 +5,7 @@ import { insertCloudNotifications } from './notification-insert.js';
 import { authenticatePairedHub } from './paired-hub-auth.js';
 import { enqueueCloudTelegramNotifications } from './telegram-alerts.js';
 import { MAX_ALARM_CAMERA_JPEG_BYTES } from '../../../hub/shared/cameras.js';
+import { decodeCameraJpeg } from '../camera-jpeg.js';
 
 const retention = "interval '30 days'";
 
@@ -12,14 +13,7 @@ function alarmJpeg(value: unknown): string | undefined {
   if (value === undefined) return;
   if (typeof value !== 'string' || value.length > 4 * Math.ceil(MAX_ALARM_CAMERA_JPEG_BYTES / 3))
     throw new CloudError('Недопустимый размер снимка тревоги');
-  const image = Buffer.from(value, 'base64');
-  if (
-    image.length < 4 ||
-    image.length > MAX_ALARM_CAMERA_JPEG_BYTES ||
-    image.toString('base64') !== value ||
-    image.readUInt16BE(0) !== 0xffd8 ||
-    image.readUInt16BE(image.length - 2) !== 0xffd9
-  )
+  if (!decodeCameraJpeg(value, MAX_ALARM_CAMERA_JPEG_BYTES))
     throw new CloudError('Снимок тревоги должен быть в формате JPEG');
   return value;
 }

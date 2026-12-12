@@ -33,6 +33,7 @@ import { PostgresMeteoHistoryStore } from '../../hub/server/meteo-postgres.js';
 import { createMeteoHistoryQuery } from '../../hub/server/meteo-query.js';
 import { ThermostatHistoryStore } from '../../hub/server/thermostat-history.js';
 import { Scenes } from '../../hub/server/scenes.js';
+import { TelegramMenu } from '../../hub/server/telegram/menu.js';
 import { HubCloudStore } from '../../hub/server/cloud/store.js';
 import { HubCloud } from '../../hub/server/cloud/uplink.js';
 import { CloudFirmwareInstaller, type FirmwareJob } from '../../hub/server/cloud/firmware.js';
@@ -360,6 +361,39 @@ test(
       assert.equal(shot.status, 200, await shot.clone().text());
       assert.match(((await shot.json()) as CameraSnapshot).jpeg, /^\/9j\//);
       assert.deepEqual(snapshotChannels, ['sub']);
+
+      const telegram = new CloudTelegramActions(home.id, {
+        bridge,
+        activeHub: (homeId) => server.pairing.active(homeId),
+      });
+      const menu = new TelegramMenu(telegram.actions);
+      const signal = AbortSignal.timeout(8000);
+      const telegramChat = {
+        chatId: '123456789',
+        name: 'Испытательный чат',
+        permitted: () => true,
+        signal,
+        resetMenus: () => menu.clear(),
+      };
+      await telegram.withChat(telegramChat, async () => {
+        const press = (label: string) =>
+          menu.handle(telegramChat.chatId, label, telegramChat.permitted, signal);
+        const root = await press('/start');
+        const cameras = root.reply_markup.keyboard?.flat().find((button) => /Камеры/u.test(button));
+        assert.ok(cameras);
+        const list = await press(cameras);
+        const button = list.reply_markup.keyboard
+          ?.flat()
+          .find((label) => label.includes(camera.name));
+        assert.ok(button);
+        const photo = (await press(button)).cameraPhoto;
+        assert.equal(photo?.caption, `📷 ${camera.name}`);
+        assert.deepEqual(
+          photo?.photo,
+          await readFile(new URL('../../hub/server/assets/camera-demo.jpg', import.meta.url)),
+        );
+      });
+      assert.deepEqual(snapshotChannels, ['sub', 'main']);
 
       const wrongChannel = await owner.call(cameraPath + '/stream', { channel: 'offline' });
       assert.equal(wrongChannel.status, 202, await wrongChannel.clone().text());

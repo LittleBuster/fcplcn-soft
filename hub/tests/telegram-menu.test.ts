@@ -146,6 +146,112 @@ async function sockets(menu: TelegramMenu, chat = '42') {
   );
 }
 
+const cameraId = (index: number) =>
+  `01234567-1234-4234-8234-${index.toString(16).padStart(12, '0')}`;
+const cameraJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+
+test('Telegram paginates camera names and binds snapshot buttons to the selected camera ID', async () => {
+  const f = fixture();
+  const press = (label: string, chat = '42') => f.menu.handle(chat, label, () => true);
+  assert.ok(!buttons(await press('/start')).includes('📷 Камеры'));
+
+  const name = 'Вход <двор>';
+  const duplicate = { id: cameraId(1), name };
+  const selected = { id: cameraId(2), name };
+  let catalog = [
+    duplicate,
+    selected,
+    ...Array.from({ length: 13 }, (_, index) => ({
+      id: cameraId(index + 3),
+      name: `Камера ${String(index + 1).padStart(2, '0')}`,
+    })),
+  ];
+  const captured: string[] = [];
+  f.actions.cameras = async () => catalog;
+  f.actions.cameraSnapshot = async (id) => {
+    captured.push(id);
+    return cameraJpeg;
+  };
+
+  assert.ok(buttons(await press('/start')).includes('📷 Камеры'));
+  const first = await press('📷 Камеры');
+  assert.match(first.text, /Страница 1\/2/);
+  assert.equal(buttons(first).filter((label) => /^📷 (?:Вход|Камера \d)/.test(label)).length, 12);
+  const second = await press('Следующие ▶️');
+  assert.match(second.text, /Страница 2\/2/);
+  assert.ok(buttons(second).some((label) => label.startsWith('📷 Камера 13')));
+  const returned = await press('◀️ Предыдущие');
+  const choices = buttons(returned).filter((label) => label.startsWith('📷 ' + name));
+  assert.equal(choices.length, 2);
+  assert.notEqual(choices[0], choices[1]);
+  assert.equal(captured.length, 0, 'Browsing does not take a snapshot');
+  assert.equal((await press(choices[1], '99')).cameraPhoto, undefined);
+  assert.equal(captured.length, 0, 'A menu button belongs to the chat that opened it');
+
+  const reply = await press(choices[1]);
+  assert.deepEqual(captured, [selected.id]);
+  assert.deepEqual(reply.cameraPhoto, { photo: cameraJpeg, caption: '📷 ' + name });
+  assert.ok(buttons(reply).includes(choices[1]), 'A new press can request a fresh frame');
+
+  catalog = [{ id: cameraId(20), name }, ...catalog.slice(1)];
+  const refreshed = await press('🔄 Обновить');
+  assert.ok(!buttons(refreshed).includes(choices[0]));
+  assert.equal((await press(choices[0])).cameraPhoto, undefined);
+  assert.deepEqual(captured, [selected.id], 'The old button cannot select the replacement camera');
+  assert.ok(buttons(await press('⬅️ Назад')).includes('📷 Камеры'));
+});
+
+test('Telegram keeps camera navigation usable when the list or snapshot is unavailable', async () => {
+  const f = fixture();
+  const name = 'Гараж';
+  const id = cameraId(1);
+  const secret = 'fixture-camera-password';
+  let catalog: { id: string; name: string }[] | undefined;
+  let allowed = true;
+  let failSnapshot = true;
+  const captured: string[] = [];
+  const press = (label: string) => f.menu.handle('42', label, () => allowed);
+  f.actions.cameras = async () => {
+    if (!catalog) throw new Error(secret);
+    return catalog;
+  };
+  f.actions.cameraSnapshot = async (id) => {
+    captured.push(id);
+    if (failSnapshot) throw new Error(secret);
+    allowed = false;
+    return cameraJpeg;
+  };
+
+  await press('/start');
+  const offline = await press('📷 Камеры');
+  assert.match(offline.text, /Не удалось получить список камер/);
+  assert.ok(!offline.text.includes(secret));
+  catalog = [];
+  const empty = await press('🔄 Обновить');
+  assert.match(empty.text, /Камеры пока не добавлены/);
+  catalog = [{ id, name }];
+  const available = await press('🔄 Обновить');
+  const button = buttons(available).find((label) => label.startsWith('📷 ' + name));
+  assert.ok(button);
+
+  allowed = false;
+  assert.equal((await press(button)).cameraPhoto, undefined);
+  assert.equal(captured.length, 0);
+  allowed = true;
+  await press('/start');
+  assert.ok(buttons(await press('📷 Камеры')).includes(button));
+  const failed = await press(button);
+  assert.equal(failed.cameraPhoto, undefined);
+  assert.match(failed.text, /Не удалось получить снимок/);
+  assert.ok(!failed.text.includes(secret));
+  assert.ok(buttons(failed).includes(button));
+
+  failSnapshot = false;
+  const revoked = await press(button);
+  assert.equal(revoked.cameraPhoto, undefined);
+  assert.deepEqual(captured, [id, id], 'An in-flight frame is discarded after revocation');
+});
+
 test('Telegram exposes read-only phase, boiler, pump and floor readings on each PLC', async () => {
   const f = fixture();
   const device = f.snapshot.devices[0];

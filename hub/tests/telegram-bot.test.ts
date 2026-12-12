@@ -674,6 +674,29 @@ test('HTTPS transport fixes the host, forbids redirects, uses native keyboard an
   assert.equal(camera.type, 'image/jpeg');
   assert.equal(camera.name, 'camera.jpg');
   assert.deepEqual(Buffer.from(await camera.arrayBuffer()), jpeg);
+  const cameraKeyboard = { keyboard: [['📷 Гараж', '⬅️ Назад']], is_persistent: true };
+  await client.send(
+    '42',
+    {
+      text: '<b>Камеры</b>',
+      parse_mode: 'HTML',
+      cameraPhoto: { photo: jpeg, caption: '📷 Гараж <ворота>' },
+      reply_markup: cameraKeyboard,
+    },
+    signal,
+  );
+  const requestedPhoto = requests[4];
+  assert.match(requestedPhoto.url, /^https:\/\/api.telegram.org\/bot[^/]+\/sendPhoto$/);
+  const cameraUpload = requestedPhoto.init.body;
+  assert.ok(cameraUpload instanceof FormData);
+  assert.equal(cameraUpload.get('chat_id'), '42');
+  assert.equal(cameraUpload.get('caption'), '📷 Гараж <ворота>');
+  assert.equal(cameraUpload.get('parse_mode'), null);
+  assert.deepEqual(JSON.parse(String(cameraUpload.get('reply_markup'))), cameraKeyboard);
+  const uploadedJpeg = cameraUpload.get('photo');
+  assert.ok(uploadedJpeg instanceof File);
+  assert.equal(uploadedJpeg.type, 'image/jpeg');
+  assert.deepEqual(Buffer.from(await uploadedJpeg.arrayBuffer()), jpeg);
   const failing = new TelegramClient(token, (async () => {
     throw new Error('Failed https://api.telegram.org/bot' + token);
   }) as typeof fetch);
