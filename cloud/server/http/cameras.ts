@@ -1,6 +1,7 @@
 /** @file Browser HLS reads and the paired hub's ticket-scoped media upload. */
 import type { IncomingMessage } from 'node:http';
 import {
+  CAMERA_STREAM_FAILURE,
   cameraMediaName,
   cameraMediaType,
   cameraPlaybackOptions,
@@ -48,10 +49,18 @@ export async function uploadCameraMedia(
   const route = cameraUploadPath.exec(path);
   if (!route) return false;
   const [, id, filename] = route;
-  if (method !== 'PUT' || !cameraMediaName(filename))
+  const failed = filename === CAMERA_STREAM_FAILURE;
+  if (failed ? method !== 'POST' : method !== 'PUT' || !cameraMediaName(filename))
     throw new CloudError('Метод камеры не найден', 404);
   const auth = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(request.headers.authorization ?? '');
   if (!auth) throw new CloudError('Требуется разрешение на передачу видео', 401);
+  if (failed) {
+    if (request.headers['transfer-encoding'] || Number(request.headers['content-length'] ?? 0))
+      throw new CloudError('Сигнал ошибки видеопотока должен быть пустым');
+    cameraMedia.reportFailure(id, auth[1]);
+    response.writeHead(204, { 'Cache-Control': 'no-store' }).end();
+    return true;
+  }
   const length = Number(request.headers['content-length']);
   await cameraMedia.upload(id, auth[1], filename, length, () =>
     mediaBody(request, filename, length),
@@ -77,26 +86,56 @@ export async function homeCameraRoutes(
     if (!cameraPlaybackOptions(playback))
       throw new CloudError('Некорректные параметры просмотра камеры');
     if (!hubId) throw new CloudError('Хаб этого дома не подключён', 503);
-    const grant = cameraMedia.create(homeId, hubId, current.user.id);
+    if (response.destroyed) return true;
+    const disconnected = new AbortController();
+    let viewerId: string | undefined;
+    const cancel = () => {
+      if (response.writableFinished) return;
+      disconnected.abort();
+      if (viewerId) cameraMedia.remove(viewerId);
+    };
+    response.once('close', cancel);
     try {
-      const result = await operations.forward(current, membership, method, path, {
-        ...grant,
-        ...(playback.quality !== undefined && { quality: playback.quality }),
-        ...(playback.allowHevc === true && { allowHevc: true }),
-      });
-      if (result.status !== 202 || !object(result.data) || result.data.id !== grant.id) {
-        cameraMedia.remove(grant.id);
-        if (result.status >= 400) {
-          reply(response, result.status, result.data);
-          return true;
-        }
-        throw new CloudError('Хаб не подтвердил запуск видеопотока', 502);
+      const { id } = await cameraMedia.open(
+        { homeId, hubId, userId: current.user.id },
+        { cameraId: camera.id, ...playback },
+        async (grant) => {
+          // A second viewer may still need the upload after the first HTTP client leaves.
+          const result = await operations.forward(
+            current,
+            membership,
+            method,
+            path,
+            { ...grant, ...playback },
+            undefined,
+            hubId,
+          );
+          if (result.status >= 400)
+            throw new CloudError(
+              object(result.data) && typeof result.data.error === 'string'
+                ? result.data.error
+                : 'Хаб не подтвердил запуск видеопотока',
+              result.status,
+            );
+          if (result.status !== 202 || !object(result.data) || result.data.id !== grant.id)
+            throw new CloudError('Хаб не подтвердил запуск видеопотока', 502);
+        },
+        disconnected.signal,
+      );
+      viewerId = id;
+      await operations.confirmCameraViewer(current.user.id, homeId, hubId);
+      if (response.destroyed) {
+        cameraMedia.remove(id);
+      } else {
+        reply(response, 202, { id });
       }
-      reply(response, 202, { id: grant.id });
       return true;
     } catch (error) {
-      cameraMedia.remove(grant.id);
-      throw error;
+      if (viewerId) cameraMedia.remove(viewerId);
+      if (!response.destroyed) throw error;
+      return true;
+    } finally {
+      response.off('close', cancel);
     }
   }
 
@@ -104,24 +143,41 @@ export async function homeCameraRoutes(
   if (stream.kind === 'stop') {
     if (Object.keys(await body(request)).length)
       throw new CloudError('Запрос остановки видео не принимает параметров');
-    cameraMedia.view(stream.id, homeId, current.user.id, hubId);
-    cameraMedia.remove(stream.id);
-    await operations.forward(current, membership, method, path, {}).catch(() => {});
+    const transportId = cameraMedia.stop(stream.id, homeId, current.user.id, hubId);
+    if (transportId && hubId)
+      await operations
+        .forward(
+          current,
+          membership,
+          method,
+          `/camera-streams/${transportId}`,
+          {},
+          undefined,
+          hubId,
+        )
+        .catch(() => {});
     reply(response, 200, { ok: true });
     return true;
   }
-  const filename = stream.kind === 'media' ? stream.filename : undefined;
-  const data = cameraMedia.view(stream.id, homeId, current.user.id, hubId, filename);
-  if (!filename) {
-    reply(response, 200, { ready: Boolean(data) });
-  } else {
-    if (!data) throw new CloudError('Видеосегмент ещё не доступен', 404);
-    response.writeHead(200, {
-      'Cache-Control': 'no-store',
-      'Content-Type': cameraMediaType(filename),
-      'Content-Length': data.length,
-    });
-    response.end(data);
+  if (stream.kind === 'status') {
+    reply(response, 200, cameraMedia.status(stream.id, homeId, current.user.id, hubId));
+    return true;
   }
+  const { filename } = stream;
+  const data = cameraMedia.view(stream.id, homeId, current.user.id, hubId, filename);
+  if (!data) throw new CloudError('Видеосегмент ещё не доступен', 404);
+  if (response.destroyed) return true;
+  const release = cameraMedia.reserveSend(data.length);
+  const timeout = setTimeout(() => response.destroy(), 30_000).unref();
+  response.once('close', () => {
+    clearTimeout(timeout);
+    release();
+  });
+  response.writeHead(200, {
+    'Cache-Control': 'no-store',
+    'Content-Type': cameraMediaType(filename),
+    'Content-Length': data.length,
+  });
+  response.end(data);
   return true;
 }

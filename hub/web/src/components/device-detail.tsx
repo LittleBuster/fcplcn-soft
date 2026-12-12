@@ -291,13 +291,14 @@ export function DeviceDetail({
                       ? 'Датчики охраны ещё не настроены на PLC.'
                       : 'В этом модуле пока нет настроенных устройств.'}
                   </div>
-                ) : kind === 'security' && filter === 'security' ? (
+                ) : kind === 'security' ? (
                   <SecurityZoneGrid
                     key={device.id}
                     device={device}
                     module={module}
                     items={items}
                     connected={connected}
+                    editable={filter === 'security'}
                   />
                 ) : (
                   <div class="equipment-grid">

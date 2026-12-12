@@ -6,25 +6,54 @@ import {
   MAX_CAMERA_PLAYLIST_BYTES,
   cameraMediaLimit,
   cameraPlaylistSegments,
+  type CameraSnapshotOptions,
 } from '../../hub/shared/cameras.js';
 import { CloudError } from './errors.js';
 
-const maxStreams = 16;
-const maxHomeStreams = 2;
+const maxStreams = 96;
+const maxHomeLiveStreams = 24;
+const maxHomeArchiveStreams = 6;
+const maxHomeViewers = 96;
+const maxViewers = 512;
 const maxSegments = 10;
-const maxBufferedBytes = 128 * 1024 * 1024;
+const maxBufferedBytes = 256 * 1024 * 1024;
+const maxSendingBytes = 128 * 1024 * 1024;
 // Every stream needs room for its published playlist and its replacement, even when video fills the buffer.
-const maxBufferedSegmentBytes = maxBufferedBytes - 2 * maxStreams * MAX_CAMERA_PLAYLIST_BYTES;
-const staleMediaMs = 15_000;
+const playlistReserve = 2 * maxStreams * MAX_CAMERA_PLAYLIST_BYTES;
+const staleArchiveMs = 15_000;
+// Allow an established hub producer to detect a stalled playlist and reopen RTSP.
+const liveReconnectGraceMs = 35_000;
+const interruptedStream = 'Видеопоток камеры прервался';
+
+interface ViewerScope {
+  homeId: string;
+  hubId: string;
+  userId: string;
+}
+
+interface Playback extends CameraSnapshotOptions {
+  cameraId: string;
+  archiveAt?: number;
+  allowHevc?: boolean;
+}
+
+interface UploadGrant {
+  id: string;
+  ticket: string;
+}
 
 interface Stream {
   id: string;
   homeId: string;
-  hubId: string;
-  userId: string;
+  startedBy: string;
+  key?: string;
+  viewers: Set<string>;
+  start: Promise<void>;
   secretHash: Buffer;
-  expires: number;
   startDeadline: number;
+  archive: boolean;
+  ended: boolean;
+  failed: boolean;
   uploading: boolean;
   playlist?: Buffer;
   publishedAt?: number;
@@ -33,65 +62,225 @@ interface Stream {
   retiredSegments: Set<string>;
 }
 
+interface Viewer extends ViewerScope {
+  stream: Stream;
+  expires: number;
+}
+
 const hash = (secret: string) => createHash('sha256').update(secret).digest();
 
 export class CloudCameraMedia {
   private readonly streams = new Map<string, Stream>();
+  private readonly shared = new Map<string, Stream>();
+  private readonly viewers = new Map<string, Viewer>();
   private incomingBytes = 0;
+  private sendingBytes = 0;
+
+  constructor(private readonly bufferBytes = maxBufferedBytes) {}
 
   expire(): void {
     const now = performance.now();
-    for (const [id, stream] of this.streams) {
+    for (const [id, viewer] of this.viewers) {
+      if (viewer.expires <= now) this.remove(id);
+    }
+    for (const stream of this.streams.values()) {
       const uploadDeadline =
-        stream.publishedAt === undefined ? stream.startDeadline : stream.publishedAt + staleMediaMs;
-      if (stream.expires <= now || uploadDeadline <= now) this.streams.delete(id);
+        stream.publishedAt === undefined
+          ? stream.startDeadline
+          : stream.publishedAt + (stream.archive ? staleArchiveMs : liveReconnectGraceMs);
+      if (!stream.ended && uploadDeadline <= now) this.removeStream(stream);
     }
   }
 
   clear(): void {
     this.streams.clear();
+    this.shared.clear();
+    this.viewers.clear();
   }
 
-  create(homeId: string, hubId: string, userId: string): { id: string; ticket: string } {
+  async open(
+    scope: ViewerScope,
+    playback: Playback,
+    start: (grant: UploadGrant) => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<{ id: string }> {
+    signal?.throwIfAborted();
     this.expire();
     if (
+      this.viewers.size >= maxViewers ||
+      [...this.viewers.values()].filter((viewer) => viewer.homeId === scope.homeId).length >=
+        maxHomeViewers
+    )
+      throw new CloudError('Лимит одновременно открытых окон камер достигнут', 429);
+    const archive = playback.archiveAt !== undefined;
+    const key = archive
+      ? undefined
+      : JSON.stringify([
+          scope.homeId,
+          scope.hubId,
+          playback.cameraId,
+          playback.channel,
+          playback.quality ?? 'high',
+          playback.allowHevc === true,
+        ]);
+    const existing = key && this.shared.get(key);
+    const reused = existing && !existing.failed ? existing : undefined;
+    const stream = reused ?? this.createStream(scope, archive, key, start);
+    // The first viewer retains the upload identifier for compatibility. Additional
+    // viewers each receive a private identifier, irrespective of how many users join.
+    const id = reused ? randomUUID() : stream.id;
+    this.viewers.set(id, { ...scope, stream, expires: performance.now() + CAMERA_STREAM_IDLE_MS });
+    stream.viewers.add(id);
+    const cancel = () => this.remove(id);
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      await stream.start;
+      signal?.throwIfAborted();
+      this.viewer(id, scope.homeId, scope.userId, scope.hubId);
+      return { id };
+    } catch (error) {
+      this.remove(id);
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+
+  private createStream(
+    scope: ViewerScope,
+    archive: boolean,
+    key: string | undefined,
+    start: (grant: UploadGrant) => Promise<void>,
+  ): Stream {
+    const homeStreams = [...this.streams.values()].filter(
+      (row) => row.homeId === scope.homeId && row.archive === archive,
+    );
+    if (
       this.streams.size >= maxStreams ||
-      [...this.streams.values()].filter((row) => row.homeId === homeId).length >= maxHomeStreams
+      homeStreams.length >= (archive ? maxHomeArchiveStreams : maxHomeLiveStreams)
     )
       throw new CloudError('Лимит одновременно открытых видеопотоков достигнут', 429);
     const id = randomUUID();
     const ticket = randomBytes(32).toString('base64url');
-    const expires = performance.now() + CAMERA_STREAM_IDLE_MS;
-    this.streams.set(id, {
+    const stream: Stream = {
       id,
-      homeId,
-      hubId,
-      userId,
+      homeId: scope.homeId,
+      startedBy: scope.userId,
+      key,
+      viewers: new Set<string>(),
+      start: Promise.resolve().then(() => {
+        if (this.streams.get(id) !== stream)
+          throw new CloudError('Сеанс просмотра камеры завершён', 410);
+        return start({ id, ticket });
+      }),
       secretHash: hash(ticket),
-      expires,
-      startDeadline: expires,
+      startDeadline: performance.now() + CAMERA_STREAM_IDLE_MS,
+      archive,
+      ended: false,
+      failed: false,
       uploading: false,
       listed: [],
       segments: new Map(),
       retiredSegments: new Set(),
-    });
-    return { id, ticket };
+    };
+    this.streams.set(id, stream);
+    if (key) this.shared.set(key, stream);
+    return stream;
   }
 
-  remove(id: string): void {
-    this.streams.delete(id);
+  remove(id: string): Stream | undefined {
+    const viewer = this.viewers.get(id);
+    if (!viewer) return;
+    this.viewers.delete(id);
+    const { stream } = viewer;
+    stream.viewers.delete(id);
+    if (stream.viewers.size) return;
+    this.removeStream(stream);
+    return stream;
+  }
+
+  stop(id: string, homeId: string, userId: string, hubId: string | null): string | undefined {
+    this.viewer(id, homeId, userId, hubId);
+    const closed = this.remove(id);
+    // The hub authorizes direct cancellation against the creator of the upload.
+    // If another family member closes the last view, the hub sees 410 on its next upload.
+    if (closed?.startedBy === userId) return closed.id;
+  }
+
+  private removeStream(stream: Stream): void {
+    this.streams.delete(stream.id);
+    if (stream.key && this.shared.get(stream.key) === stream) this.shared.delete(stream.key);
+    for (const id of stream.viewers) this.viewers.delete(id);
+    stream.viewers.clear();
+    stream.segments.clear();
+    stream.retiredSegments.clear();
+    stream.playlist = undefined;
   }
 
   view(id: string, homeId: string, userId: string, hubId: string | null, filename?: string) {
-    this.expire();
-    const stream = this.streams.get(id);
-    if (!stream || stream.homeId !== homeId || stream.userId !== userId || stream.hubId !== hubId)
-      throw new CloudError('Сеанс просмотра камеры завершён', 404);
+    const viewer = this.viewer(id, homeId, userId, hubId);
+    const { stream } = viewer;
+    if (stream.failed && stream.publishedAt !== undefined)
+      throw new CloudError(interruptedStream, 503);
     if (filename === undefined || filename === 'index.m3u8') {
-      stream.expires = performance.now() + CAMERA_STREAM_IDLE_MS;
+      viewer.expires = performance.now() + CAMERA_STREAM_IDLE_MS;
       return stream.playlist;
     }
-    return stream.segments.get(filename);
+    const segment = stream.segments.get(filename);
+    if (segment) viewer.expires = performance.now() + CAMERA_STREAM_IDLE_MS;
+    return segment;
+  }
+
+  status(id: string, homeId: string, userId: string, hubId: string | null) {
+    const viewer = this.viewer(id, homeId, userId, hubId);
+    const { stream } = viewer;
+    if (stream.failed)
+      throw new CloudError(
+        stream.archive
+          ? 'Не удалось воспроизвести выбранный фрагмент архива'
+          : stream.publishedAt === undefined
+            ? 'Камера не запустила видео. Проверьте подключение и канал'
+            : interruptedStream,
+        503,
+      );
+    viewer.expires = performance.now() + CAMERA_STREAM_IDLE_MS;
+    return { ready: Boolean(stream.playlist) };
+  }
+
+  reserveSend(length: number): () => void {
+    if (this.sendingBytes + length > maxSendingBytes)
+      throw new CloudError('Достигнут лимит одновременной передачи видео', 429);
+    this.sendingBytes += length;
+    return () => {
+      this.sendingBytes -= length;
+    };
+  }
+
+  reportFailure(id: string, ticket: string): void {
+    const stream = this.claimedStream(id, ticket);
+    if (stream.archive && stream.playlist) return;
+    stream.failed = true;
+    stream.playlist = undefined;
+    stream.listed = [];
+    stream.segments.clear();
+    stream.retiredSegments.clear();
+  }
+
+  private viewer(id: string, homeId: string, userId: string, hubId: string | null): Viewer {
+    this.expire();
+    const viewer = this.viewers.get(id);
+    if (!viewer || viewer.homeId !== homeId || viewer.userId !== userId || viewer.hubId !== hubId)
+      throw new CloudError('Сеанс просмотра камеры завершён', 404);
+    return viewer;
+  }
+
+  private claimedStream(id: string, ticket: string): Stream {
+    this.expire();
+    const stream = this.streams.get(id);
+    if (!stream) throw new CloudError('Сеанс просмотра камеры завершён', 410);
+    if (!timingSafeEqual(hash(ticket), stream.secretHash))
+      throw new CloudError('Не удалось подтвердить доступ хаба к видеосеансу', 403);
+    return stream;
   }
 
   async upload(
@@ -101,23 +290,20 @@ export class CloudCameraMedia {
     length: number,
     read: () => Promise<Buffer>,
   ): Promise<void> {
-    this.expire();
-    const stream = this.streams.get(id);
-    if (!stream) throw new CloudError('Сеанс просмотра камеры завершён', 410);
-    if (!timingSafeEqual(hash(ticket), stream.secretHash))
-      throw new CloudError('Не удалось подтвердить доступ хаба к видеосеансу', 403);
+    const stream = this.claimedStream(id, ticket);
+    if (stream.failed) throw new CloudError('Сеанс просмотра камеры завершён', 410);
     if (stream.uploading) throw new CloudError('Сегмент ещё принимается', 429);
     if (!Number.isSafeInteger(length) || length < 1 || length > cameraMediaLimit(filename))
       throw new CloudError('Недопустимый размер файла видеопотока', 413);
     this.reserveUpload(
       length,
-      filename === 'index.m3u8' ? maxBufferedBytes : maxBufferedSegmentBytes,
+      filename === 'index.m3u8' ? this.bufferBytes : this.bufferBytes - playlistReserve,
     );
     stream.uploading = true;
     try {
       const content = await read();
       this.expire();
-      if (this.streams.get(id) !== stream)
+      if (stream.failed || this.streams.get(id) !== stream)
         throw new CloudError('Сеанс просмотра камеры завершён', 410);
       if (content.length !== length)
         throw new CloudError('Недопустимый размер файла видеопотока', 413);
@@ -168,6 +354,7 @@ export class CloudCameraMedia {
     stream.listed = segments;
     stream.playlist = data;
     stream.publishedAt = performance.now();
+    stream.ended = stream.archive && data.toString('ascii').trimEnd().endsWith('\n#EXT-X-ENDLIST');
   }
 
   private saveSegment(stream: Stream, name: string, data: Buffer): void {

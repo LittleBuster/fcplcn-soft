@@ -27,12 +27,16 @@ export async function dispatchHubRoute(
   if (camera) return control.cameras.dispatch(camera, body, options);
   const binding = cameraSecurityRoute(method, path);
   if (binding) {
-    if (options.actor && (options.actor.role !== 'owner' || options.actor.source === 'telegram'))
-      throw fail('Камеры охраны доступны владельцу дома', 403);
     if (binding.kind === 'update')
       return { status: 200, data: control.cameras.updateSecurityBinding(binding.deviceId, body) };
     if (Object.keys(body).length) throw fail('Запрос камер охраны не принимает параметры', 400);
-    return { status: 200, data: control.cameras.securityBindings(binding.deviceId) };
+    if (binding.kind === 'list')
+      return { status: 200, data: control.cameras.securityBindingsForDevices() };
+    const includeCatalog = !options.actor || options.actor.role === 'owner';
+    return {
+      status: 200,
+      data: control.cameras.securityBindings(binding.deviceId, includeCatalog),
+    };
   }
   const stream = cameraStreamRoute(method, path);
   if (stream?.kind === 'status' || stream?.kind === 'stop') {

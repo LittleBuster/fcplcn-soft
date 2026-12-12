@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { cameraPlaylistSegments } from '../shared/cameras.js';
 import {
   captureCamera,
   isCameraLanHost,
@@ -98,6 +99,51 @@ test(
 );
 
 test(
+  'a replacement live encoder appends segments with a discontinuity and preserves old segment IDs',
+  { skip: needsFfmpeg },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'fcplcn-hls-restart-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const manifest = join(directory, 'index.m3u8');
+
+    async function runUntil(accept: (playlist: Buffer) => boolean): Promise<Buffer> {
+      const controller = new AbortController();
+      const capture = startDemoHlsCapture(directory, controller.signal).catch(
+        (error: unknown) => error,
+      );
+      try {
+        for (let attempt = 0; attempt < 70; attempt++) {
+          const playlist = await readFile(manifest).catch(() => undefined);
+          if (playlist && accept(playlist)) return playlist;
+          await delay(100);
+        }
+        assert.fail('The live encoder never produced the expected playlist');
+      } finally {
+        controller.abort();
+        assert.equal(await capture, controller.signal.reason);
+      }
+    }
+
+    const before = cameraPlaylistSegments(
+      await runUntil((data) => cameraPlaylistSegments(data).length >= 2),
+    );
+    const last = before.at(-1)!;
+    const oldVideo = await readFile(join(directory, last));
+    const abandoned = join(directory, 'segment-99999999.ts.tmp');
+    await writeFile(abandoned, Buffer.alloc(0));
+    const after = await runUntil((data) =>
+      cameraPlaylistSegments(data).some((name) => name > last),
+    );
+    const restarted = cameraPlaylistSegments(after);
+    assert.ok(restarted.includes(last));
+    assert.ok(restarted.at(-1)! > last);
+    assert.match(after.toString(), new RegExp(last + '\\n#EXT-X-DISCONTINUITY\\n'));
+    assert.deepEqual(await readFile(join(directory, last)), oldVideo);
+    await assert.rejects(readFile(abandoned), { code: 'ENOENT' });
+  },
+);
+
+test(
   'ONVIF devices expose named profiles and authenticate the requested JPEG with HTTP Digest',
   { skip: host ? false : 'A private IPv4 interface is required' },
   async (t) => {
@@ -161,7 +207,7 @@ test(
           assert.equal(req.url, '/custom/media');
           res.end(
             wrap(
-              '<GetProfilesResponse><Profiles token="channel&amp;1"><Name>Вход &amp; двор</Name></Profiles></GetProfilesResponse>',
+              '<GetProfilesResponse><Profiles token="channel&amp;1"><Name>Вход &amp;\n\tдвор</Name></Profiles></GetProfilesResponse>',
             ),
           );
         } else if (body.includes('<trt:GetStreamUri>')) {
@@ -390,7 +436,7 @@ test(
 );
 
 test(
-  'the HLS encoder writes a playable MPEG-TS segment and stops on cancellation',
+  'the HLS encoder keeps recently retired live segments playable and stops on cancellation',
   { skip: needsFfmpeg },
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'fcplcn-hls-encoder-'));
@@ -411,6 +457,14 @@ test(
       assert.ok(bytes.length >= 188);
       assert.equal(bytes.length % 188, 0);
       assert.equal(bytes[0], 0x47);
+      let sequence = 0;
+      for (let attempts = 0; attempts < 100 && sequence < 2; attempts++) {
+        const playlist = await readFile(join(directory, 'index.m3u8'), 'utf8');
+        sequence = Number(/^#EXT-X-MEDIA-SEQUENCE:(\d+)$/m.exec(playlist)?.[1] ?? 0);
+        if (sequence < 2) await delay(100);
+      }
+      assert.ok(sequence >= 2, 'The segment fell out of the rolling playlist');
+      assert.deepEqual(await readFile(join(directory, segment)), bytes);
     } finally {
       controller.abort();
       assert.equal(await capture, controller.signal.reason);

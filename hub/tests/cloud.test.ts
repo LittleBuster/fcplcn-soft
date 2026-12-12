@@ -19,6 +19,7 @@ import { HubCloud } from '../server/cloud/uplink.js';
 import { HubControl } from '../server/control.js';
 import { Scenes } from '../server/scenes.js';
 import { cloudPermitted, cloudRoute } from '../shared/cloud.js';
+import { cameraArchiveDownloadFilename, cameraArchiveDownloadQuery } from '../shared/cameras.js';
 import type { HubEngine, EngineSnapshot } from '../src/engine-types.js';
 import type { CommandView } from '../shared/types.js';
 
@@ -264,13 +265,17 @@ test('Remote role allowlist does not expose private services or maintenance to a
 test('Camera snapshots and names are readable by home members, with settings reserved for owners', () => {
   const camera = '/cameras/531c0dfc-d9a0-4b89-a211-5e1c5836ffc4';
   const snapshot = camera + '/snapshot';
+  const profiles = camera + '/profiles';
   const stream = camera + '/stream';
+  const bindings = '/devices/fcplcn-test/security/cameras';
+  const allBindings = '/security/cameras';
   const grant = { id: 'a936cf08-a9ab-447e-9ef5-a204e3a2814a', ticket: 'a'.repeat(43) };
   const configuration = [
     ['POST', '/cameras'],
     ['POST', '/cameras/profiles'],
     ['PUT', camera],
     ['DELETE', camera],
+    ['PUT', bindings],
   ];
   for (const role of ['owner', 'viewer', 'operator'] as const) {
     const actor = { userId: 'camera-test', role };
@@ -279,11 +284,31 @@ test('Camera snapshots and names are readable by home members, with settings res
     assert.equal(cloudPermitted(actor, 'GET', snapshot, { quality: 'low' }), true);
     assert.equal(cloudPermitted(actor, 'GET', snapshot, { quality: '4K' }), false);
     assert.equal(cloudPermitted(actor, 'GET', snapshot, { host: '192.168.10.70' }), false);
+    assert.equal(cloudPermitted(actor, 'GET', profiles), true);
+    assert.equal(cloudPermitted(actor, 'GET', bindings), true);
+    assert.equal(cloudPermitted(actor, 'GET', allBindings), true);
+    assert.equal(cloudPermitted(actor, 'PUT', allBindings), false);
+    assert.equal(cloudPermitted(actor, 'GET', profiles, { host: '192.168.10.70' }), false);
+    assert.equal(cloudPermitted({ ...actor, source: 'telegram' }, 'GET', profiles), false);
+    assert.equal(cloudPermitted({ ...actor, source: 'telegram' }, 'GET', bindings), false);
+    assert.equal(cloudPermitted({ ...actor, source: 'telegram' }, 'GET', allBindings), false);
+    assert.equal(cloudPermitted({ ...actor, source: 'telegram' }, 'PUT', bindings), false);
+    assert.equal(cloudPermitted(actor, 'PUT', profiles), false);
     assert.equal(cloudPermitted(actor, 'POST', stream, grant), true);
     assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, quality: 'medium' }), true);
     assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, quality: 4 }), false);
     assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, allowHevc: true }), true);
     assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, allowHevc: 'true' }), false);
+    assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, channel: 'sub' }), true);
+    assert.equal(cloudPermitted(actor, 'POST', stream, { ...grant, channel: '   ' }), false);
+    assert.equal(
+      cloudPermitted(actor, 'POST', stream, { ...grant, channel: 'а'.repeat(129) }),
+      false,
+    );
+    assert.equal(
+      cloudPermitted(actor, 'POST', stream, { ...grant, channel: 'sub', archiveAt: 1 }),
+      false,
+    );
     assert.equal(
       cloudPermitted(actor, 'POST', stream, { ...grant, url: 'rtsp://example.test' }),
       false,
@@ -295,6 +320,27 @@ test('Camera snapshots and names are readable by home members, with settings res
     assert.equal(cloudPermitted(actor, 'GET', snapshot + '?url=http://localhost'), false);
     assert.equal(cloudPermitted(actor, 'GET', '/cameras/arbitrary/snapshot'), false);
   }
+});
+
+test('Archive download grants accept a time and ticket for web viewers only', () => {
+  const path = '/cameras/531c0dfc-d9a0-4b89-a211-5e1c5836ffc4/archive-download';
+  const actor = { userId: 'viewer', role: 'viewer' } as const;
+  const grant = {
+    at: 1796990000000,
+    id: 'a936cf08-a9ab-447e-9ef5-a204e3a2814a',
+    ticket: 'a'.repeat(43),
+  };
+  assert.equal(cloudPermitted(actor, 'GET', path, grant), true);
+  assert.equal(cloudPermitted(actor, 'POST', path, grant), false);
+  assert.equal(cloudPermitted({ ...actor, source: 'telegram' }, 'GET', path, grant), false);
+  assert.equal(cloudPermitted(actor, 'GET', path, { at: grant.at }), false);
+  assert.equal(cloudPermitted(actor, 'GET', path, { ...grant, filename: 'other.ts' }), false);
+  assert.deepEqual(cameraArchiveDownloadQuery(new URLSearchParams(`at=${grant.at}`)), {
+    at: grant.at,
+  });
+  assert.equal(cameraArchiveDownloadQuery(new URLSearchParams('at=100&at=200')), null);
+  assert.equal(cameraArchiveDownloadFilename('FCPLCn-2026-12-11_12-00-00.ts'), true);
+  assert.equal(cameraArchiveDownloadFilename('FCPLCn-2026-12-11.ts\n'), false);
 });
 
 test('all graph types are read-only for cloud home members', () => {

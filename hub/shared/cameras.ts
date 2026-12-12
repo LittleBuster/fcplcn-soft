@@ -4,13 +4,60 @@
 export const MAX_CAMERA_JPEG_BYTES = 1520 * 1024;
 export const MAX_ALARM_CAMERA_JPEG_BYTES = 720 * 1024;
 export const MAX_RTSP_CHANNEL = 64;
+export const MAX_CAMERA_PROFILES = 64;
+export const MAX_CAMERA_PROFILE_NAME = 100;
 export const CAMERA_STREAM_IDLE_MS = 30_000;
+export const CAMERA_STREAM_FAILURE = 'failure';
 export const MAX_CAMERA_PLAYLIST_BYTES = 8 * 1024;
 export const MAX_CAMERA_SEGMENT_BYTES = 8 * 1024 * 1024;
 
 export type CameraProtocol = 'onvif' | 'rtsp';
 export type CameraRtspAuthentication = 'userinfo' | 'query';
 export type CameraQuality = 'low' | 'medium' | 'high';
+
+export const DEFAULT_CAMERA_ARCHIVE_FOLDER = 'Архив';
+export const DEFAULT_CAMERA_RETENTION_DAYS = 7;
+export const MAX_CAMERA_RETENTION_DAYS = 365;
+export const CAMERA_RECORDING_SEGMENT_SECONDS = 5 * 60;
+// Copying the source stream can only cut at a keyframe.
+export const MAX_CAMERA_RECORDING_SEGMENT_SECONDS = CAMERA_RECORDING_SEGMENT_SECONDS + 120;
+export const MAX_CAMERA_ARCHIVE_PLAYBACK_SECONDS = 10 * 60;
+export const MAX_CAMERA_ARCHIVE_DOWNLOAD_BYTES =
+  512 * 1024 * 1024 * (CAMERA_RECORDING_SEGMENT_SECONDS / 60);
+export const CAMERA_ARCHIVE_DOWNLOAD_CHUNK_BYTES = 1024 * 1024;
+
+export interface CameraRecordingSettings {
+  enabled: boolean;
+  channel: string;
+  retentionDays: number;
+  folder: string;
+}
+
+export interface CameraRecordingStatus {
+  state: 'disabled' | 'starting' | 'recording' | 'error';
+  lastRecordedAt?: number;
+  error?: string;
+}
+
+export interface CameraArchiveInterval {
+  startAt: number;
+  endAt: number;
+}
+
+export interface CameraArchive {
+  from: number;
+  to: number;
+  /** One interval per completed fragment, ordered by start time and clipped to the query. */
+  intervals: CameraArchiveInterval[];
+}
+
+export function cameraArchiveFolder(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value === value.trim() &&
+    /^[\p{L}\p{N}][\p{L}\p{N}\p{M} _-]{0,63}$/u.test(value)
+  );
+}
 
 export interface CameraInput {
   name: string;
@@ -23,6 +70,8 @@ export interface CameraInput {
   channel: string;
   username: string;
   password?: string;
+  profiles?: CameraProfile[];
+  recording?: CameraRecordingSettings;
 }
 
 export type CameraSettings = Omit<CameraInput, 'name' | 'password'> & { hasPassword: boolean };
@@ -36,11 +85,32 @@ export interface CameraView {
   name: string;
   revision: number;
   settings?: CameraSettings;
+  recordingStatus?: CameraRecordingStatus;
 }
 
 export interface CameraProfile {
   id: string;
   name: string;
+}
+
+export interface CameraProfileDiscovery {
+  profiles: CameraProfile[];
+  saved?: true;
+}
+
+export interface CameraPlaybackProfiles {
+  channel: string;
+  profiles: CameraProfile[];
+}
+
+export function cameraProfileId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 256 &&
+    value.trim().length > 0 &&
+    !/[\x00-\x1f\x7f]/.test(value) &&
+    new TextEncoder().encode(value).length <= 256
+  );
 }
 
 export interface CameraDiscoveryCandidate {
@@ -62,7 +132,12 @@ export interface CameraSnapshot {
 
 export interface CameraSecurityBindings {
   bindings: Record<string, string>;
+  /** The complete catalog is only available to users who can edit camera assignments. */
   cameras: Pick<CameraView, 'id' | 'name'>[];
+}
+
+export interface CameraSecurityDeviceBindings {
+  devices: Record<string, CameraSecurityBindings>;
 }
 
 export interface CameraSecurityBindingPatch {
@@ -72,33 +147,106 @@ export interface CameraSecurityBindingPatch {
 
 export const cameraIdPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 
-const cameraItemRoute = new RegExp(`^/cameras/(${cameraIdPattern})(/snapshot|/stream)?$`);
+const cameraItemRoute = new RegExp(
+  `^/cameras/(${cameraIdPattern})(/snapshot|/stream|/profiles|/archive|/archive-download)?$`,
+);
 const liveCameraRoute = new RegExp(`^/camera-streams/(${cameraIdPattern})(?:/([^/]+))?$`);
 const securityBindingRoute = /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/security\/cameras$/;
 const streamId = new RegExp(`^${cameraIdPattern}$`);
 const segmentName = /^segment-\d{8}\.ts$/;
 
-type CameraSnapshotOptions = {
+export type CameraSnapshotOptions = {
   quality?: CameraQuality;
+  channel?: string;
 };
 
 type CameraPlaybackOptions = CameraSnapshotOptions & {
   allowHevc?: boolean;
+  archiveAt?: number;
 };
+
+function cameraArchiveTime(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value < 253402300800000
+  );
+}
+
+export function cameraArchiveOptions(
+  value: Record<string, unknown>,
+): value is { from: number; to: number } {
+  const { from, to } = value;
+  return (
+    Object.keys(value).length === 2 &&
+    cameraArchiveTime(from) &&
+    cameraArchiveTime(to) &&
+    to > from &&
+    to - from <= 26 * 3_600_000
+  );
+}
+
+export function cameraArchiveQuery(query: URLSearchParams): { from: number; to: number } | null {
+  const from = query.get('from');
+  const to = query.get('to');
+  if (query.size !== 2 || !/^\d{1,15}$/.test(from ?? '') || !/^\d{1,15}$/.test(to ?? ''))
+    return null;
+  const value = { from: Number(from), to: Number(to) };
+  return cameraArchiveOptions(value) ? value : null;
+}
+
+export function cameraArchiveDownloadQuery(query: URLSearchParams): { at: number } | null {
+  const raw = query.get('at');
+  if (query.size !== 1 || !/^\d{1,15}$/.test(raw ?? '')) return null;
+  const at = Number(raw);
+  return cameraArchiveTime(at) ? { at } : null;
+}
+
+export function cameraArchiveDownloadGrant(
+  value?: Record<string, unknown>,
+): value is { id: string; ticket: string; at: number } {
+  if (!value || Object.keys(value).length !== 3) return false;
+  const { id, ticket, at } = value;
+  return (
+    typeof id === 'string' &&
+    id.length === 36 &&
+    streamId.test(id) &&
+    typeof ticket === 'string' &&
+    ticket.length === 43 &&
+    /^[a-zA-Z0-9_-]{43}$/.test(ticket) &&
+    cameraArchiveTime(at)
+  );
+}
+
+export function cameraArchiveDownloadFilename(value: unknown): value is string {
+  return (
+    typeof value === 'string' && /^FCPLCn-[a-zA-Z0-9_-]{1,100}\.ts$/.exec(value)?.[0] === value
+  );
+}
+
+export type CameraArchiveDownloadUpload = (
+  id: string,
+  ticket: string,
+  chunk: { filename: string; size: number; offset: number; content: Uint8Array },
+  signal: AbortSignal,
+) => Promise<void>;
 
 export function cameraSnapshotOptions(
   value: Record<string, unknown>,
 ): value is CameraSnapshotOptions {
   return (
-    Object.keys(value).every((key) => key === 'quality') &&
-    (value.quality === undefined || cameraQuality(value.quality))
+    Object.keys(value).every((key) => key === 'quality' || key === 'channel') &&
+    (value.quality === undefined || cameraQuality(value.quality)) &&
+    (value.channel === undefined || cameraProfileId(value.channel))
   );
 }
 
 export function cameraSnapshotQuery(query: URLSearchParams): CameraSnapshotOptions | null {
-  if (query.size === 0) return {};
-  const quality = query.get('quality');
-  return query.size === 1 && cameraQuality(quality) ? { quality } : null;
+  const options = Object.fromEntries(query);
+  return query.size === Object.keys(options).length && cameraSnapshotOptions(options)
+    ? options
+    : null;
 }
 
 export function cameraStreamGrant(
@@ -117,13 +265,16 @@ export function cameraStreamGrant(
   );
 }
 
-/** Video quality and browser capability apply only to this viewing session. */
+/** A profile override applies to live playback. Archive playback uses the recorded stream. */
 export function cameraPlaybackOptions(
   value: Record<string, unknown>,
 ): value is CameraPlaybackOptions {
-  const { allowHevc, ...snapshot } = value;
+  const { allowHevc, archiveAt, channel, ...snapshot } = value;
   return (
-    (allowHevc === undefined || typeof allowHevc === 'boolean') && cameraSnapshotOptions(snapshot)
+    (allowHevc === undefined || typeof allowHevc === 'boolean') &&
+    (archiveAt === undefined || cameraArchiveTime(archiveAt)) &&
+    (channel === undefined || (archiveAt === undefined && cameraProfileId(channel))) &&
+    cameraSnapshotOptions(snapshot)
   );
 }
 
@@ -193,6 +344,7 @@ export function cameraStreamRoute(method: string, path: string) {
 }
 
 export function cameraSecurityRoute(method: string, path: string) {
+  if (method === 'GET' && path === '/security/cameras') return { kind: 'list' } as const;
   const match = securityBindingRoute.exec(path);
   if (!match || match[0] !== path) return null;
   if (method === 'GET') return { kind: 'get', deviceId: match[1] } as const;
@@ -208,10 +360,17 @@ export function cameraRoute(method: string, path: string) {
   }
   if (method === 'POST' && path === '/cameras/profiles') return { kind: 'profiles' } as const;
   if (method === 'POST' && path === '/cameras/discover') return { kind: 'discover' } as const;
+  if (method === 'GET' && path === '/cameras/archive-folders')
+    return { kind: 'archive-folders' } as const;
   const item = cameraItemRoute.exec(path);
   if (!item || item[0] !== path) return null;
   const id = item[1];
   if (item[2] === '/snapshot') return method === 'GET' ? ({ kind: 'snapshot', id } as const) : null;
+  if (item[2] === '/profiles')
+    return method === 'GET' ? ({ kind: 'playback-profiles', id } as const) : null;
+  if (item[2] === '/archive') return method === 'GET' ? ({ kind: 'archive', id } as const) : null;
+  if (item[2] === '/archive-download')
+    return method === 'GET' ? ({ kind: 'archive-download', id } as const) : null;
   if (item[2] === '/stream') return method === 'POST' ? ({ kind: 'stream', id } as const) : null;
   if (method === 'PUT') return { kind: 'update', id } as const;
   if (method === 'DELETE') return { kind: 'remove', id } as const;

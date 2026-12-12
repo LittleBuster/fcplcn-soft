@@ -1,23 +1,16 @@
 /** @file Камеры дома в локальном хабе и в облачном портале. */
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { MAX_CAMERA_JPEG_BYTES } from '../../../../shared/cameras.js';
-import type {
-  CameraDiscoveryCandidate,
-  CameraQuality,
-  CameraSnapshot,
-  CameraView,
-} from '../../../../shared/cameras.js';
+import type { CameraDiscoveryCandidate, CameraView } from '../../../../shared/cameras.js';
 import { api } from '../../api';
 import { Icon } from '../../icons';
 import { canConfigure, portal } from '../../portal';
 import { CameraDiscovery } from './discovery';
-import { CameraPreview } from './photo';
+import { CameraMonitor } from './monitor';
+import { CameraPreview, captureCameraPhoto } from './photo';
 import { CameraSettingsForm } from './settings';
 import { createSnapshotQueue } from './snapshot-queue';
 import { CameraVideoDialog } from './video';
 import './styles.css';
-
-const maxEncodedJpegLength = 4 * Math.ceil(MAX_CAMERA_JPEG_BYTES / 3);
 
 function CameraCard({
   camera,
@@ -25,6 +18,7 @@ function CameraCard({
   captureQueue,
   refreshVersion,
   showVideo,
+  showArchive,
   onSaved,
   onDeleted,
 }: {
@@ -33,27 +27,16 @@ function CameraCard({
   captureQueue: ReturnType<typeof createSnapshotQueue>;
   refreshVersion: number;
   showVideo: (trigger: HTMLButtonElement) => void;
+  showArchive: (trigger: HTMLButtonElement) => void;
   onSaved: (camera: CameraView) => void;
   onDeleted: () => void;
 }) {
   const [saved, setSaved] = useState(false);
 
-  function capture(signal: AbortSignal, quality?: CameraQuality) {
-    return captureQueue(camera.settings?.host ?? camera.id, signal, async () => {
-      const query = quality ? `?quality=${quality}` : '';
-      const snapshot = await api<CameraSnapshot>(
-        `/cameras/${encodeURIComponent(camera.id)}/snapshot${query}`,
-        { signal },
-      );
-      const jpeg = snapshot?.jpeg;
-      if (
-        typeof jpeg !== 'string' ||
-        !jpeg.startsWith('/9j/') ||
-        jpeg.length > maxEncodedJpegLength
-      )
-        throw new Error('Хаб вернул некорректный снимок.');
-      return { src: `data:image/jpeg;base64,${jpeg}`, capturedAt: snapshot.capturedAt };
-    });
+  function capture(signal: AbortSignal, channel?: string) {
+    return captureQueue(camera.settings?.host ?? camera.id, signal, () =>
+      captureCameraPhoto(camera.id, signal, channel),
+    );
   }
 
   return (
@@ -68,11 +51,14 @@ function CameraCard({
       )}
       <CameraPreview
         key={camera.revision}
+        id={camera.id}
         name={camera.name}
         compact={compact}
+        recording={camera.recordingStatus?.state === 'recording'}
         capture={capture}
         refreshVersion={refreshVersion}
         showVideo={showVideo}
+        showArchive={showArchive}
       />
       {!compact && canConfigure && camera.settings && (
         <details
@@ -114,12 +100,26 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [monitor, setMonitor] = useState(false);
   const [captureQueue] = useState(() => createSnapshotQueue(portal ? 1 : 2));
-  const [video, setVideo] = useState<{ camera: CameraView; trigger: HTMLButtonElement } | null>(
-    null,
-  );
+  const [video, setVideo] = useState<{
+    camera: CameraView;
+    trigger: HTMLButtonElement;
+    archive?: boolean;
+  } | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const videoRelease = useRef<Promise<void>>(Promise.resolve());
+  const monitorButton = useRef<HTMLButtonElement>(null);
+  const videoReleases = useRef(new Map<string, { current: Promise<void> }>());
+  const hasCameras = Boolean(cameras?.length);
+
+  function videoReleaseFor(id: string) {
+    let ref = videoReleases.current.get(id);
+    if (!ref) {
+      ref = { current: Promise.resolve() };
+      videoReleases.current.set(id, ref);
+    }
+    return ref;
+  }
 
   useEffect(() => {
     const request = new AbortController();
@@ -133,6 +133,47 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
       });
     return () => request.abort();
   }, [reload]);
+
+  useEffect(() => {
+    if (!hasCameras) return;
+    const request = new AbortController();
+    let timer: number;
+
+    async function refreshRecordingStatus() {
+      if (!document.hidden) {
+        const result = await api<{ cameras: CameraView[] }>('/cameras', {
+          signal: request.signal,
+        }).catch(() => undefined);
+        if (request.signal.aborted) return;
+        const latest = new Map(result?.cameras.map((camera) => [camera.id, camera]));
+        setCameras((current) => {
+          let changed = false;
+          const next = current?.map((camera) => {
+            const updated = latest.get(camera.id);
+            if (updated && updated.revision < camera.revision) return camera;
+            const status = updated?.recordingStatus;
+            const previous = camera.recordingStatus;
+            if (
+              status?.state === previous?.state &&
+              status?.lastRecordedAt === previous?.lastRecordedAt &&
+              status?.error === previous?.error
+            )
+              return camera;
+            changed = true;
+            return { ...camera, recordingStatus: status };
+          });
+          return changed && next ? next : current;
+        });
+      }
+      timer = window.setTimeout(() => void refreshRecordingStatus(), 3000);
+    }
+
+    timer = window.setTimeout(() => void refreshRecordingStatus(), 3000);
+    return () => {
+      request.abort();
+      window.clearTimeout(timer);
+    };
+  }, [hasCameras]);
 
   function closeAdd() {
     setAdding(null);
@@ -152,6 +193,19 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
         <Heading>Камеры</Heading>
         {cameras && (
           <div class="cameras-heading-actions">
+            {!compact && (
+              <button
+                type="button"
+                class="button secondary"
+                ref={monitorButton}
+                aria-haspopup="dialog"
+                onClick={() => setMonitor(true)}
+                data-camera-monitor
+              >
+                <Icon name="monitor" />
+                Монитор
+              </button>
+            )}
             {cameras.length > 0 && (
               <button
                 type="button"
@@ -245,6 +299,7 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
                   refreshVersion={refreshVersion}
                   captureQueue={captureQueue}
                   showVideo={(trigger) => setVideo({ camera, trigger })}
+                  showArchive={(trigger) => setVideo({ camera, trigger, archive: true })}
                   onSaved={(saved) =>
                     setCameras(
                       (current) => current?.map((row) => (row.id === saved.id ? saved : row)) ?? [],
@@ -267,12 +322,26 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
           )}
         </>
       )}
+      {monitor && cameras && (
+        <CameraMonitor
+          cameras={cameras}
+          videoReleaseFor={videoReleaseFor}
+          close={() => {
+            setMonitor(false);
+            monitorButton.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
       {video && (
         <CameraVideoDialog
           key={video.camera.id}
           id={video.camera.id}
           name={video.camera.name}
-          videoRelease={videoRelease}
+          archive={video.archive}
+          recordingStatus={
+            cameras?.find((camera) => camera.id === video.camera.id)?.recordingStatus
+          }
+          videoRelease={videoReleaseFor(video.camera.id)}
           close={() => {
             setVideo(null);
             video.trigger.focus({ preventScroll: true });

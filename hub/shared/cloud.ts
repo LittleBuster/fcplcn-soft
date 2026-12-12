@@ -1,6 +1,8 @@
 /** @file Bounded cloud uplink contract; the local hub remains the sole PLC command authority. */
 import { historyRoute } from './history-routes.js';
 import {
+  cameraArchiveDownloadGrant,
+  cameraArchiveOptions,
   cameraRoute,
   cameraSecurityRoute,
   cameraSnapshotOptions,
@@ -138,12 +140,23 @@ export function cloudPermitted(
   if (!actor || !['owner', 'operator', 'viewer'].includes(actor.role) || !cloudRoute(method, path))
     return false;
   const camera = cameraRoute(method, path);
+  if (camera?.kind === 'archive-folders')
+    return (
+      actor.role === 'owner' && actor.source !== 'telegram' && Object.keys(body ?? {}).length === 0
+    );
+  if (camera?.kind === 'archive')
+    return actor.source !== 'telegram' && cameraArchiveOptions(body ?? {});
+  if (camera?.kind === 'archive-download')
+    return actor.source !== 'telegram' && cameraArchiveDownloadGrant(body);
   if (camera?.kind === 'snapshot') return cameraSnapshotOptions(body ?? {});
+  if (camera?.kind === 'playback-profiles')
+    return actor.source !== 'telegram' && Object.keys(body ?? {}).length === 0;
   if (camera?.kind === 'stream') return actor.source !== 'telegram' && cameraStreamGrant(body);
   if (cameraStreamRoute(method, path)?.kind === 'stop')
     return actor.source !== 'telegram' && (!body || Object.keys(body).length === 0);
-  if (cameraSecurityRoute(method, path))
-    return actor.source !== 'telegram' && actor.role === 'owner';
+  const binding = cameraSecurityRoute(method, path);
+  if (binding)
+    return actor.source !== 'telegram' && (binding.kind !== 'update' || actor.role === 'owner');
   if (actor.role === 'owner') return true;
   if (method === 'GET')
     return (

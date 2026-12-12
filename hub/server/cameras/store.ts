@@ -19,11 +19,13 @@ import {
   cameraId,
   CameraError,
   MAX_CAMERAS,
+  readCameraProfiles,
+  readCameraRecording,
   readStoredCamera,
   type StoredCamera,
 } from './config.js';
 
-const MAX_FILE_BYTES = 256 * 1024;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_CAMERA_BINDINGS = 1024;
 const unavailable = 'Не удалось прочитать или сохранить настройки камер на хабе';
 
@@ -127,6 +129,23 @@ export class CameraStore {
       const cameras = value.cameras.map(readStoredCamera);
       const ids = new Set(cameras.map(({ id }) => id));
       if (ids.size !== cameras.length) throw new Error('Duplicate camera identifier');
+      const { recordings } = value;
+      if (recordings !== undefined) {
+        if (!isRecord(recordings) || Object.keys(recordings).some((id) => !ids.has(id)))
+          throw new Error('Invalid camera recording settings');
+        for (const camera of cameras) {
+          const settings = readCameraRecording(recordings[camera.id], camera.protocol);
+          if (settings) camera.recording = settings;
+        }
+      }
+      const { profiles } = value;
+      if (profiles !== undefined) {
+        if (!isRecord(profiles) || Object.keys(profiles).some((id) => !ids.has(id)))
+          throw new Error('Invalid camera profiles');
+        for (const camera of cameras)
+          if (Object.hasOwn(profiles, camera.id))
+            camera.profiles = readCameraProfiles(profiles[camera.id], camera.protocol);
+      }
       return { cameras, bindings: readBindings(value.bindings, ids) };
     } finally {
       closeSync(descriptor);
@@ -139,7 +158,19 @@ export class CameraStore {
     let renamed = false;
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
-      const encoded = JSON.stringify({ version: 1, ...state }) + '\n';
+      // Keep metadata separate from the connection entries understood by older releases.
+      const recordings = Object.fromEntries(
+        state.cameras.flatMap(({ id, recording }) => (recording ? [[id, recording]] : [])),
+      );
+      const profiles = Object.fromEntries(
+        state.cameras.flatMap(({ id, profiles }) => (profiles ? [[id, profiles]] : [])),
+      );
+      const cameras = state.cameras.map(
+        ({ recording: _recording, profiles: _profiles, ...connection }) => connection,
+      );
+      const encoded =
+        JSON.stringify({ version: 1, cameras, bindings: state.bindings, recordings, profiles }) +
+        '\n';
       if (Buffer.byteLength(encoded) > MAX_FILE_BYTES)
         throw new Error('Camera store exceeds bound');
       const file = openSync(temporary, 'wx', 0o600);

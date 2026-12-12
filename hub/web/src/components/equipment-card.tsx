@@ -22,12 +22,14 @@ export function SecurityZoneCard({
   module,
   item,
   connected,
+  action,
   children,
 }: {
   device: DeviceView;
   module: ControllerView;
   item: Row;
   connected: boolean;
+  action: ComponentChildren;
   children?: ComponentChildren;
 }) {
   const id = text(item.id);
@@ -61,6 +63,7 @@ export function SecurityZoneCard({
       </div>
       <div class="equipment-copy">
         <h3>{name}</h3>
+        {action}
         <span class="port-label">{text(item.inputId)}</span>
         <p>{label}</p>
         {fresh && text(item.error) ? <p class="inline-error">{text(item.error)}</p> : null}
@@ -92,9 +95,6 @@ export function ItemCard({
   onCommand: CommandAction;
   configureIrrigation?: ConfigureIrrigation;
 }) {
-  if (kind === 'security') {
-    return <SecurityZoneCard device={device} module={module} item={item} connected={connected} />;
-  }
   if (kind === 'leaks')
     return (
       <LeakCard

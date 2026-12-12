@@ -1,10 +1,17 @@
 /** @file Capture camera images and HLS over an RTSP connection pinned to the camera. */
 import { spawn } from 'node:child_process';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
-import { Transform, type TransformCallback } from 'node:stream';
+import { performance } from 'node:perf_hooks';
+import { createInterface } from 'node:readline';
+import { Readable, Transform, type TransformCallback, type Writable } from 'node:stream';
 import {
+  CAMERA_RECORDING_SEGMENT_SECONDS,
+  MAX_CAMERA_ARCHIVE_PLAYBACK_SECONDS,
   MAX_CAMERA_JPEG_BYTES,
+  cameraPlaylistSegments,
+  cameraSegmentName,
   type CameraQuality,
   type CameraRtspAuthentication,
 } from '../../shared/cameras.js';
@@ -14,6 +21,26 @@ const maxHeaderBytes = 16 * 1024;
 const maxSdpBytes = 256 * 1024;
 const maxDecodedPixels = 20_000_000;
 export const MAX_CAMERA_NATIVE_JPEG_BYTES = 8 * 1024 * 1024;
+const hlsPlaylistSize = 4;
+const hlsLiveRetiredSegments = hlsPlaylistSize + 1;
+
+type RtspFailure = 'rtsp-eof' | 'rtsp-socket-error' | 'rtsp-reply-rejected';
+type CaptureFailure =
+  | RtspFailure
+  | 'onvif-stream-setup'
+  | 'rtsp-stream-setup'
+  | 'rtsp-timeout'
+  | 'rtsp-authentication'
+  | 'ffmpeg-unavailable'
+  | 'ffmpeg-output-error'
+  | 'ffmpeg-exit';
+
+/** Fixed diagnostic codes are safe to log without including URLs or camera replies. */
+export class CameraCaptureError extends Error {
+  constructor(readonly diagnostic: CaptureFailure) {
+    super('Не удалось продолжить трансляцию камеры.');
+  }
+}
 const ffmpegArguments = [
   '-nostdin',
   '-hide_banner',
@@ -139,6 +166,7 @@ function contentLength(header: string): number {
 async function openRtspRelay(target: URL) {
   let decoder: Socket | undefined;
   let camera: Socket | undefined;
+  let failure: RtspFailure | undefined;
   const closeSockets = () => {
     decoder?.destroy();
     camera?.destroy();
@@ -158,8 +186,17 @@ async function openRtspRelay(target: URL) {
     const guard = new RtspReplyGuard();
     client.on('close', closeSockets);
     client.on('error', closeSockets);
-    camera.on('error', closeSockets);
-    guard.on('error', closeSockets);
+    camera.on('end', () => {
+      failure ??= 'rtsp-eof';
+    });
+    camera.on('error', () => {
+      failure ??= 'rtsp-socket-error';
+      closeSockets();
+    });
+    guard.on('error', () => {
+      failure ??= 'rtsp-reply-rejected';
+      closeSockets();
+    });
     client.pipe(camera);
     camera.pipe(guard).pipe(client);
   });
@@ -174,6 +211,7 @@ async function openRtspRelay(target: URL) {
   }
   return {
     port: address.port,
+    failure: () => failure,
     close() {
       if (listener.listening) listener.close();
       closeSockets();
@@ -335,7 +373,7 @@ async function withRtspInput<T>(
   credentials: CameraCredentials,
   signal: AbortSignal,
   authentication: CameraRtspAuthentication,
-  useInput: (manifest: Buffer) => Promise<T>,
+  useInput: (manifest: Buffer, rtspFailure: () => RtspFailure | undefined) => Promise<T>,
 ): Promise<T> {
   signal.throwIfAborted();
   const relay = await openRtspRelay(target);
@@ -362,14 +400,19 @@ async function withRtspInput<T>(
       'option analyzeduration 1500000',
       '',
     ].join('\n');
-    return await useInput(Buffer.from(manifest));
+    return await useInput(Buffer.from(manifest), relay.failure);
   } finally {
     relay.close();
   }
 }
 
 /** Inspect one video track without exposing a camera URL in argv or process output. */
-function probeRtspVideo(manifest: Buffer, signal: AbortSignal): Promise<VideoFormat | undefined> {
+function probeVideo(
+  inputArguments: string[],
+  signal: AbortSignal,
+  input?: Buffer | Readable,
+  descriptors: number[] = [],
+): Promise<VideoFormat | undefined> {
   return new Promise((resolve) => {
     const child = spawn(
       'ffprobe',
@@ -378,7 +421,7 @@ function probeRtspVideo(manifest: Buffer, signal: AbortSignal): Promise<VideoFor
         'error',
         '-max_alloc',
         String(64 * 1024 * 1024),
-        ...rtspInputArguments,
+        ...inputArguments,
         '-select_streams',
         'v:0',
         '-show_entries',
@@ -386,11 +429,11 @@ function probeRtspVideo(manifest: Buffer, signal: AbortSignal): Promise<VideoFor
         '-of',
         'json',
       ],
-      { signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] },
+      { signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore', ...descriptors] },
     );
     const chunks: Buffer[] = [];
     let length = 0;
-    child.stdout.on('data', (part: Buffer) => {
+    child.stdout!.on('data', (part: Buffer) => {
       length += part.length;
       if (length <= 4096) chunks.push(part);
       else child.kill('SIGKILL');
@@ -407,8 +450,7 @@ function probeRtspVideo(manifest: Buffer, signal: AbortSignal): Promise<VideoFor
         resolve(undefined);
       }
     });
-    child.stdin.on('error', () => {});
-    child.stdin.end(manifest);
+    feedDecoder(input, child.stdin!, () => child.kill('SIGKILL'));
   });
 }
 
@@ -430,13 +472,22 @@ export async function captureRtspHls(
       credentials,
       probeSignal,
       authentication,
-      (manifest) => probeRtspVideo(manifest, probeSignal),
+      (manifest) => probeVideo(rtspInputArguments, probeSignal, manifest),
     ).catch(() => undefined);
     signal.throwIfAborted();
     copyVideo = canCopyVideo(format, allowHevc);
   }
-  return withRtspInput(target, credentials, signal, authentication, (manifest) =>
-    ffmpegHls(rtspInputArguments, directory, signal, quality, manifest, copyVideo),
+  return withRtspInput(target, credentials, signal, authentication, (manifest, rtspFailure) =>
+    ffmpegHls(
+      rtspInputArguments,
+      directory,
+      signal,
+      quality,
+      manifest,
+      copyVideo,
+      undefined,
+      rtspFailure,
+    ),
   );
 }
 
@@ -454,14 +505,274 @@ export function startDemoHlsCapture(
   );
 }
 
-function ffmpegHls(
+export const DEMO_RECORDING_SEGMENT_SECONDS = 4;
+
+export interface RecordingOutput {
+  directory: string;
+  signal: AbortSignal;
+  segment: (name: string, startSeconds: number, endSeconds: number) => Promise<void>;
+  active: () => void;
+  packet: (data: Buffer) => void;
+}
+
+/** Record the negotiated RTSP video track without decoding or lowering its resolution. */
+export function captureRtspRecording(
+  target: URL,
+  credentials: CameraCredentials,
+  output: RecordingOutput,
+  authentication: CameraRtspAuthentication = 'userinfo',
+): Promise<void> {
+  return withRtspInput(target, credentials, output.signal, authentication, (manifest) =>
+    recordSegments(
+      rtspInputArguments,
+      ['-c:v', 'copy'],
+      CAMERA_RECORDING_SEGMENT_SECONDS,
+      output,
+      manifest,
+    ),
+  );
+}
+
+/** Exercise recording and archive viewing without contacting a physical camera. */
+export function startDemoRecording(output: RecordingOutput): Promise<void> {
+  return recordSegments(
+    ['-re', '-f', 'lavfi', '-i', 'smptebars=size=640x360:rate=15'],
+    ['-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '15'],
+    DEMO_RECORDING_SEGMENT_SECONDS,
+    output,
+  );
+}
+
+async function recordSegments(
+  inputArguments: string[],
+  videoArguments: string[],
+  seconds: number,
+  { directory, signal, segment, active, packet }: RecordingOutput,
+  input?: Buffer,
+): Promise<void> {
+  signal.throwIfAborted();
+  const child = spawn(
+    'ffmpeg',
+    [
+      ...ffmpegArguments,
+      '-progress',
+      'pipe:2',
+      ...inputArguments,
+      '-map',
+      '0:v:0',
+      '-an',
+      ...videoArguments,
+      '-f',
+      'segment',
+      '-segment_time',
+      String(seconds),
+      '-segment_format',
+      'mpegts',
+      '-reset_timestamps',
+      '1',
+      '-segment_list_type',
+      'csv',
+      '-segment_list',
+      'pipe:1',
+      join(directory, 'clip-%08d.ts'),
+      '-map',
+      '0:v:0',
+      '-an',
+      ...videoArguments,
+      '-f',
+      'mpegts',
+      'pipe:3',
+    ],
+    { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] },
+  );
+  const stopped = new Promise<number | null>((resolve) => {
+    child.once('error', () => resolve(null));
+    child.once('close', resolve);
+  });
+  let forceStop: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    child.kill('SIGINT');
+    forceStop ??= setTimeout(() => child.kill('SIGKILL'), 3000).unref();
+  };
+  let deadline = performance.now() + seconds * 2500 + 5000;
+  const watchdog = setInterval(() => {
+    if (performance.now() >= deadline) child.kill('SIGKILL');
+  }, 2500).unref();
+  signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) stop();
+  child.stdin!.on('error', () => {});
+  child.stdin!.end(input);
+  // Keep the side output flowing even while nobody watches. Viewers never block the archive writer.
+  child.stdio[3]!.on('error', () => child.kill('SIGKILL'));
+  child.stdio[3]!.on('data', packet);
+  // FFmpeg diagnostics can contain a camera URI. Consume but never expose them.
+  const updates = createInterface({ input: child.stderr!, crlfDelay: Infinity });
+  updates.on('line', (line) => {
+    if (/^frame=[1-9]\d*$/.test(line)) active();
+  });
+  const list = createInterface({ input: child.stdout!, crlfDelay: Infinity });
+  try {
+    for await (const line of list) {
+      const result = /^(clip-\d{8}\.ts),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(line);
+      if (!result) throw new Error('Не удалось прочитать границы фрагмента записи.');
+      await segment(result[1], Number(result[2]), Number(result[3]));
+      deadline = performance.now() + seconds * 2500 + 5000;
+    }
+    await stopped;
+    signal.throwIfAborted();
+    throw new Error('Поток записи прервался.');
+  } finally {
+    clearInterval(watchdog);
+    clearTimeout(forceStop);
+    signal.removeEventListener('abort', stop);
+    list.close();
+    updates.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await stopped;
+  }
+}
+
+/** Use the recorder's MPEG-TS side output rather than opening a second camera session. */
+export async function playRecordingLive(
+  subscribe: () => Readable,
+  directory: string,
+  signal: AbortSignal,
+  quality: CameraQuality = 'high',
+  allowHevc = false,
+): Promise<void> {
+  const inputArguments = [
+    '-protocol_whitelist',
+    'pipe',
+    '-analyzeduration',
+    '2000000',
+    '-f',
+    'mpegts',
+    '-i',
+    'pipe:0',
+  ];
+  let copy = false;
+  if (quality === 'high') {
+    const sample = subscribe();
+    try {
+      const format = await probeVideo(
+        inputArguments,
+        AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+        sample,
+      );
+      signal.throwIfAborted();
+      copy = canCopyVideo(format, allowHevc);
+    } finally {
+      sample.destroy();
+    }
+  }
+  const input = subscribe();
+  try {
+    await ffmpegHls(inputArguments, directory, signal, quality, input, copy);
+  } finally {
+    input.destroy();
+  }
+}
+
+/** Archive descriptors pin open files even while retention removes their directory entries. */
+export async function playRecordedVideo(
+  input: readonly { fd: number; seconds: number }[],
+  skipSeconds: number,
+  directory: string,
+  signal: AbortSignal,
+  quality: CameraQuality = 'high',
+  allowHevc = false,
+): Promise<void> {
+  const descriptors = input.map(({ fd }) => fd);
+  const manifest = Buffer.from(
+    [
+      'ffconcat version 1.0',
+      ...input.flatMap(({ seconds }, index) => [
+        `file 'file:/dev/fd/${index + 3}'`,
+        `duration ${seconds.toFixed(3)}`,
+      ]),
+      '',
+    ].join('\n'),
+  );
+  const concatArguments = [
+    '-protocol_whitelist',
+    'pipe,file',
+    '-f',
+    'concat',
+    '-safe',
+    '0',
+    '-i',
+    'pipe:0',
+  ];
+  let copy = false;
+  if (quality === 'high') {
+    const format = await probeVideo(
+      concatArguments,
+      AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+      manifest,
+      descriptors,
+    );
+    signal.throwIfAborted();
+    copy = canCopyVideo(format, allowHevc);
+  }
+  const seek = skipSeconds > 0 ? ['-ss', skipSeconds.toFixed(3)] : [];
+  return ffmpegHls(
+    ['-re', ...seek, ...concatArguments],
+    directory,
+    signal,
+    quality,
+    manifest,
+    copy,
+    descriptors,
+  );
+}
+
+function feedDecoder(input: Buffer | Readable | undefined, stdin: Writable, stop: () => void) {
+  stdin.on('error', () => {});
+  if (input instanceof Readable) {
+    input.once('error', stop);
+    input.pipe(stdin);
+    stdin.once('close', () => {
+      input.unpipe(stdin);
+      input.off('error', stop);
+    });
+  } else {
+    stdin.end(input);
+  }
+}
+
+/** FFmpeg cannot retire everything written by an earlier process after reopening the playlist. */
+async function prepareLiveHls(directory: string): Promise<boolean> {
+  const playlist = await readFile(join(directory, 'index.m3u8')).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    },
+  );
+  const segments = playlist ? cameraPlaylistSegments(playlist) : [];
+  const numberOf = (filename: string) => Number(filename.slice(8, -3));
+  const first = segments.length ? numberOf(segments[0]) - hlsLiveRetiredSegments : Infinity;
+  const last = segments.length ? numberOf(segments.at(-1)!) : -1;
+  const stale = (await readdir(directory)).filter((filename) => {
+    if (filename === 'index.m3u8.tmp') return true;
+    if (filename.endsWith('.tmp')) return cameraSegmentName(filename.slice(0, -4));
+    if (!cameraSegmentName(filename)) return false;
+    const number = numberOf(filename);
+    return number < first || number > last;
+  });
+  await Promise.all(stale.map((filename) => rm(join(directory, filename), { force: true })));
+  return playlist !== undefined;
+}
+
+async function ffmpegHls(
   inputArguments: string[],
   directory: string,
   signal: AbortSignal,
   quality: CameraQuality,
-  input?: Buffer,
+  input?: Buffer | Readable,
   copyVideo = false,
+  archiveDescriptors?: number[],
+  rtspFailure?: () => RtspFailure | undefined,
 ): Promise<void> {
+  const resumeLive = !archiveDescriptors && (await prepareLiveHls(directory));
   const { width, height, fps, quantizer, bitrate } = videoPresets[quality];
   const videoArguments = copyVideo
     ? ['-c:v', 'copy']
@@ -502,23 +813,48 @@ function ffmpegHls(
         '0:v:0',
         '-an',
         ...videoArguments,
+        ...(archiveDescriptors ? ['-t', String(MAX_CAMERA_ARCHIVE_PLAYBACK_SECONDS)] : []),
         '-f',
         'hls',
         '-hls_time',
         '1',
         '-hls_list_size',
-        '4',
+        String(hlsPlaylistSize),
         '-hls_delete_threshold',
-        '1',
+        // A live browser can still be requesting a segment from the previous playlist.
+        archiveDescriptors ? '1' : String(hlsLiveRetiredSegments),
         '-hls_flags',
-        'delete_segments+temp_file+independent_segments+omit_endlist',
+        'delete_segments+temp_file+independent_segments' +
+          (archiveDescriptors ? '' : '+omit_endlist') +
+          (resumeLive ? '+append_list' : ''),
         '-hls_segment_filename',
         join(directory, 'segment-%08d.ts'),
         join(directory, 'index.m3u8'),
       ],
-      { stdio: ['pipe', 'ignore', 'ignore'] },
+      {
+        stdio: [
+          'pipe',
+          'ignore',
+          archiveDescriptors ? 'ignore' : 'pipe',
+          ...(archiveDescriptors ?? []),
+        ],
+      },
     );
     let missingFfmpeg = false;
+    let diagnostic: CaptureFailure | undefined;
+    let tail = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      const text = tail + chunk.toString('utf8');
+      tail = text.slice(-96);
+      if (/\b(?:connection|operation) timed out\b|\bi\/o timeout\b/i.test(text))
+        diagnostic = 'rtsp-timeout';
+      else if (/\b(?:401 Unauthorized|403 Forbidden)\b/i.test(text))
+        diagnostic ??= 'rtsp-authentication';
+      else if (
+        /\b(?:no space left on device|error writing trailer|error opening output)\b/i.test(text)
+      )
+        diagnostic ??= 'ffmpeg-output-error';
+    });
     child.once('error', (error: NodeJS.ErrnoException) => {
       missingFfmpeg = error.code === 'ENOENT';
     });
@@ -528,13 +864,16 @@ function ffmpegHls(
     child.once('close', (code) => {
       signal.removeEventListener('abort', stop);
       if (signal.aborted) reject(signal.reason);
+      else if (!archiveDescriptors && (code !== 0 || rtspFailure))
+        reject(
+          new CameraCaptureError(
+            missingFfmpeg ? 'ffmpeg-unavailable' : (diagnostic ?? rtspFailure?.() ?? 'ffmpeg-exit'),
+          ),
+        );
       else if (missingFfmpeg) reject(new Error('Для видео на хабе требуется FFmpeg.'));
       else if (code !== 0) reject(new Error('Не удалось запустить трансляцию камеры.'));
       else resolve();
     });
-    child.stdin.on('error', () => {
-      // The decoder may close stdin when capture fails or is cancelled.
-    });
-    child.stdin.end(input);
+    feedDecoder(input, child.stdin!, stop);
   });
 }

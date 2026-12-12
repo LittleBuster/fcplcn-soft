@@ -1,9 +1,10 @@
 /** @file Camera settings are private, persistent and use only confirmed endpoints for capture. */
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { dispatchHubRoute } from '../server/control-routes.js';
@@ -23,6 +24,7 @@ import type { CloudActor } from '../shared/cloud.js';
 import type { CameraBackend } from '../server/cameras/service.js';
 import { cameraSource, readCameraConfig, readStoredCamera } from '../server/cameras/config.js';
 import { CameraDiscovery } from '../server/cameras/discovery.js';
+import { CameraStreams } from '../server/cameras/streams.js';
 
 const product: Product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 const input: CameraInput = {
@@ -100,6 +102,11 @@ test('RTSP keeps auth separate from the path and resolves both channel numbering
     }),
   );
   assert.equal(conventional.rtspPath, '/Streaming/Channels/201');
+  assert.equal(cameraSource(previous, '3').rtspPath, '/stream2?profile=main');
+  assert.throws(() => cameraSource(previous, '65'), { statusCode: 400 });
+  assert.throws(() => cameraSource(readCameraConfig({ ...rtsp, rtspPath: '/stream0' }), '2'), {
+    statusCode: 400,
+  });
   for (const rtspPath of [
     '/stream{channel}/{channel0}',
     '/stream{channel0}/{channel0}',
@@ -107,6 +114,34 @@ test('RTSP keeps auth separate from the path and resolves both channel numbering
     '/stream0?%70assword=sample',
   ])
     assert.throws(() => readCameraConfig({ ...rtsp, rtspPath }), { statusCode: 400 });
+});
+
+test('Camera settings bind saved ONVIF profiles to the connection and reject malformed lists', () => {
+  const profiles = [{ id: 'main', name: 'Основной поток' }];
+  const current = {
+    ...readCameraConfig({ ...input, profiles }),
+    id: '00000000-0000-4000-8000-000000000001',
+    revision: 1,
+  };
+  const { password: _password, ...settings } = input;
+  assert.deepEqual(readCameraConfig({ ...settings, name: 'Двор' }, current).profiles, profiles);
+  assert.equal(readCameraConfig({ ...settings, password: 'changed' }, current).profiles, undefined);
+  assert.equal(readCameraConfig({ ...input, host: '192.168.10.21' }, current).profiles, undefined);
+  const refreshed = [{ id: 'main', name: 'Вход' }];
+  assert.deepEqual(
+    readCameraConfig({ ...input, host: '192.168.10.21', profiles: refreshed }, current).profiles,
+    refreshed,
+  );
+  for (const invalid of [
+    [],
+    [profiles[0], profiles[0]],
+    [{ ...profiles[0], host: input.host }],
+    [{ ...profiles[0], name: 'a'.repeat(101) }],
+    [{ ...profiles[0], id: '\n' }],
+  ])
+    assert.throws(() => readCameraConfig({ ...input, profiles: invalid }, current), {
+      statusCode: 400,
+    });
 });
 
 test('Camera search limits probes to one explicit private subnet and caches positive media responses', async () => {
@@ -165,7 +200,9 @@ test('Camera HTTP requires a session and projects settings and snapshots without
   const engine = createEngine(engineOptions(config, product, { labels: {}, onLabelsChanged() {} }));
   await engine.start();
   const scenes = new Scenes(engine);
-  const captureOptions: [string | undefined, number | undefined][] = [];
+  const captureOptions: [string, string | undefined, number | undefined][] = [];
+  const playbackChannels: string[] = [];
+  let profileQueries = 0;
   const control = new HubControl({
     engine,
     scenes,
@@ -174,9 +211,21 @@ test('Camera HTTP requires a session and projects settings and snapshots without
     dataDir: directory,
     cameraBackend: {
       ...testedBackend,
+      listChannels: async (target, signal) => {
+        profileQueries++;
+        const profiles = await testedBackend.listChannels(target, signal);
+        if (profileQueries < 4) return profiles;
+        return profiles.map((profile) =>
+          profile.id === 'sub' ? { ...profile, name: 'Поток низкой нагрузки' } : profile,
+        );
+      },
       capture: (target, signal) => {
-        captureOptions.push([target.photoQuality, target.maxPhotoBytes]);
+        captureOptions.push([target.channel, target.photoQuality, target.maxPhotoBytes]);
         return testedBackend.capture(target, signal);
+      },
+      stream: (target, directory, signal) => {
+        playbackChannels.push(target.channel);
+        return testedBackend.stream!(target, directory, signal);
       },
     },
   });
@@ -236,6 +285,18 @@ test('Camera HTTP requires a session and projects settings and snapshots without
     ['main', 'sub'],
   );
   assert.deepEqual(await (await request('/cameras')).json(), { cameras: [] });
+  const longProfiles = Array.from({ length: 64 }, (_, index) => ({
+    id: `token-${index}-${'p'.repeat(240)}`,
+    name: `Профиль ${index + 1}`,
+  }));
+  const added = await request('/cameras', 'POST', { ...input, profiles: longProfiles });
+  assert.equal(added.status, 201);
+  const addedCamera = (await added.json()) as CameraView;
+  assert.deepEqual(addedCamera.settings?.profiles, longProfiles);
+  assert.equal(
+    (await request('/cameras/' + addedCamera.id, 'DELETE', { baseRevision: 1 })).status,
+    200,
+  );
 
   const result = await request('/cameras', 'POST', input);
   assert.equal(result.status, 201);
@@ -249,6 +310,65 @@ test('Camera HTTP requires a session and projects settings and snapshots without
 
   const list = await dispatchHubRoute(control, 'GET', '/cameras', {}, { actor: observer });
   assert.deepEqual(list.data, { cameras: [{ id: created.id, name: input.name, revision: 1 }] });
+  const discoveredPlaybackProfiles = {
+    channel: 'main',
+    profiles: [
+      { id: 'main', name: 'Основной поток' },
+      { id: 'sub', name: 'Дополнительный поток' },
+    ],
+  };
+  assert.deepEqual(
+    (await dispatchHubRoute(control, 'GET', camera + '/profiles', {}, { actor: observer })).data,
+    discoveredPlaybackProfiles,
+  );
+  assert.equal(profileQueries, 2);
+  assert.deepEqual(await (await request(camera + '/profiles')).json(), discoveredPlaybackProfiles);
+  assert.equal(profileQueries, 2);
+  assert.deepEqual(await (await request('/cameras')).json(), {
+    cameras: [
+      {
+        ...created,
+        settings: { ...created.settings, profiles: discoveredPlaybackProfiles.profiles },
+      },
+    ],
+  });
+  const { password: _password, ...settings } = input;
+  const discovery = { ...settings, id: created.id, baseRevision: 1 };
+  const refresh = (body: Record<string, unknown> = discovery) =>
+    request('/cameras/profiles', 'POST', body);
+  assert.deepEqual(await (await refresh()).json(), {
+    profiles: discoveredPlaybackProfiles.profiles,
+    saved: true,
+  });
+  const playbackProfiles = {
+    channel: 'main',
+    profiles: [
+      { id: 'main', name: 'Основной поток' },
+      { id: 'sub', name: 'Поток низкой нагрузки' },
+    ],
+  };
+  assert.deepEqual(await (await refresh()).json(), {
+    profiles: playbackProfiles.profiles,
+    saved: true,
+  });
+  const cameraWithProfiles = {
+    ...created,
+    settings: { ...created.settings, profiles: playbackProfiles.profiles },
+  };
+  assert.deepEqual(await (await request('/cameras')).json(), { cameras: [cameraWithProfiles] });
+  assert.deepEqual(await (await request(camera + '/profiles')).json(), playbackProfiles);
+  assert.equal((await request(camera + '/profiles?host=192.168.10.1')).status, 400);
+  assert.equal((await fetch(base + camera + '/profiles')).status, 401);
+  assert.deepEqual(
+    (await dispatchHubRoute(control, 'GET', camera + '/profiles', {}, { actor: observer })).data,
+    playbackProfiles,
+  );
+  assert.equal(profileQueries, 4);
+  assert.deepEqual(
+    await (await refresh({ ...discovery, host: '192.168.10.21', password: input.password })).json(),
+    { profiles: playbackProfiles.profiles },
+  );
+  assert.deepEqual(await (await request('/cameras')).json(), { cameras: [cameraWithProfiles] });
   await assert.rejects(
     dispatchHubRoute(control, 'POST', '/cameras/profiles', { ...input }, { actor: observer }),
     { statusCode: 403 },
@@ -270,31 +390,44 @@ test('Camera HTTP requires a session and projects settings and snapshots without
   assert.equal(Buffer.from(frame.jpeg, 'base64').readUInt16BE(0), 0xffd8);
   assert.ok(Number.isFinite(Date.parse(frame.capturedAt)));
 
-  for (const query of ['quality=1080p', 'quality=low&quality=medium', 'host=192.168.10.1'])
+  for (const query of [
+    'quality=1080p',
+    'quality=low&quality=medium',
+    'host=192.168.10.1',
+    'channel=',
+    'channel=%0A',
+    'channel=main&channel=sub',
+    'channel=sub&host=192.168.10.1',
+  ])
     assert.equal((await request(`${camera}/snapshot?${query}`)).status, 400);
   assert.equal((await request(camera + '/snapshot?quality=medium')).status, 200);
+  assert.equal((await request(camera + '/snapshot?channel=sub')).status, 200);
   assert.equal(
     (
       await dispatchHubRoute(
         control,
         'GET',
         camera + '/snapshot',
-        { quality: 'low' },
+        { channel: 'sub', quality: 'low' },
         { actor: observer },
       )
     ).status,
     200,
   );
-  const afterQualityChange = (await (await request('/cameras')).json()) as {
+  const afterSnapshot = (await (await request('/cameras')).json()) as {
     cameras: CameraView[];
   };
-  assert.deepEqual(afterQualityChange.cameras, [created]);
+  assert.deepEqual(afterSnapshot.cameras, [cameraWithProfiles]);
 
   const streamStart = await request(camera + '/stream', 'POST', {});
   assert.equal(streamStart.status, 202);
   const { id: streamId } = (await streamStart.json()) as { id: string };
   const stream = '/camera-streams/' + streamId;
-  assert.equal((await request(camera + '/stream', 'POST', {})).status, 429);
+  const secondStart = await request(camera + '/stream', 'POST', {});
+  assert.equal(secondStart.status, 202);
+  const { id: secondStreamId } = (await secondStart.json()) as { id: string };
+  assert.notEqual(secondStreamId, streamId);
+  const secondStream = '/camera-streams/' + secondStreamId;
   await waitFor(
     async () => ((await (await request(stream + '/status')).json()) as { ready: boolean }).ready,
   );
@@ -310,23 +443,49 @@ test('Camera HTTP requires a session and projects settings and snapshots without
   assert.equal((await fetch(base + stream + '/' + segmentName)).status, 401);
   assert.equal((await request(stream, 'DELETE', {})).status, 200);
   assert.equal((await request(stream + '/status')).status, 404);
+  assert.equal(await (await request(secondStream + '/index.m3u8')).text(), playlist);
+  assert.equal((await request(secondStream, 'DELETE', {})).status, 200);
+  const selected = await request(camera + '/stream', 'POST', { channel: 'sub' });
+  assert.equal(selected.status, 202);
+  const { id: selectedId } = (await selected.json()) as { id: string };
+  assert.equal((await request('/camera-streams/' + selectedId, 'DELETE', {})).status, 200);
+  assert.deepEqual(playbackChannels, ['main', 'sub']);
+  assert.deepEqual(await (await request('/cameras')).json(), { cameras: [cameraWithProfiles] });
 
   const securityDevice = 'fcplcn-demo-garage';
   const securityRoute = `/devices/${securityDevice}/security/cameras`;
+  const allSecurityCameras = '/security/cameras';
   const binding = { zoneId: 'zone-door', cameraId: created.id };
-  await assert.rejects(dispatchHubRoute(control, 'GET', securityRoute, {}, { actor: observer }), {
-    statusCode: 403,
-  });
+  assert.deepEqual(await (await request(allSecurityCameras)).json(), { devices: {} });
+  assert.deepEqual(
+    (await dispatchHubRoute(control, 'GET', securityRoute, {}, { actor: observer })).data,
+    { bindings: {}, cameras: [] },
+  );
+  await assert.rejects(
+    dispatchHubRoute(control, 'PUT', securityRoute, binding, { actor: observer }),
+    { statusCode: 403 },
+  );
   assert.equal(
     (await request(securityRoute, 'PUT', { ...binding, zoneId: 'missing' })).status,
     404,
   );
   const security = await request(securityRoute, 'PUT', binding);
   assert.equal(security.status, 200);
-  assert.deepEqual((await security.json()) as CameraSecurityBindings, {
+  const cameraForDoor: CameraSecurityBindings = {
     bindings: { 'zone-door': created.id },
     cameras: [{ id: created.id, name: created.name }],
-  });
+  };
+  assert.deepEqual(await security.json(), cameraForDoor);
+  assert.deepEqual(
+    (await dispatchHubRoute(control, 'GET', securityRoute, {}, { actor: observer })).data,
+    cameraForDoor,
+  );
+  const expected = { devices: { [securityDevice]: cameraForDoor } };
+  assert.deepEqual(await (await request(allSecurityCameras)).json(), expected);
+  assert.deepEqual(
+    (await dispatchHubRoute(control, 'GET', allSecurityCameras, {}, { actor: observer })).data,
+    expected,
+  );
   assert.equal(
     (await control.cameras.captureSecurityAttachment(securityDevice, binding.zoneId))?.readUInt16BE(
       0,
@@ -338,13 +497,13 @@ test('Camera HTTP requires a session and projects settings and snapshots without
     undefined,
   );
   assert.deepEqual(captureOptions, [
-    ['high', undefined],
-    ['medium', undefined],
-    ['low', undefined],
-    ['medium', 720 * 1024],
+    ['main', 'high', undefined],
+    ['main', 'medium', undefined],
+    ['sub', 'high', undefined],
+    ['sub', 'low', undefined],
+    ['main', 'medium', 720 * 1024],
   ]);
 
-  const { password: _password, ...settings } = input;
   assert.equal(
     (
       await request(camera, 'PUT', {
@@ -355,16 +514,40 @@ test('Camera HTTP requires a session and projects settings and snapshots without
     ).status,
     400,
   );
+  const recording = { enabled: false, channel: 'sub', retentionDays: 3, folder: 'Двор' };
+  const invalidRecording = await request(camera, 'PUT', {
+    ...settings,
+    recording: { ...recording, folder: '../Двор' },
+    baseRevision: 1,
+  });
+  assert.equal(invalidRecording.status, 400);
   const changed = await request(camera, 'PUT', {
     ...settings,
+    channel: 'legacy',
     name: 'Ворота',
+    recording,
     baseRevision: 1,
   });
   assert.equal(changed.status, 200);
   assert.equal(((await changed.json()) as CameraView).settings?.hasPassword, true);
+  assert.deepEqual(await (await request(camera + '/profiles')).json(), {
+    channel: 'legacy',
+    profiles: [{ id: 'legacy', name: 'Профиль из настроек' }, ...playbackProfiles.profiles],
+  });
   assert.equal((await request(camera + '/snapshot')).status, 200);
-  assert.deepEqual(captureOptions.at(-1), ['high', undefined]);
+  assert.deepEqual(captureOptions.at(-1), ['legacy', 'high', undefined]);
+  const start = Date.now() - 300_000;
+  const archiveFiles = [];
+  for (const folder of [recording.folder, 'Прежний архив']) {
+    const day = new Date(start).toISOString().slice(0, 10);
+    const dayPath = join(directory, 'recordings', folder, created.id, day);
+    await mkdir(dayPath, { recursive: true });
+    const path = join(dayPath, `${start}_${start + 300_000}_${'a'.repeat(32)}.ts`);
+    await writeFile(path, segment);
+    archiveFiles.push(path);
+  }
   assert.equal((await request(camera, 'DELETE', { baseRevision: 1 })).status, 409);
+  for (const path of archiveFiles) assert.equal((await stat(path)).size, segment.length);
 
   const restarted = new HubControl({ engine, scenes, product, mode: 'demo', dataDir: directory });
   try {
@@ -372,6 +555,17 @@ test('Camera HTTP requires a session and projects settings and snapshots without
     const { cameras } = restored.data as { cameras: CameraView[] };
     assert.equal(cameras[0].name, 'Ворота');
     assert.equal(cameras[0].settings?.hasPassword, true);
+    assert.deepEqual(cameras[0].settings?.recording, recording);
+    assert.deepEqual(cameras[0].settings?.profiles, playbackProfiles.profiles);
+    assert.deepEqual((await dispatchHubRoute(restarted, 'GET', camera + '/profiles')).data, {
+      channel: 'legacy',
+      profiles: [{ id: 'legacy', name: 'Профиль из настроек' }, ...playbackProfiles.profiles],
+    });
+    const saved = JSON.parse(await readFile(join(directory, 'cameras.json'), 'utf8'));
+    assert.equal(Object.hasOwn(saved.cameras[0], 'recording'), false);
+    assert.equal(Object.hasOwn(saved.cameras[0], 'profiles'), false);
+    assert.deepEqual(saved.profiles[created.id], playbackProfiles.profiles);
+    assert.deepEqual(saved.recordings[created.id], recording);
     assert.equal(Object.hasOwn(cameras[0].settings!, 'photoQuality'), false);
     assert.equal(Object.hasOwn(cameras[0].settings!, 'videoQuality'), false);
     assert.equal((await stat(join(directory, 'cameras.json'))).mode & 0o777, 0o600);
@@ -387,6 +581,7 @@ test('Camera HTTP requires a session and projects settings and snapshots without
     );
     await dispatchHubRoute(restarted, 'PUT', securityRoute, binding);
     await dispatchHubRoute(restarted, 'DELETE', camera, { baseRevision: 2 });
+    for (const path of archiveFiles) await assert.rejects(stat(path), { code: 'ENOENT' });
     assert.deepEqual((await dispatchHubRoute(restarted, 'GET', securityRoute)).data, {
       bindings: {},
       cameras: [],
@@ -395,15 +590,156 @@ test('Camera HTTP requires a session and projects settings and snapshots without
       statusCode: 404,
     });
   } finally {
-    restarted.close();
+    await restarted.close();
   }
 });
 
-test('Camera live uplink transfers a segment before the playlist and only the viewer can stop it', async () => {
+test('Camera live playback retains LAN and cloud viewers while the producer reconnects', async () => {
+  const camera = {
+    ...readCameraConfig({ ...input }),
+    id: '00000000-0000-4000-8000-000000000001',
+    revision: 1,
+  };
+  const interrupted = new AbortController();
+  const replacementReady = new AbortController();
+  const directories: string[] = [];
+  const uploads: { name: string; content: Buffer }[] = [];
+  const nextSegment = 'segment-00000001.ts';
+  const nextPlaylist = playlist
+    .replace(segmentName, nextSegment)
+    .replace('SEQUENCE:0', 'SEQUENCE:1');
+  const streams = new CameraStreams(async (_camera, _source, directory, signal) => {
+    directories.push(directory);
+    if (directories.length === 1) {
+      await writeFile(join(directory, segmentName), segment);
+      await writeFile(join(directory, 'index.m3u8'), playlist);
+      await delay(60_000, undefined, {
+        signal: AbortSignal.any([signal, interrupted.signal]),
+        ref: false,
+      }).catch(() => signal.throwIfAborted());
+      return;
+    }
+    await delay(60_000, undefined, {
+      signal: AbortSignal.any([signal, replacementReady.signal]),
+      ref: false,
+    }).catch(() => signal.throwIfAborted());
+    await writeFile(join(directory, nextSegment), segment);
+    await writeFile(join(directory, 'index.m3u8'), nextPlaylist);
+    await delay(60_000, undefined, { signal, ref: false });
+  });
+  try {
+    const viewer = streams.start(camera, {}, {});
+    const grant = { id: 'ffffff00-0000-4000-8000-000000000001', ticket: 'A'.repeat(43) };
+    streams.start(camera, grant, {
+      actor: observer,
+      cameraUpload: async (id, _ticket, name, content) => {
+        assert.equal(id, grant.id);
+        uploads.push({ name, content: Buffer.from(content) });
+      },
+    });
+    await waitFor(() => streams.status(viewer.id).ready && uploads.length === 2);
+    interrupted.abort();
+    await waitFor(() => directories.length === 2);
+    assert.equal(directories[0], directories[1]);
+    assert.deepEqual(await streams.media(viewer.id, 'index.m3u8'), Buffer.from(playlist));
+    replacementReady.abort();
+    await waitFor(() => uploads.length === 4);
+    assert.deepEqual(await streams.media(viewer.id, 'index.m3u8'), Buffer.from(nextPlaylist));
+    assert.deepEqual(
+      uploads.map(({ name }) => name),
+      [segmentName, 'index.m3u8', nextSegment, 'index.m3u8'],
+    );
+  } finally {
+    await streams.close();
+  }
+});
+
+test('A stalled camera producer is cancelled and replaced without closing the viewing session', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const camera = {
+    ...readCameraConfig({ ...input }),
+    id: '00000000-0000-4000-8000-000000000001',
+    revision: 1,
+  };
+  const attempts: AbortSignal[] = [];
+  let captureDirectory = '';
+  const streams = new CameraStreams((_camera, source, directory, signal) => {
+    attempts.push(signal);
+    captureDirectory = directory;
+    return testedBackend.stream!(source, directory, signal);
+  });
+  try {
+    const { id } = streams.start(camera, {}, {});
+    await waitFor(() => streams.status(id).ready);
+    const temporaryPlaylist = join(captureDirectory, 'index.m3u8.tmp');
+    await writeFile(temporaryPlaylist, playlist.replace('VERSION:3', 'VERSION:4'));
+    now += 16_000;
+    await rename(temporaryPlaylist, join(captureDirectory, 'index.m3u8'));
+    await waitFor(() => attempts.length === 2);
+    assert.ok(attempts[0].aborted);
+    assert.equal(attempts[1].aborted, false);
+    assert.deepEqual(streams.status(id), { ready: true });
+    await streams.stop(id, {});
+    assert.ok(attempts[1].aborted);
+  } finally {
+    await streams.close();
+  }
+});
+
+test('Camera monitor shares nine captures across LAN and cloud viewer limits', async () => {
+  const directories: string[] = [];
+  const hold = (directory: string, signal: AbortSignal) => {
+    directories.push(directory);
+    return delay(60_000, undefined, { signal, ref: false });
+  };
+  const streams = new CameraStreams(
+    (_camera, _source, directory, signal) => hold(directory, signal),
+    (_camera, _at, _source, directory, signal) => hold(directory, signal),
+  );
+  const camera = (number: number) => ({
+    ...readCameraConfig({ ...input }),
+    id: `test-camera-${number}`,
+    host: `192.168.10.${number}`,
+    revision: 1,
+  });
+  const grant = (number: number) => ({
+    id: `ffffff00-0000-4000-8000-${String(number).padStart(12, '0')}`,
+    ticket: 'A'.repeat(43),
+  });
+  const remote = { actor: observer, cameraUpload: async () => {} };
+  const busy = { statusCode: 429 };
+  try {
+    const first = streams.start(camera(1), {}, {});
+    for (let index = 1; index < 36; index++) streams.start(camera(1 + (index % 9)), {}, {});
+    assert.throws(() => streams.start(camera(1), {}, {}), busy);
+    for (let index = 0; index < 32; index++)
+      streams.start(camera(1 + (index % 9)), grant(index), remote);
+    assert.throws(() => streams.start(camera(1), grant(32), remote), busy);
+    assert.equal(directories.length, 9);
+
+    streams.start(camera(1), { archiveAt: 1 }, {});
+    streams.start(camera(2), { ...grant(32), archiveAt: 1 }, remote);
+    streams.start(camera(3), { archiveAt: 1 }, {});
+    streams.start(camera(3), { ...grant(33), archiveAt: 1 }, remote);
+    assert.throws(() => streams.start(camera(1), { archiveAt: 1 }, {}), busy);
+    assert.equal(directories.length, 13);
+
+    await streams.stop(first.id, {});
+    assert.ok((await stat(directories[0])).isDirectory());
+    streams.start(camera(12), {}, {});
+    assert.equal(directories.length, 14);
+  } finally {
+    await streams.close();
+  }
+  for (const directory of directories) await assert.rejects(stat(directory), { code: 'ENOENT' });
+});
+
+test('Camera live uplink shares LAN video and releases only the departing viewer', async () => {
   const config = loadConfig({ FCPLCN_HUB_MODE: 'demo' }, []);
   const engine = createEngine(engineOptions(config, product, { labels: {}, onLabelsChanged() {} }));
   const scenes = new Scenes(engine);
-  const playback: [string | undefined, boolean | undefined][] = [];
+  const playback: [string, string | undefined, boolean | undefined][] = [];
   const control = new HubControl({
     engine,
     scenes,
@@ -412,7 +748,7 @@ test('Camera live uplink transfers a segment before the playlist and only the vi
     cameraBackend: {
       ...testedBackend,
       stream: (target, directory, signal) => {
-        playback.push([target.videoQuality, target.allowHevc]);
+        playback.push([target.channel, target.videoQuality, target.allowHevc]);
         return testedBackend.stream!(target, directory, signal);
       },
     },
@@ -436,14 +772,20 @@ test('Camera live uplink transfers a segment before the playlist and only the vi
     await assert.rejects(dispatchHubRoute(control, 'POST', camera, { quality: '4k' }), {
       statusCode: 400,
     });
-    const started = await dispatchHubRoute(
-      control,
-      'POST',
-      camera,
-      { ...grant, quality: 'low', allowHevc: true },
-      options,
-    );
+    const sameSource = { channel: 'sub', quality: 'low', allowHevc: true };
+    const playbackOptions = { ...grant, ...sameSource };
+    const liveLocal = await dispatchHubRoute(control, 'POST', camera, sameSource);
+    const localId = (liveLocal.data as { id: string }).id;
+    const started = await dispatchHubRoute(control, 'POST', camera, playbackOptions, options);
     assert.deepEqual(started, { status: 202, data: { id: grant.id } });
+    assert.deepEqual(
+      await dispatchHubRoute(control, 'POST', camera, playbackOptions, options),
+      started,
+    );
+    await assert.rejects(
+      dispatchHubRoute(control, 'POST', camera, { ...playbackOptions, channel: 'main' }, options),
+      { statusCode: 409 },
+    );
     await waitFor(() => uploads.length === 2);
     assert.deepEqual(uploads, [
       { name: segmentName, content: segment },
@@ -460,20 +802,39 @@ test('Camera live uplink transfers a segment before the playlist and only the vi
       {},
       { actor: { ...observer, userId: 'other' } },
     );
-    await assert.rejects(dispatchHubRoute(control, 'POST', camera, {}), { statusCode: 429 });
+    await assert.rejects(
+      dispatchHubRoute(control, 'POST', camera, { ...playbackOptions, quality: 'high' }, options),
+      { statusCode: 409 },
+    );
+    assert.deepEqual(playback, [['sub', 'low', true]]);
     await dispatchHubRoute(control, 'DELETE', stream, {}, options);
+    assert.deepEqual(await control.cameras.streams.media(localId, segmentName), segment);
+
+    // A disconnected relay must not interrupt LAN video from its existing capture.
+    let disconnected = false;
+    await dispatchHubRoute(control, 'POST', camera, playbackOptions, {
+      ...options,
+      cameraUpload: async () => {
+        disconnected = true;
+        throw Object.assign(new Error('Relay gone'), { statusCode: 410 });
+      },
+    });
+    await waitFor(() => disconnected);
+    assert.deepEqual(await control.cameras.streams.media(localId, segmentName), segment);
+
     const local = await dispatchHubRoute(control, 'POST', camera, {});
     assert.deepEqual(playback, [
-      ['low', true],
-      ['high', false],
+      ['sub', 'low', true],
+      ['main', 'high', false],
     ]);
+    await dispatchHubRoute(control, 'DELETE', '/camera-streams/' + localId);
     await dispatchHubRoute(
       control,
       'DELETE',
       '/camera-streams/' + (local.data as { id: string }).id,
     );
   } finally {
-    control.close();
+    await control.close();
     await scenes.stop();
     await engine.stop();
   }

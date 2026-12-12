@@ -8,9 +8,8 @@ import type {
   WritableControllerKind,
 } from '../shared/types.js';
 import type { CloudActor } from '../shared/cloud.js';
-import type { CameraMediaUpload } from '../shared/cameras.js';
+import type { CameraArchiveDownloadUpload, CameraMediaUpload } from '../shared/cameras.js';
 import type { HistoryPeriod, HistoryRoute } from '../shared/history-routes.js';
-import { rows } from '../shared/controller-items.js';
 import { projectPublicSnapshot } from '../shared/public-snapshot.js';
 import { sceneRequiresOwner } from '../shared/scene-targets.js';
 import { serviceRoute } from '../src/protocol/management.js';
@@ -30,6 +29,7 @@ export interface HubControlOptions extends HistoryReaders {
   mode: 'demo' | 'mqtt';
   onBusy?: (busy: boolean) => void;
   dataDir?: string;
+  recordingsDir?: string;
   houseSecurity?: HouseSecurity;
   cameraBackend?: CameraBackend;
   demoLanCameras?: boolean;
@@ -40,6 +40,7 @@ export interface DispatchOptions {
   actor?: CloudActor;
   maintenance?: boolean;
   cameraUpload?: CameraMediaUpload;
+  cameraArchiveDownloadUpload?: CameraArchiveDownloadUpload;
   localHost?: string;
 }
 export interface DispatchResult {
@@ -71,12 +72,8 @@ export class HubControl {
       options.dataDir,
       options.mode === 'demo' && !options.demoLanCameras,
       options.cameraBackend,
-      (deviceId) => {
-        const device = options.engine.snapshot().devices.find(({ id }) => id === deviceId);
-        if (!device) return;
-        const zones = rows(device.controllers.security?.data.items);
-        return new Set(zones.flatMap(({ id }) => (typeof id === 'string' ? [id] : [])));
-      },
+      () => options.engine.snapshot().devices,
+      options.recordingsDir,
     );
     this.timer = setInterval(() => this.refresh(), 1000).unref();
     this.houseSecurity =
@@ -90,10 +87,10 @@ export class HubControl {
         : undefined);
     this.houseSecurity?.start();
   }
-  close(): void {
+  close(): Promise<void> {
     clearInterval(this.timer);
     this.houseSecurity?.stop();
-    this.cameras.close();
+    return this.cameras.close();
   }
   setFirmware(value: {
     start(deviceId: string, body: Record<string, unknown>): DispatchResult;

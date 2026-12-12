@@ -1,8 +1,16 @@
 /** @file Validate hub-local camera settings and project explicit public fields. */
 import {
+  cameraArchiveFolder,
   cameraIdPattern,
+  cameraProfileId,
+  MAX_CAMERA_PROFILE_NAME,
+  MAX_CAMERA_PROFILES,
+  MAX_CAMERA_RETENTION_DAYS,
   MAX_RTSP_CHANNEL,
   type CameraInput,
+  type CameraProfile,
+  type CameraProtocol,
+  type CameraRecordingSettings,
   type CameraRtspAuthentication,
   type CameraView,
 } from '../../shared/cameras.js';
@@ -37,8 +45,11 @@ const configKeys = [
   'channel',
   'username',
   'password',
+  'profiles',
+  'recording',
 ];
 const cameraIdExpression = new RegExp(`^${cameraIdPattern}$`);
+const rtspChannelPlaceholder = /\{channel(0)?\}/;
 
 export function cameraId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 36 && cameraIdExpression.test(value);
@@ -58,6 +69,75 @@ const port = (value: unknown): value is number =>
 
 function cameraChannelNumber(value: string): boolean {
   return /^[1-9]\d*$/.test(value) && Number(value) <= MAX_RTSP_CHANNEL;
+}
+
+export function cameraHasSelectableChannel(camera: CameraConfig): boolean {
+  return camera.protocol === 'onvif' || rtspChannelPlaceholder.test(camera.rtspPath);
+}
+
+export function sameCameraConnection(a: CameraConfig, b: CameraConfig): boolean {
+  return (
+    a.host === b.host &&
+    a.protocol === b.protocol &&
+    a.onvifPort === b.onvifPort &&
+    a.rtspPort === b.rtspPort &&
+    a.rtspPath === b.rtspPath &&
+    a.rtspAuthentication === b.rtspAuthentication &&
+    a.username === b.username &&
+    a.password === b.password
+  );
+}
+
+export function readCameraProfiles(value: unknown, protocol: CameraProtocol): CameraProfile[] {
+  const invalid = () => new CameraError('Некорректный список профилей ONVIF');
+  if (
+    protocol !== 'onvif' ||
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_CAMERA_PROFILES
+  )
+    throw invalid();
+  const ids = new Set<string>();
+  return value.map((profile: unknown) => {
+    if (!isRecord(profile) || Object.keys(profile).length !== 2) throw invalid();
+    const { id, name } = profile;
+    if (
+      !cameraProfileId(id) ||
+      ids.has(id) ||
+      typeof name !== 'string' ||
+      !name.trim() ||
+      name.length > MAX_CAMERA_PROFILE_NAME ||
+      /[\x00-\x1f\x7f]/.test(name)
+    )
+      throw invalid();
+    ids.add(id);
+    return { id, name };
+  });
+}
+
+export function readCameraRecording(
+  value: unknown,
+  protocol: CameraProtocol,
+  probe = false,
+): CameraRecordingSettings | undefined {
+  if (value === undefined) return;
+  if (!isRecord(value) || Object.keys(value).length !== 4)
+    throw new CameraError('Некорректные настройки записи камеры');
+  const { enabled, channel, retentionDays, folder } = value;
+  if (
+    typeof enabled !== 'boolean' ||
+    !text(channel, 256) ||
+    (!probe &&
+      enabled &&
+      (!channel.trim() || (protocol === 'rtsp' && !cameraChannelNumber(channel)))) ||
+    typeof retentionDays !== 'number' ||
+    !Number.isInteger(retentionDays) ||
+    retentionDays < 1 ||
+    retentionDays > MAX_CAMERA_RETENTION_DAYS ||
+    !cameraArchiveFolder(folder)
+  )
+    throw new CameraError('Проверьте поток, папку и срок хранения записи');
+  return { enabled, channel, retentionDays, folder };
 }
 
 function validRtspPath(value: string): boolean {
@@ -146,7 +226,12 @@ export function readCameraConfig(
     throw new CameraError('Укажите пароль для новых параметров подключения');
   const secret = password ?? current?.password ?? '';
   if (secret && !username) throw new CameraError('Укажите логин камеры');
-  return {
+  const recording = readCameraRecording(
+    input.recording === undefined ? current?.recording : input.recording,
+    protocol,
+    probe,
+  );
+  const config: CameraConfig = {
     host,
     protocol,
     name: name.trim(),
@@ -157,7 +242,15 @@ export function readCameraConfig(
     username,
     channel,
     password: secret,
+    ...(recording && { recording }),
   };
+  if (!probe) {
+    if (input.profiles !== undefined)
+      config.profiles = readCameraProfiles(input.profiles, protocol);
+    else if (current?.profiles && sameCameraConnection(config, current))
+      config.profiles = current.profiles;
+  }
+  return config;
 }
 
 export function readStoredCamera(value: unknown): StoredCamera {
@@ -168,6 +261,7 @@ export function readStoredCamera(value: unknown): StoredCamera {
     revision,
     photoQuality: _photoQuality,
     videoQuality: _videoQuality,
+    profiles: _profiles,
     ...input
   } = value;
   if (!cameraId(id) || !cameraRevision(revision) || typeof input.password !== 'string')
@@ -204,24 +298,23 @@ export function cameraView(camera: StoredCamera, includeSettings: boolean): Came
         channel,
         username,
         hasPassword: Boolean(camera.password),
+        ...(camera.profiles && { profiles: camera.profiles }),
+        ...(camera.recording && { recording: camera.recording }),
       },
     }),
   };
 }
 
 /** Interpolate only a validated numeric channel into the administrator's RTSP path. */
-export function cameraSource(camera: CameraConfig): CameraSource {
-  const {
-    host,
-    protocol,
-    onvifPort,
-    rtspPort,
-    rtspPath,
-    rtspAuthentication,
-    channel,
-    username,
-    password,
-  } = camera;
+export function cameraSource(camera: CameraConfig, channel = camera.channel): CameraSource {
+  const { host, protocol, onvifPort, rtspPort, rtspPath, rtspAuthentication, username, password } =
+    camera;
+  if (
+    channel !== camera.channel &&
+    protocol === 'rtsp' &&
+    (!cameraHasSelectableChannel(camera) || !cameraChannelNumber(channel))
+  )
+    throw new CameraError('Выберите доступный канал камеры');
   return {
     host,
     protocol,
@@ -229,7 +322,7 @@ export function cameraSource(camera: CameraConfig): CameraSource {
     rtspPort,
     rtspPath:
       protocol === 'rtsp'
-        ? rtspPath.replace(/\{channel(0)?\}/, (_, zeroBased) =>
+        ? rtspPath.replace(rtspChannelPlaceholder, (_, zeroBased) =>
             zeroBased ? String(Number(channel) - 1) : channel,
           )
         : undefined,

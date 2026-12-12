@@ -1,25 +1,20 @@
 /** @file Окно снимка или видео в видимой области страницы хаба и облака. */
 import type { ComponentChildren } from 'preact';
 import { useEffect, useId, useRef } from 'preact/hooks';
-import { cameraQuality, type CameraQuality } from '../../../../shared/cameras.js';
 import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { portal } from '../../portal';
 
 export function CameraMediaDialog({
   name,
   close,
-  quality,
-  qualityLabel,
-  changeQuality,
-  qualityDisabled = false,
+  archive = false,
+  actions,
   children,
 }: {
   name: string;
   close: () => void;
-  quality: CameraQuality;
-  qualityLabel: string;
-  changeQuality: (quality: CameraQuality) => void;
-  qualityDisabled?: boolean;
+  archive?: boolean;
+  actions?: ComponentChildren;
   children: ComponentChildren;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -44,7 +39,7 @@ export function CameraMediaDialog({
 
   return (
     <dialog
-      class="camera-media-dialog"
+      class={`camera-media-dialog${archive ? ' camera-media-dialog--archive' : ''}`}
       ref={dialog}
       aria-labelledby={title}
       onCancel={(event) => {
@@ -55,19 +50,7 @@ export function CameraMediaDialog({
       <header class="camera-media-header">
         <h2 id={title}>{name}</h2>
         <div class="camera-media-actions">
-          <select
-            aria-label={qualityLabel}
-            value={quality}
-            disabled={qualityDisabled}
-            onChange={(event) => {
-              const { value } = event.currentTarget;
-              if (cameraQuality(value)) changeQuality(value);
-            }}
-          >
-            <option value="low">Низкое качество</option>
-            <option value="medium">Среднее качество</option>
-            <option value="high">Высокое качество</option>
-          </select>
+          {actions}
           <button type="button" class="button secondary" onClick={dismiss}>
             Закрыть
           </button>

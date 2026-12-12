@@ -10,7 +10,7 @@ import sys
 from .backups import make_backup, restore_backup
 from .cloud_endpoint import choose_endpoint, https_origin, normalize_endpoint
 from .common import DeploymentError, atomic_json, docker_prefix, host_platform, point_release, read_json
-from .docker import HUB_DATABASE_VOLUME, Stack, installed_stack
+from .docker import HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME, Stack, installed_stack
 from .progress import DeploymentProgress
 from .recovery import finish_recovery, pending_recovery, recovery_command, require_recovered, save_recovery
 from .sources import prepare_source
@@ -77,7 +77,7 @@ def publish(stack, previous=None):
     finish_recovery(stack)
 
 
-def prepare_service_update(old, candidate):
+def prepare_service_update(old, candidate, progress):
     """Download a complete update while the old services are still available."""
     previous = old.resolved_config()
     proposed = candidate.resolved_config(override=False)
@@ -99,7 +99,11 @@ def prepare_service_update(old, candidate):
         old.record["serviceImages"] = old_ids
         old.write_override()
         atomic_json(old.release / "release.json", old.record)
-    new_ids = candidate.pull_services(proposed)
+    old_refs = old.service_images(old.resolved_config(override=False))
+    fallback_images = {service: old_ids[service]
+                       for service, image in candidate.service_images(proposed).items()
+                       if service in old_ids and old_refs.get(service) == image}
+    new_ids = candidate.pull_services(proposed, fallback_images=fallback_images, progress=progress)
     if old.role == "cloud" or old.uses_hub_database:
         if ("db" not in old_ids or "db" not in new_ids
                 or old.postgres_identity(previous, old_ids["db"])
@@ -127,7 +131,7 @@ def deploy(args, runner, state, checkout):
             metadata["ports"] = selected_ports(args, metadata.get("ports", {}))
             if not existing_metadata:
                 prefix = docker_prefix()
-                suffixes = (["hub-data", "broker-data", HUB_DATABASE_VOLUME] if args.role == "hub" else
+                suffixes = (["hub-data", "broker-data", HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME] if args.role == "hub" else
                             ["private", "broker", "cloud", "database", "caddy-data", "caddy-config"])
                 for suffix in suffixes:
                     result = runner.run(prefix + ["volume", "inspect", metadata["project"] + "_" + suffix],
@@ -167,7 +171,7 @@ def deploy(args, runner, state, checkout):
             candidate.prepare_acme_http_port()
         if old:
             progress.note("Проверяю постоянные хранилища и получаю образы служебных контейнеров.")
-            old_ids, new_ids = prepare_service_update(old, candidate)
+            old_ids, new_ids = prepare_service_update(old, candidate, progress)
             up_to_date = (record["content"] == old.record["content"]
                           and record["imageId"] == old.record["imageId"] and old_ids == new_ids
                           and metadata.get("ports") == old.metadata.get("ports"))
@@ -183,7 +187,7 @@ def deploy(args, runner, state, checkout):
                 # A failed first start can be retried without mistaking our volumes for foreign data.
                 atomic_json(state / "metadata.json", metadata)
     if up_to_date:
-        print("Все образы FCPLCn уже актуальны. Данные и службы не изменены.")
+        print("Выбранная версия FCPLCn уже установлена. Данные и службы не изменены.")
         return
 
     checkpoint = None

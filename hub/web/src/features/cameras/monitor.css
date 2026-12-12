@@ -1,0 +1,161 @@
+.camera-monitor {
+  position: fixed;
+  inset: 12px;
+  width: min(1600px, calc(100vw - 24px));
+  height: min(1020px, calc(100dvh - 24px));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #101721;
+  color: var(--text);
+}
+
+.camera-monitor::backdrop {
+  background: #050b14e0;
+}
+
+.camera-monitor-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: clamp(8px, 1.4vw, 18px);
+  background: #101721;
+  color: var(--text);
+}
+
+.camera-monitor-header,
+.camera-monitor-actions,
+.camera-monitor-actions > label,
+.camera-monitor-header > h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-monitor-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.camera-monitor-header > h2 {
+  font-size: clamp(16px, 2vw, 24px);
+}
+
+.camera-monitor-header > h2 .icon {
+  color: var(--accent);
+}
+
+.camera-monitor-actions {
+  flex-wrap: wrap;
+}
+
+.camera-monitor-actions select,
+.camera-monitor-tile > select {
+  min-width: 0;
+  min-height: 36px;
+}
+
+.camera-monitor-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 4px;
+  overflow: hidden;
+  border: 2px solid #536478;
+  border-radius: 8px;
+  background: #536478;
+}
+
+.camera-monitor-grid--1 {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.camera-monitor-grid--4 {
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+}
+
+.camera-monitor-grid--9,
+.camera-monitor-grid--focus {
+  grid-template: repeat(3, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
+}
+
+.camera-monitor-grid--focus > :first-child {
+  grid-area: span 2 / span 2;
+}
+
+.camera-monitor-tile {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #121822;
+}
+
+.camera-monitor-tile > select {
+  width: 100%;
+  padding: 3px 6px;
+  border: 0;
+  border-top: 1px solid #293746;
+  border-radius: 0;
+  background: #17212d;
+  font-size: 12px;
+}
+
+.camera-monitor-empty {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  color: #64748a;
+}
+
+.camera-monitor-empty > .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.camera-monitor-video.camera-video-player {
+  border-radius: 0;
+}
+
+.camera-monitor-video .camera-video-status {
+  padding: 6px;
+  gap: 6px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.camera-monitor-video .camera-video-status .button {
+  min-height: 30px;
+  padding: 4px 8px;
+}
+
+.camera-monitor-frame:fullscreen {
+  gap: 0;
+  padding: 0;
+}
+
+.camera-monitor-frame:fullscreen .camera-monitor-header,
+.camera-monitor-frame:fullscreen > .camera-error,
+.camera-monitor-frame:fullscreen .camera-monitor-tile > select {
+  display: none;
+}
+
+.camera-monitor-frame:fullscreen .camera-monitor-grid {
+  border: 0;
+  border-radius: 0;
+}
+
+.camera-monitor-frame:fullscreen .camera-monitor-tile {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.camera-monitor-frame:fullscreen .camera-monitor-video video {
+  object-fit: cover;
+}

@@ -24,10 +24,12 @@ services:
       FCPLCN_HUB_MQTT_PUBLISHED_PORT: ${FCPLCN_MQTT_PORT:-1883}
       FCPLCN_HUB_DATABASE_PASSWORD: ${FCPLCN_HUB_DATABASE_PASSWORD:?Set FCPLCN_HUB_DATABASE_PASSWORD in hub/.env}
       FCPLCN_HUB_DATA_DIR: /var/lib/fcplcn
+      FCPLCN_HUB_RECORDINGS_DIR: /var/lib/fcplcn-recordings
     ports:
       - '${FCPLCN_HUB_BIND:-0.0.0.0}:${FCPLCN_HUB_PORT:-80}:3000'
     volumes:
       - hub-data:/var/lib/fcplcn
+      - '${FCPLCN_HUB_RECORDINGS_STORAGE:-hub-recordings}:/var/lib/fcplcn-recordings'
       - ${FCPLCN_HUB_BROKER_AUTH_DIR:-./runtime/broker}:/mosquitto/auth
     networks: [default, database]
     depends_on:
@@ -125,5 +127,6 @@ networks:
 
 volumes:
   hub-data:
+  hub-recordings:
   broker-data:
   hub-db-data:

@@ -123,3 +123,34 @@
   min-width: 0;
   width: 100%;
 }
+
+.tone-security .equipment-copy {
+  position: relative;
+}
+
+.tone-security .equipment-copy h3 {
+  padding-inline-end: 46px;
+}
+
+.security-zone-preview {
+  inset: 17px 3px auto auto;
+  width: 36px;
+  height: 36px;
+  color: var(--accent);
+}
+
+.security-zone-preview .icon {
+  width: 19px;
+  height: 19px;
+}
+
+.security-zone-preview:enabled:hover {
+  border-color: var(--accent);
+}
+
+.security-zone-preview:disabled {
+  border-color: var(--line);
+  color: #78889a;
+  background: #182332;
+  opacity: 1;
+}

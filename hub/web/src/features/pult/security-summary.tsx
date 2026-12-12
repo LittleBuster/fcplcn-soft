@@ -1,8 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
+import type { CameraSecurityDeviceBindings } from '../../../../shared/cameras.js';
 import type { HubSnapshot } from '../../../../shared/types.js';
-import { SecurityZoneCard } from '../../components/equipment-card';
+import { api } from '../../api';
+import { SecurityZoneGrid } from '../../components/security-zone-grid';
+import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { Icon } from '../../icons';
-import { deviceName, rows, text } from '../../model';
+import { deviceName, rows } from '../../model';
 
 function securityModules(snapshot: HubSnapshot) {
   return snapshot.devices.flatMap((device) => {
@@ -62,17 +65,36 @@ function SecurityZonesDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const [selected, setSelected] = useState('');
+  const [cameraBindings, setCameraBindings] = useState<CameraSecurityDeviceBindings['devices']>({});
+  const [cameraError, setCameraError] = useState('');
   const groups = modules.filter(({ zones }) => zones.length > 0);
+  const hasZones = groups.length > 0;
   const deviceId = groups.some(({ device }) => device.id === selected) ? selected : '';
   const visible = deviceId ? groups.filter(({ device }) => device.id === deviceId) : groups;
 
+  useHistoryDialog(dialog);
+
   useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => {
-      if (element?.open) element.close();
-    };
-  }, []);
+    if (!hasZones) return;
+    const request = new AbortController();
+    api<CameraSecurityDeviceBindings>('/security/cameras', {
+      signal: request.signal,
+    }).then(
+      ({ devices }) => {
+        if (!request.signal.aborted) {
+          setCameraBindings(devices);
+          setCameraError('');
+        }
+      },
+      (reason: unknown) => {
+        if (!request.signal.aborted)
+          setCameraError(
+            reason instanceof Error ? reason.message : 'Не удалось прочитать привязки камер.',
+          );
+      },
+    );
+    return () => request.abort();
+  }, [hasZones, connected]);
 
   return (
     <dialog
@@ -95,7 +117,7 @@ function SecurityZonesDialog({
           Назад
         </button>
       </header>
-      {groups.length ? (
+      {hasZones ? (
         <>
           <div class="pult-security-filters" role="group" aria-label="Контроллеры охраны">
             <button
@@ -118,20 +140,21 @@ function SecurityZonesDialog({
               </button>
             ))}
           </div>
+          {cameraError && (
+            <p class="inline-error" role="alert">
+              {cameraError}
+            </p>
+          )}
           {visible.map(({ device, module, zones }) => (
             <section key={device.id} class="pult-security-device" data-security-device={device.id}>
               <h3>{deviceName(device)}</h3>
-              <div class="equipment-grid">
-                {zones.map((item) => (
-                  <SecurityZoneCard
-                    key={text(item.id)}
-                    device={device}
-                    module={module}
-                    item={item}
-                    connected={connected}
-                  />
-                ))}
-              </div>
+              <SecurityZoneGrid
+                device={device}
+                module={module}
+                items={zones}
+                connected={connected}
+                cameraBindings={cameraBindings[device.id] ?? null}
+              />
             </section>
           ))}
         </>

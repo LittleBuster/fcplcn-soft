@@ -1,10 +1,18 @@
 /** @file Настройки IP-камеры и выбор ONVIF-профиля или канала RTSP. */
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { MAX_RTSP_CHANNEL } from '../../../../shared/cameras.js';
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
+import {
+  DEFAULT_CAMERA_ARCHIVE_FOLDER,
+  DEFAULT_CAMERA_RETENTION_DAYS,
+  MAX_CAMERA_RETENTION_DAYS,
+  MAX_RTSP_CHANNEL,
+  cameraArchiveFolder,
+} from '../../../../shared/cameras.js';
 import type {
   CameraDiscoveryCandidate,
   CameraInput,
   CameraProfile,
+  CameraProfileDiscovery,
+  CameraRecordingSettings,
   CameraView,
 } from '../../../../shared/cameras.js';
 import { api, jsonBody } from '../../api';
@@ -13,6 +21,12 @@ import { Icon } from '../../icons';
 const defaultRtspPath = '/Streaming/Channels/{channel}01';
 const queryRtspPath = '/stream{channel0}';
 const rtspChannels = Array.from({ length: MAX_RTSP_CHANNEL }, (_, index) => String(index + 1));
+const defaultRecording: CameraRecordingSettings = {
+  enabled: false,
+  channel: '',
+  retentionDays: DEFAULT_CAMERA_RETENTION_DAYS,
+  folder: DEFAULT_CAMERA_ARCHIVE_FOLDER,
+};
 
 function initialInput(camera?: CameraView, prefill?: CameraDiscoveryCandidate): CameraInput {
   const { settings } = camera ?? {};
@@ -26,6 +40,7 @@ function initialInput(camera?: CameraView, prefill?: CameraDiscoveryCandidate): 
     rtspAuthentication: settings?.rtspAuthentication ?? 'userinfo',
     channel: settings?.channel ?? '',
     username: settings?.username ?? '',
+    ...(settings?.recording && { recording: settings.recording }),
   };
 }
 
@@ -47,11 +62,7 @@ export function CameraSettingsForm({
   onCancel,
 }: CameraSettingsFormProps) {
   const [draft, setDraft] = useState(() => initialInput(camera, prefill));
-  const [profiles, setProfiles] = useState<CameraProfile[]>(() =>
-    camera?.settings?.protocol === 'onvif' && draft.channel
-      ? [{ id: draft.channel, name: 'Сохранённый профиль' }]
-      : [],
-  );
+  const [discovery, setDiscovery] = useState<CameraProfileDiscovery>();
   const [erasePassword, setErasePassword] = useState(false);
   const [pending, setPending] = useState<Operation | null>(null);
   const [error, setError] = useState('');
@@ -64,7 +75,13 @@ export function CameraSettingsForm({
 
   const route = camera && `/cameras/${encodeURIComponent(camera.id)}`;
   const onvif = draft.protocol === 'onvif';
+  const recording = draft.recording ?? defaultRecording;
   const settings = camera?.settings;
+  const profiles = [...(discovery?.profiles ?? settings?.profiles ?? [])];
+  for (const id of new Set([draft.channel, recording.channel])) {
+    if (id && !profiles.some((profile) => profile.id === id))
+      profiles.push({ id, name: id === draft.channel ? 'Сохранённый профиль' : 'Профиль записи' });
+  }
   const canKeepPassword =
     settings?.hasPassword &&
     settings.host === draft.host.trim() &&
@@ -75,22 +92,39 @@ export function CameraSettingsForm({
 
   function change(patch: Partial<CameraInput>, resetProfiles = false) {
     setError('');
-    if (resetProfiles) setProfiles([]);
+    if (resetProfiles) setDiscovery({ profiles: [] });
     setDraft((current) => ({
       ...current,
       ...(resetProfiles && current.protocol === 'onvif' ? { channel: '' } : {}),
+      ...(resetProfiles &&
+        (patch.protocol || current.protocol === 'onvif') &&
+        current.recording && {
+          recording: { ...current.recording, channel: patch.protocol === 'rtsp' ? '1' : '' },
+        }),
       ...patch,
     }));
   }
 
   function input(): CameraInput {
     const { password, ...values } = draft;
+    const folder = recording.folder.trim();
+    const preferences = values.recording && {
+      ...recording,
+      folder:
+        recording.enabled || cameraArchiveFolder(folder) ? folder : DEFAULT_CAMERA_ARCHIVE_FOLDER,
+      retentionDays:
+        recording.enabled ||
+        (recording.retentionDays >= 1 && recording.retentionDays <= MAX_CAMERA_RETENTION_DAYS)
+          ? recording.retentionDays
+          : DEFAULT_CAMERA_RETENTION_DAYS,
+    };
     return {
       ...values,
       name: values.name.trim(),
       host: values.host.trim(),
       username: values.username.trim(),
       rtspPath: values.rtspPath.trim(),
+      ...(preferences && { recording: preferences }),
       ...(erasePassword ? { password: '' } : password ? { password } : {}),
     };
   }
@@ -114,26 +148,36 @@ export function CameraSettingsForm({
 
   function findProfiles() {
     void run('profiles', async (signal) => {
-      const { profiles } = await api<{ profiles: CameraProfile[] }>('/cameras/profiles', {
+      const { recording: _recording, ...connection } = input();
+      const result = await api<CameraProfileDiscovery>('/cameras/profiles', {
         method: 'POST',
         signal,
         ...jsonBody({
-          ...input(),
+          ...connection,
           name: draft.name.trim() || 'Камера',
           ...(camera && { id: camera.id, baseRevision: camera.revision }),
         }),
       });
       if (signal.aborted) return;
-      setProfiles(profiles);
-      setDraft((current) => ({
-        ...current,
-        channel: profiles.some(({ id }) => id === current.channel)
-          ? current.channel
+      const { profiles } = result;
+      if (!profiles.length) {
+        setError('Камера не сообщила ни одного канала ONVIF.');
+        return;
+      }
+      setDiscovery(result);
+      const selected = (value: string) =>
+        profiles.some(({ id }) => id === value)
+          ? value
           : profiles.length === 1
             ? profiles[0].id
-            : '',
+            : '';
+      setDraft((current) => ({
+        ...current,
+        channel: selected(current.channel),
+        ...(current.recording && {
+          recording: { ...current.recording, channel: selected(current.recording.channel) },
+        }),
       }));
-      if (!profiles.length) setError('Камера не сообщила ни одного канала ONVIF.');
     });
   }
 
@@ -142,14 +186,23 @@ export function CameraSettingsForm({
       const saved = await api<CameraView>(route ?? '/cameras', {
         method: camera ? 'PUT' : 'POST',
         signal,
-        ...jsonBody({ ...input(), ...(camera && { baseRevision: camera.revision }) }),
+        ...jsonBody({
+          ...input(),
+          ...(discovery?.profiles.length && !discovery.saved && { profiles: discovery.profiles }),
+          ...(camera && { baseRevision: camera.revision }),
+        }),
       });
       if (!signal.aborted) onSaved(saved);
     });
   }
 
   function remove() {
-    if (!camera || !route || !window.confirm(`Удалить камеру «${camera.name}» из хаба?`)) return;
+    if (
+      !camera ||
+      !route ||
+      !window.confirm(`Удалить камеру «${camera.name}» вместе со всеми её записями в архиве хаба?`)
+    )
+      return;
     void run('delete', async (signal) => {
       await api(route, {
         method: 'DELETE',
@@ -366,6 +419,12 @@ export function CameraSettingsForm({
             <code>{queryRtspPath}</code> даст <code>/stream0</code>.
           </p>
         )}
+        <RecordingSettings
+          value={recording}
+          liveChannel={draft.channel}
+          profiles={onvif ? profiles : rtspChannels.map((id) => ({ id, name: id }))}
+          change={(patch) => change({ recording: { ...recording, ...patch } })}
+        />
         <div class="camera-form-actions">
           {onDeleted && (
             <button
@@ -394,5 +453,107 @@ export function CameraSettingsForm({
         </p>
       )}
     </form>
+  );
+}
+
+function RecordingSettings({
+  value,
+  liveChannel,
+  profiles,
+  change,
+}: {
+  value: CameraRecordingSettings;
+  liveChannel: string;
+  profiles: CameraProfile[];
+  change: (patch: Partial<CameraRecordingSettings>) => void;
+}) {
+  const [folders, setFolders] = useState<string[]>([]);
+  const folderList = useId();
+  const folderHint = useId();
+  useEffect(() => {
+    if (!value.enabled) return;
+    const request = new AbortController();
+    void api<{ folders: string[] }>('/cameras/archive-folders', { signal: request.signal })
+      .then(({ folders }) => {
+        if (!request.signal.aborted) setFolders(folders);
+      })
+      .catch(() => {
+        // A folder name can still be entered manually when suggestions are unavailable.
+      });
+    return () => request.abort();
+  }, [value.enabled]);
+
+  return (
+    <div class="camera-recording-settings">
+      <label class="camera-recording-toggle">
+        <input
+          type="checkbox"
+          checked={value.enabled}
+          onChange={(event) =>
+            change({
+              enabled: event.currentTarget.checked,
+              channel: value.channel || liveChannel,
+            })
+          }
+          data-camera-recording-enabled
+        />
+        Постоянная запись
+      </label>
+      {value.enabled && (
+        <div class="camera-fields">
+          <label>
+            Поток для записи
+            <select
+              value={value.channel}
+              onChange={(event) => change({ channel: event.currentTarget.value })}
+              required
+              data-camera-recording-channel
+            >
+              <option value="">
+                {profiles.length ? 'Выберите поток' : 'Получите каналы камеры'}
+              </option>
+              {profiles.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Срок хранения, дней
+            <input
+              type="number"
+              min={1}
+              max={MAX_CAMERA_RETENTION_DAYS}
+              value={value.retentionDays || ''}
+              onInput={(event) => change({ retentionDays: Number(event.currentTarget.value) })}
+              required
+              data-camera-recording-retention
+            />
+          </label>
+          <label class="camera-recording-folder">
+            Папка для записи
+            <input
+              list={folderList}
+              value={value.folder}
+              maxLength={64}
+              onInput={(event) => change({ folder: event.currentTarget.value })}
+              autoComplete="off"
+              aria-describedby={folderHint}
+              required
+              data-camera-recording-folder
+            />
+            <datalist id={folderList}>
+              {[...new Set([DEFAULT_CAMERA_ARCHIVE_FOLDER, ...folders])].map((folder) => (
+                <option key={folder} value={folder} />
+              ))}
+            </datalist>
+            <span class="camera-form-hint" id={folderHint}>
+              Выберите или введите имя папки внутри хранилища записей хаба.
+            </span>
+          </label>
+        </div>
+      )}
+    </div>
   );
 }

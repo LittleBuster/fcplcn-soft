@@ -2,6 +2,7 @@
 import mqtt, { type MqttClient } from 'mqtt';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { cameraRoute, cameraStreamRoute } from '../../hub/shared/cameras.js';
 import {
   CLOUD_MAX_PACKET,
   CLOUD_TOPIC_PREFIX,
@@ -96,6 +97,7 @@ interface Entry {
   id: string;
   method: CloudMethod;
   path: string;
+  video: boolean;
   body?: Record<string, unknown>;
   actor: CloudActor;
   authorizeAtSend?: () => Promise<CloudActor>;
@@ -380,9 +382,14 @@ export class CloudBridge {
     if (!row || signal?.aborted)
       throw new CloudBridgeError('Нет свежей связи с хабом. Команда не отправлена');
     const queue = this.queues.get(hubId) || [];
+    const video =
+      cameraRoute(method, path)?.kind === 'stream' ||
+      cameraStreamRoute(method, path)?.kind === 'stop';
+    const count = (entries: Entry[]) => entries.filter((entry) => entry.video === video).length;
     if (
-      queue.length >= 8 ||
-      [...this.queues.values()].reduce((count, rows) => count + rows.length, 0) >= 128
+      count(queue) >= (video ? 32 : 8) ||
+      [...this.queues.values()].reduce((total, entries) => total + count(entries), 0) >=
+        (video ? 256 : 128)
     )
       throw new CloudBridgeError('Хаб занят', 429);
     if (Buffer.byteLength(JSON.stringify(body ?? {})) > 48 * 1024)
@@ -394,6 +401,7 @@ export class CloudBridge {
         id: randomUUID(),
         method,
         path,
+        video,
         ...(body === undefined ? {} : { body: structuredClone(body) }),
         actor: structuredClone(actor),
         authorizeAtSend,

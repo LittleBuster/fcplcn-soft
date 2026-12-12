@@ -27,8 +27,8 @@ type Name =
 const paths: Record<Name, ComponentChildren> = {
   camera: (
     <>
-      <path d="M3 7h4l2-3h6l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
-      <circle cx="12" cy="13" r="4" />
+      <path d="m5 7 12.5-4 2.5 7-12.5 4L5 7Z" />
+      <path d="m5.4 8.2-3.4 1.1 1.7 5 3.4-1.1M13 12.3l1.5 4.7H22m0-4v8" />
     </>
   ),
   cloud: (

@@ -1,22 +1,35 @@
 /** @file Camera administration and bounded, on-demand JPEG capture on the local hub. */
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
+  DEFAULT_CAMERA_ARCHIVE_FOLDER,
   MAX_ALARM_CAMERA_JPEG_BYTES,
   MAX_CAMERA_JPEG_BYTES,
   MAX_RTSP_CHANNEL,
+  cameraArchiveDownloadGrant,
+  cameraArchiveOptions,
+  cameraPlaybackOptions,
   cameraSnapshotOptions,
+  cameraStreamGrant,
+  type CameraPlaybackProfiles,
   type CameraProfile,
-  type CameraQuality,
+  type CameraProfileDiscovery,
   type CameraSecurityBindings,
+  type CameraSecurityDeviceBindings,
   type CameraSnapshot,
+  type CameraSnapshotOptions,
+  type CameraView,
   type cameraRoute,
 } from '../../shared/cameras.js';
+import { rows } from '../../shared/controller-items.js';
+import type { DeviceView } from '../../shared/types.js';
 import { identifier } from '../../src/protocol/registry-state.js';
 import type { DispatchOptions, DispatchResult } from '../control.js';
 import { captureCamera, listCameraChannels, startHlsCapture } from './capture.js';
 import { startDemoHlsCapture } from './capture-rtsp.js';
 import {
+  cameraHasSelectableChannel,
   cameraId,
   cameraRevision,
   cameraSource,
@@ -24,11 +37,15 @@ import {
   CameraError,
   MAX_CAMERAS,
   readCameraConfig,
+  readCameraProfiles,
+  sameCameraConnection,
+  type CameraConfig,
   type StoredCamera,
 } from './config.js';
-import { CameraStore, MAX_CAMERA_BINDINGS } from './store.js';
+import { CameraStore, MAX_CAMERA_BINDINGS, type StoredCameraBinding } from './store.js';
 import { CameraStreams } from './streams.js';
 import { CameraDiscovery } from './discovery.js';
+import { CameraRecorder } from './recorder.js';
 
 type CameraRoute = NonNullable<ReturnType<typeof cameraRoute>>;
 const MAX_ACTIVE = 4;
@@ -58,19 +75,36 @@ function requireEmpty(body: Record<string, unknown> = {}) {
   if (Object.keys(body).length) throw new CameraError('Запрос не принимает параметры');
 }
 
+function rtspProfiles(): CameraProfile[] {
+  return Array.from({ length: MAX_RTSP_CHANNEL }, (_, index) => ({
+    id: String(index + 1),
+    name: `Канал ${index + 1}`,
+  }));
+}
+
+function securityZoneIds(device: DeviceView): Set<string> {
+  return new Set(
+    rows(device.controllers.security?.data.items).flatMap(({ id }) =>
+      typeof id === 'string' ? [id] : [],
+    ),
+  );
+}
+
 export class CameraService {
   readonly streams: CameraStreams;
   private readonly discovery: CameraDiscovery;
   private readonly store: CameraStore;
   private readonly backend: CameraBackend;
+  private readonly recorder: CameraRecorder;
   private readonly active = new Map<string, { id?: string; abort: AbortController }>();
+  private readonly removing = new Set<string>();
 
   constructor(
     directory?: string,
     demo = false,
     backend?: CameraBackend,
-    private readonly securityZones: (deviceId: string) => ReadonlySet<string> | undefined = () =>
-      undefined,
+    private readonly devices: () => readonly DeviceView[] = () => [],
+    recordingsDir = directory && join(directory, 'recordings'),
   ) {
     this.store = new CameraStore(directory);
     this.backend =
@@ -82,26 +116,75 @@ export class CameraService {
             capture: captureCamera,
             stream: startHlsCapture,
           });
-    this.streams = new CameraStreams(this.backend.stream);
+    this.recorder = new CameraRecorder(recordingsDir, demo);
+    const live = this.backend.stream;
+    this.streams = new CameraStreams(
+      live && ((...args) => this.recorder.stream(...args, live)),
+      (...args) => this.recorder.play(...args),
+    );
     this.discovery = new CameraDiscovery(demo);
+    try {
+      this.recorder.reconcile(this.store.cameras);
+    } catch (error) {
+      // Other hub functions must start even if the private camera database cannot be read.
+      if (!(error instanceof CameraError)) throw error;
+    }
   }
 
-  close(): void {
+  async close(): Promise<void> {
     for (const { abort } of this.active.values()) abort.abort();
-    this.streams.cancel();
     this.discovery.close();
+    await Promise.all([this.streams.close(), this.recorder.close()]);
   }
 
-  securityBindings(deviceId: string): CameraSecurityBindings {
+  openArchiveDownload(id: string, at: number) {
+    return this.recorder.openDownload(this.find(id), at);
+  }
+
+  securityBindings(deviceId: string, includeCatalog: boolean): CameraSecurityBindings {
     const zones = this.securityZones(deviceId);
     if (!zones) throw new CameraError('Контроллер не найден', 404);
+    const bindings = this.store.bindings.filter(
+      ({ deviceId: device, zoneId }) => device === deviceId && zones.has(zoneId),
+    );
+    return this.securityBindingsView(bindings, includeCatalog);
+  }
+
+  securityBindingsForDevices(): CameraSecurityDeviceBindings {
+    const stored = this.store.bindings;
+    if (!stored.length) return { devices: {} };
+    const grouped = new Map<string, StoredCameraBinding[]>();
+    for (const binding of stored) {
+      const entries = grouped.get(binding.deviceId) ?? [];
+      entries.push(binding);
+      grouped.set(binding.deviceId, entries);
+    }
+    const devices: CameraSecurityDeviceBindings['devices'] = {};
+    for (const device of this.devices()) {
+      const bindings = grouped.get(device.id);
+      if (!bindings) continue;
+      const zones = securityZoneIds(device);
+      const active = bindings.filter(({ zoneId }) => zones.has(zoneId));
+      if (active.length) devices[device.id] = this.securityBindingsView(active, false);
+    }
+    return { devices };
+  }
+
+  private securityZones(deviceId: string): Set<string> | undefined {
+    const device = this.devices().find(({ id }) => id === deviceId);
+    return device && securityZoneIds(device);
+  }
+
+  private securityBindingsView(
+    bindings: readonly StoredCameraBinding[],
+    includeCatalog: boolean,
+  ): CameraSecurityBindings {
+    const assigned = new Set(bindings.map(({ cameraId }) => cameraId));
     return {
-      bindings: Object.fromEntries(
-        this.store.bindings
-          .filter((entry) => entry.deviceId === deviceId && zones.has(entry.zoneId))
-          .map(({ zoneId, cameraId }) => [zoneId, cameraId]),
-      ),
-      cameras: this.store.cameras.map(({ id, name }) => ({ id, name })),
+      bindings: Object.fromEntries(bindings.map(({ zoneId, cameraId }) => [zoneId, cameraId])),
+      cameras: this.store.cameras
+        .filter(({ id }) => includeCatalog || assigned.has(id))
+        .map(({ id, name }) => ({ id, name })),
     };
   }
 
@@ -127,7 +210,7 @@ export class CameraService {
       bindings.push({ deviceId, zoneId, cameraId: id });
     }
     this.store.save(this.store.cameras, bindings);
-    return this.securityBindings(deviceId);
+    return this.securityBindings(deviceId, true);
   }
 
   forgetSecurityDevice(deviceId: string): void {
@@ -148,7 +231,7 @@ export class CameraService {
     );
     const camera = binding && this.store.cameras.find(({ id }) => id === binding.cameraId);
     if (!camera) return;
-    const image = await this.captureFrame(camera, { signal }, 'medium', true);
+    const image = await this.captureFrame(camera, { signal }, { quality: 'medium', alarm: true });
     if (this.store.bindings.includes(binding) && this.securityZones(deviceId)?.has(zoneId))
       return image;
   }
@@ -162,19 +245,78 @@ export class CameraService {
     const cameras = this.store.cameras;
     if (route.kind === 'list') {
       requireEmpty(body);
-      return { status: 200, data: { cameras: cameras.map((camera) => cameraView(camera, owner)) } };
+      return { status: 200, data: { cameras: cameras.map((camera) => this.view(camera, owner)) } };
+    }
+    if (route.kind === 'playback-profiles') {
+      requireEmpty(body);
+      const camera = this.find(route.id);
+      const { channel } = camera;
+      const profiles =
+        camera.protocol === 'onvif'
+          ? (camera.profiles ?? (await this.discoverProfiles(camera, options, camera)).profiles)
+          : cameraHasSelectableChannel(camera)
+            ? rtspProfiles()
+            : [{ id: channel, name: `Канал ${channel}` }];
+      const data: CameraPlaybackProfiles = {
+        channel,
+        profiles: profiles.some(({ id }) => id === channel)
+          ? profiles
+          : [{ id: channel, name: 'Профиль из настроек' }, ...profiles],
+      };
+      return { status: 200, data };
+    }
+    if (route.kind === 'archive') {
+      if (!cameraArchiveOptions(body))
+        throw new CameraError('Укажите период записей в пределах одного дня');
+      return {
+        status: 200,
+        data: await this.recorder.archive(this.find(route.id), body.from, body.to),
+      };
+    }
+    if (route.kind === 'archive-download') {
+      if (!options.actor || options.actor.source === 'telegram')
+        throw new CameraError('Загрузка архива доступна в веб-панели', 403);
+      if (!cameraArchiveDownloadGrant(body))
+        throw new CameraError('Укажите фрагмент записи для загрузки');
+      if (!options.cameraArchiveDownloadUpload)
+        throw new CameraError('Облачная передача записи недоступна', 503);
+      await this.recorder.startDownload(
+        this.find(route.id),
+        body,
+        options.cameraArchiveDownloadUpload,
+        options.signal,
+      );
+      return { status: 202, data: { id: body.id } };
     }
     if (route.kind === 'snapshot') {
       if (!cameraSnapshotOptions(body))
         throw new CameraError('Некорректные параметры снимка камеры');
       return {
         status: 200,
-        data: await this.snapshot(this.find(route.id), body.quality ?? 'high', options),
+        data: await this.snapshot(this.find(route.id), options, body),
       };
     }
-    if (route.kind === 'stream')
-      return { status: 202, data: this.streams.start(this.find(route.id), body, options) };
+    if (route.kind === 'stream') {
+      const camera = this.find(route.id);
+      if (body.archiveAt !== undefined) {
+        const valid = options.actor ? cameraStreamGrant(body) : cameraPlaybackOptions(body);
+        if (!valid || typeof body.archiveAt !== 'number')
+          throw new CameraError('Укажите время записи для просмотра');
+        await this.recorder.assertPlayback(camera, body.archiveAt);
+        if (options.signal?.aborted) throw new CameraError('Запрос к архиву отменён', 408);
+        this.find(route.id);
+      }
+      return { status: 202, data: this.streams.start(camera, body, options) };
+    }
     if (!owner) throw new CameraError('Настройки камер доступны владельцу дома', 403);
+    if (route.kind === 'archive-folders') {
+      requireEmpty(body);
+      const folders = await this.recorder.folders();
+      return {
+        status: 200,
+        data: { folders: [...new Set([DEFAULT_CAMERA_ARCHIVE_FOLDER, ...folders])] },
+      };
+    }
     if (route.kind === 'discover') {
       if (options.actor?.source === 'telegram')
         throw new CameraError('Поиск камер доступен в веб-панели', 403);
@@ -184,21 +326,36 @@ export class CameraService {
       };
     }
     if (route.kind === 'profiles') {
-      return { status: 200, data: { profiles: await this.profiles(body, options) } };
+      return { status: 200, data: await this.profiles(body, options) };
     }
     if (route.kind === 'create') {
       if (cameras.length >= MAX_CAMERAS)
         throw new CameraError(`Можно добавить не более ${MAX_CAMERAS} камер`, 409);
       const camera = { ...readCameraConfig(body), id: randomUUID(), revision: 1 };
       this.store.save([...cameras, camera]);
-      return { status: 201, data: cameraView(camera, true) };
+      this.reconcileRecorder();
+      return { status: 201, data: this.view(camera, true) };
     }
     const { baseRevision, ...input } = body;
     const current = this.find(route.id, baseRevision, true);
     if (route.kind === 'remove') {
       requireEmpty(input);
-      this.store.save(cameras.filter(({ id }) => id !== current.id));
-      this.cancel(current.id);
+      this.removing.add(current.id);
+      try {
+        await this.cancel(current.id);
+        try {
+          await this.recorder.removeCamera(current.id);
+        } catch {
+          throw new CameraError(
+            'Не удалось очистить архив камеры. Проверьте доступность хранилища и повторите удаление',
+            409,
+          );
+        }
+        this.store.save(this.store.cameras.filter(({ id }) => id !== current.id));
+      } finally {
+        this.removing.delete(current.id);
+        this.reconcileRecorder();
+      }
       return { status: 200, data: { ok: true } };
     }
     if (current.revision === Number.MAX_SAFE_INTEGER)
@@ -209,13 +366,21 @@ export class CameraService {
       revision: current.revision + 1,
     };
     this.store.save(cameras.map((camera) => (camera.id === current.id ? next : camera)));
-    this.cancel(current.id);
-    return { status: 200, data: cameraView(next, true) };
+    this.reconcileRecorder();
+    void this.cancel(current.id);
+    return { status: 200, data: this.view(next, true) };
+  }
+
+  private view(camera: StoredCamera, owner: boolean): CameraView {
+    const view = cameraView(camera, owner);
+    if (camera.recording) view.recordingStatus = this.recorder.status(camera);
+    return view;
   }
 
   private find(id: string, revision?: unknown, editing = false): StoredCamera {
     const camera = this.store.cameras.find((camera) => camera.id === id);
     if (!camera) throw new CameraError('Камера не найдена', 404);
+    if (this.removing.has(id)) throw new CameraError('Камера удаляется', 409);
     if (editing) {
       if (!cameraRevision(revision)) throw new CameraError('Укажите версию настроек камеры');
       if (camera.revision !== revision)
@@ -224,50 +389,74 @@ export class CameraService {
     return camera;
   }
 
-  private cancel(cameraId: string): void {
+  private reconcileRecorder(): void {
+    this.recorder.reconcile(this.store.cameras.filter(({ id }) => !this.removing.has(id)));
+  }
+
+  private cancel(cameraId: string): Promise<void> {
     for (const { id, abort } of this.active.values()) if (id === cameraId) abort.abort();
-    this.streams.cancel(cameraId);
+    return this.streams.cancel(cameraId);
   }
 
   private async profiles(
     body: Record<string, unknown>,
     options: DispatchOptions,
-  ): Promise<CameraProfile[]> {
+  ): Promise<CameraProfileDiscovery> {
     const { id, baseRevision, ...input } = body;
     if ((id !== undefined && !cameraId(id)) || (id === undefined && baseRevision !== undefined))
       throw new CameraError('Некорректный идентификатор камеры');
     const current = typeof id === 'string' ? this.find(id, baseRevision, true) : undefined;
     const config = readCameraConfig(input, current, true);
-    if (config.protocol === 'rtsp')
-      return Array.from({ length: MAX_RTSP_CHANNEL }, (_, index) => ({
-        id: String(index + 1),
-        name: `Канал ${index + 1}`,
-      }));
-    return this.run(
+    if (config.protocol === 'rtsp') return { profiles: rtspProfiles() };
+    return this.discoverProfiles(config, options, current);
+  }
+
+  private async discoverProfiles(
+    config: CameraConfig,
+    options: DispatchOptions,
+    current?: StoredCamera,
+  ): Promise<CameraProfileDiscovery> {
+    const discovered = await this.run(
       config.host,
       options,
       'Не удалось получить каналы ONVIF. Проверьте адрес, порт и учётную запись камеры',
       (signal) => this.backend.listChannels(cameraSource(config), signal),
       current?.id,
     );
+    if (!discovered.length) return { profiles: [] };
+    const profiles = readCameraProfiles(discovered, config.protocol);
+    if (!current || !sameCameraConnection(config, current)) return { profiles };
+    // Discovery completes asynchronously and can race with a settings edit or removal.
+    this.find(current.id, current.revision, true);
+    this.store.save(
+      this.store.cameras.map((camera) =>
+        camera.id === current.id ? { ...camera, profiles } : camera,
+      ),
+    );
+    return { profiles, saved: true };
   }
 
   private async snapshot(
     camera: StoredCamera,
-    quality: CameraQuality,
     options: DispatchOptions,
+    snapshot: CameraSnapshotOptions,
   ): Promise<CameraSnapshot> {
-    const jpeg = await this.captureFrame(camera, options, quality);
+    const jpeg = await this.captureFrame(camera, options, snapshot);
     return { jpeg: jpeg.toString('base64'), capturedAt: new Date().toISOString() };
   }
 
   private async captureFrame(
     camera: StoredCamera,
     options: DispatchOptions,
-    photoQuality: CameraQuality,
-    alarm = false,
+    {
+      quality: photoQuality = 'high',
+      channel,
+      alarm = false,
+    }: CameraSnapshotOptions & {
+      alarm?: boolean;
+    },
   ): Promise<Buffer> {
-    const source = { ...cameraSource(camera), photoQuality };
+    const source = { ...cameraSource(camera, channel), photoQuality };
     const maxBytes = alarm ? MAX_ALARM_CAMERA_JPEG_BYTES : MAX_CAMERA_JPEG_BYTES;
     if (alarm) source.maxPhotoBytes = maxBytes;
     const jpeg = await this.run(

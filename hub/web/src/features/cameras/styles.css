@@ -136,6 +136,30 @@
   height: 36px;
 }
 
+.camera-rec-indicator {
+  position: absolute;
+  inset: 8px 8px auto auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 1px solid #ff7d8a66;
+  border-radius: 999px;
+  background: #210f16f2;
+  color: #ff9da7;
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1;
+}
+
+.camera-rec-indicator::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff4657;
+  content: '';
+}
+
 .camera-thumbnail-name {
   position: absolute;
   inset: auto 0 0;
@@ -174,6 +198,12 @@
 
 .camera-preview-actions {
   flex-wrap: wrap;
+}
+
+.camera-preview-video-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .camera-preview-photo-actions > time,
@@ -264,6 +294,29 @@
 }
 
 .camera-rtsp-authentication {
+  grid-column: 1 / -1;
+}
+
+.camera-recording-settings {
+  display: grid;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.camera-recording-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.camera-recording-toggle input {
+  accent-color: var(--accent);
+}
+
+.camera-fields .camera-recording-folder {
   grid-column: 1 / -1;
 }
 
@@ -365,6 +418,10 @@
   gap: 10px;
 }
 
+.camera-media-dialog--archive[open] {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
 .camera-media-dialog::backdrop {
   background: #050b14e0;
 }
@@ -398,6 +455,127 @@
   min-height: 38px;
 }
 
+.camera-archive-controls {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--input);
+}
+
+.camera-archive-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.camera-archive-inputs label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.camera-archive-inputs :is(input, .button) {
+  min-height: 36px;
+}
+
+.camera-archive-inputs input {
+  max-width: 100%;
+  color-scheme: dark;
+}
+
+.camera-archive-refresh {
+  padding-inline: 9px;
+}
+
+.camera-archive-timeline {
+  position: relative;
+  display: grid;
+  gap: 5px;
+  padding-top: 12px;
+}
+
+.camera-archive-track {
+  position: absolute;
+  inset: 5px 0 auto;
+  height: 7px;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--line);
+}
+
+.camera-archive-interval {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  min-width: 1px;
+  background: var(--green);
+  box-shadow: inset 0.75px 0 #0e1621ba;
+}
+
+.camera-archive-interval[data-camera-archive-playing] {
+  z-index: 1;
+  min-width: 3px;
+  background: var(--accent);
+}
+
+.camera-archive-playing {
+  margin: 0;
+  color: var(--accent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.camera-archive-timeline input[type='range'] {
+  position: absolute;
+  inset: 0 0 auto;
+  appearance: none;
+  width: 100%;
+  height: 17px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.camera-archive-timeline input:disabled {
+  visibility: hidden;
+}
+
+.camera-archive-timeline input::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border: 2px solid #0e1621;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.camera-archive-timeline input::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  border: 2px solid #0e1621;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.camera-archive-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .camera-photo-footer {
   flex-wrap: wrap;
   color: var(--muted);
@@ -423,6 +601,10 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.camera-photo-full > .camera-thumbnail-placeholder {
+  color: var(--muted);
 }
 
 .camera-video-player {

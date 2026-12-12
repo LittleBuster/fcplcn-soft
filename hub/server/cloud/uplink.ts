@@ -16,7 +16,13 @@ import { HubControl } from '../control.js';
 import { HubCloudStore, HubCloudError, checkedCloudOrigin } from './store.js';
 import { cloudActivityActor, withActivity } from '../activity-context.js';
 import { projectCloudState } from '../../shared/public-snapshot.js';
-import { cameraMediaType, cameraRoute, type CameraMediaUpload } from '../../shared/cameras.js';
+import {
+  CAMERA_STREAM_FAILURE,
+  cameraMediaType,
+  cameraRoute,
+  type CameraArchiveDownloadUpload,
+  type CameraMediaUpload,
+} from '../../shared/cameras.js';
 
 interface Context {
   generation: number;
@@ -367,6 +373,12 @@ export class HubCloud {
             ...(camera?.kind === 'stream' && {
               cameraUpload: this.cameraUploader(config.url, connectionSignal),
             }),
+            ...(camera?.kind === 'archive-download' && {
+              cameraArchiveDownloadUpload: this.cameraArchiveDownloadUploader(
+                config.url,
+                connectionSignal,
+              ),
+            }),
           }),
         );
         reply = {
@@ -415,21 +427,54 @@ export class HubCloud {
   private cameraUploader(origin: string, connectionSignal: AbortSignal): CameraMediaUpload {
     return async (id, ticket, filename, content, signal) => {
       if (connectionSignal.aborted) throw new HubCloudError('Облачная сессия завершена', 410);
+      const failed = filename === CAMERA_STREAM_FAILURE;
       const response = await this.request(
         `${origin}/api/v1/camera-media/${encodeURIComponent(id)}/${encodeURIComponent(filename)}`,
         {
-          method: 'PUT',
+          method: failed ? 'POST' : 'PUT',
           headers: {
             Authorization: 'Bearer ' + ticket,
-            'Content-Type': cameraMediaType(filename),
+            ...(!failed && { 'Content-Type': cameraMediaType(filename) }),
           },
-          body: Buffer.from(content),
+          body: failed ? undefined : Buffer.from(content),
           redirect: 'error',
           signal: AbortSignal.any([signal, connectionSignal, AbortSignal.timeout(6000)]),
         },
       );
       await response.body?.cancel();
       if (!response.ok) throw new HubCloudError('Облако не приняло сегмент видео', response.status);
+    };
+  }
+  private cameraArchiveDownloadUploader(
+    origin: string,
+    connectionSignal: AbortSignal,
+  ): CameraArchiveDownloadUpload {
+    return async (id, ticket, { filename, size, offset, content }, signal) => {
+      const uploadSignal = AbortSignal.any([
+        signal,
+        connectionSignal,
+        AbortSignal.timeout(110_000),
+      ]);
+      uploadSignal.throwIfAborted();
+      const response = await this.request(
+        `${origin}/api/v1/camera-downloads/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: 'Bearer ' + ticket,
+            'Content-Type': 'video/mp2t',
+            'X-FCPLCn-Archive-Name': filename,
+            'X-FCPLCn-Archive-Size': String(size),
+            'X-FCPLCn-Archive-Offset': String(offset),
+          },
+          body: Buffer.from(content),
+          redirect: 'error',
+          signal: uploadSignal,
+        },
+      );
+      await response.body?.cancel();
+      if (!response.ok)
+        throw new HubCloudError('Облако не приняло фрагмент записи', response.status);
     };
   }
   private respond(context: Context, reply: CloudReply): void {

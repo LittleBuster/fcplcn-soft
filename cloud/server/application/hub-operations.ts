@@ -118,6 +118,7 @@ export class HubOperations {
     path: string,
     payload?: Record<string, unknown>,
     signal?: AbortSignal,
+    expectedHubId?: string,
   ): Promise<HubResult> {
     if (!cloudRoute(method, path)) throw new CloudError('Удалённый метод не поддерживается', 404);
     const actor = actorFor(current, membership);
@@ -129,6 +130,8 @@ export class HubOperations {
       return { status: 200, data };
     }
     const hubId = await this.pairing.active(membership.id);
+    if (expectedHubId && hubId !== expectedHubId)
+      throw new CloudError('Подключение хаба изменилось во время запроса', 409);
     const live = hubId && this.bridge.snapshot(hubId);
     if (!hubId || !live || !live.online) {
       if (cameraRoute(method, path)) throw new CloudError('Хаб не в сети. Камеры недоступны.', 503);
@@ -170,8 +173,14 @@ export class HubOperations {
       path,
       payload,
       actor,
-      async () =>
-        authorize(actorFor(current, await this.homes.membership(current.user.id, membership.id))),
+      async () => {
+        const authorized = authorize(
+          actorFor(current, await this.homes.membership(current.user.id, membership.id)),
+        );
+        if (expectedHubId && (await this.pairing.active(membership.id)) !== expectedHubId)
+          throw new CloudError('Подключение хаба изменилось во время запроса', 409);
+        return authorized;
+      },
       undefined,
       signal,
     );
@@ -180,6 +189,12 @@ export class HubOperations {
       if (!cloudPermitted(actorFor(current, fresh), method, path, payload))
         throw new CloudError('Доступ изменён во время выполнения запроса', 403);
     });
+  }
+
+  async confirmCameraViewer(userId: string, homeId: string, hubId: string): Promise<void> {
+    await this.homes.membership(userId, homeId);
+    if ((await this.pairing.active(homeId)) !== hubId)
+      throw new CloudError('Подключение хаба изменилось во время запроса', 409);
   }
 
   async installFirmware(

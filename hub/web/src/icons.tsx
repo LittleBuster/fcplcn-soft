@@ -12,6 +12,9 @@ export type IconName =
   | 'prepare'
   | 'car'
   | 'camera'
+  | 'camera-off'
+  | 'monitor'
+  | 'fullscreen'
   | 'plc'
   | 'activity'
   | 'settings'
@@ -65,10 +68,22 @@ export type IconName =
 const drawings: Record<IconName, ComponentChildren> = {
   camera: (
     <>
-      <path d="M3 7h4l2-3h6l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
-      <circle cx="12" cy="13" r="4" />
+      <path d="m5 7 12.5-4 2.5 7-12.5 4L5 7Z" />
+      <path d="m5.4 8.2-3.4 1.1 1.7 5 3.4-1.1M13 12.3l1.5 4.7H22m0-4v8" />
     </>
   ),
+  'camera-off': (
+    <>
+      <path d="M3 8v9a2 2 0 0 0 2 2h10m3-6V7a2 2 0 0 0-2-2H7m11 5 4-2v8l-3-1.5M3 3l18 18" />
+    </>
+  ),
+  monitor: (
+    <>
+      <rect x="2.5" y="4" width="19" height="13" rx="2" />
+      <path d="M12 17v4m-5 0h10" />
+    </>
+  ),
+  fullscreen: <path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6" />,
   filter: <path d="M3 6h18M6 12h12m-9 6h6" />,
   electricity: (
     <path d="M10 22h4M8 22l3-14m5 14L13 8M4 13l8-5 8 5H4Zm2-6 6-5 6 5H6Zm0 0v3m12-3v3M4 13v3m16-3v3" />

@@ -40,8 +40,11 @@ class FakeRunner:
                                     "broker": {"image": "mosquitto:test"},
                                     "broker-setup": {"image": "mosquitto:test", "profiles": ["setup"]}}}
         self.proposed_config = None
+        self.installed_compose = None
         self.image_ids = {"mosquitto:test": "sha256:previous-mosquitto"}
         self.per_pull = {}
+        self.pull_errors = {}
+        self.image_platforms = {}
         self.postgres_env = {}
         self.fail = None
 
@@ -51,11 +54,17 @@ class FakeRunner:
         if self.fail and self.fail(arguments):
             raise DeploymentError("Имитированная ошибка команды")
         if "config" in arguments:
-            current = any(argument.endswith("installer.compose.json") for argument in arguments)
+            current = self.installed_compose in arguments or any(
+                argument.endswith("installer.compose.json") for argument in arguments
+            )
             config = self.config if current or self.proposed_config is None else self.proposed_config
             output = json.dumps(config).encode()
         elif "pull" in arguments:
             image = arguments[-1]
+            if image in self.pull_errors:
+                if kwargs.get("check", True):
+                    raise DeploymentError("Имитированная ошибка загрузки")
+                return subprocess.CompletedProcess(arguments, 1, b"", self.pull_errors[image])
             if image in self.per_pull:
                 self.image_ids[image] = self.per_pull[image]
             output = b""
@@ -67,6 +76,11 @@ class FakeRunner:
             if "--format" not in arguments:
                 return subprocess.CompletedProcess(arguments, 0, b"[]", b"")
             index = arguments.index("--format")
+            if arguments[index + 1] == "{{.Id}} {{.Os}}/{{.Architecture}}":
+                image_id = arguments[-1]
+                platform = self.image_platforms.get(image_id)
+                output = f"{image_id} {platform}".encode() if platform else b""
+                return subprocess.CompletedProcess(arguments, 0 if platform else 1, output, b"")
             if arguments[index + 1] == "{{json .Config.Env}}":
                 output = json.dumps(self.postgres_env.get(arguments[-1], [
                     "PG_MAJOR=18", "PGDATA=/var/lib/postgresql/18/docker",
@@ -581,6 +595,47 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
         self.assertEqual((self.state / "current").resolve(), self.stack.release)
 
+    def test_registry_eof_keeps_installed_broker_and_updates_application(self):
+        installed_broker = "sha256:" + "1" * 64
+        self.record["serviceImages"] = {"broker": installed_broker}
+        args = self.update_fixture()
+        self.runner.image_platforms[installed_broker] = "linux/arm64"
+        self.runner.pull_errors["mosquitto:test"] = (
+            b'Error response from daemon: failed to do request: Head "https://registry-1.docker.io/v2/": EOF\n'
+        )
+        next_record = dict(self.record, revision="c" * 40, content="d" * 64)
+        Stack(self.runner, self.state, self.metadata, next_record).source.mkdir(parents=True)
+        self.run_update(args, next_record)
+
+        installed = read_json(self.state / "current/release.json")
+        self.assertEqual(installed["content"], next_record["content"])
+        self.assertEqual(installed["serviceImages"], {"broker": installed_broker})
+        self.assertTrue(any("stop" in command for command, _ in self.runner.calls))
+
+    def test_cached_broker_requires_same_reference_platform_and_transient_error(self):
+        installed_broker = "sha256:" + "1" * 64
+        self.record["serviceImages"] = {"broker": installed_broker}
+        args = self.update_fixture()
+        self.runner.installed_compose = str(self.stack.source / "hub/deploy/compose.yaml")
+        next_record = dict(self.record, revision="c" * 40, content="d" * 64)
+        network = b'Error response from daemon: failed to do request: Head "https://registry-1.docker.io/v2/": EOF\n'
+        for reference, platform, error in (
+                ("mosquitto:new", "linux/arm64", network),
+                ("mosquitto:test", "linux/amd64", network),
+                ("mosquitto:test", None, network),
+                ("mosquitto:test", "linux/arm64", b"Error response from daemon: unauthorized\n")):
+            with self.subTest(reference=reference, platform=platform, error=error):
+                self.runner.proposed_config = dict(self.runner.config, services={
+                    **self.runner.config["services"],
+                    "broker": {"image": reference},
+                })
+                self.runner.image_platforms[installed_broker] = platform
+                self.runner.pull_errors = {reference: error}
+                with self.assertRaises(DeploymentError):
+                    self.run_update(args, next_record)
+                self.assertEqual((self.state / "current").resolve(), self.stack.release)
+        self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
+
     def test_cloud_update_pulls_postgres_broker_and_caddy(self):
         args = self.update_fixture("cloud")
         self.runner.per_pull.update({"postgres:18-alpine": "sha256:postgres-new",
@@ -616,6 +671,23 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(DeploymentError, "подключения постоянных данных"):
             self.run_update(args)
         self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
+
+    def test_update_adds_recordings_storage_separately_from_backup_volumes(self):
+        args = self.update_fixture()
+        next_record = dict(self.record, revision="c" * 40, content="d" * 64)
+        Stack(self.runner, self.state, self.metadata, next_record).source.mkdir(parents=True)
+        self.runner.proposed_config = dict(
+            self.runner.config,
+            volumes={**self.runner.config["volumes"], "hub-recordings": {"name": "test_hub-recordings"}},
+            services={**self.runner.config["services"], "hub": {
+                "image": "fcplcn-hub:test",
+                "volumes": [{"type": "volume", "source": "hub-recordings", "target": "/var/lib/fcplcn-recordings"}],
+            }},
+        )
+        self.run_update(args, next_record)
+        self.assertEqual(read_json(self.state / "current/release.json")["content"], next_record["content"])
+        manifest = next((self.state / "backups").glob("*/manifest.json"))
+        self.assertEqual(set(read_json(manifest)["volumes"]), {"test_hub-data", "test_broker-data"})
 
     def test_dry_run_never_executes_commands_or_creates_state(self):
         directory = self.root / "must-not-exist"

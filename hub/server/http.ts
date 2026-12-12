@@ -3,6 +3,7 @@ import { dispatchHubRoute } from './control-routes.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import type { HubEngine } from '../src/engine-types.js';
 import type { Product } from '../shared/types.js';
 import { Sessions } from './auth.js';
@@ -14,6 +15,8 @@ import { HubControl } from './control.js';
 import type { CloudMethod, HubCloudView } from '../shared/cloud.js';
 import {
   cameraMediaType,
+  cameraArchiveDownloadQuery,
+  cameraArchiveQuery,
   cameraRoute,
   cameraSnapshotQuery,
   cameraStreamRoute,
@@ -163,6 +166,7 @@ export function createHubServer({
       mode: config.mode,
       demoLanCameras: config.demoLanCameras,
       dataDir: config.dataDir,
+      recordingsDir: config.recordingsDir,
       onBusy: onManualCommandBusy,
     });
   controls.setHistoryReaders({
@@ -409,6 +413,39 @@ export function createHubServer({
           return;
         }
         const relative = path.slice('/api/v1'.length);
+        const camera = cameraRoute(method, relative);
+        if (camera?.kind === 'playback-profiles' && url.searchParams.size > 0) {
+          reply(response, 400, { error: 'Запрос профилей камеры не принимает параметры' });
+          return;
+        }
+        if (camera?.kind === 'archive-download') {
+          const query = cameraArchiveDownloadQuery(url.searchParams);
+          if (!query) {
+            reply(response, 400, { error: 'Укажите время архивного фрагмента' });
+            return;
+          }
+          const file = await controls.cameras.openArchiveDownload(camera.id, query.at);
+          try {
+            if (response.destroyed) return;
+            response.writeHead(200, {
+              'Content-Type': 'video/mp2t',
+              'Content-Length': file.size,
+              'Content-Disposition': `attachment; filename="${file.filename}"`,
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+            });
+            await pipeline(
+              file.handle.createReadStream({ start: 0, end: file.size - 1, autoClose: false }),
+              response,
+              {
+                signal: file.signal,
+              },
+            );
+          } finally {
+            await file.close();
+          }
+          return;
+        }
         const stream = cameraStreamRoute(method, relative);
         if (stream?.kind === 'media') {
           const bytes = await controls.cameras.streams.media(stream.id, stream.filename);
@@ -423,11 +460,14 @@ export function createHubServer({
           return;
         }
         const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-        const maximum = relative.includes('/service/')
-          ? 40 * 1024
-          : relative.startsWith('/scenes')
-            ? 32 * 1024
-            : 8192;
+        const maximum =
+          camera?.kind === 'create' || camera?.kind === 'update'
+            ? 64 * 1024
+            : relative.includes('/service/')
+              ? 40 * 1024
+              : relative.startsWith('/scenes')
+                ? 32 * 1024
+                : 8192;
         let payload: Record<string, unknown> = {};
         if (method === 'GET' && historyRoute(relative)) {
           const period = historyPeriodFromQuery(url.searchParams);
@@ -436,10 +476,17 @@ export function createHubServer({
             return;
           }
           payload = { period };
-        } else if (cameraRoute(method, relative)?.kind === 'snapshot') {
+        } else if (camera?.kind === 'snapshot') {
           const query = cameraSnapshotQuery(url.searchParams);
           if (!query) {
             reply(response, 400, { error: 'Некорректные параметры снимка камеры' });
+            return;
+          }
+          payload = query;
+        } else if (camera?.kind === 'archive') {
+          const query = cameraArchiveQuery(url.searchParams);
+          if (!query) {
+            reply(response, 400, { error: 'Укажите период записей в пределах одного дня' });
             return;
           }
           payload = query;
@@ -510,7 +557,7 @@ export function createHubServer({
   const retryCleanup = setInterval(() => void discovery.retryCleanups(), 15_000).unref();
   server.once('close', () => {
     clearInterval(retryCleanup);
-    controls.close();
+    void controls.close();
   });
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;

@@ -27,6 +27,7 @@ export function ControlPage({
         class={startAt === 'cameras' ? 'camera-portal-frame' : undefined}
         key={`${home.id}:${home.role}:${home.securityControl}:${home.canConfigure}:${startAt}`}
         title={'Управление домом ' + home.name}
+        allow="fullscreen 'self'"
         data-hub-portal
         src={
           '/portal/' + encodeURIComponent(home.id) + (startAt === 'overview' ? '' : '#' + startAt)

@@ -5,7 +5,11 @@ import {
   HISTORY_PERIOD_ERROR,
 } from '../../../hub/shared/history-routes.js';
 import type { Product } from '../../../hub/shared/types.js';
-import { cameraRoute, cameraSnapshotQuery } from '../../../hub/shared/cameras.js';
+import {
+  cameraArchiveQuery,
+  cameraRoute,
+  cameraSnapshotQuery,
+} from '../../../hub/shared/cameras.js';
 import { cloudHomeRole, type HubOperations } from '../application/hub-operations.js';
 import { CloudError } from '../errors.js';
 import { body, reply, type HomeContext } from './request.js';
@@ -41,17 +45,26 @@ export async function homeHubRoutes(
   if (!suffix.startsWith('/hub/')) return false;
   const path = suffix.slice(4);
   const camera = cameraRoute(method, path);
+  if (camera?.kind === 'playback-profiles' && query.size > 0)
+    throw new CloudError('Запрос профилей камеры не принимает параметры');
   const snapshot =
     camera?.kind === 'snapshot' && query.size > 0 ? cameraSnapshotQuery(query) : undefined;
   if (snapshot === null) throw new CloudError('Некорректные параметры снимка камеры');
+  const archive = camera?.kind === 'archive' ? cameraArchiveQuery(query) : undefined;
+  if (archive === null) throw new CloudError('Укажите период просмотра архива камеры');
   const payload =
     method === 'GET' && historyRoute(path)
       ? { period: historyPeriod(query) }
       : ['GET', 'HEAD'].includes(method)
-        ? snapshot
+        ? (archive ?? snapshot)
         : await body(request);
   const abort =
-    camera?.kind === 'snapshot' || camera?.kind === 'profiles' ? new AbortController() : null;
+    camera?.kind === 'snapshot' ||
+    camera?.kind === 'profiles' ||
+    camera?.kind === 'playback-profiles' ||
+    camera?.kind === 'archive'
+      ? new AbortController()
+      : null;
   const cancel = () => {
     if (!response.writableFinished) abort?.abort();
   };

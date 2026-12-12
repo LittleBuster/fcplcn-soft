@@ -223,6 +223,7 @@ async function startHub(
     mode: config.mode,
     demoLanCameras: config.demoLanCameras,
     dataDir: config.dataDir,
+    recordingsDir: config.recordingsDir,
     meteoHistory: readMeteoHistory,
     thermostatHistory: (deviceId, thermostatId, period) =>
       thermostatHistory.query(deviceId, thermostatId, period),
@@ -237,8 +238,7 @@ async function startHub(
     await engine.start();
     observeHistory();
   } catch (error) {
-    controls.close();
-    await Promise.all([alarmPublisher?.stop(), engine.stop(), scenes.stop()]);
+    await Promise.all([controls.close(), alarmPublisher?.stop(), engine.stop(), scenes.stop()]);
     throw error;
   }
   if (history instanceof MeteoHistoryStore) {
@@ -312,8 +312,8 @@ async function startHub(
     stopping = true;
     clearInterval(observationTimer);
     scheduler.stop();
-    controls.close();
     const timer = setTimeout(() => process.exit(1), 10_000).unref();
+    const camerasClosed = controls.close();
     await firmware.stop();
     await cloudNotifications?.stop();
     await cloud.stop();
@@ -321,6 +321,7 @@ async function startHub(
     await alarmPublisher?.stop();
     server.closeAllConnections();
     await Promise.all([
+      camerasClosed,
       engine.stop(),
       scenes.stop(),
       new Promise<void>((resolve) => server.close(() => resolve())),

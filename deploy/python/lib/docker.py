@@ -1,6 +1,7 @@
 """Docker/Compose operations with stable project identity and private settings."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import hashlib
 import os
@@ -17,11 +18,24 @@ from .sources import default_image
 
 HELPER_IMAGE = "alpine:3.23"
 HUB_DATABASE_VOLUME = "hub-db-data"
+HUB_RECORDINGS_VOLUME = "hub-recordings"
 HUB_DATABASE_CREDENTIALS = ("FCPLCN_HUB_DATABASE_PASSWORD", "FCPLCN_HUB_DATABASE_ADMIN_PASSWORD")
 SOURCE_MOUNTS = {
     "cloud": ("mosquitto.conf", "Caddyfile", "postgres-init.sh"),
     "hub": ("mosquitto.conf", "run-broker.sh", "setup-broker.sh", "postgres-init.sh"),
 }
+PULL_NETWORK_ERROR = re.compile(
+    rb"\b(?:EOF|i/o timeout|TLS handshake timeout|context deadline exceeded|"
+    rb"connection (?:reset by peer|refused|timed out)|network is unreachable|"
+    rb"no route to host|temporary failure in name resolution|no such host|"
+    rb"502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b",
+    re.IGNORECASE,
+)
+PULL_PERMANENT_ERROR = re.compile(
+    rb"\b(?:unauthorized|authentication required|access denied|manifest unknown|"
+    rb"manifest not found|name unknown|no matching manifest|not found|toomanyrequests)\b",
+    re.IGNORECASE,
+)
 
 
 class Stack:
@@ -283,12 +297,42 @@ class Stack:
             found[service] = images[0]
         return found
 
-    def pull_services(self, config):
+    def cached_service_image(self, image_id):
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+            return False
+        result = self.runner.run(self.prefix + ["image", "inspect", "--format",
+                                 "{{.Id}} {{.Os}}/{{.Architecture}}", image_id], check=False,
+                                 label="Проверка локального образа службы")
+        expected = f"{image_id} {self.metadata['platform']}".encode("ascii")
+        return result.returncode == 0 and (result.stdout or b"").strip() == expected
+
+    def pull_services(self, config, *, fallback_images=None, progress=None):
         images = {}
         for service, image in self.service_images(config).items():
-            self.runner.run(self.prefix + ["pull", "--platform", self.metadata["platform"], image],
-                            capture=False, label=f"Загрузка образа службы {service}")
-            images[service] = self.image_id(image)
+            pull = self.prefix + ["pull", "--platform", self.metadata["platform"], image]
+            label = f"Загрузка образа службы {service}"
+            fallback_id = (fallback_images or {}).get(service)
+            if not fallback_id:
+                self.runner.run(pull, capture=False, label=label)
+                images[service] = self.image_id(image)
+                continue
+            activity = progress.activity(f"Проверяю образ службы {service}") if progress else nullcontext()
+            with activity:
+                result = self.runner.run(pull, check=False, label=label)
+                if result.returncode == 0:
+                    images[service] = self.image_id(image)
+                    continue
+                error = result.stderr or b""
+                if (not PULL_NETWORK_ERROR.search(error) or PULL_PERMANENT_ERROR.search(error)
+                        or not self.cached_service_image(fallback_id)):
+                    raise DeploymentError(f"{label}: команда завершилась с кодом {result.returncode}.")
+                images[service] = fallback_id
+            notice = (f"Не удалось загрузить {image} из-за сбоя связи с реестром. "
+                      f"Для службы {service} использую установленный образ.")
+            if progress:
+                progress.note(notice)
+            else:
+                print(notice, flush=True)
         self.record["serviceImages"] = images
         return images
 
@@ -313,6 +357,8 @@ class Stack:
             if definition.get("profiles"):
                 continue
             for mount in definition.get("volumes", []):
+                if self.role == "hub" and service == "hub" and mount["target"] == "/var/lib/fcplcn-recordings":
+                    continue
                 source = mount.get("source")
                 if mount["type"] == "volume" and source in names:
                     mounts.add((service, names[source], mount["target"]))
@@ -372,8 +418,10 @@ class Stack:
         return {self.role: self.record["imageId"], **self.record.get("serviceImages", {})}
 
     def volume_names(self, config):
+        # The circular video archive is independent of transactional data and backups.
         return {key: value.get("name", f"{self.project}_{key}")
-                for key, value in config.get("volumes", {}).items()}
+                for key, value in config.get("volumes", {}).items()
+                if self.role != "hub" or key != HUB_RECORDINGS_VOLUME}
 
     def volumes(self):
         try:

@@ -21,6 +21,8 @@ import { pairingClientRoutes, homePairingRoutes } from './http/pairing.js';
 import { firmwareDownload, homeFirmwareRoutes } from './http/firmware.js';
 import { homeHubRoutes } from './http/hub.js';
 import { homeCameraRoutes, uploadCameraMedia } from './http/cameras.js';
+import { homeCameraArchiveDownload, uploadCameraArchive } from './http/camera-downloads.js';
+import { CloudCameraDownloads } from './camera-downloads.js';
 import { CloudCameraMedia } from './camera-media.js';
 import { requireSession, reply } from './http/request.js';
 import { serveCloudWeb } from './http/web.js';
@@ -114,6 +116,7 @@ export function createCloudServer(options: CloudServerOptions) {
   );
   const operations = new HubOperations(bridge, homes, pairing, auditResults);
   const cameraMedia = new CloudCameraMedia();
+  const cameraDownloads = new CloudCameraDownloads();
   const notifications = new CloudNotifications(db);
   const telegram =
     options.telegram ??
@@ -160,6 +163,7 @@ export function createCloudServer(options: CloudServerOptions) {
         config.trustedProxy,
       );
       const context = { path, method, address, request, response };
+      if (await uploadCameraArchive(context, cameraDownloads)) return;
       if (await uploadCameraMedia(context, cameraMedia)) return;
       if (await firmwareDownload(context, pairing, artifacts)) return;
       const session = await auth.session(
@@ -188,6 +192,16 @@ export function createCloudServer(options: CloudServerOptions) {
           if (await homePairingRoutes(scope, auth, pairing)) return;
           if (await homeFirmwareRoutes(scope, homes, operations, artifacts)) return;
           if (await homeTelegramRoutes(scope, homes, telegram)) return;
+          if (
+            await homeCameraArchiveDownload(
+              scope,
+              url.searchParams,
+              cameraDownloads,
+              pairing,
+              operations,
+            )
+          )
+            return;
           if (await homeCameraRoutes(scope, cameraMedia, pairing, operations)) return;
           if (await homeHubRoutes(scope, product, operations, url.searchParams)) return;
         }
@@ -233,6 +247,7 @@ export function createCloudServer(options: CloudServerOptions) {
     clearInterval(notificationPrune);
     clearInterval(cameraPrune);
     cameraMedia.clear();
+    cameraDownloads.clear();
   });
   const application = Object.assign(server, { auth, homes, pairing, telegram }) as typeof server & {
     auth: CloudAuth;

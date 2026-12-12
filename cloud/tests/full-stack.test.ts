@@ -2,10 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import type { EngineOptions, HubEngine } from '../../hub/src/engine-types.js';
 import type { HubSnapshot, SceneDefinition, ScenesSnapshot } from '../../hub/shared/types.js';
@@ -13,10 +14,19 @@ import type { ConnectionFleetHistory } from '../../hub/shared/activity.js';
 import type { HeatingHistory } from '../../hub/shared/heating-history.js';
 import type { MeteoHistory } from '../../hub/shared/meteo-history.js';
 import type { ThermostatHistory } from '../../hub/shared/thermostat-history.js';
-import { cameraPlaylistSegments, type CameraView } from '../../hub/shared/cameras.js';
+import {
+  cameraPlaylistSegments,
+  type CameraArchive,
+  type CameraPlaybackProfiles,
+  type CameraSnapshot,
+  type CameraView,
+} from '../../hub/shared/cameras.js';
 import { ActivityJournal } from '../../hub/server/activity-journal.js';
 import { currentActivity } from '../../hub/server/activity-context.js';
+import { startDemoHlsCapture } from '../../hub/server/cameras/capture-rtsp.js';
+import { CameraArchiveStorage } from '../../hub/server/cameras/recorder-store.js';
 import { HubControl } from '../../hub/server/control.js';
+import { dispatchHubRoute } from '../../hub/server/control-routes.js';
 import { HubDatabase } from '../../hub/server/database.js';
 import { HeatingHistoryStore } from '../../hub/server/heating-history.js';
 import { PostgresMeteoHistoryStore } from '../../hub/server/meteo-postgres.js';
@@ -40,6 +50,7 @@ import { CloudTelegramActions } from '../server/telegram/actions.js';
 type Data = Record<string, unknown>;
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 const living = 'fcplcn-demo-living';
+const monitorSegment = 'segment-00000001.ts';
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check: () => boolean | Promise<boolean>, message: string, timeout = 10000) {
   const end = Date.now() + timeout;
@@ -120,7 +131,7 @@ test(
     t.after(async () => {
       await installer?.stop();
       await uplink?.stop();
-      control?.close();
+      await control?.close();
       await scenes?.stop();
       await engine?.stop();
       server.closeAllConnections();
@@ -233,11 +244,48 @@ test(
     thermostatHistory = await ThermostatHistoryStore.open(historyDb);
     heatingHistory = await HeatingHistoryStore.open(historyDb);
     connectionJournal = await ActivityJournal.open(historyDb);
+    const snapshotChannels: string[] = [];
+    const monitorCaptures: string[] = [];
     control = new HubControl({
       engine,
       scenes,
       product,
       mode: 'demo',
+      recordingsDir: join(hubDir, 'recordings'),
+      cameraBackend: {
+        async listChannels() {
+          return [
+            { id: 'main', name: 'Основной поток' },
+            { id: 'sub', name: 'Дополнительный поток' },
+            { id: 'offline', name: 'Недоступный поток' },
+          ];
+        },
+        capture: (source, signal) => {
+          snapshotChannels.push(source.channel);
+          return readFile(new URL('../../hub/server/assets/camera-demo.jpg', import.meta.url), {
+            signal,
+          });
+        },
+        async stream(source, output, signal) {
+          if (source.channel === 'offline')
+            throw new Error('Test camera cannot start this profile');
+          if (source.host.startsWith('192.168.11.')) {
+            monitorCaptures.push(source.host + '/' + source.channel);
+            // This branch exercises nine real media relays without running nine demo encoders.
+            const packet = Buffer.alloc(188);
+            packet[0] = 0x47;
+            packet[1] = Number(source.host.split('.').at(-1));
+            await writeFile(join(output, monitorSegment), packet);
+            await writeFile(
+              join(output, 'index.m3u8'),
+              `#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n${monitorSegment}\n`,
+            );
+            await delay(60_000, undefined, { signal, ref: false });
+            return;
+          }
+          await startDemoHlsCapture(output, signal, source.videoQuality);
+        },
+      },
       meteoHistory: createMeteoHistoryQuery(
         meteoHistory,
         (id) => engine?.snapshot().devices.find((device) => device.id === id),
@@ -282,21 +330,55 @@ test(
     const live = (await overview.json()) as HubSnapshot;
     assert.equal(live.devices.length, 3);
     if (env.FCPLCN_TEST_HLS_PLAYBACK === '1') {
+      const recording = { enabled: true, channel: 'sub', retentionDays: 2, folder: 'Вход' };
       const created = await owner.call(hub + '/cameras', {
         name: 'Камера HLS',
         host: '192.168.10.25',
-        protocol: 'rtsp',
+        protocol: 'onvif',
         onvifPort: 80,
         rtspPort: 554,
-        rtspPath: '/stream{channel0}',
-        rtspAuthentication: 'query',
-        channel: '1',
+        rtspPath: '',
+        channel: 'main',
         username: 'test',
         password: 'test-camera',
+        recording,
       });
       assert.equal(created.status, 201, await created.clone().text());
       const camera = (await created.json()) as CameraView;
-      const started = await owner.call(`${hub}/cameras/${camera.id}/stream`, { allowHevc: true });
+      assert.deepEqual(camera.settings?.recording, recording);
+      assert.equal(camera.settings?.profiles, undefined);
+      const cameraPath = `${hub}/cameras/${camera.id}`;
+      const profiles = await owner.call(cameraPath + '/profiles');
+      assert.equal(profiles.status, 200, await profiles.clone().text());
+      const available = (await profiles.json()) as CameraPlaybackProfiles;
+      assert.equal(available.channel, 'main');
+      assert.deepEqual(
+        available.profiles.map(({ id }) => id),
+        ['main', 'sub', 'offline'],
+      );
+      const shot = await owner.call(cameraPath + '/snapshot?channel=sub');
+      assert.equal(shot.status, 200, await shot.clone().text());
+      assert.match(((await shot.json()) as CameraSnapshot).jpeg, /^\/9j\//);
+      assert.deepEqual(snapshotChannels, ['sub']);
+
+      const wrongChannel = await owner.call(cameraPath + '/stream', { channel: 'offline' });
+      assert.equal(wrongChannel.status, 202, await wrongChannel.clone().text());
+      const failedId = ((await wrongChannel.json()) as { id: string }).id;
+      const failurePath = `${hub}/camera-streams/${failedId}`;
+      // The hub reports a terminal error after retrying the live capture.
+      await until(
+        async () => {
+          const status = await owner.call(failurePath + '/status');
+          if (status.status !== 503) return false;
+          assert.match(await status.text(), /Проверьте подключение и канал/);
+          return true;
+        },
+        'The cloud did not receive the hub camera startup failure',
+        22000,
+      );
+      assert.equal((await owner.call(failurePath, {}, 'DELETE')).status, 200);
+
+      const started = await owner.call(cameraPath + '/stream', { channel: 'sub', allowHevc: true });
       assert.equal(started.status, 202, await started.clone().text());
       const { id } = (await started.json()) as { id: string };
       const stream = `${hub}/camera-streams/${id}`;
@@ -316,9 +398,72 @@ test(
       assert.equal(segment.status, 200);
       assert.equal(new Uint8Array(await segment.arrayBuffer())[0], 0x47);
       assert.equal((await anonymous.call(stream + '/index.m3u8')).status, 401);
+
+      const from = Date.now() - 3_600_000;
+      const to = from + 7_200_000;
+      const archive = `${hub}/cameras/${camera.id}/archive?from=${from}&to=${to}`;
+      let archiveAt: number | undefined;
+      await until(
+        async () => {
+          const reply = await owner.call(archive);
+          if (!reply.ok) return false;
+          const { intervals } = (await reply.json()) as CameraArchive;
+          if (!intervals.length) return false;
+          archiveAt = intervals[0].startAt + 500;
+          return true;
+        },
+        'The cloud did not see a recorded fragment while live viewing was open',
+        20000,
+      );
+      const selected = await owner.call(`${hub}/cameras/${camera.id}/stream`, { archiveAt });
+      assert.equal(selected.status, 202, await selected.clone().text());
+      const archiveStream = `${hub}/camera-streams/${((await selected.json()) as { id: string }).id}`;
+      await until(
+        async () => {
+          const status = await owner.call(`${archiveStream}/status`);
+          return status.ok && ((await status.json()) as { ready: boolean }).ready;
+        },
+        'The cloud did not receive an HLS playlist for the chosen archive time',
+        18000,
+      );
+      const recorded = await owner.call(archiveStream + '/index.m3u8');
+      assert.equal(recorded.status, 200);
+      const [recordedName] = cameraPlaylistSegments(new Uint8Array(await recorded.arrayBuffer()));
+      const fragment = await owner.call(`${archiveStream}/${recordedName}`);
+      assert.equal(fragment.status, 200);
+      assert.equal(new Uint8Array(await fragment.arrayBuffer())[0], 0x47);
+
+      assert.ok(archiveAt !== undefined);
+      const archiveFile = `${hub}/cameras/${camera.id}/archive-download?at=${archiveAt}`;
+      assert.equal((await anonymous.call(archiveFile)).status, 401);
+      const archiveStorage = new CameraArchiveStorage(join(hubDir, 'recordings'));
+      const [source] = await archiveStorage.clips(camera.id, archiveAt, archiveAt + 1);
+      assert.ok(source);
+      const expectedDownload = await readFile(source.path);
+      const downloaded = await owner.call(archiveFile);
+      assert.equal(downloaded.status, 200);
+      assert.equal(downloaded.headers.get('content-type'), 'video/mp2t');
+      assert.equal(downloaded.headers.get('content-length'), String(expectedDownload.length));
+      assert.match(downloaded.headers.get('content-disposition') ?? '', /^attachment;.*\.ts"?$/i);
+      assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), expectedDownload);
+
+      assert.equal((await owner.call(archiveStream, {}, 'DELETE')).status, 200);
+      assert.equal((await owner.call(stream + '/index.m3u8')).status, 200);
+      const removed = await owner.call(
+        `${hub}/cameras/${camera.id}`,
+        { baseRevision: camera.revision },
+        'DELETE',
+      );
+      assert.equal(removed.status, 200, await removed.clone().text());
+      assert.deepEqual(await archiveStorage.clips(camera.id, from, to), []);
+      await assert.rejects(readFile(source.path), { code: 'ENOENT' });
+      assert.equal((await owner.call(archiveFile)).status, 404);
       assert.equal((await owner.call(stream, {}, 'DELETE')).status, 200);
       assert.equal((await owner.call(stream + '/index.m3u8')).status, 404);
-      t.diagnostic('A TLS-MQTT control request started HLS and the hub relayed TS over HTTP.');
+      t.diagnostic('The paired hub relayed a time-selected recording and live HLS in parallel.');
+      t.diagnostic(
+        'The paired hub delivered the complete source fragment as an authenticated download.',
+      );
     }
     const powerSource = 'fcplcn-demo-utility';
     const powerRoute = `${hub}/devices/${powerSource}/service/controllers/power`;
@@ -652,6 +797,86 @@ test(
     });
     assert.equal(accepted.status, 200);
     await viewer.remember(accepted);
+    if (env.FCPLCN_TEST_HLS_PLAYBACK === '1') {
+      const ownerHub = control;
+      const monitors = await Promise.all(
+        Array.from({ length: 9 }, async (_, index) => {
+          const host = `192.168.11.${index + 10}`;
+          const camera = await dispatchHubRoute(ownerHub, 'POST', '/cameras', {
+            name: 'Камера монитора ' + (index + 1),
+            host,
+            protocol: 'onvif',
+            onvifPort: 80,
+            rtspPort: 554,
+            rtspPath: '',
+            channel: 'sub',
+            username: '',
+          });
+          assert.equal(camera.status, 201);
+          const { id } = camera.data as CameraView;
+          const path = `/cameras/${id}/stream`;
+          const local = await dispatchHubRoute(ownerHub, 'POST', path);
+          assert.equal(local.status, 202);
+          return { path, host, localId: (local.data as { id: string }).id };
+        }),
+      );
+      const viewers = await Promise.all(
+        monitors.map(async ({ path }) => {
+          const [first, second] = await Promise.all([
+            viewer.call(hub + path, {}),
+            owner.call(hub + path, {}),
+          ]);
+          assert.equal(first.status, 202, await first.clone().text());
+          assert.equal(second.status, 202, await second.clone().text());
+          const a = (await first.json()) as { id: string };
+          const b = (await second.json()) as { id: string };
+          assert.notEqual(a.id, b.id);
+          return {
+            viewerPath: `${hub}/camera-streams/${a.id}`,
+            ownerPath: `${hub}/camera-streams/${b.id}`,
+          };
+        }),
+      );
+      await until(async () => {
+        const statuses = await Promise.all(
+          viewers.map(({ viewerPath }) => viewer.call(viewerPath + '/status')),
+        );
+        return (
+          await Promise.all(
+            statuses.map(
+              async (response) =>
+                response.ok && ((await response.json()) as { ready: boolean }).ready,
+            ),
+          )
+        ).every(Boolean);
+      }, 'The cloud did not relay all nine monitor cameras with the LAN monitor open');
+      assert.deepEqual(monitorCaptures.sort(), monitors.map(({ host }) => host + '/sub').sort());
+      await Promise.all(
+        viewers.map(async ({ viewerPath, ownerPath }, index) => {
+          const { localId, host } = monitors[index];
+          const filename = '/' + monitorSegment;
+          const local = await ownerHub.cameras.streams.media(localId, monitorSegment);
+          assert.equal(local[1], Number(host.split('.').at(-1)));
+          assert.equal((await owner.call(viewerPath + filename)).status, 404);
+          const remote = await viewer.call(viewerPath + filename);
+          assert.equal(remote.status, 200);
+          assert.deepEqual(Buffer.from(await remote.arrayBuffer()), local);
+          assert.equal((await viewer.call(viewerPath, {}, 'DELETE')).status, 200);
+          const remaining = await owner.call(ownerPath + filename);
+          assert.equal(remaining.status, 200);
+          assert.deepEqual(Buffer.from(await remaining.arrayBuffer()), local);
+          assert.equal((await owner.call(ownerPath, {}, 'DELETE')).status, 200);
+          assert.deepEqual(await ownerHub.cameras.streams.media(localId, monitorSegment), local);
+          assert.equal(
+            (await dispatchHubRoute(ownerHub, 'DELETE', `/camera-streams/${localId}`)).status,
+            200,
+          );
+        }),
+      );
+      t.diagnostic(
+        'Nine LAN views and two cloud accounts reused one capture per configured camera channel.',
+      );
+    }
     await until(async () => {
       const response = await viewer.call(hub + '/overview');
       assert.equal(response.status, 200);

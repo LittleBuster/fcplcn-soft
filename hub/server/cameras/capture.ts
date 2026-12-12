@@ -1,18 +1,24 @@
 /** @file Retrieve ONVIF profiles and individual camera frames from the hub LAN. */
 import { createHash, randomBytes } from 'node:crypto';
 import { isIPv4 } from 'node:net';
-import type {
-  CameraProfile,
-  CameraProtocol,
-  CameraQuality,
-  CameraRtspAuthentication,
+import {
+  cameraProfileId,
+  MAX_CAMERA_PROFILE_NAME,
+  MAX_CAMERA_PROFILES,
+  type CameraProfile,
+  type CameraProtocol,
+  type CameraQuality,
+  type CameraRtspAuthentication,
 } from '../../shared/cameras.js';
 import { readCameraHttp, type CameraCredentials } from './capture-http.js';
 import {
   boundedJpeg,
+  CameraCaptureError,
   captureRtsp,
   captureRtspHls,
+  captureRtspRecording,
   MAX_CAMERA_NATIVE_JPEG_BYTES,
+  type RecordingOutput,
 } from './capture-rtsp.js';
 
 export interface CameraSource extends CameraCredentials {
@@ -216,12 +222,13 @@ export async function listCameraChannels(
   for (const profile of reply.children) {
     if (profile.name !== 'Profiles') continue;
     const id = profile.attributes.token;
-    if (!id || Buffer.byteLength(id) > 256 || /[\u0000-\u001f\u007f]/.test(id) || seen.has(id))
-      continue;
+    if (!cameraProfileId(id) || seen.has(id)) continue;
     seen.add(id);
-    const name = child(profile, 'Name')?.text.trim().slice(0, 100) || id;
-    profiles.push({ id, name });
-    if (profiles.length === 64) break;
+    const name = child(profile, 'Name')
+      ?.text.replace(/[\x00-\x1f\x7f]+/g, ' ')
+      .trim();
+    profiles.push({ id, name: (name || id.trim()).slice(0, MAX_CAMERA_PROFILE_NAME) });
+    if (profiles.length === MAX_CAMERA_PROFILES) break;
   }
   if (!profiles.length) throw new Error('Камера не сообщила доступные профили ONVIF.');
   return profiles;
@@ -303,18 +310,32 @@ export async function captureCamera(camera: CameraSource, signal?: AbortSignal):
   }
 }
 
+async function resolveRtspStream(camera: CameraSource, signal: AbortSignal): Promise<URL> {
+  assertLanHost(camera.host);
+  const setup = boundedSignal(signal, 6500);
+  return camera.protocol === 'rtsp'
+    ? cameraRtspUrl(camera, camera.rtspPath ?? '/')
+    : mediaStream(camera, await mediaService(camera, setup), setup);
+}
+
+/** Resolve the configured recording profile with the same LAN and URI restrictions as live video. */
+export async function startRecording(camera: CameraSource, output: RecordingOutput): Promise<void> {
+  const url = await resolveRtspStream(camera, output.signal);
+  return captureRtspRecording(url, camera, output, camera.rtspAuthentication);
+}
+
 /** Resolve the assigned camera channel and keep its live HLS producer running until it stops. */
 export async function startHlsCapture(
   camera: CameraSource,
   directory: string,
   signal: AbortSignal,
 ): Promise<void> {
-  assertLanHost(camera.host);
-  const setup = boundedSignal(signal, 6500);
-  const url =
-    camera.protocol === 'rtsp'
-      ? cameraRtspUrl(camera, camera.rtspPath ?? '/')
-      : await mediaStream(camera, await mediaService(camera, setup), setup);
+  const url = await resolveRtspStream(camera, signal).catch(() => {
+    signal.throwIfAborted();
+    throw new CameraCaptureError(
+      camera.protocol === 'rtsp' ? 'rtsp-stream-setup' : 'onvif-stream-setup',
+    );
+  });
   await captureRtspHls(
     url,
     camera,

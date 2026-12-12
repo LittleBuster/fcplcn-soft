@@ -31,7 +31,8 @@ WORKDIR /app/hub
 COPY --from=build --chown=node:node /app/hub/package.json ./
 COPY --from=build --chown=node:node /app/hub/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/hub/dist ./dist
-RUN mkdir -p /var/lib/fcplcn && chown node:node /var/lib/fcplcn
+RUN mkdir -p /var/lib/fcplcn /var/lib/fcplcn-recordings \
+    && chown node:node /var/lib/fcplcn /var/lib/fcplcn-recordings
 USER node
 EXPOSE 3000
 CMD ["node", "dist/server/main.js"]

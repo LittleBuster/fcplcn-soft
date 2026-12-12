@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { HubSnapshot } from '../../hub/shared/types.js';
 import type { TelegramView } from '../../hub/shared/telegram.js';
 import type { CloudActor, CloudClaim, CloudHubView, CloudMethod } from '../../hub/shared/cloud.js';
-import { cameraRoute, cameraStreamGrant } from '../../hub/shared/cameras.js';
+import { cameraArchiveOptions, cameraRoute, cameraStreamGrant } from '../../hub/shared/cameras.js';
 import {
   enqueueCloudNotifications,
   HubCloudNotifications,
@@ -386,8 +386,25 @@ async function fixture(t: TestContext, defaultAdmin = false) {
     ) {
       requests.push({ hubId, method, path, body, actor });
       if (duringRequest) await duringRequest();
-      if (cameraRoute(method, path)?.kind === 'stream' && cameraStreamGrant(body))
+      const camera = cameraRoute(method, path);
+      if (camera?.kind === 'stream' && cameraStreamGrant(body))
         return { status: 202, data: { id: body.id } };
+      if (camera?.kind === 'playback-profiles')
+        return {
+          status: 200,
+          data: {
+            channel: 'main',
+            profiles: [
+              { id: 'main', name: 'Основной поток' },
+              { id: 'sub', name: 'Дополнительный поток' },
+            ],
+          },
+        };
+      if (camera?.kind === 'archive' && body && cameraArchiveOptions(body))
+        return {
+          status: 200,
+          data: { ...body, intervals: [{ startAt: body.from, endAt: body.to }] },
+        };
       return {
         status: 200,
         data: path.includes('/config/backup')
@@ -1143,7 +1160,7 @@ test(
     );
   },
 );
-test('home viewers can choose camera viewing quality through the cloud', options, async (t) => {
+test('home viewers can choose a live camera profile through the cloud', options, async (t) => {
   const f = await fixture(t);
   const home = await f.home();
   await f.claim(home.id);
@@ -1160,6 +1177,19 @@ test('home viewers can choose camera viewing quality through the cloud', options
   const hub = `/api/v1/homes/${home.id}/hub`;
   const camera = `/cameras/${randomUUID()}`;
   const snapshot = `${camera}/snapshot`;
+  const profiles = `${camera}/profiles`;
+  const listed = await viewer.call(hub + profiles);
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), {
+    channel: 'main',
+    profiles: [
+      { id: 'main', name: 'Основной поток' },
+      { id: 'sub', name: 'Дополнительный поток' },
+    ],
+  });
+  assert.equal(f.requests.at(-1)?.path, profiles);
+  assert.equal(f.requests.at(-1)?.actor.role, 'viewer');
+  assert.equal(f.requests.at(-1)?.body, undefined);
   assert.equal((await viewer.call(hub + snapshot + '?quality=low')).status, 200);
   assert.equal(f.requests.at(-1)?.path, snapshot);
   assert.equal(f.requests.at(-1)?.actor.role, 'viewer');
@@ -1169,17 +1199,22 @@ test('home viewers can choose camera viewing quality through the cloud', options
   const beforeInvalid = f.requests.length;
   for (const query of ['?quality=bad', '?quality=low&quality=medium', '?quality=low&other=1'])
     assert.equal((await viewer.call(hub + snapshot + query)).status, 400);
+  assert.equal((await viewer.call(hub + profiles + '?host=192.168.10.70')).status, 400);
   assert.equal((await viewer.call(hub + camera + '/stream', { quality: 'bad' })).status, 400);
+  assert.equal(
+    (await viewer.call(hub + camera + '/stream', { channel: 'sub', archiveAt: 1 })).status,
+    400,
+  );
   assert.equal(f.requests.length, beforeInvalid);
 
   const started = await viewer.call(hub + camera + '/stream', {
-    quality: 'medium',
+    channel: 'sub',
     allowHevc: true,
   });
   assert.equal(started.status, 202);
   const grant = f.requests.at(-1)?.body;
   assert.ok(cameraStreamGrant(grant));
-  assert.equal(grant.quality, 'medium');
+  assert.equal(grant.channel, 'sub');
   assert.equal(grant.allowHevc, true);
   assert.deepEqual(await started.json(), { id: grant.id });
   const stream = `${hub}/camera-streams/${grant.id}`;
@@ -1188,6 +1223,106 @@ test('home viewers can choose camera viewing quality through the cloud', options
   assert.equal(f.requests.at(-1)?.path, `/camera-streams/${grant.id}`);
   assert.equal((await viewer.call(`${stream}/status`)).status, 404);
 });
+
+test(
+  'a cloud viewer can browse a camera archive and play it alongside live video',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const other = await f.home('Другой дом');
+    const pairedHub = await f.claim(home.id);
+    const viewer = f.client();
+    const member = await viewer.call('/api/v1/invites/accept', {
+      token: await f.invite(home.id, 'viewer'),
+      email: 'member@example.test',
+      name: 'Наблюдатель',
+      password: 'Viewer-password-123',
+    });
+    assert.equal(member.status, 200);
+    await viewer.session(member);
+
+    const hub = `/api/v1/homes/${home.id}/hub`;
+    const camera = `/cameras/${randomUUID()}`;
+    const archive = `${camera}/archive`;
+    const from = Date.UTC(2026, 11, 10);
+    const to = from + 24 * 3_600_000;
+    const dateQuery = `?from=${from}&to=${to}`;
+    const listed = await viewer.call(hub + archive + dateQuery);
+    assert.equal(listed.status, 200);
+    assert.deepEqual(await listed.json(), { from, to, intervals: [{ startAt: from, endAt: to }] });
+    const listedRequest = f.requests.at(-1);
+    assert.equal(listedRequest?.hubId, pairedHub.hubId);
+    assert.equal(listedRequest?.method, 'GET');
+    assert.equal(listedRequest?.path, archive);
+    assert.deepEqual(listedRequest?.body, { from, to });
+    assert.equal(listedRequest?.actor.role, 'viewer');
+
+    const beforeDenied = f.requests.length;
+    for (const invalid of [
+      '',
+      dateQuery + '&from=0',
+      dateQuery + '&path=elsewhere',
+      '?from=100&to=0',
+    ])
+      assert.equal((await viewer.call(hub + archive + invalid)).status, 400);
+    assert.equal(
+      (await viewer.call(hub + camera + '/stream', { archiveAt: '2026-12-10' })).status,
+      400,
+    );
+    assert.equal((await viewer.call(hub + '/cameras/archive-folders')).status, 403);
+    assert.equal(
+      (await viewer.call(`/api/v1/homes/${other.id}/hub` + archive + dateQuery)).status,
+      404,
+    );
+    assert.equal(f.requests.length, beforeDenied);
+
+    const live = await viewer.call(hub + camera + '/stream', { quality: 'high' });
+    assert.equal(live.status, 202);
+    const { id: liveId } = (await live.json()) as { id: string };
+    const started = await viewer.call(hub + camera + '/stream', { archiveAt: from + 30_000 });
+    assert.equal(started.status, 202);
+    const grant = f.requests.at(-1)?.body;
+    assert.ok(cameraStreamGrant(grant));
+    assert.equal(grant.archiveAt, from + 30_000);
+    assert.notEqual(grant.id, liveId);
+    assert.deepEqual(await started.json(), { id: grant.id });
+    const stream = `${hub}/camera-streams/${grant.id}`;
+    assert.equal((await f.owner.call(`${stream}/status`)).status, 404);
+    assert.deepEqual(await (await viewer.call(`${stream}/status`)).json(), { ready: false });
+    const uploadBase = `http://127.0.0.1:${(f.server.address() as AddressInfo).port}/api/v1/camera-media/${grant.id}`;
+    const upload = (file: string, type: string, bytes: Uint8Array<ArrayBuffer>) =>
+      fetch(`${uploadBase}/${file}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${grant.ticket}`, 'Content-Type': type },
+        body: bytes,
+      });
+    const filename = 'segment-00000001.ts';
+    const packets = new Uint8Array(188);
+    packets[0] = 0x47;
+    const manifest = `#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n${filename}\n#EXT-X-ENDLIST\n`;
+    assert.equal((await upload(filename, 'video/mp2t', packets)).status, 204);
+    assert.equal(
+      (
+        await upload(
+          'index.m3u8',
+          'application/vnd.apple.mpegurl',
+          new TextEncoder().encode(manifest),
+        )
+      ).status,
+      204,
+    );
+    assert.deepEqual(await (await viewer.call(`${stream}/status`)).json(), { ready: true });
+    assert.equal(await (await viewer.call(`${stream}/index.m3u8`)).text(), manifest);
+    const segment = await viewer.call(`${stream}/${filename}`);
+    assert.equal(segment.status, 200);
+    assert.deepEqual(new Uint8Array(await segment.arrayBuffer()), packets);
+    assert.equal((await f.owner.call(`${stream}/${filename}`)).status, 404);
+    assert.equal((await viewer.call(`${hub}/camera-streams/${liveId}/status`)).status, 200);
+    assert.equal((await viewer.call(stream, {}, 'DELETE')).status, 200);
+    assert.equal((await viewer.call(`${hub}/camera-streams/${liveId}/status`)).status, 200);
+  },
+);
 
 test(
   'invites are single-use and roles constrain security, water and heating scenes',

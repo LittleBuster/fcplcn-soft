@@ -50,12 +50,16 @@ async function run() {
   const scenes = new Scenes(engine, { directory, demo: true });
   const scheduler = new SceneScheduler(scenes, { directory });
   scheduler.start();
+  let controls;
   const server = createHubServer({
     config,
     engine,
     scenes,
     scheduler,
     product,
+    onControlReady: (value) => {
+      controls = value;
+    },
     thermostatHistory: (deviceId, thermostatId, period) =>
       thermalHistory.query(deviceId, thermostatId, period),
     webDir: path.join(root, 'dist/web'),
@@ -174,11 +178,36 @@ async function run() {
         prefix: '/api/v1/cameras',
       });
     await page.getByRole('button', { name: 'Панель хаба', exact: true }).click();
-    await camerasBrowser.checkSecurityCamera({ page, scope: page, expect, id: cameraId });
+    await page.locator('[data-nav="cameras"]').click();
+    await camerasBrowser.checkCameraMonitor({
+      page,
+      expect,
+      id: cameraId,
+      prefix: '/api/v1/cameras',
+      screenshot: () => screenshot('hub-camera-monitor'),
+    });
+    await page.locator('[data-nav="overview"]').click();
+    await camerasBrowser.checkSecurityCamera({
+      page,
+      scope: page,
+      expect,
+      id: cameraId,
+      prefix: '/api/v1/cameras',
+    });
+    await page.locator('[data-nav="pult"]').click();
+    await camerasBrowser.checkPultSecurityCamera({
+      page,
+      scope: page,
+      expect,
+      id: cameraId,
+      prefix: '/api/v1/cameras',
+    });
     if (process.env.FCPLCN_HUB_BROWSER_CAMERAS_ONLY === '1') {
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
-      console.log('FCPLCn hub cameras passed: discovery, snapshots, Pult and security binding.');
+      console.log(
+        'FCPLCn hub cameras passed: snapshots, local monitor, Pult and security binding.',
+      );
       return;
     }
     await page.locator('[data-nav="overview"]').click();
@@ -401,6 +430,7 @@ async function run() {
     await engine.stop();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+    await controls?.close();
     await thermalHistory.close();
     await fs.rm(directory, { recursive: true, force: true });
   }
