@@ -1,9 +1,9 @@
 /** @file Виды плат PLC для карточек устройств. */
-import currentBoardArt from '../../../firmware/base/web/board-art/fcplcn-161608-1v0.svg?raw';
-import legacyBoardArt from '../../../firmware/base/web/board-art/fcplc-080806-3v1.svg?raw';
-import kinconyB8Art from '../../../firmware/base/web/board-art/kincony-b8.svg?raw';
-import kinconyB16Art from '../../../firmware/base/web/board-art/kincony-b16.svg?raw';
-import waveshareArt from '../../../firmware/base/web/board-art/waveshare-lcd-4.svg?raw';
+import currentBoardArt from '../../../firmware/web/board-art/fcplcn-161608-1v0.svg?raw';
+import legacyBoardArt from '../../../firmware/web/board-art/fcplc-080806-3v1.svg?raw';
+import kinconyB8Art from '../../../firmware/web/board-art/kincony-b8.svg?raw';
+import kinconyB16Art from '../../../firmware/web/board-art/kincony-b16.svg?raw';
+import waveshareArt from '../../../firmware/web/board-art/waveshare-lcd-4.svg?raw';
 import { BoardArt } from './icons';
 
 const kinconyB8BoardId = 'kincony-b8';

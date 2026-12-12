@@ -140,5 +140,5 @@ Beta по умолчанию равен 3950 К. Для другого терм�
 FCPLCN_BOARD_PROFILE=kincony-b8 tools/firmware/build-base
 ```
 
-Образ с фиксированной моделью KINCONY-B8 находится в `firmware/base/dist/kincony-b8/`.
+Образ с фиксированной моделью KINCONY-B8 находится в `firmware/dist/kincony-b8/`.
 В универсальном образе KINCONY-B8 можно выбрать в веб-интерфейсе при первом запуске.

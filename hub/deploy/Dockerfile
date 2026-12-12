@@ -6,9 +6,9 @@ WORKDIR /app/hub
 COPY hub/package.json hub/package-lock.json ./
 RUN npm ci
 COPY config/product.json /app/config/product.json
-COPY firmware/base/web /app/firmware/base/web
-COPY firmware/base/simulator/*.cjs /app/firmware/base/simulator/
-COPY firmware/base/simulator/simulator-inputs.js /app/firmware/base/simulator/
+COPY firmware/web /app/firmware/web
+COPY firmware/simulator/*.cjs /app/firmware/simulator/
+COPY firmware/simulator/simulator-inputs.js /app/firmware/simulator/
 COPY hub/tsconfig*.json hub/vite.config.ts ./
 COPY hub/server ./server
 COPY hub/src ./src

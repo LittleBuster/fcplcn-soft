@@ -1,8 +1,8 @@
 /** @file Package only the deterministic PLC service models needed by the isolated hub demo. */
 import { copyFile, cp, mkdir } from 'node:fs/promises';
 
-const source = new URL('../../firmware/base/simulator/', import.meta.url);
-const destination = new URL('../dist/firmware/base/simulator/', import.meta.url);
+const source = new URL('../../firmware/simulator/', import.meta.url);
+const destination = new URL('../dist/firmware/simulator/', import.meta.url);
 await mkdir(destination, { recursive: true });
 for (const file of [
   'service.cjs',
@@ -27,7 +27,7 @@ for (const file of [
 ])
   await copyFile(new URL(file, source), new URL(file, destination));
 await cp(
-  new URL('../../firmware/base/web/', import.meta.url),
-  new URL('../dist/firmware/base/web/', import.meta.url),
+  new URL('../../firmware/web/', import.meta.url),
+  new URL('../dist/firmware/web/', import.meta.url),
   { recursive: true },
 );

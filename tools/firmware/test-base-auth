@@ -2,8 +2,8 @@
 set -eu
 
 AUTH_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-AUTH_SOURCE_DIR="$AUTH_TOOLS_DIR/../../firmware/base/tests/auth"
-AUTH_BUILD_DIR="$AUTH_SOURCE_DIR/.build"
+AUTH_SOURCE_DIR="$AUTH_TOOLS_DIR/../../firmware/tests/auth"
+AUTH_BUILD_DIR="${FCPLCN_AUTH_BUILD_DIR:-$HOME/esp/build/fcplcn/firmware-auth}"
 
 find_auth_tool() {
     if command -v "$1" >/dev/null 2>&1; then

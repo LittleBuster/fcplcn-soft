@@ -13,11 +13,10 @@
 !hub/scripts/**
 !hub/tests/**
 !firmware/
-!firmware/base/
-!firmware/base/web/**
-!firmware/base/simulator/
-!firmware/base/simulator/*.cjs
-!firmware/base/simulator/simulator-inputs.js
+!firmware/web/**
+!firmware/simulator/
+!firmware/simulator/*.cjs
+!firmware/simulator/simulator-inputs.js
 **/node_modules
 **/dist
 **/data

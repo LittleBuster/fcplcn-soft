@@ -25,7 +25,7 @@ def main():
         FCPLCN_DOC_DESCRIPTION=identity["fullName"] + " — firmware API",
         FCPLCN_DOCS_DIR=str(output),
     )
-    result = subprocess.run([doxygen, str(root / "firmware/base/Doxyfile")], cwd=root, env=environment)
+    result = subprocess.run([doxygen, str(root / "firmware/Doxyfile")], cwd=root, env=environment)
     if result.returncode:
         print(f"Doxygen warnings: {output / 'warnings.log'}")
     else:

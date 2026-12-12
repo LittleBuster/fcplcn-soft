@@ -20,8 +20,7 @@
 !cloud/web/**
 !cloud/scripts/**
 !firmware/
-!firmware/base/
-!firmware/base/web/**
+!firmware/web/**
 **/node_modules
 **/dist
 **/data

@@ -8,8 +8,8 @@ on:
     paths:
       - '.github/workflows/container-images.yml'
       - 'config/product.json'
-      - 'firmware/base/web/**'
-      - 'firmware/base/simulator/**'
+      - 'firmware/web/**'
+      - 'firmware/simulator/**'
       - 'hub/**'
       - 'cloud/**'
   workflow_dispatch:

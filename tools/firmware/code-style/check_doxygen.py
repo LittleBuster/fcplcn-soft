@@ -129,7 +129,7 @@ def main():
     cpp_parser = Parser(Language(tree_sitter_cpp.language()))
     functions = []
     parse_errors = []
-    paths = sorted((root / "firmware/base/main").rglob("*.cpp"))
+    paths = sorted((root / "firmware/main").rglob("*.cpp"))
     for path in paths:
         found, errors = inspect(path, root, cpp_parser)
         functions.extend(found)

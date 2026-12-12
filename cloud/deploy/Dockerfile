@@ -5,7 +5,7 @@ COPY hub/package.json hub/package-lock.json ./hub/
 COPY cloud/package.json cloud/package-lock.json ./cloud/
 RUN npm --prefix hub ci && npm --prefix cloud ci
 COPY config/product.json ./config/product.json
-COPY firmware/base/web ./firmware/base/web
+COPY firmware/web ./firmware/web
 COPY hub/vite.config.ts ./hub/
 COPY hub/shared ./hub/shared
 COPY hub/server ./hub/server

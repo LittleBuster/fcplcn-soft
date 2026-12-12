@@ -5,4 +5,4 @@ BASE_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 if [ -x /opt/homebrew/opt/node@24/bin/node ]; then
     export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 fi
-exec node "$BASE_TOOLS_DIR/../../firmware/base/tests/browser/ui_test.cjs"
+exec node "$BASE_TOOLS_DIR/../../firmware/tests/browser/ui_test.cjs"

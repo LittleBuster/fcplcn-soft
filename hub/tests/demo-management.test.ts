@@ -573,7 +573,7 @@ test('demo management rejects wrong boot, expired envelopes and stale sequences 
 test('ordinary firmware fixtures keep authentication required when private demo transport is absent', async (t) => {
   const require = createRequire(import.meta.url);
   const { createMock } = require(
-    fileURLToPath(new URL('../firmware/base/simulator/service.cjs', import.meta.url)),
+    fileURLToPath(new URL('../firmware/simulator/service.cjs', import.meta.url)),
   ) as { createMock(): { server: import('node:http').Server } };
   const mock = createMock();
   await new Promise<void>((resolve) => mock.server.listen(0, '127.0.0.1', resolve));

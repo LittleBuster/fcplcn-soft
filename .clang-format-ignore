@@ -1,4 +1,4 @@
-firmware/base/managed_components/**
+firmware/managed_components/**
 **/node_modules/**
 **/dist/**
 **/.build/**

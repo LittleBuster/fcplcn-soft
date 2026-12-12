@@ -4,12 +4,12 @@ on:
   push:
     paths:
       - '.github/workflows/firmware.yml'
-      - 'firmware/base/main/**'
+      - 'firmware/main/**'
       - 'tools/firmware/check-hardware-layer'
   pull_request:
     paths:
       - '.github/workflows/firmware.yml'
-      - 'firmware/base/main/**'
+      - 'firmware/main/**'
       - 'tools/firmware/check-hardware-layer'
   workflow_dispatch:
 

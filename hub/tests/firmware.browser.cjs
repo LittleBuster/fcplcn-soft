@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { chromium, expect } = require('@playwright/test');
 
 const repository = path.resolve(__dirname, '../..');
-const binaryPath = path.join(repository, 'firmware/base/dist/FCPLCn.bin');
+const binaryPath = path.join(repository, 'firmware/dist/FCPLCn.bin');
 
 /** @brief Use the real release when built, with a valid ESP fixture for a fresh hub-only checkout. */
 async function releaseImage() {
@@ -39,7 +39,7 @@ async function releaseImage() {
 /** @brief Check the LAN-compatible hash implementation against independent standard-library results. */
 async function checkImageHelpers() {
   const source = await fs.readFile(
-    path.join(repository, 'firmware/base/web/modules/firmware.js'),
+    path.join(repository, 'firmware/web/modules/firmware.js'),
     'utf8',
   );
   const { firmwareSha256, inspectFirmware } = await import(
@@ -387,7 +387,7 @@ async function checkHubFirmware({ page, context, base, artifacts, expectHttpErro
 /** @brief Run the identical upload workflow against the standalone PLC service UI. */
 async function checkLocalFirmware() {
   await checkImageHelpers();
-  const { createMock } = require('../../firmware/base/simulator/service.cjs');
+  const { createMock } = require('../../firmware/simulator/service.cjs');
   const artifacts = path.join(repository, 'hub/.artifacts');
   await fs.mkdir(artifacts, { recursive: true });
   const mock = createMock();

@@ -42,5 +42,5 @@ FAT32. Вкладка «Аппаратная» показывает состоя
 FCPLCN_BOARD_PROFILE=kincony-b16 tools/firmware/build-base
 ```
 
-Образ с фиксированной моделью KINCONY-B16 находится в `firmware/base/dist/kincony-b16/`.
+Образ с фиксированной моделью KINCONY-B16 находится в `firmware/dist/kincony-b16/`.
 В универсальном образе KINCONY-B16 можно выбрать в веб-интерфейсе при первом запуске.

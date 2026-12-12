@@ -5,16 +5,16 @@ FCPLCN_ROOT="$(CDPATH= cd -- "$FCPLCN_TOOLS_DIR/../.." && pwd)"
 FCPLCN_BOARD_PROFILE="${FCPLCN_BOARD_PROFILE:-}"
 case "$FCPLCN_BOARD_PROFILE" in
     '')
-        FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/base-universal"
-        FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/base/dist/universal"
+        FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/firmware-universal"
+        FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/dist/universal"
         ;;
     fcplcn-161608-1v0)
-        FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/base"
-        FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/base/dist"
+        FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/firmware"
+        FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/dist"
         ;;
     fcplc-080806-3v1|kincony-b8|kincony-b16|waveshare-lcd-4)
-        FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/base-$FCPLCN_BOARD_PROFILE"
-        FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/base/dist/$FCPLCN_BOARD_PROFILE"
+        FCPLCN_DEFAULT_BUILD_DIR="$HOME/esp/build/fcplcn/firmware-$FCPLCN_BOARD_PROFILE"
+        FCPLCN_DEFAULT_DIST_DIR="$FCPLCN_ROOT/firmware/dist/$FCPLCN_BOARD_PROFILE"
         ;;
     *)
         printf 'Unsupported FCPLCN_BOARD_PROFILE: %s\n' "$FCPLCN_BOARD_PROFILE" >&2
@@ -33,12 +33,12 @@ if [ -z "$FCPLCN_BOARD_PROFILE" ]; then
 else
     printf 'Building FCPLCn for fixed profile %s\n' "$FCPLCN_BOARD_PROFILE"
 fi
-"$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware/base" -B "$FCPLCN_BUILD_DIR" "$@" build
-"$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware/base" -B "$FCPLCN_BUILD_DIR" merge-bin -o FCPLCn-full.bin
+"$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware" -B "$FCPLCN_BUILD_DIR" "$@" build
+"$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware" -B "$FCPLCN_BUILD_DIR" merge-bin -o FCPLCn-full.bin
 if [ -z "$FCPLCN_BOARD_PROFILE" ]; then
     set -- --setup
 else
     set -- --board-id "$FCPLCN_BOARD_PROFILE"
 fi
-"${FCPLCN_PYTHON:-python3}" "$FCPLCN_ROOT/firmware/base/tools/package.py" \
+"${FCPLCN_PYTHON:-python3}" "$FCPLCN_ROOT/firmware/tools/package.py" \
     "$FCPLCN_BUILD_DIR" "$FCPLCN_DIST_DIR" "$@"

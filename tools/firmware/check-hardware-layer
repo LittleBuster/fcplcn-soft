@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 
-MAIN = Path(__file__).resolve().parents[2] / "firmware/base/main"
+MAIN = Path(__file__).resolve().parents[2] / "firmware/main"
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.MULTILINE)
 DRIVER_PREFIXES = ("driver/", "hal/", "soc/", "esp_lcd_", "onewire_")
 DRIVER_HEADERS = {"dht.h", "esp_eth_mac_w5500.h", "esp_eth_phy_w5500.h"}

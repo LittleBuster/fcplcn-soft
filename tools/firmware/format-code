@@ -22,8 +22,8 @@ def main():
         parser.error("FCPLCn formatting uses clang-format 23; found " + version.strip())
 
     cpp_roots = [
-        root / "firmware/base/main",
-        root / "firmware/base/tests",
+        root / "firmware/main",
+        root / "firmware/tests",
         root / "tools/firmware/host-smoke",
         root / "tools/firmware/esp32s3-smoke/main",
     ]
@@ -42,10 +42,10 @@ def main():
         parser.error("Node.js 24 is required for the pinned Prettier installation")
     cpp_result = subprocess.run([formatter, "--style=file", *cpp_args, *map(str, cpp_files)], cwd=root)
     web_roots = [
-        root / "firmware/base/web",
-        root / "firmware/base/setup_web",
-        root / "firmware/base/simulator",
-        root / "firmware/base/tests/browser",
+        root / "firmware/web",
+        root / "firmware/setup_web",
+        root / "firmware/simulator",
+        root / "firmware/tests/browser",
         root / "tools/firmware/web-smoke",
         root / "config",
     ]

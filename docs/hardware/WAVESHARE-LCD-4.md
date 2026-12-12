@@ -80,5 +80,5 @@ R0–R4 — GPIO46/3/8/18/17.
 FCPLCN_BOARD_PROFILE=waveshare-lcd-4 tools/firmware/build-base
 ```
 
-Образ с фиксированной моделью WAVESHARE-LCD-4 находится в `firmware/base/dist/waveshare-lcd-4/`.
+Образ с фиксированной моделью WAVESHARE-LCD-4 находится в `firmware/dist/waveshare-lcd-4/`.
 В универсальном образе WAVESHARE-LCD-4 можно выбрать в веб-интерфейсе при первом запуске.

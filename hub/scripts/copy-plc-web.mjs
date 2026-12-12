@@ -1,7 +1,7 @@
 /** @file Package the canonical PLC service panel for same-origin MQTT management through the hub. */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
-const source = new URL('../../firmware/base/web/', import.meta.url);
+const source = new URL('../../firmware/web/', import.meta.url);
 const destination = new URL('../dist/plc/', import.meta.url);
 const product = JSON.parse(
   await readFile(new URL('../../config/product.json', import.meta.url), 'utf8'),

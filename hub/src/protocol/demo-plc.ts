@@ -152,7 +152,7 @@ interface Fixture {
   setMeteoTemperature(id: string, value: number): void;
 }
 const require = createRequire(import.meta.url);
-const fixturePath = new URL('../../firmware/base/simulator/service.cjs', import.meta.url);
+const fixturePath = new URL('../../firmware/simulator/service.cjs', import.meta.url);
 const { createMock, defaultProfiles } = require(fileURLToPath(fixturePath)) as {
   createMock(options: Data): Fixture;
   defaultProfiles: readonly { boardId: string; boardName: string }[];
@@ -164,13 +164,13 @@ export function demoBoard(id = defaultProfiles[0].boardId) {
   return { boardId, boardName };
 }
 export const { demoRoms } = require(
-  fileURLToPath(new URL('../../firmware/base/simulator/meteo_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/simulator/meteo_mock.cjs', import.meta.url)),
 ) as { demoRoms(port: string): string[] };
 export const { demoKeys } = require(
-  fileURLToPath(new URL('../../firmware/base/simulator/security_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/simulator/security_mock.cjs', import.meta.url)),
 ) as { demoKeys: string[] };
 const { emptyHeating } = require(
-  fileURLToPath(new URL('../../firmware/base/simulator/heating_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/simulator/heating_mock.cjs', import.meta.url)),
 ) as { emptyHeating(): Data };
 const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
