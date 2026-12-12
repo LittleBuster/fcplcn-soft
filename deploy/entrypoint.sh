@@ -20,11 +20,13 @@ fcplcn_deployment_usage() {
 FCPLCn — Future City PLC Next
 
 Использование: ./install.sh [install|update|remove] [cloud|hub] [ОПЦИИ]
+               ./install.sh firmware [tools|build|flash] [ОПЦИИ]
 Без аргументов откроется меню выбора действия и компонента.
 
   install   Установить FCPLCn или запустить сохранённую установку.
   update    Обновить выбранную установку с резервной копией.
   remove    Удалить контейнеры, сохранив настройки, базы и резервные копии.
+  firmware  Подготовить сборку ПЛК, собрать прошивку или записать её по USB.
 
   --repo URL --ref main  Версия исходников из GitHub.
   --dir PATH             Постоянный каталог установки.
@@ -43,12 +45,72 @@ FCPLCn — Future City PLC Next
   --mqtt-port N          Внешний MQTT-порт (hub 1883, cloud 8883 с TLS).
 
 Обслуживание: ./deploy/manage.sh --help
+Прошивка ПЛК: ./install.sh firmware --help
 Документация: deploy/README.md
 HELP
 }
 
+fcplcn_firmware_usage() {
+    cat <<'HELP'
+FCPLCn — Прошивка ПЛК
+
+  ./install.sh firmware
+      Меню подготовки, сборки и прошивки ПЛК.
+  ./install.sh firmware tools
+      Установить ESP-IDF и инструменты сборки и прошивки.
+  ./install.sh firmware build [--profile МОДЕЛЬ]
+      Собрать образ в firmware/dist. Для универсального образа укажите universal.
+  ./install.sh firmware flash [--profile МОДЕЛЬ] [--port ПОРТ] [--yes]
+      Выбрать готовый образ и записать его на ESP32-S3 по USB.
+      При одном подходящем устройстве порт определяется автоматически.
+      --yes подтверждает запись для запуска из скрипта.
+
+Подробности: tools/firmware/README.md
+HELP
+}
+
+fcplcn_firmware_command() {
+    if fcplcn_wants_help "$@"; then
+        fcplcn_firmware_usage
+        return
+    fi
+    case "${1:-}" in
+        '')
+            if [ ! -t 0 ]; then
+                fcplcn_cli_error 'Откройте меню в терминале или задайте команду firmware tools, build или flash.'
+                return 2
+            fi
+            fcplcn_prepare_python 0 || return 1
+            exec "$FCPLCN_PYTHON" "$fcplcn_source_dir/deploy/python/menu.py" --action firmware "$fcplcn_source_dir/install.sh"
+            ;;
+        tools)
+            if [ "$#" -ne 1 ]; then
+                fcplcn_cli_error 'Для установки инструментов запустите ./install.sh firmware tools без дополнительных аргументов.'
+                return 2
+            fi
+            if [ "$(id -u)" = 0 ]; then
+                fcplcn_fail 'Запустите установку инструментов ПЛК от обычного пользователя.'
+                return 1
+            fi
+            fcplcn_prepare_python 0 || return 1
+            exec "$FCPLCN_PYTHON" "$fcplcn_source_dir/deploy/python/firmware.py" "$@"
+            ;;
+        build|flash)
+            fcplcn_prepare_platform || return 1
+            fcplcn_find_python || { fcplcn_fail 'Требуется Python 3.10+. Запустите ./install.sh firmware tools.'; return 1; }
+            exec "$FCPLCN_PYTHON" "$fcplcn_source_dir/deploy/python/firmware.py" "$@"
+            ;;
+        *) fcplcn_cli_error "Неизвестная команда прошивки: $1. Справка: ./install.sh firmware --help." ;;
+    esac
+}
+
 fcplcn_deployment_command() {
     local action= role= argument dry_run=0
+    if [ "${1:-}" = firmware ]; then
+        shift
+        fcplcn_firmware_command "$@"
+        return
+    fi
     if fcplcn_wants_help "$@"; then
         fcplcn_deployment_usage
         return

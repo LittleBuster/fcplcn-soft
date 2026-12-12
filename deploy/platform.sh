@@ -143,10 +143,16 @@ fcplcn_find_python() {
     return 1
 }
 
-fcplcn_prepare_host() {
-    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin"
+fcplcn_prepare_platform() {
+    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
     export PATH
-    fcplcn_detect_platform || return 1
+    fcplcn_detect_platform
+}
+
+fcplcn_prepare_host() {
+    fcplcn_prepare_platform || return 1
+    PATH="$PATH:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin"
+    export PATH
     # Bind mounts and the private state directory must belong to this machine.
     FCPLCN_DOCKER_SUDO=0
     export FCPLCN_DOCKER_SUDO
@@ -190,7 +196,7 @@ fcplcn_require_python() {
 }
 
 fcplcn_prepare_python() {
-    fcplcn_prepare_host || return 1
+    fcplcn_prepare_platform || return 1
     fcplcn_require_python "${1:-0}"
 }
 

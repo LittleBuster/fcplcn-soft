@@ -726,10 +726,11 @@ TypeScript выполняется на Node.js и в браузере. Авто�
 ## Сборка прошивки
 
 Целевая платформа — **ESP-IDF 6.1 / ESP32-S3 N16R8**.
-Подготовка SDK, Python, CMake и инструментов описана в
-[tools/firmware/README.md](tools/firmware/README.md).
+В `./install.sh` откройте **«Прошивка ПЛК»**, чтобы подготовить инструменты
+на macOS, Debian или Ubuntu, собрать образ и записать его на контроллер по USB.
+[Установка инструментов и прошивка по USB](tools/firmware/README.md#установка-инструментов-и-прошивка-по-usb).
 
-Готовый wrapper проверен в подготовленном окружении **macOS Apple Silicon / Homebrew**:
+Команды сборки для подготовленного окружения:
 
 ```sh
 tools/firmware/build-base
@@ -741,8 +742,6 @@ FCPLCN_BOARD_PROFILE=kincony-b16 tools/firmware/build-base
 FCPLCN_BOARD_PROFILE=waveshare-lcd-4 tools/firmware/build-base
 ```
 
-SDK и команды `idf.py` можно использовать для собственной среды сборки;
-готовые wrapper-скрипты содержат пути подготовленного macOS-окружения.
 Каталог сборки ESP-IDF должен иметь **ASCII-путь**:
 
 ```text

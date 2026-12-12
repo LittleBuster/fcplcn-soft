@@ -369,6 +369,19 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assertNotIn("Проверка без изменений", result.stdout)
         self.assert_no_mutations()
 
+    def test_arrow_keys_open_firmware_menu_and_escape_returns_without_installing(self):
+        result = self.arrow_terminal_cli((
+            ("Выберите действие", b"\x1b[B" * 3),
+            ("  › Прошивка ПЛК", b"\r"),
+            ("Выберите действие ПЛК", b"\x1b"),
+            ("FCPLCn  /  Future City PLC Next", b"q"),
+        ))
+        self.assert_success(result)
+        self.assertIn("Установить инструменты ПЛК", result.stdout)
+        self.assertIn("Собрать прошивку", result.stdout)
+        self.assertIn("Прошить контроллер по USB", result.stdout)
+        self.assert_no_mutations()
+
     def test_terminal_menu_highlights_both_lines_of_the_selected_item(self):
         result = self.arrow_terminal_cli((
             ("  › Установить", b"\x1b[B"),
@@ -706,6 +719,11 @@ fcplcn_prepare_python
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Python 3.10+", result.stderr)
         self.assert_no_mutations()
+
+    def test_plc_menu_python_preparation_ignores_remote_docker_context(self):
+        self.environment.update(DOCKER_CONTEXT="remote", FCPLCN_TEST_ENDPOINT="ssh://remote-server")
+        self.assert_success(self.shell("fcplcn_find_python() { return 0; }; fcplcn_prepare_python 0"))
+        self.assertFalse(any(call[0] == "docker" for call in self.calls()))
 
     def test_update_installs_missing_python_and_git_without_replacing_docker(self):
         self.environment["FCPLCN_TEST_GIT_MISSING"] = "1"

@@ -13,11 +13,17 @@ ACTIONS = {
     "1": ("Установить", "Подготовить систему и запустить FCPLCn", "install"),
     "2": ("Обновить", "Новая версия с резервной копией настроек и данных", "update"),
     "3": ("Удалить", "Убрать контейнеры, сохранив настройки и базы", "remove"),
+    "4": ("Прошивка ПЛК", "Инструменты ESP-IDF, сборка и запись по USB", "firmware"),
 }
-ACTION_TITLES = {"install": "Установка", "update": "Обновление", "remove": "Удаление"}
+ACTION_TITLES = {"install": "Установка", "update": "Обновление", "remove": "Удаление", "firmware": "Прошивка ПЛК"}
 ROLES = {
     "1": ("Облако (cloud)", "Удалённое управление домом через VPS", "cloud"),
     "2": ("Хаб (hub)", "Управление ПЛК в домашней сети", "hub"),
+}
+FIRMWARE_ACTIONS = {
+    "1": ("Установить инструменты ПЛК", "ESP-IDF, компилятор и средства записи по USB", "tools"),
+    "2": ("Собрать прошивку", "Универсальная сборка или выбранная модель платы", "build"),
+    "3": ("Прошить контроллер по USB", "Готовый образ и автоматический поиск порта", "flash"),
 }
 PRODUCT_FILE = Path(__file__).resolve().parents[2] / "config/product.json"
 
@@ -42,10 +48,14 @@ def main(argv=None):
             if action is None:
                 return 0
             back = ("Выход", "Завершить работу") if arguments.action else ("Назад", "Вернуться к выбору действия")
-            role = choose(f"{ACTION_TITLES[action]}  /  {product['name']}", ROLES, "Выберите компонент", *back)
-            if role is not None:
+            choices, prompt = (
+                (FIRMWARE_ACTIONS, "Выберите действие ПЛК")
+                if action == "firmware" else (ROLES, "Выберите компонент")
+            )
+            selection = choose(f"{ACTION_TITLES[action]}  /  {product['name']}", choices, prompt, *back)
+            if selection is not None:
                 print(flush=True)
-                os.execv("/bin/bash", ["bash", arguments.installer, action, role, *arguments.options])
+                os.execv("/bin/bash", ["bash", arguments.installer, action, selection, *arguments.options])
             if arguments.action:
                 return 0
     except EOFError:

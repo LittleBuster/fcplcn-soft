@@ -47,6 +47,26 @@ class InstallerMenuTests(unittest.TestCase):
         read.assert_called_once_with("Выберите компонент [0]: ")
         execute.assert_called_once_with("/bin/bash", ["bash", self.installer, "remove", "cloud"])
 
+    def test_firmware_submenu_dispatches_each_operation_and_can_go_back(self):
+        for choice, operation in (("1", "tools"), ("2", "build"), ("3", "flash")):
+            with self.subTest(operation=operation):
+                result, output, _, _, execute = self.run_menu(
+                    ["4", "0", "4", choice], [self.installer],
+                )
+                self.assertEqual(result, 17)
+                self.assertIn("4 — Прошивка ПЛК", output)
+                self.assertIn("1 — Установить инструменты ПЛК", output)
+                self.assertIn("2 — Собрать прошивку", output)
+                self.assertIn("3 — Прошить контроллер по USB", output)
+                execute.assert_called_once_with("/bin/bash", ["bash", self.installer, "firmware", operation])
+
+    def test_direct_firmware_menu_exits_without_opening_deployment(self):
+        result, output, _, read, execute = self.run_menu(["0"], ["--action", "firmware", self.installer])
+        self.assertEqual(result, 0)
+        self.assertNotIn("Облако", output)
+        read.assert_called_once_with("Выберите действие ПЛК [0]: ")
+        execute.assert_not_called()
+
     def test_exit_eof_and_interrupt_never_start_installer(self):
         for inputs, exit_code in (([""], 0), (["3", EOFError()], 0), ([KeyboardInterrupt()], 130)):
             with self.subTest(inputs=inputs):
