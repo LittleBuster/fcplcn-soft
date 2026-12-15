@@ -179,7 +179,8 @@ export class TelegramBot {
     const config = this.store.config();
     const audience = this.alarmAudience(config.token);
     this.rememberObservationAudience();
-    if (this.alarms.cancelRevoked) this.writeAlarms(() => this.alarms.cancelRevoked!(audience));
+    if (!this.store.error && this.alarms.cancelRevoked)
+      this.writeAlarms(() => this.alarms.cancelRevoked!(audience));
     this.status = {
       state: this.store.error ? 'error' : 'disabled',
       botUsername: '',
@@ -436,19 +437,15 @@ export class TelegramBot {
       if (last === undefined || now - last >= 60_000) {
         if (this.denied.size >= 128) this.denied.delete(this.denied.keys().next().value!);
         this.denied.set(message.chatId, now);
-        await context.transport.send(
-          message.chatId,
-          {
-            text: formatTelegramMessage([
-              '🔒 Доступ к управлению не разрешён.',
-              `Ваш Chat ID: ${message.chatId}`,
-              `Попросите администратора добавить его в настройках ${this.options.settingsLocation ?? 'хаба'}.`,
-            ]),
-            parse_mode: 'HTML',
-            reply_markup: { remove_keyboard: true },
-          },
-          context.abort.signal,
-        );
+        await this.sendReply(context, message.chatId, {
+          text: formatTelegramMessage([
+            '🔒 Доступ к управлению не разрешён.',
+            `Ваш Chat ID: ${message.chatId}`,
+            `Попросите администратора добавить его в настройках ${this.options.settingsLocation ?? 'хаба'}.`,
+          ]),
+          parse_mode: 'HTML',
+          reply_markup: { remove_keyboard: true },
+        });
       }
       return id;
     }
@@ -476,8 +473,13 @@ export class TelegramBot {
             )
           : operation(),
     );
-    if (permitted()) await context.transport.send(message.chatId, reply, context.abort.signal);
+    if (permitted()) await this.sendReply(context, message.chatId, reply);
     return id;
+  }
+
+  private async sendReply(context: Context, chatId: string, reply: TelegramReply): Promise<void> {
+    // The update is checkpointed. An outbound error must not discard other incoming updates.
+    await context.transport.send(chatId, reply, context.abort.signal).catch(() => {});
   }
 
   private async loop(context: Context): Promise<void> {

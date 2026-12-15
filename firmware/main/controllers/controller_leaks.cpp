@@ -646,6 +646,13 @@ cJSON* leaks_status_locked()
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
+    // An empty fallback after a storage fault is not evidence that no zones were configured.
+    if ((!initialized || worker_error != ESP_OK || (config.items.empty() && !service_error.empty()))
+        && !cJSON_AddStringToObject(root.get(),
+                                    "error",
+                                    service_error.empty() ? "Защита от протечек недоступна"
+                                                          : service_error.c_str()))
+        return nullptr;
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
     auto* ports = cJSON_AddObjectToObject(root.get(), "ports");
     auto* relays = ports ? cJSON_AddArrayToObject(ports, "relays") : nullptr;

@@ -34,6 +34,7 @@ const pendingDirectory = /^\.recording-[a-f0-9]{32}$/;
 const pendingClip = /^clip-\d{8}\.ts$/;
 const retentionFile = new RegExp(`^\\.retention(?:-${cameraIdPattern}\\.tmp)?$`);
 const orphanMs = 10 * 60_000;
+const archiveMarker = '.fcplcn-recordings';
 
 export interface ArchiveClip {
   path: string;
@@ -111,9 +112,11 @@ export class CameraArchiveStorage {
   constructor(
     readonly root: string,
     private readonly space: DiskSpace = diskSpace,
+    private readonly requireMarker = false,
   ) {}
 
   async folders(): Promise<string[]> {
+    await this.verifyRoot();
     const folders: string[] = [];
     if (!(await directory(this.root))) return folders;
     const root = await lstat(this.root);
@@ -131,7 +134,8 @@ export class CameraArchiveStorage {
     const { recording, id } = camera;
     if (!cameraDirectory.test(id) || !recording || !cameraArchiveFolder(recording.folder))
       throw new CameraError('Некорректная папка записи');
-    await directory(this.root, true, true);
+    await this.verifyRoot();
+    await directory(this.root, !this.requireMarker, true);
     const folder = join(this.root, recording.folder);
     await directory(folder, true);
     const { dev } = await lstat(this.root);
@@ -145,6 +149,7 @@ export class CameraArchiveStorage {
   }
 
   async publish(workingFile: string, cameraPath: string, clip: Omit<ArchiveClip, 'path'>) {
+    await this.verifyRoot();
     const day = join(cameraPath, dayOf(clip.startAt));
     await directory(day, true);
     if (!(await this.sameDisk(day))) throw new CameraError('Папка архива недоступна', 503);
@@ -168,6 +173,7 @@ export class CameraArchiveStorage {
   }
 
   async beginWriting(path: string, session: string): Promise<string> {
+    await this.verifyRoot();
     const destination = join(path, `.recording-${session}`);
     this.writing.add(destination);
     try {
@@ -181,6 +187,7 @@ export class CameraArchiveStorage {
 
   async finishWriting(path: string): Promise<void> {
     try {
+      await this.verifyRoot();
       await this.deletePending(path);
     } finally {
       this.writing.delete(path);
@@ -190,6 +197,7 @@ export class CameraArchiveStorage {
   /** Remove managed recordings wherever this camera has previously written them. */
   async removeCamera(cameraId: string): Promise<void> {
     if (!cameraDirectory.test(cameraId)) throw new CameraError('Некорректный идентификатор камеры');
+    await this.verifyRoot();
     const root = await lstat(this.root).catch(ignoreMissing);
     if (!root?.isDirectory()) return;
     for await (const entry of entries(this.root)) {
@@ -250,6 +258,7 @@ export class CameraArchiveStorage {
   async acquire(
     clip: ArchiveClip,
   ): Promise<{ handle: FileHandle; size: number; close: () => Promise<void> }> {
+    await this.verifyRoot();
     this.pins.set(clip.path, (this.pins.get(clip.path) ?? 0) + 1);
     const release = () => {
       const count = this.pins.get(clip.path) ?? 1;
@@ -283,6 +292,7 @@ export class CameraArchiveStorage {
   }
 
   async reserveAvailable(): Promise<boolean> {
+    await this.verifyRoot();
     const { available, capacity } = await this.space(this.root);
     const percentage = capacity / 20n;
     const reserve =
@@ -295,6 +305,7 @@ export class CameraArchiveStorage {
   }
 
   async prune(cameras: ReadonlyMap<string, StoredCamera>, expired = true): Promise<void> {
+    await this.verifyRoot();
     const locations = await this.locations();
     const now = Date.now();
     if (expired) {
@@ -391,6 +402,18 @@ export class CameraArchiveStorage {
       if (missing(error)) return false;
       throw error;
     }
+  }
+
+  private async verifyRoot(): Promise<void> {
+    if (!this.requireMarker) return;
+    const root = await lstat(this.root).catch(ignoreMissing);
+    const marker =
+      root?.isDirectory() && (await lstat(join(this.root, archiveMarker)).catch(ignoreMissing));
+    if (!marker || !marker.isFile() || marker.dev !== root?.dev)
+      throw new CameraError(
+        'Внешний диск архива не подключён или отсутствует .fcplcn-recordings',
+        503,
+      );
   }
 
   private async prunePending(path: string, now: number): Promise<void> {

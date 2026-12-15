@@ -15,7 +15,7 @@ import { HubControl } from '../../hub/server/control.js';
 import { Scenes } from '../../hub/server/scenes.js';
 import type { EngineSnapshot, HubEngine } from '../../hub/src/engine-types.js';
 import type { CommandView } from '../../hub/shared/types.js';
-import type { CloudRequest, CloudState } from '../../hub/shared/cloud.js';
+import type { CloudReply, CloudRequest, CloudState } from '../../hub/shared/cloud.js';
 import {
   MAX_CAMERA_JPEG_BYTES,
   type CameraSnapshot,
@@ -225,6 +225,9 @@ test(
       offset += length;
     }
     fixture.copy(jpeg, commentEnd, 2);
+    const photoStarted = deferred<void>();
+    const photoReady = deferred<void>();
+    t.after(() => photoReady.resolve());
     const control = new HubControl({
       engine,
       scenes,
@@ -232,7 +235,11 @@ test(
       mode: 'demo',
       cameraBackend: {
         listChannels: async () => [],
-        capture: async () => jpeg,
+        async capture() {
+          photoStarted.resolve();
+          await photoReady.promise;
+          return jpeg;
+        },
       },
     });
     const store = new HubCloudStore(directory, true);
@@ -266,12 +273,12 @@ test(
     });
     t.after(() => new Promise<void>((resolve) => observer.end(true, {}, () => resolve())));
     let lastState: CloudState | null = null;
-    const replies: unknown[] = [];
+    const replies: CloudReply[] = [];
     observer.on('message', (topic, bytes) => {
       if (!topic.startsWith(`fcplcn-cloud/v1/hubs/${hubId}/`)) return;
       const body: unknown = JSON.parse(bytes.toString());
       if (topic.endsWith('/state') || topic.endsWith('/hello')) lastState = body as CloudState;
-      if (topic.endsWith('/reply')) replies.push(body);
+      if (topic.endsWith('/reply')) replies.push(body as CloudReply);
     });
     await observer.subscribeAsync(
       ['hello', 'state', 'reply'].map((part) => `fcplcn-cloud/v1/hubs/+/${part}`),
@@ -350,16 +357,28 @@ test(
     assert.deepEqual(cameras.data, {
       cameras: [{ id: camera.id, name: camera.name, revision: camera.revision }],
     });
-    const photo = await bridge.request(
+    const pendingPhoto = bridge.request(
       hubId,
       'GET',
       `/cameras/${camera.id}/snapshot`,
       undefined,
       viewer,
     );
+    void pendingPhoto.catch(() => {});
+    await photoStarted.promise;
+    const whileCapturing = await bridge.request(
+      hubId,
+      'GET',
+      '/devices/fcplcn-cloud-test/service/config',
+      undefined,
+      actor,
+    );
+    assert.equal(whileCapturing.status, 200);
+    photoReady.resolve();
+    const photo = await pendingPhoto;
     assert.equal(photo.status, 200);
     assert.deepEqual(Buffer.from((photo.data as CameraSnapshot).jpeg, 'base64'), jpeg);
-    await until(() => Boolean(lastState && lastState.requestSequence >= 5));
+    await until(() => Boolean(lastState && lastState.requestSequence >= 6));
     assert.doesNotMatch(JSON.stringify(lastState), /private-camera-test-password|Камера TLS|jpeg/);
     const observed = lastState as unknown as CloudState;
     const request: CloudRequest = {
@@ -374,19 +393,26 @@ test(
       body: { controller: 'sockets', itemId: 'socket-1', value: false },
       actor,
     };
-    const previousReplies = replies.length;
+    const repliesToRequest = () => replies.filter(({ id }) => id === request.id).length;
     await observer.publishAsync(`fcplcn-cloud/v1/hubs/${hubId}/request`, JSON.stringify(request), {
       qos: 0,
       retain: false,
     });
-    await until(() => replies.length > previousReplies);
+    await until(() => repliesToRequest() === 1);
     assert.equal(calls, 2);
     await observer.publishAsync(`fcplcn-cloud/v1/hubs/${hubId}/request`, JSON.stringify(request), {
       qos: 0,
       retain: false,
     });
-    await until(() => replies.length > previousReplies + 1);
+    await until(() => repliesToRequest() === 2);
     assert.equal(calls, 2, 'Identical duplicate returns cached reply without actuation');
+    // The test observer also sends requests. Wait for the bridge to observe the new sequence
+    // before giving it the connection back.
+    await until(() => {
+      const sockets = bridge.snapshot(hubId).snapshot?.devices[0].controllers.sockets;
+      const items = sockets?.data.items as { actual: boolean }[] | undefined;
+      return items?.[0]?.actual === false;
+    });
     let release!: () => void;
     hold = new Promise((resolve) => {
       release = resolve;

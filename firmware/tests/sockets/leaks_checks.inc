@@ -18,6 +18,47 @@ Json leak_status()
     return module(ControllerKind::Leaks);
 }
 
+/** @brief Keep a different profile's settings away from this profile's contacts and relays. */
+void leaks_board_change()
+{
+    start();
+    REQUIRE(module_update(ControllerKind::Leaks, leak_one) == ControllerResult::Ok);
+    const auto original_revision = module_revision(ControllerKind::Leaks);
+    const auto original_commits = socket_test::nvs_commits();
+
+    const auto boot = [](const char* boardId, esp_err_t expectedConfigResult) {
+        board_profile_test_reset();
+        REQUIRE(board_profile_activate(boardId));
+        socket_controller_test_reset();
+        socket_test::reboot_hardware();
+        esp_err_t loaded = ESP_FAIL;
+        REQUIRE(controllers_init(&loaded) == ESP_OK && loaded == expectedConfigResult);
+    };
+    boot(kFcplc080806BoardProfileId, ESP_ERR_INVALID_STATE);
+    const auto service_state = leak_status();
+    REQUIRE(!boolean(service_state.get(), "enabled"));
+    REQUIRE(cJSON_GetArraySize(field(service_state.get(), "items")) == 0);
+    REQUIRE(module_revision(ControllerKind::Leaks) != original_revision);
+    REQUIRE(socket_test::recovery_policy(0) == HardwareRelayRecovery::Buffered);
+
+    socket_test::physical_relay(0, true);
+    socket_test::input(0, false);
+    leak_settle();
+    REQUIRE(socket_test::relay(0));
+    REQUIRE(socket_test::nvs_commits() == original_commits);
+
+    boot(kDefaultBoardProfileId, ESP_OK);
+    const auto restored = leak_status();
+    REQUIRE(boolean(restored.get(), "enabled"));
+    REQUIRE(!boolean(item(restored.get()), "latched"));
+    REQUIRE(module_revision(ControllerKind::Leaks) == original_revision);
+
+    boot(kFcplc080806BoardProfileId, ESP_ERR_INVALID_STATE);
+    REQUIRE(module_update(ControllerKind::Leaks, leak_one) == ControllerResult::Ok);
+    boot(kFcplc080806BoardProfileId, ESP_OK);
+    REQUIRE(boolean(leak_status().get(), "enabled"));
+}
+
 /** @brief Make an explicit valve request using the current revision for opening. */
 ControllerResult leak_valve(bool open, std::string& error)
 {

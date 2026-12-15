@@ -304,6 +304,10 @@ export class SceneRuntime {
     const current = snapshot.devices.find(({ id }) => id === result.deviceId);
     const module =
       result.controller === 'heating' ? undefined : current?.controllers[result.controller];
+    const binding =
+      result.controller !== 'security' && target.bootId && revision(target.revision)
+        ? { bootId: target.bootId, baseRevision: target.revision }
+        : undefined;
     this.inFlight.add(result.id);
     try {
       if (result.controller === 'heating') await operateHeating(this.engine, target, live);
@@ -317,13 +321,13 @@ export class SceneRuntime {
       } else if (result.controller === 'security' && module.data.enabled !== true) {
         result.status = 'skipped';
         result.error = 'Модуль охраны выключен; сценарий не включает его автоматически';
+      } else if (
+        result.controller !== 'security' &&
+        (!binding || binding.baseRevision !== module.data.revision)
+      ) {
+        result.status = 'rejected';
+        result.error = 'Привязка канала изменилась или ревизия недоступна';
       } else {
-        const switchTarget =
-          (result.controller === 'sockets' || result.controller === 'lights') &&
-          target.bootId &&
-          revision(target.revision)
-            ? { bootId: target.bootId, baseRevision: target.revision }
-            : undefined;
         const command =
           result.controller === 'security' && this.houseSecurity
             ? await (coordinatedSecurity
@@ -336,7 +340,7 @@ export class SceneRuntime {
                 result.value,
                 undefined,
                 undefined,
-                switchTarget,
+                binding,
               );
         if (!live()) return result.status;
         result.commandId = command.id;

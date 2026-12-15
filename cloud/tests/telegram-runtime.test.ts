@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { cloudPermitted, type CloudHubView } from '../../hub/shared/cloud.js';
 import { MAX_CAMERA_JPEG_BYTES } from '../../hub/shared/cameras.js';
 import type { HubSnapshot } from '../../hub/shared/types.js';
@@ -11,6 +13,7 @@ import { CloudDatabase } from '../server/db.js';
 import { CloudTelegram } from '../server/telegram/index.js';
 import { CloudTelegramActions } from '../server/telegram/actions.js';
 import { CloudTelegramStore } from '../server/telegram/store.js';
+import { deferred } from './deferred.js';
 
 const databaseUrl = process.env.FCPLCN_CLOUD_TEST_DATABASE_URL;
 const credential = '12345678:' + 'T'.repeat(35);
@@ -128,6 +131,119 @@ test(
       await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       await admin.close();
     }
+  },
+);
+
+test(
+  'Cloud Telegram reloads confirmed state and delivers queued alarms after a lost database commit response',
+  { skip: !databaseUrl, timeout: 10000 },
+  async (t) => {
+    const schema = 'telegram_recover_' + randomBytes(8).toString('hex');
+    const admin = new CloudDatabase(databaseUrl!);
+    const db = new CloudDatabase(databaseUrl!, { schema });
+    const homeId = randomUUID();
+    const hubId = randomUUID();
+    const notificationId = randomUUID();
+    const masterKey = randomBytes(32);
+    const firstPoll = deferred<unknown[]>();
+    const alarmReceived = deferred<string>();
+    const sent: string[] = [];
+    const update = {
+      update_id: 501,
+      message: {
+        date: Math.floor(Date.now() / 1000),
+        text: '/start',
+        chat: { id: Number(chatId), type: 'private' },
+        from: { id: Number(chatId), is_bot: false, first_name: 'Тест' },
+      },
+    };
+    let boots = 0;
+    let first = true;
+    const runtime = new CloudTelegram({
+      db,
+      masterKey,
+      productName: 'FCPLCn',
+      activeHub: async () => null,
+      bridge: {
+        snapshot: () => ({ online: false, lastSeenAt: null, sessionId: null, snapshot: null }),
+        async request() {
+          throw new Error('No requests should leave the test');
+        },
+        revoke() {},
+      },
+      transportFactory: () => ({
+        async identity() {
+          return { id: 12345678, username: 'test_bot', name: 'Проверка' };
+        },
+        async webhook() {
+          return false;
+        },
+        async updates(offset, _timeout, signal) {
+          if (offset === -1) return boots++ === 0 ? [] : [update];
+          if (first) {
+            first = false;
+            return firstPoll.promise;
+          }
+          if (!signal.aborted) await once(signal, 'abort');
+          return [];
+        },
+        async send(_, reply) {
+          sent.push(reply.text);
+          if (reply.text.includes('Тревога после сбоя')) alarmReceived.resolve(reply.text);
+        },
+      }),
+    });
+    t.after(async () => {
+      firstPoll.resolve([]);
+      await runtime.stop();
+      await db.close();
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.close();
+    });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    await db.migrate();
+    await db.query("INSERT INTO cloud_homes (id,name) VALUES ($1,'Дом')", [homeId]);
+    await db.query(
+      "INSERT INTO cloud_hubs (id,home_id,name,installation_id) VALUES ($1,$2,'Хаб',$3)",
+      [hubId, homeId, randomUUID()],
+    );
+    await runtime.update(homeId, {
+      enabled: true,
+      baseRevision: 1,
+      token: credential,
+      chats: [{ chatId, name: '' }],
+    });
+    await runtime.start();
+    while (first) await delay(10, undefined, { signal: t.signal });
+    const tokenHash = createHash('sha256').update(credential).digest('hex');
+    await db.query(
+      'INSERT INTO cloud_notifications (id,home_id,hub_id,event_id,observed_at,message) VALUES ($1,$2,$3,$4,now(),$5)',
+      [notificationId, homeId, hubId, randomUUID(), 'Тревога после сбоя'],
+    );
+    await db.query(
+      `INSERT INTO cloud_telegram_deliveries (notification_id,home_id,chat_id,token_hash,next_attempt_at)
+       VALUES ($1,$2,$3,$4,now()+interval '500 milliseconds')`,
+      [notificationId, homeId, chatId, tokenHash],
+    );
+    const transact = db.transaction.bind(db);
+    let loseResponse = true;
+    db.transaction = async (operation) => {
+      const result = await transact(operation);
+      if (loseResponse) {
+        loseResponse = false;
+        throw new Error('Database connection lost after commit');
+      }
+      return result;
+    };
+    firstPoll.resolve([update]);
+    while ((await runtime.snapshot(homeId)).status.state !== 'error')
+      await delay(10, undefined, { signal: t.signal });
+    await alarmReceived.promise;
+    assert.deepEqual(sent, ['<b>Тревога после сбоя</b>']);
+    assert.equal((await runtime.snapshot(homeId)).status.state, 'running');
+    const recover = await CloudTelegramStore.open(db, masterKey, homeId);
+    assert.equal(recover.cursor(), 501);
+    assert.equal(recover.allowed(chatId), true);
   },
 );
 

@@ -29,7 +29,7 @@ function CameraCard({
   showVideo: (trigger: HTMLButtonElement) => void;
   showArchive: (trigger: HTMLButtonElement) => void;
   onSaved: (camera: CameraView) => void;
-  onDeleted: () => void;
+  onDeleted: (cleanupPending: boolean) => void;
 }) {
   const [saved, setSaved] = useState(false);
 
@@ -98,6 +98,7 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
   const [adding, setAdding] = useState<{ prefill?: CameraDiscoveryCandidate } | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [reload, setReload] = useState(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [monitor, setMonitor] = useState(false);
@@ -244,6 +245,11 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
           </div>
         )}
       </header>
+      {notice && (
+        <p class="cameras-loading" role="status">
+          {notice}
+        </p>
+      )}
       {error ? (
         <div class="panel cameras-empty">
           <p class="camera-error" role="alert">
@@ -305,9 +311,11 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
                       (current) => current?.map((row) => (row.id === saved.id ? saved : row)) ?? [],
                     )
                   }
-                  onDeleted={() =>
-                    setCameras((current) => current?.filter((row) => row.id !== camera.id) ?? [])
-                  }
+                  onDeleted={(cleanupPending) => {
+                    if (cleanupPending)
+                      setNotice('Камера удалена. Хаб повторит очистку её архива.');
+                    setCameras((current) => current?.filter((row) => row.id !== camera.id) ?? []);
+                  }}
                 />
               ))}
             </div>

@@ -207,12 +207,13 @@ controller_security_scan(std::string_view portId, bool refresh, cJSON*& result, 
 
 /**
  * @brief Load shared controller storage, register relay recovery policies and start one worker.
+ * @param[out] configurationResult Optional status of loading or initializing the configuration.
  * @return ESP_OK, a recovery-policy error or a worker-allocation error.
  * @details Requires initialized NVS, hardware services and an active board profile.
  * Missing/corrupt controller storage remains diagnostic and starts disabled; cold
  * boot never restores a thermostat ON demand. Call once before serving commands.
  */
-esp_err_t controllers_init();
+esp_err_t controllers_init(esp_err_t* configurationResult = nullptr);
 
 /**
  * @brief Copy one module's config, confirmed state and cached diagnostics under one lock.
@@ -315,6 +316,7 @@ controller_thermostat_set_enabled(std::string_view id, bool enabled, std::string
  * @param enabled New durable operative flag.
  * @param expiresAtUptimeMs Delivery deadline in milliseconds; not a regulation lease.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected configuration revision, or zero when unspecified.
  * @return Conflict on expiry, or the normal operative-flag command result.
  * @details A timely NVS operation may finish after the deadline. If expiry occurs
  * after a safety OFF but before storage acceptance, the flag stays unchanged and
@@ -323,7 +325,8 @@ controller_thermostat_set_enabled(std::string_view id, bool enabled, std::string
 ControllerResult controller_thermostat_set_enabled_until(std::string_view id,
                                                          bool enabled,
                                                          std::int64_t expiresAtUptimeMs,
-                                                         std::string& error);
+                                                         std::string& error,
+                                                         std::uint32_t baseRevision = 0);
 
 /**
  * @brief Pause or resume the configured heating controller through a private service request.
@@ -701,12 +704,14 @@ ControllerResult controller_tank_set_enabled(std::string_view id, bool enabled, 
  * @param enabled New monitoring permission.
  * @param expiresAtUptimeMs Delivery deadline in milliseconds.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected configuration revision, or zero when unspecified.
  * @return Confirmation or deadline/configuration/I/O/storage refusal.
  */
 ControllerResult controller_tank_set_enabled_until(std::string_view id,
                                                    bool enabled,
                                                    std::int64_t expiresAtUptimeMs,
-                                                   std::string& error);
+                                                   std::string& error,
+                                                   std::uint32_t baseRevision = 0);
 
 /** @brief Persist permission to run a weekly irrigation rule.
  * @param id Local rule identifier.
@@ -721,12 +726,14 @@ controller_irrigation_set_enabled(std::string_view id, bool enabled, std::string
  * @param enabled Requested schedule permission.
  * @param expiresAtUptimeMs Command delivery deadline in milliseconds.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected configuration revision, or zero when unspecified.
  * @return Confirmed permission or a deadline, configuration, valve or storage failure.
  */
 ControllerResult controller_irrigation_set_enabled_until(std::string_view id,
                                                          bool enabled,
                                                          std::int64_t expiresAtUptimeMs,
-                                                         std::string& error);
+                                                         std::string& error,
+                                                         std::uint32_t baseRevision = 0);
 #ifdef FCPLCN_SOCKET_CONTROLLER_TESTING
 /** @brief Set the host-test clock. @param unixSeconds Wall clock in UTC epoch seconds. */
 void controller_irrigation_test_clock(std::int64_t unixSeconds);

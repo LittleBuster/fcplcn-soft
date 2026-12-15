@@ -31,6 +31,7 @@ interface Download extends DownloadScope {
   abort: AbortController;
   approval: ReturnType<typeof deferred<boolean>>;
   completion: ReturnType<typeof deferred<CloudError | undefined>>;
+  authorize: () => Promise<void>;
   onClose: () => void;
   timeout?: ReturnType<typeof setTimeout>;
   busy: boolean;
@@ -59,7 +60,7 @@ function integerHeader(value: string | string[] | undefined): number {
 export class CloudCameraDownloads {
   private readonly active = new Map<string, Download>();
 
-  start(scope: DownloadScope, response: ServerResponse) {
+  start(scope: DownloadScope, response: ServerResponse, authorize: () => Promise<void>) {
     const home = [...this.active.values()].filter((item) => item.homeId === scope.homeId);
     if (
       this.active.size >= maxDownloads ||
@@ -79,6 +80,7 @@ export class CloudCameraDownloads {
       abort: new AbortController(),
       approval: deferred(),
       completion: deferred(),
+      authorize,
       onClose: () => this.finish(download, unavailable()),
       busy: false,
       offset: 0,
@@ -143,6 +145,7 @@ export class CloudCameraDownloads {
       }
       if (received !== length)
         throw new CloudError('Часть файла записи получена не полностью', 422);
+      await download.authorize();
       if (signal.aborted) throw unavailable();
 
       const { response } = download;

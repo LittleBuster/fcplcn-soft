@@ -342,6 +342,11 @@ const BoardProfile& board_profile_active();
  */
 bool board_profile_activate(std::string_view id);
 
+#ifdef FCPLCN_SOCKET_CONTROLLER_TESTING
+/** @brief Clear boot-only profile activation during a simulated reboot with stopped workers. */
+void board_profile_test_reset();
+#endif
+
 /** @brief Build read-only identity, capability, driver and pin-map metadata.
  * @param[in] profile Borrowed immutable registered board descriptor.
  * @return Caller-owned JSON for cJSON_Delete(), or nullptr on allocation failure.

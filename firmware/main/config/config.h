@@ -10,12 +10,14 @@
 /**
  * @brief Load settings and derive the immutable MAC-based device identifier.
  * @param[in] firstAp Enable AP in the first startup session.
+ * @param[out] loadedConfig Optional indication that settings were loaded or initialized
+ * successfully.
  * @return ESP_OK, a MAC/storage error, or ESP_ERR_INVALID_ARG for an unknown saved board.
  * @pre NVS and settings_store_init() are initialized; call before hardware/network startup.
  * @note Serialized internally. Missing settings are saved; corrupt network settings use
  * recovery defaults while retaining a recognized board identity. No NVS erasure occurs.
  */
-esp_err_t config_init(bool firstAp = false);
+esp_err_t config_init(bool firstAp = false, bool* loadedConfig = nullptr);
 
 /** @brief Resolve the build or NVS profile before opening microSD.
  * @param[out] boardId Canonical boot model on success.

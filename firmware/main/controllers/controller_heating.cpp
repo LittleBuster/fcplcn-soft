@@ -19,6 +19,7 @@ constexpr char kHeatingLog[] = "heating";
 constexpr char kProtectionNvsKey[] = "boiler_alert";
 constexpr std::uint8_t kAlarmMarker = 1;
 constexpr std::uint8_t kAttemptMarker = 3;
+constexpr std::int64_t kProtectionRetryUs = 1'000'000;
 
 /** @brief A valid relay observation and the end of its usable observation period. */
 struct RelayReading {
@@ -70,6 +71,7 @@ struct BoilerProtectionRuntime {
     std::int64_t coldSinceUs = -1;
     std::int64_t evidenceUntilUs = 0;
     std::int64_t cutUntilUs = 0;
+    std::int64_t nextClearAttemptUs = 0;
     std::uint32_t revision = 0, boilerGeneration = 0;
     std::uint32_t powerRevision = 0;
     std::array<std::uint32_t, 3> powerGenerations{};
@@ -167,6 +169,23 @@ bool persist_protection_marker(std::uint8_t marker)
                        kHeatingLog,
                        "Не удалось подтвердить память защиты котла. Перезапуск заблокирован");
     return false;
+}
+
+/**
+ * @brief Clear the previous restart attempt after confirming the state of the current incident.
+ * @param now Current monotonic time in microseconds.
+ */
+void retry_protection_clear(std::int64_t now)
+{
+    auto& protection = heating.protection;
+    if (!protection.clearPending || now < protection.nextClearAttemptUs)
+        return;
+    protection.nextClearAttemptUs = now + kProtectionRetryUs;
+    if (persist_protection_marker(protection.alarm ? kAlarmMarker : 0)) {
+        protection.attempted = false;
+        protection.clearPending = false;
+        protection.nextClearAttemptUs = 0;
+    }
 }
 
 /**
@@ -684,12 +703,6 @@ void update_protection(const Configuration& config,
         fcplcn::log::write(
             fcplcn::log::Level::Info, kHeatingLog, "Температура подачи восстановилась");
     }
-    if (allow_commit && protection.clearPending) {
-        if (persist_protection_marker(0))
-            protection.attempted = false;
-        protection.clearPending = false;
-    }
-
     const auto request = heating.boilerDemand ? read_relay(settings.boilerRelayId) : RelayReading{};
     const bool requesting = heating.boilerDemand && request.actual == true
                             && request.generation == heating.boiler.generation;
@@ -934,9 +947,8 @@ void heating_protection_reset_locked()
     protection.recovered = false;
     protection.restartOutcome = "idle";
     protection.coldSinceUs = -1;
-    protection.clearPending = false;
-    if (persist_protection_marker(0))
-        protection.attempted = false;
+    protection.clearPending = true;
+    retry_protection_clear(esp_timer_get_time());
     protection.state =
         configurations[index(ControllerKind::Heating)].heating.boilerProtection.targetC == 0
             ? "off"
@@ -969,6 +981,8 @@ void heating_step_locked(bool allow_start)
             safe_off(config, {});
     }
     update_protection(config, sample, allow_start);
+    if (allow_start)
+        retry_protection_clear(esp_timer_get_time());
 }
 
 /**
@@ -1057,8 +1071,8 @@ cJSON* heating_status_locked()
     const auto* interlock = guard.targetC != 0 ? power_interlock_state(boiler_power_evidence(guard),
                                                                        esp_timer_get_time())
                                                : nullptr;
-    const bool restart_available =
-        guard.restart && protection.marker && (pulsing || (!interlock && restart.actual == false));
+    const bool restart_available = guard.restart && protection.marker && !protection.clearPending
+                                   && (pulsing || (!interlock && restart.actual == false));
     const char* restart_state = pulsing                               ? "pulsing"
                                 : guard.restart && !restart_available ? "unavailable"
                                 : protection.attempted                ? "attempted"

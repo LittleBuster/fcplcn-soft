@@ -20,7 +20,7 @@ ROOT = PYTHON_SCRIPTS.parent.parent
 sys.path.insert(0, str(PYTHON_SCRIPTS))
 from lib.backups import load_backup, make_backup, restore_backup, validate_archive
 from lib.cloud_endpoint import normalize_endpoint, wait_for_cloud_https
-from lib.common import DOCKER_ENVIRONMENT, DeploymentError, atomic_json, deployment_lock, docker_prefix, host_platform, point_release, read_json
+from lib.common import DOCKER_ENVIRONMENT, DeploymentError, Runner, atomic_json, deployment_lock, docker_prefix, host_platform, point_release, read_json
 from lib.docker import HUB_DATABASE_CREDENTIALS, Stack
 from lib.lifecycle import deploy, initial_metadata, operate, renew_certificates, rollback, selected_ports, validate_identity
 from lib.recovery import pending_recovery, save_recovery
@@ -160,6 +160,39 @@ class LifecycleTests(unittest.TestCase):
         with patch("lib.sources.git_details", return_value=(None, None)):
             record = prepare_source(self.runner, self.state, source, role="hub")
         self.assertTrue(record["revision"].startswith("local-"))
+
+    def test_committed_snapshot_excludes_ignored_builds_and_preserves_legacy_releases(self):
+        repository = self.root / "checkout"
+        repository.mkdir()
+        source = self.source_fixture().rename(repository / "fcplcn-soft")
+        (source / ".gitignore").write_text("sdkconfig\n")
+        script = source / "hub/deploy/install"
+        script.write_text("#!/bin/sh\n")
+        script.chmod(0o755)
+        (source / ".env.production").write_text("PASSWORD=private")
+        runner = Runner()
+        git = ["git", "-C", repository]
+        runner.run([*git, "init", "--quiet"])
+        runner.run([*git, "add", "."])
+        runner.run([*git, "-c", "user.name=FCPLCn", "-c", "user.email=test@example.test",
+                    "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture"])
+        commit = runner.output([*git, "rev-parse", "HEAD"])
+        old_source = self.state / "releases" / commit / "source"
+        old_source.mkdir(parents=True)
+        legacy = old_source / "sdkconfig"
+        legacy.write_text("legacy build output")
+        ignored = source / "sdkconfig"
+        ignored.write_text("local build output")
+        record = prepare_source(runner, self.state, repository, role="hub")
+        snapshot = self.state / "releases" / record["revision"] / "source"
+        self.assertEqual(record["commit"], commit)
+        self.assertEqual(record["content"], tree_digest(snapshot))
+        self.assertFalse((snapshot / "sdkconfig").exists())
+        self.assertFalse((snapshot / ".env.production").exists())
+        self.assertTrue((snapshot / "hub/deploy/install").stat().st_mode & 0o100)
+        self.assertEqual(legacy.read_text(), "legacy build output")
+        ignored.unlink()
+        self.assertEqual(prepare_source(runner, self.state, repository, role="hub"), record)
 
     def test_pinned_cloud_release_can_start_with_a_private_checkout(self):
         metadata = {**self.metadata, "role": "cloud", "domain": "cloud.example.com"}

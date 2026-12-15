@@ -30,6 +30,7 @@ function device(id: string, enabled = true): DeviceView {
     receivedAt: new Date().toISOString(),
     data: {
       enabled: kind === 'security' ? enabled : true,
+      revision: 1,
       readyToArm: true,
       items: [{ id: itemId, name: itemId, available: true }],
     },
@@ -481,6 +482,25 @@ test('home inhibits every automatic opening on wet, latched or unknown leak tele
   }
 });
 
+test('a known PLC missing after restart prevents opening water and does not prevent closing it', async (t) => {
+  const engine = new WaterEngine();
+  engine.state.devices.splice(1);
+  engine.state.unconfirmedLeakPlcs = ['fcplcn-b'];
+  engine.zones[0].zone.valveOpen = true;
+  const scenes = new Scenes(engine);
+  t.after(() => scenes.stop());
+  scenes.run('home');
+  const home = await idle(scenes);
+  const opening = home.results.find(({ source }) => source === 'water');
+  assert.equal(opening?.status, 'unavailable');
+  assert.match(opening?.error ?? '', /fcplcn-b/);
+  assert.deepEqual(engine.valveRequests, []);
+  scenes.run('away');
+  const away = await idle(scenes);
+  assert.equal(away.results.find(({ source }) => source === 'water')?.status, 'applied');
+  assert.equal(engine.zones[0].zone.valveOpen, false);
+});
+
 test('away closes independent known valves with a leak and never replays an offline close', async (t) => {
   const engine = new WaterEngine();
   const offline = device('fcplcn-offline');
@@ -645,6 +665,29 @@ test('custom scenes run selected valves in saved order and keep the confirmed re
   assert.deepEqual(restored.snapshot().runs[0], run);
   assert.equal(engine.valveRequests.length, 2);
   await restored.stop();
+});
+
+test('a later scene action is rejected when a thermostat keeps its ID but changes revision', async () => {
+  const engine = new FakeEngine();
+  const thermostat = engine.state.devices[0].controllers.thermostats!;
+  const scenes = new Scenes(engine);
+  const custom = scenes.create('Нагрев', '', [
+    action(),
+    action('heat', 'fcplcn-a', 'thermostats', 'thermo-1', true),
+  ]);
+  engine.hook = async () => {
+    thermostat.data.revision = 2;
+    return 'applied';
+  };
+  scenes.run(custom.id);
+  const run = await idle(scenes);
+  assert.deepEqual(
+    run.results.map(({ status }) => status),
+    ['applied', 'rejected'],
+  );
+  assert.match(run.results[1].error ?? '', /Привязка канала изменилась/);
+  assert.equal(engine.calls.length, 1);
+  await scenes.stop();
 });
 
 test('a latched alarm on another PLC blocks opening in a custom scene while closing is still allowed', async () => {

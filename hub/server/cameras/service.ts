@@ -50,6 +50,7 @@ import { CameraRecorder } from './recorder.js';
 type CameraRoute = NonNullable<ReturnType<typeof cameraRoute>>;
 const MAX_ACTIVE = 4;
 const TIMEOUT_MS = 10_000;
+const ARCHIVE_CLEANUP_RETRY_MS = 60_000;
 
 export interface CameraBackend {
   listChannels: typeof listCameraChannels;
@@ -97,7 +98,9 @@ export class CameraService {
   private readonly backend: CameraBackend;
   private readonly recorder: CameraRecorder;
   private readonly active = new Map<string, { id?: string; abort: AbortController }>();
-  private readonly removing = new Set<string>();
+  private readonly removals = new Map<string, Promise<boolean>>();
+  private cleanupTimer?: ReturnType<typeof setTimeout>;
+  private closed = false;
 
   constructor(
     directory?: string,
@@ -105,6 +108,7 @@ export class CameraService {
     backend?: CameraBackend,
     private readonly devices: () => readonly DeviceView[] = () => [],
     recordingsDir = directory && join(directory, 'recordings'),
+    recordingsRequireMarker = false,
   ) {
     this.store = new CameraStore(directory);
     this.backend =
@@ -116,7 +120,7 @@ export class CameraService {
             capture: captureCamera,
             stream: startHlsCapture,
           });
-    this.recorder = new CameraRecorder(recordingsDir, demo);
+    this.recorder = new CameraRecorder(recordingsDir, demo, recordingsRequireMarker);
     const live = this.backend.stream;
     this.streams = new CameraStreams(
       live && ((...args) => this.recorder.stream(...args, live)),
@@ -125,6 +129,7 @@ export class CameraService {
     this.discovery = new CameraDiscovery(demo);
     try {
       this.recorder.reconcile(this.store.cameras);
+      this.retryArchiveCleanup();
     } catch (error) {
       // Other hub functions must start even if the private camera database cannot be read.
       if (!(error instanceof CameraError)) throw error;
@@ -132,8 +137,11 @@ export class CameraService {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    clearTimeout(this.cleanupTimer);
     for (const { abort } of this.active.values()) abort.abort();
     this.discovery.close();
+    await Promise.all(this.removals.values());
     await Promise.all([this.streams.close(), this.recorder.close()]);
   }
 
@@ -241,6 +249,7 @@ export class CameraService {
     body: Record<string, unknown>,
     options: DispatchOptions,
   ): Promise<DispatchResult> {
+    if (this.closed) throw new CameraError('Сервис камер останавливается', 503);
     const owner = !options.actor || options.actor.role === 'owner';
     const cameras = this.store.cameras;
     if (route.kind === 'list') {
@@ -340,23 +349,13 @@ export class CameraService {
     const current = this.find(route.id, baseRevision, true);
     if (route.kind === 'remove') {
       requireEmpty(input);
-      this.removing.add(current.id);
-      try {
-        await this.cancel(current.id);
-        try {
-          await this.recorder.removeCamera(current.id);
-        } catch {
-          throw new CameraError(
-            'Не удалось очистить архив камеры. Проверьте доступность хранилища и повторите удаление',
-            409,
-          );
-        }
-        this.store.save(this.store.cameras.filter(({ id }) => id !== current.id));
-      } finally {
-        this.removing.delete(current.id);
-        this.reconcileRecorder();
-      }
-      return { status: 200, data: { ok: true } };
+      this.store.beginRemoval(current.id);
+      this.reconcileRecorder();
+      const cleanupPending = !(await this.cleanupArchive(current.id));
+      if (cleanupPending) this.scheduleArchiveCleanup();
+      return cleanupPending
+        ? { status: 202, data: { ok: true, cleanupPending } }
+        : { status: 200, data: { ok: true } };
     }
     if (current.revision === Number.MAX_SAFE_INTEGER)
       throw new CameraError('Достигнут предел версий настроек камеры', 409);
@@ -380,7 +379,6 @@ export class CameraService {
   private find(id: string, revision?: unknown, editing = false): StoredCamera {
     const camera = this.store.cameras.find((camera) => camera.id === id);
     if (!camera) throw new CameraError('Камера не найдена', 404);
-    if (this.removing.has(id)) throw new CameraError('Камера удаляется', 409);
     if (editing) {
       if (!cameraRevision(revision)) throw new CameraError('Укажите версию настроек камеры');
       if (camera.revision !== revision)
@@ -390,7 +388,44 @@ export class CameraService {
   }
 
   private reconcileRecorder(): void {
-    this.recorder.reconcile(this.store.cameras.filter(({ id }) => !this.removing.has(id)));
+    this.recorder.reconcile(this.store.cameras);
+  }
+
+  private cleanupArchive(id: string): Promise<boolean> {
+    const active = this.removals.get(id);
+    if (active) return active;
+    const cleanup = this.cancel(id)
+      .then(async () => {
+        await this.recorder.removeCamera(id);
+        this.store.finishRemoval(id);
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => this.removals.delete(id));
+    this.removals.set(id, cleanup);
+    return cleanup;
+  }
+
+  private retryArchiveCleanup(): void {
+    if (this.closed) return;
+    let pending: readonly string[];
+    try {
+      pending = this.store.pendingRemovals;
+    } catch {
+      return;
+    }
+    if (!pending.length) return;
+    void Promise.all(pending.map((id) => this.cleanupArchive(id))).then((results) => {
+      if (results.some((cleaned) => !cleaned)) this.scheduleArchiveCleanup();
+    });
+  }
+
+  private scheduleArchiveCleanup(): void {
+    if (this.closed || this.cleanupTimer) return;
+    this.cleanupTimer = setTimeout(() => {
+      this.cleanupTimer = undefined;
+      this.retryArchiveCleanup();
+    }, ARCHIVE_CLEANUP_RETRY_MS).unref();
   }
 
   private cancel(cameraId: string): Promise<void> {

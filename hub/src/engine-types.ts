@@ -54,6 +54,8 @@ export interface EngineSnapshot {
   devices: DeviceView[];
   commands: CommandView[];
   outages?: DeviceOutage[];
+  /** null means the persisted roster is unavailable, an empty array means everyone reported. */
+  unconfirmedLeakPlcs?: string[] | null;
 }
 
 export interface HubEngine {
@@ -126,6 +128,7 @@ export interface EngineOptions {
   activity?: EngineActivityHooks;
   demoDataDir?: string;
   deviceRegistryDataDir?: string;
+  knownPlcIds?: readonly string[];
 }
 
 interface EngineActivityHooks {

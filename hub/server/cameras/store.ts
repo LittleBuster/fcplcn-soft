@@ -38,6 +38,7 @@ export interface StoredCameraBinding {
 interface CameraStoreState {
   cameras: StoredCamera[];
   bindings: StoredCameraBinding[];
+  pendingRemovals: string[];
 }
 
 function readBindings(value: unknown, cameraIds: Set<string>): StoredCameraBinding[] {
@@ -65,7 +66,7 @@ function readBindings(value: unknown, cameraIds: Set<string>): StoredCameraBindi
 }
 
 export class CameraStore {
-  private value: CameraStoreState = { cameras: [], bindings: [] };
+  private value: CameraStoreState = { cameras: [], bindings: [], pendingRemovals: [] };
   private unavailable = false;
 
   constructor(private readonly directory?: string) {
@@ -87,12 +88,44 @@ export class CameraStore {
     return this.value.bindings;
   }
 
+  get pendingRemovals(): readonly string[] {
+    if (this.unavailable) throw new CameraError(unavailable, 503);
+    return this.value.pendingRemovals;
+  }
+
   save(cameras: readonly StoredCamera[], bindings = this.bindings): void {
+    this.saveState(cameras, bindings, this.pendingRemovals);
+  }
+
+  beginRemoval(id: string): void {
+    if (this.pendingRemovals.length >= MAX_CAMERAS)
+      throw new CameraError('Дождитесь очистки архивов удалённых камер', 503);
+    this.saveState(
+      this.cameras.filter((camera) => camera.id !== id),
+      this.bindings,
+      [...this.pendingRemovals, id],
+    );
+  }
+
+  finishRemoval(id: string): void {
+    this.saveState(
+      this.cameras,
+      this.bindings,
+      this.pendingRemovals.filter((pending) => pending !== id),
+    );
+  }
+
+  private saveState(
+    cameras: readonly StoredCamera[],
+    bindings: readonly StoredCameraBinding[],
+    pendingRemovals: readonly string[],
+  ): void {
     if (this.unavailable) throw new CameraError(unavailable, 503);
     const ids = new Set(cameras.map(({ id }) => id));
     const next = {
       cameras: [...cameras],
       bindings: bindings.filter(({ cameraId }) => ids.has(cameraId)),
+      pendingRemovals: [...pendingRemovals],
     };
     if (this.directory) this.write(this.directory, next);
     this.value = next;
@@ -106,7 +139,8 @@ export class CameraStore {
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
       );
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { cameras: [], bindings: [] };
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        return { cameras: [], bindings: [], pendingRemovals: [] };
       throw error;
     }
     try {
@@ -146,7 +180,15 @@ export class CameraStore {
           if (Object.hasOwn(profiles, camera.id))
             camera.profiles = readCameraProfiles(profiles[camera.id], camera.protocol);
       }
-      return { cameras, bindings: readBindings(value.bindings, ids) };
+      const { pendingRemovals = [] } = value;
+      if (
+        !Array.isArray(pendingRemovals) ||
+        pendingRemovals.length > MAX_CAMERAS ||
+        new Set(pendingRemovals).size !== pendingRemovals.length ||
+        pendingRemovals.some((id) => !cameraId(id) || ids.has(id))
+      )
+        throw new Error('Invalid pending camera removals');
+      return { cameras, bindings: readBindings(value.bindings, ids), pendingRemovals };
     } finally {
       closeSync(descriptor);
     }
@@ -169,8 +211,14 @@ export class CameraStore {
         ({ recording: _recording, profiles: _profiles, ...connection }) => connection,
       );
       const encoded =
-        JSON.stringify({ version: 1, cameras, bindings: state.bindings, recordings, profiles }) +
-        '\n';
+        JSON.stringify({
+          version: 1,
+          cameras,
+          bindings: state.bindings,
+          recordings,
+          profiles,
+          pendingRemovals: state.pendingRemovals,
+        }) + '\n';
       if (Buffer.byteLength(encoded) > MAX_FILE_BYTES)
         throw new Error('Camera store exceeds bound');
       const file = openSync(temporary, 'wx', 0o600);

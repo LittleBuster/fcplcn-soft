@@ -196,6 +196,7 @@ export function createCloudServer(options: CloudServerOptions) {
             await homeCameraArchiveDownload(
               scope,
               url.searchParams,
+              auth,
               cameraDownloads,
               pairing,
               operations,

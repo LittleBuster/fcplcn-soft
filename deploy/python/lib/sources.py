@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
+import tarfile
 import tempfile
 
 from .common import DeploymentError
@@ -46,13 +47,36 @@ def safe_files(root):
                           and not (Path(directory) / name).is_symlink())
         for name in sorted(files):
             path = Path(directory) / name
-            if path.is_symlink() or name == ".DS_Store":
-                continue
-            if (name == ".env" or name.startswith(".env.")) and name != ".env.example":
-                continue
-            if name.endswith((".pyc", ".pyo")):
-                continue
-            yield path, path.relative_to(root)
+            if not path.is_symlink() and source_filename(name):
+                yield path, path.relative_to(root)
+
+
+def source_filename(name):
+    return (name != ".DS_Store" and not name.endswith((".pyc", ".pyo"))
+            and (name == ".env.example" or not (name == ".env" or name.startswith(".env."))))
+
+
+def copy_git_source(runner, root, sha, snapshot):
+    """Read the selected Git tree with no dependency on files in the working copy."""
+    checkout = runner.output(["git", "-C", root, "rev-parse", "--show-toplevel"])
+    prefix = runner.output(["git", "-C", root, "rev-parse", "--show-prefix"]).rstrip("/")
+    tree = f"{sha}:{prefix}" if prefix else sha
+    with tempfile.TemporaryFile() as output:
+        runner.run(["git", "-C", checkout, "archive", "--format=tar", tree], stdout=output,
+                   label="Чтение исходников из выбранного commit")
+        output.seek(0)
+        with tarfile.open(fileobj=output, mode="r|") as archive:
+            for entry in archive:
+                relative = PurePosixPath(entry.name)
+                if (not entry.isfile() or not relative.parts or relative.is_absolute()
+                        or ".." in relative.parts or not source_filename(relative.name)
+                        or EXCLUDED_DIRECTORIES.intersection(relative.parts[:-1])):
+                    continue
+                target = snapshot.joinpath(*relative.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(entry) as source, target.open("xb") as destination:
+                    shutil.copyfileobj(source, destination)
+                target.chmod(entry.mode & 0o777)
 
 
 def tree_digest(root):
@@ -123,16 +147,22 @@ def prepare_source(runner, state, checkout, *, role, repo=None, ref="main", fetc
             remote = repo or discovered
             if remote:
                 github_repository(remote)
-        content = tree_digest(root)
-        revision = sha or ("local-" + content[:24])
-        release = state / "releases" / revision
-        if not release.exists():
-            snapshot = temporary / "release" / "source"
-            snapshot.mkdir(parents=True)
+        snapshot = temporary / "release" / "source"
+        snapshot.mkdir(parents=True)
+        if sha:
+            copy_git_source(runner, root, sha, snapshot)
+        else:
             for path, relative in safe_files(root):
                 target = snapshot / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target)
+        software_root(snapshot)
+        content = tree_digest(snapshot)
+        # Older SHA directories may contain ignored build products. Keep them available
+        # to their existing installations and use a separate path for committed sources.
+        revision = f"git-{sha}" if sha else f"local-{content[:24]}"
+        release = state / "releases" / revision
+        if not release.exists():
             release.parent.mkdir(parents=True, exist_ok=True)
             os.replace(snapshot.parent, release)
         elif tree_digest(release / "source") != content:

@@ -32,39 +32,52 @@
 
 using namespace fcplcn::controllers::detail;
 
-// namespace
+namespace {
+esp_err_t startup_configuration_result = ESP_ERR_INVALID_STATE;  // Guarded by controller_mutex.
+}
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Load shared controller storage, register relay recovery policies and start one worker.
+ * @param[out] configurationResult Optional status of loading or initializing the configuration.
  * @return ESP_OK, a recovery-policy error or a worker-allocation error.
  * @details Requires initialized NVS, hardware services and an active board profile.
  * Missing/corrupt controller storage remains diagnostic and starts disabled; cold
  * boot never restores a thermostat ON demand. Call once before serving commands.
  * @endcond
  */
-esp_err_t controllers_init()
+esp_err_t controllers_init(esp_err_t* configurationResult)
 {
+    if (configurationResult)
+        *configurationResult = ESP_ERR_INVALID_STATE;
     SettingsWriteGuard mutation;
     if (!mutation)
         return ESP_ERR_INVALID_STATE;
     std::lock_guard transaction(controller_mutation_mutex);
     std::lock_guard<std::mutex> lock(controller_mutex);
-    if (initialized)
+    if (initialized) {
+        if (configurationResult)
+            *configurationResult = startup_configuration_result;
         return worker_error;
+    }
     configurations = defaults();
-    auto result = load(configurations);
+    bool board_mismatch = false;
+    auto result = load(configurations, board_mismatch);
     if (result == ESP_ERR_NVS_NOT_FOUND)
         result = save(configurations);
+    startup_configuration_result = result;
+    if (configurationResult)
+        *configurationResult = result;
     if (result != ESP_OK) {
-        service_error = "Настройки контроллеров повреждены или недоступны; модули выключены";
+        service_error = board_mismatch
+                            ? "Сохранённые контроллеры относятся к другой аппаратной плате"
+                            : "Настройки контроллеров повреждены или недоступны; модули выключены";
         fcplcn::log::write(fcplcn::log::Level::Error,
                            "controllers",
                            "%s (%s)",
                            service_error.c_str(),
                            esp_err_to_name(result));
-    } else if (configurations[0].boardId != board_profile_active().id)
-        service_error = "Сохранённые контроллеры относятся к другой аппаратной плате";
+    }
     for (std::size_t module = 0; module < kControllerCount; ++module)
         runtimes[module].assign(configurations[module].items.size(), Runtime{});
     heating_protection_load_locked();
@@ -226,6 +239,7 @@ controller_thermostat_set_enabled(std::string_view id, bool enabled, std::string
  * @param enabled New durable operative flag.
  * @param expiresAtUptimeMs Delivery deadline in milliseconds; not a regulation lease.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected configuration revision, or zero when unspecified.
  * @return Conflict on expiry, or the normal operative-flag command result.
  * @details A timely NVS operation may finish after the deadline. If expiry occurs
  * after a safety OFF but before storage acceptance, the flag stays unchanged and
@@ -235,9 +249,10 @@ controller_thermostat_set_enabled(std::string_view id, bool enabled, std::string
 ControllerResult controller_thermostat_set_enabled_until(std::string_view id,
                                                          bool enabled,
                                                          std::int64_t expiresAtUptimeMs,
-                                                         std::string& error)
+                                                         std::string& error,
+                                                         std::uint32_t baseRevision)
 {
-    return thermostat_enabled_command(id, enabled, error, true, expiresAtUptimeMs);
+    return thermostat_enabled_command(id, enabled, error, true, expiresAtUptimeMs, baseRevision);
 }
 
 /**
@@ -979,6 +994,7 @@ void socket_controller_test_reset()
         runtime.clear();
     initialized = false;
     worker_error = ESP_OK;
+    startup_configuration_result = ESP_ERR_INVALID_STATE;
     leak_latch_commit_pending = false;
     service_error.clear();
     reset_state_storage();

@@ -39,6 +39,8 @@ add_test(NAME fcplcn_sockets_heating_boiler_protection
     COMMAND fcplcn_socket_tests heating_boiler_protection)
 set_tests_properties(fcplcn_sockets_heating_boiler_protection PROPERTIES TIMEOUT 15)
 add_test(NAME fcplcn_sockets_power_monitoring COMMAND fcplcn_socket_tests power_monitoring)
+add_test(NAME fcplcn_sockets_automation_mqtt_revision_fence
+    COMMAND fcplcn_socket_tests automation_mqtt_revision_fence)
 set_tests_properties(fcplcn_sockets_power_monitoring PROPERTIES TIMEOUT 15)
 foreach(case standalone_buttons_local standalone_buttons_remote standalone_buttons_mqtt_cas standalone_buttons_rs485 modbus_controller_server modbus_coil_server modbus_control_no_port mqtt_revision_fence)
     add_test(NAME fcplcn_sockets_${case} COMMAND fcplcn_socket_tests ${case})
@@ -51,7 +53,7 @@ foreach(case irrigation_remote_grant irrigation_remote_reboot irrigation_no_tank
     add_test(NAME fcplcn_sockets_${case} COMMAND fcplcn_socket_tests ${case})
     set_tests_properties(fcplcn_sockets_${case} PROPERTIES TIMEOUT 30)
 endforeach()
-foreach(case security_reed_card_types leaks_validation leaks_trip leaks_nc leaks_staggered leaks_reboot leaks_faults leaks_storage leaks_claims leaks_confirmation leaks_revision legacy_buttons legacy_button_recovery legacy_thermostat_button legacy_security_zones legacy_security_recovery)
+foreach(case security_reed_card_types leaks_validation leaks_trip leaks_nc leaks_staggered leaks_reboot leaks_faults leaks_storage leaks_claims leaks_confirmation leaks_revision leaks_board_change legacy_buttons legacy_button_recovery legacy_thermostat_button legacy_security_zones legacy_security_recovery)
     add_test(NAME fcplcn_sockets_${case} COMMAND fcplcn_socket_tests ${case})
     set_tests_properties(fcplcn_sockets_${case} PROPERTIES TIMEOUT 30)
 endforeach()

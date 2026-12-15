@@ -694,14 +694,18 @@ esp_err_t config_prepare_first_ap()
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Load settings and derive the immutable MAC-based device identifier.
  * @param[in] firstAp Enable AP in the first startup session even with a preconfigured card.
+ * @param[out] loadedConfig Optional indication that settings were loaded or initialized
+ * successfully.
  * @return ESP_OK, a MAC/storage error, or ESP_ERR_INVALID_ARG for an unknown saved board.
  * @pre NVS and settings_store_init() are initialized; call before hardware/network startup.
  * @note Serialized internally. Missing settings are saved; corrupt network settings use
  * recovery defaults while retaining a recognized board identity. No NVS erasure occurs.
  * @endcond
  */
-esp_err_t config_init(bool firstAp)
+esp_err_t config_init(bool firstAp, bool* loadedConfig)
 {
+    if (loadedConfig)
+        *loadedConfig = false;
     SettingsWriteGuard mutation;
     if (!mutation)
         return ESP_ERR_INVALID_STATE;
@@ -713,8 +717,12 @@ esp_err_t config_init(bool firstAp)
     current = defaults;
     SettingsBytes bytes;
     const auto read_result = settings_store_get(SettingsSection::Config, bytes);
-    if (read_result == ESP_ERR_NVS_NOT_FOUND)
-        return save(current);
+    if (read_result == ESP_ERR_NVS_NOT_FOUND) {
+        const auto result = save(current);
+        if (loadedConfig)
+            *loadedConfig = result == ESP_OK;
+        return result;
+    }
     if (read_result != ESP_OK)
         return read_result;
     auto json = parse_record(bytes);
@@ -731,6 +739,8 @@ esp_err_t config_init(bool firstAp)
         if (firstAp)
             enable_first_ap(loaded, defaults.wifi.ap);
         current = std::move(loaded);
+        if (loadedConfig)
+            *loadedConfig = true;
     } else {
         write(Level::Error,
               "config",

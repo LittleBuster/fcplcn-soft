@@ -34,6 +34,9 @@ interface Context {
   requestSequence: number;
   pending: number;
   chain: Promise<void>;
+  pendingPhotos: number;
+  photoChain: Promise<void>;
+  inFlight: Set<string>;
   cache: Map<string, { signature: string; reply: CloudReply }>;
 }
 export interface HubCloudOptions {
@@ -165,6 +168,9 @@ export class HubCloud {
       requestSequence: 0,
       pending: 0,
       chain: Promise.resolve(),
+      pendingPhotos: 0,
+      photoChain: Promise.resolve(),
+      inFlight: new Set(),
       cache: new Map(),
     };
     this.context = context;
@@ -174,6 +180,7 @@ export class HubCloud {
       context.abort.abort();
       context.abort = new AbortController();
       context.sessionId = '';
+      context.inFlight.clear();
       context.cache.clear();
       context.requestSequence = 0;
       this.status = {
@@ -228,8 +235,7 @@ export class HubCloud {
         !context.ready ||
         packet.retain ||
         topic !== `${CLOUD_TOPIC_PREFIX}/${config.claim!.hubId}/request` ||
-        payload.length > 64 * 1024 ||
-        context.pending >= 8
+        payload.length > 64 * 1024
       )
         return;
       let value: unknown;
@@ -239,13 +245,7 @@ export class HubCloud {
         return;
       }
       if (!cloudObject(value)) return;
-      const session = context.sessionId,
-        signal = context.abort.signal;
-      context.pending++;
-      context.chain = context.chain
-        .then(() => this.consume(context, session, signal, value as unknown as CloudRequest))
-        .catch(() => {})
-        .finally(() => context.pending--);
+      this.receive(context, value as unknown as CloudRequest);
     });
     this.timer = setInterval(
       () => this.publish(context, 'state'),
@@ -302,24 +302,13 @@ export class HubCloud {
       },
     );
   }
-  private async consume(
-    context: Context,
-    session: string,
-    connectionSignal: AbortSignal,
-    request: CloudRequest,
-  ): Promise<void> {
+  private receive(context: Context, request: CloudRequest): void {
     const config = this.store.privateConfig();
-    const live = () =>
-      this.current(context) &&
-      context.ready &&
-      context.sessionId === session &&
-      !connectionSignal.aborted;
     if (
-      !live() ||
       !config.claim ||
       request.version !== 1 ||
       request.hubId !== config.claim.hubId ||
-      request.sessionId !== session ||
+      request.sessionId !== context.sessionId ||
       typeof request.id !== 'string' ||
       !/^[a-zA-Z0-9_-]{1,96}$/.test(request.id) ||
       !Number.isInteger(request.sequence) ||
@@ -337,28 +326,70 @@ export class HubCloud {
       !cloudPermitted(request.actor, request.method, request.path, request.body)
     )
       return;
-    const camera = cameraRoute(request.method, request.path);
-    const cameraSnapshot = camera?.kind === 'snapshot';
+    const camera = cameraRoute(request.method, request.path)?.kind;
+    const photo = camera === 'snapshot';
     const signature = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const existing = context.cache.get(request.id);
     if (existing) {
       if (existing.signature === signature) this.respond(context, existing.reply);
       return;
     }
+    if (
+      context.inFlight.has(request.id) ||
+      (photo ? context.pendingPhotos >= 2 : context.pending >= 8)
+    )
+      return;
+    const remaining = request.expiresAtUptimeMs - this.uptime();
+    if (request.sequence <= context.requestSequence || remaining < 250 || remaining > 15000) {
+      this.finishRequest(context, this.expired(request), signature, photo);
+      return;
+    }
+    // Both queues share a wire sequence. Admit in MQTT arrival order before either queue runs.
+    context.requestSequence = request.sequence;
+    context.inFlight.add(request.id);
+    const connectionSignal = context.abort.signal;
+    const pending = photo ? 'pendingPhotos' : 'pending';
+    const chain = photo ? 'photoChain' : 'chain';
+    context[pending]++;
+    context[chain] = context[chain]
+      .then(() => this.consume(context, request, connectionSignal, config.url, signature))
+      .catch(() => {})
+      .finally(() => {
+        context[pending]--;
+        if (!connectionSignal.aborted) context.inFlight.delete(request.id);
+      });
+  }
+  private expired(request: CloudRequest): CloudReply {
+    return {
+      version: 1,
+      id: request.id,
+      hubId: request.hubId,
+      sessionId: request.sessionId,
+      sequence: request.sequence,
+      status: 409,
+      data: { error: 'Запрос устарел или не соответствует текущей сессии' },
+    };
+  }
+  private async consume(
+    context: Context,
+    request: CloudRequest,
+    connectionSignal: AbortSignal,
+    origin: string,
+    signature: string,
+  ): Promise<void> {
+    const session = request.sessionId;
+    const live = () =>
+      this.current(context) &&
+      context.ready &&
+      context.sessionId === session &&
+      !connectionSignal.aborted;
+    if (!live()) return;
+    const camera = cameraRoute(request.method, request.path)?.kind;
     const remaining = request.expiresAtUptimeMs - this.uptime();
     let reply: CloudReply;
-    if (request.sequence <= context.requestSequence || remaining < 250 || remaining > 15000) {
-      reply = {
-        version: 1,
-        id: request.id,
-        hubId: request.hubId,
-        sessionId: session,
-        sequence: request.sequence,
-        status: 409,
-        data: { error: 'Запрос устарел или не соответствует текущей сессии' },
-      };
+    if (remaining < 250) {
+      reply = this.expired(request);
     } else {
-      context.requestSequence = request.sequence;
       const timeout = AbortSignal.timeout(Math.max(1, remaining));
       const signal = AbortSignal.any([connectionSignal, timeout]);
       try {
@@ -370,12 +401,12 @@ export class HubCloud {
             actor: request.actor,
             signal,
             remainingMs: remaining,
-            ...(camera?.kind === 'stream' && {
-              cameraUpload: this.cameraUploader(config.url, connectionSignal),
+            ...(camera === 'stream' && {
+              cameraUpload: this.cameraUploader(origin, connectionSignal),
             }),
-            ...(camera?.kind === 'archive-download' && {
+            ...(camera === 'archive-download' && {
               cameraArchiveDownloadUpload: this.cameraArchiveDownloadUploader(
-                config.url,
+                origin,
                 connectionSignal,
               ),
             }),
@@ -409,6 +440,14 @@ export class HubCloud {
       }
     }
     if (!live()) return;
+    this.finishRequest(context, reply, signature, camera === 'snapshot');
+  }
+  private finishRequest(
+    context: Context,
+    reply: CloudReply,
+    signature: string,
+    photo: boolean,
+  ): void {
     // Private configuration/backup replies stay only in this bounded RAM duplicate cache, never telemetry.
     // A one-shot picture has no replay value; the sequence check rejects an old request.
     if (Buffer.byteLength(JSON.stringify(reply)) > CLOUD_MAX_PACKET)
@@ -417,8 +456,8 @@ export class HubCloud {
         status: 413,
         data: { error: 'Ответ слишком велик. Запросите меньшую часть истории.' },
       };
-    if (!cameraSnapshot) {
-      context.cache.set(request.id, { signature, reply });
+    if (!photo) {
+      context.cache.set(reply.id, { signature, reply });
       while (context.cache.size > 16) context.cache.delete(context.cache.keys().next().value!);
     }
     this.respond(context, reply);

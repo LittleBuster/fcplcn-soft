@@ -152,7 +152,10 @@ test('an explicitly removed PLC stays hidden until re-enrollment and a fresh hea
     assert.deepEqual(rebooted.registry.snapshot().commands, [unrelatedCommand]);
     assert.deepEqual(rebooted.registry.snapshot().outages, [unrelatedOutage]);
     rebooted.receive('system/status', heartbeat(2));
-    assert.deepEqual(rebooted.registry.snapshot().devices, []);
+    assert.deepEqual(
+      rebooted.registry.snapshot().devices.map(({ id }) => id),
+      [unrelatedDevice],
+    );
 
     f.registry.completeDeviceCleanup(id);
     assert.equal(f.registry.isDeviceForgotten(id), true);
@@ -275,6 +278,54 @@ test('a live leak received before the first heartbeat is reported once the boot 
   } finally {
     f.registry.close();
   }
+});
+
+test('the leak protection roster survives a hub restart without retained broker telemetry', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-leak-plcs-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = { deviceRegistryDataDir: directory };
+  const report = {
+    enabled: true,
+    bootId: boot,
+    uptimeMs: 100_000,
+    items: [
+      {
+        id: 'sink',
+        name: 'Мойка',
+        relayId: 'rly-0/1',
+        latched: false,
+        available: true,
+        valveOpen: false,
+        error: null,
+        sensors: [{ id: 'floor', name: 'Пол', inputId: 'in-0/1', contact: 'no', wet: false }],
+      },
+    ],
+  };
+  const topic = 'controllers/leaks/status';
+  const original = fixture(options);
+  original.receive('system/status', heartbeat());
+  original.receive(topic, report);
+  assert.deepEqual(original.registry.snapshot().unconfirmedLeakPlcs, []);
+  original.registry.close();
+
+  const restarted = fixture(options);
+  const [unconfirmed] = restarted.registry.snapshot().devices;
+  assert.equal(unconfirmed.id, id);
+  assert.equal(unconfirmed.online, false);
+  assert.equal(unconfirmed.controllers.leaks, undefined);
+  assert.deepEqual(restarted.registry.snapshot().unconfirmedLeakPlcs, [id]);
+  restarted.receive('system/status', heartbeat());
+  restarted.receive(topic, { ...report, enabled: false, items: [] }, true);
+  assert.deepEqual(restarted.registry.snapshot().unconfirmedLeakPlcs, [id]);
+  restarted.receive(topic, { ...report, enabled: false, items: [], error: 'Ошибка настроек' });
+  assert.deepEqual(restarted.registry.snapshot().unconfirmedLeakPlcs, [id]);
+  restarted.receive(topic, { ...report, enabled: false, items: [] });
+  assert.deepEqual(restarted.registry.snapshot().unconfirmedLeakPlcs, []);
+  restarted.registry.close();
+
+  const inactive = fixture(options);
+  assert.deepEqual(inactive.registry.snapshot().unconfirmedLeakPlcs, []);
+  inactive.registry.close();
 });
 
 test('boiler alarms use live status from the current PLC boot and honor the notification setting', () => {
@@ -805,6 +856,37 @@ test('switch commands reject stale UI targets and a revision changed during jour
     assert.equal(f.publications.length, 0);
   } finally {
     started.resolve();
+    f.registry.close();
+  }
+});
+
+test('thermostat scene commands require PLC revision support and send the planned binding', async () => {
+  const f = fixture();
+  const target = { bootId: boot, baseRevision: 3 };
+  const topic = 'controllers/thermostats/status';
+  try {
+    f.live();
+    f.receive(topic, sockets());
+    const command = () =>
+      f.registry.command(
+        id,
+        'thermostats',
+        'socket-1',
+        true,
+        undefined,
+        undefined,
+        undefined,
+        target,
+      );
+    await assert.rejects(command(), /не поддерживает проверку ревизии/);
+    assert.equal(f.publications.length, 0);
+    f.receive(topic, { ...sockets(), commandRevisionVersion: 1 });
+    const result = command();
+    const { payload } = f.publications[0];
+    assert.equal(payload.baseRevision, 3);
+    f.receive('controllers/thermostats/ack', { ...payload, ok: true });
+    assert.equal((await result).status, 'applied');
+  } finally {
     f.registry.close();
   }
 });

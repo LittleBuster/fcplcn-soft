@@ -162,7 +162,7 @@ cJSON* controller_mqtt_command(ControllerKind kind,
         return reject("expired_or_invalid_deadline");
     std::uint32_t baseRevision;
     if (!settings_json_optional_revision(json.get(), baseRevision)
-        || (baseRevision != 0 && kind != ControllerKind::Sockets && kind != ControllerKind::Lights))
+        || (baseRevision != 0 && kind == ControllerKind::Security))
         return reject("invalid_base_revision");
     const auto sequence = static_cast<std::uint32_t>(next);
     if (kind == ControllerKind::Security && std::string_view(id->valuestring) != "alarm")
@@ -227,13 +227,13 @@ cJSON* controller_mqtt_command(ControllerKind kind,
                             on, static_cast<std::int64_t>(deadline), error))
         : kind == ControllerKind::Irrigation
             ? controller_irrigation_set_enabled_until(
-                  id->valuestring, on, static_cast<std::int64_t>(deadline), error)
+                  id->valuestring, on, static_cast<std::int64_t>(deadline), error, baseRevision)
         : kind == ControllerKind::Tanks
             ? controller_tank_set_enabled_until(
-                  id->valuestring, on, static_cast<std::int64_t>(deadline), error)
+                  id->valuestring, on, static_cast<std::int64_t>(deadline), error, baseRevision)
         : kind == ControllerKind::Thermostats
             ? controller_thermostat_set_enabled_until(
-                  id->valuestring, on, static_cast<std::int64_t>(deadline), error)
+                  id->valuestring, on, static_cast<std::int64_t>(deadline), error, baseRevision)
             : controller_set_state_until(kind,
                                          id->valuestring,
                                          on,
@@ -268,8 +268,9 @@ std::uint32_t controller_mqtt_sequence(ControllerKind kind)
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
- * @brief Capture controller state and commandSequence in the command-to-controller lock order.
- * @param kind Sockets, Lights or Thermostats.
+ * @brief Capture controller state and MQTT command capabilities in the command-to-controller lock
+ * order.
+ * @param kind Controllable module.
  * @return Owned JSON snapshot, or nullptr for an unsupported kind/allocation failure.
  * @endcond
  */
@@ -281,6 +282,9 @@ cJSON* controller_mqtt_status_json(ControllerKind kind)
         return nullptr;
     Json snapshot(controller_status_json(kind, false), cJSON_Delete);
     if (!snapshot || !cJSON_AddNumberToObject(snapshot.get(), "commandSequence", state->sequence))
+        return nullptr;
+    if (kind != ControllerKind::Security
+        && !cJSON_AddNumberToObject(snapshot.get(), "commandRevisionVersion", 1))
         return nullptr;
     return snapshot.release();
 }

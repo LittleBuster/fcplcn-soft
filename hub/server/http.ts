@@ -167,6 +167,7 @@ export function createHubServer({
       demoLanCameras: config.demoLanCameras,
       dataDir: config.dataDir,
       recordingsDir: config.recordingsDir,
+      recordingsRequireMarker: config.recordingsRequireMarker,
       onBusy: onManualCommandBusy,
     });
   controls.setHistoryReaders({

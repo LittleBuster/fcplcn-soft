@@ -913,12 +913,17 @@ ControllerResult update_thermostats_locked(const cJSON* request,
  * @param[out] error Failure diagnostic, cleared by a successful confirmation.
  * @param[in] limited True requires an unexpired monotonic delivery deadline.
  * @param[in] deadlineMs Absolute uptime deadline in milliseconds when limited is true.
+ * @param[in] baseRevision Expected configuration revision, or zero when unspecified.
  * @return Confirmation result, validation/conflict error, missing row or hardware/storage failure.
  * @note Acquires the settings writer gate before controller_mutex. The locked transaction never
  * directly energizes a relay.
  */
-ControllerResult thermostat_enabled_command(
-    std::string_view id, bool enabled, std::string& error, bool limited, std::int64_t deadlineMs)
+ControllerResult thermostat_enabled_command(std::string_view id,
+                                            bool enabled,
+                                            std::string& error,
+                                            bool limited,
+                                            std::int64_t deadlineMs,
+                                            std::uint32_t baseRevision)
 {
     SettingsWriteGuard mutation;
     if (!mutation) {
@@ -942,6 +947,10 @@ ControllerResult thermostat_enabled_command(
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Контроллер термостатов недоступен");
     const auto& config = configurations[index(ControllerKind::Thermostats)];
+    if (baseRevision != 0 && baseRevision != config.revision) {
+        error = "Привязка канала изменилась. Обновите состояние";
+        return SocketResult::Conflict;
+    }
     for (std::size_t i = 0; i < config.items.size(); ++i)
         if (config.items[i].id == id)
             return set_thermostat_enabled_locked(i, enabled, error, deadlineUs);

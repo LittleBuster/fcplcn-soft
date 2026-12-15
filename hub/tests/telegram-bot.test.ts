@@ -595,16 +595,46 @@ test('network recovery discards a pending old command and rebases a weekly lower
     await until(() => f.bot.snapshot().state === 'running');
     assert.equal(f.store.cursor(), 50);
     assert.equal(f.runs.length, 0);
-    await f.send(51, '/start');
-    f.transport.sendError = new TelegramAPIError('Нет связи с Telegram');
+    const updates = f.transport.updates.bind(f.transport);
+    let failed = false;
+    f.transport.updates = async (offset, timeout, signal) => {
+      if (offset === 52 && !failed) {
+        failed = true;
+        throw new TelegramAPIError('Нет связи с Telegram');
+      }
+      return updates(offset, timeout, signal);
+    };
     f.transport.bootstrap = [message(52, '🏠 Я дома')];
-    f.transport.push(message(52, '🏠 Я дома'));
+    await f.send(51, '/start');
     await until(() => f.transport.polls.filter((offset) => offset === -1).length === 2);
     await until(() => f.bot.snapshot().state === 'running');
-    assert.equal(f.runs.length, 1, 'A lost sendMessage reply does not repeat the scene action');
+    assert.equal(f.runs.length, 0, 'A command pending during reconnect is not executed');
     assert.equal(f.store.cursor(), 52);
     await f.send(53, '/start');
-    assert.equal(f.runs.length, 1);
+    assert.equal(f.runs.length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a failed response leaves the rest of the Telegram batch and cursor intact', async () => {
+  const f = fixture();
+  try {
+    f.store.update({
+      baseRevision: 2,
+      enabled: true,
+      chats: [
+        { chatId: '42', name: '' },
+        { chatId: '43', name: '' },
+      ],
+    });
+    f.transport.sendError = new TelegramAPIError('Слишком много запросов', 429);
+    f.transport.queued.push([message(1, '/start'), message(2, '/start', 43)]);
+    f.bot.start();
+    await until(() => f.transport.sent.length === 1);
+    assert.equal(f.transport.sent[0].chatId, '43');
+    assert.equal(f.store.cursor(), 2);
+    assert.equal(f.transport.polls.filter((offset) => offset === -1).length, 1);
   } finally {
     await f.close();
   }

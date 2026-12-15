@@ -11,6 +11,7 @@ export interface HubConfig {
   password: string;
   dataDir: string;
   recordingsDir?: string;
+  recordingsRequireMarker?: boolean;
   mode: 'demo' | 'mqtt';
   demoLanCameras?: boolean;
   brokerUrl: string;
@@ -90,6 +91,10 @@ export function loadConfig(
     databaseUrl: mode === 'mqtt' ? databaseUrl(env) : undefined,
     dataDir: resolve(env.FCPLCN_HUB_DATA_DIR || './data'),
     ...(env.FCPLCN_HUB_RECORDINGS_DIR && { recordingsDir: resolve(env.FCPLCN_HUB_RECORDINGS_DIR) }),
+    ...(env.FCPLCN_HUB_RECORDINGS_STORAGE?.startsWith('/') === true ||
+    env.FCPLCN_HUB_RECORDINGS_REQUIRE_MARKER === '1'
+      ? { recordingsRequireMarker: true }
+      : {}),
     mqttUsername: env.FCPLCN_HUB_MQTT_USERNAME || undefined,
     mqttPassword: env.FCPLCN_HUB_MQTT_PASSWORD || undefined,
     mqttAuthDirectory: mode === 'mqtt' ? env.FCPLCN_HUB_MQTT_AUTH_DIR || undefined : undefined,
@@ -106,6 +111,7 @@ export function engineOptions(
   storage: Pick<
     EngineOptions,
     | 'labels'
+    | 'knownPlcIds'
     | 'onLabelsChanged'
     | 'onMeteo'
     | 'onThermostats'

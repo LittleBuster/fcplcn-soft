@@ -275,7 +275,8 @@ extern "C" void app_main()
     }
     if (has_card && lcd_pins_error == ESP_OK)
         try_card_startup(board);
-    require_boot("device_config", config_init(first_ap));
+    bool device_config_loaded = false;
+    require_boot("device_config", config_init(first_ap, &device_config_loaded));
     require_boot("authentication", auth_init());
     hardware_io_init();
     if (board.ch32v003 && !shared_card_pins)
@@ -287,7 +288,8 @@ extern "C" void app_main()
         service_result("can", fcplcn::can::start(500'000));
     service_result("meteo", meteo_sensors_init());
     service_result("modbus_meteo", modbus_meteo_init());
-    const auto controls = controllers_init();
+    esp_err_t controller_configuration = ESP_ERR_INVALID_STATE;
+    const auto controls = controllers_init(&controller_configuration);
     service_result("controllers", controls);
     if (has_card)
         settings_store_configure_card(
@@ -334,10 +336,9 @@ extern "C" void app_main()
                 start_board_display_and_card(board);
             }
         }
-        if (pending_ota && controls == ESP_OK && runtime_supervisor_control_ready()
+        if (pending_ota && device_config_loaded && controller_configuration == ESP_OK
+            && controls == ESP_OK && runtime_supervisor_control_ready()
             && now_us >= next_accept_us) {
-            // Do not accept a boot merely because tasks were created. Both critical workers
-            // must have completed useful work; this check is retried after scheduler yields.
             const auto accepted = esp_ota_mark_app_valid_cancel_rollback();
             pending_ota = accepted != ESP_OK;
             next_accept_us = now_us + 1'000'000;

@@ -48,7 +48,7 @@ interface CameraSettingsFormProps {
   camera?: CameraView;
   prefill?: CameraDiscoveryCandidate;
   onSaved: (camera: CameraView) => void;
-  onDeleted?: () => void;
+  onDeleted?: (cleanupPending: boolean) => void;
   onCancel?: () => void;
 }
 
@@ -204,12 +204,12 @@ export function CameraSettingsForm({
     )
       return;
     void run('delete', async (signal) => {
-      await api(route, {
+      const { cleanupPending } = await api<{ cleanupPending?: boolean }>(route, {
         method: 'DELETE',
         signal,
         ...jsonBody({ baseRevision: camera.revision }),
       });
-      if (!signal.aborted) onDeleted?.();
+      if (!signal.aborted) onDeleted?.(cleanupPending === true);
     });
   }
 

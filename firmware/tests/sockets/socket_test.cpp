@@ -451,10 +451,16 @@ void corrupt_storage()
     configure();
     REQUIRE(command(true) == SocketResult::Ok);
     socket_test::corrupt_storage();
-    reboot();
+    socket_controller_test_reset();
+    socket_test::reboot_hardware();
+    esp_err_t loaded = ESP_OK;
+    REQUIRE(controllers_init(&loaded) == ESP_OK && loaded != ESP_OK);
+    step();
     auto s = status();
     REQUIRE(!boolean(s.get(), "enabled"));
     REQUIRE(cJSON_GetArraySize(field(s.get(), "items")) == 0);
+    Json leaks(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+    REQUIRE(cJSON_IsString(field(leaks.get(), "error")));
     REQUIRE(!socket_test::relay(0));
 }
 
@@ -2847,7 +2853,14 @@ void heating_boiler_protection()
     REQUIRE(alarm());
     drive(59, 1);
     REQUIRE(alarm());
+    const auto commits_before_clear = socket_test::nvs_commits();
+    socket_test::fail_commit();
     drive(60, 1);
+    REQUIRE(!alarm() && status_is("boilerProtectionRestartState", "unavailable"));
+    drive(60, 9);
+    REQUIRE(socket_test::nvs_commits() == commits_before_clear);
+    drive(0, 1, false);  // Once warm recovery is confirmed, the pending write can be retried.
+    REQUIRE(socket_test::nvs_commits() == commits_before_clear + 1);
     REQUIRE(!alarm() && status_is("boilerProtectionRestartState", "idle"));
 
     drive(50, 100);
@@ -3725,6 +3738,47 @@ void tank_mqtt()
     REQUIRE(!boolean(item(module(ControllerKind::Tanks).get()), "enabled"));
 }
 
+void automation_mqtt_revision_fence()
+{
+    thermostat_start();
+    const auto thermostat = ControllerKind::Thermostats;
+    const auto tank = ControllerKind::Tanks;
+    REQUIRE(thermostat_config("[" + thermostat_row("heat", "rly-0/4") + "]") == SocketResult::Ok);
+    REQUIRE(module_update(tank, tank_two) == SocketResult::Ok);
+    REQUIRE(module_update(irrigation, "[" + unboundMorning + "]") == SocketResult::Ok);
+    const auto thermostat_revision = module_revision(thermostat);
+    const auto tank_revision = module_revision(tank);
+    const auto irrigation_revision = module_revision(irrigation);
+    REQUIRE(thermostat_config("[" + thermostat_row("heat", "rly-0/6") + "]") == SocketResult::Ok);
+    REQUIRE(module_update(tank, tank_three) == SocketResult::Ok);
+    auto rebound = unboundMorning;
+    rebound.replace(rebound.find("rly-0/3"), 7, "rly-0/5");
+    REQUIRE(module_update(irrigation, "[" + rebound + "]") == SocketResult::Ok);
+    socket_mqtt_test_reset();
+
+    const auto check = [](ControllerKind kind, std::string_view id, unsigned old_revision) {
+        const auto uptime = esp_timer_get_time() / 1000;
+        const auto command = [&](unsigned sequence, unsigned revision) {
+            std::string packet = R"({"bootId":"test-boot","value":true,"id":")";
+            packet += id;
+            packet += "\",\"sequence\":" + std::to_string(sequence)
+                      + ",\"baseRevision\":" + std::to_string(revision)
+                      + ",\"expiresAtUptimeMs\":" + std::to_string(uptime + 1000) + "}";
+            return Json(controller_mqtt_command(kind, packet, false, "test-boot", uptime),
+                        cJSON_Delete);
+        };
+        const auto commits = socket_test::commits();
+        auto ack = command(1, old_revision);
+        REQUIRE(!boolean(ack.get(), "ok") && controller_mqtt_sequence(kind) == 1);
+        REQUIRE(!boolean(item(module(kind).get()), "enabled") && socket_test::commits() == commits);
+        ack = command(2, module_revision(kind));
+        REQUIRE(boolean(ack.get(), "ok") && boolean(item(module(kind).get()), "enabled"));
+    };
+    check(thermostat, "heat", thermostat_revision);
+    check(tank, "tank", tank_revision);
+    check(irrigation, "morning", irrigation_revision);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -3747,6 +3801,7 @@ int main(int argc, char** argv)
         {"tank_validation", tank_validation},
         {"tank_legacy_profile", tank_legacy_profile},
         {"tank_mqtt", tank_mqtt},
+        {"automation_mqtt_revision_fence", automation_mqtt_revision_fence},
         {"leaks_trip", leaks_trip},
         {"leaks_validation", leaks_validation},
         {"leaks_nc", leaks_nc},
@@ -3757,6 +3812,7 @@ int main(int argc, char** argv)
         {"leaks_claims", leaks_claims},
         {"leaks_confirmation", leaks_confirmation},
         {"leaks_revision", leaks_revision},
+        {"leaks_board_change", leaks_board_change},
         {"defaults", defaults},
         {"persistence", persistence},
         {"edges", edges},

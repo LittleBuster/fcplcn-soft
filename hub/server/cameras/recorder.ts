@@ -91,9 +91,10 @@ export class CameraRecorder {
   constructor(
     directory?: string,
     private readonly demo = false,
+    requireMarker = false,
   ) {
     if (directory) {
-      this.storage = new CameraArchiveStorage(directory);
+      this.storage = new CameraArchiveStorage(directory, undefined, requireMarker);
       this.timer = setInterval(() => {
         void this.maintain().catch(() => {});
       }, cleanupMs).unref();

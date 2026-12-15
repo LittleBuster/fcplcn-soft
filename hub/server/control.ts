@@ -30,6 +30,7 @@ export interface HubControlOptions extends HistoryReaders {
   onBusy?: (busy: boolean) => void;
   dataDir?: string;
   recordingsDir?: string;
+  recordingsRequireMarker?: boolean;
   houseSecurity?: HouseSecurity;
   cameraBackend?: CameraBackend;
   demoLanCameras?: boolean;
@@ -74,6 +75,7 @@ export class HubControl {
       options.cameraBackend,
       () => options.engine.snapshot().devices,
       options.recordingsDir,
+      options.recordingsRequireMarker,
     );
     this.timer = setInterval(() => this.refresh(), 1000).unref();
     this.houseSecurity =

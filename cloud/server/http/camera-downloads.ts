@@ -5,10 +5,11 @@ import {
   cameraRoute,
 } from '../../../hub/shared/cameras.js';
 import type { HubOperations } from '../application/hub-operations.js';
+import type { CloudAuth } from '../auth.js';
 import type { CloudCameraDownloads } from '../camera-downloads.js';
 import { CloudError, object } from '../errors.js';
 import type { CloudPairing } from '../pairing.js';
-import { reply, type HomeContext, type RequestContext } from './request.js';
+import { reply, requireSession, type HomeContext, type RequestContext } from './request.js';
 
 const uploadPath = new RegExp(`^/api/v1/camera-downloads/(${cameraIdPattern})$`);
 
@@ -27,8 +28,9 @@ export async function uploadCameraArchive(
 }
 
 export async function homeCameraArchiveDownload(
-  { method, suffix, response, current, membership, homeId }: HomeContext,
+  { method, suffix, request, response, current, membership, homeId }: HomeContext,
   query: URLSearchParams,
+  auth: CloudAuth,
   downloads: CloudCameraDownloads,
   pairing: CloudPairing,
   operations: HubOperations,
@@ -40,7 +42,11 @@ export async function homeCameraArchiveDownload(
   if (!anchor) throw new CloudError('Укажите время архивной записи');
   const hubId = await pairing.active(homeId);
   if (!hubId) throw new CloudError('Хаб этого дома не подключён', 503);
-  const download = downloads.start({ homeId, hubId, userId: current.user.id }, response);
+  const authorize = async () => {
+    const active = requireSession(await auth.session(request));
+    await operations.confirmCameraViewer(active.user.id, homeId, hubId);
+  };
+  const download = downloads.start({ homeId, hubId, userId: current.user.id }, response, authorize);
   try {
     const result = await operations.forward(
       current,
@@ -49,6 +55,7 @@ export async function homeCameraArchiveDownload(
       path,
       { ...anchor, id: download.id, ticket: download.ticket },
       download.signal,
+      hubId,
     );
     if (result.status >= 400) {
       reply(response, result.status, result.data);
@@ -56,8 +63,7 @@ export async function homeCameraArchiveDownload(
     }
     if (result.status !== 202 || !object(result.data) || result.data.id !== download.id)
       throw new CloudError('Хаб не подтвердил передачу записи', 502);
-    if ((await pairing.active(homeId)) !== hubId)
-      throw new CloudError('Подключение хаба изменилось во время скачивания', 409);
+    await authorize();
 
     download.approved();
     const error = await download.done;

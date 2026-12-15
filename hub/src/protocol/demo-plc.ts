@@ -121,7 +121,7 @@ interface Fixture {
       ControllerKind,
       {
         state?(body: Data): Promise<Result>;
-        enabled?(body: Data): Promise<Result>;
+        enabled?(body: Data, baseRevision?: number): Promise<Result>;
         armed?(body: Data): Promise<Result>;
       }
     >;
@@ -504,7 +504,7 @@ export class DemoPLC {
       kind === 'security'
         ? await module.armed!({ value: packet.value })
         : kind === 'thermostats' || kind === 'tanks' || kind === 'irrigation'
-          ? await module.enabled!({ id: packet.id, value: packet.value })
+          ? await module.enabled!({ id: packet.id, value: packet.value }, packet.baseRevision)
           : await module.state!({
               id: packet.id,
               value: packet.value,

@@ -98,6 +98,7 @@ interface Entry {
   method: CloudMethod;
   path: string;
   video: boolean;
+  photo: boolean;
   body?: Record<string, unknown>;
   actor: CloudActor;
   authorizeAtSend?: () => Promise<CloudActor>;
@@ -117,6 +118,7 @@ export class CloudBridge {
   private generation = 0;
   private readonly observations = new Map<string, Observation>();
   private readonly queues = new Map<string, Entry[]>();
+  private readonly photoQueues = new Map<string, Entry[]>();
   private readonly receiving = new Map<string, ReceiveLane>();
   private readonly persisting = new Map<string, SnapshotWrite>();
   private readonly revoked = new Set<string>();
@@ -243,7 +245,8 @@ export class CloudBridge {
   private invalidateLink(message: string): void {
     this.ready = false;
     this.generation++;
-    for (const id of this.queues.keys()) this.cancelHub(id, message);
+    for (const queues of [this.queues, this.photoQueues])
+      for (const id of queues.keys()) this.cancelHub(id, message);
     for (const row of this.observations.values()) row.at = -Infinity;
     for (const lane of this.receiving.values()) {
       lane.pending = undefined;
@@ -381,14 +384,15 @@ export class CloudBridge {
     const row = this.liveObservation(hubId);
     if (!row || signal?.aborted)
       throw new CloudBridgeError('Нет свежей связи с хабом. Команда не отправлена');
-    const queue = this.queues.get(hubId) || [];
-    const video =
-      cameraRoute(method, path)?.kind === 'stream' ||
-      cameraStreamRoute(method, path)?.kind === 'stop';
+    const camera = cameraRoute(method, path);
+    const photo = camera?.kind === 'snapshot';
+    const queues = this.requestQueues(photo);
+    const queue = queues.get(hubId) || [];
+    const video = camera?.kind === 'stream' || cameraStreamRoute(method, path)?.kind === 'stop';
     const count = (entries: Entry[]) => entries.filter((entry) => entry.video === video).length;
     if (
       count(queue) >= (video ? 32 : 8) ||
-      [...this.queues.values()].reduce((total, entries) => total + count(entries), 0) >=
+      [...queues.values()].reduce((total, entries) => total + count(entries), 0) >=
         (video ? 256 : 128)
     )
       throw new CloudBridgeError('Хаб занят', 429);
@@ -402,6 +406,7 @@ export class CloudBridge {
         method,
         path,
         video,
+        photo,
         ...(body === undefined ? {} : { body: structuredClone(body) }),
         actor: structuredClone(actor),
         authorizeAtSend,
@@ -437,13 +442,17 @@ export class CloudBridge {
           ),
       };
       queue.push(entry);
-      this.queues.set(hubId, queue);
+      queues.set(hubId, queue);
       signal?.addEventListener('abort', entry.cancel, { once: true });
       if (queue.length === 1) void this.dispatch(entry);
     });
   }
+  private requestQueues(photo: boolean): Map<string, Entry[]> {
+    return photo ? this.photoQueues : this.queues;
+  }
   private async dispatch(entry: Entry): Promise<void> {
-    if (entry.dispatching || this.queues.get(entry.hubId)?.[0] !== entry) return;
+    const queues = this.requestQueues(entry.photo);
+    if (entry.dispatching || queues.get(entry.hubId)?.[0] !== entry) return;
     entry.dispatching = true;
     let actor = entry.actor;
     if (entry.authorizeAtSend) {
@@ -460,7 +469,7 @@ export class CloudBridge {
       }
     }
     // A disconnect, queue deadline or cancellation may have removed the entry while authorizing.
-    if (this.queues.get(entry.hubId)?.[0] !== entry) return;
+    if (queues.get(entry.hubId)?.[0] !== entry) return;
     if (
       actor.userId !== entry.actor.userId ||
       !cloudPermitted(actor, entry.method, entry.path, entry.body)
@@ -516,13 +525,14 @@ export class CloudBridge {
     );
   }
   private reply(hubId: string, value: unknown): void {
-    const entry = this.queues.get(hubId)?.[0];
+    if (!cloudObject(value)) return;
+    const entry = [this.queues.get(hubId)?.[0], this.photoQueues.get(hubId)?.[0]].find(
+      (pending) => pending?.id === value.id,
+    );
     if (
       !entry?.sent ||
-      !cloudObject(value) ||
       value.version !== 1 ||
       value.hubId !== hubId ||
-      value.id !== entry.id ||
       value.sessionId !== entry.sessionId ||
       value.sequence !== entry.sequence ||
       !Number.isInteger(value.status) ||
@@ -544,12 +554,13 @@ export class CloudBridge {
   private remove(entry: Entry): void {
     clearTimeout(entry.timer);
     entry.signal?.removeEventListener('abort', entry.cancel);
-    const queue = this.queues.get(entry.hubId);
+    const queues = this.requestQueues(entry.photo);
+    const queue = queues.get(entry.hubId);
     if (!queue) return;
     const index = queue.indexOf(entry);
     if (index < 0) return;
     queue.splice(index, 1);
-    if (!queue.length) this.queues.delete(entry.hubId);
+    if (!queue.length) queues.delete(entry.hubId);
     else if (index === 0) {
       const next = queue[0];
       queueMicrotask(() => {
@@ -558,18 +569,20 @@ export class CloudBridge {
     }
   }
   private fail(entry: Entry, error: Error): void {
-    if (!this.queues.get(entry.hubId)?.includes(entry)) return;
+    if (!this.requestQueues(entry.photo).get(entry.hubId)?.includes(entry)) return;
     this.remove(entry);
     entry.reject(error);
   }
   private cancelHub(hubId: string, message: string): void {
-    const rows = this.queues.get(hubId);
-    if (!rows) return;
-    this.queues.delete(hubId);
-    for (const row of rows) {
-      clearTimeout(row.timer);
-      row.signal?.removeEventListener('abort', row.cancel);
-      row.reject(new CloudBridgeError(message, 503, row.sent && row.method !== 'GET'));
+    for (const queues of [this.queues, this.photoQueues]) {
+      const rows = queues.get(hubId);
+      if (!rows) continue;
+      queues.delete(hubId);
+      for (const row of rows) {
+        clearTimeout(row.timer);
+        row.signal?.removeEventListener('abort', row.cancel);
+        row.reject(new CloudBridgeError(message, 503, row.sent && row.method !== 'GET'));
+      }
     }
   }
 }

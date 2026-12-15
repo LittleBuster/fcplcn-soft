@@ -1966,12 +1966,14 @@ function createControllersMock({
         ? fail('Порт занят считывателем iButton', 409)
         : meteoDriver.scan(data),
     );
-  engine.modules.thermostats.enabled = (data) =>
+  engine.modules.thermostats.enabled = (data, baseRevision) =>
     exclusive(async () => {
       counts.thermostats.enabled++;
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(Number(faults.thermostats.enabledDelayMs) || 0, 3000)),
       );
+      if (baseRevision !== undefined && settings.thermostats.revision !== baseRevision)
+        return fail('Привязка канала изменилась. Обновите состояние', 409);
       return setThermostatEnabled(data);
     });
   function setIrrigationEnabled(data) {
@@ -2013,9 +2015,11 @@ function createControllersMock({
     inhibitedIrrigation.delete(data.id);
     return { status: 200, data: { ok: true, ...snapshot('irrigation') } };
   }
-  engine.modules.irrigation.enabled = (data) =>
+  engine.modules.irrigation.enabled = (data, baseRevision) =>
     exclusive(() => {
       counts.irrigation.enabled++;
+      if (baseRevision !== undefined && settings.irrigation.revision !== baseRevision)
+        return fail('Привязка канала изменилась. Обновите состояние', 409);
       return setIrrigationEnabled(data);
     });
   function setTankEnabled(data) {
@@ -2054,9 +2058,11 @@ function createControllersMock({
     irrigationDriver.step();
     return { status: 200, data: { ok: true, ...snapshot('tanks') } };
   }
-  engine.modules.tanks.enabled = (data) =>
+  engine.modules.tanks.enabled = (data, baseRevision) =>
     exclusive(() => {
       counts.tanks.enabled++;
+      if (baseRevision !== undefined && settings.tanks.revision !== baseRevision)
+        return fail('Привязка канала изменилась. Обновите состояние', 409);
       return setTankEnabled(data);
     });
   engine.simulateTankLevel = (data) => {

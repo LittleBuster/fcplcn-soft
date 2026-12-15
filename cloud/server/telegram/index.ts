@@ -1,4 +1,5 @@
 /** @file Run Telegram long polling only from the cloud, with independent bot state per home. */
+import { setTimeout as delay } from 'node:timers/promises';
 import { TelegramBot, type TelegramBotOptions } from '../../../hub/server/telegram/bot.js';
 import type { TelegramView } from '../../../hub/shared/telegram.js';
 import type { CloudDatabase, SQL } from '../db.js';
@@ -17,6 +18,7 @@ export interface CloudTelegramOptions extends TelegramHubOptions {
 interface HomeBot {
   store: CloudTelegramStore;
   bot: TelegramBot;
+  recovery?: AbortController;
 }
 
 export class CloudTelegram {
@@ -48,7 +50,7 @@ export class CloudTelegram {
     this.running = false;
     this.stopped = true;
     await Promise.allSettled(
-      [...this.homes.values()].map(async (entry) => (await entry).bot.stop()),
+      [...this.homes.values()].map(async (entry) => this.stopHome(await entry)),
     );
     this.homes.clear();
   }
@@ -82,7 +84,7 @@ export class CloudTelegram {
       const existing = this.homes.get(imported.homeId);
       if (existing) {
         // A successful insert could only displace the in-memory default state for this home.
-        await existing.then(({ bot }) => bot.stop()).catch(() => {});
+        await existing.then((home) => this.stopHome(home)).catch(() => {});
         if (this.homes.get(imported.homeId) === existing) this.homes.delete(imported.homeId);
       }
     }
@@ -94,12 +96,43 @@ export class CloudTelegram {
     return { ...store.snapshot(), status: bot.snapshot() };
   }
 
+  private stopHome({ bot, recovery }: HomeBot): Promise<void> {
+    recovery?.abort();
+    return bot.stop();
+  }
+
+  private async recover(homeId: string, entry: Promise<HomeBot>): Promise<void> {
+    const home = await entry;
+    const current = () => !this.stopped && this.homes.get(homeId) === entry;
+    if (!current() || home.recovery) return;
+    const recovery = new AbortController();
+    const { signal } = recovery;
+    home.recovery = recovery;
+    if (this.running) home.bot.reload();
+    try {
+      for (let wait = 1000; current() && !signal.aborted; wait = Math.min(wait * 2, 30000)) {
+        await delay(wait, undefined, { signal, ref: false });
+        try {
+          await home.store.recover();
+        } catch {
+          continue;
+        }
+        if (current() && !signal.aborted && this.running) home.bot.reload();
+        return;
+      }
+    } finally {
+      home.recovery = undefined;
+    }
+  }
+
   private home(homeId: string): Promise<HomeBot> {
     if (this.stopped) throw new CloudError('Служба Telegram остановлена', 503);
     const current = this.homes.get(homeId);
     if (current) return current;
     const { db, masterKey, productName, transportFactory } = this.options;
-    const entry = CloudTelegramStore.open(db, masterKey, homeId).then((store) => {
+    const entry = CloudTelegramStore.open(db, masterKey, homeId, () => {
+      void this.recover(homeId, entry).catch(() => {});
+    }).then((store) => {
       const gateway = new CloudTelegramActions(homeId, this.options);
       const bot = new TelegramBot(store, gateway.actions, {
         productName,

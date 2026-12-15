@@ -42,6 +42,7 @@ function device(id: string, armed = true): DeviceView {
         receivedAt: 'sample-1',
         data: {
           enabled: true,
+          revision: 1,
           items: [{ id: 'contactor', name: 'Контактор', available: true, actual: true }],
         },
       },

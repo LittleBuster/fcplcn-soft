@@ -566,15 +566,17 @@ void config_commit_metadata()
 void corrupt_storage_uses_recovery_defaults()
 {
     fresh();
+    bool loaded = false;
+    REQUIRE(config_init(false, &loaded) == ESP_OK && loaded);
     test_platform::replace_stored_config("{broken json");
-    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(config_init(false, &loaded) == ESP_OK && !loaded);
     REQUIRE(config_get().revision == 1);
     REQUIRE(config_get().wifi.ap.ssid == "FCPLCn-112233");
     REQUIRE(config_get().wifi.ap.enabled);
     REQUIRE(config_get().ethernet.enabled && config_get().ethernet.dhcp);
     test_platform::replace_stored_config(
         R"({"schemaVersion":99,"revision":30,"wifi":{"enabled":false}})");
-    REQUIRE(config_init() == ESP_OK);
+    REQUIRE(config_init(false, &loaded) == ESP_OK && !loaded);
     REQUIRE(config_get().wifi.enabled);
     REQUIRE(config_get().revision == 1);
 }

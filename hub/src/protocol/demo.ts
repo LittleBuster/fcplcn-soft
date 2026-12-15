@@ -121,6 +121,9 @@ export function createDemo(
             kind === 'meteo' || kind === 'leaks'
               ? undefined
               : device.sequences[kind as keyof typeof device.sequences],
+          ...(['sockets', 'lights', 'thermostats', 'tanks', 'irrigation'].includes(kind) && {
+            commandRevisionVersion: 1,
+          }),
           bootId: device.bootId,
           uptimeMs: up,
         }),

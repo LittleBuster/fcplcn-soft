@@ -9,15 +9,14 @@ import { CloudCameraDownloads } from '../server/camera-downloads.js';
 import { CloudError } from '../server/errors.js';
 import { deferred } from './deferred.js';
 
-test(
-  'Archive download waits for approval and preserves byte order across multiple uploads',
-  { timeout: 10000 },
-  async (t) => {
+const testArchiveDownload = (name: string, revoke: boolean) =>
+  test(name, { timeout: 10000 }, async (t) => {
     const relay = new CloudCameraDownloads();
     const opened = deferred<{
       transfer: ReturnType<CloudCameraDownloads['start']>;
       response: ServerResponse;
     }>();
+    let authorized = true;
     const firstUpload = deferred<void>();
     const server = createServer(async (request, response) => {
       try {
@@ -25,6 +24,9 @@ test(
           const transfer = relay.start(
             { homeId: 'home', hubId: 'hub', userId: 'viewer' },
             response,
+            async () => {
+              if (!authorized) throw new CloudError('Доступ к дому отозван', 403);
+            },
           );
           opened.resolve({ transfer, response });
           const error = await transfer.done;
@@ -80,6 +82,14 @@ test(
 
     transfer.approved();
     assert.equal((await begin).status, 204);
+    if (revoke) {
+      authorized = false;
+      const interrupted = assert.rejects(downloaded);
+      assert.equal((await send(last, first.length)).status, 403);
+      await interrupted;
+      assert.equal((await send(last, first.length)).status, 410);
+      return;
+    }
     assert.equal((await send(last, first.length)).status, 204);
     const result = await downloaded;
     assert.equal(result.status, 200);
@@ -87,5 +97,10 @@ test(
     assert.equal(result.headers.get('content-length'), String(size));
     assert.deepEqual(result.bytes, Buffer.concat([first, last]));
     assert.equal((await send(last, first.length)).status, 410);
-  },
+  });
+
+testArchiveDownload(
+  'Archive download waits for approval and preserves byte order across multiple uploads',
+  false,
 );
+testArchiveDownload('An archive download stops after the browser loses access', true);

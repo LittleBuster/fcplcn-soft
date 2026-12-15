@@ -5,6 +5,7 @@ import { createEngine } from '../src/engine.js';
 import type { Product } from '../shared/types.js';
 import { engineOptions, loadConfig, type HubConfig } from './config.js';
 import { LabelStore } from './storage.js';
+import { PlcMqttAccounts } from './plc-mqtt.js';
 import { createHubServer } from './http.js';
 import { Scenes } from './scenes.js';
 import { SceneScheduler } from './scheduler.js';
@@ -140,10 +141,24 @@ async function startHub(
       async (...arguments_) => captureAlarmPhoto?.(...arguments_),
     ));
   let labels = store.load();
+  const knownPlcIds =
+    config.mqttAuthDirectory && config.mqttUsername
+      ? await new PlcMqttAccounts({
+          mode: 'broker',
+          directory: config.mqttAuthDirectory,
+          brokerUrl: config.brokerUrl,
+          hubUser: config.mqttUsername,
+          port: config.mqttPublishedPort || 1883,
+        })
+          .snapshot()
+          .then(({ accounts }) => accounts)
+          .catch(() => undefined)
+      : undefined;
   let meteoWriteError = false;
   const engine = createEngine(
     engineOptions(config, product, {
       labels,
+      knownPlcIds,
       onLabelsChanged: (next) => {
         store.save(next);
         labels = next;
@@ -224,6 +239,7 @@ async function startHub(
     demoLanCameras: config.demoLanCameras,
     dataDir: config.dataDir,
     recordingsDir: config.recordingsDir,
+    recordingsRequireMarker: config.recordingsRequireMarker,
     meteoHistory: readMeteoHistory,
     thermostatHistory: (deviceId, thermostatId, period) =>
       thermostatHistory.query(deviceId, thermostatId, period),

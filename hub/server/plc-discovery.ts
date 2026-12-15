@@ -349,7 +349,7 @@ export class PlcDiscovery {
           );
         saved = applied?.data?.ok === true;
       });
-      if (forgotten) engine.permitDevice?.(deviceId);
+      engine.permitDevice?.(deviceId);
       // A search that started before this save may still return the old discovery response.
       if (saved) this.confirmedAdds.set(deviceId, Date.now() + expiryMs);
       return { deviceId };

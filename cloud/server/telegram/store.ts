@@ -45,6 +45,25 @@ function duplicateBot(error: unknown): boolean {
   );
 }
 
+async function loadSettings(
+  database: CloudDatabase,
+  homeId: string,
+): Promise<SettingsRow | undefined> {
+  const { rows } = await database.query<SettingsRow>(
+    'SELECT state,change_id FROM cloud_telegram_settings WHERE home_id=$1',
+    [homeId],
+  );
+  return rows[0];
+}
+
+function unsealSettings(saved: SettingsRow | undefined, key: Buffer) {
+  if (!saved) return { state: defaultTelegramState(), changeId: null, sealedToken: null };
+  const sealedToken = saved.state.config.token;
+  const token = sealedToken === null ? null : openTelegramToken(sealedToken, key);
+  const state = decodeTelegramState({ ...saved.state, config: { ...saved.state.config, token } });
+  return { state, changeId: saved.change_id, sealedToken };
+}
+
 /** Only this paired hub may author an import. Its acknowledgement survives lost HTTP replies. */
 export async function importLegacyTelegram(
   database: CloudDatabase,
@@ -100,39 +119,48 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
     state: StoredTelegram,
     private changeId: string | null,
     private sealedToken: string | null,
+    private readonly onFailure?: () => void,
   ) {
     super(state);
   }
 
-  static async open(database: CloudDatabase, masterKey: Buffer, homeId: string) {
+  static async open(
+    database: CloudDatabase,
+    masterKey: Buffer,
+    homeId: string,
+    onFailure?: () => void,
+  ) {
     const key = homeKey(masterKey, homeId);
-    const { rows } = await database.query<SettingsRow>(
-      'SELECT state,change_id FROM cloud_telegram_settings WHERE home_id=$1',
-      [homeId],
-    );
-    const saved = rows[0];
-    if (!saved)
-      return new CloudTelegramStore(database, homeId, key, defaultTelegramState(), null, null);
+    const saved = await loadSettings(database, homeId);
     try {
-      const sealed = saved.state.config.token;
-      const token = sealed === null ? null : openTelegramToken(sealed, key);
-      const decoded = decodeTelegramState({
-        ...saved.state,
-        config: { ...saved.state.config, token },
-      });
-      return new CloudTelegramStore(database, homeId, key, decoded, saved.change_id, sealed);
+      const { state, changeId, sealedToken } = unsealSettings(saved, key);
+      return new CloudTelegramStore(database, homeId, key, state, changeId, sealedToken, onFailure);
     } catch {
       const store = new CloudTelegramStore(
         database,
         homeId,
         key,
         defaultTelegramState(),
-        saved.change_id,
+        saved?.change_id ?? null,
         null,
+        onFailure,
       );
       store.storageError = telegramStorageError;
       return store;
     }
+  }
+
+  recover(): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.storageError) return;
+      const saved = await loadSettings(this.database, this.homeId);
+      // Reload even after an ambiguous commit. Retrying the write could regress the command cursor.
+      const { state, changeId, sealedToken } = unsealSettings(saved, this.key);
+      this.state = state;
+      this.changeId = changeId;
+      this.sealedToken = sealedToken;
+      this.storageError = null;
+    });
   }
 
   update(input: unknown): Promise<TelegramStoreView> {
@@ -213,6 +241,7 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
       if (duplicateBot(error))
         throw new TelegramStoreError('Этот бот уже подключён к другому дому', 409);
       this.storageError = telegramStorageError;
+      this.onFailure?.();
       throw new TelegramStoreError(telegramStorageError, 503);
     }
   }

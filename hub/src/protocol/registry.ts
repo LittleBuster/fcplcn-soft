@@ -30,9 +30,11 @@ import type {
 } from '../../shared/security-sync.js';
 import { validIrrigationTelemetry } from '../../shared/irrigation.js';
 import { validTankTelemetry } from '../../shared/tanks.js';
-import { validLeakTelemetry } from '../../shared/leaks.js';
+import { leakStatus, validLeakTelemetry } from '../../shared/leaks.js';
+import { rows } from '../../shared/controller-items.js';
 import { heatingMonitorState, projectPublicMonitoring } from '../../shared/monitoring.js';
 import { DeviceVisibility } from './device-visibility.js';
+import { LeakProtectionRoster } from './leak-protection-roster.js';
 import { RemoteWaterDirectory } from './remote-water.js';
 import { RemoteTemperatureDirectory } from './remote-temperature.js';
 import { RemotePowerDirectory } from './remote-power.js';
@@ -214,6 +216,7 @@ export class HubRegistry {
   private epoch = 0;
   private nextDeviceGeneration = 1;
   private readonly visibility: DeviceVisibility;
+  private readonly leakRoster: LeakProtectionRoster;
   private readonly security: SecurityLeases;
   private readonly water: RemoteWaterDirectory;
   private readonly temperatures: RemoteTemperatureDirectory;
@@ -230,6 +233,19 @@ export class HubRegistry {
       options.product.id,
       options.mode === 'mqtt' ? options.deviceRegistryDataDir : undefined,
     );
+    this.leakRoster = new LeakProtectionRoster(
+      options.product.id,
+      options.mode === 'mqtt' ? options.deviceRegistryDataDir : undefined,
+    );
+    if (options.mode === 'mqtt') {
+      this.leakRoster.remember(
+        [
+          ...(options.knownPlcIds || []),
+          ...Object.keys(options.labels),
+          ...(options.activity?.outages ?? []).map(({ deviceId }) => deviceId),
+        ].filter((id) => !this.isDeviceForgotten(id)),
+      );
+    }
     this.security = new SecurityLeases({
       productId: options.product.id,
       transport,
@@ -269,6 +285,12 @@ export class HubRegistry {
     this.outages = structuredClone(options.activity?.outages ?? []).filter(visible);
     for (const outage of this.outages)
       if (outage.onlineAt === null) this.openOutages.set(outage.deviceId, outage);
+    for (const id of this.leakRoster.required) {
+      if (!this.visibility.get(id)) {
+        const device = this.device(id);
+        if (device) device.availability = 'offline';
+      }
+    }
   }
 
   forgetDevice(id: string): void {
@@ -276,6 +298,7 @@ export class HubRegistry {
       throw new EngineError('Некорректный идентификатор PLC', 400);
     }
     this.visibility.set(id, 'cleanup-pending');
+    this.leakRoster.forget(id);
     const device = this.devices.get(id);
     if (device) {
       this.nextDeviceGeneration = Math.max(
@@ -305,6 +328,7 @@ export class HubRegistry {
 
   permitDevice(id: string): void {
     if (this.isDeviceForgotten(id)) this.visibility.set(id, 'awaiting-heartbeat');
+    this.leakRoster.remember([id]);
   }
 
   pendingDeviceCleanups(): string[] {
@@ -429,13 +453,24 @@ export class HubRegistry {
 
   /** @brief Return detached display values, always recalculating freshness from monotonic time. */
   snapshot(): EngineSnapshot {
+    const devices = [...this.devices.values()]
+      .map((device) => this.deviceView(device))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    const reported = new Set(
+      devices
+        .filter(({ controllers }) => controllers.leaks?.fresh && !controllers.leaks.data.error)
+        .map(({ id }) => id),
+    );
+    const unconfirmed = new Set(
+      this.leakRoster.required.filter((id) => !this.isDeviceForgotten(id) && !reported.has(id)),
+    );
+    for (const { id, online } of devices) if (online && !reported.has(id)) unconfirmed.add(id);
     return {
       broker: { connected: this.connected, error: this.brokerError },
-      devices: [...this.devices.values()]
-        .map((device) => this.deviceView(device))
-        .sort((a, b) => a.name.localeCompare(b.name, 'ru')),
+      devices,
       commands: structuredClone(this.history),
       outages: structuredClone(this.outages),
+      unconfirmedLeakPlcs: this.leakRoster.available ? [...unconfirmed] : null,
     };
   }
 
@@ -566,7 +601,14 @@ export class HubRegistry {
     const heartbeat = device.heartbeat!;
     const leaseDeadline = this.security.commandDeadline(device, kind, fence);
     const bootId = heartbeat.data.bootId as string;
-    const revision = kind === 'sockets' || kind === 'lights' ? module.data.revision : undefined;
+    const revision =
+      kind === 'sockets' ||
+      kind === 'lights' ||
+      (kind !== 'security' && module.data.commandRevisionVersion === 1)
+        ? module.data.revision
+        : undefined;
+    if (target && revision === undefined)
+      throw new EngineError('PLC не поддерживает проверку ревизии для этой команды', 409);
     if (revision !== undefined && (!integer(revision, MAX_SEQUENCE) || revision === 0))
       throw new EngineError('PLC передал некорректную ревизию канала', 503);
     if (target && (target.bootId !== bootId || target.baseRevision !== revision))
@@ -687,10 +729,7 @@ export class HubRegistry {
             if (remaining < (budgetMs === undefined ? 1 : 250))
               throw new EngineError('Срок ожидания истёк до отправки команды', 408);
             const current = this.commandTarget(device, kind, itemId, value);
-            if (
-              (kind === 'sockets' || kind === 'lights') &&
-              current.module.data.revision !== revision
-            )
+            if (revision !== undefined && current.module.data.revision !== revision)
               throw new EngineError('Привязка канала изменилась. Обновите состояние');
             if (
               button &&
@@ -860,6 +899,7 @@ export class HubRegistry {
       live: !retained,
       epoch: this.epoch,
     };
+    this.leakRoster.remember([id]);
     if (!retained) {
       device.availability = 'online';
       this.recoverOutage(id);
@@ -913,7 +953,10 @@ export class HubRegistry {
     };
     device.controllers.set(kind, observation);
     if (kind === 'security') this.reportSecurityAlarm(device, observation.at);
-    if (kind === 'leaks') this.reportLeakAlarm(device, observation.at);
+    if (kind === 'leaks') {
+      this.leakRoster.remember([id]);
+      this.reportLeakAlarm(device, observation.at);
+    }
     if (kind === 'thermostats' && !retained) this.reportThermostats(device, observation.at);
     if (
       this.options.onMeteo &&
@@ -941,10 +984,18 @@ export class HubRegistry {
   }
 
   private reportLeakAlarm(device: Device, at: number): void {
-    if (!this.options.onLeaks) return;
     const leaks = this.controllerView(device, 'leaks', at);
-    if (leaks?.fresh)
-      this.options.onLeaks(device.id, this.labels[device.id]?.name || device.id, leaks.data);
+    if (!leaks?.fresh) return;
+    const zones = rows(leaks.data.items);
+    const relevant =
+      Boolean(leaks.data.error) ||
+      (leaks.data.enabled === true && zones.length > 0) ||
+      zones.some((zone) => {
+        const status = leakStatus(zone, true, true);
+        return status.alarm || status.sensors.some((sensor) => sensor.latched === true);
+      });
+    this.leakRoster.observe(device.id, relevant);
+    this.options.onLeaks?.(device.id, this.labels[device.id]?.name || device.id, leaks.data);
   }
 
   private receiveHeatingStatus(id: string, data: Record<string, unknown>): void {

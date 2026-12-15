@@ -500,8 +500,12 @@ void tanks_step_locked(bool allow_start = true);
 void tanks_off_locked(std::string_view reason = "Защитное отключение бака");
 ControllerResult
 update_tanks_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock);
-ControllerResult tank_enabled_command(
-    std::string_view id, bool enabled, std::string& error, bool limited, std::int64_t deadlineMs);
+ControllerResult tank_enabled_command(std::string_view id,
+                                      bool enabled,
+                                      std::string& error,
+                                      bool limited,
+                                      std::int64_t deadlineMs,
+                                      std::uint32_t baseRevision = 0);
 ControllerResult set_tank_enabled_locked(std::size_t index,
                                          bool enabled,
                                          std::string& error,
@@ -630,7 +634,7 @@ esp_err_t decode_legacy_record(const SettingsBytes& bytes, Configuration& result
 
 esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result);
 
-esp_err_t load(Configurations& result);
+esp_err_t load(Configurations& result, bool& boardMismatch);
 
 bool same_binding(const Item& a, const Item& b);
 
@@ -755,8 +759,12 @@ bool parse_backup_module(const cJSON* json,
                          std::string& error,
                          ControllerKind kind = ControllerKind::Sockets);
 
-ControllerResult thermostat_enabled_command(
-    std::string_view id, bool enabled, std::string& error, bool limited, std::int64_t deadlineMs);
+ControllerResult thermostat_enabled_command(std::string_view id,
+                                            bool enabled,
+                                            std::string& error,
+                                            bool limited,
+                                            std::int64_t deadlineMs,
+                                            std::uint32_t baseRevision = 0);
 
 }  // namespace fcplcn::controllers::detail
 

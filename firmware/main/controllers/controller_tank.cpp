@@ -737,10 +737,15 @@ set_tank_enabled_locked(std::size_t i, bool enabled, std::string& error, std::in
  * @param[out] error Failure diagnostic.
  * @param limited Whether a monotonic delivery deadline is required.
  * @param deadlineMs Absolute delivery deadline in milliseconds.
+ * @param baseRevision Expected configuration revision, or zero when unspecified.
  * @return Confirmed permission or a typed failure.
  */
-ControllerResult tank_enabled_command(
-    std::string_view id, bool enabled, std::string& error, bool limited, std::int64_t deadlineMs)
+ControllerResult tank_enabled_command(std::string_view id,
+                                      bool enabled,
+                                      std::string& error,
+                                      bool limited,
+                                      std::int64_t deadlineMs,
+                                      std::uint32_t baseRevision)
 {
     SettingsWriteGuard mutation;
     if (!mutation)
@@ -755,9 +760,13 @@ ControllerResult tank_enabled_command(
         return expired(error);
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Контроллер бака недоступен");
-    const auto module = index(ControllerKind::Tanks);
-    for (std::size_t i = 0; i < configurations[module].items.size(); ++i)
-        if (configurations[module].items[i].id == id)
+    const auto& config = configurations[index(ControllerKind::Tanks)];
+    if (baseRevision != 0 && baseRevision != config.revision) {
+        error = "Привязка канала изменилась. Обновите состояние";
+        return SocketResult::Conflict;
+    }
+    for (std::size_t i = 0; i < config.items.size(); ++i)
+        if (config.items[i].id == id)
             return set_tank_enabled_locked(i, enabled, error, deadline);
     error = "Неизвестный бак";
     return SocketResult::NotFound;
@@ -787,14 +796,16 @@ ControllerResult controller_tank_set_enabled(std::string_view id, bool enabled, 
  * @param enabled Monitoring permission.
  * @param expiresAtUptimeMs Deadline in milliseconds.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected configuration revision, or zero when unspecified.
  * @return Confirmation or a deadline/configuration/I/O/storage refusal.
  * @endcond
  */
 ControllerResult controller_tank_set_enabled_until(std::string_view id,
                                                    bool enabled,
                                                    std::int64_t expiresAtUptimeMs,
-                                                   std::string& error)
+                                                   std::string& error,
+                                                   std::uint32_t baseRevision)
 {
     return fcplcn::controllers::detail::tank_enabled_command(
-        id, enabled, error, true, expiresAtUptimeMs);
+        id, enabled, error, true, expiresAtUptimeMs, baseRevision);
 }

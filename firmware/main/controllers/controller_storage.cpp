@@ -1069,15 +1069,29 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
 
 /**
  * @brief Read and decode the authoritative controller section from the shared store.
- * @param[out] result Decoded complete configuration set on success; unchanged on failure.
+ * @param[out] result Decoded configuration set, or disabled settings on a board mismatch.
+ * @param[out] boardMismatch Set when the durable record belongs to a different profile.
  * @return ESP_OK, a missing/storage error, or a record-validation error.
  */
-esp_err_t load(Configurations& result)
+esp_err_t load(Configurations& result, bool& boardMismatch)
 {
+    boardMismatch = false;
     SettingsBytes bytes;
     auto error = settings_store_get(SettingsSection::Controllers, bytes);
     if (error != ESP_OK || (error = decode_record(bytes, result)) != ESP_OK)
         return error;
+    if (result[0].boardId != board_profile_active().id) {
+        boardMismatch = true;
+        for (auto& config : result) {
+            const auto revision = config.revision;
+            config = Configuration{};
+            config.boardId = board_profile_active().id;
+            if (revision < UINT32_MAX - 1)
+                config.revision = revision + 1;
+        }
+        // A later explicit save can replace the prior board's complete controller section.
+        return ESP_ERR_INVALID_STATE;
+    }
     StateJournalKey key{};
     if (bytes[8] < kControllerStorageVersion) {
         if (state_record_key(bytes, key)) {

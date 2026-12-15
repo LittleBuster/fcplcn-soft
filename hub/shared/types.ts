@@ -42,7 +42,7 @@ export interface ControllerView {
   data: Record<string, unknown>;
 }
 
-/** Switch identity recorded when a LAN or cloud card is rendered. */
+/** Controller binding recorded by the caller when a target is selected. */
 export interface SwitchCommandTarget {
   bootId: string;
   baseRevision: number;

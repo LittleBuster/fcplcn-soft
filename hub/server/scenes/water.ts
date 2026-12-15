@@ -14,6 +14,20 @@ import { readable } from './validation.js';
 /** An active or latched alarm in any known zone blocks every automatic opening. */
 function openingBlock(snapshot: EngineSnapshot): TargetBlock | undefined {
   let unavailable: TargetBlock | undefined;
+  const { unconfirmedLeakPlcs } = snapshot;
+  if (unconfirmedLeakPlcs === null) {
+    unavailable = {
+      status: 'unavailable',
+      error: 'Открытие воды заблокировано. Список ПЛК защиты от протечек недоступен',
+    };
+  } else if (unconfirmedLeakPlcs?.length) {
+    const [id] = unconfirmedLeakPlcs;
+    const name = readable(snapshot.devices.find((device) => device.id === id)?.name, id, 128);
+    unavailable = {
+      status: 'unavailable',
+      error: `Открытие воды заблокировано. ${name}: нет свежего состояния защиты от протечек`,
+    };
+  }
   for (const device of snapshot.devices) {
     const module = device.controllers.leaks;
     const zones = rows(module?.data.items);

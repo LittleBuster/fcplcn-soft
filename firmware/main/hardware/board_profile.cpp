@@ -637,6 +637,14 @@ bool board_profile_activate(std::string_view id)
     return expected == profile;
 }
 
+#ifdef FCPLCN_SOCKET_CONTROLLER_TESTING
+/** @brief Clear the active profile to simulate a cold boot in native controller tests. */
+void board_profile_test_reset()
+{
+    selected.store(nullptr, std::memory_order_release);
+}
+#endif
+
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Build read-only identity, capability, driver and pin-map metadata.

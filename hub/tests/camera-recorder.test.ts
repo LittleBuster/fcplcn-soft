@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   symlink,
   truncate,
@@ -19,6 +20,8 @@ import test from 'node:test';
 import { cameraSource, type StoredCamera } from '../server/cameras/config.js';
 import { CameraRecorder } from '../server/cameras/recorder.js';
 import { CameraArchiveStorage } from '../server/cameras/recorder-store.js';
+import { CameraService } from '../server/cameras/service.js';
+import { CameraStore } from '../server/cameras/store.js';
 import { CAMERA_ARCHIVE_DOWNLOAD_CHUNK_BYTES } from '../shared/cameras.js';
 
 const first: StoredCamera = {
@@ -67,6 +70,58 @@ async function clip(
     `${startAt}_${endAt}_${session}.ts`,
   );
 }
+
+test('external archives require their mounted marker before recording or clearing files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-recording-mount-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const storage = new CameraArchiveStorage(root, undefined, true);
+  const path = join(root, first.recording!.folder);
+  await assert.rejects(storage.createCameraDirectory(first), /Внешний диск/);
+  await assert.rejects(storage.removeCamera(first.id), /Внешний диск/);
+  assert.equal(await exists(path), false);
+  await writeFile(join(root, '.fcplcn-recordings'), '');
+  await storage.createCameraDirectory(first);
+  assert.equal(await exists(path), true);
+});
+
+test('camera deletion commits settings first and resumes unavailable archive cleanup on restart', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-recording-removal-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const settings = join(root, 'settings');
+  const archive = join(root, 'archive');
+  const archiveClip = await clip(new CameraArchiveStorage(archive), first, Date.now(), 'a');
+  new CameraStore(settings).save([
+    { ...first, recording: { ...first.recording!, enabled: false } },
+  ]);
+  const service = new CameraService(settings, false, undefined, undefined, archive, true);
+  const remove = () =>
+    service.dispatch({ kind: 'remove', id: first.id }, { baseRevision: first.revision }, {});
+  try {
+    const savedSettings = join(root, 'settings-saved');
+    await rename(settings, savedSettings);
+    await writeFile(settings, '');
+    await assert.rejects(remove(), /сохранить настройки камер/);
+    assert.equal(await exists(archiveClip), true);
+    await rm(settings);
+    await rename(savedSettings, settings);
+
+    const result = await remove();
+    assert.equal(result.status, 202);
+    assert.deepEqual(result.data, { ok: true, cleanupPending: true });
+    const store = new CameraStore(settings);
+    assert.deepEqual(store.cameras, []);
+    assert.deepEqual(store.pendingRemovals, [first.id]);
+    assert.equal(await exists(archiveClip), true);
+  } finally {
+    await service.close();
+  }
+
+  await writeFile(join(archive, '.fcplcn-recordings'), '');
+  const restarted = new CameraService(settings, false, undefined, undefined, archive, true);
+  await restarted.close();
+  assert.deepEqual(new CameraStore(settings).pendingRemovals, []);
+  assert.equal(await exists(archiveClip), false);
+});
 
 test('circular camera recording removes the oldest playable-sized unpinned fragment across cameras', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-recording-space-'));
