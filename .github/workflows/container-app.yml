@@ -1,0 +1,136 @@
+name: Build one FCPLCn application
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v6
+
+      - name: Name the image
+        id: image
+        shell: bash
+        env:
+          APP: ${{ inputs.app }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fcplcn-${APP}"
+          printf 'name=%s\ntag=%s:sha-%s-%s\n' \
+            "$image" "$image" "$GITHUB_SHA" "$ARCH" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Sign in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish the platform image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ inputs.app }}/deploy/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: ${{ github.event_name != 'pull_request' }}
+          load: true
+          tags: ${{ steps.image.outputs.tag }}
+          labels: |
+            org.opencontainers.image.title=FCPLCn ${{ inputs.app }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ inputs.app }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.app }}-${{ matrix.arch }}
+
+      - name: Verify hub server on the target runtime
+        if: inputs.app == 'hub'
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          docker run --rm --platform "$PLATFORM" --entrypoint sh "$IMAGE" \
+            -c 'node --test dist/tests/*.test.js'
+
+  publish:
+    name: Publish ${{ inputs.app }} multi-platform manifest
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Name the image
+        id: image
+        shell: bash
+        env:
+          APP: ${{ inputs.app }}
+        run: |
+          printf 'name=ghcr.io/%s/fcplcn-%s\n' \
+            "${GITHUB_REPOSITORY_OWNER,,}" "$APP" >> "$GITHUB_OUTPUT"
+
+      - name: Calculate update and release tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=long
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Sign in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Publish only after both platforms for this application succeed. A sha tag always represents
+      # one source revision, allowing the installer to deploy the matching application image.
+      - name: Assemble the multi-platform image
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          arguments=()
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || arguments+=(--tag "$tag")
+          done <<< "$TAGS"
+          sources=("${IMAGE}:sha-${GITHUB_SHA}-amd64" "${IMAGE}:sha-${GITHUB_SHA}-arm64")
+          docker buildx imagetools create "${arguments[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA}"

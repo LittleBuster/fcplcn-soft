@@ -589,6 +589,42 @@ test('ordinary firmware fixtures keep authentication required when private demo 
   assert.equal(response.status, 401);
 });
 
+test('a demo button press supplies debounce samples even if periodic controller ticks are delayed', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-demo-button-pulse-'));
+  const preset = demoPresets(product, demoRoms)[0];
+  Object.assign(preset.controllers, {
+    buttons: {
+      revision: 1,
+      enabled: true,
+      items: [
+        {
+          id: 'local-button',
+          name: 'В гостиной',
+          inputId: 'in-0/15',
+          targetDeviceId: '',
+          targetKind: 'lights',
+          targetItemId: 'light-main',
+        },
+      ],
+    },
+  });
+  const schedule = globalThis.setInterval;
+  const delayed = t.mock.method(globalThis, 'setInterval', (callback: () => void, delay?: number) =>
+    schedule(callback, delay === 10 ? 60_000 : delay),
+  );
+  const plc = new DemoPLC(preset, directory, () => {});
+  delayed.mock.restore();
+  t.after(async () => {
+    await plc.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const actual = () =>
+    plc.fixture.controllers.snapshot().lights.items.find(({ id }) => id === 'light-main')?.actual;
+  assert.equal(actual(), true);
+  assert.equal((await plc.buttonPress('in-0/15')).status, 200);
+  assert.equal(actual(), false);
+});
+
 test('demo physical buttons toggle a named local or remote light through the configured path', async (t) => {
   const { engine } = await fixture(t);
   const garage = 'fcplcn-demo-garage';

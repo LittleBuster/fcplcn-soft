@@ -129,6 +129,7 @@ interface Fixture {
     advanceSecurityTime(milliseconds: number): void;
     simulateIbutton(body: Data): Promise<unknown>;
     simulateInput(body: { id: string; pressed: boolean }): Result;
+    tick(): void;
     modbusAddress(): number | null;
     modbusCoil(request: DemoCoilRequest): Result;
     simulateLeak(body: { id: string; sensorId: string; wet: boolean }): Result;
@@ -370,8 +371,12 @@ export class DemoPLC {
     if (this.stopped) return { status: 503, data: { error: 'Виртуальный PLC остановлен' } };
     const pressed = this.fixture.controllers.simulateInput({ id: inputId, pressed: true });
     if (pressed.status !== 200) return pressed;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    if (this.stopped) return { status: 503, data: { error: 'Виртуальный PLC остановлен' } };
+    // Sample the held input explicitly even when periodic timer callbacks run late.
+    for (let sample = 0; sample < 4; sample++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (this.stopped) return { status: 503, data: { error: 'Виртуальный PLC остановлен' } };
+      this.fixture.controllers.tick();
+    }
     const released = this.fixture.controllers.simulateInput({ id: inputId, pressed: false });
     this.changed();
     return released;
