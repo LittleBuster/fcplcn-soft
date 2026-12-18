@@ -51,6 +51,10 @@
     <symbol id="icon-trash" viewBox="0 0 24 24">
       <path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/>
     </symbol>
+    <symbol id="icon-update" viewBox="0 0 24 24">
+      <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 7v9m-4-4 4 4 4-4M7 17h10"/>
+    </symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
     <symbol id="icon-computer" viewBox="0 0 24 24">
       <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M7 21h10M12 17v4"/>
     </symbol>
@@ -72,6 +76,7 @@
     <header class="topbar">
       <img class="app-logo" src="assets/icon.svg" alt="">
       <strong class="brand" id="product-name">FCPLCn Flasher</strong>
+      <button type="button" class="update-indicator" id="update-indicator" hidden title="Проверить обновления" aria-label="Проверить обновления"><svg><use href="#icon-update"/></svg><span id="update-indicator-text">Версия</span></button>
       <span class="local" id="platform"><svg><use href="#icon-computer"/></svg><span>Локально</span></span>
     </header>
 
@@ -239,6 +244,31 @@
     <div class="dialog-actions">
       <button type="button" id="copy-diagnostics" aria-label="Скопировать ошибки"><svg><use href="#icon-copy"/></svg> Скопировать ошибки</button>
       <button type="button" class="primary" id="dismiss-diagnostics" autofocus>Закрыть</button>
+    </div>
+  </dialog>
+  <dialog class="diagnostic-dialog update-dialog" id="update-dialog" aria-labelledby="update-title" aria-describedby="update-description">
+    <div class="dialog-header">
+      <div class="dialog-icon"><svg><use href="#icon-update"/></svg></div>
+      <div class="dialog-heading"><h2 id="update-title">Доступно обновление</h2><p>FCPLCn Flasher</p></div>
+      <button type="button" class="flat square" id="update-close" title="Закрыть" aria-label="Закрыть окно обновления"><svg><use href="#icon-close"/></svg></button>
+    </div>
+    <div class="dialog-content update-content">
+      <div class="update-versions" id="update-versions" hidden>
+        <div class="update-version"><p>Текущая версия</p><strong id="update-current-version">—</strong></div>
+        <svg class="update-arrow"><use href="#icon-arrow"/></svg>
+        <div class="update-version new-version"><p>Новая версия</p><strong id="update-new-version">—</strong></div>
+      </div>
+      <div class="update-size" id="update-size-row" hidden><span>Размер загрузки</span><strong id="update-size">—</strong></div>
+      <div class="update-progress" id="update-progress-section" hidden>
+        <div class="update-progress-heading"><p id="update-phase">Загрузка обновления</p><strong id="update-percent"></strong></div>
+        <progress id="update-progress" max="100" aria-label="Ход обновления"></progress>
+        <div class="update-progress-meta"><p id="update-bytes" hidden></p><p id="update-detail" hidden></p></div>
+      </div>
+      <p class="update-description" id="update-description" role="status" aria-live="polite"></p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="update-secondary" autofocus>Позже</button>
+      <button type="button" class="primary" id="update-primary"><svg><use href="#icon-update"/></svg><span>Обновить</span></button>
     </div>
   </dialog>
 </body>

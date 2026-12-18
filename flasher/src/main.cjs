@@ -1,11 +1,13 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { FirmwareService } = require('./firmware.cjs');
 const { SerialService } = require('./serial.cjs');
 const { checkProject, bundledProject } = require('./project.cjs');
+const { findUpdate, downloadUpdate, createElectronFetch } = require('./update-release.cjs');
+const { prepareUpdateInstall } = require('./update-install.cjs');
 
 let window;
 let firmware;
@@ -14,7 +16,19 @@ let currentRequest;
 let selectingSource = false;
 let reconnecting = false;
 let closeDialog = false;
+let availableUpdate;
+let checkingUpdate;
+let updateOperation;
+let quittingForUpdate = false;
+let rendererReady = false;
+let windowShown = false;
+let startupAcknowledged = false;
+let installError = process.env.FCPLCN_UPDATE_ERROR?.slice(0, 1000);
+delete process.env.FCPLCN_UPDATE_ERROR;
+const updateReadyPath = process.env.FCPLCN_UPDATE_RELAUNCH_READY;
+delete process.env.FCPLCN_UPDATE_RELAUNCH_READY;
 const repository = path.resolve(__dirname, '../..');
+const updateFetch = createElectronFetch(net);
 
 function emit(channel, value) {
   if (window && !window.isDestroyed()) window.webContents.send(`flasher:${channel}`, value);
@@ -54,7 +68,115 @@ async function initialProject() {
 }
 
 function requireIdle() {
+  if (updateOperation) throw new Error('Дождитесь окончания обновления приложения.');
   if (activeRun || selectingSource) throw new Error('Дождитесь окончания текущей операции.');
+}
+
+function updateInfo(error) {
+  const result = {
+    currentVersion: app.getVersion(),
+    available: Boolean(availableUpdate),
+    ...(availableUpdate ? {
+      version: availableUpdate.version,
+      size: availableUpdate.asset.size,
+      releaseUrl: availableUpdate.releaseUrl,
+    } : {}),
+    ...(error ? { error } : {}),
+    ...(installError ? { installError } : {}),
+  };
+  installError = undefined;
+  return result;
+}
+
+async function checkUpdate() {
+  if (!app.isPackaged || updateOperation) return updateInfo();
+  if (checkingUpdate) return checkingUpdate;
+  checkingUpdate = (async () => {
+    try {
+      availableUpdate = await findUpdate({ currentVersion: app.getVersion(), fetchImpl: updateFetch });
+      return updateInfo();
+    } catch (error) {
+      // An unavailable release feed must not prevent local firmware operations.
+      return updateInfo(`Не удалось проверить обновления: ${error.message}`);
+    } finally {
+      checkingUpdate = undefined;
+    }
+  })();
+  return checkingUpdate;
+}
+
+async function startUpdate() {
+  requireIdle();
+  if (!app.isPackaged || !availableUpdate) return { ok: false, error: 'Доступное обновление не найдено.' };
+  const update = availableUpdate;
+  const request = { controller: new AbortController(), installing: false, promise: null };
+  updateOperation = request;
+  request.promise = (async () => {
+    let workDirectory;
+    let plan;
+    try {
+      workDirectory = await fs.mkdtemp(path.join(app.getPath('temp'), 'fcplcn-update-'));
+      let lastProgress = 0;
+      const file = await downloadUpdate(update, {
+        directory: workDirectory,
+        signal: request.controller.signal,
+        fetchImpl: updateFetch,
+        onProgress: (progress) => {
+          const now = Date.now();
+          if (progress.phase !== 'download' || progress.received === progress.total || now - lastProgress >= 100) {
+            lastProgress = now;
+            emit('update-progress', progress);
+          }
+        },
+      });
+      request.controller.signal.throwIfAborted();
+      request.installing = true;
+      emit('update-progress', { phase: 'install', detail: 'Подготовка приложения к обновлению…' });
+      plan = await prepareUpdateInstall({ file, version: update.version, workDirectory });
+      serial.cancelReconnect();
+      await serial.close();
+      emit('update-progress', { phase: 'install', detail: 'Перезапуск приложения…' });
+      await plan.launch();
+      // The detached installer now owns the staged files, and waits for this process.
+      quittingForUpdate = true;
+      app.quit();
+      return { ok: true };
+    } catch (error) {
+      return request.controller.signal.aborted
+        ? { ok: false, cancelled: true, error: 'Обновление отменено.' }
+        : { ok: false, error: error.message };
+    } finally {
+      if (!quittingForUpdate) {
+        await plan?.cleanup().catch((error) => console.error(error.message));
+        if (workDirectory) await fs.rm(workDirectory, { recursive: true, force: true }).catch((error) => console.error(error.message));
+      }
+      updateOperation = undefined;
+    }
+  })();
+  return request.promise;
+}
+
+function cancelUpdate() {
+  const request = updateOperation;
+  if (request && !request.installing) request.controller.abort();
+  return request?.promise;
+}
+
+async function acknowledgeUpdateStartup() {
+  if (!windowShown || !rendererReady || startupAcknowledged || !app.isPackaged ||
+      !updateReadyPath || path.basename(updateReadyPath) !== 'relaunch-ready') return;
+  startupAcknowledged = true;
+  try {
+    const [temporary, directory] = await Promise.all([
+      fs.realpath(app.getPath('temp')),
+      fs.realpath(path.dirname(updateReadyPath)),
+    ]);
+    // The update helper may only request a new marker in its private directory.
+    if (path.dirname(directory) !== temporary || !path.basename(directory).startsWith('fcplcn-update-')) return;
+    await fs.writeFile(path.join(directory, 'relaunch-ready'), 'ready\n', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    console.error(`FCPLCn: не удалось подтвердить запуск после обновления: ${error.message}`);
+  }
 }
 
 function baudRate(value) {
@@ -157,6 +279,13 @@ function registerHandlers() {
   });
   handle('run', runOperation);
   handle('stop', stopOperation);
+  handle('update-check', checkUpdate);
+  handle('update-start', startUpdate);
+  handle('update-cancel', async () => { await cancelUpdate(); });
+  handle('renderer-ready', () => {
+    rendererReady = true;
+    return acknowledgeUpdateStartup();
+  });
   handle('serial-open', async (port, baud) => {
     requireIdle();
     if (!(await serial.list()).some((entry) => entry.path === port))
@@ -165,11 +294,13 @@ function registerHandlers() {
     return serial.open(port, baudRate(baud));
   });
   handle('serial-close', () => {
+    if (updateOperation) throw new Error('Дождитесь окончания обновления приложения.');
     if (activeRun && !reconnecting) throw new Error('Завершите текущую операцию.');
     serial.cancelReconnect();
     return serial.close();
   });
   handle('serial-send', (text, ending) => {
+    if (updateOperation) throw new Error('Монитор порта недоступен во время обновления приложения.');
     if (currentRequest?.action === 'flash') throw new Error('Монитор порта недоступен во время записи прошивки.');
     if (typeof text !== 'string' || Buffer.byteLength(text) > 65536 || !['none', 'lf', 'cr', 'crlf'].includes(ending))
       throw new Error('Некорректная команда терминала.');
@@ -182,6 +313,8 @@ function registerHandlers() {
 }
 
 function createWindow() {
+  rendererReady = false;
+  windowShown = false;
   window = new BrowserWindow({
     width: 994,
     height: 840,
@@ -201,8 +334,18 @@ function createWindow() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => {
+    window.show();
+    windowShown = true;
+    void acknowledgeUpdateStartup();
+  });
   window.on('close', (event) => {
+    if (quittingForUpdate) return;
+    if (updateOperation) {
+      event.preventDefault();
+      void Promise.resolve(cancelUpdate()).finally(() => { if (!quittingForUpdate) window?.close(); });
+      return;
+    }
     if (!activeRun) return;
     event.preventDefault();
     if (closeDialog) return;
@@ -237,6 +380,12 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => {
     if (window?.isMinimized()) window.restore();
     window?.focus();
+  });
+  app.on('before-quit', (event) => {
+    if (updateOperation && !quittingForUpdate) {
+      event.preventDefault();
+      void Promise.resolve(cancelUpdate()).finally(() => { if (!quittingForUpdate) app.quit(); });
+    }
   });
   app.whenReady().then(async () => {
     // Windows renders the native application menu inside the window, reducing

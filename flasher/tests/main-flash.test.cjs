@@ -11,7 +11,7 @@ const options = { profile: 'universal', port: port.path, baud: 460800, monitorBa
 const retryMessage = 'FCPLCn: Запись на 460800 бод не удалась. Повторяю на 115200 бод.';
 
 // Exercise the real Electron IPC handlers without accessing a physical PLC.
-async function fixture(platform = process.platform) {
+async function fixture(platform = process.platform, updates = null) {
   const handlers = new Map();
   const calls = [];
   const events = [];
@@ -96,10 +96,12 @@ async function fixture(platform = process.platform) {
   const electron = {
     app: {
       requestSingleInstanceLock: () => true,
+      isPackaged: Boolean(updates),
+      getVersion: () => '0.2.3',
       whenReady: () => Promise.resolve(),
       on() {},
       getPath: () => '/unused',
-      quit() {},
+      quit() { calls.push('quit'); },
     },
     BrowserWindow,
     Menu: { setApplicationMenu(menu) { applicationMenu = menu; }, buildFromTemplate(template) { return template; } },
@@ -110,14 +112,35 @@ async function fixture(platform = process.platform) {
     electron,
     './firmware.cjs': { FirmwareService },
     './serial.cjs': { SerialService },
-    './project.cjs': { checkProject: async (source) => source },
-    'node:fs/promises': { readFile: async () => { throw new Error('No preferences'); } },
+    './project.cjs': { checkProject: async (source) => source, bundledProject: async () => '/unused' },
+    './update-release.cjs': {
+      createElectronFetch: () => undefined,
+      findUpdate: async () => { calls.push('check-update'); return updates?.offer; },
+      downloadUpdate: async (update, settings) => {
+        calls.push('download-update');
+        return updates.download(update, settings);
+      },
+    },
+    './update-install.cjs': {
+      prepareUpdateInstall: async () => {
+        calls.push('prepare-update');
+        return {
+          launch: async () => { calls.push('launch-updater'); },
+          cleanup: async () => { calls.push('cleanup-updater'); },
+        };
+      },
+    },
+    'node:fs/promises': {
+      readFile: async () => { throw new Error('No preferences'); },
+      mkdtemp: async () => '/unused/fcplcn-update-fixture',
+      rm: async () => { calls.push('cleanup-download'); },
+    },
   };
   const filename = path.resolve(__dirname, '../src/main.cjs');
   vm.runInNewContext(readFileSync(filename, 'utf8'), {
     require: (name) => mocks[name] || require(name),
     __dirname: path.dirname(filename),
-    process: { ...process, platform }, Buffer,
+    process: { ...process, platform, env: { ...process.env } }, Buffer, AbortController,
   }, { filename });
   const window = await windowReady;
   const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
@@ -250,4 +273,53 @@ test('clean IPC keeps build, flash and project switching locked until cleanup co
   assert.deepEqual(events.filter(({ channel }) => channel === 'flasher:operation')
     .map(({ value }) => `${value.action}:${value.running}`), ['clean:true', 'clean:false']);
   await invoke('serial-open', port.path, options.monitorBaud);
+});
+
+const offer = { version: '0.2.4', asset: { size: 1024 }, releaseUrl: 'https://github.com/LittleBuster/fcplcn-soft/releases/tag/flasher-v0.2.4' };
+
+test('release checks are harmless during a firmware operation; update installation waits for it', async () => {
+  const { calls, invoke, delayClean } = await fixture(process.platform, { offer });
+  const gate = delayClean();
+  const running = invoke('run', 'clean', { profile: 'universal' });
+  await gate.started.promise;
+  const result = await invoke('update-check');
+  assert.equal(result.currentVersion, '0.2.3');
+  assert.equal(result.version, offer.version);
+  assert.equal(result.available, true);
+  await assert.rejects(invoke('update-start'), /текущей операции/);
+  gate.release.resolve({ ok: true, code: 0 });
+  await running;
+  assert.deepEqual(calls, ['clean', 'check-update']);
+});
+
+test('cancelled updates release locks and remove temporary downloads', async () => {
+  const started = Promise.withResolvers();
+  const { calls, invoke } = await fixture(process.platform, {
+    offer,
+    download: async (_, { signal }) => {
+      started.resolve();
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  await invoke('update-check');
+  const running = invoke('update-start');
+  await started.promise;
+  await assert.rejects(invoke('run', 'build', options), /обновления приложения/);
+  await assert.rejects(invoke('serial-open', port.path, 115200), /обновления приложения/);
+  assert.throws(() => invoke('serial-send', 'command', 'lf'), /обновления приложения/);
+  await invoke('update-cancel');
+  assert.equal((await running).cancelled, true);
+  assert.deepEqual(calls, ['check-update', 'download-update', 'cleanup-download']);
+  await invoke('serial-open', port.path, 115200);
+});
+
+test('successful update closes the monitor before handing off to the detached installer', async () => {
+  const { calls, invoke } = await fixture(process.platform, {
+    offer,
+    download: async () => '/unused/update',
+  });
+  await invoke('serial-open', port.path, 115200);
+  await invoke('update-check');
+  assert.equal((await invoke('update-start')).ok, true);
+  assert.deepEqual(calls, ['check-update', 'download-update', 'prepare-update', 'close-start', 'close-complete', 'launch-updater', 'quit']);
 });

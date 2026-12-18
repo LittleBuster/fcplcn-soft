@@ -61,6 +61,13 @@ svg {
 .brand { letter-spacing: -.5px; font-size: 19px; font-weight: 650; }
 .local { gap: 7px; color: var(--muted); font-size: 13px; margin-left: auto; }
 .local svg { width: 16px; height: 16px; }
+.update-indicator { min-height: 30px; max-width: 190px; margin-left: auto; padding: 5px 9px; gap: 6px; color: var(--muted); font-size: 12px; background: transparent; border-color: #3a4048; }
+.update-indicator svg { width: 15px; height: 15px; }
+.update-indicator span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-indicator[data-available="true"] { color: var(--accent); background: #223832; border-color: #457667; }
+.update-indicator[data-available="true"]:hover:not(:disabled) { background: #304941; border-color: #6ca994; }
+.update-indicator:not([hidden]) + .local { margin-left: 0; }
+
 .tabs {
   align-self: flex-start;
   gap: 4px;
@@ -300,6 +307,26 @@ progress:indeterminate::-webkit-progress-value { background: transparent; }
 .diagnostic-item h3 { margin: 0; font-size: 13px; font-weight: 590; color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 9px; padding: 13px 20px; border-top: 1px solid var(--line); }
 .dialog-actions .primary { min-height: 38px; min-width: 112px; padding-block: 8px; font-size: 13px; }
+.update-dialog { width: min(530px, calc(100vw - 42px)); }
+.update-dialog .dialog-icon { color: var(--accent); background: #223832; border-color: #457667; }
+.update-content { display: flex; flex-direction: column; gap: 16px; padding-block: 20px; }
+.update-versions { display: grid; grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr); align-items: center; gap: 12px; }
+.update-version { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); background: #111419; border-radius: 9px; }
+.update-version strong { display: block; margin-top: 3px; font-size: 24px; font-weight: 650; letter-spacing: -.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.update-version.new-version { background: #20302b; border-color: #457667; color: var(--accent); }
+.update-arrow { width: 22px; height: 22px; color: var(--muted); }
+.update-size { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13px; color: var(--muted); }
+.update-size strong { color: var(--text); font-weight: 600; }
+.update-progress { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+.update-progress-heading, .update-progress-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+#update-phase { font-weight: 600; color: var(--text); }
+#update-percent { flex: none; font-size: 20px; color: var(--accent); font-variant-numeric: tabular-nums; }
+#update-bytes { flex: none; font-variant-numeric: tabular-nums; }
+#update-detail { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+.update-description { overflow-wrap: anywhere; white-space: pre-wrap; }
+.update-description[data-level="error"] { color: var(--red); }
+.update-dialog .dialog-actions .primary { min-width: 126px; }
+
 .connection-panel {
   display: flex;
   align-items: flex-end;
@@ -399,6 +426,10 @@ progress:indeterminate::-webkit-progress-value { background: transparent; }
 }
 @media (max-width: 400px) {
   .local { display: none; }
+  .update-indicator { max-width: 112px; }
+  .update-versions { gap: 8px; }
+  .update-version { padding-inline: 9px; }
+  .update-version strong { font-size: 19px; }
   .tab { min-width: 0 !important; }
   .bar { gap: 7px; padding-left: 11px; }
   .bar .status, .section-heading .status { font-size: 12px; }

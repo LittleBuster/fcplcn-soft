@@ -31,6 +31,22 @@ const state = {
   diagnostics: [],
 };
 
+const updater = {
+  supported: ['updateCheck', 'updateStart', 'updateCancel', 'onUpdateProgress'].every((name) => typeof api?.[name] === 'function'),
+  checking: false,
+  currentVersion: '',
+  offer: null,
+  pending: false,
+  view: 'offer',
+  active: false,
+  phase: 'download',
+  received: 0,
+  total: 0,
+  detail: '',
+  message: '',
+  cancelRequested: false,
+};
+
 const actionLabels = {
   tools: 'Подготовка ESP-IDF',
   build: 'Сборка прошивки',
@@ -82,6 +98,238 @@ function status(id, level, text) {
 function errorText(error) {
   return String(error?.message || error || 'Неизвестная ошибка')
     .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '');
+}
+
+function formatUpdateBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit++;
+  }
+  return `${value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
+
+function updateIdle() {
+  return !busy() && !state.serialPending && !state.serial.connecting && !state.sending && !$('#diagnostic-dialog').open;
+}
+
+function renderUpdateIndicator() {
+  const button = $('#update-indicator');
+  button.hidden = !updater.supported;
+  if (!updater.supported) return;
+  const version = updater.currentVersion ? `v${updater.currentVersion}` : 'Проверить версию';
+  button.dataset.available = String(Boolean(updater.offer));
+  $('#update-indicator-text').textContent = updater.offer
+    ? `${version} · Обновление`
+    : updater.checking && !updater.currentVersion ? 'Проверка…' : version;
+  const hint = updater.offer
+    ? `Доступно обновление до ${updater.offer.version}`
+    : updater.checking ? 'Проверяю обновления…' : 'Проверить обновления';
+  button.title = `${version} · ${hint}`;
+  button.setAttribute('aria-label', button.title);
+  button.disabled = updater.checking || !updateIdle() || $('#update-dialog').open;
+}
+
+function renderUpdateDialog() {
+  const { offer, active, view, phase } = updater;
+  const titles = {
+    offer: 'Доступно обновление',
+    checking: 'Проверка обновлений',
+    current: 'Установлена последняя версия',
+    'check-error': 'Не удалось проверить обновления',
+    'install-error': 'Не удалось установить обновление',
+    error: 'Не удалось обновить приложение',
+  };
+  $('#update-title').textContent = active ? 'Обновление приложения' : titles[view];
+  $('#update-versions').hidden = !offer;
+  $('#update-size-row').hidden = !offer;
+  if (offer) {
+    $('#update-current-version').textContent = updater.currentVersion || '—';
+    $('#update-new-version').textContent = offer.version;
+    $('#update-size').textContent = formatUpdateBytes(offer.size);
+    $('#update-size').title = Number.isFinite(offer.size) ? `${offer.size.toLocaleString('ru-RU')} байт` : '';
+  }
+
+  const checking = view === 'checking';
+  const downloading = active && phase === 'download';
+  const progress = $('#update-progress');
+  $('#update-progress-section').hidden = !active && !checking;
+  const phaseLabels = {
+    download: 'Загрузка обновления',
+    verify: 'Проверка контрольной суммы',
+    install: 'Установка обновления',
+    restart: 'Перезапуск приложения',
+  };
+  $('#update-phase').textContent = active ? phaseLabels[phase] : 'Проверяю доступные версии';
+  const determinate = downloading && Number.isFinite(updater.total) && updater.total > 0;
+  if (determinate) {
+    const percent = Math.floor(Math.min(updater.received, updater.total) / updater.total * 100);
+    progress.value = percent;
+    $('#update-percent').textContent = `${percent}%`;
+  } else {
+    progress.removeAttribute('value');
+    $('#update-percent').textContent = '';
+  }
+  $('#update-bytes').hidden = !downloading;
+  $('#update-bytes').textContent = `${formatUpdateBytes(updater.received)} / ${updater.total > 0 ? formatUpdateBytes(updater.total) : '—'}`;
+  $('#update-bytes').title = `${updater.received.toLocaleString('ru-RU')}${updater.total > 0 ? ` / ${updater.total.toLocaleString('ru-RU')}` : ''} байт`;
+  $('#update-detail').hidden = !active || !updater.detail;
+  $('#update-detail').textContent = updater.detail;
+
+  const error = !active && view.endsWith('error');
+  const description = $('#update-description');
+  description.dataset.level = error ? 'error' : 'idle';
+  description.textContent = updater.message || (active ? '' : view === 'offer'
+    ? 'После установки приложение перезапустится.'
+    : view === 'current' && updater.currentVersion ? `Текущая версия ${updater.currentVersion}.` : '');
+  description.hidden = !description.textContent;
+  const primary = $('#update-primary');
+  primary.hidden = active || (!offer && view !== 'check-error') || checking;
+  primary.disabled = active || checking;
+  primary.querySelector('span').textContent = error ? 'Повторить' : 'Обновить';
+  const secondary = $('#update-secondary');
+  secondary.hidden = active && !downloading;
+  secondary.disabled = updater.cancelRequested;
+  secondary.textContent = downloading
+    ? updater.cancelRequested ? 'Отмена…' : 'Отменить'
+    : view === 'offer' ? 'Позже' : 'Закрыть';
+  $('#update-close').hidden = active;
+}
+
+function presentUpdate() {
+  if (!updater.supported) return;
+  const dialog = $('#update-dialog');
+  if (dialog.open) {
+    updater.pending = false;
+    renderUpdateDialog();
+  } else if (updater.pending && updateIdle()) {
+    updater.pending = false;
+    renderUpdateDialog();
+    dialog.showModal();
+  }
+}
+
+async function checkUpdate(manual = false) {
+  if (!updater.supported || updater.checking || updater.active) return;
+  updater.checking = true;
+  updater.message = '';
+  if (manual) {
+    updater.view = 'checking';
+    updater.pending = true;
+  }
+  updateControls();
+  try {
+    const result = await api.updateCheck();
+    if (typeof result?.currentVersion === 'string') updater.currentVersion = result.currentVersion;
+    updater.offer = result?.available === true && typeof result.version === 'string' && result.version
+      ? { version: result.version, size: Number.isFinite(result.size) && result.size > 0 ? result.size : null }
+      : null;
+    const interested = !manual || $('#update-dialog').open || updater.pending;
+    if (result?.installError) {
+      updater.view = 'install-error';
+      updater.message = errorText(result.installError);
+      updater.pending = true;
+    } else if (updater.offer) {
+      updater.view = 'offer';
+      updater.pending = interested;
+    } else if (manual && interested) {
+      updater.view = result?.error ? 'check-error' : 'current';
+      updater.message = result?.error ? errorText(result.error) : '';
+      updater.pending = true;
+    }
+  } catch (error) {
+    if (manual && ($('#update-dialog').open || updater.pending)) {
+      updater.view = 'check-error';
+      updater.message = errorText(error);
+      updater.pending = true;
+    }
+  } finally {
+    updater.checking = false;
+    updateControls();
+  }
+}
+
+function requestUpdate() {
+  if (!updater.supported || updater.checking || !updateIdle()) return;
+  if (!updater.offer) {
+    void checkUpdate(true);
+    return;
+  }
+  if (!updater.view.endsWith('error')) updater.view = 'offer';
+  updater.pending = true;
+  updateControls();
+}
+
+function updateProgress(progress) {
+  if (!updater.active || !['download', 'verify', 'install'].includes(progress?.phase)) return;
+  if (updater.phase !== 'download' && progress.phase === 'download') return;
+  if (updater.phase === 'restart') return;
+  updater.phase = progress.phase;
+  if (Number.isFinite(progress.received) && progress.received >= 0) updater.received = progress.received;
+  if (Number.isFinite(progress.total) && progress.total > 0) updater.total = progress.total;
+  updater.detail = typeof progress.detail === 'string' ? progress.detail : '';
+  renderUpdateDialog();
+}
+
+async function beginUpdate() {
+  if (!updater.offer || !updateIdle() || updater.checking) return;
+  Object.assign(updater, {
+    active: true,
+    phase: 'download',
+    received: 0,
+    total: updater.offer.size || 0,
+    detail: '',
+    message: '',
+    cancelRequested: false,
+  });
+  updateControls();
+  try {
+    const result = await api.updateStart();
+    if (result?.ok) {
+      updater.phase = 'restart';
+      updater.detail = '';
+      updater.message = '';
+      updateControls();
+      return;
+    }
+    updater.active = false;
+    updater.view = result?.cancelled ? 'offer' : 'error';
+    updater.message = result?.cancelled ? 'Загрузка отменена.' : errorText(result?.error || 'Обновление завершилось с ошибкой.');
+  } catch (error) {
+    updater.active = false;
+    updater.view = 'error';
+    updater.message = errorText(error);
+  } finally {
+    updater.cancelRequested = false;
+    updateControls();
+  }
+}
+
+async function cancelUpdate() {
+  if (!updater.active || updater.phase !== 'download' || updater.cancelRequested) return;
+  updater.cancelRequested = true;
+  renderUpdateDialog();
+  try {
+    const result = await api.updateCancel();
+    if (result === false || result?.ok === false) throw new Error(result?.error || 'Не удалось отменить загрузку.');
+  } catch (error) {
+    if (!updater.active) return;
+    updater.cancelRequested = false;
+    updater.message = errorText(error);
+    renderUpdateDialog();
+  }
+}
+
+function dismissUpdate() {
+  if (updater.active) {
+    if (updater.phase === 'download') void cancelUpdate();
+  } else {
+    updater.pending = false;
+    $('#update-dialog').close();
+  }
 }
 
 function progressAction(action) {
@@ -294,7 +542,7 @@ const buildLog = makeLog('#build-log', '#clear-build', '#copy-build', () => true
 const serialLog = makeLog('#serial-log', '#clear-serial', '#copy-serial', () => $('#autoscroll').checked);
 
 function busy() {
-  return Boolean(state.pendingRun || state.operation || state.choosing);
+  return Boolean(state.pendingRun || state.operation || state.choosing || updater.active);
 }
 
 function selectedProfile() {
@@ -412,11 +660,13 @@ function updateControls() {
   connect.classList.toggle('disconnect', connected || connecting);
   connect.querySelector('span').textContent = connecting ? 'Отменить' : connected ? 'Отключить' : 'Подключить';
   connect.disabled = !api || state.serialPending || (connected ? active : !connecting && (active || !portAvailable));
-  fields.command.disabled = !connected || state.sending || flashing;
+  fields.command.disabled = !connected || state.sending || flashing || updater.active;
   fields.ending.disabled = fields.command.disabled;
   $('#send').disabled = fields.command.disabled || (!fields.command.value && fields.ending.value === 'none');
   $('#monitor-dot').hidden = !connected;
   profileDetail();
+  presentUpdate();
+  renderUpdateIndicator();
 }
 
 function applyInfo(info) {
@@ -626,7 +876,7 @@ function syncBaud(value) {
 
 async function send(event) {
   event.preventDefault();
-  if (!api || !state.serial.connected || state.sending) return;
+  if (!api || !state.serial.connected || state.sending || updater.active) return;
   const text = fields.command.value;
   const ending = fields.ending.value;
   if (!text && ending === 'none') return;
@@ -705,7 +955,26 @@ $('#build-errors').addEventListener('click', () => {
 });
 $('#close-diagnostics').addEventListener('click', () => $('#diagnostic-dialog').close());
 $('#dismiss-diagnostics').addEventListener('click', () => $('#diagnostic-dialog').close());
-$('#diagnostic-dialog').addEventListener('close', () => $('#build-errors').focus());
+$('#diagnostic-dialog').addEventListener('close', () => {
+  $('#build-errors').focus();
+  updateControls();
+});
+$('#update-indicator').addEventListener('click', requestUpdate);
+$('#update-primary').addEventListener('click', () => {
+  if (updater.view === 'check-error') void checkUpdate(true);
+  else void beginUpdate();
+});
+$('#update-secondary').addEventListener('click', dismissUpdate);
+$('#update-close').addEventListener('click', dismissUpdate);
+$('#update-dialog').addEventListener('cancel', (event) => {
+  event.preventDefault();
+  dismissUpdate();
+});
+$('#update-dialog').addEventListener('close', () => {
+  updater.pending = false;
+  updateControls();
+  $('#update-indicator').focus();
+});
 $('#copy-diagnostics').addEventListener('click', (event) => copyLog({ text: diagnosticText }, event.currentTarget));
 
 if (api) {
@@ -734,8 +1003,15 @@ if (api) {
     updateControls();
   });
   updateControls();
-  void Promise.all([loadInfo(), refreshPorts()]);
+  void loadInfo().then(() => {
+    if (state.info) return api.rendererReady?.();
+  }).catch((error) => console.error(error));
+  void refreshPorts();
   setInterval(refreshPorts, 2200);
+  if (updater.supported) {
+    api.onUpdateProgress(updateProgress);
+    void checkUpdate();
+  }
 } else {
   updateControls();
   status('#tools-status', 'error', 'Приложение недоступно');
