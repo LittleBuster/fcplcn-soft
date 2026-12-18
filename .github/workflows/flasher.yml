@@ -1,0 +1,240 @@
+name: FCPLCn Flasher
+
+on:
+  push:
+    branches: [main]
+    tags: ['flasher-v*']
+    paths:
+      - '.github/workflows/flasher.yml'
+      - 'flasher/**'
+      - 'config/product.json'
+      - 'config/firmware-profiles.json'
+      - 'firmware/**'
+      - 'tools/firmware/build-base'
+      - 'tools/firmware/idf'
+      - 'tools/esp/requirements.lock.txt'
+      - 'tools/esp/esptool'
+      - 'tools/esp/ports'
+      - 'install.sh'
+      - 'deploy/entrypoint.sh'
+      - 'deploy/platform.sh'
+      - 'deploy/platform/**'
+      - 'deploy/python/firmware.py'
+      - 'deploy/python/lib/**'
+      - 'deploy/python/tests/test_firmware_operations.py'
+      - 'deploy/python/tests/test_build_with_retry.py'
+  pull_request:
+    paths:
+      - '.github/workflows/flasher.yml'
+      - 'flasher/**'
+      - 'config/product.json'
+      - 'config/firmware-profiles.json'
+      - 'firmware/**'
+      - 'tools/firmware/build-base'
+      - 'tools/firmware/idf'
+      - 'tools/esp/requirements.lock.txt'
+      - 'tools/esp/esptool'
+      - 'tools/esp/ports'
+      - 'install.sh'
+      - 'deploy/entrypoint.sh'
+      - 'deploy/platform.sh'
+      - 'deploy/platform/**'
+      - 'deploy/python/firmware.py'
+      - 'deploy/python/lib/**'
+      - 'deploy/python/tests/test_firmware_operations.py'
+      - 'deploy/python/tests/test_build_with_retry.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fcplcn-flasher-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Release version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Validate release version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const { version } = require('./flasher/package.json');
+          const lock = require('./flasher/package-lock.json');
+          assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+          assert.equal(lock.version, version);
+          assert.equal(lock.packages[''].version, version);
+          const tag = `flasher-v${version}`;
+          if (process.env.REF_TYPE === 'tag') assert.equal(process.env.REF_NAME, tag);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ntag=${tag}\n`);
+          NODE
+      - name: Test firmware build and flash commands
+        run: |
+          python3 -m unittest discover -s deploy/python/tests -p 'test_firmware_operations.py'
+          python3 -m unittest discover -s deploy/python/tests -p 'test_build_with_retry.py'
+
+  build:
+    needs: prepare
+    name: ${{ matrix.platform }} · ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac
+            node_platform: darwin
+            arch: arm64
+            asset_arch: arm64
+            runner: macos-15
+          - platform: mac
+            node_platform: darwin
+            arch: x64
+            asset_arch: x64
+            runner: macos-15-intel
+          - platform: linux
+            node_platform: linux
+            arch: x64
+            asset_arch: x86_64
+            docker_arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux
+            node_platform: linux
+            arch: arm64
+            asset_arch: arm64
+            docker_arch: arm64
+            runner: ubuntu-24.04-arm
+          - platform: windows
+            node_platform: win32
+            arch: x64
+            asset_arch: x64
+            runner: windows-2025
+    defaults:
+      run:
+        working-directory: flasher
+    steps:
+      - name: Preserve firmware source line endings
+        if: matrix.platform == 'windows'
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: flasher/package-lock.json
+      - name: Verify native runner
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.node_platform }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: node -e "const assert = require('node:assert/strict'); assert.equal(process.platform, process.env.EXPECTED_PLATFORM); assert.equal(process.arch, process.env.EXPECTED_ARCH);"
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Package macOS application
+        if: matrix.platform == 'mac'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:mac -- --${{ matrix.arch }}
+      - name: Package Linux AppImage
+        if: matrix.platform == 'linux'
+        # Reuse the Debian Bookworm build environment for Linux compatibility,
+        # with a native runner for each Docker architecture.
+        run: npm run dist:linux:docker -- ${{ matrix.docker_arch }}
+      - name: Package Windows portable application
+        if: matrix.platform == 'windows'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:win
+      - name: Verify and collect release assets
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          ASSET_ARCH: ${{ matrix.asset_arch }}
+          DOCKER_ARCH: ${{ matrix.docker_arch }}
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { VERSION, PLATFORM, ASSET_ARCH, DOCKER_ARCH } = process.env;
+          const base = `FCPLCn-Flasher-${VERSION}-${PLATFORM}-${ASSET_ARCH}`;
+          const expected = PLATFORM === 'mac' ? [`${base}.dmg`, `${base}.zip`]
+            : PLATFORM === 'linux' ? [`${base}.AppImage`]
+              : ['FCPLCn-Flasher-Portable.exe'];
+          const dist = PLATFORM === 'linux' ? path.join('dist', `linux-${DOCKER_ARCH}`) : 'dist';
+          const actual = fs.readdirSync(dist, { withFileTypes: true })
+            .filter(entry => entry.isFile() && /\.(dmg|zip|AppImage|exe)$/.test(entry.name))
+            .map(entry => entry.name);
+          assert.deepEqual(actual.sort(), expected.sort(), 'Unexpected release assets');
+          fs.mkdirSync('release-assets');
+          for (const asset of expected) {
+            const source = path.join(dist, asset);
+            assert.ok(fs.statSync(source).size > 0, `Empty release asset: ${asset}`);
+            fs.copyFileSync(source, path.join('release-assets', asset));
+            console.log(asset);
+          }
+          NODE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flasher-${{ matrix.platform }}-${{ matrix.arch }}
+          path: flasher/release-assets/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish FCPLCn Flasher release
+    needs: [prepare, build]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/flasher-v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: fcplcn-flasher-release-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check whether this version is already published
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          published=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -r --arg tag "$TAG" 'any(.[][]; .tag_name == $tag and (.draft | not))')
+          printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
+          if [[ "$published" == true ]]; then
+            printf 'Release %s is already published. A new version is required to publish another release.\n' "$TAG"
+          fi
+      - uses: actions/download-artifact@v8
+        if: steps.release.outputs.published == 'false'
+        with:
+          pattern: flasher-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify and publish the complete release
+        if: steps.release.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: bash flasher/scripts/publish-release.sh "$VERSION" "$TAG" release-assets

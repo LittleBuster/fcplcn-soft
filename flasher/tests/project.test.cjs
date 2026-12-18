@@ -8,7 +8,8 @@ const os = require('node:os');
 const { checkProject, bundledProject } = require('../src/project.cjs');
 
 test('packaged project is materialized in a writable versioned directory and reused', async (t) => {
-  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'fcplcn-source-'));
+  const base = process.platform === 'win32' ? process.env.RUNNER_TEMP || os.tmpdir() : os.tmpdir();
+  const temporary = await fs.mkdtemp(path.join(base, 'fcplcn-source-'));
   t.after(() => fs.rm(temporary, { recursive: true, force: true }));
   const project = path.join(temporary, 'resources', 'project');
   for (const relative of [
@@ -21,7 +22,8 @@ test('packaged project is materialized in a writable versioned directory and reu
   }
   const source = await bundledProject(path.dirname(project), path.join(temporary, 'workspace'));
   assert.equal(await checkProject(source), source);
-  assert.ok((await fs.stat(path.join(source, 'install.sh'))).mode & 0o100);
+  // Windows has no equivalent of the POSIX executable permission bit.
+  if (process.platform !== 'win32') assert.ok((await fs.stat(path.join(source, 'install.sh'))).mode & 0o100);
   const localSettings = path.join(source, 'firmware', 'sdkconfig');
   await fs.writeFile(localSettings, 'local configuration');
   assert.equal(await bundledProject(path.dirname(project), path.join(temporary, 'workspace')), source);

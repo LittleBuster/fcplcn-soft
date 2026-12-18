@@ -67,6 +67,21 @@ npm run dist:win
 
 В `flasher/dist/` появится `FCPLCn-Flasher-Portable.exe` для Windows x64.
 
+## Автоматические релизы GitHub
+
+Workflow [FCPLCn Flasher](../.github/workflows/flasher.yml) собирает приложения на нативных раннерах macOS ARM64 и x64, Linux ARM64 и x64 и Windows x64. Он запускается при изменениях исходников флешера и включаемой в него прошивки, в pull request, по тегу `flasher-v*` и вручную из вкладки Actions.
+
+После успешной сборки всех пяти платформ новая версия из `flasher/package.json` автоматически публикуется при запуске workflow из `main` или по совпадающему тегу. В [GitHub Releases](https://github.com/LittleBuster/fcplcn-soft/releases) появляются четыре файла DMG/ZIP для macOS, два AppImage для Linux, Windows Portable EXE и `SHA256SUMS` для проверки семи пакетов. Тег выпуска имеет вид `flasher-v0.2.2` и закрепляет точный коммит. Опубликованная версия сохраняется, а артефакты последующих сборок той же версии доступны во вкладке Actions.
+
+Для выпуска новой версии обновите версию приложения и файл блокировки зависимостей:
+
+```sh
+cd flasher
+npm version patch --no-git-tag-version
+```
+
+После коммита и отправки изменений в `main` workflow автоматически соберёт и опубликует обновлённый комплект.
+
 ## Проверки
 
 ```sh
