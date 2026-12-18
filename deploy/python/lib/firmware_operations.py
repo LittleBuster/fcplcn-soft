@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import sys
@@ -15,14 +16,9 @@ from .progress import DeploymentProgress
 from .terminal_menu import choose
 
 
-FIRMWARE_PROFILES = {
-    "universal": "Универсальная прошивка",
-    "fcplcn-161608-1v0": "FCPLCN-161608-1v0",
-    "fcplc-080806-3v1": "FCPLC-080806-3v1",
-    "kincony-b8": "KINCONY-B8",
-    "kincony-b16": "KINCONY-B16",
-    "waveshare-lcd-4": "WAVESHARE-LCD-4",
-}
+FIRMWARE_PROFILES = json.loads(
+    (Path(__file__).resolve().parents[3] / "config/firmware-profiles.json").read_text(encoding="utf-8")
+)
 _PROFILE = "firmware-profile.json"
 _FLASHER_ARGS = "flasher_args.json"
 _FLASH_OPTIONS = ("--flash-mode", "dio", "--flash-size", "16MB", "--flash-freq", "80m")
@@ -73,6 +69,37 @@ def _bundle(source, profile):
     return dist if profile == "fcplcn-161608-1v0" else dist / profile
 
 
+def _build_windows(source, selected, destination, environment):
+    sdk_directory = environment.get("ESP_IDF_SDK_DIR")
+    if not sdk_directory:
+        raise DeploymentError("Подготовьте ESP-IDF с помощью FCPLCn Flasher.")
+    idf = Path(sdk_directory) / "tools/idf.py"
+    if not idf.is_file():
+        raise DeploymentError("ESP-IDF v6.1 не найден. Повторите подготовку ESP-IDF.")
+    default_build = Path.home() / "esp/build/fcplcn" / f"firmware-{selected}"
+    build = Path(environment.get("FCPLCN_BASE_BUILD_DIR", default_build)).resolve()
+    for directory in (source, build, idf.parent.parent):
+        if not directory.as_posix().isascii() or any(char.isspace() for char in str(directory)):
+            raise DeploymentError("Для ESP-IDF нужны каталоги с ASCII-путями без пробелов.")
+    profile = environment["FCPLCN_BOARD_PROFILE"]
+    # Use the activated Windows ESP-IDF environment, sharing the same CMake
+    # options and package metadata as tools/firmware/build-base on Unix.
+    print("Building FCPLCn with first-boot board selection" if not profile
+          else f"Building FCPLCn for fixed profile {profile}", flush=True)
+    command = [sys.executable, idf, "-C", source / "firmware", "-B", build]
+    options = [f"-DFCPLCN_BOOT_BOARD_ID={profile}"]
+    if selected in ("universal", "waveshare-lcd-4"):
+        options.append(f"-DSDKCONFIG={(build / 'sdkconfig').as_posix()}")
+    runner = Runner()
+    runner.run([sys.executable, source / "firmware/tools/build_with_retry.py", *command, *options, "build"],
+               env=environment, capture=False, label="Сборка прошивки ПЛК")
+    runner.run([*command, "merge-bin", "-o", "FCPLCn-full.bin"], env=environment, capture=False,
+               label="Объединение образов прошивки")
+    mode = ["--setup"] if not profile else ["--board-id", profile]
+    runner.run([sys.executable, source / "firmware/tools/package.py", build, destination, *mode],
+               env=environment, capture=False, label="Подготовка комплекта прошивки")
+
+
 def build_firmware(source: Path, profile: str | None) -> None:
     """Run the ESP-IDF build wrapper and publish the selected profile bundle."""
     source = source.resolve()
@@ -81,8 +108,11 @@ def build_firmware(source: Path, profile: str | None) -> None:
     progress = DeploymentProgress(1)
     with progress.stage(f"Сборка прошивки ПЛК · {FIRMWARE_PROFILES[selected]}"):
         environment = dict(os.environ, FCPLCN_BOARD_PROFILE="" if selected == "universal" else selected)
-        Runner().run([source / "tools/firmware/build-base"], env=environment, capture=False,
-                     label="Сборка прошивки ПЛК")
+        if platform.system() == "Windows":
+            _build_windows(source, selected, destination, environment)
+        else:
+            Runner().run([source / "tools/firmware/build-base"], env=environment, capture=False,
+                         label="Сборка прошивки ПЛК")
     progress.note(f"Комплект прошивки: {destination}")
 
 
@@ -230,19 +260,25 @@ def _confirm(selected, port, yes):
         raise DeploymentError("Прошивка отменена.")
 
 
-def flash_firmware(source: Path, profile: str | None, port: str | None, yes: bool) -> None:
+def flash_firmware(source: Path, profile: str | None, port: str | None, yes: bool,
+                   baud: int | None = None) -> None:
     """Write the selected bundle as individual ESP32-S3 segments without a full erase."""
     source = source.resolve()
     selected = _profile(profile, flash=True)
+    if baud is not None and (type(baud) is not int or not 115200 <= baud <= 2000000):
+        raise DeploymentError("Скорость прошивки должна быть целым числом от 115200 до 2000000 бод.")
     if yes is not True and not sys.stdin.isatty():
         raise DeploymentError("Для записи без терминала требуется явное --yes.")
-    python = source / "tools/esp/.venv/bin/python"
+    windows = platform.system() == "Windows"
+    python = source / ("tools/esp/.venv/Scripts/python.exe" if windows else "tools/esp/.venv/bin/python")
     if not python.is_file() or not os.access(python, os.X_OK):
-        raise DeploymentError("Подготовьте инструменты ESP командой ./install.sh firmware tools.")
+        raise DeploymentError("Подготовьте инструменты ESP с помощью FCPLCn Flasher." if windows
+                              else "Подготовьте инструменты ESP командой ./install.sh firmware tools.")
     destination = _bundle(source, selected).resolve()
     if not (destination / "SHA256SUMS").is_file():
-        raise DeploymentError(f"Комплект прошивки отсутствует в {destination}. "
-                              f"Выполните ./install.sh firmware build --profile {selected}.")
+        hint = ("Соберите прошивку с помощью FCPLCn Flasher." if windows
+                else f"Выполните ./install.sh firmware build --profile {selected}.")
+        raise DeploymentError(f"Комплект прошивки отсутствует в {destination}. {hint}")
     product = _json(source / "config/product.json").get("name")
     if not isinstance(product, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", product):
         raise DeploymentError("Некорректное имя продукта в config/product.json.")
@@ -258,12 +294,29 @@ def flash_firmware(source: Path, profile: str | None, port: str | None, yes: boo
             _confirm(selected, device, yes)
             with progress.stage("Запись прошивки ПЛК"):
                 try:
-                    runner.run([python, "-m", "esptool", "--chip", "esp32s3", "--port", device,
-                                "--before", "default-reset", "--after", "hard-reset",
-                                "write-flash", *arguments], capture=False, label="Запись прошивки ПЛК")
+                    speeds = (460800, 115200) if baud == 460800 else (baud,)
+                    for attempt in speeds:
+                        if attempt != baud:
+                            print("FCPLCn: Запись на 460800 бод не удалась. Повторяю на 115200 бод.", flush=True)
+                        speed = ["--baud", str(attempt)] if attempt is not None else []
+                        result = runner.run([python, "-m", "esptool", "--chip", "esp32s3", "--port", device,
+                                             *speed, "--before", "default-reset", "--after", "hard-reset",
+                                             "write-flash", *arguments], capture=False, check=False,
+                                            label="Запись прошивки ПЛК")
+                        if result.returncode == 0:
+                            break
+                        # esptool reports serial and fatal errors with codes 1 and 2.
+                        # Interrupted/terminated processes must never trigger another write.
+                        if attempt == 460800 and result.returncode in (1, 2):
+                            continue
+                        if attempt != baud:
+                            raise DeploymentError("Запись на 460800 и 115200 бод не удалась. "
+                                                  f"Последняя попытка завершилась с кодом {result.returncode}.")
+                        raise DeploymentError(f"Запись прошивки ПЛК: команда завершилась с кодом {result.returncode}.")
                 except DeploymentError as error:
+                    port_hint = "драйвер USB и доступ к COM-порту" if windows else "доступ к порту (например, группу dialout в Linux)"
                     raise DeploymentError(
-                        f"{error} Проверьте доступ к порту (например, группу dialout в Linux) "
+                        f"{error} Проверьте {port_hint} "
                         "и при необходимости переведите ПЛК в режим загрузки кнопками BOOT и RESET."
                     ) from error
     except OSError as error:

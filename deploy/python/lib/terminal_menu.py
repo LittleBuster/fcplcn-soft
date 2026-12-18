@@ -4,8 +4,9 @@ from __future__ import annotations
 import os
 import select
 import sys
-import termios
-import tty
+if os.name != "nt":
+    import termios
+    import tty
 
 from .console_style import display_width, interactive, paint, terminal_size, truncate
 
@@ -99,7 +100,7 @@ def _choose_with_arrows(title, options, prompt, back):
 
 
 def choose(title, choices, prompt, back, back_detail):
-    if interactive(sys.stdout):
+    if os.name != "nt" and interactive(sys.stdout):
         options = [(number, *item) for number, item in choices.items()]
         options.append(("0", back, back_detail, None))
         return _choose_with_arrows(title, options, prompt, back)

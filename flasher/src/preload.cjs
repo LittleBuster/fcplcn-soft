@@ -1,0 +1,27 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+function listen(channel, callback) {
+  const listener = (_event, value) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('fcplcn', {
+  info: () => ipcRenderer.invoke('flasher:info'),
+  ports: () => ipcRenderer.invoke('flasher:ports'),
+  chooseSource: () => ipcRenderer.invoke('flasher:source'),
+  run: (action, options) => ipcRenderer.invoke('flasher:run', action, options),
+  stop: () => ipcRenderer.invoke('flasher:stop'),
+  serialOpen: (port, baud) => ipcRenderer.invoke('flasher:serial-open', port, baud),
+  serialClose: () => ipcRenderer.invoke('flasher:serial-close'),
+  serialSend: (text, ending) => ipcRenderer.invoke('flasher:serial-send', text, ending),
+  copy: (text) => ipcRenderer.invoke('flasher:copy', text),
+  onOutput: (callback) => listen('flasher:output', callback),
+  onProgress: (callback) => listen('flasher:progress', callback),
+  onOperation: (callback) => listen('flasher:operation', callback),
+  onSerialData: (callback) => listen('flasher:serial-data', callback),
+  onSerialState: (callback) => listen('flasher:serial-state', callback),
+  onFlashed: (callback) => listen('flasher:flashed', callback),
+});

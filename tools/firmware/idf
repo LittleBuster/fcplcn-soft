@@ -5,7 +5,7 @@ ESP_SDK_DIR="${ESP_IDF_SDK_DIR:-$HOME/esp/esp-idf-v6.1}"
 case "$ESP_SDK_DIR" in '~/'*) ESP_SDK_DIR="$HOME/${ESP_SDK_DIR#\~/}" ;; esac
 if [ ! -f "$ESP_SDK_DIR/export.sh" ]; then
     printf 'ESP-IDF v6.1 not found at %s\n' "$ESP_SDK_DIR" >&2
-    exit 1
+    exit 125
 fi
 
 if [ "$(uname -s)" = Darwin ]; then
@@ -16,5 +16,9 @@ if [ "$(uname -s)" = Darwin ]; then
     export PATH="$ESP_BREW_ROOT/opt/python@3.12/libexec/bin:$ESP_BREW_ROOT/bin:$PATH"
 fi
 export IDF_CCACHE_ENABLE="${IDF_CCACHE_ENABLE:-1}"
+# Keep activation/startup failures distinct from compiler failures for the
+# automatic sequential build retry.
+trap 'printf "FCPLCn: ESP-IDF environment activation failed at %s\n" "$ESP_SDK_DIR" >&2; exit 125' ERR
 source "$ESP_SDK_DIR/export.sh" >/dev/null
+trap - ERR
 exec python "$ESP_SDK_DIR/tools/idf.py" "$@"

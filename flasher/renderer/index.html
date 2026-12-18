@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FCPLCn Flasher</title>
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-chip" viewBox="0 0 24 24">
+      <rect x="5" y="5" width="14" height="14" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx=".5"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>
+    </symbol>
+    <symbol id="icon-board" viewBox="0 0 24 24">
+      <rect x="2.5" y="3.5" width="19" height="17" rx="2"/><rect x="7.5" y="9" width="9" height="7" rx="1"/><path d="M6 4v3m4-3v3m4-3v3m4-3v3M6 17v3m4-3v3m4-3v3m4-3v3"/><path d="M5.5 11h2m-2 3h2m9-3h2m-2 3h2"/>
+    </symbol>
+    <symbol id="icon-terminal" viewBox="0 0 24 24">
+      <rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>
+    </symbol>
+    <symbol id="icon-usb" viewBox="0 0 24 24">
+      <path d="M12 20V3m-3 3 3-3 3 3M12 13l-6-4V6m6 10 6-4V8"/><circle cx="6" cy="5" r="1.5"/><rect x="16.5" y="4.5" width="3" height="3" rx=".5"/><circle cx="12" cy="21" r="2"/>
+    </symbol>
+    <symbol id="icon-speed" viewBox="0 0 24 24">
+      <path d="M4 19a10 10 0 1 1 16 0M3 13h3m12 0h3M6 6l2 2m4-5v3m6 0-2 2M12 14l5-6"/><circle cx="12" cy="14" r="1.5"/><path d="M8 19h8"/>
+    </symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24">
+      <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/>
+    </symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24">
+      <path d="M20 5v6h-6M4 19v-6h6M5.6 8a7.5 7.5 0 0 1 12.6-2l1.8 5m-16 2 1.8 5A7.5 7.5 0 0 0 18.4 16"/>
+    </symbol>
+    <symbol id="icon-tools" viewBox="0 0 24 24">
+      <path d="M14 6.5 17 9l4-4a6 6 0 0 1-8 8L6 20a2 2 0 0 1-3-3l7-7A6 6 0 0 1 18 2z"/>
+    </symbol>
+    <symbol id="icon-build" viewBox="0 0 24 24">
+      <path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>
+    </symbol>
+    <symbol id="icon-clean" viewBox="0 0 24 24">
+      <path d="m14 9 5.5-5.5a1.4 1.4 0 0 1 2 2L16 11m-3-3 4 4-2 2-4-4zM11 10l-7 2 8 8 3-6M7 13l5 5M4 16l2.5-2.5"/>
+    </symbol>
+    <symbol id="icon-flash" viewBox="0 0 24 24">
+      <path d="m13 2-9 12h7l-1 8 10-12h-7z"/>
+    </symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24">
+      <rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/>
+    </symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24">
+      <path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/>
+    </symbol>
+    <symbol id="icon-computer" viewBox="0 0 24 24">
+      <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M7 21h10M12 17v4"/>
+    </symbol>
+    <symbol id="icon-connect" viewBox="0 0 24 24">
+      <path d="M8 3v6m8-6v6M6 9h12v3a6 6 0 0 1-6 6v3M6 9v3a6 6 0 0 0 6 6"/>
+    </symbol>
+    <symbol id="icon-send" viewBox="0 0 24 24">
+      <path d="m3 4 18 8-18 8 4-8zM7 12h14"/>
+    </symbol>
+    <symbol id="icon-stop" viewBox="0 0 24 24">
+      <rect x="6" y="6" width="12" height="12" rx="2"/>
+    </symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+    <symbol id="icon-warning" viewBox="0 0 24 24"><path d="M10.3 4.1a2 2 0 0 1 3.4 0l8 13.9a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4h.01"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+
+  <main class="shell">
+    <header class="topbar">
+      <img class="app-logo" src="assets/icon.svg" alt="">
+      <strong class="brand" id="product-name">FCPLCn Flasher</strong>
+      <span class="local" id="platform"><svg><use href="#icon-computer"/></svg><span>Локально</span></span>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Разделы">
+      <button class="tab" type="button" id="firmware-tab" role="tab" aria-selected="true" aria-controls="firmware-panel" data-tab="firmware">
+        <svg><use href="#icon-chip"/></svg> Прошивка
+      </button>
+      <button class="tab" type="button" id="monitor-tab" role="tab" aria-selected="false" aria-controls="monitor-panel" tabindex="-1" data-tab="monitor">
+        <svg><use href="#icon-terminal"/></svg> Монитор порта <span class="tab-dot" id="monitor-dot" hidden></span>
+      </button>
+    </nav>
+
+    <section class="view firmware-view" id="firmware-panel" role="tabpanel" aria-labelledby="firmware-tab">
+      <div class="section-heading">
+        <h1>Прошивка ПЛК</h1>
+        <span class="status" id="tools-status" data-level="idle" role="status">Проверка инструментов</span>
+      </div>
+
+      <div class="panel configuration">
+        <div class="row">
+          <svg class="row-icon"><use href="#icon-board"/></svg>
+          <div class="row-label">
+            <label for="profile">Аппаратный профиль</label>
+            <p id="profile-detail">Выберите модель платы</p>
+          </div>
+          <div class="row-controls">
+            <select id="profile" aria-label="Аппаратный профиль" disabled><option value="">Загрузка…</option></select>
+          </div>
+        </div>
+
+        <div class="row">
+          <svg class="row-icon"><use href="#icon-usb"/></svg>
+          <div class="row-label">
+            <label for="port">USB-порт</label>
+            <p id="port-detail">Подключите контроллер</p>
+          </div>
+          <div class="row-controls port-controls">
+            <select id="port" aria-label="Порт для прошивки"><option value="">Поиск портов…</option></select>
+            <button type="button" class="square" id="refresh-ports" title="Обновить список портов" aria-label="Обновить список портов"><svg><use href="#icon-refresh"/></svg></button>
+          </div>
+        </div>
+
+        <div class="row speed-row">
+          <svg class="row-icon"><use href="#icon-speed"/></svg>
+          <div class="row-label">
+            <h2>Скорость USB</h2>
+            <p>Бод, 8N1</p>
+          </div>
+          <div class="row-controls speeds">
+            <label class="field">Запись прошивки
+              <select id="flash-baud" aria-label="Скорость записи прошивки">
+                <option>115200</option><option>230400</option><option selected>460800</option><option>921600</option><option>1500000</option><option>2000000</option>
+              </select>
+            </label>
+            <label class="field">Монитор порта
+              <select id="boot-baud" aria-label="Скорость монитора после прошивки">
+                <option>9600</option><option>19200</option><option>38400</option><option>57600</option><option selected>115200</option><option>230400</option><option>460800</option><option>921600</option><option>1500000</option><option>2000000</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="row source-row">
+          <svg class="row-icon"><use href="#icon-folder"/></svg>
+          <div class="row-label">
+            <h2>Исходники прошивки</h2>
+            <p class="path" id="source" title="">Загрузка…</p>
+          </div>
+          <div class="row-controls"><button id="choose-source" type="button" hidden>Выбрать папку…</button></div>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <button id="prepare-tools" type="button"><svg><use href="#icon-tools"/></svg> Подготовить ESP-IDF</button>
+        <div class="actions">
+          <button type="button" id="stop" class="danger" hidden disabled><svg><use href="#icon-stop"/></svg> Остановить</button>
+          <button type="button" id="clean" class="clean" title="Очистить каталог сборки выбранной платы" disabled><svg><use href="#icon-clean"/></svg> Очистить</button>
+          <button type="button" id="build" class="primary build" disabled><svg><use href="#icon-build"/></svg> Собрать</button>
+          <button type="button" id="flash" class="primary" disabled><svg><use href="#icon-flash"/></svg> Записать прошивку</button>
+        </div>
+      </div>
+
+      <section class="panel build-progress" id="build-progress-panel" aria-labelledby="compile-title">
+        <div class="bar">
+          <h2 id="compile-title"><svg><use href="#icon-build"/></svg><span>Сборка прошивки</span></h2>
+          <span class="status" id="compile-status" data-level="idle" role="status">Ожидание</span>
+          <button type="button" class="diagnostic-button" id="build-errors" hidden><svg><use href="#icon-warning"/></svg> Подробнее</button>
+        </div>
+        <div class="progress-content">
+          <div class="meter-heading">
+            <div class="meter-stage">
+              <p id="progress-stage">Готов к сборке</p>
+              <p id="progress-detail">Выберите плату и нажмите «Собрать».</p>
+            </div>
+            <div class="meter-value">
+              <strong id="progress-percent">0%</strong>
+              <span id="progress-count" hidden></span>
+            </div>
+          </div>
+          <progress id="compile-progress" aria-label="Выполнение текущего этапа сборки" max="100" value="0"></progress>
+        </div>
+      </section>
+
+      <section class="panel terminal build-terminal" id="build-output-panel" aria-labelledby="build-log-title" hidden>
+        <div class="bar">
+          <h2 id="build-log-title"><svg><use href="#icon-terminal"/></svg> Журнал</h2>
+          <span class="status" id="build-status" data-level="idle" role="status">Ожидание</span>
+          <div class="log-actions">
+            <button type="button" class="flat square" id="copy-build" title="Скопировать журнал" aria-label="Скопировать журнал" disabled><svg><use href="#icon-copy"/></svg></button>
+            <button type="button" class="flat square" id="clear-build" title="Очистить журнал" aria-label="Очистить журнал" disabled><svg><use href="#icon-trash"/></svg></button>
+          </div>
+        </div>
+        <pre id="build-log" tabindex="0" aria-label="Журнал операций">Здесь появится вывод записи прошивки.</pre>
+      </section>
+    </section>
+
+    <section class="view monitor-view" id="monitor-panel" role="tabpanel" aria-labelledby="monitor-tab" hidden>
+      <div class="section-heading"><h1>Монитор порта</h1></div>
+      <div class="panel connection-panel">
+        <svg class="row-icon"><use href="#icon-usb"/></svg>
+        <label class="field monitor-port-field">USB-порт
+          <span class="port-controls">
+            <select id="monitor-port" aria-label="Порт монитора"><option value="">Поиск портов…</option></select>
+            <button type="button" class="square" id="refresh-monitor" title="Обновить список портов" aria-label="Обновить список портов"><svg><use href="#icon-refresh"/></svg></button>
+          </span>
+        </label>
+        <label class="field">Скорость
+          <select id="monitor-baud" aria-label="Скорость монитора порта">
+            <option>9600</option><option>19200</option><option>38400</option><option>57600</option><option selected>115200</option><option>230400</option><option>460800</option><option>921600</option><option>1500000</option><option>2000000</option>
+          </select>
+        </label>
+        <button type="button" class="primary connect" id="connect" disabled><svg><use href="#icon-connect"/></svg><span>Подключить</span></button>
+      </div>
+
+      <section class="panel terminal serial-terminal" aria-labelledby="serial-log-title">
+        <div class="bar">
+          <h2 id="serial-log-title"><svg><use href="#icon-terminal"/></svg> Консоль</h2>
+          <span class="status" id="serial-status" data-level="idle" role="status">Отключён</span>
+          <div class="log-actions">
+            <label class="check" title="Автоматическая прокрутка к новым сообщениям"><input type="checkbox" id="autoscroll" checked> Автопрокрутка</label>
+            <button type="button" class="flat square" id="copy-serial" title="Скопировать консоль" aria-label="Скопировать консоль" disabled><svg><use href="#icon-copy"/></svg></button>
+            <button type="button" class="flat square" id="clear-serial" title="Очистить консоль" aria-label="Очистить консоль" disabled><svg><use href="#icon-trash"/></svg></button>
+          </div>
+        </div>
+        <pre id="serial-log" tabindex="0" aria-label="Сообщения последовательного порта">Подключитесь к порту, чтобы получать сообщения ПЛК.</pre>
+        <form class="send-row" id="send-form">
+          <input id="serial-input" type="text" maxlength="10000" autocomplete="off" spellcheck="false" placeholder="Введите команду…" aria-label="Команда в последовательный порт" disabled>
+          <label class="sr-only" for="ending">Окончание строки</label>
+          <select id="ending" title="Окончание строки"><option value="none">Без окончания</option><option value="lf" selected>LF (\n)</option><option value="cr">CR (\r)</option><option value="crlf">CR + LF</option></select>
+          <button type="submit" id="send" class="primary" disabled><svg><use href="#icon-send"/></svg> Отправить</button>
+        </form>
+      </section>
+    </section>
+  </main>
+  <dialog class="diagnostic-dialog" id="diagnostic-dialog" aria-labelledby="diagnostic-title" aria-describedby="diagnostic-summary">
+    <div class="dialog-header">
+      <div class="dialog-icon"><svg><use href="#icon-warning"/></svg></div>
+      <div class="dialog-heading">
+        <h2 id="diagnostic-title">Ошибка сборки</h2>
+        <p id="diagnostic-summary"></p>
+      </div>
+      <button type="button" class="flat square" id="close-diagnostics" title="Закрыть" aria-label="Закрыть окно ошибок"><svg><use href="#icon-close"/></svg></button>
+    </div>
+    <div class="dialog-content" id="diagnostic-list" tabindex="0" aria-label="Сообщения компилятора"></div>
+    <div class="dialog-actions">
+      <button type="button" id="copy-diagnostics" aria-label="Скопировать ошибки"><svg><use href="#icon-copy"/></svg> Скопировать ошибки</button>
+      <button type="button" class="primary" id="dismiss-diagnostics" autofocus>Закрыть</button>
+    </div>
+  </dialog>
+</body>
+</html>

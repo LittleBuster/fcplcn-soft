@@ -60,9 +60,10 @@ FCPLCn — Прошивка ПЛК
       Установить ESP-IDF и инструменты сборки и прошивки.
   ./install.sh firmware build [--profile МОДЕЛЬ]
       Собрать образ в firmware/dist. Для универсального образа укажите universal.
-  ./install.sh firmware flash [--profile МОДЕЛЬ] [--port ПОРТ] [--yes]
+  ./install.sh firmware flash [--profile МОДЕЛЬ] [--port ПОРТ] [--baud БОД] [--yes]
       Выбрать готовый образ и записать его на ESP32-S3 по USB.
       При одном подходящем устройстве порт определяется автоматически.
+      --baud задаёт скорость прошивки (115200–2000000).
       --yes подтверждает запись для запуска из скрипта.
 
 Подробности: tools/firmware/README.md

@@ -20,6 +20,7 @@ def main(argv=None):
     flash = commands.add_parser("flash", help="Записать готовый образ по USB.")
     flash.add_argument("--profile", metavar="МОДЕЛЬ", help="Идентификатор платы или universal.")
     flash.add_argument("--port", metavar="ПОРТ", help="Явно выбрать последовательный порт.")
+    flash.add_argument("--baud", type=int, metavar="БОД", help="Скорость прошивки (115200–2000000).")
     flash.add_argument("--yes", action="store_true", help="Разрешить запись на указанный контроллер.")
     arguments = parser.parse_args(argv)
 
@@ -34,9 +35,10 @@ def main(argv=None):
             if arguments.action == "build":
                 build_firmware(SOURCE, arguments.profile)
             else:
-                flash_firmware(SOURCE, arguments.profile, arguments.port, arguments.yes)
+                flash_firmware(SOURCE, arguments.profile, arguments.port, arguments.yes, arguments.baud)
     except EOFError:
-        print("\nОперация отменена.")
+        print("\nОперация отменена.", file=sys.stderr)
+        return 130
     except KeyboardInterrupt:
         print("\nОперация прервана.", file=sys.stderr)
         return 130

@@ -4,6 +4,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+from subprocess import CompletedProcess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -53,6 +54,7 @@ class FirmwareOperationsTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.runner = stack.enter_context(patch("lib.firmware_operations.Runner")).return_value
+        self.runner.run.return_value = CompletedProcess([], 0)
         self.tty = stack.enter_context(patch("lib.firmware_operations.sys.stdin.isatty", return_value=False))
         stack.enter_context(patch.dict(os.environ, {"TERM": "dumb"}, clear=True))
         stack.enter_context(redirect_stdout(self.output))
@@ -87,6 +89,45 @@ class FirmwareOperationsTests(unittest.TestCase):
         self.assertIn("kincony-b8", {entry[2] for entry in choose.call_args.args[1].values()})
         self.assertEqual(self.runner.run.call_args.kwargs["env"]["FCPLCN_BOARD_PROFILE"], "kincony-b8")
 
+    def test_windows_build_uses_native_idf_and_verified_profile_packaging(self):
+        sdk = self.source / "sdk/tools/idf.py"
+        sdk.parent.mkdir(parents=True)
+        sdk.touch()
+        for profile in ("universal", "waveshare-lcd-4", "kincony-b16"):
+            with self.subTest(profile=profile):
+                self.runner.run.reset_mock()
+                build = self.source / "build" / profile
+                with patch("lib.firmware_operations.platform.system", return_value="Windows"), patch.dict(
+                        os.environ, {"ESP_IDF_SDK_DIR": str(sdk.parent.parent), "FCPLCN_BASE_BUILD_DIR": str(build)}):
+                    build_firmware(self.source, profile)
+                compile_call, merge_call, package_call = self.runner.run.call_args_list
+                command = [sys.executable, sdk, "-C", self.source / "firmware", "-B", build]
+                fixed_profile = "" if profile == "universal" else profile
+                options = [f"-DFCPLCN_BOOT_BOARD_ID={fixed_profile}"]
+                if profile in ("universal", "waveshare-lcd-4"):
+                    options += [f"-DSDKCONFIG={(build / 'sdkconfig').as_posix()}"]
+                self.assertEqual(compile_call.args[0], [sys.executable, self.source / "firmware/tools/build_with_retry.py",
+                                                        *command, *options, "build"])
+                self.assertEqual(merge_call.args[0], [*command, "merge-bin", "-o", "FCPLCn-full.bin"])
+                mode = ["--setup"] if not fixed_profile else ["--board-id", profile]
+                self.assertEqual(package_call.args[0], [sys.executable, self.source / "firmware/tools/package.py",
+                                                        build, self.bundle.with_name(profile), *mode])
+                self.assertTrue(all(call.kwargs["env"]["FCPLCN_BOARD_PROFILE"] == fixed_profile
+                                    for call in self.runner.run.call_args_list))
+
+    def test_windows_flash_uses_local_virtual_environment_and_com_with_checked_segments(self):
+        python = self.source / "tools/esp/.venv/Scripts/python.exe"
+        python.parent.mkdir(parents=True)
+        python.touch(mode=0o700)
+        with patch("lib.firmware_operations.platform.system", return_value="Windows"):
+            flash_firmware(self.source, "universal", "COM12", True, baud=921600)
+        arguments = self.runner.run.call_args.args[0]
+        self.assertEqual(arguments[:9], [python, "-m", "esptool", "--chip", "esp32s3",
+                                         "--port", "COM12", "--baud", "921600"])
+        self.assertNotIn("--erase-all", arguments)
+        self.assertNotIn("--force", arguments)
+        self.assertIn("write-flash", arguments)
+
     def test_write_only_supported_segments_after_confirmation(self):
         self.tty.return_value = True
         staged = []
@@ -109,6 +150,7 @@ class FirmwareOperationsTests(unittest.TestCase):
                 self.assertFalse(file.is_relative_to(self.bundle))
                 self.assertTrue(str(file).endswith(name))
                 staged.append(file)
+            return CompletedProcess(arguments, 0)
 
         self.runner.run.side_effect = write
         with patch("builtins.input", side_effect=mutate_after_verification):
@@ -123,6 +165,98 @@ class FirmwareOperationsTests(unittest.TestCase):
             with self.subTest(profile=profile, yes=yes):
                 with self.assertRaisesRegex(DeploymentError, message):
                     flash_firmware(self.source, profile, "/dev/ttyUSB0", yes)
+        self.runner.run.assert_not_called()
+        self.runner.output.assert_not_called()
+
+    def test_explicit_flash_baud_is_passed_to_esptool(self):
+        flash_firmware(self.source, "universal", "/dev/ttyUSB0", True, baud=460800)
+        arguments = self.runner.run.call_args.args[0]
+        self.assertEqual(arguments[arguments.index("--port") + 1:arguments.index("--before")],
+                         ["/dev/ttyUSB0", "--baud", "460800"])
+        self.runner.run.assert_called_once()
+        self.assertNotIn("Повторяю", self.output.getvalue())
+
+    def test_flash_retry_reuses_verified_staged_segments_and_prior_confirmation(self):
+        self.tty.return_value = True
+        commands = []
+        for_retry = "FCPLCn: Запись на 460800 бод не удалась. Повторяю на 115200 бод."
+
+        def write(arguments, **kwargs):
+            commands.append(tuple(arguments))
+            self.assertFalse(kwargs["check"])
+            self.assertEqual(arguments[arguments.index("--port") + 1], "/dev/ttyUSB0")
+            self.assertNotIn("--erase-all", arguments)
+            self.assertNotIn("--force", arguments)
+            segment_arguments = arguments[arguments.index("write-flash") + 7:]
+            for (key, (address, _)), (offset, file) in zip(self.segments.items(),
+                                                          zip(segment_arguments[::2], segment_arguments[1::2])):
+                self.assertEqual(offset, address)
+                self.assertEqual(file.read_bytes(), key.encode())
+                self.assertFalse(file.is_relative_to(self.bundle))
+            if len(commands) == 1:
+                self.assertEqual(arguments[arguments.index("--baud") + 1], "460800")
+                (self.bundle / "FCPLCn.bin").write_bytes(b"new image during first write")
+                self.write_package_metadata()
+                return CompletedProcess(arguments, 2)
+            self.assertEqual(arguments[arguments.index("--baud") + 1], "115200")
+            self.assertIn(for_retry, self.output.getvalue())
+            return CompletedProcess(arguments, 0)
+
+        self.runner.run.side_effect = write
+        with patch("builtins.input", return_value="да") as confirm:
+            flash_firmware(self.source, "universal", "/dev/ttyUSB0", False, baud=460800)
+        confirm.assert_called_once()
+        self.runner.output.assert_not_called()
+        self.assertEqual(len(commands), 2)
+        baud_argument = commands[0].index("--baud") + 1
+        self.assertEqual(commands[0][:baud_argument] + commands[0][baud_argument + 1:],
+                         commands[1][:baud_argument] + commands[1][baud_argument + 1:])
+        for file in commands[1][commands[1].index("write-flash") + 8::2]:
+            self.assertFalse(file.exists())
+        self.assertEqual(self.output.getvalue().count(for_retry), 1)
+
+    def test_flash_retry_double_failure_reports_final_code_and_port_guidance(self):
+        self.runner.run.side_effect = [CompletedProcess([], 1), CompletedProcess([], 2)]
+        with self.assertRaisesRegex(DeploymentError, "460800 и 115200.*кодом 2.*Проверьте доступ к порту.*BOOT и RESET"):
+            flash_firmware(self.source, "universal", "/dev/ttyUSB0", True, baud=460800)
+        self.assertEqual(self.runner.run.call_count, 2)
+        self.assertEqual(self.output.getvalue().count("Повторяю на 115200"), 1)
+
+    def test_other_bauds_and_cancelled_or_terminated_writes_do_not_retry(self):
+        for baud, code in ((None, 1), (115200, 1), (921600, 2), (460800, -2), (460800, -15),
+                           (460800, 130), (460800, 143), (460800, 125), (460800, 0xC000013A),
+                           (460800, -1073741510)):
+            with self.subTest(baud=baud, code=code):
+                self.runner.run.reset_mock()
+                self.runner.run.return_value = CompletedProcess([], code)
+                with self.assertRaisesRegex(DeploymentError, f"кодом {code}"):
+                    flash_firmware(self.source, "universal", "/dev/ttyUSB0", True, baud=baud)
+                self.runner.run.assert_called_once()
+        self.assertNotIn("Повторяю", self.output.getvalue())
+
+    def test_write_start_failure_and_keyboard_interrupt_do_not_retry(self):
+        for error in (DeploymentError("не удалось запустить esptool"), KeyboardInterrupt()):
+            with self.subTest(error=type(error)):
+                self.runner.run.reset_mock()
+                self.runner.run.side_effect = error
+                with self.assertRaises(type(error)):
+                    flash_firmware(self.source, "universal", "/dev/ttyUSB0", True, baud=460800)
+                self.runner.run.assert_called_once()
+        self.assertNotIn("Повторяю", self.output.getvalue())
+
+    def test_retry_does_not_bypass_port_and_bundle_validation(self):
+        with self.assertRaisesRegex(DeploymentError, "последовательный порт"):
+            flash_firmware(self.source, "universal", "/dev/../bad", True, baud=460800)
+        (self.bundle / "FCPLCn.bin").write_bytes(b"invalid checksum")
+        with self.assertRaisesRegex(DeploymentError, "SHA-256"):
+            flash_firmware(self.source, "universal", "/dev/ttyUSB0", True, baud=460800)
+        self.runner.run.assert_not_called()
+        self.assertNotIn("Повторяю", self.output.getvalue())
+
+    def test_invalid_flash_baud_prevents_write(self):
+        for baud in (0, 115199, 2000001, -1, 115200.5, "460800", True):
+            with self.subTest(baud=baud), self.assertRaisesRegex(DeploymentError, "Скорость прошивки"):
+                flash_firmware(self.source, "universal", "/dev/ttyUSB0", True, baud=baud)
         self.runner.run.assert_not_called()
         self.runner.output.assert_not_called()
 

@@ -1,0 +1,93 @@
+{
+  "name": "fcplcn-flasher",
+  "version": "0.2.2",
+  "private": true,
+  "description": "FCPLCn desktop firmware builder, USB flasher and serial monitor",
+  "main": "src/main.cjs",
+  "author": "Denisov Foundation Ltd.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "stage": "node scripts/stage-project.cjs",
+    "dist:mac": "npm run stage && electron-builder --mac --publish never",
+    "dist:linux": "npm run stage && electron-builder --linux AppImage --publish never",
+    "dist:linux:docker": "bash scripts/build-linux-docker.sh",
+    "dist:win": "npm run stage && electron-builder --win portable --x64 --publish never --config.npmRebuild=false --config.afterPack=./scripts/verify-windows-package.cjs"
+  },
+  "dependencies": {
+    "serialport": "13.0.0"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "net.fcplcn.flasher",
+    "productName": "FCPLCn Flasher",
+    "toolsets": {
+      "appimage": "1.0.3",
+      "nsis": "1.2.1"
+    },
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": ".build/project",
+        "to": "project"
+      }
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "renderer/assets/icon.png",
+      "identity": "-",
+      "artifactName": "FCPLCn-Flasher-${version}-mac-${arch}.${ext}",
+      "hardenedRuntime": false
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "renderer/assets/icon.png",
+      "category": "Development",
+      "artifactName": "FCPLCn-Flasher-${version}-linux-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "renderer/assets/icon.png",
+      "artifactName": "FCPLCn-Flasher-Portable.exe",
+      "files": [
+        "src/**/*",
+        "renderer/**/*",
+        "package.json",
+        "!**/node_modules/@serialport/bindings-cpp/build{,/**/*}",
+        "!**/node_modules/@serialport/bindings-cpp/prebuilds/!(win32-x64){,/**/*}"
+      ],
+      "extraResources": [
+        {
+          "from": "windows",
+          "to": "windows"
+        }
+      ]
+    },
+    "portable": {
+      "requestExecutionLevel": "user"
+    }
+  }
+}

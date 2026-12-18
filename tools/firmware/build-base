@@ -33,7 +33,8 @@ if [ -z "$FCPLCN_BOARD_PROFILE" ]; then
 else
     printf 'Building FCPLCn for fixed profile %s\n' "$FCPLCN_BOARD_PROFILE"
 fi
-"$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware" -B "$FCPLCN_BUILD_DIR" "$@" build
+"${FCPLCN_PYTHON:-python3}" "$FCPLCN_ROOT/firmware/tools/build_with_retry.py" \
+    "$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware" -B "$FCPLCN_BUILD_DIR" "$@" build
 "$FCPLCN_TOOLS_DIR/idf" -C "$FCPLCN_ROOT/firmware" -B "$FCPLCN_BUILD_DIR" merge-bin -o FCPLCn-full.bin
 if [ -z "$FCPLCN_BOARD_PROFILE" ]; then
     set -- --setup
