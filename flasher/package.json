@@ -15,7 +15,7 @@
     "dist:mac": "npm run stage && electron-builder --mac --publish never",
     "dist:linux": "npm run stage && electron-builder --linux AppImage --publish never",
     "dist:linux:docker": "bash scripts/build-linux-docker.sh",
-    "dist:win": "npm run stage && electron-builder --win portable --x64 --publish never --config.npmRebuild=false --config.afterPack=./scripts/verify-windows-package.cjs"
+    "dist:win": "npm run stage && node scripts/build-windows.cjs"
   },
   "dependencies": {
     "serialport": "13.0.0"
