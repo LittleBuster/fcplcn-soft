@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
-const { prepareUpdateInstall, targetPath, helperEnvironment, checkAppImage } = require('../src/update-install.cjs');
+const { prepareUpdateInstall, targetPath, helperEnvironment, checkAppImage, checkMacExecutable } = require('../src/update-install.cjs');
 
 async function temporary(t, prefix = 'fcplcn-install-test-') {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -39,6 +39,24 @@ test('relaunch environment cannot reference the former portable runtime or mount
     GSETTINGS_SCHEMA_DIR: '/usr/share/glib', FCPLCN_UPDATE_RELAUNCH_READY: 'stale', KEEP: 'value',
   });
   assert.deepEqual(environment, { PATH: '/usr/bin:/bin', GSETTINGS_SCHEMA_DIR: '/usr/share/glib', KEEP: 'value' });
+});
+
+test('macOS checks the Mach-O executable type and CPU without developer tools', async (t) => {
+  const file = path.join(await temporary(t), 'FCPLCn Flasher');
+  const data = Buffer.alloc(32);
+  data.writeUInt32LE(0xfeedfacf, 0);
+  data.writeUInt32LE(0x01000007, 4);
+  data.writeUInt32LE(2, 12);
+  await fs.writeFile(file, data);
+  await checkMacExecutable(file, 'x64');
+  await assert.rejects(checkMacExecutable(file, 'arm64'), /архитектуре/);
+  data.writeUInt32LE(0x0100000c, 4);
+  await fs.writeFile(file, data);
+  await checkMacExecutable(file, 'arm64');
+  await assert.rejects(checkMacExecutable(file, 'x64'), /архитектуре/);
+  data.writeUInt32LE(6, 12);
+  await fs.writeFile(file, data);
+  await assert.rejects(checkMacExecutable(file, 'arm64'), /архитектуре/);
 });
 
 function image(arch, marker) {

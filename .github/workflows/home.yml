@@ -64,6 +64,7 @@ jobs:
       matrix:
         include:
           - { target: mac, runner: macos-15, arch: arm64 }
+          - { target: mac, runner: macos-15-intel, arch: x64 }
           - { target: linux, runner: ubuntu-24.04, arch: x64 }
           - { target: win, runner: windows-2025, arch: x64 }
     defaults:
@@ -89,6 +90,9 @@ jobs:
       - name: Set version in the runner workspace
         shell: bash
         run: node scripts/release.cjs stamp "$VERSION"
+      - name: Check macOS build architecture
+        if: matrix.target == 'mac'
+        run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
       - run: npm ci --include=optional --no-audit --no-fund
       - run: npm test
       - name: Package native app

@@ -1,11 +1,22 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, ipcMain, session, net } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  ipcMain,
+  protocol,
+  session,
+  net,
+  screen,
+  safeStorage,
+} = require('electron');
 const { readFileSync } = require('node:fs');
-const { writeFile } = require('node:fs/promises');
 const { join, sep } = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { HomeCloud, ClientError, illustrations } = require('./cloud.cjs');
+const { createLogin } = require('./login.cjs');
+const { scheme, mediaResponse, saveRecording } = require('./camera-media.cjs');
 const { createHomeUpdater } = require('./updates/index.cjs');
 
 const root = app.getAppPath();
@@ -16,10 +27,27 @@ const renderer = join(root, 'renderer');
 const page = join(renderer, 'index.html');
 const pageURL = pathToFileURL(page).href;
 const title = product.name + ' Home';
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme,
+    privileges: {
+      standard: true,
+      secure: true,
+      corsEnabled: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
 app.setName(title);
 const cloud = new HomeCloud(undefined, app.getPath('userData'));
-const originFile = join(app.getPath('userData'), 'cloud-origin.txt');
 const preview = !app.isPackaged && process.argv.includes('--preview');
+const login = createLogin({
+  directory: app.getPath('userData'),
+  storage: safeStorage,
+  cloud,
+  preview,
+});
 let window;
 let closing;
 let writes = 0;
@@ -30,15 +58,6 @@ const updater = createHomeUpdater({
     if (window && !window.isDestroyed()) window.webContents.send('home:update-progress', data);
   },
 });
-
-function lastServer() {
-  try {
-    const saved = readFileSync(originFile, 'utf8');
-    const url = new URL(saved);
-    if (url.protocol === 'https:' && url.origin === saved) return saved;
-  } catch {}
-  return '';
-}
 
 function expose(method, invoke = (...args) => cloud[method](...args)) {
   ipcMain.handle('home:' + method, async (event, ...args) => {
@@ -56,7 +75,7 @@ function expose(method, invoke = (...args) => cloud[method](...args)) {
     } catch (error) {
       // Neither transport exceptions nor authentication details belong in IPC logs.
       return error instanceof ClientError
-        ? { ok: false, code: error.code, message: error.message }
+        ? { ok: false, code: error.code, message: error.message, status: error.status }
         : {
             ok: false,
             code: 'FAILED',
@@ -68,25 +87,67 @@ function expose(method, invoke = (...args) => cloud[method](...args)) {
 
 // Do not restart while a command or a configuration change is awaiting a reply.
 function exposeWrite(method, invoke = (...args) => cloud[method](...args)) {
-  expose(method, async (...args) => {
-    if (updater.busy) throw new ClientError('Дождитесь окончания обновления.');
-    writes++;
+  expose(method, (...args) => duringWrite(() => invoke(...args)));
+}
+
+async function duringWrite(invoke) {
+  if (updater.busy) throw new ClientError('Дождитесь окончания обновления.');
+  writes++;
+  try {
+    return await invoke();
+  } finally {
+    writes--;
+  }
+}
+
+function installCameras(isolated) {
+  isolated.protocol.handle(scheme, (request) => mediaResponse(cloud, request));
+  const requests = new Map();
+  expose('camera', async (id, home, route, method, body) => {
+    if (typeof id !== 'string' || id.length !== 36 || requests.has(id) || requests.size >= 96)
+      throw new ClientError('Не удалось начать запрос камеры.');
+    const controller = new AbortController();
+    requests.set(id, controller);
     try {
-      return await invoke(...args);
+      const run = () => cloud.camera(home, route, method, body, controller.signal);
+      const readOrRelease =
+        method === 'GET' ||
+        (method === 'DELETE' && typeof route === 'string' && route.startsWith('/camera-streams/'));
+      return await (readOrRelease ? run() : duringWrite(run));
     } finally {
-      writes--;
+      requests.delete(id);
+    }
+  });
+  expose('cancel-camera', (id) => requests.get(id)?.abort());
+  let downloading = false;
+  exposeWrite('save-recording', async (home, route) => {
+    if (downloading) throw new ClientError('Дождитесь загрузки текущего фрагмента.');
+    downloading = true;
+    try {
+      const response = await cloud.cameraDownload(home, route);
+      return await saveRecording(response, app.getPath('downloads'));
+    } catch (error) {
+      if (error instanceof ClientError) throw error;
+      throw new ClientError(
+        'Не удалось сохранить фрагмент. Проверьте соединение и место в загрузках.',
+      );
+    } finally {
+      downloading = false;
     }
   });
 }
 
 function createWindow() {
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const view = new BrowserWindow({
     title,
-    width: 1344,
-    height: 886,
+    x: workArea.x,
+    y: workArea.y,
+    width: Math.min(1344, workArea.width),
+    height: Math.min(886, workArea.height),
     useContentSize: true,
-    minWidth: 1040,
-    minHeight: 710,
+    minWidth: Math.min(1040, workArea.width),
+    minHeight: Math.min(710, workArea.height),
     backgroundColor: '#101416',
     icon: join(root, 'assets/icon.png'),
     autoHideMenuBar: true,
@@ -101,7 +162,6 @@ function createWindow() {
             version: app.getVersion(),
             preview,
             packaged: app.isPackaged,
-            server: lastServer(),
           }),
       ],
       partition: 'home',
@@ -117,7 +177,19 @@ function createWindow() {
   view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   for (const name of ['will-navigate', 'will-frame-navigate', 'will-attach-webview'])
     view.webContents.on(name, (event) => event.preventDefault());
-  view.once('ready-to-show', () => view.show());
+  view.once('ready-to-show', () => {
+    // Measure the outer window including the native title bar.
+    const bounds = view.getBounds();
+    const width = Math.min(bounds.width, workArea.width);
+    const height = Math.min(bounds.height, workArea.height);
+    view.setBounds({
+      width,
+      height,
+      x: workArea.x + Math.round((workArea.width - width) / 2),
+      y: workArea.y + Math.round((workArea.height - height) / 2),
+    });
+    view.show();
+  });
   view.on('close', (event) => {
     if (updater.busy && !updater.quitting) {
       event.preventDefault();
@@ -128,7 +200,7 @@ function createWindow() {
   });
   view.on('closed', () => {
     window = undefined;
-    closing = cloud.logout();
+    closing = cloud.logout().catch(() => {});
   });
   void view.loadFile(page);
 }
@@ -136,10 +208,23 @@ function createWindow() {
 app.whenReady().then(() => {
   // A non-persistent renderer partition has no access to the HTTPS client or its session.
   const isolated = session.fromPartition('home');
-  isolated.setPermissionCheckHandler(() => false);
-  isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  installCameras(isolated);
+  const fullscreen = (contents, permission) =>
+    permission === 'fullscreen' && contents === window?.webContents;
+  isolated.setPermissionCheckHandler(fullscreen);
+  isolated.setPermissionRequestHandler((contents, permission, callback) =>
+    callback(fullscreen(contents, permission)),
+  );
   isolated.on('will-download', (event) => event.preventDefault());
   isolated.webRequest.onBeforeRequest((request, done) => {
+    if (request.url.startsWith(scheme + '://')) {
+      const allowed =
+        request.webContentsId === window?.webContents.id &&
+        ['xhr', 'media'].includes(request.resourceType);
+      return done({ cancel: !allowed });
+    }
+    if (request.resourceType === 'media' && request.url.startsWith('blob:'))
+      return done({ cancel: false });
     let allowed = request.resourceType === 'image' && request.url.startsWith('data:image/');
     try {
       const file = fileURLToPath(request.url);
@@ -166,23 +251,13 @@ app.whenReady().then(() => {
     'history',
   ])
     expose(method);
-  for (const method of [
-    'logout',
-    'setIllustration',
-    'saveTileLayout',
-    'setTilePosition',
-    'command',
-  ])
+  for (const method of ['setIllustration', 'saveTileLayout', 'setTilePosition', 'command'])
     exposeWrite(method);
-  exposeWrite('login', async (credentials) => {
-    const result = await cloud.login(credentials);
-    // Remember only the validated URL after authentication, never the credentials or cookie.
-    const server = new URL(
-      credentials.origin.includes('://') ? credentials.origin : 'https://' + credentials.origin,
-    ).origin;
-    if (server !== lastServer())
-      await writeFile(originFile, server, { mode: 0o600 }).catch(() => {});
-    return result;
+  expose('login-hint', login.hint);
+  exposeWrite('login', login.login);
+  exposeWrite('forget-login', login.forget);
+  exposeWrite('logout', async () => {
+    await Promise.all([cloud.logout(), login.forget()]);
   });
   expose('ready', () => updater.ready());
   expose('check-update', () => updater.check());
@@ -193,14 +268,9 @@ app.whenReady().then(() => {
   });
   expose('cancel-update', () => updater.cancel());
   createWindow();
-  app.on('activate', () => {
-    if (!window) createWindow();
-  });
 });
 
 app.on('window-all-closed', async () => {
-  if (process.platform !== 'darwin') {
-    await Promise.race([closing, new Promise((resolve) => setTimeout(resolve, 1500))]);
-    app.quit();
-  }
+  await Promise.race([closing, new Promise((resolve) => setTimeout(resolve, 1500))]);
+  app.quit();
 });

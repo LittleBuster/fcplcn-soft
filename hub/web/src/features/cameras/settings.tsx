@@ -17,6 +17,7 @@ import type {
 } from '../../../../shared/cameras.js';
 import { api, jsonBody } from '../../api';
 import { Icon } from '../../icons';
+import { RecordingFolderDialog } from './recording-folder';
 
 const defaultRtspPath = '/Streaming/Channels/{channel}01';
 const queryRtspPath = '/stream{channel0}';
@@ -48,6 +49,7 @@ interface CameraSettingsFormProps {
   camera?: CameraView;
   prefill?: CameraDiscoveryCandidate;
   onSaved: (camera: CameraView) => void;
+  onFolderSaved?: (camera: CameraView) => void;
   onDeleted?: (cleanupPending: boolean) => void;
   onCancel?: () => void;
 }
@@ -58,6 +60,7 @@ export function CameraSettingsForm({
   camera,
   prefill,
   onSaved,
+  onFolderSaved,
   onDeleted,
   onCancel,
 }: CameraSettingsFormProps) {
@@ -66,6 +69,8 @@ export function CameraSettingsForm({
   const [erasePassword, setErasePassword] = useState(false);
   const [pending, setPending] = useState<Operation | null>(null);
   const [error, setError] = useState('');
+  const [folderTrigger, setFolderTrigger] = useState<HTMLButtonElement | null>(null);
+  const [folderNotice, setFolderNotice] = useState('');
   const request = useRef<AbortController | null>(null);
   const login = useRef<HTMLInputElement>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -213,7 +218,12 @@ export function CameraSettingsForm({
     });
   }
 
-  return (
+  function closeFolder() {
+    setFolderTrigger(null);
+    folderTrigger?.focus({ preventScroll: true });
+  }
+
+  const form = (
     <form
       class="camera-settings-form"
       onSubmit={(event) => {
@@ -424,6 +434,8 @@ export function CameraSettingsForm({
           liveChannel={draft.channel}
           profiles={onvif ? profiles : rtspChannels.map((id) => ({ id, name: id }))}
           change={(patch) => change({ recording: { ...recording, ...patch } })}
+          openFolder={setFolderTrigger}
+          folderNotice={folderNotice}
         />
         <div class="camera-form-actions">
           {onDeleted && (
@@ -454,6 +466,31 @@ export function CameraSettingsForm({
       )}
     </form>
   );
+
+  return (
+    <>
+      {form}
+      {folderTrigger && (
+        <RecordingFolderDialog
+          camera={camera}
+          selected={recording.folder}
+          close={closeFolder}
+          choose={(folder, updated) => {
+            change({ recording: { ...recording, folder } });
+            if (updated) onFolderSaved?.(updated);
+            setFolderNotice(
+              !updated
+                ? 'Папка выбрана. Добавьте камеру, чтобы начать запись.'
+                : updated.settings?.recording?.enabled
+                  ? 'Папка сохранена.'
+                  : 'Папка сохранена. Нажмите «Сохранить», чтобы включить запись.',
+            );
+            closeFolder();
+          }}
+        />
+      )}
+    </>
+  );
 }
 
 function RecordingSettings({
@@ -461,27 +498,17 @@ function RecordingSettings({
   liveChannel,
   profiles,
   change,
+  openFolder,
+  folderNotice,
 }: {
   value: CameraRecordingSettings;
   liveChannel: string;
   profiles: CameraProfile[];
   change: (patch: Partial<CameraRecordingSettings>) => void;
+  openFolder: (button: HTMLButtonElement) => void;
+  folderNotice: string;
 }) {
-  const [folders, setFolders] = useState<string[]>([]);
-  const folderList = useId();
-  const folderHint = useId();
-  useEffect(() => {
-    if (!value.enabled) return;
-    const request = new AbortController();
-    void api<{ folders: string[] }>('/cameras/archive-folders', { signal: request.signal })
-      .then(({ folders }) => {
-        if (!request.signal.aborted) setFolders(folders);
-      })
-      .catch(() => {
-        // A folder name can still be entered manually when suggestions are unavailable.
-      });
-    return () => request.abort();
-  }, [value.enabled]);
+  const folderField = useId();
 
   return (
     <div class="camera-recording-settings">
@@ -531,27 +558,32 @@ function RecordingSettings({
               data-camera-recording-retention
             />
           </label>
-          <label class="camera-recording-folder">
-            Папка для записи
-            <input
-              list={folderList}
-              value={value.folder}
-              maxLength={64}
-              onInput={(event) => change({ folder: event.currentTarget.value })}
-              autoComplete="off"
-              aria-describedby={folderHint}
-              required
-              data-camera-recording-folder
-            />
-            <datalist id={folderList}>
-              {[...new Set([DEFAULT_CAMERA_ARCHIVE_FOLDER, ...folders])].map((folder) => (
-                <option key={folder} value={folder} />
-              ))}
-            </datalist>
-            <span class="camera-form-hint" id={folderHint}>
-              Выберите или введите имя папки внутри хранилища записей хаба.
-            </span>
-          </label>
+          <div class="camera-recording-folder">
+            <label for={folderField}>Папка для записи</label>
+            <div class="recording-folder-field">
+              <input
+                id={folderField}
+                value={value.folder}
+                title={value.folder}
+                readOnly
+                data-camera-recording-folder
+              />
+              <button
+                type="button"
+                class="button secondary"
+                aria-haspopup="dialog"
+                onClick={(event) => openFolder(event.currentTarget)}
+                data-camera-folder-open
+              >
+                <Icon name="folder" /> Выбрать
+              </button>
+            </div>
+            {folderNotice && (
+              <span class="camera-form-hint" role="status">
+                {folderNotice}
+              </span>
+            )}
+          </div>
         </div>
       )}
     </div>

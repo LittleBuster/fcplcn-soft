@@ -13,6 +13,7 @@ export type IconName =
   | 'car'
   | 'camera'
   | 'camera-off'
+  | 'folder'
   | 'monitor'
   | 'pencil'
   | 'fullscreen'
@@ -69,6 +70,9 @@ export type IconName =
   | 'key';
 
 const drawings: Record<IconName, ComponentChildren> = {
+  folder: (
+    <path d="M2.5 7V5.5a2 2 0 0 1 2-2H9l2.5 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7Zm0 2.5h19" />
+  ),
   pencil: <path d="M4 16 16.3 3.7a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4M4 16l4 4" />,
   backup: (
     <>

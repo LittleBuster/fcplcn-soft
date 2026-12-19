@@ -53,7 +53,7 @@ class FakeRunner:
         self.calls.append((arguments, kwargs))
         if self.fail and self.fail(arguments):
             raise DeploymentError("Имитированная ошибка команды")
-        if "config" in arguments:
+        if "compose" in arguments and "config" in arguments:
             current = self.installed_compose in arguments or any(
                 argument.endswith("installer.compose.json") for argument in arguments
             )
@@ -227,6 +227,87 @@ class LifecycleTests(unittest.TestCase):
         record = dict(self.record, repo="git@github.com:MyOwner/fcplcn-soft.git")
         self.assertEqual(default_image("hub", record, "linux/arm64"),
                          "ghcr.io/myowner/fcplcn-hub:sha-" + "a" * 40)
+
+    def test_branch_and_explicit_ref_are_mutually_exclusive(self):
+        for options in (["--branch", "feature"], ["--branch", "develop", "--ref", "main"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                self.args("hub", "update", *options)
+            self.assertEqual(result.exception.code, 2)
+
+    def test_install_and_update_pin_branch_commit_without_touching_checkout(self):
+        class GitRunner(FakeRunner):
+            def run(self, arguments, **options):
+                if arguments[0] == "git":
+                    return Runner().run(arguments, **options)
+                return super().run(arguments, **options)
+
+        source = self.source_fixture()
+        remote = "https://github.com/Test/repository.git"
+
+        def git(*args):
+            return Runner().output(["git", "-C", source, "-c", "user.name=Test",
+                                    "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false", *args])
+
+        git("init", "--quiet")
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        git("remote", "add", "origin", remote)
+        git("add", ".")
+        git("commit", "-m", "main")
+        main = git("rev-parse", "HEAD")
+        git("tag", "--no-sign", "develop")
+        git("checkout", "-b", "develop")
+        product = source / "config/product.json"
+        product.write_text('{"name":"FCPLCn","test":true}')
+        git("commit", "-am", "develop")
+        develop = git("rev-parse", "HEAD")
+        product.write_text("local edits")
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{source.as_uri()}.insteadOf",
+               "GIT_CONFIG_VALUE_0": remote, "GIT_ALLOW_PROTOCOL": "file"}
+        with patch.dict(os.environ, env), patch("lib.lifecycle.host_platform", return_value="linux/arm64"), \
+             patch("lib.docker.wait_for_cloud_https"), contextlib.redirect_stdout(io.StringIO()):
+            for role in ("hub", "cloud"):
+                runner = GitRunner()
+                state = self.state / role
+                state.mkdir()
+                install = ["--project", "fresh"]
+                if role == "cloud":
+                    install.extend(["--domain", "test.example.com"])
+                    runner.config["services"] = {"cloud": {"image": "cloud:test"}, "db": {"image": "postgres:18"}}
+                steps = []
+                if role == "hub":
+                    steps.append(("install", install, "main", main))
+                    steps.append(("update", ["--branch", "develop"], "develop", develop))
+                else:
+                    steps.append(("install", [*install, "--branch", "develop"], "develop", develop))
+                steps.append(("update", [], "main", main))
+                for action, options, branch, sha in steps:
+                    with self.subTest(role=role, action=action, branch=branch):
+                        deploy(self.args(role, action, *options), runner, state, source)
+                        release = read_json(state / "current/release.json")
+                        self.assertEqual((release["repo"], release["ref"], release["commit"]), (remote, branch, sha))
+                        self.assertEqual(release["image"], f"ghcr.io/test/fcplcn-{role}:sha-{sha}")
+                        self.assertEqual((state / "current/source/config/product.json").read_text(),
+                                         git("show", f"{sha}:config/product.json"))
+        self.assertEqual(git("symbolic-ref", "HEAD"), "refs/heads/develop")
+        self.assertEqual(product.read_text(), "local edits")
+
+    def test_explicit_branch_never_falls_back_to_local_files(self):
+        source = self.source_fixture()
+        args = self.args("hub", "install", "--branch", "develop", "--source-build")
+        with patch("lib.lifecycle.host_platform", return_value="linux/arm64"), \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(DeploymentError, "--repo"):
+            deploy(args, self.runner, self.state, source)
+        self.assertFalse(any("build" in command for command, _ in self.runner.calls))
+
+    def test_cached_release_keeps_newly_selected_branch(self):
+        previous = Stack(self.runner, self.state, self.metadata, dict(self.record, ref="main"))
+        previous.pin_release()
+        atomic_json(previous.release / "release.json", previous.record)
+        selected = Stack(self.runner, self.state, self.metadata, dict(self.record, ref="develop"))
+        selected.pin_release()
+        self.assertEqual(selected.release, previous.release)
+        self.assertEqual(selected.record["ref"], "develop")
+        self.assertEqual(read_json(previous.release / "release.json")["ref"], "main")
 
     def test_repository_credentials_and_non_github_urls_rejected(self):
         for remote in ("https://secret@github.com/a/b", "https://example.com/a/b", "--upload-pack=bad"):
@@ -621,6 +702,13 @@ class LifecycleTests(unittest.TestCase):
                             for command, _ in self.runner.calls))
         self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
         self.assertEqual((self.state / "current").resolve(), self.stack.release)
+
+    def test_switch_branch_at_same_commit_without_restarting(self):
+        self.record["ref"] = "main"
+        self.update_fixture()
+        self.run_update(self.args("hub", "update", "--branch", "develop"), dict(self.record, ref="develop"))
+        self.assertEqual(read_json(self.state / "current/release.json")["ref"], "develop")
+        self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
 
     def test_failed_auxiliary_pull_keeps_existing_stack_online(self):
         args = self.update_fixture()

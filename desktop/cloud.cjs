@@ -6,6 +6,7 @@ const { mkdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
 const https = require('node:https');
 const { join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
+const { cameraRoute, cameraResult, cameraResponse, cameraError } = require('./camera-client.cjs');
 const illustrations = Object.freeze(
   require(
     process.versions.electron && require('electron').app.isPackaged
@@ -16,17 +17,18 @@ const illustrations = Object.freeze(
 const isIllustration = (value) => typeof value === 'string' && Object.hasOwn(illustrations, value);
 
 class ClientError extends Error {
-  constructor(message, code = 'FAILED') {
+  constructor(message, code = 'FAILED', status = 0) {
     super(message);
     this.code = code;
+    this.status = status;
   }
 }
 
 const deny = () => {
-  throw new ClientError('Недостаточно прав для этого действия.', 'FORBIDDEN');
+  throw new ClientError('Недостаточно прав для этого действия.', 'FORBIDDEN', 403);
 };
 const expired = () => {
-  throw new ClientError('Войдите в облако заново.', 'SESSION_EXPIRED');
+  throw new ClientError('Войдите в облако заново.', 'SESSION_EXPIRED', 401);
 };
 const stale = () => {
   throw new ClientError('Состояние изменилось. Обновите показания.', 'STALE');
@@ -143,7 +145,9 @@ function originOf(input) {
   throw new ClientError('Укажите HTTPS-адрес облака без пути, логина и пароля.', 'INVALID_ORIGIN');
 }
 
-function httpsJSON(url, { method, headers, body, signal }) {
+function httpsRequest(url, { method, headers, body, signal, media }) {
+  // Keep the downloadable response streaming and never forward a session to a redirect.
+  if (media) return fetch(url, { method, headers, signal, redirect: 'manual' });
   // Native HTTPS does not follow redirects or transfer cookies to another origin.
   return new Promise((resolve, reject) => {
     const req = https.request(
@@ -447,8 +451,12 @@ function project(snapshot, home, user, includeTiles = false) {
           alarm.value !== null &&
           !snapshot.houseSecurity?.busy &&
           (alarm.value || data.readyToArm === true);
-        if (includeTiles)
+        if (includeTiles) {
+          alarm.zones = rows(data.items)
+            .filter((zone) => itemId(zone.id))
+            .map((zone) => ({ id: zone.id, name: text(zone.name, zone.id) }));
           alarm.tile = tileEntry(alarm, tileDevice, module, { id: 'alarm', name: alarm.name });
+        }
         continue;
       }
       for (const item of rows(data.items)) {
@@ -547,17 +555,11 @@ function project(snapshot, home, user, includeTiles = false) {
       id: scene.id,
       name: text(scene.name, scene.id),
       description: text(scene.description),
-      icon: text(
-        scene.appearance?.icon,
-        scene.id === 'home'
-          ? 'home'
-          : scene.id === 'away'
-            ? 'away'
-            : scene.id === 'prepare'
-              ? 'car'
-              : 'activity',
-      ),
-      color: text(scene.appearance?.color, 'blue'),
+      appearance: {
+        icon: text(scene.appearance?.icon),
+        color: text(scene.appearance?.color),
+      },
+      schedule: { enabled: scene.schedule?.enabled === true },
       writable: control && (admin || (!restricted && (!security || home.securityControl))),
     });
   }
@@ -691,13 +693,13 @@ function chartHistory(history, channel) {
 }
 
 class HomeCloud {
-  constructor(transport = httpsJSON, userData) {
+  constructor(transport = httpsRequest, userData) {
     this.transport = transport;
     this.positionDir = userData && join(userData, 'tile-positions');
     this.positionWrites = Promise.resolve();
   }
 
-  async #request(session, path, payload, method = payload ? 'POST' : 'GET') {
+  async #request(session, path, payload, method = payload ? 'POST' : 'GET', camera) {
     const login = path === '/auth/login',
       logout = path === '/auth/logout';
     if (!logout && this.session !== session) expired();
@@ -708,19 +710,34 @@ class HomeCloud {
       if (payload) headers['X-FCPLCN-CSRF'] = session.csrf;
     }
     if (payload) headers['Content-Type'] = 'application/json';
+    const media = camera?.media;
+    if (media) {
+      headers.Accept = media;
+      headers['Accept-Encoding'] = 'identity';
+    }
     const writing = payload && !login && !logout;
     const savingIllustration = method === 'PATCH' && path.endsWith('/illustration');
     const layout = path.endsWith('/tile-layout');
     let response;
     try {
-      const timeout = AbortSignal.timeout(logout ? 1500 : writing ? 30000 : 15000);
+      const timeout = AbortSignal.timeout(
+        camera?.timeout ?? (logout ? 1500 : writing ? 30000 : 15000),
+      );
+      const signals = [session.abort.signal, timeout];
+      if (camera?.signal) signals.push(camera.signal);
       response = await this.transport(new URL(session.origin + '/api/v1' + path), {
         method,
         headers,
         body: JSON.stringify(payload),
-        signal: logout ? timeout : AbortSignal.any([session.abort.signal, timeout]),
+        signal: logout ? timeout : AbortSignal.any(signals),
+        ...(media && { media: true }),
       });
     } catch {
+      if (camera) {
+        if (this.session !== session) expired();
+        if (camera.signal?.aborted) throw new ClientError('Запрос камеры отменён.', 'ABORTED');
+        throw new ClientError('Не удалось получить ответ от камеры. Проверьте связь с хабом.');
+      }
       if (savingIllustration) illustrationUnconfirmed();
       if (layout && writing) layoutUnconfirmed();
       if (writing) unconfirmed();
@@ -728,6 +745,8 @@ class HomeCloud {
         'Не удалось подключиться к облаку. Проверьте адрес, сеть и сертификат HTTPS.',
       );
     }
+    if (media && (response.status !== 200 || this.session !== session))
+      await response.body?.cancel().catch(() => {});
     if (!logout && this.session !== session) expired();
     const { status, data, cookies } = response;
     if (status === 401) {
@@ -749,6 +768,11 @@ class HomeCloud {
       expired();
     }
     if (status === 403) deny();
+    if (camera) {
+      if (media ? status !== 200 : status < 200 || status >= 300)
+        throw new ClientError(cameraError(status), 'CAMERA', status);
+      return media ? response : data;
+    }
     if (status === 429) throw new ClientError('Слишком много запросов. Повторите попытку позже.');
     if (status === 404 && data?.error === 'Дом не найден') deny();
     if (layout) return layoutReply(status, data, payload);
@@ -1049,6 +1073,43 @@ class HomeCloud {
     return view;
   }
 
+  async #camera(type, homeId, route, method, payload, signal) {
+    const { session, home, base } = this.#access(homeId);
+    const request = cameraRoute(type, route, method, payload, home.canConfigure);
+    if (!request) deny();
+    const check = () => {
+      if (this.session !== session) expired();
+      if (!sameAccess(home, this.#access(homeId).home)) deny();
+      if (signal?.aborted) throw new ClientError('Запрос камеры отменён.', 'ABORTED');
+    };
+    check();
+    const response = await this.#request(session, base + route, payload, method, {
+      ...request,
+      signal,
+    });
+    try {
+      check();
+      if (request.media) return await cameraResponse(request, response, check);
+      return cameraResult(request, response, home.canConfigure);
+    } catch (error) {
+      if (request.media && !response.bodyUsed) await response.body?.cancel().catch(() => {});
+      if (error instanceof ClientError) throw error;
+      throw new ClientError('Облако вернуло некорректные данные камеры.', 'CAMERA', 502);
+    }
+  }
+
+  async camera(homeId, route, method = 'GET', payload, signal) {
+    return this.#camera('json', homeId, route, method, payload, signal);
+  }
+
+  async cameraMedia(homeId, route, signal) {
+    return this.#camera('hls', homeId, route, 'GET', undefined, signal);
+  }
+
+  async cameraDownload(homeId, route, signal) {
+    return this.#camera('download', homeId, route, 'GET', undefined, signal);
+  }
+
   async history(homeId, deviceId, hours) {
     const { session, home, base } = this.#access(homeId);
     const snapshot = session.snapshots.get(homeId);
@@ -1206,4 +1267,4 @@ class HomeCloud {
   }
 }
 
-module.exports = { HomeCloud, ClientError, illustrations };
+module.exports = { HomeCloud, ClientError, illustrations, originOf };

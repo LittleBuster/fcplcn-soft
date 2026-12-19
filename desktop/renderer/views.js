@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { orderedTiles } from './generated/tiles.js';
+import { orderedTiles, sceneArtwork, sceneIds } from './generated/tiles.js';
 const { name, fullName } = window.homeCloud.product;
 const { illustrations } = window.homeCloud;
 const chars = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -13,6 +13,7 @@ const tabs = {
   dashboard: 'Пульт',
   thermo: 'Климат',
   scenes: 'Сценарии',
+  cameras: 'Камеры',
   events: 'События',
   users: 'Доступ',
 };
@@ -60,6 +61,10 @@ export function login(origin) {
    <label>Логин<span class="field">${icon('user')}<input name="username" placeholder="Имя пользователя" required autocomplete="username" maxlength="160" spellcheck="false" autocapitalize="off"></span></label>
    <label>Пароль<span class="field">${icon('lock')}<input name="password" placeholder="Пароль" type="password" autocomplete="current-password" maxlength="256"><button type="button" class="bare" data-action="eye" aria-label="Показать пароль">${icon('eye')}</button></span></label>
    <label id="otp" hidden>Код подтверждения<span class="field">${icon('shield')}<input disabled name="totp" autocomplete="one-time-code" placeholder="Код из приложения" maxlength="32"></span></label>
+   <div class="remember-row">
+     <label><input type="checkbox" name="remember" checked>Запомнить меня</label>
+     <button type="button" class="quiet" data-action="forget-login" hidden>Забыть данные</button>
+   </div>
    <p role="alert" hidden></p>
    <button class="primary" type="submit">Войти ${icon('arrow')}</button>
    ${window.homeCloud.config.preview ? '<button class="quiet" type="button" data-action="demo">Открыть деморежим</button>' : updateButton()}
@@ -78,14 +83,14 @@ export function heading(s) {
    )
    .join('')}</nav>
  <div class="profile"><button class="bare" data-action="refresh" title="Обновить" aria-label="Обновить">${icon('refresh')}</button>
- <button data-action="profile" class="bare">${avatar(user)}<span>${esc((user.name || user.username).split(' ')[0])}</span>${icon('down', 16)}</button></div>
+ <button data-action="profile" class="bare" aria-label="Профиль · ${esc(user.name || user.username)}">${avatar(user)}<span>${esc((user.name || user.username).split(' ')[0])}</span>${icon('down', 16)}</button></div>
  </div></header>`;
 }
 export function footer(s) {
-  const active = s.data?.online && !s.problem;
+  const active = (s.tab === 'cameras' ? s.cameraOnline : s.data?.online) && !s.problem;
   const saving = s.layouts.get(s.home?.id)?.saving;
   return `<footer><div class="wrap"><span class="${s.problem ? 'red' : active ? 'mint' : ''}">${icon('cloud', 18)} ${s.demo ? 'Деморежим' : s.problem ? 'Связь прервана' : s.host}</span><b>·</b><span>${esc(roleName(s.user, s.home))}</span><div class="spacer"></div>
- ${s.home ? `<span class="link-state">${icon('wifi', 16)} ${s.loading ? 'Подключение…' : active ? 'Хаб на связи' : 'Хаб недоступен'}</span><b>·</b>` : ''}
+ ${s.home ? `<span class="link-state">${icon('wifi', 16)} ${s.loading || (s.tab === 'cameras' && s.cameraOnline === undefined && !s.problem) ? 'Подключение…' : active ? 'Хаб на связи' : 'Хаб недоступен'}</span><b>·</b>` : ''}
  <span data-layout-status role="status">${saving ? 'Сохраняем раскладку…' : s.stamp ? 'Обновлено в ' + time(s.stamp) : esc(name) + ' Home'}</span></div></footer>`;
 }
 export function homePicker(s) {
@@ -169,24 +174,9 @@ export function hero(s) {
  </div></section>`;
 }
 function sceneCard(scene, i, compact = false) {
-  const color = ['amber', 'violet', 'rose', 'blue', 'red', 'green', 'slate', 'cyan'].includes(
-    scene.color,
-  )
-    ? scene.color
-    : 'green';
-  const symbol =
-    {
-      socket: 'sockets',
-      light: 'lights',
-      droplet: 'drop',
-      bed: 'moon',
-      sunrise: 'sun',
-      activity: 'events',
-    }[scene.icon] ||
-    scene.icon ||
-    'scenes';
-  return `<button data-scene="${i}" class="scene ${color} ${compact ? 'quick' : ''}" ${!scene.writable ? 'disabled' : ''}>
- ${icon(symbol, compact ? 25 : 38)}<strong>${esc(scene.name)}</strong>
+  const art = sceneArtwork(scene);
+  return `<button data-scene="${i}" data-scene-color="${art.color}" data-scene-icon="${art.icon}" class="scene${compact ? ' quick' : ''}" ${!scene.writable ? 'disabled' : ''}>
+ ${art.svg}<strong>${esc(scene.name)}</strong>
  ${compact ? '' : `<span class="desc">${esc(scene.description)}</span>`}
  <span class="run">${compact ? '' : 'Запустить сценарий'}${icon(scene.writable ? 'play' : 'lock', 16)}</span></button>`;
 }
@@ -241,15 +231,15 @@ export function visibleDevices(s) {
 export function dashboard(s) {
   const filtered = visibleDevices(s);
   const { scenes, devices } = s.data;
+  const quick = sceneIds
+    .map((id) => scenes.findIndex((scene) => scene.id === id))
+    .filter((i) => i >= 0);
   const categories = ['Все', ...new Set(devices.map((d) => family[d.controller]).filter(Boolean))];
   const rooms = [...new Set(devices.map((d) => d.room).filter(Boolean))];
   return `<div class="overview">${hero(s)}<section class="panel quick-panel"><div class="row"><h2>Быстрые сценарии</h2><button class="bare link" data-tab="scenes">Все ${icon('arrow', 16)}</button></div>
  ${
-   scenes.length
-     ? scenes
-         .slice(0, 3)
-         .map((a, i) => sceneCard(a, i, true))
-         .join('')
+   quick.length
+     ? quick.map((i) => sceneCard(scenes[i], i, true)).join('')
      : empty('Сценариев пока нет', '', 'scenes')
  }</section></div>
  <div class="toolbar"><h2>Устройства <b>${filtered.length}</b></h2>

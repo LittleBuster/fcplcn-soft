@@ -883,6 +883,58 @@ test('Camera frames use a single active request per IP and abort when the config
   }
 });
 
+test('Archive folder selection persists independently and rejects unauthorized or stale edits', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-archive-picker-'));
+  const config = loadConfig({ FCPLCN_HUB_MODE: 'demo', FCPLCN_HUB_DATA_DIR: directory }, []);
+  const engine = createEngine(engineOptions(config, product, { labels: {}, onLabelsChanged() {} }));
+  const scenes = new Scenes(engine);
+  const open = () => new HubControl({ engine, scenes, product, mode: 'demo', dataDir: directory });
+  let control = open();
+  t.after(async () => {
+    await control.close();
+    await scenes.stop();
+    await engine.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const endpoint = '/cameras/archive-folders';
+  const choose = (body: Record<string, unknown>, actor?: CloudActor) =>
+    dispatchHubRoute(control, 'POST', endpoint, body, { actor });
+  const { id, revision } = (await dispatchHubRoute(control, 'POST', '/cameras', { ...input }))
+    .data as CameraView;
+  const folder = 'Дача/Ворота';
+  const edit = { id, folder, baseRevision: revision };
+  await assert.rejects(dispatchHubRoute(control, 'GET', endpoint, {}, { actor: observer }), {
+    statusCode: 403,
+  });
+  await assert.rejects(choose(edit, observer), { statusCode: 403 });
+  await assert.rejects(choose({ ...edit, password: 'draft' }), { statusCode: 400 });
+  await assert.rejects(choose({ ...edit, folder: '../secret' }), { statusCode: 400 });
+  await assert.rejects(choose({ ...edit, baseRevision: revision + 1 }), { statusCode: 409 });
+  const root = join(directory, 'recordings');
+  await assert.rejects(stat(join(root, 'Дача')), { code: 'ENOENT' });
+  const { camera } = (await choose(edit)).data as { camera: CameraView };
+  assert.equal(camera.revision, revision + 1);
+  assert.equal(camera.settings?.recording?.enabled, false);
+  assert.equal(camera.settings?.recording?.folder, folder);
+  assert.ok(!JSON.stringify(camera).includes(input.password!));
+  assert.ok((await stat(join(root, folder))).isDirectory());
+  const owner: CloudActor = { role: 'owner', userId: 'owner' };
+  assert.deepEqual((await choose({ ...edit, baseRevision: camera.revision }, owner)).data, {
+    folder,
+    camera,
+  });
+  await control.close();
+  control = open();
+  const folders = ['Архив', 'Дача', folder];
+  assert.deepEqual((await dispatchHubRoute(control, 'GET', endpoint, {})).data, { root, folders });
+  assert.deepEqual((await dispatchHubRoute(control, 'GET', endpoint, {}, { actor: owner })).data, {
+    folders,
+  });
+  assert.deepEqual((await dispatchHubRoute(control, 'GET', '/cameras', {})).data, {
+    cameras: [camera],
+  });
+});
+
 test('Monitor layouts survive hub replacement, isolate cloud viewers and reject stale edits', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'fcplcn-monitor-'));
   const config = loadConfig({ FCPLCN_HUB_MODE: 'demo', FCPLCN_HUB_DATA_DIR: directory }, []);

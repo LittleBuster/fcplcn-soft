@@ -2,6 +2,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
+const { checkBuiltinAppearance } = require('./scenes.browser.cjs');
 
 async function checkPultScenes({ page, context, base }) {
   const endpoint = base + '/api/v1/scenes';
@@ -65,9 +66,7 @@ async function checkPultScenes({ page, context, base }) {
   await expect(run).not.toHaveAttribute('aria-pressed', /.+/);
   await expect(manualCard).toHaveCSS('background-image', /linear-gradient/);
   await expect(manualCard).toHaveAttribute('data-scene-color', 'blue');
-  await expect(
-    instantGroup.locator('.scene-card').filter({ has: page.locator('[data-pult-scene="away"]') }),
-  ).toHaveAttribute('data-scene-color', 'green');
+  await checkBuiltinAppearance(instantGroup);
   const topNav = await page.getByRole('navigation', { name: 'Разделы пульта' }).boundingBox();
   const instantBox = await instantFilter.boundingBox();
   const scheduledBox = await scheduledFilter.boundingBox();

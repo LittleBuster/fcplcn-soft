@@ -139,8 +139,9 @@ export class CameraRecorder {
     );
   }
 
-  async folders(): Promise<string[]> {
-    return this.storage?.folders() ?? [];
+  get archiveStorage(): CameraArchiveStorage {
+    if (this.closed || !this.storage) throw new CameraError('Хранилище записей недоступно', 503);
+    return this.storage;
   }
 
   async removeCamera(cameraId: string): Promise<void> {

@@ -4,10 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   DEFAULT_CAMERA_ARCHIVE_FOLDER,
+  DEFAULT_CAMERA_RETENTION_DAYS,
   MAX_ALARM_CAMERA_JPEG_BYTES,
   MAX_CAMERA_JPEG_BYTES,
   MAX_RTSP_CHANNEL,
   cameraArchiveDownloadGrant,
+  cameraArchiveFolder,
   cameraArchiveOptions,
   cameraPlaybackOptions,
   cameraSnapshotOptions,
@@ -334,12 +336,17 @@ export class CameraService {
     if (!owner) throw new CameraError('Настройки камер доступны владельцу дома', 403);
     if (route.kind === 'archive-folders') {
       requireEmpty(body);
-      const folders = await this.recorder.folders();
+      const storage = this.recorder.archiveStorage;
+      const folders = await storage.folders();
       return {
         status: 200,
-        data: { folders: [...new Set([DEFAULT_CAMERA_ARCHIVE_FOLDER, ...folders])] },
+        data: {
+          folders: [...new Set([DEFAULT_CAMERA_ARCHIVE_FOLDER, ...folders])],
+          ...(!options.actor && { root: storage.root }),
+        },
       };
     }
+    if (route.kind === 'archive-folder-select') return this.selectArchiveFolder(body, options);
     if (route.kind === 'discover') {
       if (options.actor?.source === 'telegram')
         throw new CameraError('Поиск камер доступен в веб-панели', 403);
@@ -382,6 +389,43 @@ export class CameraService {
     this.reconcileRecorder();
     void this.cancel(current.id);
     return { status: 200, data: this.view(next, true) };
+  }
+
+  /** Change only the destination, leaving other form drafts and live streams alone. */
+  private async selectArchiveFolder(
+    body: Record<string, unknown>,
+    options: DispatchOptions,
+  ): Promise<DispatchResult> {
+    const { folder, id, baseRevision, ...extra } = body;
+    requireEmpty(extra);
+    if (!cameraArchiveFolder(folder)) throw new CameraError('Выберите папку в хранилище записей');
+    if (id !== undefined || baseRevision !== undefined) {
+      if (!cameraId(id)) throw new CameraError('Укажите камеру');
+      this.find(id, baseRevision, true);
+    }
+    await this.recorder.archiveStorage.ensureFolder(folder);
+    if (this.closed || options.signal?.aborted) throw new CameraError('Выбор папки отменён', 408);
+    if (id === undefined) return { status: 200, data: { folder } };
+
+    // Directory I/O can overlap a camera edit or removal. Re-read the current revision and list.
+    const current = this.find(id, baseRevision, true);
+    if (current.recording?.folder === folder)
+      return { status: 200, data: { folder, camera: this.view(current, true) } };
+    if (current.revision === Number.MAX_SAFE_INTEGER)
+      throw new CameraError('Достигнут предел версий настроек камеры', 409);
+    const recording = current.recording ?? {
+      enabled: false,
+      channel: current.channel,
+      retentionDays: DEFAULT_CAMERA_RETENTION_DAYS,
+    };
+    const updated = {
+      ...current,
+      recording: { ...recording, folder },
+      revision: current.revision + 1,
+    };
+    this.store.save(this.store.cameras.map((camera) => (camera.id === id ? updated : camera)));
+    this.reconcileRecorder();
+    return { status: 200, data: { folder, camera: this.view(updated, true) } };
   }
 
   private view(camera: StoredCamera, owner: boolean): CameraView {

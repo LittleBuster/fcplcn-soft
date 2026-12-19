@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 async function invoke(method, ...args) {
   const result = await ipcRenderer.invoke('home:' + method, ...args);
-  if (!result.ok) throw { message: result.message, code: result.code };
+  if (!result.ok) throw { message: result.message, code: result.code, status: result.status };
   return result.data;
 }
 
@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('homeCloud', {
     ipcRenderer.on('home:update-progress', listener);
     return () => ipcRenderer.off('home:update-progress', listener);
   },
+  loginHint: () => invoke('login-hint'),
+  forgetLogin: () => invoke('forget-login'),
   login: (credentials) => invoke('login', credentials),
   logout: () => invoke('logout'),
   homes: () => invoke('homes'),
@@ -35,6 +37,9 @@ contextBridge.exposeInMainWorld('homeCloud', {
   tilePosition: (homeId) => invoke('tilePosition', homeId),
   setTilePosition: (homeId, position) => invoke('setTilePosition', homeId, position),
   snapshot: (homeId) => invoke('snapshot', homeId),
+  camera: (id, homeId, route, method, body) => invoke('camera', id, homeId, route, method, body),
+  cancelCamera: (id) => invoke('cancel-camera', id),
+  saveRecording: (homeId, route) => invoke('save-recording', homeId, route),
   command: (homeId, action) => invoke('command', homeId, action),
   users: () => invoke('users'),
   events: (homeId) => invoke('events', homeId),

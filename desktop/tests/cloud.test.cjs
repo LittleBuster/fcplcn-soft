@@ -585,6 +585,22 @@ test('viewer cannot act, browse the directory, or access an unrelated home', asy
   assert.equal(calls.length, 3);
 });
 
+test('scene projection leaves defaults to the hub palette and preserves user overrides', async () => {
+  const { api, snapshot } = fixture();
+  snapshot.scenes.definitions = [
+    { id: 'home', appearance: { icon: 'coffee', color: 'violet' } },
+    { id: 'away' },
+    { id: 'prepare', appearance: { color: 'cyan' } },
+    { id: 'scene-week', schedule: { enabled: true } },
+  ];
+  await api.login(credentials);
+  const { scenes } = await api.snapshot(homeId);
+  assert.deepEqual(scenes[0].appearance, { icon: 'coffee', color: 'violet' });
+  assert.deepEqual(scenes[1].appearance, { icon: '', color: '' });
+  assert.deepEqual(scenes[2].appearance, { icon: '', color: 'cyan' });
+  assert.equal(scenes[3].schedule.enabled, true);
+});
+
 test('projection respects security and owner-only actions and omits stale measurements', async () => {
   const { api, snapshot } = fixture();
   await api.login(credentials);

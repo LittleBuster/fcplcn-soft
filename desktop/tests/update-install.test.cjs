@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -86,6 +86,72 @@ test(
     });
   },
 );
+
+// Tiny ad hoc signed bundles exercise the real Mach-O and signature checks on
+// either kind of Mac. None of the test executables or installers are launched.
+async function macFixture(root, cpu, version, id = 'net.fcplcn.home') {
+  const bundle = path.join(root, 'FCPLCn Home.app');
+  const executable = path.join(bundle, 'Contents', 'MacOS', 'FCPLCn Home');
+  const plist = path.join(bundle, 'Contents', 'Info.plist');
+  await fs.mkdir(path.dirname(executable), { recursive: true });
+  await fs.writeFile(
+    plist,
+    JSON.stringify({
+      CFBundleExecutable: 'FCPLCn Home',
+      CFBundleIdentifier: id,
+      CFBundlePackageType: 'APPL',
+      CFBundleShortVersionString: version,
+    }),
+  );
+  execFileSync('/usr/bin/plutil', ['-convert', 'xml1', plist]);
+  // Prefer a native compiler even when the test runner itself uses Rosetta.
+  execFileSync(
+    '/usr/bin/arch',
+    ['-arm64', '-x86_64', '/usr/bin/clang', '-arch', cpu, '-x', 'c', '-', '-o', executable],
+    {
+      input: 'int main(void) { return 0; }',
+    },
+  );
+  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', bundle], { stdio: 'pipe' });
+  return { bundle, executable };
+}
+
+for (const [arch, cpu, other] of [
+  ['x64', 'x86_64', 'arm64'],
+  ['arm64', 'arm64', 'x86_64'],
+]) {
+  test(
+    `macOS ${arch} stages a signed ${cpu} update and rejects the wrong architecture or bundle ID`,
+    { skip: process.platform !== 'darwin' },
+    async (t) => {
+      const fixture = await temporary(t);
+      const target = await macFixture(path.join(fixture, 'before'), cpu, '1.0.0');
+      const before = await fs.readFile(target.executable);
+      const stage = async (label, candidateCpu, id) => {
+        const next = await macFixture(path.join(fixture, label), candidateCpu, '1.0.1', id);
+        const file = path.join(fixture, label + '.zip');
+        execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', next.bundle, file]);
+        return prepareUpdateInstall({
+          platform: 'darwin',
+          arch,
+          execPath: target.executable,
+          file,
+          version: '1.0.1',
+        });
+      };
+      await assert.rejects(stage('wrong-cpu', other), /архитектуре/);
+      await assert.rejects(stage('wrong-id', cpu, 'net.fcplcn.flasher'), /не принадлежит/);
+      const plan = await stage('compatible', cpu);
+      try {
+        assert.equal(plan.target, await fs.realpath(target.bundle));
+        assert.deepEqual(await fs.readFile(target.executable), before);
+      } finally {
+        await plan.cleanup();
+      }
+      assert.deepEqual(await fs.readdir(path.dirname(target.bundle)), ['FCPLCn Home.app']);
+    },
+  );
+}
 
 function image(arch, marker) {
   const data = Buffer.alloc(80);

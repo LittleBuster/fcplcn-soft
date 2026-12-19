@@ -430,7 +430,8 @@ class Stack:
             if (saved.get("imageId") != self.record["imageId"]
                     or saved.get("serviceImages", {}) != self.record.get("serviceImages", {})):
                 raise DeploymentError("Не совпадает идентификатор неизменяемого релиза.")
-            self.record.update(saved)
+            # A previously pinned image may have been selected via another branch.
+            self.record.update({key: value for key, value in saved.items() if key not in ("repo", "ref")})
         self.prepare_source_mounts()
         self.write_override()
 

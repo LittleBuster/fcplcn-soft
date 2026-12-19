@@ -67,6 +67,7 @@ test('the release manifest covers each platform and mismatched GitHub assets abo
     files.map((file) => file.name),
     [
       'FCPLCn-Home-1.0.1-mac-arm64.app.zip',
+      'FCPLCn-Home-1.0.1-mac-x64.app.zip',
       'FCPLCn-Home-1.0.1-linux-x86_64.AppImage',
       'FCPLCn-Home-Portable.exe',
       'SHA256SUMS',
@@ -75,7 +76,7 @@ test('the release manifest covers each platform and mismatched GitHub assets abo
   assert.equal(
     fs.readFileSync(join(directory, 'SHA256SUMS'), 'utf8'),
     files
-      .slice(0, 3)
+      .slice(0, -1)
       .map(({ name, sha }) => `${sha}  ${name}\n`)
       .join(''),
   );
@@ -86,14 +87,14 @@ test('the release manifest covers each platform and mismatched GitHub assets abo
     state: 'uploaded',
   }));
   verifyUpload(files, assets);
-  assert.throws(() => verifyUpload(files, assets.slice(0, 3)));
-  assets[3].digest = assets[2].digest;
+  assert.throws(() => verifyUpload(files, assets.slice(0, -1)));
+  assets[1].digest = assets[0].digest;
   assert.throws(() => verifyUpload(files, assets), /digest/);
 });
 
 test('missing packages, zero length packages and foreign files cannot be released', (t) => {
   const directory = releaseFiles(t);
-  const file = join(directory, packages('1.0.1')[0]);
+  const file = join(directory, 'FCPLCn-Home-1.0.1-mac-x64.app.zip');
   fs.writeFileSync(file, '');
   assert.throws(() => manifest(directory, '1.0.1'));
   fs.unlinkSync(file);

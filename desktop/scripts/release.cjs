@@ -8,7 +8,7 @@ const { hash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { assetName } = require('../updates/release.cjs');
+const { assetName, packageNames } = require('../updates/release.cjs');
 const { product } = require('../updates/identity.cjs');
 const metadata = require('../package.json');
 const lock = require('../package-lock.json');
@@ -81,11 +81,7 @@ function stamp(version) {
 
 function packages(version) {
   parts(version);
-  return [
-    assetName(version, 'darwin', 'arm64'),
-    assetName(version, 'linux', 'x64'),
-    assetName(version, 'win32', 'x64'),
-  ];
+  return packageNames(version);
 }
 
 function manifest(directory, version) {
@@ -202,7 +198,7 @@ async function publish(version, directory) {
   const notes = [
     `${title} подключается к вашему облаку по HTTPS. Войдите с облачной учётной записью для доступа к пульту, климату, сценариям и событиям.`,
     '',
-    '- **macOS с Apple Silicon** — распакуйте ZIP и перенесите приложение в «Программы».',
+    '- **macOS** — выберите `mac-arm64.app.zip` для Apple Silicon или `mac-x64.app.zip` для Intel. Распакуйте архив и перенесите приложение в «Программы».',
     '- **Linux x64** — разрешите выполнение AppImage и запустите файл.',
     '- **Windows x64** — запустите переносимый EXE из папки пользователя.',
     '',

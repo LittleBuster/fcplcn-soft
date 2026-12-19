@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants, type Dirent } from 'node:fs';
 import {
+  access,
   lstat,
   mkdir,
   open,
@@ -12,7 +13,7 @@ import {
   unlink,
   type FileHandle,
 } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import {
   cameraArchiveFolder,
   cameraIdPattern,
@@ -46,6 +47,13 @@ export interface ArchiveClip {
 interface ArchiveLocation {
   path: string;
   cameraId: string;
+}
+
+interface ArchiveDirectory {
+  path: string;
+  folder: string;
+  device: number;
+  cameraId?: string;
 }
 
 type DiskSpace = (path: string) => Promise<{ available: bigint; capacity: bigint }>;
@@ -115,41 +123,72 @@ export class CameraArchiveStorage {
     private readonly requireMarker = false,
   ) {}
 
+  /** Walk only valid folder names. Never descend into a camera's clips or temporary files. */
+  private async *archiveTree(parent = '', device?: number): AsyncGenerator<ArchiveDirectory> {
+    if (device === undefined) {
+      await this.verifyRoot();
+      const root = await lstat(this.root).catch(ignoreMissing);
+      if (!root?.isDirectory()) return;
+      device = root.dev;
+    }
+    for await (const entry of entries(join(this.root, parent))) {
+      if (!entry.isDirectory()) continue;
+      const folder = parent ? `${parent}/${entry.name}` : entry.name;
+      const cameraId = parent && cameraDirectory.test(entry.name) ? entry.name : undefined;
+      if (!cameraId && !cameraArchiveFolder(folder)) continue;
+      const path = join(this.root, folder);
+      if (!(await this.sameDisk(path, device))) continue;
+      yield { path, folder, device, cameraId };
+      if (!cameraId) yield* this.archiveTree(folder, device);
+    }
+  }
+
   async folders(): Promise<string[]> {
-    await this.verifyRoot();
     const folders: string[] = [];
-    if (!(await directory(this.root))) return folders;
-    const root = await lstat(this.root);
-    for await (const entry of entries(this.root)) {
-      if (entry.isDirectory() && cameraArchiveFolder(entry.name)) {
-        const path = join(this.root, entry.name);
-        if (await this.sameDisk(path, root.dev)) folders.push(entry.name);
-      }
+    for await (const entry of this.archiveTree()) {
+      if (!entry.cameraId) folders.push(entry.folder);
+      // The picker is bounded independently of playback, retention and deletion.
       if (folders.length >= 256) break;
     }
     return folders.sort((a, b) => a.localeCompare(b, 'ru'));
   }
 
+  async ensureFolder(folder: string): Promise<void> {
+    if (!cameraArchiveFolder(folder)) throw new CameraError('Некорректная папка записи');
+    try {
+      await this.verifyRoot();
+      await directory(this.root, !this.requireMarker, true);
+      const { dev } = await lstat(this.root);
+      let path = this.root;
+      for (const part of folder.split('/')) {
+        path = join(path, part);
+        // Recursive mkdir would follow a symbolic link before we can check it.
+        await directory(path, true);
+        if (!(await this.sameDisk(path, dev)))
+          throw new CameraError('Выберите папку на диске архива', 503);
+      }
+      await access(path, constants.R_OK | constants.W_OK | constants.X_OK);
+    } catch (error) {
+      if (error instanceof CameraError) throw error;
+      if ((error as NodeJS.ErrnoException).code === 'ENOSPC')
+        throw new CameraError('Место для записей закончилось', 503);
+      throw new CameraError('Не удалось открыть папку архива для записи', 503);
+    }
+  }
+
   async createCameraDirectory(camera: StoredCamera): Promise<string> {
     const { recording, id } = camera;
-    if (!cameraDirectory.test(id) || !recording || !cameraArchiveFolder(recording.folder))
-      throw new CameraError('Некорректная папка записи');
-    await this.verifyRoot();
-    await directory(this.root, !this.requireMarker, true);
-    const folder = join(this.root, recording.folder);
-    await directory(folder, true);
-    const { dev } = await lstat(this.root);
-    if (!(await this.sameDisk(folder, dev)))
-      throw new CameraError('Выберите папку на диске архива', 503);
-    const path = join(folder, id);
+    if (!cameraDirectory.test(id) || !recording) throw new CameraError('Некорректная папка записи');
+    await this.ensureFolder(recording.folder);
+    const path = join(this.root, recording.folder, id);
     await directory(path, true);
-    if (!(await this.sameDisk(path, dev))) throw new CameraError('Папка архива недоступна', 503);
+    if (!(await this.sameDisk(path))) throw new CameraError('Папка архива недоступна', 503);
     await this.updateRetention(path, recording.retentionDays);
     return path;
   }
 
   async publish(workingFile: string, cameraPath: string, clip: Omit<ArchiveClip, 'path'>) {
-    await this.verifyRoot();
+    await this.verifyDirectory(dirname(workingFile));
     const day = join(cameraPath, dayOf(clip.startAt));
     await directory(day, true);
     if (!(await this.sameDisk(day))) throw new CameraError('Папка архива недоступна', 503);
@@ -173,7 +212,7 @@ export class CameraArchiveStorage {
   }
 
   async beginWriting(path: string, session: string): Promise<string> {
-    await this.verifyRoot();
+    await this.verifyDirectory(path);
     const destination = join(path, `.recording-${session}`);
     this.writing.add(destination);
     try {
@@ -187,7 +226,7 @@ export class CameraArchiveStorage {
 
   async finishWriting(path: string): Promise<void> {
     try {
-      await this.verifyRoot();
+      await this.verifyDirectory(path);
       await this.deletePending(path);
     } finally {
       this.writing.delete(path);
@@ -197,17 +236,10 @@ export class CameraArchiveStorage {
   /** Remove managed recordings wherever this camera has previously written them. */
   async removeCamera(cameraId: string): Promise<void> {
     if (!cameraDirectory.test(cameraId)) throw new CameraError('Некорректный идентификатор камеры');
-    await this.verifyRoot();
-    const root = await lstat(this.root).catch(ignoreMissing);
-    if (!root?.isDirectory()) return;
-    for await (const entry of entries(this.root)) {
-      if (!entry.isDirectory() || !cameraArchiveFolder(entry.name)) continue;
-      const folder = join(this.root, entry.name);
-      if (!(await this.sameDisk(folder, root.dev))) continue;
-      const path = join(folder, cameraId);
-      if (!(await this.sameDisk(path, root.dev))) continue;
-      await this.removeCameraDirectory(path, root.dev);
-      await this.syncDirectory(folder).catch(ignoreMissing);
+    for await (const entry of this.archiveTree()) {
+      if (entry.cameraId !== cameraId) continue;
+      await this.removeCameraDirectory(entry.path, entry.device);
+      await this.syncDirectory(dirname(entry.path)).catch(ignoreMissing);
     }
   }
 
@@ -233,9 +265,9 @@ export class CameraArchiveStorage {
     const clips: ArchiveClip[] = [];
     const first = dayOf(Math.max(0, from - maxClipMs));
     const last = dayOf(to);
-    for (const folder of await this.folders()) {
-      const path = join(this.root, folder, cameraId);
-      if (!(await this.sameDisk(path))) continue;
+    for await (const location of this.archiveTree()) {
+      if (location.cameraId !== cameraId) continue;
+      const { path } = location;
       for await (const entry of entries(path)) {
         if (
           !entry.isDirectory() ||
@@ -258,7 +290,7 @@ export class CameraArchiveStorage {
   async acquire(
     clip: ArchiveClip,
   ): Promise<{ handle: FileHandle; size: number; close: () => Promise<void> }> {
-    await this.verifyRoot();
+    await this.verifyDirectory(dirname(clip.path));
     this.pins.set(clip.path, (this.pins.get(clip.path) ?? 0) + 1);
     const release = () => {
       const count = this.pins.get(clip.path) ?? 1;
@@ -371,15 +403,9 @@ export class CameraArchiveStorage {
 
   private async locations(): Promise<ArchiveLocation[]> {
     const result: ArchiveLocation[] = [];
-    for (const folder of await this.folders()) {
-      const path = join(this.root, folder);
-      for await (const entry of entries(path)) {
-        if (entry.isDirectory() && cameraDirectory.test(entry.name)) {
-          const camera = join(path, entry.name);
-          if (await this.sameDisk(camera)) result.push({ path: camera, cameraId: entry.name });
-        }
-        if (result.length >= 2048) return result;
-      }
+    for await (const { path, cameraId } of this.archiveTree()) {
+      if (cameraId) result.push({ path, cameraId });
+      if (result.length >= 2048) break;
     }
     return result;
   }
@@ -401,6 +427,21 @@ export class CameraArchiveStorage {
     } catch (error) {
       if (missing(error)) return false;
       throw error;
+    }
+  }
+
+  /** Recheck long-lived paths if an archive folder was replaced during recording or playback. */
+  private async verifyDirectory(path: string): Promise<void> {
+    await this.verifyRoot();
+    const root = await lstat(this.root).catch(ignoreMissing);
+    const local = relative(this.root, path);
+    if (!root?.isDirectory() || !local || isAbsolute(local))
+      throw new CameraError('Папка архива недоступна', 503);
+    let current = this.root;
+    for (const part of local.split(sep)) {
+      current = join(current, part);
+      if (part === '..' || !(await this.sameDisk(current, root.dev)))
+        throw new CameraError('Папка архива недоступна', 503);
     }
   }
 
