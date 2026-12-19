@@ -41,9 +41,13 @@ jobs:
       skip: ${{ steps.plan.outputs.skip }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Test release planning and publication
+        run: node --test desktop/tests/release.test.cjs
       - name: Choose numeric Home version
         id: plan
         env:

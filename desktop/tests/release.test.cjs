@@ -5,7 +5,31 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { plan, packages, manifest, verifyUpload } = require('../scripts/release.cjs');
+const { plan, packages, manifest, verifyUpload, waitForDraft } = require('../scripts/release.cjs');
+
+test('a newly created draft may take several reads to appear in GitHub releases', async () => {
+  const draft = { id: 5, draft: true };
+  const waits = [];
+  let reads = 0;
+  const found = await waitForDraft(
+    '1.0.0',
+    (version) => {
+      assert.equal(version, '1.0.0');
+      return ++reads === 3 ? draft : null;
+    },
+    async (ms) => waits.push(ms),
+  );
+  assert.equal(found, draft);
+  assert.deepEqual(waits, [1000, 2000]);
+  await assert.rejects(
+    waitForDraft(
+      '1.0.0',
+      () => null,
+      async () => {},
+    ),
+    /Retry publication/,
+  );
+});
 
 const old = 'a'.repeat(40);
 const current = 'b'.repeat(40);

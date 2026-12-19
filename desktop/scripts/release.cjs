@@ -7,6 +7,7 @@ const { execFileSync } = require('node:child_process');
 const { hash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { assetName } = require('../updates/release.cjs');
 const { product } = require('../updates/identity.cjs');
 const metadata = require('../package.json');
@@ -133,10 +134,45 @@ function findRelease(version) {
   return raw ? JSON.parse(raw) : null;
 }
 
+// GitHub can acknowledge creation before its list endpoint returns the new
+// draft. Retry the read only. Never create a second release or move a tag.
+async function waitForDraft(version, lookup = findRelease, wait = delay) {
+  for (const ms of [0, 1000, 2000, 4000, 8000, 16000, 30000]) {
+    if (ms) await wait(ms);
+    const release = lookup(version);
+    if (release) return release;
+  }
+  throw new Error(`GitHub did not list ${tag(version)} after creation. Retry publication.`);
+}
+
+function packageChanged(previous) {
+  // Compare to the last release, not just HEAD^, so a failed run or a batch
+  // of commits cannot hide an application change.
+  return Boolean(
+    run(
+      'git',
+      'diff',
+      '--name-only',
+      tag(previous),
+      'HEAD',
+      '--',
+      'desktop',
+      ':(exclude)desktop/scripts/release.cjs',
+      ':(exclude)desktop/tests',
+      ':(exclude,glob)desktop/**/*.md',
+      'config/product.json',
+      'cloud/shared/home-illustrations.json',
+      'hub/web/src',
+      'hub/shared',
+      'hub/tsconfig.json',
+    ),
+  );
+}
+
 function prepare() {
   const onMain = process.env.GITHUB_REF === 'refs/heads/main';
   const next = onMain ? remotePlan() : { version: metadata.version };
-  const published = next.existing && findRelease(next.version)?.draft === false;
+  let skip = next.existing && findRelease(next.version)?.draft === false;
   // Do not publish a stale rerun as an upgrade over a newer release.
   if (next.previous) {
     const status = run(
@@ -147,15 +183,15 @@ function prepare() {
       '.status',
     );
     assert.equal(status, 'ahead', 'Home release must descend from the previous release');
+    if (process.env.GITHUB_EVENT_NAME === 'push' && !packageChanged(next.previous)) {
+      skip = findRelease(next.previous)?.draft === false;
+    }
   }
-  console.log(product, next.version, published ? 'already published' : 'build');
-  fs.appendFileSync(
-    process.env.GITHUB_OUTPUT,
-    `version=${next.version}\nskip=${Boolean(published)}\n`,
-  );
+  console.log(product, skip ? 'package already published' : `build ${next.version}`);
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${next.version}\nskip=${Boolean(skip)}\n`);
 }
 
-function publish(version, directory) {
+async function publish(version, directory) {
   assert.equal(process.env.GITHUB_REF, 'refs/heads/main');
   const ref = tag(version);
   const sha = process.env.GITHUB_SHA;
@@ -203,7 +239,7 @@ function publish(version, directory) {
       '--notes',
       notes,
     );
-    release = findRelease(version);
+    release = await waitForDraft(version);
     assert.ok(release?.draft && sameDraft(release.body), 'Missing release draft');
   }
   run('gh', 'release', 'upload', ref, '--clobber', ...files.map(({ file }) => file));
@@ -232,8 +268,12 @@ if (require.main === module) {
       'Missing native package',
     );
     fs.appendFileSync(process.env.GITHUB_OUTPUT, `name=${name}\n`);
-  } else if (action === 'publish') publish(version, directory);
+  } else if (action === 'publish')
+    publish(version, directory).catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
   else throw new Error('Choose prepare, stamp, asset or publish');
 }
 
-module.exports = { plan, packages, manifest, verifyUpload };
+module.exports = { plan, packages, manifest, verifyUpload, waitForDraft, packageChanged };
