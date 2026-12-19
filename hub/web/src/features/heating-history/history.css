@@ -22,14 +22,14 @@
   --heating-history-floor-min: #87c8ff;
   --heating-history-floor-max: #f1c291;
   --heating-history-on: #63ceaa;
-  --heating-history-off: #33475e;
+  --heating-history-off: #3c4550;
   --heating-history-alarm: #ff8b98;
-  --heating-history-unknown: #58667a;
+  --heating-history-unknown: #586374;
   margin: 0;
   padding: 12px 10px 6px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #101723;
+  background: var(--bg);
 }
 .heating-history-caption,
 .heating-history-legend {
@@ -82,7 +82,7 @@
   stroke: var(--line);
 }
 .heating-history-chart svg text {
-  fill: #a4b4ca;
+  fill: #b6bec9;
   font-size: 12px;
 }
 .heating-history-chart .heating-history-lane-label {
@@ -165,14 +165,11 @@
   min-height: 48px;
   padding: 0 10px;
   border: 0;
-  border-top: 1px solid #34465b;
-  border-left: 1px solid #34465b;
-  background: #111e2b40;
-  color: #a4c6ee;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  background: #12161a40;
+  color: var(--secondary-text);
   font-size: 12px;
-}
-.pult-page .pult-tile-footer > .heating-history-trigger-footer:hover {
-  background: #283c54;
 }
 .heating-history-trigger-footer .icon {
   width: 16px;

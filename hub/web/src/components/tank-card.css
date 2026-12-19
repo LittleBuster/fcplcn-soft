@@ -1,9 +1,9 @@
 .tank-card {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #3e6378;
+  border: 1px solid var(--accent-line);
   border-radius: 18px;
-  background: linear-gradient(140deg, #1b303d, #142230);
+  background: var(--panel);
 }
 .tank-control {
   display: grid;
@@ -14,7 +14,7 @@
   min-height: 230px;
   padding: 16px 18px;
   background: transparent;
-  color: #dceafa;
+  color: var(--text);
   text-align: left;
 }
 .tank-control:disabled {
@@ -30,9 +30,9 @@
 .tank-level-number {
   font-size: 28px;
   font-weight: 650;
-  fill: #eefaff;
+  fill: #e9fff7;
   paint-order: stroke;
-  stroke: #18384e;
+  stroke: #173a2e;
   stroke-width: 3px;
   stroke-linejoin: round;
   font-variant-numeric: tabular-nums;
@@ -52,7 +52,7 @@
   align-items: center;
   gap: 7px;
   font-size: 13px;
-  color: #92c8df;
+  color: var(--accent);
 }
 .tank-monitoring-status .icon {
   width: 19px;
@@ -62,11 +62,11 @@
   display: grid;
   gap: 4px;
   font-size: 12px;
-  color: #9eb2c7;
+  color: var(--label);
 }
 .tank-output b {
   font-size: 15px;
-  color: #c7e9f5;
+  color: var(--accent);
   font-weight: 550;
 }
 .tank-levels {
@@ -80,9 +80,9 @@
   gap: 5px;
   min-width: 0;
   padding: 10px 8px;
-  border: 1px solid #344f63;
+  border: 1px solid var(--accent-line);
   border-radius: 10px;
-  color: #8fa7bb;
+  color: var(--muted);
   font-size: 11px;
 }
 .tank-levels b {
@@ -90,14 +90,14 @@
   font-weight: 500;
 }
 .tank-levels .wet {
-  color: #9fe6fa;
-  background: #3fbbd713;
-  border-color: #4c91a7;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-color: var(--accent-border);
 }
 .tank-estimate {
   margin: 0 18px 15px;
   font-size: 11px;
-  color: #8fa5bb;
+  color: var(--muted);
   line-height: 1.45;
 }
 .tank-error {

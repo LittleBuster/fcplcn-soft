@@ -1,0 +1,112 @@
+/* Header, room and category selectors stay put while the devices move. */
+.inside.paged {
+  overflow: clip;
+  padding-bottom: 12px;
+}
+.paged > .wrap {
+  display: grid;
+  height: 100%;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.paged .choose-home span,
+.paged .quick strong {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.paged .toolbar {
+  column-gap: clamp(12px, 1.35vw, 22px);
+}
+.paged .toolbar h2 {
+  flex-shrink: 0;
+}
+.paged .quick-panel {
+  min-height: clamp(200px, calc(100vh - 668px), 280px);
+  padding-block: 12px;
+}
+.paged .quick {
+  padding-block: 6px;
+}
+.tile-window .devices.pult-grid {
+  grid-auto-rows: 210px;
+  align-content: start;
+}
+@media (min-width: 1490px) {
+  .tile-window .devices.pult-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1130px) {
+  .paged .toolbar {
+    column-gap: 10px;
+  }
+  .paged .toolbar h2 {
+    font-size: 20px;
+    gap: 6px;
+  }
+  .paged .picker select {
+    max-width: 158px;
+  }
+  .paged .filters button {
+    padding-inline: 7px;
+  }
+  .tile-pager .page-arrow {
+    width: 27px;
+  }
+}
+@media (max-height: 884px) {
+  .inside.paged {
+    padding-block: 12px 10px;
+  }
+  .paged .toolbar {
+    height: 60px;
+  }
+  .paged .quick-panel {
+    min-height: clamp(176px, calc(100vh - 642px), 212px);
+    padding-block: 10px;
+    gap: 6px;
+  }
+  .paged .quick-panel .row {
+    margin-bottom: 0;
+  }
+  .paged .quick {
+    padding-block: 4px;
+  }
+  .paged .summary {
+    padding-block: 18px;
+  }
+}
+@media (max-height: 801px) {
+  .paged .quick-panel {
+    min-height: clamp(212px, calc(100vh - 498px), 272px);
+    padding-block: 16px;
+    gap: 9px;
+  }
+  .paged .toolbar {
+    height: 68px;
+  }
+  .paged .summary {
+    padding-block: 24px;
+  }
+}
+/* On tall monitors give the next full row priority over a taller summary. */
+@media (min-height: 1060px) {
+  .inside.paged {
+    padding-block: 16px 12px;
+  }
+  .paged .toolbar {
+    height: 66px;
+  }
+  .paged .quick-panel {
+    min-height: min(280px, calc(176px + mod(100vh - 1060px, 224px)));
+    padding-block: 10px;
+    gap: 6px;
+  }
+  .paged .quick {
+    padding-block: 4px;
+  }
+  .paged .summary {
+    padding-block: 20px;
+  }
+}

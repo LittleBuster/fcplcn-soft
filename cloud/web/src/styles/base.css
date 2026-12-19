@@ -3,7 +3,7 @@
  * Порядок разделов: общие элементы, страницы и адаптивная компоновка.
  */
 
-/* Тема: цвета, шрифт и базовая тёмная палитра. */
+/* Типографика облачной панели. */
 :root {
   font-family:
     Inter,
@@ -11,15 +11,10 @@
     BlinkMacSystemFont,
     'Segoe UI',
     sans-serif;
-  color: #e6edf8;
-  background: #0e1620;
+  color: var(--text);
+  background: var(--bg);
   font-synthesis: none;
   font-weight: 450;
-  --muted: #8c9fb7;
-  --border: #2b3b50;
-  --blue: #9fc4fa;
-  --panel: #172231;
-  color-scheme: dark;
 }
 
 /* Базовые элементы, фокус и доступность. */
@@ -52,6 +47,9 @@ a {
 
 button {
   cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 
 button:disabled {
@@ -68,7 +66,7 @@ button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible {
-  outline: 2px solid #b0d4ff;
+  outline: 2px solid var(--accent);
   outline-offset: 4px;
 }
 
@@ -118,7 +116,7 @@ small,
   letter-spacing: 2.5px;
   text-transform: uppercase;
   font-weight: 650;
-  color: #91a7c6;
+  color: var(--muted);
   margin-bottom: 12px;
 }
 

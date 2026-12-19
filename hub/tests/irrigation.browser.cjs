@@ -4,21 +4,25 @@ const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
 
 async function checkIrrigation({ page, base, expectActivePalette }) {
-  const sprinkler = page.locator('[data-pult-tile] .irrigation-symbol').first();
-  const light = page.locator('.pult-kind-lights .pult-tile-icon .icon').first();
-  await expect(sprinkler).toBeVisible();
-  const width = (icon) => icon.evaluate((el) => getComputedStyle(el).width);
-  assert.equal(
-    await width(sprinkler),
-    await width(light),
-    'Watering and light tiles use the same icon size',
-  );
+  // Keep multiple rules visible while editing, then restore the phone view for the next checks.
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1194, height: 834 });
+  const grid = page.locator('.pult-controls.paged:not(.departing)');
+  await page.locator('[data-pult-filter="lights"]').click();
+  const light = grid.locator('.pult-kind-lights .pult-tile-icon .icon').first();
+  await expect(light).toBeVisible();
+  await expect(light).toHaveCSS('width', '60px');
   await page.locator('[data-pult-filter="irrigation"]').click();
-  const cards = page.locator('[data-pult-tile][data-controller-kind="irrigation"]');
+  const cards = grid.locator('[data-pult-tile][data-controller-kind="irrigation"]');
   const garden = cards.filter({ hasText: 'Полив сада' });
   const toggle = garden.locator('[data-irrigation-enable]');
   const state = garden.locator('.irrigation-state');
   await expect(cards).toHaveCount(1);
+  // The compact tile reserves more space for its schedule than a light tile needs.
+  const sprinkler = garden.locator('.irrigation-symbol');
+  await expect(sprinkler).toBeVisible();
+  await expect(sprinkler).toHaveCSS('width', '45px');
+  await expect(sprinkler).toHaveCSS('height', '45px');
   await expect(garden.locator('.irrigation-schedule')).toHaveText('Пн, Ср, Пт · 07:00 · 15 мин');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await toggle.click();
@@ -166,6 +170,17 @@ async function checkIrrigation({ page, base, expectActivePalette }) {
   await expect(standalone.locator('.irrigation-remote-tank')).toContainText(
     'Котельная · Бак с водой',
   );
+  await expect(standalone.locator('.irrigation-symbol')).toHaveCSS('width', '34px');
+  assert.ok(
+    await standalone
+      .locator('.irrigation-face')
+      .evaluate(
+        (face) =>
+          face.scrollWidth <= face.clientWidth + 1 && face.scrollHeight <= face.clientHeight + 1,
+      ),
+    'Watering schedule, remote tank and status fit in the tile',
+  );
   await page.locator('[data-pult-filter="all"]').click();
+  await page.setViewportSize(originalViewport);
 }
 module.exports = { checkIrrigation };

@@ -111,6 +111,27 @@ export class Sessions {
     return this.credentials.snapshot();
   }
 
+  /** Reauthenticate a sensitive operation without minting another session. */
+  verifyAdmin(request: IncomingMessage, password: unknown): number {
+    const now = Date.now(),
+      address = request.socket.remoteAddress || 'unknown';
+    const entry = this.failures.get(address);
+    const failed = entry && entry.until > now ? entry : undefined;
+    if (failed && failed.attempts >= 5) return 429;
+    if (typeof password !== 'string' || Buffer.byteLength(password) > 256) return 400;
+    if (!this.credentials.matches(this.account().username, password)) {
+      if (this.failures.size >= 256 && !failed)
+        this.failures.delete(this.failures.keys().next().value!);
+      this.failures.set(address, {
+        attempts: (failed?.attempts || 0) + 1,
+        until: failed?.until || now + 60000,
+      });
+      return 403;
+    }
+    this.failures.delete(address);
+    return 200;
+  }
+
   /** @brief Require the old password and revoke every existing web session after an atomic save. */
   async change(
     request: IncomingMessage,

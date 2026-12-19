@@ -11,22 +11,15 @@
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--secondary-line);
   border-radius: 10px;
-  background: var(--panel);
-  color: var(--muted);
   font-size: 13px;
 }
 
-.activity-sections button:hover {
-  background: var(--panel-hover);
-  color: var(--text);
-}
-
 .activity-sections button[aria-pressed='true'] {
-  border-color: #557aa4;
-  background: #223954;
-  color: #d9e8ff;
+  border-color: #5a9f8c;
+  background: #29433b;
+  color: #dff9f1;
 }
 
 .activity-sections .icon {

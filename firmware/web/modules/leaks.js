@@ -210,7 +210,10 @@ export function createLeaksUI(context) {
     }
     const list = element('div', 'leak-sensors');
     list.dataset.leakSensors = '';
-    const add = action('+ Добавить датчик');
+    const add = action('Добавить датчик');
+    const plus = element('span', '', '+');
+    plus.setAttribute('aria-hidden', 'true');
+    add.prepend(plus, ' ');
     add.dataset.leakSensorAdd = '';
     add.addEventListener('click', () => {
       const zone = draft();
@@ -264,7 +267,7 @@ export function createLeaksUI(context) {
       );
       fields.append(caption, input);
     }
-    const remove = action('Удалить датчик', 'text-button');
+    const remove = action('Удалить датчик', 'socket-remove');
     remove.dataset.leakSensorRemove = '';
     remove.addEventListener('click', () => {
       const rows = draft();

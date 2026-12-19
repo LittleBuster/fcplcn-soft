@@ -20,7 +20,7 @@
 }
 
 .meteo-history-dialog::backdrop {
-  background: #070c15b8;
+  background: var(--backdrop);
 }
 
 .meteo-history-heading {
@@ -63,11 +63,11 @@
   padding: 12px 10px 8px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #101723;
+  background: var(--bg);
 }
 
 .meteo-history-series[data-history-series='humidityPct'] {
-  --meteo-history-color: var(--cyan);
+  --meteo-history-color: var(--accent);
 }
 
 .meteo-history-series figcaption {
@@ -106,7 +106,7 @@
 }
 
 .meteo-history-series svg text {
-  fill: #a4b4ca;
+  fill: #b6bec9;
   font-size: 14px;
 }
 

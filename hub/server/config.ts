@@ -10,6 +10,9 @@ export interface HubConfig {
   port: number;
   password: string;
   dataDir: string;
+  webUpdateDir?: string;
+  release?: string;
+  hubVersion?: string;
   recordingsDir?: string;
   recordingsRequireMarker?: boolean;
   mode: 'demo' | 'mqtt';
@@ -90,6 +93,12 @@ export function loadConfig(
     brokerUrl,
     databaseUrl: mode === 'mqtt' ? databaseUrl(env) : undefined,
     dataDir: resolve(env.FCPLCN_HUB_DATA_DIR || './data'),
+    ...(mode === 'mqtt' &&
+      env.FCPLCN_HUB_UPDATE_DIR && {
+        webUpdateDir: resolve(env.FCPLCN_HUB_UPDATE_DIR),
+        release: env.FCPLCN_HUB_RELEASE,
+        hubVersion: env.FCPLCN_HUB_VERSION || undefined,
+      }),
     ...(env.FCPLCN_HUB_RECORDINGS_DIR && { recordingsDir: resolve(env.FCPLCN_HUB_RECORDINGS_DIR) }),
     ...(env.FCPLCN_HUB_RECORDINGS_STORAGE?.startsWith('/') === true ||
     env.FCPLCN_HUB_RECORDINGS_REQUIRE_MARKER === '1'

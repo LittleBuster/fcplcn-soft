@@ -11,12 +11,16 @@ export function useHubPortal(selected: string, selectedRef: { current: string })
     const message = (event: MessageEvent) => {
       if (
         event.origin === window.location.origin &&
-        event.source === frame.current?.contentWindow &&
+        frame.current &&
+        event.source === frame.current.contentWindow &&
         event.data?.type === 'fcplcn:portal-height' &&
         event.data.homeId === selectedRef.current &&
         Number.isFinite(event.data.height)
-      )
-        setHeight(Math.max(850, Math.min(30000, Math.ceil(event.data.height))));
+      ) {
+        const paged = event.data.paged === true;
+        frame.current.toggleAttribute('data-tile-pages', paged);
+        setHeight(Math.max(paged ? 210 : 850, Math.min(30000, Math.ceil(event.data.height))));
+      }
     };
     window.addEventListener('message', message);
     return () => window.removeEventListener('message', message);

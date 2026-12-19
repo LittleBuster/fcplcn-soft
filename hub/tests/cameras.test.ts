@@ -882,3 +882,94 @@ test('Camera frames use a single active request per IP and abort when the config
     await engine.stop();
   }
 });
+
+test('Monitor layouts survive hub replacement, isolate cloud viewers and reject stale edits', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-monitor-'));
+  const config = loadConfig({ FCPLCN_HUB_MODE: 'demo', FCPLCN_HUB_DATA_DIR: directory }, []);
+  const engine = createEngine(engineOptions(config, product, { labels: {}, onLabelsChanged() {} }));
+  const scenes = new Scenes(engine);
+  const open = () => new HubControl({ engine, scenes, product, mode: 'demo', dataDir: directory });
+  let control = open();
+  t.after(async () => {
+    await control.close();
+    await scenes.stop();
+    await engine.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const endpoint = '/cameras/monitor';
+  const inspect = async (actor?: CloudActor) =>
+    (await dispatchHubRoute(control, 'GET', endpoint, {}, { actor })).data;
+  const set = (patch: Record<string, unknown>, actor?: CloudActor) =>
+    dispatchHubRoute(control, 'PUT', endpoint, patch, { actor });
+  const { id } = (await dispatchHubRoute(control, 'POST', '/cameras', { ...input }))
+    .data as CameraView;
+  const patch = { screen: 1, layout: 'focus', cameras: [id, '', ''], baseRevision: 0 };
+  assert.deepEqual(await inspect(), { owner: 'local', screens: [] });
+  assert.equal((await set(patch)).status, 200);
+  assert.equal((await set({ ...patch, layout: '1', name: 'Прихожая' }, observer)).status, 200);
+  assert.equal((await set({ ...patch, screen: 8, layout: '9' }, observer)).status, 200);
+  await assert.rejects(set(patch), { statusCode: 409 });
+  await assert.rejects(set({ ...patch, owner: 'local' }, observer), { statusCode: 403 });
+  await assert.rejects(set({ ...patch, cameras: [id, id] }), { statusCode: 400 });
+  await assert.rejects(set({ ...patch, screen: 9 }), { statusCode: 400 });
+  for (const name of [' ', 'а'.repeat(33), 'две\nстроки', 42, null])
+    await assert.rejects(set({ ...patch, name }), { statusCode: 400 });
+  await assert.rejects(set({ ...patch, cameras: Array(10).fill('') }), { statusCode: 400 });
+  await assert.rejects(set({ ...patch, cameras: ['00000000-0000-4000-8000-000000000001'] }), {
+    statusCode: 400,
+  });
+  await assert.rejects(inspect({ ...observer, source: 'telegram' }), { statusCode: 403 });
+  const file = join(directory, 'camera-monitor.json');
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.ok(!(await readFile(file, 'utf8')).includes(input.password!));
+  await control.close();
+  control = open();
+  const first = { revision: 1, screen: 1, layout: 'focus', cameras: [id, '', ''] };
+  assert.deepEqual(await inspect(), { owner: 'local', screens: [first] });
+  assert.deepEqual(await inspect(observer), {
+    owner: 'cloud:' + observer.userId,
+    screens: [
+      { ...first, layout: '1', name: 'Прихожая' },
+      { ...first, screen: 8, layout: '9' },
+    ],
+  });
+  assert.deepEqual(await inspect({ role: 'owner', userId: 'other' }), {
+    owner: 'cloud:other',
+    screens: [],
+  });
+  const legacyEdit = await set({ ...patch, baseRevision: 1 }, observer);
+  assert.deepEqual(legacyEdit.data, {
+    owner: 'cloud:' + observer.userId,
+    screens: [
+      { ...first, screen: 8, layout: '9' },
+      { ...first, revision: 2, name: 'Прихожая' },
+    ],
+  });
+  const cleared = await set({ ...patch, baseRevision: 2, name: '' }, observer);
+  assert.deepEqual(cleared.data, {
+    owner: 'cloud:' + observer.userId,
+    screens: [
+      { ...first, screen: 8, layout: '9' },
+      { ...first, revision: 3 },
+    ],
+  });
+  await dispatchHubRoute(control, 'DELETE', '/cameras/' + id, { baseRevision: 1 });
+  assert.deepEqual(await inspect(), {
+    owner: 'local',
+    screens: [{ ...first, cameras: ['', '', ''] }],
+  });
+  await control.close();
+  const corrupted = JSON.stringify({
+    version: 1,
+    screens: [
+      { ...first, owner: 'local' },
+      { ...first, owner: 'local' },
+    ],
+  });
+  await writeFile(file, corrupted);
+  control = open();
+  await assert.rejects(inspect(), { statusCode: 503 });
+  await assert.rejects(set(patch), { statusCode: 503 });
+  assert.equal(await readFile(file, 'utf8'), corrupted);
+  assert.equal((await dispatchHubRoute(control, 'GET', '/cameras')).status, 200);
+});

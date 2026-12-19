@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect } from 'preact/hooks';
 import type { SessionView } from '../../../shared/types.js';
 import { api, jsonBody } from '../api';
+import { migrateMonitor } from '../features/cameras/monitor-settings';
 
 /** Загружает сессию и отсекает результаты операций, начатых до выхода. */
 export function useHubSession(onLogout: () => void) {
@@ -25,6 +26,13 @@ export function useHubSession(onLogout: () => void) {
   useEffect(() => {
     void loadSession();
   }, []);
+
+  useEffect(() => {
+    if (!session?.authenticated || session.maintenance) return;
+    const controller = new AbortController();
+    migrateMonitor(controller.signal);
+    return () => controller.abort();
+  }, [session?.authenticated, session?.maintenance]);
 
   useEffect(() => {
     if (!session) return;

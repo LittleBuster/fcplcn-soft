@@ -1,0 +1,256 @@
+/* Компактный диалог обновления хаба и облака, как в ISS Img Builder. */
+.hub-update-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 22px;
+  margin-bottom: 26px;
+  overflow-wrap: anywhere;
+}
+
+.hub-update-row > .icon {
+  color: var(--accent);
+}
+
+.hub-update-row h2 {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: -0.22px;
+}
+
+.hub-update-row h2 small {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.hub-update-row p {
+  margin: 5px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.hub-update-row .button {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.hub-update-row[data-status='available'] p,
+.hub-update-dialog[data-status='available'] h2 {
+  color: var(--accent);
+}
+
+.hub-update-row[data-status='available'] .button::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.hub-update-dialog {
+  color: var(--text);
+  background: #1b2128;
+  width: min(474px, 94%);
+  max-width: 94%;
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px #0002;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+
+.hub-update-dialog::backdrop {
+  background: #07090dbb;
+  backdrop-filter: blur(4px);
+}
+
+.hub-update-dialog header,
+.hub-update-source,
+.hub-update-actions,
+.hub-update-meter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hub-update-dialog h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 630;
+  letter-spacing: -0.22px;
+  outline: none;
+}
+
+.hub-update-close {
+  border: 0;
+  padding: 8px 10px;
+  display: grid;
+  color: var(--muted);
+  background: transparent;
+  border-radius: 9px;
+  margin-right: -6px;
+}
+
+.hub-update-close:hover {
+  background: #ffffff0f;
+  color: var(--accent);
+}
+
+.hub-update-source {
+  color: var(--muted);
+  font-size: 13px;
+  flex-wrap: wrap;
+  margin: 4px 0 16px;
+}
+
+.hub-update-source a {
+  text-decoration: none;
+  color: var(--accent);
+  font-weight: 500;
+  padding-inline: 5px;
+  border-radius: 5px;
+  margin-right: -5px;
+}
+
+.hub-update-source a:hover {
+  background: #83e5c114;
+  color: var(--accent-light);
+}
+
+.hub-update-dialog p {
+  line-height: 1.5;
+  color: #d1dbe6;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-update-dialog[data-status='error'] p,
+.hub-update-dialog p[role='alert'],
+.hub-update-row[data-status='error'] p {
+  color: #ffaba7;
+}
+
+.hub-update-secret {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-weight: 520;
+  cursor: pointer;
+}
+
+.hub-update-secret + .hub-update-secret {
+  border-top: 0;
+  margin-top: 0;
+}
+
+.hub-update-secret input {
+  background: #101419;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: var(--text);
+  min-width: 0;
+  font-weight: 400;
+}
+
+.hub-update-secret input::placeholder {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.hub-update-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.hub-update-actions .button {
+  border-radius: 9px;
+  font:
+    550 14px/1.4 system-ui,
+    sans-serif;
+  padding: 10px 15px;
+}
+
+.hub-update-meter {
+  margin-block: 24px 26px;
+  min-height: 1.5em;
+  gap: 12px;
+  color: var(--accent);
+  font:
+    13px/1.5 ui-monospace,
+    'SFMono-Regular',
+    Consolas,
+    monospace;
+}
+
+.hub-update-meter progress {
+  appearance: none;
+  overflow: hidden;
+  flex: 1;
+  width: 0;
+  height: 6px;
+  accent-color: var(--accent);
+  border: 0;
+  border-radius: 4px;
+  background: #303842;
+}
+
+.hub-update-meter progress::-webkit-progress-bar {
+  background: #303842;
+}
+
+.hub-update-meter progress::-webkit-progress-value {
+  background: var(--accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hub-update-meter progress::-webkit-progress-value {
+    transition: width 180ms ease-out;
+  }
+}
+
+.hub-update-meter progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+@media (max-width: 620px) {
+  .hub-update-row {
+    flex-wrap: wrap;
+    padding: 16px;
+    gap: 12px;
+  }
+  .hub-update-row > div {
+    flex: 1 1 65%;
+  }
+  .hub-update-row .button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 450px) {
+  .hub-update-dialog {
+    padding: 16px;
+  }
+  .hub-update-secret input {
+    font-size: 16px;
+  }
+  .hub-update-actions .button {
+    font-size: 13px;
+    padding-inline: 10px;
+  }
+}
+
+@media (max-width: 365px) {
+  .hub-update-actions .button {
+    width: 100%;
+  }
+}

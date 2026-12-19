@@ -19,7 +19,7 @@
   width: 46px;
   height: 46px;
   flex-shrink: 0;
-  color: var(--accent, #91baff);
+  color: var(--accent);
   fill: none;
   stroke: currentColor;
   stroke-width: 1.7;
@@ -33,7 +33,7 @@
 
 .cloud-firmware-heading p,
 .cloud-firmware-hint {
-  color: var(--muted, #a7b6cb);
+  color: var(--muted);
   line-height: 1.6;
 }
 
@@ -68,11 +68,11 @@
 .cloud-firmware-progress progress {
   width: 100%;
   height: 10px;
-  accent-color: #94bcff;
+  accent-color: var(--accent);
 }
 
 .cloud-firmware-progress span {
-  color: var(--muted, #a7b6cb);
+  color: var(--muted);
 }
 
 /* Запуск, отмена загрузки и повторное чтение состояния. */

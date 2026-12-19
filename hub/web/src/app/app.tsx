@@ -14,6 +14,9 @@ import { ScenesPanel } from '../scenes';
 import { DevicePage } from '../pages/device';
 import { CloudPanel } from '../cloud';
 import { AccountPanel } from '../account';
+import { BackupPanel } from '../features/backup/panel';
+import { SystemUpdates, type UpdateApi } from '../features/web-update';
+import { api, jsonBody } from '../api';
 import { HouseSecurityStatus } from '../house-security';
 import { CamerasPage } from '../features/cameras/page';
 import { ActivityPage } from '../pages/activity';
@@ -24,6 +27,13 @@ import { PageHeading } from './page-heading';
 import { ActionNotice, ConnectionNotice } from './notices';
 import { Icon } from '../icons';
 import { canConfigure, canControl, portal } from '../portal';
+
+const updateApi: UpdateApi = (path, body, signal) =>
+  api(path, {
+    signal,
+    cache: 'no-store',
+    ...(body !== undefined && { method: 'POST', ...jsonBody(body) }),
+  });
 
 /** Запоминает предложение для этого хаба в текущем браузере. */
 function offerPasswordOnce() {
@@ -41,6 +51,8 @@ function offerPasswordOnce() {
 export function App() {
   usePortalHeight();
   const [passwordOffer, setPasswordOffer] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
   const navigation = useHubNavigation(() => notices.setNotice(null));
 
   // Сброс интерфейса идёт до ожидания ответа logout, чтобы старые данные сразу закрылись.
@@ -53,11 +65,15 @@ export function App() {
     navigation.setSelectedId(null);
     navigation.setConfiguringId(null);
   });
-  const data = useHubSnapshot(auth, () => {
-    navigation.setConfiguringId(null);
-    commands.setSceneStarting(false);
-    commands.setPending(new Set());
-  });
+  const data = useHubSnapshot(
+    auth,
+    () => {
+      navigation.setConfiguringId(null);
+      commands.setSceneStarting(false);
+      commands.setPending(new Set());
+    },
+    backupBusy || updateBusy,
+  );
   const notices = useHubNotices(data.snapshot?.scenes.runs[0]?.id);
   const commands = useHubCommands(auth, data, notices);
   const scenes = useHubScenes(data, auth, (starting) => {
@@ -68,6 +84,7 @@ export function App() {
   const { session, initialError, loadSession, loginUsername, logout } = auth;
   const { snapshot, loadError, refreshing, refresh } = data;
   const { view, selectedId, configuringId, navigate } = navigation;
+  const system = !portal && (view === 'backup' || view === 'restore');
   const devices = snapshot?.devices || [];
   const selected = devices.find((device) => device.id === selectedId);
   const brokerConnected = Boolean(snapshot?.broker.connected && !loadError && data.connectionFresh);
@@ -86,14 +103,42 @@ export function App() {
         onLogin={(value, emptyPassword) => {
           auth.acceptLogin(value);
           clearNotice();
-          setPasswordOffer(!portal && value.authenticated && emptyPassword && offerPasswordOnce());
+          setPasswordOffer(
+            !portal &&
+              !system &&
+              !value.maintenance &&
+              value.authenticated &&
+              emptyPassword &&
+              offerPasswordOnce(),
+          );
         }}
       />
+    );
+  if (!portal && session.maintenance)
+    return (
+      <main class="backup-maintenance">
+        <header>
+          <strong>{session.product.name} · Обслуживание хаба</strong>
+          {session.requiresLogin && (
+            <button class="button secondary" onClick={() => void logout()}>
+              <Icon name="logout" /> Выйти
+            </button>
+          )}
+        </header>
+        <BackupPanel maintenance onBusy={setBackupBusy} />
+      </main>
     );
   if (passwordOffer)
     return (
       <main class="account-first-login" data-password-setup>
-        <AccountPanel onChanged={accountChanged} onLater={() => setPasswordOffer(false)} />
+        <AccountPanel
+          onChanged={accountChanged}
+          onLater={() => setPasswordOffer(false)}
+          onRestore={() => {
+            setPasswordOffer(false);
+            navigate('restore');
+          }}
+        />
       </main>
     );
   if (portal && view === 'cameras')
@@ -113,7 +158,18 @@ export function App() {
       navigate={navigate}
       logout={logout}
     >
-      {view !== 'cameras' && (
+      {!portal && !backupBusy && (view !== 'pult' || updateBusy) && (
+        <SystemUpdates
+          service="hub"
+          api={updateApi}
+          icon={<Icon name="refresh" />}
+          name={session.product.name}
+          system={view === 'backup'}
+          canOffer={view !== 'restore' && !configuringId && !commands.sceneStarting}
+          onBusy={setUpdateBusy}
+        />
+      )}
+      {view !== 'cameras' && !system && (
         <>
           <PageHeading
             snapshot={snapshot}
@@ -145,7 +201,18 @@ export function App() {
           showQuick={view === 'overview' && !selected && !configuringId}
         />
       ) : null}
-      {view === 'cameras' ? (
+      {system ? (
+        <BackupPanel
+          key={view}
+          restore={view === 'restore'}
+          onSelect={navigate}
+          onBusy={setBackupBusy}
+          onMaintenance={() =>
+            auth.setSession((current) => current && { ...current, maintenance: true })
+          }
+          snapshot={data.connectionFresh && !loadError ? snapshot : null}
+        />
+      ) : view === 'cameras' ? (
         <CamerasPage />
       ) : view === 'cloud' ? (
         <CloudPanel />
@@ -178,6 +245,7 @@ export function App() {
           openDevice={navigation.openDevice}
           configureIrrigation={canConfigure ? navigation.configureIrrigation : undefined}
           onPultSettingsSaved={data.acceptPultSettings}
+          onNotice={notices.setNotice}
           hubAvailable={data.connectionFresh && !loadError && snapshot.cloud?.online !== false}
           sceneGroup={navigation.pultSceneGroup}
           onSelectSceneGroup={navigation.selectPultSection}

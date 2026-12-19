@@ -42,7 +42,7 @@
   justify-content: center;
   align-items: center;
   padding: 45px 20px;
-  background: radial-gradient(ellipse at 50% 35%, #1a365129, transparent 50%), #101721;
+  background: radial-gradient(ellipse at 50% 35%, #2d333b29, transparent 50%), var(--bg);
 }
 
 .login-card {
@@ -88,7 +88,7 @@
 .login-card label {
   display: block;
   font-size: 12px;
-  color: #aebed4;
+  color: var(--label);
   margin-top: 19px;
 }
 
@@ -116,7 +116,7 @@
   justify-content: center;
   gap: 6px;
   margin-top: 21px;
-  color: #738aa6;
+  color: var(--subtle);
   font-size: 10px;
 }
 
@@ -127,7 +127,7 @@
 
 .login-product {
   font-size: 10px;
-  color: #63758e;
+  color: #657285;
   margin-top: 25px;
   letter-spacing: 0.5px;
 }
@@ -138,7 +138,7 @@
   place-items: center;
   width: min(650px, 95vw);
   height: min(650px, 95vw);
-  border: 1px solid #213249;
+  border: 1px solid var(--line);
   border-radius: 50%;
   opacity: 0.4;
 }
@@ -147,14 +147,14 @@
   content: '';
   position: absolute;
   inset: 36px;
-  border: 1px dashed #2c4564;
+  border: 1px dashed #3c4450;
   border-radius: 50%;
 }
 
 .login-orbit .icon {
   width: 120px;
   height: 120px;
-  color: #5b85b5;
+  color: var(--subtle);
 }
 
 @keyframes turn {

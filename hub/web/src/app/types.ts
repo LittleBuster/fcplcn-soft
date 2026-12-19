@@ -8,5 +8,7 @@ export type View =
   | 'scenes'
   | 'cameras'
   | 'cloud'
+  | 'backup'
+  | 'restore'
   | 'account';
 export type Notice = { tone: 'success' | 'error' | 'warning'; text: string };

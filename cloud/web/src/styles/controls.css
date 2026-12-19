@@ -1,7 +1,7 @@
 /* Общие поверхности, кнопки и действия. */
 .panel {
   background: var(--panel);
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 18px;
 }
 
@@ -21,7 +21,7 @@
 }
 
 .card > h2 .icon {
-  color: #94bdf7;
+  color: var(--accent);
 }
 
 .card > p {
@@ -29,9 +29,9 @@
 }
 
 .button {
-  border: 1px solid #91b6eb;
-  background: #9bbff1;
-  color: #10233c;
+  border: 1px solid var(--accent-border);
+  background: var(--accent);
+  color: var(--accent-text);
   min-height: 44px;
   border-radius: 9px;
   font-weight: 650;
@@ -43,10 +43,63 @@
   text-align: center;
 }
 
-.button.secondary {
-  background: #1b2a3d;
-  color: #d0dff4;
-  border-color: #354e6e;
+.button.secondary,
+.icon-button,
+.home-tabs button,
+.telegram-keyboard button,
+input[type='file']::file-selector-button {
+  background: var(--secondary-bg);
+  color: var(--secondary-text);
+  border: 1px solid var(--secondary-line);
+}
+
+.button.secondary:enabled:not(.danger) > .icon,
+.icon-button,
+.home-tabs .icon {
+  color: var(--accent);
+}
+
+.button.secondary:disabled > .icon,
+.icon-button:disabled:not(.danger) {
+  color: var(--muted);
+}
+
+.icon-button.active,
+.home-tabs button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .button:enabled:not(.secondary, .danger):hover {
+    background: var(--accent-hover);
+  }
+
+  :is(.button.secondary, .icon-button, .home-tabs button, .telegram-keyboard button):enabled:not(
+      .danger
+    ):hover,
+  input[type='file']:enabled:hover::file-selector-button {
+    background: var(--secondary-hover);
+    border-color: var(--accent);
+  }
+}
+
+:is(.button.secondary, .icon-button, .home-tabs button, .telegram-keyboard button):not(
+    .danger
+  ):focus-visible,
+input[type='file']:focus-visible::file-selector-button {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+:is(.button.secondary, .icon-button, .home-tabs button, .telegram-keyboard button):enabled:not(
+    .danger
+  ):active,
+input[type='file']:enabled:active::file-selector-button {
+  background: var(--secondary-active);
+  border-color: var(--accent);
 }
 
 .button.small {
@@ -63,15 +116,12 @@
 .text-button {
   border: 0;
   background: transparent;
-  color: #9dc3f7;
+  color: var(--accent);
   padding: 7px;
   font-size: 13px;
 }
 
 .icon-button {
-  border: 1px solid #30445e;
-  color: #a9c9f3;
-  background: #1a293c;
   width: 41px;
   height: 41px;
   border-radius: 10px;
@@ -101,9 +151,9 @@ input,
 select {
   width: 100%;
   min-width: 0;
-  color: #e1e9f5;
-  background: #101b29;
-  border: 1px solid #354a64;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--secondary-line);
   border-radius: 9px;
   padding: 12px 13px;
   min-height: 44px;
@@ -111,31 +161,41 @@ select {
 }
 
 input::placeholder {
-  color: #6f85a1;
+  color: #89939f;
+}
+
+input[type='file']::file-selector-button {
+  margin-right: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+input[type='file']:enabled::file-selector-button {
+  cursor: pointer;
 }
 
 input:focus,
 select:focus {
-  border-color: #89b6f4;
+  border-color: var(--accent);
 }
 
 input[readonly] {
-  color: #a9bfdc;
-  background: #142132;
+  color: var(--secondary-text);
+  background: var(--panel-2);
 }
 
 label.checkbox {
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #b4c4da;
+  color: var(--secondary-text);
 }
 
 .checkbox input {
   width: 17px;
   min-height: 17px;
   height: 17px;
-  accent-color: #9bbff1;
+  accent-color: var(--accent);
   flex: none;
 }
 
@@ -157,9 +217,9 @@ label.checkbox {
   display: grid;
   place-items: center;
   border-radius: 12px;
-  border: 1px solid #3a567b;
-  background: #1c304b;
-  color: #b2d0fa;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .brand strong {
@@ -180,10 +240,10 @@ label.checkbox {
   align-items: center;
   gap: 13px;
   padding: 16px 20px;
-  border: 1px solid #38506f;
+  border: 1px solid var(--accent-line);
   border-radius: 12px;
-  background: #1b2b41;
-  color: #bcd6fb;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -191,7 +251,8 @@ label.checkbox {
 .notice .icon-button {
   margin-left: auto;
   background: transparent;
-  border: 0;
+  border-color: transparent;
+  color: inherit;
 }
 
 .notice.error {
@@ -201,9 +262,7 @@ label.checkbox {
 }
 
 .notice.success {
-  background: #1b372e;
-  border-color: #3b6251;
-  color: #a0dec0;
+  color: var(--accent);
 }
 
 .notice.warning {
@@ -215,8 +274,8 @@ label.checkbox {
 .badge {
   padding: 7px 11px;
   border-radius: 999px;
-  background: #233449;
-  color: #b6cae5;
+  background: var(--panel-hover);
+  color: var(--secondary-text);
   font-size: 11px;
   white-space: nowrap;
 }

@@ -8,30 +8,30 @@
 }
 
 .board-shell {
-  fill: #1a2f48;
-  stroke: #759fd4;
+  fill: #223731;
+  stroke: #69e0be;
   stroke-width: 1.4;
 }
 
 .board-wire {
-  stroke: #557a9a;
+  stroke: #569986;
   stroke-width: 2;
   stroke-linecap: round;
 }
 
 .board-lines {
-  stroke: #405c7c;
+  stroke: #447869;
   stroke-width: 1;
 }
 
 .board-chip {
-  fill: #203d5a;
-  stroke: #86b5f4;
+  fill: #2a453d;
+  stroke: #91e9d0;
   stroke-width: 1.5;
 }
 
 .board-chip-lines {
-  stroke: #6e9cc9;
+  stroke: #72c5ae;
   stroke-width: 1.2;
 }
 
@@ -42,7 +42,7 @@
 }
 
 .board-traces {
-  stroke: #497a9c;
+  stroke: #529380;
   stroke-width: 1.4;
 }
 
@@ -52,11 +52,11 @@
 }
 
 .board-led-secondary {
-  fill: #8cbaff;
+  fill: #a0ebd6;
 }
 
 .board-text {
-  stroke: #5f83a7;
+  stroke: #60a692;
   stroke-width: 1;
   stroke-linecap: round;
 }
@@ -83,13 +83,13 @@
 .device-card-title .icon {
   width: 17px;
   height: 17px;
-  color: #829cc1;
+  color: var(--muted);
 }
 
 .device-model {
   font-size: 9px;
   letter-spacing: 0.3px;
-  color: #7b90ad;
+  color: var(--muted);
   margin-top: 5px;
 }
 
@@ -105,26 +105,26 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: #b7c7de;
+  color: var(--secondary-text);
   font-size: 10px;
 }
 
 .device-modules .icon {
   width: 16px;
   height: 16px;
-  color: #8aa8d0;
+  color: var(--muted);
 }
 
 .device-open-label {
   margin: 0 -19px;
   padding: 12px 19px;
-  border-top: 1px solid #2a3b52;
+  border-top: 1px solid var(--secondary-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #8fb7ee;
+  color: var(--accent);
   font-size: 10px;
-  background: #172334;
+  background: #1d2229;
 }
 
 .device-open-label .icon {

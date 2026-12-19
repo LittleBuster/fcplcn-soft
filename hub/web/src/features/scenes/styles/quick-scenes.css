@@ -4,16 +4,16 @@
   --scene-accent: #a6caff;
   --scene-muted: #97abc6;
   --scene-border: #3b5573;
-  --scene-bg-start: #1d3046;
-  --scene-bg-end: #182331;
+  --scene-bg-start: #25364a;
+  --scene-bg-end: #1b2433;
 }
 
 [data-scene-color='green'] {
-  --scene-accent: #99ddbe;
+  --scene-accent: var(--accent);
   --scene-muted: #98b6aa;
-  --scene-border: #4b5d55;
+  --scene-border: #4b6b5c;
   --scene-bg-start: #233b35;
-  --scene-bg-end: #182b2b;
+  --scene-bg-end: #192923;
 }
 
 [data-scene-color='amber'] {
@@ -21,7 +21,7 @@
   --scene-muted: #b9ae97;
   --scene-border: #6a5940;
   --scene-bg-start: #3b342a;
-  --scene-bg-end: #272b2e;
+  --scene-bg-end: #29241e;
 }
 
 [data-scene-color='violet'] {
@@ -29,7 +29,7 @@
   --scene-muted: #b8acca;
   --scene-border: #5b4b78;
   --scene-bg-start: #352c4c;
-  --scene-bg-end: #232237;
+  --scene-bg-end: #252137;
 }
 
 [data-scene-color='rose'] {
@@ -37,7 +37,7 @@
   --scene-muted: #c1a8b7;
   --scene-border: #704b61;
   --scene-bg-start: #3f2a3a;
-  --scene-bg-end: #2c2333;
+  --scene-bg-end: #2c2230;
 }
 
 [data-scene-color='cyan'] {
@@ -52,8 +52,8 @@
   --scene-accent: #c2cedd;
   --scene-muted: #aab4c4;
   --scene-border: #4a586a;
-  --scene-bg-start: #2b3645;
-  --scene-bg-end: #232c38;
+  --scene-bg-start: #2c333b;
+  --scene-bg-end: #22262c;
 }
 
 [data-scene-color='red'] {
@@ -61,7 +61,7 @@
   --scene-muted: #c6aaa9;
   --scene-border: #795154;
   --scene-bg-start: #452c30;
-  --scene-bg-end: #30242d;
+  --scene-bg-end: #302226;
 }
 
 .scenes-panel {
@@ -96,7 +96,7 @@
 }
 
 .scene-run-button:not(:disabled):hover {
-  background: #b7d8ff0a;
+  background: color-mix(in srgb, var(--scene-accent) 4%, transparent);
 }
 
 .scene-run-button:disabled {
@@ -110,7 +110,7 @@
   height: 68px;
   flex-shrink: 0;
   color: var(--scene-accent);
-  filter: drop-shadow(0 0 13px #9fc5ff1c);
+  filter: drop-shadow(0 0 13px color-mix(in srgb, var(--scene-accent) 11%, transparent));
 }
 
 .scene-art > .icon {
@@ -165,21 +165,13 @@
   width: 28px;
   height: 28px;
   padding: 5px;
-  border: 1px solid #7893b13b;
+  border: 1px solid var(--secondary-line);
   border-radius: 7px;
-  color: #9fb5d2;
-  background: #12203266;
 }
 
 .scene-settings-button .icon {
   width: 15px;
   height: 15px;
-}
-
-.scene-settings-button:not(:disabled):hover {
-  color: #d8e8ff;
-  border-color: #7b9fcb;
-  background: #29415f;
 }
 
 .scene-settings-button:disabled {
@@ -195,7 +187,7 @@
 }
 
 .scene-first-hint {
-  color: #7e94b2;
+  color: var(--muted);
   font-size: 10px;
   line-height: 1.8;
   margin-top: 12px;

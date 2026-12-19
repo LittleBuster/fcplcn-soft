@@ -10,7 +10,7 @@ export function LastContactCard({ settings }: { settings: TelegramSettings }) {
   return (
     <section class="panel telegram-card telegram-contact-card">
       <div class="telegram-section-title">
-        <span class="telegram-card-icon green">
+        <span class="telegram-card-icon">
           <Icon name="person" />
         </span>
         <div>

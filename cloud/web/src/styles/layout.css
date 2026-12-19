@@ -4,8 +4,8 @@
   gap: 35px;
   align-items: center;
   padding: 20px 34px;
-  border-bottom: 1px solid #29384c;
-  background: #101a26;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
   position: relative;
   z-index: 1;
 }
@@ -19,12 +19,11 @@
 }
 
 .home-select > .icon {
-  color: #9bb9df;
+  color: var(--accent);
 }
 
 .home-select select {
-  border-color: #2e435d;
-  background: #172538;
+  background: var(--panel);
 }
 
 .account-actions {
@@ -38,14 +37,18 @@
   align-items: center;
   gap: 10px;
   border: 0;
-  color: #c4d2e5;
+  color: var(--secondary-text);
   background: transparent;
   font-size: 13px;
   padding: 4px;
 }
 
 .account-button.active {
-  color: #accdfb;
+  color: var(--accent);
+}
+
+.account-button:is(:hover, :focus-visible) .avatar {
+  border-color: var(--accent);
 }
 
 .avatar {
@@ -53,10 +56,10 @@
   place-items: center;
   width: 35px;
   height: 35px;
-  background: #293c57;
-  border: 1px solid #3a567c;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
   border-radius: 50%;
-  color: #c7ddfb;
+  color: var(--accent);
   font-size: 13px;
 }
 

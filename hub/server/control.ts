@@ -29,7 +29,7 @@ export interface HubControlOptions extends HistoryReaders {
   mode: 'demo' | 'mqtt';
   onBusy?: (busy: boolean) => void;
   dataDir?: string;
-  recordingsDir?: string;
+  recordingsDir?: string | null;
   recordingsRequireMarker?: boolean;
   houseSecurity?: HouseSecurity;
   cameraBackend?: CameraBackend;

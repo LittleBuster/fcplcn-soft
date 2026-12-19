@@ -1,0 +1,289 @@
+import { icon } from './icons.js';
+import { orderedTiles } from './generated/tiles.js';
+const { name, fullName } = window.homeCloud.product;
+const { illustrations } = window.homeCloud;
+const chars = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => chars[c]);
+export const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d).replace('.', ',') : '—');
+const label = (v, on, off) => (v === true ? on : v === false ? off : 'Нет данных');
+const brand = `<div class="brand"><img src="../assets/icon.svg" width="46" height="46" alt="">${esc(name)} <b>Home</b></div>`;
+export const time = (at) =>
+  new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const tabs = {
+  dashboard: 'Пульт',
+  thermo: 'Климат',
+  scenes: 'Сценарии',
+  events: 'События',
+  users: 'Доступ',
+};
+const family = {
+  lights: 'Свет',
+  sockets: 'Розетки',
+  thermostats: 'Климат',
+  meteo: 'Климат',
+  heating: 'Климат',
+  power: 'Контроль',
+  leaks: 'Контроль',
+  security: 'Контроль',
+  irrigation: 'Вода',
+  tanks: 'Вода',
+};
+export const roleName = (user, home) =>
+  user.isAdmin
+    ? 'Администратор'
+    : home?.role === 'owner'
+      ? 'Владелец'
+      : home?.role === 'viewer'
+        ? 'Наблюдатель'
+        : 'Пользователь';
+export function updateButton() {
+  return `<button type="button" class="quiet app-version" data-action="check-update" title="Проверить обновления">${icon('refresh', 15)} ${esc(name)} Home · ${esc(window.homeCloud.config.version)}</button>`;
+}
+function avatar(person, i = 0) {
+  const initials = (person.name || person.username)
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p.charAt(0))
+    .join('');
+  return `<span class="avatar tone-${i % 4}">${esc(initials.toUpperCase())}</span>`;
+}
+export function empty(title, message = '', symbol = 'cloud') {
+  return `<div class="empty">${icon(symbol, 36)}<h3>${esc(title)}</h3><span>${esc(message)}</span></div>`;
+}
+export function login(origin) {
+  return `<main class="auth"><section class="signin panel">
+  <div class="art"><div class="dots"></div><div>${brand}<p>${esc(fullName)}</p></div><img src="house.svg" alt="" class="house"></div>
+  <form id="login">
+   <h1>Вход в облако</h1>
+   <label>Адрес облака<span class="field">${icon('cloud')}<input name="origin" value="${esc(origin)}" placeholder="https://cloud.example.ru" required maxlength="300" spellcheck="false" autocapitalize="off"></span></label>
+   <label>Логин<span class="field">${icon('user')}<input name="username" placeholder="Имя пользователя" required autocomplete="username" maxlength="160" spellcheck="false" autocapitalize="off"></span></label>
+   <label>Пароль<span class="field">${icon('lock')}<input name="password" placeholder="Пароль" type="password" autocomplete="current-password" maxlength="256"><button type="button" class="bare" data-action="eye" aria-label="Показать пароль">${icon('eye')}</button></span></label>
+   <label id="otp" hidden>Код подтверждения<span class="field">${icon('shield')}<input disabled name="totp" autocomplete="one-time-code" placeholder="Код из приложения" maxlength="32"></span></label>
+   <p role="alert" hidden></p>
+   <button class="primary" type="submit">Войти ${icon('arrow')}</button>
+   ${window.homeCloud.config.preview ? '<button class="quiet" type="button" data-action="demo">Открыть деморежим</button>' : updateButton()}
+  </form>
+ </section></main>`;
+}
+export function heading(s) {
+  const user = s.user;
+  return `<header class="top"><div class="wrap">
+ ${brand}
+ <nav aria-label="Разделы">${Object.entries(tabs)
+   .filter(([id]) => id !== 'users' || user.isAdmin)
+   .map(
+     ([id, t]) =>
+       `<button data-tab="${id}" aria-pressed="${id === s.tab}">${icon(id, 18)}${t}</button>`,
+   )
+   .join('')}</nav>
+ <div class="profile"><button class="bare" data-action="refresh" title="Обновить" aria-label="Обновить">${icon('refresh')}</button>
+ <button data-action="profile" class="bare">${avatar(user)}<span>${esc((user.name || user.username).split(' ')[0])}</span>${icon('down', 16)}</button></div>
+ </div></header>`;
+}
+export function footer(s) {
+  const active = s.data?.online && !s.problem;
+  const saving = s.layouts.get(s.home?.id)?.saving;
+  return `<footer><div class="wrap"><span class="${s.problem ? 'red' : active ? 'mint' : ''}">${icon('cloud', 18)} ${s.demo ? 'Деморежим' : s.problem ? 'Связь прервана' : s.host}</span><b>·</b><span>${esc(roleName(s.user, s.home))}</span><div class="spacer"></div>
+ ${s.home ? `<span class="link-state">${icon('wifi', 16)} ${s.loading ? 'Подключение…' : active ? 'Хаб на связи' : 'Хаб недоступен'}</span><b>·</b>` : ''}
+ <span data-layout-status role="status">${saving ? 'Сохраняем раскладку…' : s.stamp ? 'Обновлено в ' + time(s.stamp) : esc(name) + ' Home'}</span></div></footer>`;
+}
+export function homePicker(s) {
+  return `<button data-action="homes" class="bare choose-home" ${!s.homes.length ? 'disabled' : ''}><span>${esc(s.home?.name)}</span>${icon('down', 22)}</button>`;
+}
+export function illustrationPath(id) {
+  return id !== 'house' && Object.hasOwn(illustrations, id) ? `buildings/${id}.svg` : 'house.svg';
+}
+export const canEditIllustration = (s) => s.user.isAdmin && s.home?.canConfigure;
+function homeArt(s) {
+  const image = `<img src="${illustrationPath(s.home.illustration)}" class="house" alt="${esc(illustrations[s.home.illustration] || illustrations.house)}">`;
+  return canEditIllustration(s)
+    ? `<button type="button" class="bare hero-art" data-action="illustration" aria-label="Изменить рисунок объекта" title="Изменить рисунок объекта">${image}<span class="art-pencil">${icon('pencil', 16)}</span></button>`
+    : `<div class="hero-art">${image}</div>`;
+}
+export function illustrationGallery(s) {
+  const current = s.home.illustration;
+  const choices = Object.entries(illustrations)
+    .map(
+      ([id, label]) => `<label class="illustration-choice">
+    <input type="radio" name="illustration" value="${id}" ${current === id ? 'checked autofocus' : ''}>
+    <img src="${illustrationPath(id)}" alt="">
+    <span>${esc(label)}<i>${icon('check', 15)}</i></span>
+  </label>`,
+    )
+    .join('');
+  return `<div class="illustration-grid" role="radiogroup" aria-label="Рисунок объекта">${choices}</div>
+    <div role="alert" hidden></div>
+    <div class="actions"><span class="save-hint">${icon(s.demo ? 'play' : 'cloud', 18)}${s.demo ? 'В деморежиме рисунок сохранится до закрытия приложения.' : 'Рисунок увидят все пользователи объекта.'}</span>
+    <button data-action="close">Отмена</button><button class="primary" data-action="save-illustration" disabled>Сохранить</button></div>`;
+}
+function metric(symbol, title, value, unit) {
+  return `<div class="metric"><span>${icon(symbol, 16)}${esc(title)}</span><strong>${value}<small>${unit}</small></strong></div>`;
+}
+export function hero(s) {
+  const start = `<section class="panel hero"><div class="dots"></div>${homeArt(s)}
+    <div class="summary">${homePicker(s)}`;
+  if (!s.data)
+    return (
+      start +
+      `<div class="protection dim">${icon('wifi', 18)} Нет данных от хаба</div></div></section>`
+    );
+  const { devices, online } = s.data;
+  const security = devices.filter((d) => d.controller === 'security');
+  const alarm = security.some((d) => d.online && d.triggered === true);
+  const armed = security.every((d) => d.online && d.value === true);
+  const disarmed = security.every((d) => d.online && d.value === false);
+  const securityLabel = alarm
+    ? 'Тревога'
+    : armed
+      ? 'Под охраной'
+      : disarmed
+        ? 'Охрана снята'
+        : 'Проверьте охрану';
+  const sensors = devices.filter(
+    (d) => d.controller === 'meteo' && d.online && Number.isFinite(d.temperatureC),
+  );
+  const outdoors = sensors.find((d) =>
+    /улиц|двор|балкон|участок|outdoor/i.test(d.room + ' ' + d.name),
+  );
+  const inside = sensors.find((d) => d !== outdoors);
+  const measures = [];
+  if (inside)
+    measures.push(metric('thermo', inside.room || inside.name, fmt(inside.temperatureC), ' °C'));
+  if (Number.isFinite(inside?.humidityPct))
+    measures.push(metric('drop', 'Влажность', fmt(inside.humidityPct, 0), ' %'));
+  if (outdoors) measures.push(metric('meteo', 'На улице', fmt(outdoors.temperatureC), ' °C'));
+  if (measures.length < 3)
+    measures.push(
+      metric(
+        'dashboard',
+        'Устройства',
+        devices.filter((d) => d.online).length,
+        ' / ' + devices.length,
+      ),
+    );
+  if (measures.length < 2) measures.push(metric('scenes', 'Сценарии', s.data.scenes.length, ''));
+  return `${start}
+ <div class="protection ${!online || alarm ? 'red' : security.length && !armed && !disarmed ? 'gold' : 'mint'}">${icon(security.length ? 'shield' : 'wifi', 18)}${!online ? 'Хаб недоступен' : security.length ? securityLabel : 'Хаб на связи'}</div>
+ <div class="metrics">${measures.join('')}</div>
+ </div></section>`;
+}
+function sceneCard(scene, i, compact = false) {
+  const color = ['amber', 'violet', 'rose', 'blue', 'red', 'green', 'slate', 'cyan'].includes(
+    scene.color,
+  )
+    ? scene.color
+    : 'green';
+  const symbol =
+    {
+      socket: 'sockets',
+      light: 'lights',
+      droplet: 'drop',
+      bed: 'moon',
+      sunrise: 'sun',
+      activity: 'events',
+    }[scene.icon] ||
+    scene.icon ||
+    'scenes';
+  return `<button data-scene="${i}" class="scene ${color} ${compact ? 'quick' : ''}" ${!scene.writable ? 'disabled' : ''}>
+ ${icon(symbol, compact ? 25 : 38)}<strong>${esc(scene.name)}</strong>
+ ${compact ? '' : `<span class="desc">${esc(scene.description)}</span>`}
+ <span class="run">${compact ? '' : 'Запустить сценарий'}${icon(scene.writable ? 'play' : 'lock', 16)}</span></button>`;
+}
+export function stateLabel(d) {
+  if (!d.online) return 'Нет связи';
+  switch (d.controller) {
+    case 'lights':
+      return label(d.value, 'Включён', 'Выключен');
+    case 'sockets':
+      return label(d.value, 'Включена', 'Выключена');
+    case 'security':
+      return d.triggered ? 'Тревога' : label(d.value, 'Под охраной', 'Охрана снята');
+    case 'leaks':
+      return label(d.value, 'Протечка', 'Сухо');
+    case 'irrigation':
+      return label(d.valveActual ?? d.actual, 'Идёт полив', 'Полив остановлен');
+    case 'power':
+      return label(d.value, 'Все фазы в норме', 'Сбой питания');
+    case 'heating':
+      return label(d.value, 'Идёт нагрев', 'Нагрев выключен');
+    case 'thermostats':
+      return label(d.actual, d.mode === 'cooling' ? 'Идёт охлаждение' : 'Идёт нагрев', 'Ожидание');
+    case 'tanks':
+      return label(d.pumpActual, 'Насос включён', 'Насос выключен');
+    default:
+      return '';
+  }
+}
+export function tone(d) {
+  if (!d.online) return 'off';
+  if (
+    d.triggered ||
+    (d.controller === 'leaks' && d.value === true) ||
+    (d.controller === 'power' && d.value === false)
+  )
+    return 'fault';
+  if (d.controller === 'lights' || d.controller === 'heating') return d.value ? 'hot' : 'off';
+  if (d.controller === 'thermostats') return d.actual ? 'hot' : 'ok';
+  if (d.controller === 'sockets') return d.value ? 'ok' : 'off';
+  return 'ok';
+}
+export const symbol = (d) => d.icon || (d.controller === 'security' ? 'shield' : d.controller);
+export function visibleDevices(s) {
+  return orderedTiles(
+    s.data.devices.filter(
+      (d) =>
+        (!s.room || s.room === d.room) && (s.filter === 'Все' || s.filter === family[d.controller]),
+    ),
+    s.layouts.get(s.home.id)?.order || [],
+  );
+}
+export function dashboard(s) {
+  const filtered = visibleDevices(s);
+  const { scenes, devices } = s.data;
+  const categories = ['Все', ...new Set(devices.map((d) => family[d.controller]).filter(Boolean))];
+  const rooms = [...new Set(devices.map((d) => d.room).filter(Boolean))];
+  return `<div class="overview">${hero(s)}<section class="panel quick-panel"><div class="row"><h2>Быстрые сценарии</h2><button class="bare link" data-tab="scenes">Все ${icon('arrow', 16)}</button></div>
+ ${
+   scenes.length
+     ? scenes
+         .slice(0, 3)
+         .map((a, i) => sceneCard(a, i, true))
+         .join('')
+     : empty('Сценариев пока нет', '', 'scenes')
+ }</section></div>
+ <div class="toolbar"><h2>Устройства <b>${filtered.length}</b></h2>
+ <div class="filters">${categories.map((f) => `<button data-filter="${f}" aria-pressed="${f === s.filter}">${f}</button>`).join('')}</div>
+ <span class="spacer"></span>
+ <div class="tile-pager" role="group" aria-label="Страницы устройств" hidden></div>
+ <label class="picker">${icon('room', 17)}<select aria-label="Комната" id="room"><option value="">Все комнаты</option>${rooms.map((r) => `<option ${s.room === r ? 'selected' : ''} value="${esc(r)}">${esc(r)}</option>`).join('')}</select>${icon('down', 16)}</label></div>
+ <div class="tile-window">
+ <div class="devices pult-grid pult-page">${filtered.length ? '' : empty('Устройств нет', 'Проверьте выбранную комнату и категорию.', 'settings')}</div>
+ <div class="edge-prompt previous" aria-hidden="true">${icon('left')}</div>
+ <div class="edge-prompt next" aria-hidden="true">${icon('right')}</div>
+ </div>`;
+}
+export function sceneList(s) {
+  return `<div class="scenes">${s.data.scenes.map((a, i) => sceneCard(a, i)).join('') || empty('Нет сценариев для этого дома', '', 'scenes')}</div>`;
+}
+export function people(s) {
+  if (!s.users) return empty('Загрузка пользователей…', '', 'users');
+  return `<section class="panel directory"><table><thead><tr><th>Пользователь</th><th>Права в облаке</th><th>Доступные дома</th><th>Уведомления</th></tr></thead><tbody>${s.users.users
+    .map(
+      (u, i) => `<tr>
+ <td><div class="person">${avatar(u, i)}<div><strong>${esc(u.name)}</strong><small>${esc(u.username)}</small></div></div></td>
+ <td><span class="${u.isAdmin ? 'mint' : ''}">${u.isAdmin ? 'Администратор' : 'Пользователь'}</span></td>
+ <td>${
+   s.users.homes
+     .filter((h) => u.homeIds.includes(h.id))
+     .map((h) => `<span class="tag">${icon('home', 15)}${esc(h.name)}</span>`)
+     .join('') || '—'
+ }</td>
+ <td><span class="notify ${u.notificationsEnabled ? 'mint' : 'dim'}">${icon('bell', 17)}${u.notificationsEnabled ? 'Включены' : 'Отключены'}</span></td></tr>`,
+    )
+    .join('')}</tbody></table></section>`;
+}
+export function events(s) {
+  if (!s.events?.length) return empty('Событий пока нет', '', 'events');
+  return `<section class="panel log">${s.events.map((e) => `<div class="event"><span class="dim">${new Date(e.at).toLocaleDateString('ru-RU')} · ${time(e.at)}</span><span class="log-ico ${['error', 'failed', 'rejected'].includes(e.status) ? 'red' : 'mint'}">${icon(['error', 'failed', 'rejected'].includes(e.status) ? 'alert' : 'check', 17)}</span><div><strong>${esc(e.operation)}</strong><small>${esc(e.target)}</small></div><span>${esc(e.actorName)}</span></div>`).join('')}</section>`;
+}

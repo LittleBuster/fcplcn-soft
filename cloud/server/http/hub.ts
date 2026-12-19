@@ -33,6 +33,7 @@ export async function homeHubRoutes(
       product,
       mode: 'mqtt',
       csrfToken: current.csrfToken,
+      cloudUserId: current.user.id,
       cloudRole: cloudHomeRole(membership),
       capabilities: {
         canControl: cloudHomeRole(membership) !== 'viewer',

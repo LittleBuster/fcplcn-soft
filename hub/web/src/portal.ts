@@ -19,11 +19,15 @@ export const canManageSecurity =
 
 // Токен обновляется при чтении сессии; сервер повторно проверяет права каждой операции.
 let csrf = portal ? metadata('fcplcn-csrf-token') : '';
+let userId = '';
+
+/** Стабильный идентификатор для настроек браузера без имени и токена сеанса. */
+export const cloudUserId = () => userId;
 
 /** Возвращает текущий CSRF-токен для изменяющих запросов облачного портала. */
 export const csrfToken = () => csrf;
 
-/** Принимает новый ограниченный по длине CSRF-токен только в режиме облачного портала. */
+/** Идентификатор пользователя и CSRF-токен относятся к одной проверенной сессии портала. */
 export function acceptSession(value: unknown): void {
   if (
     portal &&
@@ -32,6 +36,13 @@ export function acceptSession(value: unknown): void {
     'csrfToken' in value &&
     typeof value.csrfToken === 'string' &&
     value.csrfToken.length <= 256
-  )
+  ) {
     csrf = value.csrfToken;
+    userId =
+      'cloudUserId' in value &&
+      typeof value.cloudUserId === 'string' &&
+      /^[a-f0-9-]{36}$/.test(value.cloudUserId)
+        ? value.cloudUserId
+        : '';
+  }
 }

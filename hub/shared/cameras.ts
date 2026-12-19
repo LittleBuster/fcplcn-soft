@@ -147,6 +147,56 @@ export interface CameraSecurityBindingPatch {
 
 export const cameraIdPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 
+export const MAX_MONITOR_SCREENS = 8;
+export const MAX_MONITOR_NAME = 32;
+export const monitorLayouts = {
+  '1': { label: '1 камера', slots: 1 },
+  '4': { label: '4 камеры', slots: 4 },
+  '9': { label: '9 камер', slots: 9 },
+  focus: { label: '1 крупная + 5 малых', slots: 6 },
+};
+
+export type MonitorSettings = {
+  layout: keyof typeof monitorLayouts;
+  cameras: string[];
+  name?: string;
+};
+export type MonitorScreen = MonitorSettings & { screen: number; revision: number };
+export type MonitorView = { owner: string; screens: MonitorScreen[] };
+
+export function monitorLayout(value: unknown): value is MonitorSettings['layout'] {
+  return typeof value === 'string' && Object.hasOwn(monitorLayouts, value);
+}
+
+/** Hidden tiles are retained when a viewer temporarily switches to a smaller grid. */
+export function monitorPatch(
+  value: Record<string, unknown>,
+): value is MonitorSettings & { screen: number; baseRevision: number } {
+  const { screen, layout, cameras, baseRevision, name } = value;
+  return (
+    Object.keys(value).length === (name === undefined ? 4 : 5) &&
+    (name === undefined ||
+      (typeof name === 'string' &&
+        name.length <= MAX_MONITOR_NAME &&
+        name === name.trim() &&
+        !/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(name))) &&
+    typeof screen === 'number' &&
+    Number.isInteger(screen) &&
+    screen >= 1 &&
+    screen <= MAX_MONITOR_SCREENS &&
+    typeof baseRevision === 'number' &&
+    Number.isSafeInteger(baseRevision) &&
+    baseRevision >= 0 &&
+    monitorLayout(layout) &&
+    Array.isArray(cameras) &&
+    cameras.length <= monitorLayouts['9'].slots &&
+    cameras.every(
+      (id, i) =>
+        id === '' || (typeof id === 'string' && streamId.test(id) && cameras.indexOf(id) === i),
+    )
+  );
+}
+
 const cameraItemRoute = new RegExp(
   `^/cameras/(${cameraIdPattern})(/snapshot|/stream|/profiles|/archive|/archive-download)?$`,
 );
@@ -354,6 +404,10 @@ export function cameraSecurityRoute(method: string, path: string) {
 
 /** Match only the routes whose handlers never accept a browser-supplied snapshot URL. */
 export function cameraRoute(method: string, path: string) {
+  if (path === '/cameras/monitor') {
+    if (method === 'GET') return { kind: 'monitor' } as const;
+    if (method === 'PUT') return { kind: 'monitor-update' } as const;
+  }
   if (path === '/cameras') {
     if (method === 'GET') return { kind: 'list' } as const;
     if (method === 'POST') return { kind: 'create' } as const;

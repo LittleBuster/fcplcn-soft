@@ -29,9 +29,9 @@ export function TankDiagram({
     >
       <defs>
         <linearGradient id={`${id}-shell`} x1="0" x2="1">
-          <stop stop-color="#213a4b" />
-          <stop offset=".45" stop-color="#29495a" />
-          <stop offset="1" stop-color="#172d3c" />
+          <stop stop-color="#213b34" />
+          <stop offset=".45" stop-color="#2b5044" />
+          <stop offset="1" stop-color="#172f29" />
         </linearGradient>
         <linearGradient id={`${id}-water`} x1="0" y1="0" x2="0" y2="1">
           <stop stop-color="#80e1ff" />
@@ -58,10 +58,18 @@ export function TankDiagram({
       <path
         d="M45 30c0-22 130-22 130 0v115c0 22-130 22-130 0Z"
         fill="none"
-        stroke={known ? '#8dc9df' : '#6e8497'}
+        stroke={known ? 'var(--accent)' : 'var(--subtle)'}
         stroke-width="2.5"
       />
-      <ellipse cx="110" cy="30" rx="65" ry="16" fill="none" stroke="#8dc9df" stroke-width="2" />
+      <ellipse
+        cx="110"
+        cy="30"
+        rx="65"
+        ry="16"
+        fill="none"
+        stroke="var(--accent)"
+        stroke-width="2"
+      />
       <path d="M57 45v86" stroke="#d2ecf5" stroke-width="5" opacity=".12" stroke-linecap="round" />
       {!compact ? (
         <text x="110" y="110" text-anchor="middle" class="tank-level-number">
@@ -73,11 +81,11 @@ export function TankDiagram({
           key={index}
           transform={`translate(187 ${levels.length === 1 ? 132 : 132 - (100 * index) / (levels.length - 1)})`}
         >
-          <path d="M-10 0H0" stroke="#7f9dad" stroke-width="2" />
+          <path d="M-10 0H0" stroke="var(--accent-outline)" stroke-width="2" />
           <circle
             r="5"
-            fill={known && wet === true ? '#7cdef5' : '#263c4c'}
-            stroke="#8db7cc"
+            fill={known && wet === true ? 'var(--accent)' : 'var(--accent-soft)'}
+            stroke="var(--accent)"
             stroke-width="1.5"
           />
         </g>

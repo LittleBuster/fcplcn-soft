@@ -41,13 +41,15 @@ class Runner:
     """Execute argument arrays; callers must supply a harmless operation label."""
 
     def run(self, arguments, *, label="Выполнение команды", env=None, stdout=None,
-            stdin=None, capture=True, check=True):
+            stdin=None, capture=True, check=True, timeout=None):
         try:
             result = subprocess.run(
                 [str(arg) for arg in arguments], env=env, stdin=stdin,
                 stdout=stdout if stdout is not None else (subprocess.PIPE if capture else None),
-                stderr=subprocess.PIPE if capture else None, check=False,
+                stderr=subprocess.PIPE if capture else None, check=False, timeout=timeout,
             )
+        except subprocess.TimeoutExpired as error:
+            raise DeploymentError(f"{label}. Время ожидания истекло.") from error
         except OSError as error:
             raise DeploymentError(f"{label}: не удалось запустить программу ({error.strerror}).") from error
         if check and result.returncode:

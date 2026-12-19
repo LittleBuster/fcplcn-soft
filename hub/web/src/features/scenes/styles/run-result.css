@@ -1,9 +1,9 @@
 /* Текущий запуск и результаты отдельных действий */
 
 .scene-run-result {
-  border: 1px solid #39516e;
+  border: 1px solid #464f5c;
   border-radius: 10px;
-  background: #182638;
+  background: #20252b;
   margin-top: 15px;
   overflow: hidden;
 }
@@ -22,7 +22,7 @@
   height: 31px;
   border-radius: 8px;
   color: var(--accent);
-  background: #29405f;
+  background: #39404b;
   flex-shrink: 0;
 }
 
@@ -48,18 +48,18 @@
 
 .scene-run-heading strong > span {
   font-weight: 450;
-  color: #a4b8d2;
+  color: var(--label);
 }
 
 .scene-run-heading p {
-  color: #849cb9;
+  color: var(--muted);
   font-size: 10px;
   margin-top: 3px;
   line-height: 1.7;
 }
 
 .scene-run-heading > time {
-  color: #7f96b3;
+  color: var(--muted);
   font-size: 9px;
   flex-shrink: 0;
 }
@@ -128,9 +128,9 @@
 }
 
 .scene-result-list {
-  border-top: 1px solid #8ca8cb26;
+  border-top: 1px solid #a9b3c026;
   padding: 1px 17px;
-  background: #101a2466;
+  background: #14181d66;
 }
 
 .scene-action-result {
@@ -138,7 +138,7 @@
   align-items: center;
   gap: 10px;
   padding: 11px 0;
-  border-bottom: 1px solid #7893b11c;
+  border-bottom: 1px solid #8f9bac1c;
 }
 
 .scene-action-result:last-child {
@@ -149,7 +149,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #8aace0;
+  background: #88e2c9;
   flex-shrink: 0;
 }
 
@@ -170,14 +170,14 @@
 
 .scene-action-result strong {
   display: block;
-  color: #c4d4ea;
+  color: #bfefe2;
   font-size: 10px;
   font-weight: 550;
   overflow-wrap: anywhere;
 }
 
 .scene-action-result p {
-  color: #8ea4c1;
+  color: var(--muted);
   font-size: 10px;
   margin-top: 4px;
   overflow-wrap: anywhere;
@@ -191,7 +191,7 @@
 
 .scene-result-status {
   font-size: 9px;
-  color: #a5b6ce;
+  color: var(--label);
   flex-shrink: 0;
 }
 

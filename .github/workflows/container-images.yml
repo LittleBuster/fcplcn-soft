@@ -9,6 +9,7 @@ on:
       - '.github/workflows/container-images.yml'
       - '.github/workflows/container-app.yml'
       - 'config/product.json'
+      - 'deploy/python/lib/app_version.py'
       - 'firmware/web/**'
       - 'firmware/simulator/**'
       - 'hub/**'

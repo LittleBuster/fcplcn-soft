@@ -6,6 +6,8 @@ import { SecurityZoneGrid } from '../../components/security-zone-grid';
 import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { Icon } from '../../icons';
 import { deviceName, rows } from '../../model';
+import { type PultSecurityEntry, pultFresh } from './model';
+import { SecurityTile } from './security-tile';
 
 function securityModules(snapshot: HubSnapshot) {
   return snapshot.devices.flatMap((device) => {
@@ -162,6 +164,44 @@ function SecurityZonesDialog({
         <p class="empty-module">Датчики охраны ещё не настроены.</p>
       )}
     </dialog>
+  );
+}
+
+export function PultSecurityTile({
+  entry,
+  connected,
+  openDevice,
+}: {
+  entry: PultSecurityEntry;
+  connected: boolean;
+  openDevice: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { device, module, key } = entry;
+  const { data } = module;
+  const online = pultFresh(entry, connected) && data.enabled === true;
+  return (
+    <>
+      <SecurityTile
+        channel={{
+          id: key,
+          name: 'Охрана',
+          deviceName: deviceName(device),
+          online,
+          triggered: data.triggered === true || data.phase === 'alarm',
+          value: typeof data.armed === 'boolean' ? data.armed : null,
+        }}
+        open={() => setOpen(true)}
+        openDevice={() => openDevice(device.id)}
+      />
+      {open && (
+        <SecurityZonesDialog
+          modules={[{ device, module, zones: rows(data.items) }]}
+          connected={connected}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
   );
 }
 

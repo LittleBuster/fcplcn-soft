@@ -1,20 +1,11 @@
 /** @file Build the local hub panel with no third-party browser requests. */
 import preact from '@preact/preset-vite';
 import { defineConfig } from 'vite';
-import product from '../config/product.json' with { type: 'json' };
+import { productHead } from './web/product-head.ts';
 
 export default defineConfig({
   root: 'web',
-  plugins: [
-    preact(),
-    {
-      name: 'fcplcn-product-title',
-      transformIndexHtml: (html) =>
-        html
-          .replace('__PRODUCT_NAME__', product.name)
-          .replace('__PRODUCT_FULL_NAME__', product.fullName),
-    },
-  ],
+  plugins: [preact(), productHead('hub')],
   build: { outDir: '../dist/web', emptyOutDir: true, target: 'es2022' },
   server: {
     host: '127.0.0.1',

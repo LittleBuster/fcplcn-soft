@@ -6,7 +6,10 @@ import type { Product } from '../shared/types.js';
 import { engineOptions, loadConfig, type HubConfig } from './config.js';
 import { LabelStore } from './storage.js';
 import { PlcMqttAccounts } from './plc-mqtt.js';
-import { createHubServer } from './http.js';
+import { createHubServer, createPanel } from './http.js';
+import { Sessions } from './auth.js';
+import { HubBackups } from './backup/service.js';
+import type { BackupEndpoint } from './backup/http.js';
 import { Scenes } from './scenes.js';
 import { SceneScheduler } from './scheduler.js';
 import { TelegramStore } from './telegram/store.js';
@@ -33,7 +36,18 @@ import { createMeteoHistoryQuery } from './meteo-query.js';
 import { ThermostatHistoryStore } from './thermostat-history.js';
 import { HeatingHistoryStore } from './heating-history.js';
 
-async function main(): Promise<void> {
+/** A retired listener must never leave a container running without a working panel. */
+async function reopen(backups: HubBackups) {
+  try {
+    await main(backups);
+  } catch (error) {
+    console.error('После обслуживания не удалось открыть панель. Требуется перезапуск хаба.');
+    setTimeout(() => process.exit(1), 500);
+    throw error;
+  }
+}
+
+async function main(existing?: HubBackups): Promise<void> {
   const config = loadConfig();
   const product = JSON.parse(
     await readFile(new URL('../config/product.json', import.meta.url), 'utf8'),
@@ -42,6 +56,7 @@ async function main(): Promise<void> {
   await stat(`${webDir}/index.html`);
   if (config.mode === 'mqtt' && !config.databaseUrl)
     throw new Error('Задайте подключение к PostgreSQL хаба через FCPLCN_HUB_DATABASE_URL');
+  const backups = existing ?? (await new HubBackups(config, product).open());
   const database = config.databaseUrl ? new HubDatabase(config.databaseUrl) : undefined;
   let history: MeteoHistoryBackend | undefined;
   let journal: ActivityJournal | undefined;
@@ -51,6 +66,34 @@ async function main(): Promise<void> {
     const credentials = database
       ? await PostgresCredentialStore.open(database, config.dataDir, config.password)
       : new CredentialStore(config.dataDir, config.password);
+    if (backups.maintenance) {
+      // Only a local login, static assets and recovery endpoints. Never start the engine,
+      // cloud link, alarm deliveries, cameras or timers while ownership is in transit.
+      const backup: BackupEndpoint = {
+        service: backups,
+        offline: async (work) => {
+          server.close();
+          try {
+            return await work();
+          } finally {
+            await reopen(backups);
+          }
+        },
+      };
+      const server = createPanel({
+        config,
+        product,
+        webDir,
+        backup,
+        sessions: new Sessions(credentials),
+      });
+      await database?.close();
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(config.port, config.host, resolve);
+      });
+      return;
+    }
     const telegramStore = database
       ? await PostgresTelegramStore.open(database, config.dataDir)
       : new TelegramStore(config.dataDir);
@@ -71,6 +114,7 @@ async function main(): Promise<void> {
       config,
       product,
       webDir,
+      backups,
       credentials,
       telegramStore,
       thermostatHistory,
@@ -98,6 +142,7 @@ async function startHub(
   config: HubConfig,
   product: Product,
   webDir: string,
+  backups: HubBackups,
   credentials: CredentialStore | PostgresCredentialStore,
   telegramStore: TelegramStore | PostgresTelegramStore,
   thermostatHistory: ThermostatHistoryStore,
@@ -238,7 +283,7 @@ async function startHub(
     mode: config.mode,
     demoLanCameras: config.demoLanCameras,
     dataDir: config.dataDir,
-    recordingsDir: config.recordingsDir,
+    recordingsDir: backups.recordingsPaused ? null : config.recordingsDir,
     recordingsRequireMarker: config.recordingsRequireMarker,
     meteoHistory: readMeteoHistory,
     thermostatHistory: (deviceId, thermostatId, period) =>
@@ -275,6 +320,20 @@ async function startHub(
   });
   controls.setFirmware(firmware);
   const server = createHubServer({
+    backup: {
+      service: backups,
+      offline: async (work) => {
+        controls.holdMaintenance();
+        backups.pausedForBackup = true;
+        try {
+          await stop(true);
+          return await work();
+        } finally {
+          backups.pausedForBackup = false;
+          await reopen(backups);
+        }
+      },
+    },
     config,
     credentials,
     product,
@@ -323,9 +382,13 @@ async function startHub(
       : 'Локальный MQTT. Автономная логика остаётся на PLC.',
   );
   let stopping = false;
-  const stop = async () => {
+  const stop = async (reloading = false) => {
     if (stopping) return;
     stopping = true;
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
+    // Close the listening socket while keeping the backup response itself alive.
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
     clearInterval(observationTimer);
     scheduler.stop();
     const timer = setTimeout(() => process.exit(1), 10_000).unref();
@@ -335,12 +398,12 @@ async function startHub(
     await cloud.stop();
     await migration.stop();
     await alarmPublisher?.stop();
-    server.closeAllConnections();
+    if (!reloading) server.closeAllConnections();
     await Promise.all([
       camerasClosed,
       engine.stop(),
       scenes.stop(),
-      new Promise<void>((resolve) => server.close(() => resolve())),
+      reloading ? undefined : closed,
     ]);
     try {
       await Promise.all([
@@ -354,12 +417,11 @@ async function startHub(
       clearTimeout(timer);
     }
   };
-  process.once('SIGTERM', () => {
+  const onSignal = () => {
     void stop();
-  });
-  process.once('SIGINT', () => {
-    void stop();
-  });
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
 }
 
 void main().catch((error: unknown) => {

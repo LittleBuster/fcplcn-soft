@@ -3,11 +3,11 @@
 .scene-history {
   margin-top: 13px;
   padding: 11px 14px;
-  border: 1px solid #2f4056;
+  border: 1px solid var(--secondary-line);
   border-radius: 9px;
-  color: #8da3c1;
+  color: var(--muted);
   font-size: 10px;
-  background: #151f2d;
+  background: var(--panel);
 }
 
 .scene-history > summary,
@@ -23,7 +23,7 @@
 .scene-library {
   margin-top: 30px;
   padding-top: 26px;
-  border-top: 1px solid #2d3d53;
+  border-top: 1px solid var(--secondary-line);
 }
 
 .scene-library .section-heading {
@@ -42,17 +42,15 @@
   align-items: center;
   gap: 8px;
   padding: 10px 15px;
-  border: 1px solid #3b4d66;
+  border: 1px solid var(--secondary-line);
   border-radius: 8px;
-  color: #a3b8d4;
-  background: #182437;
   font-size: 12px;
 }
 
 .scene-group-tabs > button.active {
-  background: #294368;
-  border-color: #7297c8;
-  color: #c4dcff;
+  background: #30544a;
+  border-color: #74c6af;
+  color: #cef5ea;
 }
 
 .scene-group-tabs .icon {
@@ -62,12 +60,12 @@
 
 .scene-group-tabs button > span {
   font-size: 10px;
-  color: #839dbd;
+  color: var(--muted);
   padding-left: 4px;
 }
 
 .scene-library-hint {
-  color: #8298b6;
+  color: var(--muted);
   font-size: 11px;
   line-height: 1.8;
   margin: 13px 0;
@@ -121,7 +119,7 @@
 .scene-library-card-heading > div > span {
   display: block;
   font-size: 9px;
-  color: #879ebd;
+  color: var(--muted);
   margin-top: 3px;
 }
 
@@ -132,7 +130,7 @@
 
 .scene-library-card > p {
   font-size: 11px;
-  color: #97acc7;
+  color: var(--muted);
   line-height: 1.8;
   margin-top: 14px;
   overflow-wrap: anywhere;
@@ -146,15 +144,15 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 1px solid #365165;
-  background: #1b2d3c;
+  border: 1px solid #414956;
+  background: #23282f;
   padding: 11px;
   border-radius: 8px;
   margin-top: 15px;
 }
 
 .scene-schedule-caption .icon {
-  color: #8fc0d8;
+  color: var(--accent);
   width: 18px;
   height: 18px;
 }
@@ -163,12 +161,12 @@
   display: block;
   font-size: 11px;
   font-weight: 550;
-  color: #c2d9e8;
+  color: var(--secondary-text);
 }
 
 .scene-schedule-caption span {
   display: block;
-  color: #80a2b8;
+  color: var(--muted);
   font-size: 10px;
   margin-top: 5px;
   overflow-wrap: anywhere;
@@ -176,13 +174,13 @@
 
 .scene-schedule-event {
   padding: 12px 0;
-  border-bottom: 1px solid #2b3d53;
+  border-bottom: 1px solid var(--secondary-line);
 }
 
 .scene-schedule-event strong {
   font-size: 11px;
   display: block;
-  color: #bccee7;
+  color: #b6edde;
   font-weight: 550;
 }
 

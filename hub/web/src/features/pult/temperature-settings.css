@@ -24,8 +24,14 @@
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: #1b2a36;
-  color: #b5c8e1;
+  background: #21252b;
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .pult-page .pult-temperature-configure:enabled:hover .pult-temperature-configure-badge {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
 }
 
 .pult-page .pult-temperature-configure .pult-temperature-configure-badge > .icon {
@@ -40,9 +46,9 @@
 .pult-page .pult-temperature-settings {
   margin: -8px 0 24px;
   padding: 22px;
-  border: 1px solid #3c536c;
+  border: 1px solid #46505d;
   border-radius: 18px;
-  background: #182736;
+  background: #20242a;
 }
 
 .pult-page .pult-temperature-settings-heading {
@@ -59,7 +65,7 @@
 }
 
 .pult-page .pult-temperature-settings-heading p {
-  color: #a1b2c9;
+  color: var(--label);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -84,7 +90,7 @@
 .pult-page .pult-temperature-settings-fields label {
   display: grid;
   gap: 9px;
-  color: #b8cae0;
+  color: var(--secondary-text);
   font-size: 14px;
 }
 
@@ -93,10 +99,10 @@
   min-width: 0;
   min-height: 48px;
   padding: 11px 13px;
-  border: 1px solid #3c536c;
+  border: 1px solid #46505d;
   border-radius: 12px;
-  background: #101b29;
-  color: #dfebfb;
+  background: var(--panel-2);
+  color: var(--text);
   font-size: 16px;
 }
 
@@ -120,20 +126,15 @@
   gap: 8px;
   min-height: 48px;
   padding: 11px 18px;
-  border: 1px solid #3c536c;
+  border: 1px solid var(--secondary-line);
   border-radius: 12px;
-  background: #253a51;
-  color: #d9e9ff;
   font-size: 14px;
 }
 
 .pult-page .pult-temperature-settings-actions .pult-temperature-save {
-  border-color: #6b8fbd;
-  background: #34557d;
-}
-
-.pult-page .pult-temperature-settings-actions .pult-temperature-cancel {
-  background: transparent;
+  border-color: var(--accent-border);
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .pult-page .pult-temperature-settings-actions .pult-temperature-reload {
@@ -158,7 +159,7 @@
 }
 
 .pult-page .pult-temperature-settings-status {
-  color: #a1b2c9;
+  color: var(--label);
 }
 
 @media (max-width: 520px) {

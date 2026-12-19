@@ -337,6 +337,14 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assertIn("0 — Выход", result.stdout)
         self.assert_no_mutations()
 
+    def test_restore_zip_dispatches_to_hub_without_touching_data(self):
+        destination = self.directory / "hub data"
+        result = self.terminal_cli(INSTALLER, "5\n", "--dry-run", "--dir", str(destination))
+        self.assert_success(result)
+        self.assertIn("FCPLCn hub, действие restore-zip", result.stdout)
+        self.assertFalse(destination.exists())
+        self.assert_no_mutations()
+
     def test_invalid_menu_choices_retry_before_dispatching(self):
         result = self.terminal_cli(INSTALLER, "wrong\n2\n", "update", "--dry-run")
         self.assert_success(result)

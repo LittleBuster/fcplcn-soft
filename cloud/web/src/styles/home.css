@@ -9,7 +9,7 @@
 }
 
 .home-heading h1 > span {
-  color: #97bbf0;
+  color: var(--accent);
 }
 
 .home-heading p {
@@ -26,10 +26,10 @@
   align-items: center;
   gap: 9px;
   padding: 10px 15px;
-  border: 1px solid #3a4a5b;
+  border: 1px solid var(--secondary-line);
   border-radius: 999px;
-  color: #9caec4;
-  background: #1a2635;
+  color: var(--muted);
+  background: var(--panel-2);
   white-space: nowrap;
   font-size: 12px;
 }
@@ -37,44 +37,31 @@
 .connection-badge i {
   width: 7px;
   height: 7px;
-  background: #8394a8;
+  background: currentColor;
   border-radius: 50%;
 }
 
 .connection-badge.online {
-  color: #99d8b8;
-  background: #17372e;
-  border-color: #3b6654;
-}
-
-.connection-badge.online i {
-  background: #8fd8b4;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 
 .home-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  border-bottom: 1px solid #293b53;
+  border-bottom: 1px solid var(--line);
   padding-bottom: 17px;
 }
 
 .home-tabs button {
-  border: 1px solid transparent;
-  background: transparent;
-  color: #9db0c9;
   font-size: 13px;
   display: flex;
   align-items: center;
   gap: 9px;
   padding: 11px 16px;
   border-radius: 10px;
-}
-
-.home-tabs button.active {
-  background: #223853;
-  border-color: #3a577a;
-  color: #bcd8ff;
 }
 
 .home-tabs .icon {
@@ -94,11 +81,60 @@
   border: 0;
   border-radius: 16px;
   min-height: 850px;
-  background: #0e1620;
+  background: var(--bg);
 }
 
 .portal-host .camera-portal-frame {
   min-height: max(850px, 100dvh);
+}
+
+/* The selected home is already in the top bar. Give its space to the paged controls. */
+.cloud-topbar:has(~ .cloud-main iframe[data-tile-pages]) {
+  padding-block: 9px;
+  row-gap: 8px;
+}
+.cloud-main:has(iframe[data-tile-pages]) {
+  padding-block: 8px 0;
+  gap: 8px;
+  position: relative;
+}
+.cloud-main:has(iframe[data-tile-pages]) .home-heading {
+  position: absolute;
+  right: max(16px, 2.2vw);
+  top: 10px;
+  padding: 0;
+}
+.cloud-main:has(iframe[data-tile-pages]) .home-heading > div {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.cloud-main:has(iframe[data-tile-pages]) .home-tabs {
+  padding: 0 0 8px;
+  margin-right: 158px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cloud-main:has(iframe[data-tile-pages]) .home-tabs button {
+  flex: none;
+}
+.portal-host iframe[data-tile-pages] {
+  min-height: 0;
+}
+@media (max-width: 680px) {
+  .cloud-main:has(iframe[data-tile-pages]) .home-tabs {
+    margin-right: 0;
+  }
+  .cloud-main:has(iframe[data-tile-pages]) .home-heading {
+    position: static;
+    display: none;
+  }
+  .cloud-main:has(iframe[data-tile-pages]) .home-heading:has(.offline) {
+    display: flex;
+  }
 }
 
 /* Пустые состояния, создание дома и принятие приглашения. */
@@ -128,7 +164,7 @@
 .empty-art > .icon {
   width: 68px;
   height: 68px;
-  color: #a6c9f6;
+  color: var(--accent);
 }
 
 .empty-art {
@@ -136,9 +172,9 @@
   place-items: center;
   width: 130px;
   height: 130px;
-  border: 1px solid #3b587d;
+  border: 1px solid var(--accent-line);
   border-radius: 32px;
-  background: radial-gradient(circle at 30% 20%, #2c4b70, #1b2a40);
+  background: radial-gradient(circle at 30% 20%, #2d4d42, #182722);
   margin-bottom: 13px;
 }
 
@@ -188,7 +224,7 @@
 .join-invite > .icon {
   width: 44px;
   height: 44px;
-  color: #a2c9fb;
+  color: var(--accent);
 }
 
 .join-invite h2 {

@@ -49,10 +49,10 @@
   place-items: center;
   width: 56px;
   height: 56px;
-  border: 1px solid #36577b;
+  border: 1px solid #4a5462;
   border-radius: 17px;
-  color: #aacbff;
-  background: linear-gradient(145deg, #213955, #172535);
+  color: var(--accent);
+  background: linear-gradient(145deg, var(--secondary-line), #1e232a);
 }
 
 .pult-heading-icon .icon {
@@ -61,7 +61,7 @@
 }
 
 .pult-heading-identity p {
-  color: #a1b2c9;
+  color: var(--label);
   font-size: 13px;
   margin-bottom: 2px;
 }
@@ -73,7 +73,7 @@
 }
 
 .pult-heading h1 > span {
-  color: #94bcff;
+  color: var(--accent);
 }
 
 .pult-clock {
@@ -92,7 +92,7 @@
 }
 
 .pult-clock > span {
-  color: #a1b2c9;
+  color: var(--label);
   font-size: 13px;
 }
 
@@ -110,16 +110,10 @@
   min-height: 52px;
   gap: 9px;
   padding: 12px 15px;
-  border: 1px solid #34465e;
+  border: 1px solid var(--secondary-line);
   border-radius: 14px;
-  background: #1b2738;
-  color: #cbd9ec;
   font-size: 15px;
   font-weight: 550;
-}
-
-.pult-header-button:hover {
-  background: #25364e;
 }
 .pult-header-button:disabled {
   opacity: 0.55;

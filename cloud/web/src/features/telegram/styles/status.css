@@ -16,11 +16,10 @@
   gap: 24px;
   padding: 28px;
   margin-bottom: 24px;
-  background: linear-gradient(110deg, #1b2d43, #17202d 75%);
 }
 
 .telegram-intro.panel {
-  background: linear-gradient(110deg, #1b2d43, #17202d 75%);
+  background: linear-gradient(110deg, var(--accent-soft), var(--panel) 75%);
 }
 
 .telegram-intro h2 {
@@ -40,13 +39,13 @@
   width: 76px;
   height: 76px;
   border-radius: 23px;
-  background: linear-gradient(140deg, #284b72, #20324a);
+  background: linear-gradient(140deg, #305448, var(--accent-soft));
   display: grid;
   place-items: center;
   position: relative;
-  color: #adcfff;
+  color: var(--accent);
   flex-shrink: 0;
-  border: 1px solid #3e5b7e;
+  border: 1px solid var(--accent-line);
 }
 
 .telegram-orbit > .icon {
@@ -63,9 +62,9 @@
   display: grid;
   place-items: center;
   border-radius: 10px;
-  background: #1b2d3b;
-  border: 1px solid #4a6d67;
-  color: var(--green);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
 }
 
 .telegram-orbit > span .icon {
@@ -87,9 +86,9 @@
 }
 
 .telegram-state.state-running {
-  color: var(--green);
-  border-color: #35594e;
-  background: #19342e;
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
 }
 
 .telegram-state.state-error {

@@ -1,13 +1,13 @@
 /* Подвал общей оболочки. */
 .cloud-footer {
-  border-top: 1px solid #2b3d54;
+  border-top: 1px solid var(--line);
   display: flex;
   justify-content: space-between;
   gap: 20px;
   padding: 22px 0 5px;
   margin-top: 12px;
   font-size: 10px;
-  color: #6e86a5;
+  color: var(--muted);
 }
 
 .cloud-footer > span {

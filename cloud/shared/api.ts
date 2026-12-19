@@ -1,4 +1,7 @@
 /** @file Public FCPLCn cloud contracts. Credentials and hub broker keys never enter views. */
+import type homeIllustrations from './home-illustrations.json';
+
+export type HomeIllustration = keyof typeof homeIllustrations;
 export type CloudRole = 'owner' | 'operator' | 'viewer';
 export interface CloudUser {
   id: string;
@@ -32,6 +35,7 @@ export interface CloudSession {
 export interface HomeView {
   id: string;
   name: string;
+  illustration: HomeIllustration;
   role: CloudRole;
   securityControl: boolean;
   canConfigure: boolean;

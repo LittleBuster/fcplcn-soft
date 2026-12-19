@@ -134,8 +134,7 @@ export class PlcMqttAccounts {
     await this.withWriteLock(async () => {
       const rows = passwordRows(await this.readPasswords());
       const remaining = rows.filter((line) => accountName(line) !== deviceId);
-      if (remaining.length !== rows.length)
-        await this.writePasswords(remaining.join('\n') + '\n');
+      if (remaining.length !== rows.length) await this.writePasswords(remaining.join('\n') + '\n');
     });
   }
 
@@ -184,7 +183,7 @@ export class PlcMqttAccounts {
     });
   }
 
-  private async withWriteLock<T>(update: () => Promise<T>): Promise<T> {
+  async withWriteLock<T>(update: () => Promise<T>): Promise<T> {
     if (this.options.mode === 'demo') {
       if (this.demoWritePending)
         throw new PlcMqttError(409, 'Учётные записи MQTT обновляются. Повторите попытку.');

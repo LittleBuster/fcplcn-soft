@@ -5,7 +5,7 @@
 
 .facts > div {
   padding: 15px 0;
-  border-bottom: 1px solid #2c3d53;
+  border-bottom: 1px solid var(--line);
   display: grid;
   gap: 9px;
   grid-template-columns: 1fr 1fr;
@@ -13,7 +13,7 @@
 }
 
 .facts dt {
-  color: #94a6bf;
+  color: var(--muted);
 }
 
 .facts dd {
@@ -29,10 +29,10 @@
 }
 
 .recovery-codes code {
-  background: #1c3049;
+  background: var(--accent-soft);
   border-radius: 7px;
   padding: 9px;
   font-size: 13px;
-  color: #c3d7ef;
+  color: var(--secondary-text);
   text-align: center;
 }

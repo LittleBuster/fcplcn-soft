@@ -55,7 +55,7 @@
   padding: 6px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: radial-gradient(ellipse at center, #203447, #101925 82%);
+  background: radial-gradient(ellipse at center, var(--line), var(--panel-2) 82%);
 }
 
 .new-device-picture > svg,
@@ -127,7 +127,7 @@
 }
 
 .new-device-dialog::backdrop {
-  background: #070c15b8;
+  background: var(--backdrop);
 }
 
 .new-device-dialog form {

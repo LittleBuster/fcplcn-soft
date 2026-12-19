@@ -7,6 +7,10 @@ import { pipeline } from 'node:stream/promises';
 import type { HubEngine } from '../src/engine-types.js';
 import type { Product } from '../shared/types.js';
 import { Sessions } from './auth.js';
+import { WebUpdates } from './web-update.js';
+import { TileLayoutStore, tileLayoutBytes } from './pult-settings.js';
+import { backupRoute, type BackupEndpoint } from './backup/http.js';
+import { startNightly } from './backup/nightly.js';
 import { CredentialStore, type HubCredentials } from './credentials.js';
 import { isLoopback, type HubConfig } from './config.js';
 import { Scenes } from './scenes.js';
@@ -57,12 +61,17 @@ async function body(
     throw Object.assign(new Error('Нужен запрос application/json'), { status: 415 });
   let size = 0;
   const parts: Buffer[] = [];
-  for await (const part of request) {
-    const bytes = Buffer.from(part as Uint8Array);
-    size += bytes.length;
-    if (size > maximumBytes)
-      throw Object.assign(new Error('Слишком большой запрос'), { status: 413 });
-    parts.push(bytes);
+  const timer = setTimeout(() => request.destroy(), 15000).unref();
+  try {
+    for await (const part of request) {
+      const bytes = Buffer.from(part as Uint8Array);
+      size += bytes.length;
+      if (size > maximumBytes)
+        throw Object.assign(new Error('Слишком большой запрос'), { status: 413 });
+      parts.push(bytes);
+    }
+  } finally {
+    clearTimeout(timer);
   }
   let data: unknown;
   try {
@@ -100,6 +109,7 @@ export interface HubCloudAPI {
 }
 
 export interface ServerOptions extends HistoryReaders {
+  backup?: BackupEndpoint;
   config: HubConfig;
   engine: HubEngine;
   product: Product;
@@ -116,6 +126,7 @@ export interface ServerOptions extends HistoryReaders {
 }
 
 export function createHubServer({
+  backup,
   config,
   engine,
   product,
@@ -191,15 +202,46 @@ export function createHubServer({
     },
     clearDeviceHistory,
   });
+  return createPanel(
+    { config, sessions, product, webDir, plcDir, backup },
+    { engine, controls, discovery, plcMqtt, mqttPort, cloud },
+  );
+}
+
+export function createPanel(
+  {
+    config,
+    sessions,
+    product,
+    webDir,
+    plcDir,
+    backup,
+  }: Pick<ServerOptions, 'config' | 'product' | 'webDir' | 'plcDir' | 'backup'> & {
+    sessions: Sessions;
+  },
+  active?: {
+    engine: HubEngine;
+    controls: HubControl;
+    discovery: PlcDiscovery;
+    plcMqtt?: PlcMqttAccounts;
+    mqttPort: number;
+    cloud?: HubCloudAPI;
+  },
+) {
   const directory = resolve(webDir);
   const plcDirectory = resolve(plcDir || resolve(directory, '../plc'));
   const session = (request: IncomingMessage, response: ServerResponse) => ({
     authenticated: sessions.authenticated(request, response),
     requiresLogin: sessions.required,
+    ...(!active && { maintenance: true }),
     product,
     mode: config.mode,
   });
+  let writers = 0;
+  const tileLayout = active && new TileLayoutStore(config.dataDir);
+  const updates = active && new WebUpdates(config, active.controls);
   const server = createServer(async (request, response) => {
+    let writing = false;
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'same-origin');
     response.setHeader(
@@ -219,7 +261,8 @@ export function createHubServer({
           status: 'ok',
           product: product.name,
           mode: config.mode,
-          brokerConnected: engine.snapshot().broker.connected,
+          brokerConnected: active?.engine.snapshot().broker.connected ?? false,
+          ...(!active && { maintenance: true }),
         });
         return;
       }
@@ -276,7 +319,9 @@ export function createHubServer({
           reply(response, 401, { error: 'Войдите в хаб' });
           return;
         }
-        const device = engine.snapshot().devices.find((device) => device.id === plcFrame[1]);
+        const device = active?.engine
+          .snapshot()
+          .devices.find((device) => device.id === plcFrame[1]);
         if (!device) {
           reply(response, 404, { error: 'PLC не найден' });
           return;
@@ -306,6 +351,85 @@ export function createHubServer({
           await body(request);
           sessions.logout(request, response);
           reply(response, 200, { ok: true });
+          return;
+        }
+        if (updates && path === '/api/v1/system/update' && method === 'GET') {
+          reply(response, 200, updates.status());
+          return;
+        }
+        if (
+          updates &&
+          method === 'POST' &&
+          (path === '/api/v1/system/update/check' || path === '/api/v1/system/update/install')
+        ) {
+          const input = await body(request);
+          const install = path.endsWith('/install');
+          if (
+            !sessions.authenticated(request) ||
+            backup?.service.busy ||
+            backup?.service.maintenance ||
+            backup?.service.pausedForBackup ||
+            (install && writers)
+          ) {
+            reply(response, 409, { error: 'Дождитесь окончания текущей операции хаба.' });
+            return;
+          }
+          if (install) {
+            const verified = sessions.verifyAdmin(request, input.adminPassword);
+            if (verified !== 200) {
+              reply(response, verified, {
+                error:
+                  verified === 429
+                    ? 'Слишком много попыток. Повторите через минуту.'
+                    : 'Проверьте пароль администратора хаба.',
+              });
+              return;
+            }
+          }
+          reply(response, 202, await updates.request(install ? 'install' : 'check', input.version));
+          return;
+        }
+        if (updates?.busy && method !== 'GET') {
+          reply(response, 409, { error: 'Дождитесь завершения обновления хаба.' });
+          return;
+        }
+        if (
+          backup &&
+          (path === '/api/v1/system/backup' || path.startsWith('/api/v1/system/backup/'))
+        ) {
+          await backupRoute(
+            backup,
+            sessions,
+            request,
+            response,
+            path.slice('/api/v1/system/backup'.length),
+            body,
+            reply,
+            () => writers > 0,
+          );
+          return;
+        }
+        if (!active || backup?.service.pausedForBackup) {
+          reply(response, 503, { error: 'Обслуживание хаба. Дождитесь окончания операции.' });
+          return;
+        }
+        if (method !== 'GET') {
+          writing = true;
+          writers++;
+        }
+        const { controls, discovery, plcMqtt, mqttPort, cloud } = active;
+        // The LAN dashboard belongs to this hub. Cloud members keep independent layouts.
+        if (
+          tileLayout &&
+          path === '/api/v1/tile-layout' &&
+          (method === 'GET' || method === 'PATCH')
+        ) {
+          const input = method === 'PATCH' ? await body(request, tileLayoutBytes) : undefined;
+          if (input && !sessions.authenticated(request)) {
+            reply(response, 401, { error: 'Войдите в хаб' });
+            return;
+          }
+          reply(response, 200, input ? tileLayout.update(input) : tileLayout.load());
           return;
         }
         if (method === 'POST' && path === '/api/v1/plc-discovery/scan') {
@@ -553,15 +677,24 @@ export function createHubServer({
               : 'Не удалось выполнить запрос',
         });
       else response.destroy();
+    } finally {
+      if (writing) writers--;
     }
   });
-  const retryCleanup = setInterval(() => void discovery.retryCleanups(), 15_000).unref();
+  const nightly = backup && active && startNightly(backup, () => writers === 0 && !updates?.busy);
+  const retryCleanup =
+    active &&
+    setInterval(() => {
+      if (!backup?.service.busy && !updates?.busy) void active.discovery.retryCleanups();
+    }, 15_000).unref();
   server.once('close', () => {
+    updates?.close();
+    clearInterval(nightly);
     clearInterval(retryCleanup);
-    void controls.close();
+    void active?.controls.close();
   });
   server.headersTimeout = 10_000;
-  server.requestTimeout = 15_000;
+  server.requestTimeout = backup ? 30 * 60_000 : 15_000;
   server.keepAliveTimeout = 5_000;
   return server;
 }

@@ -14,11 +14,13 @@ import tempfile
 
 from .common import DeploymentError, atomic_json, docker_prefix, read_json
 from .cloud_endpoint import endpoint_ip, https_origin, url_host, wait_for_cloud_https
-from .sources import default_image
+from .sources import default_image, github_repository
+from .web_mailbox import prepare_mailbox
 
 HELPER_IMAGE = "alpine:3.23"
 HUB_DATABASE_VOLUME = "hub-db-data"
 HUB_RECORDINGS_VOLUME = "hub-recordings"
+HUB_RECORDINGS_OVERRIDE = "runtime/recordings.compose.json"
 HUB_DATABASE_CREDENTIALS = ("FCPLCN_HUB_DATABASE_PASSWORD", "FCPLCN_HUB_DATABASE_ADMIN_PASSWORD")
 SOURCE_MOUNTS = {
     "cloud": ("mosquitto.conf", "Caddyfile", "postgres-init.sh"),
@@ -122,6 +124,10 @@ class Stack:
         files = ["-f", str(self.source / self.role / "deploy/compose.yaml")]
         if override:
             files += ["-f", str(self.release / "installer.compose.json")]
+        # A local disk selection belongs to this installation, not its release.
+        storage = self.state / HUB_RECORDINGS_OVERRIDE
+        if self.role == "hub" and storage.is_file():
+            files += ["-f", str(storage)]
         return self.prefix + ["compose", "--project-name", self.project, *env_files, *files, *arguments]
 
     def compose(self, arguments, **kwargs):
@@ -150,6 +156,12 @@ class Stack:
         if probe.returncode == 0:
             self.metadata["acmeHttpPort"] = 80
 
+    @property
+    def supports_web_updates(self):
+        scripts = self.source / "deploy/python"
+        return ((scripts / "web_updater.py").is_file()
+                or (self.role == "hub" and (scripts / "hub_updater.py").is_file()))
+
     def write_override(self):
         services = {name: {"image": image_id}
                     for name, image_id in self.record.get("serviceImages", {}).items()}
@@ -164,6 +176,19 @@ class Stack:
             services["broker-setup"] = {"volumes": [auth_mount]}
         elif self.metadata.get("acmeHttpPort") == 80 and self._can_add_acme_http_port():
             services.setdefault("caddy", {})["ports"] = ["80:80"]
+        if self.supports_web_updates:
+            # Only the application container can request an update for this installation.
+            directory = prepare_mailbox(self.state)
+            services[self.role].setdefault("volumes", []).extend([
+                f"{directory}/status:/run/fcplcn-update/status:ro",
+                f"{directory}/requests:/run/fcplcn-update/requests",
+            ])
+            prefix = "FCPLCN_" + self.role.upper()
+            services[self.role]["environment"] = {
+                prefix + "_UPDATE_DIR": "/run/fcplcn-update",
+                prefix + "_RELEASE": self.record.get("commit") or self.record["revision"],
+                prefix + "_VERSION": self.record.get(self.role + "Version", ""),
+            }
         path = self.release / "installer.compose.json"
         value = {"services": services}
         if not path.exists() or read_json(path) != value:
@@ -262,6 +287,23 @@ class Stack:
         if not image_id.startswith("sha256:"):
             raise DeploymentError("Docker не вернул идентификатор образа.")
         return image_id
+
+    def verify_web_image(self, commit):
+        """Check the pinned CI image before stopping the running installation."""
+        if not self.supports_web_updates:
+            raise DeploymentError("Выбранная версия не поддерживает обновление через панель.")
+        owner, repository = github_repository(self.record["repo"])
+        expected = [commit, f"https://github.com/{owner}/{repository}".lower(), self.metadata["platform"]]
+        template = ('{{index .Config.Labels "org.opencontainers.image.revision"}} '
+                    '{{index .Config.Labels "org.opencontainers.image.source"}} {{.Os}}/{{.Architecture}}')
+        if (self.source / "deploy/python/web_updater.py").is_file():
+            template += (' {{index .Config.Labels "org.opencontainers.image.title"}}'
+                         ' {{index .Config.Labels "org.opencontainers.image.version"}}')
+            expected.extend(["fcplcn", self.role, self.record.get(self.role + "Version")])
+        info = self.runner.output(self.prefix + ["image", "inspect", "--format", template,
+                                                 self.record["imageId"]])
+        if info.lower().split() != expected:
+            raise DeploymentError("Приложение, версия, репозиторий или платформа образа не совпадают.")
 
     def resolved_config(self, *, override=True):
         try:

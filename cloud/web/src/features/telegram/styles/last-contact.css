@@ -12,8 +12,8 @@
   border-radius: 14px;
   display: grid;
   place-items: center;
-  color: #adc8f2;
-  background: #24364f;
+  color: var(--accent);
+  background: var(--accent-soft);
   flex-shrink: 0;
 }
 
@@ -35,7 +35,7 @@
 }
 
 .telegram-person-info code {
-  color: var(--green);
+  color: var(--accent);
   font-size: 15px;
   overflow-wrap: anywhere;
 }
@@ -72,7 +72,7 @@
 .telegram-contact-empty > .icon {
   width: 35px;
   height: 35px;
-  color: #708caa;
+  color: var(--muted);
 }
 
 .telegram-contact-empty > span {
@@ -91,7 +91,7 @@
   color: var(--muted);
   margin-left: auto;
   white-space: nowrap;
-  background: #233047;
+  background: var(--panel-hover);
   padding: 5px 9px;
   border-radius: 7px;
 }

@@ -1,0 +1,363 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 860 460" fill="none" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <linearGradient id="lawn" x2=".8" y2="1">
+      <stop stop-color="#28534a"/>
+      <stop offset=".54" stop-color="#193934"/>
+      <stop offset="1" stop-color="#102926"/>
+    </linearGradient>
+    <linearGradient id="roof" x2=".2" y2="1">
+      <stop stop-color="#172a2e"/>
+      <stop offset=".55" stop-color="#294742"/>
+      <stop offset="1" stop-color="#446d60"/>
+    </linearGradient>
+    <linearGradient id="cap" x2=".95" y2=".5">
+      <stop stop-color="#457869"/>
+      <stop offset=".46" stop-color="#84bca4"/>
+      <stop offset="1" stop-color="#548475"/>
+    </linearGradient>
+    <linearGradient id="wall" x2=".15" y2="1">
+      <stop stop-color="#0e1e21"/>
+      <stop offset="1" stop-color="#1f3938"/>
+    </linearGradient>
+    <linearGradient id="window" x2=".16" y2="1">
+      <stop stop-color="#bd7441"/>
+      <stop offset=".22" stop-color="#ffc16c"/>
+      <stop offset=".55" stop-color="#ffdea0"/>
+      <stop offset=".77" stop-color="#f8b969"/>
+      <stop offset="1" stop-color="#b46538"/>
+    </linearGradient>
+    <linearGradient id="shade" x2=".15" y2="1">
+      <stop stop-color="#703f28"/>
+      <stop offset=".56" stop-color="#f5aa5e"/>
+      <stop offset="1" stop-color="#a66039"/>
+    </linearGradient>
+    <linearGradient id="nightGlass" x2=".7" y2="1">
+      <stop stop-color="#1e3032"/>
+      <stop offset=".5" stop-color="#547d71"/>
+      <stop offset=".51" stop-color="#395552"/>
+      <stop offset="1" stop-color="#122629"/>
+    </linearGradient>
+    <linearGradient id="fir" x2=".26" y2="1">
+      <stop stop-color="#498771"/>
+      <stop offset=".52" stop-color="#225749"/>
+      <stop offset="1" stop-color="#142d2c"/>
+    </linearGradient>
+    <radialGradient id="warm">
+      <stop stop-color="#ffcd75" stop-opacity=".85"/>
+      <stop offset=".45" stop-color="#ffa14c" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#ff983b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#75efbf" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#5aebbb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#030d11" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#071516" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="slats" width="5" height="100" patternUnits="userSpaceOnUse">
+      <rect width="5" height="100" fill="#122629"/>
+      <path d="M1 0v100" stroke="#41645a" stroke-width="1.7"/>
+    </pattern>
+    <g id="pine">
+      <ellipse cx="9" cy="0" rx="66" ry="16" fill="url(#shadow)" transform="rotate(-9)"/>
+      <path d="M-3 1 0-122 3 0Z" fill="#0c1c1e" stroke="#426d5a"/>
+      <path d="M0-167-7-137-4-139-14-115-9-118-20-94-12-98-25-76-17-78-30-56-20-59-36-35-27-37-38-22-17-24-20-21-3-18 17-22 14-27 37-21 25-39 33-37 18-61 29-56 14-83 22-79 9-106 16-102 5-130 10-126 4-148Z" fill="url(#fir)" stroke="#497d69" stroke-width="1.25"/>
+      <path d="M0-167 4-148 10-126 5-130 16-102 9-106 22-79 14-83 29-56 18-61 33-37 25-39 37-21 14-27 17-22-3-18 2-37-7-32 1-59-9-51 1-85-7-78 1-113-4-108Z" fill="#091e20" opacity=".73"/>
+      <path d="M0-167-7-137-4-139-14-115-9-118-20-94-12-98-25-76-17-78-30-56-20-59-36-35-27-37-38-22" stroke="#83e5c1" opacity=".65" stroke-width="1.6"/>
+      <path d="M-3-119-10-107M-1-103-14-84M-5-81-21-66M-8-62-23-44M-6-44-31-28M4-93 13-84M4-71 21-60M6-51 22-40M5-39 16-30" stroke="#669e80" opacity=".42"/>
+    </g>
+    <g id="shrub">
+      <ellipse rx="23" ry="7" fill="#071919"/>
+      <path d="M-18 0Q-16-18-4-14Q7-24 13-9Q19-8 17-1Q1 8-18 0Z" fill="#235044" stroke="#568674"/>
+      <path d="M-14-4-5-9 0-8 6-14" stroke="#73b699"/>
+      <path d="M-10 2Q5 1 12-10Q18-8 17-1Q5 5-10 2" fill="#163332"/>
+    </g>
+    <g id="bollard">
+      <ellipse rx="22" ry="10" fill="url(#warm)" opacity=".7"/>
+      <path d="M-2 0v-14h4V0Z" fill="#101b20"/>
+      <ellipse cy="-13" rx="13" ry="11" fill="url(#warm)"/>
+      <rect x="-2.2" y="-15" width="4.4" height="5" rx=".7" fill="#fff0b6"/>
+    </g>
+    <g id="palm">
+      <path d="M-5-1-7-12H7L5-1Z" fill="#30322a"/>
+      <path d="M0-12-2-29M0-13 6-25M0-13-8-22" stroke="#343e2c" stroke-width="1.8"/>
+      <path d="M-2-25Q-9-32-3-39Q2-33-2-25ZM2-20Q2-31 13-31Q11-23 2-20ZM-4-18Q-13-19-14-29Q-6-28-4-18ZM3-15Q7-23 14-19Q12-14 3-15Z" fill="#314630"/>
+    </g>
+    <g id="pendant">
+      <path d="M0 0v19" stroke="#433528" stroke-width="1.3"/>
+      <ellipse cy="23" rx="24" ry="22" fill="url(#warm)"/>
+      <ellipse cy="23" rx="8" ry="2.5" fill="#fff8d5"/>
+      <path d="M-8 22Q0 10 8 22Z" fill="#3c372b"/>
+    </g>
+    <g id="tick" stroke="#84e0bb" stroke-width="1.25">
+      <path d="M-5 0H5M0-5V5"/>
+      <circle r="1.5" fill="#83e5c1"/>
+    </g>
+    <linearGradient id="glass" x2=".28" y2="1">
+      <stop stop-color="#1b353b"/>
+      <stop offset=".37" stop-color="#32615f"/>
+      <stop offset=".65" stop-color="#4f8376"/>
+      <stop offset="1" stop-color="#1a393a"/>
+    </linearGradient>
+    <linearGradient id="return" x2=".45" y2="1">
+      <stop stop-color="#0e262b"/>
+      <stop offset=".49" stop-color="#28524e"/>
+      <stop offset="1" stop-color="#122528"/>
+    </linearGradient>
+    <linearGradient id="reflection" x2=".45" y2="1">
+      <stop stop-color="#c1ffdf" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#82d0bb" stop-opacity=".07"/>
+    </linearGradient>
+    <linearGradient id="stone" x2=".3" y2="1">
+      <stop stop-color="#435951"/>
+      <stop offset="1" stop-color="#1c3435"/>
+    </linearGradient>
+    <pattern id="pavers" width="38" height="32" patternUnits="userSpaceOnUse">
+      <path d="M0 0H38M0 16H38M0 0V16M19 16V32" stroke="#698c7d" stroke-width="1" opacity=".46"/>
+    </pattern>
+    <pattern id="skylight" width="17" height="14" patternUnits="userSpaceOnUse">
+      <rect width="17" height="14" fill="#122d32"/>
+      <path d="M0 0H17V14H0Z" stroke="#598578" stroke-width="1"/>
+    </pattern>
+    <g id="air">
+      <path d="M0 0V-12L32-1.76V10.24Z" fill="#34524b" stroke="#729b88"/>
+      <path d="M32 10.24V-1.76L60-12.4V-.4Z" fill="#112729" stroke="#426960"/>
+      <path d="M0-12 28-22.64 60-12.4 32-1.76Z" fill="#628b7a" stroke="#9bd1b8"/>
+      <path d="M4-7 28 .68M4-4 28 3.68" stroke="#162b2a" stroke-width="2"/>
+      <ellipse cx="30" cy="-12.2" rx="14" ry="5.6" fill="#16292b" stroke="#84ae93"/>
+      <ellipse cx="30" cy="-12.2" rx="9" ry="3.3" stroke="#527c6b" stroke-width="2"/>
+    </g>
+    <g id="desk">
+      <path d="M1 0v-12h43V0M26-11v-7" stroke="#372f26" stroke-width="2.6"/>
+      <rect x="14" y="-28" width="22" height="13" rx="1.8" fill="#322f26"/>
+      <path d="M16-26H34V-18H16Z" fill="#564639"/>
+      <path d="M0-13H46" stroke="#211f1a" stroke-width="3"/>
+      <path d="M5-5 3-17Q3-20 6-20H17Q21-20 21-16L20-6H25V-3H16V0H12V-3H6Z" fill="#493728"/>
+    </g>
+    <g id="suite">
+      <rect width="82.5" height="49" y="-49" fill="url(#window)"/>
+      <path d="M0-49H82.5L72-40H15L0-33Z" fill="#884522" opacity=".75"/>
+      <path d="M6-39H24V-8H6ZM59-38H75V-7H59Z" fill="#a26238" opacity=".48"/>
+      <path d="M23-43H58" stroke="#fff4c2" stroke-width="3"/>
+      <use xlink:href="#desk" x="6"/>
+      <use xlink:href="#palm" transform="translate(67 0) scale(.8)"/>
+    </g>
+    <g id="boardroom">
+      <rect width="82.5" height="49" y="-49" fill="url(#window)"/>
+      <path d="M0-49H82.5L72-40H15L0-33Z" fill="#884522" opacity=".75"/>
+      <path d="M2-46V-1M8-46V-1M14-44V-1M77-47V-1" stroke="#99603b" stroke-width="4" opacity=".68"/>
+      <use xlink:href="#pendant" transform="translate(40 -49) scale(.8)"/>
+      <path d="M8-3V-17Q8-22 12-22H18V-8H25V-3ZM73-3V-17Q73-22 69-22H63V-8H56V-3Z" fill="#63412a"/>
+      <path d="M21-13H61M40-12V0M14-3V0M66-3V0" stroke="#302a23" stroke-width="3"/>
+      <ellipse cx="41" cy="-13" rx="22" ry="3" fill="#50392b"/>
+    </g>
+    <g id="lamp">
+      <ellipse rx="23" ry="8" fill="url(#shadow)"/>
+      <path d="M0 0V-65L10-69" stroke="#102426" stroke-width="5"/>
+      <path d="M-1 0V-65L10-69" stroke="#749e90" stroke-width="1.5"/>
+      <path d="M4-65 13-68" stroke="#fff2b6" stroke-width="3.2"/>
+      <ellipse cx="10" cy="-67" rx="27" ry="23" fill="url(#warm)"/>
+      <ellipse cx="6" rx="41" ry="13" fill="url(#warm)" opacity=".42"/>
+    </g>
+    <g id="planter">
+      <path d="M0 0 64 20.48 85 12.5V22L64 30 0 9Z" fill="#10272a" stroke="#4c7668"/>
+      <path d="M0 0 64 20.48V30L0 9Z" fill="#41695c"/>
+      <path d="M0 0 64 20.48 85 12.5 21-7.98Z" fill="#17392e" stroke="#91bd9e"/>
+      <use xlink:href="#shrub" transform="translate(21 0) scale(.72)"/>
+      <use xlink:href="#shrub" transform="translate(40 6) scale(.85)"/>
+      <use xlink:href="#shrub" transform="translate(60 13) scale(.82)"/>
+    </g>
+    <g id="frontBars">
+      <path d="M0 0v-109M27.5 0v-109M55 0v-109M82.5 0v-109M110 0v-109M137.5 0v-109M165 0v-109M192.5 0v-109M220 0v-109M247.5 0v-109M275 0v-109M302.5 0v-109M330 0v-109"/>
+    </g>
+    <g id="sideBars">
+      <path d="M0 0v-109M26 0v-109M52 0v-109M78 0v-109M104 0v-109M130 0v-109M156 0v-109"/>
+    </g>
+  </defs>
+  <ellipse cx="451" cy="275" rx="395" ry="172" fill="url(#glow)" opacity=".55"/>
+  <ellipse cx="432" cy="333" rx="385" ry="126" fill="url(#shadow)" opacity=".8"/>
+  <!-- Construction lines -->
+  <g stroke="#77caaa" stroke-width=".95" opacity=".22">
+    <path d="M22 281 507 436 840 309M13 304 449 138 847 265M51 249 104 266M764 339 820 357M72 363 328 266M188 411 342 353M444 448 711 347M448 25 715 110M94 118 352 20M495 176 790 64"/>
+    <path d="M177 54V314M436 109V410M708 55V351M598 34V295M304 56V383M81 202V316M798 209V337M43 198 624 384M40 166 766 398" stroke-dasharray="4 7"/>
+    <path d="M61 262 61 222M784 176V304M701 105 788 133M60 221 129 195"/>
+  </g>
+  <g opacity=".52">
+    <use xlink:href="#tick" x="94" y="118"/><use xlink:href="#tick" x="177" y="86"/>
+    <use xlink:href="#tick" x="708" y="95"/><use xlink:href="#tick" x="784" y="176"/>
+    <use xlink:href="#tick" x="60" y="221"/><use xlink:href="#tick" x="117" y="346"/>
+    <use xlink:href="#tick" x="304" y="384"/><use xlink:href="#tick" x="752" y="346"/>
+  </g>
+  <g transform="translate(182 265)">
+    <!-- Enclosed plot and distant trees -->
+    <g transform="matrix(1 .32 1 -.38 0 0)">
+      <rect x="-34" y="-103" width="436" height="342" fill="url(#lawn)" stroke="#4e8c74" stroke-width="1.6"/>
+      <rect x="-23" y="-93" width="411" height="319" stroke="#528c77" opacity=".6"/>
+      <path d="M0-87H367M-13 218H379M390-92V223" stroke="#6ba186" opacity=".35" stroke-dasharray="11 4"/>
+    </g>
+    <path d="M-137 28.26 299 167.78 641 37.82v6L299 174-137 34Z" fill="#0b1c20" opacity=".8"/>
+    <path d="M-137 28.26 299 167.78 641 37.82" stroke="#639d87" stroke-width="1.4"/>
+    <g opacity=".72">
+      <use xlink:href="#pine" transform="translate(20 -29) scale(.8)"/>
+      <use xlink:href="#pine" transform="translate(77 -69) scale(.72)"/>
+      <use xlink:href="#pine" transform="translate(502 -7) scale(.96)"/>
+      <use xlink:href="#pine" transform="translate(573 21) scale(.82)"/>
+    </g>
+    <use xlink:href="#pine" transform="translate(543 -1) scale(1.13)"/>
+    <use xlink:href="#pine" transform="translate(2 -8) scale(1.04)"/>
+    <use xlink:href="#pine" transform="translate(-41 10) scale(.83)"/>
+    <ellipse cx="253" cy="65" rx="300" ry="75" fill="url(#shadow)" transform="rotate(5 253 65)"/>
+    <!-- Plaza, granite plinth and the illuminated entrance path -->
+    <g transform="matrix(1 .32 1 -.38 0 0)">
+      <rect x="-18" y="-89" width="401" height="283" fill="url(#stone)" stroke="#537d6b"/>
+      <rect x="-18" y="-89" width="401" height="283" fill="url(#pavers)"/>
+      <rect x="151" y="-102" width="110" height="94" fill="#46645c" stroke="#719687"/>
+      <path d="M151-88H261M151-70H261M151-52H261M151-34H261M184-102V-12M228-102V-12" stroke="#29433e" stroke-width="1.5"/>
+      <ellipse cx="204" cy="-39" rx="77" ry="55" fill="url(#warm)" opacity=".55"/>
+      <rect x="-7" y="-23" width="343" height="181" fill="#436258" stroke="#84ae93" stroke-width="2"/>
+      <rect x="-7" y="-23" width="343" height="181" fill="url(#pavers)"/>
+    </g>
+    <path d="M-30 6.5 313 116.26 494 47.48v9L313 125.26-30 15.5Z" fill="#132629" stroke="#36544d"/>
+    <path d="M-30 6.5 313 116.26" stroke="#96c7ab" stroke-width="2"/>
+    <path d="M-24 13 306 118.6" stroke="#ffd28c" stroke-width="1.6"/>
+    <g transform="matrix(1 .32 0 1 -47 17.86)">
+      <path d="M152 9V5L176-4H281V0L257 9Z" fill="#142928" stroke="#49665a"/>
+      <path d="M152 5H257L275-1.84H170Z" fill="#678574" stroke="#aac4a7"/>
+      <path d="M161-.5H266L282-6.58H177Z" fill="#7a907d" stroke="#ced5a9"/>
+    </g>
+    <!-- Reception and glazed double doors -->
+    <g transform="matrix(1 .32 0 1 8 -3.04)">
+      <rect x="8" y="-71" width="314" height="71" fill="url(#wall)" stroke="#547c70"/>
+      <rect x="12" y="-64" width="102" height="62" fill="url(#shade)"/>
+      <path d="M12-64H114L100-51H23L12-42ZM12 0V-26H31V-4H106V0Z" fill="#693a27"/>
+      <rect x="35" y="-33" width="66" height="25" fill="#5c402c" stroke="#ad8052"/>
+      <path d="M31-33H105" stroke="#ffe0a2" stroke-width="2.5"/>
+      <use xlink:href="#palm" x="23" y="-2"/>
+      <use xlink:href="#pendant" transform="translate(53 -64) scale(.8)"/>
+      <use xlink:href="#pendant" transform="translate(78 -64) scale(.8)"/>
+      <path d="M11-63H42L17-4H11ZM61-63H75L46-3H32Z" fill="#ffeac1" opacity=".14"/>
+      <path d="M37-65V0M63-65V0M89-65V0M12-50H114" stroke="#102528" stroke-width="4"/>
+      <rect x="115" y="-65" width="30" height="65" fill="url(#slats)"/>
+      <rect x="149" y="-65" width="100" height="64" fill="url(#window)" stroke="#0f2120" stroke-width="5"/>
+      <path d="M150-62H249L226-44H170Z" fill="#a25e31"/>
+      <path d="M149-42H245V-1H149Z" fill="#724125" opacity=".26"/>
+      <path d="M152-1 190-17H214L243-1Z" fill="#694d36"/>
+      <path d="M167-1V-49H231V-1M199-48V-1M149-49H249" stroke="#21302b" stroke-width="4"/>
+      <path d="M193-29V-14M205-29V-14" stroke="#43321e" stroke-width="2.6"/>
+      <path d="M171-49H198L177-2H168ZM203-49H226L207-2H203Z" fill="#fff5c7" opacity=".28"/>
+      <rect x="252" y="-69" width="22" height="69" fill="url(#slats)"/>
+      <rect x="277" y="-64" width="44" height="61" fill="url(#nightGlass)"/>
+      <path d="M299-63V-2M276-49H322" stroke="#0e2021" stroke-width="4"/>
+      <path d="M126-46V-28M263-46V-28" stroke="#ffdd90" stroke-width="4"/>
+      <ellipse cx="126" cy="-36" rx="17" ry="26" fill="url(#warm)"/>
+      <ellipse cx="263" cy="-36" rx="17" ry="26" fill="url(#warm)"/>
+    </g>
+    <g transform="matrix(1 -.38 0 1 322 103.04)">
+      <rect x="8" y="-70" width="144" height="70" fill="url(#return)" stroke="#53786a"/>
+      <rect x="82" y="-62" width="67" height="59" fill="url(#shade)"/>
+      <use xlink:href="#desk" x="89" y="-5"/>
+      <path d="M8-62H63L29-2H8ZM76-62H90L58-3H43Z" fill="url(#reflection)"/>
+      <path d="M32-62V0M56-62V0M80-62V0M104-62V0M128-62V0M8-46H151" stroke="#0e2021" stroke-width="4"/>
+      <rect x="54" y="-67" width="27" height="67" fill="url(#slats)"/>
+    </g>
+    <!-- Cantilever, square columns and canopy -->
+    <g transform="matrix(1 .32 0 1 0 0)">
+      <path d="M1 0V-69M111 0V-69M276 0V-69M329 0V-69" stroke="#0b1b1e" stroke-width="10"/>
+      <path d="M-3 0V-69M107 0V-69M272 0V-69M325 0V-69" stroke="#679f87" stroke-width="2.4"/>
+    </g>
+    <g transform="matrix(1 .32 1 -.38 0 -62)">
+      <rect x="136" y="-22" width="150" height="29" fill="url(#roof)" stroke="#99ceb0" stroke-width="2"/>
+      <path d="M143-17H279V1H143Z" fill="#193031" stroke="#649782"/>
+    </g>
+    <g transform="matrix(1 .32 0 1 -22 8.36)">
+      <rect x="136" y="-62" width="150" height="8" fill="url(#cap)" stroke="#95c7b0"/>
+      <path d="M139-53H283" stroke="#132326" stroke-width="4"/>
+      <path d="M143-53H280" stroke="#ffe1a1" stroke-width="2.5"/>
+      <ellipse cx="206" cy="-51" rx="74" ry="15" fill="url(#warm)" opacity=".65"/>
+      <path d="M143-51V0M279-51V0" stroke="#11272a" stroke-width="6"/>
+      <path d="M140-51V0M276-51V0" stroke="#78b094" stroke-width="2"/>
+    </g>
+    <path d="M264 37.88 293 26.86V34.86L264 45.88Z" fill="#213e39" stroke="#659681"/>
+    <g transform="matrix(1 .32 0 1 0 0)">
+      <path d="M0-73H330V-65H0Z" fill="url(#cap)" stroke="#83b79e"/>
+      <path d="M2-64H329" stroke="#102125" stroke-width="4"/>
+      <path d="M5-63H325" stroke="#ffd588" stroke-width="1.6"/>
+    </g>
+    <g transform="matrix(1 -.38 0 1 330 105.6)">
+      <path d="M0-73H156V-65H0Z" fill="#24443e" stroke="#619783"/>
+      <path d="M2-63H154" stroke="#ffce80" stroke-width="1.8"/>
+    </g>
+    <!-- Two storeys of curtain wall. The reflections continue across the mullions. -->
+    <g transform="matrix(1 .32 0 1 0 0)">
+      <rect y="-182" width="330" height="109" fill="url(#glass)" stroke="#6b9b89" stroke-width="2"/>
+      <path d="M0-99H26V-115H44V-148H69V-125H100V-96H114V-112H147V-92H162V-105H173V-117H210V-96H244V-126H260V-159H287V-128H305V-116H330V-74H0Z" fill="#143031" opacity=".58"/>
+      <path d="M50-139H63M50-133H63M266-151H282M266-145H282M266-139H282M184-111H199" stroke="#90d5bb" opacity=".36" stroke-width="2"/>
+      <use xlink:href="#suite" x="82.5" y="-132"/>
+      <use xlink:href="#boardroom" x="220" y="-77"/>
+      <use xlink:href="#boardroom" transform="translate(0 -77) scale(.667 1)" opacity=".64"/>
+      <path d="M5-180H67L10-75H5ZM81-180H96L39-75H24ZM190-180H259L203-75H134ZM267-180H280L224-75H211Z" fill="url(#reflection)"/>
+      <path d="M0-132H330V-125H0Z" fill="#173134"/>
+      <path d="M0-126H330M0-78H330" stroke="#78ae9a" stroke-width="1.3"/>
+      <path d="M0-168H330M0-113H330" stroke="#11292b" stroke-width="2.4"/>
+      <use xlink:href="#frontBars" y="-73" stroke="#0b1d21" stroke-width="4"/>
+      <use xlink:href="#frontBars" x="-1.7" y="-73" stroke="#629886" stroke-width="1.2"/>
+      <path d="M165-181V-75M220-181V-75" stroke="#11272a" stroke-width="8"/>
+      <path d="M162-179V-76M217-179V-76" stroke="#a1d9bf" stroke-width="2.2"/>
+    </g>
+    <g transform="matrix(1 -.38 0 1 330 105.6)">
+      <rect y="-182" width="156" height="109" fill="url(#return)" stroke="#6b9b89" stroke-width="2"/>
+      <use xlink:href="#suite" transform="translate(52 -132) scale(.946 1)" opacity=".83"/>
+      <path d="M0-122H12V-141H36V-112H47V-94H76V-105H88V-122H105V-144H150V-73H0Z" fill="#0c2225" opacity=".52"/>
+      <path d="M4-180H38L69-75H36ZM46-180H56L88-75H77ZM123-180H152V-75Z" fill="url(#reflection)" opacity=".68"/>
+      <path d="M0-132H156V-125H0Z" fill="#102628"/>
+      <path d="M0-126H156M0-78H156" stroke="#5d8479" stroke-width="1.3"/>
+      <path d="M0-168H156M0-113H156" stroke="#11292b" stroke-width="2.4"/>
+      <use xlink:href="#sideBars" y="-73" stroke="#0a1a1d" stroke-width="4"/>
+      <use xlink:href="#sideBars" x="1.5" y="-73" stroke="#527c70" stroke-width="1.2"/>
+      <path d="M0-183V-71M156-183V-71" stroke="#80b49b" stroke-width="2"/>
+    </g>
+    <!-- Recessed roof, glazed roof lights and air handling units -->
+    <g transform="matrix(1 .32 0 1 -5 1.9)">
+      <rect x="-5" y="-191" width="340" height="11" fill="url(#cap)" stroke="#98d4b8"/>
+      <path d="M-5-179H335" stroke="#102226" stroke-width="4"/>
+      <path d="M-1-178H330" stroke="#ffe1a1" stroke-width="1.6"/>
+    </g>
+    <g transform="matrix(1 -.38 0 1 335 107.2)">
+      <rect x="-5" y="-191" width="166" height="11" fill="#24443e" stroke="#6daa8f"/>
+      <path d="M-3-178H157" stroke="#e9b468" stroke-width="1.6"/>
+    </g>
+    <g transform="matrix(1 .32 1 -.38 0 -191)">
+      <rect x="-5" y="-5" width="340" height="166" fill="url(#roof)" stroke="#9de4c2" stroke-width="2.2"/>
+      <rect x="8" y="8" width="314" height="140" fill="#162e30" stroke="#79a990" stroke-width="1.8"/>
+      <path d="M8 8H322V21H25V148H8Z" fill="#102124"/>
+      <rect x="49" y="34" width="69" height="98" fill="url(#skylight)" stroke="#7ea994" stroke-width="2.2"/>
+      <path d="M50 132V88L118 54V98Z" fill="url(#reflection)" opacity=".72"/>
+      <path d="M142 32H298V129H142Z" fill="#213f3d" stroke="#547b6e" stroke-width="2"/>
+      <path d="M151 45H289M151 118H289M169 86H270" stroke="#162b30" stroke-width="3"/>
+    </g>
+    <use xlink:href="#air" x="234" y="-169"/>
+    <use xlink:href="#air" x="278" y="-155"/>
+    <use xlink:href="#air" x="322" y="-141"/>
+    <!-- Landscaping and light pools -->
+    <use xlink:href="#lamp" x="-74" y="32"/>
+    <use xlink:href="#lamp" x="350" y="105"/>
+    <use xlink:href="#planter" x="-41" y="17"/>
+    <use xlink:href="#planter" x="26" y="38.5"/>
+    <use xlink:href="#planter" x="219" y="100"/>
+    <use xlink:href="#planter" x="390" y="72"/>
+    <use xlink:href="#pine" transform="translate(-113 32) scale(.44)"/>
+    <use xlink:href="#pine" transform="translate(569 52) scale(.57)"/>
+    <use xlink:href="#pine" transform="translate(520 65) scale(.4)"/>
+    <use xlink:href="#shrub" x="-18" y="60"/>
+    <use xlink:href="#shrub" x="12" y="69"/>
+    <use xlink:href="#shrub" x="246" y="143"/>
+    <use xlink:href="#shrub" x="273" y="150"/>
+    <use xlink:href="#shrub" x="480" y="82"/>
+    <use xlink:href="#bollard" x="-86" y="35"/>
+    <use xlink:href="#bollard" x="42" y="77"/>
+    <use xlink:href="#bollard" x="163" y="115"/>
+    <use xlink:href="#bollard" x="313" y="154"/>
+    <use xlink:href="#bollard" x="470" y="92"/>
+  </g>
+</svg>

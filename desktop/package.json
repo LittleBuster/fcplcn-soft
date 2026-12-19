@@ -1,0 +1,36 @@
+{
+  "name": "fcplcn-home",
+  "productName": "FCPLCn Home",
+  "desktopName": "fcplcn-home.desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Управление умным домом FCPLCn",
+  "main": "main.cjs",
+  "author": "Denisov Foundation Ltd.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build:tiles": "node scripts/tiles.cjs",
+    "prestart": "npm run build:tiles",
+    "start": "electron .",
+    "pretest": "npm run build:tiles",
+    "test": "node --test tests/*.test.cjs",
+    "prepreview": "npm run build:tiles",
+    "preview": "node scripts/preview.cjs",
+    "icons": "node scripts/icon.cjs",
+    "dist:mac": "node scripts/build.cjs mac",
+    "dist:linux": "node scripts/build.cjs linux",
+    "dist:linux:docker": "bash scripts/build-linux-docker.sh",
+    "dist:win": "node scripts/build.cjs win"
+  },
+  "devDependencies": {
+    "@electron/asar": "3.4.1",
+    "@playwright/test": "1.65.0",
+    "@resvg/resvg-wasm": "2.6.2",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "preact": "11.2.0"
+  }
+}

@@ -8,6 +8,25 @@ const { pathToFileURL } = require('node:url');
 const { chromium, expect } = require('@playwright/test');
 
 const amberIcon = 'rgb(242, 204, 132)';
+const mint = 'rgb(131, 229, 193)';
+const activeBorder = 'rgb(63, 107, 91)';
+
+async function expectNeutralTile(card) {
+  await expect(card).toHaveCSS('background-image', 'none');
+  await expect(card).toHaveCSS('background-color', 'rgb(25, 30, 36)');
+}
+
+async function expectActivePalette(card, control) {
+  await expectNeutralTile(card);
+  await expect(card).toHaveCSS('border-top-color', activeBorder);
+  await expect(control).toHaveCSS('background-color', mint);
+}
+
+async function expectInactivePalette(card, control) {
+  await expectNeutralTile(card);
+  await expect(card).not.toHaveCSS('border-top-color', activeBorder);
+  await expect(control).not.toHaveCSS('background-color', mint);
+}
 
 /** View the same rolling connection history without leaving the current Pult filter. */
 async function checkConnectionHistory(page) {
@@ -308,6 +327,7 @@ async function checkThermostat({ page, base, artifacts }) {
 }
 
 async function checkMeteoIcons(page, base) {
+  await page.locator('[data-pult-filter="meteo"]').click();
   const floor = page.locator('[data-controller-kind="meteo"][data-item-id="temp-floor"]');
   const living = page.locator('[data-controller-kind="meteo"][data-item-id="temp-living"]');
   await expect(floor.locator('svg[data-icon="thermometer"]')).toBeVisible();
@@ -332,6 +352,7 @@ async function checkMeteoIcons(page, base) {
     await page.unroute(endpoint, setThermistor);
   }
   await page.locator('[data-nav="pult"]').click();
+  await page.locator('[data-pult-filter="meteo"]').click();
   await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
   await expect(floor.locator('svg[data-icon="thermometer"]')).toBeVisible();
 }
@@ -400,13 +421,17 @@ async function checkPult() {
       'Tablet page has its own compact navigation',
     );
     assert.equal(await page.getByRole('heading', { name: 'Пульт.', exact: true }).count(), 1);
+    await expect(page.locator('.pult-heading-icon > .icon')).toHaveCSS('color', mint);
+    await expect(page.locator('.pult-summary-network .pult-summary-icon')).toHaveCSS('color', mint);
 
     const tiles = page.locator('[data-pult-tile]');
-    const total = await tiles.count();
+    const count = async () =>
+      Number(await page.locator('[data-tile-count]').getAttribute('data-tile-count'));
+    const total = await count();
     assert.ok(total > 3, 'All real demo equipment is discoverable without configuring the pult');
     const room = page.locator('[data-pult-room]:not([data-pult-room="all"])').first();
     await room.click();
-    assert.ok((await tiles.count()) < total, 'Room filter narrows the equipment list');
+    await expect.poll(count).toBeLessThan(total);
     await page.locator('[data-pult-room="all"]').click();
     await page.locator('[data-pult-filter="lights"]').click();
     assert.ok((await tiles.count()) > 0);
@@ -425,26 +450,15 @@ async function checkPult() {
     const power = button.locator('.pult-tile-power');
     const original = await button.getAttribute('aria-pressed');
     assert.ok(['true', 'false'].includes(original));
-    const blueFill = /^linear-gradient\(/;
-    const activeBorder = 'rgb(83, 121, 99)';
-    const activeButtonFill = 'rgb(162, 221, 185)';
-    async function expectActivePalette(card, control) {
-      await expect(card).toHaveCSS('border-top-color', activeBorder);
-      await expect(control).toHaveCSS('background-color', activeButtonFill);
-    }
-    async function expectActiveLight() {
+    async function expectLight(enabled) {
+      if (!enabled) return expectInactivePalette(tile, power);
       await expectActivePalette(tile, power);
       await expect(tile.locator('svg[data-icon="light"]')).toHaveCSS('color', amberIcon);
       const state = tile.locator('.pult-tile-state');
       await expect(state).toHaveText('Включено');
-      await expect(state).toHaveCSS('color', 'rgb(156, 219, 185)');
+      await expect(state).toHaveCSS('color', mint);
     }
-    const readFill = () => tile.evaluate((element) => getComputedStyle(element).backgroundImage);
-    const readColor = () => tile.evaluate((element) => getComputedStyle(element).backgroundColor);
-    await expect(tile).toHaveCSS('background-image', original === 'true' ? blueFill : 'none');
-    if (original === 'true') await expectActiveLight();
-    const originalFill = await readFill();
-    const originalColor = await readColor();
+    await expectLight(original === 'true');
     const beforeNotice = await tile.boundingBox();
     const beforeNoticeHeight = await page.evaluate(() => document.documentElement.scrollHeight);
     let unblock;
@@ -479,8 +493,9 @@ async function checkPult() {
     );
     assert.equal(await button.isDisabled(), true);
     assert.equal(payload.value, original !== 'true', 'Pult submits an explicit new boolean state');
-    await expect(tile).toHaveCSS('background-image', originalFill);
-    await expect(tile).toHaveCSS('background-color', originalColor);
+    await expectNeutralTile(tile);
+    if (original === 'true') await expect(tile).toHaveCSS('border-top-color', activeBorder);
+    else await expect(tile).not.toHaveCSS('border-top-color', activeBorder);
     unblock();
     await page.waitForFunction(
       ({ key, original }) =>
@@ -489,10 +504,7 @@ async function checkPult() {
           ?.getAttribute('aria-pressed') !== original,
       { key, original },
     );
-    await expect(tile).toHaveCSS('background-image', original === 'true' ? 'none' : blueFill);
-    if (original === 'false') await expectActiveLight();
-    const activeFill = original === 'true' ? originalFill : await readFill();
-    const offColor = original === 'false' ? originalColor : await readColor();
+    await expectLight(original === 'false');
     await page.locator('[data-action-notice]').waitFor();
     assert.deepEqual(await tile.boundingBox(), beforeNotice, 'Confirmation never shifts a tile');
     assert.equal(
@@ -524,10 +536,7 @@ async function checkPult() {
     );
     assert.equal(await button.isDisabled(), true);
     assert.equal(await button.getAttribute('aria-pressed'), 'mixed');
-    await expect(tile).toHaveCSS('background-image', 'none');
-    await expect(tile).toHaveCSS('background-color', offColor);
-    await expect(tile).not.toHaveCSS('border-top-color', activeBorder);
-    await expect(power).not.toHaveCSS('background-color', activeButtonFill);
+    await expectInactivePalette(tile, power);
     await page.unroute(`${base}/api/v1/overview`);
     await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
     await page.locator(`[data-pult-tile="${key}"] [data-pult-command]:not([disabled])`).waitFor();
@@ -536,7 +545,8 @@ async function checkPult() {
     const outlet = page.locator('[data-pult-tile][data-item-id="socket-window"]');
     const outletButton = outlet.locator('[data-pult-command]');
     await expect(outletButton).toHaveAttribute('aria-pressed', 'false');
-    await expect(outlet).toHaveCSS('background-image', 'none');
+    const outletPower = outletButton.locator('.pult-tile-power');
+    await expectInactivePalette(outlet, outletPower);
     for (const enabled of [true, false]) {
       const [result] = await Promise.all([
         page.waitForResponse(
@@ -556,8 +566,8 @@ async function checkPult() {
       });
       assert.ok(target.bootId && Number.isInteger(target.baseRevision));
       await expect(outletButton).toHaveAttribute('aria-pressed', String(enabled));
-      await expect(outlet).toHaveCSS('background-image', enabled ? activeFill : 'none');
-      if (enabled) await expectActivePalette(outlet, outletButton.locator('.pult-tile-power'));
+      if (enabled) await expectActivePalette(outlet, outletPower);
+      else await expectInactivePalette(outlet, outletPower);
     }
     await page.getByRole('button', { name: 'Закрыть уведомление' }).click();
     await page.locator('[data-pult-filter="all"]').click();
@@ -572,6 +582,7 @@ async function checkPult() {
       ['mobile', 390, 844],
     ]) {
       await page.setViewportSize({ width, height });
+      await page.locator('[data-pult-filter="all"]').click();
       await page.screenshot({
         path: path.join(artifacts, `hub-pult-${name}.png`),
         fullPage: true,
@@ -582,6 +593,8 @@ async function checkPult() {
         false,
         `${name}: no page overflow`,
       );
+      await page.locator('[data-pult-filter="meteo"]').click();
+      await page.locator('[data-pult-room="Первый этаж"]').click();
       const livingMeteo = page.locator(
         '[data-pult-tile][data-controller-kind="meteo"][data-item-id="temp-living"]',
       );
@@ -608,6 +621,8 @@ async function checkPult() {
             .map((node) => node.textContent),
         );
       assert.deepEqual(small, [], `${name}: touch controls are at least 48px high`);
+      await page.locator('[data-pult-room="all"]').click();
+      await page.locator('[data-pult-filter="all"]').click();
     }
     const filterStrip = page.getByRole('navigation', { name: 'Оборудование пульта' });
     const categoryTrigger = page.getByRole('button', { name: 'Все категории оборудования' });
@@ -652,7 +667,6 @@ async function checkPult() {
       context,
       base,
       artifacts,
-      activeFill,
       expectActivePalette,
     });
     await require('./irrigation.browser.cjs').checkIrrigation({ page, base, expectActivePalette });
@@ -663,6 +677,8 @@ async function checkPult() {
       base,
     });
     await require('./pult-wake.browser.cjs').checkPultWake({ browser, base });
+    await require('./tile-pages.browser.cjs').checkTilePages({ page, base, artifacts });
+    assert.deepEqual(errors, []);
     console.log(
       'FCPLCn pult checks passed: deep link, room/type filters, security sensors, connection charts, confirmed commands, stale blocking, tablet layouts, wake recovery.',
     );

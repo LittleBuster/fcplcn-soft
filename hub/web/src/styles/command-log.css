@@ -9,7 +9,7 @@
   align-items: center;
   gap: 13px;
   padding: 16px 0;
-  border-bottom: 1px solid #29384c;
+  border-bottom: 1px solid var(--secondary-line);
   min-width: 0;
 }
 
@@ -23,8 +23,8 @@
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: #26374e;
-  color: #9ebfec;
+  background: var(--secondary-line);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
@@ -56,13 +56,13 @@
 }
 
 .command-copy strong > span {
-  color: #839bb9;
+  color: var(--muted);
   font-weight: 450;
 }
 
 .command-copy p {
   font-size: 10px;
-  color: #8094b0;
+  color: var(--muted);
   margin-top: 4px;
   line-height: 1.6;
   overflow-wrap: anywhere;
@@ -81,7 +81,7 @@
   display: block;
   font-size: 9px;
   margin-top: 5px;
-  color: #7186a3;
+  color: var(--subtle);
 }
 
 .result-applied {

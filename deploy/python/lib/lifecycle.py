@@ -11,6 +11,7 @@ from .backups import make_backup, restore_backup
 from .cloud_endpoint import choose_endpoint, https_origin, normalize_endpoint
 from .common import DeploymentError, atomic_json, docker_prefix, host_platform, point_release, read_json
 from .docker import HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME, Stack, installed_stack
+from .hub_restore import restore_hub_zip
 from .progress import DeploymentProgress
 from .recovery import finish_recovery, pending_recovery, recovery_command, require_recovered, save_recovery
 from .sources import prepare_source
@@ -112,8 +113,8 @@ def prepare_service_update(old, candidate, progress):
     return old_ids, new_ids
 
 
-def deploy(args, runner, state, checkout):
-    progress = DeploymentProgress(6)
+def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
+    progress = DeploymentProgress(6, on_stage=on_stage)
     with progress.stage("Проверка параметров и текущей установки"):
         require_recovered(state)
         path = state / "metadata.json"
@@ -157,7 +158,12 @@ def deploy(args, runner, state, checkout):
             record = prepare_source(runner, state, checkout, role=args.role, repo=remote,
                                     ref=args.ref or (old.record.get("ref", "main") if old else "main"),
                                     fetch=fetch)
-        progress.note(f"Версия исходников {record['revision']}.")
+        if web_commit:
+            if not old or old.role != args.role or record.get("commit") != web_commit:
+                raise DeploymentError("Версия исходников не совпадает с выбранным обновлением.")
+            record["ref"] = "main"
+        version = record.get(args.role + "Version") or record["revision"]
+        progress.note(f"Версия исходников {version}.")
 
     up_to_date = False
     with progress.stage("Подготовка Docker-образов и проверка совместимости"):
@@ -167,6 +173,8 @@ def deploy(args, runner, state, checkout):
         # All downloads/builds finish before interrupting a running installation.
         progress.note("Подготавливаю образ приложения.")
         candidate.prepare_image(image=args.image, source_build=args.source_build)
+        if web_commit:
+            candidate.verify_web_image(web_commit)
         if not old and args.role == "cloud":
             candidate.prepare_acme_http_port()
         if old:
@@ -203,7 +211,7 @@ def deploy(args, runner, state, checkout):
                 candidate.initialize()
     try:
         with progress.stage(readiness):
-            if not old and args.role == "cloud":
+            if args.role == "cloud" and (not old or web_commit):
                 candidate.start(verify_https=True)
             else:
                 candidate.start()
@@ -224,7 +232,7 @@ def deploy(args, runner, state, checkout):
         raise
     with progress.stage("Сохранение активного релиза"):
         publish(candidate, old)
-    print(f"FCPLCn {args.role} запущен. Версия: {record['revision']}.")
+    print(f"FCPLCn {args.role} запущен. Версия: {version}.")
     ports = metadata["ports"]
     if args.role == "hub":
         port_suffix = f":{ports['http']}" if ports["http"] != 80 else ""
@@ -334,7 +342,8 @@ def operate(args, runner, state, checkout):
     stack = installed_stack(runner, state)
     validate_identity(args, stack.metadata)
     if args.action == "status":
-        print(f"FCPLCn {args.role}; проект {stack.project}; версия {stack.record['revision']}")
+        version = stack.record.get(args.role + "Version") or stack.record["revision"]
+        print(f"FCPLCn {args.role}; проект {stack.project}; версия {version}")
         stack.compose(["ps"], capture=False, label="Состояние служб")
     elif args.action == "logs":
         stack.compose(["logs", "--tail", "100"] + (["--follow"] if args.follow else []),
@@ -346,6 +355,8 @@ def operate(args, runner, state, checkout):
         print(f"Контейнеры FCPLCn {stack.role} удалены. Постоянные данные сохранены в {state} и томах Docker.")
     elif args.action == "backup":
         make_backup(stack)
+    elif args.action == "restore-zip":
+        restore_hub_zip(stack, args.backup)
     elif args.action == "rollback":
         rollback(args, runner, state)
     elif args.action == "plc":

@@ -16,7 +16,7 @@
   width: 36px;
   height: 36px;
   flex: none;
-  color: #8bd1da;
+  color: var(--accent);
 }
 .leak-heading h3,
 .leak-content p {
@@ -64,6 +64,7 @@
 .pult-kind-leaks .leak-heading p {
   font-size: 0.8125rem;
 }
+.leak-card.state-error .leak-heading > svg,
 .pult-kind-leaks.pult-state-error .leak-heading > svg {
   color: var(--red);
 }
@@ -73,7 +74,7 @@
   justify-self: start;
   gap: 6px;
   padding: 3px 8px;
-  background: #101e2c70;
+  background: #171b2170;
   border-radius: 6px;
   color: var(--muted);
   font-size: 0.75rem;
@@ -88,7 +89,7 @@
   flex: none;
 }
 .leak-valve-status[data-leak-valve-status='open'] {
-  color: #a7e4c4;
+  color: var(--accent);
 }
 .leak-valve-status[data-leak-valve-status='closed'] {
   color: var(--amber);
@@ -99,7 +100,7 @@
 }
 .pult-kind-leaks .leak-sensors {
   gap: 2px;
-  color: #9db0c8;
+  color: var(--muted);
   font-size: 0.75rem;
   line-height: 1.4;
 }

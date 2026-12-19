@@ -27,43 +27,43 @@
 }
 
 .device-art-scene {
-  stroke: #7794b8;
+  stroke: #6cc3aa;
   stroke-width: 1.65;
 }
 
 .device-art .da-shadow {
-  fill: #090f184a;
+  fill: #0b13114a;
   stroke: none;
 }
 
 .device-art .da-muted-line {
-  stroke: #415e7d;
+  stroke: #447a6b;
   stroke-width: 1.2;
 }
 
 .device-art .da-wall {
-  fill: #24384f;
-  stroke: #7d9ebf;
+  fill: #28413a;
+  stroke: #75c7b0;
 }
 
 .device-art .da-wall-side {
-  fill: #1b2c40;
-  stroke: #526f90;
+  fill: #1f332e;
+  stroke: #51917f;
 }
 
 .device-art .da-roof {
-  fill: #385270;
-  stroke: #9ab8da;
+  fill: #3c6c5e;
+  stroke: #9dd7c7;
 }
 
 .device-art .da-roof-edge {
-  fill: #263e5b;
-  stroke: #6285ac;
+  fill: #2a4b42;
+  stroke: #65a996;
 }
 
 .device-art .da-glass {
-  fill: #243f56;
-  stroke: #7ea8c8;
+  fill: #2a453d;
+  stroke: #7ccab4;
 }
 
 .device-art .da-warm-glass {
@@ -72,33 +72,33 @@
 }
 
 .device-art .da-window-frame {
-  stroke: #7895b2;
+  stroke: #68c2a8;
   stroke-width: 1.3;
 }
 
 .device-art .da-reflection {
-  stroke: #a3d6e5;
+  stroke: #9debd5;
   stroke-width: 1.3;
   opacity: 0.5;
 }
 
 .device-art .da-door {
-  fill: #192c42;
-  stroke: #7694b5;
+  fill: #1f332e;
+  stroke: #69c2a9;
 }
 
 .device-art .da-floor {
-  fill: #203047;
-  stroke: #496582;
+  fill: #243a34;
+  stroke: #498272;
 }
 
 .device-art .da-metal {
-  fill: #294057;
-  stroke: #94b2ce;
+  fill: #2a4b41;
+  stroke: #90d2bf;
 }
 
 .device-art .da-metal-line {
-  stroke: #8ca9c5;
+  stroke: #84cdb8;
   stroke-width: 2.2;
 }
 
@@ -119,8 +119,8 @@
 }
 
 .device-art .da-pot {
-  fill: #385165;
-  stroke: #95b0bd;
+  fill: #396458;
+  stroke: #85cdb9;
 }
 
 .device-art .da-leaf {
@@ -167,39 +167,39 @@
 }
 
 .device-art .da-dark {
-  fill: #122135;
-  stroke: #4d6b8b;
+  fill: #192824;
+  stroke: #4e8a79;
 }
 
 .device-art .da-blue-face {
-  fill: #2b4866;
-  stroke: #8caed0;
+  fill: #30544a;
+  stroke: #8cd0bd;
 }
 
 .device-art .da-room-wall {
-  fill: #1b2a3c;
-  stroke: #425d7a;
+  fill: #1e312c;
+  stroke: #447869;
   stroke-width: 1.4;
 }
 
 .device-art .da-curtain {
-  fill: #354d69;
-  stroke: #6d8baa;
+  fill: #396559;
+  stroke: #6bac9a;
 }
 
 .device-art .da-sofa-back {
-  fill: #365675;
-  stroke: #96b8d5;
+  fill: #3e6d60;
+  stroke: #97d4c3;
 }
 
 .device-art .da-soft {
-  fill: #416888;
-  stroke: #9abbd4;
+  fill: #488171;
+  stroke: #99d5c4;
 }
 
 .device-art .da-sofa-arm {
-  fill: #2b4764;
-  stroke: #88a7c4;
+  fill: #2f5349;
+  stroke: #81cbb6;
 }
 
 .device-art .da-cushion {
@@ -210,36 +210,36 @@
 
 .device-art .da-table {
   fill: #4d5053;
-  stroke: #a9b4ba;
+  stroke: #b0b9c5;
 }
 
 .device-art .da-mattress {
-  fill: #7b95ac;
-  stroke: #b7c9d8;
+  fill: #66c1a7;
+  stroke: #b0dfd2;
 }
 
 .device-art .da-duvet {
-  fill: #315e6d;
+  fill: #396559;
   stroke: #80b8bf;
 }
 
 .device-art .da-pillow {
-  fill: #a6b8c8;
-  stroke: #c7d3df;
+  fill: #99d5c4;
+  stroke: #c1e5db;
 }
 
 .device-art .da-tile {
-  stroke: #3c536e;
+  stroke: #3d6d5f;
   stroke-width: 1;
 }
 
 .device-art .da-counter {
-  fill: #6b8296;
-  stroke: #a6bacb;
+  fill: #5da490;
+  stroke: #9bd6c5;
 }
 
 .device-art .da-screen {
-  fill: #163b45;
+  fill: #1f332e;
   stroke: #7db9bf;
 }
 
@@ -254,23 +254,23 @@
 }
 
 .device-art .da-bath {
-  fill: #7991a6;
-  stroke: #c1d2df;
+  fill: #61bea4;
+  stroke: #bce4d9;
 }
 
 .device-art .da-coat {
-  fill: #476a72;
+  fill: #437668;
   stroke: #89b5b8;
 }
 
 .device-art .da-tent {
-  fill: #48657e;
-  stroke: #9cb5cc;
+  fill: #477f6f;
+  stroke: #95d3c2;
 }
 
 .device-art .da-tent-side {
-  fill: #2a435e;
-  stroke: #6c91b6;
+  fill: #2d4f45;
+  stroke: #63bfa5;
 }
 
 .device-art .da-toy-green {
@@ -284,13 +284,13 @@
 }
 
 .device-art .da-ball {
-  fill: #54768e;
-  stroke: #adc5d7;
+  fill: #51917f;
+  stroke: #a8dccd;
 }
 
 .device-art .da-book-blue {
-  fill: #6587a6;
-  stroke: #a5c3db;
+  fill: #63a894;
+  stroke: #a6dacb;
 }
 
 .device-art .da-book-green {
@@ -299,8 +299,8 @@
 }
 
 .device-art .da-tire {
-  fill: #101c2b;
-  stroke: #6e87a1;
+  fill: #14211e;
+  stroke: #66a996;
 }
 
 .device-art .da-hot-line {
@@ -309,7 +309,7 @@
 }
 
 .device-art .da-peg {
-  fill: #8292a0;
+  fill: #8b97a9;
   stroke: none;
   opacity: 0.5;
 }
@@ -320,8 +320,8 @@
 }
 
 .device-art .da-towel {
-  fill: #7797ab;
-  stroke: #bed0d9;
+  fill: #63bfa5;
+  stroke: #b6e1d5;
 }
 
 .device-art .da-wood-wall {
@@ -330,8 +330,8 @@
 }
 
 .device-art .da-stones {
-  fill: #71818a;
-  stroke: #bac3c6;
+  fill: #5aa18d;
+  stroke: #c1c8d1;
 }
 
 .device-art .da-greenhouse-front {
@@ -340,17 +340,17 @@
 }
 
 .device-art .da-greenhouse-side {
-  fill: #223a45d9;
-  stroke: #7da7b4;
+  fill: #243a34d9;
+  stroke: #6dc4ab;
 }
 
 .device-art .da-glass-roof {
-  fill: #315462b3;
-  stroke: #8bb9ca;
+  fill: #30564bb3;
+  stroke: #87ceba;
 }
 
 .device-art .da-greenhouse-door {
-  fill: #1d3943a6;
+  fill: #213630a6;
   stroke: #a4cbd0;
 }
 
@@ -385,29 +385,29 @@
 }
 
 .device-art .da-droplet {
-  fill: #76cbdc;
+  fill: #70e2c2;
   stroke: #a9e5ef;
   stroke-width: 1;
 }
 
 .device-art .da-stone {
-  fill: #3d5064;
-  stroke: #9eb1c1;
+  fill: #3a675a;
+  stroke: #8ed1be;
 }
 
 .device-art .da-stone-line {
-  stroke: #8196a9;
+  stroke: #8f9bac;
   stroke-width: 1.15;
 }
 
 .device-art .da-gate {
-  fill: #263a4fc9;
-  stroke: #9bb2c8;
+  fill: #28423bc9;
+  stroke: #91d2c0;
 }
 
 .device-art .da-distant-house {
-  fill: #1c2d40;
-  stroke: #4f6c8d;
+  fill: #20342e;
+  stroke: #4f8d7b;
 }
 
 .device-art .da-light-beam {
@@ -421,7 +421,7 @@
 }
 
 .device-art .da-smoke {
-  stroke: #7794b8;
+  stroke: #6cc3aa;
   stroke-width: 1.6;
   opacity: 0.55;
 }
@@ -437,7 +437,7 @@
 }
 
 .device-art .da-deck {
-  fill: #3d4244;
+  fill: #2a4b42;
   stroke: #a29782;
 }
 
@@ -448,17 +448,17 @@
 }
 
 .device-art .da-signal {
-  stroke: #85b8cc;
+  stroke: #84cdb8;
   stroke-width: 1.5;
   opacity: 0.65;
 }
 
 .device-art .da-duct {
-  fill: #273b4d;
-  stroke: #8ca9c0;
+  fill: #28413a;
+  stroke: #81cbb6;
 }
 
 .device-art .da-fan {
-  fill: #638fa4;
-  stroke: #a6cdd9;
+  fill: #61a692;
+  stroke: #a5dacb;
 }

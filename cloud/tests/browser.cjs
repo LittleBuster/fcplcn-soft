@@ -206,7 +206,115 @@ async function joinAsViewer(page, visitor) {
   await visitor.getByLabel('Электронная почта', { exact: true }).fill('viewer@example.test');
   await visitor.getByLabel('Пароль', { exact: true }).fill('FCPLCn-viewer-password-123');
   await visitor.getByRole('button', { name: 'Создать учётную запись' }).click();
-  await expect(visitor.getByRole('heading', { name: 'Дом FCPLCn.' })).toBeVisible();
+  await expect(
+    visitor.getByRole('combobox', { name: 'Выбрать дом' }).locator('option:checked'),
+  ).toHaveText('Дом FCPLCn');
+}
+
+/** A read-only viewer can page and reorder personal tiles without sending a command to the hub. */
+async function checkTileLayout({ visitor, base, homeId, request, session, artifacts }) {
+  const viewer = visitor.context();
+  const initialViewport = visitor.viewportSize();
+  const scope = visitor.frameLocator('[data-hub-portal]');
+  const slots = scope.locator('.pult-controls.paged:not(.departing) > [data-slot]');
+  const first = slots.first();
+  const route = `/homes/${homeId}/tile-layout`;
+  const url = base + '/api/v1' + route;
+  const seen = [];
+  const record = (req) => {
+    if (req.url().endsWith('/tile-layout')) seen.push(req.url());
+  };
+  const reply = (method) =>
+    visitor.waitForResponse((res) => res.url() === url && res.request().method() === method);
+  const empty = { order: [], revision: 0 };
+  visitor.on('request', record);
+  try {
+    const { user, csrfToken } = await session(viewer);
+    const [read] = await Promise.all([reply('GET'), visitor.goto(base)]);
+    assert.ok(read.request().headers()['x-fcplcn-csrf'] === csrfToken);
+    assert.deepEqual(await read.json(), empty);
+    await expect(visitor.locator('[data-hub-portal]')).toHaveAttribute('data-tile-pages', '');
+    await expect(scope.locator('[data-layout-ready]')).toHaveAttribute('data-layout-ready', 'true');
+    await expect(scope.locator('.tile-window')).toHaveAttribute('data-page', '1');
+    for (const [name, width, height] of [
+      ['desktop', 1344, 886],
+      ['mobile', 390, 844],
+    ]) {
+      await visitor.setViewportSize({ width, height });
+      await expect(first).toBeVisible();
+      await visitor.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+      await expect(first).toBeInViewport({ ratio: 0.99 });
+      await expect(slots.last()).toBeInViewport({ ratio: 0.99 });
+      await visitor.screenshot({
+        path: path.join(artifacts, 'cloud-pult-' + name + '.png'),
+        animations: 'disabled',
+      });
+      await visitor
+        .locator('[data-hub-portal]')
+        .evaluate((frame) => frame.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      await visitor.screenshot({
+        path: path.join(artifacts, 'cloud-pult-grid-' + name + '.png'),
+        animations: 'disabled',
+      });
+    }
+    await visitor.setViewportSize({ width: 1040, height: 710 });
+    await expect(slots.nth(1)).toBeVisible();
+    const a = await first.getAttribute('data-pult-tile');
+    const b = await slots.nth(1).getAttribute('data-pult-tile');
+    assert.ok(a && b && a !== b);
+    await expect(first.locator('[data-pult-command]')).toBeDisabled();
+    const [saved] = await Promise.all([reply('PATCH'), first.press('Alt+ArrowRight')]);
+    assert.equal(saved.status(), 200);
+    assert.ok(saved.request().headers()['x-fcplcn-csrf'] === csrfToken);
+    const layout = await saved.json();
+    assert.equal(layout.revision, 1);
+    assert.deepEqual(layout.order.slice(0, 2), [b, a]);
+    assert.deepEqual(saved.request().postDataJSON(), { order: layout.order, revision: 0 });
+    assert.deepEqual(await (await request(route)).json(), empty);
+    await expect(first).toHaveAttribute('data-pult-tile', b);
+    await scope.locator('.tile-pager [data-step-page="1"]').click();
+    await expect(scope.locator('.tile-window')).toHaveAttribute('data-page', '2');
+    const key = `fcplcn.pult.anchor.cloud.${homeId}.${user.id}`;
+    assert.ok(Number(await visitor.evaluate((key) => localStorage.getItem(key), key)) > 0);
+    const [refreshed] = await Promise.all([reply('GET'), visitor.reload()]);
+    assert.deepEqual(await refreshed.json(), layout);
+    await expect(scope.locator('.tile-window')).toHaveAttribute('data-page', '2');
+    await scope.locator('.tile-pager [data-step-page="-1"]').click();
+    await expect(first).toHaveAttribute('data-pult-tile', b);
+    // Let another client save first. The portal should read its revision, never retry the PATCH.
+    const compete = async (pending) => {
+      if (pending.request().method() === 'PATCH') await request(route, layout, 'PATCH', viewer);
+      await pending.continue();
+    };
+    await visitor.route(url, compete);
+    try {
+      const [conflict] = await Promise.all([
+        reply('PATCH'),
+        visitor.waitForResponse(
+          async (response) =>
+            response.url() === url &&
+            response.request().method() === 'GET' &&
+            (await response.json()).revision === 2,
+        ),
+        first.press('Alt+ArrowRight'),
+      ]);
+      assert.equal(conflict.status(), 409);
+      await expect(first).toHaveAttribute('data-pult-tile', b);
+      assert.deepEqual(await (await request(route, undefined, 'GET', viewer)).json(), {
+        ...layout,
+        revision: 2,
+      });
+    } finally {
+      await visitor.unroute(url, compete);
+    }
+    assert.ok(seen.length >= 5 && seen.every((address) => address === url));
+    console.log(
+      'FCPLCn cloud tile layout passed: personal viewer order, page, CSRF, reload, conflict.',
+    );
+  } finally {
+    visitor.off('request', record);
+    await visitor.setViewportSize(initialViewport);
+  }
 }
 
 async function run() {
@@ -238,6 +346,10 @@ async function run() {
   const { dispatchHubRoute } = await module('hub/dist/server/control-routes.js');
   const { LabelStore } = await module('hub/dist/server/storage.js');
   const product = JSON.parse(await fs.readFile(path.join(root, 'config/product.json'), 'utf8'));
+  const source = await fs.readFile(path.join(root, 'cloud/web/index.html'), 'utf8');
+  const title = `${product.name} · Облако`;
+  assert.ok(source.includes(`<title>${title}</title>`), 'Cloud title is readable before Vite runs');
+  assert.doesNotMatch(source, /__PRODUCT_\w+__/);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fcplcn-cloud-browser-'));
   const artifacts = path.join(root, 'cloud/.artifacts');
   await fs.mkdir(artifacts, { recursive: true });
@@ -410,6 +522,7 @@ async function run() {
     const base = 'http://127.0.0.1:' + server.address().port;
     config.publicOrigin = base;
     browser = await chromium.launch({ headless: true });
+    await require('./web-update.browser.cjs').checkCloudUpdate(browser, base, artifacts);
     const owner = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
     page = await owner.newPage();
     page.setDefaultTimeout(15000);
@@ -540,18 +653,21 @@ async function run() {
         await visitor.evaluate((key) => localStorage.getItem(key), otherHomeKey),
         unrelatedLayout,
       );
-      assert.equal(
-        await visitor.evaluate(
-          (homeId) => JSON.parse(localStorage.getItem('fcplcn.camera-monitor.' + homeId)).layout,
-          homeId,
-        ),
-        'focus',
-      );
+      const monitor = async (context) =>
+        (await request(`${cameraRoute}/monitor`, undefined, 'GET', context)).json();
+      const grids = (await monitor(viewer)).screens;
+      assert.equal(grids.find(({ screen }) => screen === 1).layout, 'focus');
+      assert.equal(grids.find(({ screen }) => screen === 2).layout, '9');
+      assert.deepEqual((await monitor(owner)).screens, []);
     }
 
     await page.goto(base);
+    await expect(page).toHaveTitle(title);
     await expect(page.getByLabel('Логин', { exact: true })).toHaveValue('admin');
     await expect(page.getByLabel('Пароль', { exact: true })).toHaveValue('');
+    const mint = 'rgb(131, 229, 193)';
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(16, 19, 23)');
+    await expect(page.locator('.auth-card .brand-symbol .icon')).toHaveCSS('color', mint);
     assert.equal((await session()).setupRequired, false);
 
     const skipPassword = await browser.newContext();
@@ -561,7 +677,12 @@ async function run() {
       const login = skipPage.getByRole('button', { name: 'Войти', exact: true });
       await login.click();
       await expect(skipPage.getByRole('heading', { name: 'Задайте пароль' })).toBeVisible();
-      await skipPage.getByRole('button', { name: 'Позже' }).click();
+      const later = skipPage.getByRole('button', { name: 'Позже' });
+      await expect(later).toHaveCSS('background-color', 'rgb(36, 43, 51)');
+      await expect(later.locator('.icon')).toHaveCSS('color', mint);
+      await later.hover();
+      await expect(later).toHaveCSS('border-top-color', mint);
+      await later.click();
       const start = skipPage.getByRole('heading', { name: 'Ваш первый дом' });
       await expect(start).toBeVisible();
       await skipPage.getByRole('button', { name: 'Выйти из облака' }).click();
@@ -640,6 +761,19 @@ async function run() {
     assert.equal(claim.status(), 200, await claim.text());
     await expect(page.locator('.connection-badge')).toContainText('Дом на связи');
     await shot('cloud-connection-desktop');
+    if (process.env.FCPLCN_CLOUD_BROWSER_TILE_LAYOUT_ONLY === '1') {
+      const viewer = await browser.newContext({ viewport: { width: 390, height: 900 } });
+      try {
+        const visitor = await viewer.newPage();
+        await joinAsViewer(page, visitor);
+        await checkTileLayout({ visitor, base, homeId, request, session, artifacts });
+        assert.deepEqual(errors, []);
+        assert.deepEqual(external, []);
+      } finally {
+        await viewer.close();
+      }
+      return;
+    }
     let cameraId, secondCameraId;
     if (
       camerasOnly ||
@@ -991,6 +1125,7 @@ async function run() {
     await expect(visitor.locator('[data-cloud-nav="users"]')).toHaveCount(0);
     await expect(visitor.locator('[data-cloud-nav="connection"]')).toHaveCount(0);
     await expect(visitor.locator('[data-cloud-nav="notifications"]')).toHaveCount(1);
+    await checkTileLayout({ visitor, base, homeId, request, session, artifacts });
     await readPortal.locator('[data-pult-tab="scenes"]').click();
     await expect(readPortal.locator('[data-pult-scene="home"]')).toBeDisabled();
     await expect(readPortal.locator('[data-pult-scene-edit]')).toHaveCount(0);

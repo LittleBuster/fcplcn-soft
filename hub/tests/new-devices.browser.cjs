@@ -93,6 +93,12 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     await route.fulfill({ response, json: snapshot });
   };
   const viewport = page.viewportSize();
+  // Эти платы существуют только в ответе тестового поиска и не имеют привязанных камер.
+  const cameraEndpoints = modelArtDevices.map(
+    ({ deviceId }) => base + '/api/v1/devices/' + deviceId + '/security/cameras',
+  );
+  const emptyCameras = (route) => route.fulfill({ json: { bindings: {}, cameras: [] } });
+  for (const endpoint of cameraEndpoints) await page.route(endpoint, emptyCameras);
   await page.route(scanEndpoint, scan);
   await page.route(addEndpoint, add);
   await page.route(overviewEndpoint, overview);
@@ -206,6 +212,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
       'FCPLCn new device browser flow passed: distinct board models, legacy fallback, local address, enrollment, and narrow layout.',
     );
   } finally {
+    for (const endpoint of cameraEndpoints) await page.unroute(endpoint, emptyCameras);
     await page.unroute(scanEndpoint, scan);
     await page.unroute(addEndpoint, add);
     await page.unroute(overviewEndpoint, overview);

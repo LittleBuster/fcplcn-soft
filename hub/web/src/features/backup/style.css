@@ -1,0 +1,293 @@
+/* Создание копии и сверка данных перед заменой хаба. */
+.hub-backup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  overflow-wrap: anywhere;
+}
+
+.hub-backup .page-heading,
+.hub-backup .notice {
+  margin-bottom: 0;
+}
+
+.hub-backup .page-heading,
+.backup-maintenance > header,
+.backup-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.backup-maintenance {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: clamp(18px, 4vw, 48px);
+}
+
+.backup-maintenance > header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 18px;
+  margin-bottom: 32px;
+  color: var(--label);
+}
+
+.hub-backup .button {
+  white-space: normal;
+  font-size: 13px;
+}
+
+.hub-backup .button:disabled {
+  opacity: 0.5;
+}
+
+.backup-switch {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.backup-switch .button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+.backup-switch .button[aria-pressed='true']:enabled:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.backup-layout {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.backup-card {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: clamp(18px, 2.1vw, 28px);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.backup-card h2,
+.backup-disk strong {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.backup-card h2 {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+.backup-card :is(h2, strong) .icon,
+.backup-card .backup-ok {
+  color: var(--accent);
+}
+
+.backup-card p:not(.notice, .backup-ok, .backup-warning),
+.backup-card small {
+  color: var(--muted);
+}
+
+.backup-card small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.backup-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-weight: 550;
+  color: var(--label);
+}
+
+.backup-field input {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--input);
+  color: var(--text);
+  font-size: 14px;
+  min-width: 0;
+  width: 100%;
+}
+
+.backup-field input[type='file'] {
+  font-size: 12px;
+  padding: 6px;
+}
+
+.backup-field input::file-selector-button {
+  cursor: pointer;
+  margin-right: 10px;
+  padding: 8px;
+  border: 1px solid var(--secondary-line);
+  background: var(--secondary-bg);
+  color: var(--text);
+  border-radius: 6px;
+}
+
+.backup-field input:hover::file-selector-button {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--secondary-hover);
+}
+
+.backup-check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.backup-check input {
+  accent-color: var(--accent);
+  flex: 0 0 17px;
+  height: 17px;
+  min-height: 0;
+  padding: 0;
+  margin: 2px 0 0;
+}
+
+.backup-check:has(:disabled) {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.backup-actions .button {
+  flex-grow: 1;
+}
+
+.hub-backup .button.backup-reset {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--bg);
+}
+
+.hub-backup .button.backup-reset:enabled:hover {
+  background: color-mix(in srgb, var(--red), white 22%);
+}
+
+.backup-disk {
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+
+.backup-disk strong {
+  font-size: 14px;
+}
+
+.backup-disk code {
+  color: var(--label);
+}
+
+.backup-warning {
+  color: var(--amber);
+}
+
+.backup-counts {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  color: var(--label);
+  font-size: 12px;
+  text-align: center;
+}
+
+.backup-counts span {
+  padding-block: 10px;
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.backup-counts strong {
+  display: block;
+  color: var(--accent);
+  font-size: 24px;
+}
+
+.backup-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 12px;
+  margin: 0;
+}
+
+.backup-facts > div {
+  display: contents;
+}
+
+.backup-facts dt {
+  color: var(--muted);
+}
+
+.backup-facts dd {
+  margin: 0;
+  text-align: right;
+}
+
+.backup-progress:not([open]) {
+  display: none;
+}
+
+.backup-progress::backdrop {
+  background: var(--backdrop);
+}
+
+.backup-progress .icon {
+  animation: turn 1.5s linear infinite;
+}
+
+.backup-progress progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+@media (max-width: 1030px) {
+  .backup-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 550px) {
+  .backup-switch {
+    width: 100%;
+  }
+
+  .backup-switch .button {
+    padding: 8px;
+    flex: 1 1 0;
+    font-size: 12px;
+  }
+
+  .backup-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .backup-field input[type='password'] {
+    font-size: 16px;
+  }
+}

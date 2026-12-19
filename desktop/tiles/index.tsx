@@ -1,0 +1,83 @@
+/** Mount the same channel components used by the hub inside the desktop dashboard. */
+import { render } from 'preact';
+import { SecurityTile } from '../../hub/web/src/features/pult/security-tile';
+import { PultControlTile } from '../../hub/web/src/features/pult/control-tile';
+import { PultMonitoringTile } from '../../hub/web/src/features/pult/monitoring-tile';
+import type { PultEntry, PultMonitoringEntry } from '../../hub/web/src/features/pult/model';
+import { bindHistory, type HistoryReader } from './bridge';
+import '../../hub/web/src/styles/pult.css';
+import '../../hub/web/src/styles/tile-pager.css';
+export { TilePages } from '../../hub/web/src/features/pult/pages.mjs';
+export { moveTile, orderedTiles } from '../../hub/web/src/features/pult/layout.mjs';
+
+type Channel = {
+  id: string;
+  name: string;
+  online: boolean;
+  value: boolean | null;
+  triggered?: boolean;
+  deviceName: string;
+  writable: boolean;
+  tile: PultEntry | PultMonitoringEntry | { kind: 'security' };
+};
+type Dashboard = {
+  connected: boolean;
+  readOnly: boolean;
+  pendingId?: string;
+  inspect: (device: Channel) => void;
+  toggle: (device: Channel) => void;
+  history: HistoryReader;
+};
+
+export function mountTiles(container: HTMLElement, channels: Channel[], actions: Dashboard) {
+  const paths = new Map<string, string>();
+  const cards = channels.map((channel) => {
+    const entry = channel.tile;
+    const openDevice = () => actions.inspect(channel);
+    if (entry.kind === 'security')
+      return <SecurityTile key={channel.id} channel={channel} open={openDevice} />;
+    const path = '/devices/' + encodeURIComponent(entry.device.id) + '/' + entry.kind;
+    if (entry.kind === 'heating') paths.set(path + '/history', channel.id);
+    if (entry.kind === 'heating' || entry.kind === 'power')
+      return (
+        <PultMonitoringTile
+          key={entry.key}
+          entry={entry}
+          connected={actions.connected}
+          openDevice={openDevice}
+        />
+      );
+    if (entry.kind === 'meteo' || entry.kind === 'thermostats')
+      paths.set(path + '/' + encodeURIComponent(String(entry.item.id)) + '/history', channel.id);
+    const blocked = actions.readOnly || !channel.online || !channel.writable || !actions.connected;
+    return (
+      <PultControlTile
+        key={entry.key}
+        entry={entry}
+        pending={channel.id === actions.pendingId}
+        connected={actions.connected}
+        controlsBlocked={blocked}
+        openDevice={openDevice}
+        onCommand={async (controller, kind, id, value) => {
+          if (
+            !blocked &&
+            controller === entry.device.id &&
+            kind === entry.kind &&
+            id === entry.item.id &&
+            typeof channel.value === 'boolean' &&
+            value === !channel.value
+          )
+            actions.toggle(channel);
+        }}
+      />
+    );
+  });
+  bindHistory(paths, actions.history);
+  render(<>{cards}</>, container);
+}
+
+export function unmountTiles(container: HTMLElement | null) {
+  if (!container) return;
+  bindHistory(new Map());
+  render(null, container);
+}

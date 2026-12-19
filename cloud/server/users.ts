@@ -1,14 +1,17 @@
 /** @file Home-scoped membership, invitation and audit transactions. */
 import { randomBytes, randomUUID } from 'node:crypto';
+import { isTileLayout, maxTileRevision, type TileLayout } from '../../hub/shared/tile-layout.js';
 import type {
   AdminUserUpdate,
   AdminUsersView,
   AdminUserView,
   CloudRole,
   CloudUser,
+  HomeIllustration,
   HomeView,
   MemberView,
 } from '../shared/api.js';
+import homeIllustrations from '../shared/home-illustrations.json' with { type: 'json' };
 import { cloudAccessLock, CloudDatabase, type SQL } from './db.js';
 import { CloudError, email, label, object, only, uuid } from './errors.js';
 import { digest } from './totp.js';
@@ -17,6 +20,7 @@ import type { CloudAuth } from './auth.js';
 interface Membership {
   id: string;
   name: string;
+  illustration: HomeIllustration;
   role: CloudRole;
   security_control: boolean;
   is_admin: boolean;
@@ -61,6 +65,7 @@ function adminUserAccess(input: Record<string, unknown>): AdminUserUpdate {
 export const homeView = (row: Membership): HomeView => ({
   id: row.id,
   name: row.name,
+  illustration: row.illustration,
   role: row.role,
   securityControl: row.is_admin || row.role === 'owner' || row.security_control,
   canConfigure: row.is_admin,
@@ -205,7 +210,7 @@ export class CloudHomes {
     if (!uuid(homeId)) throw new CloudError('Дом не найден', 404);
     const row = (
       await sql.query<Membership>(
-        `SELECT h.id,h.name,m.role,m.security_control,u.is_admin
+        `SELECT h.id,h.name,h.illustration,m.role,m.security_control,u.is_admin
          FROM cloud_homes h JOIN cloud_members m ON m.home_id=h.id
          JOIN cloud_users u ON u.id=m.user_id WHERE h.id=$1 AND m.user_id=$2`,
         [homeId, userId],
@@ -219,7 +224,7 @@ export class CloudHomes {
   async list(userId: string): Promise<HomeView[]> {
     return (
       await this.db.query<Membership>(
-        `SELECT h.id,h.name,m.role,m.security_control,u.is_admin
+        `SELECT h.id,h.name,h.illustration,m.role,m.security_control,u.is_admin
          FROM cloud_homes h JOIN cloud_members m ON m.home_id=h.id
          JOIN cloud_users u ON u.id=m.user_id WHERE m.user_id=$1 ORDER BY h.created_at,h.id`,
         [userId],
@@ -244,12 +249,15 @@ export class CloudHomes {
       )
         throw new CloudError('Достигнут предел домов', 409);
       const id = randomUUID();
-      await sql.query('INSERT INTO cloud_homes(id,name) VALUES($1,$2)', [id, name.trim()]);
+      const { rows } = await sql.query<Pick<HomeView, 'id' | 'name' | 'illustration'>>(
+        'INSERT INTO cloud_homes(id,name) VALUES($1,$2) RETURNING id,name,illustration',
+        [id, name.trim()],
+      );
       await sql.query(
         "INSERT INTO cloud_members(home_id,user_id,role,security_control) VALUES($1,$2,'owner',true)",
         [id, userId],
       );
-      return { id, name: name.trim(), role: 'owner', securityControl: true, canConfigure: true };
+      return { ...rows[0], role: 'owner', securityControl: true, canConfigure: true };
     });
   }
   async rename(userId: string, homeId: string, name: unknown): Promise<HomeView> {
@@ -259,6 +267,50 @@ export class CloudHomes {
       await sql.query('UPDATE cloud_homes SET name=$2 WHERE id=$1', [homeId, name.trim()]);
       return { ...home, name: name.trim() };
     });
+  }
+  async setIllustration(userId: string, homeId: string, illustration: unknown): Promise<HomeView> {
+    if (typeof illustration !== 'string' || !Object.hasOwn(homeIllustrations, illustration))
+      throw new CloudError('Выберите изображение дома из списка');
+    return this.db.transaction(async (sql) => {
+      const home = await this.lockConfiguration(sql, userId, homeId);
+      if (home.illustration === illustration) return home;
+      const { rows } = await sql.query<{ illustration: HomeIllustration }>(
+        'UPDATE cloud_homes SET illustration=$2 WHERE id=$1 RETURNING illustration',
+        [homeId, illustration],
+      );
+      return { ...home, illustration: rows[0].illustration };
+    });
+  }
+  async tileLayout(userId: string, homeId: string): Promise<TileLayout> {
+    const { rows } = await this.db.query<TileLayout>(
+      `SELECT tile_order AS "order", tile_revision AS revision
+       FROM cloud_members WHERE home_id=$1 AND user_id=$2`,
+      [homeId, userId],
+    );
+    if (!rows.length) throw new CloudError('Дом не найден', 404);
+    return rows[0];
+  }
+  async setTileLayout(
+    userId: string,
+    homeId: string,
+    input: Record<string, unknown>,
+  ): Promise<TileLayout> {
+    if (!isTileLayout(input) || input.revision >= maxTileRevision)
+      throw new CloudError('Укажите текущую версию раскладки и до 2048 плиток без повторов');
+    const { order, revision } = input;
+
+    // The row and revision are checked together, including after a concurrent update or deletion.
+    const { rows } = await this.db.query<TileLayout>(
+      `UPDATE cloud_members SET tile_order=$3, tile_revision=tile_revision+1
+       WHERE home_id=$1 AND user_id=$2 AND tile_revision=$4
+       RETURNING tile_order AS "order", tile_revision AS revision`,
+      [homeId, userId, order, revision],
+    );
+    if (!rows.length) {
+      await this.membership(userId, homeId);
+      throw new CloudError('Раскладка уже изменена. Обновите список плиток.', 409);
+    }
+    return rows[0];
   }
   async members(userId: string, homeId: string): Promise<MemberView[]> {
     await this.membership(userId, homeId, true);

@@ -22,7 +22,7 @@
 
 .cloud-hero p,
 .cloud-card p {
-  color: var(--muted, #91a2b6);
+  color: var(--muted, var(--muted));
   line-height: 1.7;
 }
 
@@ -32,15 +32,15 @@
   flex: none;
   display: grid;
   place-items: center;
-  border: 1px solid #42628b;
-  background: linear-gradient(140deg, #274463, #192b43);
+  border: 1px solid #566171;
+  background: linear-gradient(140deg, #3a414c, #262c33);
   border-radius: 24px;
 }
 
 .cloud-orbit svg {
   width: 48px;
   height: 48px;
-  color: #a5c6f9;
+  color: #b2ecdc;
 }
 
 .cloud-state {
@@ -51,15 +51,15 @@
   margin-left: auto;
   padding: 11px 15px;
   border-radius: 999px;
-  background: #26364b;
-  color: #c1d3e9;
+  background: var(--line);
+  color: #bbefe0;
   font-size: 12px;
 }
 
 .cloud-state i {
   width: 7px;
   height: 7px;
-  background: #8c9aaf;
+  background: var(--muted);
   border-radius: 50%;
 }
 
@@ -96,7 +96,7 @@
 }
 
 .cloud-card h2 svg {
-  color: #8cb7f2;
+  color: var(--accent);
 }
 
 .cloud-card label {
@@ -128,12 +128,12 @@
   grid-template-columns: 1fr 1fr;
   gap: 16px;
   padding: 15px 0;
-  border-bottom: 1px solid #293a50;
+  border-bottom: 1px solid var(--secondary-line);
   font-size: 13px;
 }
 
 .cloud-diagnostics dt {
-  color: #92a5be;
+  color: var(--muted);
 }
 
 .cloud-diagnostics dd {

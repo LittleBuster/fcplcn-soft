@@ -59,7 +59,7 @@ export function AccessCard({ settings }: { settings: TelegramSettings }) {
                   <small>{date(observed?.lastSeenAt || contact?.receivedAt || null)}</small>
                 </div>
                 <button
-                  class="icon-button telegram-remove-chat"
+                  class="icon-button danger telegram-remove-chat"
                   aria-label={`Удалить ${chat.name || chat.chatId}`}
                   type="button"
                   disabled={busy}

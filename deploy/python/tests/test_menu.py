@@ -67,6 +67,13 @@ class InstallerMenuTests(unittest.TestCase):
         read.assert_called_once_with("Выберите действие ПЛК [0]: ")
         execute.assert_not_called()
 
+    def test_restore_zip_opens_only_the_hub(self):
+        result, output, _, _, execute = self.run_menu(["5"], [self.installer, "--dir", "/hub"])
+        self.assertEqual(result, 17)
+        self.assertIn("5 — Восстановить хаб из ZIP", output)
+        self.assertNotIn("Выберите компонент", output)
+        execute.assert_called_once_with("/bin/bash", ["bash", self.installer, "restore-zip", "hub", "--dir", "/hub"])
+
     def test_exit_eof_and_interrupt_never_start_installer(self):
         for inputs, exit_code in (([""], 0), (["3", EOFError()], 0), ([KeyboardInterrupt()], 130)):
             with self.subTest(inputs=inputs):

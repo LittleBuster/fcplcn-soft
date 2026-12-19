@@ -4,9 +4,11 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 
-async function checkTanks({ page, context, base, artifacts, activeFill, expectActivePalette }) {
+async function checkTanks({ page, context, base, artifacts, expectActivePalette }) {
   await page.locator('[data-pult-filter="tanks"]').click();
-  const card = page.locator('[data-controller-kind="tanks"]').first();
+  const card = page
+    .locator('.pult-controls:not(.departing) > [data-controller-kind="tanks"]')
+    .first();
   await card.waitFor();
   await expect(card.locator('[data-tank-level]')).toHaveAttribute('data-tank-level', '50');
   const monitoringDot = card.locator('.pult-tile-state:not([data-tank-output]) .pult-state-dot');
@@ -43,7 +45,11 @@ async function checkTanks({ page, context, base, artifacts, activeFill, expectAc
   );
   await expect(card).toHaveAttribute('data-pult-state', 'on');
   await expect(card).toHaveClass(/pult-state-on/);
-  await expect(card).toHaveCSS('background-image', activeFill);
+  await expect(card.locator('[data-tank-level] > ellipse')).toHaveCSS(
+    'stroke',
+    'rgb(131, 229, 193)',
+  );
+  await expect(card.locator('[data-tank-water] ellipse')).toHaveCSS('fill', 'rgb(138, 229, 255)');
   const paint = () =>
     card.evaluate((element) => {
       const style = getComputedStyle(element);
@@ -184,39 +190,34 @@ async function checkTanks({ page, context, base, artifacts, activeFill, expectAc
       ['mobile', 390, 844],
     ]) {
       await page.setViewportSize({ width, height });
-      await page.locator('[data-pult-filter="all"]').click();
-      const boxes = await page
-        .locator('.pult-controls > [data-pult-tile]')
-        .evaluateAll((elements) =>
-          elements.map((element) => {
-            const kind = element.dataset.controllerKind;
-            const previousAlignment = element.style.alignSelf;
-            // Measure the tank itself when a taller tile in its row stretches the grid items.
-            if (kind === 'tanks') element.style.alignSelf = 'start';
-            const box = element.getBoundingClientRect();
-            if (kind === 'tanks') element.style.alignSelf = previousAlignment;
-            return {
-              kind,
-              width: box.width,
-              height: box.height,
-              top: box.top,
-            };
-          }),
-        );
-      const tankBox = boxes.find((box) => box.kind === 'tanks');
-      const regular = boxes.filter((box) => box.kind !== 'tanks');
-      assert.ok(tankBox && regular.length > 0);
-      const ordinaryColumnWidth = Math.min(...regular.map((box) => box.width));
+      // Separate categories keep the reference tile independent of the tank's row and page.
+      await page.locator('[data-pult-filter="lights"]').click();
+      const light = page
+        .locator('.pult-controls:not(.departing) > [data-controller-kind="lights"]')
+        .first();
+      await expect(light).toBeVisible();
+      const regular = await light.boundingBox();
+      await page.locator('[data-pult-filter="tanks"]').click();
+      await expect(card).toBeVisible();
+      await expect(card).toHaveCSS('height', '210px');
+      const tankBox = await card.boundingBox();
       assert.ok(
-        Math.abs(tankBox.width - ordinaryColumnWidth) <= 2,
-        `${name}: tank occupies one ordinary grid column; ${JSON.stringify(boxes)}`,
+        Math.abs(tankBox.width - regular.width) <= 2,
+        `${name}: tank occupies one ordinary grid column`,
       );
-      // Exclude the tank's own row: a formerly oversized tank must not make its peers
-      // appear to match merely because CSS grid stretched that entire row.
-      const otherRows = regular.filter((box) => Math.abs(tankBox.top - box.top) > 2);
       assert.ok(
-        otherRows.some((box) => Math.abs(tankBox.height - box.height) <= 2),
-        `${name}: tank height matches an ordinary equipment row; ${JSON.stringify(boxes)}`,
+        Math.abs(tankBox.height - regular.height) <= 2,
+        `${name}: tank height matches an ordinary equipment row`,
+      );
+      assert.ok(
+        await card.evaluate((tile) =>
+          [tile, ...tile.children].every(
+            (element) =>
+              element.scrollHeight <= element.clientHeight + 1 &&
+              element.scrollWidth <= element.clientWidth + 1,
+          ),
+        ),
+        `${name}: tank readings, controls and footer fit inside the tile`,
       );
       assert.equal(await card.locator('.tank-levels,.tank-estimate').count(), 0);
       const diagram = await card.locator('[data-tank-level]').boundingBox();

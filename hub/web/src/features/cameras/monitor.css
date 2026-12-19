@@ -10,12 +10,12 @@
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: #101721;
+  background: var(--bg);
   color: var(--text);
 }
 
 .camera-monitor::backdrop {
-  background: #050b14e0;
+  background: #0a0b0ee0;
 }
 
 .camera-monitor-frame {
@@ -25,13 +25,15 @@
   width: 100%;
   height: 100%;
   padding: clamp(8px, 1.4vw, 18px);
-  background: #101721;
+  background: var(--bg);
   color: var(--text);
 }
 
 .camera-monitor-header,
 .camera-monitor-actions,
 .camera-monitor-actions > label,
+.camera-monitor-screen,
+.camera-monitor-screen > label,
 .camera-monitor-header > h2 {
   display: flex;
   align-items: center;
@@ -53,6 +55,23 @@
 
 .camera-monitor-actions {
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.camera-monitor-screen,
+.camera-monitor-screen > label {
+  min-width: 0;
+}
+
+.camera-monitor-screen select {
+  max-width: min(220px, 42vw);
+  text-overflow: ellipsis;
+}
+
+.camera-monitor-screen input {
+  min-width: 0;
+  width: min(190px, 42vw);
+  min-height: 36px;
 }
 
 .camera-monitor-actions select,
@@ -67,9 +86,9 @@
   display: grid;
   gap: 4px;
   overflow: hidden;
-  border: 2px solid #536478;
+  border: 2px solid #556070;
   border-radius: 8px;
-  background: #536478;
+  background: #556070;
 }
 
 .camera-monitor-grid--1 {
@@ -95,16 +114,16 @@
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  background: #121822;
+  background: var(--input);
 }
 
 .camera-monitor-tile > select {
   width: 100%;
   padding: 3px 6px;
   border: 0;
-  border-top: 1px solid #293746;
+  border-top: 1px solid var(--line);
   border-radius: 0;
-  background: #17212d;
+  background: var(--panel);
   font-size: 12px;
 }
 
@@ -112,7 +131,7 @@
   display: grid;
   place-items: center;
   min-height: 0;
-  color: #64748a;
+  color: #637184;
 }
 
 .camera-monitor-empty > .icon {

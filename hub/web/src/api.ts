@@ -1,6 +1,6 @@
 /** @file JSON-запросы к своему хабу или облачному порталу; секреты брокера остаются на сервере. */
 
-import { apiBase, acceptSession, csrfToken, portal } from './portal';
+import { apiBase, acceptSession, csrfToken, homeId, portal } from './portal';
 
 /** Ошибка JSON API с HTTP-кодом; код 0 обозначает недоступность сети. */
 export class ApiError extends Error {
@@ -20,14 +20,17 @@ export class ApiError extends Error {
  * @returns Разобранный ответ сервера; ошибки HTTP и сети преобразуются в ApiError.
  */
 export async function api<T>(route: string, options: RequestInit = {}): Promise<T> {
+  // Личная раскладка хранится в облаке и не проходит через прокси команд хаба.
+  const personal = portal && route === '/tile-layout';
+  const base = personal ? `/api/v1/homes/${homeId}` : apiBase;
   let response: Response;
   try {
-    response = await fetch(`${apiBase}${route}`, {
+    response = await fetch(`${base}${route}`, {
       ...options,
       credentials: 'same-origin',
       headers: {
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(portal && options.method && options.method !== 'GET'
+        ...(personal || (portal && options.method && options.method !== 'GET')
           ? { 'X-FCPLCN-CSRF': csrfToken() }
           : {}),
         ...options.headers,
@@ -35,6 +38,7 @@ export async function api<T>(route: string, options: RequestInit = {}): Promise<
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
+    if (personal) throw new ApiError('Нет связи с облаком. Проверьте подключение к сети.', 0);
     throw new ApiError('Нет связи с хабом. Проверьте подключение к локальной сети.', 0);
   }
 

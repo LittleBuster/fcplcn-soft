@@ -8,6 +8,7 @@ import {
   cameraSnapshotOptions,
   cameraStreamGrant,
   cameraStreamRoute,
+  monitorPatch,
 } from './cameras.js';
 import type { HubSnapshot } from './types.js';
 
@@ -148,6 +149,8 @@ export function cloudPermitted(
     );
   if (camera?.kind === 'archive-folders')
     return actor.role === 'owner' && Object.keys(body ?? {}).length === 0;
+  if (camera?.kind === 'monitor') return Object.keys(body ?? {}).length === 0;
+  if (camera?.kind === 'monitor-update') return monitorPatch(body ?? {});
   if (camera?.kind === 'archive') return cameraArchiveOptions(body ?? {});
   if (camera?.kind === 'archive-download') return cameraArchiveDownloadGrant(body);
   if (camera?.kind === 'snapshot') return cameraSnapshotOptions(body ?? {});

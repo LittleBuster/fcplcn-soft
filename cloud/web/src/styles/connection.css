@@ -3,10 +3,10 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  border: 1px solid #32465f;
+  border: 1px solid var(--line);
   border-radius: 13px;
   padding: 18px;
-  background: #142132;
+  background: var(--panel-2);
 }
 
 .hub-row.revoked {
@@ -14,8 +14,7 @@
 }
 
 .hub-row.online {
-  border-color: #3b6654;
-  background: linear-gradient(110deg, #19312d, #142132 72%);
+  border-color: var(--accent-line);
 }
 
 .hub-row > div {
@@ -28,7 +27,7 @@
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  color: #96b2cd;
+  color: var(--muted);
 }
 
 .hub-row-status::before {
@@ -41,12 +40,12 @@
 }
 
 .hub-row.online .hub-row-status {
-  color: #99d8b8;
+  color: var(--accent);
   font-weight: 600;
 }
 
 .hub-row.online .hub-row-status::before {
-  box-shadow: 0 0 8px #8fd8b44d;
+  box-shadow: 0 0 8px #83e5c14d;
 }
 
 .hub-row > .icon-button {
@@ -57,18 +56,18 @@
   width: 52px;
   height: 52px;
   border-radius: 13px;
-  background: #263d59;
-  border: 1px solid #3c5b7f;
-  color: #a6c9f8;
+  background: var(--panel-hover);
+  border: 1px solid var(--line);
+  color: var(--muted);
   display: grid;
   place-items: center;
   flex: none;
 }
 
 .hub-row.online .hub-art {
-  color: #a0dec0;
-  background: #234537;
-  border-color: #477a64;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 
 .hub-art > .icon {
@@ -79,15 +78,15 @@
 .setup-steps {
   padding-left: 24px;
   margin: 0;
-  color: #9db0c8;
+  color: var(--muted);
   font-size: 14px;
   line-height: 2;
 }
 
 .pair-code,
 .secret-card {
-  border: 1px solid #3a5774;
-  background: #11243a;
+  border: 1px solid var(--accent-line);
+  background: var(--panel-2);
   border-radius: 13px;
   padding: 20px;
   display: grid;
@@ -96,13 +95,13 @@
 }
 
 .pair-code > span {
-  color: #93aacc;
+  color: var(--muted);
   font-size: 12px;
 }
 
 .pair-code > code {
   font-size: 29px;
-  color: #c3defd;
+  color: var(--accent-hover);
   letter-spacing: 3px;
   overflow-wrap: anywhere;
 }
@@ -126,7 +125,7 @@
 }
 
 .local-note > .icon {
-  color: #85bfa9;
+  color: var(--accent);
 }
 
 .local-note p {

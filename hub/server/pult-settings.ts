@@ -1,4 +1,4 @@
-/** @file Durable, explicitly selected temperature source; no PLC commands or fallback selection. */
+/** @file Independent local pult preferences. Saving them never issues PLC commands. */
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { PultSettingsView, PultTemperatureSource } from '../shared/pult.js';
+import { isTileLayout, maxTileRevision, type TileLayout } from '../shared/tile-layout.js';
 import type { DeviceView } from '../shared/types.js';
 
 const deviceIdPattern = /^fcplcn-[a-zA-Z0-9_-]{1,96}$/;
@@ -46,43 +47,31 @@ const source = (value: unknown): value is PultTemperatureSource =>
 const fail = (message: string, statusCode = 400) =>
   Object.assign(new Error(message), { statusCode });
 
-/** Private atomic storage, with an in-memory mode for isolated users of HubControl. */
-export class PultSettingsStore {
+/** Both preferences use atomic replacement but have separate files and revision sequences. */
+class PultFile {
   readonly path?: string;
-  constructor(directory?: string) {
+  constructor(directory: string | undefined, filename: 'pult.json' | 'tile-layout.json') {
     if (directory) {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
-      this.path = join(directory, 'pult.json');
+      this.path = join(directory, filename);
     }
   }
 
-  load(): PultSettingsView {
-    const empty = { revision: 0, temperatureSource: null };
-    if (!this.path) return empty;
+  protected read(limit: number): unknown {
+    if (!this.path) return undefined;
     const information = lstatSync(this.path, { throwIfNoEntry: false });
-    if (!information) return empty;
-    if (!information.isFile() || information.isSymbolicLink() || information.size > 4096)
+    if (!information) return undefined;
+    if (!information.isFile() || information.nlink !== 1 || information.size > limit)
       throw new Error('Настройки пульта должны храниться в обычном приватном файле');
-    let saved: unknown;
     try {
-      saved = JSON.parse(readFileSync(this.path, 'utf8'));
+      return JSON.parse(readFileSync(this.path, 'utf8'));
     } catch {
       throw new Error('Повреждён файл настроек пульта; данные сохранены без изменений');
     }
-    if (
-      !object(saved) ||
-      !keys(saved, ['version', 'revision', 'temperatureSource']) ||
-      saved.version !== 1 ||
-      !revision(saved.revision) ||
-      (saved.temperatureSource !== null && !source(saved.temperatureSource))
-    )
-      throw new Error('Неподдерживаемый формат настроек пульта; данные сохранены без изменений');
-    chmodSync(this.path, 0o600);
-    return { revision: saved.revision, temperatureSource: saved.temperatureSource };
   }
 
   /** Commit memory only once the atomic rename has committed the same document. */
-  save(value: PultSettingsView, committed: () => void): void {
+  protected write(value: PultSettingsView | TileLayout, committed: () => void): void {
     if (!this.path) {
       committed();
       return;
@@ -110,6 +99,59 @@ export class PultSettingsStore {
       if (fd !== undefined) closeSync(fd);
       rmSync(temporary, { force: true });
     }
+  }
+}
+
+export class PultSettingsStore extends PultFile {
+  constructor(directory?: string) {
+    super(directory, 'pult.json');
+  }
+
+  load(): PultSettingsView {
+    const saved = this.read(4096);
+    if (saved === undefined) return { revision: 0, temperatureSource: null };
+    if (
+      !object(saved) ||
+      !keys(saved, ['version', 'revision', 'temperatureSource']) ||
+      saved.version !== 1 ||
+      !revision(saved.revision) ||
+      (saved.temperatureSource !== null && !source(saved.temperatureSource))
+    )
+      throw new Error('Неподдерживаемый формат настроек пульта; данные сохранены без изменений');
+    chmodSync(this.path!, 0o600);
+    return { revision: saved.revision, temperatureSource: saved.temperatureSource };
+  }
+
+  save(value: PultSettingsView, committed: () => void): void {
+    this.write(value, committed);
+  }
+}
+
+export const tileLayoutBytes = 384 * 1024;
+export class TileLayoutStore extends PultFile {
+  constructor(directory: string) {
+    super(directory, 'tile-layout.json');
+  }
+
+  load(): TileLayout {
+    const saved = this.read(tileLayoutBytes);
+    if (saved === undefined) return { revision: 0, order: [] };
+    if (object(saved) && saved.version === 1) {
+      const { version, ...layout } = saved;
+      if (isTileLayout(layout)) return layout;
+    }
+    throw new Error('Повреждена раскладка пульта');
+  }
+
+  update(input: Record<string, unknown>): TileLayout {
+    if (!isTileLayout(input) || input.revision === maxTileRevision)
+      throw fail('Укажите текущую версию раскладки и до 2048 плиток без повторов');
+    // Keep comparison and atomic rename in the same event-loop turn, across all LAN sessions.
+    if (input.revision !== this.load().revision)
+      throw fail('Раскладка уже изменена. Обновите список плиток.', 409);
+    const next = { revision: input.revision + 1, order: input.order };
+    this.write(next, () => {});
+    return next;
   }
 }
 

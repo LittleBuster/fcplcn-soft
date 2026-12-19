@@ -156,8 +156,7 @@ export class HouseSecurity {
     if (this.pending.has(deviceId) || this.leaseReservations.has(deviceId))
       throw failure('Дождитесь подтверждения охраны этого PLC');
     const awaitingMode = this.store.awaitingMode.includes(deviceId);
-    if (awaitingMode && !this.store.devices.some((device) => device.deviceId === deviceId))
-      return;
+    if (awaitingMode && !this.store.devices.some((device) => device.deviceId === deviceId)) return;
     const next: StoredHouse = {
       ...this.store,
       devices: this.store.devices.filter((device) => device.deviceId !== deviceId),
@@ -231,7 +230,8 @@ export class HouseSecurity {
               ? 'offline'
               : this.pending.has(known.deviceId)
                 ? 'pending'
-                : this.store.desiredArmed === null || this.store.awaitingMode.includes(known.deviceId)
+                : this.store.desiredArmed === null ||
+                    this.store.awaitingMode.includes(known.deviceId)
                   ? 'unknown'
                   : actualArmed === this.store.desiredArmed && !state?.needs
                     ? 'confirmed'
@@ -705,54 +705,58 @@ export class HouseSecurity {
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES)
         throw new Error('Некорректный файл');
       const value: unknown = JSON.parse(readFileSync(this.file, 'utf8'));
-      if (
-        !object(value) ||
-        value.version !== 1 ||
-        !(value.desiredArmed === null || typeof value.desiredArmed === 'boolean') ||
-        !Number.isInteger(value.revision) ||
-        Number(value.revision) < 0 ||
-        Number(value.revision) > MAX_REVISION ||
-        !Array.isArray(value.devices) ||
-        value.devices.length > MAX_DEVICES ||
-        (value.awaitingMode !== undefined &&
-          (!Array.isArray(value.awaitingMode) ||
-            !value.awaitingMode.every(validDeviceId) ||
-            new Set(value.awaitingMode).size !== value.awaitingMode.length)) ||
-        !Array.isArray(value.consumed) ||
-        value.consumed.length > MAX_EVENTS ||
-        !value.consumed.every((id) => typeof id === 'string' && id.length <= 300)
-      )
-        throw new Error('Некорректный формат');
-      if (
-        !value.devices.every(
-          (row) =>
-            object(row) &&
-            validDeviceId(row.deviceId) &&
-            typeof row.name === 'string' &&
-            Buffer.byteLength(row.name) <= 128 &&
-            typeof row.configured === 'boolean' &&
-            typeof row.enabled === 'boolean',
-        ) ||
-        new Set(value.devices.map((row) => row.deviceId)).size !== value.devices.length
-      )
-        throw new Error('Некорректный список PLC');
-      if (
-        value.lastEvent !== null &&
-        (!object(value.lastEvent) ||
-          typeof value.lastEvent.eventId !== 'string' ||
-          typeof value.lastEvent.deviceId !== 'string' ||
-          typeof value.lastEvent.keyName !== 'string' ||
-          value.lastEvent.keyName.length > 128 ||
-          typeof value.lastEvent.at !== 'string' ||
-          !Number.isFinite(Date.parse(value.lastEvent.at)) ||
-          typeof value.lastEvent.value !== 'boolean')
-      )
-        throw new Error('Некорректное событие');
-      const stored = value as unknown as StoredHouse;
-      this.store = { ...stored, awaitingMode: stored.awaitingMode ?? [] };
+      this.store = decodeStoredHouse(value);
     } catch {
       this.storageError =
         'Не удалось прочитать house-security.json; общее управление остановлено, файл сохранён';
     }
   }
+}
+
+export function decodeStoredHouse(value: unknown): StoredHouse {
+  if (
+    !object(value) ||
+    value.version !== 1 ||
+    !(value.desiredArmed === null || typeof value.desiredArmed === 'boolean') ||
+    !Number.isInteger(value.revision) ||
+    Number(value.revision) < 0 ||
+    Number(value.revision) > MAX_REVISION ||
+    !Array.isArray(value.devices) ||
+    value.devices.length > MAX_DEVICES ||
+    (value.awaitingMode !== undefined &&
+      (!Array.isArray(value.awaitingMode) ||
+        !value.awaitingMode.every(validDeviceId) ||
+        new Set(value.awaitingMode).size !== value.awaitingMode.length)) ||
+    !Array.isArray(value.consumed) ||
+    value.consumed.length > MAX_EVENTS ||
+    !value.consumed.every((id) => typeof id === 'string' && id.length <= 300)
+  )
+    throw new Error('Некорректный формат');
+  if (
+    !value.devices.every(
+      (row) =>
+        object(row) &&
+        validDeviceId(row.deviceId) &&
+        typeof row.name === 'string' &&
+        Buffer.byteLength(row.name) <= 128 &&
+        typeof row.configured === 'boolean' &&
+        typeof row.enabled === 'boolean',
+    ) ||
+    new Set(value.devices.map((row) => row.deviceId)).size !== value.devices.length
+  )
+    throw new Error('Некорректный список PLC');
+  if (
+    value.lastEvent !== null &&
+    (!object(value.lastEvent) ||
+      typeof value.lastEvent.eventId !== 'string' ||
+      typeof value.lastEvent.deviceId !== 'string' ||
+      typeof value.lastEvent.keyName !== 'string' ||
+      value.lastEvent.keyName.length > 128 ||
+      typeof value.lastEvent.at !== 'string' ||
+      !Number.isFinite(Date.parse(value.lastEvent.at)) ||
+      typeof value.lastEvent.value !== 'boolean')
+  )
+    throw new Error('Некорректное событие');
+  const stored = value as unknown as StoredHouse;
+  return { ...stored, awaitingMode: stored.awaitingMode ?? [] };
 }

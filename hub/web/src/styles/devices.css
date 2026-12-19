@@ -24,12 +24,12 @@
 .section-heading h2 .icon {
   width: 20px;
   height: 20px;
-  color: #a4c4f4;
+  color: #adebd9;
 }
 
 .section-meta {
   font-size: 10px;
-  color: #8597b1;
+  color: var(--muted);
 }
 
 .device-filters {
@@ -41,17 +41,17 @@
 
 input,
 select {
-  border: 1px solid #33445d;
+  border: 1px solid #3c4450;
   background: var(--input);
   border-radius: 8px;
-  color: #dbe5f4;
+  color: var(--text);
   min-height: 41px;
   padding: 9px 12px;
   min-width: 0;
 }
 
 input::placeholder {
-  color: #6e819e;
+  color: var(--subtle);
 }
 
 .search-field {
@@ -65,7 +65,7 @@ input::placeholder {
 .search-field .icon {
   position: absolute;
   left: 12px;
-  color: #7d91af;
+  color: var(--muted);
   width: 16px;
   height: 16px;
   pointer-events: none;
@@ -85,7 +85,7 @@ input::placeholder {
 }
 
 .room-filter .icon {
-  color: #92a7c5;
+  color: var(--muted);
   width: 15px;
   height: 15px;
 }
@@ -109,8 +109,8 @@ input::placeholder {
   flex-direction: column;
   min-width: 0;
   padding: 19px 19px 0;
-  border: 1px solid #304056;
-  background: #182230;
+  border: 1px solid var(--secondary-line);
+  background: var(--panel);
   border-radius: 13px;
   overflow: hidden;
   transition:
@@ -119,8 +119,8 @@ input::placeholder {
 }
 
 .device-card:hover {
-  border-color: #789ccf;
-  background: #1c293b;
+  border-color: #6cdbbc;
+  background: #23282f;
 }
 
 .device-topline {
@@ -134,7 +134,7 @@ input::placeholder {
 .device-topline .eyebrow {
   font-size: 8px;
   letter-spacing: 1.2px;
-  color: #9cacc4;
+  color: var(--muted);
 }
 
 .badge {
@@ -145,8 +145,8 @@ input::placeholder {
   line-height: 1.4;
   padding: 4px 7px;
   border-radius: 5px;
-  color: #9fb0c9;
-  background: #253246;
+  color: var(--label);
+  background: var(--line);
   white-space: nowrap;
 }
 
@@ -168,8 +168,8 @@ input::placeholder {
 }
 
 .badge.muted {
-  color: #a1adc1;
-  background: #293345;
+  color: var(--muted);
+  background: var(--line);
 }
 
 .device-illustration {
@@ -178,5 +178,5 @@ input::placeholder {
   justify-content: center;
   height: 145px;
   margin: 6px -7px 3px;
-  background: radial-gradient(ellipse at 50% 55%, #2b42663d, transparent 68%);
+  background: radial-gradient(ellipse at 50% 55%, #3c45503d, transparent 68%);
 }

@@ -1,0 +1,67 @@
+#updates {
+  width: 478px;
+  padding: 26px;
+}
+#updates h2 {
+  font-size: 19px;
+  margin-bottom: 4px;
+}
+#updates section {
+  margin-top: 21px;
+}
+#updates p {
+  margin-bottom: 10px;
+}
+#updates p strong {
+  color: var(--mint);
+}
+#updates p[role='alert'] {
+  color: var(--error);
+}
+#updates .up-to-date,
+#updates output {
+  color: var(--mint);
+  font-variant-numeric: tabular-nums;
+}
+#updates .up-to-date {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#updates .row {
+  margin: 20px 0 4px;
+}
+#updates output {
+  font-size: 14px;
+}
+#updates output:empty,
+#updates .actions:empty {
+  display: none;
+}
+#updates progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  accent-color: var(--mint);
+  border: none;
+  border-radius: 8px;
+  overflow: hidden;
+}
+#updates progress[value] {
+  appearance: none;
+}
+#updates progress::-webkit-progress-bar {
+  background: var(--line);
+}
+#updates progress::-webkit-progress-value {
+  background: var(--mint);
+  transition: width 0.1s linear;
+}
+.app-version {
+  font-size: 13px;
+  padding: 4px;
+}
+#login:has(#otp:not([hidden])) {
+  padding-block: 32px;
+  gap: 14px;
+}

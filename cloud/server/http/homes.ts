@@ -5,7 +5,7 @@ import { only, CloudError } from '../errors.js';
 import type { CloudPairing } from '../pairing.js';
 import type { CloudHomes } from '../users.js';
 import { sessionView } from './auth.js';
-import { body, reply, type HomeContext, type RequestContext } from './request.js';
+import { body, reply, requireSession, type HomeContext, type RequestContext } from './request.js';
 
 export async function invitationRoutes(
   { method, path, request, response, address }: RequestContext,
@@ -70,6 +70,30 @@ export async function homeRoutes(
     const value = await body(request);
     if (!only(value, ['name'])) throw new CloudError('Укажите название дома');
     reply(response, 200, await homes.rename(current.user.id, homeId, value.name));
+    return true;
+  }
+  if (suffix === '/illustration' && method === 'PATCH') {
+    if (!current.user.isAdmin || !membership.canConfigure)
+      throw new CloudError('Действие доступно администратору облака', 403);
+    const value = await body(request, 1024);
+    if (!only(value, ['illustration'])) throw new CloudError('Укажите только изображение дома');
+    const home = await homes.setIllustration(current.user.id, homeId, value.illustration);
+    reply(response, 200, { home });
+    return true;
+  }
+  if (suffix === '/tile-layout' && (method === 'GET' || method === 'PATCH')) {
+    if (method === 'GET') {
+      // The portal pins reads to its session so a tab left open after another login
+      // cannot pick up a different user's layout. Native GETs need no CSRF token.
+      if (request.headers['x-fcplcn-csrf'] !== undefined) auth.csrf(request, current);
+      reply(response, 200, await homes.tileLayout(current.user.id, homeId));
+    } else {
+      const input = await body(request, 384 * 1024);
+      // Recheck after the upload, which may have outlived the user's session.
+      const active = requireSession(await auth.session(request));
+      auth.csrf(request, active);
+      reply(response, 200, await homes.setTileLayout(active.user.id, homeId, input));
+    }
     return true;
   }
   if (suffix === '/members' && method === 'GET') {

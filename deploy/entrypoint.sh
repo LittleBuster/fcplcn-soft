@@ -20,12 +20,14 @@ fcplcn_deployment_usage() {
 FCPLCn — Future City PLC Next
 
 Использование: ./install.sh [install|update|remove] [cloud|hub] [ОПЦИИ]
+               ./install.sh restore-zip hub [--dir PATH] [--backup FILE.zip]
                ./install.sh firmware [tools|build|flash] [ОПЦИИ]
 Без аргументов откроется меню выбора действия и компонента.
 
   install   Установить FCPLCn или запустить сохранённую установку.
   update    Обновить выбранную установку с резервной копией.
   remove    Удалить контейнеры, сохранив настройки, базы и резервные копии.
+  restore-zip  Проверить ZIP и восстановить установленный хаб с подтверждением.
   firmware  Подготовить сборку ПЛК, собрать прошивку или записать её по USB.
 
   --repo URL --ref main  Версия исходников из GitHub.
@@ -117,7 +119,7 @@ fcplcn_deployment_command() {
         return
     fi
     case "${1:-}" in
-        install|update|remove) action=$1; shift ;;
+        install|update|remove|restore-zip) action=$1; shift ;;
     esac
     case "${1:-}" in
         1|cloud) role=cloud; shift ;;
@@ -127,9 +129,16 @@ fcplcn_deployment_command() {
     # Existing calls such as ./install.sh hub and ./install.sh hub install remain valid.
     if [ -n "$role" ] && [ -z "$action" ]; then
         case "${1:-}" in
-            install|update|remove) action=$1; shift ;;
+            install|update|remove|restore-zip) action=$1; shift ;;
             *) action=install ;;
         esac
+    fi
+    if [ "$action" = restore-zip ]; then
+        if [ "$role" = cloud ]; then
+            fcplcn_cli_error 'Восстановление из ZIP поддерживается только для хаба.'
+            return 2
+        fi
+        role=hub
     fi
     case "${1:-}" in
         ''|--*) ;;

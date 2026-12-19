@@ -9,15 +9,15 @@ import { CamerasPage } from '../features/cameras/page';
 import { PultControlTile } from '../features/pult/control-tile';
 import { PultEquipmentFilters } from '../features/pult/equipment-filters';
 import { PultMonitoringTile } from '../features/pult/monitoring-tile';
+import { PultSecurityTile } from '../features/pult/security-summary';
+import { TileGrid } from '../features/pult/tile-grid';
+import { useTileLayout } from '../features/pult/use-tile-layout';
+import { moveTile, orderedTiles } from '../features/pult/layout.mjs';
+import type { Notice } from '../app/types';
 import { PultScenes, type PultSceneActions } from '../features/pult/scenes';
 import type { SceneGroup } from '../features/scenes/types';
 import { PultSummary } from '../features/pult/summary';
-import {
-  pultEntries,
-  pultIcons,
-  pultMonitoringEntries,
-  type PultFilter,
-} from '../features/pult/model';
+import { pultEntries, pultIcons, dashboardTiles, type PultFilter } from '../features/pult/model';
 import '../styles/pult.css';
 
 interface PultPageProps extends PultSceneActions {
@@ -34,6 +34,7 @@ interface PultPageProps extends PultSceneActions {
   configureIrrigation?: ConfigureIrrigation;
   openDevice: (id: string) => void;
   onPultSettingsSaved: (value: PultSettingsView) => void;
+  onNotice: (notice: Notice) => void;
 }
 
 /** Читает тот же снимок и использует тот же подтверждаемый командный путь, что панель PLC. */
@@ -46,6 +47,7 @@ export function PultPage({
   configureIrrigation,
   openDevice,
   onPultSettingsSaved,
+  onNotice,
   sceneGroup,
   onSelectSceneGroup,
   camerasOpen,
@@ -58,13 +60,17 @@ export function PultPage({
 }: PultPageProps) {
   const [selectedRoom, setRoom] = useState('');
   const [filter, setFilter] = useState<PultFilter>('all');
+  const layout = useTileLayout(onNotice);
   const controlEntries = pultEntries(snapshot);
-  const entries = [...controlEntries, ...pultMonitoringEntries(snapshot)];
-  const rooms = [...new Set(entries.map((entry) => entry.room))];
+  const entries = dashboardTiles(snapshot, controlEntries);
+  const rooms = [...new Set(entries.map(({ entry }) => entry.room))];
   // Удалённое помещение не оставляет пульт в невидимом устаревшем фильтре.
   const room = rooms.includes(selectedRoom) ? selectedRoom : '';
-  const roomEntries = entries.filter((entry) => !room || entry.room === room);
-  const visible = roomEntries.filter((entry) => filter === 'all' || entry.kind === filter);
+  const roomEntries = entries.filter(({ entry }) => !room || entry.room === room);
+  const visible = orderedTiles(
+    roomEntries.filter(({ entry }) => filter === 'all' || entry.kind === filter),
+    layout.order,
+  );
   const showingEquipment = !sceneGroup && !camerasOpen;
   const irrigationDevices =
     (filter === 'irrigation' || (filter === 'all' && !entries.length)) &&
@@ -85,7 +91,7 @@ export function PultPage({
   }
 
   return (
-    <div class="pult-page" data-pult>
+    <div class={`pult-page${showingEquipment ? ' pult-equipment' : ''}`} data-pult>
       <PultSummary
         snapshot={snapshot}
         entries={controlEntries}
@@ -154,22 +160,50 @@ export function PultPage({
         />
       ) : (
         <>
-          <div class="pult-section-heading">
-            <h2>{room || 'Управление домом'}</h2>
-            <span>
-              {visible.length}{' '}
-              {visible.length === 1
-                ? 'устройство'
-                : visible.length >= 2 && visible.length <= 4
-                  ? 'устройства'
-                  : 'устройств'}
-            </span>
+          <div class="pult-equipment-bar">
+            <div
+              class="pult-section-heading"
+              data-layout-ready={layout.ready}
+              data-tile-count={visible.length}
+            >
+              <h2>{room || 'Управление домом'}</h2>
+              <span>
+                {visible.length}{' '}
+                {visible.length === 1
+                  ? 'устройство'
+                  : visible.length >= 2 && visible.length <= 4
+                    ? 'устройства'
+                    : 'устройств'}
+              </span>
+            </div>
+            <PultEquipmentFilters
+              entries={roomEntries.map(({ entry }) => entry)}
+              filter={filter}
+              onSelect={setFilter}
+            />
+            {visible.length > 0 && (
+              <div class="tile-pager" role="group" aria-label="Страницы устройств" />
+            )}
           </div>
-          <PultEquipmentFilters entries={roomEntries} filter={filter} onSelect={setFilter} />
           {visible.length ? (
-            <div class="pult-controls">
-              {visible.map((entry) =>
-                entry.kind === 'power' || entry.kind === 'heating' ? (
+            <TileGrid
+              key={JSON.stringify([room, filter])}
+              tiles={visible}
+              filtered={Boolean(room) || filter !== 'all'}
+              saving={layout.saving}
+              move={(from, to) => {
+                const next = moveTile(layout.order, entries, visible, from, to);
+                return Boolean(next && layout.save(next));
+              }}
+              draw={({ entry }) =>
+                entry.kind === 'security' ? (
+                  <PultSecurityTile
+                    key={entry.key}
+                    entry={entry}
+                    connected={connected && hubAvailable}
+                    openDevice={openDevice}
+                  />
+                ) : entry.kind === 'power' || entry.kind === 'heating' ? (
                   <PultMonitoringTile
                     key={entry.key}
                     entry={entry}
@@ -187,9 +221,9 @@ export function PultPage({
                     onCommand={onCommand}
                     openDevice={openDevice}
                   />
-                ),
-              )}
-            </div>
+                )
+              }
+            />
           ) : (
             <section class="pult-empty" role="status">
               <Icon name={pultIcons[filter]} />

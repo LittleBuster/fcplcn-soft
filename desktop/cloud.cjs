@@ -1,0 +1,1209 @@
+'use strict';
+
+/** Only the main process owns HTTPS credentials. This client has no generic IPC request method. */
+const { createHash, randomUUID } = require('node:crypto');
+const { mkdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
+const https = require('node:https');
+const { join } = require('node:path');
+const { setTimeout: wait } = require('node:timers/promises');
+const illustrations = Object.freeze(
+  require(
+    process.versions.electron && require('electron').app.isPackaged
+      ? './home-illustrations.json'
+      : '../cloud/shared/home-illustrations.json',
+  ),
+);
+const isIllustration = (value) => typeof value === 'string' && Object.hasOwn(illustrations, value);
+
+class ClientError extends Error {
+  constructor(message, code = 'FAILED') {
+    super(message);
+    this.code = code;
+  }
+}
+
+const deny = () => {
+  throw new ClientError('Недостаточно прав для этого действия.', 'FORBIDDEN');
+};
+const expired = () => {
+  throw new ClientError('Войдите в облако заново.', 'SESSION_EXPIRED');
+};
+const stale = () => {
+  throw new ClientError('Состояние изменилось. Обновите показания.', 'STALE');
+};
+const unconfirmed = () => {
+  throw new ClientError(
+    'Выполнение не подтверждено. Проверьте состояние устройства.',
+    'UNCONFIRMED',
+  );
+};
+const illustrationUnconfirmed = () => {
+  throw new ClientError(
+    'Облако не подтвердило сохранение изображения. Обновите список домов.',
+    'UNCONFIRMED',
+  );
+};
+const layoutUnconfirmed = () => {
+  throw new ClientError('Облако не подтвердило порядок плиток. Обновите пульт.', 'UNCONFIRMED');
+};
+const invalid = () => {
+  throw new ClientError('Облако вернуло неполные данные. Проверьте адрес сервера.');
+};
+const record = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+const rows = (value) => (Array.isArray(value) ? value.filter(record) : []);
+const text = (value, fallback = '') =>
+  typeof value === 'string'
+    ? value
+        .replace(/[\x00-\x1f\x7f]/g, ' ')
+        .trim()
+        .slice(0, 256) || fallback
+    : fallback;
+const flag = (value) => (typeof value === 'boolean' ? value : null);
+const number = (value) => (Number.isFinite(value) ? value : null);
+const itemId = (value) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(value);
+const uuid = (value) =>
+  typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(value);
+const revision = (value) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
+const switches = new Set(['lights', 'sockets']);
+const controllers = [
+  'lights',
+  'sockets',
+  'thermostats',
+  'tanks',
+  'irrigation',
+  'security',
+  'meteo',
+  'leaks',
+];
+const tileId =
+  /^fcplcn-[\w-]{1,96}\/(lights|sockets|thermostats|meteo|irrigation|security|tanks|leaks|power|heating)\/[\w-]{1,32}$/;
+const maxLayoutRevision = 2147483647;
+const maxTiles = 2048;
+const validPosition = (value) => Number.isInteger(value) && value >= 0 && value < maxTiles;
+
+function positionFile(directory, session, home) {
+  const key = createHash('sha256')
+    .update(JSON.stringify([session.origin, session.user.id, home.id]))
+    .digest('hex');
+  return join(directory, key + '.json');
+}
+
+function validLayout(value) {
+  if (
+    !record(value) ||
+    !Number.isInteger(value.revision) ||
+    value.revision < 0 ||
+    value.revision > maxLayoutRevision ||
+    !Array.isArray(value.order) ||
+    value.order.length > maxTiles
+  )
+    return false;
+  const seen = new Set();
+  for (const id of value.order) {
+    if (typeof id !== 'string' || !tileId.test(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
+function layoutReply(status, data, sent) {
+  if ([404, 405, 501].includes(status))
+    throw new ClientError('Обновите облако, чтобы менять порядок плиток.', 'UPDATE_REQUIRED');
+  if (status === 409)
+    throw new ClientError('Порядок плиток уже изменился. Обновите пульт.', 'STALE');
+  if (status === 400)
+    throw new ClientError('Облако отклонило порядок плиток. Обновите пульт.', 'INVALID_LAYOUT');
+  if (status !== 200 || !validLayout(data)) {
+    if (sent) layoutUnconfirmed();
+    throw new ClientError('Не удалось получить порядок плиток из облака.');
+  }
+  if (
+    sent &&
+    (data.revision !== sent.revision + 1 ||
+      data.order.length !== sent.order.length ||
+      data.order.some((id, i) => id !== sent.order[i]))
+  )
+    layoutUnconfirmed();
+  return { order: data.order, revision: data.revision };
+}
+
+function originOf(input) {
+  try {
+    if (typeof input !== 'string' || /[\\?#@\s]/.test(input.trim())) throw Error();
+    const url = new URL(input.includes('://') ? input.trim() : 'https://' + input.trim());
+    if (
+      url.protocol === 'https:' &&
+      url.hostname &&
+      url.pathname === '/' &&
+      !url.username &&
+      !url.password
+    )
+      return url.origin;
+  } catch {}
+  throw new ClientError('Укажите HTTPS-адрес облака без пути, логина и пароля.', 'INVALID_ORIGIN');
+}
+
+function httpsJSON(url, { method, headers, body, signal }) {
+  // Native HTTPS does not follow redirects or transfer cookies to another origin.
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      url,
+      {
+        method,
+        headers,
+        signal,
+        agent: false,
+        rejectUnauthorized: true,
+        minVersion: 'TLSv1.2',
+      },
+      (response) => {
+        const chunks = [];
+        let size = 0;
+        response.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > 4 * 1024 * 1024) response.destroy(new Error('size'));
+          else chunks.push(chunk);
+        });
+        response.once('error', reject);
+        response.once('end', () => {
+          let data;
+          if (response.headers['content-type']?.split(';')[0] === 'application/json') {
+            try {
+              data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            } catch {}
+          }
+          resolve({
+            status: response.statusCode,
+            data,
+            cookies: response.headers['set-cookie'] || [],
+          });
+        });
+      },
+    );
+    req.once('error', reject);
+    req.end(body);
+  });
+}
+
+function userView(row) {
+  if (!uuid(row?.id) || !text(row.username)) invalid();
+  return {
+    id: row.id,
+    name: text(row.name, row.username),
+    username: text(row.username),
+    email: text(row.email) || null,
+    isAdmin: row.isAdmin === true,
+    notificationsEnabled: row.notificationsEnabled === true,
+    totpEnabled: row.totpEnabled === true,
+  };
+}
+
+function homeRole(home, user) {
+  // Cloud grants administrators full access even if a previous invitation was for viewing.
+  return home.role === 'viewer' && user.isAdmin && home.canConfigure === true ? 'owner' : home.role;
+}
+
+function homeView(home, user) {
+  if (!uuid(home?.id) || !['viewer', 'operator', 'owner'].includes(home.role)) invalid();
+  return {
+    id: home.id,
+    name: text(home.name, 'Дом'),
+    illustration: isIllustration(home.illustration) ? home.illustration : 'house',
+    role: homeRole(home, user),
+    canConfigure: home.canConfigure === true,
+    securityControl: home.securityControl === true,
+  };
+}
+
+function sameAccess(before, now) {
+  return (
+    now &&
+    now.role === before.role &&
+    now.canConfigure === before.canConfigure &&
+    now.securityControl === before.securityControl
+  );
+}
+
+// Public reading fields consumed by the hub's PultControlTile and PultMonitoringTile.
+// Do not forward controller configuration, management capabilities or the raw overview.
+const inRange = (value, min, max) =>
+  Number.isFinite(value) && value >= min && value <= max ? value : null;
+const percentage = (value) => inRange(value, 0, 100);
+const temperature = (value) => inRange(value, -273.15, 300);
+const relay = (value) =>
+  typeof value === 'string' && /^rly-\d{1,3}\/\d{1,3}$/.test(value) ? value : '';
+const remoteTank = (value) =>
+  typeof value === 'string' && /^fcplcn-[\w-]{1,97}\/[\w-]{1,32}$/.test(value);
+
+function irrigationSchedule(item) {
+  const validDays =
+    Array.isArray(item.days) &&
+    item.days.length <= 7 &&
+    new Set(item.days).size === item.days.length &&
+    item.days.every((day) => Number.isInteger(day) && day >= 1 && day <= 7);
+  const remote = remoteTank(item.tankId);
+  return {
+    days: validDays ? [...item.days] : [],
+    startTime:
+      typeof item.startTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.startTime)
+        ? item.startTime
+        : '',
+    durationMinutes: Number.isInteger(item.durationMinutes)
+      ? inRange(item.durationMinutes, 1, 1440)
+      : null,
+    tankId: item.tankId === '' || itemId(item.tankId) || remote ? item.tankId : null,
+    ...(remote && { tankSourceLabel: text(item.tankSourceLabel, item.tankId) }),
+  };
+}
+
+function tankLevel(item) {
+  const levels = item.levelsWet;
+  if (
+    !Array.isArray(levels) ||
+    !levels.length ||
+    levels.length > 3 ||
+    !levels.every((wet, index) => typeof wet === 'boolean' && (!wet || !index || levels[index - 1]))
+  )
+    return null;
+  const measured = Math.round((100 * levels.filter(Boolean).length) / levels.length);
+  return measured === item.levelPct ? measured : null;
+}
+
+function controlItem(kind, item, fresh) {
+  const reading = {
+    id: item.id,
+    name: text(item.name, item.id),
+    available: fresh && item.available === true,
+    error: fresh ? text(item.error) || null : null,
+  };
+  if (switches.has(kind) || ['thermostats', 'irrigation'].includes(kind))
+    reading.actual = fresh ? flag(item.actual) : null;
+  if (['thermostats', 'tanks', 'irrigation'].includes(kind))
+    reading.enabled = fresh ? flag(item.enabled) : null;
+  if (kind === 'meteo') {
+    reading.temperatureC = reading.available ? temperature(item.temperatureC) : null;
+    reading.sensorType = ['onewire', 'dht22', 'modbus_rtu', 'ntc10k'].includes(item.sensorType)
+      ? item.sensorType
+      : '';
+    if (item.sensorModel === 'ntc10k') reading.sensorModel = 'ntc10k';
+    reading.humidityPct = reading.available ? percentage(item.humidityPct) : null;
+  } else if (kind === 'thermostats') {
+    reading.mode = item.mode === 'cooling' ? 'cooling' : 'heating';
+    reading.inhibited = fresh && item.inhibited === true;
+    // The sensor can still measure while regulation is switched off or the relay is unavailable.
+    reading.sensorAvailable = fresh && (item.sensorAvailable ?? item.available) === true;
+    reading.available =
+      reading.sensorAvailable && (item.available ?? item.sensorAvailable) === true;
+    reading.temperatureC = reading.sensorAvailable ? temperature(item.temperatureC) : null;
+    reading.setpointC = fresh ? inRange(item.setpointC, -55, 125) : null;
+  } else if (kind === 'tanks') {
+    reading.levelsWet =
+      Array.isArray(item.levelsWet) && item.levelsWet.length <= 3
+        ? item.levelsWet.map((value) => (fresh ? flag(value) : null))
+        : [];
+    reading.levelPct = reading.available && reading.enabled ? tankLevel(item) : null;
+    reading.pumpRelayId = relay(item.pumpRelayId);
+    reading.valveRelayId = relay(item.valveRelayId);
+    reading.pumpActual = fresh ? flag(item.pumpActual) : null;
+    reading.valveActual = fresh ? flag(item.valveActual) : null;
+  } else if (kind === 'irrigation') {
+    Object.assign(reading, irrigationSchedule(item));
+    reading.waterAvailable = fresh ? flag(item.waterAvailable) : null;
+    reading.valveActual = fresh ? flag(item.valveActual) : null;
+  } else if (kind === 'leaks') {
+    reading.latched = fresh ? flag(item.latched) : null;
+    reading.valveOpen = fresh ? flag(item.valveOpen) : null;
+    reading.sensors = rows(item.sensors)
+      .slice(0, 16)
+      .filter((sensor) => itemId(sensor.id))
+      .map((sensor) => ({
+        id: sensor.id,
+        name: text(sensor.name, sensor.id),
+        wet: fresh ? flag(sensor.wet) : null,
+        latched: fresh ? flag(sensor.latched) : null,
+      }));
+  }
+  return reading;
+}
+
+function tileEntry(d, device, source, item) {
+  const kind = d.controller;
+  const fresh = device.online && source.fresh === true;
+  const entry = {
+    key: d.id,
+    kind,
+    room: d.room,
+    device,
+  };
+  if (kind === 'power') {
+    entry.module = { fresh, enabled: source.enabled === true };
+    entry.line = { id: d.itemId, name: d.name, phasePresent: d.phasePresent };
+  } else if (kind === 'heating') {
+    const boilerAssigned = source.boilerAssigned === true;
+    const pumpAssigned = source.pumpAssigned === true;
+    entry.module = {
+      fresh,
+      enabled: source.enabled === true,
+      boilerAssigned,
+      pumpAssigned,
+      boilerActual: fresh && boilerAssigned ? flag(source.boilerActual) : null,
+      pumpActual: fresh && pumpAssigned ? flag(source.pumpActual) : null,
+      floorTemperatures: rows(source.floorTemperatures)
+        .slice(0, 16)
+        .filter((zone) => itemId(zone.id))
+        .map((zone) => ({
+          id: zone.id,
+          name: text(zone.name, zone.id),
+          temperatureC: fresh ? temperature(zone.temperatureC) : null,
+        })),
+    };
+    for (const key of probeKeys) entry.module[key] = fresh ? temperature(source[key]) : null;
+  } else {
+    const data = source.data;
+    entry.module = { kind, fresh, data: { enabled: data.enabled === true } };
+    entry.item = controlItem(kind, item, fresh);
+    if (kind === 'security') {
+      Object.assign(entry.module.data, {
+        armed: d.value,
+        triggered: d.triggered,
+        readyToArm: fresh && data.readyToArm === true,
+        phase:
+          fresh && ['disarmed', 'armed', 'entry_delay', 'exit_delay', 'alarm'].includes(data.phase)
+            ? data.phase
+            : null,
+      });
+    }
+  }
+  return entry;
+}
+
+const probeKeys = [
+  'supplyTemperatureC',
+  'returnTemperatureC',
+  'pumpSupplyTemperatureC',
+  'pumpReturnTemperatureC',
+];
+
+function project(snapshot, home, user, includeTiles = false) {
+  if (!Array.isArray(snapshot.devices) || !record(snapshot.scenes)) invalid();
+  const online = snapshot.cloud?.online === true && snapshot.broker?.connected === true;
+  const admin = user.isAdmin && home.canConfigure;
+  const control = online && home.role !== 'viewer' && !snapshot.scenes.activeRun;
+  const devices = [],
+    plcs = [],
+    scenes = [];
+  for (const plc of rows(snapshot.devices)) {
+    if (typeof plc.id !== 'string' || !/^fcplcn-[\w-]{1,96}$/.test(plc.id)) continue;
+    const active = online && plc.online === true && plc.status === 'online';
+    const canControl =
+      control && typeof plc.bootId === 'string' && /^[\w-]{1,96}$/.test(plc.bootId);
+    const name = text(plc.name, plc.id);
+    const room = text(plc.room, name);
+    // IrrigationCard also looks up device.controllers.tanks when used outside the pult.
+    const tileDevice = {
+      id: plc.id,
+      name,
+      room,
+      online: active,
+      controllers: {},
+      status: active ? 'online' : plc.status === 'offline' ? 'offline' : 'stale',
+    };
+    plcs.push({
+      id: plc.id,
+      name,
+      room,
+      online: active,
+      boardId: text(plc.boardId),
+      firmwareVersion: text(plc.firmwareVersion),
+    });
+    function channel(controller, item, fresh) {
+      const device = {
+        id: plc.id + '/' + controller + '/' + item.id,
+        name: text(item.name, item.id),
+        room,
+        deviceId: plc.id,
+        deviceName: name,
+        controller,
+        itemId: item.id,
+        online: fresh,
+        writable: false,
+        value: null,
+      };
+      devices.push(device);
+      return device;
+    }
+    for (const kind of controllers) {
+      const module = plc.controllers?.[kind],
+        data = module?.data;
+      if (!record(data)) continue;
+      const fresh = active && module.fresh === true && data.enabled === true;
+      if (kind === 'security') {
+        const alarm = channel(kind, { id: 'alarm', name: 'Охрана' }, fresh);
+        alarm.value = fresh ? flag(data.armed) : null;
+        alarm.triggered = fresh ? data.phase === 'alarm' || flag(data.triggered) : null;
+        alarm.writable =
+          canControl &&
+          home.securityControl &&
+          alarm.value !== null &&
+          !snapshot.houseSecurity?.busy &&
+          (alarm.value || data.readyToArm === true);
+        if (includeTiles)
+          alarm.tile = tileEntry(alarm, tileDevice, module, { id: 'alarm', name: alarm.name });
+        continue;
+      }
+      for (const item of rows(data.items)) {
+        if (!itemId(item.id)) continue;
+        const device = channel(kind, item, fresh);
+        const available = fresh && item.available === true;
+        if (switches.has(kind)) {
+          device.value = available ? flag(item.actual) : null;
+          device.writable = canControl && device.value !== null && revision(data.revision);
+        } else if (kind === 'leaks') {
+          const sensors = rows(item.sensors);
+          const wet = item.latched === true || sensors.some((sensor) => sensor.wet === true);
+          const dry =
+            item.latched === false &&
+            available &&
+            sensors.length > 0 &&
+            sensors.every((sensor) => sensor.wet === false);
+          device.value = !fresh ? null : wet ? true : dry ? false : null;
+          device.valveOpen = fresh ? flag(item.valveOpen) : null;
+        } else if (kind !== 'meteo') {
+          device.value = fresh ? flag(item.enabled) : null;
+          device.writable = canControl && device.value !== null;
+          device.actual = fresh ? flag(item.actual) : null;
+        }
+        if (kind === 'meteo' || kind === 'thermostats') {
+          const measured =
+            kind === 'meteo'
+              ? available
+              : fresh && (item.sensorAvailable ?? item.available) === true;
+          device.temperatureC = measured ? temperature(item.temperatureC) : null;
+          device.humidityPct = measured ? percentage(item.humidityPct) : null;
+        }
+        if (kind === 'thermostats') {
+          device.mode = item.mode === 'cooling' ? 'cooling' : 'heating';
+          device.setpointC = fresh ? inRange(item.setpointC, -55, 125) : null;
+          device.setpointWritable =
+            device.writable &&
+            admin &&
+            device.setpointC !== null &&
+            plc.management?.supported === true &&
+            !plc.management.busy &&
+            revision(data.revision);
+        }
+        if (kind === 'tanks' || kind === 'irrigation') {
+          device.valveActual = fresh ? flag(item.valveActual) : null;
+          if (kind === 'tanks') {
+            device.levelPct = available && item.enabled === true ? tankLevel(item) : null;
+            device.pumpActual = fresh ? flag(item.pumpActual) : null;
+          }
+        }
+        if (includeTiles) device.tile = tileEntry(device, tileDevice, module, item);
+      }
+    }
+    const power = plc.monitoring?.power;
+    for (const line of rows(power?.items)) {
+      if (
+        !itemId(line.id) ||
+        !Array.isArray(line.phasePresent) ||
+        ![1, 3].includes(line.phasePresent.length)
+      )
+        continue;
+      const fresh = active && power.fresh === true && power.enabled === true;
+      const device = channel('power', line, fresh);
+      device.phasePresent = line.phasePresent.map((value) => (fresh ? flag(value) : null));
+      device.value = device.phasePresent.includes(false)
+        ? false
+        : device.phasePresent.includes(null)
+          ? null
+          : true;
+      if (includeTiles) device.tile = tileEntry(device, tileDevice, power);
+    }
+    const heat = plc.monitoring?.heating;
+    if (heat && (heat.boilerAssigned === true || heat.pumpAssigned === true)) {
+      const fresh = active && heat.fresh === true && heat.enabled === true;
+      const device = channel('heating', { id: 'automation', name: 'Отопление' }, fresh);
+      device.boilerActual = fresh && heat.boilerAssigned ? flag(heat.boilerActual) : null;
+      device.pumpActual = fresh && heat.pumpAssigned ? flag(heat.pumpActual) : null;
+      const outputs = [
+        heat.boilerAssigned ? device.boilerActual : false,
+        heat.pumpAssigned ? device.pumpActual : false,
+      ];
+      device.value = outputs.includes(true) ? true : outputs.includes(null) ? null : false;
+      for (const key of probeKeys) device[key] = fresh ? temperature(heat[key]) : null;
+      if (includeTiles) device.tile = tileEntry(device, tileDevice, heat);
+    }
+  }
+  for (const scene of rows(snapshot.scenes.definitions)) {
+    if (typeof scene.id !== 'string' || !/^[\w-]{1,64}$/.test(scene.id)) continue;
+    const actions = rows(scene.actions);
+    const restricted = actions.some(
+      (a) => a.controller === 'heating' || (a.controller === 'leaks' && a.value),
+    );
+    const security =
+      ['home', 'away'].includes(scene.id) || actions.some((a) => a.controller === 'security');
+    scenes.push({
+      id: scene.id,
+      name: text(scene.name, scene.id),
+      description: text(scene.description),
+      icon: text(
+        scene.appearance?.icon,
+        scene.id === 'home'
+          ? 'home'
+          : scene.id === 'away'
+            ? 'away'
+            : scene.id === 'prepare'
+              ? 'car'
+              : 'activity',
+      ),
+      color: text(scene.appearance?.color, 'blue'),
+      writable: control && (admin || (!restricted && (!security || home.securityControl))),
+    });
+  }
+  return { online, lastSeenAt: text(snapshot.cloud?.lastSeenAt) || null, devices, plcs, scenes };
+}
+
+function thermostatPayload(config, target, observed, setpointC) {
+  // The service saves the whole module. Preserve every channel and send only configuration fields.
+  const baseRevision = observed.revision;
+  if (
+    !revision(baseRevision) ||
+    config.enabled !== true ||
+    config.revision !== baseRevision ||
+    !Array.isArray(config.items) ||
+    config.items.length > 16 ||
+    config.items.length !== observed.items.length
+  )
+    stale();
+  const ids = new Set();
+  const items = config.items.map((item) => {
+    if (
+      !itemId(item?.id) ||
+      ids.has(item.id) ||
+      typeof item.name !== 'string' ||
+      typeof item.meteoId !== 'string' ||
+      typeof item.relayId !== 'string' ||
+      (item.inputId != null && typeof item.inputId !== 'string') ||
+      !['heating', 'cooling'].includes(item.mode) ||
+      !Number.isFinite(item.setpointC) ||
+      item.setpointC < -55 ||
+      item.setpointC > 125 ||
+      !Number.isInteger(item.hysteresisC) ||
+      item.hysteresisC < 1 ||
+      item.hysteresisC > 20
+    )
+      stale();
+    ids.add(item.id);
+    if (item.id === target.itemId && item.setpointC !== target.setpointC) stale();
+    return {
+      id: item.id,
+      name: item.name,
+      meteoId: item.meteoId,
+      relayId: item.relayId,
+      inputId: item.inputId ?? '',
+      mode: item.mode,
+      hysteresisC: item.hysteresisC,
+      setpointC: item.id === target.itemId ? setpointC : item.setpointC,
+    };
+  });
+  if (!ids.has(target.itemId) || !observed.items.every((item) => ids.has(item?.id))) stale();
+  return { enabled: config.enabled, baseRevision, items };
+}
+
+function timestamp(value) {
+  if (typeof value !== 'string' || value.length > 40 || !Number.isFinite(Date.parse(value)))
+    invalid();
+  return new Date(value).toISOString();
+}
+
+// Keep the charts' explicit gaps and intervals, without returning arbitrary server fields to IPC.
+function chartHistory(history, channel) {
+  const { period } = history;
+  const deviceName = text(history.deviceName, channel.deviceName);
+  if (!Array.isArray(history.points)) invalid();
+  const points = rows(history.points);
+  if (channel.controller === 'meteo') {
+    return {
+      period,
+      deviceName,
+      sensorName: text(history.sensorName, channel.name),
+      points: points.map((p) => ({
+        hour: timestamp(p.hour),
+        temperatureC: temperature(p.temperatureC),
+        humidityPct: percentage(p.humidityPct),
+      })),
+    };
+  }
+  const from = timestamp(history.from),
+    to = timestamp(history.to);
+  if (from >= to || !Array.isArray(history.intervals)) invalid();
+  const intervals = rows(history.intervals);
+  const window = { period, deviceName, from, to };
+  if (channel.controller === 'thermostats') {
+    return {
+      ...window,
+      thermostatName: text(history.thermostatName, channel.name),
+      points: points.map((p) => ({
+        at: timestamp(p.at),
+        temperatureC: temperature(p.temperatureC),
+      })),
+      intervals: intervals.map((i) => ({
+        from: timestamp(i.from),
+        to: timestamp(i.to),
+        relayOn: flag(i.relayOn),
+        setpointC: inRange(i.setpointC, -55, 125),
+      })),
+    };
+  }
+  if (
+    !Number.isSafeInteger(history.sampleIntervalMs) ||
+    history.sampleIntervalMs < 1 ||
+    !Array.isArray(history.circuits)
+  )
+    invalid();
+  return {
+    ...window,
+    sampleIntervalMs: history.sampleIntervalMs,
+    ...(history.demo === true && { demo: true }),
+    circuits: rows(history.circuits)
+      .filter((c) => itemId(c.id))
+      .map((c) => ({ id: c.id, name: text(c.name, c.id) })),
+    points: points.map((p) => ({
+      at: timestamp(p.at),
+      boilerSupplyC: temperature(p.boilerSupplyC),
+      boilerReturnC: temperature(p.boilerReturnC),
+      pumpSupplyC: temperature(p.pumpSupplyC),
+      pumpReturnC: temperature(p.pumpReturnC),
+      floor: rows(p.floor)
+        .slice(0, 16)
+        .filter((zone) => itemId(zone.id))
+        .map((zone) => ({ id: zone.id, temperatureC: temperature(zone.temperatureC) })),
+    })),
+    intervals: intervals.map((i) => ({
+      from: timestamp(i.from),
+      to: timestamp(i.to),
+      boilerOn: flag(i.boilerOn),
+      pumpOn: flag(i.pumpOn),
+      alarmOn: flag(i.alarmOn),
+    })),
+  };
+}
+
+class HomeCloud {
+  constructor(transport = httpsJSON, userData) {
+    this.transport = transport;
+    this.positionDir = userData && join(userData, 'tile-positions');
+    this.positionWrites = Promise.resolve();
+  }
+
+  async #request(session, path, payload, method = payload ? 'POST' : 'GET') {
+    const login = path === '/auth/login',
+      logout = path === '/auth/logout';
+    if (!logout && this.session !== session) expired();
+    const headers = { Accept: 'application/json', Origin: session.origin };
+    if (!login) {
+      if (!session.cookie || !session.csrf) expired();
+      headers.Cookie = session.cookie;
+      if (payload) headers['X-FCPLCN-CSRF'] = session.csrf;
+    }
+    if (payload) headers['Content-Type'] = 'application/json';
+    const writing = payload && !login && !logout;
+    const savingIllustration = method === 'PATCH' && path.endsWith('/illustration');
+    const layout = path.endsWith('/tile-layout');
+    let response;
+    try {
+      const timeout = AbortSignal.timeout(logout ? 1500 : writing ? 30000 : 15000);
+      response = await this.transport(new URL(session.origin + '/api/v1' + path), {
+        method,
+        headers,
+        body: JSON.stringify(payload),
+        signal: logout ? timeout : AbortSignal.any([session.abort.signal, timeout]),
+      });
+    } catch {
+      if (savingIllustration) illustrationUnconfirmed();
+      if (layout && writing) layoutUnconfirmed();
+      if (writing) unconfirmed();
+      throw new ClientError(
+        'Не удалось подключиться к облаку. Проверьте адрес, сеть и сертификат HTTPS.',
+      );
+    }
+    if (!logout && this.session !== session) expired();
+    const { status, data, cookies } = response;
+    if (status === 401) {
+      if (login) {
+        if (
+          typeof data?.error === 'string' &&
+          data.error.startsWith('Введите код приложения-аутентификатора')
+        )
+          throw new ClientError(
+            'Введите код приложения-аутентификатора или резервный код.',
+            'TOTP_REQUIRED',
+          );
+        throw new ClientError('Проверьте логин, пароль и код подтверждения.', 'INVALID_LOGIN');
+      }
+      if (!logout) {
+        this.session = undefined;
+        session.abort.abort();
+      }
+      expired();
+    }
+    if (status === 403) deny();
+    if (status === 429) throw new ClientError('Слишком много запросов. Повторите попытку позже.');
+    if (status === 404 && data?.error === 'Дом не найден') deny();
+    if (layout) return layoutReply(status, data, payload);
+    if (savingIllustration) {
+      if ([404, 405, 501].includes(status))
+        throw new ClientError(
+          'Обновите облако, чтобы выбирать изображения домов.',
+          'UPDATE_REQUIRED',
+        );
+      if (status === 400)
+        throw new ClientError('Облако не поддерживает это изображение. Проверьте версию облака.');
+    }
+    if (status === 409) stale();
+    if (path.includes('/history?period=') && [404, 503].includes(status))
+      throw new ClientError(
+        status === 404
+          ? 'Для этого графика ещё нет данных в архиве хаба.'
+          : 'График временно недоступен. Проверьте подключение хаба и его архив.',
+        'HISTORY_UNAVAILABLE',
+      );
+    if (
+      status === 503 &&
+      path.endsWith('/hub/overview') &&
+      data?.error === 'Хаб ещё не передал состояния'
+    )
+      throw new ClientError('Хаб ещё не передал данные для этого дома.', 'NO_SNAPSHOT');
+    if (status === 503 && !writing)
+      throw new ClientError('Нет связи с хабом. Проверьте его подключение.');
+    if (status < 200 || status >= 300 || !record(data)) {
+      if (savingIllustration) illustrationUnconfirmed();
+      if (writing) unconfirmed();
+      invalid();
+    }
+    if (login) {
+      const cookie = cookies?.find(
+        (row) => /^__Host-fcplcn_cloud=[\w-]{43};/.test(row) && /; Secure(?:;|$)/i.test(row),
+      );
+      if (
+        !cookie ||
+        data.authenticated !== true ||
+        typeof data.csrfToken !== 'string' ||
+        !/^[\w-]{43}$/.test(data.csrfToken)
+      )
+        invalid();
+      session.cookie = cookie.split(';')[0];
+      session.csrf = data.csrfToken;
+    }
+    return data;
+  }
+
+  async login(credentials) {
+    const { origin, username, password, totp } = credentials || {};
+    const server = originOf(origin);
+    if (
+      typeof username !== 'string' ||
+      !username.trim() ||
+      username.length > 254 ||
+      typeof password !== 'string' ||
+      Buffer.byteLength(password) > 256 ||
+      (totp != null && (typeof totp !== 'string' || totp.length > 64))
+    )
+      throw new ClientError('Проверьте данные для входа.');
+    if (this.session) throw new ClientError('Завершите текущий сеанс перед новым входом.');
+    const session = {
+      origin: server,
+      abort: new AbortController(),
+      snapshots: new Map(),
+      homes: [],
+      homeRevision: 0,
+      accountRevision: 0,
+    };
+    this.session = session;
+    try {
+      const result = await this.#request(session, '/auth/login', {
+        username: username.trim(),
+        password,
+        ...(totp?.trim() && { totp: totp.trim() }),
+      });
+      const user = userView(result.user);
+      const homes = await this.#loadHomes(session, user);
+      if (this.session !== session) expired();
+      session.user = user;
+      return { user, homes };
+    } catch (error) {
+      if (this.session === session) await this.logout();
+      throw error;
+    }
+  }
+
+  async logout() {
+    const session = this.session;
+    if (!session) return this.positionWrites;
+    this.session = undefined;
+    session.abort.abort();
+    const pendingPosition = this.positionWrites;
+    if (session.cookie) {
+      try {
+        await this.#request(session, '/auth/logout', {});
+      } catch {
+        /* Local sign-out must also work offline. */
+      }
+    }
+    await pendingPosition;
+  }
+
+  #access(homeId) {
+    const session = this.session;
+    if (!session?.user) expired();
+    const home = session.homes.find((entry) => entry.id === homeId);
+    if (!home) deny();
+    return { session, home, base: '/homes/' + home.id + '/hub' };
+  }
+
+  async #loadHomes(session, user = session.user) {
+    const revision = ++session.homeRevision;
+    const { homes } = await this.#request(session, '/homes');
+    // Discard a delayed refresh if a newer list or a confirmed image has superseded it.
+    if (revision !== session.homeRevision) return session.homes;
+    if (!Array.isArray(homes)) invalid();
+    const list = homes.map((home) => homeView(home, user));
+    const byId = new Map(list.map((home) => [home.id, home]));
+    if (byId.size !== list.length) invalid();
+    for (const previous of session.homes) {
+      if (!sameAccess(previous, byId.get(previous.id))) session.snapshots.delete(previous.id);
+    }
+    session.homes = list;
+    return list;
+  }
+
+  async homes() {
+    const session = this.session;
+    if (!session?.user) expired();
+    return this.#loadHomes(session);
+  }
+
+  async refreshAccount() {
+    const session = this.session;
+    if (!session?.user) expired();
+    const revision = ++session.accountRevision;
+    // GET /session renews the same cookie on the server. An expired session returns HTTP 200.
+    const data = await this.#request(session, '/session');
+    if (revision !== session.accountRevision) return { user: session.user, homes: session.homes };
+    if (
+      data.authenticated !== true ||
+      data.user?.id !== session.user.id ||
+      data.csrfToken !== session.csrf
+    ) {
+      this.session = undefined;
+      session.abort.abort();
+      expired();
+    }
+    const user = userView(data.user);
+    if (user.isAdmin !== session.user.isAdmin) {
+      session.snapshots.clear();
+      session.homes = [];
+    }
+    session.user = user;
+    await this.#loadHomes(session);
+    if (this.session !== session) expired();
+    return { user: session.user, homes: session.homes };
+  }
+
+  // Layout belongs to the member, even for viewers and while the hub is offline.
+  async tileLayout(homeId) {
+    const { session, home } = this.#access(homeId);
+    const result = await this.#request(session, '/homes/' + home.id + '/tile-layout');
+    this.#access(homeId);
+    return result;
+  }
+
+  async saveTileLayout(homeId, layout) {
+    const { session, home } = this.#access(homeId);
+    if (
+      !validLayout(layout) ||
+      layout.revision === maxLayoutRevision ||
+      Object.keys(layout).length !== 2
+    )
+      throw new ClientError('Проверьте порядок плиток и версию раскладки.', 'INVALID_LAYOUT');
+    const result = await this.#request(
+      session,
+      '/homes/' + home.id + '/tile-layout',
+      { order: [...layout.order], revision: layout.revision },
+      'PATCH',
+    );
+    this.#access(homeId);
+    return result;
+  }
+
+  async tilePosition(homeId) {
+    const { session, home } = this.#access(homeId);
+    if (!this.positionDir) return 0;
+    await this.positionWrites;
+    let position;
+    try {
+      position = JSON.parse(await readFile(positionFile(this.positionDir, session, home), 'utf8'));
+    } catch {
+      // Start at the first tile when this computer has no usable local preference yet.
+    }
+    if (session !== this.session) expired();
+    this.#access(homeId);
+    return validPosition(position) ? position : 0;
+  }
+
+  async setTilePosition(homeId, position) {
+    const { session, home } = this.#access(homeId);
+    if (!validPosition(position))
+      throw new ClientError('Некорректная позиция плитки.', 'INVALID_POSITION');
+    if (!this.positionDir) throw new ClientError('Локальное хранилище недоступно.');
+    const file = positionFile(this.positionDir, session, home);
+    // Serialize quick scrolls. A file holds just one integer, never cloud or account details.
+    const save = this.positionWrites.then(async () => {
+      const temporary = file + '.' + randomUUID();
+      try {
+        await mkdir(this.positionDir, { recursive: true, mode: 0o700 });
+        await writeFile(temporary, String(position), { flag: 'wx', mode: 0o600 });
+        await rename(temporary, file);
+      } catch {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw new ClientError('Не удалось сохранить позицию плитки на этом компьютере.');
+      }
+    });
+    this.positionWrites = save.catch(() => {});
+    await save;
+  }
+
+  async setIllustration(homeId, illustration) {
+    const { session, home } = this.#access(homeId);
+    if (!session.user.isAdmin || !home.canConfigure) deny();
+    if (!isIllustration(illustration))
+      throw new ClientError('Выберите изображение дома из списка.', 'INVALID_ILLUSTRATION');
+    if (session.savingImage) throw new ClientError('Дождитесь сохранения изображения.');
+    session.savingImage = true;
+    try {
+      const result = await this.#request(
+        session,
+        '/homes/' + home.id + '/illustration',
+        { illustration },
+        'PATCH',
+      );
+      const current = this.#access(homeId).home;
+      if (!sameAccess(home, current)) deny();
+      if (
+        result.home?.id !== home.id ||
+        result.home.illustration !== illustration ||
+        !sameAccess(current, { ...result.home, role: homeRole(result.home, session.user) })
+      )
+        illustrationUnconfirmed();
+      // Only a list refresh may grant permissions or rename a home.
+      const updated = { ...current, illustration };
+      ++session.homeRevision;
+      session.homes = session.homes.map((entry) => (entry.id === home.id ? updated : entry));
+      return updated;
+    } finally {
+      session.savingImage = false;
+    }
+  }
+
+  async users() {
+    const session = this.session;
+    if (!session?.user) expired();
+    if (!session.user.isAdmin) deny();
+    const { users, homes } = await this.#request(session, '/admin/users');
+    if (!session.user.isAdmin) deny();
+    return {
+      homes: rows(homes)
+        .filter((home) => uuid(home.id))
+        .map((home) => ({ id: home.id, name: text(home.name) })),
+      users: rows(users).map((user) => {
+        const { totpEnabled, ...account } = userView(user);
+        return {
+          ...account,
+          homeIds: Array.isArray(user.homeIds) ? user.homeIds.filter(uuid) : [],
+        };
+      }),
+    };
+  }
+
+  async events(homeId) {
+    const { session, home } = this.#access(homeId);
+    const { events } = await this.#request(session, '/homes/' + home.id + '/history');
+    return rows(events).map((event) => ({
+      id: text(event.id),
+      at: text(event.at),
+      actorName: text(event.actorName),
+      operation: text(event.operation),
+      target: text(event.target),
+      status: text(event.status),
+      detail: text(event.detail) || null,
+    }));
+  }
+
+  async snapshot(homeId) {
+    const { session, home, base } = this.#access(homeId);
+    const data = await this.#request(session, base + '/overview');
+    if (!sameAccess(home, this.#access(homeId).home)) deny();
+    const view = project(data, home, session.user, true);
+    session.snapshots.set(homeId, data);
+    return view;
+  }
+
+  async history(homeId, deviceId, hours) {
+    const { session, home, base } = this.#access(homeId);
+    const snapshot = session.snapshots.get(homeId);
+    const fullChart = hours === 'day' || hours === 'week';
+    if (!snapshot || (!fullChart && ![6, 24, 168].includes(hours))) deny();
+    const channel = project(snapshot, home, session.user).devices.find(
+      (row) =>
+        row.id === deviceId ||
+        (row.controller === 'heating' && row.deviceId + '/heating' === deviceId),
+    );
+    if (
+      !channel ||
+      (channel.controller !== 'thermostats' &&
+        !(fullChart && ['meteo', 'heating'].includes(channel.controller)))
+    )
+      deny();
+    const period = fullChart ? hours : hours === 168 ? 'week' : 'day';
+    const tail =
+      channel.controller === 'heating' ? 'heating' : channel.controller + '/' + channel.itemId;
+    const route = base + '/devices/' + channel.deviceId + '/' + tail + '/history?period=' + period;
+    const history = await this.#request(session, route);
+    if (history.period !== period) invalid();
+    if (fullChart) return chartHistory(history, channel);
+    const end = Date.parse(history.to);
+    if (!Number.isFinite(end)) invalid();
+    const start = end - hours * 3600000;
+    const intervals = rows(history.intervals);
+    let cursor = 0;
+    const points = [];
+    for (const point of rows(history.points)) {
+      const at = Date.parse(point.at);
+      if (!(at >= start && at <= end)) continue;
+      while (cursor + 1 < intervals.length && Date.parse(intervals[cursor].to) <= at) ++cursor;
+      const interval = intervals[cursor];
+      points.push({
+        at: new Date(at).toISOString(),
+        temperatureC: number(point.temperatureC),
+        ...(interval &&
+          Date.parse(interval.from) <= at &&
+          Date.parse(interval.to) >= at &&
+          Number.isFinite(interval.setpointC) && { setpointC: interval.setpointC }),
+      });
+    }
+    return points;
+  }
+
+  async command(homeId, action) {
+    const { session, home, base } = this.#access(homeId);
+    if (!record(action)) deny();
+    const keys = Object.keys(action).sort().join(',');
+    const scene = keys === 'sceneId' && typeof action.sceneId === 'string';
+    const setting =
+      keys === 'id,setpointC' &&
+      Number.isFinite(action.setpointC) &&
+      action.setpointC >= -55 &&
+      action.setpointC <= 125;
+    if (!scene && !(setting || (keys === 'id,value' && typeof action.value === 'boolean'))) deny();
+    if (session.busy) throw new ClientError('Дождитесь завершения предыдущей команды.');
+    const previous = session.snapshots.get(homeId);
+    if (!previous) stale();
+    function target(data) {
+      if (
+        !sameAccess(
+          home,
+          session.homes.find((row) => row.id === home.id),
+        )
+      )
+        deny();
+      const view = project(data, home, session.user);
+      const entry = scene
+        ? view.scenes.find((row) => row.id === action.sceneId)
+        : view.devices.find((row) => row.id === action.id);
+      if (!entry || !(setting ? entry.setpointWritable : entry.writable)) deny();
+      if (scene) {
+        const definition = data.scenes.definitions.find((row) => row.id === entry.id);
+        return { entry, baseRevision: definition.revision };
+      }
+      const plc = data.devices.find((row) => row.id === entry.deviceId);
+      return {
+        entry,
+        bootId: plc.bootId,
+        generation: plc.connectionGeneration,
+        observed: plc.controllers[entry.controller].data,
+        baseRevision: plc.controllers[entry.controller].data.revision,
+      };
+    }
+    const before = target(previous);
+    session.busy = true;
+    try {
+      // Re-read before sending. Never silently retarget a click after reconnection or edits.
+      const current = await this.#request(session, base + '/overview');
+      const { entry, bootId, generation, baseRevision, observed } = target(current);
+      if (
+        before.bootId !== bootId ||
+        before.generation !== generation ||
+        before.baseRevision !== baseRevision ||
+        before.entry.value !== entry.value ||
+        before.entry.setpointC !== entry.setpointC
+      )
+        stale();
+      if (scene) {
+        await this.#runScene(session, base, entry.id);
+      } else {
+        const { deviceId, controller, itemId } = entry;
+        const device = base + '/devices/' + deviceId;
+        if (setting) {
+          const path = device + '/service/controllers/thermostats';
+          const config = await this.#request(session, path);
+          const body = thermostatPayload(config, entry, observed, action.setpointC);
+          const result = await this.#request(session, path, body);
+          if (
+            result.ok !== true ||
+            rows(result.items).find((row) => row.id === itemId)?.setpointC !== action.setpointC
+          )
+            unconfirmed();
+        } else {
+          const body = { controller, itemId, value: action.value };
+          if (switches.has(controller)) body.target = { bootId, baseRevision };
+          const result = await this.#request(session, device + '/commands', body);
+          if (result.status === 'rejected')
+            throw new ClientError('Контроллер отклонил команду.', 'REJECTED');
+          if (
+            result.status !== 'applied' ||
+            result.deviceId !== deviceId ||
+            result.itemId !== itemId ||
+            result.controller !== controller ||
+            result.value !== action.value
+          )
+            unconfirmed();
+        }
+      }
+      return { status: 'applied' };
+    } finally {
+      session.busy = false;
+    }
+  }
+
+  async #runScene(session, base, sceneId) {
+    let run = await this.#request(session, base + '/scenes/' + sceneId + '/run', {});
+    if (!text(run.id) || run.sceneId !== sceneId) unconfirmed();
+    const id = run.id;
+    const until = Date.now() + 25000;
+    while (run?.status === 'running' && Date.now() < until) {
+      await wait(600);
+      const data = await this.#request(session, base + '/scenes');
+      run = [data.activeRun, ...rows(data.runs)].find(
+        (row) => row?.id === id && row.sceneId === sceneId,
+      );
+    }
+    if (run?.status === 'empty') throw new ClientError('В сценарии пока нет действий.');
+    if (run?.status === 'partial')
+      throw new ClientError('Сценарий выполнен частично. Проверьте устройства.');
+    if (run?.status === 'failed') throw new ClientError('Не удалось выполнить сценарий.');
+    if (run?.status !== 'completed') unconfirmed();
+  }
+}
+
+module.exports = { HomeCloud, ClientError, illustrations };

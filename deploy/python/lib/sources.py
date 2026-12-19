@@ -9,6 +9,7 @@ import shutil
 import tarfile
 import tempfile
 
+from .app_version import app_version
 from .common import DeploymentError
 
 EXCLUDED_DIRECTORIES = {
@@ -123,7 +124,8 @@ def fetch_source(runner, remote, ref, destination):
         raise DeploymentError("Некорректное имя Git ветки, тега или commit.")
     runner.run(["git", "clone", "--quiet", "--no-checkout", "--", remote, destination],
                label="Получение исходников GitHub")
-    runner.run(["git", "-C", destination, "fetch", "--quiet", "--depth", "1", "origin", ref],
+    # Keep the history from clone intact so the selected build has a stable version number.
+    runner.run(["git", "-C", destination, "fetch", "--quiet", "origin", ref],
                label="Получение выбранной версии")
     sha = runner.output(["git", "-C", destination, "rev-parse", "--verify", "FETCH_HEAD"])
     if not re.fullmatch(r"[a-f0-9]{40}", sha):
@@ -167,10 +169,20 @@ def prepare_source(runner, state, checkout, *, role, repo=None, ref="main", fetc
             os.replace(snapshot.parent, release)
         elif tree_digest(release / "source") != content:
             raise DeploymentError("Существующий неизменяемый релиз был изменён. Сохраните его для проверки.")
-        return {
+        record = {
             "revision": revision, "commit": sha, "content": content,
             "repo": remote, "ref": ref, "schema": schema_digest(release / "source", role),
         }
+        package = release / "source" / role / "package.json"
+        if sha and package.is_file():
+            git = ["git", "-C", root]
+            if runner.output([*git, "rev-parse", "--is-shallow-repository"]) == "false":
+                count = int(runner.output([*git, "rev-list", "--count", sha]))
+                try:
+                    record[role + "Version"] = app_version(package.read_bytes(), count)
+                except (ValueError, KeyError, TypeError) as error:
+                    raise DeploymentError(f"Проверьте номер версии в {role}/package.json.") from error
+        return record
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
 

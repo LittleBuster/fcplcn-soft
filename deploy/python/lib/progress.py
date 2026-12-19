@@ -25,9 +25,10 @@ def _write(line, stream, end="\n"):
 
 
 class DeploymentProgress:
-    def __init__(self, total):
+    def __init__(self, total, *, on_stage=None):
         self.total = total
         self.completed = 0
+        self.on_stage = on_stage
 
     def _bar(self, stream):
         count = f"{self.completed}/{self.total}"
@@ -63,6 +64,8 @@ class DeploymentProgress:
     @contextmanager
     def stage(self, title):
         started = time.monotonic()
+        if self.on_stage:
+            self.on_stage(self.completed, self.total, title)
         self._render("running", title, sys.stdout)
         try:
             yield

@@ -231,6 +231,7 @@ export interface ScheduleEvent {
 }
 
 export interface SessionView {
+  maintenance?: boolean;
   authenticated: boolean;
   requiresLogin: boolean;
   product: Product;

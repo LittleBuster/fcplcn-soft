@@ -14,17 +14,15 @@
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
-  border: 1px solid #2d3e56;
+  border: 1px solid var(--secondary-line);
   border-radius: 7px;
-  background: #172232;
-  color: #9bb0cb;
   font-size: 10px;
 }
 
 .module-tabs button.active {
-  color: #b7d0ff;
-  border-color: #5c7aa5;
-  background: #243a58;
+  color: var(--accent);
+  border-color: var(--accent-outline);
+  background: var(--accent-soft);
 }
 
 .module-tabs .icon {
@@ -34,7 +32,7 @@
 
 .module-tabs button > span {
   font-size: 9px;
-  color: #7c95b7;
+  color: var(--muted);
 }
 
 .controller-section {
@@ -52,10 +50,10 @@
 }
 
 .equipment-card {
-  border: 1px solid #304158;
+  border: 1px solid var(--line-strong);
   border-radius: 13px;
   padding: 13px;
-  background: #182332;
+  background: var(--panel);
   min-width: 0;
 }
 
@@ -69,16 +67,16 @@
   flex-direction: column;
   gap: 10px;
   padding: 21px 13px;
-  border: 1px solid #304158;
+  border: 1px solid var(--line-strong);
   border-radius: 9px;
-  background: #131e2c;
-  color: #687d9b;
+  background: var(--input);
+  color: var(--subtle);
   text-align: center;
 }
 
 button.equipment-visual:not(:disabled):hover {
-  border-color: #799fcf;
-  background: #1b2c40;
+  border-color: #6cdcbc;
+  background: #252a31;
 }
 
 .equipment-icon {
@@ -89,15 +87,15 @@ button.equipment-visual:not(:disabled):hover {
 
 .equipment-state {
   font-size: 11px;
-  color: #9cadc5;
+  color: var(--muted);
   font-weight: 550;
 }
 
 .state-on .equipment-visual,
 .tone-security.state-normal .equipment-visual {
-  color: var(--green);
-  border-color: #3d665a;
-  background: radial-gradient(ellipse at 50% 35%, #71d3a40f, transparent 65%), #121e2a;
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--input);
 }
 
 .tone-security.state-normal {
@@ -109,9 +107,8 @@ button.equipment-visual:not(:disabled):hover {
 }
 
 .tone-lights.state-on .equipment-visual {
-  color: #f4d382;
+  color: var(--amber);
   border-color: #756446;
-  background: radial-gradient(ellipse at 50% 35%, #ffdc8521, transparent 70%), #171f27;
 }
 
 .state-on .equipment-icon {
@@ -123,12 +120,12 @@ button.equipment-visual:not(:disabled):hover {
 }
 
 .tone-meteo .equipment-visual {
-  color: var(--cyan);
-  border-color: #365563;
+  color: var(--accent);
+  border-color: var(--accent-line);
 }
 
 .tone-thermostats .equipment-visual {
-  color: #e9aa7b;
+  color: var(--amber);
 }
 
 .tone-meteo .equipment-icon,
@@ -144,7 +141,7 @@ button.equipment-visual:not(:disabled):hover {
 .state-alarm .equipment-visual {
   color: var(--red);
   border-color: #af586c;
-  background: radial-gradient(ellipse at 50% 35%, #f6738c15, transparent 70%), #201f2a;
+  background: radial-gradient(ellipse at 50% 35%, #f6738c15, transparent 70%), #1c2128;
 }
 
 .state-alarm .equipment-state {
@@ -152,9 +149,9 @@ button.equipment-visual:not(:disabled):hover {
 }
 
 .state-unknown .equipment-visual {
-  color: #68778c;
-  border-color: #303d50;
-  background: #141e2b;
+  color: #667487;
+  border-color: var(--secondary-line);
+  background: var(--input);
 }
 
 .state-unknown .equipment-icon {
@@ -165,13 +162,13 @@ button.equipment-visual:not(:disabled):hover {
   position: absolute;
   bottom: 12px;
   right: 12px;
-  border: 1px solid #3c536f;
+  border: 1px solid #47515f;
   border-radius: 6px;
   display: grid;
   place-items: center;
   padding: 4px;
-  color: #9fb7d5;
-  background: #1f2e43;
+  color: var(--label);
+  background: #292e36;
 }
 
 .visual-action .icon {
@@ -197,16 +194,16 @@ button.equipment-visual:not(:disabled):hover {
 .port-label {
   display: inline-block;
   font-size: 9px;
-  color: #7d95b4;
+  color: var(--muted);
   margin: 6px 0 0;
   padding: 3px 6px;
-  background: #213148;
+  background: var(--line);
   border-radius: 4px;
 }
 
 .equipment-copy > p {
   font-size: 10px;
-  color: #8599b6;
+  color: var(--muted);
   line-height: 1.65;
   margin-top: 11px;
   overflow-wrap: anywhere;
@@ -217,7 +214,7 @@ button.equipment-visual:not(:disabled):hover {
   align-items: baseline;
   justify-content: center;
   gap: 4px;
-  color: #d7eaf5;
+  color: var(--text);
 }
 
 .reading strong {
@@ -229,16 +226,16 @@ button.equipment-visual:not(:disabled):hover {
 
 .reading > span {
   font-size: 12px;
-  color: #8ba4bb;
+  color: var(--muted);
 }
 
 .humidity {
-  color: #819eb8;
+  color: var(--muted);
   font-size: 10px;
 }
 
 .humidity b {
-  color: #bad9e2;
+  color: var(--accent);
   margin-left: 6px;
   font-weight: 550;
 }
@@ -250,14 +247,14 @@ button.equipment-visual:not(:disabled):hover {
   flex-wrap: wrap;
   margin-top: 13px;
   padding-top: 12px;
-  border-top: 1px solid #2a3b52;
+  border-top: 1px solid var(--secondary-line);
   font-size: 9px;
-  color: #8c9fb9;
+  color: var(--muted);
 }
 
 .thermo-target b {
   margin-left: 4px;
-  color: #d7e1f1;
+  color: var(--secondary-text);
   font-weight: 550;
 }
 
@@ -271,8 +268,8 @@ button.equipment-visual:not(:disabled):hover {
 
 .empty-module {
   padding: 23px;
-  background: #182230;
+  background: var(--panel);
   border-radius: 10px;
-  color: #8c9fba;
+  color: var(--muted);
   font-size: 12px;
 }

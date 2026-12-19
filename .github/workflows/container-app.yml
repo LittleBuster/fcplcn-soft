@@ -14,6 +14,8 @@ jobs:
   build:
     name: Build ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    outputs:
+      app_version: ${{ steps.image.outputs.app_version }}
     permissions:
       contents: read
       packages: write
@@ -30,6 +32,9 @@ jobs:
     steps:
       - name: Check out sources
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Name the image
         id: image
@@ -39,6 +44,8 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fcplcn-${APP}"
+          number=$(python3 deploy/python/lib/app_version.py "$APP")
+          echo "app_version=$number" >> "$GITHUB_OUTPUT"
           printf 'name=%s\ntag=%s:sha-%s-%s\n' \
             "$image" "$image" "$GITHUB_SHA" "$ARCH" >> "$GITHUB_OUTPUT"
 
@@ -66,6 +73,7 @@ jobs:
             org.opencontainers.image.title=FCPLCn ${{ inputs.app }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.image.outputs.app_version }}
           cache-from: type=gha,scope=${{ inputs.app }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ inputs.app }}-${{ matrix.arch }}
 
@@ -126,8 +134,12 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           TAGS: ${{ steps.meta.outputs.tags }}
+          APP_VERSION: ${{ needs.build.outputs.app_version }}
         run: |
           arguments=()
+          if [[ "$GITHUB_REF" == refs/heads/main && -n "$APP_VERSION" ]]; then
+            arguments+=(--tag "${IMAGE}:main-${APP_VERSION}")
+          fi
           while IFS= read -r tag; do
             [ -z "$tag" ] || arguments+=(--tag "$tag")
           done <<< "$TAGS"

@@ -1,13 +1,13 @@
 :root {
   color-scheme: dark;
-  --background: #101722;
-  --surface: #182231;
-  --input: #121d2a;
-  --line: #33465c;
-  --text: #e8eef7;
-  --muted: #a8b6c9;
-  --accent: #92bbfb;
-  --accent-text: #10213b;
+  --background: #101317;
+  --surface: #191e24;
+  --input: #12161a;
+  --line: #303640;
+  --text: #e9edf4;
+  --muted: #a1acb9;
+  --accent: #83e5c1;
+  --accent-text: #092a21;
   font:
     16px/1.5 system-ui,
     sans-serif;
@@ -96,8 +96,18 @@ button {
   cursor: pointer;
 }
 
+@media (hover: hover) {
+  button:enabled:hover {
+    background: #acf4d9;
+  }
+}
+
+button:enabled:active {
+  background: #69bca4;
+}
+
 :is(input, select, button):focus-visible {
-  outline: 2px solid #d5e7ff;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 
@@ -121,7 +131,7 @@ button {
   padding: clamp(8px, 2vw, 16px);
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: radial-gradient(ellipse at center, #1a2b3f, var(--input));
+  background: radial-gradient(ellipse at center, #20332f, var(--input));
 }
 
 .board-preview img {
@@ -137,7 +147,7 @@ button {
   width: min(68%, 190px);
   max-height: 100%;
   fill: none;
-  stroke: #6587a7;
+  stroke: var(--accent);
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;

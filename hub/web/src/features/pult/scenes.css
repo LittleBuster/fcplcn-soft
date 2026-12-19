@@ -21,30 +21,30 @@
   width: 36px;
   height: 22px;
   padding: 3px;
-  border: 1px solid #54657b;
+  border: 1px solid #566272;
   border-radius: 12px;
-  background: #182331;
+  background: #192420;
 }
 .pult-scene-switch::after {
   content: '';
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #8d9eb3;
+  background: var(--muted);
 }
 .pult-scene-grid [aria-pressed='true'] .pult-scene-switch {
   justify-content: flex-end;
-  border-color: var(--pult-on-control-fill);
-  background: var(--pult-on-control-fill);
+  border-color: var(--accent);
+  background: var(--accent);
 }
 .pult-scene-grid [aria-pressed='true'] .pult-scene-switch::after {
-  background: var(--pult-on-control-text);
+  background: var(--accent-text);
 }
 .pult-scenes-empty {
-  color: #9eb0c6;
+  color: var(--muted);
   font-size: 14px;
   line-height: 1.45;
   padding: 16px 18px;
-  border: 1px dashed #354a60;
+  border: 1px dashed #3e4752;
   border-radius: 14px;
 }

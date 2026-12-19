@@ -36,15 +36,15 @@
 
 .auth-art > span {
   font-size: 12px;
-  color: #849cb9;
+  color: var(--muted);
 }
 
 .art-grid {
   position: absolute;
   inset: -50px;
   background-image:
-    linear-gradient(#8eb1df08 1px, transparent 1px),
-    linear-gradient(90deg, #8eb1df08 1px, transparent 1px);
+    linear-gradient(#83e5c108 1px, transparent 1px),
+    linear-gradient(90deg, #83e5c108 1px, transparent 1px);
   background-size: 40px 40px;
   pointer-events: none;
   mask-image: radial-gradient(ellipse, #000, transparent 72%);
@@ -54,18 +54,18 @@
   width: 140px;
   height: 140px;
   border-radius: 35px;
-  background: radial-gradient(circle at 30% 20%, #33577f, #17283e);
-  border: 1px solid #45688e;
+  background: radial-gradient(circle at 30% 20%, #305448, #182722);
+  border: 1px solid var(--accent-line);
   display: grid;
   place-items: center;
-  box-shadow: 0 20px 100px #6e98d31c;
+  box-shadow: 0 20px 100px #83e5c11c;
   position: relative;
 }
 
 .cloud-emblem > .icon {
   width: 74px;
   height: 74px;
-  color: #b1d4ff;
+  color: var(--accent);
 }
 
 .cloud-emblem i {
@@ -75,8 +75,8 @@
   right: 20px;
   bottom: 20px;
   border-radius: 50%;
-  background: #8bd9b6;
-  box-shadow: 0 0 30px #8bd9b66e;
+  background: var(--accent);
+  box-shadow: 0 0 30px #83e5c16e;
 }
 
 .cloud-emblem i + i {
@@ -84,9 +84,9 @@
   height: 24px;
   right: -20px;
   top: 20px;
-  background: #243d5d;
+  background: var(--accent-soft);
   box-shadow: none;
-  border: 1px solid #4c6f98;
+  border: 1px solid var(--accent-line);
 }
 
 .auth-card {
@@ -135,7 +135,7 @@
   gap: 8px;
   justify-content: center;
   align-items: center;
-  color: #7f95b0;
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -159,5 +159,5 @@
 .loading-page > .icon {
   width: 80px;
   height: 80px;
-  color: #99bff5;
+  color: var(--accent);
 }

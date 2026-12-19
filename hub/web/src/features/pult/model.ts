@@ -13,7 +13,7 @@ const controlKinds = [
   'irrigation',
   'leaks',
 ] as const;
-export const pultKinds = [...controlKinds, 'power', 'heating'] as const;
+export const pultKinds = [...controlKinds, 'power', 'heating', 'security'] as const;
 export type PultKind = (typeof pultKinds)[number];
 export type PultFilter = PultKind | 'all';
 
@@ -28,6 +28,7 @@ export const pultLabels: Record<PultFilter, string> = {
   leaks: 'Протечки',
   power: 'Электричество',
   heating: 'Отопление',
+  security: 'Охрана',
 };
 export const pultIcons: Record<PultFilter, IconName> = {
   all: 'home',
@@ -40,6 +41,7 @@ export const pultIcons: Record<PultFilter, IconName> = {
   leaks: 'droplet',
   power: 'electricity',
   heating: 'boiler',
+  security: 'shield',
 };
 
 interface PultTileLocation {
@@ -52,6 +54,11 @@ export interface PultEntry extends PultTileLocation {
   kind: (typeof controlKinds)[number];
   module: ControllerView;
   item: Row;
+}
+
+export interface PultSecurityEntry extends PultTileLocation {
+  kind: 'security';
+  module: ControllerView;
 }
 
 type Monitoring = NonNullable<DeviceView['monitoring']>;
@@ -101,13 +108,64 @@ export function pultMonitoringEntries(snapshot: HubSnapshot): PultMonitoringEntr
           line,
         });
     if (heating && (heating.boilerAssigned || heating.pumpAssigned))
-      entries.push({ key: `${device.id}/heating`, kind: 'heating', device, room, module: heating });
+      entries.push({
+        key: `${device.id}/heating/automation`,
+        kind: 'heating',
+        device,
+        room,
+        module: heating,
+      });
   }
   return entries;
 }
 
+export type Equipment = PultEntry | PultMonitoringEntry | PultSecurityEntry;
+export type DashboardTile = { id: string; name: string; entry: Equipment };
+
+// Match FCPLCn Home discovery order for new channels, before any personal overrides.
+const discovery = [
+  'lights',
+  'sockets',
+  'thermostats',
+  'tanks',
+  'irrigation',
+  'security',
+  'meteo',
+  'leaks',
+  'power',
+  'heating',
+];
+export function dashboardTiles(snapshot: HubSnapshot, controls: PultEntry[]): DashboardTile[] {
+  const entries: Equipment[] = [...controls, ...pultMonitoringEntries(snapshot)];
+  const ranks = new Map(snapshot.devices.map((device, i) => [device.id, i]));
+  for (const device of snapshot.devices) {
+    const module = device.controllers.security;
+    if (module)
+      entries.push({
+        key: `${device.id}/security/alarm`,
+        kind: 'security',
+        module,
+        device,
+        room: device.room || deviceName(device),
+      });
+  }
+  entries.sort(
+    (a, b) =>
+      ranks.get(a.device.id)! - ranks.get(b.device.id)! ||
+      discovery.indexOf(a.kind) - discovery.indexOf(b.kind),
+  );
+  return entries.map((entry) => ({
+    id: entry.key,
+    name:
+      entry.kind === 'heating' || entry.kind === 'security'
+        ? pultLabels[entry.kind]
+        : text(entry.kind === 'power' ? entry.line.name : entry.item.name, pultLabels[entry.kind]),
+    entry,
+  }));
+}
+
 /** Проверяет свежесть устройства и модуля; потеря соединения отменяет знание состояния. */
-export function pultFresh(entry: PultEntry | PultMonitoringEntry, connected: boolean): boolean {
+export function pultFresh(entry: Equipment, connected: boolean): boolean {
   return connected && entry.device.online && entry.device.status === 'online' && entry.module.fresh;
 }
 

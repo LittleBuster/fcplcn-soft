@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ControllerKind } from '../../../shared/types.js';
 import type { View } from '../app/types';
 import type { SceneGroup } from '../features/scenes/types';
+import { portal } from '../portal';
 
 type PultSection = SceneGroup | 'cameras' | null;
 
@@ -20,6 +21,8 @@ function pultSectionFromHash(): PultSection {
 }
 
 function viewFromHash(): View {
+  if (!portal && window.location.hash === '#system/backup') return 'backup';
+  if (!portal && window.location.hash === '#system/backup/restore') return 'restore';
   if (window.location.hash === '#pult' || pultSectionFromHash() !== null) return 'pult';
   return window.location.hash === '#cameras' ? 'cameras' : 'overview';
 }
@@ -67,9 +70,13 @@ export function useHubNavigation(clearNotice: () => void) {
     window.history.replaceState(
       null,
       '',
-      next === 'pult' || next === 'cameras'
-        ? `#${next}`
-        : window.location.pathname + window.location.search,
+      next === 'backup'
+        ? '#system/backup'
+        : next === 'restore'
+          ? '#system/backup/restore'
+          : next === 'pult' || next === 'cameras'
+            ? `#${next}`
+            : window.location.pathname + window.location.search,
     );
     window.scrollTo({ top: 0, behavior: 'instant' });
     clearNotice();

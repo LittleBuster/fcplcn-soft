@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="FCPLCn Home">
+  <defs>
+    <linearGradient id="graphite" x1="0" x2=".28" y1="0" y2="1">
+      <stop stop-color="#293139"/>
+      <stop offset="1" stop-color="#111519"/>
+    </linearGradient>
+    <linearGradient id="mint" x1=".2" x2=".75" y1="0" y2="1">
+      <stop stop-color="#9bf5df"/>
+      <stop offset="1" stop-color="#52d8b8"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="53" fill="url(#graphite)"/>
+  <rect x="15" y="15" width="226" height="226" rx="52" stroke="#90d5d3" stroke-opacity=".16" stroke-width="2" fill="none"/>
+  <path d="M66 107v72a14 14 0 0 0 14 14h96a14 14 0 0 0 14-14v-72M49 120l70-59q9-8 18 0l70 59"
+        fill="none" stroke="url(#mint)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M94 127a50 50 0 0 1 68 0m-53 16a28 28 0 0 1 38 0"
+        fill="none" stroke="#78e6cc" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="128" cy="164" r="8" fill="#78e6cc"/>
+</svg>

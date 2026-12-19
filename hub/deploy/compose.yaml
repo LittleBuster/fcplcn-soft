@@ -21,6 +21,7 @@ services:
       FCPLCN_HUB_MQTT_USERNAME: ${FCPLCN_HUB_MQTT_USERNAME:-fcplcn-hub}
       FCPLCN_HUB_MQTT_PASSWORD: ${FCPLCN_HUB_MQTT_PASSWORD:?Set FCPLCN_HUB_MQTT_PASSWORD in hub/.env}
       FCPLCN_HUB_MQTT_AUTH_DIR: /mosquitto/auth
+      FCPLCN_HUB_BROKER_RESET: '1'
       FCPLCN_HUB_MQTT_PUBLISHED_PORT: ${FCPLCN_MQTT_PORT:-1883}
       FCPLCN_HUB_DATABASE_PASSWORD: ${FCPLCN_HUB_DATABASE_PASSWORD:?Set FCPLCN_HUB_DATABASE_PASSWORD in hub/.env}
       FCPLCN_HUB_DATA_DIR: /var/lib/fcplcn
@@ -43,7 +44,7 @@ services:
         - CMD
         - node
         - -e
-        - fetch('http://127.0.0.1:3000/health').then(async r=>{const s=await r.json();process.exit(r.ok&&s.status==='ok'&&s.brokerConnected?0:1)}).catch(()=>process.exit(1))
+        - fetch('http://127.0.0.1:3000/health').then(async r=>{const s=await r.json();process.exit(r.ok&&s.status==='ok'&&(s.brokerConnected||s.maintenance===true)?0:1)}).catch(()=>process.exit(1))
       interval: 15s
       timeout: 5s
       retries: 10
@@ -97,7 +98,7 @@ services:
       - ${FCPLCN_HUB_BROKER_AUTH_DIR:-./runtime/broker}:/mosquitto/auth
       - broker-data:/mosquitto/data
     healthcheck:
-      test: [CMD, nc, -z, '127.0.0.1', '1883']
+      test: [CMD-SHELL, 'test ! -e /mosquitto/auth/.hub-reset && nc -z 127.0.0.1 1883']
       interval: 5s
       timeout: 3s
       retries: 12

@@ -15,7 +15,7 @@
   padding: 20px 16px 15px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: linear-gradient(145deg, #1b2637, #161f2c);
+  background: linear-gradient(145deg, #21262c, var(--panel));
 }
 
 .metric-icon {
@@ -24,23 +24,13 @@
   width: 39px;
   height: 39px;
   border-radius: 11px;
-  background: #243a56;
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
 .metric-icon.amber {
   color: var(--amber);
   background: #3a342b;
-}
-
-.metric-icon.cyan {
-  color: var(--cyan);
-  background: #233b44;
-}
-
-.metric-icon.green {
-  color: var(--green);
-  background: #243d37;
 }
 
 .metric-icon.red {
@@ -58,7 +48,7 @@
 
 .metric-card strong small {
   font-size: 13px;
-  color: #7e90ac;
+  color: var(--muted);
   font-weight: 400;
   letter-spacing: normal;
   margin-left: 5px;
@@ -67,15 +57,15 @@
 .metric-card div > span {
   display: block;
   font-size: 10px;
-  color: #a6b4c9;
+  color: var(--label);
   margin-top: 7px;
 }
 
 .metric-trend {
   grid-column: 1 / -1;
   font-size: 9px;
-  color: #6e829e;
-  border-top: 1px solid #28374d;
+  color: var(--subtle);
+  border-top: 1px solid var(--secondary-line);
   padding-top: 11px;
   margin-top: 4px;
 }

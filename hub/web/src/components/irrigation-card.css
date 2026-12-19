@@ -8,7 +8,7 @@
   align-items: stretch;
   width: 100%;
   padding: 16px 18px;
-  color: #dce8f8;
+  color: var(--text);
   background: transparent;
   text-align: left;
 }
@@ -22,15 +22,15 @@
   width: 45px;
   height: 45px;
   stroke-width: 1.5;
-  color: #94acc8;
+  color: var(--muted);
 }
 .irrigation-switch {
   display: grid;
   place-items: center;
   width: 32px;
   height: 32px;
-  border: 1px solid #475b71;
-  color: #9fb5cf;
+  border: 1px solid #4d5766;
+  color: var(--label);
   border-radius: 50%;
 }
 .irrigation-switch .icon {
@@ -38,9 +38,9 @@
   height: 18px;
 }
 .irrigation-face[aria-pressed='true'] .irrigation-switch {
-  color: #173547;
-  background: #a2def3;
-  border-color: #a2def3;
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .irrigation-name {
   font-size: 17px;
@@ -53,7 +53,7 @@
   gap: 5px;
   font-size: 13px;
   line-height: 1.35;
-  color: #a1b5c9;
+  color: var(--label);
 }
 .irrigation-details {
   margin-top: 6px;
@@ -70,11 +70,11 @@
 }
 .irrigation-ports {
   padding: 12px 18px;
-  border-top: 1px solid #34465b;
+  border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
 .irrigation-ports b {
-  color: #d0dfed;
+  color: var(--secondary-text);
   font-weight: 500;
 }
 .irrigation-state {
@@ -93,16 +93,16 @@
   background: #56ec84;
 }
 .irrigation-card.state-on {
-  background: linear-gradient(140deg, #1b303d, #142230);
-  border-color: #3e6378;
+  background: var(--panel);
+  border-color: var(--accent-line);
 }
 .irrigation-card.state-on .irrigation-state {
-  color: #92c8df;
+  color: var(--accent);
 }
 :is(.irrigation-card.state-on, .pult-kind-irrigation.pult-state-on)
   .irrigation-top
   .irrigation-symbol {
-  color: #a2def3;
+  color: var(--accent);
 }
 .irrigation-card.state-error,
 .pult-page .pult-kind-irrigation.pult-state-error {

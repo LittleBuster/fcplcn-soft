@@ -1,0 +1,263 @@
+/* Keep the controls and filters stationary while only the device page changes. */
+.pult-shell .main-content:has(.pult-equipment .tile-window) {
+  display: flex;
+  flex-direction: column;
+  min-height: var(--pult-viewport, 100dvh);
+  --pult-padding-top: 16px;
+  --pult-padding-bottom: 14px;
+}
+.pult-shell:has(.pult-equipment) .pult-heading {
+  margin-bottom: 10px;
+}
+.pult-shell.cloud-portal-shell .main-content:has(.pult-equipment .tile-window) {
+  padding-block: 8px;
+}
+.pult-shell.cloud-portal-shell:has(.pult-equipment) .pult-clock time {
+  font-size: 34px;
+}
+.pult-page.pult-equipment .pult-filter-strip button {
+  padding-inline: 8px;
+  gap: 5px;
+}
+@media (min-width: 1150px) and (max-width: 1420px) {
+  .pult-page.pult-equipment .pult-filter-strip button {
+    font-size: 13px;
+    padding-inline: 6px;
+  }
+}
+.pult-shell:has(.pult-equipment) .demo-banner {
+  padding-block: 4px;
+  min-height: 28px;
+  margin-bottom: 8px;
+}
+.pult-page.pult-equipment {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  --mint: var(--accent);
+  --tint: var(--accent-soft);
+}
+.pult-page.pult-equipment .pult-summary {
+  margin-bottom: 10px;
+}
+.pult-page.pult-equipment .pult-summary-card {
+  min-height: 100px;
+  padding-block: 9px;
+}
+.pult-page.pult-equipment
+  .pult-summary-card
+  > :is(div, .pult-network-content, .pult-summary-content) {
+  gap: 4px;
+}
+.pult-page.pult-equipment .pult-rooms {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 9px;
+  margin-bottom: 6px;
+  overscroll-behavior-x: contain;
+}
+.pult-equipment .pult-rooms button {
+  flex: none;
+  padding-block: 6px;
+  max-width: 90%;
+  overflow-wrap: anywhere;
+}
+.pult-equipment-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.pult-page.pult-equipment .pult-section-heading {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.pult-page.pult-equipment .pult-equipment-filters {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+}
+.pult-equipment .tile-window {
+  flex: 1;
+  min-height: 210px;
+}
+.pult-equipment .pult-controls.paged {
+  position: absolute;
+  inset: 0;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 266px), 1fr));
+  grid-auto-rows: 210px;
+  align-content: start;
+  gap: 14px;
+}
+.pult-equipment .tile-pager {
+  margin-inline-start: auto;
+  flex: none;
+}
+.tile-pager[hidden],
+.tile-pager:empty {
+  display: none;
+}
+.pult-equipment .tile-pager button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pult-equipment .tile-pager .icon,
+.pult-equipment .edge-prompt .icon,
+.drag-label .icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.pult-equipment .tile-pager button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+body.moving-tile .drag-label {
+  --mint: var(--accent);
+  z-index: 1200;
+  max-width: min(300px, calc(100vw - 16px));
+}
+@media (pointer: coarse) {
+  .pult-equipment .tile-pager {
+    height: 50px;
+    padding: 0 2px;
+  }
+  .pult-equipment .tile-pager button {
+    min-height: 48px;
+    min-width: 40px;
+  }
+  .pult-equipment .tile-pager .page-dot {
+    min-width: 24px;
+  }
+  .pult-equipment .pult-tile {
+    -webkit-touch-callout: none;
+  }
+}
+@media (max-width: 850px) {
+  .pult-page.pult-equipment .pult-summary-card {
+    padding: 10px;
+    gap: 8px;
+  }
+  .pult-page.pult-equipment
+    .pult-summary-card
+    > :is(div, .pult-network-content, .pult-summary-content)
+    > strong {
+    font-size: 22px;
+  }
+}
+@media (min-width: 851px) and (max-height: 820px) {
+  .pult-equipment .pult-controls.paged {
+    gap: 10px;
+  }
+  .pult-shell:has(.pult-equipment) .main-content {
+    --pult-padding-top: 8px;
+    --pult-padding-bottom: 8px;
+  }
+  .pult-shell:has(.pult-equipment) .pult-clock time {
+    font-size: 32px;
+  }
+  .pult-shell:has(.pult-equipment) .pult-heading-icon {
+    height: 48px;
+    width: 48px;
+  }
+  .pult-shell:has(.pult-equipment) .pult-heading {
+    margin-bottom: 6px;
+  }
+  .pult-page.pult-equipment .pult-summary-card {
+    min-height: 84px;
+    padding-block: 6px;
+  }
+  .pult-page.pult-equipment
+    .pult-summary-card
+    > :is(div, .pult-network-content, .pult-summary-content)
+    > strong {
+    font-size: 26px;
+  }
+  .pult-page.pult-equipment .pult-rooms {
+    padding-bottom: 4px;
+    margin-bottom: 4px;
+  }
+  .pult-page.pult-equipment .pult-summary,
+  .pult-equipment-bar {
+    margin-bottom: 6px;
+  }
+}
+@media (max-width: 680px) {
+  .pult-page.pult-equipment .pult-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .pult-page.pult-equipment .pult-summary-card {
+    grid-column: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 48px auto;
+    align-content: start;
+    align-items: start;
+    padding: 6px;
+    border-radius: 12px;
+    gap: 6px;
+  }
+  .pult-page.pult-equipment
+    .pult-summary-card
+    > :is(div, .pult-network-content, .pult-summary-content)
+    > strong {
+    font-size: clamp(15px, 4.2vw, 20px);
+  }
+  .pult-page.pult-equipment
+    .pult-summary-with-chart
+    > :is(.meteo-history-trigger-icon, .pult-network-trigger) {
+    inset-inline-end: 4px;
+  }
+  .pult-page.pult-equipment .pult-summary-icon .icon {
+    width: 26px;
+    height: 26px;
+  }
+  .pult-page.pult-equipment .pult-summary-label {
+    font-size: 12px;
+  }
+  .pult-page.pult-equipment .pult-summary-card small {
+    font-size: 12px;
+    line-height: 1.25;
+  }
+  .pult-page.pult-equipment .pult-rooms {
+    padding-bottom: 8px;
+    margin-bottom: 4px;
+  }
+  .pult-equipment-bar {
+    gap: 6px;
+  }
+  .pult-shell:has(.pult-equipment) .pult-heading-identity p {
+    display: none;
+  }
+  .pult-shell:has(.pult-equipment) .pult-heading {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .pult-shell:has(.pult-equipment) .pult-clock {
+    width: auto;
+    order: 0;
+    display: block;
+  }
+  .pult-shell:has(.pult-equipment) .pult-clock time {
+    font-size: 27px;
+  }
+  .pult-shell:has(.pult-equipment) .pult-clock > span {
+    display: none;
+  }
+}
+@media (max-width: 368px) {
+  .pult-page.pult-equipment .pult-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pult-page.pult-equipment .pult-summary-security {
+    grid-column: 1/-1;
+    grid-template-columns: 48px minmax(0, 1fr);
+    grid-template-rows: auto;
+    min-height: 0;
+  }
+}

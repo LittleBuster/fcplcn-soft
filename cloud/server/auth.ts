@@ -108,6 +108,7 @@ export class LoginLimiter {
 }
 export class CloudAuth {
   private readonly verified = new WeakMap<CloudUser, number>();
+  private readonly updatePasswordFlags = new Map<string, boolean>();
   readonly limiter = new LoginLimiter();
   readonly cookieName: string;
   constructor(
@@ -350,6 +351,41 @@ export class CloudAuth {
     const token = request.headers['x-fcplcn-csrf'];
     if (typeof token !== 'string' || !equal(token, session.csrfToken))
       throw new CloudError('Проверка безопасности запроса не пройдена. Обновите страницу.', 403);
+  }
+  /** Approving a host update requires a non-empty password and the enrolled authenticator. */
+  async authorizeUpdate(
+    session: Authenticated,
+    proof?: { password: unknown; code: unknown },
+  ): Promise<boolean> {
+    if (!session.user.isAdmin) throw new CloudError('Действие доступно администратору облака', 403);
+    if (proof) this.limiter.take('cloud-update:' + session.user.id, 6);
+    const row = await this.lookupSession(session.tokenHash);
+    if (!row?.is_admin || row.id !== session.user.id)
+      throw new CloudError('Доступ к обновлениям изменился. Войдите заново.', 403);
+    if (!proof) {
+      // Avoid deriving a key on every progress poll. Password changes always bump auth_version.
+      const key = row.id + ':' + row.auth_version;
+      const configured = this.updatePasswordFlags.get(key);
+      if (configured !== undefined) return configured;
+      const set = !(await passwordMatches('', row.password_hash));
+      if (this.updatePasswordFlags.size >= 64)
+        this.updatePasswordFlags.delete(this.updatePasswordFlags.keys().next().value!);
+      this.updatePasswordFlags.set(key, set);
+      return set;
+    }
+    if (
+      typeof proof.password !== 'string' ||
+      !proof.password ||
+      Buffer.byteLength(proof.password) > 256 ||
+      !(await passwordMatches(proof.password, row.password_hash)) ||
+      (row.totp_secret && !verifyTOTP(decryptSecret(row.totp_secret, this.masterKey), proof.code))
+    )
+      throw new CloudError('Проверьте пароль администратора и код подтверждения.', 403);
+    // A concurrent logout, demotion or credential change must invalidate the approval.
+    const active = await this.lookupSession(session.tokenHash);
+    if (!active?.is_admin || active.id !== row.id || active.auth_version !== row.auth_version)
+      throw new CloudError('Доступ к обновлениям изменился. Войдите заново.', 403);
+    return true;
   }
   async logout(session: Authenticated, response: ServerResponse): Promise<void> {
     await this.db.query('DELETE FROM cloud_sessions WHERE token_hash=$1', [session.tokenHash]);

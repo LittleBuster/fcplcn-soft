@@ -25,6 +25,10 @@ async function run() {
     pathToFileURL(path.join(root, 'dist/server/thermostat-history.js'))
   );
   const product = JSON.parse(await fs.readFile(path.join(root, '../config/product.json'), 'utf8'));
+  const source = await fs.readFile(path.join(root, 'web/index.html'), 'utf8');
+  const title = `${product.name} · Хаб — ${product.fullName}`;
+  assert.ok(source.includes(`<title>${title}</title>`), 'Hub title is readable before Vite runs');
+  assert.doesNotMatch(source, /__PRODUCT_\w+__/);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fcplcn-hub-browser-'));
   const artifacts = path.join(root, '.artifacts');
   await fs.mkdir(artifacts, { recursive: true });
@@ -131,7 +135,9 @@ async function run() {
     );
   }
   try {
+    await require('./web-update.browser.cjs').checkHubUpdate(browser, base, artifacts);
     await page.goto(base);
+    await expect(page).toHaveTitle(title);
     await page.getByLabel('Логин', { exact: true }).fill('admin');
     await page.getByLabel('Пароль', { exact: true }).fill(config.password);
     await page.getByRole('button', { name: 'Войти в хаб' }).click();
@@ -147,6 +153,12 @@ async function run() {
     await page.waitForSelector('[data-device-id="fcplcn-demo-living"]');
     assert.equal(await page.locator('[data-device-id]').count(), 3);
     assert.equal(await page.locator('.board-art').count(), 3);
+    const refresh = page.locator('.refresh-button');
+    await expect(refresh).toHaveCSS('background-color', 'rgb(36, 43, 51)');
+    await expect(refresh.locator('.icon')).toHaveCSS('color', 'rgb(131, 229, 193)');
+    await refresh.hover();
+    await expect(refresh).toHaveCSS('border-top-color', 'rgb(131, 229, 193)');
+    await expect(refresh).toHaveCSS('background-color', 'rgb(41, 50, 58)');
     await expect(
       page
         .getByRole('navigation', { name: 'Главное меню' })
@@ -210,6 +222,7 @@ async function run() {
       );
       return;
     }
+    await page.getByRole('button', { name: 'Панель хаба', exact: true }).click();
     await page.locator('[data-nav="overview"]').click();
     await require('./illustration.browser.cjs').checkIllustration({
       page,
@@ -303,7 +316,7 @@ async function run() {
       observation = { available: false, active: null };
       await expect(door).toHaveClass(/\bstate-unknown\b/);
       await expect(door.locator('.equipment-state')).toHaveText('Нет данных входа');
-      await expect(door).toHaveCSS('border-top-color', 'rgb(48, 65, 88)');
+      await expect(door).toHaveCSS('border-top-color', 'rgb(53, 61, 70)');
       observation = { available: true, active: false };
       await expect(door).toHaveClass(/\bstate-normal\b/);
       await expect(door.locator('.equipment-state')).toHaveText('Норма');

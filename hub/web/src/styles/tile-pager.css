@@ -1,0 +1,173 @@
+.tile-window {
+  position: relative;
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 3px;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.tile-window .departing {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.tile-pager {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  background: #10161a;
+  border-radius: 10px;
+}
+.tile-pager button {
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 0;
+  color: var(--muted);
+  height: 32px;
+  width: 32px;
+  border-radius: 7px;
+}
+.tile-pager svg,
+.drag-label svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tile-pager .page-arrow:disabled {
+  opacity: 0.36;
+}
+.tile-pager .page-arrow:is(.drop-target, :enabled:hover) {
+  color: var(--mint);
+  border-color: #467867;
+  background: var(--tint);
+}
+.tile-pager .page-dot {
+  width: 18px;
+}
+.page-dot:nth-child(2) {
+  margin-left: 4px;
+}
+.page-dot:nth-last-child(2) {
+  margin-right: 4px;
+}
+.tile-pager .page-dot::before {
+  content: '';
+  border-radius: 6px;
+  width: 7px;
+  height: 7px;
+  background: #4a5662;
+}
+.tile-pager .page-dot:is(.drop-target, :hover, [aria-current='page'])::before {
+  background: var(--mint);
+}
+.tile-pager .page-dot[aria-current='page']::before {
+  width: 14px;
+}
+.tile-pager button.page-dot:hover {
+  border-color: transparent;
+}
+.tile-pager .page-count {
+  min-width: 62px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--mint);
+}
+.tile-window :is(.devices, .pult-controls) > .pult-tile {
+  position: relative;
+}
+.tile-window :is(.devices, .pult-controls) > .pult-tile:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+}
+.tile-window :is(.devices, .pult-controls) > .pult-tile:before {
+  position: absolute;
+  content: '';
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 25px;
+  height: 10px;
+  border-radius: 10px;
+  background: radial-gradient(circle, #98b3aa 1.15px, transparent 1.4px) center / 5px 5px;
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 0.16s;
+}
+.tile-window :is(.devices, .pult-controls) > .pult-tile:is(:hover, :focus-visible):before {
+  opacity: 1;
+}
+.tile-window.saving .pult-tile:before {
+  cursor: progress;
+}
+.moving-tile,
+.moving-tile * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.drag-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: fixed;
+  pointer-events: none;
+  z-index: 20;
+  background: #1b332f;
+  border: 1px solid var(--mint);
+  color: var(--mint);
+  font-weight: 600;
+  padding: 12px 16px;
+  max-width: 300px;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+  box-shadow: 0 9px 36px #0009;
+}
+.tile-window :is(.devices, .pult-controls) > .picked-up {
+  opacity: 0.32;
+  border-style: dashed;
+}
+.tile-window :is(.devices, .pult-controls) > .pult-tile.drop-target {
+  border-color: var(--mint);
+  box-shadow:
+    inset 0 0 0 1px var(--mint),
+    inset 0 0 40px #83e5c114;
+}
+.edge-prompt {
+  position: absolute;
+  display: none;
+  top: 0;
+  bottom: 0;
+  align-items: center;
+  pointer-events: none;
+  color: var(--mint);
+  width: 34px;
+  justify-content: center;
+  background: linear-gradient(90deg, #102922, #20352fdd, transparent);
+}
+.edge-prompt.next {
+  right: 0;
+  background: linear-gradient(-90deg, #102922, #20352fdd, transparent);
+}
+.reordering.has-previous .previous,
+.reordering.has-next .next {
+  display: flex;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .just-placed {
+    animation: placed 0.8s ease-out;
+  }
+  @keyframes placed {
+    from {
+      border-color: var(--mint);
+      box-shadow:
+        inset 0 0 0 1px var(--mint),
+        inset 0 0 32px #83e5c122;
+    }
+  }
+}

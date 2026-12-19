@@ -1,0 +1,353 @@
+/** @file Offline backup operations shared by the local web service and the installer. */
+import { createHash, randomUUID } from 'node:crypto';
+import { open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Product } from '../../shared/types.js';
+import type { HubConfig } from '../config.js';
+import { BackupError, checkSpace, maxBytes, pack, unpack, type ArchiveInfo } from './archive.js';
+import {
+  activateDatabase,
+  databaseBytes,
+  databaseSchema,
+  exportDatabase,
+  finishDatabase,
+  rollbackDatabase,
+  stageDatabase,
+} from './database.js';
+import {
+  allowedFile,
+  atomic,
+  currentFileBytes,
+  dir,
+  exists,
+  installFiles,
+  json,
+  lockAccounts,
+  recordingsPath,
+  recordingsReady,
+  snapshotFiles,
+  syncDir,
+  syncTree,
+  validateFiles,
+} from './files.js';
+
+type State = {
+  phase: 'active' | 'transfer' | 'switching' | 'reverting' | 'committed';
+  restoredAt?: string;
+  recordingsPaused?: boolean;
+  enableRecordings?: boolean;
+};
+const remove = (path: string) => rm(path, { force: true, recursive: true });
+const ttl = 15 * 60_000;
+
+export class HubBackups {
+  readonly root: string;
+  private readonly marker: string;
+  private readonly previous: string;
+  private readonly incoming: string;
+  private preview?: { id: string; expires: number; timeout: NodeJS.Timeout };
+  private state: State = { phase: 'active' };
+  busy = false;
+  pausedForBackup = false;
+  constructor(
+    readonly config: HubConfig,
+    readonly product: Product,
+  ) {
+    this.root = join(config.dataDir, '.portable');
+    this.marker = join(this.root, 'state.json');
+    this.previous = join(this.root, 'previous');
+    this.incoming = join(this.root, 'incoming');
+  }
+  get recovery() {
+    return ['switching', 'reverting'].includes(this.state.phase);
+  }
+  get transfer() {
+    return this.state.phase === 'transfer';
+  }
+  get maintenance() {
+    return this.recovery || this.transfer;
+  }
+  get recordingsPaused() {
+    return Boolean(this.state.recordingsPaused);
+  }
+  async status() {
+    return {
+      transfer: this.transfer,
+      recovery: this.recovery,
+      busy: this.busy,
+      recordingsPath: recordingsPath(this.config),
+      recordingsReady: await recordingsReady(this.config),
+      recordingsPaused: this.recordingsPaused,
+      restoredAt: this.state.restoredAt,
+    };
+  }
+  private async save(next: State) {
+    await atomic(this.marker, JSON.stringify(next) + '\n');
+    this.state = next;
+  }
+  async open() {
+    await dir(this.root);
+    if (await exists(this.marker)) {
+      const saved = await json(this.marker);
+      if (!['active', 'transfer', 'switching', 'reverting', 'committed'].includes(saved?.phase))
+        throw new BackupError('Не удалось определить этап восстановления хаба.');
+      this.state = saved;
+    }
+    if (this.state.phase === 'committed') await this.finish();
+    await remove(join(this.root, 'saving'));
+    if (!this.recovery) await this.discard();
+    for (const name of await readdir(this.root))
+      if (/^(export|upload)-[a-f0-9-]{36}(\.zip)?$/.test(name)) await remove(join(this.root, name));
+    return this;
+  }
+  async discard() {
+    clearTimeout(this.preview?.timeout);
+    this.preview = undefined;
+    if (!this.recovery) await remove(this.incoming);
+  }
+  private async snapshot(folder: string) {
+    const paths = await snapshotFiles(this.config, folder);
+    const db = join(folder, 'db');
+    const history = this.config.databaseUrl
+      ? await exportDatabase(this.config.databaseUrl, await dir(db))
+      : { schema: 0 };
+    if (this.config.databaseUrl) for (const name of await readdir(db)) paths.push('db/' + name);
+    let bytes = 0;
+    for (const name of paths) {
+      const size = (await stat(join(folder, name))).size;
+      if (!allowedFile(this.config, name, size))
+        throw new BackupError('Обнаружен неподдерживаемый файл копии.');
+      bytes += size;
+    }
+    return { paths, history, bytes };
+  }
+  private async safetyBytes() {
+    return (
+      (await currentFileBytes(this.config)) +
+      (this.config.databaseUrl ? await databaseBytes(this.config.databaseUrl) : 0)
+    );
+  }
+  async export(
+    password: string,
+    transfer: boolean,
+    mqttHost: string,
+    offline?: <T>(task: () => Promise<T>) => Promise<T>,
+  ) {
+    if (this.maintenance) throw new BackupError('Сначала завершите обслуживание хаба.', 409);
+    const folder = await dir(join(this.root, 'export-' + randomUUID()));
+    const file = folder + '.zip';
+    try {
+      const capture = async () => {
+        await checkSpace(folder, await this.safetyBytes());
+        return lockAccounts(this.config, () => this.snapshot(folder));
+      };
+      const { paths, history, bytes } = await (offline ? offline(capture) : capture());
+      await checkSpace(folder, bytes);
+      const { historyFrom, historyTo } = await validateFiles(this.config, this.product, folder);
+      const info: ArchiveInfo = {
+        historyFrom,
+        historyTo,
+        ...history,
+        createdAt: new Date().toISOString(),
+        version:
+          this.config.hubVersion ??
+          JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'))
+            .version,
+        mqttHost,
+        mqttPort: this.config.mqttPublishedPort || 1883,
+        recordingsPath: recordingsPath(this.config),
+      };
+      await pack(file, folder, paths, info, this.product, this.config.mode, password);
+      await unpack(file, this.product, this.config.mode, password, (name, size) =>
+        allowedFile(this.config, name, size),
+      );
+      if (transfer) await this.save({ ...this.state, phase: 'transfer' });
+      return {
+        file,
+        name:
+          this.product.name +
+          '-Hub-' +
+          info.createdAt.slice(0, 19).replace(/[-:]/g, '').replace('T', '-') +
+          '.zip',
+      };
+    } catch (error) {
+      await remove(file);
+      throw error;
+    } finally {
+      await remove(folder);
+    }
+  }
+
+  async inspect(
+    stream: AsyncIterable<Uint8Array>,
+    password: string,
+    size?: number,
+    expectedHash?: string,
+  ) {
+    if (this.maintenance) throw new BackupError('Сначала завершите обслуживание хаба.', 409);
+    if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes))
+      throw new BackupError('Недопустимый размер ZIP.', 413);
+    await this.discard();
+    const id = randomUUID();
+    const path = join(this.root, 'upload-' + id + '.zip');
+    const hash = createHash('sha256');
+    await checkSpace(this.root, size || 0);
+    try {
+      const file = await open(path, 'wx', 0o600);
+      let total = 0;
+      try {
+        for await (const part of stream) {
+          total += part.length;
+          if (total > maxBytes) throw new BackupError('Слишком большой ZIP.', 413);
+          if (!size && total % (8 * 1024 * 1024) < part.length)
+            await checkSpace(this.root, part.length);
+          hash.update(part);
+          await file.writeFile(part);
+        }
+      } finally {
+        await file.close();
+      }
+      const sha256 = hash.digest('hex');
+      if (
+        (size !== undefined && total !== size) ||
+        (expectedHash !== undefined && expectedHash !== sha256)
+      )
+        throw new BackupError('ZIP изменился после проверки.');
+      const { manifest, bytes } = await unpack(
+        path,
+        this.product,
+        this.config.mode,
+        password,
+        (name, length) => allowedFile(this.config, name, length),
+        await dir(this.incoming),
+      );
+      const {
+        schema,
+        createdAt,
+        version,
+        mqttHost,
+        mqttPort,
+        recordingsPath,
+        historyFrom,
+        historyTo,
+      } = manifest;
+      const url = this.config.databaseUrl;
+      if (schema !== (url ? databaseSchema : 0))
+        throw new BackupError('Версия схемы базы данных несовместима с этим хабом.');
+      const counts = await validateFiles(this.config, this.product, this.incoming);
+      const reserve = await this.safetyBytes();
+      await checkSpace(this.root, bytes * 2 + reserve);
+      if (url) {
+        try {
+          await stageDatabase(url, join(this.incoming, 'db'));
+          await rollbackDatabase(url);
+        } catch {
+          throw new BackupError(
+            'Пробное восстановление PostgreSQL не прошло проверку. Проверьте версию хаба и место в базе.',
+          );
+        }
+      }
+      const timeout = setTimeout(() => {
+        if (this.preview?.id === id) void this.discard().catch(() => {});
+      }, ttl).unref();
+      this.preview = { id, expires: Date.now() + ttl, timeout };
+      return {
+        id,
+        sha256,
+        createdAt,
+        version,
+        ...counts,
+        mqttHost,
+        mqttPort,
+        recordingsPath,
+        historyFrom,
+        historyTo,
+        requiredBytes: total + bytes * 3 + reserve + 32 * 1024 ** 2,
+      };
+    } catch (error) {
+      await this.discard();
+      throw error;
+    } finally {
+      await remove(path);
+    }
+  }
+  checkPreview(id: unknown) {
+    if (
+      this.maintenance ||
+      !this.preview ||
+      this.preview.id !== id ||
+      this.preview.expires <= Date.now()
+    )
+      throw new BackupError('Срок проверки истёк. Загрузите ZIP ещё раз.', 409);
+  }
+  async restore(id: unknown, enableRecordings: boolean) {
+    this.checkPreview(id);
+    clearTimeout(this.preview?.timeout);
+    this.preview = undefined;
+    try {
+      await lockAccounts(this.config, async () => {
+        if (enableRecordings && !(await recordingsReady(this.config)))
+          throw new BackupError('Проверьте диск и права на папку видеозаписей.');
+        const safe = join(this.root, 'saving');
+        await remove(safe);
+        await checkSpace(this.root, await this.safetyBytes());
+        await this.snapshot(await dir(safe));
+        await syncTree(safe);
+        await syncTree(this.incoming);
+        await remove(this.previous);
+        await rename(safe, this.previous);
+        await syncDir(this.root);
+        const url = this.config.databaseUrl;
+        if (url) await stageDatabase(url, join(this.incoming, 'db'));
+        await this.save({ ...this.state, phase: 'switching', enableRecordings });
+        await this.apply();
+      });
+    } finally {
+      await remove(join(this.root, 'saving'));
+      await this.discard();
+    }
+  }
+  private async apply() {
+    try {
+      if (this.state.enableRecordings && !(await recordingsReady(this.config)))
+        throw new BackupError('Диск видеозаписей недоступен.');
+      await validateFiles(this.config, this.product, this.incoming);
+      await installFiles(this.config, this.incoming, true);
+      if (this.config.databaseUrl) await activateDatabase(this.config.databaseUrl);
+      await this.save({
+        phase: 'committed',
+        restoredAt: new Date().toISOString(),
+        recordingsPaused: !this.state.enableRecordings,
+      });
+    } catch (error) {
+      await this.undo();
+      throw error;
+    }
+    await this.finish();
+  }
+  private async finish() {
+    if (this.config.databaseUrl) await finishDatabase(this.config.databaseUrl);
+    await this.save({ ...this.state, phase: 'active' });
+    await this.discard();
+  }
+  private async undo() {
+    await this.save({ ...this.state, phase: 'reverting' });
+    if (this.config.databaseUrl) await rollbackDatabase(this.config.databaseUrl);
+    await installFiles(this.config, this.previous, false);
+    await this.save({ ...this.state, phase: 'active', enableRecordings: undefined });
+    await this.discard();
+  }
+  async resume(action: 'cancel' | 'rollback' | 'continue' | 'recordings') {
+    if (action === 'cancel' && this.transfer) return this.save({ ...this.state, phase: 'active' });
+    if (action === 'recordings' && !this.maintenance && this.recordingsPaused) {
+      if (!(await recordingsReady(this.config)))
+        throw new BackupError('Хранилище записей недоступно.');
+      return this.save({ ...this.state, recordingsPaused: false });
+    }
+    if (this.recovery && (action === 'rollback' || action === 'continue'))
+      return lockAccounts(this.config, () =>
+        action === 'rollback' || this.state.phase === 'reverting' ? this.undo() : this.apply(),
+      );
+    throw new BackupError('Операция недоступна на текущем этапе.', 409);
+  }
+}

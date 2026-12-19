@@ -1,0 +1,32 @@
+/* Общая палитра хаба и облачной панели FCPLCn. */
+:root {
+  color-scheme: dark;
+  --bg: #101317;
+  --sidebar: var(--bg);
+  --panel: #191e24;
+  --panel-2: #151a20;
+  --panel-hover: #242b33;
+  --input: #12161a;
+  --line: #303640;
+  --line-strong: #353d46;
+  --backdrop: #090c0fb8;
+  --subtle: #8d99a9;
+  --muted: #a1acb9;
+  --label: #bec7d2;
+  --text: #e9edf4;
+
+  --accent: #83e5c1;
+  --accent-hover: #acf4d9;
+  --accent-text: #092a21;
+  --accent-border: #69bca4;
+  --accent-soft: #20332f;
+  --accent-line: #3f6b5b;
+  --accent-outline: #52786b;
+  --accent-light: #b6f9e1;
+
+  --secondary-bg: var(--panel-hover);
+  --secondary-line: #3a434c;
+  --secondary-text: #e0e4e8;
+  --secondary-hover: #29323a;
+  --secondary-active: #1c2329;
+}

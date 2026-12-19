@@ -58,7 +58,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #101723;
+  background: var(--bg);
 }
 
 .connection-history-summary,

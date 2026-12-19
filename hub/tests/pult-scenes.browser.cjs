@@ -128,7 +128,8 @@ async function checkPultScenes({ page, context, base }) {
   const timedFill = await timedCard.evaluate(
     (element) => getComputedStyle(element).backgroundImage,
   );
-  assert.match(timedFill, /linear-gradient/);
+  // Both ends stay violet when the schedule is toggled.
+  assert.match(timedFill, /linear-gradient\(.*rgb\(53, 44, 76\).*rgb\(37, 33, 55\)/);
   const enabledSwitchColor = await scheduleSwitch.evaluate(
     (element) => getComputedStyle(element).backgroundColor,
   );

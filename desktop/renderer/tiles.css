@@ -1,0 +1,135 @@
+/* Пульт FCPLCn. Основные стили плиток и графиков поставляются
+   с компонентами хаба в generated/tiles.css. */
+.devices.pult-grid {
+  --panel-2: #151a20;
+  --accent: var(--mint);
+  --accent-text: #092a21;
+  --accent-line: #3f6b5b;
+  --label: #bec7d2;
+  --subtle: #8d99a9;
+  --amber: #f2cc84;
+  --red: #ff7d8a;
+  --secondary-text: #e0e4e8;
+  --secondary-line: #3a434c;
+  --backdrop: #090c0fb8;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  font:
+    16px -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  font-synthesis: none;
+}
+@media (max-width: 1160px) {
+  .devices.pult-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Восстанавливаем базовую типографику веб-пульта внутри сетки. */
+.devices button {
+  font: inherit;
+  border: 0;
+  border-radius: 0;
+}
+.devices button:focus-visible {
+  outline-offset: -3px;
+}
+.devices button.pult-tile-face:disabled {
+  opacity: 1;
+}
+.devices :is(h2, h3, strong, b) {
+  letter-spacing: normal;
+  font-weight: bold;
+}
+.devices :where(.icon) {
+  width: 22px;
+  height: 22px;
+  vertical-align: middle;
+  stroke-width: 1.6;
+}
+.devices .filled {
+  fill: currentColor;
+  stroke: none;
+}
+.devices .inline-error {
+  color: #ffadb9;
+  font-size: 11px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.devices button.pult-tile-face {
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0;
+  color: var(--text);
+}
+.devices button.pult-tile-source {
+  color: #b7bfca;
+}
+.devices .button.small {
+  font-size: 10px;
+  font-weight: 650;
+}
+.devices .button .icon {
+  width: 16px;
+  height: 16px;
+}
+.devices :is(.pult-tile-source, .pult-tile-footer > button):enabled .icon {
+  color: var(--accent);
+}
+.devices :is(.pult-tile-source, .pult-tile-footer > button):enabled:hover {
+  background: #29323a;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.devices :is(.pult-tile-source, .pult-tile-footer > button):enabled:active {
+  background: #1c2329;
+}
+.devices .pult-pump-temperatures small {
+  color: inherit;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .devices [aria-busy='true'] :is(.pult-tile-power, .irrigation-switch) .icon {
+    animation: spin 1s linear infinite;
+  }
+}
+
+/* Диалоги графиков и температур контуров. */
+.devices dialog::backdrop {
+  background: var(--backdrop);
+  backdrop-filter: none;
+}
+:where(.devices) dialog p {
+  margin-bottom: 0;
+  line-height: normal;
+}
+:where(.devices) dialog .button {
+  min-height: 36px;
+  padding: 8px 11px;
+  border: 1px solid #69bca4;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.devices dialog .button:not(.secondary):enabled:hover {
+  background: #acf4d9;
+}
+.devices dialog .button.secondary,
+.devices .pult-floor-trigger {
+  background: #242b33;
+  color: var(--secondary-text);
+  border-color: var(--secondary-line);
+}
+.devices dialog .button.secondary:hover,
+.devices .pult-floor-trigger:hover {
+  background: #29323a;
+  border-color: var(--accent);
+}
+.devices dialog select {
+  padding: 9px 12px;
+  border: 1px solid #3c4450;
+  border-radius: 8px;
+  background: #12161a;
+}

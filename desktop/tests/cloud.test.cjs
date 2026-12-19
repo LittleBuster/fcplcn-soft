@@ -1,0 +1,984 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { HomeCloud, illustrations } = require('../cloud.cjs');
+
+const credentials = {
+  origin: 'https://cloud.example.test:8443',
+  username: 'operator',
+  password: 'test-secret',
+};
+const token = 'c'.repeat(43),
+  csrf = 'x'.repeat(43);
+const cookie = '__Host-fcplcn_cloud=' + token;
+const userId = 'c3466274-8240-40bb-9969-a9ce18fef344';
+const homeId = '00ed6ad2-bd56-4bc4-86c7-ac1a813c6ca5';
+const plcId = 'fcplcn-112233445566';
+const base = '/homes/' + homeId + '/hub';
+const device = base + '/devices/' + plcId;
+const light = plcId + '/lights/kitchen';
+const thermostat = plcId + '/thermostats/floor';
+const layoutPath = '/homes/' + homeId + '/tile-layout';
+const moduleView = (items, data) => ({
+  fresh: true,
+  data: { enabled: true, revision: 11, items, ...data },
+});
+const temperature = {
+  id: 'floor',
+  name: 'Пол',
+  enabled: true,
+  sensorAvailable: true,
+  temperatureC: 20,
+  setpointC: 22,
+  meteoId: 'ntc',
+  relayId: 'rly-0/2',
+  inputId: '',
+  mode: 'heating',
+  hysteresisC: 2,
+};
+
+function fixture({ role = 'operator', securityControl = false, isAdmin = false, userData } = {}) {
+  const account = { id: userId, username: credentials.username, isAdmin, totpEnabled: true };
+  const home = { id: homeId, name: 'Дом', role, securityControl, canConfigure: isAdmin };
+  const plc = {
+    id: plcId,
+    room: 'Кухня',
+    name: 'Первый',
+    online: true,
+    status: 'online',
+    bootId: 'boot1',
+    management: { supported: true, busy: false },
+    controllers: {
+      lights: moduleView([{ id: 'kitchen', name: 'Свет', available: true, actual: false }]),
+      security: moduleView([], { armed: false, triggered: false, readyToArm: true }),
+      thermostats: moduleView([temperature]),
+      leaks: moduleView([
+        { id: 'tap', available: true, latched: false, sensors: [{ wet: true }], valveOpen: false },
+      ]),
+      meteo: moduleView([{ id: 'room', available: true, temperatureC: 18, humidityPct: 32 }]),
+    },
+    monitoring: {
+      power: {
+        fresh: true,
+        enabled: true,
+        items: [{ id: 'three', phasePresent: [true, true, false] }],
+      },
+      heating: {
+        fresh: true,
+        enabled: true,
+        boilerAssigned: true,
+        boilerActual: false,
+        pumpAssigned: true,
+        pumpActual: true,
+      },
+    },
+  };
+  const snapshot = {
+    cloud: { online: true },
+    broker: { connected: true },
+    devices: [plc],
+    scenes: {
+      definitions: [
+        { id: 'light', revision: 4, actions: [] },
+        { id: 'away', actions: [] },
+        { id: 'heat', actions: [{ controller: 'heating', value: true }] },
+        { id: 'water', actions: [{ controller: 'leaks', value: true }] },
+      ],
+      activeRun: null,
+    },
+  };
+  const calls = [];
+  const routes = {
+    'POST /auth/login': () => ({
+      status: 200,
+      cookies: [
+        'irrelevant=123',
+        cookie + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400; Secure',
+      ],
+      data: { user: account, authenticated: true, csrfToken: csrf },
+    }),
+    'GET /homes': () => ({ status: 200, data: { homes: [home] } }),
+    'GET /session': () => ({
+      status: 200,
+      cookies: [cookie + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000; Secure'],
+      data: { authenticated: true, user: account, csrfToken: csrf },
+    }),
+    ['GET ' + base + '/overview']: () => ({ status: 200, data: snapshot }),
+    'POST /auth/logout': () => ({ status: 200, data: { ok: true } }),
+  };
+  const api = new HomeCloud(async (url, options) => {
+    const key = options.method + ' ' + url.pathname.replace(/^\/api\/v1/, '') + url.search;
+    const call = {
+      key,
+      path: url.pathname,
+      headers: options.headers,
+      origin: url.origin,
+      body: options.body && JSON.parse(options.body),
+    };
+    calls.push(call);
+    return structuredClone(await routes[key](call.body));
+  }, userData);
+  return { api, calls, routes, plc, snapshot, home, account };
+}
+
+test('login confines the session to HTTPS, handles MFA, hides tokens and forgets the session on logout', async () => {
+  const { api, calls, routes } = fixture();
+  for (const origin of [
+    'http://cloud.example.test',
+    'https://user:pass@cloud.example.test',
+    'https://cloud.example.test/api',
+    'https://cloud.example.test?x',
+  ]) {
+    await assert.rejects(api.login({ ...credentials, origin }), { code: 'INVALID_ORIGIN' });
+  }
+  assert.equal(calls.length, 0);
+  const login = routes['POST /auth/login'];
+  routes['POST /auth/login'] = () => ({
+    status: 401,
+    data: { error: 'Введите код приложения-аутентификатора или резервный код' },
+  });
+  await assert.rejects(api.login(credentials), { code: 'TOTP_REQUIRED' });
+  routes['POST /auth/login'] = login;
+  const account = await api.login({ ...credentials, totp: '123456' });
+  assert.deepEqual(calls[1].body, {
+    username: 'operator',
+    password: 'test-secret',
+    totp: '123456',
+  });
+  assert.equal(calls[1].headers.Cookie, undefined);
+  assert.equal(calls[2].headers.Cookie, cookie);
+  assert.deepEqual(Object.keys(account), ['user', 'homes']);
+  assert.equal(account.homes[0].id, homeId);
+  assert.equal(account.user.totpEnabled, true);
+  await api.logout();
+  assert.equal(calls.at(-1).headers['X-FCPLCN-CSRF'], csrf);
+  assert.ok(
+    calls.every(
+      (call) => call.origin === credentials.origin && call.headers.Origin === credentials.origin,
+    ),
+  );
+  await assert.rejects(api.snapshot(homeId), { code: 'SESSION_EXPIRED' });
+  assert.equal(calls.length, 4);
+});
+
+test('home illustrations use the shared fixed catalog and only a confirmed PATCH changes the selected home', async () => {
+  const { api, routes, calls, home } = fixture({ isAdmin: true, role: 'owner' });
+  const selected = 'PATCH /homes/' + homeId + '/illustration';
+  const other = { ...home, id: '6601db2f-b5ab-4ea6-92ad-0a0a9a7ce708', illustration: 'office' };
+  routes['GET /homes'] = () => ({ status: 200, data: { homes: [home, other] } });
+  routes[selected] = ({ illustration }) => {
+    home.illustration = illustration;
+    return { status: 200, data: { home: { ...home, internal: 'ignored' } } };
+  };
+  assert.ok(Object.isFrozen(illustrations));
+  assert.deepEqual(illustrations, require('../../cloud/shared/home-illustrations.json'));
+  assert.equal((await api.login(credentials)).homes[0].illustration, 'house');
+  for (const illustration of Object.keys(illustrations)) {
+    const saved = await api.setIllustration(homeId, illustration);
+    assert.deepEqual(saved, { ...home, illustration });
+    assert.equal(calls.at(-1).key, selected);
+    assert.equal(calls.at(-1).headers.Cookie, cookie);
+    assert.equal(calls.at(-1).headers['X-FCPLCN-CSRF'], csrf);
+    assert.deepEqual(calls.at(-1).body, { illustration });
+    assert.deepEqual(await api.homes(), [saved, other]);
+  }
+  home.illustration = 'https://invalid.test/image.svg';
+  assert.equal((await api.homes())[0].illustration, 'house');
+  const count = calls.length;
+  for (const bad of [
+    null,
+    '',
+    '__proto__',
+    'constructor',
+    ['sauna'],
+    '<svg/>',
+    'https://invalid.test/',
+  ]) {
+    await assert.rejects(api.setIllustration(homeId, bad), { code: 'INVALID_ILLUSTRATION' });
+  }
+  await assert.rejects(api.setIllustration(userId, 'house'), { code: 'FORBIDDEN' });
+  assert.equal(calls.length, count);
+});
+
+test('older cloud versions and mismatched approvals cannot silently confirm a home picture', async () => {
+  const { api, routes, calls, home } = fixture({ isAdmin: true });
+  const route = 'PATCH /homes/' + homeId + '/illustration';
+  await api.login(credentials);
+  routes[route] = () => ({ status: 404, data: { error: 'Метод API не найден' } });
+  await assert.rejects(api.setIllustration(homeId, 'office'), { code: 'UPDATE_REQUIRED' });
+  routes[route] = () => ({ status: 404, data: { error: 'Дом не найден' } });
+  await assert.rejects(api.setIllustration(homeId, 'office'), { code: 'FORBIDDEN' });
+  for (const response of [
+    home,
+    { ...home, illustration: 'office' },
+    { ...home, illustration: 'house', id: userId },
+    { ...home, illustration: 'house', role: 'owner' },
+  ]) {
+    routes[route] = () => ({ status: 200, data: { home: response } });
+    await assert.rejects(api.setIllustration(homeId, 'house'), { code: 'UNCONFIRMED' });
+  }
+  routes[route] = () => {
+    throw new Error('test response lost');
+  };
+  await assert.rejects(api.setIllustration(homeId, 'sauna'), { code: 'UNCONFIRMED' });
+  assert.equal(calls.filter((c) => c.key === route).length, 7);
+});
+
+test('home refresh clears old snapshot grants and drops inaccessible homes', async () => {
+  const ordinary = fixture({ role: 'owner' });
+  ordinary.home.canConfigure = true;
+  await ordinary.api.login(credentials);
+  await assert.rejects(ordinary.api.setIllustration(homeId, 'office'), { code: 'FORBIDDEN' });
+  assert.equal(ordinary.calls.length, 2);
+
+  const { api, routes, home, calls } = fixture({ isAdmin: true });
+  await assert.rejects(api.homes(), { code: 'SESSION_EXPIRED' });
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  home.canConfigure = false;
+  await api.homes();
+  await assert.rejects(api.setIllustration(homeId, 'office'), { code: 'FORBIDDEN' });
+  await assert.rejects(api.command(homeId, { id: light, value: true }), { code: 'STALE' });
+  routes['GET /homes'] = () => ({ status: 200, data: { homes: [] } });
+  assert.deepEqual(await api.homes(), []);
+  await assert.rejects(api.snapshot(homeId), { code: 'FORBIDDEN' });
+  await assert.rejects(api.setIllustration(homeId, 'office'), { code: 'FORBIDDEN' });
+  assert.equal(calls.length, 5);
+});
+
+test('refresh follows global access changes while keeping the session in the main process', async () => {
+  const { api, account, home, calls, routes } = fixture({ role: 'viewer' });
+  await assert.rejects(api.refreshAccount(), { code: 'SESSION_EXPIRED' });
+  await api.login(credentials);
+  assert.equal((await api.snapshot(homeId)).devices.find((d) => d.id === light).writable, false);
+  account.isAdmin = home.canConfigure = home.securityControl = true;
+  const promoted = await api.refreshAccount();
+  assert.equal(calls.at(-2).headers.Cookie, cookie);
+  assert.equal(promoted.user.isAdmin, true);
+  assert.equal(promoted.homes[0].role, 'owner');
+  assert.equal(JSON.stringify(promoted).includes(csrf), false);
+  assert.equal(JSON.stringify(promoted).includes(token), false);
+  await assert.rejects(api.command(homeId, { id: light, value: true }), { code: 'STALE' });
+  assert.equal((await api.snapshot(homeId)).devices.find((d) => d.id === light).writable, true);
+  routes['PATCH /homes/' + homeId + '/illustration'] = ({ illustration }) => ({
+    status: 200,
+    data: { home: { ...home, illustration } },
+  });
+  assert.equal((await api.setIllustration(homeId, 'garage')).role, 'owner');
+  const pending = Promise.withResolvers();
+  routes['GET /admin/users'] = () => pending.promise;
+  const directory = api.users();
+  account.isAdmin = home.canConfigure = home.securityControl = false;
+  const demoted = await api.refreshAccount();
+  assert.equal(demoted.user.isAdmin, false);
+  assert.equal(demoted.homes[0].role, 'viewer');
+  pending.resolve({ status: 200, data: { users: [account], homes: [home] } });
+  await assert.rejects(directory, { code: 'FORBIDDEN' });
+  await assert.rejects(api.users(), { code: 'FORBIDDEN' });
+  await assert.rejects(api.command(homeId, { id: light, value: true }), { code: 'STALE' });
+  assert.equal((await api.snapshot(homeId)).devices.find((d) => d.id === light).writable, false);
+});
+
+test('an anonymous or mismatched HTTP 200 session cannot silently change the account', async () => {
+  for (const data of [
+    { authenticated: false, user: null, csrfToken: null },
+    { authenticated: true, user: { id: homeId }, csrfToken: csrf },
+    { authenticated: true, user: { id: userId }, csrfToken: 'stale' },
+  ]) {
+    const { api, routes, calls } = fixture();
+    await api.login(credentials);
+    routes['GET /session'] = () => ({ status: 200, data });
+    await assert.rejects(api.refreshAccount(), { code: 'SESSION_EXPIRED' });
+    await assert.rejects(api.snapshot(homeId), { code: 'SESSION_EXPIRED' });
+    assert.equal(calls.length, 3);
+    await api.login(credentials);
+    await api.logout();
+  }
+});
+
+test('late account refresh cannot restore administrator privileges after demotion', async () => {
+  const { api, account, home, routes } = fixture({ isAdmin: true });
+  await api.login(credentials);
+  const pending = Promise.withResolvers();
+  const old = structuredClone(routes['GET /session']());
+  const current = routes['GET /session'];
+  routes['GET /session'] = () => pending.promise;
+  const slow = api.refreshAccount();
+  account.isAdmin = home.canConfigure = false;
+  routes['GET /session'] = current;
+  const demoted = await api.refreshAccount();
+  pending.resolve(old);
+  assert.deepEqual(await slow, demoted);
+  await assert.rejects(api.users(), { code: 'FORBIDDEN' });
+});
+
+test('an unavailable archive is distinct from an unknown home or an unpaired hub', async () => {
+  const { api, routes } = fixture({ role: 'viewer' });
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  const path = 'GET ' + device + '/heating/history?period=day';
+  for (const status of [404, 503]) {
+    routes[path] = () => ({ status, data: { error: 'internal error' } });
+    await assert.rejects(api.history(homeId, plcId + '/heating', 'day'), {
+      code: 'HISTORY_UNAVAILABLE',
+    });
+  }
+  routes[path] = () => ({ status: 404, data: { error: 'Дом не найден' } });
+  await assert.rejects(api.history(homeId, plcId + '/heating', 'day'), { code: 'FORBIDDEN' });
+  routes['GET ' + base + '/overview'] = () => ({
+    status: 503,
+    data: { error: 'Хаб ещё не передал состояния' },
+  });
+  await assert.rejects(api.snapshot(homeId), { code: 'NO_SNAPSHOT' });
+});
+
+test('a late list response does not overwrite a confirmed image', async () => {
+  const { api, home, routes } = fixture({ isAdmin: true });
+  await api.login(credentials);
+  const { promise, resolve } = Promise.withResolvers();
+  routes['GET /homes'] = () => promise;
+  const refresh = api.homes();
+  routes['PATCH /homes/' + homeId + '/illustration'] = () => ({
+    status: 200,
+    data: { home: { ...home, illustration: 'garage' } },
+  });
+  const saved = await api.setIllustration(homeId, 'garage');
+  resolve({ status: 200, data: { homes: [home] } });
+  assert.deepEqual(await refresh, [saved]);
+  assert.equal(saved.illustration, 'garage');
+});
+
+test('a viewer can read and replace only their own home layout without hub access or control rights', async () => {
+  const { api, calls, routes } = fixture({ role: 'viewer' });
+  let saved = { order: [], revision: 0 };
+  routes['GET ' + layoutPath] = () => ({ status: 200, data: { ...saved, secret: 'private' } });
+  routes['PATCH ' + layoutPath] = ({ order, revision }) => {
+    saved = { order, revision: revision + 1 };
+    return { status: 200, data: { ...saved, canConfigure: true } };
+  };
+  await api.login(credentials);
+  await assert.rejects(api.tileLayout(userId), { code: 'FORBIDDEN' });
+  await assert.rejects(api.saveTileLayout(userId, saved), { code: 'FORBIDDEN' });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(await api.tileLayout(homeId), saved);
+  assert.equal(calls.at(-1).path, '/api/v1' + layoutPath);
+  assert.equal(calls.at(-1).body, undefined);
+  const order = [
+    thermostat,
+    light,
+    plcId + '/security/alarm',
+    plcId + '/meteo/room',
+    plcId + '/power/three',
+    plcId + '/heating/automation',
+    plcId + '/leaks/tap',
+    plcId + '/irrigation/garden',
+    plcId + '/tanks/upper',
+    'fcplcn-other/sockets/tv',
+  ];
+  assert.deepEqual(await api.saveTileLayout(homeId, { order, revision: 0 }), {
+    order,
+    revision: 1,
+  });
+  const write = calls.at(-1);
+  assert.equal(write.key, 'PATCH ' + layoutPath);
+  assert.equal(write.path, '/api/v1' + layoutPath);
+  assert.equal(write.headers.Cookie, cookie);
+  assert.equal(write.headers['X-FCPLCN-CSRF'], csrf);
+  assert.deepEqual(write.body, { order, revision: 0 });
+  assert.deepEqual(await api.tileLayout(homeId), { order, revision: 1 });
+  assert.deepEqual(await api.saveTileLayout(homeId, { order: [], revision: 1 }), {
+    order: [],
+    revision: 2,
+  });
+  assert.ok(calls.every((call) => !call.path.includes('/hub')));
+  const { devices } = await api.snapshot(homeId);
+  assert.ok(devices.every((device) => !device.writable));
+  await assert.rejects(api.command(homeId, { id: light, value: true }), { code: 'FORBIDDEN' });
+});
+
+test('tile layout validates the full list and revision in requests and replies', async () => {
+  const { api, calls, routes } = fixture();
+  await api.login(credentials);
+  const order = Array.from({ length: 2048 }, (_, i) => plcId + '/lights/channel_' + i);
+  order[0] = 'fcplcn-' + 'A'.repeat(96) + '/sockets/' + 'b'.repeat(32);
+  const invalid = [
+    null,
+    {},
+    { order: 'lights', revision: 0 },
+    ...[-1, 0.1, '1', null, undefined, 2147483648].map((revision) => ({ order: [], revision })),
+    ...[
+      [light, light],
+      [null],
+      Array(1),
+      [plcId + '/relay/1'],
+      [plcId + '/lights/../admin'],
+      [plcId + '/heating'],
+      [plcId + '/lights/' + 'a'.repeat(33)],
+      ['fcplcn-' + 'a'.repeat(97) + '/lights/x'],
+      [...order, light],
+    ].map((order) => ({ order, revision: 0 })),
+  ];
+  for (const payload of [
+    ...invalid,
+    { order: [], revision: 0, userId },
+    { order: [], revision: 2147483647 },
+  ])
+    await assert.rejects(api.saveTileLayout(homeId, payload), { code: 'INVALID_LAYOUT' });
+  assert.equal(calls.length, 2);
+  for (const data of invalid) {
+    routes['GET ' + layoutPath] = () => ({ status: 200, data });
+    await assert.rejects(api.tileLayout(homeId), /порядок плиток/);
+  }
+  routes['PATCH ' + layoutPath] = () => ({ status: 200, data: { order, revision: 2147483647 } });
+  assert.deepEqual(await api.saveTileLayout(homeId, { order, revision: 2147483646 }), {
+    order,
+    revision: 2147483647,
+  });
+});
+
+test('layout requests distinguish an old cloud, revoked access, and concurrent edits', async () => {
+  const { api, calls, routes } = fixture();
+  await api.login(credentials);
+  for (const [status, error, code] of [
+    [404, 'Метод API не найден', 'UPDATE_REQUIRED'],
+    [405, '', 'UPDATE_REQUIRED'],
+    [501, '', 'UPDATE_REQUIRED'],
+    [404, 'Дом не найден', 'FORBIDDEN'],
+    [403, '', 'FORBIDDEN'],
+    [409, '', 'STALE'],
+  ]) {
+    routes['GET ' + layoutPath] = routes['PATCH ' + layoutPath] = () => ({
+      status,
+      data: error ? { error } : undefined,
+    });
+    const count = calls.length;
+    await assert.rejects(api.tileLayout(homeId), { code });
+    await assert.rejects(api.saveTileLayout(homeId, { order: [light], revision: 1 }), { code });
+    assert.equal(calls.length, count + 2);
+  }
+  routes['GET ' + layoutPath] = () => ({ status: 503 });
+  await assert.rejects(api.tileLayout(homeId), /порядок плиток/);
+});
+
+test('a layout save needs the exact order and next revision, with no retry on ambiguous failure', async () => {
+  const { api, calls, routes } = fixture();
+  await api.login(credentials);
+  const order = [light, thermostat];
+  const payload = { order, revision: 3 };
+  const patch = 'PATCH ' + layoutPath;
+  for (const response of [
+    { status: 200, data: { order: [light], revision: 4 } },
+    { status: 200, data: { order: [thermostat, light], revision: 4 } },
+    { status: 200, data: { order, revision: 3 } },
+    { status: 200, data: { order, revision: 5 } },
+    { status: 202, data: { order, revision: 4 } },
+    { status: 503 },
+    null,
+  ]) {
+    routes[patch] = () => {
+      if (!response) throw new Error('test response lost');
+      return response;
+    };
+    const count = calls.length;
+    await assert.rejects(api.saveTileLayout(homeId, payload), {
+      code: 'UNCONFIRMED',
+      message: /порядок плиток/,
+    });
+    assert.equal(calls.length, count + 1);
+  }
+});
+
+test('a delayed personal layout is discarded after membership or session loss', async () => {
+  const { api, routes } = fixture();
+  await api.login(credentials);
+  const read = Promise.withResolvers();
+  const write = Promise.withResolvers();
+  routes['GET ' + layoutPath] = () => read.promise;
+  routes['PATCH ' + layoutPath] = () => write.promise;
+  const pendingRead = api.tileLayout(homeId);
+  const pendingWrite = api.saveTileLayout(homeId, { order: [light], revision: 1 });
+  routes['GET /homes'] = () => ({ status: 200, data: { homes: [] } });
+  await api.homes();
+  read.resolve({ status: 200, data: { order: [light], revision: 1 } });
+  await assert.rejects(pendingRead, { code: 'FORBIDDEN' });
+  await api.logout();
+  write.resolve({ status: 200, data: { order: [light], revision: 2 } });
+  await assert.rejects(pendingWrite, { code: 'SESSION_EXPIRED' });
+});
+
+test('scroll position stays local, persists across restarts and is scoped to cloud, user and home', async (t) => {
+  const userData = await mkdtemp(join(tmpdir(), 'fcplcn-positions-'));
+  t.after(() => rm(userData, { recursive: true, force: true }));
+  const { api, home, routes, calls } = fixture({ userData, role: 'viewer' });
+  const other = { ...home, id: 'cab81693-9073-460e-b008-2cf064abe142' };
+  routes['GET /homes'] = () => ({ status: 200, data: { homes: [home, other] } });
+  await api.login(credentials);
+  assert.equal(await api.tilePosition(homeId), 0);
+  await Promise.all([2, 0, 2047].map((position) => api.setTilePosition(homeId, position)));
+  assert.equal(await api.tilePosition(homeId), 2047);
+  assert.equal(await api.tilePosition(other.id), 0);
+  assert.equal(calls.length, 2);
+  const directory = join(userData, 'tile-positions');
+  const files = await readdir(directory);
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^[a-f0-9]{64}\.json$/);
+  assert.equal(await readFile(join(directory, files[0]), 'utf8'), '2047');
+  const lastScroll = api.setTilePosition(homeId, 17);
+  await api.logout();
+  assert.equal(await readFile(join(directory, files[0]), 'utf8'), '17');
+  await lastScroll;
+  await assert.rejects(api.tilePosition(homeId), { code: 'SESSION_EXPIRED' });
+  const next = fixture({ userData });
+  await next.api.login({ ...credentials, origin: 'https://other.example.test' });
+  assert.equal(await next.api.tilePosition(homeId), 0);
+  await next.api.logout();
+  next.account.id = 'b3743573-0080-4b54-8341-96669ab2c324';
+  await next.api.login(credentials);
+  assert.equal(await next.api.tilePosition(homeId), 0);
+  await next.api.setTilePosition(homeId, 99);
+  await next.api.logout();
+  next.account.id = userId;
+  await next.api.login(credentials);
+  assert.equal(await next.api.tilePosition(homeId), 17);
+});
+
+test('scroll positions reject invalid writes and fall back safely on damaged local data', async (t) => {
+  const userData = await mkdtemp(join(tmpdir(), 'fcplcn-positions-'));
+  t.after(() => rm(userData, { recursive: true, force: true }));
+  const { api, calls } = fixture({ userData });
+  await assert.rejects(api.setTilePosition(homeId, 10), { code: 'SESSION_EXPIRED' });
+  await api.login(credentials);
+  await assert.rejects(api.tilePosition(userId), { code: 'FORBIDDEN' });
+  await assert.rejects(api.setTilePosition(userId, 5), { code: 'FORBIDDEN' });
+  for (const bad of [null, undefined, '5', {}, [1], 0.1, -1, 2048, NaN, Infinity])
+    await assert.rejects(api.setTilePosition(homeId, bad), { code: 'INVALID_POSITION' });
+  assert.deepEqual(await readdir(userData), []);
+  await api.setTilePosition(homeId, 3);
+  const directory = join(userData, 'tile-positions');
+  const [file] = await readdir(directory);
+  for (const damaged of ['', '{}', '2048', '-2', '1.1', '"7"']) {
+    await writeFile(join(directory, file), damaged);
+    assert.equal(await api.tilePosition(homeId), 0);
+  }
+  await api.setTilePosition(homeId, 8);
+  assert.equal(await api.tilePosition(homeId), 8);
+  assert.equal(calls.length, 2);
+});
+
+test('viewer cannot act, browse the directory, or access an unrelated home', async () => {
+  const { api, calls } = fixture({ role: 'viewer', securityControl: true });
+  await api.login(credentials);
+  const snapshot = await api.snapshot(homeId);
+  assert.ok(
+    snapshot.devices.length && snapshot.devices.every((d) => !d.writable && !d.setpointWritable),
+  );
+  assert.ok(snapshot.scenes.every((s) => !s.writable));
+  await assert.rejects(api.command(homeId, { id: light, value: true }), { code: 'FORBIDDEN' });
+  await assert.rejects(api.command(homeId, { sceneId: 'light' }), { code: 'FORBIDDEN' });
+  await assert.rejects(api.events(userId), { code: 'FORBIDDEN' });
+  await assert.rejects(api.snapshot(homeId + '/../../admin'), { code: 'FORBIDDEN' });
+  await assert.rejects(api.users(), { code: 'FORBIDDEN' });
+  assert.equal(calls.length, 3);
+});
+
+test('projection respects security and owner-only actions and omits stale measurements', async () => {
+  const { api, snapshot } = fixture();
+  await api.login(credentials);
+  const { devices, scenes } = await api.snapshot(homeId);
+  const byKind = (kind) => devices.find((d) => d.controller === kind);
+  assert.equal(byKind('security').writable, false);
+  assert.equal(byKind('lights').writable, true);
+  assert.equal(byKind('thermostats').setpointWritable, false);
+  assert.equal(byKind('leaks').value, true);
+  assert.equal(byKind('power').value, false);
+  assert.equal(byKind('heating').value, true);
+  assert.equal(byKind('meteo').temperatureC, 18);
+  assert.deepEqual(
+    scenes.filter((s) => s.writable).map((s) => s.id),
+    ['light'],
+  );
+  snapshot.cloud.online = false;
+  const offline = await api.snapshot(homeId);
+  assert.ok(offline.devices.every((d) => !d.online && !d.writable && d.value === null));
+  assert.equal(offline.devices.find((d) => d.controller === 'meteo').temperatureC, null);
+  assert.ok(offline.scenes.every((s) => !s.writable));
+});
+
+test('a relay command uses the selected boot and revision, with no silent retry or optimistic success', async () => {
+  const { api, routes, calls, plc } = fixture();
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  const command = 'POST ' + device + '/commands';
+  const action = { id: light, value: true };
+  routes[command] = (body) => ({
+    status: 200,
+    data: { ...body, deviceId: plcId, status: 'applied' },
+  });
+  assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+  assert.deepEqual(calls.at(-1).body, {
+    controller: 'lights',
+    itemId: 'kitchen',
+    value: true,
+    target: { bootId: 'boot1', baseRevision: 11 },
+  });
+  assert.equal(calls.at(-1).headers['X-FCPLCN-CSRF'], csrf);
+  await assert.rejects(api.command(homeId, { ...action, path: '/evil' }), { code: 'FORBIDDEN' });
+  routes[command] = (body) => ({
+    status: 200,
+    data: { ...body, deviceId: plcId, status: 'pending' },
+  });
+  await assert.rejects(api.command(homeId, action), { code: 'UNCONFIRMED' });
+  routes[command] = () => {
+    throw Error('socket error with sensitive information');
+  };
+  await assert.rejects(api.command(homeId, action), { code: 'UNCONFIRMED' });
+  plc.bootId = 'boot2';
+  await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+  assert.equal(calls.filter((c) => c.key === command).length, 3);
+});
+
+test('only an administrator can save the fresh thermostat configuration without replacing sibling channels', async () => {
+  const { api, routes, calls, plc } = fixture({
+    role: 'owner',
+    isAdmin: true,
+    securityControl: true,
+  });
+  const path = device + '/service/controllers/thermostats';
+  const config = {
+    ...plc.controllers.thermostats.data,
+    items: [
+      temperature,
+      {
+        ...temperature,
+        id: 'air',
+        name: 'Воздух',
+        inputId: 'in-0/5',
+        setpointC: 24,
+        relayId: 'rly-0/7',
+      },
+    ],
+  };
+  plc.controllers.thermostats.data.items = [...config.items];
+  await api.login(credentials);
+  const snapshot = await api.snapshot(homeId);
+  assert.equal(snapshot.devices.find((d) => d.id === thermostat).setpointWritable, true);
+  routes['GET ' + path] = () => ({ status: 200, data: config });
+  routes['POST ' + path] = (body) => ({ status: 200, data: { ...body, ok: true, revision: 12 } });
+  const action = { id: thermostat, setpointC: 22.5 };
+  assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+  const saved = calls.at(-1).body;
+  assert.equal(saved.baseRevision, 11);
+  assert.equal(saved.items[0].setpointC, 22.5);
+  assert.equal(saved.items[0].enabled, undefined);
+  assert.equal(saved.items[0].temperatureC, undefined);
+  assert.equal(saved.items[1].setpointC, 24);
+  assert.equal(saved.items[1].inputId, 'in-0/5');
+  config.items.pop();
+  await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+  config.items = [...plc.controllers.thermostats.data.items];
+  config.revision++;
+  await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+  assert.equal(calls.filter((c) => c.key === 'POST ' + path).length, 1);
+});
+
+test('scenes are confirmed by matching the run ID, never by acceptance alone', async () => {
+  const { api, routes, calls } = fixture();
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  const start = 'POST ' + base + '/scenes/light/run';
+  routes[start] = () => ({ status: 202, data: { sceneId: 'light', id: 'r1', status: 'running' } });
+  routes['GET ' + base + '/scenes'] = () => ({
+    status: 200,
+    data: {
+      runs: [
+        { sceneId: 'light', id: 'r2', status: 'completed' },
+        { sceneId: 'light', id: 'r1', status: 'partial' },
+      ],
+    },
+  });
+  await assert.rejects(api.command(homeId, { sceneId: 'light' }), /частично/);
+  assert.equal(calls.filter((c) => c.key === start).length, 1);
+});
+
+test('signing out during the preflight cannot send the pending action under a new session', async () => {
+  const { api, routes, calls, snapshot } = fixture();
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  const { promise, resolve } = Promise.withResolvers();
+  routes['GET ' + base + '/overview'] = () => promise;
+  const command = api.command(homeId, { id: light, value: true });
+  await api.logout();
+  await api.login(credentials);
+  resolve({ status: 200, data: snapshot });
+  await assert.rejects(command, { code: 'SESSION_EXPIRED' });
+  assert.ok(calls.every((call) => !call.key.endsWith('/commands')));
+});
+
+test('the 6-hour thermostat graph uses the cloud day range, keeps gaps and resolves setpoint intervals', async () => {
+  const { api, routes } = fixture({ role: 'viewer' });
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  await assert.rejects(api.history(homeId, light, 6), { code: 'FORBIDDEN' });
+  await assert.rejects(api.history(homeId, thermostat, 7), { code: 'FORBIDDEN' });
+  const at = (hour) => new Date(Date.UTC(2026, 1, 1, hour)).toISOString();
+  routes['GET ' + device + '/thermostats/floor/history?period=day'] = () => ({
+    status: 200,
+    data: {
+      period: 'day',
+      to: at(20),
+      points: [
+        { at: at(12), temperatureC: 18 },
+        { at: at(15), temperatureC: 19 },
+        { at: at(16), temperatureC: null },
+        { at: at(20), temperatureC: 20 },
+      ],
+      intervals: [
+        { from: at(12), to: at(16), setpointC: 21 },
+        { from: at(16), to: at(19), setpointC: null },
+        { from: at(19), to: at(20), setpointC: 22 },
+      ],
+    },
+  });
+  assert.deepEqual(await api.history(homeId, thermostat, 6), [
+    { at: at(15), temperatureC: 19, setpointC: 21 },
+    { at: at(16), temperatureC: null },
+    { at: at(20), temperatureC: 20, setpointC: 22 },
+  ]);
+});
+
+test('expired sessions stop further requests and the admin directory only exposes public data', async () => {
+  const { api, account, home, routes, calls } = fixture({ isAdmin: true, role: 'owner' });
+  await api.login(credentials);
+  routes['GET /admin/users'] = () => ({
+    status: 200,
+    data: { homes: [home], users: [{ ...account, homeIds: [homeId], secret: 'ignored' }] },
+  });
+  const result = await api.users();
+  assert.equal(result.users[0].secret, undefined);
+  assert.deepEqual(result.users[0].homeIds, [homeId]);
+  assert.deepEqual(result.homes, [{ id: homeId, name: 'Дом' }]);
+  routes['GET /homes/' + homeId + '/history'] = () => ({
+    status: 401,
+    data: { error: 'Войдите в FCPLCn' },
+  });
+  await assert.rejects(api.events(homeId), { code: 'SESSION_EXPIRED' });
+  await assert.rejects(api.users(), { code: 'SESSION_EXPIRED' });
+  assert.equal(calls.length, 4);
+});
+
+test('hub tile entries include the fields used for display and omit the controller configuration', async () => {
+  const { api, plc } = fixture({ role: 'viewer' });
+  const secret = 'not-for-the-renderer';
+  plc.controllers.irrigation = moduleView([
+    {
+      id: 'garden',
+      enabled: true,
+      days: [1, 3],
+      startTime: '06:15',
+      durationMinutes: 10,
+      actual: false,
+      tankId: 'fcplcn-abcdef/tank1',
+      tankSourceLabel: 'Бак теплицы',
+      waterAvailable: true,
+      relayId: secret,
+    },
+  ]);
+  plc.controllers.tanks = moduleView([
+    {
+      id: 'tank',
+      enabled: true,
+      available: true,
+      levelPct: 67,
+      levelsWet: [true, true, false],
+      valveRelayId: 'rly-0/2',
+      pumpRelayId: 'rly-0/3',
+      pumpActual: true,
+      valveActual: false,
+      levelInputs: [secret, secret, secret],
+    },
+  ]);
+  plc.controllers.meteo.data.items[0].sensorType = 'dht22';
+  plc.controllers.meteo.data.items[0].address = secret;
+  plc.controllers.thermostats.data.items = [
+    { ...temperature, available: true, actual: true, mode: 'cooling', inputId: secret },
+  ];
+  plc.controllers.leaks.data.items[0].sensors = [
+    { id: 'door', name: 'Дверь', wet: true, latched: true, inputId: secret },
+  ];
+  plc.monitoring.heating.supplyTemperatureC = 55;
+  plc.monitoring.heating.pumpReturnTemperatureC = 28;
+  plc.monitoring.heating.floorTemperatures = [
+    { id: 'zone1', name: 'Зал', temperatureC: 19, secret },
+  ];
+  plc.management.secret = secret;
+  await api.login(credentials);
+  const { devices } = await api.snapshot(homeId);
+  assert.ok(devices.every((d) => !d.writable && !d.setpointWritable));
+  assert.ok(!JSON.stringify(devices).includes(secret));
+  for (const d of devices) {
+    const { tile } = d;
+    assert.equal(tile.kind, d.controller);
+    assert.equal(tile.device.name, d.deviceName);
+    assert.equal(tile.device.id, plcId);
+    assert.equal(tile.device.status, 'online');
+    assert.equal(tile.device.online, true);
+    assert.equal(tile.device.management, undefined);
+    assert.deepEqual(tile.device.controllers, {});
+    assert.equal(tile.room, 'Кухня');
+    assert.equal(tile.module.fresh, true);
+    if (!['power', 'heating'].includes(tile.kind)) {
+      assert.equal(tile.module.data.enabled, true);
+      assert.equal(tile.item.id, d.itemId);
+    }
+  }
+  const tile = (kind) => devices.find((d) => d.controller === kind).tile;
+  assert.equal(tile('lights').item.actual, false);
+  assert.equal(tile('thermostats').item.mode, 'cooling');
+  assert.equal(tile('thermostats').item.available, true);
+  assert.equal(tile('thermostats').item.temperatureC, 20);
+  assert.equal(tile('meteo').item.sensorType, 'dht22');
+  assert.deepEqual(tile('irrigation').item.days, [1, 3]);
+  assert.equal(tile('irrigation').item.tankSourceLabel, 'Бак теплицы');
+  assert.equal(tile('tanks').item.pumpActual, true);
+  assert.equal(tile('tanks').item.pumpRelayId, 'rly-0/3');
+  assert.equal(tile('tanks').item.levelPct, 67);
+  assert.deepEqual(tile('tanks').item.levelsWet, [true, true, false]);
+  assert.deepEqual(tile('leaks').item.sensors, [
+    { id: 'door', name: 'Дверь', wet: true, latched: true },
+  ]);
+  assert.deepEqual(tile('power').line.phasePresent, [true, true, false]);
+  assert.equal(tile('heating').key, plcId + '/heating/automation');
+  assert.equal(tile('heating').module.supplyTemperatureC, 55);
+  assert.equal(tile('heating').module.pumpReturnTemperatureC, 28);
+  assert.deepEqual(tile('heating').module.floorTemperatures, [
+    { id: 'zone1', name: 'Зал', temperatureC: 19 },
+  ]);
+});
+
+test('disabled modules remain distinct from stale telemetry, which hides all measured values', async () => {
+  const { api, plc, snapshot } = fixture();
+  plc.controllers.lights.data.enabled = false;
+  plc.controllers.irrigation = moduleView([
+    {
+      id: 'garden',
+      enabled: true,
+      days: [3, 3],
+      durationMinutes: 5000,
+      startTime: '88:88',
+      tankId: 'bad/path',
+    },
+  ]);
+  plc.monitoring.heating.floorTemperatures = [{ id: 'zone1', temperatureC: 12 }];
+  plc.controllers.meteo.data.items[0].humidityPct = 800;
+  await api.login(credentials);
+  let result = await api.snapshot(homeId);
+  const tile = (kind) => result.devices.find((d) => d.controller === kind).tile;
+  assert.equal(tile('lights').module.fresh, true);
+  assert.equal(tile('lights').module.data.enabled, false);
+  assert.deepEqual(tile('irrigation').item.days, []);
+  assert.equal(tile('irrigation').item.durationMinutes, null);
+  assert.equal(tile('irrigation').item.startTime, '');
+  assert.equal(tile('irrigation').item.tankId, null);
+  assert.equal(tile('meteo').item.humidityPct, null);
+  snapshot.broker.connected = false;
+  result = await api.snapshot(homeId);
+  assert.ok(result.devices.every((d) => !d.tile.module.fresh && !d.tile.device.online));
+  assert.equal(tile('lights').item.actual, null);
+  assert.equal(tile('meteo').item.temperatureC, null);
+  assert.equal(tile('thermostats').item.setpointC, null);
+  assert.equal(tile('heating').module.boilerActual, null);
+  assert.equal(tile('heating').module.floorTemperatures[0].temperatureC, null);
+  assert.deepEqual(tile('power').line.phasePresent, [null, null, null]);
+});
+
+test('thermostat sensor availability is independent of relay readiness and tank switches must be coherent', async () => {
+  const { api, plc } = fixture();
+  plc.controllers.thermostats.data.items = [
+    { ...temperature, id: 'disabled', available: false, enabled: false },
+    { ...temperature, id: 'offline', available: false, sensorAvailable: false },
+    { ...temperature, id: 'legacy', available: true, sensorAvailable: undefined },
+    { ...temperature, id: 'sensor' },
+  ];
+  plc.controllers.tanks = moduleView([
+    { id: 'tank', enabled: true, available: true, levelsWet: [false, true], levelPct: 50 },
+  ]);
+  await api.login(credentials);
+  const { devices } = await api.snapshot(homeId);
+  const item = (id) => devices.find((d) => d.itemId === id).tile.item;
+  assert.equal(item('disabled').available, false);
+  assert.equal(item('disabled').sensorAvailable, true);
+  assert.equal(item('disabled').temperatureC, 20);
+  assert.equal(item('offline').temperatureC, null);
+  assert.equal(item('legacy').temperatureC, 20);
+  assert.equal(item('sensor').available, true);
+  assert.equal(item('tank').levelPct, null);
+});
+
+test('day and week chart requests use only existing meteo, thermostat and heating entries', async () => {
+  const { api, routes, calls } = fixture({ role: 'viewer' });
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  const from = '2026-03-01T00:00:00.000Z',
+    to = '2026-03-02T00:00:00.000Z';
+  const meteo = {
+    period: 'week',
+    deviceName: 'Первый',
+    sensorName: 'Воздух',
+    points: [{ hour: from, temperatureC: null, humidityPct: 45 }],
+  };
+  const climate = {
+    period: 'day',
+    deviceName: 'Первый',
+    thermostatName: 'Пол',
+    from,
+    to,
+    points: [{ at: from, temperatureC: 20 }],
+    intervals: [{ from, to, setpointC: 24, relayOn: true }],
+  };
+  const heating = {
+    period: 'day',
+    deviceName: 'Первый',
+    from,
+    to,
+    sampleIntervalMs: 60000,
+    circuits: [{ id: 'floor', name: 'Пол' }],
+    points: [
+      {
+        at: from,
+        boilerSupplyC: 55,
+        boilerReturnC: 41,
+        pumpSupplyC: null,
+        pumpReturnC: null,
+        floor: [{ id: 'floor', temperatureC: 23 }],
+      },
+    ],
+    intervals: [{ from, to, boilerOn: true, pumpOn: false, alarmOn: null }],
+  };
+  routes['GET ' + device + '/meteo/room/history?period=week'] = () => ({
+    status: 200,
+    data: { ...meteo, password: 'ignore' },
+  });
+  routes['GET ' + device + '/thermostats/floor/history?period=day'] = () => ({
+    status: 200,
+    data: climate,
+  });
+  routes['GET ' + device + '/heating/history?period=day'] = () => ({ status: 200, data: heating });
+  assert.deepEqual(await api.history(homeId, plcId + '/meteo/room', 'week'), meteo);
+  assert.deepEqual(await api.history(homeId, thermostat, 'day'), climate);
+  assert.deepEqual(await api.history(homeId, plcId + '/heating', 'day'), heating);
+  assert.deepEqual(await api.history(homeId, plcId + '/heating/automation', 'day'), heating);
+  const count = calls.length;
+  for (const key of [
+    light,
+    plcId + '/meteo/other',
+    plcId + '/heating/../service',
+    plcId + '/security/alarm',
+  ])
+    await assert.rejects(api.history(homeId, key, 'day'), { code: 'FORBIDDEN' });
+  await assert.rejects(api.history(homeId, thermostat, 'day&extra=1'), { code: 'FORBIDDEN' });
+  assert.equal(calls.length, count);
+});

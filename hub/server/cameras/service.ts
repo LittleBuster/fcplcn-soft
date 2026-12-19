@@ -46,6 +46,7 @@ import { CameraStore, MAX_CAMERA_BINDINGS, type StoredCameraBinding } from './st
 import { CameraStreams } from './streams.js';
 import { CameraDiscovery } from './discovery.js';
 import { CameraRecorder } from './recorder.js';
+import { CameraMonitorStore } from './monitor.js';
 
 type CameraRoute = NonNullable<ReturnType<typeof cameraRoute>>;
 const MAX_ACTIVE = 4;
@@ -95,6 +96,7 @@ export class CameraService {
   readonly streams: CameraStreams;
   private readonly discovery: CameraDiscovery;
   private readonly store: CameraStore;
+  private readonly monitor: CameraMonitorStore;
   private readonly backend: CameraBackend;
   private readonly recorder: CameraRecorder;
   private readonly active = new Map<string, { id?: string; abort: AbortController }>();
@@ -107,10 +109,11 @@ export class CameraService {
     demo = false,
     backend?: CameraBackend,
     private readonly devices: () => readonly DeviceView[] = () => [],
-    recordingsDir = directory && join(directory, 'recordings'),
+    recordingsDir: string | null | undefined = directory && join(directory, 'recordings'),
     recordingsRequireMarker = false,
   ) {
     this.store = new CameraStore(directory);
+    this.monitor = new CameraMonitorStore(directory);
     this.backend =
       backend ??
       (demo
@@ -120,7 +123,7 @@ export class CameraService {
             capture: captureCamera,
             stream: startHlsCapture,
           });
-    this.recorder = new CameraRecorder(recordingsDir, demo, recordingsRequireMarker);
+    this.recorder = new CameraRecorder(recordingsDir ?? undefined, demo, recordingsRequireMarker);
     const live = this.backend.stream;
     this.streams = new CameraStreams(
       live && ((...args) => this.recorder.stream(...args, live)),
@@ -252,6 +255,17 @@ export class CameraService {
     if (this.closed) throw new CameraError('Сервис камер останавливается', 503);
     const owner = !options.actor || options.actor.role === 'owner';
     const cameras = this.store.cameras;
+    if (route.kind === 'monitor' || route.kind === 'monitor-update') {
+      if (route.kind === 'monitor') requireEmpty(body);
+      return {
+        status: 200,
+        data: this.monitor.settings(
+          options.actor,
+          cameras,
+          route.kind === 'monitor' ? undefined : body,
+        ),
+      };
+    }
     if (route.kind === 'list') {
       requireEmpty(body);
       return { status: 200, data: { cameras: cameras.map((camera) => this.view(camera, owner)) } };

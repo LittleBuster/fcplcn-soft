@@ -138,20 +138,23 @@ stage_auth() {
     active_snapshot=$staged
 }
 
-# Record the version before starting Mosquitto to detect updates during startup.
-previous=$(auth_revision)
-stage_auth
+reset_file=$auth_dir/.hub-reset
 broker_pid=''
-watcher_pid=''
-stop() {
-    trap '' TERM INT HUP
-    if [ -n "$watcher_pid" ]; then
-        kill -TERM "$watcher_pid" 2>/dev/null || :
-    fi
+force=0
+stop_broker() {
     if [ -n "$broker_pid" ]; then
         kill -TERM "$broker_pid" 2>/dev/null || :
-        wait "$broker_pid" || :
+        # A manual HUP can interrupt wait. Do not remove the persistence file
+        # while Mosquitto may still be saving its final snapshot on shutdown.
+        while kill -0 "$broker_pid" 2>/dev/null; do
+            wait "$broker_pid" || :
+        done
+        broker_pid=''
     fi
+}
+stop() {
+    trap '' TERM INT HUP
+    stop_broker
     exit 0
 }
 can_reload() {
@@ -159,26 +162,48 @@ can_reload() {
     [ -n "$broker_pid" ] && grep -q '^SigCgt:[[:space:]]*[0-9a-fA-F]*[13579bBdDfF]$' \
         "/proc/$broker_pid/status" 2>/dev/null
 }
-request_reload() {
-    if [ -n "$watcher_pid" ]; then
-        kill -HUP "$watcher_pid" 2>/dev/null || :
-    fi
-}
 trap stop TERM INT
-trap request_reload HUP
+trap 'force=1' HUP
 
-/usr/sbin/mosquitto "$@" &
-broker_pid=$!
-(
-    force=0
-    trap 'force=1' HUP
-    # Mosquitto opens the listener before installing its signal handlers.
-    until can_reload; do
-        kill -0 "$broker_pid" 2>/dev/null || exit 0
-        sleep 1
-    done
+while :; do
+    # The hub writes this request last, after atomically installing both account
+    # files. A crash before acknowledgement leaves the request for the next boot.
+    reset_id=''
+    if [ -e "$reset_file" ] || [ -L "$reset_file" ]; then
+        if [ ! -f "$reset_file" ] || [ -L "$reset_file" ] ||
+            [ "$(stat -c '%s' "$reset_file")" != 36 ] ||
+            ! grep -Eq '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$' "$reset_file"; then
+            printf '%s\n' 'Invalid MQTT reset request. Broker remains stopped.' >&2
+            exit 1
+        fi
+        reset_id=$(cat "$reset_file")
+        # Clear retained states, queued messages and persistent sessions together.
+        for file in /mosquitto/data/mosquitto.db /mosquitto/data/mosquitto.db.new; do
+            if [ -e "$file" ] || [ -L "$file" ]; then unlink "$file"; fi
+        done
+        sync /mosquitto/data
+    fi
+
+    previous=$(auth_revision)
+    stage_auth
+    /usr/sbin/mosquitto "$@" &
+    broker_pid=$!
+    ready=0
     while kill -0 "$broker_pid" 2>/dev/null; do
-        if current=$(auth_revision 2>/dev/null) && { [ "$previous" != "$current" ] || [ "$force" = 1 ]; }; then
+        # Mosquitto opens the listener before installing its signal handlers.
+        if [ "$ready" = 0 ] && can_reload; then ready=1; fi
+        if [ -n "$reset_id" ]; then
+            if [ "$ready" = 1 ] && nc -z -w 1 127.0.0.1 1883; then
+                # Never acknowledge a different request that arrived during startup.
+                [ "$(cat "$reset_file")" = "$reset_id" ] || break
+                unlink "$reset_file"
+                sync "$auth_dir"
+                reset_id=''
+            fi
+        elif [ -e "$reset_file" ] || [ -L "$reset_file" ]; then
+            break
+        elif [ "$ready" = 1 ] && current=$(auth_revision 2>/dev/null) &&
+            { [ "$previous" != "$current" ] || [ "$force" = 1 ]; }; then
             force=0
             if stage_auth; then
                 kill -HUP "$broker_pid" 2>/dev/null || :
@@ -187,15 +212,11 @@ broker_pid=$!
         fi
         sleep 1
     done
-) &
-watcher_pid=$!
-
-while :; do
-    status=0
-    wait "$broker_pid" || status=$?
-    # A manual SIGHUP can interrupt wait while the broker is still running.
-    kill -0 "$broker_pid" 2>/dev/null || break
+    if ! kill -0 "$broker_pid" 2>/dev/null; then
+        # Preserve unexpected startup failures for the container restart policy.
+        status=0
+        wait "$broker_pid" || status=$?
+        exit "$status"
+    fi
+    stop_broker
 done
-kill -TERM "$watcher_pid" 2>/dev/null || :
-wait "$watcher_pid" || :
-exit "$status"

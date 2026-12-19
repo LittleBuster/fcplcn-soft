@@ -3,7 +3,7 @@
 .scene-schedule-settings {
   padding: 21px 0;
   margin-top: 23px;
-  border-top: 1px solid #344760;
+  border-top: 1px solid #3e4652;
 }
 
 .scene-schedule-settings h3 {
@@ -18,11 +18,11 @@
 .scene-schedule-settings h3 .icon {
   width: 18px;
   height: 18px;
-  color: #91b3df;
+  color: var(--accent);
 }
 
 .scene-schedule-settings > p:not(.scene-editor-hint) {
-  color: #90a9c7;
+  color: var(--muted);
   font-size: 10px;
   line-height: 1.8;
   margin-top: 13px;
@@ -38,11 +38,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #c4d5ee;
+  color: #c1f0e3;
   padding: 10px 13px;
-  border: 1px solid #3d5574;
+  border: 1px solid #4a5462;
   border-radius: 7px;
-  background: #1b2b41;
+  background: #262c33;
 }
 
 .scene-mode-picker input {
@@ -51,7 +51,7 @@
   width: 14px;
   height: 14px;
   padding: 0;
-  accent-color: #9dc3ff;
+  accent-color: var(--accent);
 }
 
 .scene-schedule-fields {
@@ -95,18 +95,27 @@
   place-items: center;
   width: 37px;
   height: 35px;
-  border: 1px solid #3a506d;
+  border: 1px solid #464f5c;
   border-radius: 7px;
-  background: #1b2a3d;
-  color: #8fa8ca;
+  background: #24282f;
+  color: var(--muted);
 }
 
 .scene-weekdays input:checked + span {
-  border-color: #769ccf;
-  background: #2e4c75;
-  color: #d4e5ff;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-light);
 }
 
+@media (hover: hover) {
+  .scene-mode-picker label:has(input:enabled):hover,
+  .scene-weekdays input:enabled:not(:checked):hover + span {
+    border-color: var(--accent);
+    background-color: var(--secondary-hover);
+  }
+}
+
+.scene-mode-picker label:has(input:focus-visible),
 .scene-weekdays input:focus-visible + span {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -131,7 +140,7 @@
   align-items: center;
   justify-content: end;
   gap: 10px;
-  border-top: 1px solid #344760;
+  border-top: 1px solid #3e4652;
   padding-top: 20px;
   margin-top: 16px;
   flex-wrap: wrap;

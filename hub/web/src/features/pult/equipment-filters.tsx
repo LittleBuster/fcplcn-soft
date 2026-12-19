@@ -46,6 +46,11 @@ export function PultEquipmentFilters({
           >
             <Icon name={pultIcons[kind]} />
             {pultLabels[kind]}
+            {filter === kind && (
+              <span aria-hidden="true">
+                {kind === 'all' ? entries.length : (counts.get(kind) ?? 0)}
+              </span>
+            )}
           </button>
         ))}
       </nav>

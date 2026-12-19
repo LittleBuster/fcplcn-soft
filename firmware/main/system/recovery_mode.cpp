@@ -120,9 +120,13 @@ esp_err_t index(httpd_req_t* request)
         page,
         sizeof(page),
         "<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<meta name=color-scheme content=dark><meta name=theme-color content='#101317'>"
         "<title>%s — восстановление</title><link rel=icon href='/favicon.svg' type='image/svg+xml'>"
-        "<style>body{color:#edf2fa;background:#101820;font:18px system-ui;max-width:720px;margin:8vh auto;padding:24px}"
-        "main{background:#1b2836;padding:28px;border-radius:20px}button,a{color:#a5dfed}button{background:#263b4b;padding:14px;border:1px solid #5f8b9c;border-radius:10px;font:inherit}code{word-break:break-all}</style>"
+        "<style>body{color:#e9edf4;background:#101317;font:18px system-ui;max-width:720px;margin:8vh auto;padding:24px}"
+        "main{background:#191e24;padding:28px;border:1px solid #303640;border-radius:20px}a{color:#83e5c1}"
+        "button{background:#242b33;color:#e0e4e8;padding:14px;border:1px solid #3a434c;border-radius:10px;font:inherit;cursor:pointer}"
+        "button:hover,button:focus-visible{border-color:#83e5c1;background:#29323a}button:active{background:#1c2329}"
+        ":focus-visible{outline:2px solid #83e5c1;outline-offset:2px}code{word-break:break-all}</style>"
         "<main><h1>%s</h1><h2>Аварийный режим</h2><p>Аппаратные драйверы и автономные контроллеры не запущены. Настройки и учётная запись сохранены.</p>"
         "<p>%s</p>"
         "<p>Этап: <code>%s</code><br>Ошибка: <code>%s</code></p>"
@@ -772,7 +776,10 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
         generate_token(reboot_token);
         const std::array<httpd_uri_t, 4> routes{{
             {.uri = "/", .method = HTTP_GET, .handler = index, .user_ctx = nullptr},
-            {.uri = "/favicon.svg", .method = HTTP_GET, .handler = recovery_favicon, .user_ctx = nullptr},
+            {.uri = "/favicon.svg",
+             .method = HTTP_GET,
+             .handler = recovery_favicon,
+             .user_ctx = nullptr},
             {.uri = "/api/v1/status", .method = HTTP_GET, .handler = status, .user_ctx = nullptr},
             {.uri = "/api/v1/reboot", .method = HTTP_POST, .handler = reboot, .user_ctx = nullptr},
         }};
@@ -808,7 +815,10 @@ esp_err_t start_server(const std::array<httpd_uri_t, RouteCount>& routes,
             {.uri = "/setup", .method = HTTP_POST, .handler = select_board, .user_ctx = nullptr},
             {.uri = "/setup.css", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
             {.uri = "/setup.js", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
-            {.uri = "/favicon.svg", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
+            {.uri = "/favicon.svg",
+             .method = HTTP_GET,
+             .handler = setup_asset,
+             .user_ctx = nullptr},
             {.uri = "/boards/*", .method = HTTP_GET, .handler = setup_asset, .user_ctx = nullptr},
         }};
         const auto http = start_server(routes, true);

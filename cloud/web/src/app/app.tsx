@@ -4,6 +4,8 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CloudSession } from '../../../shared/api.js';
+import { SystemUpdates, type UpdateApi } from '../../../../hub/web/src/features/web-update';
+import { api } from '../api';
 import { cloudViews, type CloudView } from './types';
 import { useCloudSession } from '../hooks/use-cloud-session';
 import { useHomeData } from '../hooks/use-home-data';
@@ -27,6 +29,8 @@ import { EmptyHomePage } from '../pages/empty-home-page';
 import { HomeWorkspace } from './home-workspace';
 import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
+
+const updateApi: UpdateApi = (path, body, signal) => api(path, body, undefined, signal);
 
 const administrativeViews = new Set<CloudView>([
   'users',
@@ -166,6 +170,24 @@ export function App() {
         onLogout={auth.logout}
       />
       <main class="cloud-main">
+        {isAdmin && !session.setupRequired && !passwordPrompt && (
+          <SystemUpdates
+            key={session.user?.id}
+            service="cloud"
+            api={updateApi}
+            icon={<Icon name="refresh" />}
+            name={session.product.name}
+            totp={session.user?.totpEnabled}
+            system={view === 'account'}
+            canOffer={
+              !busy &&
+              !creating &&
+              !joinInfo &&
+              view !== 'cameras' &&
+              !portal.frame.current?.contentDocument?.querySelector('.pult-shell, dialog[open]')
+            }
+          />
+        )}
         {creating && isAdmin ? (
           <CreateHomeForm
             newHome={newHome}

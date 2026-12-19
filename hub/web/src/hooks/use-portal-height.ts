@@ -10,16 +10,20 @@ export function usePortalHeight() {
     document.documentElement.dataset.cloudPortal = 'true';
     const root = document.getElementById('app')!;
     let lastHeight = 0;
+    let lastPaged = false;
     const report = () => {
       // Измеряем собственное содержимое: высота iframe не должна увеличивать результат измерения.
       const height = Math.ceil(Math.max(root.scrollHeight, root.getBoundingClientRect().height));
-      if (height === lastHeight) return;
+      const paged = Boolean(root.querySelector('.pult-equipment .tile-window'));
+      if (height === lastHeight && paged === lastPaged) return;
       lastHeight = height;
+      lastPaged = paged;
       window.parent.postMessage(
         {
           type: 'fcplcn:portal-height',
           homeId,
           height,
+          paged,
         },
         window.location.origin,
       );

@@ -5,17 +5,17 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 17px;
-  border: 1px solid #2c415b;
+  border: 1px solid var(--line);
   border-radius: 12px;
-  background: #132132;
+  background: var(--panel-2);
 }
 
 .person-avatar {
   width: 35px;
   height: 35px;
   border-radius: 50%;
-  background: #29405e;
-  color: #c6dbf8;
+  background: var(--accent-soft);
+  color: var(--accent);
   display: grid;
   place-items: center;
   flex: none;
@@ -35,7 +35,7 @@
 
 .member-name > span {
   font-size: 11px;
-  color: #91a7c2;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 

@@ -21,7 +21,7 @@
 }
 
 .plc-mqtt-dialog::backdrop {
-  background: #070c15b8;
+  background: var(--backdrop);
 }
 
 .plc-mqtt-dialog > header {

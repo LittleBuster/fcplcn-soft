@@ -1,0 +1,128 @@
+name: FCPLCn Home
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/home.yml'
+      - 'desktop/**'
+      - '!desktop/**/*.md'
+      - 'config/product.json'
+      - 'cloud/shared/home-illustrations.json'
+      - 'hub/web/src/**'
+      - 'hub/shared/**'
+      - 'hub/tsconfig.json'
+  pull_request:
+    paths:
+      - '.github/workflows/home.yml'
+      - 'desktop/**'
+      - '!desktop/**/*.md'
+      - 'config/product.json'
+      - 'cloud/shared/home-illustrations.json'
+      - 'hub/web/src/**'
+      - 'hub/shared/**'
+      - 'hub/tsconfig.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize version selection through publication. A retry of the same commit
+# resumes its tag and draft instead of claiming another patch version.
+concurrency:
+  group: fcplcn-home-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Choose numeric Home version
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node desktop/scripts/release.cjs prepare
+
+  build:
+    name: ${{ matrix.target }} · ${{ matrix.arch }}
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: mac, runner: macos-15, arch: arm64 }
+          - { target: linux, runner: ubuntu-24.04, arch: x64 }
+          - { target: win, runner: windows-2025, arch: x64 }
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Preserve source line endings
+        if: matrix.target == 'win'
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Set version in the runner workspace
+        shell: bash
+        run: node scripts/release.cjs stamp "$VERSION"
+      - run: npm ci --include=optional --no-audit --no-fund
+      - run: npm test
+      - name: Package native app
+        if: matrix.target != 'linux'
+        run: npm run dist:${{ matrix.target }}
+      - name: Package AppImage on Debian Bookworm
+        if: matrix.target == 'linux'
+        run: npm run dist:linux:docker
+      - name: Check native package
+        id: asset
+        shell: bash
+        run: node scripts/release.cjs asset "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: home-${{ matrix.target }}-${{ matrix.arch }}
+          path: desktop/dist/${{ steps.asset.outputs.name }}
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [prepare, build]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: home-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify packages and publish Home release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node desktop/scripts/release.cjs publish "$VERSION" release-assets

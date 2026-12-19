@@ -21,8 +21,10 @@
   },
   "dependencies": {
     "@resvg/resvg-wasm": "2.6.2",
+    "@zip.js/zip.js": "2.27.0",
     "mqtt": "5.16.1",
     "pg": "8.23.1",
+    "pg-copy-streams": "7.0.0",
     "preact": "11.2.0",
     "saxes": "6.0.0"
   },
@@ -31,6 +33,7 @@
     "@preact/preset-vite": "2.10.6",
     "@types/node": "24.19.2",
     "@types/pg": "8.23.1",
+    "@types/pg-copy-streams": "1.2.5",
     "hls.js": "1.7.5",
     "typescript": "7.0.2",
     "vite": "8.3.8"

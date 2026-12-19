@@ -10,9 +10,9 @@
   align-items: flex-start;
   gap: 13px;
   padding: 17px;
-  border: 1px solid #2d3a4e;
+  border: 1px solid var(--line);
   border-radius: 11px;
-  background: #131c29;
+  background: var(--panel-2);
 }
 
 .telegram-chat-row .telegram-person-avatar {
@@ -55,7 +55,7 @@
 }
 
 .telegram-chat-details code {
-  color: #bbcee8;
+  color: var(--secondary-text);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -65,7 +65,6 @@
 }
 
 .telegram-remove-chat {
-  color: #d2a0ad;
   width: 32px;
   height: 32px;
   flex-shrink: 0;

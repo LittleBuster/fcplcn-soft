@@ -1,0 +1,286 @@
+.climate-layout {
+  --climate-padding: clamp(20px, 2.2vw, 36px);
+  display: grid;
+  grid-template-columns: minmax(272px, 26%) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.climate-zones {
+  padding: 14px;
+}
+.climate-zones h2 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 8px 10px 20px;
+}
+.climate-zones h2 b {
+  font-size: 15px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.climate-zones > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.climate-zones .climate-zone {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  text-align: left;
+  align-items: center;
+  gap: 12px;
+  padding: 17px 14px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--text);
+}
+.climate-zone .climate-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: #ffffff0a;
+  border-radius: 11px;
+}
+.climate-zone-name {
+  display: grid;
+  gap: 4px;
+}
+.climate-zone-name > *,
+.climate-current h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.climate-zone-name strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.climate-zone-name small {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.climate-zone b {
+  font-weight: 550;
+  white-space: nowrap;
+}
+.climate-zone:hover {
+  border-color: #83e5c15c;
+}
+.climate-zone[aria-pressed='true'] {
+  border-color: #83e5c163;
+  background: #83e5c110;
+}
+.climate-zone[aria-pressed='true'] b,
+.climate-zone[aria-pressed='true'] strong {
+  color: var(--mint);
+}
+.climate-zone[aria-pressed='true'] .climate-icon {
+  color: var(--mint);
+  background: #83e5c117;
+}
+
+.climate-detail {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: clamp(440px, calc(100vh - 284px), 790px);
+  background: radial-gradient(ellipse at 5% 0, #83e5c109, transparent 56%), var(--panel);
+}
+.climate-detail > .empty {
+  align-self: center;
+}
+.climate-readings {
+  gap: 16px;
+  padding: var(--climate-padding);
+  border-bottom: 1px solid var(--line);
+}
+.climate-current {
+  min-width: 0;
+}
+.climate-current > div {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.climate-current h2 {
+  font-size: 21px;
+  margin: 0;
+}
+.climate-current strong {
+  display: block;
+  font-size: clamp(46px, 4.3vw, 66px);
+  letter-spacing: -0.045em;
+  font-weight: 550;
+  line-height: 1.08;
+  margin-top: 12px;
+  color: var(--mint);
+}
+.climate-current strong small {
+  color: inherit;
+  font-size: 0.65em;
+  font-weight: 450;
+}
+.climate-status {
+  flex: none;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--muted);
+  background: #a1acb90f;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 11px;
+}
+.climate-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.climate-status.climate-warm {
+  color: var(--gold);
+  background: #ffcc8015;
+}
+.climate-target {
+  flex-shrink: 0;
+  text-align: center;
+}
+.climate-target > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 14px;
+  margin-bottom: 11px;
+}
+.climate-adjust,
+.climate-period {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: #10151a;
+  border: 1px solid var(--line);
+  padding: 4px;
+  border-radius: 12px;
+}
+.climate-adjust button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: #252c34;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.climate-adjust strong {
+  font-size: 24px;
+  font-weight: 550;
+  color: var(--gold);
+  min-width: 126px;
+  line-height: 44px;
+}
+.climate-toolbar {
+  padding: 0 var(--climate-padding);
+  margin: clamp(14px, 2.6vh, 26px) 0;
+}
+.climate-period button {
+  color: var(--muted);
+  font-size: 14px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 7px 14px;
+}
+.climate-period button[aria-pressed='true'],
+.climate-adjust button:hover,
+.climate-period button:hover {
+  border-color: #83e5c159;
+  color: var(--mint);
+  background: #83e5c117;
+}
+.climate-legend {
+  display: flex;
+  gap: 22px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.climate-legend span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.climate-legend span::before {
+  content: '';
+  width: 26px;
+  border-top: 3px solid var(--mint);
+}
+.climate-legend span + span::before {
+  border-top: 2px dashed var(--gold);
+}
+.climate-plot {
+  margin: 12px calc(var(--climate-padding) + 10px) calc(var(--climate-padding) + 22px)
+    calc(var(--climate-padding) + 53px);
+  min-height: 0;
+}
+.climate-plot > svg {
+  display: block;
+  overflow: visible;
+}
+.climate-grid {
+  font-size: 13px;
+  fill: var(--muted);
+}
+.climate-grid line {
+  stroke: #343c45;
+}
+.climate-plot path {
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+}
+@media (max-width: 1150px) {
+  .climate-layout {
+    gap: 14px;
+  }
+  .climate-zones {
+    padding: 10px;
+  }
+  .climate-zones .climate-zone {
+    padding: 14px 10px;
+    gap: 9px;
+  }
+  .climate-zone .climate-icon {
+    width: 36px;
+    height: 36px;
+  }
+  .climate-period button {
+    padding: 7px 10px;
+  }
+  .climate-legend {
+    gap: 14px;
+  }
+  .climate-legend span::before {
+    width: 20px;
+  }
+}
+@media (max-height: 780px) {
+  .climate-layout {
+    --climate-padding: 18px;
+  }
+  .climate-toolbar {
+    margin: 15px 0;
+  }
+  .climate-current strong {
+    font-size: 46px;
+  }
+}

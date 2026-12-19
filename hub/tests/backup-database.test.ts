@@ -1,0 +1,174 @@
+/** @file Portable snapshots between two disposable, independent hub schemas. */
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import {
+  activateDatabase,
+  exportDatabase,
+  finishDatabase,
+  rollbackDatabase,
+  stageDatabase,
+} from '../server/backup/database.js';
+import { PostgresCredentialStore } from '../server/credentials.js';
+import { HubDatabase } from '../server/database.js';
+import { applyHubMigrations } from '../server/migrations.js';
+
+const connection = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
+
+async function hub(t: TestContext, username: string) {
+  const schema = 'backup_test_' + randomBytes(8).toString('hex');
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-pg-backup-'));
+  const admin = new HubDatabase(connection!);
+  const url = new URL(connection!);
+  url.searchParams.set('options', '-c search_path=' + schema);
+  const db = new HubDatabase(url.href);
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  t.after(async () => {
+    try {
+      await rollbackDatabase(url.href);
+    } finally {
+      await db.close();
+      await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+      await admin.close();
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+  const credentials = await PostgresCredentialStore.open(db, directory, 'temporary-password');
+  await credentials.update(username, 'backup-password');
+  for (const store of [
+    'activity',
+    'scenes',
+    'telegram',
+    'telegramAlarms',
+    'meteo',
+    'thermostatHistory',
+    'heatingHistory',
+    'cloudNotifications',
+  ] as const)
+    await applyHubMigrations(db, store);
+  const account = () => PostgresCredentialStore.open(db, directory);
+  return { url: url.href, db, directory, account };
+}
+
+test(
+  'COPY transfers UTF-8 data, credentials, history, binary notifications, foreign keys and sequence state',
+  { skip: !connection },
+  async (t) => {
+    const source = await hub(t, 'Владелец');
+    const target = await hub(t, 'old');
+    const jpeg = randomBytes(700_000);
+    const message = 'Проба\tстрока\n\\.\n\\N\r🚪';
+    await source.db.query(`
+      INSERT INTO hub_scene_journal_migrations VALUES ('old_scene');
+      INSERT INTO hub_meteo_migrations (name) VALUES ('old_hourly');
+      INSERT INTO hub_meteo_hourly VALUES ('device','sensor',3600000,1,'boot',1,21.5,1,50,1,'Гостиная');
+      INSERT INTO hub_thermostat_points VALUES ('device','floor',7200000,-1.23);
+      INSERT INTO hub_heating_intervals VALUES ('device',10,5000,NULL,false,true,ARRAY['зал','котёл']);
+      INSERT INTO hub_heating_points VALUES ('device',7200001,25.3,NULL,NULL,NULL,'[{"floor":"зал"}]');
+      INSERT INTO hub_telegram_alarms VALUES ('00000000-0000-0000-0000-000000000001','plc','door',
+        '2025-01-03T11:00:00+03',NULL,'дверь');
+      SELECT setval('hub_telegram_alarm_queue_position',9007199254740993,false);
+      INSERT INTO hub_telegram_alarm_deliveries (event_id,chat_id,token_hash,next_attempt_at)
+        SELECT id,'1234','token-hash',now() FROM hub_telegram_alarms;
+      SELECT setval('hub_telegram_alarm_queue_position',9007199254741000,false);
+    `);
+    await source.db.query(
+      `INSERT INTO hub_cloud_notification_outbox VALUES
+         (gen_random_uuid(),'hub','installation','example.invalid',now(),$1,true,$2)`,
+      [message, jpeg],
+    );
+    const original = await source.account();
+    const summary = await exportDatabase(source.url, source.directory);
+    assert.deepEqual(summary, {
+      schema: 13,
+      historyFrom: '1970-01-01T00:00:00.010Z',
+      historyTo: '2025-01-03T08:00:00.000Z',
+    });
+    assert.ok((await readdir(source.directory)).every((name) => /^[a-z0-9_.-]+$/.test(name)));
+    await stageDatabase(target.url, source.directory);
+    assert.equal((await target.account()).snapshot().username, 'old');
+    await rollbackDatabase(target.url);
+    await rollbackDatabase(target.url);
+    await assert.rejects(activateDatabase(target.url));
+    await stageDatabase(target.url, source.directory);
+    await activateDatabase(target.url);
+    await activateDatabase(target.url);
+    await assert.rejects(stageDatabase(target.url, source.directory));
+    const restored = await target.account();
+    assert.ok(restored.matches('Владелец', 'backup-password'));
+    assert.equal(restored.sessionBinding(), original.sessionBinding());
+    const rows = (await target.db.query('SELECT message, jpeg FROM hub_cloud_notification_outbox'))
+      .rows;
+    assert.deepEqual(rows, [{ message, jpeg }]);
+    for (const table of [
+      'hub_meteo_hourly',
+      'hub_meteo_migrations',
+      'hub_scene_journal_migrations',
+      'hub_thermostat_points',
+      'hub_heating_intervals',
+      'hub_heating_points',
+      'hub_telegram_alarm_deliveries',
+    ])
+      assert.deepEqual(
+        (await target.db.query(`SELECT * FROM ${table}`)).rows,
+        (await source.db.query(`SELECT * FROM ${table}`)).rows,
+      );
+    const next = async () =>
+      (await target.db.query(`SELECT nextval('hub_telegram_alarm_queue_position') AS value`))
+        .rows[0].value;
+    assert.equal(await next(), '9007199254741000');
+    await rollbackDatabase(target.url);
+    await rollbackDatabase(target.url);
+    assert.equal((await target.account()).snapshot().username, 'old');
+    assert.equal(await next(), '1');
+    assert.equal(
+      (await target.db.query('SELECT * FROM hub_cloud_notification_outbox')).rowCount,
+      0,
+    );
+    await stageDatabase(target.url, source.directory);
+    await activateDatabase(target.url);
+    await finishDatabase(target.url);
+    await finishDatabase(target.url);
+    await rollbackDatabase(target.url);
+    assert.equal((await target.account()).snapshot().username, 'Владелец');
+    assert.equal(await next(), '9007199254741000');
+    await exportDatabase(target.url, target.directory);
+  },
+);
+
+test(
+  'invalid snapshots leave the live hub untouched and no stale trial can be activated',
+  { skip: !connection },
+  async (t) => {
+    const { url, db, account, directory } = await hub(t, 'owner');
+    const admin = join(directory, 'hub_accounts.copy');
+    const manifest = join(directory, 'database.json');
+    assert.deepEqual(await exportDatabase(url, directory), { schema: 13 });
+    const saved = JSON.parse(await readFile(manifest, 'utf8'));
+    const credentials = await readFile(admin, 'utf8');
+    await stageDatabase(url, directory);
+    await writeFile(manifest, JSON.stringify({ ...saved, schema: 9999 }));
+    await assert.rejects(stageDatabase(url, directory));
+    await assert.rejects(activateDatabase(url));
+    await writeFile(manifest, JSON.stringify({ ...saved, layout: [] }));
+    await assert.rejects(stageDatabase(url, directory));
+    await writeFile(manifest, JSON.stringify(saved));
+    for (const line of ['', credentials.replace('owner', 'invalid login'), 'SECRET\tbad\trow\n']) {
+      await writeFile(admin, line);
+      await assert.rejects(
+        stageDatabase(url, directory),
+        (e: Error) => !e.message.includes('SECRET'),
+      );
+      await assert.rejects(activateDatabase(url));
+    }
+    await writeFile(admin, credentials);
+    await writeFile(join(directory, 'unexpected.sql'), 'DROP TABLE hub_accounts');
+    await assert.rejects(stageDatabase(url, directory));
+    assert.equal((await account()).snapshot().username, 'owner');
+    await db.query('CREATE TABLE hub_future (name text)');
+    await assert.rejects(exportDatabase(url, directory), /Состав таблиц/);
+  },
+);

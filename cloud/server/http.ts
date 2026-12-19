@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
 import type { Product } from '../../hub/shared/types.js';
+import { HostUpdates, WebUpdateError } from '../../hub/shared/node/web-update.js';
 import type { CloudConfig } from './config.js';
 import type { CloudDatabase } from './db.js';
 import type { CloudAuth } from './auth.js';
@@ -16,6 +17,7 @@ import { createCloudAccounts } from './application/accounts.js';
 import { HubOperations, type CloudBridgeAPI } from './application/hub-operations.js';
 import { publicAuthRoutes, privateAuthRoutes } from './http/auth.js';
 import { adminUserRoutes } from './http/admin.js';
+import { cloudUpdateRoutes } from './http/web-update.js';
 import { invitationRoutes, homesListRoutes, homeRoutes } from './http/homes.js';
 import { pairingClientRoutes, homePairingRoutes } from './http/pairing.js';
 import { firmwareDownload, homeFirmwareRoutes } from './http/firmware.js';
@@ -93,7 +95,9 @@ function originAllowed(request: IncomingMessage, config: CloudConfig): boolean {
   }
 }
 function errorBody(error: unknown) {
-  return error instanceof CloudError || error instanceof CloudBridgeError
+  return error instanceof CloudError ||
+    error instanceof CloudBridgeError ||
+    error instanceof WebUpdateError
     ? {
         status: error.statusCode,
         message: error.message,
@@ -115,6 +119,12 @@ export function createCloudServer(options: CloudServerOptions) {
     config.masterKey,
   );
   const operations = new HubOperations(bridge, homes, pairing, auditResults);
+  const updates = new HostUpdates({
+    role: 'cloud',
+    webUpdateDir: config.webUpdateDir,
+    release: config.release,
+    version: config.cloudVersion,
+  });
   const cameraMedia = new CloudCameraMedia();
   const cameraDownloads = new CloudCameraDownloads();
   const notifications = new CloudNotifications(db);
@@ -180,6 +190,7 @@ export function createCloudServer(options: CloudServerOptions) {
         const current = requireSession(session);
         if (!['GET', 'HEAD'].includes(method)) auth.csrf(request, current);
         if (await privateAuthRoutes(context, auth, product, current)) return;
+        if (await cloudUpdateRoutes(context, auth, current, updates)) return;
         if (await adminUserRoutes(context, homes, current)) return;
         if (await inboxRoutes(context, current, notifications)) return;
         if (await homesListRoutes(context, homes, current)) return;
@@ -244,6 +255,7 @@ export function createCloudServer(options: CloudServerOptions) {
     }, 2000).unref();
   });
   server.on('close', () => {
+    updates.close();
     clearInterval(auditRetry);
     clearInterval(notificationPrune);
     clearInterval(cameraPrune);

@@ -9,9 +9,11 @@ import './account.css';
 export function AccountPanel({
   onChanged,
   onLater,
+  onRestore,
 }: {
   onChanged: (username: string) => void;
   onLater?: () => void;
+  onRestore?: () => void;
 }) {
   const firstLogin = Boolean(onLater);
   const [username, setUsername] = useState('');
@@ -193,6 +195,12 @@ export function AccountPanel({
           {onLater && (
             <button type="button" class="button secondary" onClick={onLater} disabled={busy}>
               Позже
+            </button>
+          )}
+          {onRestore && (
+            <button type="button" class="button secondary" onClick={onRestore} disabled={busy}>
+              <Icon name="restore" />
+              Восстановить из ZIP
             </button>
           )}
         </div>

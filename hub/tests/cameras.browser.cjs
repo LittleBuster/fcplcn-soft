@@ -338,6 +338,7 @@ async function checkCameraMonitor({
   const open = scope.locator('[data-camera-monitor]');
   const close = monitor.getByRole('button', { name: 'Закрыть', exact: true });
   const layout = monitor.locator('[data-camera-monitor-layout]');
+  const screen = monitor.locator('[data-camera-monitor-screen]');
   const tiles = monitor.locator('[data-camera-monitor-tile]');
   const tile = (index) => monitor.locator(`[data-camera-monitor-tile="${index}"]`);
   const selection = (index) => tile(index).locator('[data-camera-monitor-camera]');
@@ -488,7 +489,31 @@ async function checkCameraMonitor({
   }
 
   try {
+    const home = /\/homes\/([^/]+)\/hub/.exec(prefix)?.[1];
+    const legacy = home ? 'fcplcn.camera-monitor.' + home : 'fcplcn.camera-monitor';
+    await page.evaluate(
+      (key) => localStorage.setItem(key, JSON.stringify({ layout: '1', cameras: [] })),
+      legacy,
+    );
+    await reloadCameras();
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), legacy)).toBeNull();
     await open.click();
+    await expect(screen).toBeEnabled();
+    await expect(screen).toHaveValue('1');
+    const rename = monitor.getByRole('button', { name: 'Переименовать экран' });
+    const screenName = monitor.getByRole('textbox', { name: 'Название экрана' });
+    await rename.click();
+    await screenName.fill('  Прихожая  ');
+    await monitor.getByRole('button', { name: 'Сохранить название' }).click();
+    await expect(screen.locator('option:checked')).toHaveText('1 · Прихожая');
+    await expect(layout).toHaveValue('1');
+    await screen.selectOption('2');
+    await expect(screen.locator('option:checked')).toHaveText('2');
+    await expect(layout).toHaveValue('4');
+    await selectLayout('9', 9);
+    await screen.selectOption('1');
+    await expect(layout).toHaveValue('1');
+    await selectLayout('4', 4);
     await expect(layout).toHaveValue('4');
     await expect(tiles).toHaveCount(4);
     await expect(selection(0)).toHaveValue('');
@@ -547,10 +572,40 @@ async function checkCameraMonitor({
       open.click(),
     ]);
     await expect(layout).toHaveValue('focus');
+    await expect(screen.locator('option:checked')).toHaveText('1 · Прихожая');
     await expect(tiles).toHaveCount(6);
     await expect(selection(0)).toHaveValue(id);
     await expect(selection(1)).toHaveValue(secondId);
     await closeStreams(await Promise.all([streamId(reopenedFirst), streamId(reopenedSecond)]));
+
+    // A second browser's old grid must not overwrite the two already stored on the hub.
+    await page.evaluate(
+      ({ legacy, id }) =>
+        localStorage.setItem(
+          legacy,
+          JSON.stringify({ layout: '1', cameras: ['', id, id, 'removed'] }),
+        ),
+      { legacy, id },
+    );
+    const [imported] = await Promise.all([
+      page.waitForResponse(
+        (reply) => reply.url().endsWith(prefix + '/monitor') && reply.request().method() === 'PUT',
+      ),
+      reloadCameras(),
+    ]);
+    assert.equal(imported.status(), 200, await imported.text());
+    const saved = (await imported.json()).screens;
+    assert.equal(saved.find(({ screen }) => screen === 1).layout, 'focus');
+    assert.equal(saved.find(({ screen }) => screen === 1).name, 'Прихожая');
+    assert.deepEqual(saved.find(({ screen }) => screen === 3).cameras, ['', id, '', '']);
+    await open.click();
+    await expect(screen).toHaveValue('3');
+    await expect(layout).toHaveValue('1');
+    await rename.click();
+    await screenName.fill('Тест');
+    await monitor.getByRole('button', { name: 'Отмена' }).click();
+    await expect(screen.locator('option:checked')).toHaveText('3');
+    await close.click();
   } finally {
     if (!playback) await page.unroute(statusRoute, pending);
   }

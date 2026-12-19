@@ -75,7 +75,7 @@ function localMinute(now: Date, schedule: SceneSchedule): LocalMinute {
 }
 
 /** @brief Validate bounded on-disk claims before trusting them as duplicate-execution barriers. */
-function validStore(value: unknown): value is StoredScheduler {
+export function validSchedulerStore(value: unknown): value is StoredScheduler {
   if (!value || typeof value !== 'object') return false;
   const record = value as StoredScheduler;
   return (
@@ -247,7 +247,7 @@ export class SceneScheduler {
       const bytes = readFileSync(this.file);
       if (bytes.length > MAX_STORE_BYTES) throw new Error('Слишком большой файл scheduler.json');
       const stored: unknown = JSON.parse(bytes.toString('utf8'));
-      if (!validStore(stored)) throw new Error('Некорректный файл scheduler.json');
+      if (!validSchedulerStore(stored)) throw new Error('Некорректный файл scheduler.json');
       this.claims = stored.claims;
       this.claimed = new Set(stored.claims);
       this.events = stored.events;

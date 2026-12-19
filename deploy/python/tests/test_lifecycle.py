@@ -165,6 +165,7 @@ class LifecycleTests(unittest.TestCase):
         repository = self.root / "checkout"
         repository.mkdir()
         source = self.source_fixture().rename(repository / "fcplcn-soft")
+        (source / "hub/package.json").write_text('{"version":"0.1.0"}')
         (source / ".gitignore").write_text("sdkconfig\n")
         script = source / "hub/deploy/install"
         script.write_text("#!/bin/sh\n")
@@ -186,6 +187,7 @@ class LifecycleTests(unittest.TestCase):
         record = prepare_source(runner, self.state, repository, role="hub")
         snapshot = self.state / "releases" / record["revision"] / "source"
         self.assertEqual(record["commit"], commit)
+        self.assertEqual(record["hubVersion"], "0.1.1")
         self.assertEqual(record["content"], tree_digest(snapshot))
         self.assertFalse((snapshot / "sdkconfig").exists())
         self.assertFalse((snapshot / ".env.production").exists())
@@ -490,11 +492,11 @@ class LifecycleTests(unittest.TestCase):
         point_release(self.state, "current", self.stack.release)
         return self.args(role, "update")
 
-    def run_update(self, args, record=None):
+    def run_update(self, args, record=None, **options):
         with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
              patch("lib.lifecycle.prepare_source", return_value=dict(record or self.record)), \
              contextlib.redirect_stdout(io.StringIO()):
-            deploy(args, self.runner, self.state, self.root)
+            deploy(args, self.runner, self.state, self.root, **options)
 
     def test_remove_keeps_installation_and_limits_docker_teardown_to_its_project(self):
         self.update_fixture("cloud")
@@ -678,6 +680,41 @@ class LifecycleTests(unittest.TestCase):
         pinned = read_json(self.state / "current/release.json")["serviceImages"]
         self.assertEqual(pinned, {"db": "sha256:postgres-new", "broker": "sha256:mosquitto-new",
                                   "caddy": "sha256:caddy-new"})
+
+    def test_cloud_web_update_checks_identity_before_backup_and_https_before_publish(self):
+        args = self.update_fixture("cloud")
+        commit = "d" * 40
+        record = dict(self.record, revision="git-" + commit, commit=commit,
+                      cloudVersion="1.2.3", content="f" * 64)
+        candidate = Stack(self.runner, self.state, self.metadata, record)
+        scripts = candidate.source / "deploy/python"
+        scripts.mkdir(parents=True)
+        (scripts / "hub_updater.py").touch()
+        self.assertFalse(candidate.supports_web_updates)
+        (scripts / "web_updater.py").touch()
+        labels = commit + " https://github.com/test/repository linux/arm64 FCPLCn "
+        for title in ("hub 1.2.3", "cloud 1.2.4", "cloud"):
+            self.runner.image_ids["sha256:verified-image"] = labels + title
+            with self.assertRaisesRegex(DeploymentError, "образа"):
+                self.run_update(args, record, web_commit=commit)
+        self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
+        self.runner.image_ids["sha256:verified-image"] = labels + "cloud 1.2.3"
+        with patch("lib.docker.wait_for_cloud_https") as verify:
+            self.run_update(args, record, web_commit=commit)
+        verify.assert_called_once_with("https://cloud.example.com", 443)
+        self.assertEqual(read_json(self.state / "current/release.json")["cloudVersion"], "1.2.3")
+        self.assertTrue(list((self.state / "backups").glob("*/manifest.json")))
+        services = read_json(self.state / "current/installer.compose.json")["services"]
+        self.assertEqual(services["cloud"]["environment"], {
+            "FCPLCN_CLOUD_RELEASE": commit, "FCPLCN_CLOUD_VERSION": "1.2.3",
+            "FCPLCN_CLOUD_UPDATE_DIR": "/run/fcplcn-update",
+        })
+        self.assertEqual(services["cloud"]["volumes"], [
+            f"{self.state}/web-update/status:/run/fcplcn-update/status:ro",
+            f"{self.state}/web-update/requests:/run/fcplcn-update/requests",
+        ])
+        for service in ("caddy", "broker", "db"):
+            self.assertNotIn("fcplcn-update", str(services[service]))
 
     def test_postgres_minor_updates_keep_pgdata_and_major_updates_are_blocked(self):
         args = self.update_fixture("cloud")

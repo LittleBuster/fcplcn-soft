@@ -125,6 +125,14 @@ export function HubLayout({
                 Облако
               </button>
               <button
+                class={view === 'backup' || view === 'restore' ? 'nav-item active' : 'nav-item'}
+                onClick={() => navigate('backup')}
+                data-nav="system"
+              >
+                <Icon name="settings" />
+                Система
+              </button>
+              <button
                 class={view === 'account' ? 'nav-item active' : 'nav-item'}
                 onClick={() => navigate('account')}
                 data-nav="account"
@@ -178,9 +186,11 @@ export function HubLayout({
                             ? 'Камеры'
                             : view === 'cloud'
                               ? 'Облако'
-                              : view === 'account'
-                                ? 'Учётная запись'
-                                : 'Обзор'}
+                              : view === 'backup' || view === 'restore'
+                                ? 'Система'
+                                : view === 'account'
+                                  ? 'Учётная запись'
+                                  : 'Обзор'}
             </strong>
           </div>
           <div class="topbar-right">
@@ -212,10 +222,14 @@ export function HubLayout({
           {session.mode === 'demo' ? (
             <div class="demo-banner">
               <span class="demo-label">ДЕМО</span>
-              <p>
-                Виртуальный дом — можно переключать устройства. Реальное оборудование не
-                затрагивается.
-              </p>
+              {view === 'pult' ? (
+                <p>Виртуальный дом</p>
+              ) : (
+                <p>
+                  Виртуальный дом — можно переключать устройства. Реальное оборудование не
+                  затрагивается.
+                </p>
+              )}
               <Icon name="plc" />
             </div>
           ) : null}

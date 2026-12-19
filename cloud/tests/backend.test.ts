@@ -2,7 +2,8 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rmdir, rm } from 'node:fs/promises';
+import { setTimeout as wait } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -21,7 +22,7 @@ import { CloudDatabase } from '../server/db.js';
 import { createCloudServer } from '../server/http.js';
 import { CloudBridgeError } from '../server/bridge.js';
 import { CloudHubRepository } from '../server/storage/hubs.js';
-import type { CloudConfig } from '../server/config.js';
+import { loadCloudConfig, type CloudConfig } from '../server/config.js';
 import { totp } from '../server/totp.js';
 import type {
   AdminUserCreate,
@@ -31,6 +32,7 @@ import type {
   HomeView,
 } from '../shared/api.js';
 import { deferred } from './deferred.js';
+import homeIllustrations from '../shared/home-illustrations.json' with { type: 'json' };
 
 const databaseUrl = process.env.FCPLCN_CLOUD_TEST_DATABASE_URL;
 const options = { skip: !databaseUrl, timeout: 30000 };
@@ -572,6 +574,458 @@ async function fixture(t: TestContext, defaultAdmin = false) {
     },
   };
 }
+
+test(
+  'home illustrations migrate existing homes, stay scoped and survive relogin',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const house = await f.home('Главный дом');
+    const next = await f.home('Второй дом');
+    assert.equal(house.illustration, 'house');
+
+    // Emulate an installation from before the illustration column existed in this isolated schema.
+    await f.db.query('ALTER TABLE cloud_homes DROP COLUMN illustration');
+    await f.db.migrate();
+    const path = '/api/v1/homes/' + house.id;
+    const route = path + '/illustration';
+    const detail = async (client: typeof f.owner = f.owner) =>
+      ((await (await client.call(path)).json()) as { home: HomeView }).home;
+    assert.deepEqual(await detail(), house);
+    await assert.rejects(
+      f.db.query("UPDATE cloud_homes SET illustration='svg' WHERE id=$1", [house.id]),
+      { code: '23514' },
+    );
+
+    for (const payload of [
+      {},
+      { illustration: 42 },
+      { illustration: null },
+      { illustration: 'other' },
+      { illustration: 'https://example.test/house.svg' },
+      { illustration: '<svg />' },
+      { illustration: '__proto__' },
+      { illustration: 'garage', name: 'Подмена' },
+    ]) {
+      assert.equal((await f.owner.call(route, payload, 'PATCH')).status, 400);
+    }
+    assert.deepEqual(await detail(), house);
+    for (const illustration of Object.keys(homeIllustrations)) {
+      const changed = await f.owner.call(route, { illustration }, 'PATCH');
+      assert.equal(changed.status, 200);
+      assert.deepEqual(await changed.json(), { home: { ...house, illustration } });
+    }
+    const saved = { ...house, illustration: 'village' };
+    assert.equal(
+      (await f.owner.call(route, { illustration: saved.illustration }, 'PATCH')).status,
+      200,
+    );
+    assert.deepEqual(await detail(), saved);
+    assert.equal((await f.owner.call('/api/v1/auth/logout', {})).status, 200);
+    await f.db.migrate();
+    await f.restart();
+    const again = f.client();
+    const login = await again.call('/api/v1/auth/login', {
+      email: 'owner@example.test',
+      password: 'Owner-password-123',
+    });
+    assert.equal(login.status, 200);
+    await again.session(login);
+    assert.deepEqual(await detail(again), saved);
+    const list = await again.call('/api/v1/homes');
+    assert.deepEqual(await list.json(), { homes: [saved, next] });
+    const renamed = await again.call(path, { name: 'Дача' }, 'PATCH');
+    assert.deepEqual(await renamed.json(), { ...saved, name: 'Дача' });
+  },
+);
+
+test(
+  'changing the illustration requires CSRF and cloud administration for this particular home',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const other = await f.home('Дача');
+    const path = '/api/v1/homes/' + home.id;
+    const route = path + '/illustration';
+    const payload = { illustration: 'greenhouse' };
+    const client = f.client();
+    assert.equal((await client.call(route, payload, 'PATCH')).status, 401);
+    assert.equal((await f.owner.call(route, payload, 'PATCH', undefined, false)).status, 403);
+    const token = await f.invite(home.id, 'owner');
+    const accepted = await client.call('/api/v1/invites/accept', {
+      token,
+      email: 'member@example.test',
+      name: 'Владелец',
+      password: 'Member-password-123',
+    });
+    const session = await client.session(accepted);
+    const memberId = session.user!.id;
+    assert.equal((await client.call(route, payload, 'PATCH')).status, 403);
+    const access = '/api/v1/admin/users/' + memberId;
+    const changeAdmin = (isAdmin: boolean) =>
+      f.owner.call(access, { isAdmin, notificationsEnabled: true, homeIds: [home.id] }, 'PATCH');
+    assert.equal((await changeAdmin(true)).status, 200);
+    assert.equal(
+      (await client.call('/api/v1/homes/' + other.id + '/illustration', payload, 'PATCH')).status,
+      404,
+    );
+    assert.equal((await client.call(route, payload, 'PATCH')).status, 200);
+    assert.equal((await changeAdmin(false)).status, 200);
+    assert.equal((await client.call(route, { illustration: 'office' }, 'PATCH')).status, 403);
+    const view = await client.call(path);
+    assert.deepEqual(((await view.json()) as { home: HomeView }).home, {
+      ...home,
+      ...payload,
+      canConfigure: false,
+    });
+  },
+);
+
+test(
+  'tile layouts migrate existing memberships and reject conflicting saves',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const house = await f.home();
+    const other = await f.home('Дача');
+    const route = '/api/v1/homes/' + house.id + '/tile-layout';
+    const empty = { order: [], revision: 0 };
+    await f.db.query('ALTER TABLE cloud_members DROP COLUMN tile_order, DROP COLUMN tile_revision');
+    await f.db.migrate();
+    assert.deepEqual(await (await f.owner.call(route)).json(), empty);
+
+    const first = ['fcplcn-B16/lights/lamp-1', 'fcplcn-B16/security/alarm'];
+    const second = [...first].reverse();
+    const saves = await Promise.all(
+      [first, second].map((order) => f.owner.call(route, { order, revision: 0 }, 'PATCH')),
+    );
+    assert.deepEqual(saves.map((response) => response.status).sort(), [200, 409]);
+    const winner = saves[0].status === 200 ? 0 : 1;
+    const saved = { order: [first, second][winner], revision: 1 };
+    assert.deepEqual(await saves[winner].json(), saved);
+    assert.equal((await f.owner.call(route, empty, 'PATCH')).status, 409);
+    assert.deepEqual(
+      await (await f.owner.call('/api/v1/homes/' + other.id + '/tile-layout')).json(),
+      empty,
+    );
+    await f.db.migrate();
+    await f.restart();
+    const again = f.client();
+    await again.session(
+      await again.call('/api/v1/auth/login', {
+        email: 'owner@example.test',
+        password: 'Owner-password-123',
+      }),
+    );
+    assert.deepEqual(await (await again.call(route)).json(), saved);
+    assert.deepEqual(await (await again.call(route, { order: [], revision: 1 }, 'PATCH')).json(), {
+      order: [],
+      revision: 2,
+    });
+    assert.deepEqual(f.requests, []);
+  },
+);
+
+test('viewers can arrange only their own tiles until membership is revoked', options, async (t) => {
+  const f = await fixture(t);
+  const house = await f.home();
+  const other = await f.home('Другой дом');
+  const path = '/api/v1/homes/' + house.id;
+  const route = path + '/tile-layout';
+  const data = { order: ['fcplcn-test/heating/automation'], revision: 0 };
+  const viewer = f.client();
+  assert.equal((await viewer.call(route)).status, 401);
+  assert.equal((await viewer.call(route, data, 'PATCH')).status, 401);
+  const accepted = await viewer.call('/api/v1/invites/accept', {
+    token: await f.invite(house.id, 'viewer'),
+    email: 'member@example.test',
+    name: 'Наблюдатель',
+    password: 'Member-password-123',
+  });
+  const session = await viewer.session(accepted);
+  const portal = await viewer.call(path + '/hub/session');
+  const user = (await portal.json()) as { cloudUserId: string; csrfToken: string };
+  assert.equal(user.cloudUserId, session.user!.id);
+  assert.ok(user.csrfToken === session.csrfToken);
+  // An old portal tab must not load or edit the owner's layout after another login.
+  for (const method of ['GET', 'PATCH']) {
+    const stale = await fetch(new URL(route, portal.url), {
+      method,
+      headers: { Cookie: f.owner.cookie(), 'X-FCPLCN-CSRF': user.csrfToken },
+    });
+    assert.equal(stale.status, 403);
+  }
+  assert.equal((await viewer.call(path + '/hub/tile-layout')).status, 404);
+  assert.equal((await viewer.call(path + '/hub/tile-layout', data, 'PATCH')).status, 404);
+  const forbidden = '/api/v1/homes/' + other.id + '/tile-layout';
+  assert.equal((await viewer.call(forbidden)).status, 404);
+  assert.equal((await viewer.call(forbidden, data, 'PATCH')).status, 404);
+  assert.equal((await viewer.call(route, data, 'PATCH', undefined, false)).status, 403);
+  assert.equal(
+    (await viewer.call(route, { ...data, userId: f.ownerSession.user!.id }, 'PATCH')).status,
+    400,
+  );
+  const saved = { ...data, revision: 1 };
+  assert.deepEqual(await (await viewer.call(route, data, 'PATCH')).json(), saved);
+  assert.deepEqual(await (await viewer.call(route)).json(), saved);
+  assert.deepEqual(
+    await (await viewer.call(route, undefined, 'GET', undefined, false)).json(),
+    saved,
+  );
+  assert.deepEqual(await (await f.owner.call(route)).json(), { order: [], revision: 0 });
+  const member = path + '/members/' + session.user!.id;
+  assert.equal((await f.owner.call(member, {}, 'DELETE')).status, 200);
+  assert.equal((await viewer.call(route)).status, 404);
+  assert.equal((await viewer.call(route, saved, 'PATCH')).status, 404);
+  const token = await f.invite(house.id, 'operator');
+  assert.equal((await viewer.call('/api/v1/invites/accept', { token })).status, 200);
+  assert.deepEqual(await (await viewer.call(route)).json(), { order: [], revision: 0 });
+  assert.deepEqual(f.requests, []);
+});
+
+test(
+  'tile layouts cannot be saved after the session is revoked during an upload',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const auth = f.server.auth;
+    const session = auth.session.bind(auth);
+    auth.session = async (...args) => {
+      const current = await session(...args);
+      if (current)
+        await f.db.query('DELETE FROM cloud_sessions WHERE token_hash=$1', [current.tokenHash]);
+      return current;
+    };
+    const route = '/api/v1/homes/' + home.id + '/tile-layout';
+    const patch = await f.owner.call(route, { order: [], revision: 0 }, 'PATCH');
+    assert.equal(patch.status, 401);
+    assert.deepEqual(await f.server.homes.tileLayout(f.ownerSession.user!.id, home.id), {
+      order: [],
+      revision: 0,
+    });
+  },
+);
+
+test(
+  'tile layouts accept up to 2048 unique desktop IDs with a bounded JSON body',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const route = '/api/v1/homes/' + (await f.home()).id + '/tile-layout';
+    const kinds = [
+      'lights',
+      'sockets',
+      'thermostats',
+      'meteo',
+      'irrigation',
+      'security',
+      'tanks',
+      'leaks',
+      'power',
+      'heating',
+    ];
+    const order = Array.from(
+      { length: 2048 },
+      (_, i) =>
+        'fcplcn-' +
+        'A'.repeat(96) +
+        '/' +
+        kinds[i % kinds.length] +
+        '/' +
+        String(i).padStart(32, '_'),
+    );
+    const id = order[0];
+    for (const invalid of [
+      {},
+      { order: [] },
+      { revision: 0 },
+      { order: id, revision: 0 },
+      { order: [null], revision: 0 },
+      { order: [id, id], revision: 0 },
+      { order: [...order, 'fcplcn-test/meteo/one'], revision: 0 },
+      ...[-1, 0.5, '0', null, 2147483647, Number.MAX_SAFE_INTEGER].map((revision) => ({
+        order: [],
+        revision,
+      })),
+      ...[
+        id + '0',
+        'fcplcn-test/meteo/../',
+        'fcplcn-B16/cameras/1',
+        'fcplcn-/power/x',
+        'other/lights/a',
+        'fcplcn-x/lights/',
+        'fcplcn-x/lights/a\n',
+        id.replace('fcplcn-', 'fcplcn-X'),
+      ].map((value) => ({ order: [value], revision: 0 })),
+    ]) {
+      assert.equal((await f.owner.call(route, invalid, 'PATCH')).status, 400);
+    }
+    const large = { order: ['x'.repeat(384 * 1024)], revision: 0 };
+    assert.equal((await f.owner.call(route, large, 'PATCH')).status, 413);
+    const response = await f.owner.call(route, { order, revision: 0 }, 'PATCH');
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { order, revision: 1 });
+    assert.deepEqual(await (await f.owner.call(route)).json(), { order, revision: 1 });
+  },
+);
+
+const updatePath = '/api/v1/system/update';
+async function updateFixture(t: TestContext, defaultAdmin = false) {
+  const f = await fixture(t, defaultAdmin);
+  const root = f.config.dataDir;
+  const current = 'a'.repeat(40),
+    version = 'b'.repeat(40),
+    nonce = '1'.repeat(32);
+  const host = loadCloudConfig({
+    FCPLCN_CLOUD_DATABASE_URL: f.config.databaseUrl,
+    FCPLCN_CLOUD_MQTT_USERNAME: f.config.mqttUsername,
+    FCPLCN_CLOUD_MQTT_PASSWORD: f.config.mqttPassword,
+    FCPLCN_CLOUD_DATA_DIR: root,
+    FCPLCN_CLOUD_UPDATE_DIR: root,
+    FCPLCN_CLOUD_VERSION: '0.1.52',
+    FCPLCN_CLOUD_RELEASE: current,
+  });
+  f.config.webUpdateDir = host.webUpdateDir;
+  f.config.release = host.release;
+  f.config.cloudVersion = host.cloudVersion;
+  await f.restart();
+  const requests = join(root, 'requests');
+  await mkdir(requests);
+  await mkdir(join(root, 'status'));
+  const report = (changes: Record<string, unknown> = {}) =>
+    writeFile(
+      join(root, 'status/state.json'),
+      JSON.stringify({
+        role: 'cloud',
+        status: 'available',
+        current,
+        version,
+        nonce,
+        availableVersion: '0.1.53',
+        private: 'never expose this',
+        ...changes,
+      }),
+    );
+  async function signal(name: string) {
+    for (let i = 0; i < 250 && !(await readdir(requests)).length; i++) await wait(10);
+    assert.deepEqual(await readdir(requests), [name]);
+    await rmdir(join(requests, name));
+  }
+  await report();
+  return { f, current, version, nonce, requests, report, signal };
+}
+
+test(
+  'only cloud administrators can check this installation and approve an exact version with MFA',
+  options,
+  async (t) => {
+    const { f, current, version, nonce, requests, report, signal } = await updateFixture(t);
+    const install = updatePath + '/install',
+      check = updatePath + '/check';
+    const proof = { adminPassword: 'Owner-password-123', version };
+    const view = async () =>
+      (await (await f.owner.call(updatePath)).json()) as Record<string, unknown>;
+    assert.equal((await f.client().call(updatePath)).status, 401);
+    const home = await f.home();
+    const localOwner = f.client();
+    const member = await localOwner.session(
+      await localOwner.call('/api/v1/invites/accept', {
+        token: await f.invite(home.id, 'owner'),
+        email: 'member@example.test',
+        name: 'Владелец дома',
+        password: 'Member-password-123',
+      }),
+    );
+    assert.equal(member.user?.isAdmin, false);
+    assert.equal((await localOwner.call(updatePath)).status, 403);
+    assert.equal((await localOwner.call(check, {})).status, 403);
+    assert.equal((await localOwner.call(install, proof)).status, 403);
+    assert.equal((await f.owner.call(check, {}, 'POST', undefined, false)).status, 403);
+    assert.equal((await f.owner.call(install, proof, 'POST', 'https://other.invalid')).status, 403);
+    assert.equal((await f.owner.call(install, { ...proof, repo: 'other' })).status, 400);
+    await report({ role: undefined });
+    assert.equal((await view()).status, 'disabled');
+    await report({ role: 'hub' });
+    assert.equal((await view()).status, 'disabled');
+    assert.equal((await f.owner.call(check, {})).status, 409);
+    await report();
+    assert.deepEqual(await view(), {
+      current,
+      version,
+      status: 'available',
+      currentVersion: '0.1.52',
+      availableVersion: '0.1.53',
+    });
+    const next = '2'.repeat(32);
+    const checking = f.owner.call(check, {});
+    await signal('check-' + nonce);
+    await report({ nonce: next });
+    assert.equal((await checking).status, 202);
+    assert.equal((await f.owner.call(check, {})).status, 429);
+    const enrollment = await f.owner.call('/api/v1/auth/totp/setup', {
+      password: proof.adminPassword,
+    });
+    const { secret } = (await enrollment.json()) as { secret: string };
+    const confirmed = await f.owner.call('/api/v1/auth/totp/confirm', { code: totp(secret) });
+    assert.equal(confirmed.status, 200);
+    const approve = { ...proof, code: totp(secret) };
+    assert.equal((await f.owner.call(install, { ...approve, adminPassword: 'wrong' })).status, 403);
+    assert.equal((await f.owner.call(install, proof)).status, 403);
+    assert.equal((await f.owner.call(install, { ...proof, code: 'stale' })).status, 403);
+    assert.equal((await f.owner.call(install, { ...approve, version: current })).status, 409);
+    assert.deepEqual(await readdir(requests), []);
+    const installing = f.owner.call(install, approve);
+    await signal('install-' + next);
+    await report({ job: next, status: 'updating', progress: 35 });
+    const response = await installing;
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), {
+      current,
+      version,
+      status: 'updating',
+      currentVersion: '0.1.52',
+      availableVersion: '0.1.53',
+      job: next,
+      progress: 35,
+    });
+    assert.equal((await f.owner.call(install, approve)).status, 409);
+    await report({ current: version, status: 'done', job: next, progress: 100 });
+    assert.equal((await view()).status, 'disabled');
+    f.config.release = version;
+    f.config.cloudVersion = '0.1.53';
+    await f.restart();
+    assert.equal((await view()).status, 'done');
+    assert.deepEqual(await readdir(requests), []);
+    assert.equal(f.requests.length, 0, 'Cloud server updates must never be routed to a home');
+  },
+);
+
+test(
+  'cloud updates require a nonempty admin password and throttle reauthentication',
+  options,
+  async (t) => {
+    const { f, version, requests } = await updateFixture(t, true);
+    const view = async () =>
+      (await (await f.owner.call(updatePath)).json()) as Record<string, unknown>;
+    const install = (adminPassword: string) =>
+      f.owner.call(updatePath + '/install', { version, adminPassword });
+    assert.equal((await view()).status, 'disabled');
+    assert.equal((await f.owner.call(updatePath + '/check', {})).status, 403);
+    assert.equal((await install('')).status, 403);
+    await f.owner.session(
+      await f.owner.call('/api/v1/auth/password', {
+        currentPassword: '',
+        password: 'My-new-password-123',
+      }),
+    );
+    assert.equal((await view()).status, 'available');
+    for (let i = 0; i < 5; i++) assert.equal((await install('bad')).status, 403);
+    assert.equal((await install('My-new-password-123')).status, 429);
+    assert.deepEqual(await readdir(requests), []);
+  },
+);
 
 test(
   'default admin accepts an empty password once and edited account credentials survive actual server restart',

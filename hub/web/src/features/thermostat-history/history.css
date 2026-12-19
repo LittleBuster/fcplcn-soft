@@ -2,13 +2,13 @@
   --thermostat-actual: var(--amber);
   --thermostat-setpoint: #a4d5b9;
   --thermostat-relay-on: #63ceaa;
-  --thermostat-relay-off: #33475e;
-  --thermostat-relay-unknown: #58667a;
+  --thermostat-relay-off: #3c4550;
+  --thermostat-relay-unknown: #586374;
   margin: 0;
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #101723;
+  background: var(--bg);
 }
 
 .thermostat-history-caption {
@@ -85,7 +85,7 @@
 }
 
 .thermostat-history-chart svg text {
-  fill: #a4b4ca;
+  fill: #b6bec9;
   font-size: 13px;
 }
 

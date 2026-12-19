@@ -14,10 +14,13 @@ export type IconName =
   | 'camera'
   | 'camera-off'
   | 'monitor'
+  | 'pencil'
   | 'fullscreen'
   | 'plc'
   | 'activity'
   | 'settings'
+  | 'backup'
+  | 'restore'
   | 'filter'
   | 'arrow'
   | 'back'
@@ -66,6 +69,13 @@ export type IconName =
   | 'key';
 
 const drawings: Record<IconName, ComponentChildren> = {
+  pencil: <path d="M4 16 16.3 3.7a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4M4 16l4 4" />,
+  backup: (
+    <>
+      <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+    </>
+  ),
+  restore: <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8m7-11v5l3 2" />,
   camera: (
     <>
       <path d="m5 7 12.5-4 2.5 7-12.5 4L5 7Z" />

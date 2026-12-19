@@ -2,12 +2,6 @@
   position: relative;
 }
 
-.notification-trigger.active {
-  border-color: #6189b9;
-  background: #243a54;
-  color: #d3e6ff;
-}
-
 .notification-count {
   position: absolute;
   top: -5px;
@@ -18,8 +12,8 @@
   place-items: center;
   padding: 0 3px;
   border-radius: 9px;
-  background: #a4c9f8;
-  color: #10233c;
+  background: var(--accent);
+  color: var(--accent-text);
   font-size: 10px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -51,8 +45,8 @@
 }
 
 .notification-row.unread {
-  border-color: #4a678c;
-  background: #1b2c41;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
 }
 
 .notification-meta {
@@ -60,7 +54,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
-  color: #a9bfdc;
+  color: var(--secondary-text);
   font-size: 13px;
 }
 
@@ -78,13 +72,13 @@
 }
 
 .notification-new {
-  color: #b7d5ff;
+  color: var(--accent);
   font-size: 12px;
 }
 
 .notification-row p {
   margin: 8px 0 0;
-  color: #d7e4f6;
+  color: var(--text);
   white-space: pre-wrap;
 }
 

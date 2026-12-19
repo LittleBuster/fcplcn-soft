@@ -1,9 +1,10 @@
 /** @file Последний снимок хаба и отменяемый опрос без параллельных запросов. */
 import { useState, useRef, useEffect } from 'preact/hooks';
-import type { HubSnapshot } from '../../../shared/types.js';
+import type { HubSnapshot, SessionView } from '../../../shared/types.js';
 import type { PultSettingsView } from '../../../shared/pult.js';
 import { api, ApiError } from '../api';
 import type { HubSession } from './use-hub-session';
+import { portal } from '../portal';
 
 const overviewTimeoutMs = 8000;
 type Cancellation = 'cancelled' | 'timeout';
@@ -14,7 +15,7 @@ interface OverviewRequest {
 }
 
 /** Не позволяет старому опросу перезаписать новую сессию или принятые изменения сценариев. */
-export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void) {
+export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, paused = false) {
   const { session, sessionRef, sessionVersion, setSession } = auth;
   const [snapshot, setSnapshot] = useState<HubSnapshot | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -34,7 +35,14 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void) {
 
   /** Применяет только ответ текущей сессии; намеренная отмена не становится сетевой ошибкой. */
   async function refresh(signal?: AbortSignal) {
-    if (activeRequest.current || !sessionRef.current?.authenticated || document.hidden) return;
+    if (
+      activeRequest.current ||
+      !sessionRef.current?.authenticated ||
+      sessionRef.current.maintenance ||
+      paused ||
+      document.hidden
+    )
+      return;
     if (navigator.onLine === false) {
       setConnectionFresh(false);
       setLoadError('Нет связи с хабом. Проверьте подключение к локальной сети.');
@@ -102,7 +110,19 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void) {
         setSnapshot(null);
         onUnauthorized();
         setSession((value) => (value ? { ...value, authenticated: false } : null));
-      } else setLoadError(error instanceof Error ? error.message : 'Не удалось обновить состояния');
+      } else {
+        setLoadError(error instanceof Error ? error.message : 'Не удалось обновить состояния');
+        // Перенос мог начаться в другом окне или на другом компьютере.
+        if (!portal && error instanceof ApiError && error.status === 503) {
+          const current = await api<SessionView>('/session', {
+            signal: request.controller.signal,
+          }).catch(() => null);
+          if (current?.maintenance && version === sessionVersion.current && !request.reason) {
+            setSnapshot(null);
+            setSession(current);
+          }
+        }
+      }
     } finally {
       window.clearTimeout(timer);
       signal?.removeEventListener('abort', externalAbort);
@@ -115,7 +135,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void) {
   }
 
   useEffect(() => {
-    if (!session?.authenticated) return;
+    if (!session?.authenticated || session.maintenance || paused) return;
     const abort = new AbortController();
     setConnectionFresh(false);
     void refresh(abort.signal);
@@ -150,7 +170,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void) {
       window.removeEventListener('online', restore);
       window.removeEventListener('offline', offline);
     };
-  }, [session?.authenticated]);
+  }, [session?.authenticated, session?.maintenance, paused]);
 
   /** Старый опрос не заменяет уже подтверждённый выбор датчика. */
   function acceptPultSettings(value: PultSettingsView) {

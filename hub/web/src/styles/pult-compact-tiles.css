@@ -1,0 +1,249 @@
+/* В строке пульта высотой 210 px нижняя панель всегда остаётся доступной. */
+:is(.devices.pult-page, .pult-page .pult-controls.paged) {
+  .pult-tile {
+    min-height: 0;
+    --footer-height: 42px;
+  }
+  .pult-tile-face {
+    min-height: 0;
+    padding: 14px 16px 10px;
+  }
+  .pult-tile-top {
+    flex: none;
+    margin-bottom: 10px;
+  }
+  .pult-tile-state {
+    flex: none;
+    margin-top: 6px;
+  }
+  :is(.pult-tile-footer, .pult-tile > .pult-tile-source) {
+    flex: 0 0 var(--footer-height);
+  }
+  .pult-tile-source,
+  .pult-tile-footer > button {
+    min-height: var(--footer-height);
+    height: var(--footer-height);
+    padding-block: 0;
+  }
+  .pult-tile-source {
+    padding-inline: 14px;
+  }
+  .pult-tile-source > span:last-child {
+    flex: none;
+    font-size: inherit;
+  }
+  .pult-tile-source > span:first-child {
+    max-height: 2lh;
+    line-height: 1.25;
+  }
+  :is(
+    .pult-tile-name,
+    .pult-tile-error,
+    .irrigation-name,
+    .pult-tile-source > span:first-child,
+    .leak-heading h3,
+    .leak-sensors,
+    .leak-content > .inline-error
+  ) {
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--secondary-line) transparent;
+  }
+  :is(.pult-tile-name, .irrigation-name) {
+    flex: none;
+    max-height: 2lh;
+  }
+  :is(.pult-tank-face, .irrigation-face, .pult-tile-face:has(.pult-tile-error)) {
+    padding-block: 9px;
+  }
+  :is(.pult-tank-face, .pult-tile-face:has(.pult-tile-error)) .pult-tile-name,
+  .irrigation-name {
+    font-size: 16px;
+    line-height: 1.25;
+  }
+  .pult-tile-face:has(.pult-tile-error) {
+    .pult-tile-top {
+      margin-bottom: 5px;
+    }
+    .pult-tile-icon .icon {
+      width: 42px;
+      height: 42px;
+    }
+    .pult-tile-readings {
+      gap: 3px;
+    }
+    [data-pult-reading] {
+      font-size: 25px;
+    }
+    :is(.pult-tile-humidity, .pult-tile-setpoint) {
+      font-size: 17px;
+    }
+    .pult-tile-state,
+    .pult-tile-error {
+      margin-top: 4px;
+    }
+    .pult-tile-error {
+      max-height: 2lh;
+      line-height: 1.25;
+    }
+  }
+  .pult-kind-security.pult-state-error :is(.pult-tile-icon, .pult-tile-state) {
+    color: #ff9aa7;
+  }
+
+  /* Подача и обратка котла в заголовке, температуры насоса под реле. */
+  .pult-kind-heating .pult-monitoring-face {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto 1fr auto;
+    column-gap: 6px;
+    align-items: center;
+    padding: 9px 12px 8px;
+  }
+  .pult-kind-heating .pult-monitoring-top {
+    display: contents;
+  }
+  .pult-kind-heating .pult-tile-icon .icon {
+    width: 25px;
+    height: 25px;
+  }
+  .pult-boiler-temperatures.pult-tile-readings {
+    grid-area: 1 / 3 / 3 / 4;
+    gap: 2px;
+  }
+  .pult-boiler-temperatures .pult-tile-reading {
+    font-size: 23px;
+  }
+  .pult-boiler-temperatures .pult-tile-humidity {
+    font-size: 16px;
+  }
+  .pult-boiler-temperatures small {
+    font-size: 11px;
+  }
+  .pult-kind-heating .pult-tile-name {
+    font-size: 16px;
+  }
+  .pult-kind-heating .pult-tile-state {
+    grid-column: 1 / 3;
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.15;
+  }
+  .pult-monitoring-outputs {
+    grid-column: 1 / -1;
+    margin: 0;
+    padding-top: 4px;
+    gap: 3px;
+  }
+  .pult-pump-temperatures {
+    margin: 2px 0 0;
+  }
+  .pult-pump-temperatures > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 3px;
+  }
+  .pult-pump-temperatures dd {
+    flex-wrap: nowrap;
+    margin: 0;
+    font-size: 14px;
+  }
+  .pult-floor-trigger {
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    min-height: 36px;
+    padding: 3px 7px;
+    margin: 0;
+  }
+  .pult-floor-trigger > :is(strong, .icon) {
+    grid-area: auto;
+  }
+  .pult-floor-trigger > strong {
+    font-size: 14px;
+  }
+
+  /* Дополнительные строки бака, расписания и выносной ёмкости. */
+  .pult-tank-top {
+    margin-bottom: 5px;
+  }
+  .pult-tank-statuses {
+    flex: none;
+  }
+  .pult-tank-statuses .pult-tile-state {
+    margin: 0;
+  }
+  .irrigation-top {
+    margin-bottom: 5px;
+  }
+  .irrigation-top .irrigation-symbol {
+    width: 45px;
+    height: 45px;
+  }
+  .irrigation-face:has(.irrigation-remote-tank) .irrigation-symbol {
+    width: 34px;
+    height: 34px;
+  }
+  .irrigation-details {
+    flex: none;
+    gap: 2px;
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  /* При большом числе датчиков остаются видны тревога и состояние крана. */
+  .leak-content {
+    min-height: 0;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    padding: 12px 14px;
+    gap: 6px;
+  }
+  .leak-content:has(> .inline-error) {
+    gap: 4px;
+    padding-block: 9px;
+  }
+  .leak-heading p {
+    line-height: 1.3;
+  }
+  .leak-heading h3 {
+    max-height: 2lh;
+    font-size: 16px;
+  }
+  .leak-heading p,
+  .leak-valve-status,
+  .leak-sensors {
+    font-size: 12px;
+  }
+  .leak-sensors {
+    align-content: start;
+    gap: 3px;
+  }
+  .leak-sensors li:has(.inline-error) {
+    order: -1;
+  }
+  .leak-content > .inline-error {
+    max-height: 2lh;
+    line-height: 1.25;
+  }
+
+  /* На сенсорном экране сохраняем крупные области нажатия. */
+  @media (pointer: coarse) {
+    .pult-tile {
+      --footer-height: 48px;
+    }
+    :is(.pult-tank-face, .irrigation-face, .pult-tile-face:has(.pult-tile-error)) {
+      padding-block: 6px;
+    }
+    .pult-kind-heating .pult-monitoring-face {
+      padding-block: 6px;
+    }
+    .pult-monitoring-outputs {
+      padding-top: 2px;
+      gap: 2px;
+    }
+    .pult-floor-trigger {
+      min-height: 48px;
+    }
+  }
+}
