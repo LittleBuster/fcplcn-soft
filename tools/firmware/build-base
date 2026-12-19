@@ -23,7 +23,8 @@ case "$FCPLCN_BOARD_PROFILE" in
 esac
 FCPLCN_BUILD_DIR="${FCPLCN_BASE_BUILD_DIR:-$FCPLCN_DEFAULT_BUILD_DIR}"
 FCPLCN_DIST_DIR="${FCPLCN_BASE_DIST_DIR:-$FCPLCN_DEFAULT_DIST_DIR}"
-set -- "-DFCPLCN_BOOT_BOARD_ID=$FCPLCN_BOARD_PROFILE"
+# Clear any cached release version when switching back to a local build.
+set -- "-DFCPLCN_BOOT_BOARD_ID=$FCPLCN_BOARD_PROFILE" "-DFCPLCN_FIRMWARE_VERSION=${FCPLCN_FIRMWARE_VERSION:-}"
 if [ -z "$FCPLCN_BOARD_PROFILE" ] || [ "$FCPLCN_BOARD_PROFILE" = waveshare-lcd-4 ]; then
     # Keep the LCD SDK settings independent of an existing source-tree sdkconfig.
     set -- "$@" "-DSDKCONFIG=$FCPLCN_BUILD_DIR/sdkconfig"
