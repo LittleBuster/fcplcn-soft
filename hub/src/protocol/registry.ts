@@ -6,7 +6,8 @@ import {
   isDeviceIllustrationId,
   type DeviceIllustrationId,
 } from '../../shared/device-art.js';
-import type { DeviceOutage } from '../../shared/activity.js';
+import { pruneActivity, type DeviceOutage } from '../../shared/activity.js';
+import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 import type {
   BoilerProtectionReport,
   EngineOptions,
@@ -453,6 +454,10 @@ export class HubRegistry {
 
   /** @brief Return detached display values, always recalculating freshness from monotonic time. */
   snapshot(): EngineSnapshot {
+    if (this.history.length || this.outages.length) {
+      const cutoff = new Date(Date.parse(this.wallNow()) - HISTORY_WINDOW_MS).toISOString();
+      pruneActivity(this.history, this.outages, cutoff);
+    }
     const devices = [...this.devices.values()]
       .map((device) => this.deviceView(device))
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
@@ -1076,7 +1081,13 @@ export class HubRegistry {
   private reportPowerAlarm(device: Device, at: number): void {
     const alarm = device.powerAlarm;
     if (alarm && this.isLiveMonitor(device, alarm, at))
-      this.options.onPowerAlarm?.(device.id, this.labels[device.id]?.name || device.id, alarm.data);
+      this.options.onPowerAlarm?.(
+        device.id,
+        this.labels[device.id]?.name || device.id,
+        alarm.data,
+        alarm.wall,
+        device.connectionGeneration,
+      );
   }
 
   private reportSecurityAlarm(device: Device, at: number): void {

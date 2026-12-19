@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="392" viewBox="0 0 1200 392">
+  <title id="title">Как выбрать файл из комплекта прошивки</title>
+  <desc id="desc">Пример универсальной сборки. Файл FCPLCn.bin обновляет приложение через веб. Для первой прошивки по USB FCPLCn Flasher использует комплект файлов. Объединённый образ называется FCPLCn-full.bin.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="folder" x2="0" y2="1"><stop offset="0.00" stop-color="#b38142"/><stop offset="1.00" stop-color="#62442a"/></linearGradient>
+  </defs>
+  <rect width="1200" height="392" rx="22" fill="url(#graphite)"/>
+  <rect width="1200" height="392" rx="22" fill="url(#aura)"/>
+  <rect width="1200" height="392" rx="22" fill="url(#sky)"/>
+  <rect width="1200" height="392" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(141 140) scale(0.9)">
+      <path d="M-48 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 -48H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M-32 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 -32H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M-16 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 -16H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M0 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 0H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M16 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 16H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M32 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 32H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M48 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 48H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <rect x="-72" y="-72" width="144" height="148" rx="12" fill="#0d1319" stroke="#557778" stroke-width="2"/>
+      <rect x="-72" y="-72" width="144" height="140" rx="11" fill="#23343e" stroke="#77a3a4" stroke-width="2"/>
+      <rect x="-64" y="-64" width="128" height="124" rx="7" fill="#16242b" stroke="#0e151d" stroke-width="2"/>
+      <circle cx="-52" cy="-53" r="4" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      <path d="M-38-53H38M-38 49H38" stroke="#426061" stroke-width="1.8" fill="none"/>
+      <text x="0" y="0" font-size="28" fill="#eff5fa" font-weight="700" text-anchor="middle">ESP32</text>
+      <text x="0" y="33" font-size="28" fill="#76e5c4" font-weight="700" text-anchor="middle">S3</text>
+    </g>
+    <text x="141" y="273" font-size="27" fill="#eff5fa" font-weight="700" text-anchor="middle">ESP-IDF 6.1</text>
+    <path d="M238 145H318" stroke="#76e5c4" stroke-width="2" fill="none"/>
+    <path d="M309 137l9 8 -9 8" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+    <g transform="translate(441 145) scale(1)">
+      <path d="M-91 51V-62Q-91-72-81-72H-30L-10-52H78Q89-52 89-42V57Z" stroke="#ffcf80" stroke-width="2.1" fill="#825938"/>
+      <g transform="translate(-10 -7) scale(1)">
+        <rect x="-66" y="-46" width="128" height="86" rx="7" fill="#364550" stroke="#e1eff8" stroke-width="1.3"/>
+      </g>
+      <g transform="translate(-2 1) scale(1)">
+        <rect x="-66" y="-46" width="128" height="86" rx="7" fill="#7a909f" stroke="#e1eff8" stroke-width="1.3"/>
+      </g>
+      <g transform="translate(6 9) scale(1)">
+        <rect x="-66" y="-46" width="128" height="86" rx="7" fill="#c4d2de" stroke="#e1eff8" stroke-width="1.3"/>
+      </g>
+      <path d="M-88 61-103-27Q-104-33-97-33H91Q101-33 99-23L86 61Q85 69 77 69H-79Q-87 69-88 61Z" stroke="#ffcf80" stroke-width="2" fill="url(#folder)"/>
+      <path d="M-96-26H95" stroke="#ffcf80" stroke-width="1.6" fill="none"/>
+      <g transform="translate(1 18) scale(1)">
+        <path d="M-37 0-21-14M-37 0-21 14M37 0 21-14M37 0 21 14M-6 19 6-19" stroke="#fff0cd" stroke-width="4" fill="none"/>
+      </g>
+    </g>
+    <text x="441" y="273" font-size="27" fill="#eff5fa" font-weight="700" text-anchor="middle">Комплект</text>
+    <g transform="translate(553 151) scale(1)">
+      <path d="M0 0H42 M42 0v-59q0 -13 13 -13h46M42 0v59q0 13 13 13h46" stroke="#719ca9" stroke-width="2" fill="none"/>
+      <g transform="translate(103 -72) scale(1)">
+        <path d="M-9-8 0 0-9 8" stroke="#719ca9" stroke-width="2.4" fill="none"/>
+      </g>
+      <g transform="translate(103 72) scale(1)">
+        <path d="M-9-8 0 0-9 8" stroke="#719ca9" stroke-width="2.4" fill="none"/>
+      </g>
+      <circle cx="42" cy="0" r="5" fill="#719ca9" stroke="#10181d" stroke-width="2"/>
+    </g>
+    <g transform="translate(734 79) scale(0.66)">
+      <rect x="-56" y="-63" width="118" height="148" rx="10" fill="#090f13" stroke="none" stroke-width="1" opacity=".65"/>
+      <path d="M-54-65Q-54-72-47-72H17L54-35V67Q54 74 47 74H-47Q-54 74-54 67Z" stroke="#98c8ff" stroke-width="1.9" fill="#23384a"/>
+      <path d="M17-72V-43Q17-35 25-35H54Z" stroke="#98c8ff" stroke-width="1.7" fill="#98c8ff" fill-opacity=".26"/>
+      <path d="M-34-47H-6M-34-29H-16" stroke="#98c8ff" stroke-width="2.4" fill="none" opacity=".7"/>
+      <rect x="-64" y="1" width="112" height="47" rx="5" fill="#10181d" stroke="#98c8ff" stroke-width="2"/>
+      <text x="-8" y="34" font-size="26" fill="#98c8ff" font-weight="700" text-anchor="middle">.bin</text>
+    </g>
+    <text x="801" y="67" font-size="25" fill="#98c8ff" font-weight="700" text-anchor="start">Обновление через веб</text>
+    <text x="801" y="105" font-size="24" fill="#eff5fa" font-weight="600" text-anchor="start">FCPLCn.bin</text>
+    <g transform="translate(726 211) scale(0.61)">
+      <rect x="-56" y="-63" width="118" height="148" rx="10" fill="#090f13" stroke="none" stroke-width="1" opacity=".65"/>
+      <path d="M-54-65Q-54-72-47-72H17L54-35V67Q54 74 47 74H-47Q-54 74-54 67Z" stroke="#76e5c4" stroke-width="1.9" fill="#172226"/>
+      <path d="M17-72V-43Q17-35 25-35H54Z" stroke="#76e5c4" stroke-width="1.7" fill="#76e5c4" fill-opacity=".26"/>
+      <path d="M-34-47H-6M-34-29H-16" stroke="#76e5c4" stroke-width="2.4" fill="none" opacity=".7"/>
+      <rect x="-64" y="1" width="112" height="47" rx="5" fill="#10181d" stroke="#76e5c4" stroke-width="2"/>
+    </g>
+    <g transform="translate(732 218) scale(0.61)">
+      <rect x="-56" y="-63" width="118" height="148" rx="10" fill="#090f13" stroke="none" stroke-width="1" opacity=".65"/>
+      <path d="M-54-65Q-54-72-47-72H17L54-35V67Q54 74 47 74H-47Q-54 74-54 67Z" stroke="#76e5c4" stroke-width="1.9" fill="#20413e"/>
+      <path d="M17-72V-43Q17-35 25-35H54Z" stroke="#76e5c4" stroke-width="1.7" fill="#76e5c4" fill-opacity=".26"/>
+      <path d="M-34-47H-6M-34-29H-16" stroke="#76e5c4" stroke-width="2.4" fill="none" opacity=".7"/>
+      <rect x="-64" y="1" width="112" height="47" rx="5" fill="#10181d" stroke="#76e5c4" stroke-width="2"/>
+    </g>
+    <g transform="translate(738 225) scale(0.61)">
+      <rect x="-56" y="-63" width="118" height="148" rx="10" fill="#090f13" stroke="none" stroke-width="1" opacity=".65"/>
+      <path d="M-54-65Q-54-72-47-72H17L54-35V67Q54 74 47 74H-47Q-54 74-54 67Z" stroke="#76e5c4" stroke-width="1.9" fill="#204438"/>
+      <path d="M17-72V-43Q17-35 25-35H54Z" stroke="#76e5c4" stroke-width="1.7" fill="#76e5c4" fill-opacity=".26"/>
+      <path d="M-34-47H-6M-34-29H-16" stroke="#76e5c4" stroke-width="2.4" fill="none" opacity=".7"/>
+      <rect x="-64" y="1" width="112" height="47" rx="5" fill="#10181d" stroke="#76e5c4" stroke-width="2"/>
+      <text x="-8" y="34" font-size="26" fill="#76e5c4" font-weight="700" text-anchor="middle">.bin</text>
+    </g>
+    <text x="801" y="214" font-size="25" fill="#76e5c4" font-weight="700" text-anchor="start">Первая запись по USB</text>
+    <text x="801" y="252" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="start">Комплект для FCPLCn Flasher</text>
+    <path d="M40 304H1160" stroke="#344751" stroke-width="1.3" fill="none"/>
+    <g transform="translate(43.5 329.5) scale(1.375)">
+      <path d="M2 5h7l3 3h10v12H2ZM2 10h20" stroke="#ffcf80" stroke-width="1.8" fill="none"/>
+    </g>
+    <text x="94" y="354" font-size="22" fill="#eff5fa" font-weight="600" text-anchor="start" font-family="Menlo, Consolas, monospace">firmware/dist/universal/</text>
+    <g transform="translate(580 330) scale(1.3333)">
+      <path d="M5 2h9l5 5v15H5ZM14 2v6h5M9 13h6M9 17h4" stroke="#98c8ff" stroke-width="1.8" fill="none"/>
+    </g>
+    <text x="625" y="354" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">Объединённый образ</text>
+    <text x="880" y="354" font-size="22" fill="#eff5fa" font-weight="700" text-anchor="start">FCPLCn-full.bin</text>
+  </g>
+</svg>

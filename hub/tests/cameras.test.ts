@@ -1,6 +1,16 @@
 /** @file Camera settings are private, persistent and use only confirmed endpoints for capture. */
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +34,7 @@ import type { CloudActor } from '../shared/cloud.js';
 import type { CameraBackend } from '../server/cameras/service.js';
 import { cameraSource, readCameraConfig, readStoredCamera } from '../server/cameras/config.js';
 import { CameraDiscovery } from '../server/cameras/discovery.js';
-import { CameraStreams } from '../server/cameras/streams.js';
+import { CameraStreams, pruneHls } from '../server/cameras/streams.js';
 
 const product: Product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 const input: CameraInput = {
@@ -594,6 +604,27 @@ test('Camera HTTP requires a session and projects settings and snapshots without
   }
 });
 
+test('only abandoned private HLS caches from this hub are pruned', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-hls-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prefix = 'fcplcn-hls-1234567890abcdef-';
+  const cache = async (filename: string, dirPrefix = prefix) => {
+    const path = await mkdtemp(join(root, dirPrefix));
+    await writeFile(join(path, filename), 'working');
+    await utimes(path, new Date(0), new Date(0));
+    return path;
+  };
+  const abandoned = await cache(segmentName + '.tmp');
+  const active = await cache(segmentName);
+  const unknown = await cache('notes.txt');
+  const other = await cache('index.m3u8', 'fcplcn-hls-other-');
+  const recent = await mkdtemp(join(root, prefix));
+  await symlink(other, join(root, prefix + 'aaaaaa'));
+  await pruneHls(root, prefix, (path) => path === active);
+  await assert.rejects(stat(abandoned), { code: 'ENOENT' });
+  for (const path of [active, unknown, other, recent]) assert.ok((await stat(path)).isDirectory());
+});
+
 test('Camera live playback retains LAN and cloud viewers while the producer reconnects', async () => {
   const camera = {
     ...readCameraConfig({ ...input }),
@@ -881,6 +912,58 @@ test('Camera frames use a single active request per IP and abort when the config
     await scenes.stop();
     await engine.stop();
   }
+});
+
+test('Archive folder selection persists independently and rejects unauthorized or stale edits', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-archive-picker-'));
+  const config = loadConfig({ FCPLCN_HUB_MODE: 'demo', FCPLCN_HUB_DATA_DIR: directory }, []);
+  const engine = createEngine(engineOptions(config, product, { labels: {}, onLabelsChanged() {} }));
+  const scenes = new Scenes(engine);
+  const open = () => new HubControl({ engine, scenes, product, mode: 'demo', dataDir: directory });
+  let control = open();
+  t.after(async () => {
+    await control.close();
+    await scenes.stop();
+    await engine.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const endpoint = '/cameras/archive-folders';
+  const choose = (body: Record<string, unknown>, actor?: CloudActor) =>
+    dispatchHubRoute(control, 'POST', endpoint, body, { actor });
+  const { id, revision } = (await dispatchHubRoute(control, 'POST', '/cameras', { ...input }))
+    .data as CameraView;
+  const folder = 'Дача/Ворота';
+  const edit = { id, folder, baseRevision: revision };
+  await assert.rejects(dispatchHubRoute(control, 'GET', endpoint, {}, { actor: observer }), {
+    statusCode: 403,
+  });
+  await assert.rejects(choose(edit, observer), { statusCode: 403 });
+  await assert.rejects(choose({ ...edit, password: 'draft' }), { statusCode: 400 });
+  await assert.rejects(choose({ ...edit, folder: '../secret' }), { statusCode: 400 });
+  await assert.rejects(choose({ ...edit, baseRevision: revision + 1 }), { statusCode: 409 });
+  const root = join(directory, 'recordings');
+  await assert.rejects(stat(join(root, 'Дача')), { code: 'ENOENT' });
+  const { camera } = (await choose(edit)).data as { camera: CameraView };
+  assert.equal(camera.revision, revision + 1);
+  assert.equal(camera.settings?.recording?.enabled, false);
+  assert.equal(camera.settings?.recording?.folder, folder);
+  assert.ok(!JSON.stringify(camera).includes(input.password!));
+  assert.ok((await stat(join(root, folder))).isDirectory());
+  const owner: CloudActor = { role: 'owner', userId: 'owner' };
+  assert.deepEqual((await choose({ ...edit, baseRevision: camera.revision }, owner)).data, {
+    folder,
+    camera,
+  });
+  await control.close();
+  control = open();
+  const folders = ['Архив', 'Дача', folder];
+  assert.deepEqual((await dispatchHubRoute(control, 'GET', endpoint, {})).data, { root, folders });
+  assert.deepEqual((await dispatchHubRoute(control, 'GET', endpoint, {}, { actor: owner })).data, {
+    folders,
+  });
+  assert.deepEqual((await dispatchHubRoute(control, 'GET', '/cameras', {})).data, {
+    cameras: [camera],
+  });
 });
 
 test('Monitor layouts survive hub replacement, isolate cloud viewers and reject stale edits', async (t) => {

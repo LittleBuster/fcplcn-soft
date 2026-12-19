@@ -99,7 +99,7 @@ def _choose_with_arrows(title, options, prompt, back):
             print("\x1b[?25h", flush=True)
 
 
-def choose(title, choices, prompt, back, back_detail):
+def choose(title, choices, prompt, back, back_detail, *, number_default="0"):
     if os.name != "nt" and interactive(sys.stdout):
         options = [(number, *item) for number, item in choices.items()]
         options.append(("0", back, back_detail, None))
@@ -109,7 +109,7 @@ def choose(title, choices, prompt, back, back_detail):
         print(f"  {number} — {label}")
     print(f"  0 — {back}\n")
     while True:
-        answer = input(f"{prompt} [0]: ").strip() or "0"
+        answer = input(f"{prompt} [{number_default}]: ").strip() or number_default
         if answer in ("0", "q", "Q"):
             return None
         if answer in choices:

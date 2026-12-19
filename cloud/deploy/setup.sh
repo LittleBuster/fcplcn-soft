@@ -60,7 +60,7 @@ image="$project-setup:local"
 docker_cmd build --quiet -t "$image" -f "$script_dir/Setup.Dockerfile" "$script_dir" >/dev/null
 if [ "$mode" = show-key ]; then
   docker_cmd volume inspect "${project}_private" >/dev/null
-  docker_cmd run --rm --user 0:0 --network none \
+  docker_cmd run --rm --log-driver none --user 0:0 --network none \
     -v "${project}_private:/state/private:ro" \
     "$image" --show-setup-key
   exit 0
@@ -68,7 +68,7 @@ fi
 for volume in private broker cloud; do
   docker_cmd volume create "${project}_$volume" >/dev/null
 done
-docker_cmd run --rm --user 0:0 --network none \
+docker_cmd run --rm --log-driver none --user 0:0 --network none \
   -e "FCPLCN_SETUP_DOMAIN=$domain" -e "FCPLCN_SETUP_PROJECT=$project" \
   -e "FCPLCN_SETUP_UID=$(id -u)" -e "FCPLCN_SETUP_GID=$(id -g)" \
   -e "FCPLCN_SETUP_RENEW=$renew" \

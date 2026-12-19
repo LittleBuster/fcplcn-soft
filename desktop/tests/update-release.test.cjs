@@ -18,6 +18,7 @@ function release(version, overrides = {}) {
   const tag = `home-v${version}`;
   const names = [
     `FCPLCn-Home-${version}-mac-arm64.app.zip`,
+    `FCPLCn-Home-${version}-mac-x64.app.zip`,
     `FCPLCn-Home-${version}-linux-x86_64.AppImage`,
     'FCPLCn-Home-Portable.exe',
     'SHA256SUMS',
@@ -78,6 +79,7 @@ test('uses the correct update asset for every supported platform and architectur
   const fetchImpl = async () => jsonResponse([release('1.0.0')]);
   for (const [platform, arch, expected] of [
     ['darwin', 'arm64', 'FCPLCn-Home-1.0.0-mac-arm64.app.zip'],
+    ['darwin', 'x64', 'FCPLCn-Home-1.0.0-mac-x64.app.zip'],
     ['linux', 'x64', 'FCPLCn-Home-1.0.0-linux-x86_64.AppImage'],
     ['win32', 'x64', 'FCPLCn-Home-Portable.exe'],
   ]) {
@@ -93,7 +95,7 @@ test('uses the correct update asset for every supported platform and architectur
     null,
   );
   assert.equal(
-    await findUpdate({ currentVersion: '0.9.9', platform: 'darwin', arch: 'x64', fetchImpl }),
+    await findUpdate({ currentVersion: '0.9.9', platform: 'darwin', arch: 'ia32', fetchImpl }),
     null,
   );
   assert.equal(
@@ -154,12 +156,17 @@ test('rejects invalid URLs, missing, duplicate or unverified assets in the newes
   }
 });
 
-async function downloadFixture(t, { manifestText, manifestMetadata, assetMetadata } = {}) {
+async function downloadFixture(
+  t,
+  { manifestText, manifestMetadata, assetMetadata, platform = 'win32' } = {},
+) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fcplcn-home-update-test-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const payload = Buffer.from('FCPLCn binary contents');
   const record = release('1.3.0');
-  const asset = record.assets.find((entry) => entry.name === 'FCPLCn-Home-Portable.exe');
+  const name =
+    platform === 'darwin' ? 'FCPLCn-Home-1.3.0-mac-x64.app.zip' : 'FCPLCn-Home-Portable.exe';
+  const asset = record.assets.find((entry) => entry.name === name);
   Object.assign(asset, { size: payload.length, digest: digest(payload), ...assetMetadata });
   const manifest = Buffer.from(manifestText ?? `${asset.digest.slice(7)}  ${asset.name}\n`);
   Object.assign(
@@ -172,12 +179,25 @@ async function downloadFixture(t, { manifestText, manifestMetadata, assetMetadat
   );
   const update = await findUpdate({
     currentVersion: '1.2.2',
-    platform: 'win32',
+    platform,
     arch: 'x64',
     fetchImpl: async () => jsonResponse([record]),
   });
   return { directory, payload, manifest, update };
 }
+
+test('Intel Mac downloads only its own ZIP and checks its SHA-256', async (t) => {
+  const { directory, payload, manifest, update } = await downloadFixture(t, { platform: 'darwin' });
+  const file = await downloadUpdate(update, {
+    directory,
+    fetchImpl: async (url) => {
+      if (url === update.checksums.url) return new Response(manifest);
+      assert.equal(url, `${github}/download/home-v1.3.0/FCPLCn-Home-1.3.0-mac-x64.app.zip`);
+      return new Response(payload);
+    },
+  });
+  assert.deepEqual(await fs.readFile(file), payload);
+});
 
 test('verifies checksums and streams an asset through allowed HTTPS redirects', async (t) => {
   const { directory, payload, manifest, update } = await downloadFixture(t);

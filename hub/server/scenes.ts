@@ -45,7 +45,7 @@ export class Scenes {
     return structuredClone({
       definitions: this.store.definitions,
       activeRun: this.runtime.activeRun,
-      runs: this.store.runs,
+      runs: this.store.recentRuns(),
       storageError: this.store.storageError,
     });
   }
@@ -200,7 +200,11 @@ export class Scenes {
     return this.runtime.startRun(id, trigger, signal);
   }
 
-  stop(): Promise<void> {
-    return this.runtime.stop();
+  async stop(): Promise<void> {
+    try {
+      await this.runtime.stop();
+    } finally {
+      await this.store.close();
+    }
   }
 }

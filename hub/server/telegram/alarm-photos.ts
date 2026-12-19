@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cameraIdPattern, MAX_ALARM_CAMERA_JPEG_BYTES } from '../../shared/cameras.js';
+import { HISTORY_PRUNE_INTERVAL_MS, HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 
 export type SecurityAlarmCapture = (
   deviceId: string,
@@ -13,7 +14,6 @@ export type SecurityAlarmCapture = (
 const identifier = new RegExp(`^${cameraIdPattern}$`);
 const maxPending = 4;
 const maxFiles = 32;
-const retentionMs = 7 * 86_400_000;
 
 function acceptable(jpeg: Buffer) {
   return (
@@ -78,7 +78,7 @@ export class SecurityAlarmPhotos {
     try {
       file = await open(join(this.directory, id + '.jpg'), 'r');
       const { size, mtimeMs } = await file.stat();
-      if (size > MAX_ALARM_CAMERA_JPEG_BYTES || Date.now() - mtimeMs >= retentionMs) return;
+      if (size > MAX_ALARM_CAMERA_JPEG_BYTES || Date.now() - mtimeMs >= HISTORY_WINDOW_MS) return;
       const jpeg = await file.readFile();
       if (acceptable(jpeg)) return jpeg.toString('base64');
     } catch {
@@ -98,6 +98,33 @@ export class SecurityAlarmPhotos {
     for (const { abort } of this.pending.values()) abort.abort();
   }
 
+  /** Remove orphan attachments even if this camera never fires again. */
+  async prune(): Promise<void> {
+    const directory = this.directory;
+    const now = Date.now();
+    if (!directory || (now >= this.lastPrune && now - this.lastPrune < HISTORY_PRUNE_INTERVAL_MS))
+      return;
+    this.lastPrune = now;
+    const entries = await readdir(directory, { withFileTypes: true }).catch((error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (
+        !entry.isFile() ||
+        !/\.(jpg|tmp)$/.test(entry.name) ||
+        !identifier.test(entry.name.slice(0, -4))
+      )
+        continue;
+      const path = join(directory, entry.name);
+      try {
+        if (now - (await stat(path)).mtimeMs >= HISTORY_WINDOW_MS) await unlink(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+  }
+
   private async save(id: string, jpeg: Buffer): Promise<void> {
     const directory = this.directory;
     if (!directory) {
@@ -105,21 +132,7 @@ export class SecurityAlarmPhotos {
       return;
     }
     await mkdir(directory, { mode: 0o700, recursive: true });
-    const now = Date.now();
-    const files = await readdir(directory);
-    if (now - this.lastPrune >= 3_600_000) {
-      this.lastPrune = now;
-      await Promise.all(
-        files
-          .filter((name) => identifier.test(name.replace(/\.(?:jpg|tmp)$/, '')))
-          .map(async (name) => {
-            const path = join(directory, name);
-            const modified = await stat(path).catch(() => undefined);
-            if (modified && now - modified.mtimeMs >= retentionMs)
-              await unlink(path).catch(() => {});
-          }),
-      );
-    }
+    await this.prune();
     if ((await readdir(directory)).filter((name) => name.endsWith('.jpg')).length >= maxFiles)
       return;
     const temporary = join(directory, id + '.tmp');

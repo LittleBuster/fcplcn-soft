@@ -1,4 +1,5 @@
 /** @file Private PostgreSQL pool shared by the hub's local repositories. */
+import { log } from '../shared/node/service-log.js';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 
 export interface HubSql {
@@ -25,7 +26,7 @@ export class HubDatabase implements HubSql {
     });
     // An unused client can disconnect during maintenance. pg replaces it on the next request.
     // The request paths handle their own errors without logging the connection string.
-    this.pool.on('error', () => {});
+    this.pool.on('error', () => log.warn('DATABASE', 'Прервано соединение с PostgreSQL'));
   }
 
   query<T extends QueryResultRow = QueryResultRow>(text: string, values: unknown[] = []) {

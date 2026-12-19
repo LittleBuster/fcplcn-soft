@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="318" viewBox="0 0 1200 318">
+  <title id="title">Три быстрых сценария на хабе</title>
+  <desc id="desc">«Я дома» снимает охрану и запрашивает открытие воды только при готовности защиты. «Ушел» ставит дом под охрану и запрашивает закрытие кранов. Для «Готовлюсь» можно настроить свет и отопление.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="halo0"><stop stop-color="#76e5c4" stop-opacity=".16"/><stop offset="1" stop-color="#76e5c4" stop-opacity="0"/></radialGradient>
+    <radialGradient id="halo1"><stop stop-color="#ff968e" stop-opacity=".16"/><stop offset="1" stop-color="#ff968e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="halo2"><stop stop-color="#ffcf80" stop-opacity=".16"/><stop offset="1" stop-color="#ffcf80" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1200" height="318" rx="22" fill="url(#graphite)"/>
+  <rect width="1200" height="318" rx="22" fill="url(#aura)"/>
+  <rect width="1200" height="318" rx="22" fill="url(#sky)"/>
+  <rect width="1200" height="318" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(213 0) scale(1)">
+      <circle cx="0" cy="98" r="94" fill="url(#halo0)" stroke="none" stroke-width="1"/>
+      <circle cx="0" cy="98" r="61" fill="#76e5c4" stroke="#76e5c4" stroke-width="1.4" fill-opacity=".06" stroke-opacity=".5"/>
+      <path d="M-80 97a80 80 0 0 1 79-79M80 99a80 80 0 0 1-79 79" stroke="#76e5c4" stroke-width="1.4" fill="none" stroke-dasharray="3 7" opacity=".6"/>
+      <circle cx="-80" cy="98" r="3" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      <circle cx="80" cy="98" r="3" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      <g transform="translate(-40 58) scale(3.3333)">
+        <path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7" stroke="#76e5c4" stroke-width="1.4" fill="none"/>
+      </g>
+      <g transform="translate(-132 98) scale(1)">
+        <circle cx="0" cy="0" r="25" fill="#10181d" stroke="#76e5c4" stroke-width="1.3" stroke-opacity=".45"/>
+        <g transform="translate(-13.5 -13.5) scale(1.125)">
+          <path d="M12 2 3 6v5q1 7 9 11 8-4 9-11V6ZM8 12l3 3 5-6" stroke="#76e5c4" stroke-width="1.8" fill="none"/>
+        </g>
+        <path d="M51 0H25" stroke="#76e5c4" stroke-width="1.4" fill="none"/>
+      </g>
+      <g transform="translate(132 98) scale(1)">
+        <circle cx="0" cy="0" r="25" fill="#10181d" stroke="#76e5c4" stroke-width="1.3" stroke-opacity=".45"/>
+        <g transform="translate(-13.5 -13.5) scale(1.125)">
+          <path d="M12 2C8 8 4 11 4 15a8 8 0 1 0 16 0c0-4-4-7-8-13ZM8 15q0 3 3 4" stroke="#76e5c4" stroke-width="1.8" fill="none"/>
+        </g>
+        <path d="M-51 0h26" stroke="#76e5c4" stroke-width="1.4" fill="none"/>
+      </g>
+      <text x="0" y="214" font-size="29" fill="#76e5c4" font-weight="700" text-anchor="middle">Я дома</text>
+      <text x="0" y="252" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="middle">Снять охрану</text>
+      <text x="0" y="283" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="middle">Открыть воду, если безопасно</text>
+    </g>
+    <g transform="translate(600 0) scale(1)">
+      <circle cx="0" cy="98" r="94" fill="url(#halo1)" stroke="none" stroke-width="1"/>
+      <circle cx="0" cy="98" r="61" fill="#ff968e" stroke="#ff968e" stroke-width="1.4" fill-opacity=".06" stroke-opacity=".5"/>
+      <path d="M-80 97a80 80 0 0 1 79-79M80 99a80 80 0 0 1-79 79" stroke="#ff968e" stroke-width="1.4" fill="none" stroke-dasharray="3 7" opacity=".6"/>
+      <circle cx="-80" cy="98" r="3" fill="#ff968e" stroke="none" stroke-width="1"/>
+      <circle cx="80" cy="98" r="3" fill="#ff968e" stroke="none" stroke-width="1"/>
+      <g transform="translate(-40 58) scale(3.3333)">
+        <path d="m3 11 8-7 8 7M5 9v12h8M10 21v-7h4M15 17h8m-3-3 3 3-3 3" stroke="#ff968e" stroke-width="1.4" fill="none"/>
+      </g>
+      <g transform="translate(-132 98) scale(1)">
+        <circle cx="0" cy="0" r="25" fill="#10181d" stroke="#ff968e" stroke-width="1.3" stroke-opacity=".45"/>
+        <g transform="translate(-13.5 -13.5) scale(1.125)">
+          <path d="M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3M12 14v3" stroke="#ff968e" stroke-width="1.8" fill="none"/>
+        </g>
+        <path d="M51 0H25" stroke="#ff968e" stroke-width="1.4" fill="none"/>
+      </g>
+      <g transform="translate(132 98) scale(1)">
+        <circle cx="0" cy="0" r="25" fill="#10181d" stroke="#ff968e" stroke-width="1.3" stroke-opacity=".45"/>
+        <g transform="translate(-13.5 -13.5) scale(1.125)">
+          <path d="M12 2C8 8 4 11 4 15a8 8 0 1 0 16 0c0-4-4-7-8-13ZM8 15q0 3 3 4" stroke="#ff968e" stroke-width="1.8" fill="none"/>
+        </g>
+        <path d="M-51 0h26" stroke="#ff968e" stroke-width="1.4" fill="none"/>
+      </g>
+      <text x="0" y="214" font-size="29" fill="#ff968e" font-weight="700" text-anchor="middle">Ушел</text>
+      <text x="0" y="252" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="middle">Поставить под охрану</text>
+      <text x="0" y="283" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="middle">Перекрыть воду</text>
+    </g>
+    <g transform="translate(987 0) scale(1)">
+      <circle cx="0" cy="98" r="94" fill="url(#halo2)" stroke="none" stroke-width="1"/>
+      <circle cx="0" cy="98" r="61" fill="#ffcf80" stroke="#ffcf80" stroke-width="1.4" fill-opacity=".06" stroke-opacity=".5"/>
+      <path d="M-80 97a80 80 0 0 1 79-79M80 99a80 80 0 0 1-79 79" stroke="#ffcf80" stroke-width="1.4" fill="none" stroke-dasharray="3 7" opacity=".6"/>
+      <circle cx="-80" cy="98" r="3" fill="#ffcf80" stroke="none" stroke-width="1"/>
+      <circle cx="80" cy="98" r="3" fill="#ffcf80" stroke="none" stroke-width="1"/>
+      <g transform="translate(-40 58) scale(3.3333)">
+        <path d="M4 16H2v-3a2 2 0 0 1 1-1.7L6 10l3-4h7l4 4 2 2v4h-2m-4 0H8M6 10h14M4 16a2 2 0 1 0 4 0 2 2 0 1 0-4 0M16 16a2 2 0 1 0 4 0 2 2 0 1 0-4 0" stroke="#ffcf80" stroke-width="1.4" fill="none"/>
+      </g>
+      <g transform="translate(-132 98) scale(1)">
+        <circle cx="0" cy="0" r="25" fill="#10181d" stroke="#ffcf80" stroke-width="1.3" stroke-opacity=".45"/>
+        <g transform="translate(-13.5 -13.5) scale(1.125)">
+          <path d="M9 17h6q0-2 2-4a7 7 0 1 0-10 0q2 2 2 4ZM10 20h4M11 23h2" stroke="#ffcf80" stroke-width="1.8" fill="none"/>
+        </g>
+        <path d="M51 0H25" stroke="#ffcf80" stroke-width="1.4" fill="none"/>
+      </g>
+      <g transform="translate(132 98) scale(1)">
+        <circle cx="0" cy="0" r="25" fill="#10181d" stroke="#ffcf80" stroke-width="1.3" stroke-opacity=".45"/>
+        <g transform="translate(-13.5 -13.5) scale(1.125)">
+          <path d="M12 7a5 5 0 1 0 .1 0M12 1v2m11 9h-2M3 12H1m11 9v2M4 4l2 2m12 0 2-2M4 20l2-2m12 0 2 2" stroke="#ffcf80" stroke-width="1.8" fill="none"/>
+        </g>
+        <path d="M-51 0h26" stroke="#ffcf80" stroke-width="1.4" fill="none"/>
+      </g>
+      <text x="0" y="214" font-size="29" fill="#ffcf80" font-weight="700" text-anchor="middle">Готовлюсь</text>
+      <text x="0" y="252" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="middle">Только заданные действия</text>
+      <text x="0" y="283" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="middle">Например, свет и отопление</text>
+    </g>
+    <path d="M407 48V273M793 48V273" stroke="#344751" stroke-width="1.1" fill="none"/>
+  </g>
+</svg>

@@ -1,4 +1,5 @@
 /** @file Камеры дома в локальном хабе и в облачном портале. */
+import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CameraDiscoveryCandidate, CameraView } from '../../../../shared/cameras.js';
 import { api } from '../../api';
@@ -32,6 +33,8 @@ function CameraCard({
   onDeleted: (cleanupPending: boolean) => void;
 }) {
   const [saved, setSaved] = useState(false);
+  // Only a full save resets the connection draft and refreshes the preview.
+  const [formVersion, setFormVersion] = useState(0);
 
   function capture(signal: AbortSignal, channel?: string) {
     return captureQueue(camera.settings?.host ?? camera.id, signal, () =>
@@ -50,7 +53,7 @@ function CameraCard({
         </header>
       )}
       <CameraPreview
-        key={camera.revision}
+        key={formVersion}
         id={camera.id}
         name={camera.name}
         compact={compact}
@@ -74,10 +77,15 @@ function CameraCard({
             <span class="camera-settings-marker" aria-hidden="true" />
           </summary>
           <CameraSettingsForm
-            key={camera.revision}
+            key={formVersion}
             camera={camera}
+            onFolderSaved={(result) => {
+              onSaved(result);
+              setSaved(false);
+            }}
             onSaved={(result) => {
               onSaved(result);
+              setFormVersion((current) => current + 1);
               setSaved(true);
             }}
             onDeleted={onDeleted}
@@ -93,7 +101,13 @@ function CameraCard({
   );
 }
 
-export function CamerasPage({ compact = false }: { compact?: boolean }) {
+export function CamerasPage({
+  compact = false,
+  homePicker,
+}: {
+  compact?: boolean;
+  homePicker?: ComponentChildren;
+}) {
   const [cameras, setCameras] = useState<CameraView[] | null>(null);
   const [adding, setAdding] = useState<{ prefill?: CameraDiscoveryCandidate } | null>(null);
   const [discovering, setDiscovering] = useState(false);
@@ -192,6 +206,7 @@ export function CamerasPage({ compact = false }: { compact?: boolean }) {
     >
       <header class={compact ? 'cameras-heading pult-section-heading' : 'cameras-heading'}>
         <Heading>Камеры</Heading>
+        {homePicker}
         {cameras && (
           <div class="cameras-heading-actions">
             {!compact && (

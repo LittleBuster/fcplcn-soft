@@ -1,4 +1,5 @@
 /** @file Read and retire the original pending Telegram deliveries after cloud acknowledgement. */
+import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 import type { HubDatabase } from '../database.js';
 import { plainMessage } from './notifications.js';
 
@@ -25,8 +26,9 @@ export async function readLegacyTelegramDeliveries(
        FROM hub_telegram_alarm_deliveries d
        JOIN hub_telegram_alarms a ON a.id = d.event_id
       WHERE d.state = 'pending' AND d.token_hash = $1 AND d.chat_id = ANY($2::text[])
+        AND a.observed_at > $3
       ORDER BY d.queue_position LIMIT 16`,
-    [tokenHash, chatIds],
+    [tokenHash, chatIds, new Date(Date.now() - HISTORY_WINDOW_MS)],
   );
   const deliveries = rows.map(({ at, message, ...target }) => ({
     ...target,

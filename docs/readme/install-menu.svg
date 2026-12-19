@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="362" viewBox="0 0 1200 362">
+  <title id="title">Пример установки хаба через install.sh</title>
+  <desc id="desc">Запустите ./install.sh, выберите «Установить», затем «Хаб (hub)» и подтвердите ветку main. На сервере для облака выберите «Облако (cloud)». Для проверки новых функций выберите develop.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="362" rx="22" fill="url(#graphite)"/>
+  <rect width="1200" height="362" rx="22" fill="url(#aura)"/>
+  <rect width="1200" height="362" rx="22" fill="url(#sky)"/>
+  <rect width="1200" height="362" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M41 38l11 10-11 10m18 0h13" stroke="#76e5c4" stroke-width="3" fill="none"/>
+    <text x="91" y="58" font-size="26" fill="#76e5c4" font-weight="700" text-anchor="start" font-family="Menlo, Consolas, monospace">./install.sh</text>
+    <text x="1161" y="58" font-size="26" fill="#eff5fa" font-weight="700" text-anchor="end">Пример установки хаба из main</text>
+    <g transform="translate(38 0) scale(1)">
+      <rect x="0" y="94" width="320" height="178" rx="12" fill="#10181e" stroke="#41515b" stroke-width="1.8"/>
+      <text x="21" y="132" font-size="23" fill="#eff5fa" font-weight="700" text-anchor="start">1. Действие</text>
+      <path d="M1 151H319" stroke="#344751" stroke-width="1.25" fill="none"/>
+      <g transform="translate(13 162) scale(1)">
+        <rect x="0" y="0" width="294" height="43" rx="5" fill="#265146" stroke="#489b86" stroke-width="1"/>
+        <path d="M15 15l7 7-7 7" stroke="#76e5c4" stroke-width="2.7" fill="none"/>
+        <text x="38" y="30" font-size="23" fill="#76e5c4" font-weight="700" text-anchor="start">Установить</text>
+      </g>
+      <g transform="translate(13 213) scale(1)">
+        <text x="38" y="30" font-size="23" fill="#b0bfce" font-weight="400" text-anchor="start">Обновить</text>
+      </g>
+    </g>
+    <g transform="translate(440 0) scale(1)">
+      <rect x="0" y="94" width="320" height="178" rx="12" fill="#10181e" stroke="#41515b" stroke-width="1.8"/>
+      <text x="21" y="132" font-size="23" fill="#eff5fa" font-weight="700" text-anchor="start">2. Компонент</text>
+      <path d="M1 151H319" stroke="#344751" stroke-width="1.25" fill="none"/>
+      <g transform="translate(13 162) scale(1)">
+        <text x="38" y="30" font-size="23" fill="#b0bfce" font-weight="400" text-anchor="start">Облако (cloud)</text>
+      </g>
+      <g transform="translate(13 213) scale(1)">
+        <rect x="0" y="0" width="294" height="43" rx="5" fill="#265146" stroke="#489b86" stroke-width="1"/>
+        <path d="M15 15l7 7-7 7" stroke="#76e5c4" stroke-width="2.7" fill="none"/>
+        <text x="38" y="30" font-size="23" fill="#76e5c4" font-weight="700" text-anchor="start">Хаб (hub)</text>
+      </g>
+    </g>
+    <g transform="translate(842 0) scale(1)">
+      <rect x="0" y="94" width="320" height="178" rx="12" fill="#10181e" stroke="#41515b" stroke-width="1.8"/>
+      <text x="21" y="132" font-size="23" fill="#eff5fa" font-weight="700" text-anchor="start">3. Ветка</text>
+      <path d="M1 151H319" stroke="#344751" stroke-width="1.25" fill="none"/>
+      <g transform="translate(13 162) scale(1)">
+        <rect x="0" y="0" width="294" height="43" rx="5" fill="#265146" stroke="#489b86" stroke-width="1"/>
+        <path d="M15 15l7 7-7 7" stroke="#76e5c4" stroke-width="2.7" fill="none"/>
+        <text x="38" y="30" font-size="23" fill="#76e5c4" font-weight="700" text-anchor="start">main</text>
+      </g>
+      <g transform="translate(13 213) scale(1)">
+        <text x="38" y="30" font-size="23" fill="#b0bfce" font-weight="400" text-anchor="start">develop</text>
+      </g>
+    </g>
+    <path d="M373 188H425" stroke="#76e5c4" stroke-width="2" fill="none"/>
+    <path d="M416 180l9 8 -9 8" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+    <path d="M775 188H827" stroke="#76e5c4" stroke-width="2" fill="none"/>
+    <path d="M818 180l9 8 -9 8" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+    <rect x="38" y="298" width="40" height="38" rx="7" fill="#25323a" stroke="#506575" stroke-width="1.1"/>
+    <text x="58" y="325" font-size="22" fill="#eff5fa" font-weight="600" text-anchor="middle">↑</text>
+    <rect x="84" y="298" width="40" height="38" rx="7" fill="#25323a" stroke="#506575" stroke-width="1.1"/>
+    <text x="104" y="325" font-size="22" fill="#eff5fa" font-weight="600" text-anchor="middle">↓</text>
+    <text x="141" y="325" font-size="21" fill="#b0bfce" font-weight="400" text-anchor="start">Выбор</text>
+    <rect x="271" y="298" width="86" height="38" rx="7" fill="#25323a" stroke="#506575" stroke-width="1.1"/>
+    <text x="314" y="325" font-size="22" fill="#eff5fa" font-weight="600" text-anchor="middle">Enter</text>
+    <text x="375" y="325" font-size="21" fill="#b0bfce" font-weight="400" text-anchor="start">Подтвердить</text>
+    <text x="1161" y="325" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="end">Ветка по умолчанию — main</text>
+  </g>
+</svg>

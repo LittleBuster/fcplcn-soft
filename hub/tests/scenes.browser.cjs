@@ -3,6 +3,21 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
+/** @brief Check the same built-in colors and actual SVGs in local and cloud views. */
+async function checkBuiltinAppearance(scope) {
+  for (const [id, color, icon] of [
+    ['home', 'green', 'home'],
+    ['away', 'red', 'away'],
+    ['prepare', 'amber', 'car'],
+  ]) {
+    const card = scope.locator(
+      `.scene-card[data-scene-id="${id}"], .scene-card:has([data-pult-scene="${id}"])`,
+    );
+    assert.equal(await card.getAttribute('data-scene-color'), color, `Default color for ${id}`);
+    await card.locator(`.scene-art svg[data-icon="${icon}"]`).waitFor();
+  }
+}
+
 /** @brief Wait for a bounded scene run to finish without confusing HTTP acceptance with success. */
 async function completedRun(context, base, id) {
   const until = Date.now() + 30_000;
@@ -113,12 +128,12 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   for (const id of ['home', 'away', 'prepare']) {
     assert.equal(await page.locator(`[data-scene-run="${id}"]`).count(), 1);
     assert.equal(await page.locator(`[data-scene-settings="${id}"]`).count(), 1);
-    assert.ok((await page.locator(`[data-scene-id="${id}"] svg`).count()) >= 1);
   }
-  assert.equal(
-    await page.locator('[data-scene-id="prepare"] .scene-art [data-icon="car"]').count(),
-    1,
-  );
+  await checkBuiltinAppearance(page.locator('.scene-cards'));
+  await page.locator('.scenes-panel').screenshot({
+    path: path.join(artifacts, 'hub-scenes-builtins.png'),
+    animations: 'disabled',
+  });
   const living = 'fcplcn-demo-living';
   await configure(
     'home',
@@ -578,4 +593,4 @@ async function checkOfflineScene({ page, context, base, engine, artifacts }) {
   );
 }
 
-module.exports = { checkScenes, checkOfflineScene };
+module.exports = { checkBuiltinAppearance, checkScenes, checkOfflineScene };

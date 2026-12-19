@@ -1,5 +1,7 @@
 /** @file Durable HTTPS delivery of confirmed alarm notifications to the paired cloud. */
+import { log } from '../../shared/node/service-log.js';
 import type { HubDatabase, HubSql } from '../database.js';
+import { MAX_ALARM_PHOTOS } from '../../shared/history-retention.js';
 import { applyHubMigrations } from '../migrations.js';
 import type { CloudSettings, HubCloudStore } from './store.js';
 
@@ -46,6 +48,16 @@ export function plainMessage(message: string): string {
     .trim();
 }
 
+async function limitAlarmPhotos(sql: HubSql) {
+  await sql.query(
+    `UPDATE hub_cloud_notification_outbox SET jpeg=NULL WHERE event_id IN (
+       SELECT event_id FROM hub_cloud_notification_outbox WHERE jpeg IS NOT NULL
+       ORDER BY observed_at DESC, event_id DESC OFFSET $1
+     )`,
+    [MAX_ALARM_PHOTOS],
+  );
+}
+
 /** Called under the alarm journal transaction, after filtering actual new incidents. */
 export async function enqueueCloudNotifications(
   sql: HubSql,
@@ -70,6 +82,7 @@ export async function enqueueCloudNotifications(
      ON CONFLICT (event_id) DO NOTHING`,
     [...identity(target), observedAt, JSON.stringify(rows), telegram],
   );
+  if (rows.some(({ jpeg }) => jpeg)) await limitAlarmPhotos(sql);
 }
 
 async function acknowledged(response: Response): Promise<boolean> {
@@ -123,6 +136,7 @@ export class HubCloudNotifications {
     await database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646339)');
       await applyHubMigrations(sql, 'cloudNotifications');
+      await limitAlarmPhotos(sql);
     });
     return new HubCloudNotifications(database, store, request, mayDeliver);
   }
@@ -152,7 +166,7 @@ export class HubCloudNotifications {
       .catch(() => {
         if (!signal.aborted && !this.reportedFailure) {
           this.reportedFailure = true;
-          console.error('Уведомления не переданы в облако. Хаб повторит отправку.');
+          log.error('CLOUD', 'Уведомления не переданы в облако. Хаб повторит отправку.');
         }
       })
       .finally(() => {
@@ -162,7 +176,7 @@ export class HubCloudNotifications {
 
   private async deliver(signal: AbortSignal): Promise<void> {
     await this.database.query(
-      "DELETE FROM hub_cloud_notification_outbox WHERE observed_at < now() - interval '7 days'",
+      "DELETE FROM hub_cloud_notification_outbox WHERE observed_at <= now() - interval '168 hours'",
     );
     const config = this.store.privateConfig();
     const target = cloudNotificationTarget(config);
@@ -180,7 +194,7 @@ export class HubCloudNotifications {
         `SELECT event_id AS id, observed_at AS at, message, telegram, jpeg
            FROM hub_cloud_notification_outbox
           WHERE hub_id = $1 AND installation_id = $2 AND cloud_origin = $3
-            AND observed_at >= now() - interval '7 days'
+            AND observed_at > now() - interval '168 hours'
           ORDER BY observed_at, event_id LIMIT $4`,
         [...identity(target), batchSize],
       );

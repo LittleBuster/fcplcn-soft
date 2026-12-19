@@ -21,12 +21,24 @@ ROLES = {
     "1": ("Облако (cloud)", "Удалённое управление домом через VPS", "cloud"),
     "2": ("Хаб (hub)", "Управление ПЛК в домашней сети", "hub"),
 }
+BRANCHES = {
+    "1": ("main", "Основная версия, по умолчанию", "main"),
+    "2": ("develop", "Версия в разработке для проверки новых функций", "develop"),
+}
 FIRMWARE_ACTIONS = {
     "1": ("Установить инструменты ПЛК", "ESP-IDF, компилятор и средства записи по USB", "tools"),
     "2": ("Собрать прошивку", "Универсальная сборка или выбранная модель платы", "build"),
     "3": ("Прошить контроллер по USB", "Готовый образ и автоматический поиск порта", "flash"),
 }
 PRODUCT_FILE = Path(__file__).resolve().parents[2] / "config/product.json"
+
+
+def should_choose_branch(action, options):
+    flags = {option.partition("=")[0] for option in options}
+    if action not in ("install", "update") or flags & {"--branch", "--ref", "--yes", "--non-interactive"}:
+        return False
+    # A local build or custom image may have no Git source to select.
+    return not (action == "install" and "--repo" not in flags and flags & {"--source-build", "--image"})
 
 
 def main(argv=None):
@@ -56,10 +68,21 @@ def main(argv=None):
                 (FIRMWARE_ACTIONS, "Выберите действие ПЛК")
                 if action == "firmware" else (ROLES, "Выберите компонент")
             )
-            selection = choose(f"{ACTION_TITLES[action]}  /  {product['name']}", choices, prompt, *back)
-            if selection is not None:
+            while True:
+                selection = choose(f"{ACTION_TITLES[action]}  /  {product['name']}", choices, prompt, *back)
+                if selection is None:
+                    break
+                options = arguments.options
+                if should_choose_branch(action, options):
+                    branch = choose(
+                        f"{ACTION_TITLES[action]}  /  {product['name']} {selection}", BRANCHES,
+                        "Выберите ветку", "Назад", "Вернуться к выбору компонента", number_default="1",
+                    )
+                    if branch is None:
+                        continue
+                    options = [*options, "--branch", branch]
                 print(flush=True)
-                os.execv("/bin/bash", ["bash", arguments.installer, action, selection, *arguments.options])
+                os.execv("/bin/bash", ["bash", arguments.installer, action, selection, *options])
             if arguments.action:
                 return 0
     except EOFError:

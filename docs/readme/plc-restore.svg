@@ -1,0 +1,254 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="403" viewBox="0 0 1200 403">
+  <title id="title">Импорт настроек на PLC с тем же аппаратным профилем</title>
+  <desc id="desc">Файл JSON содержит пароли. При импорте в NVS восстанавливается веб-учётная запись из копии. При импорте на microSD сохраняется учётная запись целевого PLC. MAC и deviceId принадлежат целевому контроллеру.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="403" rx="22" fill="url(#graphite)"/>
+  <rect width="1200" height="403" rx="22" fill="url(#aura)"/>
+  <rect width="1200" height="403" rx="22" fill="url(#sky)"/>
+  <rect width="1200" height="403" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(146 132) scale(0.95)">
+      <ellipse cx="0" cy="50" rx="98" ry="31" fill="#060b10" opacity=".48"/>
+      <path d="M-113 42 0 3 113 42 0 85Z" fill="#76e5c4" stroke="#76e5c4" stroke-width="1.3" fill-opacity=".08" stroke-opacity=".48"/>
+      <path d="M-113 47 0 90 113 47" fill="none" stroke="#76e5c4" stroke-width="0.8" opacity=".25"/>
+      <g transform="translate(-87 -49)">
+        <path d="M0 0l52 -18.72 122 43.92 -52 18.72Z" fill="#446665" stroke="#7ac7ae" stroke-width="1.4"/>
+        <path d="M122 43.92l52 -18.72v86l-52 18.72Z" fill="#153332" stroke="#7ac7ae"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="122" height="86" rx="0" fill="#1b4341" stroke="#7ac7ae" stroke-width="1.3"/>
+          <rect x="4" y="4" width="114" height="73" rx="3" fill="#102528" stroke="#528277"/>
+          <rect x="8" y="21" width="106" height="38" rx="2" fill="#183335" stroke="#31504f"/>
+          <circle cx="17" cy="27" r="5" fill="#486862" opacity=".18"/>
+          <circle cx="17" cy="27" r="2.4" fill="#486862"/>
+          <circle cx="25" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="25" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="33" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="33" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="41" cy="27" r="5" fill="#486862" opacity=".18"/>
+          <circle cx="41" cy="27" r="2.4" fill="#486862"/>
+          <circle cx="49" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="49" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="57" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="57" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="65" cy="27" r="5" fill="#486862" opacity=".18"/>
+          <circle cx="65" cy="27" r="2.4" fill="#486862"/>
+          <circle cx="73" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="73" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="17" cy="36" r="1.8" fill="#ffcf80"/>
+          <circle cx="25" cy="36" r="1.8" fill="#ffcf80"/>
+          <circle cx="33" cy="36" r="1.8" fill="#ffcf80"/>
+          <circle cx="41" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="49" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="57" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="65" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="73" cy="36" r="1.8" fill="#456b67"/>
+          <path d="M15 45h26m4 0h15" fill="none" stroke="#9dbeb4" stroke-width="2"/>
+          <g transform="translate(85 26)">
+            <rect x="0" y="0" width="19" height="15" rx="2" fill="#111923" stroke="#9eb7bb"/>
+            <path d="M4 13h11v-2h2V5H2v6h2Z" fill="#060c0c" stroke="#071015" stroke-width="0.5"/>
+            <path d="M3 2h3m8 0h2" fill="none" stroke="#ffcf80" stroke-width="1.7"/>
+            <path d="M4 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M6 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M8 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M10 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M12 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M14 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+          </g>
+          <rect x="72" y="29" width="6" height="16" rx="2" fill="#081618" stroke="#759b98"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <rect x="16" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="26" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="36" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="46" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="56" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="66" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="76" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="86" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="96" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="106" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+        </g>
+      </g>
+      <g transform="translate(-82 -54)">
+        <path d="M0 0l22 -7.92 112 40.32 -22 7.92Z" fill="#66cdb3" stroke="#90ecce" stroke-width="1.4"/>
+        <path d="M112 40.32l22 -7.92v14l-22 7.92Z" fill="#174b48" stroke="#90ecce"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="112" height="14" rx="0" fill="#2b8a78" stroke="#90ecce" stroke-width="1.3"/>
+          <rect x="3" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M5 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="17" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M19 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="31" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M33 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="45" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M47 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="59" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M61 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="73" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M75 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="87" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M89 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="101" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M103 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <circle cx="7" cy="11" r="4" fill="#184c40"/>
+          <path d="M5 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="21" cy="11" r="4" fill="#184c40"/>
+          <path d="M19 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="35" cy="11" r="4" fill="#184c40"/>
+          <path d="M33 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="49" cy="11" r="4" fill="#184c40"/>
+          <path d="M47 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="63" cy="11" r="4" fill="#184c40"/>
+          <path d="M61 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="77" cy="11" r="4" fill="#184c40"/>
+          <path d="M75 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="91" cy="11" r="4" fill="#184c40"/>
+          <path d="M89 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="105" cy="11" r="4" fill="#184c40"/>
+          <path d="M103 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+        </g>
+      </g>
+      <g transform="translate(-82 17)">
+        <path d="M0 0l22 -7.92 112 40.32 -22 7.92Z" fill="#66cdb3" stroke="#90ecce" stroke-width="1.4"/>
+        <path d="M112 40.32l22 -7.92v14l-22 7.92Z" fill="#174b48" stroke="#90ecce"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="112" height="14" rx="0" fill="#2b8a78" stroke="#90ecce" stroke-width="1.3"/>
+          <rect x="3" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M5 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="17" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M19 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="31" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M33 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="45" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M47 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="59" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M61 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="73" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M75 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="87" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M89 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="101" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M103 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <circle cx="7" cy="11" r="4" fill="#184c40"/>
+          <path d="M5 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="21" cy="11" r="4" fill="#184c40"/>
+          <path d="M19 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="35" cy="11" r="4" fill="#184c40"/>
+          <path d="M33 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="49" cy="11" r="4" fill="#184c40"/>
+          <path d="M47 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="63" cy="11" r="4" fill="#184c40"/>
+          <path d="M61 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="77" cy="11" r="4" fill="#184c40"/>
+          <path d="M75 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="91" cy="11" r="4" fill="#184c40"/>
+          <path d="M89 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="105" cy="11" r="4" fill="#184c40"/>
+          <path d="M103 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+        </g>
+      </g>
+      <path d="M43 7v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M47 5.56v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M51 4.12v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M55 2.679v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M59 1.24v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M63 -0.199v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M67 -1.64v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M71 -3.08v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M75 -4.52v26" fill="none" stroke="#37605b" stroke-width="2"/>
+    </g>
+    <text x="146" y="267" font-size="24" fill="#eff5fa" font-weight="700" text-anchor="middle">Тот же профиль</text>
+    <path d="M248 142H316" stroke="#76e5c4" stroke-width="2" fill="none"/>
+    <path d="M307 134l9 8 -9 8" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+    <g transform="translate(395 134) scale(0.94)">
+      <rect x="-56" y="-63" width="118" height="148" rx="10" fill="#090f13" stroke="none" stroke-width="1" opacity=".65"/>
+      <path d="M-54-65Q-54-72-47-72H17L54-35V67Q54 74 47 74H-47Q-54 74-54 67Z" stroke="#ffcf80" stroke-width="1.9" fill="#403224"/>
+      <path d="M17-72V-43Q17-35 25-35H54Z" stroke="#ffcf80" stroke-width="1.7" fill="#ffcf80" fill-opacity=".26"/>
+      <path d="M-34-47H-6M-34-29H-16" stroke="#ffcf80" stroke-width="2.4" fill="none" opacity=".7"/>
+      <rect x="-64" y="1" width="112" height="47" rx="5" fill="#10181d" stroke="#ffcf80" stroke-width="2"/>
+      <text x="-8" y="34" font-size="26" fill="#ffcf80" font-weight="700" text-anchor="middle">JSON</text>
+      <circle cx="45" cy="53" r="25" fill="#392b20" stroke="#ffcf80" stroke-width="1.7"/>
+      <g transform="translate(30 37) scale(1.25)">
+        <path d="M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3M12 14v3" stroke="#ffcf80" stroke-width="1.8" fill="none"/>
+      </g>
+    </g>
+    <text x="395" y="267" font-size="24" fill="#ffcf80" font-weight="700" text-anchor="middle">До 32 КиБ</text>
+    <g transform="translate(473 156) scale(1)">
+      <path d="M0 0H62 M62 0v-63q0 -13 13 -13h46M62 0v63q0 13 13 13h46" stroke="#65808b" stroke-width="2" fill="none"/>
+      <g transform="translate(123 -76) scale(1)">
+        <path d="M-9-8 0 0-9 8" stroke="#65808b" stroke-width="2.4" fill="none"/>
+      </g>
+      <g transform="translate(123 76) scale(1)">
+        <path d="M-9-8 0 0-9 8" stroke="#65808b" stroke-width="2.4" fill="none"/>
+      </g>
+      <circle cx="62" cy="0" r="5" fill="#65808b" stroke="#10181d" stroke-width="2"/>
+    </g>
+    <g transform="translate(661 80) scale(0.51)">
+      <path d="M-48 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 -48H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M-32 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 -32H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M-16 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 -16H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M0 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 0H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M16 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 16H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M32 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 32H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <path d="M48 -86V86" stroke="#b88e56" stroke-width="7" fill="none"/>
+      <path d="M-86 48H86" stroke="#cfa362" stroke-width="7" fill="none"/>
+      <rect x="-72" y="-72" width="144" height="148" rx="12" fill="#0d1319" stroke="#557778" stroke-width="2"/>
+      <rect x="-72" y="-72" width="144" height="140" rx="11" fill="#23343e" stroke="#77a3a4" stroke-width="2"/>
+      <rect x="-64" y="-64" width="128" height="124" rx="7" fill="#16242b" stroke="#0e151d" stroke-width="2"/>
+      <circle cx="-52" cy="-53" r="4" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      <path d="M-38-53H38M-38 49H38" stroke="#426061" stroke-width="1.8" fill="none"/>
+      <text x="0" y="0" font-size="28" fill="#eff5fa" font-weight="700" text-anchor="middle">Flash</text>
+      <text x="0" y="33" font-size="28" fill="#76e5c4" font-weight="700" text-anchor="middle">NVS</text>
+    </g>
+    <g transform="translate(661 232) scale(1)">
+      <path d="M-32-37H32V42H-32V-12L-23-21V-29H-32Z" stroke="#99caff" stroke-width="2" fill="#203348"/>
+      <rect x="-17" y="-35" width="5" height="14" rx="1" fill="#e1ab64" stroke="none" stroke-width="1"/>
+      <rect x="-10" y="-35" width="5" height="17" rx="1" fill="#e1ab64" stroke="none" stroke-width="1"/>
+      <rect x="-3" y="-35" width="5" height="14" rx="1" fill="#e1ab64" stroke="none" stroke-width="1"/>
+      <rect x="4" y="-35" width="5" height="17" rx="1" fill="#e1ab64" stroke="none" stroke-width="1"/>
+      <rect x="11" y="-35" width="5" height="14" rx="1" fill="#e1ab64" stroke="none" stroke-width="1"/>
+      <rect x="18" y="-35" width="5" height="17" rx="1" fill="#e1ab64" stroke="none" stroke-width="1"/>
+      <rect x="-26" y="-6" width="52" height="40" rx="4" fill="#446688" stroke="none" stroke-width="1"/>
+      <text x="0" y="24" font-size="23" fill="#eff5fa" font-weight="700" text-anchor="middle">SD</text>
+    </g>
+    <text x="742" y="63" font-size="26" fill="#76e5c4" font-weight="700" text-anchor="start">Flash · NVS</text>
+    <text x="742" y="98" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="start">Логин и пароль веб-панели</text>
+    <text x="742" y="126" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">восстановятся из копии</text>
+    <path d="M722 158H1151" stroke="#344751" stroke-width="1.2" fill="none"/>
+    <text x="742" y="203" font-size="26" fill="#98c8ff" font-weight="700" text-anchor="start">microSD</text>
+    <text x="742" y="238" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="start">Сохранится веб-учётная запись</text>
+    <text x="742" y="266" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">целевого контроллера</text>
+    <path d="M41 309H1159" stroke="#344751" stroke-width="1.5" fill="none"/>
+    <g transform="translate(52 335) scale(1.5)">
+      <path d="M13 8a5 5 0 1 0-4 5l9 9 4-4-2-2-2 2-3-3 2-2Z" stroke="#ffcf80" stroke-width="1.8" fill="none"/>
+    </g>
+    <text x="107" y="361" font-size="23" fill="#eff5fa" font-weight="700" text-anchor="start">В JSON есть пароли Wi-Fi и MQTT</text>
+    <text x="568" y="361" font-size="23" fill="#b0bfce" font-weight="400" text-anchor="start">Храните файл в защищённом месте.</text>
+  </g>
+</svg>

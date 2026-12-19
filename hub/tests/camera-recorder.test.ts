@@ -22,7 +22,7 @@ import { CameraRecorder } from '../server/cameras/recorder.js';
 import { CameraArchiveStorage } from '../server/cameras/recorder-store.js';
 import { CameraService } from '../server/cameras/service.js';
 import { CameraStore } from '../server/cameras/store.js';
-import { CAMERA_ARCHIVE_DOWNLOAD_CHUNK_BYTES } from '../shared/cameras.js';
+import { CAMERA_ARCHIVE_DOWNLOAD_CHUNK_BYTES, cameraArchiveFolder } from '../shared/cameras.js';
 
 const first: StoredCamera = {
   id: '11111111-2222-4333-8444-555555555555',
@@ -76,12 +76,90 @@ test('external archives require their mounted marker before recording or clearin
   t.after(() => rm(root, { recursive: true, force: true }));
   const storage = new CameraArchiveStorage(root, undefined, true);
   const path = join(root, first.recording!.folder);
+  await assert.rejects(storage.ensureFolder('Участок/Ворота'), /Внешний диск/);
+  await assert.rejects(storage.folders(), /Внешний диск/);
   await assert.rejects(storage.createCameraDirectory(first), /Внешний диск/);
   await assert.rejects(storage.removeCamera(first.id), /Внешний диск/);
   assert.equal(await exists(path), false);
   await writeFile(join(root, '.fcplcn-recordings'), '');
   await storage.createCameraDirectory(first);
   assert.equal(await exists(path), true);
+});
+
+test('recording folders are relative, bounded and cannot address camera-owned files', () => {
+  for (const valid of ['Въезд', 'Въезд/Улица 2', '1/2/3/4/5/6', first.id, 'x'.repeat(64)])
+    assert.ok(cameraArchiveFolder(valid), valid);
+  for (const invalid of [
+    '',
+    '../Видео',
+    '/Видео',
+    'Видео/',
+    'A//B',
+    'A/ B',
+    'A /B',
+    'A/../B',
+    'A/./B',
+    'A\\B',
+    'A/.recording-1',
+    'A/' + first.id,
+    'A/' + first.id.replaceAll('1', 'A'),
+    'A/' + 'x'.repeat(65),
+    '1/2/3/4/5/6/7',
+  ])
+    assert.equal(cameraArchiveFolder(invalid), false, invalid);
+});
+
+test('the picker hides managed subtrees and nested archives remain readable, rotated and removable', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-nested-archive-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const storage = new CameraArchiveStorage(root, async () => ({
+    available: 2n * 1024n ** 3n,
+    capacity: 8n * 1024n ** 3n,
+  }));
+  const nested = { ...first, recording: { ...first.recording!, folder: 'Участок/Ворота/Въезд' } };
+  await storage.ensureFolder(nested.recording.folder);
+  await storage.ensureFolder(nested.recording.folder);
+  const now = Date.now();
+  const expired = await clip(storage, nested, now - 2 * 86_400_000, 'a');
+  const previous = await clip(storage, first, now - 30_000, 'b');
+  const current = await clip(storage, nested, now - 10_000, 'c');
+  assert.deepEqual(await storage.folders(), ['Участок', 'Участок/Ворота', nested.recording.folder]);
+  assert.deepEqual(
+    (await storage.clips(first.id, 0, now)).map((item) => item.path),
+    [expired, previous, current],
+  );
+  await storage.prune(new Map([[first.id, nested]]));
+  assert.equal(await exists(expired), false);
+  assert.equal(await exists(current), true);
+  await storage.removeCamera(first.id);
+  assert.equal(await exists(current), false);
+  assert.equal(await exists(previous), false);
+  assert.equal(await exists(join(root, nested.recording.folder)), true);
+});
+
+test('a replaced parent folder cannot redirect archive access or cleanup through a link', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-test-nested-link-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = join(directory, 'archive');
+  const external = join(directory, 'external');
+  const storage = new CameraArchiveStorage(root);
+  const nested = { ...first, recording: { ...first.recording!, folder: 'Участок/Ворота/Въезд' } };
+  const now = Date.now();
+  const target = await clip(storage, nested, now - 10_000, 'a');
+  const [recording] = await storage.clips(first.id, now - 15_000, now);
+  const path = await storage.createCameraDirectory(nested);
+  const old = join(root, 'Участок', 'Ворота');
+  await rename(old, external);
+  await symlink(external, old);
+  await assert.rejects(storage.ensureFolder('Участок/Ворота/Новая'), /недоступна/);
+  await assert.rejects(storage.createCameraDirectory(nested), /недоступна/);
+  await assert.rejects(storage.beginWriting(path, 'b'.repeat(32)), /недоступна/);
+  await assert.rejects(storage.acquire(recording), /недоступна/);
+  assert.deepEqual(await storage.folders(), ['Участок']);
+  assert.deepEqual(await storage.clips(first.id, 0, now), []);
+  await storage.removeCamera(first.id);
+  assert.equal(await exists(join(external, 'Новая')), false);
+  assert.equal(await exists(target), true);
 });
 
 test('camera deletion commits settings first and resumes unavailable archive cleanup on restart', async (t) => {
@@ -225,14 +303,23 @@ test('archive retention removes expired records and stale work while ignoring sy
   await writeFile(join(orphan, 'clip-00000000.ts'), 'partial from a crash');
   const past = new Date(now - 3600_000);
   await utimes(orphan, past, past);
+  const orphanMarker = join(path, '.retention-' + first.id + '.tmp');
+  await writeFile(orphanMarker, '1');
+  await utimes(orphanMarker, past, past);
   const active = await storage.beginWriting(path, 'e'.repeat(32));
   const staged = join(active, 'clip-00000000.ts');
   await writeFile(staged, 'active bytes');
+  for (const endAt of [now, now - 1, now + 500000, 1e15])
+    await assert.rejects(
+      storage.publish(staged, path, { startAt: now, endAt, session: 'e'.repeat(32) }),
+      { statusCode: 424 },
+    );
   await utimes(active, past, past);
   await symlink(path, join(root, 'Ссылка'));
   await storage.prune(new Map([[first.id, first]]));
   assert.equal(await exists(expired), false);
   assert.equal(await exists(orphan), false);
+  assert.equal(await exists(orphanMarker), false);
   assert.equal(await exists(fresh), true);
   assert.equal(await exists(staged), true);
   assert.deepEqual(await storage.folders(), ['Участок']);

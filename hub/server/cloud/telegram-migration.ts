@@ -1,4 +1,5 @@
 /** @file One-way transfer of private legacy Telegram configuration to the paired cloud. */
+import { log } from '../../shared/node/service-log.js';
 import type { StoredTelegram } from '../telegram/store.js';
 import { cloudNotificationTarget } from './notifications.js';
 import type { HubCloudStore } from './store.js';
@@ -90,14 +91,15 @@ export class HubTelegramMigration {
       .catch((error: unknown) => {
         if (error instanceof MigrationConflict) {
           this.conflictingHub = error.hubId;
-          console.warn(
+          log.warn(
+            'TELEGRAM',
             'FCPLCn: настройки Telegram этого дома уже заданы в облаке. Старые настройки сохранены на хабе.',
           );
           return;
         }
         if (!signal.aborted && !this.warned) {
           this.warned = true;
-          console.warn('FCPLCn: перенос Telegram в облако ожидает подтверждения.');
+          log.warn('TELEGRAM', 'FCPLCn: перенос Telegram в облако ожидает подтверждения.');
         }
       })
       .finally(() => {

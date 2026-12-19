@@ -1,0 +1,181 @@
+.camera-recording-folder {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.recording-folder-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px;
+}
+
+.recording-folder-field input {
+  text-overflow: ellipsis;
+}
+
+.recording-folder-field .button {
+  padding: 8px 10px;
+}
+
+.recording-folder-dialog {
+  width: min(480px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  box-shadow: 0 24px 80px #0006;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  font-size: 13px;
+}
+
+.recording-folder-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.recording-folder-dialog header,
+.recording-folder-dialog footer,
+.recording-folder-dialog nav,
+.recording-folder-list button,
+.recording-folder-list small {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.recording-folder-dialog header {
+  margin-bottom: 16px;
+  gap: 14px;
+}
+
+.recording-folder-dialog header > .icon {
+  width: 42px;
+  height: 42px;
+  padding: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 11px;
+}
+
+.recording-folder-dialog header p,
+.recording-folder-dialog code,
+.recording-folder-destination {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.recording-folder-dialog fieldset,
+.recording-folder-dialog label {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.recording-folder-dialog fieldset > .button {
+  justify-self: start;
+}
+
+.recording-folder-dialog nav {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.recording-folder-dialog nav button {
+  text-align: left;
+  background: none;
+  padding: 4px 0;
+  color: var(--accent);
+}
+
+.recording-folder-dialog nav button:last-child {
+  color: var(--text);
+}
+
+.recording-folder-dialog nav span {
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.recording-folder-list {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--input);
+  max-height: min(38dvh, 242px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.recording-folder-list button {
+  background: none;
+  padding: 13px;
+  width: 100%;
+  text-align: left;
+  min-height: 46px;
+  outline-offset: -2px;
+}
+
+.recording-folder-list button + button {
+  border-top: 1px solid var(--line);
+}
+
+.recording-folder-list button:enabled:hover {
+  background: var(--panel-hover);
+}
+
+.recording-folder-list .icon,
+.recording-folder-list small,
+.recording-folder-destination strong {
+  color: var(--accent);
+}
+
+.recording-folder-list button > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.recording-folder-list small {
+  gap: 4px;
+}
+
+.recording-folder-list small .icon,
+.recording-folder-list [data-icon='arrow'] {
+  width: 14px;
+  height: 14px;
+}
+
+.recording-folder-list p {
+  padding: 18px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.recording-folder-dialog label input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 11px;
+  background: var(--input);
+  color: var(--text);
+}
+
+.recording-folder-dialog .camera-error {
+  margin-top: 10px;
+}
+
+.recording-folder-dialog footer {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 16px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}

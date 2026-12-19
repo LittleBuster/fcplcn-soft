@@ -1,4 +1,5 @@
 /** @file FCPLCn own-VPS entry point: PostgreSQL identities and a private hub MQTT uplink. */
+import { log, startLogging, stopLogging } from '../../hub/shared/node/service-log.js';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { Product } from '../../hub/shared/types.js';
@@ -13,6 +14,8 @@ import { CloudHubRepository } from './storage/hubs.js';
 
 async function main(): Promise<void> {
   const config = loadCloudConfig();
+  startLogging(config.dataDir);
+  log.info('CLOUD', 'Запуск облачного сервиса');
   const product = JSON.parse(
     await readFile(new URL('../../config/product.json', import.meta.url), 'utf8'),
   ) as Product;
@@ -48,7 +51,8 @@ async function main(): Promise<void> {
   });
   const results = await Promise.allSettled([broker.start(), bridge.start()]);
   if (results.some((result) => result.status === 'rejected'))
-    console.error(
+    log.error(
+      'MQTT',
       'FCPLCn: облачный MQTT пока недоступен; локальный интерфейс пользователей остаётся доступным.',
     );
   const server = createCloudServer({
@@ -82,8 +86,8 @@ async function main(): Promise<void> {
     await db.close();
     throw error;
   });
-  console.log(`${product.name} · ${product.fullName} · Облако`);
-  console.log(config.publicOrigin);
+  log.info('CLOUD', `${product.name} · ${product.fullName} · Облако`);
+  log.info('CLOUD', config.publicOrigin);
   const brokerReconciliation = setInterval(() => {
     void server.pairing.reconcilePending().catch(() => {});
   }, 15000).unref();
@@ -91,6 +95,7 @@ async function main(): Promise<void> {
   const stop = async () => {
     if (stopping) return;
     stopping = true;
+    log.info('CLOUD', 'Остановка облачного сервиса');
     clearInterval(brokerReconciliation);
     const deadline = setTimeout(() => process.exit(1), 12000).unref();
     server.closeAllConnections();
@@ -98,6 +103,7 @@ async function main(): Promise<void> {
     await server.telegram.stop();
     await Promise.all([bridge.stop(), broker.stop()]);
     await db.close();
+    await stopLogging();
     clearTimeout(deadline);
   };
   process.once('SIGTERM', () => {
@@ -107,9 +113,11 @@ async function main(): Promise<void> {
     void stop();
   });
 }
-void main().catch(() => {
-  console.error(
+void main().catch(async () => {
+  log.error(
+    'CLOUD',
     'FCPLCn: не удалось запустить облачный сервис. Проверьте настройки и доступность PostgreSQL.',
   );
+  await stopLogging();
   process.exitCode = 1;
 });

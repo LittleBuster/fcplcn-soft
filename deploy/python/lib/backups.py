@@ -11,6 +11,7 @@ import tempfile
 
 from .common import DeploymentError, atomic_json, read_json, sha256_file, sync_directory
 from .docker import Stack
+from .retention import prune_backups, staging_prefix
 from .recovery import pending_recovery, save_recovery
 
 
@@ -30,7 +31,7 @@ def validate_archive(path):
         raise DeploymentError("Архив резервной копии повреждён или недоступен.") from error
 
 
-def make_backup(stack, *, restart=True, activity=nullcontext):
+def make_backup(stack, *, restart=True, activity=nullcontext, automatic=False, restore_source=None):
     """Stop the full stack, archive all volumes, and recover on backup errors."""
     root = stack.state / "backups"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -40,7 +41,8 @@ def make_backup(stack, *, restart=True, activity=nullcontext):
         raise DeploymentError("Не найдены постоянные volumes; создание пустой копии отменено.")
     stack.prepare_archive_helper()
     was_running = stack.running()
-    temporary = Path(tempfile.mkdtemp(prefix=".backup-", dir=root))
+    prefix = staging_prefix(root, "backup", keep=restore_source)
+    temporary = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
     stopped = False
     completed = False
     try:
@@ -54,6 +56,8 @@ def make_backup(stack, *, restart=True, activity=nullcontext):
         manifest = {"version": 1, "created": stamp, "role": stack.role,
                     "project": stack.project, "metadata": stack.metadata,
                     "release": stack.record, "archives": {}, "volumes": {}}
+        if automatic:
+            manifest["automatic"] = True
         for index, volume in enumerate(volumes):
             filename = f"volume-{index:02}.tar.gz"
             with activity(f"Сохраняю том {index + 1}/{len(volumes)} · {volume}"):
@@ -74,14 +78,20 @@ def make_backup(stack, *, restart=True, activity=nullcontext):
                 destination = root / (destination.name + "-" + temporary.name[-6:])
             os.replace(temporary, destination)
             sync_directory(root)
+        if automatic:
+            try:
+                prune_backups(stack, destination, restore_source)
+            except (DeploymentError, OSError):
+                print("Не удалось очистить старые автоматические копии FCPLCn.", flush=True)
         completed = True
         print(f"Резервная копия сохранена: {destination}", flush=True)
         return destination
     finally:
-        if stopped and was_running and (restart or not completed):
-            stack.start()
+        # On ENOSPC free the unfinished archive before PostgreSQL needs space to restart.
         if temporary.exists():
             shutil.rmtree(temporary, ignore_errors=True)
+        if stopped and was_running and (restart or not completed):
+            stack.start()
 
 
 def load_backup(path, *, role, project):
@@ -143,11 +153,13 @@ def restore_backup(runner, state, metadata, backup, *, current=None, confirm=Non
     release = Path(state) / "releases" / revision
     if not (release / "source").exists():
         release.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".restore-source-", dir=release.parent) as staged:
+        prefix = staging_prefix(release.parent, "restore-source")
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=release.parent) as staged:
             source = Path(staged) / "source"
             extract_source(directory / "source.tar.gz", source)
             release.mkdir(exist_ok=True)
             os.replace(source, release / "source")
+            (release / ".fcplcn-snapshot").write_text(revision)
     target_metadata = dict(manifest["metadata"])
     target = Stack(runner, state, target_metadata, record)
     images = list(dict.fromkeys(target.image_ids().values()))
@@ -177,7 +189,7 @@ def restore_backup(runner, state, metadata, backup, *, current=None, confirm=Non
         safety = checkpoint["safety"]
         target.stop_project()
     elif current:
-        safety = make_backup(current, restart=False)
+        safety = make_backup(current, restart=False, automatic=True, restore_source=directory)
     else:
         safety = None
         # Do not overwrite an existing unknown installation that lacks metadata/current.

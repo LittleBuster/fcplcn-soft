@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -11,11 +12,17 @@ const options = { profile: 'universal', port: port.path, baud: 460800, monitorBa
 const retryMessage = 'FCPLCn: Запись на 460800 бод не удалась. Повторяю на 115200 бод.';
 
 // Exercise the real Electron IPC handlers without accessing a physical PLC.
-async function fixture(platform = process.platform, updates = null) {
+async function fixture(platform = process.platform, updates = null, {
+  workArea = { x: 0, y: 25, width: 1440, height: 900 },
+  outerSize,
+  closeResponse = 0,
+} = {}) {
   const handlers = new Map();
   const calls = [];
   const events = [];
   const { promise: windowReady, resolve: ready } = Promise.withResolvers();
+  const { promise: quit, resolve: didQuit } = Promise.withResolvers();
+  const cursor = { x: workArea.x + 30, y: workArea.y + 20 };
   let closeGate;
   let retryGate;
   let cleanGate;
@@ -77,9 +84,11 @@ async function fixture(platform = process.platform, updates = null) {
     }
   }
 
-  class BrowserWindow {
+  class BrowserWindow extends EventEmitter {
     constructor(settings) {
+      super();
       this.settings = settings;
+      this.bounds = outerSize || { width: settings.width, height: settings.height };
       this.webContents = {
         mainFrame: {},
         send(channel, value) { events.push({ channel, value }); },
@@ -87,26 +96,42 @@ async function fixture(platform = process.platform, updates = null) {
       };
       ready(this);
     }
-    isDestroyed() { return false; }
-    on() {}
-    once() {}
+    isDestroyed() { return Boolean(this.destroyed); }
+    getBounds() { return this.bounds; }
+    setBounds(bounds) { this.bounds = { ...bounds }; }
+    show() { this.shownBounds = this.bounds; }
+    close() {
+      if (this.destroyed) return;
+      let blocked = false;
+      this.emit('close', { preventDefault() { blocked = true; } });
+      if (blocked) return;
+      this.destroyed = true;
+      this.emit('closed');
+      electron.app.emit('window-all-closed');
+    }
     loadFile() {}
   }
 
   const electron = {
-    app: {
+    app: Object.assign(new EventEmitter(), {
       requestSingleInstanceLock: () => true,
       isPackaged: Boolean(updates),
       getVersion: () => '0.2.3',
       whenReady: () => Promise.resolve(),
-      on() {},
       getPath: () => '/unused',
-      quit() { calls.push('quit'); },
+      quit() { calls.push('quit'); didQuit(); },
+    }),
+    screen: {
+      getCursorScreenPoint() { return cursor; },
+      getDisplayNearestPoint(point) { assert.equal(point, cursor); return { workArea }; },
     },
     BrowserWindow,
     Menu: { setApplicationMenu(menu) { applicationMenu = menu; }, buildFromTemplate(template) { return template; } },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
-    dialog: { showErrorBox: (_, error) => assert.fail(error) },
+    dialog: {
+      showErrorBox: (_, error) => assert.fail(error),
+      async showMessageBox() { calls.push('confirm-close'); return { response: closeResponse }; },
+    },
   };
   const mocks = {
     electron,
@@ -147,6 +172,9 @@ async function fixture(platform = process.platform, updates = null) {
   return {
     calls,
     events,
+    app: electron.app,
+    window,
+    quit,
     menu: applicationMenu,
     settings: window.settings,
     invoke: (name, ...args) => handlers.get(`flasher:${name}`)(event, ...args),
@@ -256,6 +284,65 @@ test('macOS and Linux retain their existing native menu and window dimensions', 
   }
 });
 
+test('Flasher centers the native frame in the cursor display work area before showing', async () => {
+  const { window } = await fixture('darwin', null, {
+    workArea: { x: -1580, y: 121, width: 1520, height: 980 },
+    outerSize: { width: 1000, height: 862 },
+  });
+  window.emit('ready-to-show');
+  assert.deepEqual(window.shownBounds, { x: -1320, y: 180, width: 1000, height: 862 });
+});
+
+test('a small work area constrains both the minimum size and the full window frame', async () => {
+  const workArea = { x: 1400, y: -560, width: 640, height: 504 };
+  const { window, settings } = await fixture('darwin', null, {
+    workArea, outerSize: { width: 700, height: 621 },
+  });
+  assert.equal(settings.minWidth, workArea.width);
+  assert.equal(settings.minHeight, workArea.height);
+  window.emit('ready-to-show');
+  assert.deepEqual(window.shownBounds, workArea);
+});
+
+test('the macOS close button quits after serial release, including a concurrent Cmd+Q', async () => {
+  const { calls, window, invoke, delayClose, app, quit } = await fixture('darwin');
+  await invoke('serial-open', port.path, 115200);
+  const gate = delayClose();
+  window.close();
+  await gate.started.promise;
+  assert.deepEqual(calls, ['close-start']);
+  let blocked = false;
+  app.emit('will-quit', { preventDefault() { blocked = true; } });
+  assert.equal(blocked, true);
+  gate.release.resolve();
+  await quit;
+  assert.deepEqual(calls, ['close-start', 'close-complete', 'quit']);
+});
+
+test('closing during a flash leaves the window and operation intact without confirmation', async () => {
+  const { calls, window, invoke, delayRetry } = await fixture('darwin');
+  const gate = delayRetry();
+  const running = invoke('run', 'flash', options);
+  await gate.started.promise;
+  window.close();
+  assert.equal(calls.at(-1), 'confirm-close');
+  gate.release.resolve({ ok: true, code: 0 });
+  assert.equal((await running).ok, true);
+  assert.equal(window.isDestroyed(), false);
+  assert.equal(calls.at(-1), 'reconnect');
+});
+
+test('confirmed close during a flash waits for cancellation before quitting', async () => {
+  const { calls, window, invoke, delayRetry, quit } = await fixture('darwin', null, { closeResponse: 1 });
+  const gate = delayRetry();
+  const running = invoke('run', 'flash', options);
+  await gate.started.promise;
+  window.close();
+  assert.equal((await running).code, 130);
+  await quit;
+  assert.deepEqual(calls.slice(-4), ['confirm-close', 'close-start', 'close-complete', 'quit']);
+});
+
 
 test('clean IPC keeps build, flash and project switching locked until cleanup completes', async () => {
   const { calls, events, invoke, delayClean } = await fixture();
@@ -276,6 +363,24 @@ test('clean IPC keeps build, flash and project switching locked until cleanup co
 });
 
 const offer = { version: '0.2.4', asset: { size: 1024 }, releaseUrl: 'https://github.com/LittleBuster/fcplcn-soft/releases/tag/flasher-v0.2.4' };
+
+test('close during an update waits for the partial download to be cleaned up', async () => {
+  const started = Promise.withResolvers();
+  const { calls, window, invoke, quit } = await fixture('darwin', {
+    offer,
+    download: async (_, { signal }) => {
+      started.resolve();
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  await invoke('update-check');
+  const running = invoke('update-start');
+  await started.promise;
+  window.close();
+  assert.equal((await running).cancelled, true);
+  await quit;
+  assert.deepEqual(calls.slice(-4), ['cleanup-download', 'close-start', 'close-complete', 'quit']);
+});
 
 test('release checks are harmless during a firmware operation; update installation waits for it', async () => {
   const { calls, invoke, delayClean } = await fixture(process.platform, { offer });

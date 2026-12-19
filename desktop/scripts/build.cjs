@@ -6,6 +6,7 @@ const path = require('node:path');
 const { build, Platform, Arch } = require('electron-builder');
 const { extractFile, listPackage } = require('@electron/asar');
 const { assetName } = require('../updates/release.cjs');
+const { checkMacExecutable } = require('../updates/install.cjs');
 const renderIcon = require('./icon.cjs');
 const buildTiles = require('./tiles.cjs');
 const product = require('../../config/product.json');
@@ -15,15 +16,31 @@ const metadata = require('../package.json');
 const root = path.resolve(__dirname, '..');
 const name = product.name + ' Home';
 const icon = 'assets/icon.png';
-const entryFiles = ['main.cjs', 'preload.cjs', 'cloud.cjs', 'assets/icon.svg', icon];
+const entryFiles = [
+  'main.cjs',
+  'preload.cjs',
+  'cloud.cjs',
+  'login.cjs',
+  'camera-client.cjs',
+  'camera-media.cjs',
+  'generated/cameras.cjs',
+  'generated/hls.js.LICENSE',
+  'assets/icon.svg',
+  icon,
+];
 const nsis = '1.2.1';
 
 function developmentFile(file) {
   return /(^|[\\/])(demo|tests?|fixtures?|preview)([.\\/]|$)|\.(test|spec)\./i.test(file);
 }
 
-async function verify({ appOutDir, packager }) {
-  const bundle = path.join(packager.getResourcesDir(appOutDir), 'app.asar');
+async function verify({ appOutDir, packager, arch }) {
+  const resources = packager.getResourcesDir(appOutDir);
+  if (packager.platform === Platform.MAC) {
+    const executable = path.join(resources, '..', 'MacOS', name);
+    await checkMacExecutable(executable, Arch[arch]);
+  }
+  const bundle = path.join(resources, 'app.asar');
   assert.equal(JSON.parse(extractFile(bundle, 'package.json')).version, metadata.version);
   assert.ok(!listPackage(bundle).some(developmentFile), 'Development files found in release');
   assert.deepEqual(JSON.parse(extractFile(bundle, 'product.json')), product);
@@ -41,6 +58,8 @@ async function verify({ appOutDir, packager }) {
   assert.ok(renderer.includes('index.html'));
   assert.ok(renderer.includes(path.join('generated', 'tiles.js')));
   assert.ok(renderer.includes(path.join('generated', 'tiles.css')));
+  assert.ok(renderer.includes(path.join('generated', 'cameras.js')));
+  assert.ok(renderer.includes(path.join('generated', 'cameras.css')));
   for (const id of Object.keys(illustrations)) {
     const file = id === 'house' ? 'house.svg' : path.join('buildings', id + '.svg');
     assert.ok(renderer.includes(file), 'Missing home illustration: ' + file);
@@ -81,9 +100,17 @@ async function nativeNsis() {
   }
 }
 
-async function main(target) {
+async function main(target, ...flags) {
+  const macArch = flags.length ? flags[0].replace(/^--/, '') : process.arch;
+  if (
+    flags.length > 1 ||
+    (flags.length && target !== 'mac') ||
+    (target === 'mac' && !['arm64', 'x64'].includes(macArch))
+  ) {
+    throw new Error('Choose mac [--arm64|--x64], win or linux');
+  }
   const platforms = {
-    mac: Platform.MAC.createTarget('zip', Arch.arm64),
+    mac: Platform.MAC.createTarget('zip', Arch[macArch]),
     linux: Platform.LINUX.createTarget('AppImage', Arch.x64),
     win: Platform.WINDOWS.createTarget('portable', Arch.x64),
   };
@@ -91,6 +118,10 @@ async function main(target) {
   assert.equal(metadata.productName, name);
   assert.equal(metadata.name, product.id + '-home');
   await buildTiles();
+  await fs.copyFile(
+    path.join(root, 'node_modules/hls.js/LICENSE'),
+    path.join(root, 'generated/hls.js.LICENSE'),
+  );
   await renderIcon();
   await fs.mkdir(path.join(root, 'dist'), { recursive: true });
   const temp = target === 'win' ? await nativeNsis() : undefined;
@@ -121,7 +152,7 @@ async function main(target) {
           identity: '-',
           notarize: false,
           hardenedRuntime: false,
-          artifactName: assetName(metadata.version, 'darwin', 'arm64'),
+          artifactName: assetName(metadata.version, 'darwin', macArch),
         },
         linux: {
           icon,
@@ -142,7 +173,7 @@ async function main(target) {
   }
 }
 
-main(process.argv[2]).catch((error) => {
+main(...process.argv.slice(2)).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

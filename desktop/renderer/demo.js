@@ -128,19 +128,18 @@ export function demoSession(role) {
     });
     device('security', 'Охрана дома', 'Прихожая', false, { triggered: false });
     const scenes = [
-      ['Я дома', 'home', 'green', 'Снять охрану и включить свет в гостиной'],
-      ['Ушёл', 'away', 'blue', 'Выключить свет и розетки, включить охрану'],
-      ['Спокойной ночи', 'moon', 'violet', 'Погасить свет и установить в спальне 20 °C'],
-      ['Доброе утро', 'sun', 'amber', 'Включить кофемашину и свет в гостиной'],
-      ['Тёплый пол', 'heating', 'rose', 'Установить 28 °C в ванной'],
-      ['Вечер', 'lamp', 'cyan', 'Оставить включённым только торшер'],
-    ].map(([name, icon, color, description], i) => ({
-      id: String(i),
+      ['home', 'Я дома', 'Снять охрану и включить свет в гостиной'],
+      ['away', 'Ушёл', 'Выключить свет и розетки, включить охрану'],
+      ['prepare', 'Готовлюсь', 'Включить свет и прогреть пол до 28 °C'],
+      ['morning', 'Доброе утро', 'Включить кофемашину и свет в гостиной', 'sunrise', 'amber'],
+      ['night', 'Спокойной ночи', 'Погасить свет и установить в спальне 20 °C', 'moon', 'violet'],
+      ['evening', 'Вечер', 'Оставить включённым только торшер', 'light', 'cyan'],
+    ].map(([id, name, description, icon, color]) => ({
+      id,
       name,
-      icon,
-      color,
+      appearance: { icon, color },
       description,
-      writable: writable && (i > 1 || user.isAdmin),
+      writable: writable && (!['home', 'away'].includes(id) || user.isAdmin),
     }));
     const events = [];
     function log(operation, target, actorName, minutes = 0) {
@@ -170,25 +169,26 @@ export function demoSession(role) {
         const security = devices.find((d) => d.controller === 'security');
         const bedroom = devices.find((d) => d.controller === 'thermostats' && d.room === 'Спальня');
         switch (scene.id) {
-          case '0':
+          case 'home':
             security.value = false;
             devices[0].value = true;
             break;
-          case '1':
+          case 'away':
             security.value = true;
             devices[0].value = devices[2].value = devices[4].value = false;
             break;
-          case '2':
+          case 'night':
             devices[0].value = devices[4].value = false;
             bedroom.setpointC = 20;
             break;
-          case '3':
+          case 'morning':
             devices[0].value = devices[2].value = true;
             break;
-          case '4':
+          case 'prepare':
+            devices[0].value = true;
             devices[1].setpointC = 28;
             break;
-          case '5':
+          case 'evening':
             devices[0].value = false;
             devices[4].value = true;
             break;
@@ -222,6 +222,11 @@ export function demoSession(role) {
     user,
     homes,
     api: {
+      camera: async (_id, _home, route) => {
+        if (route === '/cameras') return { cameras: [] };
+        throw new Error('Войдите в облако, чтобы подключить камеры хаба.');
+      },
+      cancelCamera: async () => {},
       tileLayout: (home) => layouts.get(key(home)) || { order: [], revision: 0 },
       saveTileLayout(home, { order, revision }) {
         const layout = { order: [...order], revision: revision + 1 };

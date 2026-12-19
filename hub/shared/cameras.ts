@@ -16,6 +16,7 @@ export type CameraRtspAuthentication = 'userinfo' | 'query';
 export type CameraQuality = 'low' | 'medium' | 'high';
 
 export const DEFAULT_CAMERA_ARCHIVE_FOLDER = 'Архив';
+export const MAX_CAMERA_ARCHIVE_FOLDER_DEPTH = 6;
 export const DEFAULT_CAMERA_RETENTION_DAYS = 7;
 export const MAX_CAMERA_RETENTION_DAYS = 365;
 export const CAMERA_RECORDING_SEGMENT_SECONDS = 5 * 60;
@@ -51,11 +52,21 @@ export interface CameraArchive {
   intervals: CameraArchiveInterval[];
 }
 
+export const cameraIdPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
+const reservedCameraFolder = new RegExp(`^${cameraIdPattern}$`, 'i');
+
+/** Relative to the recordings volume. UUIDs below the first level belong to cameras. */
 export function cameraArchiveFolder(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const parts = value.split('/');
   return (
-    typeof value === 'string' &&
-    value === value.trim() &&
-    /^[\p{L}\p{N}][\p{L}\p{N}\p{M} _-]{0,63}$/u.test(value)
+    parts.length <= MAX_CAMERA_ARCHIVE_FOLDER_DEPTH &&
+    parts.every(
+      (part, index) =>
+        part === part.trim() &&
+        /^[\p{L}\p{N}][\p{L}\p{N}\p{M} _-]{0,63}$/u.test(part) &&
+        (index === 0 || !reservedCameraFolder.test(part)),
+    )
   );
 }
 
@@ -144,8 +155,6 @@ export interface CameraSecurityBindingPatch {
   zoneId: string;
   cameraId: string | null;
 }
-
-export const cameraIdPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 
 export const MAX_MONITOR_SCREENS = 8;
 export const MAX_MONITOR_NAME = 32;
@@ -416,6 +425,8 @@ export function cameraRoute(method: string, path: string) {
   if (method === 'POST' && path === '/cameras/discover') return { kind: 'discover' } as const;
   if (method === 'GET' && path === '/cameras/archive-folders')
     return { kind: 'archive-folders' } as const;
+  if (method === 'POST' && path === '/cameras/archive-folders')
+    return { kind: 'archive-folder-select' } as const;
   const item = cameraItemRoute.exec(path);
   if (!item || item[0] !== path) return null;
   const id = item[1];

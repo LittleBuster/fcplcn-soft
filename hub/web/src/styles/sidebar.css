@@ -64,6 +64,12 @@
   margin: 29px 0 28px;
 }
 
+@media (max-height: 740px) {
+  .sidebar-divider {
+    margin-block: 18px;
+  }
+}
+
 .nav-label,
 .eyebrow {
   font-size: 10px;
@@ -120,68 +126,12 @@
 
 .sidebar-bottom {
   margin-top: auto;
-  padding: 33px 10px 24px;
-}
-
-.sidebar-bottom strong {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.6;
-  max-width: 150px;
-  margin: 12px 0 8px;
-}
-
-.sidebar-bottom p {
-  font-size: 10px;
-  line-height: 1.8;
-  color: var(--muted);
-}
-
-.network-orbit {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 45px;
-  height: 45px;
-  border: 1px solid #32594e;
-  border-radius: 13px;
-  color: var(--accent);
-  background: #1a2a25;
-}
-
-.network-orbit i {
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--green);
-  border: 2px solid var(--sidebar);
-  box-sizing: content-box;
-}
-
-.network-orbit i:nth-child(2) {
-  top: -5px;
-  left: 18px;
-}
-
-.network-orbit i:nth-child(3) {
-  right: -5px;
-  bottom: 9px;
-}
-
-.network-orbit i:nth-child(4) {
-  left: -5px;
-  bottom: 9px;
-}
-
-.local-label {
+  padding: 12px 10px;
   display: flex;
   align-items: center;
   gap: 7px;
   font-size: 10px;
   color: var(--green);
-  margin-top: 19px;
 }
 
 .status-dot {

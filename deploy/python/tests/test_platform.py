@@ -319,7 +319,7 @@ class PlatformBoundaryTests(unittest.TestCase):
                 with self.subTest(role=role, action=action):
                     destination = self.directory / "deployment must not exist"
                     result = self.terminal_cli(
-                        INSTALLER, f"{operation}\n{choice}\n",
+                        INSTALLER, f"{operation}\n{choice}\n\n",
                         "--dry-run", "--dir", str(destination),
                     )
                     self.assert_success(result)
@@ -327,6 +327,11 @@ class PlatformBoundaryTests(unittest.TestCase):
                     self.assertIn("2 — Обновить", result.stdout)
                     self.assertIn("3 — Удалить", result.stdout)
                     self.assertIn("Выберите компонент", result.stdout)
+                    if action in ("install", "update"):
+                        self.assertIn("Выберите ветку [1]", result.stdout)
+                        self.assertIn("Ветка: main", result.stdout)
+                    else:
+                        self.assertNotIn("Выберите ветку", result.stdout)
                     self.assertIn(f"FCPLCn {role}, действие {action}", result.stdout)
                     self.assertFalse(destination.exists())
         self.assert_no_mutations()
@@ -346,10 +351,11 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assert_no_mutations()
 
     def test_invalid_menu_choices_retry_before_dispatching(self):
-        result = self.terminal_cli(INSTALLER, "wrong\n2\n", "update", "--dry-run")
+        result = self.terminal_cli(INSTALLER, "wrong\n2\n2\n", "update", "--dry-run")
         self.assert_success(result)
         self.assertEqual(result.stderr.count("Введите номер пункта меню."), 1)
         self.assertIn("FCPLCn hub, действие update", result.stdout)
+        self.assertIn("Ветка: develop", result.stdout)
         self.assert_no_mutations()
 
     def test_arrow_keys_select_update_and_hub_in_real_terminal(self):
@@ -361,10 +367,27 @@ class PlatformBoundaryTests(unittest.TestCase):
             ("  › Обновить", b"\r"),
             ("Выберите компонент", b"\x1bOB"),
             ("  › Хаб (hub)", b"\r"),
+            ("  › main", b"\x1b[B"),
+            ("  › develop", b"\r"),
         ), "--dry-run", "--dir", str(destination))
         self.assert_success(result)
         self.assertIn("FCPLCn hub, действие update", result.stdout)
+        self.assertIn("Ветка: develop", result.stdout)
         self.assertFalse(destination.exists())
+        self.assert_no_mutations()
+
+    def test_escape_from_branch_returns_to_components_and_enter_selects_main(self):
+        result = self.arrow_terminal_cli((
+            ("Выберите действие", b"\r"),
+            ("Выберите компонент", b"\r"),
+            ("Выберите ветку", b"\x1b"),
+            ("Выберите компонент", b"\x1b[B"),
+            ("  › Хаб (hub)", b"\r"),
+            ("  › main", b"\r"),
+        ), "--dry-run")
+        self.assert_success(result)
+        self.assertIn("FCPLCn hub, действие install", result.stdout)
+        self.assertIn("Ветка: main", result.stdout)
         self.assert_no_mutations()
 
     def test_escape_returns_to_actions_and_q_quits_in_real_terminal(self):
@@ -438,6 +461,19 @@ class PlatformBoundaryTests(unittest.TestCase):
         result = self.cli(INSTALLER, "hub", "update", "--dry-run")
         self.assert_success(result)
         self.assertIn("FCPLCn hub, действие update", result.stdout)
+        self.assertIn("Ветка: main", result.stdout)
+        self.assert_no_mutations()
+
+    def test_explicit_branch_skips_menu_with_and_without_role(self):
+        results = (
+            self.cli(INSTALLER, "update", "cloud", "--branch", "develop", "--dry-run"),
+            self.terminal_cli(INSTALLER, "1\n", "update", "--branch=develop", "--dry-run"),
+        )
+        for result in results:
+            self.assert_success(result)
+            self.assertIn("FCPLCn cloud, действие update", result.stdout)
+            self.assertIn("Ветка: develop", result.stdout)
+            self.assertNotIn("Выберите ветку", result.stdout)
         self.assert_no_mutations()
 
     def test_legacy_explicit_install_syntax_is_supported(self):

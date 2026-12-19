@@ -1,7 +1,15 @@
 name: ${FCPLCN_PROJECT:?Run cloud/deploy/setup.sh first}
+x-log-rotation: &log-rotation
+  driver: local
+  options:
+    max-size: "5m"
+    max-file: "3"
+    compress: "true"
+
 services:
   db:
     image: postgres:18.7-alpine
+    logging: *log-rotation
     restart: unless-stopped
     environment:
       POSTGRES_DB: fcplcn
@@ -23,6 +31,7 @@ services:
 
   broker:
     image: eclipse-mosquitto:2.0.23
+    logging: *log-rotation
     user: '1883:1883'
     restart: unless-stopped
     ports: ['${FCPLCN_CLOUD_MQTT_PORT:-8883}:8883']
@@ -31,7 +40,7 @@ services:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
     networks: [edge]
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: [/tmp, /mosquitto/log]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 64
@@ -50,6 +59,7 @@ services:
 
   cloud:
     image: ${FCPLCN_CLOUD_IMAGE:-${FCPLCN_PROJECT}-app:local}
+    logging: *log-rotation
     build:
       context: ../..
       dockerfile: cloud/deploy/Dockerfile
@@ -100,6 +110,7 @@ services:
 
   caddy:
     image: caddy:2.11.9-alpine
+    logging: *log-rotation
     restart: unless-stopped
     environment:
       FCPLCN_DOMAIN: ${FCPLCN_DOMAIN}

@@ -5,6 +5,31 @@ const { readFile } = require('node:fs/promises');
 
 async function checkCameraPage({ page, scope, expect, prefix, screenshot }) {
   const credentials = 'camera-browser-test-password';
+  const folder = scope.locator('[data-camera-recording-folder]');
+  const picker = scope.locator('dialog[data-camera-folder-dialog]');
+  const openFolder = () => scope.locator('[data-camera-folder-open]').click();
+  async function chooseFolder(expected) {
+    const [reply] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(prefix + '/archive-folders') &&
+          response.request().method() === 'POST',
+      ),
+      picker.locator('[data-camera-folder-confirm]').click(),
+    ]);
+    assert.ok(reply.ok(), await reply.text());
+    // Choosing a directory must never submit the other fields, including new passwords.
+    assert.deepEqual(reply.request().postDataJSON(), expected);
+    assert.equal((await reply.json()).folder, expected.folder);
+    await expect(picker).toBeHidden();
+    await expect(folder).toHaveValue(expected.folder);
+  }
+  async function createFolder(name, path) {
+    await picker.locator('[data-camera-folder-new]').click();
+    await expect(picker.locator('[data-camera-folder-name]')).toBeFocused();
+    await picker.locator('[data-camera-folder-name]').fill(name);
+    await chooseFolder({ folder: path });
+  }
   const snapshots = [];
   const record = (request) => {
     const { pathname } = new URL(request.url());
@@ -33,7 +58,13 @@ async function checkCameraPage({ page, scope, expect, prefix, screenshot }) {
     await scope.locator('[data-camera-recording-enabled]').check();
     await scope.locator('[data-camera-recording-channel]').selectOption('sub');
     await scope.locator('[data-camera-recording-retention]').fill('8');
-    await scope.locator('[data-camera-recording-folder]').fill('Въезд');
+    await expect(folder).not.toBeEditable();
+    await openFolder();
+    await createFolder('Въезд', 'Въезд');
+    await openFolder();
+    await picker.locator('[data-camera-folder-entry="Въезд"]').click();
+    await createFolder('Ворота', 'Въезд/Ворота');
+    await expect(field('password')).toHaveValue(credentials);
     const [created] = await Promise.all([
       page.waitForResponse(
         (reply) => reply.url().endsWith(prefix) && reply.request().method() === 'POST',
@@ -52,7 +83,7 @@ async function checkCameraPage({ page, scope, expect, prefix, screenshot }) {
       enabled: true,
       channel: 'sub',
       retentionDays: 8,
-      folder: 'Въезд',
+      folder: 'Въезд/Ворота',
     });
     assert.equal(JSON.stringify(camera).includes(credentials), false);
     const tile = scope.locator(`[data-camera-card="${camera.id}"]`);
@@ -113,7 +144,7 @@ async function checkCameraPage({ page, scope, expect, prefix, screenshot }) {
     await tile.locator('[data-camera-settings] summary').click();
     await expect(field('password')).toHaveValue('');
     await expect(tile.locator('[data-camera-recording-channel]')).toHaveValue('sub');
-    await expect(tile.locator('[data-camera-recording-folder]')).toHaveValue('Въезд');
+    await expect(folder).toHaveValue('Въезд/Ворота');
     await expect(scope.getByRole('combobox', { name: 'Качество фото' })).toHaveCount(0);
     await expect(scope.getByRole('combobox', { name: 'Профиль потока' })).toHaveCount(0);
     await expect(field('channel').locator('option[value="sub"]')).toHaveText(
@@ -123,6 +154,37 @@ async function checkCameraPage({ page, scope, expect, prefix, screenshot }) {
       'Основной поток',
     );
     await field('channel').selectOption('sub');
+    const retention = tile.locator('[data-camera-recording-retention]');
+    await retention.fill('11');
+    await openFolder();
+    await expect(picker.locator('[data-camera-folder-entry="Въезд/Ворота"]')).toBeVisible();
+    await expect(picker.locator('.recording-folder-destination')).toHaveText(
+      'Записывать в Въезд/Ворота',
+    );
+    await screenshot?.('folder');
+    await picker.locator('[data-camera-folder-root]').click();
+    await picker.locator('[data-camera-folder-entry="Въезд"]').click();
+    await picker.locator('[data-camera-folder-cancel]').click();
+    await expect(picker).toBeHidden();
+    await expect(folder).toHaveValue('Въезд/Ворота');
+    await openFolder();
+    await picker.locator('[data-camera-folder-root]').click();
+    await picker.locator('[data-camera-folder-entry="Въезд"]').click();
+    await chooseFolder({ folder: 'Въезд', id: camera.id, baseRevision: camera.revision });
+    await expect(retention).toHaveValue('11');
+    await expect(field('channel')).toHaveValue('sub');
+
+    // Re-read from the hub before saving the rest of the form.
+    const list = await page.request.get(new URL(prefix, page.url()).href);
+    assert.equal(list.status(), 200, await list.text());
+    const saved = (await list.json()).cameras.find(({ id }) => id === camera.id);
+    assert.equal(saved.revision, camera.revision + 1);
+    assert.equal(saved.settings.channel, 'main');
+    assert.deepEqual(saved.settings.recording, {
+      ...camera.settings.recording,
+      folder: 'Въезд',
+    });
+    assert.equal(snapshots.length, 4);
     if (process.env.FCPLCN_TEST_HLS_PLAYBACK === '1')
       await expect(indicator.filter({ hasText: /^REC$/ })).toBeVisible({ timeout: 15000 });
     await recordingEnabled.uncheck();
@@ -137,6 +199,8 @@ async function checkCameraPage({ page, scope, expect, prefix, screenshot }) {
     const updatedSettings = (await updated.json()).settings;
     assert.equal(updatedSettings.channel, 'sub');
     assert.equal(updatedSettings.recording.enabled, false);
+    assert.equal(updatedSettings.recording.folder, 'Въезд');
+    assert.equal(updatedSettings.recording.retentionDays, 11);
     await expect(indicator).toHaveCount(0);
     await expect.poll(() => snapshots.length).toBe(5);
     await expect(photo).toBeVisible();

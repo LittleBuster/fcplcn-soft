@@ -1,4 +1,6 @@
 /** @file Observe confirmed thermostat state and produce temperature and relay timelines. */
+import { log } from '../shared/node/service-log.js';
+import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type {
   ThermostatHistory,
   ThermostatHistoryInterval,
@@ -7,11 +9,11 @@ import type {
 } from '../shared/thermostat-history.js';
 import type { DeviceView, HubSnapshot } from '../shared/types.js';
 import type { HubDatabase } from './database.js';
+import { scheduleHistoryCleanup, takeHistoryRows } from './history-cleanup.js';
 import { PostgresThermostatArchive } from './thermostat-postgres.js';
 
 const minute = 60_000;
 const day = 24 * 60 * minute;
-const week = 7 * day;
 const samplePeriod = 5 * minute;
 const checkpointPeriod = 30_000;
 const nameCheckpointPeriod = 60 * minute;
@@ -206,10 +208,9 @@ export class ThermostatHistoryStore {
   private readonly pendingSamples = new Map<string, Sample>();
   private readonly removing = new Set<string>();
   private readonly timer: ReturnType<typeof setInterval>;
+  private readonly stopCleanup: () => Promise<void>;
   private writing?: Promise<void>;
-  private pruning?: Promise<void>;
   private nextRetry = 0;
-  private nextPrune = 0;
   private closed = false;
 
   private constructor(
@@ -217,29 +218,22 @@ export class ThermostatHistoryStore {
     private readonly now: () => number,
     private readonly demo: boolean,
   ) {
-    this.nextPrune = this.now() + 15 * minute;
-    this.timer = setInterval(() => {
-      void this.flush();
-      const now = this.now();
-      if (!this.pruning && now >= this.nextPrune) {
-        this.nextPrune = now + 15 * minute;
-        const cutoff = now - week;
-        for (const [deviceId, tracks] of this.tracks) {
-          for (const [thermostatId, track] of tracks)
-            if (track.observedAt < cutoff) tracks.delete(thermostatId);
-          if (!tracks.size) this.tracks.delete(deviceId);
-        }
-        this.pruning = this.archive
-          .prune(cutoff)
-          .catch(() => console.error('Не удалось очистить историю термостатов.'))
-          .finally(() => (this.pruning = undefined));
+    this.timer = setInterval(() => void this.flush(), 5_000).unref();
+    this.stopCleanup = scheduleHistoryCleanup(async () => {
+      await this.writing;
+      const cutoff = this.now() - HISTORY_WINDOW_MS;
+      for (const [deviceId, tracks] of this.tracks) {
+        for (const [thermostatId, track] of tracks)
+          if (track.observedAt < cutoff) tracks.delete(thermostatId);
+        if (!tracks.size) this.tracks.delete(deviceId);
       }
-    }, 5_000).unref();
+      await this.archive.prune(cutoff);
+    });
   }
 
   static async open(database?: HubDatabase, { demo = false, now = Date.now } = {}) {
     const archive = database ? await PostgresThermostatArchive.open(database) : new MemoryArchive();
-    await archive.prune(now() - week);
+    await archive.prune(now() - HISTORY_WINDOW_MS);
     return new ThermostatHistoryStore(archive, now, demo);
   }
 
@@ -265,7 +259,13 @@ export class ThermostatHistoryStore {
     const items = module && Array.isArray(module.data.items) ? module.data.items : [];
     const now = this.now();
     const received = module ? Date.parse(module.receivedAt) : NaN;
-    const valid = device.online && module?.fresh && Number.isFinite(received) && received >= 0;
+    if (!device.online || !module?.fresh || !Number.isFinite(received) || received < 0) {
+      const tracks = this.tracks.get(device.id);
+      if (tracks) for (const track of tracks.values()) this.endSpan(track);
+      return;
+    }
+    if (received < now - HISTORY_WINDOW_MS) return;
+    const at = Math.min(received, now);
     const session = JSON.stringify([device.bootId, device.connectionGeneration]);
     const tracks = this.tracks.get(device.id) ?? new Map<string, Tracked>();
     const seen = new Set<string>();
@@ -281,33 +281,31 @@ export class ThermostatHistoryStore {
           0,
           128,
         ),
-        seenMs: now,
+        seenMs: at,
       };
       const key = seriesKey(series);
       if (seen.has(row.id)) continue;
       seen.add(row.id);
       let track = tracks.get(row.id);
-      if (!track && !valid) continue;
+      if (track && now < track.observedAt) {
+        this.endSpan(track);
+        track = undefined;
+      }
+      if (track && at < track.observedAt) continue;
       if (!track) {
-        track = { series, observedAt: now, session, persistedEnd: -1, temperatureBucket: null };
+        track = { series, observedAt: at, session, persistedEnd: -1, temperatureBucket: null };
         tracks.set(row.id, track);
         this.pendingSeries.set(key, series);
         if (this.demo) this.seed(series, row, now);
       } else if (
         track.series.deviceName !== series.deviceName ||
         track.series.thermostatName !== series.thermostatName ||
-        now - track.series.seenMs >= nameCheckpointPeriod
+        at - track.series.seenMs >= nameCheckpointPeriod
       ) {
         track.series = series;
         this.pendingSeries.set(key, series);
       }
-      track.observedAt = now;
-      if (!valid) {
-        this.endSpan(track);
-        continue;
-      }
-      const at = Math.min(received, now);
-      if (track.span && at < track.span.endMs) continue;
+      track.observedAt = at;
       if (track.session !== session || (track.span && at - track.span.endMs > maxReportGap))
         this.endSpan(track);
       track.session = session;
@@ -358,7 +356,7 @@ export class ThermostatHistoryStore {
     await this.writing;
     await this.flush();
     const to = this.now();
-    const from = to - (period === 'day' ? day : week);
+    const from = to - (period === 'day' ? day : HISTORY_WINDOW_MS);
     const address = { deviceId, thermostatId };
     const records = await this.archive.read(address, from, to);
     const track = this.tracks.get(deviceId)?.get(thermostatId);
@@ -389,11 +387,12 @@ export class ThermostatHistoryStore {
   async close() {
     this.closed = true;
     clearInterval(this.timer);
+    await this.stopCleanup();
     for (const tracks of this.tracks.values())
       for (const track of tracks.values()) this.endSpan(track);
     await this.writing;
     this.nextRetry = 0;
-    await Promise.all([this.flush(), this.pruning]);
+    await this.flush();
   }
 
   private endSpan(track: Tracked) {
@@ -412,7 +411,7 @@ export class ThermostatHistoryStore {
   }
 
   private flush(): Promise<void> {
-    for (const rows of [this.pendingSpans, this.pendingSamples])
+    for (const rows of [this.pendingSeries, this.pendingSpans, this.pendingSamples])
       while (rows.size > maxPending) rows.delete(rows.keys().next().value!);
     if (this.writing) return this.writing;
     if (
@@ -420,19 +419,23 @@ export class ThermostatHistoryStore {
       !(this.pendingSeries.size || this.pendingSpans.size || this.pendingSamples.size)
     )
       return Promise.resolve();
+    const cutoff = this.now() - HISTORY_WINDOW_MS;
     const batch = {
-      series: [...this.pendingSeries.values()],
-      spans: [...this.pendingSpans.values()],
-      samples: [...this.pendingSamples.values()],
+      series: takeHistoryRows(
+        this.pendingSeries,
+        cutoff,
+        (row) => this.tracks.get(row.deviceId)?.get(row.thermostatId)?.observedAt ?? row.seenMs,
+      ),
+      spans: takeHistoryRows(this.pendingSpans, cutoff, (row) => row.endMs),
+      samples: takeHistoryRows(this.pendingSamples, cutoff, (row) => row.atMs),
     };
-    this.pendingSeries.clear();
-    this.pendingSpans.clear();
-    this.pendingSamples.clear();
+    if (!batch.series.length && !batch.spans.length && !batch.samples.length)
+      return Promise.resolve();
     this.writing = this.archive
       .write(batch)
       .then(() => (this.nextRetry = 0))
       .catch(() => {
-        if (!this.nextRetry) console.error('Не удалось сохранить историю термостатов.');
+        if (!this.nextRetry) log.error('DATABASE', 'Не удалось сохранить историю термостатов.');
         this.nextRetry = performance.now() + 5_000;
         for (const row of batch.series)
           if (!this.pendingSeries.has(seriesKey(row))) this.pendingSeries.set(seriesKey(row), row);
@@ -452,7 +455,7 @@ export class ThermostatHistoryStore {
     const setpointC = finiteTemperature(row.setpointC);
     const baseline = finiteTemperature(row.temperatureC) ?? setpointC ?? 21;
     const hour = 60 * minute;
-    const start = Math.max(0, now - week);
+    const start = Math.max(0, now - HISTORY_WINDOW_MS);
     const finish = Math.max(start, now - minute);
     for (let at = start; at < finish; at += hour) {
       if (Math.floor((finish - at) / hour) === 8) continue;

@@ -14,7 +14,8 @@ from .docker import HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME, Stack, installed
 from .hub_restore import restore_hub_zip
 from .progress import DeploymentProgress
 from .recovery import finish_recovery, pending_recovery, recovery_command, require_recovered, save_recovery
-from .sources import prepare_source
+from .retention import prune_releases
+from .sources import git_origin, prepare_source
 
 
 def confirm(question, yes=False):
@@ -76,6 +77,7 @@ def publish(stack, previous=None):
     if stack.uses_hub_database:
         stack.hub_database_fence.unlink(missing_ok=True)
     finish_recovery(stack)
+    prune_releases(stack)
 
 
 def prepare_service_update(old, candidate, progress):
@@ -113,6 +115,15 @@ def prepare_service_update(old, candidate, progress):
     return old_ids, new_ids
 
 
+def selected_ref(args):
+    if args.ref is not None:
+        return args.ref
+    # Preserve explicit local installs from a working tree or unpacked sources.
+    if args.action == "install" and not args.repo and (args.source_build or args.image):
+        return None
+    return "main"
+
+
 def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
     progress = DeploymentProgress(6, on_stage=on_stage)
     with progress.stage("Проверка параметров и текущей установки"):
@@ -143,21 +154,28 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
     if restart:
         with progress.stage(readiness):
             old.start()
+        branch = f" --branch {args.ref}" if args.ref in ("main", "develop") else ""
         print(f"FCPLCn {args.role} запущен с сохранёнными настройками. "
-              f"Для обновления используйте ./install.sh update {args.role}.")
+              f"Для обновления или смены ветки используйте ./install.sh update {args.role}{branch}.")
         return
 
     with progress.stage("Подготовка исходников FCPLCn"):
-        remote = args.repo or (old.record.get("repo") if old else None)
-        if args.action == "update" and not remote:
-            raise DeploymentError("Для обновления укажите --repo https://github.com/owner/repository.git.")
-        fetch = args.action == "update" or bool(args.repo)
+        if old:
+            prune_releases(old)
+        ref = selected_ref(args)
+        remote = args.repo
+        if ref is not None and not remote:
+            remote = old.record.get("repo") if old else git_origin(runner, checkout)
+            if not remote:
+                raise DeploymentError("Для выбора версии укажите --repo https://github.com/owner/repository.git.")
+        fetch = ref is not None
         source_activity = "Получаю выбранную версию из GitHub" if fetch else "Копирую локальные исходники"
+        if ref in ("main", "develop"):
+            source_activity = f"Получаю ветку {ref} из GitHub"
         # Git may ask for credentials directly in the terminal.
         with progress.activity(source_activity, animate=not fetch):
             record = prepare_source(runner, state, checkout, role=args.role, repo=remote,
-                                    ref=args.ref or (old.record.get("ref", "main") if old else "main"),
-                                    fetch=fetch)
+                                    ref=ref, fetch=fetch)
         if web_commit:
             if not old or old.role != args.role or record.get("commit") != web_commit:
                 raise DeploymentError("Версия исходников не совпадает с выбранным обновлением.")
@@ -180,7 +198,8 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
         if old:
             progress.note("Проверяю постоянные хранилища и получаю образы служебных контейнеров.")
             old_ids, new_ids = prepare_service_update(old, candidate, progress)
-            up_to_date = (record["content"] == old.record["content"]
+            up_to_date = (record.get("commit") == old.record.get("commit")
+                          and record["content"] == old.record["content"]
                           and record["imageId"] == old.record["imageId"] and old_ids == new_ids
                           and metadata.get("ports") == old.metadata.get("ports"))
         elif candidate.uses_hub_database:
@@ -188,6 +207,10 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
             candidate.prepare_hub_environment()
             candidate.pull_services(candidate.resolved_config(override=False))
         if up_to_date:
+            # Two branches can point to the same commit and pinned images.
+            origin = {key: record[key] for key in ("repo", "ref") if key in record}
+            if any(old.record.get(key) != value for key, value in origin.items()):
+                atomic_json(old.release / "release.json", {**old.record, **origin})
             progress.total = 3
         else:
             candidate.pin_release()
@@ -201,7 +224,7 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
     checkpoint = None
     if old:
         with progress.stage("Резервная копия перед обновлением"):
-            backup = make_backup(old, restart=False, activity=progress.activity)
+            backup = make_backup(old, restart=False, automatic=True, activity=progress.activity)
             if (record["schema"] != old.record["schema"]
                     or candidate.uses_hub_database != old.uses_hub_database):
                 checkpoint = save_recovery(candidate, "update", backup)
@@ -256,7 +279,7 @@ def rollback(args, runner, state):
         raise DeploymentError(f"Изменилась схема БД. Используйте ./deploy/manage.sh {args.role} restore "
                               "--backup с согласованной копией.")
     confirm("Вернуть предыдущую версию кода, сохранив текущие данные?", args.yes)
-    backup = make_backup(old, restart=False)
+    backup = make_backup(old, restart=False, automatic=True)
     try:
         target.start()
     except BaseException:
@@ -286,7 +309,7 @@ def provision_plc(args, stack):
 
 def renew_certificates(stack):
     """Renew an expiring cloud leaf certificate with a recoverable cold snapshot."""
-    backup = make_backup(stack, restart=False)
+    backup = make_backup(stack, restart=False, automatic=True)
     try:
         stack.initialize()
         stack.start()

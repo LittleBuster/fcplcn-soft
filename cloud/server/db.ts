@@ -1,4 +1,5 @@
 /** @file Parameterized PostgreSQL storage and transactional migrations for isolated homes. */
+import { log } from '../../hub/shared/node/service-log.js';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import { readFile, readdir } from 'node:fs/promises';
 
@@ -22,7 +23,7 @@ export class CloudDatabase {
       idleTimeoutMillis: 30000,
       options: options.schema ? `-c search_path=${options.schema}` : undefined,
     });
-    this.pool.on('error', () => {}); // Request callers receive errors; never log secret-bearing URLs.
+    this.pool.on('error', () => log.warn('DATABASE', 'Прервано соединение с PostgreSQL')); // Request callers receive errors; never log secret-bearing URLs.
   }
   query<T extends QueryResultRow = QueryResultRow>(
     sql: string,

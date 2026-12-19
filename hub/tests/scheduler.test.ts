@@ -187,6 +187,27 @@ test('durable claims are committed before dispatch and survive restart plus back
   );
 });
 
+test('scheduler expires diagnostics on idle minutes but preserves replay protection', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-scheduler-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const f = fixture(t, { directory });
+  f.scheduler.start();
+  f.at('2026-11-20T15:00:00Z');
+  f.scenes.definitions = [];
+  f.at('2026-11-27T14:59:00Z');
+  assert.equal(f.scheduler.snapshot().events.length, 1);
+  f.at('2026-11-27T15:00:00Z');
+  assert.deepEqual(f.scheduler.snapshot().events, []);
+  const saved = JSON.parse(readFileSync(join(directory, 'scheduler.json'), 'utf8'));
+  assert.equal(saved.claims.length, 1);
+  assert.deepEqual(saved.events, []);
+  f.scheduler.stop();
+  const restarted = fixture(t, { directory });
+  restarted.scheduler.start();
+  restarted.at('2026-11-20T15:00:00Z');
+  assert.deepEqual(restarted.scenes.calls, []);
+});
+
 test('DST backward hour does not repeat the same local date and time', (t) => {
   const f = fixture(t, { start: '2026-11-01T05:29:00Z' });
   f.scenes.definitions[0].schedule = schedule('01:30', 'America/New_York', [7]);

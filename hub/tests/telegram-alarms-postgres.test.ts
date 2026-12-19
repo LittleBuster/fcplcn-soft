@@ -6,12 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { HubAlarmPublisher } from '../server/cloud/alarm-publisher.js';
 import { HubDatabase } from '../server/database.js';
 import { TelegramBot, type TelegramActions } from '../server/telegram/bot.js';
 import { alarmTokenHash, DemoTelegramAlarmStore } from '../server/telegram/alerts.js';
 import type { TelegramReply, TelegramTransport } from '../server/telegram/client.js';
 import { PostgresTelegramAlarmStore } from '../server/telegram/postgres-alerts.js';
 import { PostgresTelegramStore } from '../server/telegram/postgres-store.js';
+import { HISTORY_PRUNE_INTERVAL_MS, HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 
 const databaseUrl = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
 const actions: TelegramActions = {
@@ -32,6 +34,70 @@ async function until(predicate: () => boolean | Promise<boolean>) {
     await delay(25);
   }
 }
+
+test(
+  'alarm cleanup expires old deliveries and resolved events but preserves incident identity',
+  {
+    skip: !databaseUrl,
+  },
+  async (t) => {
+    if (!databaseUrl) return;
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now });
+    const directory = await mkdtemp(join(tmpdir(), 'fcplcn-alarms-expiry-'));
+    const schema = 'telegram_alarm_test_' + randomBytes(8).toString('hex');
+    const admin = new HubDatabase(databaseUrl);
+    const database = new HubDatabase(databaseUrl, { schema });
+    let publisher: HubAlarmPublisher | undefined;
+    const source = 'fcplcn-garage/power';
+    const active = { key: 'main/L1', message: 'Нет фазы L1' };
+    const old = { key: 'main/L2', message: 'Нет фазы L2' };
+    const recent = { key: 'main/L3', message: 'Нет фазы L3' };
+    const audience = { tokenHash: '', chatIds: [] };
+    const alarms = new PostgresTelegramAlarmStore(database, false);
+    const keys = async () =>
+      (
+        await database.query('SELECT alarm_key FROM hub_telegram_alarms ORDER BY alarm_key')
+      ).rows.map(({ alarm_key }) => alarm_key);
+    const deliveries = async () =>
+      (await database.query('SELECT event_id FROM hub_telegram_alarm_deliveries')).rowCount;
+    try {
+      await admin.query(`CREATE SCHEMA "${schema}"`);
+      publisher = await HubAlarmPublisher.open(database, directory, () => undefined);
+      const cutoff = now - HISTORY_WINDOW_MS;
+      await alarms.observe(source, [active, old], audience, cutoff - 2);
+      await alarms.observe(source, [active], audience, cutoff - 1);
+      await alarms.observe(source, [active, recent], audience, cutoff + 1);
+      await alarms.observe(source, [active], audience, cutoff + 2);
+      await database.query(
+        `INSERT INTO hub_telegram_alarm_deliveries(event_id, chat_id, token_hash, next_attempt_at)
+         SELECT id, '42', 'test', observed_at FROM hub_telegram_alarms`,
+      );
+      await publisher.stop();
+      publisher = await HubAlarmPublisher.open(database, directory, () => undefined);
+      assert.deepEqual(await keys(), [active.key, recent.key]);
+      assert.equal(await deliveries(), 1);
+      publisher.start();
+      t.mock.timers.tick(HISTORY_PRUNE_INTERVAL_MS);
+      await publisher.stop();
+      assert.deepEqual(await keys(), [active.key]);
+      assert.equal(await deliveries(), 0);
+      await alarms.observe(source, [active], audience, Date.now());
+      const { rows } = await database.query('SELECT observed_at, message FROM hub_telegram_alarms');
+      assert.equal(rows[0].message, '');
+      assert.deepEqual(
+        rows.map(({ observed_at }) => observed_at.getTime()),
+        [cutoff - 2],
+      );
+    } finally {
+      await publisher?.stop();
+      await database.close();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test('the demo queue keeps recovery behind a retry without delaying another chat', async () => {
   const alarms = new DemoTelegramAlarmStore();
@@ -141,7 +207,12 @@ test(
       await alarms.finish(first[0], now + 30_000, now);
       await alarms.finish(first[1], 'delivered', now);
 
-      for (const message of ['Восстановление', loss.message, anotherLoss.message, recovery.message]) {
+      for (const message of [
+        'Восстановление',
+        loss.message,
+        anotherLoss.message,
+        recovery.message,
+      ]) {
         const ready = await afterRestart.claim(audience, now + 1000);
         assert.deepEqual(ready.map(describe), [['43', message]]);
         await afterRestart.finish(ready[0], 'delivered', now + 1000);

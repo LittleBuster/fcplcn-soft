@@ -26,7 +26,7 @@ class InstallerMenuTests(unittest.TestCase):
 
     def test_action_and_role_selection_return_from_submenu(self):
         arguments = [self.installer, "--dir", "/path with spaces", "--dry-run"]
-        result, output, errors, _, execute = self.run_menu(["invalid", "1", "0", "2", "2"], arguments)
+        result, output, errors, read, execute = self.run_menu(["invalid", "1", "0", "2", "2", ""], arguments)
         self.assertEqual(result, 17)
         self.assertIn("FCPLCn  /  Future City PLC Next", output)
         self.assertIn("1 — Установить", output)
@@ -34,10 +34,44 @@ class InstallerMenuTests(unittest.TestCase):
         self.assertIn("3 — Удалить", output)
         self.assertIn("0 — Назад", output)
         self.assertIn("Обновление", output)
+        self.assertIn("1 — main", output)
+        self.assertIn("2 — develop", output)
+        read.assert_called_with("Выберите ветку [1]: ")
         self.assertNotIn("\x1b", output)
         self.assertEqual(errors, "Введите номер пункта меню.\n")
         execute.assert_called_once_with("/bin/bash", ["bash", self.installer, "update", "hub",
-                                                      "--dir", "/path with spaces", "--dry-run"])
+                                                      "--dir", "/path with spaces", "--dry-run", "--branch", "main"])
+
+    def test_return_from_branch_reopens_component_selection(self):
+        result, _, _, _, execute = self.run_menu(["2", "0", "1", "2"], ["--action", "install", self.installer])
+        self.assertEqual(result, 17)
+        execute.assert_called_once_with("/bin/bash", ["bash", self.installer, "install", "cloud", "--branch", "develop"])
+
+    def test_explicit_revision_or_noninteractive_flags_skip_branch_selection(self):
+        for action in ("install", "update"):
+            for options in (["--branch=develop"], ["--branch", "main"], ["--ref=v1"], ["--ref", "v2"],
+                            ["--yes"], ["--non-interactive"]):
+                with self.subTest(action=action, options=options):
+                    result, _, _, read, execute = self.run_menu(["1"], ["--action", action, self.installer, *options])
+                    self.assertEqual(result, 17)
+                    read.assert_called_once_with("Выберите компонент [0]: ")
+                    execute.assert_called_once_with("/bin/bash", ["bash", self.installer, action, "cloud", *options])
+
+    def test_install_skips_branch_for_local_build_or_custom_image_without_repo(self):
+        for options in (["--source-build"], ["--image", "example/hub:local"], ["--image=example/hub:local"]):
+            with self.subTest(options=options):
+                result, _, _, _, execute = self.run_menu(["1", "2"], [self.installer, *options])
+                self.assertEqual(result, 17)
+                execute.assert_called_once_with("/bin/bash", ["bash", self.installer, "install", "hub", *options])
+
+    def test_branch_applies_to_remote_source_build_and_update(self):
+        for action, options in (("install", ["--source-build", "--repo=/source"]), ("update", ["--source-build"])):
+            with self.subTest(action=action):
+                result, _, _, _, execute = self.run_menu(["2", "2"], ["--action", action, self.installer, *options])
+                self.assertEqual(result, 17)
+                execute.assert_called_once_with(
+                    "/bin/bash", ["bash", self.installer, action, "hub", *options, "--branch", "develop"],
+                )
 
     def test_explicit_action_opens_role_selection(self):
         result, output, _, read, execute = self.run_menu(["1"], ["--action", "remove", self.installer])

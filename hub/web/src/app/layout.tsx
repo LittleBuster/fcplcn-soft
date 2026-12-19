@@ -144,22 +144,8 @@ export function HubLayout({
           ) : null}
         </nav>
         <div class="sidebar-bottom">
-          <div class="network-orbit">
-            <Icon name="link" />
-            <i />
-            <i />
-            <i />
-          </div>
-          <strong>Всё рядом. Всё под контролем.</strong>
-          <p>
-            Локальное управление.
-            <br />
-            Автономная работа каждого PLC.
-          </p>
-          <span class="local-label">
-            <span class="status-dot" />
-            Локальная сеть
-          </span>
+          <span class="status-dot" />
+          Локальная сеть
         </div>
         <div class="sidebar-product">{session.product.fullName}</div>
       </aside>

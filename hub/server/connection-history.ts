@@ -5,6 +5,7 @@ import type {
   DeviceOutage,
 } from '../shared/activity.js';
 import type { DeviceView } from '../shared/types.js';
+import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 
 type ConnectionHistoryRange = Pick<ConnectionHistory, 'period' | 'from' | 'to'>;
 export type ReadConnectionOutages = (
@@ -17,7 +18,7 @@ export function connectionHistoryRange(
   period: ConnectionHistoryPeriod,
   now = Date.now(),
 ): ConnectionHistoryRange {
-  const duration = (period === 'day' ? 24 : 168) * 60 * 60 * 1000;
+  const duration = period === 'day' ? 24 * 60 * 60 * 1000 : HISTORY_WINDOW_MS;
   return {
     period,
     from: new Date(now - duration).toISOString(),

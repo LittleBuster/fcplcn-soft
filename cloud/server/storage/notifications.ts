@@ -6,8 +6,7 @@ import { authenticatePairedHub } from './paired-hub-auth.js';
 import { enqueueCloudTelegramNotifications } from './telegram-alerts.js';
 import { MAX_ALARM_CAMERA_JPEG_BYTES } from '../../../hub/shared/cameras.js';
 import { decodeCameraJpeg } from '../camera-jpeg.js';
-
-const retention = "interval '30 days'";
+import { currentNotification } from './history.js';
 
 function alarmJpeg(value: unknown): string | undefined {
   if (value === undefined) return;
@@ -82,7 +81,7 @@ export class CloudNotifications {
          FROM cloud_notification_receipts r JOIN cloud_notifications n ON n.id=r.notification_id
          JOIN cloud_users u ON u.id=r.user_id AND u.notifications_enabled
          JOIN cloud_homes h ON h.id=r.home_id
-        WHERE r.user_id=$1 AND n.received_at >= now()-${retention}
+        WHERE r.user_id=$1 AND ${currentNotification}
         ORDER BY n.received_at DESC,n.observed_at DESC,n.id LIMIT 80`,
       [userId],
     );
@@ -100,12 +99,8 @@ export class CloudNotifications {
          FROM cloud_notifications n,cloud_users u
         WHERE r.user_id=$1 AND u.id=r.user_id AND u.notifications_enabled
           AND r.notification_id=n.id AND r.read_at IS NULL
-          AND ($2::uuid IS NULL OR r.notification_id=$2) AND n.received_at >= now()-${retention}`,
+          AND ($2::uuid IS NULL OR r.notification_id=$2) AND ${currentNotification}`,
       [userId, input.id ?? null],
     );
-  }
-
-  async prune(): Promise<void> {
-    await this.db.query(`DELETE FROM cloud_notifications WHERE received_at < now()-${retention}`);
   }
 }

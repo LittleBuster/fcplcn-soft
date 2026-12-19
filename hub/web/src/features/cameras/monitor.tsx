@@ -110,7 +110,7 @@ export function CameraMonitor({
       aria-labelledby={title}
       onCancel={(event) => {
         event.preventDefault();
-        if (document.fullscreenElement === frame.current) void changeFullscreen(false);
+        if (frame.current?.matches(':fullscreen')) void changeFullscreen(false);
         else if (draftName !== null) setDraftName(null);
         else dismiss();
       }}
@@ -119,7 +119,7 @@ export function CameraMonitor({
         class="camera-monitor-frame"
         ref={frame}
         onDblClick={(event) => {
-          if (document.fullscreenElement !== frame.current) return;
+          if (!frame.current?.matches(':fullscreen')) return;
           event.preventDefault();
           void changeFullscreen(false);
         }}

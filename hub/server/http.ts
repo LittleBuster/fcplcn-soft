@@ -8,6 +8,8 @@ import type { HubEngine } from '../src/engine-types.js';
 import type { Product } from '../shared/types.js';
 import { Sessions } from './auth.js';
 import { WebUpdates } from './web-update.js';
+import { logsEndpoint, serveLogs, trackServerErrors } from '../shared/node/log-http.js';
+import { log } from '../shared/node/service-log.js';
 import { TileLayoutStore, tileLayoutBytes } from './pult-settings.js';
 import { backupRoute, type BackupEndpoint } from './backup/http.js';
 import { startNightly } from './backup/nightly.js';
@@ -255,6 +257,7 @@ export function createPanel(
       }
       const url = new URL(request.url || '/', 'http://fcplcn.local');
       const path = decodeURIComponent(url.pathname);
+      trackServerErrors(response, path);
       const method = request.method || 'GET';
       if (method === 'GET' && path === '/health') {
         reply(response, 200, {
@@ -273,6 +276,8 @@ export function createPanel(
       if (method === 'POST' && path === '/api/v1/auth/login') {
         const data = await body(request);
         const status = sessions.login(request, response, data.username, data.password);
+        if (status === 200) log.info('AUTH', 'Вход в панель хаба');
+        else if (status !== 429) log.warn('AUTH', 'Вход в панель хаба отклонён');
         reply(
           response,
           status,
@@ -351,6 +356,14 @@ export function createPanel(
           await body(request);
           sessions.logout(request, response);
           reply(response, 200, { ok: true });
+          return;
+        }
+        if (
+          active &&
+          method === 'GET' &&
+          (path === logsEndpoint || path.startsWith(logsEndpoint + '/'))
+        ) {
+          await serveLogs(response, config.dataDir, path, url.searchParams);
           return;
         }
         if (updates && path === '/api/v1/system/update' && method === 'GET') {

@@ -67,6 +67,7 @@ test('hourly meteo averages persist, keep sensor identities and gaps, and expire
   history.close();
   now += 7 * 24 * 3_600_000;
   history = new MeteoHistoryStore(directory, false, () => now);
+  sample(61, 90, 100, 8000); // A delayed frame must not recreate the expired row.
   assert.ok(
     read().every(({ temperatureC, humidityPct }) => temperatureC === null && humidityPct === null),
   );

@@ -136,6 +136,7 @@ async function run() {
   }
   try {
     await require('./web-update.browser.cjs').checkHubUpdate(browser, base, artifacts);
+    await require('./system-logs.browser.cjs').checkSystemLogs(browser, base, 'hub');
     await page.goto(base);
     await expect(page).toHaveTitle(title);
     await page.getByLabel('Логин', { exact: true }).fill('admin');
@@ -171,7 +172,7 @@ async function run() {
       scope: page,
       expect,
       prefix: '/api/v1/cameras',
-      screenshot: () => screenshot('hub-camera-photo'),
+      screenshot: (kind = 'photo') => screenshot(`hub-camera-${kind}`),
     });
     await page.locator('[data-nav="pult"]').click();
     await page.locator('[data-pult-tab="cameras"]').click();

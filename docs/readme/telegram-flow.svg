@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="494" viewBox="0 0 1200 494">
+  <title id="title">Меню Telegram в FCPLCn</title>
+  <desc id="desc">Пример клавиатуры бота. Выберите быстрый сценарий, PLC, график связи, расписания или камеры. Нажатие на имя камеры запрашивает свежий снимок.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="1200" height="494" rx="22" fill="url(#graphite)"/>
+  <rect x="0" y="0" width="1200" height="494" rx="22" fill="url(#aura)"/>
+  <rect x="0" y="0" width="1200" height="494" rx="22" fill="url(#sky)"/>
+  <rect x="0" y="0" width="1200" height="494" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(57 30)">
+      <rect x="0" y="0" width="410" height="434" rx="34" fill="#0b1115" stroke="#78a49d" stroke-width="2"/>
+      <rect x="11" y="11" width="388" height="412" rx="25" fill="#17242b" stroke="#243943"/>
+      <rect x="156" y="21" width="98" height="6" rx="3" fill="#42515c"/>
+      <circle cx="58" cy="70" r="23" fill="#254f70"/>
+      <g transform="translate(43.5 55.5) scale(1.2083)">
+        <path d="M2 11 22 3l-4 18-8-6 7-7-10 6Z" fill="none" stroke="#98c8ff" stroke-width="1.8"/>
+      </g>
+      <text x="98" y="78" fill="#eff5fa" font-size="26" font-weight="700" text-anchor="start">FCPLCn</text>
+      <text x="364" y="76" fill="#76e5c4" font-size="21" font-weight="500" text-anchor="end">/start</text>
+      <path d="M29 106H381" fill="none" stroke="#34434e"/>
+      <rect x="27" y="124" width="104" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="79" y="152" fill="#76e5c4" font-size="18" font-weight="500" text-anchor="middle">Я дома</text>
+      <rect x="138" y="124" width="96" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="186" y="152" fill="#ff9996" font-size="18" font-weight="500" text-anchor="middle">Ушел</text>
+      <rect x="241" y="124" width="142" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="312" y="152" fill="#ffcf80" font-size="18" font-weight="500" text-anchor="middle">Готовлюсь</text>
+      <rect x="27" y="172" width="356" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="205" y="200" fill="#eff5fa" font-size="18" font-weight="500" text-anchor="middle">Гостиная</text>
+      <rect x="27" y="220" width="174" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="114" y="248" fill="#eff5fa" font-size="18" font-weight="500" text-anchor="middle">Связь · 24 часа</text>
+      <rect x="209" y="220" width="174" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="296" y="248" fill="#eff5fa" font-size="18" font-weight="500" text-anchor="middle">Связь · 7 дней</text>
+      <rect x="27" y="268" width="146" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="100" y="296" fill="#eff5fa" font-size="18" font-weight="500" text-anchor="middle">Сценарии</text>
+      <rect x="181" y="268" width="202" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="282" y="296" fill="#eff5fa" font-size="18" font-weight="500" text-anchor="middle">По расписанию</text>
+      <rect x="27" y="316" width="356" height="42" rx="9" fill="#293842" stroke="#3b4a57"/>
+      <text x="205" y="344" fill="#98c8ff" font-size="18" font-weight="500" text-anchor="middle">Камеры</text>
+      <rect x="154" y="397" width="102" height="5" rx="2.5" fill="#b0bfce"/>
+    </g>
+    <g transform="translate(534 59) scale(1.5)">
+      <path d="M2 11 12 3 22 11M5 9v12h14V9M10 21v-7h4v7" fill="none" stroke="#76e5c4" stroke-width="1.7"/>
+    </g>
+    <text x="599" y="70" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="start">Быстрые сценарии</text>
+    <text x="599" y="104" fill="#b0bfce" font-size="22" font-weight="400" text-anchor="start">Запуск одной кнопкой из главного меню.</text>
+    <g transform="translate(534 149) scale(1.5)">
+      <path d="M5 5h14v14H5zM9 9h6v6H9zM8 2v3m8-3v3M8 19v3m8-3v3M2 8h3m-3 8h3m14-8h3m-3 8h3" fill="none" stroke="#76e5c4" stroke-width="1.7"/>
+    </g>
+    <text x="599" y="160" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="start">Контроллеры</text>
+    <text x="599" y="194" fill="#b0bfce" font-size="22" font-weight="400" text-anchor="start">Выберите PLC, затем модуль и канал.</text>
+    <g transform="translate(534 239) scale(1.5)">
+      <path d="M3 3v18h18M6 15l5-6 4 3 6-8" fill="none" stroke="#76e5c4" stroke-width="1.7"/>
+    </g>
+    <text x="599" y="250" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="start">Графики</text>
+    <text x="599" y="284" fill="#b0bfce" font-size="22" font-weight="400" text-anchor="start">Связь и показания за сутки или неделю.</text>
+    <g transform="translate(534 329) scale(1.5)">
+      <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2" fill="none" stroke="#76e5c4" stroke-width="1.7"/>
+    </g>
+    <text x="599" y="340" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="start">Сценарии и расписания</text>
+    <text x="599" y="374" fill="#b0bfce" font-size="22" font-weight="400" text-anchor="start">Запуск вручную, пауза и возобновление.</text>
+    <g transform="translate(534 419) scale(1.5)">
+      <path d="M2 7h4l2-3h8l2 3h4v13H2ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z" fill="none" stroke="#98c8ff" stroke-width="1.7"/>
+    </g>
+    <text x="599" y="430" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="start">Камеры</text>
+    <text x="599" y="464" fill="#b0bfce" font-size="22" font-weight="400" text-anchor="start">Нажмите на имя камеры, чтобы получить фото.</text>
+  </g>
+</svg>

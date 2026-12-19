@@ -1,6 +1,9 @@
 # FCPLCn Flasher
 
-Настольное приложение Future City PLC Next на Electron и Node.js для macOS, Linux и Windows.
+Настольное приложение для сборки прошивки FCPLCn, записи по USB и работы
+с последовательным портом на macOS, Linux и Windows.
+
+[![FCPLCn Flasher с демонстрационными данными порта и сборки](../docs/readme/flasher.png)](../docs/readme/flasher.png)
 
 ## Работа с контроллером
 
@@ -36,13 +39,14 @@ npm start
 
 ## Сборка настольных пакетов
 
-На macOS:
+На macOS команда `npm run dist:mac` собирает пакет для архитектуры запущенного Node.js. Чтобы выбрать архитектуру явно, добавьте соответствующий флаг.
 
 ```sh
-npm run dist:mac
+npm run dist:mac -- --x64    # Intel
+npm run dist:mac -- --arm64  # Apple Silicon
 ```
 
-Приложение `.app`, DMG и ZIP появятся в `flasher/dist/`. Локальные сборки подписываются ad-hoc, без нотариального заверения Apple.
+Приложение `.app`, DMG и ZIP появятся в `flasher/dist/`. В [выпусках FCPLCn Flasher](https://github.com/LittleBuster/fcplcn-soft/releases?q=flasher-v) выбирайте файлы с `mac-x64` для Intel или `mac-arm64` для Apple Silicon. Локальные сборки подписываются ad-hoc, без нотариального заверения Apple.
 
 На Linux соответствующей архитектуры:
 

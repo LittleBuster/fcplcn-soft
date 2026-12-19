@@ -149,6 +149,7 @@ export function cloudPermitted(
     );
   if (camera?.kind === 'archive-folders')
     return actor.role === 'owner' && Object.keys(body ?? {}).length === 0;
+  if (camera?.kind === 'archive-folder-select') return actor.role === 'owner';
   if (camera?.kind === 'monitor') return Object.keys(body ?? {}).length === 0;
   if (camera?.kind === 'monitor-update') return monitorPatch(body ?? {});
   if (camera?.kind === 'archive') return cameraArchiveOptions(body ?? {});

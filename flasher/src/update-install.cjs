@@ -2,6 +2,9 @@
 
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
+// Electron treats app.asar as a directory. Inspect and remove staged bundles
+// as ordinary files, but keep the virtual filesystem for our embedded helper.
+const disk = process.versions.electron ? require('original-fs').promises : fs;
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { tmpdir } = require('node:os');
@@ -132,13 +135,22 @@ async function macBundle(bundle) {
 }
 
 async function validateLinks(root, directory = root) {
-  for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+  for (const entry of await disk.readdir(directory, { withFileTypes: true })) {
     const file = path.join(directory, entry.name);
     if (entry.isSymbolicLink()) {
       if (!within(root, path.resolve(directory, await fs.readlink(file))) || !within(root, await fs.realpath(file)))
         throw new Error('Пакет macOS содержит ссылку за пределы приложения.');
     } else if (entry.isDirectory()) await validateLinks(root, file);
   }
+}
+
+// Each release contains a single 64-bit Mach-O slice. Reading it directly
+// also works under Rosetta without a matching Xcode command line toolchain.
+async function checkMacExecutable(file, arch) {
+  const data = await header(file, 32);
+  const cpu = { x64: 0x01000007, arm64: 0x0100000c }[arch];
+  if (data.readUInt32LE(0) !== 0xfeedfacf || data.readUInt32LE(4) !== cpu || data.readUInt32LE(12) !== 2)
+    throw new Error('Пакет macOS не соответствует архитектуре компьютера.');
 }
 
 async function extractMac(file, destination, version, arch) {
@@ -154,9 +166,7 @@ async function extractMac(file, destination, version, arch) {
   const { executable, version: actualVersion } = await macBundle(bundle);
   await validateLinks(bundle);
   if (actualVersion !== version) throw new Error('Версия пакета macOS не совпадает с версией обновления.');
-  const { stdout: architectures } = await execute('/usr/bin/lipo', ['-archs', executable], { timeout: 30000 });
-  if (!architectures.trim().split(/\s+/).includes({ x64: 'x86_64', arm64: 'arm64' }[arch]))
-    throw new Error('Пакет macOS не соответствует архитектуре компьютера.');
+  await checkMacExecutable(executable, arch);
   await execute('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { timeout: 120000 });
   return bundle;
 }
@@ -265,15 +275,15 @@ async function prepareUpdateInstall({ file, version, platform = process.platform
       },
       async cleanup() {
         if (launched) return;
-        await fs.rm(stagingDirectory, { recursive: true, force: true });
+        await disk.rm(stagingDirectory, { recursive: true, force: true });
         await fs.rm(workspace, { recursive: true, force: true });
       },
     };
   } catch (error) {
-    if (stagingDirectory) await fs.rm(stagingDirectory, { recursive: true, force: true });
+    if (stagingDirectory) await disk.rm(stagingDirectory, { recursive: true, force: true });
     if (workspace && !workDirectory) await fs.rm(workspace, { recursive: true, force: true });
     throw error;
   }
 }
 
-module.exports = { prepareUpdateInstall, targetPath, helperEnvironment, checkAppImage };
+module.exports = { prepareUpdateInstall, targetPath, helperEnvironment, checkAppImage, checkMacExecutable };

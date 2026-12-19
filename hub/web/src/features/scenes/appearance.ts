@@ -4,7 +4,7 @@ import type {
   SceneColor,
   SceneIcon,
 } from '../../../../shared/scene-appearance.js';
-import type { SceneDefinition } from '../../../../shared/types.js';
+import type { SceneDefinition, SceneSchedule } from '../../../../shared/types.js';
 
 export const sceneColorLabels: Record<SceneColor, string> = {
   blue: 'Голубой',
@@ -42,8 +42,8 @@ export const sceneIconLabels: Record<SceneIcon, string> = {
 };
 
 const builtinAppearance = new Map<string, Required<SceneAppearance>>([
-  ['home', { color: 'blue', icon: 'home' }],
-  ['away', { color: 'green', icon: 'away' }],
+  ['home', { color: 'green', icon: 'home' }],
+  ['away', { color: 'red', icon: 'away' }],
   ['prepare', { color: 'amber', icon: 'car' }],
 ]);
 
@@ -51,7 +51,9 @@ export function resolveSceneAppearance({
   id,
   appearance,
   schedule,
-}: Pick<SceneDefinition, 'id' | 'appearance' | 'schedule'>): Required<SceneAppearance> {
+}: Pick<SceneDefinition, 'id' | 'appearance'> & {
+  schedule?: Pick<SceneSchedule, 'enabled'> | null;
+}): Required<SceneAppearance> {
   const builtin = builtinAppearance.get(id);
   return {
     color: appearance?.color ?? builtin?.color ?? 'blue',

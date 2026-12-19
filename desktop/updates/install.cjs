@@ -4,6 +4,9 @@
 
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
+// Electron treats app.asar as a directory. Inspect and remove staged bundles
+// as ordinary files, but keep the virtual filesystem for our embedded helper.
+const disk = process.versions.electron ? require('original-fs').promises : fs;
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { tmpdir } = require('node:os');
@@ -17,6 +20,10 @@ const {
   executable: linuxBinary,
   workspacePrefix,
 } = require('./identity.cjs');
+
+// Mach-O CPU_TYPE_X86_64 and CPU_TYPE_ARM64 for our single-architecture ZIPs.
+const macArchitectures = { x64: 0x01000007, arm64: 0x0100000c };
+
 function within(root, file, dialect = path) {
   const relative = dialect.relative(root, file);
   return (
@@ -166,7 +173,19 @@ async function windowsMetadata(file, environment) {
   return info;
 }
 
-async function macBundle(bundle) {
+async function checkMacExecutable(file, arch) {
+  // Read mach_header_64 directly. Apple's lipo requires developer tools and can
+  // fail under Rosetta even when the downloaded package is valid.
+  const data = await header(file, 32);
+  if (
+    data.readUInt32LE(0) !== 0xfeedfacf || // MH_MAGIC_64
+    data.readUInt32LE(4) !== macArchitectures[arch] ||
+    data.readUInt32LE(12) !== 2 // MH_EXECUTE
+  )
+    throw new Error('Пакет macOS не соответствует архитектуре компьютера.');
+}
+
+async function macBundle(bundle, arch) {
   if (!(await fs.lstat(bundle)).isDirectory())
     throw new Error('Некорректный пакет приложения macOS.');
   const plist = path.join(bundle, 'Contents', 'Info.plist');
@@ -182,11 +201,12 @@ async function macBundle(bundle) {
   const executable = path.join(bundle, 'Contents', 'MacOS', info.CFBundleExecutable);
   await regularFile(executable);
   await fs.access(executable, constants.X_OK);
+  await checkMacExecutable(executable, arch);
   return { executable, version: info.CFBundleShortVersionString };
 }
 
 async function validateLinks(root, directory = root) {
-  for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+  for (const entry of await disk.readdir(directory, { withFileTypes: true })) {
     const file = path.join(directory, entry.name);
     if (entry.isSymbolicLink()) {
       if (
@@ -214,15 +234,10 @@ async function extractMac(file, destination, version, arch) {
   }
   await execute('/usr/bin/ditto', ['-x', '-k', file, destination], { timeout: 300000 });
   const bundle = path.join(destination, `${product}.app`);
-  const { executable, version: actualVersion } = await macBundle(bundle);
+  const { version: actualVersion } = await macBundle(bundle, arch);
   await validateLinks(bundle);
   if (actualVersion !== version)
     throw new Error('Версия пакета macOS не совпадает с версией обновления.');
-  const { stdout: architectures } = await execute('/usr/bin/lipo', ['-archs', executable], {
-    timeout: 30000,
-  });
-  if (!architectures.trim().split(/\s+/).includes(arch))
-    throw new Error('Пакет macOS не соответствует архитектуре компьютера.');
   await execute('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], {
     timeout: 120000,
   });
@@ -267,7 +282,7 @@ async function prepareUpdateInstall({
     pid <= 0
   )
     throw new Error('Некорректные данные обновления.');
-  if (platform === 'darwin' ? arch !== 'arm64' : arch !== 'x64')
+  if (platform === 'darwin' ? !Object.hasOwn(macArchitectures, arch) : arch !== 'x64')
     throw new Error('Эта архитектура не поддерживает автоматическое обновление.');
   await regularFile(file);
   const selected = targetPath(platform, execPath, environment);
@@ -314,7 +329,7 @@ async function prepareUpdateInstall({
       );
     }
     if (isMac) {
-      const installed = await macBundle(target);
+      const installed = await macBundle(target, arch);
       if ((await fs.realpath(installed.executable)) !== (await fs.realpath(execPath)))
         throw new Error('Пакет обновляется только по пути запущенного приложения.');
       replacement = await extractMac(file, stagingDirectory, version, arch);
@@ -401,15 +416,21 @@ async function prepareUpdateInstall({
       },
       async cleanup() {
         if (launched) return;
-        await fs.rm(stagingDirectory, { recursive: true, force: true });
+        await disk.rm(stagingDirectory, { recursive: true, force: true });
         await fs.rm(workspace, { recursive: true, force: true });
       },
     };
   } catch (error) {
-    if (stagingDirectory) await fs.rm(stagingDirectory, { recursive: true, force: true });
+    if (stagingDirectory) await disk.rm(stagingDirectory, { recursive: true, force: true });
     if (workspace && !workDirectory) await fs.rm(workspace, { recursive: true, force: true });
     throw error;
   }
 }
 
-module.exports = { prepareUpdateInstall, targetPath, helperEnvironment, checkAppImage };
+module.exports = {
+  prepareUpdateInstall,
+  targetPath,
+  helperEnvironment,
+  checkAppImage,
+  checkMacExecutable,
+};

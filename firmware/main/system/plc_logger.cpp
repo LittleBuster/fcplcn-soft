@@ -23,6 +23,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "hardware/microsd.h"
+#include "hardware/microsd_logs.h"
 #include "platform/plc_log.h"
 #include "product_identity.h"
 
@@ -33,8 +34,6 @@ constexpr std::size_t kUsbQueueDepth = 16;
 constexpr std::size_t kSdFallbackDepth = 32;
 constexpr std::size_t kSdPsramBytes = 256 * 1024;
 constexpr std::size_t kBatchDepth = 8;
-constexpr std::time_t kFirstValidUnix = 1704067200;  // 2024-01-01 UTC.
-constexpr std::time_t kLastValidUnix = 4102444799LL;  // 2099-12-31 UTC.
 constexpr std::int64_t kSdRetryUs = 1'000'000;
 constexpr std::int64_t kSdErrorRetryUs = 5'000'000;
 constexpr std::int64_t kLossReportIntervalUs = 5'000'000;
@@ -48,6 +47,7 @@ struct Event {
 };
 
 struct Line {
+    std::int64_t uptimeMs = 0;
     char day[11]{};
     char text[320]{};
     std::size_t length = 0;
@@ -67,6 +67,7 @@ struct SdBacklog {
 };
 
 struct SdBatch {
+    std::int64_t firstUptimeMs = 0;
     char day[sizeof(Line::day)]{};
     std::array<char, kBatchDepth * sizeof(Line::text)> data;
     std::size_t bytes = 0;
@@ -180,12 +181,12 @@ const char* level_name(Level level)
 Line format_event(const Event& event)
 {
     Line line;
+    line.uptimeMs = event.uptimeMs;
     std::tm local{};
     char clock[24]{};
     const char* date = line.day;
     const auto timestamp = event.wall.tv_sec;
-    const bool synchronized = timestamp >= kFirstValidUnix && timestamp <= kLastValidUnix
-                              && localtime_r(&timestamp, &local) != nullptr
+    const bool synchronized = fcplcn::microsd::log_local_time(timestamp, local)
                               && std::strftime(line.day, sizeof(line.day), "%Y-%m-%d", &local) == 10
                               && std::strftime(clock, sizeof(clock), "%H:%M:%S", &local) == 8;
     if (!synchronized) {
@@ -306,10 +307,12 @@ void collect_sd_batch()
     if (backlog.count == 0)
         return;
     std::memcpy(pending.day, backlog.lines[backlog.first].day, sizeof(pending.day));
+    pending.firstUptimeMs = backlog.lines[backlog.first].uptimeMs;
     pending.bytes = 0;
     while (pending.count < kBatchDepth && backlog.count != 0) {
         const auto& line = backlog.lines[backlog.first];
-        if (std::strcmp(line.day, pending.day) != 0)
+        // An undated startup backlog may span weeks on a PLC without a usable clock.
+        if (std::strcmp(line.day, pending.day) != 0 || line.uptimeMs - pending.firstUptimeMs > 1000)
             break;
         std::memcpy(pending.data.data() + pending.bytes, line.text, line.length);
         pending.bytes += line.length;
@@ -330,6 +333,10 @@ void flush_sd(std::int64_t now)
     collect_sd_batch();
     if (pending.count == 0)
         return;
+    if (now / 1000 - pending.firstUptimeMs >= fcplcn::microsd::kLogLifetimeMs) {
+        pending.count = 0;
+        return;
+    }
     const auto result = fcplcn::microsd::append_log(
         pending.day, std::string_view(pending.data.data(), pending.bytes));
     if (result.error == ESP_ERR_INVALID_STATE) {
@@ -401,8 +408,14 @@ void sd_worker(void*)
     while (true) {
         if (sd_enabled.load(std::memory_order_relaxed)) {
             const auto now = esp_timer_get_time();
-            flush_sd(now);
-            report_sd_losses(now);
+            const auto cleanup = fcplcn::microsd::maintain_logs(now / 1000);
+            if (cleanup != ESP_ERR_INVALID_STATE) {
+                if (cleanup != ESP_OK)
+                    queue_for_usb(diagnostic(
+                        Level::Warning, "Очистка журнала microSD: %s", esp_err_to_name(cleanup)));
+                flush_sd(now);
+                report_sd_losses(now);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(200));
     }

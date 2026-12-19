@@ -398,8 +398,10 @@ test('power phase alerts accept only validated live observations of the current 
 });
 
 test('power and heating project only confirmed public observations without Telegram', () => {
+  const powerReports: string[] = [];
   const archive: { alarm: boolean; boilerActual: boolean | null | undefined; at?: string }[] = [];
   const f = fixture({
+    onPowerAlarm: (_id, _name, _data, at) => powerReports.push(at),
     onHeating: (device, alarm) =>
       archive.push({
         alarm,
@@ -454,6 +456,7 @@ test('power and heating project only confirmed public observations without Teleg
 
     f.receive(powerTopic, power);
     f.receive(heatingTopic, heating);
+    assert.deepEqual(powerReports, [new Date(1000).toISOString()]);
     assert.deepEqual(archive, [
       { alarm: true, boilerActual: true, at: new Date(1000).toISOString() },
     ]);
@@ -651,6 +654,54 @@ test('outages record heartbeat expiry and reconnect only on a fresh validated PL
     f.registry.checkOutages();
     assert.equal(updates.length, 4, 'broker reconnect must never create or recover an outage');
     assert.deepEqual(f.registry.snapshot().outages, [updates[3], updates[1]]);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('activity expires while idle and keeps outages until seven days after recovery', () => {
+  const week = 7 * 24 * 60 * 60 * 1000;
+  const at = new Date(1000).toISOString();
+  const open: DeviceOutage = {
+    id: 'ongoing',
+    deviceId: id,
+    deviceName: 'Котельная',
+    offlineAt: at,
+    onlineAt: null,
+    reason: 'timeout',
+  };
+  const f = fixture({
+    activity: {
+      commands: [
+        {
+          id: 'expired',
+          deviceId: id,
+          controller: 'lights',
+          itemId: 'light',
+          value: true,
+          sequence: 1,
+          status: 'applied',
+          createdAt: at,
+          completedAt: at,
+          error: null,
+        },
+      ],
+      outages: [open, { ...open, id: 'closed', onlineAt: at }],
+    },
+  });
+  try {
+    f.advance(week - 1);
+    assert.equal(f.registry.snapshot().commands.length, 1);
+    assert.equal(f.registry.snapshot().outages?.length, 2);
+    f.advance(1);
+    assert.deepEqual(f.registry.snapshot().commands, []);
+    assert.deepEqual(f.registry.snapshot().outages, [open]);
+    f.live();
+    assert.deepEqual(f.registry.snapshot().outages, [
+      { ...open, onlineAt: new Date(1000 + week).toISOString() },
+    ]);
+    f.advance(week);
+    assert.deepEqual(f.registry.snapshot().outages, []);
   } finally {
     f.registry.close();
   }

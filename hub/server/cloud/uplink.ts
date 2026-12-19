@@ -1,4 +1,5 @@
 /** @file Outbound cloud uplink. PLC traffic and autonomous logic remain entirely local. */
+import { log } from '../../shared/node/service-log.js';
 import { dispatchHubRoute } from '../control-routes.js';
 import mqtt, { type MqttClient } from 'mqtt';
 import { randomUUID, createHash } from 'node:crypto';
@@ -176,6 +177,7 @@ export class HubCloud {
     this.context = context;
     const offline = () => {
       if (!this.current(context)) return;
+      if (context.ready) log.warn('CLOUD', 'Связь с облаком потеряна');
       context.ready = false;
       context.abort.abort();
       context.abort = new AbortController();
@@ -212,6 +214,7 @@ export class HubCloud {
           if (!this.current(context)) return;
           context.ready = !error && grants?.length === 1 && grants[0].qos <= 2;
           if (!context.ready) {
+            log.warn('CLOUD', 'Брокер не разрешил канал управления хабом');
             this.status = {
               ...this.status,
               state: 'error',
@@ -225,6 +228,7 @@ export class HubCloud {
             lastConnectedAt: new Date().toISOString(),
             lastPublishedAt: null,
           };
+          log.info('CLOUD', 'Хаб подключён к облаку');
           this.publish(context, 'hello');
         },
       );

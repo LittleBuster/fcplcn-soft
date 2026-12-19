@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { MeteoHistoryPeriod } from '../shared/meteo-history.js';
 import type { HubDatabase, HubSql } from './database.js';
+import { scheduleHistoryCleanup } from './history-cleanup.js';
 import {
-  hourMs,
   meteoHistoryPoints,
   meteoHistoryRange,
   meteoSamples,
@@ -110,8 +110,7 @@ type Sample = ReturnType<typeof meteoSamples>[number];
 
 export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
   private readonly pending = new Map<string, Promise<void>>();
-  private readonly cleanup: ReturnType<typeof setInterval>;
-  private pruning: Promise<unknown> | undefined;
+  private readonly stopCleanup: () => Promise<void>;
   private queuedFrames = 0;
   private closed = false;
 
@@ -119,17 +118,11 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     private readonly database: MeteoDatabase,
     private readonly now: () => number,
   ) {
-    this.cleanup = setInterval(() => {
-      if (this.pruning) return;
-      this.pruning = this.database
-        .query('DELETE FROM hub_meteo_hourly WHERE hour < $1', [
-          meteoHistoryRange('week', this.now()).start,
-        ])
-        .catch(() => console.error('Не удалось очистить историю метеодатчиков.'))
-        .finally(() => {
-          this.pruning = undefined;
-        });
-    }, hourMs).unref();
+    this.stopCleanup = scheduleHistoryCleanup(async () => {
+      await this.database.query('DELETE FROM hub_meteo_hourly WHERE hour < $1', [
+        meteoHistoryRange('week', this.now()).start,
+      ]);
+    });
   }
 
   static async open(database: MeteoDatabase, directory: string, now = Date.now) {
@@ -175,7 +168,9 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     await previous?.catch(() => {});
     await this.database.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(884062, hashtext($1))', [deviceId]);
+      const cutoff = meteoHistoryRange('week', this.now()).start;
       for (const { id, name, hour, minute, bootId, uptime, temperatureC, humidity } of samples) {
+        if (hour < cutoff) continue;
         await client.query(addSample, [
           deviceId,
           id,
@@ -225,7 +220,6 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
 
   async close() {
     this.closed = true;
-    clearInterval(this.cleanup);
-    await Promise.allSettled([...this.pending.values(), this.pruning]);
+    await Promise.allSettled([...this.pending.values(), this.stopCleanup()]);
   }
 }

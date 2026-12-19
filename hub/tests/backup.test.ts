@@ -1,7 +1,7 @@
 /** @file Portable backup contract, including failures before and after the journaled cutover. */
 import assert from 'node:assert/strict';
 import { createReadStream } from 'node:fs';
-import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -231,6 +231,11 @@ test('nightly rotation keeps seven validated archives, unrelated files and same-
   const key = join(app, 'archive-key');
   await writeFile(key, password + '\n', { mode: 0o600 });
   await writeFile(join(folder, 'manual.zip'), 'untouched');
+  const orphan = join(folder, '.nightly-' + crypto.randomUUID());
+  const fresh = join(folder, '.nightly-' + crypto.randomUUID());
+  await writeFile(orphan, 'partial');
+  await utimes(orphan, new Date(0), new Date(0));
+  await writeFile(fresh, 'active');
   const day = (n: number) => join(folder, 'FCPLCn-Hub-nightly-2026-01-0' + n + '.zip');
   for (let n = 1; n < 8; n++) await writeFile(day(n), 'old');
   let captures = 0;
@@ -251,6 +256,8 @@ test('nightly rotation keeps seven validated archives, unrelated files and same-
   await run();
   await run();
   assert.equal(captures, 1);
+  assert(!(await exists(orphan)));
+  assert(await exists(fresh));
   assert(!(await exists(day(1))));
   assert(await exists(day(2)));
   assert((await readFile(day(8))).length > 100);

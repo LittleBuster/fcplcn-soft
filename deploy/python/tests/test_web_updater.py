@@ -230,6 +230,20 @@ class WebUpdaterTests(unittest.TestCase):
         self.deploy.assert_not_called()
         self.assertEqual(self.worker.view["status"], "error")
 
+    def test_expired_signal_cleanup_only_removes_empty_request_directories(self):
+        requests = self.box.requests
+        stale, link, nonempty = [requests / ("check-" + key * 32) for key in "abc"]
+        stale.mkdir()
+        link.symlink_to(self.state, target_is_directory=True)
+        nonempty.mkdir()
+        (nonempty / "ignored").touch()
+        (requests / "unknown").mkdir()
+        self.worker.check()
+        self.assertFalse(stale.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue((nonempty / "ignored").exists())
+        self.assertTrue((requests / "unknown").is_dir())
+
     def test_new_offer_expiration_links_and_busy_installation(self):
         old = self.offer()
         self.worker.check()

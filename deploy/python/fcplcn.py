@@ -9,7 +9,7 @@ import sys
 
 from lib.common import DeploymentError, Runner, default_state, deployment_lock
 from lib.cloud_endpoint import public_ip
-from lib.lifecycle import operate
+from lib.lifecycle import operate, selected_ref
 from lib.hub_restore import select_installation
 
 
@@ -26,7 +26,9 @@ def parser():
     command.add_argument("action", choices=("install", "update", "remove", "status", "logs", "backup", "rollback", "restore", "restore-zip", "doctor", "plc", "certificates"))
     command.add_argument("--dir", type=Path, help="Постоянный каталог установки вне исходников")
     command.add_argument("--repo", help="GitHub URL исходников; токены в URL не допускаются")
-    command.add_argument("--ref", help="Ветка, тег или commit; по умолчанию main")
+    source = command.add_mutually_exclusive_group()
+    source.add_argument("--branch", dest="ref", choices=("main", "develop"), help="Ветка установки или обновления (по умолчанию main)")
+    source.add_argument("--ref", help="Ветка, тег или коммит Git")
     endpoint = command.add_mutually_exclusive_group()
     endpoint.add_argument("--domain", help="Публичное DNS-имя облака")
     endpoint.add_argument("--ip", dest="domain", type=ip_argument, metavar="ADDRESS",
@@ -51,6 +53,14 @@ def main(arguments=None, runner=None):
     checkout = Path(__file__).resolve().parents[2]
     if args.dry_run:
         print(f"Проверка без изменений: FCPLCn {args.role}, действие {args.action}.")
+        if args.action in ("install", "update"):
+            ref = selected_ref(args)
+            if ref is None:
+                print("Локальные исходники")
+            elif ref in ("main", "develop"):
+                print(f"Ветка: {ref}")
+            else:
+                print(f"Версия Git: {ref}")
         print(f"Постоянный каталог: {state}")
         print("Исходники, Docker, данные и настройки не изменены.")
         return 0

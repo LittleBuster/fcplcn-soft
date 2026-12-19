@@ -1,5 +1,8 @@
 /** Mount the same channel components used by the hub inside the desktop dashboard. */
 import { render } from 'preact';
+import { projectSceneAppearance, type SceneIcon } from '../../hub/shared/scene-appearance';
+import { Icon } from '../../hub/web/src/icons';
+import { resolveSceneAppearance } from '../../hub/web/src/features/scenes/appearance';
 import { SecurityTile } from '../../hub/web/src/features/pult/security-tile';
 import { PultControlTile } from '../../hub/web/src/features/pult/control-tile';
 import { PultMonitoringTile } from '../../hub/web/src/features/pult/monitoring-tile';
@@ -7,8 +10,32 @@ import type { PultEntry, PultMonitoringEntry } from '../../hub/web/src/features/
 import { bindHistory, type HistoryReader } from './bridge';
 import '../../hub/web/src/styles/pult.css';
 import '../../hub/web/src/styles/tile-pager.css';
+import '../../hub/web/src/features/scenes/styles/palette.css';
 export { TilePages } from '../../hub/web/src/features/pult/pages.mjs';
 export { moveTile, orderedTiles } from '../../hub/web/src/features/pult/layout.mjs';
+export { sceneIds } from '../../hub/shared/types';
+
+// Only locally bundled hub drawings can enter Home's HTML templates.
+const sceneDrawings = new Map<SceneIcon, string>();
+export function sceneArtwork(scene: {
+  id: string;
+  appearance?: unknown;
+  schedule?: { enabled: boolean };
+}) {
+  const { color, icon } = resolveSceneAppearance({
+    id: scene.id,
+    appearance: projectSceneAppearance(scene.appearance),
+    schedule: scene.schedule,
+  });
+  let svg = sceneDrawings.get(icon);
+  if (!svg) {
+    const holder = document.createElement('span');
+    render(<Icon name={icon} />, holder);
+    svg = holder.innerHTML;
+    sceneDrawings.set(icon, svg);
+  }
+  return { color, icon, svg };
+}
 
 type Channel = {
   id: string;

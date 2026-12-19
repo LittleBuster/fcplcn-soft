@@ -1,6 +1,8 @@
 /** @file Decode PLC alarms and spool observations independently of Telegram transport. */
+import { log } from '../../shared/node/service-log.js';
 import { join } from 'node:path';
 import { DurableQueue } from '../../shared/durable-queue.js';
+import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 import { formatTelegramMessage } from '../../shared/telegram-format.js';
 import type { CloudNotificationTarget } from '../cloud/notifications.js';
 import type { HeatingAlarmStatus, PowerAlarmStatus } from '../../src/engine-types.js';
@@ -64,6 +66,8 @@ export class AlarmObservationRecorder {
     this.now = options.now ?? Date.now;
     this.alarmObservations = new DurableQueue(
       options.observationDirectory && join(options.observationDirectory, 'pending-telegram-alarms'),
+      // Re-evaluate the next live statuses. PostgreSQL still deduplicates open incidents.
+      () => this.observedAlarms.clear(),
     );
     this.photos = new SecurityAlarmPhotos(
       options.observationDirectory,
@@ -88,7 +92,7 @@ export class AlarmObservationRecorder {
 
   private reportAlarmStorageError() {
     if (!this.alarmStorageError)
-      console.error('Не удалось записать или прочитать журнал тревог ПЛК.');
+      log.error('DATABASE', 'Не удалось записать или прочитать журнал тревог ПЛК.');
     this.alarmStorageError = true;
   }
 
@@ -418,6 +422,12 @@ export class AlarmObservationRecorder {
     cloudTarget,
     photoId,
   }: AlarmObservation) {
+    if (at <= this.now() - HISTORY_WINDOW_MS) {
+      // Do not republish a stale spool entry after a prolonged database outage.
+      this.observedAlarms.delete(source);
+      if (photoId) await this.photos.remove(photoId);
+      return;
+    }
     const jpeg = photoId && (await this.photos.read(photoId));
     const enriched = jpeg ? events.map((event) => ({ ...event, jpeg })) : events;
     await this.alarms.observe(source, enriched, audience, at, held, recovered, cloudTarget);
@@ -435,7 +445,7 @@ export class AlarmObservationRecorder {
 
   private async retryAlarms(): Promise<void> {
     try {
-      await this.flushAlarmObservations();
+      await Promise.all([this.flushAlarmObservations(), this.photos.prune()]);
       this.alarmStorageError = false;
     } catch {
       this.reportAlarmStorageError();

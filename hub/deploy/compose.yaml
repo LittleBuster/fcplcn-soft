@@ -1,8 +1,16 @@
 name: fcplcn
 
+x-log-rotation: &log-rotation
+  driver: local
+  options:
+    max-size: "5m"
+    max-file: "3"
+    compress: "true"
+
 services:
   hub:
     image: ${FCPLCN_HUB_IMAGE:-fcplcn-hub:local}
+    logging: *log-rotation
     build:
       context: ../..
       dockerfile: hub/deploy/Dockerfile
@@ -56,6 +64,7 @@ services:
 
   db:
     image: postgres:18.7-alpine
+    logging: *log-rotation
     restart: unless-stopped
     environment:
       POSTGRES_DB: fcplcn_hub
@@ -84,8 +93,10 @@ services:
 
   broker:
     image: eclipse-mosquitto:2.0.23
+    logging: *log-rotation
     restart: unless-stopped
     user: '1883:1883'
+    tmpfs: [/mosquitto/log]
     entrypoint: [/bin/sh, /mosquitto/config/run-broker.sh]
     command: [-c, /mosquitto/config/mosquitto.conf]
     environment:
@@ -98,7 +109,13 @@ services:
       - ${FCPLCN_HUB_BROKER_AUTH_DIR:-./runtime/broker}:/mosquitto/auth
       - broker-data:/mosquitto/data
     healthcheck:
-      test: [CMD-SHELL, 'test ! -e /mosquitto/auth/.hub-reset && nc -z 127.0.0.1 1883']
+      # Inspect the listener without creating an unauthenticated MQTT connection every five seconds.
+      test:
+        - CMD-SHELL
+        - >-
+          test ! -e /mosquitto/auth/.hub-reset &&
+          awk '$$2 ~ /:075B$$/ && $$4 == "0A" { listening = 1 }
+          END { exit !listening }' /proc/net/tcp
       interval: 5s
       timeout: 3s
       retries: 12
@@ -110,6 +127,7 @@ services:
 
   broker-setup:
     image: eclipse-mosquitto:2.0.23
+    logging: *log-rotation
     profiles: [setup]
     user: '0:0'
     entrypoint: [/bin/sh, /setup/setup-broker.sh]

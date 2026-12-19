@@ -14,7 +14,7 @@ import {
   closeSync,
   chmodSync,
 } from 'node:fs';
-import { open, readFile, rename, unlink } from 'node:fs/promises';
+import { open, readFile, rename, statfs } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage } from 'node:http';
@@ -48,6 +48,7 @@ export class CloudArtifacts {
   private readonly records = new Map<string, Artifact>();
   private readonly tickets = new Map<string, Ticket>();
   private readonly uploading = new Map<string, { size: number; homeId: string }>();
+  private readonly pendingRemoval = new Set<string>();
   constructor(
     directory: string,
     private readonly productName = 'FCPLCn',
@@ -92,27 +93,28 @@ export class CloudArtifacts {
     for (const name of readdirSync(this.directory)) {
       const match = /^([a-f0-9-]{36})(\.part|\.json\.tmp|\.bin|\.json)$/.exec(name);
       if (!match || !uuid(match[1])) continue;
-      if (['.part', '.json.tmp'].includes(match[2]) || !this.records.has(match[1])) {
-        try {
-          unlinkSync(join(this.directory, name));
-        } catch {
-          /* Already removed. */
-        }
-      }
+      if (['.part', '.json.tmp'].includes(match[2]) || !this.records.has(match[1]))
+        this.pendingRemoval.add(name);
     }
     this.expire();
   }
-  private expire(): void {
+  private removePending(): void {
+    for (const name of this.pendingRemoval) {
+      try {
+        unlinkSync(join(this.directory, name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+      }
+      this.pendingRemoval.delete(name);
+    }
+  }
+  expire(): void {
     for (const [id, row] of this.records)
       if (Date.parse(row.expiresAt) <= this.now()) {
         this.records.delete(id);
-        for (const extension of ['.bin', '.json'])
-          try {
-            unlinkSync(join(this.directory, id + extension));
-          } catch {
-            /* Already removed. */
-          }
+        for (const extension of ['.bin', '.json']) this.pendingRemoval.add(id + extension);
       }
+    this.removePending();
     for (const [id, ticket] of this.tickets)
       if (ticket.until <= this.now()) this.tickets.delete(id);
   }
@@ -151,6 +153,8 @@ export class CloudArtifacts {
       0,
     );
     if (total + size > MAX_TOTAL) throw new CloudError('Лимит временных прошивок исчерпан', 429);
+    if (this.pendingRemoval.size)
+      throw new CloudError('Не удалось очистить хранилище временных прошивок', 507);
     const id = randomUUID(),
       temporary = join(this.directory, id + '.part');
     this.uploading.set(id, { size, homeId });
@@ -159,6 +163,10 @@ export class CloudArtifacts {
     const digest = createHash('sha256');
     let received = 0;
     try {
+      const { bavail, bsize } = await statfs(this.directory);
+      const reserved = [...this.uploading.values()].reduce((sum, item) => sum + item.size, 0);
+      if (bavail * bsize < reserved + 128 * 1024 * 1024)
+        throw new CloudError('Недостаточно места для временной прошивки', 507);
       file = await open(temporary, 'wx', 0o600);
       for await (const value of request) {
         const bytes = Buffer.from(value as Uint8Array);
@@ -201,8 +209,8 @@ export class CloudArtifacts {
       return this.public(row);
     } catch (error) {
       if (file) await file.close().catch(() => {});
-      for (const suffix of ['.part', '.bin', '.json.tmp'])
-        await unlink(join(this.directory, id + suffix)).catch(() => {});
+      for (const suffix of ['.part', '.bin', '.json.tmp']) this.pendingRemoval.add(id + suffix);
+      this.removePending();
       throw error;
     } finally {
       clearTimeout(timer);

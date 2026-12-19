@@ -5,6 +5,7 @@ import { ActivityJournal } from '../server/activity-journal.js';
 import { connectionHistory, connectionHistoryRange } from '../server/connection-history.js';
 import { HubDatabase } from '../server/database.js';
 import type { DeviceOutage } from '../shared/activity.js';
+import { HISTORY_PRUNE_INTERVAL_MS, HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type { CommandView } from '../shared/types.js';
 
 const url = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
@@ -14,7 +15,7 @@ test('PostgreSQL purges the selected PLC journal', { skip: !url }, async () => {
   const schema = 'activity_test_' + randomBytes(8).toString('hex');
   const admin = new HubDatabase(url);
   const database = new HubDatabase(url, { schema });
-  const at = '2026-11-27T17:00:00.000Z';
+  const at = new Date().toISOString();
   const command = (deviceId: string): CommandView => ({
     id: randomUUID(),
     deviceId,
@@ -80,6 +81,8 @@ test(
     const admin = new HubDatabase(url);
     const database = new HubDatabase(url, { schema });
     let journal: ActivityJournal | undefined;
+    const now = Date.now() - 3_600_000;
+    const iso = (delta: number) => new Date(now + delta).toISOString();
     const command: CommandView = {
       id: randomUUID(),
       deviceId: 'fcplcn-garage',
@@ -91,7 +94,7 @@ test(
       status: 'pending',
       actor: { source: 'telegram', name: 'Алексей', id: '12345' },
       sceneRunId: randomUUID(),
-      createdAt: '2026-11-27T17:00:00.000Z',
+      createdAt: iso(0),
       completedAt: null,
       error: null,
     };
@@ -99,13 +102,13 @@ test(
     const applied = {
       ...command,
       status: 'applied' as const,
-      completedAt: '2026-11-27T17:00:01.000Z',
+      completedAt: iso(1000),
     };
     const outage: DeviceOutage = {
       id: randomUUID(),
       deviceId: command.deviceId,
       deviceName: 'Гараж',
-      offlineAt: '2026-11-27T17:05:00.000Z',
+      offlineAt: iso(300_000),
       onlineAt: null,
       reason: 'timeout',
     };
@@ -129,7 +132,7 @@ test(
       assert.deepEqual(interrupted.actor, pending.actor);
       assert.deepEqual(journal.outages, [outage]);
 
-      const recovered = { ...outage, onlineAt: '2026-11-27T17:15:00.000Z' };
+      const recovered = { ...outage, onlineAt: iso(900_000) };
       journal.outageChanged(recovered);
       await journal.close();
       // Delayed duplicate notifications cannot reopen a completed episode.
@@ -157,7 +160,7 @@ test(
     const schema = 'activity_test_' + randomBytes(8).toString('hex');
     const admin = new HubDatabase(url);
     const database = new HubDatabase(url, { schema });
-    const now = Date.parse('2026-11-28T08:11:07.123Z');
+    const now = Date.now();
     const range = connectionHistoryRange('day', now);
     const from = Date.parse(range.from);
     const deviceId = 'fcplcn-garage';
@@ -205,6 +208,89 @@ test(
       journal.outageChanged(restored);
       assert.deepEqual(await read(oldOpen.deviceId), [restored]);
       assert.deepEqual(await read(null), [restored, crossing, retired, ...recent]);
+    } finally {
+      await journal?.close();
+      await database.close();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.close();
+    }
+  },
+);
+
+test(
+  'activity expires on startup and while idle without losing an open PLC outage',
+  {
+    skip: !url,
+  },
+  async (t) => {
+    if (!url) return;
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now });
+    const schema = 'activity_test_' + randomBytes(8).toString('hex');
+    const admin = new HubDatabase(url);
+    const database = new HubDatabase(url, { schema });
+    const cutoff = now - HISTORY_WINDOW_MS;
+    const at = (delta: number) => new Date(cutoff + delta).toISOString();
+    const outage = (onlineAt: string | null): DeviceOutage => ({
+      id: randomUUID(),
+      deviceId: 'fcplcn-test',
+      deviceName: 'Гараж',
+      offlineAt: at(-3_600_000),
+      onlineAt,
+      reason: 'timeout',
+    });
+    const expired = outage(at(-1));
+    const crossing = outage(at(1));
+    const open = outage(null);
+    const command: CommandView = {
+      id: randomUUID(),
+      deviceId: open.deviceId,
+      controller: 'lights',
+      itemId: 'entrance',
+      value: true,
+      sequence: 1,
+      status: 'applied',
+      createdAt: at(1),
+      completedAt: at(2),
+      error: null,
+    };
+    const old = { ...command, id: randomUUID(), createdAt: at(-2), completedAt: at(-1) };
+    let journal: ActivityJournal | undefined;
+    try {
+      await admin.query(`CREATE SCHEMA "${schema}"`);
+      journal = await ActivityJournal.open(database);
+      await journal.close();
+      for (const row of [expired, crossing, open]) {
+        await database.query('INSERT INTO hub_device_outages VALUES ($1, $2, $3, $4)', [
+          row.id,
+          row.offlineAt,
+          row.onlineAt,
+          row,
+        ]);
+      }
+      for (const row of [old, command]) {
+        await database.query('INSERT INTO hub_command_journal VALUES ($1, $2, $3)', [
+          row.id,
+          row.createdAt,
+          row,
+        ]);
+      }
+      journal = await ActivityJournal.open(database);
+      assert.deepEqual(journal.commands, [command]);
+      assert.deepEqual(new Set(journal.outages), new Set([open, crossing]));
+      await journal.commandFinished(old);
+      assert.equal((await database.query('SELECT id FROM hub_command_journal')).rowCount, 1);
+      assert.equal((await database.query('SELECT id FROM hub_device_outages')).rowCount, 2);
+      t.mock.timers.tick(HISTORY_PRUNE_INTERVAL_MS);
+      await journal.close();
+      assert.equal((await database.query('SELECT id FROM hub_command_journal')).rowCount, 0);
+      assert.deepEqual((await database.query('SELECT entry FROM hub_device_outages')).rows, [
+        { entry: open },
+      ]);
+      journal = await ActivityJournal.open(database);
+      journal.outageChanged({ ...open, onlineAt: at(1) });
+      await journal.close();
+      assert.equal((await database.query('SELECT id FROM hub_device_outages')).rowCount, 0);
     } finally {
       await journal?.close();
       await database.close();

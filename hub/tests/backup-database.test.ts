@@ -1,10 +1,12 @@
 /** @file Portable snapshots between two disposable, independent hub schemas. */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { pack } from '../server/backup/archive.js';
 import {
   activateDatabase,
   exportDatabase,
@@ -12,9 +14,13 @@ import {
   rollbackDatabase,
   stageDatabase,
 } from '../server/backup/database.js';
+import { HubBackups } from '../server/backup/service.js';
+import { loadConfig } from '../server/config.js';
 import { PostgresCredentialStore } from '../server/credentials.js';
 import { HubDatabase } from '../server/database.js';
 import { applyHubMigrations } from '../server/migrations.js';
+import { PlcMqttAccounts } from '../server/plc-mqtt.js';
+import { SceneStore } from '../server/scenes/store.js';
 
 const connection = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
 
@@ -46,6 +52,7 @@ async function hub(t: TestContext, username: string) {
     'meteo',
     'thermostatHistory',
     'heatingHistory',
+    'powerHistory',
     'cloudNotifications',
   ] as const)
     await applyHubMigrations(db, store);
@@ -68,6 +75,8 @@ test(
       INSERT INTO hub_thermostat_points VALUES ('device','floor',7200000,-1.23);
       INSERT INTO hub_heating_intervals VALUES ('device',10,5000,NULL,false,true,ARRAY['зал','котёл']);
       INSERT INTO hub_heating_points VALUES ('device',7200001,25.3,NULL,NULL,NULL,'[{"floor":"зал"}]');
+      INSERT INTO hub_power_intervals VALUES ('device','line',1,5000,'Щит','Котёл',true,
+        ARRAY['in1','in2','in3'],ARRAY[true,false,NULL],ARRAY[false,true,NULL]);
       INSERT INTO hub_telegram_alarms VALUES ('00000000-0000-0000-0000-000000000001','plc','door',
         '2025-01-03T11:00:00+03',NULL,'дверь');
       SELECT setval('hub_telegram_alarm_queue_position',9007199254740993,false);
@@ -83,8 +92,8 @@ test(
     const original = await source.account();
     const summary = await exportDatabase(source.url, source.directory);
     assert.deepEqual(summary, {
-      schema: 13,
-      historyFrom: '1970-01-01T00:00:00.010Z',
+      schema: 14,
+      historyFrom: '1970-01-01T00:00:00.001Z',
       historyTo: '2025-01-03T08:00:00.000Z',
     });
     assert.ok((await readdir(source.directory)).every((name) => /^[a-z0-9_.-]+$/.test(name)));
@@ -110,6 +119,7 @@ test(
       'hub_thermostat_points',
       'hub_heating_intervals',
       'hub_heating_points',
+      'hub_power_intervals',
       'hub_telegram_alarm_deliveries',
     ])
       assert.deepEqual(
@@ -140,13 +150,153 @@ test(
 );
 
 test(
+  'an encrypted schema 13 ZIP upgrades during restore without importing the target power history',
+  { skip: !connection },
+  async (t) => {
+    const source = await hub(t, 'original');
+    const target = await hub(t, 'destination');
+    const root = source.directory;
+    const folder = join(root, 'db');
+    await mkdir(folder);
+    await source.db.query(
+      "INSERT INTO hub_heating_points VALUES ('device',1,21,NULL,NULL,NULL,'[]')",
+    );
+    await exportDatabase(source.url, folder);
+    // Schema 14 introduced only this table. Recreate an exact pre-upgrade file set.
+    const manifest = join(folder, 'database.json');
+    const saved = JSON.parse(await readFile(manifest, 'utf8'));
+    saved.schema = 13;
+    saved.layout = saved.layout.filter(
+      ({ name }: { name: string }) => name !== 'hub_power_intervals',
+    );
+    delete saved.rows.hub_power_intervals;
+    await writeFile(manifest, JSON.stringify(saved));
+    await rm(join(folder, 'hub_power_intervals.copy'));
+    await assert.rejects(stageDatabase(target.url, folder, 14));
+    await assert.rejects(stageDatabase(target.url, folder, 12));
+
+    const broker = join(root, 'broker');
+    await mkdir(broker);
+    await writeFile(join(broker, 'username'), 'hub');
+    await writeFile(join(broker, 'acl'), 'user hub\n');
+    await writeFile(
+      join(broker, 'passwords'),
+      'hub:$7$20000$' + 'a'.repeat(16) + '$' + 'b'.repeat(86) + '==\n',
+    );
+    new SceneStore({ directory: join(root, 'app') });
+    const paths = [
+      'app/scenes.json',
+      'broker/username',
+      'broker/acl',
+      'broker/passwords',
+      ...(await readdir(folder)).map((file) => 'db/' + file),
+    ];
+    const product = { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' };
+    const password = 'backup-test-pass';
+    const file = join(root, 'legacy.zip');
+    await pack(
+      file,
+      root,
+      paths,
+      {
+        schema: 13,
+        version: '0.1.0',
+        createdAt: new Date().toISOString(),
+        mqttHost: 'localhost',
+        mqttPort: 1883,
+        recordingsPath: '/video',
+      },
+      product,
+      'mqtt',
+      password,
+    );
+
+    await target.db
+      .query(`INSERT INTO hub_power_intervals VALUES ('old','line',1,2,'Old','Main',true,
+      ARRAY['in1'], ARRAY[true], ARRAY[false])`);
+    const config = loadConfig(
+      {
+        FCPLCN_HUB_DATA_DIR: target.directory,
+        FCPLCN_HUB_DATABASE_URL: target.url,
+        FCPLCN_HUB_MQTT_USERNAME: 'hub',
+        FCPLCN_HUB_MQTT_AUTH_DIR: broker,
+      },
+      [],
+    );
+    // The test uses an isolated offline broker folder, including on hosts without flock.
+    t.mock.method(PlcMqttAccounts.prototype, 'withWriteLock', (work: () => Promise<void>) =>
+      work(),
+    );
+    const service = await new HubBackups(config, product).open();
+    const preview = await service.inspect(createReadStream(file), password);
+    assert.equal((await target.account()).snapshot().username, 'destination');
+    await service.restore(preview.id, false);
+    assert.equal((await target.account()).snapshot().username, 'original');
+    assert.equal((await target.db.query('SELECT * FROM hub_power_intervals')).rowCount, 0);
+    assert.equal((await target.db.query('SELECT * FROM hub_heating_points')).rowCount, 1);
+  },
+);
+
+test(
+  'an interrupted schema 13 swap can be rolled back before the upgraded hub starts',
+  { skip: !connection },
+  async (t) => {
+    const source = await hub(t, 'original');
+    const target = await hub(t, 'destination');
+    const { db, url } = target;
+    const { rows } = await db.query('SELECT current_schema()::regnamespace::oid AS oid');
+    const previous = 'fcplcn_previous_' + rows[0].oid;
+    const staging = 'fcplcn_stage_' + rows[0].oid;
+    const username = async () => (await target.account()).snapshot().username;
+    await exportDatabase(source.url, source.directory);
+    await stageDatabase(url, source.directory);
+
+    // Missing power data in a v14 trial is corruption, not an earlier schema.
+    await db.query(`DROP TABLE ${staging}.hub_power_intervals`);
+    await assert.rejects(activateDatabase(url), /Состав таблиц/);
+    assert.equal(await username(), 'destination');
+    await stageDatabase(url, source.directory);
+    await activateDatabase(url);
+    await db.query(`DROP TABLE ${previous}.hub_power_intervals`);
+    await assert.rejects(rollbackDatabase(url), /Состав таблиц/);
+    assert.equal(await username(), 'original');
+
+    // Reproduce a v13 swap that committed before the hub could finish recovery.
+    await db.query(`
+      COMMENT ON SCHEMA ${previous} IS 'FCPLCn hub database transfer';
+      DROP TABLE hub_power_intervals;
+      ALTER TABLE ${previous}.hub_heating_points RENAME TO missing_heating_points;
+    `);
+    await assert.rejects(rollbackDatabase(url), /Состав таблиц/);
+    assert.equal(await username(), 'original');
+    await db.query(`ALTER TABLE ${previous}.missing_heating_points RENAME TO hub_heating_points`);
+    await rollbackDatabase(url);
+    await rollbackDatabase(url);
+    assert.equal(await username(), 'destination');
+    assert.equal((await db.query('SELECT * FROM hub_power_intervals')).rowCount, 0);
+
+    // A trial left before the swap may instead be continued after a live migration.
+    await stageDatabase(url, source.directory);
+    await db.query(`
+      COMMENT ON SCHEMA ${staging} IS 'FCPLCn hub database transfer';
+      DROP TABLE ${staging}.hub_power_intervals;
+    `);
+    await activateDatabase(url);
+    await activateDatabase(url);
+    assert.equal(await username(), 'original');
+    await rollbackDatabase(url);
+    assert.equal(await username(), 'destination');
+  },
+);
+
+test(
   'invalid snapshots leave the live hub untouched and no stale trial can be activated',
   { skip: !connection },
   async (t) => {
     const { url, db, account, directory } = await hub(t, 'owner');
     const admin = join(directory, 'hub_accounts.copy');
     const manifest = join(directory, 'database.json');
-    assert.deepEqual(await exportDatabase(url, directory), { schema: 13 });
+    assert.deepEqual(await exportDatabase(url, directory), { schema: 14 });
     const saved = JSON.parse(await readFile(manifest, 'utf8'));
     const credentials = await readFile(admin, 'utf8');
     await stageDatabase(url, directory);

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net, screen } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { FirmwareService } = require('./firmware.cjs');
@@ -16,6 +16,7 @@ let currentRequest;
 let selectingSource = false;
 let reconnecting = false;
 let closeDialog = false;
+let releasingPort = false;
 let availableUpdate;
 let checkingUpdate;
 let updateOperation;
@@ -68,6 +69,7 @@ async function initialProject() {
 }
 
 function requireIdle() {
+  if (!window) throw new Error('Приложение закрывается.');
   if (updateOperation) throw new Error('Дождитесь окончания обновления приложения.');
   if (activeRun || selectingSource) throw new Error('Дождитесь окончания текущей операции.');
 }
@@ -315,12 +317,15 @@ function registerHandlers() {
 function createWindow() {
   rendererReady = false;
   windowShown = false;
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   window = new BrowserWindow({
-    width: 994,
-    height: 840,
+    x: workArea.x,
+    y: workArea.y,
+    width: Math.min(994, workArea.width),
+    height: Math.min(840, workArea.height),
     useContentSize: process.platform === 'win32',
-    minWidth: 700,
-    minHeight: 620,
+    minWidth: Math.min(700, workArea.width),
+    minHeight: Math.min(620, workArea.height),
     backgroundColor: '#101216',
     show: false,
     title: 'FCPLCn Flasher',
@@ -335,6 +340,16 @@ function createWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.once('ready-to-show', () => {
+    // Measure the native frame in the same DIP coordinates as the usable display.
+    const bounds = window.getBounds();
+    const width = Math.min(bounds.width, workArea.width);
+    const height = Math.min(bounds.height, workArea.height);
+    window.setBounds({
+      x: workArea.x + Math.round((workArea.width - width) / 2),
+      y: workArea.y + Math.round((workArea.height - height) / 2),
+      width,
+      height,
+    });
     window.show();
     windowShown = true;
     void acknowledgeUpdateStartup();
@@ -369,7 +384,13 @@ function createWindow() {
   });
   window.on('closed', () => {
     window = undefined;
-    void serial.close().catch(() => {});
+    if (quittingForUpdate) return; // The installer already released the monitor.
+    releasingPort = true;
+    serial.cancelReconnect();
+    void serial.close().catch((error) => console.error(error.message)).finally(() => {
+      releasingPort = false;
+      app.quit();
+    });
   });
   void window.loadFile(path.join(__dirname, '../renderer/index.html'));
 }
@@ -396,10 +417,10 @@ if (!app.requestSingleInstanceLock()) {
     await useProject(await initialProject());
     registerHandlers();
     createWindow();
-    app.on('activate', () => { if (!window) createWindow(); });
   }).catch((error) => {
     dialog.showErrorBox('FCPLCn Flasher', error.message);
     app.quit();
   });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  // Cmd+Q can reach will-quit before the asynchronous serial close completes.
+  app.on('will-quit', (event) => { if (releasingPort) event.preventDefault(); });
 }

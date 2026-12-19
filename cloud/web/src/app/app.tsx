@@ -4,6 +4,7 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CloudSession } from '../../../shared/api.js';
+import { SystemLogs } from '../../../../hub/web/src/features/system-logs';
 import { SystemUpdates, type UpdateApi } from '../../../../hub/web/src/features/web-update';
 import { api } from '../api';
 import { cloudViews, type CloudView } from './types';
@@ -151,6 +152,7 @@ export function App() {
 
   const home = data.detail?.home || data.homes.find((entry) => entry.id === data.selected);
   const passwordPrompt = session.user?.id === passwordPromptUser;
+  const canManageServer = isAdmin && !session.setupRequired && !passwordPrompt;
 
   return (
     <div class="cloud-app">
@@ -170,7 +172,7 @@ export function App() {
         onLogout={auth.logout}
       />
       <main class="cloud-main">
-        {isAdmin && !session.setupRequired && !passwordPrompt && (
+        {canManageServer && (
           <SystemUpdates
             key={session.user?.id}
             service="cloud"
@@ -187,6 +189,9 @@ export function App() {
               !portal.frame.current?.contentDocument?.querySelector('.pult-shell, dialog[open]')
             }
           />
+        )}
+        {canManageServer && view === 'account' && (
+          <SystemLogs key={'logs-' + session.user?.id} service="cloud" />
         )}
         {creating && isAdmin ? (
           <CreateHomeForm

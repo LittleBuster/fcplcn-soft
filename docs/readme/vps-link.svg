@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="372" viewBox="0 0 1200 372">
+  <title id="title">Как привязать дом на VPS</title>
+  <desc id="desc">Введите одноразовый код в панели хаба. Хаб сам открывает соединения с облаком по HTTPS и MQTT с TLS. На домашнем роутере проброс портов не нужен.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="372" rx="22" fill="url(#graphite)"/>
+  <rect width="1200" height="372" rx="22" fill="url(#aura)"/>
+  <rect width="1200" height="372" rx="22" fill="url(#sky)"/>
+  <rect width="1200" height="372" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(166 123) scale(1.24)">
+      <ellipse cx="0" cy="50" rx="98" ry="31" fill="#060b10" opacity=".48"/>
+      <path d="M-113 42 0 3 113 42 0 85Z" fill="#76e5c4" stroke="#76e5c4" stroke-width="1.3" fill-opacity=".08" stroke-opacity=".48"/>
+      <path d="M-113 47 0 90 113 47" fill="none" stroke="#76e5c4" stroke-width="0.8" opacity=".25"/>
+      <g transform="translate(-92 -12)">
+        <path d="M0 0l76 -27.36 110 39.6 -76 27.36Z" fill="#607a7d" stroke="#79b6ae" stroke-width="1.4"/>
+        <path d="M110 39.6l76 -27.36v45l-76 27.36Z" fill="#15292d" stroke="#79b6ae"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="110" height="45" rx="0" fill="#173737" stroke="#79b6ae" stroke-width="1.3"/>
+          <rect x="3" y="3" width="104" height="39" rx="3" fill="#0e2025" stroke="#38575a"/>
+          <circle cx="17" cy="21" r="7" fill="#102a29"/>
+          <g transform="translate(10 14) scale(0.5833)">
+            <path d="M12 2v10M6.5 5.5a9 9 0 1 0 11 0" fill="none" stroke="#76e5c4" stroke-width="1.8"/>
+          </g>
+          <rect x="35" y="12" width="16" height="6" rx="1" fill="#0b1216" stroke="#7c9b9b"/>
+          <path d="M38 15h10" fill="none" stroke="#5097bb" stroke-width="1.8"/>
+          <rect x="35" y="23" width="16" height="6" rx="1" fill="#0b1216" stroke="#7c9b9b"/>
+          <path d="M38 26h10" fill="none" stroke="#5097bb" stroke-width="1.8"/>
+          <g transform="translate(60 14)">
+            <rect x="0" y="0" width="19" height="15" rx="2" fill="#111923" stroke="#9eb7bb"/>
+            <path d="M4 13h11v-2h2V5H2v6h2Z" fill="#060c0c" stroke="#071015" stroke-width="0.5"/>
+            <path d="M3 2h3m8 0h2" fill="none" stroke="#ffcf80" stroke-width="1.7"/>
+            <path d="M4 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M6 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M8 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M10 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M12 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M14 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+          </g>
+          <circle cx="95" cy="21" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="95" cy="21" r="2.4" fill="#76e5c4"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <rect x="5" y="5" width="100" height="66" rx="2" fill="#294548" stroke="#93cabd"/>
+          <rect x="9" y="9" width="92" height="58" rx="2" fill="#253c41"/>
+          <g transform="translate(37 20) scale(1.5)">
+            <path d="M2 11 12 3 22 11M5 9v12h14V9M10 21v-7h4v7" fill="none" stroke="#76e5c4" stroke-width="2.1"/>
+          </g>
+        </g>
+      </g>
+      <path d="M-88 -10 18 28 90 2" fill="none" stroke="#76e5c4" stroke-width="1.4"/>
+      <path d="M27 37v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M31.4 35.416v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M35.8 33.832v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M40.2 32.248v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M44.6 30.664v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M49 29.08v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M53.4 27.496v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M57.8 25.912v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M62.2 24.328v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M66.6 22.744v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M71 21.16v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M75.4 19.576v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M79.8 17.991v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M84.2 16.407v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+    </g>
+    <g transform="translate(1034 126) scale(1.1)">
+      <ellipse cx="0" cy="50" rx="98" ry="31" fill="#060b10" opacity=".48"/>
+      <path d="M-113 42 0 3 113 42 0 85Z" fill="#98c8ff" stroke="#98c8ff" stroke-width="1.3" fill-opacity=".08" stroke-opacity=".48"/>
+      <path d="M-113 47 0 90 113 47" fill="none" stroke="#98c8ff" stroke-width="0.8" opacity=".25"/>
+      <g transform="translate(-85 12)">
+        <path d="M0 0l67 -24.119 103 37.08 -67 24.119Z" fill="#3d5a77" stroke="#7fa1c7" stroke-width="1.4"/>
+        <path d="M103 37.08l67 -24.119v22l-67 24.119Z" fill="#192c43" stroke="#7fa1c7"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="103" height="22" rx="0" fill="#1f3550" stroke="#7fa1c7" stroke-width="1.3"/>
+          <rect x="4" y="4" width="94" height="14" rx="2" fill="#0d1d30" stroke="#34567a"/>
+          <circle cx="13" cy="11" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="13" cy="11" r="2.4" fill="#76e5c4"/>
+          <circle cx="22" cy="11" r="5" fill="#98c8ff" opacity=".18"/>
+          <circle cx="22" cy="11" r="2.4" fill="#98c8ff"/>
+          <path d="M50 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M55 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M60 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M65 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M70 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M75 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M80 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M85 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M90 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+        </g>
+      </g>
+      <g transform="translate(-85 -16)">
+        <path d="M0 0l67 -24.119 103 37.08 -67 24.119Z" fill="#3d5a77" stroke="#7fa1c7" stroke-width="1.4"/>
+        <path d="M103 37.08l67 -24.119v22l-67 24.119Z" fill="#192c43" stroke="#7fa1c7"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="103" height="22" rx="0" fill="#1f3550" stroke="#7fa1c7" stroke-width="1.3"/>
+          <rect x="4" y="4" width="94" height="14" rx="2" fill="#0d1d30" stroke="#34567a"/>
+          <circle cx="13" cy="11" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="13" cy="11" r="2.4" fill="#76e5c4"/>
+          <circle cx="22" cy="11" r="5" fill="#ffcf80" opacity=".18"/>
+          <circle cx="22" cy="11" r="2.4" fill="#ffcf80"/>
+          <path d="M50 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M55 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M60 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M65 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M70 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M75 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M80 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M85 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M90 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+        </g>
+      </g>
+      <g transform="translate(-85 -44)">
+        <path d="M0 0l67 -24.119 103 37.08 -67 24.119Z" fill="#3d5a77" stroke="#7fa1c7" stroke-width="1.4"/>
+        <path d="M103 37.08l67 -24.119v22l-67 24.119Z" fill="#192c43" stroke="#7fa1c7"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="103" height="22" rx="0" fill="#1f3550" stroke="#7fa1c7" stroke-width="1.3"/>
+          <rect x="4" y="4" width="94" height="14" rx="2" fill="#0d1d30" stroke="#34567a"/>
+          <circle cx="13" cy="11" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="13" cy="11" r="2.4" fill="#76e5c4"/>
+          <circle cx="22" cy="11" r="5" fill="#98c8ff" opacity=".18"/>
+          <circle cx="22" cy="11" r="2.4" fill="#98c8ff"/>
+          <path d="M50 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M55 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M60 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M65 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M70 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M75 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M80 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M85 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+          <path d="M90 8v6" fill="none" stroke="#486580" stroke-width="2.2"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <rect x="6" y="5" width="91" height="57" rx="1" fill="#263f60" stroke="#91b8e3"/>
+          <path d="M12 11v17" fill="none" stroke="#98c8ff" stroke-width="1.4"/>
+          <path d="M16 11v17" fill="none" stroke="#98c8ff" stroke-width="1.4"/>
+          <path d="M20 11v17" fill="none" stroke="#98c8ff" stroke-width="1.4"/>
+        </g>
+      </g>
+      <g transform="translate(-5 -54)">
+        <circle r="44" fill="#83bcff" opacity=".08"/>
+        <path d="M-28 17a16 16 0 0 1-1-32 24 24 0 0 1 47-3 18 18 0 0 1 3 35Z" fill="#335477" stroke="#386698" stroke-width="3"/>
+        <path d="M-24 13a16 16 0 0 1-1-32 24 24 0 0 1 47-3 18 18 0 0 1 3 35Z" fill="#629ada" stroke="#c7e5ff" stroke-width="2.1"/>
+        <path d="M-13 -6 0-17 13-6M0-15V4" fill="none" stroke="#edf7ff" stroke-width="3"/>
+      </g>
+    </g>
+    <text x="166" y="249" font-size="26" fill="#eff5fa" font-weight="700" text-anchor="middle">Локальный хаб</text>
+    <text x="166" y="277" font-size="20" fill="#b0bfce" font-weight="400" text-anchor="middle">Инициирует соединения</text>
+    <text x="1034" y="249" font-size="26" fill="#eff5fa" font-weight="700" text-anchor="middle">Облако на VPS</text>
+    <text x="1034" y="277" font-size="20" fill="#b0bfce" font-weight="400" text-anchor="middle">Принимает подключения</text>
+    <path d="M328 91H868" stroke="#98c8ff" stroke-width="2" fill="none"/>
+    <path d="M859 83l9 8 -9 8" stroke="#98c8ff" stroke-width="2.4" fill="none"/>
+    <path d="M337 83l-9 8 9 8" stroke="#98c8ff" stroke-width="2.4" fill="none"/>
+    <rect x="563" y="71" width="74" height="40" rx="9" fill="#122129" stroke="#98c8ff" stroke-width="1.6"/>
+    <text x="600" y="98" font-size="22" fill="#98c8ff" font-weight="700" text-anchor="middle">443</text>
+    <text x="600" y="55" font-size="22" fill="#eff5fa" font-weight="600" text-anchor="middle">HTTPS · привязка, события и файлы</text>
+    <path d="M328 215H868" stroke="#76e5c4" stroke-width="2" fill="none"/>
+    <path d="M859 207l9 8 -9 8" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+    <path d="M337 207l-9 8 9 8" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+    <rect x="563" y="195" width="74" height="40" rx="9" fill="#122129" stroke="#76e5c4" stroke-width="1.6"/>
+    <text x="600" y="222" font-size="22" fill="#76e5c4" font-weight="700" text-anchor="middle">8883</text>
+    <text x="600" y="179" font-size="22" fill="#eff5fa" font-weight="600" text-anchor="middle">MQTT с TLS · команды и состояния</text>
+    <path d="M41 292H1159" stroke="#344751" stroke-width="1.3" fill="none"/>
+    <g transform="translate(50 315) scale(1.4167)">
+      <path d="M13 8a5 5 0 1 0-4 5l9 9 4-4-2-2-2 2-3-3 2-2Z" stroke="#ffcf80" stroke-width="1.8" fill="none"/>
+    </g>
+    <text x="104" y="340" font-size="23" fill="#ffcf80" font-weight="700" text-anchor="start">Код привязки</text>
+    <text x="306" y="340" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">Получите код в облаке и введите его в разделе «Облако» на хабе.</text>
+  </g>
+</svg>

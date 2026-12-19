@@ -11,6 +11,7 @@ import tempfile
 
 from .app_version import app_version
 from .common import DeploymentError
+from .retention import staging_prefix
 
 EXCLUDED_DIRECTORIES = {
     ".git", "node_modules", "dist", "runtime", ".venv", "venv", "data",
@@ -106,16 +107,20 @@ def schema_digest(source, role):
     return digest.hexdigest()
 
 
+def git_origin(runner, root):
+    # Keep the configured GitHub URL even when Git rewrites it for transport.
+    result = runner.run(["git", "-C", root, "config", "--local", "--get", "remote.origin.url"], check=False)
+    return (result.stdout or b"").decode().strip() if result.returncode == 0 else None
+
+
 def git_details(runner, root):
     commit = runner.run(["git", "-C", root, "rev-parse", "--verify", "HEAD"], check=False)
     sha = (commit.stdout or b"").decode().strip() if commit.returncode == 0 else None
-    remote_result = runner.run(["git", "-C", root, "remote", "get-url", "origin"], check=False)
-    remote = (remote_result.stdout or b"").decode().strip() if remote_result.returncode == 0 else None
     if sha:
         dirty = runner.output(["git", "-C", root, "status", "--porcelain", "--untracked-files=normal", "--", "."])
         if dirty:
             sha = None
-    return sha, remote
+    return sha, git_origin(runner, root)
 
 
 def fetch_source(runner, remote, ref, destination):
@@ -125,9 +130,11 @@ def fetch_source(runner, remote, ref, destination):
     runner.run(["git", "clone", "--quiet", "--no-checkout", "--", remote, destination],
                label="Получение исходников GitHub")
     # Keep the history from clone intact so the selected build has a stable version number.
-    runner.run(["git", "-C", destination, "fetch", "--quiet", "origin", ref],
+    # Never resolve a branch selection to a tag with the same name.
+    target = f"refs/heads/{ref}" if ref in ("main", "develop") else ref
+    runner.run(["git", "-C", destination, "fetch", "--quiet", "origin", target],
                label="Получение выбранной версии")
-    sha = runner.output(["git", "-C", destination, "rev-parse", "--verify", "FETCH_HEAD"])
+    sha = runner.output(["git", "-C", destination, "rev-parse", "--verify", "FETCH_HEAD^{commit}"])
     if not re.fullmatch(r"[a-f0-9]{40}", sha):
         raise DeploymentError("Git не вернул точный commit исходников.")
     runner.run(["git", "-C", destination, "checkout", "--quiet", "--detach", sha],
@@ -138,7 +145,7 @@ def fetch_source(runner, remote, ref, destination):
 def prepare_source(runner, state, checkout, *, role, repo=None, ref="main", fetch=False):
     """Make a content-addressed snapshot; never reset the user's checkout."""
     state = Path(state)
-    temporary = Path(tempfile.mkdtemp(prefix=".prepare-", dir=state))
+    temporary = Path(tempfile.mkdtemp(prefix=staging_prefix(state, "prepare"), dir=state))
     try:
         if fetch:
             root, sha = fetch_source(runner, repo, ref, temporary / "checkout")
@@ -166,6 +173,7 @@ def prepare_source(runner, state, checkout, *, role, repo=None, ref="main", fetc
         release = state / "releases" / revision
         if not release.exists():
             release.parent.mkdir(parents=True, exist_ok=True)
+            (snapshot.parent / ".fcplcn-snapshot").write_text(revision)
             os.replace(snapshot.parent, release)
         elif tree_digest(release / "source") != content:
             raise DeploymentError("Существующий неизменяемый релиз был изменён. Сохраните его для проверки.")

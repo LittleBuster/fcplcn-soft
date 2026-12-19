@@ -8,13 +8,15 @@ const { randomBytes, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { chromium, expect } = require('@playwright/test');
 const camerasBrowser = require('../../hub/tests/cameras.browser.cjs');
+const { checkBuiltinAppearance } = require('../../hub/tests/scenes.browser.cjs');
 
 /** @brief Save a scene's appearance through the owner Pult and check the same card on the hub overview. */
 async function checkSceneAppearance(page, portal) {
+  await checkBuiltinAppearance(portal.locator('.scene-cards'));
   await portal.locator('[data-nav="pult"]').click();
   await portal.locator('[data-pult-tab="scenes"]').click();
+  await checkBuiltinAppearance(portal.locator('[data-pult-scene-group="instant"]'));
   const homeScene = portal.locator('[data-pult-scene="home"]').locator('..');
-  await expect(homeScene).toHaveAttribute('data-scene-color', 'blue');
   await homeScene.locator('[data-pult-scene-edit="home"]').click();
   const editor = portal.locator('[data-scene-editor="home"]');
   await editor.locator('[data-scene-color-option="violet"]').click();
@@ -523,6 +525,11 @@ async function run() {
     config.publicOrigin = base;
     browser = await chromium.launch({ headless: true });
     await require('./web-update.browser.cjs').checkCloudUpdate(browser, base, artifacts);
+    await require('../../hub/tests/system-logs.browser.cjs').checkSystemLogs(
+      browser,
+      base,
+      'cloud',
+    );
     const owner = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
     page = await owner.newPage();
     page.setDefaultTimeout(15000);
@@ -793,7 +800,7 @@ async function run() {
         scope: cameraScope,
         expect,
         prefix: cameraPrefix,
-        screenshot: () => shot('cloud-camera-photo'),
+        screenshot: (kind = 'photo') => shot(`cloud-camera-${kind}`),
       });
       await expect(cameraScope.locator('[data-camera-monitor]')).toBeVisible();
       secondCameraId = await camerasBrowser.addMonitorCamera((settings) =>

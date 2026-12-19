@@ -6,18 +6,16 @@ import type {
   SceneId,
   SceneRun,
 } from '../../../../shared/types.js';
-import type { IconName } from '../../icons';
 import { titles } from '../../model';
 
-export const scenes: { id: SceneId; name: string; icon: IconName; caption: string }[] = [
+export const scenes: { id: SceneId; name: string; caption: string }[] = [
   {
     id: 'home',
     name: 'Я дома',
-    icon: 'home',
     caption: 'Снять охрану и открыть краны при отсутствии тревоги',
   },
-  { id: 'away', name: 'Ушел', icon: 'away', caption: 'Поставить дом под охрану и перекрыть воду' },
-  { id: 'prepare', name: 'Готовлюсь', icon: 'car', caption: 'Подготовить свет и комфорт' },
+  { id: 'away', name: 'Ушел', caption: 'Поставить дом под охрану и перекрыть воду' },
+  { id: 'prepare', name: 'Готовлюсь', caption: 'Подготовить свет и комфорт' },
 ];
 const runLabels: Record<SceneRun['status'], string> = {
   running: 'Выполняется',

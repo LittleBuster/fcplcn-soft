@@ -40,11 +40,21 @@ function compareVersions(first, second) {
 }
 
 function assetName(version, platform, arch) {
-  if (platform === 'darwin' && arch === 'arm64') return `${userAgent}-${version}-mac-arm64.app.zip`;
+  if (platform === 'darwin' && ['arm64', 'x64'].includes(arch))
+    return `${userAgent}-${version}-mac-${arch}.app.zip`;
   if (platform === 'linux' && arch === 'x64')
     return `${userAgent}-${version}-linux-x86_64.AppImage`;
   if (platform === 'win32' && arch === 'x64') return `${userAgent}-Portable.exe`;
   return null;
+}
+
+function packageNames(version) {
+  return [
+    assetName(version, 'darwin', 'arm64'),
+    assetName(version, 'darwin', 'x64'),
+    assetName(version, 'linux', 'x64'),
+    assetName(version, 'win32', 'x64'),
+  ];
 }
 
 function expectedUrl(value, expected) {
@@ -185,12 +195,8 @@ function checkUpdate(update) {
     throw new Error(`Некорректная версия обновления ${product}.`);
   }
   expectedUrl(update.releaseUrl, `${github}/tag/${update.tag}`);
-  const names = [
-    assetName(update.version, 'darwin', 'arm64'),
-    assetName(update.version, 'linux', 'x64'),
-    assetName(update.version, 'win32', 'x64'),
-  ];
-  if (!names.includes(update.asset?.name)) throw new Error('Некорректное имя файла обновления.');
+  if (!packageNames(update.version).includes(update.asset?.name))
+    throw new Error('Некорректное имя файла обновления.');
   return {
     asset: checkAsset(update.asset, update.tag, update.asset.name, assetLimit),
     checksums: checkAsset(update.checksums, update.tag, manifestName, manifestLimit),
@@ -427,4 +433,4 @@ function createElectronFetch(net) {
     });
 }
 
-module.exports = { assetName, findUpdate, downloadUpdate, createElectronFetch };
+module.exports = { assetName, packageNames, findUpdate, downloadUpdate, createElectronFetch };

@@ -1,0 +1,128 @@
+/* The camera panel lives in a shadow root. Keep the hub's control states and
+   inherit the Home palette without styling any other tab or application dialog. */
+@import '../../hub/web/src/styles/base.css';
+@import '../../hub/web/src/styles/controls.css';
+@import '../../hub/web/src/styles/reduced-motion.css';
+
+:host {
+  --accent: var(--mint);
+  --accent-text: #092a21;
+  --accent-hover: #acf4d9;
+  --accent-border: #69bca4;
+  --accent-soft: var(--tint);
+  --green: var(--mint);
+  --red: var(--error);
+  --input: var(--inset);
+  --line-strong: #3a434c;
+  --backdrop: #090c0fb8;
+  --panel-hover: #242b33;
+  --secondary-bg: var(--panel-hover);
+  --secondary-line: var(--line-strong);
+  --secondary-text: #e0e4e8;
+  --secondary-hover: #29323a;
+  --secondary-active: #1c2329;
+  display: block;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.35;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+
+.sensor-camera {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sensor-camera .button {
+  max-width: 60%;
+  white-space: normal;
+}
+
+.sensor-camera .button:enabled .icon {
+  color: var(--mint);
+}
+
+input:not([type='checkbox'], [type='range']),
+select {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--input);
+  color: var(--text);
+}
+
+select:enabled,
+input[type='checkbox']:enabled {
+  cursor: pointer;
+}
+
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.button {
+  font-size: 13px;
+  padding: 9px 13px;
+  text-decoration: none;
+}
+
+.button.small,
+.camera-form-actions .button {
+  font-size: 12px;
+  padding-inline: 9px;
+  gap: 6px;
+}
+
+:host .cameras-heading h1 {
+  font-size: 30px;
+  line-height: 1.2;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+}
+
+.cameras-heading-actions {
+  margin-left: auto;
+}
+
+:host .camera-card-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 292px), 1fr));
+  gap: 14px;
+}
+
+:host .camera-card-heading > span {
+  background: var(--accent-soft);
+}
+
+:host .camera-preview-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:host .camera-preview-video-actions {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+}
+
+@media (max-width: 1150px) {
+  :host .camera-monitor-screen select {
+    max-width: 132px;
+  }
+
+  :host .camera-monitor-screen input {
+    width: 140px;
+  }
+}

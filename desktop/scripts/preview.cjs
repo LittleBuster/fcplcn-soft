@@ -22,6 +22,19 @@ const { _electron } = require('@playwright/test');
     });
     const click = (sel) => p.locator(sel).click();
     const tab = (id) => click('nav [data-tab="' + id + '"]');
+    const checkScenes = async (selector) => {
+      const actual = await p.locator(selector).evaluateAll((buttons) =>
+        buttons.slice(0, 3).map((button) => {
+          const icon = button.querySelector('svg[data-icon]');
+          return [button.dataset.sceneColor, icon.dataset.icon, getComputedStyle(icon).color];
+        }),
+      );
+      assert.deepEqual(actual, [
+        ['green', 'home', 'rgb(131, 229, 193)'],
+        ['red', 'away', 'rgb(255, 171, 174)'],
+        ['amber', 'car', 'rgb(241, 209, 148)'],
+      ]);
+    };
     const shot = async (n) => {
       await p.mouse.move(1, 1);
       await p.waitForTimeout(220);
@@ -51,6 +64,7 @@ const { _electron } = require('@playwright/test');
     await click('[data-demo=owner]');
     await p.locator('.overview').waitFor();
     await shot('02-dashboard');
+    await checkScenes('.quick-panel .scene');
     const openGallery = () => click('[data-action=illustration]');
     const selectArt = (id) => click('.illustration-choice input[value="' + id + '"]');
     const saveArt = () => click('[data-action=save-illustration]');
@@ -216,6 +230,7 @@ const { _electron } = require('@playwright/test');
     await shot('03-climate');
     await tab('scenes');
     await shot('04-scenes');
+    await checkScenes('.scenes .scene');
     await tab('users');
     await shot('05-access');
     await tab('events');
@@ -243,11 +258,17 @@ const { _electron } = require('@playwright/test');
     await tile('thermostats').locator('.pult-tile-source').click();
     await click('dialog [data-action=confirm]');
     assert.equal(await p.locator('[data-adjust]').count(), 0);
+    await tab('dashboard');
+    await click('.quick-panel [data-scene="2"]');
+    assert.equal(await p.locator('dialog[open]').count(), 0);
+    await p.locator('#toast').filter({ hasText: 'Сценарий выполнен' }).waitFor();
     await tab('scenes');
+    assert.equal(await p.locator('[data-scene="0"]').isDisabled(), true);
     await click('[data-scene="3"]');
-    await click('dialog [data-action=confirm]');
+    assert.equal(await p.locator('dialog[open]').count(), 0);
     await tab('events');
     assert.match(await p.locator('.event').first().innerText(), /Доброе утро/);
+    assert.match(await p.locator('.event').nth(1).innerText(), /Готовлюсь/);
     await click('[data-action=profile]');
     await click('dialog [data-action=demo]');
     await click('[data-demo=viewer]');

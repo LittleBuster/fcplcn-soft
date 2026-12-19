@@ -1,0 +1,225 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="486" viewBox="0 0 1200 486">
+  <title id="title">Когда PLC запрашивает тепло у котла</title>
+  <desc id="desc">Готового радиаторного контура достаточно для запроса тепла. Для готового контура тёплого пола PLC также проверяет включение реле насоса. При потере фазы выбранной линии PLC приостанавливает проверку недогрева.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".2" cy=".35" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".32" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="warm">
+      <stop stop-color="#ffac59" stop-opacity=".27"/>
+      <stop offset="1" stop-color="#ff9046" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="metal" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#488581"/>
+      <stop offset=".38" stop-color="#254946"/>
+      <stop offset="1" stop-color="#14282d"/>
+    </linearGradient>
+    <linearGradient id="ring" x2="0" y2="1">
+      <stop stop-color="#416964"/>
+      <stop offset=".3" stop-color="#89b8ad"/>
+      <stop offset=".55" stop-color="#32605e"/>
+      <stop offset="1" stop-color="#102326"/>
+    </linearGradient>
+    <linearGradient id="amber">
+      <stop stop-color="#8f5536"/>
+      <stop offset=".15" stop-color="#eaa25b"/>
+      <stop offset=".32" stop-color="#ffd397"/>
+      <stop offset=".63" stop-color="#e19a53"/>
+      <stop offset="1" stop-color="#794529"/>
+    </linearGradient>
+    <linearGradient id="coil" x1=".4" x2=".4" y1="1" y2="0">
+      <stop stop-color="#ff8d70"/>
+      <stop offset=".51" stop-color="#ffc16b"/>
+      <stop offset="1" stop-color="#91c5ff"/>
+    </linearGradient>
+    <g id="rib">
+      <path d="M1 0Q1-4 5-4H11Q15-4 15 0V82Q15 86 11 86H5Q1 86 1 82Z" fill="url(#amber)" stroke="#ffbf77"/>
+      <rect x="4" y="6" width="7" height="69" rx="3.5" fill="#784931"/>
+      <path d="M5 72V10Q5 7 8 7H9" fill="none" stroke="#57321f"/>
+      <path d="M6 74Q10 75 10 71V10" fill="none" stroke="#ffc984" opacity=".77"/>
+      <path d="M3 1Q3-2 6-2H10" fill="none" stroke="#ffedc2"/>
+    </g>
+    <g id="heat" stroke="#ffd28c" fill="none" stroke-width="2.6">
+      <path d="M0 24C10 16-9 10 0 0"/>
+    </g>
+    <g id="flange" stroke="#7ab5a9" stroke-width="1">
+      <rect x="-7" y="-19" width="14" height="38" rx="3" fill="url(#ring)"/>
+      <path d="M-4-16V16M4-16V16" stroke="#142b30" opacity=".8"/>
+    </g>
+    <path id="tube" fill="none" d="M-14 90H91A8 8 0 0 0 91 74H17A8 8 0 0 1 17 58H91A8 8 0 0 0 91 42H17A8 8 0 0 1 17 26H91A8 8 0 0 0 91 10H-14"/>
+  </defs>
+  <rect width="1200" height="486" rx="22" fill="url(#graphite)"/>
+  <rect width="1200" height="486" rx="22" fill="url(#aura)"/>
+  <rect width="1200" height="486" rx="22" fill="url(#sky)"/>
+  <rect width="1200" height="486" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Radiator and thermostatic valve -->
+    <g transform="translate(67 88)">
+      <ellipse cx="70" cy="10" rx="130" ry="100" fill="url(#warm)"/>
+      <path d="M-15 80 144 54 174 68 14 95Z" fill="#070e11" opacity=".55"/>
+      <g transform="skewY(-10)">
+        <path d="M0 82-13 72V-5L0 0Z" fill="#6c4731" stroke="#c28953"/>
+        <path d="M0 0-13-5Q-16-9-11-10H126L141-3Z" fill="#ae713e" stroke="#f6bb75"/>
+        <rect x="-20" y="4" width="176" height="12" rx="3" fill="url(#ring)" stroke="#8eb8ad"/>
+        <rect x="-20" y="66" width="176" height="12" rx="3" fill="url(#ring)" stroke="#8eb8ad"/>
+        <rect x="-1" y="1" width="142" height="80" fill="#542f21"/>
+        <use xlink:href="#rib"/>
+        <use xlink:href="#rib" x="16"/>
+        <use xlink:href="#rib" x="32"/>
+        <use xlink:href="#rib" x="48"/>
+        <use xlink:href="#rib" x="64"/>
+        <use xlink:href="#rib" x="80"/>
+        <use xlink:href="#rib" x="96"/>
+        <use xlink:href="#rib" x="112"/>
+        <use xlink:href="#rib" x="128"/>
+        <path d="M-7-8H3M9-8H19M25-8H35M41-8H51M57-8H67M73-8H83M89-8H99M105-8H115M121-8H128" stroke="#553322" stroke-width="2.8"/>
+        <use xlink:href="#heat" x="28" y="-44"/>
+        <use xlink:href="#heat" x="66" y="-48"/>
+        <use xlink:href="#heat" x="104" y="-44"/>
+      </g>
+    </g>
+    <g transform="translate(616 120)">
+      <rect x="-59" y="-11" width="118" height="22" rx="3" fill="url(#ring)" stroke="#76a69d"/>
+      <use xlink:href="#flange" x="-39"/>
+      <use xlink:href="#flange" x="39"/>
+      <path d="M-27-12H-17V-35H17V-12H27V13H17L11 19H-11L-17 13H-27Z" fill="url(#metal)" stroke="#79c6ae" stroke-width="1.5"/>
+      <rect x="-20" y="-35" width="40" height="9" rx="3" fill="#304e52" stroke="#7bbbae"/>
+      <rect x="-24" y="-74" width="48" height="40" rx="7" fill="url(#metal)" stroke="#88c6b7" stroke-width="1.7"/>
+      <path d="M-18-68H18M-19-40H19" stroke="#507b77"/>
+      <rect x="-12" y="-58" width="24" height="8" rx="4" fill="#192d30"/>
+      <rect x="-9" y="-56" width="18" height="4" rx="2" fill="#78efbe"/>
+      <circle r="14" fill="#112529" stroke="#7dc4ae"/>
+      <path d="M-6 0-2 4 7-5" fill="none" stroke="#78e6c1" stroke-width="3"/>
+    </g>
+    <!-- Floor slab with embedded coil and circulation pump -->
+    <g transform="translate(40 268)">
+      <path d="M-5 29 99-21 217 35 112 86Z" fill="#080f11" opacity=".6"/>
+      <path d="M0 0 112 54 212 6V25L112 73 0 19Z" fill="#203b3d" stroke="#688884" stroke-width="1.5"/>
+      <path d="M112 54 212 6V25L112 73Z" fill="#132628" stroke="#526d6b" stroke-width="1.2"/>
+      <path d="M0 8 112 62 212 14M0 14 112 68 212 20" fill="none" stroke="#568478" stroke-width="1.3"/>
+      <g transform="matrix(1 .48 1 -.48 0 0)">
+        <rect width="112" height="100" fill="url(#metal)" stroke="#97bcb4" stroke-width="1.5"/>
+        <path d="M0 20H112M0 40H112M0 60H112M0 80H112M18 0V100M36 0V100M54 0V100M72 0V100M90 0V100" fill="none" stroke="#95b5aa" opacity=".2"/>
+        <use xlink:href="#tube" stroke="#132326" stroke-width="10"/>
+        <use xlink:href="#tube" stroke="url(#coil)" stroke-width="6"/>
+        <use xlink:href="#tube" stroke="#ffe8cb" stroke-width="1.3" opacity=".68"/>
+      </g>
+      <path d="M-4-12V-27M76-50V-65" stroke="#0f2124" stroke-width="10"/>
+      <path d="M-4-12V-27" stroke="#91c5ff" stroke-width="6"/>
+      <path d="M76-50V-65" stroke="#ff8d70" stroke-width="6"/>
+      <path d="M-7-25H-1M73-63H79" stroke="#c1d9e3" stroke-width="3"/>
+    </g>
+    <g transform="translate(616 281)">
+      <rect x="-72" y="-10" width="144" height="20" rx="3" fill="url(#ring)" stroke="#679891"/>
+      <use xlink:href="#flange" x="-54"/>
+      <use xlink:href="#flange" x="54"/>
+      <path d="M-47-14H-38A41 41 0 0 1 38-14H47V14H38A41 41 0 0 1-38 14H-47Z" fill="url(#metal)" stroke="#78b8a9" stroke-width="2"/>
+      <rect x="-18" y="-48" width="36" height="15" rx="3" fill="#16292c" stroke="#7ab5a9"/>
+      <path d="M-8-43H8" stroke="#82e6c6" stroke-width="3"/>
+      <circle r="35" fill="#112526" stroke="#387f72" stroke-width="2"/>
+      <circle r="30" fill="url(#metal)" stroke="#6dbeaa" stroke-width="1.5"/>
+      <circle r="25" fill="#15242a"/>
+      <g fill="#72e1c0">
+        <path id="blade" d="M-3-4C-17-12-5-26 8-20Q4-11 3-4Z"/>
+        <use xlink:href="#blade" transform="rotate(90)"/>
+        <use xlink:href="#blade" transform="rotate(180)"/>
+        <use xlink:href="#blade" transform="rotate(270)"/>
+        <circle r="4.3" stroke="#192e32" stroke-width="2"/>
+      </g>
+    </g>
+
+    <!-- Two independent branches are combined by local PLC logic -->
+    <g fill="#eff5fa" font-size="27" font-weight="700">
+      <text x="274" y="76">Радиаторы</text>
+      <text x="274" y="254">Тёплый пол</text>
+    </g>
+    <g fill="#bed0dd" font-size="21">
+      <text x="274" y="112">Реле клапана включено,</text>
+      <text x="274" y="142">задержка истекла</text>
+      <text x="274" y="290">Контур готов, включено</text>
+      <text x="274" y="320">реле насоса подмеса</text>
+    </g>
+    <path d="M42 184H690" stroke="#435a60" stroke-opacity=".62"/>
+    <g fill="none" stroke="#77ddc5" stroke-width="2.2">
+      <path d="M700 110H768Q783 110 783 125V149M776 142 783 149 790 142"/>
+      <path d="M700 281H768Q783 281 783 266V242M776 249 783 242 790 249"/>
+      <path d="M830 196H918M909 188 918 196 909 204"/>
+    </g>
+    <g fill="#87e9cd">
+      <circle cx="700" cy="110" r="3.1"/>
+      <circle cx="700" cy="281" r="3.1"/>
+    </g>
+    <circle cx="783" cy="196" r="37" fill="#1d3738" stroke="#5d9c8b" stroke-width="1.5"/>
+    <text x="783" y="203" text-anchor="middle" fill="#96f2d5" font-size="21" font-weight="700">ИЛИ</text>
+
+    <!-- Boiler shell and heat request -->
+    <g transform="translate(1040 43)">
+      <ellipse cx="0" cy="117" rx="157" ry="152" fill="url(#warm)"/>
+      <path d="M-67 198-67 217M-28 198V226M25 198V226M65 198V217" stroke="#1b2c31" stroke-width="12"/>
+      <path d="M-67 198-67 217M65 198V217" stroke="#76ada7" stroke-width="6"/>
+      <path d="M-28 198V226" stroke="#ff9782" stroke-width="7"/>
+      <path d="M25 198V226" stroke="#84bfff" stroke-width="7"/>
+      <path d="M-33 213H-23M20 213H30" stroke="#c4d2d3" stroke-width="4"/>
+      <rect x="-81" y="-1" width="162" height="202" rx="15" fill="#142628" stroke="#77a79d" stroke-width="1.5"/>
+      <rect x="-81" width="162" height="194" rx="14" fill="url(#metal)" stroke="#89c5b6" stroke-width="2"/>
+      <path d="M-72 7H72" stroke="#acc9c5" opacity=".48"/>
+      <path d="M-81 127H81M-81 181H81" stroke="#112225" stroke-width="2"/>
+      <path d="M-80 129H80M-80 183H80" stroke="#609788" opacity=".62"/>
+      <path d="M-18 17H18M-18 22H18" stroke="#193331" stroke-width="3"/>
+      <circle cy="75" r="41" fill="#163335" stroke="#7fc5b2" stroke-width="1.5"/>
+      <circle cy="75" r="36" fill="#13282d" stroke="#27514f" stroke-width="2.6"/>
+      <path d="M-4 102C-25 98-30 79-14 63Q-14 74-11 75C-4 63 3 62-2 46Q13 51 15 71L20 65C30 82 18 105-4 102Z" fill="#f99755"/>
+      <path d="M0 102Q-18 100-10 82L-5 88Q3 81 4 70C17 84 13 101 0 102Z" fill="#ffe195"/>
+      <rect x="-39" y="137" width="78" height="34" rx="6" fill="#0c1a21" stroke="#476861"/>
+      <text text-anchor="middle" y="161" fill="#ffb5a2" font-size="20" font-weight="700">56,4 °C</text>
+      <g fill="url(#ring)" stroke="#7caba1">
+        <circle cx="-59" cy="154" r="11"/>
+        <circle cx="59" cy="154" r="11"/>
+      </g>
+      <path d="M-63 154H-55M55 154H63M59 150V158" fill="none" stroke="#092327" stroke-width="2"/>
+    </g>
+    <g text-anchor="middle">
+      <text x="1040" y="304" font-weight="700" font-size="27" fill="#eff5fa">Котёл</text>
+      <text x="1040" y="336" font-size="21" fill="#76e5c4">Запрос тепла от PLC</text>
+    </g>
+    <!-- Monitoring the supply does not gate ordinary heat requests -->
+    <path d="M41 370H1159" stroke="#354753" stroke-width="1.4"/>
+    <g transform="translate(62 428)" fill="none" stroke="#98c8ff" stroke-width="2.7">
+      <path d="M-18-15 0-22 18-15V-2Q18 14 0 23Q-18 14-18-2Z"/>
+      <path d="M3-11-7 2H1L-2 12 8-2H0Z" fill="#98c8ff" stroke="none"/>
+    </g>
+    <text x="102" y="436" fill="#eff5fa" font-size="24" font-weight="700">Защита котла</text>
+    <g transform="translate(300 404)">
+      <g fill="#1b3533" stroke="#406e64" stroke-width="1.5">
+        <rect width="64" height="48" rx="11"/>
+        <rect x="76" width="64" height="48" rx="11" fill="#39272d" stroke="#965352"/>
+        <rect x="152" width="64" height="48" rx="11"/>
+      </g>
+      <g font-size="20" font-weight="700" fill="#76e5c4">
+        <text x="10" y="31">L1</text>
+        <text x="86" y="31" fill="#ff9996">L2</text>
+        <text x="162" y="31">L3</text>
+      </g>
+      <g stroke-width="2.7" fill="none">
+        <path d="M40 23 45 28 54 18M192 23 197 28 206 18" stroke="#76e5c4"/>
+        <path d="M117 19 127 29M127 19 117 29" stroke="#ff9996"/>
+      </g>
+    </g>
+    <g font-size="21" fill="#bed0dd">
+      <text x="552" y="420">Нет одной из фаз на выбранной линии питания.</text>
+      <text x="552" y="450">PLC приостановил проверку недогрева.</text>
+    </g>
+  </g>
+</svg>

@@ -104,6 +104,37 @@ test('thermostat history keeps confirmed relay transitions, setpoints, and telem
   }
 });
 
+test('idle thermostat history expires despite repeated offline snapshots', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let now = start;
+  const history = await ThermostatHistoryStore.open(undefined, { now: () => now });
+  const read = () => history.query(deviceId, thermostatId, 'week');
+  try {
+    history.observeDevice(device(start));
+    now += 20_000;
+    history.observeDevice(device(now));
+    await read();
+    now = start + 168 * hour + 10_000;
+    history.observeDevice(device(start, {}, false));
+    t.mock.timers.tick(60_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual((await read())?.intervals[0], {
+      from: iso(start + 10_000),
+      to: iso(start + 20_000),
+      setpointC: 25,
+      relayOn: false,
+    });
+    now += 60_000;
+    t.mock.timers.tick(60_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(await read(), null);
+    history.observeDevice(device(start));
+    assert.equal(await read(), null);
+  } finally {
+    await history.close();
+  }
+});
+
 test('demo history contains both relay states, temperature points, and a connection gap', async () => {
   const history = await ThermostatHistoryStore.open(undefined, { demo: true, now: () => start });
   try {
@@ -194,3 +225,21 @@ test(
     }
   },
 );
+
+test('fresh thermostat reports are recorded after a backward clock correction', async () => {
+  let now = start + hour;
+  const history = await ThermostatHistoryStore.open(undefined, { now: () => now });
+  try {
+    history.observeDevice(device(now));
+    now = start;
+    history.observeDevice(device(now, { actual: true }));
+    now += 10000;
+    history.observeDevice(device(now, { actual: true }));
+    assert.equal(
+      (await history.query(deviceId, thermostatId, 'day'))?.intervals.at(-1)?.relayOn,
+      true,
+    );
+  } finally {
+    await history.close();
+  }
+});

@@ -22,7 +22,7 @@ FCPLCn — Future City PLC Next
 Использование: ./install.sh [install|update|remove] [cloud|hub] [ОПЦИИ]
                ./install.sh restore-zip hub [--dir PATH] [--backup FILE.zip]
                ./install.sh firmware [tools|build|flash] [ОПЦИИ]
-Без аргументов откроется меню выбора действия и компонента.
+Без аргументов откроется меню выбора действия, компонента и ветки.
 
   install   Установить FCPLCn или запустить сохранённую установку.
   update    Обновить выбранную установку с резервной копией.
@@ -30,7 +30,9 @@ FCPLCn — Future City PLC Next
   restore-zip  Проверить ZIP и восстановить установленный хаб с подтверждением.
   firmware  Подготовить сборку ПЛК, собрать прошивку или записать её по USB.
 
-  --repo URL --ref main  Версия исходников из GitHub.
+  --branch main|develop  Ветка установки или обновления (по умолчанию main).
+  --repo URL             Репозиторий на GitHub.
+  --ref REF              Другой Git ref (ветка, тег или коммит) вместо --branch.
   --dir PATH             Постоянный каталог установки.
   --image IMAGE          Явно указать образ приложения.
   --source-build         Собрать приложение из исходников.

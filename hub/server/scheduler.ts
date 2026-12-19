@@ -12,6 +12,7 @@ import {
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Scenes } from './scenes.js';
+import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type {
   SceneDefinition,
   SceneSchedule,
@@ -176,6 +177,18 @@ export class SceneScheduler {
     if (this.loadFault) {
       this.load();
       if (this.loadFault) return;
+    }
+    // Forget diagnostics, but never let cleanup lift a duplicate-execution barrier.
+    const recent = this.events.filter(
+      (event) => Date.parse(event.dueAt) > milliseconds - HISTORY_WINDOW_MS,
+    );
+    if (recent.length !== this.events.length) {
+      const previousEvents = this.events;
+      this.events = recent;
+      if (!this.persist()) {
+        this.events = previousEvents;
+        return;
+      }
     }
     let definitions: SceneDefinition[];
     try {

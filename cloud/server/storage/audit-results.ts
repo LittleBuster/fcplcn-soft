@@ -1,4 +1,5 @@
 /** @file Recover confirmed command outcomes without sending the original commands again. */
+import { log } from '../../../hub/shared/node/service-log.js';
 import { join } from 'node:path';
 import { DurableQueue } from '../../../hub/shared/durable-queue.js';
 import type { CloudHomes } from '../users.js';
@@ -21,7 +22,7 @@ export class CloudAuditResults {
     } catch {
       // A local storage failure must not discard an outcome that PostgreSQL can still save.
       await this.homes.finishAudit(id, outcome);
-      console.warn('FCPLCn: локальная очередь журнала облака недоступна.');
+      log.warn('DATABASE', 'FCPLCn: локальная очередь журнала облака недоступна.');
       return;
     }
     await this.flush();

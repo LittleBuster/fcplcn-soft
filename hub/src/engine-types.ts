@@ -124,7 +124,13 @@ export interface EngineOptions {
     > & { heatingReceivedAt?: string },
     protectionAlarm: boolean,
   ): void;
-  onPowerAlarm?(deviceId: string, deviceName: string, data: PowerAlarmStatus): void;
+  onPowerAlarm?(
+    deviceId: string,
+    deviceName: string,
+    data: PowerAlarmStatus,
+    receivedAt: string,
+    connectionGeneration: number,
+  ): void;
   activity?: EngineActivityHooks;
   demoDataDir?: string;
   deviceRegistryDataDir?: string;

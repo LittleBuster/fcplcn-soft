@@ -183,6 +183,13 @@ test(
       now += 7 * 24 * 3_600_000;
       history = await PostgresMeteoHistoryStore.open(database, directory, () => now);
       assert.ok((await read()).every((point) => point.temperatureC === null));
+      const delayed = history.record(
+        device,
+        sample(0, 21, null, 9000)[1],
+        new Date(now).toISOString(),
+      );
+      now += 7 * 24 * 3_600_000;
+      await delayed; // The sample expired while waiting for the per-PLC write queue.
       assert.equal(
         (await database.query('SELECT count(*) AS count FROM hub_meteo_hourly')).rows[0].count,
         '0',

@@ -50,6 +50,48 @@ test('LAN listener supports the default account and malformed broker settings fa
   assert.equal(config.mode, 'demo');
 });
 
+test('only a local session sees the technical journal and can stream a complete day', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'fcplcn-hub-log-route-'));
+  const config = loadConfig({ FCPLCN_HUB_MODE: 'demo', FCPLCN_HUB_DATA_DIR: dataDir }, []);
+  const server = createHubServer({ config, engine: fixtureEngine(), product, webDir: dataDir });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/v1';
+  const logs = base + '/system/logs';
+  const date = new Date().toISOString().slice(0, 10);
+  const text = 'Полная строка\n'.repeat(10000);
+  await mkdir(join(dataDir, 'logs'));
+  await writeFile(join(dataDir, 'logs', date + '.log'), text);
+  const file = logs + '/' + date;
+  assert.equal((await fetch(logs)).status, 401);
+  assert.equal((await fetch(file + '?download=1')).status, 401);
+  const login = await fetch(base + '/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: '' }),
+  });
+  const headers = { cookie: login.headers.get('set-cookie')!.split(';')[0] };
+  assert.deepEqual(await (await fetch(logs, { headers })).json(), {
+    files: [{ date, size: Buffer.byteLength(text) }],
+  });
+  const preview = await (await fetch(file, { headers })).text();
+  assert.ok(preview.startsWith('Полная строка\n') && text.endsWith(preview));
+  assert.ok(Buffer.byteLength(preview) <= 128 * 1024);
+  const download = await fetch(file + '?download=1', { headers });
+  assert.equal(
+    download.headers.get('content-disposition'),
+    'attachment; filename="' + date + '.log"',
+  );
+  assert.equal(await download.text(), text);
+  assert.equal((await fetch(file + '?download=2', { headers })).status, 400);
+  assert.equal((await fetch(logs + '/..%2fcredentials.json', { headers })).status, 404);
+  assert.equal((await fetch(logs + '/2000-01-01', { headers })).status, 404);
+});
+
 test('local heating history requires a session and accepts only known periods and devices', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'fcplcn-hub-heating-route-'));
   const config = loadConfig({ FCPLCN_HUB_MODE: 'demo', FCPLCN_HUB_DATA_DIR: dataDir }, []);

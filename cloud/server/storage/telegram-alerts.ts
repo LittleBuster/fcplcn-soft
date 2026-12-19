@@ -13,6 +13,7 @@ import { telegramChatId } from '../../../hub/server/telegram/store.js';
 import type { CloudDatabase, SQL } from '../db.js';
 import { CloudError, object, only, uuid } from '../errors.js';
 import { insertCloudNotifications } from './notification-insert.js';
+import { currentNotification, historyCutoff } from './history.js';
 
 const tokenDigest = /^[a-f0-9]{64}$/;
 
@@ -28,7 +29,7 @@ export async function enqueueCloudTelegramNotifications(sql: SQL, homeId: string
      INSERT INTO cloud_telegram_deliveries (notification_id,home_id,chat_id,token_hash)
      SELECT n.id,n.home_id,approved.value->>'chatId',settings.state#>>'{cursor,tokenHash}'
        FROM unnest($2::uuid[]) WITH ORDINALITY AS event(id,position)
-       JOIN cloud_notifications n ON n.id=event.id AND n.home_id=$1
+       JOIN cloud_notifications n ON n.id=event.id AND n.home_id=$1 AND ${currentNotification}
        CROSS JOIN settings
        CROSS JOIN jsonb_array_elements(settings.state#>'{config,chats}') WITH ORDINALITY AS approved(value,position)
       ORDER BY event.position,approved.position
@@ -104,7 +105,8 @@ export async function importTelegramDeliveries(
        FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS d(value,position)
        JOIN cloud_notifications n ON n.hub_id=$1 AND n.home_id=$2 AND n.event_id=(d.value->>'event_id')::uuid
        JOIN cloud_telegram_settings s ON s.home_id=n.home_id
-      WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(s.state#>'{config,chats}') AS approved(value)
+      WHERE ${currentNotification} AND (d.value->>'at')::timestamptz > ${historyCutoff}
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.state#>'{config,chats}') AS approved(value)
                      WHERE approved.value->>'chatId'=d.value->>'chat_id')
       ORDER BY d.position
      ON CONFLICT (notification_id,chat_id) DO NOTHING`,
@@ -133,10 +135,11 @@ export class CloudTelegramAlarmStore implements TelegramAlarmDeliveryStore {
          SELECT d.notification_id,d.chat_id FROM cloud_telegram_settings s
            CROSS JOIN jsonb_array_elements(s.state#>'{config,chats}') AS approved(value)
            CROSS JOIN LATERAL (
-             SELECT notification_id,chat_id FROM cloud_telegram_deliveries
-              WHERE home_id=$1 AND token_hash=$2 AND state='pending'
-                AND chat_id=approved.value->>'chatId'
-              ORDER BY queue_position LIMIT 1
+             SELECT q.notification_id,q.chat_id FROM cloud_telegram_deliveries q
+               JOIN cloud_notifications n ON n.id=q.notification_id
+              WHERE q.home_id=$1 AND q.token_hash=$2 AND q.state='pending'
+                AND q.chat_id=approved.value->>'chatId' AND ${currentNotification}
+              ORDER BY q.queue_position LIMIT 1
            ) head
            JOIN cloud_telegram_deliveries d ON d.notification_id=head.notification_id AND d.chat_id=head.chat_id
           WHERE s.home_id=$1 AND s.state#>>'{config,enabled}'='true' AND s.state#>>'{cursor,tokenHash}'=$2
