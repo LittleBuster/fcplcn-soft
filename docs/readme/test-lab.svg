@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="400" viewBox="0 0 1200 400">
+  <title id="title">Что можно проверить без физической платы</title>
+  <desc id="desc">На компьютере тесты C++ имитируют время и датчики. Playwright проверяет веб-панели. Для полной проверки связи хаба с облаком нужны тестовые базы и отдельный MQTT-брокер с TLS и Dynamic Security.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="400" rx="22" fill="url(#graphite)"/>
+  <rect width="1200" height="400" rx="22" fill="url(#aura)"/>
+  <rect width="1200" height="400" rx="22" fill="url(#sky)"/>
+  <rect width="1200" height="400" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(214 126) scale(1)">
+      <rect x="-112" y="-79" width="224" height="175" rx="18" fill="#23393b" stroke="#7aa197" stroke-width="1.7"/>
+      <rect x="-102" y="-68" width="204" height="120" rx="7" fill="#0e1e21" stroke="#436465" stroke-width="1.4"/>
+      <path d="M-99 -44H99" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M-99 -20H99" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M-99 4H99" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M-99 28H99" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M-75 -65V49" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M-50 -65V49" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M-25 -65V49" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M0 -65V49" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M25 -65V49" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M50 -65V49" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M75 -65V49" stroke="#304446" stroke-width="1" fill="none"/>
+      <path d="M-100 29H-74V-27H-23V29H30V-27H77V29H101" stroke="#76e5c4" stroke-width="3" fill="none"/>
+      <circle cx="-82" cy="74" r="6" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      <circle cx="-60" cy="74" r="6" fill="#6f8686" stroke="none" stroke-width="1"/>
+      <circle cx="-38" cy="74" r="6" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      <circle cx="82" cy="74" r="12" fill="#102023" stroke="#7aa197" stroke-width="1.5"/>
+      <path d="M82 73l5-6" stroke="#b0bfce" stroke-width="1.8" fill="none"/>
+      <circle cx="48" cy="74" r="12" fill="#102023" stroke="#7aa197" stroke-width="1.5"/>
+      <path d="M48 73l5-6" stroke="#b0bfce" stroke-width="1.8" fill="none"/>
+    </g>
+    <g transform="translate(606 133) scale(1)">
+      <rect x="-124" y="-87" width="248" height="172" rx="11" fill="#17272d" stroke="#799ba9" stroke-width="2"/>
+      <rect x="-115" y="-78" width="230" height="136" rx="6" fill="#0e171c" stroke="#3a4b57" stroke-width="1.8"/>
+      <path d="M-112-51H112" stroke="#304651" stroke-width="1.7" fill="none"/>
+      <circle cx="-100" cy="-65" r="3.8" fill="#ff968e" stroke="none" stroke-width="1"/>
+      <circle cx="-88" cy="-65" r="3.8" fill="#ffcf80" stroke="none" stroke-width="1"/>
+      <circle cx="-76" cy="-65" r="3.8" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      <g transform="translate(0 -29) scale(1)">
+        <g transform="translate(-96.5 -8.5) scale(0.7917)">
+          <path d="M5 12l5 5L20 6" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+        </g>
+        <rect x="-65" y="-3" width="120" height="7" rx="3" fill="#628692" stroke="none" stroke-width="1"/>
+        <rect x="70" y="-3" width="25" height="7" rx="3" fill="#578677" stroke="none" stroke-width="1"/>
+      </g>
+      <g transform="translate(0 3) scale(1)">
+        <g transform="translate(-96.5 -8.5) scale(0.7917)">
+          <path d="M5 12l5 5L20 6" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+        </g>
+        <rect x="-65" y="-3" width="105" height="7" rx="3" fill="#628692" stroke="none" stroke-width="1"/>
+        <rect x="70" y="-3" width="25" height="7" rx="3" fill="#578677" stroke="none" stroke-width="1"/>
+      </g>
+      <g transform="translate(0 35) scale(1)">
+        <g transform="translate(-96.5 -8.5) scale(0.7917)">
+          <path d="M5 12l5 5L20 6" stroke="#76e5c4" stroke-width="2.4" fill="none"/>
+        </g>
+        <rect x="-65" y="-3" width="90" height="7" rx="3" fill="#628692" stroke="none" stroke-width="1"/>
+        <rect x="70" y="-3" width="25" height="7" rx="3" fill="#578677" stroke="none" stroke-width="1"/>
+      </g>
+      <circle cx="0" cy="72" r="3" fill="#98c8ff" stroke="none" stroke-width="1"/>
+      <path d="M-22 85-24 98H24L22 85Z" stroke="#678794" stroke-width="1.5" fill="#435565"/>
+      <rect x="-47" y="98" width="94" height="5" rx="2" fill="#597987" stroke="#70909e" stroke-width="1"/>
+    </g>
+    <g transform="translate(969 117) scale(0.97)">
+      <path d="M-63-47v100a63 19 0 0 0 126 0V-47Z" stroke="#98c8ff" stroke-width="1.8" fill="#233753"/>
+      <ellipse cy="-47" rx="63" ry="19" fill="#233753" stroke="#98c8ff" stroke-width="1.7"/>
+      <g transform="translate(0 -42) scale(1)">
+        <path d="M-63 0a63 19 0 0 0 126 0" stroke="#98c8ff" stroke-width="1.5" fill="none"/>
+        <circle cx="-40" cy="25" r="3" fill="#98c8ff" stroke="none" stroke-width="1"/>
+        <circle cx="-30" cy="28" r="2.5" fill="#98c8ff" stroke="none" stroke-width="1"/>
+      </g>
+      <g transform="translate(0 -9) scale(1)">
+        <path d="M-63 0a63 19 0 0 0 126 0" stroke="#98c8ff" stroke-width="1.5" fill="none"/>
+        <circle cx="-40" cy="25" r="3" fill="#98c8ff" stroke="none" stroke-width="1"/>
+        <circle cx="-30" cy="28" r="2.5" fill="#98c8ff" stroke="none" stroke-width="1"/>
+      </g>
+      <g transform="translate(0 24) scale(1)">
+        <path d="M-63 0a63 19 0 0 0 126 0" stroke="#98c8ff" stroke-width="1.5" fill="none"/>
+        <circle cx="-40" cy="25" r="3" fill="#98c8ff" stroke="none" stroke-width="1"/>
+        <circle cx="-30" cy="28" r="2.5" fill="#98c8ff" stroke="none" stroke-width="1"/>
+      </g>
+    </g>
+    <g transform="translate(1047 151) scale(0.91)">
+      <path d="M-63-47v100a63 19 0 0 0 126 0V-47Z" stroke="#76e5c4" stroke-width="1.8" fill="#183334"/>
+      <ellipse cy="-47" rx="63" ry="19" fill="#183334" stroke="#76e5c4" stroke-width="1.7"/>
+      <g transform="translate(0 -42) scale(1)">
+        <path d="M-63 0a63 19 0 0 0 126 0" stroke="#76e5c4" stroke-width="1.5" fill="none"/>
+        <circle cx="-40" cy="25" r="3" fill="#76e5c4" stroke="none" stroke-width="1"/>
+        <circle cx="-30" cy="28" r="2.5" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      </g>
+      <g transform="translate(0 -9) scale(1)">
+        <path d="M-63 0a63 19 0 0 0 126 0" stroke="#76e5c4" stroke-width="1.5" fill="none"/>
+        <circle cx="-40" cy="25" r="3" fill="#76e5c4" stroke="none" stroke-width="1"/>
+        <circle cx="-30" cy="28" r="2.5" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      </g>
+      <g transform="translate(0 24) scale(1)">
+        <path d="M-63 0a63 19 0 0 0 126 0" stroke="#76e5c4" stroke-width="1.5" fill="none"/>
+        <circle cx="-40" cy="25" r="3" fill="#76e5c4" stroke="none" stroke-width="1"/>
+        <circle cx="-30" cy="28" r="2.5" fill="#76e5c4" stroke="none" stroke-width="1"/>
+      </g>
+    </g>
+    <path d="M411 46V353M802 46V353" stroke="#344751" stroke-width="1.4" fill="none"/>
+    <text x="215" y="287" font-size="27" fill="#76e5c4" font-weight="700" text-anchor="middle">Логика PLC</text>
+    <text x="215" y="326" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="middle">C++ · имитация датчиков,</text>
+    <text x="215" y="356" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="middle">времени и обрывов связи</text>
+    <text x="605" y="287" font-size="27" fill="#98c8ff" font-weight="700" text-anchor="middle">Веб-панели</text>
+    <text x="605" y="326" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="middle">Playwright · Chromium</text>
+    <text x="605" y="356" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="middle">Виртуальные дома и PLC</text>
+    <text x="992" y="287" font-size="27" fill="#eff5fa" font-weight="700" text-anchor="middle">Связь хаба с облаком</text>
+    <text x="992" y="326" font-size="22" fill="#eff5fa" font-weight="400" text-anchor="middle">Тестовые базы PostgreSQL</text>
+    <text x="992" y="356" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="middle">и MQTT-брокер с TLS</text>
+  </g>
+</svg>

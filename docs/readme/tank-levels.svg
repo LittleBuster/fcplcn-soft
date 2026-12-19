@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="408" viewBox="0 0 1200 408">
+  <title id="title">Управление баком по трём датчикам</title>
+  <desc id="desc">Если нижний датчик сухой, насос выключен. При показаниях 33 и 67 % насос работает, а кран наполнения открыт. В этом примере кран закрывается по верхнему датчику при 100 %. При отключении мониторинга или ошибке оба выхода выключаются.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass">
+      <stop stop-color="#508085" stop-opacity=".48"/>
+      <stop offset=".24" stop-color="#325b5e" stop-opacity=".24"/>
+      <stop offset=".62" stop-color="#25434d" stop-opacity=".18"/>
+      <stop offset=".95" stop-color="#52817b" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#85b5b4" stop-opacity=".64"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" x2="0" y2="1">
+      <stop stop-color="#34bdf6"/>
+      <stop offset=".55" stop-color="#197fb9"/>
+      <stop offset="1" stop-color="#15517a"/>
+    </linearGradient>
+    <linearGradient id="surface" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#267fae"/>
+      <stop offset="1" stop-color="#70e6fb"/>
+    </linearGradient>
+    <linearGradient id="tint">
+      <stop stop-color="#142d47" stop-opacity=".48"/>
+      <stop offset=".24" stop-color="#6bd8ec" stop-opacity=".14"/>
+      <stop offset=".55" stop-color="#2692e8" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#0b466f" stop-opacity=".58"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#417677"/>
+      <stop offset=".18" stop-color="#a8e8d9"/>
+      <stop offset=".52" stop-color="#71b9af"/>
+      <stop offset=".9" stop-color="#467d7f"/>
+      <stop offset="1" stop-color="#74bdac"/>
+    </linearGradient>
+    <g id="shell">
+      <ellipse cx="0" cy="145" rx="88" ry="15" fill="#060d11" opacity=".58"/>
+      <path d="M-65 128v13a65 15 0 0 0 130 0v-13" fill="#19313e" stroke="#54817f" stroke-width="1.3"/>
+      <path d="M-62 137v5m8-3v6m107-6v6m9-8v5" stroke="#6b9f9e" stroke-width="1.4"/>
+      <path d="M-64 0a64 16 0 0 1 128 0v132a64 16 0 0 1-128 0z" fill="#101d26" stroke="#78b8b2" stroke-width="2"/>
+      <ellipse cx="0" cy="129" rx="60" ry="15" fill="#1e343d" stroke="#35545f"/>
+      <path d="M-64 0v132a64 16 0 0 0 128 0V0" fill="url(#glass)"/>
+    </g>
+    <g id="front">
+      <path d="M-57 8v118q0 8 9 10V13" fill="#d0ffff" opacity=".09"/>
+      <path d="M-46 17v102M-46 124v6M54 14v117" fill="none" stroke="#d0ffff" stroke-width="1.3" opacity=".35"/>
+      <path d="M-64 23a64 16 0 0 0 128 0M-64 65a64 16 0 0 0 128 0M-64 107a64 16 0 0 0 128 0" fill="none" stroke="#d3fff2" opacity=".28" stroke-dasharray="4 5"/>
+      <path d="M-64 25h11m-11 10h6m-6 10h6m-6 10h6m-6 12h11m-11 10h6m-6 10h6m-6 10h6m-6 12h11" fill="none" stroke="#c2fbf2" stroke-width="1.5" opacity=".8"/>
+      <path d="M-66 -3v6a66 16 0 0 0 132 0v-6" fill="url(#rim)" stroke="#77a6a4" stroke-width="1"/>
+      <ellipse cy="-3" rx="66" ry="16" stroke="#8acfc4" stroke-width="1.4" fill="#325557"/>
+      <ellipse cy="-3" rx="60" ry="12.5" stroke="#508e8c" stroke-width="1.4" fill="#14242c"/>
+      <path d="M-54-6q38-11 83-6" fill="none" stroke="#78a8a4" opacity=".48"/>
+    </g>
+    <g id="probe">
+      <path d="M52 -4h25v8H52z" fill="#436271" stroke="#688592" stroke-width="1.4"/>
+      <path d="M58-6v12m4-12v12" fill="none" stroke="#bbd3d5" stroke-width="1.5"/>
+      <circle cx="78" r="11" fill="#101c24" stroke="currentColor" stroke-width="1.8"/>
+    </g>
+    <g id="wet" color="#76e5c4">
+      <use xlink:href="#probe"/>
+      <circle cx="78" r="6.8" fill="#76e5c4"/>
+      <path d="m75 0 2 2 4-4" fill="none" stroke="#133d39" stroke-width="1.8"/>
+    </g>
+    <g id="dry" color="#7894a3">
+      <use xlink:href="#probe"/>
+      <circle cx="78" r="5.6" fill="none" stroke="#7d94a3" stroke-width="1.3"/>
+    </g>
+  </defs>
+  <rect x="0" y="0" width="1200" height="408" rx="22" fill="url(#graphite)"/>
+  <rect x="0" y="0" width="1200" height="408" rx="22" fill="url(#aura)"/>
+  <rect x="0" y="0" width="1200" height="408" rx="22" fill="url(#sky)"/>
+  <rect x="0" y="0" width="1200" height="408" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+
+    <path d="M42 254H1158M42 298H1158M42 345H1158" fill="none" stroke="#394852"/>
+    <path d="M46 51C46 45 52 39 57 32C62 39 68 45 68 51a11 11 0 0 1-22 0Zm6 0q1 5 6 5" fill="none" stroke="#7cdcff" stroke-width="2.5"/>
+    <text x="81" y="57" font-size="26" fill="#eff5fa" font-weight="700" text-anchor="start">Три датчика</text>
+    <text x="43" y="103" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">Кран закроется,</text>
+    <text x="43" y="133" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">когда вода дойдёт</text>
+    <text x="43" y="163" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">до верхнего датчика.</text>
+    <text x="43" y="237" font-size="23" fill="#eff5fa" font-weight="600" text-anchor="start">Уровень воды</text>
+    <text x="43" y="284" font-size="23" fill="#eff5fa" font-weight="600" text-anchor="start">Насос откачки</text>
+    <text x="43" y="327" font-size="23" fill="#eff5fa" font-weight="600" text-anchor="start">Кран наполнения</text>
+    <g transform="translate(367 43)">
+      <use xlink:href="#shell"/>
+      <use xlink:href="#front"/>
+      <use y="23" xlink:href="#dry"/>
+      <use y="65" xlink:href="#dry"/>
+      <use y="107" xlink:href="#dry"/>
+    </g>
+    <text x="367" y="239" font-size="30" fill="#b0bfce" font-weight="700" text-anchor="middle">0 %</text>
+    <text x="367" y="285" font-size="23" fill="#a0afbf" font-weight="400" text-anchor="middle">Выключен</text>
+    <text x="367" y="328" font-size="23" fill="#76e5c4" font-weight="600" text-anchor="middle">Открыт</text>
+    <g transform="translate(590 43)">
+      <use xlink:href="#shell"/>
+      <path d="M-60 98v31a60 15 0 0 0 120 0V98" fill="url(#water)"/>
+      <path d="M-60 98v31a60 15 0 0 0 120 0V98" fill="url(#tint)"/>
+      <ellipse cy="98" rx="60" ry="14.8" fill="url(#surface)" stroke="#85e8ff" stroke-width="1.2"/>
+      <path d="M-40 98c9-4 14 2 23 0s15-5 24-2m4 8q18 2 30-2" stroke="#e8ffff" stroke-width="1.6" opacity=".68" fill="none"/>
+      <use xlink:href="#front"/>
+      <use y="23" xlink:href="#dry"/>
+      <use y="65" xlink:href="#dry"/>
+      <use y="107" xlink:href="#wet"/>
+    </g>
+    <text x="590" y="239" font-size="30" fill="#7cdcff" font-weight="700" text-anchor="middle">33 %</text>
+    <text x="590" y="285" font-size="23" fill="#76e5c4" font-weight="600" text-anchor="middle">Включён</text>
+    <text x="590" y="328" font-size="23" fill="#76e5c4" font-weight="600" text-anchor="middle">Открыт</text>
+    <g transform="translate(813 43)">
+      <use xlink:href="#shell"/>
+      <path d="M-60 56v73a60 15 0 0 0 120 0V56" fill="url(#water)"/>
+      <path d="M-60 56v73a60 15 0 0 0 120 0V56" fill="url(#tint)"/>
+      <ellipse cy="56" rx="60" ry="14.8" fill="url(#surface)" stroke="#85e8ff" stroke-width="1.2"/>
+      <path d="M-40 56c9-4 14 2 23 0s15-5 24-2m4 8q18 2 30-2" stroke="#e8ffff" stroke-width="1.6" opacity=".68" fill="none"/>
+      <use xlink:href="#front"/>
+      <use y="23" xlink:href="#dry"/>
+      <use y="65" xlink:href="#wet"/>
+      <use y="107" xlink:href="#wet"/>
+    </g>
+    <text x="813" y="239" font-size="30" fill="#7cdcff" font-weight="700" text-anchor="middle">67 %</text>
+    <text x="813" y="285" font-size="23" fill="#76e5c4" font-weight="600" text-anchor="middle">Включён</text>
+    <text x="813" y="328" font-size="23" fill="#76e5c4" font-weight="600" text-anchor="middle">Открыт</text>
+    <g transform="translate(1036 43)">
+      <use xlink:href="#shell"/>
+      <path d="M-60 14v115a60 15 0 0 0 120 0V14" fill="url(#water)"/>
+      <path d="M-60 14v115a60 15 0 0 0 120 0V14" fill="url(#tint)"/>
+      <ellipse cy="14" rx="60" ry="14.8" fill="url(#surface)" stroke="#85e8ff" stroke-width="1.2"/>
+      <path d="M-40 14c9-4 14 2 23 0s15-5 24-2m4 8q18 2 30-2" stroke="#e8ffff" stroke-width="1.6" opacity=".68" fill="none"/>
+      <use xlink:href="#front"/>
+      <use y="23" xlink:href="#wet"/>
+      <use y="65" xlink:href="#wet"/>
+      <use y="107" xlink:href="#wet"/>
+    </g>
+    <text x="1036" y="239" font-size="30" fill="#7cdcff" font-weight="700" text-anchor="middle">100 %</text>
+    <text x="1036" y="285" font-size="23" fill="#76e5c4" font-weight="600" text-anchor="middle">Включён</text>
+    <text x="1036" y="328" font-size="23" fill="#a0afbf" font-weight="400" text-anchor="middle">Закрыт</text>
+    <g transform="translate(57 376)" fill="none" stroke="#ffcc78" stroke-width="2.2">
+      <path d="M0-14 12-9v7Q12 8 0 15Q-12 8-12-2v-7Z"/>
+      <path d="M0-6V1m0 5v.1" stroke-width="3"/>
+    </g>
+    <text x="84" y="384" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">Если данные недостоверны или мониторинг отключён, PLC останавливает насос и закрывает кран.</text>
+  </g>
+</svg>

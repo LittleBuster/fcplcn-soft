@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="382" viewBox="0 0 1200 382">
+  <title id="title">Полив из бака по расписанию</title>
+  <desc id="desc">В примере PLC поливает грядки по понедельникам, средам и пятницам с 07:00 до 07:15. Кран открывается, когда нижний датчик в воде. Если бак пуст или нет свежих данных, PLC закрывает кран и ждёт следующего запуска по расписанию.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="boards" x2="0" y2="1">
+      <stop stop-color="#aa7851"/>
+      <stop offset="1" stop-color="#6f513b"/>
+    </linearGradient>
+    <linearGradient id="soil" x2=".28" y2="1">
+      <stop stop-color="#48362d"/>
+      <stop offset="1" stop-color="#69442d"/>
+    </linearGradient>
+    <linearGradient id="stalk" x2=".7" y2="1">
+      <stop stop-color="#a7e58e"/>
+      <stop offset="1" stop-color="#26836a"/>
+    </linearGradient>
+    <linearGradient id="leaf" x2=".7" y2="1">
+      <stop stop-color="#91d3a1"/>
+      <stop offset="1" stop-color="#1b6658"/>
+    </linearGradient>
+    <linearGradient id="spray" x2="0" y2="1">
+      <stop stop-color="#94e9ff"/>
+      <stop offset="1" stop-color="#3ec3f4" stop-opacity=".28"/>
+    </linearGradient>
+    <pattern id="soil-bits" width="79" height="41" patternUnits="userSpaceOnUse">
+      <path d="M2 5l3 1m36 13 3-1m27 6 3 1m-56 8l2-1M9 29l4 1m20 6 3-2" stroke="#f8c699" opacity=".29" stroke-width="2"/>
+      <path d="M27 21l4 1m5-15 2-1m25 3 3-1m-3 26-4 1M9 10l4 2" stroke="#311e18" opacity=".65" stroke-width="2"/>
+    </pattern>
+    <g id="basil">
+      <ellipse rx="23" ry="6" fill="#211915" opacity=".68"/>
+      <path d="M0-1Q-24 0-22-21Q0-21 0-1Z" fill="#31816a" stroke="#183f34"/>
+      <path d="M-1 0Q-10-25 16-33Q20-13-1 0Z" fill="#318859" stroke="#15372f"/>
+      <path d="M-1-2Q-22-12-10-33Q6-29-1-2Z" fill="url(#stalk)" stroke="#2e5a36"/>
+      <path d="M0 0Q-16 5-23-8Q-12-14 0 0Z" fill="url(#leaf)" stroke="#235844"/>
+      <path d="M0-1Q-1-17 26-18Q21-1 0-1Z" fill="url(#stalk)" stroke="#174c3b"/>
+      <path d="M0-1Q-4-10-9-28M0-1Q9-6 21-15M-2-2Q-8-10-17-16" fill="none" stroke="#bceca2" stroke-width="1" opacity=".73"/>
+      <path d="M0-1Q11-12 17 1Q9 5 0-1Z" fill="#5aab78" stroke="#387451"/>
+    </g>
+    <g id="berries">
+      <ellipse rx="20" ry="5" fill="#211915" opacity=".74"/>
+      <path d="M0-1Q-4-23 4-38m-5 24-12-10m11 5 18-13" fill="none" stroke="#56995c" stroke-width="2.5"/>
+      <path d="M1-7C-14-4-19-9-24-14C-15-17-5-18 1-7M1-30C-8-42-9-41-22-39Q-12-24 1-30M-3-14C16-12 23-19 20-25Q5-24-3-14M1-31Q9-46 21-41Q12-28 1-31" fill="url(#leaf)" stroke="#184c41"/>
+      <path d="M-5-4C-8-18-8-20 1-27Q7-12-5-4M2-27Q13-30 20-25Q12-20 2-27M-5-20Q-11-34-22-28Q-20-20-5-20" fill="url(#stalk)" stroke="#346546"/>
+      <circle cx="7" cy="-13" r="6.8" fill="#d55c40" stroke="#5c3830"/>
+      <circle cx="-11" cy="-20" r="5.6" fill="#f3a458" stroke="#7d583d"/>
+      <path d="M1-16 6-20l6 2m-26-5 3-2 4 2" fill="none" stroke="#72b663" stroke-width="2"/>
+      <path d="M4-14l1-1m-18-5 1-1" stroke="#ffdda2" stroke-width="1.7"/>
+    </g>
+    <g id="nozzle">
+      <ellipse rx="19" ry="5" fill="#1c1e19" opacity=".75"/>
+      <path d="M-12 0v-8h24v8q-12 6-24 0" fill="#236064" stroke="#75a398"/>
+      <ellipse cy="-8" rx="12" ry="3" fill="#327673" stroke="#a9ddcc"/>
+      <path d="M-5-9v-68h10v68q-5 3-10 0" fill="#28424a" stroke="#6b9492"/>
+      <path d="M-2-12v-61" stroke="#c7e4dc" stroke-width="2"/>
+      <path d="M-11-70v-11h22v11q-11 5-22 0" fill="#324944" stroke="#a0ccc4"/>
+      <path d="M-10-76h20" stroke="#ffce76" stroke-width="3"/>
+      <path d="M-15-82v-6h30v6q-15 6-30 0" fill="#18353b" stroke="#83a6a7"/>
+      <ellipse cy="-88" rx="15" ry="3.8" fill="#48848a" stroke="#92dcd4"/>
+    </g>
+    <g id="spray-arc" fill="none" stroke-linecap="round">
+      <path d="M14 0Q96-91 163 66M7-2Q83-137 118 18M6 2Q96-46 100 112" stroke="url(#spray)" stroke-width="5" opacity=".16"/>
+      <path d="M14 0Q96-91 163 66M7-2Q83-137 118 18M6 2Q96-46 100 112" stroke="url(#spray)" stroke-width="2"/>
+      <path d="M14 0Q96-91 163 66M7-2Q83-137 118 18M6 2Q96-46 100 112" stroke="#a0eaff" stroke-width="2.5" stroke-dasharray="2 12 4 16 1 4"/>
+      <path d="M35-36l2-2m-5 7v1m-8 43h.1m32-70h1m15 17 2 1m17 18 2 2m6 24 2 3m11-49 2 4m15 42v2m-16-3 1 2m33-4 1 4m8 18 1 3m14 21 1 3m-7 12 1 3m-12-16 1 4m-48 18 1 4m-14-19 1 4m8 45v2m-3-20v1m-15-37 1 2" stroke="#67cff3" stroke-width="2.5"/>
+    </g>
+  </defs>
+  <rect x="0" y="0" width="1200" height="382" rx="22" fill="url(#graphite)"/>
+  <rect x="0" y="0" width="1200" height="382" rx="22" fill="url(#aura)"/>
+  <rect x="0" y="0" width="1200" height="382" rx="22" fill="url(#sky)"/>
+  <rect x="0" y="0" width="1200" height="382" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+
+    <g fill="none" stroke="#76e5c4" stroke-width="2.4">
+      <rect x="42" y="46" width="27" height="26" rx="4"/>
+      <path d="M42 54h27M49 42v7m13-7v7M49 62l4 4 8-8"/>
+    </g>
+    <text x="85" y="67" font-size="27" fill="#eff5fa" font-weight="700" text-anchor="start">Полив из бака</text>
+    <rect x="40" y="95" width="38" height="39" rx="9" stroke="#63caaa" fill="#24544b"/>
+    <text x="59" y="121" font-size="19" fill="#76e5c4" font-weight="700" text-anchor="middle">Пн</text>
+    <rect x="84" y="95" width="38" height="39" rx="9" stroke="#465960" fill="#1c2a30"/>
+    <text x="103" y="121" font-size="19" fill="#b0bfce" font-weight="400" text-anchor="middle">Вт</text>
+    <rect x="128" y="95" width="38" height="39" rx="9" stroke="#63caaa" fill="#24544b"/>
+    <text x="147" y="121" font-size="19" fill="#76e5c4" font-weight="700" text-anchor="middle">Ср</text>
+    <rect x="172" y="95" width="38" height="39" rx="9" stroke="#465960" fill="#1c2a30"/>
+    <text x="191" y="121" font-size="19" fill="#b0bfce" font-weight="400" text-anchor="middle">Чт</text>
+    <rect x="216" y="95" width="38" height="39" rx="9" stroke="#63caaa" fill="#24544b"/>
+    <text x="235" y="121" font-size="19" fill="#76e5c4" font-weight="700" text-anchor="middle">Пт</text>
+    <rect x="260" y="95" width="38" height="39" rx="9" stroke="#465960" fill="#1c2a30"/>
+    <text x="279" y="121" font-size="19" fill="#b0bfce" font-weight="400" text-anchor="middle">Сб</text>
+    <rect x="304" y="95" width="38" height="39" rx="9" stroke="#465960" fill="#1c2a30"/>
+    <text x="323" y="121" font-size="19" fill="#b0bfce" font-weight="400" text-anchor="middle">Вс</text>
+    <text x="39" y="201" font-size="42" fill="#eff5fa" font-weight="700" text-anchor="start">07:00</text>
+    <path d="M170 187h39m-9-9 9 9-9 9" fill="none" stroke="#76e5c4" stroke-width="2.8"/>
+    <text x="231" y="201" font-size="42" fill="#eff5fa" font-weight="700" text-anchor="start">07:15</text>
+    <g transform="translate(55 253)" fill="none" stroke="#76e5c4" stroke-width="2.2">
+      <circle r="13"/>
+      <path d="M0-7V0l5 4M-4-18h8m-4 0v5m12-2-3 4"/>
+    </g>
+    <text x="84" y="261" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">15 минут по часам PLC</text>
+    <g stroke-linejoin="round" stroke-linecap="round">
+      <path d="M574 139 780 218 574 294 368 218Z" fill="#080d12" opacity=".68"/>
+      <path d="m384 176 190 66v37l-190-66Z" fill="url(#boards)" stroke="#be916b"/>
+      <path d="m764 176-190 66v37l190-66Z" fill="#584132" stroke="#a47c59"/>
+      <path d="M384 194 574 260 764 194" fill="none" stroke="#302420" stroke-width="2"/>
+      <path d="M384 196 574 262 764 196" fill="none" stroke="#bc906b"/>
+      <path d="M384 176 574 110 764 176 574 242Z" fill="#ab805c" stroke="#e9bd90" stroke-width="1.4"/>
+      <path d="M399 176 574 116 749 176 574 236Z" fill="#523b2b" stroke="#775435"/>
+      <path d="M409 179 574 122 739 179 574 236Z" fill="url(#soil)"/>
+      <path d="M409 179 574 122 739 179 574 236Z" fill="url(#soil-bits)"/>
+      <path d="M460 197 630 139M500 208 670 150M539 224 709 166" stroke="#221912" stroke-width="4" opacity=".6"/>
+      <path d="M460 200 630 142M500 211 670 153M539 227 709 169" stroke="#b87b4c" stroke-width="2" opacity=".6"/>
+      <path d="M390 186v20m15-14v20m147 30v22m14-18v22m16-22v22m14-26v22m146-72v20m15-26v20" stroke="#7a533a" stroke-width=".8" opacity=".4"/>
+      <path d="M400 190v17m158 38v17m31-17v17m158-72v17" stroke="#c5a58b" stroke-width="4" stroke-dasharray=".1 17"/>
+      <use xlink:href="#berries" transform="translate(574 128) scale(-0.92 0.92)"/>
+      <use xlink:href="#basil" transform="translate(620 144) scale(1 1)"/>
+      <use xlink:href="#berries" transform="translate(528 144) scale(0.94 0.94)"/>
+      <use xlink:href="#basil" transform="translate(666 160) scale(-0.92 0.92)"/>
+      <use xlink:href="#berries" transform="translate(482 160) scale(-1 1)"/>
+      <use xlink:href="#nozzle" transform="translate(574 172)"/>
+      <use xlink:href="#berries" transform="translate(712 176) scale(1 1)"/>
+      <use xlink:href="#basil" transform="translate(620 176) scale(0.94 0.94)"/>
+      <use xlink:href="#basil" transform="translate(528 176) scale(0.92 0.92)"/>
+      <use xlink:href="#berries" transform="translate(436 176) scale(0.95 0.95)"/>
+      <use xlink:href="#berries" transform="translate(666 192) scale(-0.95 0.95)"/>
+      <use xlink:href="#basil" transform="translate(482 192) scale(-0.94 0.94)"/>
+      <use xlink:href="#berries" transform="translate(620 208) scale(0.92 0.92)"/>
+      <use xlink:href="#basil" transform="translate(528 208) scale(0.95 0.95)"/>
+      <use xlink:href="#berries" transform="translate(574 224) scale(-0.94 0.94)"/>
+      <use xlink:href="#spray-arc" transform="translate(574 88)"/>
+      <use xlink:href="#spray-arc" transform="translate(574 88) scale(-1 1)"/>
+    </g>
+    <path d="M800 150h360" stroke="#425767"/>
+    <g transform="translate(819 50)" fill="none" stroke="#76e5c4" stroke-width="2.5">
+      <path d="M0-16c7 9 12 15 12 21a12 12 0 0 1-24 0c0-6 5-12 12-21Z"/>
+      <path d="m-5 5 4 4 7-8"/>
+    </g>
+    <text x="851" y="59" font-size="25" fill="#76e5c4" font-weight="700" text-anchor="start">Нижний датчик в воде</text>
+    <text x="806" y="99" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">В 07:00 PLC откроет кран</text>
+    <text x="806" y="127" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">на 15 минут.</text>
+    <g transform="translate(819 191)" fill="none" stroke="#ffad92" stroke-width="2.5">
+      <path d="M-9-3 0-16Q14 2 11 8M7 14A12 12 0 0 1-11 0M-14-12 14 16"/>
+    </g>
+    <text x="851" y="200" font-size="25" fill="#ffad92" font-weight="700" text-anchor="start">Остановка полива</text>
+    <text x="806" y="239" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">Если бак пуст или нет свежих</text>
+    <text x="806" y="267" font-size="22" fill="#b0bfce" font-weight="400" text-anchor="start">данных, PLC закроет кран.</text>
+    <path d="M40 305H1160" stroke="#394852"/>
+    <g transform="translate(56 343)" fill="none" stroke="#7cdcff" stroke-width="2.4">
+      <path d="M-13 5a14 14 0 1 0 2-13l-2 3m0-10v10h10"/>
+      <path d="M0-7v8l5 3"/>
+    </g>
+    <text x="86" y="351" font-size="23" fill="#b0bfce" font-weight="400" text-anchor="start">Когда вода вернётся, PLC дождётся следующего запуска по расписанию.</text>
+  </g>
+</svg>
