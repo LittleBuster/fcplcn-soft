@@ -508,6 +508,7 @@ footer b {
   margin-bottom: 16px;
 }
 .subhead .choose-home,
+[data-home-panel] .choose-home,
 [data-home-cameras] .choose-home {
   font-size: 16px;
   letter-spacing: 0;
@@ -1014,6 +1015,71 @@ dialog p,
   cursor: progress;
   opacity: 0.72;
 }
+.valve-note {
+  display: block;
+  margin-top: 12px;
+}
+.top .brand,
+.top nav button {
+  white-space: nowrap;
+}
+.top .profile {
+  gap: 8px;
+}
+.profile .bell {
+  position: relative;
+  width: 36px;
+  color: var(--muted);
+}
+.profile .bell[aria-pressed='true'] {
+  color: var(--mint);
+}
+.bell b {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  min-width: 17px;
+  padding: 1px 4px;
+  border-radius: 20px;
+  font-size: 11px;
+  color: #0c2921;
+  background: var(--mint);
+}
+.top nav button {
+  padding-inline: clamp(7px, calc(3vw - 32px), 15px);
+  gap: 6px;
+}
+@media (max-width: 1460px) {
+  .profile [data-action='profile'] span:not(.avatar) {
+    display: none;
+  }
+  .top .wrap {
+    width: calc(100% - 48px);
+  }
+}
+@media (max-width: 1330px) {
+  .top .brand {
+    font-size: 0;
+  }
+  .top .brand img {
+    width: 38px;
+    height: 38px;
+    margin-right: 0;
+  }
+}
+@media (max-width: 1180px) {
+  .top nav [data-tab='admin'] span {
+    display: none;
+  }
+}
+@media (max-width: 1070px) {
+  .top nav button:not([aria-pressed='true']) .icon {
+    display: none;
+  }
+  .top nav [data-tab='admin'] .icon {
+    display: block;
+  }
+}
 @media (max-width: 1290px) {
   .top nav button {
     padding-inline: 10px;
@@ -1032,13 +1098,10 @@ dialog p,
   .wrap {
     width: calc(100% - 56px);
   }
-  .brand {
-    font-size: 19px;
-  }
   .brand img {
     width: 38px;
     height: 38px;
-    margin-right: 9px;
+    margin-right: 0;
   }
   .profile {
     gap: 8px;

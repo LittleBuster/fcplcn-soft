@@ -137,6 +137,43 @@ function installCameras(isolated) {
   });
 }
 
+function installPortal() {
+  const requests = new Map();
+  expose('portal', async (id, home, scope, route, method = 'GET', body) => {
+    if (
+      typeof id !== 'string' ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ||
+      requests.has(id) ||
+      requests.size >= 48
+    )
+      throw new ClientError('Не удалось начать запрос.');
+    const controller = new AbortController();
+    requests.set(id, controller);
+    const sender = window.webContents;
+    try {
+      const run = () =>
+        cloud.portal(home, scope, route, method, body, controller.signal, {
+          forget: login.forget,
+          downloads: app.getPath('downloads'),
+          progress(percent) {
+            if (
+              requests.get(id) === controller &&
+              !controller.signal.aborted &&
+              !sender.isDestroyed()
+            )
+              sender.send('home:upload-progress', { id, percent });
+          },
+        });
+      return await (method === 'GET' && !String(route).endsWith('?download=1')
+        ? run()
+        : duringWrite(run));
+    } finally {
+      requests.delete(id);
+    }
+  });
+  expose('cancel-portal', (id) => requests.get(id)?.abort());
+}
+
 function createWindow() {
   const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const view = new BrowserWindow({
@@ -209,6 +246,7 @@ app.whenReady().then(() => {
   // A non-persistent renderer partition has no access to the HTTPS client or its session.
   const isolated = session.fromPartition('home');
   installCameras(isolated);
+  installPortal();
   const fullscreen = (contents, permission) =>
     permission === 'fullscreen' && contents === window?.webContents;
   isolated.setPermissionCheckHandler(fullscreen);
@@ -241,7 +279,6 @@ app.whenReady().then(() => {
       : null,
   );
   for (const method of [
-    'refreshAccount',
     'homes',
     'tileLayout',
     'tilePosition',
@@ -254,7 +291,14 @@ app.whenReady().then(() => {
   for (const method of ['setIllustration', 'saveTileLayout', 'setTilePosition', 'command'])
     exposeWrite(method);
   expose('login-hint', login.hint);
-  exposeWrite('login', login.login);
+  exposeWrite('login', async (input) => ({
+    ...(await login.login(input)),
+    origin: cloud.session?.origin,
+  }));
+  expose('refreshAccount', async () => ({
+    ...(await cloud.refreshAccount()),
+    origin: cloud.session?.origin,
+  }));
   exposeWrite('forget-login', login.forget);
   exposeWrite('logout', async () => {
     await Promise.all([cloud.logout(), login.forget()]);

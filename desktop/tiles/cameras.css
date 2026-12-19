@@ -45,6 +45,18 @@
   overflow-wrap: anywhere;
 }
 
+.sensor-camera small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.sensor-camera .normal {
+  color: var(--mint);
+}
+.sensor-camera .alarm {
+  color: var(--error);
+}
+
 .sensor-camera .button {
   max-width: 60%;
   white-space: normal;

@@ -6,6 +6,7 @@ import { Icon } from '../icons';
 import { copy, date } from '../lib/presentation';
 
 interface ConnectionPageProps {
+  origin?: string;
   home: HomeView;
   detail: HomeDetail | null;
   owner: boolean;
@@ -16,6 +17,7 @@ interface ConnectionPageProps {
 }
 
 export function ConnectionPage({
+  origin = window.location.origin,
   home,
   detail,
   owner,
@@ -151,7 +153,7 @@ export function ConnectionPage({
             ) : null}
             <label>
               Адрес облака
-              <input value={window.location.origin} readOnly />
+              <input value={origin} readOnly />
             </label>
             <p class="hint">
               Можно вставить полный адрес в хаб. Порт из адреса подставится автоматически.

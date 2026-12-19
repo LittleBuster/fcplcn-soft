@@ -7,6 +7,7 @@ import { resolveSceneAppearance } from './appearance';
 import { weekdays } from './editor-options';
 import { scenes, readableError } from './labels';
 import type { ScenesPanelModel } from './use-scenes-panel';
+import type { ScenesPanelProps } from './types';
 
 interface SceneLibraryProps extends Pick<
   ScenesPanelModel,
@@ -22,11 +23,13 @@ interface SceneLibraryProps extends Pick<
   | 'run'
 > {
   snapshot: ScenesSnapshot;
+  scheduleControl?: ScenesPanelProps['scheduleControl'];
 }
 
 /** Разделяет способы запуска, сохраняя ручной запуск запланированных сценариев. */
 export function SceneLibrary({
   snapshot,
+  scheduleControl,
   group,
   setGroup,
   create,
@@ -129,6 +132,7 @@ export function SceneLibrary({
                     <span>{definition.schedule.timeZone}</span>
                     {definition.schedule.paused && <span>Расписание выключено</span>}
                   </div>
+                  {canConfigure && scheduleControl?.(definition, blocked)}
                 </div>
               ) : null}
               <button

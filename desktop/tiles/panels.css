@@ -1,0 +1,225 @@
+/* Shadow DOM keeps the controller, scenario and event styles out of the Home shell. */
+@import '../../hub/web/src/styles/base.css';
+@import '../../hub/web/src/styles/controls.css';
+@import '../../hub/web/src/styles/devices.css';
+@import '../../hub/web/src/styles/board-art.css';
+@import '../../hub/web/src/styles/feedback.css';
+@import '../../hub/web/src/styles/device-detail.css';
+@import '../../hub/web/src/styles/equipment.css';
+@import '../../hub/web/src/styles/security.css';
+@import '../../hub/web/src/styles/command-log.css';
+@import '../../hub/web/src/styles/reduced-motion.css';
+@import '../../hub/web/src/features/cameras/styles.css';
+@import '../../cloud/web/src/styles/history.css';
+
+:host {
+  --panel-2: #151a20;
+  --panel-hover: #242b33;
+  --input: var(--inset);
+  --line-strong: #353d46;
+  --label: #bec7d2;
+  --subtle: #8d99a9;
+  --accent: var(--mint);
+  --accent-hover: #acf4d9;
+  --accent-text: #092a21;
+  --accent-border: #69bca4;
+  --accent-soft: var(--tint);
+  --accent-line: #3f6b5b;
+  --accent-outline: #52786b;
+  --accent-light: #b6f9e1;
+  --green: var(--mint);
+  --red: var(--error);
+  --amber: var(--gold);
+  --backdrop: #090c0fb8;
+  --secondary-bg: var(--panel-hover);
+  --secondary-line: #3a434c;
+  --secondary-text: #e0e4e8;
+  --secondary-hover: #29323a;
+  --secondary-active: #1c2329;
+  display: block;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.home-panel-heading,
+.panel-back {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 20px;
+}
+
+.home-panel-heading h1 {
+  font-size: 28px;
+  letter-spacing: -0.02em;
+  font-weight: 620;
+}
+
+.home-panel-heading slot {
+  display: block;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.home-panel-heading .activity-sections {
+  margin-bottom: 0;
+}
+
+:host .activity-sections button,
+:host .button {
+  min-height: 38px;
+  padding: 8px 13px;
+  font-size: 13px;
+}
+
+:host .button.small {
+  font-size: 12px;
+  min-height: 34px;
+  padding: 7px 10px;
+}
+
+:host .scenes-panel .scene-library {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+:host .scene-library > * {
+  grid-column: 1 / -1;
+}
+
+:host .scene-library > .section-heading {
+  grid-area: 1 / 2;
+  margin: 0;
+}
+
+:host #scene-library-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+:host .scene-library > .scene-group-tabs {
+  grid-area: 1 / 1;
+  margin: 0;
+}
+
+:host .scenes-panel .scene-library-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 315px), 1fr));
+  gap: 14px;
+}
+
+:host .scene-library-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+:host .scene-library-card .scene-library-card-heading {
+  width: 100%;
+  flex: 1;
+}
+
+:host .scene-library-card-heading > div > span,
+:host .scene-library-card > p,
+:host .scene-library-hint {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+:host .scene-schedule-caption {
+  width: 100%;
+  background: var(--panel-2);
+}
+
+.schedule-switch {
+  flex: none;
+  width: 38px;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--line-strong);
+  margin-left: auto;
+}
+
+.schedule-switch::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: var(--muted);
+  border-radius: 50%;
+}
+
+.schedule-switch[aria-checked='true'] {
+  background: var(--accent);
+}
+
+.schedule-switch[aria-checked='true']::before {
+  background: var(--accent-text);
+  margin-left: auto;
+}
+
+.schedule-switch:disabled {
+  opacity: 0.6;
+}
+
+:host .device-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+}
+
+.home-plc-editor {
+  display: block;
+  width: 100%;
+  height: max(410px, calc(100dvh - 255px));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+}
+
+.card,
+:host .cloud-firmware {
+  padding: 22px;
+}
+
+.card h2 {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 18px;
+}
+
+.card h2 .icon {
+  color: var(--accent);
+}
+
+.cloud-firmware-fields label {
+  display: grid;
+  gap: 8px;
+}
+
+.cloud-firmware-fields :is(input, select) {
+  min-height: 42px;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.cloud-firmware-fields input::file-selector-button {
+  margin-right: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}

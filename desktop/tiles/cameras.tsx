@@ -35,7 +35,28 @@ function SensorCameras({ deviceId, zones }: NonNullable<typeof security>) {
         const label = camera ? `Открыть снимок камеры ${camera.name}` : 'Камера не назначена';
         return (
           <div class="sensor-camera" key={zone.id}>
-            <span>{zone.name}</span>
+            <div>
+              <span>{zone.name}</span>
+              <small
+                class={
+                  zone.active || zone.latched || zone.error
+                    ? 'alarm'
+                    : zone.active === false
+                      ? 'normal'
+                      : ''
+                }
+              >
+                {zone.input && zone.input + ' · '}
+                {zone.error ||
+                  (zone.active
+                    ? 'Сработка'
+                    : zone.latched
+                      ? 'Сработал ранее'
+                      : zone.active === false
+                        ? 'Норма'
+                        : 'Нет данных')}
+              </small>
+            </div>
             <button
               type="button"
               class="button secondary small"

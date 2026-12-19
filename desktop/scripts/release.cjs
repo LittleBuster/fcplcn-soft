@@ -60,7 +60,11 @@ function packageChanged(previous) {
       ':(exclude)desktop/tests',
       ':(exclude,glob)desktop/**/*.md',
       'config/product.json',
-      'cloud/shared/home-illustrations.json',
+      'cloud/web/src',
+      'cloud/shared',
+      'cloud/tsconfig.json',
+      'firmware/web',
+      'hub/web/plc-embedded',
       'hub/web/src',
       'hub/shared',
       'hub/tsconfig.json',
@@ -72,7 +76,7 @@ function publishHome(version, directory) {
   const sha = process.env.GITHUB_SHA;
   const title = product + ' ' + version;
   const notes = [
-    `${title} подключается к вашему облаку по HTTPS. Войдите с облачной учётной записью для доступа к пульту, климату, сценариям и событиям.`,
+    `${title} подключается к вашему облаку по HTTPS. Войдите с облачной учётной записью, чтобы управлять домом, просматривать камеры, события и уведомления. Администратору доступны редактор сценариев, настройки ПЛК и управление облаком.`,
     '',
     '- **macOS** — выберите `mac-arm64.app.zip` для Apple Silicon или `mac-x64.app.zip` для Intel. Распакуйте архив и перенесите приложение в «Программы».',
     '- **Linux x64** — разрешите выполнение AppImage и запустите файл.',

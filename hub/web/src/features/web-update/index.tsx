@@ -53,11 +53,24 @@ interface Props {
   system: boolean;
   canOffer: boolean;
   onBusy?: (busy: boolean) => void;
+  onUpdated?: () => void;
+  showSource?: boolean;
 }
 
-export function SystemUpdates({ api, icon, service, totp, name, system, canOffer, onBusy }: Props) {
+export function SystemUpdates({
+  api,
+  icon,
+  service,
+  totp,
+  name,
+  system,
+  canOffer,
+  onBusy,
+  onUpdated,
+  showSource = true,
+}: Props) {
   const { update, waiting, sending, reconnecting, interrupted, error, setError, request } =
-    useUpdate(api);
+    useUpdate(api, onUpdated);
   const cloud = service === 'cloud';
   const product = cloud ? 'Облако' : 'Хаб';
   const subject = cloud ? 'облака' : 'хаба';
@@ -230,7 +243,7 @@ export function SystemUpdates({ api, icon, service, totp, name, system, canOffer
                 {name} {product}
                 {current && ' · ' + current}
               </span>
-              {link && !locked && (
+              {showSource && link && !locked && (
                 <a href={link} target="_blank" rel="noopener noreferrer">
                   GitHub · main ↗
                 </a>

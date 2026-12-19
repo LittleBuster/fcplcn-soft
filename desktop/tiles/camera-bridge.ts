@@ -1,7 +1,17 @@
 /** Adapter for the shared hub camera page. A scope is captured per mount by scripts/tiles.cjs. */
 declare const cameraSession: {
   home: { id: string; canConfigure: boolean };
-  security?: { deviceId: string; zones: { id: string; name: string }[] };
+  security?: {
+    deviceId: string;
+    zones: {
+      id: string;
+      name: string;
+      input: string;
+      active: boolean | null;
+      latched: boolean;
+      error: string;
+    }[];
+  };
   api: {
     camera(
       id: string,
@@ -19,9 +29,9 @@ declare const cameraSession: {
 };
 
 export const portal = true;
-export const homeId = cameraSession.home.id;
+export const homeId = cameraSession.home?.id || '';
 export const security = cameraSession.security;
-export const canConfigure = cameraSession.home.canConfigure;
+export const canConfigure = cameraSession.home?.canConfigure === true;
 export const apiBase = 'fcplcn-camera://' + homeId;
 
 export class ApiError extends Error {

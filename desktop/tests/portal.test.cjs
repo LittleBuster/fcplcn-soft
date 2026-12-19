@@ -1,0 +1,283 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { HomeCloud } = require('../cloud.cjs');
+
+const home = '0b5405ab-6e59-4172-abb0-5d6592770042';
+const id = '1c602743-4a46-4273-aa58-56dbf9f26f75';
+const base = '/homes/' + home;
+const origin = 'https://cloud.example.test:8443';
+const cookie = '__Host-fcplcn_cloud=' + 'a'.repeat(43);
+const csrf = 'x'.repeat(43);
+const ok = (data) => ({ status: 200, data });
+const session = (user, token = cookie, csrfToken = csrf) => ({
+  ...ok({ authenticated: true, user, csrfToken }),
+  cookies: [token + '; Path=/; Secure; HttpOnly; SameSite=Strict'],
+});
+
+async function client(role = 'owner') {
+  const account = { username: 'name', id, isAdmin: role === 'owner' };
+  const membership = { id: home, role, name: 'Дом', canConfigure: account.isAdmin };
+  const calls = [];
+  const routes = {
+    'POST /auth/login': () => session(account),
+    'GET /session': () => session(account),
+    'GET /homes': () => ok({ homes: [membership] }),
+    'POST /auth/logout': () => ok({ ok: true }),
+  };
+  const api = new HomeCloud(async (url, request) => {
+    const key = request.method + ' ' + url.pathname.slice('/api/v1'.length) + url.search;
+    calls.push({ key, url, ...request });
+    return structuredClone(await (routes[key]?.(request) ?? ok({ ok: true })));
+  });
+  await api.login({ origin, username: account.username, password: 'pass' });
+  calls.length = 0;
+  const hub = (...args) => api.portal(home, 'hub', ...args);
+  const cloud = (...args) => api.portal(home, 'cloud', ...args);
+  return { api, calls, routes, account, membership, hub, cloud };
+}
+
+test('portal only forwards supported method/path pairs for the selected home', async () => {
+  const { api, calls, hub, cloud } = await client();
+  for (const route of [
+    '/session',
+    '/auth/login',
+    '/auth/logout',
+    '/hubs/claim',
+    '/system/logs/../session',
+    '/system/logs/2026-03-03?download=1&x=1',
+    '/system/logs/2026-03-03\n',
+    '/homes/' + id,
+    base + '/hub/devices/fcplcn-1/service/config',
+    base + '/hub/session',
+    '//other.example/path',
+    'https://other.example',
+    base + '/%2e%2e/session',
+  ])
+    await assert.rejects(cloud(route), { code: 'FORBIDDEN' });
+  for (const route of [
+    '/session',
+    '/cameras',
+    '/camera-streams',
+    '/overview?period=day',
+    '/scenes?x=y',
+    '/devices/connection-history?period=month',
+    '/devices/connection-history?period=day?extra',
+    '/devices/fcplcn-1/service/config#extra',
+    '/devices/fcplcn-1/service/config\n',
+  ])
+    await assert.rejects(hub(route), { code: 'FORBIDDEN' });
+  for (const route of [
+    '/devices/fcplcn-1/firmware/install',
+    '/devices/fcplcn-1/service/firmware/chunk',
+  ])
+    await assert.rejects(hub(route, 'POST', {}), { code: 'FORBIDDEN' });
+  await assert.rejects(hub('/scenes', 'GET', {}), { code: 'FORBIDDEN' });
+  await assert.rejects(hub('/scenes', 'POST', { text: 'а'.repeat(42000) }), { code: 'FORBIDDEN' });
+  await assert.rejects(api.portal(id, 'hub', '/overview'), { code: 'FORBIDDEN' });
+  await assert.rejects(api.portal(null, 'cloud', base), { code: 'FORBIDDEN' });
+  await assert.rejects(api.portal(home, 'http', '/notifications'), { code: 'FORBIDDEN' });
+  assert.equal(calls.length, 0);
+});
+
+test('portal supports personal settings, admin, scenes, diagnostics, history and jobs', async () => {
+  const { api, calls, cloud, hub } = await client();
+  for (const route of ['/notifications', '/system/update', '/system/logs', '/admin/users'])
+    await api.portal(null, 'cloud', route);
+  for (const [method, path] of [
+    ['GET', base],
+    ['GET', base + '/history'],
+    ['GET', base + '/firmware/jobs/active'],
+    ['POST', base + '/firmware/' + id + '/install'],
+    ['POST', '/system/update/check'],
+    ['POST', '/system/update/install'],
+    ['POST', '/homes'],
+    ['PATCH', base],
+    ['POST', '/auth/totp/setup'],
+    ['POST', '/auth/totp/confirm'],
+    ['POST', '/auth/totp/disable'],
+    ['POST', '/admin/users'],
+    ['PATCH', '/admin/users/' + id],
+    ['PATCH', '/notifications/read'],
+    ['POST', base + '/telegram'],
+    ['POST', base + '/telegram/test'],
+    ['POST', base + '/pairing'],
+    ['POST', base + '/invites'],
+    ['PATCH', base + '/members/' + id],
+    ['DELETE', base + '/members/' + id],
+    ['DELETE', base + '/hubs/' + id],
+  ]) {
+    await cloud(path, method, method === 'GET' ? undefined : {});
+    assert.equal(calls.at(-1).key, method + ' ' + path);
+  }
+  for (const [method, path] of [
+    ['GET', '/devices/connection-history?period=week'],
+    ['GET', '/devices/fcplcn-1/heating/history?period=day'],
+    ['GET', '/devices/fcplcn-1/service/network/rs485/diagnostics'],
+    ['GET', '/devices/fcplcn-1/service/controllers/security'],
+    ['GET', '/security/cameras'],
+    ['POST', '/scenes'],
+    ['PUT', '/scenes/test'],
+    ['PUT', '/scenes/test/schedule'],
+    ['DELETE', '/scenes/test'],
+    ['PATCH', '/devices/fcplcn-1'],
+    ['POST', '/devices/fcplcn-1/service/login'],
+  ]) {
+    await hub(path, method, method === 'GET' ? undefined : {});
+    assert.equal(calls.at(-1).key, method + ' ' + base + '/hub' + path);
+  }
+  for (const { url, headers, method } of calls) {
+    assert.equal(url.origin, origin);
+    assert.equal(headers.Origin, origin);
+    assert.equal(headers.Cookie, cookie);
+    assert.equal(headers['X-FCPLCN-CSRF'], method === 'GET' ? undefined : csrf);
+  }
+});
+
+test('roles restrict admin configuration, security, valve opening and custom scenes', async () => {
+  for (const role of ['operator', 'viewer']) {
+    const { api, calls, cloud, hub, routes, membership } = await client(role);
+    for (const path of ['/admin/users', '/system/update', '/system/logs', base + '/telegram'])
+      await assert.rejects(cloud(path), { status: 403 });
+    await assert.rejects(cloud('/homes', 'POST', {}), { status: 403 });
+    await assert.rejects(cloud(base + '/firmware', 'POST', new ArrayBuffer(300)), { status: 403 });
+    await assert.rejects(hub('/scenes/test', 'PUT', {}), { status: 403 });
+    await assert.rejects(hub('/devices/fcplcn-1/service/config'), { status: 403 });
+    const valve = '/devices/fcplcn-1/service/controllers/leaks/valve';
+    const arm = '/devices/fcplcn-1/commands';
+    await assert.rejects(hub(valve, 'POST', { open: true }), { status: 403 });
+    await assert.rejects(hub(arm, 'POST', { controller: 'security' }), { status: 403 });
+    assert.equal(calls.length, 0);
+    membership.securityControl = true;
+    await api.homes();
+    if (role === 'operator') {
+      await hub(valve, 'POST', { open: false });
+      await hub(arm, 'POST', { controller: 'security' });
+    } else {
+      await assert.rejects(hub(valve, 'POST', { open: false }), { status: 403 });
+      await assert.rejects(hub(arm, 'POST', { controller: 'security' }), { status: 403 });
+    }
+    routes['GET ' + base + '/hub/overview'] = () =>
+      ok({
+        product: { name: 'FCPLCn' },
+        broker: { connected: true, password: 'redact' },
+        scenes: { definitions: [{ id: 'open', actions: [{ controller: 'leaks', value: true }] }] },
+        commands: [],
+        devices: [],
+        private: 'redact',
+      });
+    const snapshot = await hub('/overview');
+    assert.ok(!JSON.stringify(snapshot).includes('redact'));
+    await assert.rejects(hub('/scenes/open/run', 'POST', {}), { status: 403 });
+    await cloud('/notifications/read', 'PATCH', {});
+  }
+});
+
+test('portal rejects a delayed response after losing membership, role or session', async () => {
+  for (const loss of ['membership', 'admin', 'logout']) {
+    const { api, routes, account, cloud } = await client();
+    const pending = Promise.withResolvers();
+    routes['GET ' + base + '/telegram'] = () => pending.promise;
+    const delayed = cloud(base + '/telegram');
+    if (loss === 'logout') await api.logout();
+    else {
+      if (loss === 'membership') routes['GET /homes'] = () => ok({ homes: [] });
+      else account.isAdmin = false;
+      await api.refreshAccount();
+    }
+    pending.resolve(ok({ value: 'redact' }));
+    await assert.rejects(delayed, { status: loss === 'logout' ? 401 : 403 });
+  }
+});
+
+test('account changes rotate native credentials, forget the saved password and ignore old 401s', async () => {
+  const { routes, calls, cloud, account } = await client();
+  const next = '__Host-fcplcn_cloud=' + 'b'.repeat(43);
+  const nextCsrf = 'y'.repeat(43);
+  const pending = Promise.withResolvers();
+  routes['GET /notifications'] = () => pending.promise;
+  const old = cloud('/notifications');
+  routes['POST /auth/account'] = () => session({ ...account, username: 'changed' }, next, nextCsrf);
+  let count = 0;
+  const data = await cloud('/auth/account', 'POST', { username: 'changed' }, undefined, {
+    forget: async () => count++,
+  });
+  assert.equal(data.user.username, 'changed');
+  assert.equal(count, 1);
+  assert.ok(!JSON.stringify(data).includes(nextCsrf));
+  pending.resolve({ status: 401 });
+  await assert.rejects(old, { code: 'ABORTED' });
+  routes['POST /auth/totp/setup'] = () =>
+    ok({
+      secret: 'one-time',
+      cookie: next,
+      nested: { csrfToken: nextCsrf, echoed: next },
+    });
+  const reply = await cloud('/auth/totp/setup', 'POST', {});
+  assert.equal(reply.secret, 'one-time');
+  assert.ok(!JSON.stringify(reply).includes(nextCsrf));
+  assert.ok(!JSON.stringify(reply).includes(next));
+  assert.equal(calls.at(-1).headers.Cookie, next);
+  assert.equal(calls.at(-1).headers['X-FCPLCN-CSRF'], nextCsrf);
+});
+
+test('binary upload enforces app size, preserves bytes, cancellation releases the write lock', async () => {
+  const { cloud, calls, routes } = await client();
+  const path = base + '/firmware';
+  for (const value of [{}, [1, 2], new ArrayBuffer(287), new ArrayBuffer(6 * 1024 * 1024 + 1)])
+    await assert.rejects(cloud(path, 'POST', value), { status: 403 });
+  assert.equal(calls.length, 0);
+  const bytes = new Uint8Array(300).fill(0xe9);
+  const controller = new AbortController();
+  const progress = [];
+  routes['POST ' + path] = ({ progress, signal }) =>
+    new Promise((_, reject) => {
+      progress(15);
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+  const sending = cloud(path, 'POST', bytes.buffer, controller.signal, {
+    progress: (value) => progress.push(value),
+  });
+  await assert.rejects(cloud('/admin/users', 'POST', {}), /Дождитесь/);
+  assert.deepEqual(progress, [15]);
+  assert.deepEqual(calls[0].body, Buffer.from(bytes));
+  assert.equal(calls[0].headers['Content-Length'], String(bytes.length));
+  assert.equal(calls[0].headers['Content-Type'], 'application/octet-stream');
+  controller.abort();
+  await assert.rejects(sending, { code: 'ABORTED' });
+  await cloud('/admin/users', 'POST', {});
+});
+
+test('admin log preview is text, saving uses fixed names and never overwrites a file', async (t) => {
+  const downloads = await mkdtemp(join(tmpdir(), 'home-logs-'));
+  t.after(() => rm(downloads, { recursive: true, force: true }));
+  const { cloud, routes } = await client();
+  const path = '/system/logs/2026-12-10';
+  routes['GET ' + path] = () => ok('text');
+  routes['GET ' + path + '?download=1'] = () => ok('full log');
+  assert.equal(await cloud(path), 'text');
+  const existing = 'FCPLCn-cloud-2026-12-10.log';
+  await writeFile(join(downloads, existing), 'old');
+  const result = await cloud(path + '?download=1', 'GET', undefined, undefined, { downloads });
+  assert.equal(result.filename, 'FCPLCn-cloud-2026-12-10 (1).log');
+  assert.equal(await readFile(join(downloads, existing), 'utf8'), 'old');
+  assert.equal(await readFile(join(downloads, result.filename), 'utf8'), 'full log');
+});
+
+test('PLC profile arrays and controller authentication remain distinct from cloud login', async () => {
+  const { hub, routes, cloud } = await client();
+  const service = '/devices/fcplcn-1/service/';
+  const profiles = [{ id: 'kincony-b8' }, { id: 'kincony-b16' }];
+  routes['GET ' + base + '/hub' + service + 'board-profiles'] = () => ok(profiles);
+  assert.deepEqual(await hub(service + 'board-profiles'), profiles);
+  routes['GET ' + base + '/hub' + service + 'status'] = () => ({ status: 401 });
+  await assert.rejects(hub(service + 'status'), { code: 'PLC_LOGIN', status: 401 });
+  assert.deepEqual(await cloud('/notifications'), { ok: true });
+  routes['GET /session'] = () => ok({ authenticated: false });
+  await assert.rejects(hub(service + 'status'), { code: 'SESSION_EXPIRED' });
+  await assert.rejects(cloud('/notifications'), { code: 'SESSION_EXPIRED' });
+});

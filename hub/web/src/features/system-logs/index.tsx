@@ -2,7 +2,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import './style.css';
 
-const endpoint = '/api/v1/system/logs';
+const endpoint = '/system/logs';
+interface LogTransport {
+  get: <T>(path: string, signal: AbortSignal) => Promise<T>;
+  download: (path: string) => Promise<void>;
+}
 interface LogFile {
   date: string;
   size: number;
@@ -18,32 +22,31 @@ function fileSize(bytes: number) {
   );
 }
 
-async function read(path: string, signal: AbortSignal) {
-  const response = await fetch(path, {
+async function read<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch('/api/v1' + path, {
     credentials: 'same-origin',
     cache: 'no-store',
     signal: AbortSignal.any?.([signal, AbortSignal.timeout(15_000)]) ?? signal,
   });
   if (!response.ok) throw new Error('Журнал недоступен');
-  return response;
+  return (path === endpoint ? await response.json() : await response.text()) as T;
 }
 
 /** При смене даты удаляем предыдущий текст и отменяем запрос к старому файлу. */
-function Preview({ path }: { path: string }) {
+function Preview({ path, get }: { path: string; get: LogTransport['get'] }) {
   const [text, setText] = useState<string>();
   const [failed, setFailed] = useState(false);
   const output = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    read(path, controller.signal)
-      .then((response) => response.text())
+    get<string>(path, controller.signal)
       .then((result) => setText(result))
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [path]);
+  }, [path, get]);
 
   useEffect(() => {
     if (output.current) output.current.scrollTop = output.current.scrollHeight;
@@ -58,15 +61,16 @@ function Preview({ path }: { path: string }) {
   );
 }
 
-function LogFiles() {
+function LogFiles({ transport }: { transport?: LogTransport }) {
+  const get = transport?.get ?? read;
   const [files, setFiles] = useState<LogFile[]>();
+  const [downloading, setDownloading] = useState(false);
   const [date, setDate] = useState('');
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    read(endpoint, controller.signal)
-      .then((response) => response.json())
+    get<{ files: LogFile[] }>(endpoint, controller.signal)
       .then(({ files }: { files: LogFile[] }) => {
         setFiles(files.filter((file) => /^\d{4}-\d{2}-\d{2}$/.test(file.date)));
       })
@@ -74,7 +78,7 @@ function LogFiles() {
         if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, get]);
 
   const file = files?.find((entry) => entry.date === date) ?? files?.[0];
   const path = endpoint + '/' + file?.date;
@@ -109,12 +113,30 @@ function LogFiles() {
           <LogIcon path="M20 8a9 9 0 1 0 1 8M20 2v6h-6" />
           Обновить
         </button>
-        {file && (
-          <a class="button" href={path + '?download=1'} download={file.date + '.log'}>
-            <LogIcon path="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
-            Скачать
-          </a>
-        )}
+        {file &&
+          (transport ? (
+            <button
+              type="button"
+              class="button"
+              disabled={downloading}
+              onClick={async () => {
+                setDownloading(true);
+                try {
+                  await transport.download(path + '?download=1');
+                } finally {
+                  setDownloading(false);
+                }
+              }}
+            >
+              <LogIcon path="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
+              {downloading ? 'Скачиваем…' : 'Скачать'}
+            </button>
+          ) : (
+            <a class="button" href={'/api/v1' + path + '?download=1'} download={file.date + '.log'}>
+              <LogIcon path="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
+              Скачать
+            </a>
+          ))}
       </div>
       {failed ? (
         <p role="alert">Не удалось получить список журналов. Повторите попытку.</p>
@@ -123,7 +145,7 @@ function LogFiles() {
           {file.size > 128 * 1024 && (
             <p>Показаны последние 128 КиБ. При скачивании сохранится весь файл.</p>
           )}
-          <Preview key={file.date} path={path} />
+          <Preview key={file.date} path={path} get={get} />
         </>
       ) : (
         <p role="status">{files ? 'Записей пока нет.' : 'Загружаем список файлов…'}</p>
@@ -150,10 +172,22 @@ function LogIcon({ path }: { path: string }) {
 }
 
 /** Запрашиваем журнал только по действию администратора. Закрытие удаляет текст из панели. */
-export function SystemLogs({ service }: { service: 'hub' | 'cloud' }) {
-  const [open, setOpen] = useState(false);
+export function SystemLogs({
+  service,
+  transport,
+  initiallyOpen = false,
+}: {
+  service: 'hub' | 'cloud';
+  transport?: LogTransport;
+  initiallyOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
   return (
-    <details class="panel system-logs" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details
+      class="panel system-logs"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary>
         <LogIcon path="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8l4 4-4 4m6 0h4" />
         <span>
@@ -162,7 +196,7 @@ export function SystemLogs({ service }: { service: 'hub' | 'cloud' }) {
         </span>
         <LogIcon path="m6 9 6 6 6-6" />
       </summary>
-      {open && <LogFiles />}
+      {open && <LogFiles transport={transport} />}
     </details>
   );
 }

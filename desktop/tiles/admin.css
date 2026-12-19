@@ -1,0 +1,167 @@
+/* Only the cloud controls are imported. The shell and its theme belong to Home. */
+@import '../../cloud/web/src/styles/base.css';
+@import '../../cloud/web/src/styles/controls.css';
+@import '../../cloud/web/src/styles/home.css';
+@import '../../cloud/web/src/styles/connection.css';
+@import '../../cloud/web/src/styles/access.css';
+@import '../../cloud/web/src/styles/account.css';
+@import '../../cloud/web/src/styles/admin-users.css';
+@import '../../cloud/web/src/styles/notifications.css';
+@import '../../cloud/web/src/styles/responsive.css';
+
+:host {
+  --panel-2: #151a20;
+  --panel-hover: #242b33;
+  --input: var(--inset);
+  --line-strong: #353d46;
+  --label: #bec7d2;
+  --accent: var(--mint);
+  --accent-hover: #acf4d9;
+  --accent-text: #092a21;
+  --accent-border: #69bca4;
+  --accent-soft: var(--tint);
+  --accent-line: #3f6b5b;
+  --secondary-bg: var(--panel-hover);
+  --secondary-line: #3a434c;
+  --secondary-text: #e0e4e8;
+  --secondary-hover: #29323a;
+  --secondary-active: #1c2329;
+  display: block;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.account-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-bottom: 12px;
+}
+
+.section-heading {
+  min-height: 38px;
+  gap: 12px;
+  padding: 0;
+}
+
+.section-heading :is(h1, h2) {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.section-heading:first-child h1 {
+  font-size: 28px;
+}
+
+.home-tabs {
+  gap: 8px;
+  padding-bottom: 14px;
+}
+
+.home-tabs button {
+  gap: 7px;
+  padding: 8px 12px;
+  font-weight: 550;
+  border-radius: 9px;
+}
+
+.home-tabs .icon {
+  width: 17px;
+  height: 17px;
+}
+
+.connection-grid,
+.access-grid,
+.account-grid {
+  gap: 16px;
+  align-items: start;
+}
+
+.account-grid {
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+}
+
+@media (min-width: 930px) {
+  .access-grid {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+}
+
+.card,
+.telegram-card,
+.create-home,
+.telegram-intro {
+  padding: 20px;
+  gap: 14px;
+}
+
+.panel {
+  border-radius: 15px;
+}
+
+.card > h2,
+.admin-user-identity h2 {
+  font-size: 18px;
+}
+
+.button,
+input:not([type='checkbox']),
+select {
+  font-size: 13px;
+  padding: 9px 13px;
+  min-height: 38px;
+}
+
+.button .icon,
+.icon-button .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.button.secondary:enabled:not(.danger):hover {
+  color: var(--mint);
+}
+
+label {
+  gap: 6px;
+}
+
+.member-row,
+.pair-code,
+.secret-card,
+.hub-row {
+  padding: 14px;
+}
+
+.account-grid .facts > div {
+  padding: 12px 0;
+}
+
+.copy-dialog {
+  padding: 18px;
+  width: min(440px, 90vw);
+  color: var(--text);
+}
+
+.copy-dialog textarea {
+  width: 100%;
+  margin: 6px 0 12px;
+  padding: 10px;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.copy-dialog::backdrop {
+  background: #090c0fbb;
+}
+
+@media (max-width: 800px) {
+  .account-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

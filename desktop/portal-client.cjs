@@ -1,0 +1,196 @@
+'use strict';
+
+const { open, unlink } = require('node:fs/promises');
+const { join } = require('node:path');
+const {
+  cloudPermitted,
+  historyRoute,
+  parsePublicSnapshot,
+  sceneRequiresOwner,
+} = require('./generated/cloud.cjs');
+
+// These are operations of the embedded pages. No renderer-supplied host, headers,
+// session or file path is accepted. Camera streams retain their own narrower bridge.
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const userUpdate = new RegExp('^PATCH /admin/users/' + uuid + '$');
+const member = new RegExp('^(?:PATCH|DELETE) /members/' + uuid + '$');
+const revoke = new RegExp('^DELETE /hubs/' + uuid + '$');
+const install = new RegExp('^POST /firmware/' + uuid + '/install$');
+const journal = /^GET \/system\/logs\/(\d{4}-\d{2}-\d{2})(\?download=1)?$/;
+const account = new Set([
+  'GET /notifications',
+  'PATCH /notifications/read',
+  'GET /homes',
+  'POST /auth/account',
+  'POST /auth/totp/setup',
+  'POST /auth/totp/confirm',
+  'POST /auth/totp/disable',
+]);
+const administration = new Set([
+  'GET /admin/users',
+  'POST /admin/users',
+  'POST /homes',
+  'GET /system/logs',
+  'GET /system/update',
+  'POST /system/update/check',
+  'POST /system/update/install',
+]);
+const configuration = new Set([
+  'PATCH ',
+  'GET /members',
+  'POST /invites',
+  'POST /pairing',
+  'GET /telegram',
+  'POST /telegram',
+  'POST /telegram/test',
+]);
+const record = (value) =>
+  value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+
+function hubRequest(user, home, route, method, body, snapshot) {
+  if (!home) return;
+  const [path, query] = route.split('?');
+  if (
+    route.includes('?') &&
+    (method !== 'GET' ||
+      !historyRoute(path) ||
+      !/^period=(day|week)$/.test(query) ||
+      route !== path + '?' + query)
+  )
+    return;
+  if (
+    !/^\/(?:overview$|devices\/|security\/cameras$|scenes(?:\/|$)|pult\/settings$)/.test(path) ||
+    /\/firmware\//.test(path)
+  )
+    return;
+  const actor = {
+    role:
+      user.isAdmin && home.canConfigure ? 'owner' : home.role === 'viewer' ? 'viewer' : 'operator',
+    securityControl: home.securityControl,
+    userId: user.id,
+  };
+  if (!cloudPermitted(actor, method, path, body)) return;
+  const run = /^\/scenes\/([a-zA-Z0-9_-]+)\/run$/.exec(path);
+  if (run && actor.role === 'operator') {
+    const scene = snapshot?.scenes?.definitions?.find((item) => item.id === run[1]);
+    if (
+      !Array.isArray(scene?.actions) ||
+      sceneRequiresOwner(scene.actions) ||
+      (!actor.securityControl && scene.actions.some((item) => item.controller === 'security'))
+    )
+      return;
+  }
+  return { path: '/homes/' + home.id + '/hub' + route, overview: path === '/overview' };
+}
+
+function portalRoute(user, home, scope, route, method, body, snapshot) {
+  if (
+    !['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(method) ||
+    typeof route !== 'string' ||
+    route.length > 512 ||
+    !/^\/[a-zA-Z0-9_/?=-]+$/.test(route)
+  )
+    return;
+  const base = home && '/homes/' + home.id;
+  const owner = user.isAdmin && home?.canConfigure;
+  if (scope === 'cloud' && owner && method === 'POST' && route === base + '/firmware') {
+    if (body instanceof ArrayBuffer && body.byteLength >= 288 && body.byteLength <= 6 * 1024 * 1024)
+      return { path: route, upload: true, timeout: 125000 };
+    return;
+  }
+  if (method === 'GET') {
+    if (body !== undefined) return;
+  } else {
+    if (!record(body)) return;
+    try {
+      if (Buffer.byteLength(JSON.stringify(body)) > 80 * 1024) return;
+    } catch {
+      return;
+    }
+  }
+  if (scope === 'hub') return hubRequest(user, home, route, method, body, snapshot);
+  if (scope !== 'cloud') return;
+  const operation = method + ' ' + route;
+  if (account.has(operation)) return { path: route };
+  if (user.isAdmin) {
+    if (administration.has(operation) || userUpdate.test(operation)) return { path: route };
+    const file = journal.exec(operation);
+    if (file) return { path: route, log: file[1], download: !!file[2] };
+  }
+  if (!home || !route.startsWith(base)) return;
+  const suffix = method + ' ' + route.slice(base.length);
+  if (suffix === 'GET ' || suffix === 'GET /history') return { path: route };
+  if (!owner) return;
+  if (suffix === 'GET /hub/overview') return { path: route, overview: true };
+  if (
+    configuration.has(suffix) ||
+    member.test(suffix) ||
+    revoke.test(suffix) ||
+    install.test(suffix) ||
+    /^GET \/firmware\/jobs\/[a-zA-Z0-9_-]{1,80}$/.test(suffix)
+  )
+    return { path: route };
+}
+
+// A public hub snapshot and a service response are different contracts. Never
+// expose the web session, even if a future server adds it to a nested response.
+function portalResult(request, data, session) {
+  if (request.log) {
+    if (typeof data !== 'string') throw Error('Invalid log');
+    return redact(data, session);
+  }
+  if (!record(data) && !(request.path.endsWith('/service/board-profiles') && Array.isArray(data)))
+    throw Error('Invalid response');
+  if (request.overview) {
+    data = parsePublicSnapshot(data, true);
+    if (!data) throw Error('Invalid snapshot');
+  }
+  return JSON.parse(
+    JSON.stringify(data, (key, value) => {
+      if (
+        /^(?:(?:x-fcplcn-)?csrf(?:[-_]?token)?|(?:set-?)?cookies?|authorization|password|botToken|ticket|__proto__)$/i.test(
+          key,
+        )
+      )
+        return undefined;
+      if (key === 'token' && !request.path.endsWith('/invites')) return undefined;
+      if (typeof value === 'string') return redact(value, session);
+      return value;
+    }),
+  );
+}
+
+function redact(value, session) {
+  return value
+    .replaceAll(session.csrf, '[скрыто]')
+    .replaceAll(session.cookie.split('=')[1], '[скрыто]');
+}
+
+// Only date-derived filenames in the operating system's Downloads directory.
+async function saveLog(date, data, directory, signal) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error('Invalid log date');
+  for (let i = 0; i < 1000; i++) {
+    const filename = 'FCPLCn-cloud-' + date + (i ? ' (' + i + ')' : '') + '.log';
+    const target = join(directory, filename);
+    signal?.throwIfAborted();
+    let file;
+    try {
+      file = await open(target, 'wx', 0o600);
+    } catch (error) {
+      if (error.code === 'EEXIST') continue;
+      throw error;
+    }
+    try {
+      await file.writeFile(data, { signal });
+      await file.close();
+      return { filename };
+    } catch (error) {
+      await file.close().catch(() => {});
+      await unlink(target).catch(() => {});
+      throw error;
+    }
+  }
+  throw Error('Log name in use');
+}
+
+module.exports = { portalRoute, portalResult, saveLog };

@@ -71,7 +71,30 @@ async function fixture(dir) {
   const cert = await fs.readFile(join(dir, 'cert.pem'), 'utf8');
   const clip = await fs.readFile(join(dir, 'segment-00000000.ts'));
   const jpeg = await fs.readFile(join(root, '../hub/server/assets/camera-demo.jpg'), 'base64');
-  const user = { id: randomUUID(), username: 'operator', isAdmin: true };
+  const user = {
+    id: randomUUID(),
+    name: 'Администратор',
+    username: 'operator',
+    isAdmin: true,
+    notificationsEnabled: true,
+  };
+  const notice = {
+    id: randomUUID(),
+    homeName: 'Загородный дом',
+    at: new Date().toISOString(),
+    message: 'Хаб подключён',
+    read: false,
+  };
+  const water = {
+    id: 'water',
+    name: 'Водоснабжение',
+    available: true,
+    latched: false,
+    error: null,
+    relayId: 'rly-0/2',
+    valveOpen: false,
+    sensors: [{ id: 'leak', name: 'Кухня', wet: false, inputId: 'in-0/3', contact: 'no' }],
+  };
   const home = { id: randomUUID(), name: 'Загородный дом', role: 'owner', canConfigure: true };
   const office = { ...home, id: randomUUID(), name: 'Офис', canConfigure: false, role: 'viewer' };
   const officeCamera = { id: randomUUID(), name: 'Холл', revision: 1 };
@@ -126,6 +149,16 @@ async function fixture(dir) {
     if (pathname === '/api/v1/session') return json({ authenticated: true, user, csrfToken });
     if (pathname === '/api/v1/auth/logout') return json({ ok: true });
     if (pathname === '/api/v1/homes') return json({ homes: [home, office] });
+    if (pathname === '/api/v1/notifications')
+      return json({ notifications: [notice], unread: notice.read ? 0 : 1 });
+    if (pathname === '/api/v1/notifications/read') {
+      assert.equal(req.method, 'PATCH');
+      notice.read = true;
+      return json({ ok: true });
+    }
+    if (pathname === '/api/v1/admin/users')
+      return json({ users: [{ ...user, homeIds: [home.id] }], homes: [home, office] });
+    if (pathname === base + '/history') return json({ events: [] });
     if (pathname === base + '/tile-layout') return json({ revision: 0, order: [] });
     const second = '/api/v1/homes/' + office.id + '/hub/cameras';
     if (pathname === second) return json({ cameras: [officeCamera] });
@@ -133,33 +166,59 @@ async function fixture(dir) {
       return json({ jpeg, capturedAt: new Date().toISOString() });
     assert.ok(pathname.startsWith(base + '/hub/'));
     const path = pathname.slice(base.length + 4);
+    if (path === '/devices/fcplcn-demo/service/controllers/leaks/valve') {
+      assert.deepEqual(body, { id: 'water', open: true, baseRevision: 7 });
+      water.valveOpen = true;
+      return json({ ok: true, revision: 7, items: [water] });
+    }
     if (path === '/overview')
       return json({
+        product: { name: 'FCPLCn' },
+        commands: [],
+        outages: [],
+        now: Date.now(),
         cloud: { online: true },
         broker: { connected: true },
         devices: [
           {
             id: 'fcplcn-demo',
+            bootId: 'start-1',
+            management: { supported: true, busy: false },
             status: 'online',
             online: true,
             name: 'Контроллер',
             room: 'Прихожая',
             controllers: {
+              leaks: { fresh: true, data: { enabled: true, revision: 7, items: [water] } },
               security: {
                 fresh: true,
                 data: {
                   enabled: true,
                   armed: false,
+                  readyToArm: true,
+                  sirenActual: false,
                   items: [
-                    { id: 'door', name: 'Дверь' },
-                    { id: 'other', name: 'Окно' },
+                    {
+                      id: 'door',
+                      name: 'Дверь',
+                      inputId: 'in-0/1',
+                      available: true,
+                      active: false,
+                    },
+                    {
+                      id: 'other',
+                      name: 'Окно',
+                      inputId: 'in-0/2',
+                      available: true,
+                      active: false,
+                    },
                   ],
                 },
               },
             },
           },
         ],
-        scenes: { definitions: [] },
+        scenes: { definitions: [], runs: [] },
       });
     if (path === '/cameras/discover') {
       assert.equal(body.address, '192.168.10.1');
@@ -294,7 +353,31 @@ async function check(app, dir, mock) {
       path: join(root, '.artifacts', 'home-camera-' + name + '.png'),
       scale: 'css',
     });
-  await page.locator('.pult-tile-source').click();
+  await expect(page.locator('.bell b')).toHaveText('1');
+  await page.locator('.bell').click();
+  await expect(page.locator('[data-cloud-notification]')).toContainText('Хаб подключён');
+  await page.getByText('Отметить все прочитанными').click();
+  await expect(page.locator('.bell b')).toHaveCount(0);
+  await page.locator('[data-action=profile]').click();
+  await page.locator('[data-tab=profile]').click();
+  await expect(page.getByText('Профиль и безопасность')).toBeVisible();
+  await page.locator('nav [data-tab=admin]').click();
+  await expect(page.locator('[data-admin-user]')).toBeVisible();
+  await shot('admin');
+  await page.locator('nav [data-tab=scenes]').click();
+  await expect(page.locator('[data-scene-create]')).toBeVisible();
+  await page.locator('nav [data-tab=events]').click();
+  await page.getByText('Облачные действия').click();
+  await page.locator('nav [data-tab=dashboard]').click();
+  await page.locator('.pult-kind-leaks .pult-tile-source').click();
+  await page.locator('[data-valve=open]').click();
+  await page.locator('#dialog [data-action=confirm]').click();
+  await expect(page.locator('[data-leak-valve-status]')).toHaveAttribute(
+    'data-leak-valve-status',
+    'open',
+  );
+  await page.locator('[data-action=security]').click();
+  await expect(page.locator('#dialog')).toContainText('Сирена');
   const linked = page.locator('[data-security-camera-preview=door]');
   await expect(linked).toBeEnabled();
   await expect(page.locator('[data-security-camera-preview=other]')).toBeDisabled();
@@ -423,10 +506,11 @@ async function check(app, dir, mock) {
   await expect(page.locator('.overview')).toBeVisible();
   await stopped();
   mock.user.isAdmin = false;
+  mock.user.notificationsEnabled = false;
   mock.home.canConfigure = false;
   mock.home.role = 'viewer';
   await page.locator('header [data-action=refresh]').click();
-  await expect(page.locator('nav [data-tab=users]')).toHaveCount(0);
+  await expect(page.locator('[data-tab=admin],[data-tab=controllers],.bell')).toHaveCount(0);
   await tab.click();
   await expect(photos).toHaveCount(mock.cameras.length);
   await expect(
@@ -440,7 +524,7 @@ async function check(app, dir, mock) {
   await expect(page.locator('[data-camera-card="' + mock.cameras[0].id + '"]')).toHaveCount(0);
   await stopped();
   console.log(
-    'FCPLCn Home camera checks passed for photos, discovery, folder selection, HLS, archive download, monitor, teardown, security sensors, switching homes and viewer access.',
+    'FCPLCn Home passed notification, profile, admin, scene, event, valve, security, camera, monitor, archive and role checks.',
   );
 }
 

@@ -37,6 +37,14 @@ contextBridge.exposeInMainWorld('homeCloud', {
   tilePosition: (homeId) => invoke('tilePosition', homeId),
   setTilePosition: (homeId, position) => invoke('setTilePosition', homeId, position),
   snapshot: (homeId) => invoke('snapshot', homeId),
+  portal: (id, homeId, scope, route, method, body) =>
+    invoke('portal', id, homeId, scope, route, method, body),
+  cancelPortal: (id) => invoke('cancel-portal', id),
+  onUploadProgress: (handler) => {
+    const listener = (_event, data) => handler(data);
+    ipcRenderer.on('home:upload-progress', listener);
+    return () => ipcRenderer.off('home:upload-progress', listener);
+  },
   camera: (id, homeId, route, method, body) => invoke('camera', id, homeId, route, method, body),
   cancelCamera: (id) => invoke('cancel-camera', id),
   saveRecording: (homeId, route) => invoke('save-recording', homeId, route),

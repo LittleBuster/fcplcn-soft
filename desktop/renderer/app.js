@@ -6,6 +6,8 @@ import {
   login,
   updateButton,
   heading,
+  tabAllowed,
+  notificationButton,
   footer,
   dashboard,
   visibleDevices,
@@ -48,6 +50,111 @@ const pages = {
   events,
   cameras: (s) => `<div data-home-cameras>${homePicker(s)}</div>`,
 };
+const managementTabs = new Set(['admin', 'profile', 'notifications']);
+const panelTab = (s) =>
+  !s.demo && (managementTabs.has(s.tab) || ['scenes', 'controllers', 'events'].includes(s.tab));
+let panel;
+function closePanel() {
+  const previous = panel;
+  panel = undefined;
+  previous?.controller.abort();
+  previous?.unmount?.();
+}
+function setUnread(s, count) {
+  if (s !== state || !Number.isSafeInteger(count) || count < 0 || count === s.unread) return;
+  s.unread = count;
+  const bell = root.querySelector('.bell');
+  if (bell) bell.outerHTML = notificationButton(s);
+}
+async function checkUnread(s) {
+  if (
+    !tabAllowed(s, 'notifications') ||
+    s.tab === 'notifications' ||
+    s.reading ||
+    Date.now() - s.unreadStamp < 30000
+  )
+    return;
+  const id = (s.reading = crypto.randomUUID());
+  s.unreadStamp = Date.now();
+  try {
+    const data = await s.api.portal(id, undefined, 'cloud', '/notifications', 'GET');
+    if (s.tab !== 'notifications' && s.reading === id) setUnread(s, data.unread);
+  } catch (error) {
+    // A missing notifications service must not interrupt control of the home.
+    if (s === state && error.code === 'SESSION_EXPIRED') handleFailure(error);
+  } finally {
+    if (s.reading === id) s.reading = undefined;
+  }
+}
+function panelIdentity(s) {
+  return JSON.stringify([
+    s.tab,
+    s.home?.id,
+    s.homes,
+    s.user.id,
+    s.user.isAdmin,
+    s.user.notificationsEnabled,
+  ]);
+}
+async function showPanel(s, container) {
+  const page = (panel = { key: panelIdentity(s), controller: new AbortController() });
+  const current = () => panel === page && state === s && container.isConnected;
+  const expired = () => {
+    if (current()) handleFailure({ code: 'SESSION_EXPIRED' });
+  };
+  try {
+    const { mount } = managementTabs.has(s.tab)
+      ? await import('./generated/admin.js')
+      : await import('./generated/panels.js');
+    if (!current()) return;
+    page.unmount = mount(container, {
+      tab: s.tab,
+      home: s.home,
+      homes: s.homes,
+      user: s.user,
+      origin: s.origin,
+      api: s.api,
+      signal: page.controller.signal,
+      expired,
+      adminSection: s.adminSection,
+      onSection(value) {
+        if (current()) s.adminSection = value;
+      },
+      back() {
+        if (current()) navigate('dashboard');
+      },
+      async account() {
+        const { user } = await s.api.refreshAccount();
+        if (!current()) throw new DOMException('Страница закрыта', 'AbortError');
+        if (s.user.isAdmin !== user.isAdmin) await refresh(true);
+        else {
+          s.user = user;
+          root.querySelector('.top').outerHTML = heading(s);
+        }
+        return user;
+      },
+      refresh(homeId) {
+        if (current()) return refresh(true, homeId);
+      },
+      unread(count) {
+        if (current()) setUnread(s, count);
+      },
+      notify(...args) {
+        if (current()) notify(...args);
+      },
+      status(online) {
+        if (!current()) return;
+        s.panelOnline = online;
+        root.querySelector('footer').outerHTML = footer(s);
+      },
+    });
+  } catch (error) {
+    if (current()) {
+      closePanel();
+      container.innerHTML = empty('Раздел недоступен', errorMessage(error), 'alert');
+    }
+  }
+}
 let cameras;
 
 function closeCameras() {
@@ -115,6 +222,7 @@ function setSavedPassword(form, saved) {
 }
 
 function signIn() {
+  closePanel();
   closeCameras();
   pager?.dispose();
   pager = null;
@@ -177,7 +285,7 @@ function signIn() {
       }
     });
 }
-function showSession({ user, homes, api }) {
+function showSession({ user, homes, api, origin = lastOrigin }) {
   clearTimeout(notice);
   toast.hidden = true;
   const demo = !!api;
@@ -191,7 +299,8 @@ function showSession({ user, homes, api }) {
     tab: 'dashboard',
     api: api || cloud,
     demo,
-    host: demo ? '' : new URL(lastOrigin).host,
+    origin,
+    host: demo ? '' : new URL(origin).host,
     filter: 'Все',
     room: '',
     hours: 24,
@@ -420,6 +529,13 @@ function drawCards(s, container, devices) {
 function render() {
   const s = state;
   if (!s) return;
+  if (panel && !s.problem && !s.loading && panel.key === panelIdentity(s)) {
+    // Keep editors, pending confirmations and selected periods alive across account polls.
+    root.querySelector('.top').outerHTML = heading(s);
+    root.querySelector('footer').outerHTML = footer(s);
+    return;
+  }
+  closePanel();
   // Keep the live players, monitor, drafts and archive position while account access refreshes.
   if (
     s.tab === 'cameras' &&
@@ -455,7 +571,7 @@ function render() {
   pager = null;
   unmountTiles(previous);
   const title =
-    s.tab === 'dashboard' || s.tab === 'cameras'
+    s.tab === 'dashboard' || s.tab === 'cameras' || panelTab(s)
       ? ''
       : `<div class="row subhead"><h1>${titles[s.tab]}</h1>${s.tab === 'users' ? '<span class="dim">Только просмотр</span>' : s.home ? homePicker(s) : ''}</div>`;
   let html;
@@ -464,14 +580,23 @@ function render() {
       (s.tab === 'dashboard' && s.home ? hero(s) : '') +
       empty('Данные недоступны', s.problem, 'alert') +
       '<button class="retry" data-action="refresh">Повторить</button>';
-  else if (s.tab !== 'users' && !s.home)
-    html = empty('Нет доступных домов', 'Обратитесь к администратору облака.', 'home');
+  else if (s.tab !== 'users' && !managementTabs.has(s.tab) && !s.home)
+    html = empty(
+      'Нет доступных домов',
+      s.user.isAdmin
+        ? 'Добавьте дом в разделе «Администрирование».'
+        : 'Обратитесь к администратору облака.',
+      'home',
+    );
   else if (s.loading) html = empty('Получаем данные…');
+  else if (panelTab(s)) html = `<div data-home-panel>${s.home ? homePicker(s) : ''}</div>`;
   else html = pages[s.tab](s);
   const paged = s.tab === 'dashboard' && !s.problem && s.data && !s.loading;
   root.innerHTML = `${heading(s)}<main class="inside${paged ? ' paged' : ''}"><div class="wrap">${title}${html}</div></main>${footer(s)}`;
   const cameraHost = root.querySelector('[data-home-cameras]');
   if (cameraHost) void showCameras(s, cameraHost);
+  const panelHost = root.querySelector('[data-home-panel]');
+  if (panelHost) void showPanel(s, panelHost);
   drawGrid(s, root.querySelector('.devices'));
   root.querySelector('.inside').scrollTop = pos;
 }
@@ -492,7 +617,7 @@ function handleFailure(error) {
   state.history = null;
   if (dialog.open) dialog.close();
 }
-async function refresh(force = false) {
+async function refresh(force = false, requestedHome) {
   const s = state;
   if (
     !s ||
@@ -502,6 +627,7 @@ async function refresh(force = false) {
   )
     return;
   clearTimeout(poll);
+  void checkUnread(s);
   const gen = ++generation;
   const current = () => s === state && gen === generation;
   root.querySelector('[data-action=refresh]')?.classList.add('spin');
@@ -510,6 +636,11 @@ async function refresh(force = false) {
       const { user, homes } = await s.api.refreshAccount();
       if (!current()) return;
       const adminChanged = s.user.isAdmin !== user.isAdmin;
+      const notificationsChanged = s.user.notificationsEnabled !== user.notificationsEnabled;
+      if (notificationsChanged) {
+        s.unread = 0;
+        s.unreadStamp = 0;
+      }
       s.user = user;
       if (!user.isAdmin) {
         s.users = null;
@@ -519,15 +650,18 @@ async function refresh(force = false) {
       for (const id of s.layouts.keys()) if (!homes.some((h) => h.id === id)) s.layouts.delete(id);
       s.homesStamp = Date.now();
       const previous = s.home;
-      s.home = homes.find((h) => h.id === previous?.id) || homes[0];
+      s.home = homes.find((h) => h.id === (requestedHome || previous?.id)) || homes[0];
+      if (!tabAllowed(s, s.tab)) s.tab = 'dashboard';
       if (
         adminChanged ||
+        notificationsChanged ||
         s.home?.id !== previous?.id ||
         s.home?.role !== previous?.role ||
         s.home?.canConfigure !== previous?.canConfigure ||
         s.home?.securityControl !== previous?.securityControl
       ) {
         s.data = s.history = s.events = s.selected = null;
+        s.panelOnline = undefined;
         s.problem = '';
         s.loading = true;
         s.filteredPosition = 0;
@@ -538,7 +672,9 @@ async function refresh(force = false) {
       }
     }
     const home = s.home?.id;
-    if (s.tab === 'users' && s.user.isAdmin) {
+    if (panelTab(s)) {
+      if (force) closePanel();
+    } else if (s.tab === 'users' && s.user.isAdmin) {
       const users = await s.api.users();
       if (!current()) return;
       s.users = users;
@@ -600,11 +736,12 @@ function scheduleRefresh(s) {
     }, 15000);
 }
 function navigate(tab, home = state.home) {
-  if (!Object.hasOwn(pages, tab) || (tab === 'users' && !state.user.isAdmin)) return;
+  if (!tabAllowed({ ...state, home }, tab)) return;
   const s = state;
   if (tab !== s.tab || home !== s.home) s.cameraOnline = undefined;
   // The cameras tab does not poll PLCs. Fetch fresh readings before re-enabling dashboard controls.
-  if (tab === 'cameras') s.data = null;
+  if (tab === 'cameras' || panelTab({ ...s, tab })) s.data = null;
+  s.panelOnline = undefined;
   if (home !== s.home) {
     s.data = null;
     s.filteredPosition = 0;
@@ -619,7 +756,8 @@ function navigate(tab, home = state.home) {
   s.history = null;
   s.users = null;
   s.events = null;
-  s.loading = tab !== 'cameras' && !!(tab === 'users' || tab === 'events' || !s.data);
+  s.loading =
+    !panelTab(s) && tab !== 'cameras' && !!(tab === 'users' || tab === 'events' || !s.data);
   root.querySelector('.inside').scrollTop = 0;
   render();
   refresh();
@@ -631,7 +769,12 @@ function showProfile() {
     `<div class="profile-body"><strong>${esc(s.user.name)}</strong><small>${esc(s.user.username)} · ${esc(roleName(s.user, s.home))}</small></div>
  <div class="row detail"><span>Подключение</span><strong>${s.demo ? 'Деморежим' : esc(s.host)}</strong></div>
  <div class="row detail"><span>Доступных домов</span><strong>${s.homes.length}</strong></div>
- ${s.demo ? '' : `<div class="row detail"><span>Приложение</span>${updateButton()}</div>`}
+ ${
+   s.demo
+     ? ''
+     : `<div class="row detail"><span>Приложение</span>${updateButton()}</div>
+ <button class="option" data-tab="profile">${icon('lock')}<span><strong>Безопасность</strong><small>Логин, пароль и двухфакторная защита</small></span>${icon('right', 16)}</button>`
+ }
  <div class="actions">${s.demo ? '<button data-action="demo">Сменить роль</button>' : ''}<button data-action="logout">${icon('logout')} Выйти</button></div>`,
   );
 }
@@ -756,7 +899,14 @@ function toggle(item) {
   if (!item.writable || !item.online || typeof item.value !== 'boolean' || !state.data.online)
     return;
   const action = { id: item.id, value: !item.value };
-  const caption = item.value ? 'Выключить' : 'Включить';
+  const caption =
+    item.controller === 'security'
+      ? item.value
+        ? 'Снять с охраны'
+        : 'Поставить под охрану'
+      : item.value
+        ? 'Выключить'
+        : 'Включить';
   const send = () => execute(action, 'Состояние изменено');
   if (state.demo || item.controller === 'lights') send();
   else
@@ -787,6 +937,34 @@ function adjust(item, by = 0) {
       dialog.querySelector('.stepper strong').textContent = fmt(n) + ' °C';
     };
 }
+function securityDetails() {
+  const systems = state.data?.devices.filter((item) => item.controller === 'security') || [];
+  if (systems.length === 1) return inspect(systems[0]);
+  modal(
+    'Охрана дома',
+    systems
+      .map(
+        (item, index) =>
+          `<button class="option" data-security="${index}">${icon('shield')}<span><strong>${esc(item.deviceName)}</strong><small>${esc(stateLabel(item))}</small></span>${icon('right', 16)}</button>`,
+      )
+      .join(''),
+  );
+  dialog.querySelectorAll('[data-security]').forEach((button) => {
+    button.onclick = () => inspect(systems[button.dataset.security]);
+  });
+}
+function valveActions(item) {
+  if (state.home.role === 'viewer' || state.demo) return '';
+  const canConfigure = state.user.isAdmin && state.home.canConfigure;
+  const warning =
+    canConfigure && !item.canOpen && item.valveOpen !== true
+      ? '<small class="valve-note">Чтобы открыть воду, нужны связь с ПЛК и подтверждение, что все датчики сухие.</small>'
+      : '';
+  return `${warning}<div class="actions">
+    <button data-valve="close" ${item.canClose ? '' : 'disabled'}>Перекрыть воду</button>
+    ${canConfigure ? `<button class="primary" data-valve="open" ${item.canOpen ? '' : 'disabled'}>Открыть воду</button>` : ''}
+  </div>`;
+}
 function inspect(item) {
   const rows = [];
   const add = (name, value) =>
@@ -811,6 +989,13 @@ function inspect(item) {
   const canSwitch =
     item.writable && item.online && state.home.role !== 'viewer' && typeof item.value === 'boolean';
   const security = item.controller === 'security';
+  if (security && item.online) {
+    if (item.remaining > 0) add('До смены режима', item.remaining + ' с');
+    if (typeof item.siren === 'boolean') add('Сирена', item.siren ? 'Включена' : 'Выключена');
+    if (item.reason) add('Причина', item.reason);
+    if (item.value === false && item.tile?.module?.data.readyToArm === false)
+      add('Готовность', 'Постановка недоступна');
+  }
   if (security && item.zones?.length) rows.push('<div data-sensor-cameras></div>');
   const button = thermostat
     ? 'Открыть климат'
@@ -825,7 +1010,7 @@ function inspect(item) {
       : '';
   modal(
     item.name,
-    `<div class="big-symbol ${tone(item)}">${icon(symbol(item), 42)}</div>${rows.join('')}${button ? `<div class="actions"><button data-action="confirm" class="primary">${button}</button></div>` : ''}`,
+    `<div class="big-symbol ${tone(item)}">${icon(symbol(item), 42)}</div>${rows.join('')}${item.controller === 'leaks' ? valveActions(item) : ''}${button ? `<div class="actions"><button data-action="confirm" class="primary">${button}</button></div>` : ''}`,
     () => {
       if (thermostat) {
         state.selected = item.id;
@@ -833,6 +1018,26 @@ function inspect(item) {
       } else if (canSwitch) toggle(item);
     },
   );
+  const home = state.home.id;
+  dialog.querySelectorAll('[data-valve]').forEach((button) => {
+    button.onclick = () => {
+      const open = button.dataset.valve === 'open';
+      const send = () => {
+        if (state.home?.id === home)
+          void execute({ id: item.id, open }, open ? 'Вода открыта' : 'Вода перекрыта');
+      };
+      if (open)
+        modal(
+          'Открыть воду?',
+          `<p>${esc(item.name)} · ${esc(item.deviceName)}</p><p>Убедитесь, что причина протечки устранена.</p>${buttonRow('Открыть воду')}`,
+          send,
+        );
+      else {
+        dialog.close();
+        send();
+      }
+    };
+  });
   const panel = dialog.querySelector('[data-sensor-cameras]');
   if (panel) void showCameras(state, panel, { deviceId: item.deviceId, zones: item.zones });
 }
@@ -871,11 +1076,13 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (data.action === 'profile') return showProfile();
+  if (data.action === 'security') return securityDetails();
   if (data.action === 'homes') return selectHome();
   if (data.action === 'illustration') return chooseIllustration(s);
   if (data.action === 'save-illustration') return saveIllustration(s, button);
   if (data.action === 'logout') {
     dialog.close();
+    closePanel();
     closeCameras();
     working = true;
     generation++;
@@ -895,9 +1102,17 @@ document.addEventListener('click', async (event) => {
     dialog.close();
     const home = s.homes.find((entry) => entry.id === data.home);
     if (!home) return refresh(true);
-    return navigate(s.tab === 'cameras' ? 'cameras' : 'dashboard', home);
+    return navigate(
+      (s.tab === 'cameras' || panelTab(s)) && tabAllowed({ ...s, home }, s.tab)
+        ? s.tab
+        : 'dashboard',
+      home,
+    );
   }
-  if (data.tab) return navigate(data.tab);
+  if (data.tab) {
+    if (dialog.open) dialog.close();
+    return navigate(data.tab);
+  }
   if (data.filter) {
     s.filter = data.filter;
     s.filteredPosition = 0;
@@ -937,7 +1152,9 @@ signIn();
 initUpdates(
   () =>
     working ||
-    root.querySelector('[data-home-cameras]')?.shadowRoot?.querySelector('dialog[open]') ||
+    root
+      .querySelector('[data-home-cameras], [data-home-panel]')
+      ?.shadowRoot?.querySelector('dialog[open]') ||
     pager?.gesture?.mode ||
     [...(state?.layouts.values() || [])].some((layout) => layout.saving),
 );

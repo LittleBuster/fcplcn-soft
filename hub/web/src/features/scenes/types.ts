@@ -1,6 +1,7 @@
 /** @file Контракты панели, редактора и группы сценариев. */
 
 import type { DeviceView, SceneDefinition, ScenesSnapshot } from '../../../../shared/types.js';
+import type { ComponentChildren } from 'preact';
 
 /** Группа отображения пользовательской библиотеки. */
 export type SceneGroup = 'instant' | 'scheduled';
@@ -17,6 +18,7 @@ export interface ScenesPanelProps {
   expanded?: boolean;
   clearNoticeToken?: number;
   showQuick?: boolean;
+  scheduleControl?: (scene: SceneDefinition, disabled: boolean) => ComponentChildren;
 }
 
 /** Редактор удерживает исходную ревизию и локальный черновик до успешного сохранения. */

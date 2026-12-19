@@ -601,6 +601,95 @@ test('scene projection leaves defaults to the hub palette and preserves user ove
   assert.equal(scenes[3].schedule.enabled, true);
 });
 
+test('security details include only fresh inputs and no private sensor metadata', async () => {
+  const { api, plc } = fixture({ securityControl: true });
+  const controller = plc.controllers.security;
+  Object.assign(controller.data, {
+    armed: true,
+    phase: 'alarm',
+    sirenActual: true,
+    alarmReason: 'Дверь',
+    items: [
+      {
+        id: 'door',
+        name: 'Вход',
+        inputId: 'in-0/1',
+        available: true,
+        active: true,
+        latched: true,
+        private: 'hidden',
+      },
+    ],
+  });
+  await api.login(credentials);
+  const read = async () =>
+    (await api.snapshot(homeId)).devices.find((d) => d.controller === 'security');
+  const active = await read();
+  assert.equal(active.siren, true);
+  assert.equal(active.reason, 'Дверь');
+  assert.deepEqual(active.zones, [
+    { id: 'door', name: 'Вход', input: 'in-0/1', active: true, latched: true, error: '' },
+  ]);
+  controller.fresh = false;
+  const offline = await read();
+  assert.equal(offline.writable, false);
+  assert.equal(offline.zones[0].active, null);
+  assert.equal(offline.siren, null);
+});
+
+test('only an admin can reopen a dry valve, with fresh readings and relay confirmation', async () => {
+  const { api, calls, routes, plc } = fixture({ isAdmin: true, role: 'owner' });
+  const controller = plc.controllers.leaks;
+  const item = controller.data.items[0];
+  const action = { id: plcId + '/leaks/tap', open: true };
+  item.relayId = 'rly-0/1';
+  item.error = null;
+  const sensor = { id: 'floor', inputId: 'in-0/1', contact: 'no', name: 'Пол', wet: false };
+  item.sensors = [sensor];
+  const route = 'POST ' + device + '/service/controllers/leaks/valve';
+  const reply = (valveOpen) => ({
+    status: 200,
+    data: { ok: true, revision: 11, items: [{ id: 'tap', valveOpen }] },
+  });
+  routes[route] = () => reply(false);
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  sensor.wet = true;
+  await assert.rejects(api.command(homeId, action), { code: 'FORBIDDEN' });
+  sensor.wet = false;
+  controller.data.revision++;
+  await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+  assert.ok(!calls.some((call) => call.key === route));
+  controller.data.revision--;
+  await assert.rejects(api.command(homeId, action), { code: 'UNCONFIRMED' });
+  routes[route] = () => reply(true);
+  assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+  assert.deepEqual(calls.at(-1).body, { id: 'tap', open: true, baseRevision: 11 });
+});
+
+test('operators can close water on a wet alarm, viewers cannot move the valve', async () => {
+  for (const role of ['operator', 'viewer']) {
+    const { api, calls, routes } = fixture({ role });
+    const id = plcId + '/leaks/tap';
+    const route = 'POST ' + device + '/service/controllers/leaks/valve';
+    routes[route] = () => ({
+      status: 200,
+      data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
+    });
+    await api.login(credentials);
+    await api.snapshot(homeId);
+    await assert.rejects(api.command(homeId, { id, open: true }), { code: 'FORBIDDEN' });
+    const closing = api.command(homeId, { id, open: false });
+    if (role === 'viewer') {
+      await assert.rejects(closing, { code: 'FORBIDDEN' });
+      assert.ok(!calls.some((call) => call.key === route));
+    } else {
+      assert.deepEqual(await closing, { status: 'applied' });
+      assert.deepEqual(calls.at(-1).body, { id: 'tap', open: false });
+    }
+  }
+});
+
 test('projection respects security and owner-only actions and omits stale measurements', async () => {
   const { api, snapshot } = fixture();
   await api.login(credentials);

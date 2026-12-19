@@ -14,9 +14,19 @@ const tabs = {
   thermo: 'Климат',
   scenes: 'Сценарии',
   cameras: 'Камеры',
+  controllers: 'Контроллеры',
   events: 'События',
+  admin: 'Администрирование',
   users: 'Доступ',
 };
+export function tabAllowed(s, id) {
+  if (id === 'admin') return !s.demo && s.user.isAdmin;
+  if (id === 'controllers') return !s.demo && s.user.isAdmin && s.home?.canConfigure === true;
+  if (id === 'users') return s.demo && s.user.isAdmin;
+  if (id === 'notifications') return !s.demo && s.user.notificationsEnabled;
+  if (id === 'profile') return !s.demo;
+  return Object.hasOwn(tabs, id);
+}
 const family = {
   lights: 'Свет',
   sockets: 'Розетки',
@@ -76,21 +86,28 @@ export function heading(s) {
   return `<header class="top"><div class="wrap">
  ${brand}
  <nav aria-label="Разделы">${Object.entries(tabs)
-   .filter(([id]) => id !== 'users' || user.isAdmin)
+   .filter(([id]) => tabAllowed(s, id))
    .map(
      ([id, t]) =>
-       `<button data-tab="${id}" aria-pressed="${id === s.tab}">${icon(id, 18)}${t}</button>`,
+       `<button data-tab="${id}" aria-pressed="${id === s.tab}" title="${t}" aria-label="${t}">${icon(id, 18)}<span>${t}</span></button>`,
    )
    .join('')}</nav>
  <div class="profile"><button class="bare" data-action="refresh" title="Обновить" aria-label="Обновить">${icon('refresh')}</button>
+ ${tabAllowed(s, 'notifications') ? notificationButton(s) : ''}
  <button data-action="profile" class="bare" aria-label="Профиль · ${esc(user.name || user.username)}">${avatar(user)}<span>${esc((user.name || user.username).split(' ')[0])}</span>${icon('down', 16)}</button></div>
  </div></header>`;
 }
+export function notificationButton(s) {
+  const count = s.unread || 0;
+  const label = count ? 'Уведомления · непрочитанных ' + count : 'Уведомления';
+  return `<button class="bare bell" data-tab="notifications" title="${label}" aria-label="${label}" aria-pressed="${s.tab === 'notifications'}">${icon('bell', 21)}${count ? `<b>${count > 99 ? '99+' : count}</b>` : ''}</button>`;
+}
 export function footer(s) {
-  const active = (s.tab === 'cameras' ? s.cameraOnline : s.data?.online) && !s.problem;
+  const online = s.tab === 'cameras' ? s.cameraOnline : (s.panelOnline ?? s.data?.online);
+  const active = online && !s.problem;
   const saving = s.layouts.get(s.home?.id)?.saving;
   return `<footer><div class="wrap"><span class="${s.problem ? 'red' : active ? 'mint' : ''}">${icon('cloud', 18)} ${s.demo ? 'Деморежим' : s.problem ? 'Связь прервана' : s.host}</span><b>·</b><span>${esc(roleName(s.user, s.home))}</span><div class="spacer"></div>
- ${s.home ? `<span class="link-state">${icon('wifi', 16)} ${s.loading || (s.tab === 'cameras' && s.cameraOnline === undefined && !s.problem) ? 'Подключение…' : active ? 'Хаб на связи' : 'Хаб недоступен'}</span><b>·</b>` : ''}
+ ${s.home && (online !== undefined || s.loading || s.tab === 'cameras') ? `<span class="link-state">${icon('wifi', 16)} ${s.loading || (s.tab === 'cameras' && s.cameraOnline === undefined && !s.problem) ? 'Подключение…' : active ? 'Хаб на связи' : 'Хаб недоступен'}</span><b>·</b>` : ''}
  <span data-layout-status role="status">${saving ? 'Сохраняем раскладку…' : s.stamp ? 'Обновлено в ' + time(s.stamp) : esc(name) + ' Home'}</span></div></footer>`;
 }
 export function homePicker(s) {
@@ -169,7 +186,11 @@ export function hero(s) {
     );
   if (measures.length < 2) measures.push(metric('scenes', 'Сценарии', s.data.scenes.length, ''));
   return `${start}
- <div class="protection ${!online || alarm ? 'red' : security.length && !armed && !disarmed ? 'gold' : 'mint'}">${icon(security.length ? 'shield' : 'wifi', 18)}${!online ? 'Хаб недоступен' : security.length ? securityLabel : 'Хаб на связи'}</div>
+ ${
+   security.length && online
+     ? `<button class="bare protection ${alarm ? 'red' : !armed && !disarmed ? 'gold' : 'mint'}" data-action="security">${icon('shield', 18)}${securityLabel}${icon('right', 14)}</button>`
+     : `<div class="protection ${online ? 'mint' : 'red'}">${icon('wifi', 18)}${online ? 'Хаб на связи' : 'Хаб недоступен'}</div>`
+ }
  <div class="metrics">${measures.join('')}</div>
  </div></section>`;
 }
@@ -188,7 +209,10 @@ export function stateLabel(d) {
     case 'sockets':
       return label(d.value, 'Включена', 'Выключена');
     case 'security':
-      return d.triggered ? 'Тревога' : label(d.value, 'Под охраной', 'Охрана снята');
+      if (d.triggered) return 'Тревога';
+      if (d.tile?.module?.data.phase === 'entry_delay') return 'Время на снятие';
+      if (d.tile?.module?.data.phase === 'exit_delay') return 'Время на выход';
+      return label(d.value, 'Под охраной', 'Охрана снята');
     case 'leaks':
       return label(d.value, 'Протечка', 'Сухо');
     case 'irrigation':
