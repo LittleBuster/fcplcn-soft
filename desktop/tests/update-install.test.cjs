@@ -87,6 +87,12 @@ test(
   },
 );
 
+// Under Rosetta, xcrun may only have ARM libraries. Intel Macs reject arch -arm64.
+const underRosetta =
+  process.platform === 'darwin' &&
+  process.arch === 'x64' &&
+  execFileSync('/usr/sbin/sysctl', ['-in', 'sysctl.proc_translated']).toString().trim() === '1';
+
 // Tiny ad hoc signed bundles exercise the real Mach-O and signature checks on
 // either kind of Mac. None of the test executables or installers are launched.
 async function macFixture(root, cpu, version, id = 'net.fcplcn.home') {
@@ -104,14 +110,12 @@ async function macFixture(root, cpu, version, id = 'net.fcplcn.home') {
     }),
   );
   execFileSync('/usr/bin/plutil', ['-convert', 'xml1', plist]);
-  // Prefer a native compiler even when the test runner itself uses Rosetta.
-  execFileSync(
-    '/usr/bin/arch',
-    ['-arm64', '-x86_64', '/usr/bin/clang', '-arch', cpu, '-x', 'c', '-', '-o', executable],
-    {
-      input: 'int main(void) { return 0; }',
-    },
-  );
+  const [compiler, ...prefix] = underRosetta
+    ? ['/usr/bin/arch', '-arm64', '/usr/bin/clang']
+    : ['/usr/bin/clang'];
+  execFileSync(compiler, [...prefix, '-arch', cpu, '-x', 'c', '-', '-o', executable], {
+    input: 'int main(void) { return 0; }',
+  });
   execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', bundle], { stdio: 'pipe' });
   return { bundle, executable };
 }
