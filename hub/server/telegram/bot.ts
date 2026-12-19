@@ -1,4 +1,5 @@
 /** @file Cancellable private-chat polling; checkpoints precede every possible PLC operation. */
+import { log } from '../../shared/node/service-log.js';
 import { formatTelegramMessage } from '../../shared/telegram-format.js';
 import type { TelegramContact, TelegramRuntimeStatus } from '../../shared/telegram.js';
 import {
@@ -284,7 +285,7 @@ export class TelegramBot {
 
   private reportAlarmStorageError() {
     if (!this.alarmStorageError)
-      console.error('Не удалось записать или прочитать журнал тревог Telegram.');
+      log.error('TELEGRAM', 'Не удалось записать или прочитать журнал тревог Telegram.');
     this.alarmStorageError = true;
   }
 

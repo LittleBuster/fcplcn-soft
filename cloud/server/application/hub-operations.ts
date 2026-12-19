@@ -1,4 +1,5 @@
 /** @file Home-scoped hub operations, authorization and command audit. */
+import { log } from '../../../hub/shared/node/service-log.js';
 import {
   cloudPermitted,
   cloudRoute,
@@ -20,6 +21,7 @@ import { CloudError, object } from '../errors.js';
 import type { CloudPairing } from '../pairing.js';
 import type { CloudHomes } from '../users.js';
 import type { AuditOutcome, CloudAuditResults } from '../storage/audit-results.js';
+import { recentSnapshot } from '../storage/history.js';
 
 interface HubResult {
   status: number;
@@ -28,6 +30,7 @@ interface HubResult {
 
 export interface CloudBridgeAPI {
   snapshot(hubId: string): CloudHubView;
+  pruneHistory?(): void;
   request(
     hubId: string,
     method: CloudMethod,
@@ -93,7 +96,7 @@ export class HubOperations {
     const cached = live?.snapshot ? null : await this.pairing.cached(homeId);
     const snapshot = live?.snapshot || parsePublicSnapshot(cached?.snapshot, true);
     if (!snapshot) throw new CloudError('Хаб ещё не передал состояния', 503);
-    const result = structuredClone(snapshot);
+    const result = recentSnapshot(structuredClone(snapshot));
     if (!live?.online) {
       result.broker = { connected: false, error: 'Нет связи с облачным хабом' };
       for (const device of result.devices) {
@@ -283,7 +286,7 @@ export class HubOperations {
     try {
       await this.auditResults.record(id, outcome);
     } catch {
-      console.warn('FCPLCn: не удалось сохранить результат команды в журнале облака.');
+      log.warn('DATABASE', 'FCPLCn: не удалось сохранить результат команды в журнале облака.');
     }
   }
 

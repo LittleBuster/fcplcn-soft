@@ -15,6 +15,7 @@ import { DevicePage } from '../pages/device';
 import { CloudPanel } from '../cloud';
 import { AccountPanel } from '../account';
 import { BackupPanel } from '../features/backup/panel';
+import { SystemLogs } from '../features/system-logs';
 import { SystemUpdates, type UpdateApi } from '../features/web-update';
 import { api, jsonBody } from '../api';
 import { HouseSecurityStatus } from '../house-security';
@@ -169,6 +170,7 @@ export function App() {
           onBusy={setUpdateBusy}
         />
       )}
+      {system && view === 'backup' && <SystemLogs service="hub" />}
       {view !== 'cameras' && !system && (
         <>
           <PageHeading

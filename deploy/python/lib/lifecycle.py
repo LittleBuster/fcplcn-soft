@@ -14,6 +14,7 @@ from .docker import HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME, Stack, installed
 from .hub_restore import restore_hub_zip
 from .progress import DeploymentProgress
 from .recovery import finish_recovery, pending_recovery, recovery_command, require_recovered, save_recovery
+from .retention import prune_releases
 from .sources import git_origin, prepare_source
 
 
@@ -76,6 +77,7 @@ def publish(stack, previous=None):
     if stack.uses_hub_database:
         stack.hub_database_fence.unlink(missing_ok=True)
     finish_recovery(stack)
+    prune_releases(stack)
 
 
 def prepare_service_update(old, candidate, progress):
@@ -158,6 +160,8 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
         return
 
     with progress.stage("Подготовка исходников FCPLCn"):
+        if old:
+            prune_releases(old)
         ref = selected_ref(args)
         remote = args.repo
         if ref is not None and not remote:
@@ -220,7 +224,7 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
     checkpoint = None
     if old:
         with progress.stage("Резервная копия перед обновлением"):
-            backup = make_backup(old, restart=False, activity=progress.activity)
+            backup = make_backup(old, restart=False, automatic=True, activity=progress.activity)
             if (record["schema"] != old.record["schema"]
                     or candidate.uses_hub_database != old.uses_hub_database):
                 checkpoint = save_recovery(candidate, "update", backup)
@@ -275,7 +279,7 @@ def rollback(args, runner, state):
         raise DeploymentError(f"Изменилась схема БД. Используйте ./deploy/manage.sh {args.role} restore "
                               "--backup с согласованной копией.")
     confirm("Вернуть предыдущую версию кода, сохранив текущие данные?", args.yes)
-    backup = make_backup(old, restart=False)
+    backup = make_backup(old, restart=False, automatic=True)
     try:
         target.start()
     except BaseException:
@@ -305,7 +309,7 @@ def provision_plc(args, stack):
 
 def renew_certificates(stack):
     """Renew an expiring cloud leaf certificate with a recoverable cold snapshot."""
-    backup = make_backup(stack, restart=False)
+    backup = make_backup(stack, restart=False, automatic=True)
     try:
         stack.initialize()
         stack.start()

@@ -16,6 +16,7 @@ import { cloudAccessLock, CloudDatabase, type SQL } from './db.js';
 import { CloudError, email, label, object, only, uuid } from './errors.js';
 import { digest } from './totp.js';
 import type { CloudAuth } from './auth.js';
+import { historyCutoff } from './storage/history.js';
 
 interface Membership {
   id: string;
@@ -561,7 +562,10 @@ export class CloudHomes {
     await this.membership(actor, homeId);
     return (
       await this.db.query(
-        'SELECT a.id,a.created_at,a.operation,a.target,a.status,a.detail,u.name FROM cloud_audit a LEFT JOIN cloud_users u ON u.id=a.actor_id WHERE home_id=$1 ORDER BY a.created_at DESC LIMIT 100',
+        `SELECT a.id,a.created_at,a.operation,a.target,a.status,a.detail,u.name FROM cloud_audit a
+         LEFT JOIN cloud_users u ON u.id=a.actor_id
+         WHERE home_id=$1 AND a.created_at > ${historyCutoff}
+         ORDER BY a.created_at DESC LIMIT 100`,
         [homeId],
       )
     ).rows.map((row) => ({

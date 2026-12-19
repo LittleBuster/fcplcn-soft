@@ -303,14 +303,23 @@ test('archive retention removes expired records and stale work while ignoring sy
   await writeFile(join(orphan, 'clip-00000000.ts'), 'partial from a crash');
   const past = new Date(now - 3600_000);
   await utimes(orphan, past, past);
+  const orphanMarker = join(path, '.retention-' + first.id + '.tmp');
+  await writeFile(orphanMarker, '1');
+  await utimes(orphanMarker, past, past);
   const active = await storage.beginWriting(path, 'e'.repeat(32));
   const staged = join(active, 'clip-00000000.ts');
   await writeFile(staged, 'active bytes');
+  for (const endAt of [now, now - 1, now + 500000, 1e15])
+    await assert.rejects(
+      storage.publish(staged, path, { startAt: now, endAt, session: 'e'.repeat(32) }),
+      { statusCode: 424 },
+    );
   await utimes(active, past, past);
   await symlink(path, join(root, 'Ссылка'));
   await storage.prune(new Map([[first.id, first]]));
   assert.equal(await exists(expired), false);
   assert.equal(await exists(orphan), false);
+  assert.equal(await exists(orphanMarker), false);
   assert.equal(await exists(fresh), true);
   assert.equal(await exists(staged), true);
   assert.deepEqual(await storage.folders(), ['Участок']);

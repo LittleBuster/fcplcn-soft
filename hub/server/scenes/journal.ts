@@ -2,6 +2,7 @@
 import type { CommandView, SceneRun } from '../../shared/types.js';
 import type { HubDatabase, HubSql } from '../database.js';
 import { applyHubMigrations } from '../migrations.js';
+import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 
 const importId = 'scenes-json-runs-v1';
 export type RecordedSceneCommand = CommandView & {
@@ -30,6 +31,7 @@ export class PostgresSceneJournal {
         [importId],
       );
       if (imported.rowCount) for (const run of legacy) await insert(sql, run);
+      await this.prune(sql);
 
       const { rows } = await sql.query<{ data: unknown }>(
         `SELECT data FROM (
@@ -41,6 +43,12 @@ export class PostgresSceneJournal {
       );
       return rows.map(({ data }) => data);
     });
+  }
+
+  async prune(sql: HubSql = this.database): Promise<void> {
+    await sql.query('DELETE FROM hub_scene_runs WHERE started_at <= $1', [
+      new Date(Date.now() - HISTORY_WINDOW_MS),
+    ]);
   }
 
   /** A process can stop between committing the PLC acknowledgement and copying it to the run. */

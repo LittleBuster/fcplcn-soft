@@ -1,0 +1,134 @@
+/* Журнал сервера в разделе администрирования хаба и облака. */
+.system-logs {
+  --log-padding: clamp(14px, 3vw, 22px);
+  font-size: 13px;
+  min-width: 0;
+}
+
+.main-content > .system-logs {
+  margin-bottom: 26px;
+}
+
+.system-logs summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  list-style: none;
+  padding: 18px var(--log-padding);
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.system-logs summary::-webkit-details-marker {
+  display: none;
+}
+
+.system-logs summary:is(:hover, :focus-visible) {
+  outline: 1px solid var(--accent);
+  background: var(--secondary-hover);
+}
+
+.system-logs summary .icon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  color: var(--accent);
+}
+
+.system-logs summary .icon:last-child {
+  margin-left: auto;
+}
+
+.system-logs[open] summary .icon:last-child {
+  transform: rotate(180deg);
+}
+
+.system-logs summary strong {
+  font-size: 16px;
+  letter-spacing: -0.22px;
+}
+
+.system-logs summary small {
+  display: block;
+  margin-top: 5px;
+  font-size: inherit;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.system-log-files {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 16px var(--log-padding) var(--log-padding);
+  border-top: 1px solid var(--line);
+}
+
+.system-log-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.system-log-actions select {
+  min-width: 0;
+  width: auto;
+  max-width: 100%;
+  margin-right: auto;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: var(--input);
+  color: var(--text);
+  min-height: 42px;
+  padding: 8px 12px;
+}
+
+.system-log-actions .button {
+  font-size: inherit;
+  text-decoration: none;
+  padding: 10px 12px;
+}
+
+.system-log-actions a.button:hover {
+  background: var(--accent-hover);
+}
+
+.system-log-files p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.system-log-files [role='alert'] {
+  color: #ffaba7;
+}
+
+.system-log-files pre {
+  padding: 14px;
+  margin: 0;
+  max-height: min(45dvh, 480px);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    13px/1.65 ui-monospace,
+    monospace;
+  color: var(--label);
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.system-log-files pre:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+@media (max-width: 620px) {
+  .system-log-actions select {
+    width: 100%;
+    font-size: 16px;
+  }
+  .system-log-actions .button {
+    flex: 1 1 105px;
+    padding-inline: 5px;
+  }
+}

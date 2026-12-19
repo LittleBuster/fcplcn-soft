@@ -1,6 +1,7 @@
 /** @file The hub captures once at the real sensor edge and preserves text across failures. */
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -21,6 +22,43 @@ const alarm = {
     { id: 'entry', name: 'Вход', latched: true },
   ],
 };
+
+test('old spooled alarms and orphan photos expire even without new events', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-old-attachment-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const queue = join(directory, 'pending-telegram-alarms');
+  const photos = join(directory, 'pending-security-photos');
+  await Promise.all([mkdir(queue), mkdir(photos)]);
+  const expired = new Date(Date.now() - 8 * 86400000);
+  const staleFile = join(photos, randomUUID() + '.jpg');
+  const recent = randomUUID() + '.jpg';
+  await writeFile(staleFile, jpeg);
+  await utimes(staleFile, expired, expired);
+  await writeFile(join(photos, recent), jpeg);
+  await writeFile(
+    join(queue, '0000000000000001.json'),
+    JSON.stringify({
+      source: 'plc/security',
+      at: expired.getTime(),
+      events: [],
+      audience: { tokenHash: '', chatIds: [] },
+    }),
+  );
+  let published = false;
+  const recorder = new AlarmObservationRecorder(
+    {
+      async observe() {
+        published = true;
+      },
+      async forgetDevice() {},
+    },
+    { observationDirectory: directory },
+  );
+  await recorder.stop();
+  assert.equal(published, false);
+  assert.deepEqual(await readdir(queue), []);
+  assert.deepEqual(await readdir(photos), [recent]);
+});
 
 test('security text spools while a single sensor-camera image is in flight and resumes after restart', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'fcplcn-security-attachment-'));

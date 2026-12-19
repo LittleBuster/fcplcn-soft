@@ -4,6 +4,9 @@ import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
 import type { Product } from '../../hub/shared/types.js';
 import { HostUpdates, WebUpdateError } from '../../hub/shared/node/web-update.js';
+import { logsEndpoint, serveLogs, trackServerErrors } from '../../hub/shared/node/log-http.js';
+import { log } from '../../hub/shared/node/service-log.js';
+import { scheduleHistoryCleanup } from '../../hub/server/history-cleanup.js';
 import type { CloudConfig } from './config.js';
 import type { CloudDatabase } from './db.js';
 import type { CloudAuth } from './auth.js';
@@ -30,6 +33,7 @@ import { requireSession, reply } from './http/request.js';
 import { serveCloudWeb } from './http/web.js';
 import { inboxRoutes, notificationIngestRoute } from './http/notifications.js';
 import { CloudNotifications } from './storage/notifications.js';
+import { pruneCloudHistory } from './storage/history.js';
 import { CloudTelegram } from './telegram/index.js';
 import {
   homeTelegramRoutes,
@@ -107,8 +111,27 @@ function errorBody(error: unknown) {
 }
 export function createCloudServer(options: CloudServerOptions) {
   const { config, db, product, bridge, broker, artifacts } = options;
-  const { auth, homes, auditResults, initialize } =
-    options.accounts ?? createCloudAccounts(db, config);
+  const {
+    auth,
+    homes,
+    auditResults,
+    initialize: initializeAccounts,
+  } = options.accounts ?? createCloudAccounts(db, config);
+  const pruneHistory = async () => {
+    bridge.pruneHistory?.();
+    artifacts?.expire();
+    await db.transaction(pruneCloudHistory);
+  };
+  let ready: Promise<void> | undefined;
+  const initialize = () =>
+    (ready ??= initializeAccounts().then(() =>
+      pruneHistory().catch(() => {
+        log.error(
+          'DATABASE',
+          'Не удалось очистить историю облака при запуске. Очистка повторится через минуту.',
+        );
+      }),
+    ));
   const pairing = new CloudPairing(
     db,
     homes,
@@ -173,6 +196,12 @@ export function createCloudServer(options: CloudServerOptions) {
         config.trustedProxy,
       );
       const context = { path, method, address, request, response };
+      trackServerErrors(response, path);
+      if (method === 'POST' && path === '/api/v1/auth/login')
+        response.once('finish', () => {
+          if (response.statusCode === 200) log.info('AUTH', 'Вход в облако');
+          else if (response.statusCode !== 429) log.warn('AUTH', 'Вход в облако отклонён');
+        });
       if (await uploadCameraArchive(context, cameraDownloads)) return;
       if (await uploadCameraMedia(context, cameraMedia)) return;
       if (await firmwareDownload(context, pairing, artifacts)) return;
@@ -190,6 +219,12 @@ export function createCloudServer(options: CloudServerOptions) {
         const current = requireSession(session);
         if (!['GET', 'HEAD'].includes(method)) auth.csrf(request, current);
         if (await privateAuthRoutes(context, auth, product, current)) return;
+        if (method === 'GET' && (path === logsEndpoint || path.startsWith(logsEndpoint + '/'))) {
+          if (!current.user.isAdmin)
+            throw new CloudError('Действие доступно администратору облака', 403);
+          await serveLogs(response, config.dataDir, path, url.searchParams);
+          return;
+        }
         if (await cloudUpdateRoutes(context, auth, current, updates)) return;
         if (await adminUserRoutes(context, homes, current)) return;
         if (await inboxRoutes(context, current, notifications)) return;
@@ -235,12 +270,14 @@ export function createCloudServer(options: CloudServerOptions) {
   server.keepAliveTimeout = 5000;
   server.maxConnections = 256;
   let auditRetry: ReturnType<typeof setInterval> | undefined;
-  let notificationPrune: ReturnType<typeof setInterval> | undefined;
+  let stopHistoryCleanup: (() => Promise<void>) | undefined;
   let cameraPrune: ReturnType<typeof setInterval> | undefined;
   server.on('listening', () => {
-    const prune = () => void notifications.prune().catch(() => {});
-    prune();
-    notificationPrune = setInterval(prune, 3600_000).unref();
+    stopHistoryCleanup = scheduleHistoryCleanup(async () => {
+      if (!ready) return initialize();
+      await ready;
+      await pruneHistory();
+    });
     cameraPrune = setInterval(() => cameraMedia.expire(), 5000).unref();
     let writing = false;
     auditRetry = setInterval(() => {
@@ -257,7 +294,7 @@ export function createCloudServer(options: CloudServerOptions) {
   server.on('close', () => {
     updates.close();
     clearInterval(auditRetry);
-    clearInterval(notificationPrune);
+    void stopHistoryCleanup?.();
     clearInterval(cameraPrune);
     cameraMedia.clear();
     cameraDownloads.clear();

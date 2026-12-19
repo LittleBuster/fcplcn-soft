@@ -3,6 +3,7 @@
  * @brief Explicit SDSPI or native SDMMC and FatFs lifecycle for the fitted socket.
  */
 #include "microsd.h"
+#include "microsd_logs.h"
 #include "board_profile.h"
 
 #include <array>
@@ -29,6 +30,7 @@ namespace fcplcn::microsd {
 namespace {
 constexpr std::size_t kMaxOpenFiles = 5;
 constexpr sdspi_dev_handle_t kNoDevice = -1;
+constexpr char kLogDirectory[] = "/sdcard/logs";
 constexpr char kStartupPath[] = "/sdcard/startup-config.json";
 constexpr char kStartupStagingPath[] = "/sdcard/.fcplcn-startup.tmp";
 constexpr char kStartupRollbackPath[] = "/sdcard/.fcplcn-startup.old";
@@ -42,33 +44,11 @@ struct CardState {
     BYTE drive = FF_DRV_NOT_USED;
     bool vfsRegistered = false;
     std::atomic_bool mounted{false};
+    LogFiles logs;
 };
 
 std::mutex cardMutex;
 CardState state;
-
-/**
- * @brief Constrain logger filenames to a date or the unsynchronized-time marker.
- * @param[in] day Filename stem supplied by the logger.
- * @return True for an allowed stem.
- */
-bool log_day_valid(std::string_view day)
-{
-    if (day == "unsynced")
-        return true;
-    if (day.size() != 10)
-        return false;
-    for (std::size_t index = 0; index < day.size(); ++index) {
-        const char character = day[index];
-        if (index == 4 || index == 7) {
-            if (character != '-')
-                return false;
-        } else if (character < '0' || character > '9') {
-            return false;
-        }
-    }
-    return true;
-}
 
 /**
  * @brief Map a file operation failure while reserving mount or busy codes for untouched I/O.
@@ -314,6 +294,7 @@ esp_err_t mount_fat()
         return ESP_ERR_NOT_SUPPORTED;
     if (mounted != FR_OK)
         return ESP_FAIL;
+    state.logs = {};
     state.mounted = true;
     return ESP_OK;
 }
@@ -567,6 +548,19 @@ esp_err_t info(FileSystemInfo& result)
 }
 
 /**
+ * @brief Maintain the current volume without waiting for other card operations.
+ * @param[in] uptimeMs Current monotonic time in milliseconds.
+ * @return ESP_OK after maintenance, ESP_ERR_INVALID_STATE while unavailable, or a file error.
+ */
+esp_err_t maintain_logs(std::int64_t uptimeMs)
+{
+    const std::unique_lock lock(cardMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !state.mounted)
+        return ESP_ERR_INVALID_STATE;
+    return state.logs.maintain(kLogDirectory, std::time(nullptr), uptimeMs);
+}
+
+/**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Create the logs directory on demand, then append and synchronize one log batch.
  * @param[in] day Logger-produced date or unsynced marker used as the filename stem.
@@ -578,43 +572,10 @@ esp_err_t info(FileSystemInfo& result)
  */
 LogAppendResult append_log(const char* day, std::string_view lines)
 {
-    if (!day || !log_day_valid(day) || lines.empty()
-        || lines.size() > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()))
-        return {ESP_ERR_INVALID_ARG, false};
-
     const std::unique_lock lock(cardMutex, std::try_to_lock);
     if (!lock.owns_lock() || !state.mounted)
         return {ESP_ERR_INVALID_STATE, false};
-
-    char directory[sizeof(kMountPath) + sizeof("/logs") - 1];
-    std::snprintf(directory, sizeof(directory), "%s/logs", kMountPath);
-    char path[sizeof(directory) + sizeof("/YYYY-MM-DD.log") - 1];
-    std::snprintf(path, sizeof(path), "%s/%s.log", directory, day);
-
-    constexpr int flags = O_WRONLY | O_APPEND | O_CREAT;
-    int file = open(path, flags, 0644);
-    if (file < 0 && errno == ENOENT) {
-        if (mkdir(directory, 0755) < 0 && errno != EEXIST)
-            return {file_error(errno), false};
-        file = open(path, flags, 0644);
-    }
-    if (file < 0)
-        return {file_error(errno), false};
-
-    const auto written = write(file, lines.data(), lines.size());
-    const int write_error = written < 0 ? errno : 0;
-    // The FAT VFS reports ENOSPC when f_write returned success with zero bytes.
-    // Other write errors can follow a partial device write.
-    const bool may_have_appended = written > 0 || (written < 0 && write_error != ENOSPC);
-    esp_err_t error = ESP_OK;
-    if (written < 0)
-        error = file_error(write_error);
-    else if (static_cast<std::size_t>(written) != lines.size())
-        error = ESP_FAIL;
-    else if (fsync(file) < 0)
-        error = file_error(errno);
-    const int closed = close(file);
-    return {closed < 0 && error == ESP_OK ? file_error(errno) : error, may_have_appended};
+    return state.logs.append(kLogDirectory, day, lines);
 }
 
 }  // namespace fcplcn::microsd

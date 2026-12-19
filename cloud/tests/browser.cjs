@@ -525,6 +525,11 @@ async function run() {
     config.publicOrigin = base;
     browser = await chromium.launch({ headless: true });
     await require('./web-update.browser.cjs').checkCloudUpdate(browser, base, artifacts);
+    await require('../../hub/tests/system-logs.browser.cjs').checkSystemLogs(
+      browser,
+      base,
+      'cloud',
+    );
     const owner = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
     page = await owner.newPage();
     page.setDefaultTimeout(15000);

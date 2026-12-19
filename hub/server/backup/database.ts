@@ -9,7 +9,7 @@ import { from, to } from 'pg-copy-streams';
 import { validUsername } from '../credentials.js';
 
 // Parent rows precede referencing rows. Never derive paths or identifiers from the ZIP.
-const tables = [
+const tables13 = [
   'hub_accounts',
   'hub_command_journal',
   'hub_device_outages',
@@ -29,12 +29,20 @@ const tables = [
   'hub_heating_points',
   'hub_cloud_notification_outbox',
 ];
+const tables = [...tables13, 'hub_power_intervals'];
+export const databaseSchema = 14;
+const snapshotTables = new Map([
+  [13, tables13],
+  [databaseSchema, tables],
+]);
+export const supportsDatabaseSchema = (schema: number) => snapshotTables.has(schema);
 const sequence = 'hub_telegram_alarm_queue_position';
 const metadata = 'database.json';
-export const databaseSchema = 13;
-export const databaseFiles = Object.freeze([metadata, ...tables.map((table) => table + '.copy')]);
+const filesFor = (names: string[]) => [metadata, ...names.map((table) => table + '.copy')];
+export const databaseFiles = Object.freeze(filesFor(tables));
 const migrationDir = new URL('../migrations/', import.meta.url);
-const marker = 'FCPLCn hub database transfer';
+const marker13 = 'FCPLCn hub database transfer';
+const marker = `${marker13} v${databaseSchema}`;
 type Schemas = { live: string; staging: string; previous: string };
 type SequenceState = { last_value: string; is_called: boolean };
 type Snapshot = {
@@ -92,7 +100,7 @@ async function transfer<T>(
   }
 }
 
-async function layout(db: Client, schema: string) {
+async function layout(db: Client, schema: string, expected = tables) {
   const { rows } = await db.query<{ name: string; kind: string; columns: string[] }>(
     `SELECT c.relname AS name, c.relkind AS kind,
             array_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum) AS columns
@@ -104,9 +112,9 @@ async function layout(db: Client, schema: string) {
     [schema],
   );
   if (
-    rows.length !== tables.length + 1 ||
+    rows.length !== expected.length + 1 ||
     rows.some(({ name, kind }) =>
-      name === sequence ? kind !== 'S' : kind !== 'r' || !tables.includes(name),
+      name === sequence ? kind !== 'S' : kind !== 'r' || !expected.includes(name),
     )
   )
     throw new Error('Состав таблиц PostgreSQL хаба не соответствует текущей версии');
@@ -131,6 +139,7 @@ async function history(db: Client) {
        UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_thermostat_intervals
        UNION ALL SELECT to_timestamp(min(at_ms)/1000.), to_timestamp(max(at_ms)/1000.) FROM hub_heating_points
        UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_heating_intervals
+       UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_power_intervals
      ) AS dates`,
   );
   const { first, last } = rows[0];
@@ -179,9 +188,9 @@ export async function exportDatabase(url: string, directory: string) {
   });
 }
 
-async function readSnapshot(directory: string, schema: number): Promise<Snapshot> {
+async function readSnapshot(directory: string, schema: number, names: string[]): Promise<Snapshot> {
   const files = await readdir(directory, { withFileTypes: true });
-  const expected = new Set(databaseFiles);
+  const expected = new Set(filesFor(names));
   const path = join(directory, metadata);
   if (
     files.length !== expected.size ||
@@ -198,7 +207,8 @@ async function readSnapshot(directory: string, schema: number): Promise<Snapshot
   if (
     saved?.schema !== schema ||
     !saved.rows ||
-    tables.some((table) => !Number.isSafeInteger(saved.rows[table]) || saved.rows[table] < 0) ||
+    Object.keys(saved.rows).length !== names.length ||
+    names.some((table) => !Number.isSafeInteger(saved.rows[table]) || saved.rows[table] < 0) ||
     typeof saved.sequence?.is_called !== 'boolean' ||
     typeof saved.sequence.last_value !== 'string' ||
     !/^[1-9]\d{0,18}$/.test(saved.sequence.last_value)
@@ -207,15 +217,16 @@ async function readSnapshot(directory: string, schema: number): Promise<Snapshot
   return saved;
 }
 
-async function exists(db: Client, schema: string) {
+async function transferVersion(db: Client, schema: string) {
   const { rows } = await db.query(
     `SELECT obj_description(oid, 'pg_namespace') AS marker, nspowner = current_user::regrole AS owned
        FROM pg_namespace WHERE nspname = $1`,
     [schema],
   );
-  if (rows.length && (!rows[0].owned || rows[0].marker !== marker))
-    throw new Error('Служебное имя схемы восстановления уже занято');
-  return rows.length !== 0;
+  if (!rows.length) return;
+  if (rows[0].owned && rows[0].marker === marker13) return 13;
+  if (rows[0].owned && rows[0].marker === marker) return databaseSchema;
+  throw new Error('Служебное имя схемы восстановления уже занято');
 }
 
 async function create(db: Client, schema: string) {
@@ -225,31 +236,41 @@ async function create(db: Client, schema: string) {
 }
 
 async function discard(db: Client, schema: string) {
-  if (!(await exists(db, schema))) return;
+  if (!(await transferVersion(db, schema))) return;
   const names = tables.map((table) => `${quote(schema)}.${table}`);
   // RESTRICT never follows dependencies outside the backup.
-  await db.query(`DROP TABLE ${names.join(', ')} RESTRICT; DROP SCHEMA ${quote(schema)} RESTRICT`);
+  // An abandoned trial may predate the latest migration.
+  await db.query(
+    `DROP TABLE IF EXISTS ${names.join(', ')} RESTRICT; DROP SCHEMA ${quote(schema)} RESTRICT`,
+  );
 }
 
 /** All migrations, constraints and defaults come from this hub, never the archive. */
-export async function stageDatabase(url: string, directory: string) {
+export async function stageDatabase(url: string, directory: string, schema = databaseSchema) {
   await transfer(url, async (db, { staging, previous }) => {
-    if (await exists(db, previous)) throw new Error('Не завершено предыдущее восстановление хаба');
+    if (await transferVersion(db, previous))
+      throw new Error('Не завершено предыдущее восстановление хаба');
     await discard(db, staging);
     const files = await migrations();
-    const saved = await readSnapshot(directory, files.length);
+    const names = snapshotTables.get(schema);
+    if (!names) throw new Error('Версия схемы базы данных несовместима с этим хабом');
+    const saved = await readSnapshot(directory, schema, names);
     await db.query('BEGIN');
     await create(db, staging);
     await db.query(`SET LOCAL search_path TO ${quote(staging)}`);
-    for (const file of files) await db.query(await readFile(new URL(file, migrationDir), 'utf8'));
-    if (!isDeepStrictEqual(saved.layout, await layout(db, staging)))
+    // Validate and load COPY data against its original schema before upgrading the trial.
+    for (const file of files.slice(0, schema))
+      await db.query(await readFile(new URL(file, migrationDir), 'utf8'));
+    if (!isDeepStrictEqual(saved.layout, await layout(db, staging, names)))
       throw new Error('Структура таблиц из копии несовместима с этим хабом');
-    for (const table of tables) {
+    for (const table of names) {
       const target = db.query(from(`COPY ${table} FROM STDIN WITH (FORMAT text, ENCODING 'UTF8')`));
       await pipeline(createReadStream(join(directory, table + '.copy')), target);
       if (target.rowCount !== saved.rows[table])
         throw new Error(`Неполные данные таблицы ${table}`);
     }
+    for (const file of files.slice(schema))
+      await db.query(await readFile(new URL(file, migrationDir), 'utf8'));
     await checkAccount(db);
     await db.query(`SELECT setval('${sequence}', $1::bigint, $2::boolean)`, [
       saved.sequence.last_value,
@@ -266,16 +287,35 @@ async function move(db: Client, source: string, destination: string) {
     await db.query(`ALTER TABLE ${quote(source)}.${table} SET SCHEMA ${quote(destination)}`);
 }
 
+/** Recovery can precede normal startup migrations on the first launch after an upgrade. */
+async function verifyPair(db: Client, live: string, peer: string, version: number) {
+  if (version === 13) {
+    // Only the old service marker permits the pre-power schema. Never infer it from
+    // a missing table in a current transfer. Both upgrades share the swap transaction.
+    await layout(db, peer, tables13);
+    const files = (await migrations()).slice(version);
+    for (const schema of [peer, live]) {
+      await db.query(`SET LOCAL search_path TO ${quote(schema)}`);
+      for (const file of files) await db.query(await readFile(new URL(file, migrationDir), 'utf8'));
+    }
+    await db.query(`COMMENT ON SCHEMA ${quote(peer)} IS '${marker}'`);
+  }
+  if (!isDeepStrictEqual(await layout(db, live), await layout(db, peer)))
+    throw new Error('Структура базы данных изменилась во время восстановления');
+}
+
 /** The caller must stop hub writers before the atomic swap. */
 export async function activateDatabase(url: string) {
   await transfer(url, async (db, { live, staging, previous }) => {
     await db.query('BEGIN');
-    if (await exists(db, previous)) {
-      if (await exists(db, staging)) throw new Error('Неверное состояние восстановления хаба');
+    const applied = await transferVersion(db, previous);
+    const staged = await transferVersion(db, staging);
+    if (applied) {
+      if (staged) throw new Error('Неверное состояние восстановления хаба');
+      await verifyPair(db, live, previous, applied);
     } else {
-      if (!(await exists(db, staging))) throw new Error('Нет проверенной базы данных для переноса');
-      if (!isDeepStrictEqual(await layout(db, live), await layout(db, staging)))
-        throw new Error('Структура базы данных изменилась во время восстановления');
+      if (!staged) throw new Error('Нет проверенной базы данных для переноса');
+      await verifyPair(db, live, staging, staged);
       await create(db, previous);
       await move(db, live, previous);
       await move(db, staging, live);
@@ -289,7 +329,9 @@ export async function rollbackDatabase(url: string) {
   await transfer(url, async (db, { live, staging, previous }) => {
     await db.query('BEGIN');
     await discard(db, staging);
-    if (await exists(db, previous)) {
+    const applied = await transferVersion(db, previous);
+    if (applied) {
+      await verifyPair(db, live, previous, applied);
       await create(db, staging);
       await move(db, live, staging);
       await move(db, previous, live);

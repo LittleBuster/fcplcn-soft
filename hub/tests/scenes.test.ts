@@ -1225,11 +1225,11 @@ test(
       await idle(legacy);
       await legacy.stop();
       const file = join(path, 'scenes.json');
-      const legacyFile = readFileSync(file);
+      const legacyFile = JSON.parse(readFileSync(file, 'utf8'));
       scenes = await Scenes.open(engine, { directory: path, database });
       assert.equal(scenes.snapshot().runs[0].id, imported.id);
       assert.equal(scenes.snapshot().runs[0].status, 'completed');
-      assert.deepEqual(readFileSync(file), legacyFile);
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...legacyFile, runs: [] });
 
       const readRun = async (id: string) => {
         const { rows } = await database.query<{ data: SceneRun }>(
@@ -1283,10 +1283,11 @@ test(
       assert.deepEqual(await readRun(interrupted.id), interrupted);
       assert.equal(engine.calls.length, 2);
 
+      const previousStart = Date.now() - 86_400_000;
       const old = {
         ...completed,
         id: randomUUID(),
-        startedAt: '2025-01-01T00:00:00.000Z',
+        startedAt: new Date(previousStart).toISOString(),
         status: 'running',
         completedAt: null,
         results: [
@@ -1317,8 +1318,8 @@ test(
         value: old.results[0].value,
         sequence: 8,
         status: 'applied',
-        createdAt: '2025-01-01T00:00:01.000Z',
-        completedAt: '2025-01-01T00:00:02.000Z',
+        createdAt: new Date(previousStart + 1000).toISOString(),
+        completedAt: new Date(previousStart + 2000).toISOString(),
         error: null,
       };
       await activity.commandStarted({ ...acknowledgement, status: 'pending', completedAt: null });
@@ -1335,7 +1336,15 @@ test(
       );
       assert.deepEqual(await readRun(water.id), waterCompleted);
       await opened.stop();
+      const expiredId = randomUUID();
+      const expiredAt = new Date(Date.now() - 8 * 86_400_000).toISOString();
+      await database.query('INSERT INTO hub_scene_runs VALUES ($1, $2, $3)', [
+        expiredId,
+        expiredAt,
+        { ...old, id: expiredId, startedAt: expiredAt },
+      ]);
       scenes = await Scenes.open(engine, { directory: path, database });
+      assert.equal(await readRun(expiredId), undefined, 'Expired runs cannot resume on startup');
       assert.equal(scenes.snapshot().runs.length, 20);
       assert.equal(scenes.snapshot().activeRun, null);
       assert.equal(scenes.snapshot().runs[0].actor?.source, 'schedule');
@@ -1354,7 +1363,7 @@ test(
       );
       assert.equal(recovered.results[0].commandId, acknowledgement.id);
       assert.equal(engine.calls.length, 4, 'Startup must never resume interrupted actions');
-      assert.deepEqual(readFileSync(file), legacyFile);
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...legacyFile, runs: [] });
 
       await database.query('ALTER TABLE hub_scene_runs RENAME TO unavailable_scene_runs');
       await assert.rejects(scenes.startRun(scene.id), /PostgreSQL/);

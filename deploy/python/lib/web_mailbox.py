@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import secrets
 import time
 
@@ -42,6 +43,17 @@ class Mailbox:
 
     def invalidate(self):
         self.nonce = secrets.token_hex(16)
+        # Discard only empty directories in our signal format. Never open a file,
+        # follow a symlink or remove contents supplied by the container.
+        try:
+            for path in self.requests.iterdir():
+                if re.fullmatch(r"(check|install)-[0-9a-f]{32}", path.name):
+                    try:
+                        path.rmdir()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
     def accept(self, action):
         # Only the current unpredictable name is meaningful. rmdir never follows a link.

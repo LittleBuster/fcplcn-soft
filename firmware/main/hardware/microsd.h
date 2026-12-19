@@ -101,9 +101,15 @@ esp_err_t probe_mounted_card();
  */
 esp_err_t info(FileSystemInfo& result);
 
+/** @brief Retire expired logs in the background SD writer, including idle periods.
+ * @param[in] uptimeMs Monotonic time since boot in milliseconds.
+ * @return ESP_OK, ESP_ERR_INVALID_STATE if unavailable, or a filesystem error.
+ */
+esp_err_t maintain_logs(std::int64_t uptimeMs);
+
 /** @brief Outcome of appending one log batch. */
 struct LogAppendResult {
-    esp_err_t error;  ///< ESP_OK only after a successful write, sync and close.
+    esp_err_t error;  ///< ESP_OK after a synchronized write or intentional expiry.
     bool mayHaveAppended;  ///< False when a failed attempt left the log data untouched.
 };
 

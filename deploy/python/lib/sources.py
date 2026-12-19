@@ -11,6 +11,7 @@ import tempfile
 
 from .app_version import app_version
 from .common import DeploymentError
+from .retention import staging_prefix
 
 EXCLUDED_DIRECTORIES = {
     ".git", "node_modules", "dist", "runtime", ".venv", "venv", "data",
@@ -144,7 +145,7 @@ def fetch_source(runner, remote, ref, destination):
 def prepare_source(runner, state, checkout, *, role, repo=None, ref="main", fetch=False):
     """Make a content-addressed snapshot; never reset the user's checkout."""
     state = Path(state)
-    temporary = Path(tempfile.mkdtemp(prefix=".prepare-", dir=state))
+    temporary = Path(tempfile.mkdtemp(prefix=staging_prefix(state, "prepare"), dir=state))
     try:
         if fetch:
             root, sha = fetch_source(runner, repo, ref, temporary / "checkout")
@@ -172,6 +173,7 @@ def prepare_source(runner, state, checkout, *, role, repo=None, ref="main", fetc
         release = state / "releases" / revision
         if not release.exists():
             release.parent.mkdir(parents=True, exist_ok=True)
+            (snapshot.parent / ".fcplcn-snapshot").write_text(revision)
             os.replace(snapshot.parent, release)
         elif tree_digest(release / "source") != content:
             raise DeploymentError("Существующий неизменяемый релиз был изменён. Сохраните его для проверки.")

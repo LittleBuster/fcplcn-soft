@@ -1,6 +1,7 @@
 import { CLOUD_MAX_PACKET, type CloudHubView } from '../../../hub/shared/cloud.js';
 import { cloudAccessLock, type CloudDatabase, type SQL } from '../db.js';
 import { CloudError, uuid } from '../errors.js';
+import { recentSnapshot } from './history.js';
 
 interface PairCode {
   home_id: string;
@@ -195,7 +196,7 @@ export class CloudHubRepository {
 
   async saveSnapshot(id: string, view: CloudHubView): Promise<void> {
     if (!view.snapshot || !view.lastSeenAt) return;
-    const data = JSON.stringify(view.snapshot);
+    const data = JSON.stringify(recentSnapshot(view.snapshot));
     if (Buffer.byteLength(data) > CLOUD_MAX_PACKET) return;
     await this.db.query(
       "UPDATE cloud_hubs SET snapshot=$2,snapshot_at=$3,last_seen_at=$3 WHERE id=$1 AND revoked_at IS NULL AND broker_state='active' AND (snapshot_at IS NULL OR snapshot_at+interval '15 seconds'<=$3::timestamptz)",

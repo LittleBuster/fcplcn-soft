@@ -8,11 +8,11 @@ import { BackupError, checkSpace, maxBytes, pack, unpack, type ArchiveInfo } fro
 import {
   activateDatabase,
   databaseBytes,
-  databaseSchema,
   exportDatabase,
   finishDatabase,
   rollbackDatabase,
   stageDatabase,
+  supportsDatabaseSchema,
 } from './database.js';
 import {
   allowedFile,
@@ -45,7 +45,7 @@ export class HubBackups {
   private readonly marker: string;
   private readonly previous: string;
   private readonly incoming: string;
-  private preview?: { id: string; expires: number; timeout: NodeJS.Timeout };
+  private preview?: { id: string; schema: number; expires: number; timeout: NodeJS.Timeout };
   private state: State = { phase: 'active' };
   busy = false;
   pausedForBackup = false;
@@ -232,14 +232,14 @@ export class HubBackups {
         historyTo,
       } = manifest;
       const url = this.config.databaseUrl;
-      if (schema !== (url ? databaseSchema : 0))
+      if (url ? !supportsDatabaseSchema(schema) : schema !== 0)
         throw new BackupError('Версия схемы базы данных несовместима с этим хабом.');
       const counts = await validateFiles(this.config, this.product, this.incoming);
       const reserve = await this.safetyBytes();
       await checkSpace(this.root, bytes * 2 + reserve);
       if (url) {
         try {
-          await stageDatabase(url, join(this.incoming, 'db'));
+          await stageDatabase(url, join(this.incoming, 'db'), schema);
           await rollbackDatabase(url);
         } catch {
           throw new BackupError(
@@ -250,7 +250,7 @@ export class HubBackups {
       const timeout = setTimeout(() => {
         if (this.preview?.id === id) void this.discard().catch(() => {});
       }, ttl).unref();
-      this.preview = { id, expires: Date.now() + ttl, timeout };
+      this.preview = { id, schema, expires: Date.now() + ttl, timeout };
       return {
         id,
         sha256,
@@ -279,9 +279,10 @@ export class HubBackups {
       this.preview.expires <= Date.now()
     )
       throw new BackupError('Срок проверки истёк. Загрузите ZIP ещё раз.', 409);
+    return this.preview.schema;
   }
   async restore(id: unknown, enableRecordings: boolean) {
-    this.checkPreview(id);
+    const schema = this.checkPreview(id);
     clearTimeout(this.preview?.timeout);
     this.preview = undefined;
     try {
@@ -298,7 +299,7 @@ export class HubBackups {
         await rename(safe, this.previous);
         await syncDir(this.root);
         const url = this.config.databaseUrl;
-        if (url) await stageDatabase(url, join(this.incoming, 'db'));
+        if (url) await stageDatabase(url, join(this.incoming, 'db'), schema);
         await this.save({ ...this.state, phase: 'switching', enableRecordings });
         await this.apply();
       });

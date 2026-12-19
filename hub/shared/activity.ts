@@ -1,4 +1,6 @@
 /** @file Hub activity identities and controller connection intervals. */
+import type { CommandView } from './types.js';
+
 export interface ActivityActor {
   source: 'web' | 'cloud' | 'telegram' | 'schedule' | 'key' | 'system';
   name: string;
@@ -17,6 +19,17 @@ export interface DeviceOutage {
   offlineAt: string;
   onlineAt: string | null;
   reason: 'availability' | 'timeout';
+}
+
+/** Match the database window without closing a PLC outage that is still in progress. */
+export function pruneActivity(commands: CommandView[], outages: DeviceOutage[], cutoff: string) {
+  for (let i = commands.length - 1; i >= 0; --i) {
+    if (commands[i].createdAt <= cutoff) commands.splice(i, 1);
+  }
+  for (let i = outages.length - 1; i >= 0; --i) {
+    const { onlineAt } = outages[i];
+    if (onlineAt !== null && onlineAt <= cutoff) outages.splice(i, 1);
+  }
 }
 
 export type ConnectionHistoryPeriod = 'day' | 'week';

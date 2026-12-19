@@ -1,4 +1,5 @@
 /** @file Collect verified Heating telemetry and preserve measurement and relay gaps. */
+import { log } from '../shared/node/service-log.js';
 import type {
   HeatingHistory,
   HeatingHistoryCircuit,
@@ -6,14 +7,15 @@ import type {
   HeatingHistoryPeriod,
   HeatingHistoryPoint,
 } from '../shared/heating-history.js';
+import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type { HeatingMonitorState } from '../shared/monitoring.js';
 import type { DeviceView, HubSnapshot } from '../shared/types.js';
 import type { HubDatabase } from './database.js';
 import { PostgresHeatingArchive } from './heating-postgres.js';
+import { scheduleHistoryCleanup, takeHistoryRows } from './history-cleanup.js';
 
 const minute = 60_000;
 const day = 24 * 60 * minute;
-const week = 7 * day;
 const samplePeriod = 5 * minute;
 const checkpointPeriod = 30_000;
 const metadataPeriod = 60 * minute;
@@ -274,10 +276,9 @@ export class HeatingHistoryStore {
   private readonly pendingSamples = new Map<string, HeatingSample>();
   private readonly removing = new Set<string>();
   private readonly timer: ReturnType<typeof setInterval>;
+  private readonly stopCleanup: () => Promise<void>;
   private writing?: Promise<void>;
-  private pruning?: Promise<void>;
   private nextRetry = 0;
-  private nextPrune: number;
   private closed = false;
 
   private constructor(
@@ -285,24 +286,18 @@ export class HeatingHistoryStore {
     private readonly now: () => number,
     private readonly demo: boolean,
   ) {
-    this.nextPrune = now() + 15 * minute;
-    this.timer = setInterval(() => {
-      void this.flush();
-      const current = this.now();
-      if (this.pruning || current < this.nextPrune) return;
-      this.nextPrune = current + 15 * minute;
-      const cutoff = current - week;
+    this.timer = setInterval(() => void this.flush(), 5_000).unref();
+    this.stopCleanup = scheduleHistoryCleanup(async () => {
+      await this.writing;
+      const cutoff = this.now() - HISTORY_WINDOW_MS;
       for (const [id, track] of this.tracks) if (track.lastAt < cutoff) this.tracks.delete(id);
-      this.pruning = this.archive
-        .prune(cutoff)
-        .catch(() => console.error('Не удалось очистить историю отопления.'))
-        .finally(() => (this.pruning = undefined));
-    }, 5_000).unref();
+      await this.archive.prune(cutoff);
+    });
   }
 
   static async open(database?: HubDatabase, { demo = false, now = Date.now } = {}) {
     const archive = database ? await PostgresHeatingArchive.open(database) : new MemoryArchive();
-    await archive.prune(now() - week);
+    await archive.prune(now() - HISTORY_WINDOW_MS);
     return new HeatingHistoryStore(archive, now, demo);
   }
 
@@ -336,9 +331,14 @@ export class HeatingHistoryStore {
     const now = this.now();
     const received =
       device.heatingReceivedAt === undefined ? now : Date.parse(device.heatingReceivedAt);
-    if (!Number.isFinite(received) || received < 0) return;
+    if (!Number.isFinite(received) || received < 0 || received < now - HISTORY_WINDOW_MS) return;
     const at = Math.min(received, now);
     const session = sessionOf(device);
+    if (track && now < track.lastAt) {
+      this.endSpan(track);
+      this.tracks.delete(device.id);
+      track = undefined;
+    }
     if (track && (at < track.lastAt || (at === track.lastAt && !track.span))) return;
 
     const sample = temperatureSample(device.id, at, heating);
@@ -434,7 +434,7 @@ export class HeatingHistoryStore {
     await this.writing;
     await this.flush();
     const to = this.now();
-    const from = to - (period === 'day' ? day : week);
+    const from = to - (period === 'day' ? day : HISTORY_WINDOW_MS);
     const records = await this.archive.read(deviceId, from, to);
     if (this.removing.has(deviceId)) return null;
     const track = this.tracks.get(deviceId);
@@ -465,10 +465,11 @@ export class HeatingHistoryStore {
   async close() {
     this.closed = true;
     clearInterval(this.timer);
+    await this.stopCleanup();
     for (const track of this.tracks.values()) this.endSpan(track);
     await this.writing;
     this.nextRetry = 0;
-    await Promise.all([this.flush(), this.pruning]);
+    await this.flush();
   }
 
   private endSpan(track: Track) {
@@ -494,19 +495,23 @@ export class HeatingHistoryStore {
       !(this.pendingSeries.size || this.pendingSpans.size || this.pendingSamples.size)
     )
       return Promise.resolve();
+    const cutoff = this.now() - HISTORY_WINDOW_MS;
     const batch = {
-      series: [...this.pendingSeries.values()],
-      spans: [...this.pendingSpans.values()],
-      samples: [...this.pendingSamples.values()],
+      series: takeHistoryRows(
+        this.pendingSeries,
+        cutoff,
+        (row) => this.tracks.get(row.deviceId)?.lastAt ?? row.seenMs,
+      ),
+      spans: takeHistoryRows(this.pendingSpans, cutoff, (row) => row.endMs),
+      samples: takeHistoryRows(this.pendingSamples, cutoff, (row) => row.atMs),
     };
-    this.pendingSeries.clear();
-    this.pendingSpans.clear();
-    this.pendingSamples.clear();
+    if (!batch.series.length && !batch.spans.length && !batch.samples.length)
+      return Promise.resolve();
     this.writing = this.archive
       .write(batch)
       .then(() => (this.nextRetry = 0))
       .catch(() => {
-        if (!this.nextRetry) console.error('Не удалось сохранить историю отопления.');
+        if (!this.nextRetry) log.error('DATABASE', 'Не удалось сохранить историю отопления.');
         this.nextRetry = performance.now() + 5_000;
         for (const row of batch.series)
           if (!this.removing.has(row.deviceId) && !this.pendingSeries.has(row.deviceId))
@@ -526,7 +531,7 @@ export class HeatingHistoryStore {
 
   private seed(baseline: HeatingSample, heating: HeatingMonitorState, now: number) {
     const hour = 60 * minute;
-    const start = Math.max(0, now - week);
+    const start = Math.max(0, now - HISTORY_WINDOW_MS);
     const finish = Math.max(start, now - minute);
     const keys = temperatureKeys(baseline);
     const vary = (value: number | null, change: number) =>

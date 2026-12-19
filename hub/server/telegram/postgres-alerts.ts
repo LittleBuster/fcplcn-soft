@@ -1,5 +1,6 @@
 /** @file Durable alarm journal and leased Telegram deliveries on the Linux hub. */
 import { randomUUID } from 'node:crypto';
+import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 import type { HubDatabase, HubSql } from '../database.js';
 import { enqueueCloudNotifications, type CloudNotificationTarget } from '../cloud/notifications.js';
 import {
@@ -15,6 +16,22 @@ import {
   type TelegramAlarmResult,
   type TelegramAlarmStore,
 } from './alerts.js';
+
+/** Expire old deliveries even when their incident is still active. Its key prevents repeat alerts. */
+export async function pruneAlarmHistory(sql: HubSql) {
+  const cutoff = new Date(Date.now() - HISTORY_WINDOW_MS);
+  await sql.query(
+    `DELETE FROM hub_telegram_alarm_deliveries d USING hub_telegram_alarms a
+     WHERE d.event_id = a.id AND a.observed_at <= $1`,
+    [cutoff],
+  );
+  await sql.query('DELETE FROM hub_telegram_alarms WHERE resolved_at <= $1', [cutoff]);
+  // An incident still covering part of this week needs its identity, not its old message.
+  await sql.query(
+    "UPDATE hub_telegram_alarms SET message = '' WHERE observed_at <= $1 AND message <> ''",
+    [cutoff],
+  );
+}
 
 /** Call inside the Telegram settings transaction when a token or chat grant changes. */
 export async function cancelRevokedTelegramAlerts(

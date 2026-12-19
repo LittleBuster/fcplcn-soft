@@ -18,6 +18,7 @@ import {
   readLegacyTelegramDeliveries,
 } from '../server/cloud/telegram-deliveries.js';
 import { HubDatabase } from '../server/database.js';
+import { MAX_ALARM_PHOTOS } from '../shared/history-retention.js';
 import { alarmTokenHash } from '../server/telegram/alerts.js';
 import { PostgresTelegramAlarmStore } from '../server/telegram/postgres-alerts.js';
 import { PostgresTelegramStore } from '../server/telegram/postgres-store.js';
@@ -372,6 +373,27 @@ test(
       assert.ok(received.some(({ message }) => message.includes('Обнаружена протечка')));
       assert.ok(received.some(({ message }) => message.includes('Потеряна связь')));
       assert.ok(received.some(({ message }) => message.includes('Связь с ПЛК восстановлена')));
+      await outbox.stop();
+      const target = cloudNotificationTarget(store.privateConfig())!;
+      const alarm = () => ({ id: randomUUID(), message: 'Фото', jpeg: jpeg.toString('base64') });
+      const old = alarm();
+      await enqueueCloudNotifications(database, target, new Date(Date.now() - 5000), [old], true);
+      await enqueueCloudNotifications(
+        database,
+        target,
+        new Date(),
+        Array.from({ length: MAX_ALARM_PHOTOS }, alarm),
+        true,
+      );
+      const capped = await database.query(
+        'SELECT event_id, jpeg FROM hub_cloud_notification_outbox WHERE message=$1',
+        ['Фото'],
+      );
+      assert.equal(capped.rowCount, MAX_ALARM_PHOTOS + 1);
+      assert.deepEqual(
+        capped.rows.filter(({ jpeg }) => !jpeg),
+        [{ event_id: old.id, jpeg: null }],
+      );
     } finally {
       await Promise.all([publisher?.stop(), outbox?.stop()]);
       await database.close();

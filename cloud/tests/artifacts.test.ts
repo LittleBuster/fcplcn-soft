@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   mkdtempSync,
+  mkdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -136,6 +137,24 @@ test('Failed staging releases reservations and the download path never follows a
   symlinkSync(secret, join(folder, file.id + '.bin'));
   const { ticket } = f.artifacts.issue(file.id, f.homeId, 'hub-a');
   assert.throws(() => f.artifacts.download(file.id, ticket, 'hub-a'));
+});
+
+test('idle cleanup drops expired downloads and retries failed file removal before admitting uploads', async (t) => {
+  const f = await fixture(t);
+  const folder = join(f.directory, 'firmware');
+  const view = (await (await f.upload(cloudAppImage())).json()) as ArtifactView;
+  f.advance(3600001);
+  const blocked = join(folder, view.id + '.bin');
+  unlinkSync(blocked);
+  mkdirSync(blocked);
+  f.artifacts.expire();
+  assert.throws(() => f.artifacts.issue(view.id, f.homeId, 'hub-a'), /не найден/);
+  assert.equal((await f.upload(cloudAppImage())).status, 507);
+  rmSync(blocked, { recursive: true });
+  writeFileSync(blocked, 'retry');
+  f.artifacts.expire();
+  for (const suffix of ['.json', '.bin']) assert.ok(!existsSync(join(folder, view.id + suffix)));
+  assert.equal((await f.upload(cloudAppImage())).status, 201);
 });
 
 test('Restart discards only generated crash remnants and public manifests use an explicit field whitelist', async (t) => {

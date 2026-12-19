@@ -1,14 +1,16 @@
 /** @file Shared meteo sampling rules and local SQLite storage for the demo. */
+import { log } from '../shared/node/service-log.js';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { rows, text } from '../shared/controller-items.js';
+import { HISTORY_PRUNE_INTERVAL_MS, HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type { MeteoHistoryPeriod, MeteoHistoryPoint } from '../shared/meteo-history.js';
 import type { DeviceView } from '../shared/types.js';
 
 const minuteMs = 60_000;
 export const hourMs = 60 * minuteMs;
-const weekHours = 7 * 24;
+const weekHours = HISTORY_WINDOW_MS / hourMs;
 const currentHour = (time: number) => Math.floor(time / hourMs) * hourMs;
 const inRange = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
@@ -164,9 +166,9 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
       try {
         this.prune();
       } catch {
-        console.error('Не удалось очистить историю метеодатчиков.');
+        log.error('DATABASE', 'Не удалось очистить историю метеодатчиков.');
       }
-    }, hourMs).unref();
+    }, HISTORY_PRUNE_INTERVAL_MS).unref();
   }
 
   private prune(): void {
@@ -184,10 +186,12 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
 
   /** Sample at most once per minute per sensor. Retained frames never reach this method. */
   record(deviceId: string, data: Record<string, unknown>, receivedAt: string): void {
+    const cutoff = meteoHistoryRange('week', this.now()).start;
     for (const { id, hour, minute, bootId, uptime, temperatureC, humidity } of meteoSamples(
       data,
       receivedAt,
     )) {
+      if (hour < cutoff) continue;
       const last = this.latest.get(deviceId, id);
       if (
         last &&

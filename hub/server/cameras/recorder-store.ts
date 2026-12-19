@@ -189,6 +189,16 @@ export class CameraArchiveStorage {
 
   async publish(workingFile: string, cameraPath: string, clip: Omit<ArchiveClip, 'path'>) {
     await this.verifyDirectory(dirname(workingFile));
+    if (
+      !Number.isSafeInteger(clip.startAt) ||
+      !Number.isSafeInteger(clip.endAt) ||
+      clip.startAt < 0 ||
+      clip.endAt >= 1e14 ||
+      clip.startAt >= clip.endAt ||
+      clip.endAt - clip.startAt > maxClipMs ||
+      !/^[a-f0-9]{32}$/.test(clip.session)
+    )
+      throw new CameraError('Некорректные границы фрагмента записи', 424);
     const day = join(cameraPath, dayOf(clip.startAt));
     await directory(day, true);
     if (!(await this.sameDisk(day))) throw new CameraError('Папка архива недоступна', 503);
@@ -459,8 +469,14 @@ export class CameraArchiveStorage {
 
   private async prunePending(path: string, now: number): Promise<void> {
     for await (const entry of entries(path)) {
-      if (!entry.isDirectory() || !pendingDirectory.test(entry.name)) continue;
       const target = join(path, entry.name);
+      if (entry.isFile() && entry.name.endsWith('.tmp') && retentionFile.test(entry.name)) {
+        const stat = await lstat(target).catch(ignoreMissing);
+        if (stat?.isFile() && now - stat.mtimeMs >= orphanMs)
+          await unlink(target).catch(ignoreMissing);
+        continue;
+      }
+      if (!entry.isDirectory() || !pendingDirectory.test(entry.name)) continue;
       if (this.writing.has(target) || !(await this.sameDisk(target))) continue;
       try {
         if (now - (await lstat(target)).mtimeMs >= orphanMs) await this.deletePending(target);

@@ -1,6 +1,16 @@
 /** @file Camera settings are private, persistent and use only confirmed endpoints for capture. */
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +34,7 @@ import type { CloudActor } from '../shared/cloud.js';
 import type { CameraBackend } from '../server/cameras/service.js';
 import { cameraSource, readCameraConfig, readStoredCamera } from '../server/cameras/config.js';
 import { CameraDiscovery } from '../server/cameras/discovery.js';
-import { CameraStreams } from '../server/cameras/streams.js';
+import { CameraStreams, pruneHls } from '../server/cameras/streams.js';
 
 const product: Product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 const input: CameraInput = {
@@ -592,6 +602,27 @@ test('Camera HTTP requires a session and projects settings and snapshots without
   } finally {
     await restarted.close();
   }
+});
+
+test('only abandoned private HLS caches from this hub are pruned', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-hls-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prefix = 'fcplcn-hls-1234567890abcdef-';
+  const cache = async (filename: string, dirPrefix = prefix) => {
+    const path = await mkdtemp(join(root, dirPrefix));
+    await writeFile(join(path, filename), 'working');
+    await utimes(path, new Date(0), new Date(0));
+    return path;
+  };
+  const abandoned = await cache(segmentName + '.tmp');
+  const active = await cache(segmentName);
+  const unknown = await cache('notes.txt');
+  const other = await cache('index.m3u8', 'fcplcn-hls-other-');
+  const recent = await mkdtemp(join(root, prefix));
+  await symlink(other, join(root, prefix + 'aaaaaa'));
+  await pruneHls(root, prefix, (path) => path === active);
+  await assert.rejects(stat(abandoned), { code: 'ENOENT' });
+  for (const path of [active, unknown, other, recent]) assert.ok((await stat(path)).isDirectory());
 });
 
 test('Camera live playback retains LAN and cloud viewers while the producer reconnects', async () => {

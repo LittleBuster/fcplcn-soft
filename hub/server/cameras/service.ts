@@ -130,6 +130,7 @@ export class CameraService {
     this.streams = new CameraStreams(
       live && ((...args) => this.recorder.stream(...args, live)),
       (...args) => this.recorder.play(...args),
+      directory,
     );
     this.discovery = new CameraDiscovery(demo);
     try {

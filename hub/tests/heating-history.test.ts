@@ -113,6 +113,44 @@ test('heating counts relay and alarm transitions using accepted reports and leav
   }
 });
 
+test('fresh heating reports are recorded after a backward clock correction', async () => {
+  let now = origin + 3600000;
+  const history = await HeatingHistoryStore.open(undefined, { now: () => now });
+  try {
+    history.observeDevice(device(now), false);
+    now = origin;
+    history.observeDevice(device(now, { boilerActual: true }), false);
+    now += 10000;
+    history.observeDevice(device(now, { boilerActual: true }), false);
+    assert.equal((await history.query(id, 'day'))?.intervals.at(-1)?.boilerOn, true);
+  } finally {
+    await history.close();
+  }
+});
+
+test('heating discards expired queued and replayed samples, then cleans up while idle', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let now = origin;
+  const history = await HeatingHistoryStore.open(undefined, { now: () => now });
+  const read = () => history.query(id, 'week');
+  try {
+    history.observeDevice(device(now), false);
+    now += 7 * 24 * 60 * minute + 1;
+    t.mock.timers.tick(minute);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    history.observeDevice(device(origin), false);
+    assert.equal(await read(), null);
+    history.observeDevice(device(now), true);
+    assert.equal((await read())?.points.length, 1);
+    now += 7 * 24 * 60 * minute + 1;
+    t.mock.timers.tick(minute);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(await read(), null);
+  } finally {
+    await history.close();
+  }
+});
+
 test('a short loss breaks only the affected temperature when actual reports continue', async () => {
   let now = origin;
   const history = await HeatingHistoryStore.open(undefined, { now: () => now });

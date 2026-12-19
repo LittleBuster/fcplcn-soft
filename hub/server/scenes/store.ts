@@ -15,6 +15,8 @@ import {
 import { join } from 'node:path';
 import type { SceneDefinition, SceneRun } from '../../shared/types.js';
 import type { HubDatabase } from '../database.js';
+import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
+import { scheduleHistoryCleanup } from '../history-cleanup.js';
 import { PostgresSceneJournal } from './journal.js';
 import { decodeDefinitions, fixedDefinitions, MAX_SCENES } from './definition.js';
 import { SceneError, object, only, readable } from './validation.js';
@@ -40,6 +42,7 @@ export class SceneStore {
   runs: SceneRun[] = [];
   storageError: string | null = null;
   private readonly path?: string;
+  private stopCleanup?: () => Promise<void>;
 
   constructor(
     options: SceneStorageOptions,
@@ -58,7 +61,10 @@ export class SceneStore {
     const journal =
       options.database && !options.demo ? new PostgresSceneJournal(options.database) : undefined;
     const store = new SceneStore(options, journal);
-    if (!journal) return store;
+    if (!journal) {
+      if (store.path) store.stopCleanup = scheduleHistoryCleanup(() => store.prune());
+      return store;
+    }
     const runs = (await journal.open(store.runs, MAX_RUNS)).map(decodeRun);
     const incomplete = runs.filter(
       (run) => run.status === 'running' || run.status === 'interrupted',
@@ -66,8 +72,30 @@ export class SceneStore {
     const commands = await journal.commandResults(incomplete.map((run) => run.id));
     for (const run of incomplete)
       if (recoverRun(run, commands.get(run.id))) await store.persistRun(run);
+    // Drop the legacy copy only after the database import and recovery succeeded.
+    if (store.runs.length) store.persist();
     store.runs = runs.slice(0, MAX_RUNS);
+    store.stopCleanup = scheduleHistoryCleanup(() => store.prune());
     return store;
+  }
+
+  recentRuns() {
+    const cutoff = Date.now() - HISTORY_WINDOW_MS;
+    return this.runs.filter((run) => Date.parse(run.startedAt) > cutoff);
+  }
+
+  private async prune() {
+    const recent = this.recentRuns();
+    if (recent.length !== this.runs.length) {
+      if (!this.journal) this.persist(this.definitions, recent);
+      this.runs = recent;
+    }
+    await this.journal?.prune();
+  }
+
+  async close() {
+    await this.stopCleanup?.();
+    await this.flush();
   }
 
   get hasJournal(): boolean {
@@ -171,8 +199,9 @@ export class SceneStore {
       this.definitions = definitions;
       this.runs = runs;
       if (!this.journal) {
-        let recovered = false;
-        for (const run of runs) recovered = recoverRun(run) || recovered;
+        this.runs = this.recentRuns();
+        let recovered = this.runs.length !== runs.length;
+        for (const run of this.runs) recovered = recoverRun(run) || recovered;
         if (recovered || normalized) this.persist();
       }
     } catch (error) {

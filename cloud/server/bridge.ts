@@ -1,4 +1,5 @@
 /** @file Private WAN MQTT request/reply bridge. No offline command outbox or transparent LAN bridge. */
+import { log } from '../../hub/shared/node/service-log.js';
 import mqtt, { type MqttClient } from 'mqtt';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -19,6 +20,7 @@ import {
 import { projectCloudState } from '../../hub/shared/public-snapshot.js';
 import { checkedBrokerUrl } from './broker.js';
 import { CloudError } from './errors.js';
+import { recentSnapshot } from './storage/history.js';
 
 export interface CloudBridgeOptions {
   brokerUrl: string;
@@ -146,6 +148,8 @@ export class CloudBridge {
     });
     this.client = client;
     const disconnect = () => {
+      if (this.client === client && this.ready)
+        log.warn('MQTT', 'Потеряна связь с облачным брокером');
       if (this.client === client)
         this.invalidateLink('Связь с облачным брокером потеряна; команда не повторяется');
     };
@@ -162,8 +166,11 @@ export class CloudBridge {
         ],
         { qos: 0, rap: true, rh: 2 },
         (error, grants) => {
-          if (this.client === client && client.connected && this.generation === generation)
+          if (this.client === client && client.connected && this.generation === generation) {
             this.ready = !error && grants?.length === 3 && grants.every((row) => row.qos <= 2);
+            if (this.ready) log.info('MQTT', 'Облачный канал управления готов');
+            else log.warn('MQTT', 'Не удалось подписаться на каналы хабов');
+          }
         },
       );
     });
@@ -216,13 +223,17 @@ export class CloudBridge {
     for (const work of this.persisting.values()) work.latest = undefined;
     if (client) await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
   }
+  pruneHistory(): void {
+    for (const { state } of this.observations.values())
+      state.snapshot = recentSnapshot(state.snapshot);
+  }
   snapshot(hubId: string): CloudHubView {
     const row = this.observations.get(hubId);
     return {
       online: Boolean(this.liveObservation(hubId, row)),
       sessionId: row?.state.sessionId || null,
       lastSeenAt: row?.wall || null,
-      snapshot: row ? structuredClone(row.state.snapshot) : null,
+      snapshot: row ? structuredClone(recentSnapshot(row.state.snapshot)) : null,
     };
   }
   private liveObservation(hubId: string, row = this.observations.get(hubId)) {
@@ -322,7 +333,9 @@ export class CloudBridge {
     if (!this.isFresh(hubId, lane, frame)) return;
     const state = projectCloudState(frame.state);
     if (!state || !this.isFresh(hubId, lane, frame)) return;
+    state.snapshot = recentSnapshot(state.snapshot);
     const previous = this.observations.get(hubId);
+    if (!this.liveObservation(hubId, previous)) log.info('MQTT', 'На связи хаб ' + hubId);
     const retired = previous?.retired ?? new Set<string>();
     if (previous && previous.state.sessionId !== frame.state.sessionId)
       retireSession(retired, previous.state.sessionId);

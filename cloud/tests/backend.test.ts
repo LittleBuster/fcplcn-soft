@@ -576,6 +576,106 @@ async function fixture(t: TestContext, defaultAdmin = false) {
 }
 
 test(
+  'a week of logs survives offline and restart without discarding home state',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const { hubId } = await f.claim(home.id);
+    const old = new Date(Date.now() - 8 * 86400_000).toISOString();
+    const recent = new Date(Date.now() - 6 * 86400_000).toISOString();
+    const source = f.views.get(hubId)!;
+    const state = source.snapshot!;
+    state.commands = [recent, old].map((createdAt) => ({
+      id: randomUUID(),
+      deviceId: 'fcplcn-test',
+      controller: 'sockets',
+      itemId: 'outlet',
+      value: true,
+      sequence: 1,
+      status: 'applied',
+      createdAt,
+      completedAt: createdAt,
+      error: null,
+    }));
+    state.outages = [old, recent, null].map((onlineAt) => ({
+      id: randomUUID(),
+      deviceId: 'fcplcn-test',
+      deviceName: 'Гостиная',
+      offlineAt: old,
+      onlineAt,
+      reason: 'timeout',
+    }));
+    state.scenes.runs = [recent, old].map((startedAt) => ({
+      id: randomUUID(),
+      sceneId: 'home',
+      name: 'Я дома',
+      status: 'completed',
+      startedAt,
+      completedAt: startedAt,
+      results: [],
+    }));
+    state.scenes.scheduler = {
+      running: true,
+      error: null,
+      events: [old, recent].map((dueAt) => ({
+        sceneId: 'home',
+        name: 'Я дома',
+        dueAt,
+        status: 'started',
+        reason: null,
+      })),
+    };
+    const check = (view: HubSnapshot) => {
+      assert.equal(view.devices[0].id, 'fcplcn-test');
+      assert.equal(view.scenes.definitions.length, state.scenes.definitions.length);
+      assert.deepEqual(
+        view.commands.map((row) => row.createdAt),
+        [recent],
+      );
+      assert.deepEqual(
+        view.outages?.map((row) => row.onlineAt),
+        [recent, null],
+      );
+      assert.deepEqual(
+        view.scenes.runs.map((row) => row.startedAt),
+        [recent],
+      );
+      assert.deepEqual(
+        view.scenes.scheduler?.events.map((row) => row.dueAt),
+        [recent],
+      );
+    };
+    const overview = async () =>
+      (await (await f.owner.call(`/api/v1/homes/${home.id}/hub/overview`)).json()) as HubSnapshot;
+    check(await overview());
+    assert.equal(state.commands.length, 2);
+    const saved = async () =>
+      (await f.db.query('SELECT snapshot FROM cloud_hubs WHERE id=$1', [hubId])).rows[0].snapshot;
+    await new CloudHubRepository(f.db).saveSnapshot(hubId, source);
+    check(await saved());
+    f.views.delete(hubId);
+    // Simulate an existing installation with a cached snapshot from before the update.
+    await f.db.query('UPDATE cloud_hubs SET snapshot=$1 WHERE id=$2', [state, hubId]);
+    const expiredAudit = randomUUID();
+    await f.db.query(
+      "INSERT INTO cloud_audit (id,home_id,operation,target,status,created_at) VALUES ($1,$2,'old','hub','confirmed',$3)",
+      [expiredAudit, home.id, old],
+    );
+    const history = await f.server.homes.history(f.ownerSession.user!.id, home.id);
+    assert.ok(history.length && !history.some((entry) => entry.id === expiredAudit));
+    check(await overview());
+    await f.restart();
+    check(await saved());
+    check(await overview());
+    assert.equal(
+      (await f.db.query('SELECT id FROM cloud_audit WHERE id=$1', [expiredAudit])).rowCount,
+      0,
+    );
+  },
+);
+
+test(
   'home illustrations migrate existing homes, stay scoped and survive relogin',
   options,
   async (t) => {
@@ -916,6 +1016,38 @@ async function updateFixture(t: TestContext, defaultAdmin = false) {
   await report();
   return { f, current, version, nonce, requests, report, signal };
 }
+
+test(
+  'technical logs are installation-wide and never readable by home owners',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const member = f.client();
+    await member.session(
+      await member.call('/api/v1/invites/accept', {
+        token: await f.invite(home.id, 'owner'),
+        email: 'member@example.test',
+        name: 'Владелец дома',
+        password: 'Member-password-123',
+      }),
+    );
+    const date = new Date().toISOString().slice(0, 10);
+    const dir = join(f.config.dataDir, 'logs');
+    await mkdir(dir);
+    await writeFile(join(dir, date + '.log'), 'test\n');
+    const api = '/api/v1/system/logs';
+    for (const route of [api, api + '/' + date, api + '/' + date + '?download=1']) {
+      assert.equal((await f.client().call(route)).status, 401);
+      assert.equal((await member.call(route)).status, 403);
+      const response = await f.owner.call(route);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('cache-control')!, /no-store/);
+      if (route === api) assert.deepEqual(await response.json(), { files: [{ date, size: 5 }] });
+      else assert.equal(await response.text(), 'test\n');
+    }
+  },
+);
 
 test(
   'only cloud administrators can check this installation and approve an exact version with MFA',

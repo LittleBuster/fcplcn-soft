@@ -17,6 +17,7 @@ idf_component_register(
         "imu.cpp"
         "meteo_codec.cpp"
         "microsd.cpp"
+        "microsd_logs.cpp"
         "microsd_monitor.cpp"
         "modbus_rtu.cpp"
         "modbus_rtu_codec.cpp"

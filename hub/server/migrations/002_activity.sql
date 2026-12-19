@@ -16,5 +16,7 @@ CREATE TABLE IF NOT EXISTS hub_device_outages (
   entry jsonb NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hub_device_outages_recent ON hub_device_outages (offline_at DESC);
+CREATE INDEX IF NOT EXISTS hub_device_outages_retention ON hub_device_outages (online_at)
+  WHERE online_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS hub_device_outages_open ON hub_device_outages (offline_at DESC)
   WHERE online_at IS NULL;

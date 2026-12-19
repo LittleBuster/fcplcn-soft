@@ -452,7 +452,14 @@ export class CameraRecorder {
         segment: async (name: string, startSeconds: number, endSeconds: number) => {
           if (diskAbort.signal.aborted) return;
           const duration = endSeconds - startSeconds;
-          if (!(duration > 0) || duration > MAX_CAMERA_RECORDING_SEGMENT_SECONDS) return;
+          // A malformed duration leaves a closed .ts file out of reach of archive rotation.
+          // End this worker attempt so finishWriting clears the entire scratch directory.
+          if (
+            !Number.isFinite(duration) ||
+            duration <= 0 ||
+            duration > MAX_CAMERA_RECORDING_SEGMENT_SECONDS
+          )
+            throw new CameraError('Некорректная длительность фрагмента записи', 424);
           anchor ??= Date.now() - Math.round(endSeconds * 1000);
           const startAt = anchor + Math.round(startSeconds * 1000);
           const endAt = anchor + Math.round(endSeconds * 1000);

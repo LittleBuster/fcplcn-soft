@@ -1,10 +1,12 @@
 /** @file Linux hub entrypoint: local web/API service and independent MQTT transport. */
+import { log, startLogging, stopLogging } from '../shared/node/service-log.js';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '../src/engine.js';
 import type { Product } from '../shared/types.js';
 import { engineOptions, loadConfig, type HubConfig } from './config.js';
 import { LabelStore } from './storage.js';
+import { cleanInterruptedWrites } from './interrupted-writes.js';
 import { PlcMqttAccounts } from './plc-mqtt.js';
 import { createHubServer, createPanel } from './http.js';
 import { Sessions } from './auth.js';
@@ -35,13 +37,14 @@ import { PostgresMeteoHistoryStore } from './meteo-postgres.js';
 import { createMeteoHistoryQuery } from './meteo-query.js';
 import { ThermostatHistoryStore } from './thermostat-history.js';
 import { HeatingHistoryStore } from './heating-history.js';
+import { PowerHistoryStore } from './power-history.js';
 
 /** A retired listener must never leave a container running without a working panel. */
 async function reopen(backups: HubBackups) {
   try {
     await main(backups);
   } catch (error) {
-    console.error('После обслуживания не удалось открыть панель. Требуется перезапуск хаба.');
+    log.error('HUB', 'После обслуживания не удалось открыть панель. Требуется перезапуск хаба.');
     setTimeout(() => process.exit(1), 500);
     throw error;
   }
@@ -49,6 +52,8 @@ async function reopen(backups: HubBackups) {
 
 async function main(existing?: HubBackups): Promise<void> {
   const config = loadConfig();
+  startLogging(config.dataDir);
+  log.info('HUB', existing ? 'Возобновление работы хаба' : 'Запуск хаба');
   const product = JSON.parse(
     await readFile(new URL('../config/product.json', import.meta.url), 'utf8'),
   ) as Product;
@@ -57,16 +62,19 @@ async function main(existing?: HubBackups): Promise<void> {
   if (config.mode === 'mqtt' && !config.databaseUrl)
     throw new Error('Задайте подключение к PostgreSQL хаба через FCPLCN_HUB_DATABASE_URL');
   const backups = existing ?? (await new HubBackups(config, product).open());
+  if (!existing) await cleanInterruptedWrites(config);
   const database = config.databaseUrl ? new HubDatabase(config.databaseUrl) : undefined;
   let history: MeteoHistoryBackend | undefined;
   let journal: ActivityJournal | undefined;
   let thermostatHistory: ThermostatHistoryStore | undefined;
   let heatingHistory: HeatingHistoryStore | undefined;
+  let powerHistory: PowerHistoryStore | undefined;
   try {
     const credentials = database
       ? await PostgresCredentialStore.open(database, config.dataDir, config.password)
       : new CredentialStore(config.dataDir, config.password);
     if (backups.maintenance) {
+      log.warn('BACKUP', 'Хаб в режиме восстановления');
       // Only a local login, static assets and recovery endpoints. Never start the engine,
       // cloud link, alarm deliveries, cameras or timers while ownership is in transit.
       const backup: BackupEndpoint = {
@@ -104,12 +112,13 @@ async function main(existing?: HubBackups): Promise<void> {
       try {
         history = new MeteoHistoryStore(config.dataDir, true);
       } catch {
-        console.error('Не удалось открыть демонстрационную историю метеодатчиков.');
+        log.error('HUB', 'Не удалось открыть демонстрационную историю метеодатчиков.');
       }
     }
     const demo = config.mode === 'demo';
     thermostatHistory = await ThermostatHistoryStore.open(demo ? undefined : database, { demo });
     heatingHistory = await HeatingHistoryStore.open(demo ? undefined : database, { demo });
+    if (database && !demo) powerHistory = await PowerHistoryStore.open(database);
     await startHub(
       config,
       product,
@@ -119,6 +128,7 @@ async function main(existing?: HubBackups): Promise<void> {
       telegramStore,
       thermostatHistory,
       heatingHistory,
+      powerHistory,
       history,
       database,
       journal,
@@ -130,6 +140,7 @@ async function main(existing?: HubBackups): Promise<void> {
         journal?.close(),
         thermostatHistory?.close(),
         heatingHistory?.close(),
+        powerHistory?.close(),
       ]);
     } finally {
       await database?.close();
@@ -147,6 +158,7 @@ async function startHub(
   telegramStore: TelegramStore | PostgresTelegramStore,
   thermostatHistory: ThermostatHistoryStore,
   heatingHistory: HeatingHistoryStore,
+  powerHistory?: PowerHistoryStore,
   history?: MeteoHistoryBackend,
   database?: HubDatabase,
   journal?: ActivityJournal,
@@ -217,6 +229,8 @@ async function startHub(
           commandFinished: (command) => journal.commandFinished(command),
         }),
         outageChanged: (outage) => {
+          if (outage.onlineAt) log.info('MQTT', 'Восстановлена связь с ПЛК ' + outage.deviceId);
+          else log.warn('MQTT', 'Потеряна связь с ПЛК ' + outage.deviceId);
           journal?.outageChanged(outage);
           void alarmPublisher?.notifyConnection(outage).catch(() => {});
         },
@@ -226,7 +240,8 @@ async function startHub(
           await history?.record(id, data, receivedAt);
           meteoWriteError = false;
         } catch {
-          if (!meteoWriteError) console.error('Не удалось сохранить показания метеодатчика.');
+          if (!meteoWriteError)
+            log.error('DATABASE', 'Не удалось сохранить показания метеодатчика.');
           meteoWriteError = true;
         }
       },
@@ -241,8 +256,9 @@ async function startHub(
       onHeatingAlarm: (...arguments_) => {
         void alarmPublisher?.notifyHeatingAlarm(...arguments_).catch(() => {});
       },
-      onPowerAlarm: (...arguments_) => {
-        void alarmPublisher?.notifyPowerAlarm(...arguments_).catch(() => {});
+      onPowerAlarm: (id, name, data, receivedAt, generation) => {
+        powerHistory?.record(id, name, data, receivedAt, generation);
+        void alarmPublisher?.notifyPowerAlarm(id, name, data).catch(() => {});
       },
     }),
   );
@@ -270,10 +286,17 @@ async function startHub(
     await engine.stop();
     throw error;
   }
+  let brokerOnline: boolean | undefined;
   const observeHistory = () => {
     const snapshot = engine.snapshot();
+    if (config.mode === 'mqtt' && brokerOnline !== snapshot.broker.connected) {
+      brokerOnline = snapshot.broker.connected;
+      if (brokerOnline) log.info('MQTT', 'Хаб подключён к локальному брокеру');
+      else log.warn('MQTT', 'Нет связи с локальным брокером');
+    }
     thermostatHistory.observe(snapshot);
     heatingHistory.observe(snapshot);
+    powerHistory?.observe(snapshot);
   };
   const controls = new HubControl({
     engine,
@@ -306,7 +329,7 @@ async function startHub(
     try {
       history.seedDemo(engine.snapshot().devices);
     } catch {
-      console.error('Не удалось создать демонстрационную историю метеодатчиков.');
+      log.error('HUB', 'Не удалось создать демонстрационную историю метеодатчиков.');
     }
   }
   const cloud = new HubCloud(cloudStore, controls, { allowInsecureLoopback });
@@ -347,6 +370,7 @@ async function startHub(
       await history?.forgetDevice(deviceId);
       await thermostatHistory.removeDevice(deviceId);
       await heatingHistory.removeDevice(deviceId);
+      await powerHistory?.removeDevice(deviceId);
       await journal?.forgetDevice(deviceId);
       await alarmPublisher?.forgetDeviceAlarms(deviceId);
     },
@@ -372,11 +396,13 @@ async function startHub(
   cloud.start();
   migration.start();
   cloudNotifications?.start();
-  console.log(`${product.name} · ${product.fullName} · Хаб`);
-  console.log(
+  log.info('HUB', `${product.name} · ${product.fullName} · Хаб`);
+  log.info(
+    'HUB',
     `http://${config.host.includes(':') ? `[${config.host}]` : config.host}:${config.port}`,
   );
-  console.log(
+  log.info(
+    'HUB',
     config.mode === 'demo'
       ? 'Демонстрация: виртуальные PLC, оборудование не подключается.'
       : 'Локальный MQTT. Автономная логика остаётся на PLC.',
@@ -385,6 +411,7 @@ async function startHub(
   const stop = async (reloading = false) => {
     if (stopping) return;
     stopping = true;
+    log.info('HUB', reloading ? 'Приостановка для обслуживания' : 'Остановка хаба');
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
     // Close the listening socket while keeping the backup response itself alive.
@@ -411,9 +438,11 @@ async function startHub(
         journal?.close(),
         thermostatHistory.close(),
         heatingHistory.close(),
+        powerHistory?.close(),
       ]);
     } finally {
       await database?.close();
+      if (!reloading) await stopLogging();
       clearTimeout(timer);
     }
   };
@@ -424,7 +453,8 @@ async function startHub(
   process.once('SIGINT', onSignal);
 }
 
-void main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : 'Не удалось запустить хаб');
+void main().catch(async () => {
+  log.error('HUB', 'Не удалось запустить хаб. Проверьте конфигурацию и доступность PostgreSQL.');
+  await stopLogging();
   process.exitCode = 1;
 });

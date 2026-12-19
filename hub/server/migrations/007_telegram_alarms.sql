@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS hub_telegram_alarms (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hub_telegram_alarms_active
   ON hub_telegram_alarms (source, alarm_key) WHERE resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS hub_telegram_alarms_retention ON hub_telegram_alarms (resolved_at)
+  WHERE resolved_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS hub_telegram_alarm_deliveries (
   event_id uuid NOT NULL REFERENCES hub_telegram_alarms(id) ON DELETE CASCADE,

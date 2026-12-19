@@ -1,5 +1,6 @@
 /** @file Atomically record paired hub incidents and the home recipients at first receipt. */
 import type { SQL } from '../db.js';
+import { historyCutoff, limitAlarmPhotos } from './history.js';
 
 export async function insertCloudNotifications(
   sql: SQL,
@@ -11,6 +12,7 @@ export async function insertCloudNotifications(
        INSERT INTO cloud_notifications (hub_id,home_id,event_id,observed_at,message,jpeg)
        SELECT $1,$2,event.id,event.at,event.message,decode(event.jpeg,'base64')
          FROM jsonb_to_recordset($3::jsonb) AS event(id uuid, at timestamptz, message text, jpeg text)
+        WHERE event.at > ${historyCutoff}
        ON CONFLICT (hub_id,event_id) DO NOTHING
        RETURNING id,home_id,event_id
      ), receipts AS (
@@ -22,5 +24,6 @@ export async function insertCloudNotifications(
      SELECT id,event_id FROM inserted ORDER BY array_position($4::uuid[],event_id)`,
     [hubId, homeId, JSON.stringify(events), events.map(({ id }) => id)],
   );
+  if (events.some(({ jpeg }) => jpeg)) await limitAlarmPhotos(sql);
   return rows;
 }

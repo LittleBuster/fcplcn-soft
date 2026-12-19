@@ -14,6 +14,7 @@ import tempfile
 
 from .common import DeploymentError, atomic_json, docker_prefix, read_json
 from .cloud_endpoint import endpoint_ip, https_origin, url_host, wait_for_cloud_https
+from .retention import new_image_tag, remember_image, staging_prefix
 from .sources import default_image, github_repository
 from .web_mailbox import prepare_mailbox
 
@@ -270,6 +271,7 @@ class Stack:
                 "GitHub образом или готовый --image. Принудительная сборка: --source-build."
             )
         exact_local = bool(image and re.fullmatch(r"sha256:[a-f0-9]{64}", image))
+        track = not image and new_image_tag(self, selected)
         if source_build or local:
             print("Собираем образ из исходников.", flush=True)
             self.runner.run(self.prefix + ["build", "--platform", self.metadata["platform"],
@@ -280,6 +282,8 @@ class Stack:
             self.runner.run(self.prefix + ["pull", "--platform", self.metadata["platform"], selected],
                             capture=False, label="Загрузка готового образа FCPLCn")
         self.record["imageId"] = self.image_id(selected)
+        if track:
+            remember_image(self)
         return selected
 
     def image_id(self, image):
@@ -418,9 +422,11 @@ class Stack:
         revision = self.record["revision"] + "-img-" + fingerprint
         release = self.state / "releases" / revision
         if not (release / "source").exists():
-            with tempfile.TemporaryDirectory(prefix=".release-", dir=release.parent) as staged:
+            prefix = staging_prefix(release.parent, "release")
+            with tempfile.TemporaryDirectory(prefix=prefix, dir=release.parent) as staged:
                 snapshot = Path(staged) / "release"
                 shutil.copytree(self.source, snapshot / "source")
+                (snapshot / ".fcplcn-snapshot").write_text(revision)
                 os.replace(snapshot, release)
         self.record["sourceRevision"] = self.record["revision"]
         self.record["revision"] = revision
@@ -509,7 +515,7 @@ class Stack:
     def archive(self, mount, target):
         with Path(target).open("wb") as stream:
             os.chmod(target, 0o600)
-            self.runner.run(self.prefix + ["run", "--rm", "--network", "none", "--user", "0:0",
+            self.runner.run(self.prefix + ["run", "--rm", "--log-driver", "none", "--network", "none", "--user", "0:0",
                             "-v", mount + ":/data:ro", HELPER_IMAGE, "tar", "-czpf", "-", "-C", "/data", "."],
                             stdout=stream, label="Сохранение постоянных данных")
             os.fsync(stream.fileno())
@@ -524,7 +530,7 @@ class Stack:
 
     def restore_archive(self, mount, archive):
         with Path(archive).open("rb") as stream:
-            self.runner.run(self.prefix + ["run", "--rm", "--interactive", "--network", "none",
+            self.runner.run(self.prefix + ["run", "--rm", "--log-driver", "none", "--interactive", "--network", "none",
                             "--user", "0:0", "-v", mount + ":/data", HELPER_IMAGE, "sh", "-ec",
                             "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; "
                             "tar -xzpf - -C /data; sync -f /data"],

@@ -1,7 +1,8 @@
 /** @file Bounded, temporary HLS sessions shared by the LAN player and the cloud uplink. */
-import { randomUUID } from 'node:crypto';
+import { log } from '../../shared/node/service-log.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, mkdtempSync } from 'node:fs';
-import { lstat, open, readdir, rm } from 'node:fs/promises';
+import { lstat, open, readdir, rm, rmdir, statfs, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -33,6 +34,7 @@ const PLAYLIST = 'index.m3u8';
 const POLL_MS = 500;
 const STARTUP_MS = 30_000;
 const STALL_MS = 15_000;
+const STALE_HLS_MS = 10 * 60_000;
 const UPLOAD_TIMEOUT_MS = 6_000;
 const LIVE_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 4000, 8000] as const;
 type Capture = (camera: CameraSource, directory: string, signal: AbortSignal) => Promise<void>;
@@ -133,16 +135,70 @@ function responseStatus(error: unknown): number | undefined {
   return details?.statusCode ?? details?.status;
 }
 
+/** Reclaim interrupted FFmpeg sessions belonging to this hub, not other OS temp files. */
+export async function pruneHls(root: string, prefix: string, active: (path: string) => boolean) {
+  const cutoff = Date.now() - STALE_HLS_MS;
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (
+      !entry.isDirectory() ||
+      !entry.name.startsWith(prefix) ||
+      !/^[a-zA-Z0-9]{6}$/.test(entry.name.slice(prefix.length))
+    )
+      continue;
+    const path = join(root, entry.name);
+    if (active(path)) continue;
+    try {
+      const info = await lstat(path);
+      if (
+        !info.isDirectory() ||
+        info.mtimeMs > cutoff ||
+        info.mode & 0o077 ||
+        (process.getuid && info.uid !== process.getuid())
+      )
+        continue;
+      const files = await readdir(path, { withFileTypes: true });
+      if (files.some((file) => !file.isFile() || !cameraMediaName(file.name.replace(/\.tmp$/, ''))))
+        continue;
+      for (const file of files) await unlink(join(path, file.name));
+      await rmdir(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        log.warn('CAMERA', 'Не удалось удалить остатки видеопотока');
+    }
+  }
+}
+
 export class CameraStreams {
   private readonly active = new Map<string, Stream>();
   private readonly captures = new Set<CaptureRun>();
   private readonly failed = new Map<string, string>();
+  private readonly prefix: string;
+  private readonly sweep?: ReturnType<typeof setInterval>;
+  private cleanup?: Promise<void>;
   private closed = false;
 
   constructor(
     private readonly capture?: LiveCapture,
     private readonly playArchive?: ArchiveCapture,
-  ) {}
+    dataDir?: string,
+  ) {
+    this.prefix = dataDir
+      ? 'fcplcn-hls-' + createHash('sha256').update(dataDir).digest('hex').slice(0, 16) + '-'
+      : 'fcplcn-hls-';
+    if (dataDir) {
+      const prune = () => {
+        this.cleanup ??= pruneHls(tmpdir(), this.prefix, (path) =>
+          [...this.captures].some((run) => run.directory === path),
+        )
+          .catch(() => log.warn('CAMERA', 'Временная папка видеопотоков недоступна'))
+          .finally(() => {
+            this.cleanup = undefined;
+          });
+      };
+      prune();
+      this.sweep = setInterval(prune, STALE_HLS_MS).unref();
+    }
+  }
 
   start(
     camera: StoredCamera,
@@ -211,7 +267,7 @@ export class CameraStreams {
       source = { ...cameraSource(camera, channel), allowHevc, videoQuality };
       let directory: string;
       try {
-        directory = mkdtempSync(join(tmpdir(), 'fcplcn-hls-'));
+        directory = mkdtempSync(join(tmpdir(), this.prefix));
       } catch {
         throw new CameraError('Не удалось создать временное хранилище видео', 503);
       }
@@ -277,7 +333,8 @@ export class CameraStreams {
 
   async close(): Promise<void> {
     this.closed = true;
-    await this.cancel();
+    clearInterval(this.sweep);
+    await Promise.all([this.cancel(), this.cleanup]);
   }
 
   private local(id: string): Stream {
@@ -370,10 +427,10 @@ export class CameraStreams {
       }
       const wait = LIVE_RETRY_DELAYS_MS[retry++];
       if (wait === undefined) {
-        console.warn('FCPLCn: поток камеры %s завершён (%s)', run.cameraId.slice(-8), reason);
+        log.warn('CAMERA', 'поток камеры ' + run.cameraId.slice(-8) + ' завершён (' + reason + ')');
         return true;
       }
-      console.warn('FCPLCn: переподключение камеры %s (%s)', run.cameraId.slice(-8), reason);
+      log.warn('CAMERA', 'Переподключение камеры ' + run.cameraId.slice(-8) + ' (' + reason + ')');
       if (wait) await delay(wait, undefined, { signal, ref: false }).catch(() => {});
     }
     return false;
@@ -409,6 +466,7 @@ export class CameraStreams {
   private async monitor(run: CaptureRun): Promise<void> {
     const { signal } = run.abort;
     let lastChanged = performance.now();
+    let nextSpaceCheck = 0;
     while (!signal.aborted) {
       const currentTime = performance.now();
       for (const stream of run.viewers)
@@ -422,7 +480,17 @@ export class CameraStreams {
         currentTime - lastChanged >= (run.playlist ? STALL_MS : STARTUP_MS)
       )
         throw new Error('Видеопоток не обновляется');
-      for (const filename of await readdir(run.directory))
+      if (currentTime >= nextSpaceCheck) {
+        const { bavail, bsize } = await statfs(run.directory);
+        if (bavail * bsize < 128 * 1024 * 1024)
+          throw new CameraError('Недостаточно места для видеопотока', 507);
+        nextSpaceCheck = currentTime + 4000;
+      }
+      const files = await readdir(run.directory);
+      // FFmpeg normally keeps four live segments, five retired and a few work files.
+      // Stop an encoder whose segment deletion silently stopped working.
+      if (files.length > 32) throw new CameraError('Переполнение папки видеопотока', 507);
+      for (const filename of files)
         if (filename.endsWith('.tmp') && cameraSegmentName(filename.slice(0, -4)))
           await segmentExists(run.directory, filename);
       const data = await mediaFile(run, PLAYLIST);
