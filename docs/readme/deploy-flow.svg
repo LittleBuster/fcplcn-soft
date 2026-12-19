@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="523" viewBox="0 0 1200 523">
+  <title id="title">Обновление FCPLCn на хабе и в облаке</title>
+  <desc id="desc">Выбрать версию, подготовить образы, проверить хранилища, остановить службы и сделать резервную копию. После запуска успешный релиз становится текущим. При сбое без миграции запускается прежняя версия. При возможном изменении базы требуется восстановление из копии.</desc>
+  <defs>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="1200" height="523" rx="22" fill="url(#graphite)"/>
+  <rect x="0" y="0" width="1200" height="523" rx="22" fill="url(#aura)"/>
+  <rect x="0" y="0" width="1200" height="523" rx="22" fill="url(#sky)"/>
+  <rect x="0" y="0" width="1200" height="523" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(150 79)">
+      <circle r="42" stroke="#76e5c4" stroke-opacity=".6" fill="#76e5c4" fill-opacity=".08"/>
+      <g transform="translate(-21 -21) scale(1.75)">
+        <path d="M6 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 14a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0-14v8m12-8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0q0 6-6 6t-6 3" fill="none" stroke="#76e5c4" stroke-width="1.65"/>
+      </g>
+    </g>
+    <text x="150" y="170" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="middle">Выбор версии</text>
+    <text x="150" y="206" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Коммит из Git</text>
+    <path d="M220 79H380" fill="none" stroke="#779995" stroke-width="2"/>
+    <path d="M372 72l8 7-8 7" fill="none" stroke="#779995" stroke-width="2.4"/>
+    <g transform="translate(450 79)">
+      <circle r="42" stroke="#76e5c4" stroke-opacity=".6" fill="#76e5c4" fill-opacity=".08"/>
+      <g transform="translate(-21 -21) scale(1.75)">
+        <path d="M2 7 12 2 22 7 12 12 2 7ZM2 12l10 5 10-5M2 17l10 5 10-5" fill="none" stroke="#76e5c4" stroke-width="1.65"/>
+      </g>
+    </g>
+    <text x="450" y="170" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="middle">Подготовка</text>
+    <text x="450" y="206" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Образы и хранилища</text>
+    <path d="M520 79H680" fill="none" stroke="#779995" stroke-width="2"/>
+    <path d="M672 72l8 7-8 7" fill="none" stroke="#779995" stroke-width="2.4"/>
+    <g transform="translate(750 79)">
+      <circle r="42" stroke="#ffcf80" stroke-opacity=".6" fill="#ffcf80" fill-opacity=".08"/>
+      <g transform="translate(-21 -21) scale(1.75)">
+        <path d="M3 6c0-5 18-5 18 0S3 11 3 6Zm0 0v12c0 5 18 5 18 0V6M3 12c0 5 18 5 18 0" fill="none" stroke="#ffcf80" stroke-width="1.65"/>
+      </g>
+    </g>
+    <text x="750" y="170" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="middle">Остановка служб</text>
+    <text x="750" y="206" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Резервная копия</text>
+    <path d="M820 79H980" fill="none" stroke="#779995" stroke-width="2"/>
+    <path d="M972 72l8 7-8 7" fill="none" stroke="#779995" stroke-width="2.4"/>
+    <g transform="translate(1050 79)">
+      <circle r="42" stroke="#98c8ff" stroke-opacity=".6" fill="#98c8ff" fill-opacity=".08"/>
+      <g transform="translate(-21 -21) scale(1.75)">
+        <path d="M1 12h5l4-9 5 18 4-9h4" fill="none" stroke="#98c8ff" stroke-width="1.65"/>
+      </g>
+    </g>
+    <text x="1050" y="170" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="middle">Запуск версии</text>
+    <text x="1050" y="206" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Проверка готовности</text>
+    <path d="M1050 227v11q0 12-12 12H212q-12 0-12 12v23M600 250v35M1000 250v35" fill="none" stroke="#758d99" stroke-width="1.8"/>
+    <path d="M194 278l6 7 6-7" fill="none" stroke="#76e5c4" stroke-width="2"/>
+    <path d="M594 278l6 7 6-7" fill="none" stroke="#ffcf80" stroke-width="2"/>
+    <path d="M994 278l6 7 6-7" fill="none" stroke="#ff9996" stroke-width="2"/>
+    <g transform="translate(178.5 312.5) scale(1.7917)">
+      <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM7.5 12l3 3 6-6" fill="none" stroke="#76e5c4" stroke-width="1.8"/>
+    </g>
+    <text x="200" y="401" fill="#76e5c4" font-size="25" font-weight="700" text-anchor="middle">Службы готовы</text>
+    <text x="200" y="441" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Новая версия — current,</text>
+    <text x="200" y="474" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">прежняя — previous.</text>
+    <g transform="translate(578.5 312.5) scale(1.7917)">
+      <path d="M3 4v7h7M3 11Q5 4 12 4a9 9 0 1 1-7 14" fill="none" stroke="#ffcf80" stroke-width="1.8"/>
+    </g>
+    <text x="600" y="401" fill="#ffcf80" font-size="25" font-weight="700" text-anchor="middle">Сбой без миграции</text>
+    <text x="600" y="441" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Установщик запускает</text>
+    <text x="600" y="474" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">прежние образы.</text>
+    <g transform="translate(978.5 312.5) scale(1.7917)">
+      <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM9 9h6v6H9Z" fill="none" stroke="#ff9996" stroke-width="1.8"/>
+    </g>
+    <text x="1000" y="401" fill="#ff9996" font-size="25" font-weight="700" text-anchor="middle">Службы остановлены</text>
+    <text x="1000" y="441" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Если база могла измениться,</text>
+    <text x="1000" y="474" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">нужна команда restore.</text>
+  </g>
+</svg>

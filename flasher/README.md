@@ -1,6 +1,9 @@
 # FCPLCn Flasher
 
-Настольное приложение Future City PLC Next на Electron и Node.js для macOS, Linux и Windows.
+Настольное приложение для сборки прошивки FCPLCn, записи по USB и работы
+с последовательным портом на macOS, Linux и Windows.
+
+[![FCPLCn Flasher с демонстрационными данными порта и сборки](../docs/readme/flasher.png)](../docs/readme/flasher.png)
 
 ## Работа с контроллером
 

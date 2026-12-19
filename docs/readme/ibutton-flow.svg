@@ -1,86 +1,282 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="500" viewBox="0 0 1280 500" role="img" aria-labelledby="title desc">
-  <title id="title">FCPLCn — одна таблетка управляет охраной всего дома</title>
-  <desc id="desc">Разрешённый iButton на любом PLC создаёт локальное MQTT-событие. Координатор хаба сохраняет общий режим и запускает «Я дома» или «Ушел». Охрана всех настроенных активных PLC и дополнительные действия, включая контактор, запускаются параллельно. Недоступный PLC получает только текущий режим после возвращения.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title desc" width="1200" height="430" viewBox="0 0 1200 430">
+  <title id="title">Общая охрана по ключу iButton</title>
+  <desc id="desc">Хаб получает событие по MQTT, переключает режим дома и параллельно запускает команды охраны и действия сценария. После восстановления связи синхронизируется только текущий режим охраны.</desc>
   <defs>
-    <style>
-      text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
-      .eyebrow{fill:#94bcff;font-size:14px;font-weight:700;letter-spacing:2px}
-      .heading{fill:#e6edf8;font-size:30px;font-weight:700;letter-spacing:-.5px}
-      .label{fill:#e6edf8;font-size:20px;font-weight:600}
-      .body{fill:#a9bad0;font-size:15px}
-      .caption{fill:#a9bad0;font-size:14px}
-      .card{fill:#152231;stroke:#32485f;stroke-width:1.2}
-      .blue{fill:none;stroke:#94bcff;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
-      .green{fill:none;stroke:#7ed5ad;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
-      .lavender{fill:none;stroke:#ba9fff;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
-      .icon{fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-    </style>
-    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#94bcff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></marker>
-    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#7ed5ad" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></marker>
-    <marker id="arrow-lavender" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#ba9fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></marker>
-    <g id="plc" class="icon"><rect x="-22" y="-14" width="44" height="30" rx="5"/><path d="M-15-21v7m10-7v7m10-7v7m10-7v7M-15 16v7m10-7v7m10-7v7m10-7v7"/><rect x="-8" y="-6" width="16" height="14" rx="2"/><path d="M-17-4h3m0 8h-3m31-8h3m-3 8h3"/></g>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#161e23"/>
+      <stop offset="1" stop-color="#101418"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1" fill="#8fcabf" opacity=".16"/>
+    </pattern>
+    <radialGradient id="aura" cx=".25" cy=".4" r=".55">
+      <stop stop-color="#327b6d" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#327b6d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" cx=".9" cy=".3" r=".48">
+      <stop stop-color="#36669a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#36669a" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <rect width="1280" height="500" rx="22" fill="#0e1620"/>
-  <text x="40" y="36" class="eyebrow">FCPLCn · ОХРАНА ДОМА</text>
-  <text x="40" y="78" class="heading">Одно касание — режим всего дома</text>
-  <path d="M40 98H1240" stroke="#26384b"/>
-
-  <!-- A physical event is consumed once, then coordinated locally. -->
-  <path class="blue" d="M284 172H316" marker-end="url(#arrow-blue)"/>
-  <path class="blue" d="M520 172H566" marker-end="url(#arrow-blue)"/>
-  <path class="lavender" d="M820 172H866" marker-end="url(#arrow-lavender)"/>
-
-  <rect class="card" x="40" y="122" width="244" height="114" rx="16"/>
-  <g transform="translate(72 151)" color="#94bcff" class="icon"><circle cx="0" cy="0" r="9"/><path d="M7 6l17 17m-7-7 5-5m-11-1 5-5"/></g>
-  <text x="108" y="155" class="label">Таблетка iButton</text>
-  <text x="62" y="190" class="body">Разрешённый ключ</text>
-  <text x="62" y="214" class="body">на любом PLC</text>
-
-  <rect class="card" x="320" y="122" width="200" height="114" rx="16"/>
-  <g transform="translate(349 151)" color="#94bcff" class="icon"><circle cx="0" cy="-5" r="5"/><circle cx="-10" cy="15" r="5"/><circle cx="10" cy="15" r="5"/><path d="M-3-1l-5 11m11-11 5 11"/></g>
-  <text x="375" y="156" class="label">MQTT</text>
-  <text x="342" y="190" class="body">Локальное событие</text>
-  <text x="342" y="214" class="body">касания</text>
-
-  <rect class="card" x="570" y="122" width="250" height="114" rx="16"/>
-  <g transform="translate(602 151)" color="#94bcff" class="icon"><rect x="-13" y="-10" width="26" height="20" rx="4"/><path d="M-7-3h4m-4 7h4m9-7v7"/></g>
-  <text x="628" y="156" class="label">Хаб-координатор</text>
-  <text x="592" y="190" class="body">Сохраняет общий режим</text>
-  <text x="592" y="214" class="body">и его актуальную версию</text>
-
-  <rect class="card" x="870" y="122" width="370" height="114" rx="16"/>
-  <rect x="870" y="122" width="370" height="4" rx="2" fill="#ba9fff"/>
-  <text x="892" y="156" class="label">«Я дома» / «Ушел»</text>
-  <text x="892" y="190" class="body">Снять / поставить охрану</text>
-  <text x="892" y="214" class="body">и выполнить действия сценария</text>
-
-  <!-- Independent branches: guard acknowledgements do not delay a contactor. -->
-  <path class="blue" d="M995 236V264Q995 276 983 276H542Q530 276 530 288V326" marker-end="url(#arrow-blue)"/>
-  <path class="blue" d="M780 276V326" marker-end="url(#arrow-blue)"/>
-  <path class="green" d="M1100 236V326" marker-end="url(#arrow-green)"/>
-  <text x="655" y="308" class="caption" text-anchor="middle">Активные настроенные PLC</text>
-  <text x="1117" y="306" fill="#7ed5ad" font-size="14" font-weight="600">Параллельно</text>
-
-  <g transform="translate(62 339)" color="#7ed5ad" class="icon"><path d="M0-9 13-4v13c0 10-6 17-13 22-7-5-13-12-13-22V-4Z"/><path d="m-6 9 4 4 9-10"/></g>
-  <text x="92" y="338" fill="#7ed5ad" font-size="14" font-weight="700">БЕЗ ХАБА</text>
-  <text x="92" y="363" class="body">Охрана и ключ работают</text>
-  <text x="92" y="387" class="body">на своём PLC.</text>
-
-  <rect class="card" x="420" y="330" width="220" height="94" rx="15"/>
-  <use href="#plc" x="451" y="375" color="#94bcff"/>
-  <text x="488" y="369" class="label">PLC 1</text>
-  <text x="488" y="396" class="body">Гараж</text>
-  <rect class="card" x="670" y="330" width="220" height="94" rx="15"/>
-  <use href="#plc" x="701" y="375" color="#94bcff"/>
-  <text x="738" y="369" class="label">PLC 2</text>
-  <text x="738" y="396" class="body">Котельная</text>
-
-  <rect x="960" y="330" width="280" height="94" rx="15" fill="#162b28" stroke="#365a50" stroke-width="1.2"/>
-  <g transform="translate(990 364)" color="#7ed5ad" class="icon"><path d="M-10-8h20v28h-20zM-5-15v7m10-7v7M-5 20v7m10-7v7M-5 2h10m-10 8h10"/></g>
-  <text x="1014" y="365" class="label">Контактор и действия</text>
-  <text x="1014" y="395" fill="#7ed5ad" font-size="16" font-weight="600">Стартуют сразу</text>
-
-  <path d="M40 449H1240" stroke="#26384b"/>
-  <circle cx="48" cy="476" r="4" fill="#94bcff"/>
-  <text x="64" y="481" class="body">Офлайн PLC после возвращения получает текущий режим — без повтора действий сценария.</text>
+  <rect x="0" y="0" width="1200" height="430" rx="22" fill="url(#graphite)"/>
+  <rect x="0" y="0" width="1200" height="430" rx="22" fill="url(#aura)"/>
+  <rect x="0" y="0" width="1200" height="430" rx="22" fill="url(#sky)"/>
+  <rect x="0" y="0" width="1200" height="430" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(108 132) scale(0.91)">
+      <g transform="translate(-24 6) rotate(-35)">
+        <rect x="-32" y="-58" width="64" height="114" rx="30" fill="#123b37" stroke="#5c9789" stroke-width="1.5"/>
+        <rect x="-32" y="-64" width="64" height="114" rx="30" fill="#347769" stroke="#76e5c4" stroke-width="2"/>
+        <circle cx="0" cy="32" r="8" fill="#121d21"/>
+        <circle cx="0" cy="-29" r="26" fill="#193d39"/>
+        <circle cx="0" cy="-32" r="23" fill="#849b9f"/>
+        <circle cx="0" cy="-36" r="23" fill="#f1f3ea"/>
+        <circle cx="0" cy="-36" r="19" fill="#95aeb6"/>
+        <circle cx="0" cy="-36" r="17" fill="#dbe4e6"/>
+        <circle cx="0" cy="-36" r="8" fill="#b0c1c6"/>
+        <path d="M-7 11h14m-12 5H5" fill="none" stroke="#76e5c4" stroke-width="2.2"/>
+      </g>
+      <path d="M20 -45q7 13 0 26" fill="none" stroke="#76e5c4" stroke-width="3"/>
+      <path d="M30 -51q11 19 0 38" fill="none" stroke="#76e5c4" stroke-width="3"/>
+      <path d="M40 -57q15 25 0 50" fill="none" stroke="#76e5c4" stroke-width="3"/>
+    </g>
+    <g transform="translate(219 125) scale(0.7)">
+      <ellipse cx="0" cy="50" rx="98" ry="31" fill="#060b10" opacity=".48"/>
+      <path d="M-113 42 0 3 113 42 0 85Z" fill="#76e5c4" stroke="#76e5c4" stroke-width="1.3" fill-opacity=".08" stroke-opacity=".48"/>
+      <path d="M-113 47 0 90 113 47" fill="none" stroke="#76e5c4" stroke-width="0.8" opacity=".25"/>
+      <g transform="translate(-87 -49)">
+        <path d="M0 0l52 -18.72 122 43.92 -52 18.72Z" fill="#446665" stroke="#7ac7ae" stroke-width="1.4"/>
+        <path d="M122 43.92l52 -18.72v86l-52 18.72Z" fill="#153332" stroke="#7ac7ae"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="122" height="86" rx="0" fill="#1b4341" stroke="#7ac7ae" stroke-width="1.3"/>
+          <rect x="4" y="4" width="114" height="73" rx="3" fill="#102528" stroke="#528277"/>
+          <rect x="8" y="21" width="106" height="38" rx="2" fill="#183335" stroke="#31504f"/>
+          <circle cx="17" cy="27" r="5" fill="#486862" opacity=".18"/>
+          <circle cx="17" cy="27" r="2.4" fill="#486862"/>
+          <circle cx="25" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="25" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="33" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="33" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="41" cy="27" r="5" fill="#486862" opacity=".18"/>
+          <circle cx="41" cy="27" r="2.4" fill="#486862"/>
+          <circle cx="49" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="49" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="57" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="57" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="65" cy="27" r="5" fill="#486862" opacity=".18"/>
+          <circle cx="65" cy="27" r="2.4" fill="#486862"/>
+          <circle cx="73" cy="27" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="73" cy="27" r="2.4" fill="#76e5c4"/>
+          <circle cx="17" cy="36" r="1.8" fill="#ffcf80"/>
+          <circle cx="25" cy="36" r="1.8" fill="#ffcf80"/>
+          <circle cx="33" cy="36" r="1.8" fill="#ffcf80"/>
+          <circle cx="41" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="49" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="57" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="65" cy="36" r="1.8" fill="#456b67"/>
+          <circle cx="73" cy="36" r="1.8" fill="#456b67"/>
+          <path d="M15 45h26m4 0h15" fill="none" stroke="#9dbeb4" stroke-width="2"/>
+          <g transform="translate(85 26)">
+            <rect x="0" y="0" width="19" height="15" rx="2" fill="#111923" stroke="#9eb7bb"/>
+            <path d="M4 13h11v-2h2V5H2v6h2Z" fill="#060c0c" stroke="#071015" stroke-width="0.5"/>
+            <path d="M3 2h3m8 0h2" fill="none" stroke="#ffcf80" stroke-width="1.7"/>
+            <path d="M4 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M6 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M8 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M10 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M12 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M14 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+          </g>
+          <rect x="72" y="29" width="6" height="16" rx="2" fill="#081618" stroke="#759b98"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <rect x="16" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="26" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="36" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="46" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="56" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="66" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="76" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="86" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="96" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+          <rect x="106" y="27" width="4" height="16" rx="1.2" fill="#112e2b"/>
+        </g>
+      </g>
+      <g transform="translate(-82 -54)">
+        <path d="M0 0l22 -7.92 112 40.32 -22 7.92Z" fill="#66cdb3" stroke="#90ecce" stroke-width="1.4"/>
+        <path d="M112 40.32l22 -7.92v14l-22 7.92Z" fill="#174b48" stroke="#90ecce"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="112" height="14" rx="0" fill="#2b8a78" stroke="#90ecce" stroke-width="1.3"/>
+          <rect x="3" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M5 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="17" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M19 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="31" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M33 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="45" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M47 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="59" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M61 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="73" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M75 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="87" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M89 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="101" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M103 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <circle cx="7" cy="11" r="4" fill="#184c40"/>
+          <path d="M5 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="21" cy="11" r="4" fill="#184c40"/>
+          <path d="M19 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="35" cy="11" r="4" fill="#184c40"/>
+          <path d="M33 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="49" cy="11" r="4" fill="#184c40"/>
+          <path d="M47 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="63" cy="11" r="4" fill="#184c40"/>
+          <path d="M61 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="77" cy="11" r="4" fill="#184c40"/>
+          <path d="M75 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="91" cy="11" r="4" fill="#184c40"/>
+          <path d="M89 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="105" cy="11" r="4" fill="#184c40"/>
+          <path d="M103 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+        </g>
+      </g>
+      <g transform="translate(-82 17)">
+        <path d="M0 0l22 -7.92 112 40.32 -22 7.92Z" fill="#66cdb3" stroke="#90ecce" stroke-width="1.4"/>
+        <path d="M112 40.32l22 -7.92v14l-22 7.92Z" fill="#174b48" stroke="#90ecce"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="112" height="14" rx="0" fill="#2b8a78" stroke="#90ecce" stroke-width="1.3"/>
+          <rect x="3" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M5 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="17" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M19 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="31" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M33 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="45" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M47 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="59" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M61 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="73" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M75 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="87" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M89 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+          <rect x="101" y="3" width="8" height="7" rx="0.8" fill="#10302e" stroke="#0f4841"/>
+          <path d="M103 8h4" fill="none" stroke="#ffcf80" stroke-width="1.6"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <circle cx="7" cy="11" r="4" fill="#184c40"/>
+          <path d="M5 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="21" cy="11" r="4" fill="#184c40"/>
+          <path d="M19 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="35" cy="11" r="4" fill="#184c40"/>
+          <path d="M33 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="49" cy="11" r="4" fill="#184c40"/>
+          <path d="M47 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="63" cy="11" r="4" fill="#184c40"/>
+          <path d="M61 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="77" cy="11" r="4" fill="#184c40"/>
+          <path d="M75 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="91" cy="11" r="4" fill="#184c40"/>
+          <path d="M89 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+          <circle cx="105" cy="11" r="4" fill="#184c40"/>
+          <path d="M103 11h4" fill="none" stroke="#b0bfce" stroke-width="1.6"/>
+        </g>
+      </g>
+      <path d="M43 7v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M47 5.56v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M51 4.12v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M55 2.679v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M59 1.24v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M63 -0.199v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M67 -1.64v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M71 -3.08v26" fill="none" stroke="#37605b" stroke-width="2"/>
+      <path d="M75 -4.52v26" fill="none" stroke="#37605b" stroke-width="2"/>
+    </g>
+    <g transform="translate(563 110) scale(0.96)">
+      <ellipse cx="0" cy="50" rx="98" ry="31" fill="#060b10" opacity=".48"/>
+      <path d="M-113 42 0 3 113 42 0 85Z" fill="#76e5c4" stroke="#76e5c4" stroke-width="1.3" fill-opacity=".08" stroke-opacity=".48"/>
+      <path d="M-113 47 0 90 113 47" fill="none" stroke="#76e5c4" stroke-width="0.8" opacity=".25"/>
+      <g transform="translate(-92 -12)">
+        <path d="M0 0l76 -27.36 110 39.6 -76 27.36Z" fill="#607a7d" stroke="#79b6ae" stroke-width="1.4"/>
+        <path d="M110 39.6l76 -27.36v45l-76 27.36Z" fill="#15292d" stroke="#79b6ae"/>
+        <g transform="skewY(19.8)">
+          <rect x="0" y="0" width="110" height="45" rx="0" fill="#173737" stroke="#79b6ae" stroke-width="1.3"/>
+          <rect x="3" y="3" width="104" height="39" rx="3" fill="#0e2025" stroke="#38575a"/>
+          <circle cx="17" cy="21" r="7" fill="#102a29"/>
+          <g transform="translate(10 14) scale(0.5833)">
+            <path d="M12 2v10M6.5 5.5a9 9 0 1 0 11 0" fill="none" stroke="#76e5c4" stroke-width="1.8"/>
+          </g>
+          <rect x="35" y="12" width="16" height="6" rx="1" fill="#0b1216" stroke="#7c9b9b"/>
+          <path d="M38 15h10" fill="none" stroke="#5097bb" stroke-width="1.8"/>
+          <rect x="35" y="23" width="16" height="6" rx="1" fill="#0b1216" stroke="#7c9b9b"/>
+          <path d="M38 26h10" fill="none" stroke="#5097bb" stroke-width="1.8"/>
+          <g transform="translate(60 14)">
+            <rect x="0" y="0" width="19" height="15" rx="2" fill="#111923" stroke="#9eb7bb"/>
+            <path d="M4 13h11v-2h2V5H2v6h2Z" fill="#060c0c" stroke="#071015" stroke-width="0.5"/>
+            <path d="M3 2h3m8 0h2" fill="none" stroke="#ffcf80" stroke-width="1.7"/>
+            <path d="M4 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M6 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M8 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M10 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M12 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+            <path d="M14 8v3" fill="none" stroke="#c0a376" stroke-width="0.7"/>
+          </g>
+          <circle cx="95" cy="21" r="5" fill="#76e5c4" opacity=".18"/>
+          <circle cx="95" cy="21" r="2.4" fill="#76e5c4"/>
+        </g>
+        <g transform="matrix(1 .36 1 -.36 0 0)">
+          <rect x="5" y="5" width="100" height="66" rx="2" fill="#294548" stroke="#93cabd"/>
+          <rect x="9" y="9" width="92" height="58" rx="2" fill="#253c41"/>
+          <g transform="translate(37 20) scale(1.5)">
+            <path d="M2 11 12 3 22 11M5 9v12h14V9M10 21v-7h4v7" fill="none" stroke="#76e5c4" stroke-width="2.1"/>
+          </g>
+        </g>
+      </g>
+      <path d="M-88 -10 18 28 90 2" fill="none" stroke="#76e5c4" stroke-width="1.4"/>
+      <path d="M27 37v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M31.4 35.416v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M35.8 33.832v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M40.2 32.248v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M44.6 30.664v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M49 29.08v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M53.4 27.496v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M57.8 25.912v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M62.2 24.328v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M66.6 22.744v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M71 21.16v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M75.4 19.576v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M79.8 17.991v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+      <path d="M84.2 16.407v20" fill="none" stroke="#355158" stroke-width="2.4"/>
+    </g>
+    <path d="M320 121H429" fill="none" stroke="#76e5c4" stroke-width="2"/>
+    <path d="M421 114l8 7-8 7" fill="none" stroke="#76e5c4" stroke-width="2.4"/>
+    <text x="374" y="97" fill="#76e5c4" font-size="20" font-weight="600" text-anchor="middle">MQTT</text>
+    <text x="165" y="249" fill="#eff5fa" font-size="26" font-weight="700" text-anchor="middle">Ключ iButton</text>
+    <text x="165" y="286" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="middle">Касание на одном PLC</text>
+    <text x="563" y="249" fill="#eff5fa" font-size="26" font-weight="700" text-anchor="middle">Хаб меняет режим</text>
+    <text x="563" y="286" fill="#76e5c4" font-size="22" font-weight="600" text-anchor="end">«Я дома»</text>
+    <text x="579" y="286" fill="#b0bfce" font-size="22" font-weight="400" text-anchor="middle">/</text>
+    <text x="597" y="286" fill="#ff9996" font-size="22" font-weight="600" text-anchor="start">«Ушел»</text>
+    <path d="M667 127h35q15 0 15-15V85q0-15 15-15h49M702 127q15 0 15 15v55q0 15 15 15h49M773 63l8 7-8 7M773 205l8 7-8 7" fill="none" stroke="#76e5c4" stroke-width="2"/>
+    <circle cx="717" cy="127" r="4" fill="#76e5c4"/>
+    <g transform="translate(802 46) scale(2)">
+      <path d="M12 2 3.8 5.4v6q0 6 8.2 10.6 8.2-4.6 8.2-10.6v-6ZM8.5 12l2.4 2.4 4.9-5" fill="none" stroke="#76e5c4" stroke-width="1.8"/>
+    </g>
+    <text x="872" y="76" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="start">Охрана</text>
+    <text x="872" y="112" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="start">На всех настроенных</text>
+    <text x="872" y="140" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="start">и включённых PLC</text>
+    <g transform="translate(802 188) scale(2)">
+      <path d="M12 2v10M6.5 5.5a9 9 0 1 0 11 0" fill="none" stroke="#ffcf80" stroke-width="1.8"/>
+    </g>
+    <text x="872" y="218" fill="#eff5fa" font-size="25" font-weight="700" text-anchor="start">Действия сценария</text>
+    <text x="872" y="254" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="start">Например, переключение</text>
+    <text x="872" y="282" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="start">контактора и света</text>
+    <path d="M47 330H1153" fill="none" stroke="#34434e"/>
+    <g transform="translate(55 366) scale(1.25)">
+      <path d="M3 4v7h7M3 11Q5 4 12 4a9 9 0 1 1-7 14" fill="none" stroke="#98c8ff" stroke-width="1.8"/>
+    </g>
+    <text x="103" y="388" fill="#b0bfce" font-size="21" font-weight="400" text-anchor="start">После восстановления связи хаб передаст только текущий режим охраны.</text>
+  </g>
 </svg>
