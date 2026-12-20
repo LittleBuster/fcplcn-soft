@@ -178,31 +178,33 @@ export class HouseSecurity {
       trigger === 'manual'
         ? this.store.devices
         : this.store.devices.filter((known) => !this.store.awaitingMode.includes(known.deviceId));
-    return knownDevices.map(
-      (known) =>
-        snapshot.devices.find((device) => device.id === known.deviceId) || {
-          id: known.deviceId,
-          name: known.name,
-          room: '',
-          boardId: '',
-          firmwareVersion: '',
-          bootId: null,
-          status: 'offline',
-          online: false,
-          lastSeenAt: null,
-          uptimeSec: null,
-          controllers: known.configured
-            ? {
-                security: {
-                  kind: 'security',
-                  fresh: false,
-                  receivedAt: '',
-                  data: { enabled: known.enabled, items: [{}] },
-                },
-              }
-            : {},
-        },
-    );
+    return knownDevices.map((known) => {
+      const current = snapshot.devices.find((device) => device.id === known.deviceId);
+      // Discovery and the security snapshot arrive separately after a restart.
+      if (current && (current.controllers.security || !known.configured)) return current;
+      return {
+        id: known.deviceId,
+        name: known.name,
+        room: '',
+        boardId: '',
+        firmwareVersion: '',
+        bootId: null,
+        status: 'offline',
+        online: false,
+        lastSeenAt: null,
+        uptimeSec: null,
+        controllers: known.configured
+          ? {
+              security: {
+                kind: 'security',
+                fresh: false,
+                receivedAt: '',
+                data: { enabled: known.enabled, items: [{}] },
+              },
+            }
+          : {},
+      };
+    });
   }
   snapshot(): HouseSecurityView {
     const snapshot = this.engine.snapshot();

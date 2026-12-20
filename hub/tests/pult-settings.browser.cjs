@@ -9,10 +9,13 @@ async function checkPultSettings({ page, context, base }) {
   const overviewEndpoint = base + '/api/v1/overview';
   const card = page.locator('[data-pult-temperature]');
   const reading = card.locator('[data-pult-temperature-value]');
+  const humidity = '[data-pult-temperature-humidity]';
   const historyButton = card.getByRole('button', { name: 'График', exact: true });
   const editor = page.locator('[data-pult-temperature-settings]');
   const deviceField = editor.locator('[data-pult-temperature-device]');
   const sensorField = editor.locator('[data-pult-temperature-sensor]');
+  const secondDevice = editor.locator('[data-pult-temperature-device-secondary]');
+  const secondSensor = editor.locator('[data-pult-temperature-sensor-secondary]');
   const readSettings = async () => {
     const response = await context.request.get(endpoint);
     assert.equal(response.status(), 200, await response.text());
@@ -64,7 +67,20 @@ async function checkPultSettings({ page, context, base }) {
     await expect(card).toContainText(candidate.device.name);
     await expect(card).toContainText(candidate.item.name);
   }
-  async function expectHistory(candidate) {
+  async function expectHumidity(scope, percent) {
+    const value = scope.locator(humidity);
+    await expect(value).toHaveText(`${percent} %`);
+    await expect(value).toBeVisible();
+    const temperatureBox = await scope.locator('[data-pult-temperature-value]').boundingBox();
+    const humidityBox = await value.boundingBox();
+    assert.ok(
+      temperatureBox &&
+        humidityBox &&
+        humidityBox.y >= temperatureBox.y + temperatureBox.height - 1,
+      'Humidity is beneath its own temperature',
+    );
+  }
+  async function expectHistory(candidate, button = historyButton) {
     const routePattern = `${base}/api/v1/devices/*/meteo/*/history?*`;
     const respond = (route) =>
       route.fulfill({
@@ -81,18 +97,20 @@ async function checkPultSettings({ page, context, base }) {
       });
     await page.route(routePattern, respond);
     try {
-      await expect(historyButton).toBeVisible();
-      await expect(historyButton.locator('svg[data-icon="activity"]')).toBeVisible();
-      await expect(historyButton).toHaveText('');
-      await expect(historyButton).toHaveCSS('position', 'absolute');
-      await expect(reading).toHaveCSS('font-size', readingFontSize);
-      const target = await historyButton.boundingBox();
+      await expect(button).toBeVisible();
+      await expect(button.locator('svg[data-icon="activity"]')).toBeVisible();
+      if (button === historyButton) {
+        await expect(button).toHaveText('');
+        await expect(button).toHaveCSS('position', 'absolute');
+        await expect(reading).toHaveCSS('font-size', readingFontSize);
+      }
+      const target = await button.boundingBox();
       assert.ok(
         target && target.width >= 44 && target.height >= 44,
         'Graph icon retains a touch target',
       );
       const request = page.waitForRequest((value) => /\/meteo\/[^/]+\/history\?/.test(value.url()));
-      await historyButton.click();
+      await button.click();
       const url = new URL((await request).url());
       assert.equal(
         url.pathname,
@@ -110,6 +128,7 @@ async function checkPultSettings({ page, context, base }) {
 
   assert.equal((await readSettings()).temperatureSource, null);
   await expect(reading).toHaveText('—');
+  await expect(card.locator(humidity)).toHaveCount(0);
   const readingFontSize = await reading.evaluate((element) => getComputedStyle(element).fontSize);
   await expect(historyButton).toHaveCount(0);
   await open();
@@ -150,7 +169,7 @@ async function checkPultSettings({ page, context, base }) {
       page.getByRole('button', { name: 'Обновить состояния', exact: true }),
     ).toBeEnabled();
     await expectSelected(primary);
-    await expect(card.locator('strong')).not.toHaveText('—');
+    await expect(reading).not.toHaveText('—');
   } finally {
     releaseOld();
     await page.unroute(overviewEndpoint, oldOverview);
@@ -193,11 +212,22 @@ async function checkPultSettings({ page, context, base }) {
   isSource(await save(), primary);
   await editor.waitFor({ state: 'hidden' });
 
-  let projection = 'stale';
-  const unavailable = async (route) => {
+  let projection = 'both';
+  const projectReadings = async (route) => {
     const response = await route.fetch();
     const data = await response.json();
     const device = data.devices.find((entry) => entry.id === primary.device.id);
+    // Distinct readings, independent of the demo's sensor types or current humidity.
+    const other = data.devices.find((entry) => entry.id === alternate.device.id);
+    const firstItem = device.controllers.meteo.data.items.find(
+      (item) => item.id === primary.item.id,
+    );
+    const secondItem = other.controllers.meteo.data.items.find(
+      (item) => item.id === alternate.item.id,
+    );
+    firstItem.humidityPct = projection === 'second-only' ? null : 47;
+    secondItem.humidityPct = projection === 'second-only' ? 0 : 82;
+    if (projection === 'first-only') delete secondItem.humidityPct;
     if (projection === 'missing-device') {
       data.devices = data.devices.filter((entry) => entry.id !== primary.device.id);
     } else if (projection === 'offline') {
@@ -207,36 +237,101 @@ async function checkPultSettings({ page, context, base }) {
       device.controllers.meteo.data.items = device.controllers.meteo.data.items.filter(
         (item) => item.id !== primary.item.id,
       );
-    } else device.controllers.meteo.fresh = false;
+    } else if (projection === 'stale') device.controllers.meteo.fresh = false;
     await route.fulfill({ response, json: data });
   };
-  await page.route(overviewEndpoint, unavailable);
+  await page.route(overviewEndpoint, projectReadings);
   try {
+    await refresh();
+    await expectHumidity(card, 47);
     for (const state of ['stale', 'offline', 'missing', 'missing-device']) {
       projection = state;
       await refresh();
-      await expect(card.locator('strong')).toHaveText('—');
+      await expect(reading).toHaveText('—');
+      await expect(card.locator(humidity)).toHaveCount(0);
       await expectSelected(primary);
       isSource(await readSettings(), primary);
     }
     await expectHistory(primary);
   } finally {
-    await page.unroute(overviewEndpoint, unavailable);
+    await page.unroute(overviewEndpoint, projectReadings);
   }
   await refresh();
-  await expect(card.locator('strong')).not.toHaveText('—');
+  await expect(reading).not.toHaveText('—');
   await expectSelected(primary);
 
+  // Both sources share one revision. A stale PLC must not hide a second fresh reading.
   await open();
-  await deviceField.selectOption('');
+  await secondDevice.selectOption(primary.device.id);
+  await secondSensor.selectOption(primary.item.id);
+  await expect(editor.getByRole('alert')).toContainText('Этот датчик уже выбран');
+  await expect(editor.locator('[data-pult-temperature-save]')).toBeDisabled();
+  await secondDevice.selectOption(alternate.device.id);
+  await secondSensor.selectOption(alternate.item.id);
+  await refresh();
+  await expect(secondSensor).toHaveValue(alternate.item.id);
+  const pair = await save();
+  isSource(pair, primary);
+  assert.equal(pair.secondaryTemperatureSource.deviceId, alternate.device.id);
+  assert.equal(pair.secondaryTemperatureSource.itemId, alternate.item.id);
+  await editor.waitFor({ state: 'hidden' });
+  await page.reload();
+  const charts = card.locator('.pult-temperature-reading');
+  await expect(charts).toHaveCount(2);
+  await expectHistory(primary, charts.first());
+  await expectHistory(alternate, charts.last());
+  const viewport = page.viewportSize();
+  projection = 'both';
+  await page.route(overviewEndpoint, projectReadings);
+  try {
+    await refresh();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectHumidity(charts.first(), 47);
+    await expectHumidity(charts.last(), 82);
+    await expect.poll(() => card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.setViewportSize(viewport);
+    projection = 'first-only';
+    await refresh();
+    await expectHumidity(charts.first(), 47);
+    await expect(charts.last().locator(humidity)).toHaveCount(0);
+    await expect(reading.last()).not.toHaveText('—');
+    projection = 'second-only';
+    await refresh();
+    await expect(charts.first().locator(humidity)).toHaveCount(0);
+    await expect(reading.first()).not.toHaveText('—');
+    await expectHumidity(charts.last(), 0);
+    projection = 'missing-device';
+    await refresh();
+    await expect(reading.first()).toHaveText('—');
+    await expect(reading.last()).not.toHaveText('—');
+    await expect(charts.first().locator(humidity)).toHaveCount(0);
+    await expectHumidity(charts.last(), 82);
+    await open();
+    await expect(deviceField).toHaveValue(primary.device.id);
+    await expect(secondDevice).toHaveValue(alternate.device.id);
+    await deviceField.selectOption('');
+    const onlySecond = await save();
+    assert.equal(onlySecond.temperatureSource, null);
+    assert.equal(onlySecond.secondaryTemperatureSource.deviceId, alternate.device.id);
+    await editor.waitFor({ state: 'hidden' });
+    await expectSelected(alternate);
+    await expectHumidity(card, 82);
+  } finally {
+    await page.unroute(overviewEndpoint, projectReadings);
+  }
+
+  await open();
+  await secondDevice.selectOption('');
   const cleared = await save();
   assert.equal(cleared.temperatureSource, null);
+  assert.equal(cleared.secondaryTemperatureSource ?? null, null);
   await editor.waitFor({ state: 'hidden' });
-  await expect(card.locator('strong')).toHaveText('—');
+  await expect(reading).toHaveText('—');
+  await expect(card.locator(humidity)).toHaveCount(0);
   await expect(historyButton).toHaveCount(0);
   assert.equal((await readSettings()).temperatureSource, null);
   console.log(
-    'FCPLCn pult settings passed: explicit source, reload, preserved/cancelled drafts, CAS conflict, stale/offline/missing source and clearing without fallback.',
+    'FCPLCn pult settings passed: two sources, per-sensor humidity and graphs, reload, preserved/cancelled drafts, CAS conflict, stale/offline/missing source and clearing without fallback.',
   );
 }
 

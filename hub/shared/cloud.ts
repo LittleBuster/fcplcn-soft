@@ -1,5 +1,6 @@
 /** @file Bounded cloud uplink contract; the local hub remains the sole PLC command authority. */
 import { historyRoute } from './history-routes.js';
+import { plcDiscoveryRoute } from './plc-discovery.js';
 import { isSystemPeriod, systemMetricsPath } from './system-metrics.js';
 import {
   cameraArchiveDownloadGrant,
@@ -94,9 +95,17 @@ export const cloudHubId = (value: unknown): value is string =>
 export const cloudObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
+/** A slow LAN search or photo must not hold up an unrelated command to the house. */
+export function cloudBackgroundRead(method: string, path: string): boolean {
+  return (
+    plcDiscoveryRoute(method, path) === 'scan' || cameraRoute(method, path)?.kind === 'snapshot'
+  );
+}
+
 /** Exact application allowlist; the uplink cannot issue arbitrary HTTP, MQTT or shell operations. */
 export function cloudRoute(method: string, path: string): boolean {
   if (
+    plcDiscoveryRoute(method, path) ||
     cameraRoute(method, path) ||
     cameraSecurityRoute(method, path) ||
     cameraStreamRoute(method, path)?.kind === 'stop'
@@ -141,6 +150,24 @@ export function cloudPermitted(
 ): boolean {
   if (!actor || !['owner', 'operator', 'viewer'].includes(actor.role) || !cloudRoute(method, path))
     return false;
+  const discovery = plcDiscoveryRoute(method, path);
+  if (discovery) {
+    if (actor.role !== 'owner' || actor.source === 'telegram') return false;
+    if (discovery === 'network' && body === undefined) return true;
+    if (!cloudObject(body)) return false;
+    // The hub alone decides which network to use. It also checks the selected
+    // identity and IP against its own fresh search before any login attempt.
+    if (discovery !== 'add') return Object.keys(body).length === 0;
+    return (
+      Object.keys(body).every((key) => ['deviceId', 'ip', 'username', 'password'].includes(key)) &&
+      typeof body.deviceId === 'string' &&
+      /^fcplcn-[a-zA-Z0-9_-]{1,57}$/.test(body.deviceId) &&
+      typeof body.ip === 'string' &&
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(body.ip) &&
+      ((body.username === undefined && body.password === undefined) ||
+        (typeof body.username === 'string' && typeof body.password === 'string'))
+    );
+  }
   if (path === systemMetricsPath)
     return (
       actor.role === 'owner' &&

@@ -138,6 +138,36 @@ test('portal supports personal settings, admin, scenes, diagnostics, history and
   }
 });
 
+test('PLC discovery is scoped to the current home and cannot set the address to scan', async () => {
+  const { hub, calls } = await client();
+  const prefix = '/plc-discovery/';
+  const candidate = { deviceId: 'fcplcn-1', ip: '192.168.33.15' };
+  await hub(prefix + 'network');
+  await hub(prefix + 'scan', 'POST', {});
+  await hub(prefix + 'add', 'POST', candidate);
+  assert.deepEqual(
+    calls.map(({ key }) => key),
+    [
+      'GET ' + base + '/hub/plc-discovery/network',
+      'POST ' + base + '/hub/plc-discovery/scan',
+      'POST ' + base + '/hub/plc-discovery/add',
+    ],
+  );
+  await assert.rejects(hub(prefix + 'scan', 'POST', { address: candidate.ip }), { status: 403 });
+  await assert.rejects(hub(prefix + 'add', 'POST', { ...candidate, host: candidate.ip }), {
+    status: 403,
+  });
+  await assert.rejects(hub(prefix + 'network?address=10.10.1.1'), { status: 403 });
+  assert.equal(calls.length, 3);
+  for (const role of ['operator', 'viewer']) {
+    const user = await client(role);
+    await assert.rejects(user.hub(prefix + 'network'), { status: 403 });
+    await assert.rejects(user.hub(prefix + 'scan', 'POST', {}), { status: 403 });
+    await assert.rejects(user.hub(prefix + 'add', 'POST', candidate), { status: 403 });
+    assert.equal(user.calls.length, 0);
+  }
+});
+
 test('monitoring reads only an admin’s cloud and configured hubs for supported periods', async () => {
   const { api, calls, cloud, hub, routes, membership, account } = await client();
   const remote = '/homes/' + id + '/hub';

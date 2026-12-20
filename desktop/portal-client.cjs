@@ -61,7 +61,9 @@ function hubRequest(user, home, route, method, body, snapshot) {
   )
     return;
   if (
-    !/^\/(?:overview$|devices\/|security\/cameras$|scenes(?:\/|$)|pult\/settings$)/.test(path) ||
+    !/^\/(?:overview$|devices\/|plc-discovery\/|security\/cameras$|scenes(?:\/|$)|pult\/settings$)/.test(
+      path,
+    ) ||
     /\/firmware\//.test(path)
   )
     return;

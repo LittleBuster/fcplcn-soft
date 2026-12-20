@@ -1235,6 +1235,34 @@ test(
       const row = (await db.query('SELECT snapshot FROM cloud_hubs WHERE id=$1', [hubId])).rows[0];
       return Boolean(row?.snapshot);
     }, 'Public telemetry checkpoint missing');
+    const discovery = hub + '/plc-discovery';
+    const network = { address: '192.0.2.1', subnet: '192.0.2.0/24' };
+    assert.deepEqual(await (await owner.call(discovery + '/network')).json(), network);
+    const scan = await owner.call(discovery + '/scan', {});
+    assert.equal(scan.status, 200);
+    const found = (await scan.json()) as {
+      subnet: string;
+      devices: { deviceId: string; ip: string }[];
+    };
+    assert.equal(found.subnet, network.subnet);
+    const { deviceId, ip } = found.devices[0];
+    const add = discovery + '/add';
+    assert.equal((await viewer.call(add, { deviceId, ip })).status, 403);
+    assert.equal(
+      (await owner.call(add, { deviceId, ip, username: 'admin', password: privateSecret })).status,
+      422,
+    );
+    assert.equal((await owner.call(add, { deviceId, ip })).status, 202);
+    await until(
+      () =>
+        bridge
+          .snapshot(hubId)
+          .snapshot?.devices.some((item) => item.id === deviceId && item.online) === true,
+      'Discovered PLC did not come online after enrollment',
+    );
+    t.diagnostic(
+      'A remote admin discovered and paired a virtual PLC through its own hub over TLS.',
+    );
     const history = await owner.call(root + '/history').then((response) => response.text());
     const persisted = JSON.stringify(
       (await db.query('SELECT snapshot FROM cloud_hubs WHERE id=$1', [hubId])).rows,

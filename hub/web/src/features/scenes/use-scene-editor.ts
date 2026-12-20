@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'preact/hooks';
 import type { SceneAppearance } from '../../../../shared/scene-appearance.js';
+import { houseSecurityAction } from '../../../../shared/scene-targets.js';
 import { sceneControllerKinds } from '../../../../shared/types.js';
 import type { SceneAction, SceneDefinition, SceneSchedule } from '../../../../shared/types.js';
 import { api, jsonBody } from '../../api';
@@ -43,8 +44,7 @@ export function useSceneEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const actionKinds =
-    definition.id === 'home' || definition.id === 'away' ? standardKinds : sceneControllerKinds;
+  const actionKinds = houseSecurityAction(definition.id) ? standardKinds : sceneControllerKinds;
 
   const { selectable, kindsFor, targets, defaultTarget } = createEditorTargets(
     devices,

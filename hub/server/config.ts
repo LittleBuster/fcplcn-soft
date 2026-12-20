@@ -7,6 +7,7 @@ import type { Product } from '../shared/types.js';
 
 export interface HubConfig {
   host: string;
+  lanAddress?: string;
   port: number;
   password: string;
   dataDir: string;
@@ -86,6 +87,7 @@ export function loadConfig(
     throw new Error('Внешний порт MQTT: 1–65535');
   return {
     host,
+    lanAddress: env.FCPLCN_HUB_LAN_ADDRESS,
     port,
     password,
     mode,

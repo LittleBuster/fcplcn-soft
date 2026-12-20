@@ -72,6 +72,11 @@
   padding: 10px 12px;
 }
 
+.scene-fixed-actions {
+  display: grid;
+  gap: 10px;
+}
+
 .scene-fixed-action {
   display: flex;
   align-items: start;
@@ -83,9 +88,17 @@
 }
 
 .scene-fixed-action > .icon {
+  flex-shrink: 0;
   width: 23px;
   height: 23px;
   color: #a6ead7;
+}
+
+.scene-fixed-action strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .scene-fixed-action p {

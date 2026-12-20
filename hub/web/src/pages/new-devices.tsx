@@ -1,11 +1,13 @@
 /** @file Поиск ещё не подключённых PLC и подтверждение доступа к ним. */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
-import type { DiscoveredPlc, PlcScanResult } from '../../../shared/plc-discovery.js';
+import type { DiscoveredPlc, PlcNetwork, PlcScanResult } from '../../../shared/plc-discovery.js';
 import type { DeviceView } from '../../../shared/types.js';
 import { api, ApiError, jsonBody } from '../api';
 import { PlcBoardIllustration, plcBoardLabel } from '../board-illustration';
 import { Empty } from '../components';
+import { useHistoryDialog } from '../hooks/use-history-dialog';
 import { Icon } from '../icons';
+import { portal } from '../portal';
 import './new-devices.css';
 
 interface PairingDialogProps {
@@ -44,10 +46,8 @@ function PairingDialog({ device, onCancel, onAccepted }: PairingDialogProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    dialog.current?.showModal();
-    return () => submission.current?.abort();
-  }, []);
+  useHistoryDialog(dialog);
+  useEffect(() => () => submission.current?.abort(), []);
 
   async function add() {
     if (submission.current || !username.trim()) return;
@@ -94,7 +94,11 @@ function PairingDialog({ device, onCancel, onAccepted }: PairingDialogProps) {
             <code>{device.deviceId}</code> · <code>{device.ip}</code>
           </p>
         </div>
-        <p>Для этого PLC нужны данные входа в его веб-панель. Введите их здесь.</p>
+        <p>
+          {portal
+            ? 'Введите логин и пароль веб-панели ПЛК. Облако передаст их хабу для подключения.'
+            : 'Для этого PLC нужны данные входа в его веб-панель. Введите их здесь.'}
+        </p>
         <label>
           Логин PLC
           <input
@@ -177,20 +181,33 @@ export function NewDevicesPage({
     setSearching(true);
     setError('');
     try {
+      if (portal) {
+        // Только хаб знает свой адрес в локальной сети. При повторном поиске он мог измениться.
+        setScan(null);
+        const network = await api<PlcNetwork>('/plc-discovery/network', { signal: request.signal });
+        if (request.signal.aborted) return;
+        if (!network?.address || !network.subnet) {
+          setError('Хаб не определил свою подсеть. Проверьте подключение хаба к локальной сети.');
+          return;
+        }
+        setScan({ ...network, devices: [] });
+      }
       const result = await api<PlcScanResult>('/plc-discovery/scan', {
         method: 'POST',
-        ...jsonBody(target ? { address: target } : {}),
+        ...jsonBody(!portal && target ? { address: target } : {}),
         signal: request.signal,
       });
       if (!request.signal.aborted) {
         setScan(result);
         const detected = result.address;
-        if (detected) setAddress((current) => current || detected);
+        if (!portal && detected) setAddress((current) => current || detected);
       }
     } catch (failure) {
       if (!request.signal.aborted) {
-        setScan(null);
-        setError(failure instanceof Error ? failure.message : 'Не удалось найти PLC.');
+        if (!portal) setScan(null);
+        if (portal && failure instanceof ApiError && [404, 504].includes(failure.status))
+          setError('Поиск недоступен. Проверьте связь с хабом и обновите хаб и облако.');
+        else setError(failure instanceof Error ? failure.message : 'Не удалось найти PLC.');
       }
     } finally {
       activeScan.current = null;
@@ -216,7 +233,8 @@ export function NewDevicesPage({
       if (!request.signal.aborted) waitForConnection(device, result.deviceId);
     } catch (failure) {
       if (!request.signal.aborted) {
-        if (failure instanceof ApiError && failure.status === 403) setSelected(device);
+        if (failure instanceof ApiError && failure.status === (portal ? 422 : 403))
+          setSelected(device);
         else setError(failure instanceof Error ? failure.message : 'Не удалось подключить PLC.');
       }
     } finally {
@@ -237,7 +255,7 @@ export function NewDevicesPage({
   }, []);
 
   useEffect(() => {
-    if (!started || adding || selected || pending) return;
+    if (portal || !started || adding || selected || pending) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void search(lastAddress.current);
     }, 20_000);
@@ -261,41 +279,63 @@ export function NewDevicesPage({
 
   return (
     <section class="new-devices-page" aria-label="Поиск PLC">
-      <form
-        class="panel new-devices-search"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void search(address.trim());
-        }}
-      >
-        <label>
-          IP хаба в локальной сети
-          <input
-            value={address}
-            maxLength={15}
-            placeholder="192.168.1.10"
-            autoComplete="off"
-            spellcheck={false}
-            disabled={Boolean(adding || pending)}
-            onInput={(event) => setAddress(event.currentTarget.value)}
-          />
-        </label>
-        <button type="submit" class="button" disabled={searching || Boolean(adding || pending)}>
-          <Icon name={searching ? 'refresh' : 'search'} />
-          {searching ? 'Ищем PLC…' : 'Искать PLC'}
-        </button>
-        {!started && (
-          <p class="new-devices-note">
-            Нажмите «Искать PLC». Оставьте поле пустым, чтобы хаб сам определил адрес в локальной
-            сети.
-          </p>
-        )}
-        {scan?.subnet && (
-          <p class="new-devices-note">
-            Подсеть <code>{scan.subnet}</code>
-          </p>
-        )}
-      </form>
+      {portal ? (
+        <div class="plc-search-network">
+          <div>
+            IP хаба
+            <code>{scan?.address || '—'}</code>
+          </div>
+          <div>
+            Подсеть
+            <code>{scan?.subnet || '—'}</code>
+          </div>
+          <button
+            type="button"
+            class="button secondary small"
+            disabled={searching || Boolean(adding || pending)}
+            onClick={() => void search('')}
+          >
+            <Icon name="refresh" />
+            Повторить поиск
+          </button>
+        </div>
+      ) : (
+        <form
+          class="panel new-devices-search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void search(address.trim());
+          }}
+        >
+          <label>
+            IP хаба в локальной сети
+            <input
+              value={address}
+              maxLength={15}
+              placeholder="192.168.1.10"
+              autoComplete="off"
+              spellcheck={false}
+              disabled={Boolean(adding || pending)}
+              onInput={(event) => setAddress(event.currentTarget.value)}
+            />
+          </label>
+          <button type="submit" class="button" disabled={searching || Boolean(adding || pending)}>
+            <Icon name={searching ? 'refresh' : 'search'} />
+            {searching ? 'Ищем PLC…' : 'Искать PLC'}
+          </button>
+          {!started && (
+            <p class="new-devices-note">
+              Нажмите «Искать PLC». Оставьте поле пустым, чтобы хаб сам определил адрес в локальной
+              сети.
+            </p>
+          )}
+          {scan?.subnet && (
+            <p class="new-devices-note">
+              Подсеть <code>{scan.subnet}</code>
+            </p>
+          )}
+        </form>
+      )}
       {error && (
         <p class="inline-error" role="alert">
           {error}
@@ -353,14 +393,18 @@ export function NewDevicesPage({
         </div>
       ) : searching ? (
         <div class="panel loading-panel" role="status">
-          <Icon name="search" />
-          <p>Проверяем локальную сеть…</p>
+          <Icon name="refresh" />
+          <p>{portal && !scan ? 'Узнаём адрес хаба…' : 'Проверяем локальную сеть…'}</p>
         </div>
       ) : scan && !scan.address ? (
         <Empty
           icon="wifi"
-          title="Укажите локальный IP хаба"
-          detail="Введите адрес хаба в той сети, где подключён PLC, и запустите поиск."
+          title={portal ? 'Хаб не определил свой IP' : 'Укажите локальный IP хаба'}
+          detail={
+            portal
+              ? 'Проверьте подключение хаба к локальной сети и повторите поиск.'
+              : 'Введите адрес хаба в той сети, где подключён PLC, и запустите поиск.'
+          }
         />
       ) : scan && !error ? (
         <Empty

@@ -1,6 +1,6 @@
 /** @file Discover, enroll and detach FCPLCn controllers on the hub LAN. */
 import type { HubEngine } from '../src/engine-types.js';
-import type { DiscoveredPlc, PlcScanResult } from '../shared/plc-discovery.js';
+import type { DiscoveredPlc, PlcNetwork, PlcScanResult } from '../shared/plc-discovery.js';
 import type { Product } from '../shared/types.js';
 import type { HubControl } from './control.js';
 import { PlcMqttError, type PlcMqttAccounts } from './plc-mqtt.js';
@@ -13,6 +13,10 @@ interface PlcProbe extends DiscoveredPlc {
 const demoAddress = '192.0.2.1';
 const demoPlc = { deviceId: 'fcplcn-demo-entry', name: 'Прихожая', ip: '192.0.2.40' };
 const subnetPrefix = (address: string) => address.slice(0, address.lastIndexOf('.') + 1);
+const network = (address: string | null): PlcNetwork => ({
+  address,
+  subnet: address ? subnetPrefix(address) + '0/24' : null,
+});
 const cacheMs = 8000;
 const expiryMs = 90000;
 
@@ -26,6 +30,10 @@ export class PlcDiscoveryError extends Error {
 }
 
 export class PlcDiscovery {
+  private mqttPort = 1883;
+  private accounts?: PlcMqttAccounts;
+  private lanAddress?: () => Promise<string | null>;
+  private clearDeviceHistory?: (deviceId: string) => Promise<void>;
   private pending?: { address: string; result: Promise<DiscoveredPlc[]> };
   private last?: { address: string; completedAt: number; devices: DiscoveredPlc[] };
   private changing = new Set<string>();
@@ -38,13 +46,26 @@ export class PlcDiscovery {
       engine: HubEngine;
       product: Product;
       demo: boolean;
-      accounts?: PlcMqttAccounts;
-      mqttPort: number;
       control: HubControl;
       clearAutomation(deviceId: string): void;
-      clearDeviceHistory?: (deviceId: string) => Promise<void>;
     },
   ) {}
+
+  configure(settings: {
+    accounts?: PlcMqttAccounts;
+    mqttPort: number;
+    lanAddress: () => Promise<string | null>;
+    clearDeviceHistory?: (deviceId: string) => Promise<void>;
+  }) {
+    this.accounts = settings.accounts;
+    this.mqttPort = settings.mqttPort;
+    this.lanAddress = settings.lanAddress;
+    this.clearDeviceHistory = settings.clearDeviceHistory;
+  }
+
+  async network(): Promise<PlcNetwork> {
+    return network(this.options.demo ? demoAddress : localIpv4(await this.lanAddress?.()));
+  }
 
   async scan(input: Record<string, unknown>, host: string | undefined): Promise<PlcScanResult> {
     if (Object.keys(input).some((key) => key !== 'address'))
@@ -89,8 +110,7 @@ export class PlcDiscovery {
     if (!this.validDeviceId(deviceId) || Object.keys(input).length)
       throw new PlcDiscoveryError(400, 'Укажите PLC для удаления.');
     const { engine, demo, control } = this.options;
-    if (!engine.forgetDevice)
-      throw new PlcDiscoveryError(503, 'Удаление PLC недоступно.');
+    if (!engine.forgetDevice) throw new PlcDiscoveryError(503, 'Удаление PLC недоступно.');
     const device = engine.snapshot().devices.find((entry) => entry.id === deviceId);
     if (!device && !engine.isDeviceForgotten?.(deviceId))
       throw new PlcDiscoveryError(404, 'PLC не найден.');
@@ -193,11 +213,11 @@ export class PlcDiscovery {
   }
 
   private async finishCleanup(deviceId: string): Promise<void> {
-    const { engine, clearAutomation, clearDeviceHistory, accounts, demo } = this.options;
+    const { engine, clearAutomation, demo } = this.options;
     try {
       clearAutomation(deviceId);
-      await clearDeviceHistory?.(deviceId);
-      await accounts?.revokeIndividual(deviceId);
+      await this.clearDeviceHistory?.(deviceId);
+      await this.accounts?.revokeIndividual(deviceId);
       if (!demo) {
         if (!engine.clearRetainedDevice) throw new Error('Очистка MQTT недоступна');
         await engine.clearRetainedDevice(deviceId);
@@ -215,7 +235,7 @@ export class PlcDiscovery {
     return this.options.engine.discoverDemoDevices?.() ?? [demoPlc];
   }
 
-  async add(input: Record<string, unknown>, host: string | undefined) {
+  async add(input: Record<string, unknown>, host: string | undefined, signal?: AbortSignal) {
     const { deviceId, ip } = input;
     const { username = 'admin', password = '' } = input;
     if (
@@ -231,7 +251,12 @@ export class PlcDiscovery {
       /[\x00-\x1f\x7f]/.test(username + password)
     )
       throw new PlcDiscoveryError(400, 'Укажите выбранный PLC и данные входа в его веб-панель.');
-    const { engine, accounts, demo, mqttPort } = this.options;
+    const { engine, demo } = this.options;
+    const { accounts, mqttPort } = this;
+    const checkActive = () => {
+      if (signal?.aborted) throw new PlcDiscoveryError(408, 'Срок подключения ПЛК истёк.');
+    };
+    checkActive();
     if (
       engine.snapshot().devices.some((device) => device.id === deviceId) ||
       (this.confirmedAdds.get(deviceId) ?? 0) > Date.now()
@@ -240,7 +265,9 @@ export class PlcDiscovery {
 
     if (demo) {
       if (
-        !this.demoCandidates().some((candidate) => candidate.deviceId === deviceId && candidate.ip === ip)
+        !this.demoCandidates().some(
+          (candidate) => candidate.deviceId === deviceId && candidate.ip === ip,
+        )
       )
         throw new PlcDiscoveryError(404, 'Виртуальный PLC не найден.');
       if (username !== 'admin' || password !== '')
@@ -257,6 +284,7 @@ export class PlcDiscovery {
       this.changing.add(deviceId);
       try {
         if (forgotten) await this.finishCleanup(deviceId);
+        checkActive();
         return { deviceId: engine.enrollDemoDevice(deviceId) };
       } finally {
         this.changing.delete(deviceId);
@@ -289,6 +317,7 @@ export class PlcDiscovery {
       const discovered = await this.probe(ip);
       if (discovered?.deviceId !== deviceId || (discovered.configured && !forgotten))
         throw new PlcDiscoveryError(409, 'PLC сменил адрес или уже настроен. Обновите поиск.');
+      checkActive();
       const login = await plcRequest(ip, '/login', { body: { username, password } });
       cookie = login.cookie;
       if (login.status === 403 || login.status === 401)
@@ -314,20 +343,25 @@ export class PlcDiscovery {
       const configuredHost = typeof linux?.host === 'string' ? linux.host.toLowerCase() : undefined;
       if (
         configuredHost !== '' &&
-        !(forgotten &&
+        !(
+          forgotten &&
           configuredHost &&
           linux?.port === mqttPort &&
-          (configuredHost === recent.address || configuredHost === panelHost))
+          (configuredHost === recent.address || configuredHost === panelHost)
+        )
       )
         throw new PlcDiscoveryError(409, 'У PLC уже сохранена привязка к другому MQTT.');
       if (engine.snapshot().devices.some((device) => device.id === deviceId)) return { deviceId };
       // Even a purged offline PLC could have reconnected with shared credentials
       // while it was still excluded. Remove any new retained frames before enrolment.
+      checkActive();
       if (forgotten) await this.finishCleanup(deviceId);
 
       const replace = (await accounts.snapshot()).accounts.includes(deviceId);
+      checkActive();
       let saved = false;
       await accounts.issue({ deviceId, replace }, async (credentials) => {
+        checkActive();
         const applied = await plcRequest(ip, '/config', {
           cookie,
           body: {
@@ -371,8 +405,7 @@ export class PlcDiscovery {
       else seen.add(id);
     }
     return {
-      address,
-      subnet: subnetPrefix(address) + '0/24',
+      ...network(address),
       devices: devices.filter((plc) => !seen.has(plc.deviceId)),
     };
   }
@@ -387,7 +420,9 @@ export class PlcDiscovery {
   }
 
   private validRevision(value: unknown): value is number {
-    return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
+    return (
+      typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 0xffffffff
+    );
   }
 
   private async probe(ip: string): Promise<PlcProbe | null> {

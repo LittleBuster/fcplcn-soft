@@ -41,7 +41,15 @@ const row = (symbol, name, value, tone = '') =>
 function objectCard(home, data) {
   const available = data?.online;
   const list = (k) => (available ? data.devices.filter((d) => d.controller === k) : []);
-  const { inside, name } = homeTemperature(data, true);
+  const { inside, name, primary, secondary } = homeTemperature(data, true);
+  const temperature = ({ name = 'Температура', label = name, deviceName, sensor }) => {
+    const title = deviceName ? deviceName + ' · ' + name : name;
+    return row(
+      'thermo',
+      `<span class="object-temperature" title="${esc(title)}">${esc(label)}</span>`,
+      sensor ? fmt(sensor.temperatureC) + ' °C' : '—',
+    );
+  };
   const security = available && securitySummary(data),
     power = list('power'),
     leaks = list('leaks');
@@ -65,7 +73,8 @@ function objectCard(home, data) {
     <span class="object-image${available ? '' : ' offline'}"><img src="${illustrationPath(home.illustration)}" alt="">
     <span class="object-state ${available ? 'mint' : data === undefined ? '' : 'red'}">${icon('wifi', 16)}${state}</span></span>
     <span class="object-title"><strong>${esc(home.name)}</strong>${icon('arrow')}</span>
-    ${row('thermo', `<span class="object-temperature" title="${esc(name || 'Температура')}">${esc(name || 'Температура')}</span>`, inside ? fmt(inside.temperatureC) + ' °C' : '—')}
+    ${name || !secondary?.source ? temperature(primary ?? { name, sensor: inside }) : ''}
+    ${secondary?.source ? temperature(secondary) : ''}
     ${row('shield', 'Охрана', security?.compact || security?.label || '—', security?.tone === 'red' ? 'red' : '')}
     ${row('power', 'Питание', cut ? 'Нет фазы' : all(power, true) ? 'В норме' : '—', cut ? 'red' : all(power, true) ? 'mint' : '')}
     ${row('drop', 'Протечки', wet ? 'Протечка' : all(leaks, false) ? 'Сухо' : '—', wet ? 'red' : all(leaks, false) ? 'mint' : '')}

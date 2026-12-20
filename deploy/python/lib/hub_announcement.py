@@ -1,4 +1,4 @@
-"""Announce the published web port from the host, outside Docker's bridge."""
+"""Resolve the hub LAN and announce its web port from outside Docker's bridge."""
 from __future__ import annotations
 
 from http.client import HTTPConnection, HTTPException
@@ -13,7 +13,36 @@ from .common import DeploymentError, read_json
 
 GROUP = "239.255.42.73"
 PORT = 40737
-LOCAL = tuple(map(IPv4Network, ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")))
+PRIVATE = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+LOCAL = (*PRIVATE, IPv4Network("127.0.0.0/8"), IPv4Network("169.254.0.0/16"))
+
+
+def _source(sender, bind: IPv4Address):
+    if bind.is_unspecified:
+        # Ask the kernel which local interface routes LAN multicast. UDP connect
+        # selects an address without sending a packet or contacting a peer.
+        sender.connect((GROUP, PORT))
+    else:
+        # A specific address must still be assigned after a network change.
+        sender.bind((str(bind), 0))
+    return IPv4Address(sender.getsockname()[0])
+
+
+def hub_lan_address():
+    """Choose the host address a newly enrolled PLC will use for local MQTT."""
+    try:
+        bind = IPv4Address(os.environ.get("FCPLCN_MQTT_BIND") or "0.0.0.0")
+        if bind.is_unspecified:
+            panel = IPv4Address(os.environ.get("FCPLCN_HUB_BIND") or "0.0.0.0")
+            if any(panel in net for net in PRIVATE):
+                bind = panel
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            address = _source(sender, bind)
+        if any(address in net for net in PRIVATE) and address.packed[-1] not in (0, 255):
+            return str(address)
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def published_hub(state: Path):
@@ -52,17 +81,13 @@ def announce(state: Path):
             if hub:
                 bind, message = hub
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                    source = _source(sender, bind)
                     if not bind.is_loopback:
                         sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
-                    if not bind.is_unspecified:
-                        sender.bind((str(bind), 0))
-                        if not bind.is_loopback:
+                        if not bind.is_unspecified:
                             sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, bind.packed)
                     destination = ("127.0.0.1" if bind.is_loopback else GROUP, PORT)
-                    if bind.is_unspecified:
-                        sender.connect(destination)
                     # An unrestricted bind must not announce on a public interface.
-                    source = IPv4Address(sender.getsockname()[0])
                     if any(source in net for net in LOCAL):
                         for _ in range(6):
                             if bind.is_unspecified:

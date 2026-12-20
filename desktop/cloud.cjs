@@ -13,6 +13,8 @@ const {
   leakStatus,
   projectSecurity,
   securityPhase,
+  houseSecurityAction,
+  missingHouseSecurity,
 } = require('./generated/cloud.cjs');
 const { portalRoute, portalResult, saveLog } = require('./portal-client.cjs');
 const { watchNotifications } = require('./notification-client.cjs');
@@ -408,24 +410,31 @@ const probeKeys = [
   'pumpReturnTemperatureC',
 ];
 
+function projectTemperatureSource(source) {
+  if (
+    typeof source?.deviceId !== 'string' ||
+    !/^fcplcn-[\w-]{1,96}$/.test(source.deviceId) ||
+    !itemId(source.itemId)
+  )
+    return null;
+  return {
+    deviceId: source.deviceId,
+    itemId: source.itemId,
+    deviceName: text(source.deviceName, source.deviceId),
+    itemName: text(source.itemName, source.itemId),
+  };
+}
+
 // Older hubs omit the preference. A deliberate empty selection is distinct from that.
 function projectTemperatureSettings(settings) {
   if (!record(settings)) return undefined;
-  const { revision, temperatureSource: source } = settings;
-  const valid =
-    typeof source?.deviceId === 'string' &&
-    /^fcplcn-[\w-]{1,96}$/.test(source.deviceId) &&
-    itemId(source.itemId);
+  const { revision, temperatureSource, secondaryTemperatureSource } = settings;
   return {
     revision: Number.isSafeInteger(revision) && revision >= 0 ? revision : 0,
-    temperatureSource: valid
-      ? {
-          deviceId: source.deviceId,
-          itemId: source.itemId,
-          deviceName: text(source.deviceName, source.deviceId),
-          itemName: text(source.itemName, source.itemId),
-        }
-      : null,
+    temperatureSource: projectTemperatureSource(temperatureSource),
+    ...(secondaryTemperatureSource && {
+      secondaryTemperatureSource: projectTemperatureSource(secondaryTemperatureSource),
+    }),
   };
 }
 
@@ -615,7 +624,7 @@ function project(snapshot, home, user, includeTiles = false) {
       (a) => a.controller === 'heating' || (a.controller === 'leaks' && a.value),
     );
     const security =
-      ['home', 'away'].includes(scene.id) || actions.some((a) => a.controller === 'security');
+      houseSecurityAction(scene.id) !== null || actions.some((a) => a.controller === 'security');
     scenes.push({
       id: scene.id,
       name: text(scene.name, scene.id),
@@ -888,6 +897,15 @@ class HomeCloud {
       if (!Number.isInteger(status) || status < 200 || status >= 300) {
         if (status === 403 && !path.startsWith('/auth/') && path !== '/system/update/install')
           deny();
+        if (path.includes('/hub/plc-discovery/')) {
+          const reason = {
+            409: 'Проверьте сеть хаба и повторите поиск ПЛК.',
+            422: 'ПЛК отклонил логин или пароль. Проверьте данные веб-панели ПЛК.',
+            502: 'ПЛК перестал отвечать. Проверьте подключение и повторите поиск.',
+            503: 'Хаб или его служба MQTT недоступны. Проверьте подключение хаба.',
+          }[status];
+          if (reason) throw new ClientError(reason, 'PORTAL', status);
+        }
         const message = {
           400: 'Проверьте введённые данные.',
           403: 'Проверьте текущий пароль и код подтверждения.',
@@ -1660,6 +1678,28 @@ class HomeCloud {
       run = [data.activeRun, ...rows(data.runs)].find(
         (row) => row?.id === id && row.sceneId === sceneId,
       );
+    }
+    if (['empty', 'partial', 'failed', 'completed'].includes(run?.status)) {
+      // Older hubs returned 'empty' when every guard was skipped or no PLC was registered.
+      const results = rows(run.results);
+      const issue = missingHouseSecurity(sceneId, results);
+      if (issue) throw new ClientError(issue, 'UNCONFIRMED');
+      const security = houseSecurityAction(sceneId);
+      if (security) {
+        const guards = results.filter((r) => r.controller === 'security' && r.status !== 'skipped');
+        if (
+          guards.some(
+            (r) =>
+              r.status !== 'applied' || r.itemId !== security.itemId || r.value !== security.value,
+          )
+        )
+          throw new ClientError(
+            security.value
+              ? 'Не все ПЛК подтвердили постановку на охрану.'
+              : 'Не все ПЛК подтвердили снятие с охраны.',
+            'UNCONFIRMED',
+          );
+      }
     }
     if (run?.status === 'empty') throw new ClientError('В сценарии пока нет действий.');
     if (run?.status === 'partial')

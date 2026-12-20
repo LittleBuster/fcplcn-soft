@@ -1,5 +1,6 @@
 /** @file Подтверждения отдельных действий одного запуска сценария. */
 
+import { missingHouseSecurity } from '../../../../shared/scene-targets.js';
 import type { SceneRun } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { time } from '../../model';
@@ -78,7 +79,8 @@ export function RunResult({
             {run.results.length
               ? `${applied} из ${run.results.length} действий подтверждено${failed ? ` · ${failed} без подтверждения` : ''}`
               : run.status === 'empty'
-                ? 'Настройте действия сценария, чтобы запустить его.'
+                ? missingHouseSecurity(run.sceneId, run.results) ||
+                  'Настройте действия сценария, чтобы запустить его.'
                 : run.status === 'running'
                   ? 'Подготавливаем действия сценария…'
                   : readableError(run.error || '') || 'Действия сценария не выполнены.'}

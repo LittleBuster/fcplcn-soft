@@ -27,6 +27,7 @@ async function run() {
     notificationsEnabled: true,
   };
   const errors = [];
+  let visibleHomes = homes;
   const metrics = [];
   let hubCpu = 64;
   let app, server;
@@ -60,7 +61,10 @@ async function run() {
     const controllers = {
       lights: {
         fresh: true,
-        data: { enabled: true, items: [{ id: 'hall', name: 'Бра', enabled: true, actual: true }] },
+        data: {
+          enabled: true,
+          items: [{ id: 'hall', name: 'Бра', enabled: true, available: true, actual: true }],
+        },
       },
       thermostats: {
         fresh: true,
@@ -72,6 +76,7 @@ async function run() {
               name: 'Тёплый пол',
               enabled: true,
               sensorAvailable: true,
+              actual: true,
               temperatureC: 24,
               setpointC: 25,
             },
@@ -82,7 +87,10 @@ async function run() {
         fresh: true,
         data: {
           enabled: true,
-          items: [{ id: 'window', name: 'Воздух', temperatureC: 22, available: true }],
+          items: [
+            { id: 'window', name: 'Гостиная', temperatureC: 22, humidityPct: 47, available: true },
+            { id: 'garden', name: 'Улица', temperatureC: -12.5, humidityPct: 82, available: true },
+          ],
         },
       },
       security: { fresh: true, data: { enabled: true, armed: true, items: [] } },
@@ -90,7 +98,21 @@ async function run() {
         fresh: true,
         data: {
           enabled: true,
-          items: [{ id: 'tap', available: true, latched: false, sensors: [{ wet: false }] }],
+          items: [
+            {
+              id: 'tap',
+              name: 'Кухня',
+              relayId: 'rly-0/2',
+              available: true,
+              latched: false,
+              valveOpen: true,
+              error: null,
+              sensors: [
+                { id: 'sink', name: 'Под мойкой', inputId: 'in-0/1', contact: 'no', wet: false },
+                { id: 'wash', name: 'Посудомойка', inputId: 'in-0/2', contact: 'no', wet: false },
+              ],
+            },
+          ],
         },
       },
     };
@@ -119,6 +141,7 @@ async function run() {
       },
     };
     let pult = { revision: 1, temperatureSource: null };
+    const meteoHistory = [];
     const guard = {
       deviceId: id,
       name: device.name,
@@ -160,7 +183,7 @@ async function run() {
       }
       if (req.headers.cookie !== cookie) errors.push('No cookie on ' + pathname);
       if (pathname.endsWith('/session')) return json(session);
-      if (pathname.endsWith('/homes')) return json({ homes });
+      if (pathname.endsWith('/homes')) return json({ homes: visibleHomes });
       if (pathname.endsWith('/admin/users')) return json({ users: [], homes });
       if (pathname.endsWith('/system/metrics')) {
         metrics.push(req.url);
@@ -206,12 +229,14 @@ async function run() {
       if (pathname.endsWith('/tile-layout')) return json({ revision: 0, order: [] });
       if (pathname.endsWith('/pult/settings')) {
         if (req.method === 'PUT') {
-          const { baseRevision, temperatureSource } = JSON.parse(text);
+          const { baseRevision, temperatureSource, secondaryTemperatureSource } = JSON.parse(text);
           if (
             !pathname.includes(homes[0].id) ||
             baseRevision !== pult.revision ||
             temperatureSource?.deviceId !== id ||
-            temperatureSource?.itemId !== 'window'
+            temperatureSource?.itemId !== 'window' ||
+            secondaryTemperatureSource?.deviceId !== id ||
+            secondaryTemperatureSource?.itemId !== 'garden'
           )
             errors.push('Incorrect temperature source or revision');
           pult = {
@@ -219,7 +244,12 @@ async function run() {
             temperatureSource: {
               ...temperatureSource,
               deviceName: device.name,
-              itemName: 'Воздух',
+              itemName: 'Гостиная',
+            },
+            secondaryTemperatureSource: {
+              ...secondaryTemperatureSource,
+              deviceName: device.name,
+              itemName: 'Улица',
             },
           };
         }
@@ -259,6 +289,7 @@ async function run() {
           outages: [{ deviceId: id, offlineAt: at(9), onlineAt: at(11) }],
         });
       if (pathname.endsWith('/history')) {
+        if (pathname.includes('/meteo/')) meteoHistory.push(pathname.split('/').at(-2));
         const points = Array.from({ length: n + 1 }, (_, i) => ({
           at: at(i),
           hour: at(i),
@@ -358,23 +389,93 @@ async function run() {
     await office.click();
     await expect(p.locator('.hero .house')).toHaveCSS('filter', 'grayscale(1)');
     await action('homes');
-    await expect(p.locator(`[data-home="${homes[2].id}"] img`)).toHaveCSS('filter', 'grayscale(1)');
-    await p.locator(`[data-home="${homes[0].id}"]`).click();
+    await expect(p.getByRole('heading', { name: 'Мои дома' })).toBeVisible();
+    await expect(p.locator('#dialog')).not.toBeVisible();
+    await expect(p.locator('.objects-grid .object-card')).toHaveCount(homes.length);
+    await expect(office.locator('img')).toHaveCSS('filter', 'grayscale(1)');
+    await p.locator(`[data-object="${homes[0].id}"]`).click();
     await expect(p.locator('.hero .house')).toHaveCSS('filter', 'none');
-    const reading = p.locator('[data-pult-temperature-value]');
+    const reading = p.locator('[data-pult-temperature=primary] [data-pult-temperature-value]');
+    const outside = p.locator('[data-pult-temperature=secondary] [data-pult-temperature-value]');
     const shield = p.locator('.hero [data-action=security]');
     await expect(shield).toContainText('Под охраной');
     await expect(reading).toHaveText('Не выбран');
-    await action('temperature');
+    await expect(outside).toHaveText('Не выбран');
+    await p.locator('[data-action=temperature][data-slot=secondary]').click();
     await p.locator('[data-pult-temperature-device]').selectOption(id);
     await p.locator('[data-pult-temperature-sensor]').selectOption('window');
+    await p.locator('[data-pult-temperature-device-secondary]').selectOption(id);
+    await p.locator('[data-pult-temperature-sensor-secondary]').selectOption('garden');
     await shot('temperature');
     await p.locator('[data-pult-temperature-save]').click();
     await expect(reading).toContainText('22,0');
+    await expect(outside).toContainText('-12,5');
+    const humidity = p.locator('.hero [data-pult-temperature-humidity]');
+    await expect(humidity).toHaveText(['47 %', '82 %']);
     assert.equal(pult.revision, 2);
-    await action('temperature-chart');
-    await expect(p.locator('.meteo-history-dialog .meteo-history-caption')).toBeVisible();
-    await p.locator('.meteo-history-dialog button').first().click();
+    await expect(p.locator('#toast')).toBeHidden();
+    await shot('two-temperatures');
+    const [windowWidth, windowHeight] = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].getContentSize(),
+    );
+    for (const [width, height] of [
+      [1040, 710],
+      [windowWidth, windowHeight],
+    ]) {
+      await app.evaluate(
+        ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size),
+        [width, height],
+      );
+      await expect.poll(() => p.evaluate(() => window.innerWidth)).toBe(width);
+      await expect
+        .poll(() =>
+          humidity.evaluateAll((rows) =>
+            rows.map((row) => {
+              const value = row.parentElement
+                .querySelector('[data-pult-temperature-value]')
+                .getBoundingClientRect();
+              const box = row.getBoundingClientRect();
+              return (
+                box.top >= value.bottom &&
+                box.bottom <= row.closest('.hero').getBoundingClientRect().bottom
+              );
+            }),
+          ),
+        )
+        .toEqual([true, true]);
+      await expect
+        .poll(() =>
+          p
+            .locator('.temperature-heading button span')
+            .evaluateAll((labels) => labels.map((label) => label.scrollWidth <= label.clientWidth)),
+        )
+        .toEqual([true, true]);
+      if (width === 1040) await shot('two-temperatures-narrow');
+    }
+    const [living, garden] = controllers.meteo.data.items;
+    delete garden.humidityPct;
+    await action('refresh');
+    await expect(humidity).toHaveText(['47 %']);
+    await expect(outside).toContainText('-12,5');
+    await shot('temperature-one-humidity');
+    living.humidityPct = null;
+    garden.humidityPct = 0;
+    await action('refresh');
+    await expect(humidity).toHaveText(['0 %']);
+    await expect(
+      p.locator('[data-pult-temperature=secondary] [data-pult-temperature-humidity]'),
+    ).toHaveText('0 %');
+    living.humidityPct = 47;
+    garden.humidityPct = 82;
+    for (const [slot, sensor] of [
+      ['primary', 'window'],
+      ['secondary', 'garden'],
+    ]) {
+      await p.locator(`[data-action=temperature-chart][data-slot=${slot}]`).click();
+      await expect(p.locator('.meteo-history-dialog .meteo-history-caption')).toBeVisible();
+      await expect.poll(() => meteoHistory.at(-1)).toBe(sensor);
+      await p.locator('.meteo-history-dialog button').first().click();
+    }
     const roomPicker = await p.locator('#room').elementHandle();
     houseSecurity.desiredArmed = false;
     guard.status = 'pending';
@@ -384,13 +485,15 @@ async function run() {
     assert.ok(await roomPicker.evaluate((el) => el.isConnected));
     controllers.meteo.fresh = false;
     await expect(reading).toHaveText('Нет свежих данных', { timeout: 4500 });
+    await expect(humidity).toHaveCount(0);
     controllers.meteo.fresh = true;
     controllers.meteo.data.items[0].temperatureC = 22;
     await p.locator('nav [data-tab=objects]').click();
     await expect(p.locator('.object-state.mint')).toHaveCount(2);
     const lake = p.locator(`[data-object="${homes[0].id}"]`);
     await expect(lake).toContainText('Проверить');
-    await expect(lake.locator('.object-temperature')).toHaveText('Воздух');
+    await expect(lake.locator('.object-temperature')).toHaveText(['Гостиная', 'Улица']);
+    await expect(lake).toContainText('-12,5 °C');
     guard.status = 'confirmed';
     guard.actualArmed = controllers.security.data.armed = false;
     await action('refresh');
@@ -435,10 +538,10 @@ async function run() {
     await expect.poll(() => metrics.at(-1)).toBe(hubMetrics + 'week');
     await expect(cpu).toContainText('57');
     await p.locator('nav [data-tab=analytics]').click();
-    await expect(p.locator('.plot-legend span')).toHaveCount(2);
+    await expect(p.locator('.plot-legend span')).toHaveCount(3);
     await shot('analytics');
     await p.locator('[data-period=week]').click();
-    await expect(p.locator('.plot-legend span')).toHaveCount(2);
+    await expect(p.locator('.plot-legend span')).toHaveCount(3);
     for (const [category, count] of [
       ['runtime', 3],
       ['heating', 2],
@@ -485,6 +588,20 @@ async function run() {
     await submit();
     await expect(p.locator('.object-state.mint')).toHaveCount(2);
     assert.ok(created);
+    visibleHomes = homes.slice(0, 1);
+    await action('refresh');
+    await expect(p.locator('.object-card')).toHaveCount(1);
+    await lake.click();
+    await expect(p.locator('.choose-home')).toHaveText(homes[0].name);
+    await action('homes');
+    await expect(p.getByRole('heading', { name: 'Мои дома' })).toBeVisible();
+    await expect(p.locator('.object-card')).toHaveCount(1);
+    await expect(p.locator('#dialog')).not.toBeVisible();
+    await action('refresh');
+    await expect(lake.locator('.object-state')).toHaveText('На связи');
+    await shot('single-object');
+    await lake.click();
+    await expect(p.locator('.overview')).toBeVisible();
     await logout();
     assert.deepEqual(errors, []);
     console.log(

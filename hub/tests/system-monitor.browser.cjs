@@ -102,9 +102,11 @@ async function checkSystemMonitor(browser, base, service, expect, artifacts) {
     ).toBeVisible();
     await expect(monitor).toHaveCount(0);
     assert.equal(requests.length, 0);
+    // Load the new session in a fresh document. A hash-only navigation lets the
+    // previous viewer redirect away from the admin page before the reload.
+    await page.goto('about:blank');
     session.user.isAdmin = session.authenticated = true;
     await page.goto(url);
-    await page.reload();
     await expect(monitor.locator('.monitor-card')).toHaveCount(4);
     assert.equal(requests.at(-1), 'system/metrics?period=live');
     await expect(monitor.getByRole('button', { name: 'Сейчас' })).toHaveAttribute(

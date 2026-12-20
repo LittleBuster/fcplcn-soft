@@ -190,6 +190,10 @@ button.object-card {
   text-align: left;
   min-width: 0;
 }
+button.object-card:only-child {
+  width: min(100%, 480px);
+  justify-self: center;
+}
 button.object-card:hover:enabled {
   color: var(--text);
   border-color: #5ac8aa;

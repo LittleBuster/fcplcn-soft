@@ -8,41 +8,21 @@ import { metrics } from '../model';
 import { canConfigure, portal } from '../portal';
 import { PlcMqttSettings } from '../features/plc-mqtt/settings';
 import { LocalPlcSearch } from '../features/local-plc-search';
+import { NewDevicesPage } from './new-devices';
 
 interface DevicesPageProps {
   snapshot: HubSnapshot;
   navigation: HubNavigation;
-  onDiscover?: () => void;
-}
-
-export function PlcDiscoveryButton({
-  onDiscover,
-  expanded,
-}: {
-  onDiscover: () => void;
-  expanded?: boolean;
-}) {
-  return (
-    <button type="button" class="button small" onClick={onDiscover} aria-expanded={expanded}>
-      <Icon name="search" />
-      Найти и добавить ПЛК
-    </button>
-  );
+  refreshOverview: () => Promise<void>;
+  homeName?: string;
 }
 
 /** Общий список сохраняет фильтры при переходах между обзором и выбранным PLC. */
-export function DevicesPage({ snapshot, navigation, onDiscover }: DevicesPageProps) {
+export function DevicesPage({ snapshot, navigation, refreshOverview, homeName }: DevicesPageProps) {
   const { view, room, setRoom, query, setQuery, openDevice, navigate } = navigation;
   const devices = snapshot.devices;
-  const [showLocalLink, setShowLocalLink] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
   const canDiscover = view === 'devices' && canConfigure;
-  const useLocalLink = portal && !onDiscover;
-  const openDiscovery =
-    onDiscover ??
-    (() => {
-      if (portal) setShowLocalLink(!showLocalLink);
-      else navigate('new-devices');
-    });
   const showMqttSettings = view === 'devices' && !portal;
   const totals = metrics(snapshot);
   const rooms = [...new Set(devices.map((device) => device.room).filter(Boolean))].sort((a, b) =>
@@ -115,15 +95,33 @@ export function DevicesPage({ snapshot, navigation, onDiscover }: DevicesPagePro
           <div class="plc-mqtt-toolbar">
             <span class="section-meta">{devices.length} PLC</span>
             {canDiscover && (
-              <PlcDiscoveryButton
-                expanded={useLocalLink ? showLocalLink : undefined}
-                onDiscover={openDiscovery}
-              />
+              <button
+                type="button"
+                class="button small"
+                aria-haspopup={portal ? 'dialog' : undefined}
+                onClick={() => (portal ? setDiscovering(true) : navigate('new-devices'))}
+              >
+                <Icon name="search" />
+                Найти и добавить ПЛК
+              </button>
             )}
             {showMqttSettings && <PlcMqttSettings devices={devices} />}
           </div>
         </div>
-        {canDiscover && useLocalLink && showLocalLink && <LocalPlcSearch />}
+        {canDiscover && portal && discovering && (
+          <LocalPlcSearch homeName={homeName} onClose={() => setDiscovering(false)}>
+            <NewDevicesPage
+              devices={devices}
+              scanOnOpen
+              refreshOverview={refreshOverview}
+              onConnected={() => {
+                setQuery('');
+                setRoom('all');
+                setDiscovering(false);
+              }}
+            />
+          </LocalPlcSearch>
+        )}
         <div class="device-filters">
           <label class="search-field">
             <Icon name="search" />
@@ -157,7 +155,7 @@ export function DevicesPage({ snapshot, navigation, onDiscover }: DevicesPagePro
           title={canConfigure ? 'Добавим первый контроллер?' : 'Контроллеров пока нет'}
           detail={
             canDiscover
-              ? 'Нажмите «Найти и добавить ПЛК» и запустите поиск в локальной сети хаба. Рядом с нужным контроллером нажмите «Добавить».'
+              ? 'Нажмите «Найти и добавить ПЛК». Хаб проверит свою локальную сеть. Рядом с нужным контроллером нажмите «Добавить».'
               : canConfigure
                 ? 'Откройте раздел «Контроллеры» и нажмите «Найти и добавить ПЛК».'
                 : 'Добавленные администратором контроллеры появятся здесь после подключения к хабу.'

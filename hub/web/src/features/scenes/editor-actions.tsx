@@ -1,5 +1,6 @@
 /** @file Редактор упорядоченных действий над оборудованием PLC. */
 
+import { houseSecurityAction } from '../../../../shared/scene-targets.js';
 import type { SceneAction } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { deviceName } from '../../model';
@@ -180,15 +181,10 @@ export function EditorActions({
           );
         })}
       </div>
-      {!actions.length ? (
+      {!actions.length && !houseSecurityAction(definition.id) ? (
         <div class="scene-empty-actions">
           <Icon name="settings" />
-          <p>
-            Действия не настроены.
-            {definition.id === 'home' || definition.id === 'away'
-              ? ' Действия с охраной и кранами выполняются автоматически.'
-              : ' Добавьте хотя бы одно устройство.'}
-          </p>
+          <p>Действия не настроены. Добавьте хотя бы одно устройство.</p>
         </div>
       ) : null}
       <button

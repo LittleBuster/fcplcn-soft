@@ -23,6 +23,8 @@ services:
     environment:
       FCPLCN_HUB_MODE: mqtt
       FCPLCN_HUB_HOST: 0.0.0.0
+      # Managed installations read the live host address from the host service.
+      FCPLCN_HUB_LAN_ADDRESS: ${FCPLCN_HUB_LAN_ADDRESS:-${FCPLCN_MQTT_BIND:-0.0.0.0}}
       FCPLCN_HUB_PORT: 3000
       FCPLCN_HUB_PASSWORD: ${FCPLCN_HUB_PASSWORD:-}
       FCPLCN_HUB_MQTT_URL: mqtt://broker:1883

@@ -50,6 +50,7 @@ export function SceneEditor(props: SceneEditorProps) {
       <form onSubmit={save}>
         <EditorOverview
           definition={definition}
+          devices={devices}
           latestRevision={latestRevision}
           disabled={disabled}
           onClose={onClose}

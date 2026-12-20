@@ -37,7 +37,8 @@ import {
 import type { HistoryReaders } from './history-query.js';
 import { withActivity } from './activity-context.js';
 import { PlcMqttAccounts, PlcMqttError } from './plc-mqtt.js';
-import { PlcDiscovery, PlcDiscoveryError } from './plc-discovery.js';
+import { PlcDiscoveryError } from './plc-discovery.js';
+import { hubLanAddress } from './plc-network.js';
 
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -196,24 +197,16 @@ export function createHubServer({
     powerHistory,
     connectionOutages,
   });
-  onControlReady?.(controls);
-  const discovery = new PlcDiscovery({
-    engine,
-    product,
-    demo: config.mode === 'demo',
+  controls.discovery.configure({
     accounts: plcMqtt,
     mqttPort,
-    control: controls,
-    clearAutomation: (deviceId) => {
-      scenes.forgetDevice(deviceId);
-      controls.houseSecurity?.forgetDevice(deviceId);
-      controls.cameras.forgetSecurityDevice(deviceId);
-    },
+    lanAddress: () => hubLanAddress(config),
     clearDeviceHistory,
   });
+  onControlReady?.(controls);
   return createPanel(
     { config, sessions, product, webDir, plcDir, backup },
-    { engine, controls, discovery, plcMqtt, mqttPort, cloud },
+    { engine, controls, plcMqtt, mqttPort, cloud },
   );
 }
 
@@ -231,7 +224,6 @@ export function createPanel(
   active?: {
     engine: HubEngine;
     controls: HubControl;
-    discovery: PlcDiscovery;
     plcMqtt?: PlcMqttAccounts;
     mqttPort: number;
     cloud?: HubCloudAPI;
@@ -437,7 +429,8 @@ export function createPanel(
           writing = true;
           writers++;
         }
-        const { controls, discovery, plcMqtt, mqttPort, cloud } = active;
+        const { controls, plcMqtt, mqttPort, cloud } = active;
+        const { discovery } = controls;
         // The LAN dashboard belongs to this hub. Cloud members keep independent layouts.
         if (
           tileLayout &&
@@ -712,7 +705,7 @@ export function createPanel(
   const retryCleanup =
     active &&
     setInterval(() => {
-      if (!backup?.service.busy && !updates?.busy) void active.discovery.retryCleanups();
+      if (!backup?.service.busy && !updates?.busy) void active.controls.discovery.retryCleanups();
     }, 15_000).unref();
   server.once('listening', () => active?.controls.metrics.start());
   server.once('close', () => {

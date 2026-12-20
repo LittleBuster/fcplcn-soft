@@ -24,7 +24,7 @@ const tabs = {
   users: 'Доступ',
 };
 export function tabAllowed(s, id) {
-  if (id === 'objects') return !s.demo && s.homes.length > 1;
+  if (id === 'objects') return s.homes.length > 0;
   if (id === 'analytics') return !s.demo && !!s.home;
   if (id === 'admin') return !s.demo && s.user.isAdmin;
   if (id === 'controllers') return !s.demo && s.user.isAdmin && s.home?.canConfigure === true;
@@ -114,7 +114,7 @@ export function notificationButton(s) {
   const label = count ? 'Уведомления · непрочитанных ' + count : 'Уведомления';
   return `<button class="bare bell" data-tab="notifications" title="${label}" aria-label="${label}" aria-pressed="${s.tab === 'notifications'}">${icon('bell', 21)}${count ? `<b>${count > 99 ? '99+' : count}</b>` : ''}</button>`;
 }
-export function homeOnline(s) {
+function homeOnline(s) {
   return s.tab === 'cameras' ? s.cameraOnline : (s.panelOnline ?? s.data?.online);
 }
 export function footer(s) {
@@ -126,7 +126,7 @@ export function footer(s) {
  <span data-layout-status role="status">${saving ? 'Сохраняем раскладку…' : s.stamp ? 'Обновлено в ' + time(s.stamp) : esc(name) + ' Home'}</span></div></footer>`;
 }
 export function homePicker(s) {
-  return `<button data-action="homes" class="bare choose-home" ${!s.homes.length ? 'disabled' : ''}><span>${esc(s.home?.name)}</span>${icon('down', 22)}</button>`;
+  return `<button data-action="homes" class="bare choose-home" title="Мои дома" ${!s.homes.length ? 'disabled' : ''}><span>${esc(s.home?.name)}</span>${icon('objects', 22)}</button>`;
 }
 export function illustrationPath(id) {
   return id !== 'house' && Object.hasOwn(illustrations, id) ? `buildings/${id}.svg` : 'house.svg';
@@ -154,23 +154,27 @@ export function illustrationGallery(s) {
     <div class="actions"><span class="save-hint">${icon(s.demo ? 'play' : 'cloud', 18)}${s.demo ? 'В деморежиме рисунок сохранится до закрытия приложения.' : 'Рисунок увидят все пользователи объекта.'}</span>
     <button data-action="close">Отмена</button><button class="primary" data-action="save-illustration" disabled>Сохранить</button></div>`;
 }
-function metric(symbol, title, value, unit) {
-  return `<div class="metric"><span>${icon(symbol, 16)}${esc(title)}</span><strong>${value}<small>${unit}</small></strong></div>`;
+function humidityReading(value) {
+  if (!Number.isFinite(value) || value < 0 || value > 100) return '';
+  const humidity = value.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
+  return `<span class="temperature-humidity" data-pult-temperature-humidity title="Влажность">${icon('drop', 15)}${humidity} %</span>`;
 }
-function temperatureMetric(s, { inside, deviceName, name }) {
-  const source = s.data.pult.temperatureSource;
-  const editable = s.user.isAdmin && s.home.canConfigure && s.data.online;
+function metric(symbol, title, value, unit, humidity) {
+  return `<div class="metric"><span>${icon(symbol, 16)}${esc(title)}</span><strong>${value}<small>${unit}</small></strong>${humidityReading(humidity)}</div>`;
+}
+function temperatureMetric({ sensor, source, deviceName, name, label: caption }, slot, editable) {
   const title = source ? esc(deviceName + ' · ' + name) : 'Датчик температуры не выбран';
-  const label = esc(name || 'Датчик');
+  const label = esc(caption || name || (slot === 'secondary' ? 'Датчик 2' : 'Датчик 1'));
   const heading = editable
-    ? `<button class="bare" data-action="temperature" aria-label="Выбрать датчик температуры" title="${source ? title : 'Выбрать датчик температуры'}" aria-haspopup="dialog">${icon('settings', 16)}<span>${label}</span></button>`
+    ? `<button class="bare" data-action="temperature" data-slot="${slot}" aria-label="Настроить датчики температуры · ${label}" title="${source ? title : 'Выбрать датчик температуры'}" aria-haspopup="dialog">${icon('settings', 16)}<span>${label}</span></button>`
     : `<span>${icon('thermo', 16)}<span>${label}</span></span>`;
   const chart = source
-    ? `<button class="bare" data-action="temperature-chart" title="График выбранного датчика" aria-label="График выбранного датчика" aria-haspopup="dialog">${icon('graph', 16)}</button>`
+    ? `<button class="bare" data-action="temperature-chart" data-slot="${slot}" title="График · ${title}" aria-label="График · ${title}" aria-haspopup="dialog">${icon('graph', 16)}</button>`
     : '';
-  return `<div class="metric home-temperature" data-pult-temperature title="${title}">
+  return `<div class="metric home-temperature" data-pult-temperature="${slot}" title="${title}">
     <div class="temperature-heading">${heading}${chart}</div>
-    ${inside ? `<strong data-pult-temperature-value>${fmt(inside.temperatureC)}<small> °C</small></strong>` : `<strong class="temperature-empty" data-pult-temperature-value>${source ? 'Нет свежих данных' : 'Не выбран'}</strong>`}
+    ${sensor ? `<strong data-pult-temperature-value>${fmt(sensor.temperatureC)}<small> °C</small></strong>` : `<strong class="temperature-empty" data-pult-temperature-value>${source ? 'Нет свежих данных' : 'Не выбран'}</strong>`}
+    ${humidityReading(sensor?.humidityPct)}
   </div>`;
 }
 export function hero(s) {
@@ -183,15 +187,28 @@ export function hero(s) {
     );
   const { devices, online } = s.data;
   const security = securitySummary(s.data);
-  const air = homeTemperature(s.data);
-  const { inside, outdoors } = air;
+  const { primary, secondary, inside, outdoors } = homeTemperature(s.data);
   const measures = [];
-  if (s.data.pult) measures.push(temperatureMetric(s, air));
-  else if (inside)
-    measures.push(metric('thermo', inside.room || inside.name, fmt(inside.temperatureC), ' °C'));
-  if (Number.isFinite(inside?.humidityPct))
-    measures.push(metric('drop', 'Влажность', fmt(inside.humidityPct, 0), ' %'));
-  if (outdoors) measures.push(metric('meteo', 'На улице', fmt(outdoors.temperatureC), ' °C'));
+  if (s.data.pult) {
+    const editable = s.user.isAdmin && s.home.canConfigure && online;
+    if (editable || primary.source || !secondary.source)
+      measures.push(temperatureMetric(primary, 'primary', editable));
+    if (editable || secondary.source)
+      measures.push(temperatureMetric(secondary, 'secondary', editable));
+  } else if (inside)
+    measures.push(
+      metric(
+        'thermo',
+        inside.room || inside.name,
+        fmt(inside.temperatureC),
+        ' °C',
+        inside.humidityPct,
+      ),
+    );
+  if (outdoors)
+    measures.push(
+      metric('meteo', 'На улице', fmt(outdoors.temperatureC), ' °C', outdoors.humidityPct),
+    );
   if (measures.length < 3)
     measures.push(
       metric(

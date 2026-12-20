@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { EngineSnapshot, HubEngine } from '../src/engine-types.js';
 import type { DeviceView, Product } from '../shared/types.js';
 import type { PultSettingsView } from '../shared/pult.js';
+import { parsePublicSnapshot } from '../shared/public-snapshot.js';
 import { PultSettings, PultSettingsStore } from '../server/pult-settings.js';
 import { HubControl } from '../server/control.js';
 import { Scenes } from '../server/scenes.js';
@@ -93,6 +94,61 @@ test('cached offline sensors can be selected without requiring a successful meas
   );
 });
 
+test('two sensors persist by PLC and item, and legacy edits preserve the second selection', (t) => {
+  const f = fixture(t);
+  const outside = device('fcplcn-outside');
+  outside.name = 'Фасад';
+  outside.controllers.meteo!.data.items = [{ id: 'air', name: 'Улица' }];
+  const second = { deviceId: outside.id, itemId: 'air' };
+  const savedSecond = { ...second, deviceName: 'Фасад', itemName: 'Улица' };
+  const both = f.settings.update(
+    { baseRevision: 0, temperatureSource: selection, secondaryTemperatureSource: second },
+    [...f.devices, outside],
+  );
+  assert.deepEqual(both, {
+    revision: 1,
+    temperatureSource: savedSource,
+    secondaryTemperatureSource: savedSecond,
+  });
+  const restored = new PultSettings(f.directory);
+  assert.deepEqual(restored.snapshot(), both);
+  assert.throws(() => restored.update({ baseRevision: 0, temperatureSource: null }, []), {
+    statusCode: 409,
+  });
+  // Both previously selected PLCs are unavailable. Neither may be silently substituted.
+  assert.deepEqual(
+    restored.update(
+      {
+        baseRevision: 1,
+        temperatureSource: second,
+        secondaryTemperatureSource: selection,
+      },
+      [],
+    ),
+    { revision: 2, temperatureSource: savedSecond, secondaryTemperatureSource: savedSource },
+  );
+  assert.deepEqual(restored.update({ baseRevision: 2, temperatureSource: null }, []), {
+    revision: 3,
+    temperatureSource: null,
+    secondaryTemperatureSource: savedSource,
+  });
+  assert.throws(() => restored.update({ baseRevision: 3, temperatureSource: selection }, []), {
+    statusCode: 400,
+  });
+  assert.deepEqual(
+    restored.update(
+      {
+        baseRevision: 3,
+        temperatureSource: selection,
+        secondaryTemperatureSource: null,
+      },
+      [],
+    ),
+    { revision: 4, temperatureSource: savedSource },
+  );
+  assert.deepEqual(f.store.load(), restored.snapshot());
+});
+
 test('selection validation and stale editor revisions cannot replace the confirmed preference', (t) => {
   const f = fixture(t);
   const saved = f.settings.update({ baseRevision: 0, temperatureSource: selection }, f.devices);
@@ -111,6 +167,14 @@ test('selection validation and stale editor revisions cannot replace the confirm
     { baseRevision: 1, temperatureSource: { ...selection, deviceName: 'Spoofed name' } },
     { baseRevision: 1, temperatureSource: { ...selection, itemId: 'missing' } },
     { baseRevision: 1, temperatureSource: { deviceId: 'fcplcn-other', itemId: 'air' } },
+    { baseRevision: 1, temperatureSource: selection, secondaryTemperatureSource: selection },
+    { baseRevision: 1, temperatureSource: null, secondaryTemperatureSource: savedSource },
+    {
+      baseRevision: 1,
+      temperatureSource: null,
+      secondaryTemperatureSource: { ...selection, itemId: 'missing' },
+    },
+    { baseRevision: 1, temperatureSource: null, secondaryTemperatureSource: [] },
   ])
     assert.throws(() => f.settings.update(body, f.devices), { statusCode: 400 });
   assert.deepEqual(f.settings.snapshot(), saved);
@@ -178,6 +242,18 @@ test('corrupt, oversized, linked or unexpected preference formats are preserved 
       temperatureSource: { ...savedSource, itemId: 'bad/id' },
     }),
     JSON.stringify({ version: 1, revision: 1, temperatureSource: savedSource, extra: true }),
+    JSON.stringify({
+      version: 1,
+      revision: 1,
+      temperatureSource: savedSource,
+      secondaryTemperatureSource: savedSource,
+    }),
+    JSON.stringify({
+      version: 1,
+      revision: 1,
+      temperatureSource: savedSource,
+      secondaryTemperatureSource: selection,
+    }),
   ]) {
     writeFileSync(f.store.path!, invalid);
     assert.throws(() => new PultSettings(f.directory), /пульта/);
@@ -222,6 +298,24 @@ test('HubControl shares the preference in overview and dispatch without issuing 
   assert.deepEqual(control.overview().pult, result.data);
   state.devices = [];
   assert.deepEqual(control.overview().pult, result.data);
+  assert.equal(commands, 0);
+  state.devices = f.devices;
+  const floor = { ...selection, itemId: 'floor' };
+  const both = await dispatchHubRoute(control, 'PUT', '/pult/settings', {
+    baseRevision: 1,
+    temperatureSource: selection,
+    secondaryTemperatureSource: floor,
+  });
+  assert.deepEqual(both.data, {
+    revision: 2,
+    temperatureSource: savedSource,
+    secondaryTemperatureSource: { ...floor, deviceName: 'Гостиная', itemName: 'Тёплый пол' },
+  });
+  const overview = control.overview(true);
+  assert.deepEqual(overview.pult, both.data);
+  Object.assign(overview.pult!.secondaryTemperatureSource!, { private: 'do not transmit' });
+  assert.deepEqual(parsePublicSnapshot(overview, true)?.pult, both.data);
+  assert.deepEqual(await dispatchHubRoute(control, 'GET', '/pult/settings'), both);
   assert.equal(commands, 0);
   const memory = new PultSettings();
   assert.deepEqual(memory.update({ baseRevision: 0, temperatureSource: selection }, f.devices), {

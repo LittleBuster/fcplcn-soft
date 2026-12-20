@@ -1,6 +1,6 @@
 /** @file Ручной запуск и подтверждение сценария в панели хаба и на планшете. */
 import { useState } from 'preact/hooks';
-import { sceneRequiresOwner } from '../../../../shared/scene-targets.js';
+import { houseSecurityAction, sceneRequiresOwner } from '../../../../shared/scene-targets.js';
 import type { SceneId } from '../../../../shared/types.js';
 import { canConfigure, canControl, canManageSecurity } from '../../portal';
 import type { ScenesPanelProps } from './types';
@@ -35,9 +35,7 @@ export function useSceneRun({
     if (!canConfigure && sceneRequiresOwner(actions)) return 'Только для владельца дома';
     if (
       !canManageSecurity &&
-      (id === 'home' ||
-        id === 'away' ||
-        actions.some(({ controller }) => controller === 'security'))
+      (houseSecurityAction(id) || actions.some(({ controller }) => controller === 'security'))
     )
       return 'Требуется доступ к охране';
     return '';

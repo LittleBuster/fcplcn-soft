@@ -2,12 +2,13 @@
 
 import { Icon } from '../../icons';
 import { EditorAppearance } from './editor-appearance';
+import { fixedSceneActions } from './editor-options';
 import type { SceneEditorProps } from './types';
 import type { SceneEditorModel } from './use-scene-editor';
 
 type EditorOverviewProps = Pick<
   SceneEditorProps,
-  'definition' | 'latestRevision' | 'disabled' | 'onClose'
+  'definition' | 'devices' | 'latestRevision' | 'disabled' | 'onClose'
 > &
   Pick<
     SceneEditorModel,
@@ -27,6 +28,7 @@ type EditorOverviewProps = Pick<
 /** Сохраняет пользовательские поля и отдельно показывает защищённую часть встроенного сценария. */
 export function EditorOverview({
   definition,
+  devices,
   latestRevision,
   disabled,
   onClose,
@@ -42,7 +44,7 @@ export function EditorOverview({
   schedule,
   saving,
 }: EditorOverviewProps) {
-  const armsHouse = definition.id === 'home' || definition.id === 'away';
+  const fixed = fixedSceneActions(definition.id, devices);
   return (
     <>
       <div class="scene-editor-heading">
@@ -88,16 +90,22 @@ export function EditorOverview({
           </label>
         </div>
       ) : null}
-      {armsHouse && (
-        <div class="scene-fixed-action">
-          <Icon name="shield" />
-          <p>
-            {definition.id === 'home'
-              ? 'Снять охрану и открыть краны в зонах с включённой защитой. Протечка в любой зоне дома или отсутствие свежих показаний исправных датчиков блокирует открытие воды.'
-              : 'Поставить дом под охрану и закрыть краны в настроенных зонах. Каждый PLC применит настроенную задержку выхода.'}
-          </p>
-        </div>
-      )}
+      {fixed.length ? (
+        <section class="scene-editor-section scene-fixed-actions">
+          <h3>
+            Встроенные действия <span>{fixed.length}</span>
+          </h3>
+          {fixed.map(({ kind, title, hint }) => (
+            <div class="scene-fixed-action" key={kind} data-scene-fixed={kind}>
+              <Icon name={kind === 'security' ? 'shield' : 'droplet'} />
+              <div>
+                <strong>{title}</strong>
+                <p>{hint}</p>
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
       <EditorAppearance
         sceneId={definition.id}
         schedule={schedule}
@@ -107,11 +115,11 @@ export function EditorOverview({
       />
       <div class="scene-editor-section">
         <h3>
-          {armsHouse ? 'Дополнительные действия' : 'Действия'}
+          {fixed.length ? 'Дополнительные действия' : 'Действия'}
           <span>{actions.length} / 64</span>
         </h3>
         <p>
-          {armsHouse
+          {fixed.length
             ? 'Выполняются в указанном порядке. Например, можно включить свет при возвращении и выключить розетки при уходе.'
             : 'Выполняются последовательно в указанном порядке.'}
         </p>

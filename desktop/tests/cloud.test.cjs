@@ -948,6 +948,41 @@ test('scenes are confirmed by matching the run ID, never by acceptance alone', a
   assert.equal(calls.filter((c) => c.key === start).length, 1);
 });
 
+test('house modes require the matching security acknowledgement, including with older hubs', async () => {
+  const { api, routes, calls, snapshot } = fixture({ securityControl: true });
+  snapshot.scenes.definitions.push({ id: 'home', actions: [] });
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  for (const sceneId of ['home', 'away']) {
+    const data = { sceneId, id: 'r1', status: 'empty', results: [] };
+    routes['POST ' + base + '/scenes/' + sceneId + '/run'] = () => ({ status: 202, data });
+    const command = () => api.command(homeId, { sceneId });
+    await assert.rejects(command(), /Хаб не видит ПЛК с охраной/);
+    data.status = 'failed';
+    await assert.rejects(command(), /Хаб не видит ПЛК с охраной/);
+    const guard = {
+      controller: 'security',
+      itemId: 'alarm',
+      value: sceneId === 'away',
+      status: 'skipped',
+    };
+    data.results = [guard];
+    await assert.rejects(command(), /модуль охраны/);
+    data.status = 'completed';
+    guard.status = 'applied';
+    guard.value = !guard.value;
+    await assert.rejects(command(), { code: 'UNCONFIRMED' });
+    guard.value = !guard.value;
+    assert.equal((await command()).status, 'applied');
+  }
+  assert.ok(calls.every((c) => !c.key.endsWith('/commands')));
+  routes['POST ' + base + '/scenes/light/run'] = () => ({
+    status: 202,
+    data: { id: 'r2', sceneId: 'light', status: 'empty', results: [] },
+  });
+  await assert.rejects(api.command(homeId, { sceneId: 'light' }), /нет действий/);
+});
+
 test('signing out during the preflight cannot send the pending action under a new session', async () => {
   const { api, routes, calls, snapshot } = fixture();
   await api.login(credentials);
@@ -1176,14 +1211,32 @@ test('Home and overview honor the exact hub sensor even when another PLC uses th
   assert.deepEqual(data.pult, { revision: 1, temperatureSource: source });
   assert.equal(homeTemperature(data).inside.temperatureC, 24);
   assert.equal(homeTemperature(data, true).inside.temperatureC, 24);
+  const second = { ...source, deviceId: plc.id, itemName: 'Улица' };
+  snapshot.pult.secondaryTemperatureSource = { ...second, extra: 'private' };
+  const pair = await api.snapshot(homeId);
+  assert.deepEqual(pair.pult.secondaryTemperatureSource, second);
+  assert.equal(homeTemperature(pair).secondary.sensor.temperatureC, 18);
+  const sameNames = homeTemperature({
+    online: false,
+    pult: {
+      temperatureSource: source,
+      secondaryTemperatureSource: { ...second, deviceName: 'Первый', itemName: source.itemName },
+    },
+  });
+  assert.equal(sameNames.primary.label, 'Второй');
+  assert.equal(sameNames.secondary.label, 'Первый');
+  assert.equal(sameNames.secondary.sensor, undefined);
   chosen.controllers.meteo.fresh = false;
   assert.equal(homeTemperature(await api.snapshot(homeId)).inside, undefined);
   snapshot.devices.pop();
   const missing = await api.snapshot(homeId);
   assert.equal(homeTemperature(missing, true).inside, undefined);
   assert.equal(homeTemperature(missing).name, 'Спальня');
+  assert.equal(homeTemperature(missing, true).secondary.sensor.temperatureC, 18);
   snapshot.pult.temperatureSource = null;
   assert.equal(homeTemperature(await api.snapshot(homeId)).inside, undefined);
+  snapshot.pult.secondaryTemperatureSource = null;
+  assert.equal(homeTemperature(await api.snapshot(homeId)).secondary.sensor, undefined);
   delete snapshot.pult;
   assert.equal(homeTemperature(await api.snapshot(homeId)).inside.temperatureC, 18);
 });

@@ -3,24 +3,19 @@ import { icon } from './icons.js';
 let lastAddress = '';
 
 /** An explicit, local login, independent of the cloud form and its saved credentials. */
-export function showLocalHub({ plcHome } = {}) {
+export function showLocalHub() {
   if (document.querySelector('#local-hub')) return;
-  const discovery = plcHome !== undefined;
-  const action = discovery ? 'Открыть поиск ПЛК' : 'Открыть панель';
+  const action = 'Открыть панель';
   const dialog = document.createElement('dialog');
   dialog.id = 'local-hub';
   dialog.setAttribute('aria-labelledby', 'local-title');
   dialog.innerHTML = `
     <div class="row modal-head">
       <span class="local-symbol">${icon('wifi', 25)}</span>
-      <h2 id="local-title">${discovery ? 'Поиск ПЛК в локальной сети' : 'Локальный хаб'}</h2>
+      <h2 id="local-title">Локальный хаб</h2>
       <button type="button" class="bare" aria-label="Закрыть">${icon('close')}</button>
     </div>
-    <p>${
-      discovery
-        ? 'Выберите хаб дома «<strong></strong>» или введите его адрес. В отдельном окне войдите на хаб, нажмите «Искать PLC», затем «Добавить» у нужного контроллера.'
-        : 'Панель откроется в отдельном окне. Войдите с логином и паролем хаба. Интернет не нужен.'
-    }</p>
+    <p>Панель откроется в отдельном окне. Войдите с логином и паролем хаба. Интернет не нужен.</p>
     <form>
       <label for="local-address">Адрес хаба</label>
       <span class="field">${icon('controllers', 19)}<input id="local-address" name="address" placeholder="192.168.0.10 или 192.168.0.10:3000" autofocus required autocomplete="off" spellcheck="false" maxlength="160"></span>
@@ -37,7 +32,6 @@ export function showLocalHub({ plcHome } = {}) {
       <div class="local-results"></div>
     </section>
   `;
-  if (discovery) dialog.querySelector('strong').textContent = plcHome;
   document.body.append(dialog);
   const api = window.homeCloud;
   const input = dialog.querySelector('input');
@@ -49,8 +43,7 @@ export function showLocalHub({ plcHome } = {}) {
   const error = dialog.querySelector('[role=alert]');
   const list = dialog.querySelector('.local-results');
   let opening = false;
-  // Local announcements don't identify the cloud home. Always confirm its hub explicitly.
-  input.value = discovery ? '' : lastAddress;
+  input.value = lastAddress;
   input.oninput = () => {
     error.hidden = true;
   };
@@ -68,8 +61,8 @@ export function showLocalHub({ plcHome } = {}) {
     submit.disabled = close.disabled = input.disabled = true;
     submit.textContent = 'Подключаемся…';
     try {
-      await api.openLocalHub(input.value.trim(), discovery ? 'new-devices' : undefined);
-      if (!discovery) lastAddress = input.value.trim();
+      await api.openLocalHub(input.value.trim());
+      lastAddress = input.value.trim();
       dialog.close();
     } catch (reason) {
       error.textContent = reason?.message || 'Не удалось открыть хаб. Проверьте адрес.';

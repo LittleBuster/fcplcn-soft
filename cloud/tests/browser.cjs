@@ -10,33 +10,57 @@ const { chromium, expect } = require('@playwright/test');
 const camerasBrowser = require('../../hub/tests/cameras.browser.cjs');
 const { checkBuiltinAppearance } = require('../../hub/tests/scenes.browser.cjs');
 
-async function checkLocalPlcLink(page, portal) {
+/** Discover and pair a virtual PLC through the selected home's hub, without a second login. */
+async function checkHubPlcDiscovery(page, portal, homeId, artifacts) {
   await portal.locator('[data-nav="devices"]').click();
   await expect(portal.locator('[data-nav="new-devices"]')).toHaveCount(0);
-  const search = portal.getByRole('button', { name: 'Найти и добавить ПЛК' });
-  await search.click();
-  const input = portal.getByLabel('Локальный адрес хаба');
-  const submit = portal.getByRole('button', { name: 'Открыть поиск ПЛК' });
-  for (const address of ['example.com', '8.8.8.8', '10.0.0.1:65536', '192.168.0.1/path']) {
-    await input.fill(address);
-    await submit.click();
-    await expect(input).toHaveAttribute('aria-invalid', 'true');
-  }
-  const url = 'http://127.0.0.1:34567/';
-  // Only serve a synthetic destination. The portal must not forward cloud credentials.
-  const local = (route) => route.fulfill({ contentType: 'text/html', body: '<main>Hub</main>' });
-  await page.context().route(url, local);
+  const endpoint = `/api/v1/homes/${homeId}/hub/plc-discovery/`;
+  const reply = (name) =>
+    page.waitForResponse((response) => response.url().endsWith(endpoint + name));
+  const [network, scan] = await Promise.all([
+    reply('network'),
+    reply('scan'),
+    portal.getByRole('button', { name: 'Найти и добавить ПЛК' }).click(),
+  ]);
+  assert.equal(network.request().method(), 'GET');
+  assert.equal(scan.request().method(), 'POST');
+  assert.deepEqual(scan.request().postDataJSON(), {});
+  assert.equal(scan.status(), 200, await scan.text());
+  const dialog = portal.locator('dialog.local-plc-search[open]');
+  await expect(dialog.locator('input')).toHaveCount(0);
+  await expect(dialog.locator('.plc-search-network')).toContainText('192.0.2.1');
+  await expect(dialog.locator('.plc-search-network')).toContainText('192.0.2.0/24');
+  const deviceId = 'fcplcn-demo-kincony';
+  const card = dialog.locator('article.new-device-card').filter({ hasText: 'Мастерская' });
+  await expect(card).toContainText(deviceId);
+  const viewport = page.viewportSize();
+  const picture = card.locator('.plc-board-art');
+  await expect(picture).toBeVisible();
+  await dialog.screenshot({ path: path.join(artifacts, 'cloud-plc-search.png') });
+  await dialog.getByRole('button', { name: 'Закрыть поиск ПЛК' }).click();
+  await expect(dialog).toBeHidden();
   try {
-    await input.fill('127.0.0.1:34567');
-    const [opened] = await Promise.all([page.context().waitForEvent('page'), submit.click()]);
-    await expect(opened).toHaveURL(url + '#new-devices');
-    assert.ok(await opened.evaluate(() => !window.opener && !document.referrer));
-    await opened.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await portal.getByRole('button', { name: 'Найти и добавить ПЛК' }).click();
+    await expect(dialog.locator('article').first().locator('.plc-board-art')).toBeInViewport({
+      ratio: 1,
+    });
+    await expect.poll(() => dialog.evaluate((el) => el.clientWidth)).toBeLessThan(390);
+    assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    const board = await picture.boundingBox();
+    assert.ok(board.width >= 190 && board.height >= 120);
+    await page.screenshot({ path: path.join(artifacts, 'cloud-plc-search-mobile.png') });
   } finally {
-    await page.context().unroute(url, local);
+    await page.setViewportSize(viewport);
   }
-  await search.click();
-  await expect(input).toHaveCount(0);
+  const [added] = await Promise.all([
+    reply('add'),
+    card.getByRole('button', { name: 'Добавить' }).click(),
+  ]);
+  assert.deepEqual(added.request().postDataJSON(), { deviceId, ip: '192.0.2.41' });
+  assert.ok(added.ok(), await added.text());
+  await expect(dialog).toBeHidden({ timeout: 15000 });
+  await expect(portal.locator(`[data-device-id="${deviceId}"]`)).toBeVisible();
   await portal.locator('[data-nav="overview"]').click();
 }
 
@@ -945,7 +969,7 @@ async function run() {
     await page.locator('[data-cloud-nav="control"]').click();
     const portal = page.frameLocator('[data-hub-portal]');
     await portal.locator('[data-device-id="fcplcn-demo-living"]').waitFor();
-    await checkLocalPlcLink(page, portal);
+    await checkHubPlcDiscovery(page, portal, homeId, artifacts);
     if (!illustrationOnly && !securityOnly && !noticesOnly && !leaksOnly)
       await require('./portal-resize.cjs').checkPortalResize({
         page,

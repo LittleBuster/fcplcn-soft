@@ -10,6 +10,7 @@ import {
   cloudHubId,
   cloudObject,
   cloudPermitted,
+  cloudBackgroundRead,
   type CloudActor,
   type CloudHubView,
   type CloudMethod,
@@ -100,7 +101,7 @@ interface Entry {
   method: CloudMethod;
   path: string;
   video: boolean;
-  photo: boolean;
+  background: boolean;
   body?: Record<string, unknown>;
   actor: CloudActor;
   authorizeAtSend?: () => Promise<CloudActor>;
@@ -120,7 +121,7 @@ export class CloudBridge {
   private generation = 0;
   private readonly observations = new Map<string, Observation>();
   private readonly queues = new Map<string, Entry[]>();
-  private readonly photoQueues = new Map<string, Entry[]>();
+  private readonly backgroundQueues = new Map<string, Entry[]>();
   private readonly receiving = new Map<string, ReceiveLane>();
   private readonly persisting = new Map<string, SnapshotWrite>();
   private readonly revoked = new Set<string>();
@@ -259,7 +260,7 @@ export class CloudBridge {
   private invalidateLink(message: string): void {
     this.ready = false;
     this.generation++;
-    for (const queues of [this.queues, this.photoQueues])
+    for (const queues of [this.queues, this.backgroundQueues])
       for (const id of queues.keys()) this.cancelHub(id, message);
     for (const row of this.observations.values()) row.at = -Infinity;
     for (const lane of this.receiving.values()) {
@@ -401,8 +402,8 @@ export class CloudBridge {
     if (!row || signal?.aborted)
       throw new CloudBridgeError('Нет свежей связи с хабом. Команда не отправлена');
     const camera = cameraRoute(method, path);
-    const photo = camera?.kind === 'snapshot';
-    const queues = this.requestQueues(photo);
+    const background = cloudBackgroundRead(method, path);
+    const queues = this.requestQueues(background);
     const queue = queues.get(hubId) || [];
     const video = camera?.kind === 'stream' || cameraStreamRoute(method, path)?.kind === 'stop';
     const count = (entries: Entry[]) => entries.filter((entry) => entry.video === video).length;
@@ -422,7 +423,7 @@ export class CloudBridge {
         method,
         path,
         video,
-        photo,
+        background,
         ...(body === undefined ? {} : { body: structuredClone(body) }),
         actor: structuredClone(actor),
         authorizeAtSend,
@@ -463,11 +464,11 @@ export class CloudBridge {
       if (queue.length === 1) void this.dispatch(entry);
     });
   }
-  private requestQueues(photo: boolean): Map<string, Entry[]> {
-    return photo ? this.photoQueues : this.queues;
+  private requestQueues(background: boolean): Map<string, Entry[]> {
+    return background ? this.backgroundQueues : this.queues;
   }
   private async dispatch(entry: Entry): Promise<void> {
-    const queues = this.requestQueues(entry.photo);
+    const queues = this.requestQueues(entry.background);
     if (entry.dispatching || queues.get(entry.hubId)?.[0] !== entry) return;
     entry.dispatching = true;
     let actor = entry.actor;
@@ -542,7 +543,7 @@ export class CloudBridge {
   }
   private reply(hubId: string, value: unknown): void {
     if (!cloudObject(value)) return;
-    const entry = [this.queues.get(hubId)?.[0], this.photoQueues.get(hubId)?.[0]].find(
+    const entry = [this.queues.get(hubId)?.[0], this.backgroundQueues.get(hubId)?.[0]].find(
       (pending) => pending?.id === value.id,
     );
     if (
@@ -570,7 +571,7 @@ export class CloudBridge {
   private remove(entry: Entry): void {
     clearTimeout(entry.timer);
     entry.signal?.removeEventListener('abort', entry.cancel);
-    const queues = this.requestQueues(entry.photo);
+    const queues = this.requestQueues(entry.background);
     const queue = queues.get(entry.hubId);
     if (!queue) return;
     const index = queue.indexOf(entry);
@@ -585,12 +586,12 @@ export class CloudBridge {
     }
   }
   private fail(entry: Entry, error: Error): void {
-    if (!this.requestQueues(entry.photo).get(entry.hubId)?.includes(entry)) return;
+    if (!this.requestQueues(entry.background).get(entry.hubId)?.includes(entry)) return;
     this.remove(entry);
     entry.reject(error);
   }
   private cancelHub(hubId: string, message: string): void {
-    for (const queues of [this.queues, this.photoQueues]) {
+    for (const queues of [this.queues, this.backgroundQueues]) {
       const rows = queues.get(hubId);
       if (!rows) continue;
       queues.delete(hubId);

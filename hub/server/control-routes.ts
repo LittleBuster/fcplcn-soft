@@ -5,6 +5,9 @@ import {
   systemMetricsPath,
 } from '../shared/system-metrics.js';
 import { cloudPermitted, type CloudMethod } from '../shared/cloud.js';
+import { plcDiscoveryRoute } from '../shared/plc-discovery.js';
+import { PlcDiscoveryError } from './plc-discovery.js';
+import { PlcMqttError } from './plc-mqtt.js';
 import { cameraRoute, cameraSecurityRoute, cameraStreamRoute } from '../shared/cameras.js';
 import type { SwitchCommandTarget, WritableControllerKind } from '../shared/types.js';
 import { isRecord } from '../shared/controller-items.js';
@@ -28,6 +31,26 @@ export async function dispatchHubRoute(
     throw fail('Нет разрешения на эту операцию', 403);
   if (options.signal?.aborted || (options.remainingMs !== undefined && options.remainingMs < 250))
     throw fail('Срок запроса истёк до отправки', 408);
+  const discovery = plcDiscoveryRoute(method, path);
+  if (discovery) {
+    const lan = await control.discovery.network();
+    if (discovery === 'network') return { status: 200, data: lan };
+    if (!lan.address)
+      throw fail('Не удалось определить локальный адрес хаба. Проверьте сеть хаба.');
+    if (options.signal?.aborted) throw fail('Срок запроса истёк до отправки', 408);
+    try {
+      if (discovery === 'scan')
+        return { status: 200, data: await control.discovery.scan({}, lan.address) };
+      return { status: 202, data: await control.discovery.add(body, lan.address, options.signal) };
+    } catch (error) {
+      // A rejected PLC login is distinct from losing access to the cloud home.
+      if (discovery === 'add' && error instanceof PlcDiscoveryError && error.status === 403)
+        throw fail(error.message, 422);
+      if (error instanceof PlcDiscoveryError || error instanceof PlcMqttError)
+        throw fail(error.message, error.status);
+      throw error;
+    }
+  }
   if (method === 'GET' && path === systemMetricsPath) {
     if (!isRecord(body) || !only(body, ['period']) || !isSystemPeriod(body.period))
       throw fail(invalidSystemPeriod, 400);

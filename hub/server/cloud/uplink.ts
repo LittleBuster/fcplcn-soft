@@ -9,6 +9,7 @@ import {
   CLOUD_TOPIC_PREFIX,
   cloudObject,
   cloudPermitted,
+  cloudBackgroundRead,
   type CloudReply,
   type CloudRequest,
   type HubCloudView,
@@ -35,8 +36,8 @@ interface Context {
   requestSequence: number;
   pending: number;
   chain: Promise<void>;
-  pendingPhotos: number;
-  photoChain: Promise<void>;
+  pendingBackground: number;
+  backgroundChain: Promise<void>;
   inFlight: Set<string>;
   cache: Map<string, { signature: string; reply: CloudReply }>;
 }
@@ -169,8 +170,8 @@ export class HubCloud {
       requestSequence: 0,
       pending: 0,
       chain: Promise.resolve(),
-      pendingPhotos: 0,
-      photoChain: Promise.resolve(),
+      pendingBackground: 0,
+      backgroundChain: Promise.resolve(),
       inFlight: new Set(),
       cache: new Map(),
     };
@@ -330,8 +331,7 @@ export class HubCloud {
       !cloudPermitted(request.actor, request.method, request.path, request.body)
     )
       return;
-    const camera = cameraRoute(request.method, request.path)?.kind;
-    const photo = camera === 'snapshot';
+    const background = cloudBackgroundRead(request.method, request.path);
     const signature = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const existing = context.cache.get(request.id);
     if (existing) {
@@ -340,20 +340,20 @@ export class HubCloud {
     }
     if (
       context.inFlight.has(request.id) ||
-      (photo ? context.pendingPhotos >= 2 : context.pending >= 8)
+      (background ? context.pendingBackground >= 2 : context.pending >= 8)
     )
       return;
     const remaining = request.expiresAtUptimeMs - this.uptime();
     if (request.sequence <= context.requestSequence || remaining < 250 || remaining > 15000) {
-      this.finishRequest(context, this.expired(request), signature, photo);
+      this.finishRequest(context, this.expired(request), signature, background);
       return;
     }
     // Both queues share a wire sequence. Admit in MQTT arrival order before either queue runs.
     context.requestSequence = request.sequence;
     context.inFlight.add(request.id);
     const connectionSignal = context.abort.signal;
-    const pending = photo ? 'pendingPhotos' : 'pending';
-    const chain = photo ? 'photoChain' : 'chain';
+    const pending = background ? 'pendingBackground' : 'pending';
+    const chain = background ? 'backgroundChain' : 'chain';
     context[pending]++;
     context[chain] = context[chain]
       .then(() => this.consume(context, request, connectionSignal, config.url, signature))
@@ -444,23 +444,28 @@ export class HubCloud {
       }
     }
     if (!live()) return;
-    this.finishRequest(context, reply, signature, camera === 'snapshot');
+    this.finishRequest(
+      context,
+      reply,
+      signature,
+      cloudBackgroundRead(request.method, request.path),
+    );
   }
   private finishRequest(
     context: Context,
     reply: CloudReply,
     signature: string,
-    photo: boolean,
+    background: boolean,
   ): void {
     // Private configuration/backup replies stay only in this bounded RAM duplicate cache, never telemetry.
-    // A one-shot picture has no replay value; the sequence check rejects an old request.
+    // Skip transient LAN results and snapshots. The sequence check rejects an old request.
     if (Buffer.byteLength(JSON.stringify(reply)) > CLOUD_MAX_PACKET)
       reply = {
         ...reply,
         status: 413,
         data: { error: 'Ответ слишком велик. Запросите меньшую часть истории.' },
       };
-    if (!photo) {
+    if (!background) {
       context.cache.set(reply.id, { signature, reply });
       while (context.cache.size > 16) context.cache.delete(context.cache.keys().next().value!);
     }

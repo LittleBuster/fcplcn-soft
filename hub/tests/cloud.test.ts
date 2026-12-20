@@ -211,8 +211,31 @@ test('Remote role allowlist does not expose private services or maintenance to a
   assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt'), false);
   assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt/shared'), false);
   assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt/shared/disable'), false);
-  assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/scan'), false);
-  assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/add'), false);
+  const search = '/plc-discovery/';
+  const candidate = { deviceId: 'fcplcn-1', ip: '192.168.10.12' };
+  assert.equal(cloudPermitted(owner, 'GET', search + 'network'), true);
+  assert.equal(cloudPermitted(owner, 'POST', search + 'scan', {}), true);
+  assert.equal(cloudPermitted(owner, 'POST', search + 'add', candidate), true);
+  for (const actor of [viewer, operator, { ...owner, source: 'telegram' as const }]) {
+    assert.equal(cloudPermitted(actor, 'GET', search + 'network'), false);
+    assert.equal(cloudPermitted(actor, 'POST', search + 'scan', {}), false);
+    assert.equal(cloudPermitted(actor, 'POST', search + 'add', candidate), false);
+  }
+  for (const path of ['network', 'scan', 'add']) {
+    assert.equal(
+      cloudPermitted(owner, path === 'network' ? 'GET' : 'POST', search + path, {
+        ...(path === 'add' ? candidate : {}),
+        address: '10.0.1.1',
+      }),
+      false,
+    );
+  }
+  assert.equal(
+    cloudPermitted(owner, 'POST', search + 'add', { ...candidate, password: 'alone' }),
+    false,
+  );
+  assert.equal(cloudPermitted(owner, 'GET', search + 'scan'), false);
+  assert.equal(cloudPermitted(owner, 'POST', search + 'unlink', candidate), false);
   const rs485 = '/devices/fcplcn-test/service/network/rs485';
   assert.equal(cloudPermitted(owner, 'GET', rs485 + '/diagnostics'), true);
   assert.equal(cloudPermitted(owner, 'POST', rs485 + '/probe'), true);

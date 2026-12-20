@@ -1,8 +1,30 @@
 /** @file Selectable channels and access rules for scene actions on the hub and in the portal. */
 import { rows } from './controller-items.js';
-import type { DeviceView, SceneAction, SceneControllerKind } from './types.js';
+import type { DeviceView, SceneAction, SceneActionResult, SceneControllerKind } from './types.js';
 
 export const heatingSceneItemId = 'automation';
+
+/** One built-in action per mode, resolved against the current PLC inventory at launch. */
+export function houseSecurityAction(sceneId: string) {
+  if (sceneId !== 'home' && sceneId !== 'away') return null;
+  return { controller: 'security', itemId: 'alarm', value: sceneId === 'away' } as const;
+}
+
+/** A house mode always includes security, even when there is no PLC to receive the command. */
+export function missingHouseSecurity(sceneId: string, results: readonly SceneActionResult[]) {
+  const action = houseSecurityAction(sceneId);
+  if (!action) return null;
+  const guards = results.filter((result) => result.controller === 'security');
+  if (guards.some((guard) => guard.status !== 'skipped')) return null;
+  const reason = !guards.length
+    ? 'Хаб не видит ПЛК с охраной.'
+    : 'Проверьте, включён ли модуль охраны и настроены ли датчики на ПЛК.';
+  return (
+    (action.value
+      ? 'Постановка на охрану не подтверждена. '
+      : 'Снятие с охраны не подтверждено. ') + reason
+  );
+}
 
 export function sceneTargetChannels(device: DeviceView | undefined, kind: SceneControllerKind) {
   if (kind === 'heating') {

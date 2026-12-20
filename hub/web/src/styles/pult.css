@@ -178,6 +178,17 @@
   position: relative;
 }
 
+.pult-page .pult-summary-climate > div,
+.pult-page .pult-network-content {
+  text-align: center;
+}
+
+@media (min-width: 681px) {
+  .pult-page .pult-summary-card.pult-summary-with-chart {
+    padding-inline-end: 56px;
+  }
+}
+
 .pult-page .pult-summary-with-chart > :is(.meteo-history-trigger-icon, .pult-network-trigger) {
   position: absolute;
   inset-block-start: 6px;
@@ -202,6 +213,10 @@
   .pult-page .pult-summary-card.pult-summary-with-chart {
     padding-inline-start: 8px;
     column-gap: 8px;
+  }
+  .pult-page .pult-summary-with-chart .pult-summary-label {
+    font-size: 12px;
+    letter-spacing: normal;
   }
 }
 

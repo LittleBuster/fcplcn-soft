@@ -106,6 +106,8 @@ export function projectSecurity(security: HouseSecurityView): HouseSecurityView 
   };
 }
 
+const temperatureFields = ['deviceId', 'itemId', 'deviceName', 'itemName'] as const;
+
 export function projectPublicSnapshot(snapshot: HubSnapshot, cloud = false): HubSnapshot {
   return {
     ...publicFields(snapshot, ['mode', 'now', 'cloudTruncated']),
@@ -142,13 +144,14 @@ export function projectPublicSnapshot(snapshot: HubSnapshot, cloud = false): Hub
       pult: {
         ...publicFields(snapshot.pult, ['revision']),
         temperatureSource: isRecord(snapshot.pult.temperatureSource)
-          ? publicFields(snapshot.pult.temperatureSource, [
-              'deviceId',
-              'itemId',
-              'deviceName',
-              'itemName',
-            ])
+          ? publicFields(snapshot.pult.temperatureSource, temperatureFields)
           : null,
+        ...(isRecord(snapshot.pult.secondaryTemperatureSource) && {
+          secondaryTemperatureSource: publicFields(
+            snapshot.pult.secondaryTemperatureSource,
+            temperatureFields,
+          ),
+        }),
       },
     }),
     ...(isRecord(snapshot.cloud) && {

@@ -33,13 +33,28 @@ class Mailbox:
         self.requests = directory / "requests"
         self.nonce = secrets.token_hex(16)
 
-    def publish(self, data):
+    @staticmethod
+    def _publish(path, data):
         # Create with the final permissions before the atomic rename, even when
         # running as root while the web service runs as UID 1000.
-        path = self.status.with_suffix(".pending")
-        atomic_json(path, {**data, "nonce": self.nonce})
-        path.chmod(0o644)
-        os.replace(path, self.status)
+        pending = path.with_suffix(".pending")
+        atomic_json(pending, data)
+        pending.chmod(0o644)
+        os.replace(pending, path)
+
+    def publish(self, data):
+        self._publish(self.status, {**data, "nonce": self.nonce})
+
+    def publish_hub_lan(self, address):
+        path = self.status.with_name("hub-lan.json")
+        try:
+            if address is None:
+                path.unlink(missing_ok=True)
+            else:
+                self._publish(path, {"address": address, "sampledAt": time.time_ns() // 1_000_000})
+        except OSError:
+            # The hub rejects stale samples. Retry without disrupting updates.
+            pass
 
     def invalidate(self):
         self.nonce = secrets.token_hex(16)

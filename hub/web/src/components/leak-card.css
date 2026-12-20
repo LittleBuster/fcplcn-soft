@@ -46,22 +46,32 @@
 .pult-kind-leaks .leak-content {
   flex: 1;
   align-content: start;
-  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
   padding: 14px;
 }
 .pult-kind-leaks .leak-heading {
-  align-items: center;
-  gap: 8px;
+  display: contents;
 }
 .pult-kind-leaks .leak-heading > svg {
-  width: 28px;
-  height: 28px;
+  grid-area: 1 / 1 / 3 / 2;
+  align-self: center;
+  width: 60px;
+  height: 60px;
+  stroke-width: 1.45;
+}
+.pult-kind-leaks:is(.pult-state-unknown, .pult-state-off) .leak-heading > svg {
+  color: var(--muted);
+}
+.pult-kind-leaks .leak-heading > div {
+  align-self: end;
 }
 .pult-kind-leaks .leak-heading h3 {
   font-size: 1rem;
   line-height: 1.25;
 }
 .pult-kind-leaks .leak-heading p {
+  margin-top: 3px;
   font-size: 0.8125rem;
 }
 .leak-card.state-error .leak-heading > svg,
@@ -71,6 +81,7 @@
 .leak-valve-status {
   display: inline-flex;
   align-items: center;
+  align-self: start;
   justify-self: start;
   gap: 6px;
   padding: 3px 8px;
@@ -98,11 +109,20 @@
   background: transparent;
   border: 1px solid currentColor;
 }
+.pult-kind-leaks .leak-content > :is(.leak-sensors, .inline-error) {
+  grid-column: 1 / -1;
+}
 .pult-kind-leaks .leak-sensors {
-  gap: 2px;
+  align-content: space-around;
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+  gap: 4px;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   line-height: 1.4;
+}
+.pult-kind-leaks.pult-state-on .leak-sensors strong {
+  color: var(--accent);
 }
 .pult-kind-leaks .leak-sensors li {
   display: grid;

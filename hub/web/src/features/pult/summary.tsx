@@ -1,15 +1,87 @@
-/** @file Компактная сводка пульта по фактической охране, одному датчику воздуха и связи. */
+/** @file Компактная сводка пульта по фактической охране, температуре и связи. */
 import { useRef, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../../shared/types.js';
-import type { PultSettingsView } from '../../../../shared/pult.js';
+import type { PultSettingsView, PultTemperatureSource } from '../../../../shared/pult.js';
 import { Icon } from '../../icons';
-import { deviceName, temperature, text } from '../../model';
+import { deviceName, number, temperature, text } from '../../model';
 import { canConfigure } from '../../portal';
-import { MeteoHistoryButton } from '../meteo/history-button';
+import { MeteoHistoryButton, MeteoHistoryDialog } from '../meteo/history-button';
 import { pultAirReading, type PultEntry } from './model';
 import { PultNetworkSummary } from './network-summary';
 import { PultSecuritySummary } from './security-summary';
 import { TemperatureSettings } from './temperature-settings';
+
+function temperatureReading(
+  entries: PultEntry[],
+  connected: boolean,
+  source: PultTemperatureSource,
+) {
+  const entry = entries.find(
+    (value) =>
+      value.kind === 'meteo' &&
+      value.device.id === source.deviceId &&
+      text(value.item.id) === source.itemId,
+  );
+  const air = pultAirReading(entries, connected, source);
+  const humidity = number(air?.item.humidityPct);
+  const name = text(entry?.item.name, source.itemName);
+  const controller = entry ? deviceName(entry.device) : source.deviceName;
+  return {
+    sensor: { deviceId: source.deviceId, sensorId: source.itemId, name },
+    controller,
+    label: `${controller} · ${name}`,
+    value: air ? `${temperature(air.item.temperatureC)} °C` : null,
+    humidity:
+      humidity !== null && humidity >= 0 && humidity <= 100
+        ? `${humidity.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} %`
+        : null,
+  };
+}
+
+function Humidity({ value }: { value: string }) {
+  return (
+    <span class="pult-temperature-humidity" data-pult-temperature-humidity title="Влажность">
+      <Icon name="droplet" />
+      {value}
+    </span>
+  );
+}
+
+/** У каждого показания своя кнопка графика и независимая проверка свежести. */
+function CompactTemperature({
+  reading,
+  showController,
+}: {
+  reading: ReturnType<typeof temperatureReading>;
+  showController: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const { sensor, controller, label, value, humidity } = reading;
+  const caption = value ? label : `${label} · Нет свежих данных`;
+  const description = [caption, value, humidity && `Влажность ${humidity}`]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <>
+      <button
+        type="button"
+        class="pult-temperature-reading"
+        title={description}
+        aria-label={`График · ${description}`}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <span class="pult-temperature-heading">
+          <span data-pult-temperature-source>{showController ? controller : sensor.name}</span>
+          <Icon name="activity" />
+        </span>
+        <strong data-pult-temperature-value>{value ?? '—'}</strong>
+        {humidity && <Humidity value={humidity} />}
+      </button>
+      {open && <MeteoHistoryDialog {...sensor} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
 
 /** Показывает сводку без команд постановки и без запуска домашних сценариев. */
 export function PultSummary({
@@ -30,20 +102,10 @@ export function PultSummary({
     snapshot.pult && (!accepted || snapshot.pult.revision >= accepted.revision)
       ? snapshot.pult
       : accepted;
-  const source = settings?.temperatureSource;
-  const entry = source
-    ? entries.find(
-        (value) =>
-          value.kind === 'meteo' &&
-          value.device.id === source.deviceId &&
-          text(value.item.id) === source.itemId,
-      )
-    : undefined;
-  const air = pultAirReading(entries, connected, source);
-  const sourceName = text(entry?.item.name, source?.itemName);
-  const sourceLabel = source
-    ? `${entry ? deviceName(entry.device) : source.deviceName} · ${sourceName}`
-    : 'Выберите датчик';
+  const readings = [settings?.temperatureSource, settings?.secondaryTemperatureSource].flatMap(
+    (source) => (source ? [temperatureReading(entries, connected, source)] : []),
+  );
+  const [first, second] = readings;
   const closeSettings = () => {
     setEditing(false);
     configureButton.current?.focus({ preventScroll: true });
@@ -53,7 +115,7 @@ export function PultSummary({
       <div class="pult-summary">
         <PultSecuritySummary snapshot={snapshot} connected={connected} />
         <section
-          class={`pult-summary-card pult-summary-climate${source ? ' pult-summary-with-chart' : ''}`}
+          class={`pult-summary-card pult-summary-climate${first && !second ? ' pult-summary-with-chart' : ''}`}
           aria-label="Температура воздуха"
           data-pult-temperature
         >
@@ -79,26 +141,40 @@ export function PultSummary({
               <Icon name="thermometer" />
             </span>
           )}
-          <div>
-            <span class="pult-summary-label">Температура</span>
-            <strong data-pult-temperature-value>
-              {air ? `${temperature(air.item.temperatureC)} °C` : '—'}
-            </strong>
-            <small data-pult-temperature-source>{sourceLabel}</small>
-            {source && !air ? (
-              <small class="pult-temperature-unavailable" data-pult-temperature-status>
-                Нет свежих данных
-              </small>
-            ) : null}
-          </div>
-          {source && (
-            <MeteoHistoryButton
-              key={`${source.deviceId}/${source.itemId}`}
-              deviceId={source.deviceId}
-              sensorId={source.itemId}
-              name={sourceName}
-              iconOnly
-            />
+          {second ? (
+            <div class="pult-temperature-pair">
+              {readings.map((reading) => (
+                <CompactTemperature
+                  key={`${reading.sensor.deviceId}/${reading.sensor.sensorId}`}
+                  reading={reading}
+                  showController={
+                    first.sensor.name === second.sensor.name &&
+                    first.controller !== second.controller
+                  }
+                />
+              ))}
+            </div>
+          ) : (
+            <>
+              <div>
+                <span class="pult-summary-label">Температура</span>
+                <strong data-pult-temperature-value>{first?.value ?? '—'}</strong>
+                {first?.humidity && <Humidity value={first.humidity} />}
+                <small data-pult-temperature-source>{first?.label ?? 'Выберите датчик'}</small>
+                {first && !first.value ? (
+                  <small class="pult-temperature-unavailable" data-pult-temperature-status>
+                    Нет свежих данных
+                  </small>
+                ) : null}
+              </div>
+              {first && (
+                <MeteoHistoryButton
+                  key={`${first.sensor.deviceId}/${first.sensor.sensorId}`}
+                  {...first.sensor}
+                  iconOnly
+                />
+              )}
+            </>
           )}
         </section>
         <PultNetworkSummary snapshot={snapshot} connected={connected} />

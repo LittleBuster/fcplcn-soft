@@ -14,7 +14,7 @@ import { useHubScenes } from '../../hub/web/src/hooks/use-hub-scenes';
 import { ActionNotice, ConnectionNotice } from '../../hub/web/src/app/notices';
 import { Icon } from '../../hub/web/src/icons';
 import { ScenesPanel } from '../../hub/web/src/scenes';
-import { DevicesPage, PlcDiscoveryButton } from '../../hub/web/src/pages/devices';
+import { DevicesPage } from '../../hub/web/src/pages/devices';
 import { DevicePage } from '../../hub/web/src/pages/device';
 import { ActivityPage } from '../../hub/web/src/pages/activity';
 import { CloudFirmwarePanel } from '../../cloud/web/src/firmware';
@@ -30,7 +30,6 @@ export interface PanelSession {
   home: HomeView;
   user: CloudUser;
   deviceId?: string;
-  discoverPlc(): void;
   api: {
     portal(
       id: string,
@@ -213,7 +212,6 @@ function Panels({ session }: { session: PanelSession }) {
           <ActionNotice notice={notices.notice} onDismiss={() => notices.setNotice(null)} />
           {!snapshot ? (
             <div class="panel empty-state panel-connecting" role="status">
-              {tab === 'controllers' && <PlcDiscoveryButton onDiscover={session.discoverPlc} />}
               {loadError ? (
                 <button class="button secondary" onClick={() => void data.refresh()}>
                   <Icon name="refresh" />
@@ -289,7 +287,8 @@ function Panels({ session }: { session: PanelSession }) {
           ) : (
             <DevicesPage
               snapshot={snapshot}
-              onDiscover={session.discoverPlc}
+              homeName={session.home.name}
+              refreshOverview={data.refresh}
               navigation={{
                 ...navigation,
                 view: 'devices',

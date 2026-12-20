@@ -302,6 +302,18 @@ test(
       { id: 'socket-1', name: 'Розетка', available: true, actual: false },
     ]);
     const actor = { userId: 'integration-owner', role: 'owner' as const };
+    const scanStarted = deferred<void>();
+    const scanReady = deferred<void>();
+    t.after(() => scanReady.resolve());
+    const search = control.discovery.scan.bind(control.discovery);
+    t.mock.method(control.discovery, 'scan', async (...args: Parameters<typeof search>) => {
+      scanStarted.resolve();
+      await scanReady.promise;
+      return search(...args);
+    });
+    const pendingScan = bridge.request(hubId, 'POST', '/plc-discovery/scan', {}, actor);
+    void pendingScan.catch(() => {});
+    await scanStarted.promise;
     const result = await bridge.request(
       hubId,
       'POST',
@@ -312,6 +324,8 @@ test(
     assert.equal(result.status, 200);
     assert.equal(calls, 1);
     assert.ok(lastBudget >= 250 && lastBudget <= 1000, 'WAN budget is not extended on the LAN hop');
+    scanReady.resolve();
+    assert.equal((await pendingScan).status, 200);
     await assert.rejects(
       bridge.request(
         hubId,
@@ -378,7 +392,7 @@ test(
     const photo = await pendingPhoto;
     assert.equal(photo.status, 200);
     assert.deepEqual(Buffer.from((photo.data as CameraSnapshot).jpeg, 'base64'), jpeg);
-    await until(() => Boolean(lastState && lastState.requestSequence >= 6));
+    await until(() => Boolean(lastState && lastState.requestSequence >= 7));
     assert.doesNotMatch(JSON.stringify(lastState), /private-camera-test-password|Камера TLS|jpeg/);
     const observed = lastState as unknown as CloudState;
     const request: CloudRequest = {

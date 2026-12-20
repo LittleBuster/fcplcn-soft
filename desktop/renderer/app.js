@@ -24,9 +24,7 @@ import {
   dashboard,
   visibleDevices,
   homePicker,
-  homeOnline,
   hero,
-  illustrationPath,
   canEditIllustration,
   illustrationGallery,
   people,
@@ -116,10 +114,6 @@ async function showPanel(s, container) {
       },
       back() {
         if (current()) navigate('dashboard');
-      },
-      discoverPlc() {
-        if (current() && s.tab === 'controllers' && tabAllowed(s, 'controllers'))
-          showLocalHub({ plcHome: s.home.name });
       },
       async account() {
         const { user } = await s.api.refreshAccount();
@@ -783,7 +777,7 @@ function scheduleRefresh(s, elapsed = 0) {
     if (s === state && !document.hidden) refresh(false, undefined, true);
   }, delay);
 }
-function navigate(tab, home = state.home) {
+function navigate(tab, home = state.home, afterHomeSelection) {
   if (!tabAllowed({ ...state, home }, tab)) return;
   closeTemperature();
   const s = state;
@@ -803,6 +797,7 @@ function navigate(tab, home = state.home) {
     s.selected = null;
   }
   s.tab = tab;
+  s.afterHomeSelection = afterHomeSelection;
   s.problem = '';
   s.history = null;
   s.users = null;
@@ -847,26 +842,6 @@ function demo() {
        `<button class="option" data-demo="${role}">${icon(['shield', 'user', 'eye'][i], 24)}<span><strong>${label}</strong><small>${notes[i]}</small></span>${icon('right', 16)}</button>`,
    )
    .join('')}`,
-  );
-}
-function selectHome() {
-  const offline = (home) => {
-    const snapshot = state.objects?.get(home.id);
-    if (home.id === state.home.id) {
-      if (state.problem) return true;
-      const online = homeOnline(state);
-      if (online !== undefined) return !online;
-    }
-    return snapshot === null || snapshot?.online === false;
-  };
-  modal(
-    'Выберите дом',
-    state.homes
-      .map(
-        (home) =>
-          `<button data-home="${esc(home.id)}" class="option${offline(home) ? ' offline' : ''}"><img src="${illustrationPath(home.illustration)}" width="92" height="52" alt=""><span><strong>${esc(home.name)}</strong><small>${esc(roleName(state.user, home))}</small></span>${icon(home.id === state.home.id ? 'check' : 'right', 18)}</button>`,
-      )
-      .join(''),
   );
 }
 function chooseIllustration(s) {
@@ -1153,11 +1128,12 @@ document.addEventListener('click', async (event) => {
   if (!s) return;
   if (data.object !== undefined) {
     const home = s.homes.find((h) => h.id === data.object);
-    if (home) return navigate('dashboard', home);
-    return refresh(true);
+    if (!home) return refresh(true);
+    const tab = s.afterHomeSelection;
+    return navigate(tab && tabAllowed({ ...s, home }, tab) ? tab : 'dashboard', home);
   }
   if (data.action === 'temperature' || data.action === 'temperature-chart')
-    return openTemperature(s, data.action, { refresh, handleFailure, notify });
+    return openTemperature(s, data, { refresh, handleFailure, notify });
   if (data.action === 'export') return exportReport(s, notify);
   if (s.tab === 'analytics' && (data.category || data.period || data.source)) {
     if (changeReport(s, data, notify)) {
@@ -1173,7 +1149,10 @@ document.addEventListener('click', async (event) => {
   }
   if (data.action === 'profile') return showProfile();
   if (data.action === 'security') return openSecurity(s, modal, toggle, handleFailure);
-  if (data.action === 'homes') return selectHome();
+  if (data.action === 'homes') {
+    const keepTab = s.tab === 'cameras' || s.tab === 'analytics' || panelTab(s);
+    return navigate('objects', s.home, keepTab ? s.tab : undefined);
+  }
   if (data.action === 'illustration') return chooseIllustration(s);
   if (data.action === 'save-illustration') return saveIllustration(s, button);
   if (data.action === 'logout') {
@@ -1194,18 +1173,6 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (data.action === 'refresh') return refresh(true);
-  if (data.home !== undefined) {
-    dialog.close();
-    const home = s.homes.find((entry) => entry.id === data.home);
-    if (!home) return refresh(true);
-    return navigate(
-      (s.tab === 'cameras' || s.tab === 'analytics' || panelTab(s)) &&
-        tabAllowed({ ...s, home }, s.tab)
-        ? s.tab
-        : 'dashboard',
-      home,
-    );
-  }
   if (data.tab) {
     if (dialog.open) dialog.close();
     return navigate(data.tab);

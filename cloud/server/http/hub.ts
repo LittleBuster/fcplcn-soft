@@ -10,6 +10,7 @@ import {
   invalidSystemPeriod,
 } from '../../../hub/shared/system-metrics.js';
 import type { Product } from '../../../hub/shared/types.js';
+import { plcDiscoveryRoute } from '../../../hub/shared/plc-discovery.js';
 import {
   cameraArchiveQuery,
   cameraRoute,
@@ -50,6 +51,12 @@ export async function homeHubRoutes(
   }
   if (!suffix.startsWith('/hub/')) return false;
   const path = suffix.slice(4);
+  const discovery = plcDiscoveryRoute(method, path);
+  if (discovery) {
+    if (!current.user.isAdmin || !membership.canConfigure)
+      throw new CloudError('Поиск ПЛК доступен администратору дома', 403);
+    if (query.size) throw new CloudError('Параметры сети определяет хаб');
+  }
   if (method === 'GET' && path === systemMetricsPath) {
     if (!current.user.isAdmin || !membership.canConfigure)
       throw new CloudError('Действие доступно администратору облака', 403);
@@ -74,6 +81,8 @@ export async function homeHubRoutes(
         ? (archive ?? snapshot)
         : await body(request);
   const abort =
+    discovery === 'network' ||
+    discovery === 'scan' ||
     camera?.kind === 'snapshot' ||
     camera?.kind === 'profiles' ||
     camera?.kind === 'playback-profiles' ||

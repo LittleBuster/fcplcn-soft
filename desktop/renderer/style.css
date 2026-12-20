@@ -336,8 +336,7 @@ footer b {
 }
 .hero.offline .dots,
 .hero.offline .house,
-.object-image.offline img,
-.option.offline img {
+.object-image.offline img {
   filter: grayscale(1);
 }
 .dots {
@@ -425,6 +424,11 @@ footer b {
 }
 .metric {
   min-width: 0;
+  text-align: center;
+}
+.metric > span {
+  margin-inline: auto;
+  justify-content: center;
 }
 .metric + .metric {
   padding-left: clamp(12px, 1.4vw, 25px);

@@ -54,6 +54,7 @@ export function ScenesPanel(props: ScenesPanelProps) {
       {expanded ? (
         <SceneLibrary
           snapshot={snapshot}
+          devices={devices}
           scheduleControl={props.scheduleControl}
           group={group}
           setGroup={setGroup}

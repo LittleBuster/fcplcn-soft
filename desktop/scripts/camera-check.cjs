@@ -5,12 +5,10 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
-const http = require('node:http');
 const https = require('node:https');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { _electron, expect } = require('@playwright/test');
-const product = require('../../config/product.json');
 
 const root = join(__dirname, '..');
 const filename = 'FCPLCn-archive-test.ts';
@@ -137,9 +135,26 @@ async function fixture(dir) {
     errors = [];
   let downloadAt;
   const busyArchives = new Set();
+  const plcNetwork = { address: '192.168.10.8', subnet: '192.168.10.0/24' };
+  const candidates = [
+    {
+      deviceId: 'fcplcn-workshop',
+      ip: '192.168.10.41',
+      name: 'Мастерская',
+      boardId: 'kincony-b8',
+      boardName: 'KinCony B8',
+    },
+    {
+      deviceId: 'fcplcn-terrace',
+      ip: '192.168.10.52',
+      name: 'Терраса',
+      boardId: 'fcplcn-161608-1v0',
+      boardName: 'FCPLCn-161608-1v0',
+    },
+  ];
+  let paired = false;
   async function route(req, res) {
     const { pathname, searchParams } = new URL(req.url, 'https://localhost');
-    assert.doesNotMatch(pathname, /\/plc-discovery\//, 'PLC discovery must stay on the LAN');
     const json = (object, status = 200) =>
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(object));
     const binary = (type, data) =>
@@ -179,6 +194,32 @@ async function fixture(dir) {
     const target = pathname.startsWith(officeBase + '/hub/') ? officeBase : base;
     assert.ok(pathname.startsWith(target + '/hub/'), 'Unexpected camera route ' + pathname);
     const path = pathname.slice(target.length + 4);
+    if (path.startsWith('/plc-discovery/')) {
+      assert.equal(target, base);
+      assert.equal(searchParams.size, 0);
+      if (path === '/plc-discovery/network') {
+        assert.equal(req.method, 'GET');
+        return json(plcNetwork);
+      }
+      assert.equal(req.method, 'POST');
+      if (path === '/plc-discovery/scan') {
+        assert.deepEqual(body, {});
+        return json({ ...plcNetwork, devices: candidates.slice(paired ? 1 : 0) });
+      }
+      assert.equal(path, '/plc-discovery/add');
+      const { deviceId, ip } = candidates[0];
+      if (!body.username) {
+        assert.deepEqual(body, { deviceId, ip });
+        return json({ error: 'PLC отклонил логин или пароль веб-панели.' }, 422);
+      }
+      assert.deepEqual(body, { deviceId, ip, username: 'admin', password: 'test-plc' });
+      paired = true;
+      return json({ deviceId }, 202);
+    }
+    if (path === '/scenes/home/run') {
+      assert.equal(req.method, 'POST');
+      return json({ id: randomUUID(), sceneId: 'home', status: 'empty', results: [] });
+    }
     if (path === '/devices/fcplcn-demo/service/controllers/leaks/valve') {
       assert.deepEqual(body, { id: 'water', open: true, baseRevision: 7 });
       water.valveOpen = true;
@@ -227,6 +268,17 @@ async function fixture(dir) {
           ],
         },
         devices: [
+          ...(paired
+            ? [
+                {
+                  id: candidates[0].deviceId,
+                  name: candidates[0].name,
+                  status: 'online',
+                  online: true,
+                  controllers: {},
+                },
+              ]
+            : []),
           {
             id: 'fcplcn-demo',
             bootId: 'start-1',
@@ -236,6 +288,14 @@ async function fixture(dir) {
             name: 'Контроллер',
             room: 'Прихожая',
             controllers: {
+              lights: {
+                fresh: true,
+                data: {
+                  enabled: true,
+                  revision: 1,
+                  items: [{ id: 'hall', name: 'Свет в прихожей', enabled: true, actual: false }],
+                },
+              },
               leaks: { fresh: true, data: { enabled: true, revision: 7, items: [water] } },
               security: {
                 fresh: true,
@@ -290,7 +350,19 @@ async function fixture(dir) {
             },
           },
         ],
-        scenes: { definitions: [], runs: [] },
+        scenes: {
+          definitions: [
+            {
+              id: 'home',
+              name: 'Я дома',
+              description: 'Снять охрану и открыть краны при отсутствии тревоги.',
+            },
+            { id: 'away', name: 'Ушел', description: 'Поставить дом под охрану и перекрыть воду.' },
+            { id: 'prepare', name: 'Готовлюсь', description: 'Подготовить свет и комфорт.' },
+          ].map((scene) => ({ ...scene, builtin: true, revision: 1, actions: [], schedule: null })),
+          activeRun: null,
+          runs: [],
+        },
       });
     if (path === '/cameras/discover') {
       assert.equal(body.address, '192.168.10.1');
@@ -416,50 +488,38 @@ async function fixture(dir) {
 }
 
 async function checkControllerSearch(app, page, mock) {
-  const requests = [];
-  const health = { status: 'ok', product: product.name, mode: 'demo', brokerConnected: true };
-  const hub = http.createServer((req, res) => {
-    requests.push(req.url);
-    if (req.method !== 'GET' || req.headers.cookie || req.headers.authorization)
-      mock.errors.push('Unexpected request or cloud credentials sent to the local hub');
-    if (req.url === '/health')
-      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(health));
-    if (req.url === '/')
-      return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<main>Hub</main>');
-    res.writeHead(404).end();
-  });
-  await new Promise((resolve) => hub.listen(0, '127.0.0.1', resolve));
-  const origin = 'http://127.0.0.1:' + hub.address().port;
-  try {
-    // Replace UDP discovery only. Keep the actual local-open handler and its isolated window.
-    await app.evaluate(({ ipcMain }, address) => {
-      ipcMain.removeHandler('home:local-discover');
-      ipcMain.handle('home:local-discover', () => ({ ok: true, data: [address] }));
-    }, origin);
-    await page.locator('nav [data-tab=controllers]').click();
-    await expect(page.locator('[data-device-id=fcplcn-demo]')).toBeVisible();
-    await page.screenshot({ path: join(root, '.artifacts', 'home-controllers.png'), scale: 'css' });
-    await page.getByRole('button', { name: 'Найти и добавить ПЛК' }).click();
-    const dialog = page.locator('dialog#local-hub');
-    await expect(dialog).toContainText(mock.home.name);
-    await expect(dialog.locator('#local-address')).toHaveValue('');
-    await expect(dialog.getByRole('button', { name: origin })).toBeVisible();
-    await page.screenshot({ path: join(root, '.artifacts', 'home-plc-search.png'), scale: 'css' });
-    await dialog.getByRole('button', { name: origin }).click();
-    await expect(dialog.locator('#local-address')).toHaveValue(origin);
-    assert.deepEqual(requests, []);
-    const [view] = await Promise.all([
-      app.waitForEvent('window', { timeout: 10000 }),
-      dialog.getByRole('button', { name: 'Открыть поиск ПЛК' }).click(),
-    ]);
-    await expect(view).toHaveURL(origin + '/#new-devices');
-    await expect(dialog).toBeHidden();
-    assert.deepEqual(requests.slice(0, 2), ['/health', '/']);
-    await view.close();
-  } finally {
-    hub.close();
-    hub.closeAllConnections();
-  }
+  const count = app.windows().length;
+  await page.locator('nav [data-tab=controllers]').click();
+  await expect(page.locator('[data-device-id=fcplcn-demo]')).toBeVisible();
+  await page.screenshot({ path: join(root, '.artifacts', 'home-controllers.png'), scale: 'css' });
+  await page.getByRole('button', { name: 'Найти и добавить ПЛК' }).click();
+  const dialog = page.locator('dialog.local-plc-search[open]');
+  await expect(dialog).toContainText(mock.home.name);
+  await expect(dialog.locator('input')).toHaveCount(0);
+  await expect(dialog.locator('.plc-search-network')).toContainText('192.168.10.8');
+  await expect(dialog.locator('.plc-search-network')).toContainText('192.168.10.0/24');
+  const cards = dialog.locator('article.new-device-card');
+  await expect(cards).toHaveCount(2);
+  const picture = await cards.first().locator('.plc-board-art').boundingBox();
+  assert.ok(
+    picture.width >= 240 && picture.height >= 150,
+    'PLC models should be easy to distinguish',
+  );
+  await page.screenshot({ path: join(root, '.artifacts', 'home-plc-search.png'), scale: 'css' });
+  await cards.first().getByRole('button', { name: 'Добавить' }).click();
+  const login = dialog.locator('dialog.new-device-dialog[open]');
+  await login.getByLabel('Пароль PLC').fill('test-plc');
+  await login.getByRole('button', { name: 'Подключить PLC' }).click();
+  await expect(dialog).toBeHidden({ timeout: 10000 });
+  await expect(page.locator('[data-device-id=fcplcn-workshop]')).toBeVisible();
+  await page.getByRole('button', { name: 'Найти и добавить ПЛК' }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText('fcplcn-terrace');
+  const remaining = await cards.locator('.plc-board-art').boundingBox();
+  assert.ok(remaining.width >= 240 && remaining.height >= 150);
+  await dialog.getByRole('button', { name: 'Закрыть поиск ПЛК' }).click();
+  await expect(dialog).toBeHidden();
+  assert.equal(app.windows().length, count);
 }
 
 async function checkMonitors(app, page, mock) {
@@ -569,6 +629,10 @@ async function checkMonitors(app, page, mock) {
 async function check(app, dir, mock) {
   const page = await app.firstWindow({ timeout: 15000 });
   page.setDefaultTimeout(7500);
+  if (process.env.HOME_TEST_EXECUTABLE) {
+    const later = page.locator('#updates[open] [data-update="close"]').filter({ hasText: 'Позже' });
+    await page.addLocatorHandler(later, () => later.click());
+  }
   const errors = mock.errors;
   page.on('pageerror', (error) => errors.push(error.message));
   const downloads = join(dir, 'downloads');
@@ -597,6 +661,8 @@ async function check(app, dir, mock) {
       path: join(root, '.artifacts', 'home-camera-' + name + '.png'),
       scale: 'css',
     });
+  await page.locator('.quick-panel [data-scene="0"]').click();
+  await expect(page.locator('#toast')).toContainText('Хаб не видит ПЛК с охраной.');
   await expect(page.locator('.bell b')).toHaveText('1');
   await page.locator('.bell').click();
   await expect(page.locator('[data-cloud-notification]')).toContainText('Хаб подключён');
@@ -610,6 +676,15 @@ async function check(app, dir, mock) {
   await shot('admin');
   await page.locator('nav [data-tab=scenes]').click();
   await expect(page.locator('[data-scene-create]')).toBeVisible();
+  const settings = page.locator('[data-scene-settings=home]');
+  await expect(settings).toBeVisible();
+  await expect(page.locator('#toast')).toBeHidden();
+  await shot('scenes');
+  await settings.click();
+  await expect(page.locator('[data-scene-fixed=security]')).toContainText('Снять с охраны');
+  await expect(page.locator('[data-scene-fixed=leaks]')).toContainText('Открыть краны');
+  await shot('scene-settings');
+  await page.getByLabel('Закрыть настройки сценария').click();
   await checkControllerSearch(app, page, mock);
   await page.locator('nav [data-tab=events]').click();
   await page.getByText('Облачные действия').click();
@@ -796,6 +871,10 @@ async function check(app, dir, mock) {
   mock.home.role = 'viewer';
   await page.locator('header [data-action=refresh]').click();
   await expect(page.locator('[data-tab=admin],[data-tab=controllers],.bell')).toHaveCount(0);
+  await page.locator('nav [data-tab=scenes]').click();
+  await expect(page.locator('[data-scene-run=home]')).toBeVisible();
+  await expect(settings).toBeHidden();
+  await page.locator('nav [data-tab=dashboard]').click();
   await page.locator('[data-action=security]').click();
   await expect(page.locator('[data-security-device]')).toHaveCount(2);
   await expect(page.locator('[data-security-action]')).toHaveCount(0);
@@ -806,14 +885,15 @@ async function check(app, dir, mock) {
     page.locator('[data-camera-settings],[data-camera-add],[data-camera-discover]'),
   ).toHaveCount(0);
   await page.locator('[data-action=homes]').click();
-  await page.locator('[data-home="' + mock.office.id + '"]').click();
+  await expect(page.getByRole('heading', { name: 'Мои дома' })).toBeVisible();
+  await page.locator('[data-object="' + mock.office.id + '"]').click();
   await expect(page.locator('[data-camera-card="' + mock.officeCamera.id + '"] img')).toBeVisible();
   await expect(photos).toHaveCount(1);
   await expect(tab).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('[data-camera-card="' + mock.cameras[0].id + '"]')).toHaveCount(0);
   await stopped();
   console.log(
-    'FCPLCn Home passed notification, profile, admin, scene, local PLC search, event, valve, security, camera, monitor, archive and role checks.',
+    'FCPLCn Home passed notification, profile, admin, scene, hub PLC search, event, valve, security, camera, monitor, archive and role checks.',
   );
 }
 
@@ -823,8 +903,8 @@ async function run() {
   try {
     mock = await fixture(dir);
     app = await _electron.launch({
-      executablePath: require('electron'),
-      args: ['.', '--user-data-dir=' + dir],
+      executablePath: process.env.HOME_TEST_EXECUTABLE || require('electron'),
+      args: [...(process.env.HOME_TEST_EXECUTABLE ? [] : ['.']), '--user-data-dir=' + dir],
       timeout: 15000,
       cwd: root,
     });

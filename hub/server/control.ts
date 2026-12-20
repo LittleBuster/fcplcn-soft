@@ -21,6 +21,7 @@ import { HouseSecurity } from './house-security.js';
 import { readHubHistory, type HistoryReaders } from './history-query.js';
 import { PultSettings } from './pult-settings.js';
 import { CameraService, type CameraBackend } from './cameras/service.js';
+import { PlcDiscovery } from './plc-discovery.js';
 
 export interface HubControlOptions extends HistoryReaders {
   metrics?: SystemMetrics;
@@ -57,6 +58,7 @@ export const fail = (message: string, statusCode = 409) =>
 export class HubControl {
   readonly houseSecurity?: HouseSecurity;
   readonly cameras: CameraService;
+  readonly discovery: PlcDiscovery;
   readonly metrics: SystemMetrics;
   private readonly pult: PultSettings;
   private historyReaders: HistoryReaders;
@@ -74,6 +76,17 @@ export class HubControl {
     this.metrics =
       options.metrics ?? new SystemMetrics('hub', { dataDir: options.dataDir ?? process.cwd() });
     this.pult = new PultSettings(options.dataDir);
+    this.discovery = new PlcDiscovery({
+      engine: options.engine,
+      product: options.product,
+      demo: options.mode === 'demo',
+      control: this,
+      clearAutomation: (deviceId) => {
+        options.scenes.forgetDevice(deviceId);
+        this.houseSecurity?.forgetDevice(deviceId);
+        this.cameras.forgetSecurityDevice(deviceId);
+      },
+    });
     this.cameras = new CameraService(
       options.dataDir,
       options.mode === 'demo' && !options.demoLanCameras,

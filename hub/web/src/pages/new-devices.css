@@ -113,7 +113,8 @@
   color: var(--accent);
 }
 
-.new-device-dialog {
+.new-device-dialog,
+.local-plc-search {
   width: min(460px, calc(100% - 24px));
   max-height: calc(100% - 24px);
   margin: auto;
@@ -126,7 +127,8 @@
   box-shadow: 0 20px 64px #0007;
 }
 
-.new-device-dialog::backdrop {
+.new-device-dialog::backdrop,
+.local-plc-search::backdrop {
   background: var(--backdrop);
 }
 
@@ -147,4 +149,163 @@
 .new-device-dialog p {
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.local-plc-search {
+  width: min(760px, calc(100% - 24px));
+  overscroll-behavior: contain;
+}
+
+.local-plc-search:has(.new-devices-list > :nth-child(3)) {
+  width: min(1040px, calc(100% - 24px));
+}
+
+.local-plc-search > header {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 22px;
+  overflow-wrap: anywhere;
+}
+
+.local-plc-search > header .icon {
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.local-plc-search > header h2 {
+  font-size: clamp(16px, 3.5vw, 20px);
+  letter-spacing: -0.02em;
+}
+
+.local-plc-search > header p,
+.local-plc-search .empty-state p {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.local-plc-search .icon-button {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.plc-search-network {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.plc-search-network code {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.local-plc-search .new-devices-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 16px;
+}
+
+.local-plc-search article.new-device-card {
+  grid-template-rows: auto 1fr auto;
+  gap: 16px;
+  padding: 16px;
+}
+
+.local-plc-search .new-device-picture {
+  aspect-ratio: auto;
+  height: clamp(150px, 30vw, 190px);
+  padding: 6px;
+}
+
+.local-plc-search .new-device-picture svg {
+  width: min(100%, 280px);
+  max-height: 180px;
+}
+
+.local-plc-search .new-device-card > button {
+  justify-self: stretch;
+  min-height: 40px;
+}
+
+@media (min-width: 660px) {
+  .local-plc-search article.new-device-card:only-child {
+    grid-template-columns: 44% minmax(0, 1fr);
+    grid-template-rows: 1fr 1fr;
+    column-gap: 24px;
+  }
+
+  .local-plc-search article:only-child .new-device-picture {
+    grid-row: span 2;
+  }
+
+  .local-plc-search article:only-child .new-device-heading {
+    align-self: end;
+  }
+
+  .local-plc-search article:only-child .button {
+    align-self: start;
+    justify-self: start;
+  }
+}
+
+.local-plc-search .loading-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 36px 12px;
+  color: var(--muted);
+}
+
+.local-plc-search .loading-panel .icon {
+  color: var(--accent);
+  animation: plc-search-turn 1.2s linear infinite;
+}
+
+@keyframes plc-search-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.local-plc-search .inline-error {
+  font-size: 13px;
+}
+
+@media (max-width: 570px) {
+  .plc-search-network {
+    grid-template-columns: 1fr 1.2fr;
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .plc-search-network code {
+    font-size: 13px;
+  }
+
+  .plc-search-network .button {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+  }
 }
