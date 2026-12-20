@@ -12,9 +12,9 @@ export class HubAlarmPublisher extends AlarmObservationRecorder {
 
   private constructor(
     private readonly database: HubDatabase,
-    options: AlarmRecorderOptions,
+    options: AlarmRecorderOptions & { onQueued?: () => void },
   ) {
-    super(new PostgresTelegramAlarmStore(database, false), options);
+    super(new PostgresTelegramAlarmStore(database, false, options.onQueued), options);
   }
 
   static async open(
@@ -22,6 +22,7 @@ export class HubAlarmPublisher extends AlarmObservationRecorder {
     observationDirectory: string,
     cloudNotificationTarget: () => CloudNotificationTarget | undefined,
     captureSecurityAttachment?: SecurityAlarmCapture,
+    delivery?: Pick<AlarmRecorderOptions, 'securityCameraId'> & { onQueued?: () => void },
   ) {
     await database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646345)');
@@ -33,6 +34,7 @@ export class HubAlarmPublisher extends AlarmObservationRecorder {
       cloudNotificationTarget,
       publishConnections: true,
       captureSecurityAttachment,
+      ...delivery,
     });
   }
 

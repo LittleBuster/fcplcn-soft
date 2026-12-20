@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import {
   cloudNotificationTarget,
   enqueueCloudNotifications,
@@ -35,6 +35,129 @@ async function until(predicate: () => boolean | Promise<boolean>) {
     await delay(15);
   }
 }
+
+async function outboxFixture(t: TestContext, request: typeof fetch) {
+  const schema = 'outbox_test_' + randomBytes(8).toString('hex');
+  const admin = new HubDatabase(databaseUrl!);
+  const database = new HubDatabase(databaseUrl!, { schema });
+  const target = { origin, hubId: randomUUID(), installationId: randomUUID() };
+  const store = {
+    privateConfig: () => ({
+      version: 1 as const,
+      revision: 1,
+      installationId: target.installationId,
+      enabled: true,
+      url: origin,
+      name: 'Дом',
+      claim: {
+        protocolVersion: 1 as const,
+        hubId: target.hubId,
+        homeId: target.hubId,
+        broker: { username: target.hubId, password, brokerUrl: 'mqtts://cloud.example.test:8883' },
+      },
+    }),
+  };
+  let outbox: HubCloudNotifications | undefined;
+  t.after(async () => {
+    await outbox?.stop();
+    await database.close();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.close();
+  });
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  outbox = await HubCloudNotifications.open(database, store, request);
+  const enqueue = (kind: 'offline' | 'security', id = randomUUID(), jpeg?: string) =>
+    enqueueCloudNotifications(
+      database,
+      target,
+      new Date(),
+      [{ id, message: kind, metadata: { kind }, jpeg }],
+      true,
+    );
+  const count = async () =>
+    (await database.query('SELECT 1 FROM hub_cloud_notification_outbox')).rowCount;
+  return { outbox, enqueue, count };
+}
+
+for (const failure of ['413', 'timeout']) {
+  test(
+    `photo ${failure} followed by legacy text rejection preserves IDs and drains the outbox`,
+    { skip: !databaseUrl },
+    async (t) => {
+      const attempts: Record<string, unknown>[][] = [];
+      const { outbox, enqueue, count } = await outboxFixture(t, async (_url, init) => {
+        const { events } = JSON.parse(String(init?.body));
+        attempts.push(events);
+        if (events[0].jpeg) {
+          if (failure === 'timeout') throw new DOMException('Test timeout', 'TimeoutError');
+          return new Response(null, { status: 413 });
+        }
+        if (events.some((event: Record<string, unknown>) => event.metadata))
+          return new Response(null, { status: 400 });
+        return Response.json({ ok: true });
+      });
+      const first = randomUUID();
+      const jpeg = Buffer.from([255, 216, 255, 255, 217]).toString('base64');
+      await enqueue('security', first, jpeg);
+      outbox.start();
+      await until(async () => (await count()) === 0);
+      const later = randomUUID();
+      await enqueue('security', later);
+      outbox.flush();
+      await until(async () => (await count()) === 0);
+      assert.deepEqual(
+        attempts.map(([e]) => [e.id, e.telegram, !!e.jpeg, !!e.metadata]),
+        [
+          [first, true, true, true],
+          [first, true, false, true],
+          [first, true, false, false],
+          [later, true, false, true],
+          [later, true, false, false],
+        ],
+      );
+    },
+  );
+}
+
+test(
+  'outbox batches link changes, respects Retry-After and bypasses link backoff for alarms',
+  { skip: !databaseUrl },
+  async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const sent: string[][] = [];
+    const { outbox, enqueue, count } = await outboxFixture(t, async (_url, init) => {
+      const { events } = JSON.parse(String(init?.body));
+      sent.push(events.map(({ message }: { message: string }) => message));
+      if (sent.length === 2)
+        return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+      return Response.json({ ok: true });
+    });
+    await enqueue('offline');
+    outbox.start();
+    await until(async () => (await count()) === 0);
+    for (let i = 0; i < 3; i++) {
+      now += 2000;
+      await enqueue('offline');
+      outbox.flush();
+    }
+    await outbox.stop();
+    assert.deepEqual(sent, [['offline']]);
+    now = 12_000;
+    outbox.start();
+    await until(() => sent.length === 2);
+    assert.deepEqual(sent[1], ['offline', 'offline', 'offline']);
+    now += 1000;
+    await enqueue('security');
+    outbox.flush();
+    await until(async () => (await count()) === 3);
+    assert.deepEqual(sent[2], ['security']);
+    now = 72_001;
+    outbox.flush();
+    await until(async () => (await count()) === 0);
+    assert.deepEqual(sent[3], sent[1]);
+  },
+);
 
 test(
   'paired cloud alarm outbox is durable, bounded and independent of Telegram delivery',
@@ -125,6 +248,15 @@ test(
       assert.equal(firstRequest.redirect, 'error');
       assert.equal(new Headers(firstRequest.headers).get('authorization'), 'Bearer ' + password);
       assert.equal(JSON.parse(String(firstRequest.body)).installationId, oldTarget.installationId);
+      assert.deepEqual(
+        JSON.parse(String(firstRequest.body)).events.map(
+          ({ metadata }: { metadata: unknown }) => metadata,
+        ),
+        [
+          { kind: 'power', deviceId: 'fcplcn-boiler' },
+          { kind: 'power', deviceId: 'fcplcn-boiler', recovered: true },
+        ],
+      );
       assert.ok(
         JSON.parse(String(firstRequest.body)).events.every(
           ({ telegram }: { telegram?: boolean }) => telegram === undefined,
@@ -286,7 +418,14 @@ test(
         },
         'Дом',
       );
-      const received: { id: string; message: string; telegram?: boolean; jpeg?: string }[] = [];
+      const received: {
+        id: string;
+        message: string;
+        telegram?: boolean;
+        jpeg?: string;
+        metadata?: { kind: string; recovered?: boolean };
+      }[] = [];
+      const cameraId = randomUUID();
       const photos: { id: string; jpeg: string }[] = [];
       const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0xff, 0xd9]);
       const observedSensors: [string, string][] = [];
@@ -298,6 +437,14 @@ test(
           const events: typeof received = JSON.parse(String(init?.body)).events;
           const photo = events.find((event) => event.jpeg);
           if (photo) {
+            if (photo.metadata) {
+              assert.deepEqual(photo.metadata, {
+                kind: 'security',
+                cameraId,
+                deviceId: 'fcplcn-test',
+              });
+              return Response.json({ error: 'Old cloud fixture' }, { status: 400 });
+            }
             photos.push({ id: photo.id, jpeg: photo.jpeg! });
             return Response.json({ error: 'Old cloud fixture' }, { status: 400 });
           }
@@ -314,6 +461,7 @@ test(
           observedSensors.push([deviceId, zoneId]);
           return jpeg;
         },
+        { securityCameraId: () => cameraId, onQueued: () => outbox!.flush() },
       );
       const outage = {
         id: randomUUID(),
@@ -342,6 +490,16 @@ test(
       });
       await publisher.stop();
       assert.deepEqual(observedSensors, [[outage.deviceId, 'door']]);
+      const outageRows = await database.query(
+        "SELECT metadata FROM hub_cloud_notification_outbox WHERE metadata->>'kind'='offline' ORDER BY observed_at",
+      );
+      assert.deepEqual(
+        outageRows.rows.map((row) => row.metadata),
+        [
+          { kind: 'offline', deviceId: outage.deviceId },
+          { kind: 'offline', deviceId: outage.deviceId, recovered: true },
+        ],
+      );
       assert.deepEqual(
         (
           await database.query(
@@ -373,6 +531,12 @@ test(
       assert.ok(received.some(({ message }) => message.includes('Обнаружена протечка')));
       assert.ok(received.some(({ message }) => message.includes('Потеряна связь')));
       assert.ok(received.some(({ message }) => message.includes('Связь с ПЛК восстановлена')));
+      publisher.start();
+      await publisher.notifyLeaks(outage.deviceId, outage.deviceName, {
+        items: [{ id: 'cabinet', name: 'Шкаф', latched: true, valveOpen: false }],
+      });
+      await until(() => received.length === 5);
+      assert.deepEqual(received[4].metadata, { kind: 'leak', deviceId: outage.deviceId });
       await outbox.stop();
       const target = cloudNotificationTarget(store.privateConfig())!;
       const alarm = () => ({ id: randomUUID(), message: 'Фото', jpeg: jpeg.toString('base64') });

@@ -69,14 +69,25 @@ const photoPresets = {
   medium: { width: 1280, height: 720, quantizer: 5 },
   high: { width: Infinity, height: Infinity, quantizer: 2 },
 } satisfies Record<CameraQuality, { width: number; height: number; quantizer: number }>;
-const videoPresets = {
-  low: { width: 640, height: 360, fps: 10, quantizer: 28, bitrate: '550k' },
-  medium: { width: 1280, height: 720, fps: 15, quantizer: 23, bitrate: '2500k' },
-  high: { width: 1920, height: 1080, fps: 20, quantizer: 19, bitrate: '8M' },
-} satisfies Record<
-  CameraQuality,
-  { width: number; height: number; fps: number; quantizer: number; bitrate: string }
->;
+
+// A camera supplies already encoded video. The only video encoder is for the
+// synthetic test pattern, which has no camera input or compressed video track.
+const originalVideo = ['-c:v', 'copy'];
+const demoInput = ['-re', '-f', 'lavfi', '-i', 'smptebars=size=640x360:rate=15'];
+const demoVideo = [
+  '-c:v',
+  'libx264',
+  '-threads',
+  '1',
+  '-preset',
+  'ultrafast',
+  '-tune',
+  'zerolatency',
+  '-pix_fmt',
+  'yuv420p',
+  '-g',
+  '15',
+];
 
 function scaleFilter(width: number, height: number) {
   return `scale=w=min(${width}\\,iw):h=min(${height}\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2`;
@@ -85,23 +96,6 @@ function scaleFilter(width: number, height: number) {
 export interface PhotoCaptureOptions {
   quality?: CameraQuality;
   maxBytes?: number;
-}
-
-interface VideoFormat {
-  codec_name?: string;
-  pix_fmt?: string;
-  width?: number;
-  height?: number;
-}
-
-/** Repackage ordinary browser video up to UHD. Leave incompatible color formats to the encoder. */
-function canCopyVideo(format: VideoFormat | undefined, allowHevc: boolean): boolean {
-  if (!format) return false;
-  const { width, height, codec_name: codec, pix_fmt: pixels } = format;
-  if (!width || !height || width > 4096 || height > 4096 || width * height > 4096 * 2304)
-    return false;
-  const eightBit420 = pixels === 'yuv420p' || pixels === 'yuvj420p';
-  return eightBit420 && (codec === 'h264' || (allowHevc && codec === 'hevc'));
 }
 
 /** Strip the possibility of FFmpeg opening another connection from a server-controlled Location. */
@@ -406,54 +400,6 @@ async function withRtspInput<T>(
   }
 }
 
-/** Inspect one video track without exposing a camera URL in argv or process output. */
-function probeVideo(
-  inputArguments: string[],
-  signal: AbortSignal,
-  input?: Buffer | Readable,
-  descriptors: number[] = [],
-): Promise<VideoFormat | undefined> {
-  return new Promise((resolve) => {
-    const child = spawn(
-      'ffprobe',
-      [
-        '-v',
-        'error',
-        '-max_alloc',
-        String(64 * 1024 * 1024),
-        ...inputArguments,
-        '-select_streams',
-        'v:0',
-        '-show_entries',
-        'stream=codec_name,pix_fmt,width,height',
-        '-of',
-        'json',
-      ],
-      { signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore', ...descriptors] },
-    );
-    const chunks: Buffer[] = [];
-    let length = 0;
-    child.stdout!.on('data', (part: Buffer) => {
-      length += part.length;
-      if (length <= 4096) chunks.push(part);
-      else child.kill('SIGKILL');
-    });
-    child.once('error', () => resolve(undefined));
-    child.once('close', (code) => {
-      if (code !== 0 || length > 4096) return resolve(undefined);
-      try {
-        const output = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-          streams?: VideoFormat[];
-        };
-        resolve(output.streams?.[0]);
-      } catch {
-        resolve(undefined);
-      }
-    });
-    feedDecoder(input, child.stdin!, () => child.kill('SIGKILL'));
-  });
-}
-
 /** Create a bounded, rolling HLS window and keep the process alive until cancelled or disconnected. */
 export async function captureRtspHls(
   target: URL,
@@ -461,48 +407,18 @@ export async function captureRtspHls(
   directory: string,
   signal: AbortSignal,
   authentication: CameraRtspAuthentication = 'userinfo',
-  allowHevc = false,
-  quality: CameraQuality = 'high',
 ): Promise<void> {
-  let copyVideo = false;
-  if (quality === 'high') {
-    const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
-    const format = await withRtspInput(
-      target,
-      credentials,
-      probeSignal,
-      authentication,
-      (manifest) => probeVideo(rtspInputArguments, probeSignal, manifest),
-    ).catch(() => undefined);
-    signal.throwIfAborted();
-    copyVideo = canCopyVideo(format, allowHevc);
-  }
   return withRtspInput(target, credentials, signal, authentication, (manifest, rtspFailure) =>
-    ffmpegHls(
-      rtspInputArguments,
-      directory,
-      signal,
-      quality,
-      manifest,
-      copyVideo,
-      undefined,
+    ffmpegHls(directory, signal, {
+      inputArguments: rtspInputArguments,
+      input: manifest,
       rtspFailure,
-    ),
+    }),
   );
 }
 
-/** Drive the same HLS encoder with a synthetic picture for a hub demo. */
-export function startDemoHlsCapture(
-  directory: string,
-  signal: AbortSignal,
-  quality: CameraQuality = 'high',
-): Promise<void> {
-  return ffmpegHls(
-    ['-re', '-f', 'lavfi', '-i', 'smptebars=size=640x360:rate=15'],
-    directory,
-    signal,
-    quality,
-  );
+export function startDemoHlsCapture(directory: string, signal: AbortSignal): Promise<void> {
+  return ffmpegHls(directory, signal, 'demo');
 }
 
 export const DEMO_RECORDING_SEGMENT_SECONDS = 4;
@@ -523,33 +439,23 @@ export function captureRtspRecording(
   authentication: CameraRtspAuthentication = 'userinfo',
 ): Promise<void> {
   return withRtspInput(target, credentials, output.signal, authentication, (manifest) =>
-    recordSegments(
-      rtspInputArguments,
-      ['-c:v', 'copy'],
-      CAMERA_RECORDING_SEGMENT_SECONDS,
-      output,
-      manifest,
-    ),
+    recordSegments(output, manifest),
   );
 }
 
 /** Exercise recording and archive viewing without contacting a physical camera. */
 export function startDemoRecording(output: RecordingOutput): Promise<void> {
-  return recordSegments(
-    ['-re', '-f', 'lavfi', '-i', 'smptebars=size=640x360:rate=15'],
-    ['-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '15'],
-    DEMO_RECORDING_SEGMENT_SECONDS,
-    output,
-  );
+  return recordSegments(output, 'demo');
 }
 
 async function recordSegments(
-  inputArguments: string[],
-  videoArguments: string[],
-  seconds: number,
   { directory, signal, segment, active, packet }: RecordingOutput,
-  input?: Buffer,
+  source: Buffer | 'demo',
 ): Promise<void> {
+  const inputArguments = source === 'demo' ? demoInput : rtspInputArguments;
+  const videoArguments = source === 'demo' ? demoVideo : originalVideo;
+  const seconds =
+    source === 'demo' ? DEMO_RECORDING_SEGMENT_SECONDS : CAMERA_RECORDING_SEGMENT_SECONDS;
   signal.throwIfAborted();
   const child = spawn(
     'ffmpeg',
@@ -601,7 +507,7 @@ async function recordSegments(
   signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
   child.stdin!.on('error', () => {});
-  child.stdin!.end(input);
+  child.stdin!.end(source === 'demo' ? undefined : source);
   // Keep the side output flowing even while nobody watches. Viewers never block the archive writer.
   child.stdio[3]!.on('error', () => child.kill('SIGKILL'));
   child.stdio[3]!.on('data', packet);
@@ -637,8 +543,6 @@ export async function playRecordingLive(
   subscribe: () => Readable,
   directory: string,
   signal: AbortSignal,
-  quality: CameraQuality = 'high',
-  allowHevc = false,
 ): Promise<void> {
   const inputArguments = [
     '-protocol_whitelist',
@@ -650,37 +554,109 @@ export async function playRecordingLive(
     '-i',
     'pipe:0',
   ];
-  let copy = false;
-  if (quality === 'high') {
-    const sample = subscribe();
-    try {
-      const format = await probeVideo(
-        inputArguments,
-        AbortSignal.any([signal, AbortSignal.timeout(6000)]),
-        sample,
-      );
-      signal.throwIfAborted();
-      copy = canCopyVideo(format, allowHevc);
-    } finally {
-      sample.destroy();
-    }
-  }
   const input = subscribe();
   try {
-    await ffmpegHls(inputArguments, directory, signal, quality, input, copy);
+    await ffmpegHls(directory, signal, { inputArguments, input });
   } finally {
     input.destroy();
+  }
+}
+
+const archiveInput = ['-protocol_whitelist', 'pipe,file', '-f', 'concat', '-safe', '0'];
+const tsPacketBytes = 188;
+
+/** Read packet metadata only. The same concat demuxer as playback normalizes the TS clock to zero. */
+async function precedingKeyframe(
+  fd: number,
+  seconds: number,
+  from: number,
+  target: number,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const child = spawn(
+    'ffprobe',
+    [
+      '-v',
+      'error',
+      '-max_alloc',
+      String(64 * 1024 * 1024),
+      ...archiveInput,
+      '-read_intervals',
+      (from ? from.toFixed(3) : '') + '%' + (target + 1).toFixed(3),
+      '-select_streams',
+      'v:0',
+      '-show_packets',
+      '-show_entries',
+      'packet=pts_time,pos,flags',
+      '-of',
+      'compact=p=0',
+      '-i',
+      'pipe:0',
+    ],
+    { stdio: ['pipe', 'pipe', 'ignore', fd] },
+  );
+  const stopped = new Promise<number | null>((resolve) => {
+    child.once('error', () => resolve(null));
+    child.once('close', resolve);
+  });
+  const stop = () => child.kill('SIGKILL');
+  signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) stop();
+  child.stdin!.on('error', () => {});
+  child.stdin!.end(`ffconcat version 1.0\nfile 'file:/dev/fd/3'\nduration ${seconds.toFixed(3)}\n`);
+  const packets = createInterface({ input: child.stdout!, crlfDelay: Infinity });
+  let best: { offsetMs: number; byteOffset: number } | undefined;
+  try {
+    for await (const packet of packets) {
+      if (!packet.includes('flags=K')) continue;
+      const pts = Number(/(?:^|\|)pts_time=([\d.]+)/.exec(packet)?.[1]);
+      const pos = Number(/(?:^|\|)pos=(\d+)/.exec(packet)?.[1]);
+      if (
+        !Number.isFinite(pts) ||
+        pts > target ||
+        !Number.isSafeInteger(pos) ||
+        pos % tsPacketBytes
+      )
+        continue;
+      const offsetMs = Math.round(pts * 1000);
+      // Include the PAT and PMT immediately preceding a keyframe in recorder-produced TS.
+      if (!best || offsetMs > best.offsetMs)
+        best = { offsetMs, byteOffset: offsetMs ? Math.max(0, pos - 2 * tsPacketBytes) : 0 };
+    }
+    if ((await stopped) !== 0 || signal.aborted)
+      throw new Error('Не удалось прочитать видеозапись');
+    return best;
+  } finally {
+    signal.removeEventListener('abort', stop);
+    packets.close();
+    if (child.exitCode === null && child.signalCode === null) stop();
+    await stopped;
+  }
+}
+
+export async function archiveSeek(
+  fd: number,
+  durationMs: number,
+  skipMs: number,
+  signal: AbortSignal,
+) {
+  if (!skipMs) return { offsetMs: 0, byteOffset: 0 };
+  // Normally read just a few seconds near the cursor, even for a five-minute 4K clip.
+  for (let lookback = 8; ; lookback *= 4) {
+    const from = Math.max(0, skipMs / 1000 - lookback);
+    const frame = await precedingKeyframe(fd, durationMs / 1000, from, skipMs / 1000, signal);
+    if (frame) return frame;
+    if (!from) throw new Error('Нет ключевого кадра перед выбранным временем');
   }
 }
 
 /** Archive descriptors pin open files even while retention removes their directory entries. */
 export async function playRecordedVideo(
   input: readonly { fd: number; seconds: number }[],
-  skipSeconds: number,
+  byteOffset: number,
   directory: string,
   signal: AbortSignal,
-  quality: CameraQuality = 'high',
-  allowHevc = false,
 ): Promise<void> {
   const descriptors = input.map(({ fd }) => fd);
   const manifest = Buffer.from(
@@ -688,45 +664,20 @@ export async function playRecordedVideo(
       'ffconcat version 1.0',
       ...input.flatMap(({ seconds }, index) => [
         `file 'file:/dev/fd/${index + 3}'`,
+        ...(index === 0 && byteOffset ? [`option skip_initial_bytes ${byteOffset}`] : []),
         `duration ${seconds.toFixed(3)}`,
       ]),
       '',
     ].join('\n'),
   );
-  const concatArguments = [
-    '-protocol_whitelist',
-    'pipe,file',
-    '-f',
-    'concat',
-    '-safe',
-    '0',
-    '-i',
-    'pipe:0',
-  ];
-  let copy = false;
-  if (quality === 'high') {
-    const format = await probeVideo(
-      concatArguments,
-      AbortSignal.any([signal, AbortSignal.timeout(6000)]),
-      manifest,
-      descriptors,
-    );
-    signal.throwIfAborted();
-    copy = canCopyVideo(format, allowHevc);
-  }
-  const seek = skipSeconds > 0 ? ['-ss', skipSeconds.toFixed(3)] : [];
-  return ffmpegHls(
-    ['-re', ...seek, ...concatArguments],
-    directory,
-    signal,
-    quality,
-    manifest,
-    copy,
-    descriptors,
-  );
+  return ffmpegHls(directory, signal, {
+    inputArguments: ['-re', ...archiveInput, '-i', 'pipe:0'],
+    input: manifest,
+    archiveDescriptors: descriptors,
+  });
 }
 
-function feedDecoder(input: Buffer | Readable | undefined, stdin: Writable, stop: () => void) {
+function feedInput(input: Buffer | Readable | undefined, stdin: Writable, stop: () => void) {
   stdin.on('error', () => {});
   if (input instanceof Readable) {
     input.once('error', stop);
@@ -762,46 +713,27 @@ async function prepareLiveHls(directory: string): Promise<boolean> {
   return playlist !== undefined;
 }
 
+interface CameraHlsSource {
+  inputArguments: string[];
+  input: Buffer | Readable;
+  archiveDescriptors?: number[];
+  rtspFailure?: () => RtspFailure | undefined;
+}
+
+/** Remux the original video into HLS. Never fall back to encoding camera footage. */
 async function ffmpegHls(
-  inputArguments: string[],
   directory: string,
   signal: AbortSignal,
-  quality: CameraQuality,
-  input?: Buffer | Readable,
-  copyVideo = false,
-  archiveDescriptors?: number[],
-  rtspFailure?: () => RtspFailure | undefined,
+  source: CameraHlsSource | 'demo',
 ): Promise<void> {
+  const {
+    input,
+    inputArguments = demoInput,
+    archiveDescriptors,
+    rtspFailure,
+  } = source === 'demo' ? {} : source;
+  const videoArguments = source === 'demo' ? demoVideo : originalVideo;
   const resumeLive = !archiveDescriptors && (await prepareLiveHls(directory));
-  const { width, height, fps, quantizer, bitrate } = videoPresets[quality];
-  const videoArguments = copyVideo
-    ? ['-c:v', 'copy']
-    : [
-        '-filter_threads',
-        '1',
-        '-vf',
-        `fps=min(source_fps\\,${fps}),${scaleFilter(width, height)}`,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-tune',
-        'zerolatency',
-        '-pix_fmt',
-        'yuv420p',
-        '-threads',
-        '2',
-        '-force_key_frames',
-        'expr:gte(t,n_forced*1)',
-        '-sc_threshold',
-        '0',
-        '-crf',
-        String(quantizer),
-        '-maxrate',
-        bitrate,
-        '-bufsize',
-        bitrate,
-      ];
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const child = spawn(
@@ -874,6 +806,6 @@ async function ffmpegHls(
       else if (code !== 0) reject(new Error('Не удалось запустить трансляцию камеры.'));
       else resolve();
     });
-    feedDecoder(input, child.stdin!, stop);
+    feedInput(input, child.stdin!, stop);
   });
 }

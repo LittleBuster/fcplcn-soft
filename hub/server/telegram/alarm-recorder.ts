@@ -24,6 +24,7 @@ export interface AlarmRecorderOptions {
   publishConnections?: boolean;
   audience?: () => TelegramAlarmAudience;
   captureSecurityAttachment?: SecurityAlarmCapture;
+  securityCameraId?: (deviceId: string, zoneId: string) => string | undefined;
 }
 
 interface Alarm {
@@ -41,6 +42,7 @@ interface AlarmObservation {
   at: number;
   cloudTarget?: CloudNotificationTarget;
   photoId?: string;
+  cameraId?: string;
 }
 const safeText = (value: unknown, limit: number) =>
   typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, limit) : '';
@@ -391,6 +393,10 @@ export class AlarmObservationRecorder {
           ? this.photos.start(timing.photo.deviceId, timing.photo.zoneId)
           : undefined;
       const observation = {
+        cameraId:
+          cloudTarget && timing.photo
+            ? this.options.securityCameraId?.(timing.photo.deviceId, timing.photo.zoneId)
+            : undefined,
         source,
         events,
         held,
@@ -421,6 +427,7 @@ export class AlarmObservationRecorder {
     recovered,
     cloudTarget,
     photoId,
+    cameraId,
   }: AlarmObservation) {
     if (at <= this.now() - HISTORY_WINDOW_MS) {
       // Do not republish a stale spool entry after a prolonged database outage.
@@ -430,7 +437,16 @@ export class AlarmObservationRecorder {
     }
     const jpeg = photoId && (await this.photos.read(photoId));
     const enriched = jpeg ? events.map((event) => ({ ...event, jpeg })) : events;
-    await this.alarms.observe(source, enriched, audience, at, held, recovered, cloudTarget);
+    await this.alarms.observe(
+      source,
+      enriched,
+      audience,
+      at,
+      held,
+      recovered,
+      cloudTarget,
+      cameraId,
+    );
     if (photoId) await this.photos.remove(photoId);
   }
 

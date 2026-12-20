@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src fcplcn-camera:; media-src blob: fcplcn-camera:; object-src 'none'; form-action 'none'; base-uri 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Монитор камер</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="monitor.js"></script>
+  </head>
+  <body>
+    <main id="monitor">Получаем список доступных домов…</main>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

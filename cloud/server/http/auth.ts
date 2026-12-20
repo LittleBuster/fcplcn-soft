@@ -9,9 +9,11 @@ export async function sessionView(
   product: Product,
   session: Authenticated | null,
 ) {
+  const { setupRequired, notificationSinceUs } = await auth.sessionInfo();
   return {
     authenticated: Boolean(session),
-    setupRequired: await auth.setupRequired(),
+    setupRequired,
+    ...(session?.user.notificationsEnabled && { notificationSinceUs }),
     product,
     user: session?.user || null,
     csrfToken: session?.csrfToken || null,

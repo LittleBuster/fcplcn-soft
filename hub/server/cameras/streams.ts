@@ -10,11 +10,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   CAMERA_STREAM_FAILURE,
   CAMERA_STREAM_IDLE_MS,
+  MAX_CAMERA_ARCHIVE_STREAMS,
   cameraMediaLimit,
   cameraMediaName,
   cameraPlaybackOptions,
   cameraPlaylistSegments,
-  cameraQuality,
   cameraSegmentName,
   cameraStreamGrant,
   type CameraMediaUpload,
@@ -28,7 +28,6 @@ import { CameraCaptureError } from './capture-rtsp.js';
 const MAX_LAN_LIVE_VIEWS = 36;
 const MAX_CLOUD_LIVE_PUBLISHERS = 32;
 const MAX_LIVE_CAPTURES = 32;
-const MAX_ARCHIVE_CAPTURES = 4;
 const MAX_FAILED_STREAMS = 64;
 const PLAYLIST = 'index.m3u8';
 const POLL_MS = 500;
@@ -39,18 +38,16 @@ const UPLOAD_TIMEOUT_MS = 6_000;
 const LIVE_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 4000, 8000] as const;
 type Capture = (camera: CameraSource, directory: string, signal: AbortSignal) => Promise<void>;
 type LiveCapture = (camera: StoredCamera, ...playback: Parameters<Capture>) => Promise<void>;
-type ArchiveCapture = (
-  camera: StoredCamera,
-  at: number,
-  source: CameraSource,
-  directory: string,
-  signal: AbortSignal,
-) => Promise<void>;
+interface ArchivePlayback {
+  archiveStartAt: number;
+  play(directory: string, signal: AbortSignal): Promise<void>;
+}
 
 interface RemoteStream {
   id: string;
   userId: string;
   ticket: string;
+  requestOptions: string;
   upload: CameraMediaUpload;
 }
 
@@ -64,6 +61,7 @@ interface CaptureRun {
   cameraId: string;
   directory: string;
   archiveAt?: number;
+  archiveStartAt?: number;
   endedAt?: number;
   abort: AbortController;
   viewers: Set<Stream>;
@@ -127,7 +125,9 @@ function remoteStream(body: Record<string, unknown>, options: DispatchOptions): 
   const { actor, cameraUpload: upload } = options;
   if (!actor || !upload) throw new CameraError('Облачная передача видео недоступна', 503);
   if (!cameraStreamGrant(body)) throw new CameraError('Некорректный запрос облачного видеопотока');
-  return { id: body.id, userId: actor.userId, ticket: body.ticket, upload };
+  // Keep grant retries idempotent even for clients that still send encoder options.
+  const requestOptions = JSON.stringify([body.quality ?? 'high', body.allowHevc === true]);
+  return { id: body.id, userId: actor.userId, ticket: body.ticket, requestOptions, upload };
 }
 
 function responseStatus(error: unknown): number | undefined {
@@ -179,7 +179,6 @@ export class CameraStreams {
 
   constructor(
     private readonly capture?: LiveCapture,
-    private readonly playArchive?: ArchiveCapture,
     dataDir?: string,
   ) {
     this.prefix = dataDir
@@ -204,7 +203,8 @@ export class CameraStreams {
     camera: StoredCamera,
     body: Record<string, unknown>,
     options: DispatchOptions,
-  ): { id: string } {
+    playback?: ArchivePlayback,
+  ): { id: string; archiveStartAt?: number } {
     if (this.closed) throw new CameraError('Видеослужба хаба остановлена', 503);
     const remote = options.actor ? remoteStream(body, options) : undefined;
     if (!remote && !cameraPlaybackOptions(body))
@@ -212,16 +212,8 @@ export class CameraStreams {
     const archiveAt = typeof body.archiveAt === 'number' ? body.archiveAt : undefined;
     const live = archiveAt === undefined;
     const channel = typeof body.channel === 'string' ? body.channel : camera.channel;
-    const allowHevc = body.allowHevc === true;
-    const videoQuality = cameraQuality(body.quality) ? body.quality : 'high';
-    const key = JSON.stringify([
-      camera.id,
-      camera.revision,
-      channel,
-      videoQuality,
-      allowHevc,
-      archiveAt,
-    ]);
+    // All players receive the same original channel, regardless of decoder hints.
+    const key = JSON.stringify([camera.id, camera.revision, channel, archiveAt]);
     const id = remote?.id ?? randomUUID();
     const existing = this.active.get(id);
     if (existing) {
@@ -229,18 +221,17 @@ export class CameraStreams {
         remote &&
         existing.remote?.userId === remote.userId &&
         existing.remote.ticket === remote.ticket &&
+        existing.remote.requestOptions === remote.requestOptions &&
         existing.capture.key === key &&
         !existing.capture.abort.signal.aborted
       )
-        return { id };
+        return live ? { id } : { id, archiveStartAt: existing.capture.archiveStartAt };
       throw new CameraError('Идентификатор видеопотока уже используется', 409);
     }
-    const playback = this.playArchive;
     const livePlayback = this.capture;
     const capture: Capture | undefined = live
       ? livePlayback && ((...args) => livePlayback(camera, ...args))
-      : playback &&
-        ((source, directory, signal) => playback(camera, archiveAt, source, directory, signal));
+      : playback && ((_source, directory, signal) => playback.play(directory, signal));
     if (!capture)
       throw new CameraError(
         live ? 'Прямое видео на этом хабе недоступно' : 'Архив на этом хабе недоступен',
@@ -262,9 +253,9 @@ export class CameraStreams {
       : undefined;
     let source: CameraSource | undefined;
     if (!run) {
-      if (captures.length >= (live ? MAX_LIVE_CAPTURES : MAX_ARCHIVE_CAPTURES))
+      if (captures.length >= (live ? MAX_LIVE_CAPTURES : MAX_CAMERA_ARCHIVE_STREAMS))
         throw new CameraError('Достигнут предел одновременно открытых видеопотоков', 429);
-      source = { ...cameraSource(camera, channel), allowHevc, videoQuality };
+      source = cameraSource(camera, channel);
       let directory: string;
       try {
         directory = mkdtempSync(join(tmpdir(), this.prefix));
@@ -276,6 +267,7 @@ export class CameraStreams {
         cameraId: camera.id,
         directory,
         archiveAt,
+        archiveStartAt: playback?.archiveStartAt,
         abort: new AbortController(),
         viewers: new Set(),
       };
@@ -293,7 +285,7 @@ export class CameraStreams {
     run.viewers.add(stream);
     if (source) run.done = this.runCapture(run, source, capture);
     if (remote) stream.done = this.runPublisher(stream, remote);
-    return { id };
+    return live ? { id } : { id, archiveStartAt: run.archiveStartAt };
   }
 
   status(id: string): { ready: boolean } {
@@ -507,6 +499,8 @@ export class CameraStreams {
             run.liveAttempt.refreshedAt = performance.now();
         }
       }
+      if (run.endedAt !== undefined && !run.playlist && run.endedAt <= currentTime)
+        throw new CameraError('Фрагмент архива не содержит видео', 503);
       const attempt = run.liveAttempt;
       if (
         attempt &&

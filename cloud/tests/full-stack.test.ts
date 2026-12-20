@@ -29,6 +29,8 @@ import { HubControl } from '../../hub/server/control.js';
 import { dispatchHubRoute } from '../../hub/server/control-routes.js';
 import { HubDatabase } from '../../hub/server/database.js';
 import { HeatingHistoryStore } from '../../hub/server/heating-history.js';
+import { PowerHistoryStore } from '../../hub/server/power-history.js';
+import { RuntimeHistoryStore } from '../../hub/server/runtime-history.js';
 import { PostgresMeteoHistoryStore } from '../../hub/server/meteo-postgres.js';
 import { createMeteoHistoryQuery } from '../../hub/server/meteo-query.js';
 import { ThermostatHistoryStore } from '../../hub/server/thermostat-history.js';
@@ -128,6 +130,8 @@ test(
     let meteoHistory: PostgresMeteoHistoryStore | undefined;
     let thermostatHistory: ThermostatHistoryStore | undefined;
     let heatingHistory: HeatingHistoryStore | undefined;
+    let powerHistory: PowerHistoryStore | undefined;
+    let runtimeHistory: RuntimeHistoryStore | undefined;
     let connectionJournal: ActivityJournal | undefined;
     t.after(async () => {
       await installer?.stop();
@@ -144,6 +148,8 @@ test(
         meteoHistory?.close(),
         thermostatHistory?.close(),
         heatingHistory?.close(),
+        powerHistory?.close(),
+        runtimeHistory?.close(),
         connectionJournal?.close(),
       ]);
       await historyDb.close();
@@ -244,6 +250,8 @@ test(
     meteoHistory = await PostgresMeteoHistoryStore.open(historyDb, hubDir);
     thermostatHistory = await ThermostatHistoryStore.open(historyDb);
     heatingHistory = await HeatingHistoryStore.open(historyDb);
+    powerHistory = await PowerHistoryStore.open(historyDb);
+    runtimeHistory = await RuntimeHistoryStore.open(historyDb);
     connectionJournal = await ActivityJournal.open(historyDb);
     const snapshotChannels: string[] = [];
     const monitorCaptures: string[] = [];
@@ -284,7 +292,7 @@ test(
             await delay(60_000, undefined, { signal, ref: false });
             return;
           }
-          await startDemoHlsCapture(output, signal, source.videoQuality);
+          await startDemoHlsCapture(output, signal);
         },
       },
       meteoHistory: createMeteoHistoryQuery(
@@ -294,6 +302,8 @@ test(
       ),
       thermostatHistory: thermostatHistory.query.bind(thermostatHistory),
       heatingHistory: heatingHistory.query.bind(heatingHistory),
+      powerHistory: powerHistory.query.bind(powerHistory),
+      runtimeHistory: runtimeHistory.query.bind(runtimeHistory),
       connectionOutages: connectionJournal.readConnectionOutages.bind(connectionJournal),
     });
     const store = new HubCloudStore(hubDir, true);
@@ -1004,6 +1014,52 @@ test(
     await meteoHistory.record(living, meteoReport.data, meteoReport.receivedAt);
     thermostatHistory.observeDevice(observed);
     heatingHistory.observeDevice(observed, false);
+    const sampleAt = Date.now() - 4000;
+    for (const uptimeMs of [1000, 2000, 3000]) {
+      const receivedAt = new Date(sampleAt + uptimeMs).toISOString();
+      const active = uptimeMs > 1000;
+      powerHistory.record(
+        powerSource,
+        'Щит',
+        {
+          bootId: 'test-boot',
+          uptimeMs,
+          enabled: true,
+          items: [
+            {
+              id: line.id,
+              name: line.name,
+              inputIds: line.inputIds,
+              notify: true,
+              phasePresent: [active],
+              phaseAlarms: [!active],
+            },
+          ],
+        },
+        receivedAt,
+        1,
+      );
+      runtimeHistory.record(living, 1, {
+        kind: 'sockets',
+        fresh: true,
+        receivedAt,
+        data: {
+          bootId: 'test-boot',
+          uptimeMs,
+          enabled: true,
+          items: [
+            {
+              id: 'socket-tv',
+              name: 'Телевизор',
+              relayId: 'rly-0/1',
+              available: true,
+              actual: active,
+            },
+          ],
+        },
+      });
+    }
+    powerHistory.observe(engine.snapshot());
     const outage = {
       id: randomUUID(),
       deviceId: living,
@@ -1017,12 +1073,16 @@ test(
     const meteoChart = `/devices/${living}/meteo/temp-floor/history`;
     const thermostatChart = `/devices/${living}/thermostats/thermo-floor/history`;
     const heatingChart = `/devices/${living}/heating/history`;
+    const powerChart = `/devices/${powerSource}/power/${line.id}/history`;
+    const runtimeChart = `/devices/${living}/runtime/history`;
     const deviceConnection = `/devices/${living}/connection-history`;
     const fleetConnection = '/devices/connection-history';
     const histories = [
       meteoChart,
       thermostatChart,
       heatingChart,
+      powerChart,
+      runtimeChart,
       deviceConnection,
       fleetConnection,
     ];
@@ -1040,7 +1100,12 @@ test(
         const reply = await session.call(path + query);
         assert.equal(reply.status, 200, await reply.clone().text());
         const chart = (await reply.json()) as
-          MeteoHistory | ThermostatHistory | HeatingHistory | ConnectionFleetHistory;
+          | MeteoHistory
+          | ThermostatHistory
+          | HeatingHistory
+          | ConnectionFleetHistory
+          | NonNullable<Awaited<ReturnType<PowerHistoryStore['query']>>>
+          | NonNullable<Awaited<ReturnType<RuntimeHistoryStore['query']>>>;
         assert.equal(chart.period, period);
         if ('from' in chart)
           assert.equal(
@@ -1059,6 +1124,24 @@ test(
           const heating = chart as HeatingHistory;
           assert.ok(heating.points.some(({ pumpSupplyC }) => pumpSupplyC === 26.2));
           assert.deepEqual(heating.circuits, [{ id: floorCircuit.id, name: floorCircuit.name }]);
+        } else if (route === powerChart) {
+          assert.ok('truncated' in chart);
+          assert.deepEqual(
+            chart.intervals.map((i) => i.phases),
+            [[false], [true]],
+          );
+        } else if (route === runtimeChart) {
+          assert.ok('outputs' in chart);
+          assert.deepEqual(chart.outputs, [
+            {
+              kind: 'sockets',
+              name: 'Телевизор',
+              id: 'socket-tv',
+              observedMs: 2000,
+              onMs: 1000,
+              starts: 1,
+            },
+          ]);
         } else {
           const connection = chart as ConnectionFleetHistory;
           assert.deepEqual(connection.outages, [outage]);
@@ -1078,7 +1161,7 @@ test(
     assert.equal((await viewer.call(hub + heatingChart + '/extra?period=week')).status, 404);
     assert.equal((await viewer.call(hub + '/scenes?period=ignored&extra=1')).status, 200);
     t.diagnostic(
-      'All five heating, thermostat, meteo and connection history requests crossed TLS for Cloud roles.',
+      'All seven heating, thermostat, meteo, power, runtime and connection history requests crossed TLS for Cloud roles.',
     );
 
     const image = env.FCPLCN_CLOUD_TEST_FIRMWARE

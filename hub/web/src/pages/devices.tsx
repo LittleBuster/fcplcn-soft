@@ -1,21 +1,48 @@
 /** @file Обзор оборудования и список PLC с фильтрами по имени и помещению. */
+import { useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../shared/types.js';
 import type { HubNavigation } from '../hooks/use-hub-navigation';
 import { DeviceCard, Empty, CommandLog } from '../components';
 import { Icon } from '../icons';
 import { metrics } from '../model';
-import { portal } from '../portal';
+import { canConfigure, portal } from '../portal';
 import { PlcMqttSettings } from '../features/plc-mqtt/settings';
+import { LocalPlcSearch } from '../features/local-plc-search';
 
 interface DevicesPageProps {
   snapshot: HubSnapshot;
   navigation: HubNavigation;
+  onDiscover?: () => void;
+}
+
+export function PlcDiscoveryButton({
+  onDiscover,
+  expanded,
+}: {
+  onDiscover: () => void;
+  expanded?: boolean;
+}) {
+  return (
+    <button type="button" class="button small" onClick={onDiscover} aria-expanded={expanded}>
+      <Icon name="search" />
+      Найти и добавить ПЛК
+    </button>
+  );
 }
 
 /** Общий список сохраняет фильтры при переходах между обзором и выбранным PLC. */
-export function DevicesPage({ snapshot, navigation }: DevicesPageProps) {
+export function DevicesPage({ snapshot, navigation, onDiscover }: DevicesPageProps) {
   const { view, room, setRoom, query, setQuery, openDevice, navigate } = navigation;
   const devices = snapshot.devices;
+  const [showLocalLink, setShowLocalLink] = useState(false);
+  const canDiscover = view === 'devices' && canConfigure;
+  const useLocalLink = portal && !onDiscover;
+  const openDiscovery =
+    onDiscover ??
+    (() => {
+      if (portal) setShowLocalLink(!showLocalLink);
+      else navigate('new-devices');
+    });
   const showMqttSettings = view === 'devices' && !portal;
   const totals = metrics(snapshot);
   const rooms = [...new Set(devices.map((device) => device.room).filter(Boolean))].sort((a, b) =>
@@ -87,21 +114,22 @@ export function DevicesPage({ snapshot, navigation }: DevicesPageProps) {
           </h2>
           <div class="plc-mqtt-toolbar">
             <span class="section-meta">{devices.length} PLC</span>
-            {showMqttSettings && (
-              <button class="button secondary small" onClick={() => navigate('new-devices')}>
-                <Icon name="search" />
-                Новые устройства
-              </button>
+            {canDiscover && (
+              <PlcDiscoveryButton
+                expanded={useLocalLink ? showLocalLink : undefined}
+                onDiscover={openDiscovery}
+              />
             )}
             {showMqttSettings && <PlcMqttSettings devices={devices} />}
           </div>
         </div>
+        {canDiscover && useLocalLink && showLocalLink && <LocalPlcSearch />}
         <div class="device-filters">
           <label class="search-field">
             <Icon name="search" />
             <input
               aria-label="Найти контроллер"
-              placeholder="Найти контроллер…"
+              placeholder="Фильтр по имени, ID или помещению"
               value={query}
               onInput={(event) => setQuery(event.currentTarget.value)}
             />
@@ -126,11 +154,13 @@ export function DevicesPage({ snapshot, navigation }: DevicesPageProps) {
       {!devices.length ? (
         <Empty
           icon="plc"
-          title="Добавим первый контроллер?"
+          title={canConfigure ? 'Добавим первый контроллер?' : 'Контроллеров пока нет'}
           detail={
-            showMqttSettings
-              ? 'Откройте «Новые устройства», чтобы найти PLC в локальной сети и подключить его к хабу.'
-              : 'Укажите адрес MQTT-брокера хаба во вкладке «Хаб» на PLC. Контроллер появится здесь автоматически после подключения.'
+            canDiscover
+              ? 'Нажмите «Найти и добавить ПЛК» и запустите поиск в локальной сети хаба. Рядом с нужным контроллером нажмите «Добавить».'
+              : canConfigure
+                ? 'Откройте раздел «Контроллеры» и нажмите «Найти и добавить ПЛК».'
+                : 'Добавленные администратором контроллеры появятся здесь после подключения к хабу.'
           }
         />
       ) : !visibleDevices.length ? (

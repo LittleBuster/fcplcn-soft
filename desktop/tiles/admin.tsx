@@ -47,6 +47,10 @@ interface Session {
 function Inbox({ session }: { session: Session }) {
   const inbox = useCloudNotifications(session.user.id);
   useEffect(() => {
+    window.addEventListener('home-notifications', inbox.refresh);
+    return () => window.removeEventListener('home-notifications', inbox.refresh);
+  }, [inbox.refresh]);
+  useEffect(() => {
     if (inbox.notifications) session.unread(inbox.unread);
   }, [inbox.notifications, inbox.unread]);
   return <NotificationsPage inbox={inbox} onBack={session.back} />;

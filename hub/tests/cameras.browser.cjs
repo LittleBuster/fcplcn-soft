@@ -233,6 +233,20 @@ async function checkCameraPage({ page, scope, expect, prefix, screenshot }) {
   }
 }
 
+async function unsupportedVideo(player) {
+  await player.locator('video').evaluate((video) => {
+    Object.defineProperty(video, 'error', {
+      configurable: true,
+      value: { code: MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED },
+    });
+    try {
+      video.dispatchEvent(new Event('error'));
+    } finally {
+      delete video.error;
+    }
+  });
+}
+
 async function checkCameraPlayback({ page, scope, expect, id, prefix }) {
   const tile = scope.locator(`[data-camera-card="${id}"]`);
   await expect(
@@ -329,7 +343,8 @@ async function checkCameraPlayback({ page, scope, expect, id, prefix }) {
   const [recorded] = await Promise.all([start(), play.click()]);
   assert.equal(recorded.status(), 202, await recorded.text());
   assert.equal(recorded.request().postDataJSON().archiveAt, at);
-  const { id: archiveStreamId } = await recorded.json();
+  const { id: archiveStreamId, archiveStartAt } = await recorded.json();
+  assert.ok(Number.isSafeInteger(archiveStartAt) && archiveStartAt <= at);
   await expect(player).toHaveAttribute('data-camera-video-state', 'ready', { timeout: 20000 });
   await expect(playing).toBeVisible();
   await expect(playingLabel).toBeVisible();
@@ -347,11 +362,21 @@ async function checkCameraPlayback({ page, scope, expect, id, prefix }) {
   assert.equal(downloaded.length % 188, 0);
   await expect(archive).toBeVisible();
   await expect(player).toHaveAttribute('data-camera-video-state', 'ready');
-  const [archiveStopped] = await Promise.all([
-    stop(archiveStreamId),
-    archive.getByRole('button', { name: 'Закрыть' }).click(),
-  ]);
+  const [archiveStopped] = await Promise.all([stop(archiveStreamId), unsupportedVideo(player)]);
   assert.equal(archiveStopped.status(), 200, await archiveStopped.text());
+  await expect(player.getByRole('alert')).toContainText('не поддерживает кодек записи');
+  await expect(archive.locator('[data-camera-download]')).toBeVisible();
+  const url = '**' + prefix + '/' + id + '/stream';
+  await page.route(url, (route) => route.fulfill({ status: 503, json: { error: 'Ошибка HLS' } }), {
+    times: 1,
+  });
+  await player.getByRole('button', { name: 'Повторить' }).click();
+  await expect(player.getByRole('alert')).toContainText('Ошибка HLS');
+  await expect(archive.locator('[data-camera-download]')).toHaveAttribute(
+    'href',
+    new RegExp('at=' + at + '$'),
+  );
+  await archive.getByRole('button', { name: 'Закрыть' }).click();
 }
 
 async function addMonitorCamera(create) {
@@ -611,6 +636,19 @@ async function checkCameraMonitor({
       const recoveredStream = await streamId(recovered);
       assert.notEqual(recoveredStream, firstStream);
       firstStream = recoveredStream;
+      await waitForPlayback();
+
+      // Unsupported original codecs require a manual retry, unlike a dropped stream above.
+      const [incompatible] = await Promise.all([stop(firstStream), unsupportedVideo(tile(0))]);
+      assert.equal(incompatible.status(), 200, await incompatible.text());
+      await expect(tile(0).locator('[data-camera-video-state=error]')).toContainText(
+        'не поддерживает кодек камеры',
+      );
+      const [manual] = await Promise.all([
+        start(id),
+        tile(0).getByRole('button', { name: 'Повторить' }).click(),
+      ]);
+      firstStream = await streamId(manual);
       await waitForPlayback();
     }
 

@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { performance } from 'node:perf_hooks';
 import {
   CAMERA_STREAM_IDLE_MS,
+  MAX_CAMERA_ARCHIVE_STREAMS,
   MAX_CAMERA_PLAYLIST_BYTES,
   cameraMediaLimit,
   cameraPlaylistSegments,
@@ -12,7 +13,6 @@ import { CloudError } from './errors.js';
 
 const maxStreams = 96;
 const maxHomeLiveStreams = 24;
-const maxHomeArchiveStreams = 6;
 const maxHomeViewers = 96;
 const maxViewers = 512;
 const maxSegments = 10;
@@ -157,7 +157,7 @@ export class CloudCameraMedia {
     );
     if (
       this.streams.size >= maxStreams ||
-      homeStreams.length >= (archive ? maxHomeArchiveStreams : maxHomeLiveStreams)
+      homeStreams.length >= (archive ? MAX_CAMERA_ARCHIVE_STREAMS : maxHomeLiveStreams)
     )
       throw new CloudError('Лимит одновременно открытых видеопотоков достигнут', 429);
     const id = randomUUID();

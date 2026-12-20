@@ -225,6 +225,39 @@ test('account changes rotate native credentials, forget the saved password and i
   assert.equal(calls.at(-1).headers['X-FCPLCN-CSRF'], nextCsrf);
 });
 
+test('a concurrent session poll does not expire an account rotating its cookie', async () => {
+  const { api, cloud, account, routes, calls } = await client();
+  const check = Promise.withResolvers(),
+    change = Promise.withResolvers();
+  routes['GET /session'] = () => check.promise;
+  routes['POST /auth/account'] = () => change.promise;
+  const pending = api.refreshAccount();
+  const updating = cloud('/auth/account', 'POST', { username: 'changed' });
+  check.resolve(ok({ authenticated: false }));
+  assert.equal((await pending).user.id, id);
+  assert.equal((await api.refreshAccount()).user.id, id);
+  assert.equal(calls.filter((c) => c.key === 'GET /session').length, 1);
+  change.resolve(
+    session(
+      { ...account, username: 'changed' },
+      '__Host-fcplcn_cloud=' + 'c'.repeat(43),
+      'b'.repeat(43),
+    ),
+  );
+  assert.equal((await updating).user.username, 'changed');
+});
+
+test('invitations must belong to the current account server and pass explicit confirmation', async () => {
+  const { api, calls } = await client();
+  const token = 'i'.repeat(43);
+  const other = 'https://other.example.test';
+  await assert.rejects(api.invitation(other, token));
+  await assert.rejects(api.enroll({ origin: other, token, mode: 'invite', existing: true }));
+  await assert.rejects(api.enroll({ origin, token, mode: 'invite' }));
+  await assert.rejects(api.invitation(origin, token + '?'));
+  assert.equal(calls.length, 0);
+});
+
 test('binary upload enforces app size, preserves bytes, cancellation releases the write lock', async () => {
   const { cloud, calls, routes } = await client();
   const path = base + '/firmware';

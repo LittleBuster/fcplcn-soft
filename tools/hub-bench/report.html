@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Нагрузочный тест хаба</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#101416;--panel:#191f23;--line:#323b41;--text:#eef3f6;--muted:#a9bac5;--mint:#64e1c0;--blue:#8ebeff;--gold:#f5c379}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:auto;padding:28px 32px}
+.flex{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+header{border-bottom:1px solid var(--line);padding-bottom:18px}
+header b,output{color:var(--mint)}
+h1,h2,h3{letter-spacing:-.025em;margin:0}
+h1{font-size:clamp(26px,4vw,36px);margin-top:24px}
+h2{font-size:23px}
+h3{font-size:18px}
+p,small,header,.legend,th,label{color:var(--muted)}
+p{margin:6px 0 16px}
+small,.legend,header,th,label{font-size:14px}
+.legend span{white-space:nowrap;margin-left:10px}
+.info{padding:10px 14px;border:1px solid #736140;border-radius:10px;color:var(--gold)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0}
+.kpis div,.plot,.scroll{background:var(--panel);border:1px solid var(--line);border-radius:15px;min-width:0}
+.kpis div{padding:15px 19px}
+.kpis strong{display:block;color:var(--mint);font-size:clamp(21px,2.7vw,32px);font-weight:620;letter-spacing:-.03em}
+.kpis div:nth-child(n+3) strong{color:var(--blue)}
+.plot{margin:12px 0;padding:16px 18px 6px;position:relative}
+.plot svg{display:block;touch-action:pan-y;width:100%;overflow:visible}
+.plot text{font-size:12px;fill:var(--muted)}
+.plot .marker{fill:var(--gold);font-size:12px}
+#charts{margin-bottom:26px}
+.scroll{overflow:auto;margin:12px 0}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:15px}
+td,th{padding:12px 18px}
+th{font-weight:520;background:#20282c}
+td{border-top:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left}
+label{display:flex;gap:9px;align-items:center;cursor:pointer}
+input{accent-color:var(--mint)}
+footer{margin-top:24px;border-top:1px solid var(--line);padding-top:16px}
+@media(max-width:740px){
+  main{padding:18px 12px}.kpis{grid-template-columns:1fr 1fr}.kpis div{padding:10px}
+  .plot{padding:12px 10px 4px}.plot .flex{gap:4px}.legend span{margin:0 10px 0 0}
+  .legend{min-height:21px}td,th{padding:10px 12px}body{font-size:15px}
+}
+@media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}.plot,.scroll,.kpis{break-inside:avoid}label{display:none}}
+</style>
+<main>
+<header class="flex"><b id="product"></b><span id="host"></span></header>
+<h1>Процессор и память хаба</h1>
+<p id="setup"></p>
+<p class="info" id="issues" hidden></p>
+<div id="kpis" class="kpis"></div>
+<div class="flex"><h2>Нагрузка во времени</h2><label><input id="focus" type="checkbox"> Только совместная работа</label></div>
+<p><small id="range"></small></p>
+<div id="charts"></div>
+<h2>Средние значения по этапам</h2>
+<div class="scroll"><table>
+<thead><tr><th>Этап</th><th>CPU хаба</th><th>Пик CPU</th><th>Память</th><th>Пик памяти</th><th>Входящий поток</th></tr></thead>
+<tbody id="phases"></tbody></table></div>
+<p id="video"></p><p id="telemetry"></p>
+<footer>
+<p id="environment"></p>
+<p>100% CPU соответствует одному логическому ядру. Хаб включает приложение, FFmpeg, PostgreSQL и MQTT. Из памяти контейнеров вычтен неактивный файловый кэш Linux. Для браузера показана сумма RSS его процессов, общие страницы могут учитываться несколько раз.</p>
+<p>Генераторы камер и ПЛК, системные службы, GPU и виртуализация в показатели хаба не входят. Архив использует синтетическое видео H.265 без звука. Реальные камеры с H.265+ могут вести себя иначе.</p>
+</footer>
+</main>
+<script type="application/json" id="results">__RESULTS__</script>
+<script>
+'use strict';
+const data = JSON.parse(document.querySelector('#results').textContent);
+const {meta, hub, browser, events, summary, issues} = data;
+const $ = id => document.getElementById(id);
+const fmt = (n, d=1) => n == null ? '—' : n.toLocaleString('ru-RU',{minimumFractionDigits:d, maximumFractionDigits:d});
+const unit = (n, suffix, d) => n == null ? '—' : fmt(n,d)+suffix;
+const clock = t => Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+const end = events.end ?? hub.at(-1)?.t ?? 0;
+const joint = summary.joint ?? {};
+const view = summary.browser ?? {};
+const steady = events.joint == null ? 0 : end - events.joint;
+const mode = meta.quick ? 'Короткая проверка' : 'Полный тест';
+const date = new Date(meta.epoch*1000).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'});
+const os = meta.os === 'Darwin' ? 'macOS' : meta.os;
+document.title = meta.product+' · '+mode;
+$('product').textContent = document.title+' · '+date+' UTC';
+$('host').textContent = meta.processor+' · '+os+' '+meta.arch+' · '+meta.docker_cpus+' CPU в Docker';
+$('setup').textContent = '16 камер 4K × 12 Мбит/с  ·  9 HD × 2 Мбит/с  ·  10 ПЛК и 100 устройств  ·  Средние за '+Math.floor(steady/60)+' мин '+Math.floor(steady%60)+' с совместной работы';
+if (issues.length || meta.quick) {
+  $('issues').hidden = false;
+  $('issues').textContent = issues.length ? issues.join(' · ') : 'Короткий тест подтверждает запуск. Для проверки смены пятиминутных файлов нужен полный прогон.';
+}
+function cards(id, values) {
+  for(const [name,value] of values) {
+    const box=document.createElement('div');
+    for(const [tag,text] of [['small',name],['strong',value]]) {
+      const item=document.createElement(tag);item.textContent=text;box.append(item);
+    }
+    $(id).append(box);
+  }
+}
+cards('kpis',[
+  ['CPU хаба',unit(joint.cpu,'%')],['Память хаба',unit(joint.ws,' МиБ',0)],
+  ['CPU браузера',unit(view.cpu,'%')],['Память браузера',unit(view.rss,' МиБ',0)]
+]);
+const names = {devices:'100 устройств',recording:'Добавлена запись 4K',joint:'Запись и монитор 3×3'};
+for(const [key,name] of Object.entries(names)) {
+  const r=summary[key];if (!r)continue;
+  const row=$('phases').insertRow();
+  for(const c of [name,unit(r.cpu,'%'),unit(r.peak_cpu,'%'),unit(r.ws,' МиБ',0),unit(r.peak_ws,' МиБ',0),unit(r.rx,' Мбит/с')])
+    row.insertCell().textContent=c;
+}
+const a=summary.archive;
+$('video').textContent = 'Архив за время теста — '+(a ? unit(a.MB_s,' МБ/с')+', полных фрагментов '+a.complete : 'проверка не завершена')+
+  '. На экране в среднем '+unit(view.fps,' кадра/с на плитку',2)+'. Пропуски в браузере — '+unit(view.dropped_pct,'%',2)+'.';
+const health=data.status.filter(r=>r.phase==='joint');
+if(health.length) {
+  const types=['sockets','lights','meteo','thermostats','security','tanks','irrigation','leaks','heating','power'];
+  const count=Math.min(...health.map(r=>types.reduce((sum,key)=>sum+r[key],0)));
+  $('telemetry').textContent='Минимум устройств с актуальными показаниями при просмотре — '+count+' из 100. Среднее время двух запросов к хабу — '+fmt(health.reduce((s,r)=>s+r.api_ms,0)/health.length)+' мс.';
+}
+$('environment').textContent='Хранилище — '+(meta.disk==='bind'?'выбранная папка':'диск Docker')+
+  '. Chromium '+(meta.chromium??'')+' — '+(meta.browser==='host'?'на компьютере':'в Docker без доступа к GPU компьютера')+
+  '. Память Docker — '+fmt(meta.docker_ram_mib/1024,2)+' ГиБ.';
+const mint='#64e1c0', blue='#8ebeff', gold='#f5c379';
+const tracks=[
+  ['CPU, % одного ядра',[[hub,'cpu','Хаб',mint],[browser,'cpuPct','Браузер',blue]]],
+  ['Память, МиБ',[[hub,'ws','Хаб',mint],[browser,'rssMiB','Браузер',blue]]],
+  ['Трафик хаба, Мбит/с',[[hub,'rx','Входящий',mint],[hub,'tx','Исходящий',blue]]],
+  ['Пропуски кадров, %',[[browser.filter(r=>r.frames>0).map(r=>({t:r.t,drop:100*r.dropped/r.frames})),'drop','Браузер',gold]]]
+];
+$('focus').disabled=steady<1;
+const marks=[[events.record_start,'Запись'],[events.opening,'Монитор'],[events.joint,'Замер']];
+// One marker per group of completed fragments, aligned with the hub clock.
+const allClips=data.clips.filter(c=>c.full && c.camera===1);
+allClips.forEach((c,i)=>marks.push([c.end_ms/1000-meta.epoch,'Файл '+(i+1)]));
+function draw() {
+  const boxes=[];
+  const from=$('focus').checked?events.joint:0;
+  const span=Math.max(1,end-from);
+  $('charts').replaceChildren();
+  $('range').textContent='С начала замеров, мин:с · '+clock(from)+' – '+clock(end)+' · Для точных значений ведите по графику';
+  for(const [title,lines] of tracks) {
+    const series=lines.map(([points,key,tag,col])=>[points.filter(r=>r.t>=from&&r.t<=end),key,tag,col]);
+    if(!series.some(([p])=>p.length))continue;
+    const plot=document.createElement('div');
+    plot.className='plot';
+    plot.innerHTML='<div class="flex"><h3>'+title+'</h3><div class="legend"></div></div><svg role="img"></svg>';
+    $('charts').append(plot);
+    const legend=plot.querySelector('.legend'),svg=plot.querySelector('svg');
+    const w=svg.clientWidth || 900,h=w<600?150:185,left=w<600?39:54,right=w-15;
+    const x=t=>left+(right-left)*(t-from)/span;
+    const peak=Math.max(1,...series.flatMap(([p,k])=>p.map(r=>r[k])));
+    const scale=10**Math.floor(Math.log10(peak/4));
+    const step=Math.ceil(peak/4/scale)*scale,top=step*4;
+    const y=v=>25+h*(1-v/top);
+    svg.setAttribute('viewBox','0 0 '+w+' '+(h+56));
+    svg.setAttribute('aria-label',title);
+    let shapes='';
+    for(let i=0;i<5;i++){
+      const row=y(i*step);
+      shapes+='<path d="M'+left+' '+row+'H'+right+'" stroke="#323b41"/><text x="'+(left-6)+'" y="'+(row+4)+'" text-anchor="end">'+fmt(i*step,step<1?1:0)+'</text>';
+    }
+    const interval=[5,10,15,30,60,120,180,300,600].find(n=>span/n<(right-left)/60) || 600;
+    for(let t=from;t<=end;t+=interval)shapes+='<text x="'+x(t)+'" y="'+(h+46)+'" text-anchor="middle">'+clock(t)+'</text>';
+    let edge=0;
+    for (const [t,name] of marks){
+      if(t==null || t<from || t>end)continue;
+      const pos=Math.max(left,Math.min(x(t)-18,right-57));
+      if(pos<edge && w<850)continue;
+      const yy=pos<edge?22:12;
+      edge=pos+60;
+      shapes+='<text class="marker" x="'+pos+'" y="'+yy+'">'+name+'</text><path d="M'+x(t)+' 25v'+h+'" stroke="#f5c37988" stroke-dasharray="3 4"/>';
+    }
+    for(const [points,key,tag,col] of series){
+      const xy=points.map(r=>x(r.t).toFixed(2)+','+y(r[key]).toFixed(2)).join(' ');
+      if(points.length)shapes+='<polygon points="'+x(points[0].t)+','+y(0)+' '+xy+' '+x(points.at(-1).t)+','+y(0)+'" fill="'+col+'0d"/><polyline points="'+xy+'" stroke="'+col+'" fill="none" stroke-width="2.2" stroke-linejoin="round"/>';
+    }
+    svg.innerHTML=shapes+'<line y1="25" y2="'+(25+h)+'" stroke="#fff" opacity=".7" visibility="hidden"/>';
+    const cursor=svg.querySelector('line');
+    boxes.push(time=>{
+      cursor.setAttribute('visibility',time==null?'hidden':'visible');
+      cursor.setAttribute('x1',x(time));cursor.setAttribute('x2',x(time));
+      legend.textContent=time==null?'':clock(time)+' ';
+      for(const [p,k,tag,col] of series){
+        const label=document.createElement('span');
+        label.style.color=col;
+        label.textContent='● '+tag;
+        if(time!=null) {
+          const r=p.reduce((best,a)=>Math.abs(a.t-time)<Math.abs((best?.t??Infinity)-time)?a:best,null);
+          label.textContent+='  '+(r && Math.abs(r.t-time)<=5?fmt(r[k],2):'—');
+        }
+        legend.append(label);
+      }
+    });
+    boxes.at(-1)(null);
+    svg.onpointermove=e=>{
+      const t=from+span*Math.min(1,Math.max(0,(e.clientX-svg.getBoundingClientRect().left-left)/(right-left)));
+      boxes.forEach(f=>f(t));
+    };
+    svg.onpointerleave=()=>boxes.forEach(f=>f(null));
+  }
+}
+$('focus').onchange=draw;
+window.addEventListener('resize',draw);
+draw();
+</script>
+</html>

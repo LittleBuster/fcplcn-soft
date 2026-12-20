@@ -7,8 +7,15 @@ const https = require('node:https');
 const { join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { cameraRoute, cameraResult, cameraResponse, cameraError } = require('./camera-client.cjs');
-const { validLeakRevision, validLeakTelemetry, leakStatus } = require('./generated/cloud.cjs');
+const {
+  validLeakRevision,
+  validLeakTelemetry,
+  leakStatus,
+  projectSecurity,
+  securityPhase,
+} = require('./generated/cloud.cjs');
 const { portalRoute, portalResult, saveLog } = require('./portal-client.cjs');
+const { watchNotifications } = require('./notification-client.cjs');
 const illustrations = Object.freeze(
   require(
     process.versions.electron && require('electron').app.isPackaged
@@ -387,10 +394,7 @@ function tileEntry(d, device, source, item) {
         armed: d.value,
         triggered: d.triggered,
         readyToArm: fresh && data.readyToArm === true,
-        phase:
-          fresh && ['disarmed', 'armed', 'entry_delay', 'exit_delay', 'alarm'].includes(data.phase)
-            ? data.phase
-            : null,
+        phase: d.phase,
       });
     }
   }
@@ -404,19 +408,41 @@ const probeKeys = [
   'pumpReturnTemperatureC',
 ];
 
+// Older hubs omit the preference. A deliberate empty selection is distinct from that.
+function projectTemperatureSettings(settings) {
+  if (!record(settings)) return undefined;
+  const { revision, temperatureSource: source } = settings;
+  const valid =
+    typeof source?.deviceId === 'string' &&
+    /^fcplcn-[\w-]{1,96}$/.test(source.deviceId) &&
+    itemId(source.itemId);
+  return {
+    revision: Number.isSafeInteger(revision) && revision >= 0 ? revision : 0,
+    temperatureSource: valid
+      ? {
+          deviceId: source.deviceId,
+          itemId: source.itemId,
+          deviceName: text(source.deviceName, source.deviceId),
+          itemName: text(source.itemName, source.itemId),
+        }
+      : null,
+  };
+}
+
 function project(snapshot, home, user, includeTiles = false) {
   if (!Array.isArray(snapshot.devices) || !record(snapshot.scenes)) invalid();
   const online = snapshot.cloud?.online === true && snapshot.broker?.connected === true;
   const admin = user.isAdmin && home.canConfigure;
-  const control = online && home.role !== 'viewer' && !snapshot.scenes.activeRun;
+  const operator = online && home.role !== 'viewer';
+  const control = operator && !snapshot.scenes.activeRun;
   const devices = [],
     plcs = [],
     scenes = [];
   for (const plc of rows(snapshot.devices)) {
     if (typeof plc.id !== 'string' || !/^fcplcn-[\w-]{1,96}$/.test(plc.id)) continue;
     const active = online && plc.online === true && plc.status === 'online';
-    const canControl =
-      control && typeof plc.bootId === 'string' && /^[\w-]{1,96}$/.test(plc.bootId);
+    const validBoot = typeof plc.bootId === 'string' && /^[\w-]{1,96}$/.test(plc.bootId);
+    const canControl = control && validBoot;
     const name = text(plc.name, plc.id);
     const room = text(plc.room, name);
     // IrrigationCard also looks up device.controllers.tanks when used outside the pult.
@@ -460,7 +486,8 @@ function project(snapshot, home, user, includeTiles = false) {
       if (kind === 'security') {
         const alarm = channel(kind, { id: 'alarm', name: 'Охрана' }, fresh);
         alarm.value = fresh ? flag(data.armed) : null;
-        alarm.triggered = fresh ? data.phase === 'alarm' || flag(data.triggered) : null;
+        alarm.phase = fresh ? securityPhase(data) : null;
+        alarm.triggered = fresh ? alarm.phase === 'alarm' : null;
         alarm.writable =
           canControl &&
           (home.securityControl || admin) &&
@@ -479,6 +506,7 @@ function project(snapshot, home, user, includeTiles = false) {
               id: zone.id,
               name: text(zone.name, zone.id),
               input: text(zone.inputId),
+              ...(text(zone.sensorType) && { sensorType: text(zone.sensorType) }),
               active: fresh && zone.available === true ? flag(zone.active) : null,
               latched: fresh && alarm.value === true && zone.latched === true,
               error: fresh ? text(zone.error) : '',
@@ -504,8 +532,10 @@ function project(snapshot, home, user, includeTiles = false) {
             sensors.every((sensor) => sensor.wet === false);
           device.value = !fresh ? null : wet ? true : dry ? false : null;
           device.valveOpen = fresh ? flag(item.valveOpen) : null;
-          device.canClose = canControl && fresh && plc.management?.supported === true;
+          // HubControl explicitly allows closing the water during a scene.
+          device.canClose = operator && validBoot && fresh && plc.management?.supported === true;
           device.canOpen =
+            canControl &&
             device.canClose &&
             admin &&
             validLeakRevision(data.revision) &&
@@ -598,7 +628,18 @@ function project(snapshot, home, user, includeTiles = false) {
       writable: control && (admin || (!restricted && (!security || home.securityControl))),
     });
   }
-  return { online, lastSeenAt: text(snapshot.cloud?.lastSeenAt) || null, devices, plcs, scenes };
+  return {
+    online,
+    lastSeenAt: text(snapshot.cloud?.lastSeenAt) || null,
+    devices,
+    plcs,
+    scenes,
+    ...(includeTiles &&
+      record(snapshot.houseSecurity) && {
+        houseSecurity: projectSecurity(snapshot.houseSecurity),
+      }),
+    ...(includeTiles && { pult: projectTemperatureSettings(snapshot.pult) }),
+  };
 }
 
 function thermostatPayload(config, target, observed, setpointC) {
@@ -737,7 +778,8 @@ class HomeCloud {
   async #request(session, path, payload, method = payload ? 'POST' : 'GET', options) {
     const portal = options?.portal;
     const camera = portal ? undefined : options;
-    const login = path === '/auth/login',
+    const enrolling = path === '/auth/setup' || path === '/invites/accept';
+    const login = path === '/auth/login' || (enrolling && !session.cookie),
       logout = path === '/auth/logout',
       changingAccount = path === '/auth/account';
     if (!logout && this.session !== session) expired();
@@ -753,7 +795,7 @@ class HomeCloud {
       headers['Content-Length'] = String(payload.byteLength);
     }
     if (portal?.log) headers.Accept = 'text/plain, application/json';
-    const media = camera?.media;
+    const media = portal?.stream ? 'text/event-stream' : camera?.media;
     if (media) {
       headers.Accept = media;
       headers['Accept-Encoding'] = 'identity';
@@ -797,6 +839,19 @@ class HomeCloud {
       await response.body?.cancel().catch(() => {});
     if (!logout && this.session !== session) expired();
     const { status, data, cookies } = response;
+    if (enrolling && status >= 400 && status !== 401 && status !== 429) {
+      if (path === '/auth/setup')
+        throw new ClientError(
+          'Проверьте код первого запуска и данные владельца. Настройка доступна только для нового облака.',
+        );
+      throw new ClientError(
+        status === 404
+          ? 'Приглашение истекло или уже использовано.'
+          : status === 409
+            ? 'Учётная запись уже есть. Войдите и примите приглашение в профиле.'
+            : 'Проверьте приглашение и адрес электронной почты.',
+      );
+    }
     // A reply from the old cookie must never invalidate a renewed session.
     if (superseded || (session.updatingAccount && !changingAccount && status === 401))
       throw new ClientError('Учётные данные изменились. Обновите страницу.', 'ABORTED');
@@ -825,7 +880,7 @@ class HomeCloud {
       }
       if (!logout) {
         this.session = undefined;
-        session.abort.abort();
+        session.abort.abort('expired');
       }
       expired();
     }
@@ -844,6 +899,7 @@ class HomeCloud {
         }[status];
         throw new ClientError(message || 'Облако не подтвердило операцию.', 'PORTAL', status);
       }
+      if (portal.stream) return response;
       if (!changingAccount) return data;
     }
     if (status === 403) deny();
@@ -904,11 +960,13 @@ class HomeCloud {
           session.homes = [];
         }
         session.user = user;
+        if (payload?.password) session.passwordPrompt = false;
         ++session.accountRevision;
         ++session.homeRevision;
       }
       session.cookie = cookie.split(';')[0];
       session.csrf = data.csrfToken;
+      if (changingAccount) session.notifications?.reconnect();
       if (changingAccount) return { authenticated: true, user: session.user };
     }
     return data;
@@ -926,6 +984,94 @@ class HomeCloud {
       (totp != null && (typeof totp !== 'string' || totp.length > 64))
     )
       throw new ClientError('Проверьте данные для входа.');
+    return this.#authenticate(server, '/auth/login', {
+      username: username.trim(),
+      password,
+      ...(totp?.trim() && { totp: totp.trim() }),
+    });
+  }
+
+  async invitation(origin, token) {
+    const server = originOf(origin);
+    if (
+      typeof token !== 'string' ||
+      !/^[\w-]{43}$/.test(token) ||
+      (this.session && this.session.origin !== server)
+    )
+      throw new ClientError('Укажите ссылку приглашения в выбранное облако.');
+    let response;
+    try {
+      response = await this.transport(new URL(server + '/api/v1/invites/' + token), {
+        method: 'GET',
+        headers: { Accept: 'application/json', Origin: server },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      throw new ClientError('Не удалось связаться с облаком.');
+    }
+    if (response.status !== 200 || !text(response.data?.homeName))
+      throw new ClientError('Приглашение недействительно или истекло.');
+    return {
+      homeName: text(response.data.homeName),
+      role: text(response.data.role),
+      emailRequired: response.data.emailRequired === true,
+    };
+  }
+
+  async enroll(input) {
+    const { origin, mode, token, setupKey, email, name, password } = input || {};
+    const server = originOf(origin);
+    const invite = mode === 'invite';
+    if (
+      invite
+        ? typeof token !== 'string' || !/^[\w-]{43}$/.test(token)
+        : mode !== 'setup' ||
+          typeof setupKey !== 'string' ||
+          !setupKey.trim() ||
+          setupKey.length > 512
+    )
+      throw new ClientError('Проверьте код или приглашение.');
+    if (this.session) {
+      const session = this.session;
+      if (
+        !invite ||
+        server !== session.origin ||
+        !session.user ||
+        input.existing !== true ||
+        session.busy
+      )
+        deny();
+      session.busy = true;
+      try {
+        const { homeId } = await this.#request(session, '/invites/accept', { token });
+        const homes = await this.#loadHomes(session);
+        return { homeId, user: session.user, homes };
+      } finally {
+        session.busy = false;
+      }
+    }
+    if (input.existing) expired();
+    if (
+      typeof email !== 'string' ||
+      email.length > 254 ||
+      !email.trim() ||
+      typeof name !== 'string' ||
+      !name.trim() ||
+      name.length > 96 ||
+      typeof password !== 'string' ||
+      password.length < 10 ||
+      Buffer.byteLength(password) > 256
+    )
+      throw new ClientError('Укажите имя, почту и пароль от 10 символов.');
+    return this.#authenticate(server, invite ? '/invites/accept' : '/auth/setup', {
+      email: email.trim(),
+      name: name.trim(),
+      password,
+      ...(invite ? { token } : { setupKey: setupKey.trim() }),
+    });
+  }
+
+  #startSession(server) {
     if (this.session) throw new ClientError('Завершите текущий сеанс перед новым входом.');
     const session = {
       origin: server,
@@ -936,29 +1082,88 @@ class HomeCloud {
       accountRevision: 0,
     };
     this.session = session;
+    return session;
+  }
+
+  async #authenticate(server, path, body) {
+    const session = this.#startSession(server);
     try {
-      const result = await this.#request(session, '/auth/login', {
-        username: username.trim(),
-        password,
-        ...(totp?.trim() && { totp: totp.trim() }),
-      });
+      const result = await this.#request(session, path, body);
       const user = userView(result.user);
       const homes = await this.#loadHomes(session, user);
       if (this.session !== session) expired();
       session.user = user;
-      return { user, homes };
+      session.notificationSinceUs = result.notificationSinceUs;
+      session.passwordPrompt = body.password === '';
+      return {
+        user,
+        homes,
+        ...(body.password === '' && { passwordPrompt: true }),
+        ...(path === '/invites/accept' && { homeId: result.homeId }),
+      };
     } catch (error) {
       if (this.session === session) await this.logout();
       throw error;
     }
   }
 
+  // Only the native login store can supply this credential. Never assume a cached
+  // user or any previous permissions until both server checks have succeeded.
+  async restore({ origin, cookie, csrf, userId }) {
+    if (
+      !uuid(userId) ||
+      typeof cookie !== 'string' ||
+      !/^__Host-fcplcn_cloud=[\w-]{43}$/.test(cookie) ||
+      typeof csrf !== 'string' ||
+      !/^[\w-]{43}$/.test(csrf)
+    )
+      expired();
+    const session = this.#startSession(originOf(origin));
+    session.cookie = cookie;
+    session.csrf = csrf;
+    try {
+      const data = await this.#request(session, '/session');
+      const user = this.#sessionUser(session, data, userId);
+      const homes = await this.#loadHomes(session, user);
+      if (this.session !== session) expired();
+      session.user = user;
+      session.notificationSinceUs = data.notificationSinceUs;
+      return { user, homes };
+    } catch (error) {
+      // An interrupted check is not an explicit sign-out.
+      if (this.session === session) await this.disconnect();
+      throw error;
+    }
+  }
+
+  subscribeNotifications(onEvent, onExpired, onUnread) {
+    const session = this.session;
+    if (!session?.user) expired();
+    session.notifications?.stop();
+    if (!session.user.notificationsEnabled) return () => {};
+    const subscription = watchNotifications(
+      session,
+      (path, signal, portal) => this.#request(session, path, undefined, 'GET', { signal, portal }),
+      { onEvent, onExpired, onUnread },
+    );
+    session.notifications = subscription;
+    return () => {
+      subscription.stop();
+      if (session.notifications === subscription) delete session.notifications;
+    };
+  }
+
+  disconnect() {
+    const session = this.session;
+    this.session = undefined;
+    session?.abort.abort();
+    return this.positionWrites;
+  }
+
   async logout() {
     const session = this.session;
     if (!session) return this.positionWrites;
-    this.session = undefined;
-    session.abort.abort();
-    const pendingPosition = this.positionWrites;
+    const pendingPosition = this.disconnect();
     if (session.cookie) {
       try {
         await this.#request(session, '/auth/logout', {});
@@ -999,27 +1204,37 @@ class HomeCloud {
     return this.#loadHomes(session);
   }
 
-  async refreshAccount() {
-    const session = this.session;
-    if (!session?.user) expired();
-    const revision = ++session.accountRevision;
-    // GET /session renews the same cookie on the server. An expired session returns HTTP 200.
-    const data = await this.#request(session, '/session');
-    if (revision !== session.accountRevision) return { user: session.user, homes: session.homes };
+  #sessionUser(session, data, userId) {
+    if (this.session !== session) expired();
     if (
       data.authenticated !== true ||
-      data.user?.id !== session.user.id ||
+      data.user?.id !== userId ||
       data.csrfToken !== session.csrf
     ) {
       this.session = undefined;
-      session.abort.abort();
+      session.abort.abort('expired');
       expired();
     }
-    const user = userView(data.user);
+    return userView(data.user);
+  }
+
+  async refreshAccount() {
+    const session = this.session;
+    if (!session?.user) expired();
+    // A password change invalidates the old cookie before we receive its replacement.
+    if (session.updatingAccount) return { user: session.user, homes: session.homes };
+    const revision = ++session.accountRevision;
+    // GET /session renews the same cookie on the server. An expired session returns HTTP 200.
+    const data = await this.#request(session, '/session');
+    if (session.updatingAccount || revision !== session.accountRevision)
+      return { user: session.user, homes: session.homes };
+    const user = this.#sessionUser(session, data, session.user.id);
     if (user.isAdmin !== session.user.isAdmin) {
       session.snapshots.clear();
       session.homes = [];
     }
+    if (!session.user.notificationsEnabled && user.notificationsEnabled)
+      session.notificationSinceUs = data.notificationSinceUs;
     session.user = user;
     await this.#loadHomes(session);
     if (this.session !== session) expired();
@@ -1329,7 +1544,12 @@ class HomeCloud {
       !(setting || (keys === 'id,value' && typeof action.value === 'boolean'))
     )
       deny();
-    if (session.busy) throw new ClientError('Дождитесь завершения предыдущей команды.');
+    // A scene may take seconds to finish. Permit one concurrent close in its
+    // own home, keeping the lock until both requests have settled, in any order.
+    const closingDuringScene =
+      valve && !action.open && session.busy?.sceneHome === homeId && !session.busy.command;
+    if (session.busy && !closingDuringScene)
+      throw new ClientError('Дождитесь завершения предыдущей команды.');
     const previous = session.snapshots.get(homeId);
     if (!previous) stale();
     function target(data) {
@@ -1362,7 +1582,9 @@ class HomeCloud {
       };
     }
     const before = target(previous);
-    session.busy = true;
+    const lock = (session.busy ||= {});
+    if (scene) lock.sceneHome = homeId;
+    else lock.command = true;
     try {
       // Re-read before sending. Never silently retarget a click after reconnection or edits.
       const current = await this.#request(session, base + '/overview');
@@ -1421,7 +1643,9 @@ class HomeCloud {
       }
       return { status: 'applied' };
     } finally {
-      session.busy = false;
+      if (scene) delete lock.sceneHome;
+      else delete lock.command;
+      if (!lock.sceneHome && !lock.command) session.busy = false;
     }
   }
 

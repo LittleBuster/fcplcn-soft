@@ -123,6 +123,7 @@ export function engineOptions(
     | 'knownPlcIds'
     | 'onLabelsChanged'
     | 'onMeteo'
+    | 'onOutput'
     | 'onThermostats'
     | 'onLeaks'
     | 'onSecurityAlarm'

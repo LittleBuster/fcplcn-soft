@@ -1,0 +1,101 @@
+.security-details {
+  --label: var(--text);
+  --subtle: var(--muted);
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.security-details .house-security {
+  margin-bottom: 0;
+  padding: 18px;
+}
+
+.security-details .house-security-title .eyebrow,
+.security-details .house-security-details,
+.security-details .house-security-count {
+  font-size: 13px;
+}
+
+.security-details .house-security-title .eyebrow {
+  color: var(--muted);
+}
+
+.security-details .house-security-details li {
+  margin-top: 6px;
+  padding-block: 8px;
+}
+
+.security-filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.security-filters button {
+  white-space: normal;
+}
+
+.security-device {
+  min-width: 0;
+  padding: 0 16px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.security-device header,
+.sensor-camera {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.security-device header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: 16px;
+}
+
+.security-device small,
+.security-device p {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.security-device h3 small {
+  display: inline;
+  font-weight: normal;
+}
+
+.sensor-camera {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.sensor-camera strong {
+  color: var(--text);
+}
+
+.sensor-camera span {
+  margin-left: auto;
+  max-width: 34%;
+}
+
+.sensor-camera .normal {
+  color: var(--mint);
+}
+
+.security-device .alarm {
+  color: var(--error);
+}
+
+.sensor-camera .button {
+  max-width: 32%;
+  min-width: 42px;
+  white-space: normal;
+}

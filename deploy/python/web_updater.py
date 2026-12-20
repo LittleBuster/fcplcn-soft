@@ -15,6 +15,7 @@ import time
 from fcplcn import parser
 from lib.common import DeploymentError, Runner, deployment_lock, docker_prefix, read_json
 from lib.docker import installed_stack
+from lib.hub_announcement import announce
 from lib.lifecycle import deploy
 from lib.recovery import require_recovered
 from lib.sources import github_repository
@@ -192,6 +193,8 @@ def main(argv=None, *, hub_only=False):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         worker.resume()
         threading.Thread(target=worker.heartbeat, daemon=True).start()
+        if worker.role == "hub" and os.environ.get("FCPLCN_HUB_ANNOUNCE") != "0":
+            threading.Thread(target=announce, args=(state,), daemon=True).start()
         while True:
             try:
                 if worker.tick():

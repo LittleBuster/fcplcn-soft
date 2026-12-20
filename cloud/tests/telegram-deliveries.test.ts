@@ -67,6 +67,49 @@ async function fixture(t: TestContext) {
 const event = (message: string) => ({ id: randomUUID(), at: new Date().toISOString(), message });
 
 test(
+  'only confirmed, active and previously seen hub links produce one outage and one recovery',
+  options,
+  async (t) => {
+    const { db, home, ingress } = await fixture(t);
+    const { hubId, homeId } = await home([]);
+    const user = randomUUID();
+    await db.query(
+      "INSERT INTO cloud_users (id,username,name,password_hash) VALUES ($1,'operator','Участник','test')",
+      [user],
+    );
+    await db.query(
+      "INSERT INTO cloud_members (home_id,user_id,role,security_control) VALUES ($1,$2,'operator',false)",
+      [homeId, user],
+    );
+    const empty = new Set();
+    assert.deepEqual(await ingress.hubConnections([]), empty);
+    await db.query("UPDATE cloud_hubs SET last_seen_at=now()-interval '20 seconds' WHERE id=$1", [
+      hubId,
+    ]);
+    assert.deepEqual(await ingress.hubConnections([]), empty);
+    await db.query("UPDATE cloud_hubs SET last_seen_at=now()-interval '2 minutes' WHERE id=$1", [
+      hubId,
+    ]);
+    assert.deepEqual(await ingress.hubConnections([hubId]), empty);
+    assert.deepEqual(await ingress.hubConnections([]), new Set([user]));
+    const restarted = new CloudNotifications(db);
+    assert.deepEqual(await restarted.hubConnections([]), empty);
+    assert.deepEqual(await restarted.hubConnections([hubId]), new Set([user]));
+    assert.deepEqual(await restarted.hubConnections([hubId]), empty);
+    await db.query('UPDATE cloud_hubs SET revoked_at=now() WHERE id=$1', [hubId]);
+    assert.deepEqual(await ingress.hubConnections([]), empty);
+    const { notifications } = await ingress.list(user);
+    assert.deepEqual(
+      notifications.map(({ kind, recovered }) => [kind, recovered]),
+      [
+        ['offline', true],
+        ['offline', false],
+      ],
+    );
+  },
+);
+
+test(
   'maintenance frees only expired credentials, retired hub identities and excess photo payloads',
   options,
   async (t) => {

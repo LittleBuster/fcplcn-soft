@@ -8,6 +8,7 @@ export interface CloudNotification {
   homeName: string;
   at: string;
   message: string;
+  hasPhoto?: boolean;
   read: boolean;
 }
 

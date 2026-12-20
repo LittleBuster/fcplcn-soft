@@ -3,7 +3,53 @@
 const assert = require('node:assert/strict');
 const { expect } = require('@playwright/test');
 
+async function checkDiscoveryLink(browser, base) {
+  const page = await browser.newPage({ viewport: { width: 360, height: 780 } });
+  const scans = [];
+  try {
+    await page.route(base + '/api/v1/plc-discovery/scan', (route) => {
+      scans.push(route.request().postDataJSON());
+      return route.fulfill({ json: { address: null, subnet: null, devices: [] } });
+    });
+    await page.route(base + '/api/v1/overview', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), devices: [] } });
+    });
+    await page.clock.install();
+    await page.goto(base + '/#new-devices');
+    await page.getByRole('button', { name: 'Войти в хаб' }).click();
+    await page.locator('[data-password-setup]').getByRole('button', { name: 'Позже' }).click();
+    const search = page.getByRole('button', { name: 'Искать PLC', exact: true });
+    await expect(search).toBeVisible();
+    await page.reload();
+    await expect(search).toBeVisible();
+    await page.clock.fastForward(21_000);
+    assert.deepEqual(
+      scans,
+      [],
+      'Ссылка и таймер не должны запускать поиск без участия пользователя',
+    );
+    await search.click();
+    await expect(page.getByRole('heading', { name: 'Укажите локальный IP хаба' })).toBeVisible();
+    assert.deepEqual(scans, [{}]);
+
+    await page.locator('[data-nav="devices"]').click();
+    await expect(page.getByRole('heading', { name: 'Добавим первый контроллер?' })).toBeVisible();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
+      false,
+    );
+    await page.getByRole('button', { name: 'Найти и добавить ПЛК' }).click();
+    await expect(page).toHaveURL(base + '/#new-devices');
+    await expect(page.getByRole('heading', { name: 'Укажите локальный IP хаба' })).toBeVisible();
+    assert.deepEqual(scans, [{}, {}]);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkNewDevices({ page, base, expectHttpError }) {
+  await checkDiscoveryLink(page.context().browser(), base);
   const address = '192.168.50.10';
   const device = {
     deviceId: 'fcplcn-browser-entry',
@@ -108,7 +154,7 @@ async function checkNewDevices({ page, base, expectHttpError }) {
     const main = page.locator('main');
     await expect(main.locator(`[data-device-id="${offline.deviceId}"]`)).toBeVisible();
     const search = async () => {
-      await main.getByRole('button', { name: 'Новые устройства', exact: true }).click();
+      await main.getByRole('button', { name: 'Найти и добавить ПЛК', exact: true }).click();
       await expect(main.getByRole('heading', { name: 'Укажите локальный IP хаба' })).toBeVisible();
       await main.getByRole('textbox', { name: 'IP хаба в локальной сети' }).fill(address);
       await main.getByRole('button', { name: 'Искать PLC' }).click();

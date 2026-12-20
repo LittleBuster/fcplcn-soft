@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'preact/hooks';
+import { api } from '../api';
 import { Icon } from '../icons';
 import type { CloudNotification, useCloudNotifications } from '../hooks/use-cloud-notifications';
 
@@ -10,6 +12,55 @@ function notificationsByDay(notifications: CloudNotification[]) {
     else groups.set(day, [notification]);
   }
   return groups;
+}
+
+function AlarmPhoto({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  const [jpeg, setJpeg] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const request = new AbortController();
+    api<{ jpeg: string }>(`/notifications/${id}/photo`, undefined, 'GET', request.signal)
+      .then(({ jpeg }) => {
+        if (typeof jpeg !== 'string' || !jpeg.startsWith('/9j/')) throw new Error();
+        if (!request.signal.aborted) setJpeg(jpeg);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setFailed(true);
+      });
+    return () => request.abort();
+  }, [open, id]);
+
+  return (
+    <div class="alarm-photo">
+      <button
+        type="button"
+        class="text-button"
+        aria-expanded={open}
+        onClick={() => {
+          setJpeg('');
+          setFailed(false);
+          setOpen(!open);
+        }}
+      >
+        <Icon name="camera" />
+        {open ? 'Скрыть снимок' : 'Фото при тревоге'}
+      </button>
+      {open &&
+        (failed ? (
+          <p role="status">Снимок недоступен</p>
+        ) : jpeg ? (
+          <img
+            alt="Кадр с камеры в момент тревоги"
+            src={'data:image/jpeg;base64,' + jpeg}
+            onError={() => setFailed(true)}
+          />
+        ) : (
+          <p role="status">Загружаем снимок…</p>
+        ))}
+    </div>
+  );
 }
 
 export function NotificationsPage({
@@ -77,6 +128,7 @@ export function NotificationsPage({
                     {!notice.read ? <span class="notification-new">Новое</span> : null}
                   </div>
                   <p>{notice.message}</p>
+                  {notice.hasPhoto && <AlarmPhoto id={notice.id} />}
                   {!notice.read ? (
                     <button
                       type="button"

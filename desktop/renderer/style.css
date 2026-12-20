@@ -331,6 +331,15 @@ footer b {
     radial-gradient(ellipse at 75% 65%, #21413b, transparent 58%),
     linear-gradient(110deg, #1b232a, #162326 98%);
 }
+.hero.offline {
+  background: radial-gradient(ellipse at 75% 65%, #35393e, #1b2025 65%);
+}
+.hero.offline .dots,
+.hero.offline .house,
+.object-image.offline img,
+.option.offline img {
+  filter: grayscale(1);
+}
 .dots {
   position: absolute;
   inset: 0;
@@ -514,6 +523,9 @@ footer b {
   letter-spacing: 0;
   gap: 8px;
   color: var(--muted);
+}
+[data-home-panel] .choose-home {
+  max-width: min(100%, 320px);
 }
 [data-home-cameras] .choose-home {
   max-width: clamp(140px, calc(100vw - 936px), 320px);
@@ -839,6 +851,9 @@ dialog {
 dialog::backdrop {
   background: #06090cc4;
   backdrop-filter: blur(4px);
+}
+#dialog:has([data-sensor-cameras]) {
+  width: min(820px, calc(100vw - 48px));
 }
 .modal-head {
   margin-bottom: 21px;

@@ -1,9 +1,9 @@
 /** @file Shared server log viewer in both admin panels. No production log files required. */
 'use strict';
 const assert = require('node:assert/strict');
-const { expect } = require('@playwright/test');
 
-async function checkSystemLogs(browser, base, service) {
+// Use the caller's Playwright instance. Hub and cloud have separate installations.
+async function checkSystemLogs(browser, base, service, expect) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   page.setDefaultTimeout(6000);
   const errors = [];

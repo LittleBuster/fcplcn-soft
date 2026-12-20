@@ -350,6 +350,7 @@ test('all graph types are read-only for cloud home members', () => {
     device + '/meteo/sensor-1/history',
     device + '/thermostats/room-1/history',
     device + '/heating/history',
+    device + '/runtime/history',
     device + '/connection-history',
     '/devices/connection-history',
   ];

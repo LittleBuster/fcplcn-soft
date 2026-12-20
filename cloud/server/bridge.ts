@@ -227,6 +227,9 @@ export class CloudBridge {
     for (const { state } of this.observations.values())
       state.snapshot = recentSnapshot(state.snapshot);
   }
+  onlineHubIds(): string[] {
+    return [...this.observations.keys()].filter((id) => this.liveObservation(id));
+  }
   snapshot(hubId: string): CloudHubView {
     const row = this.observations.get(hubId);
     return {

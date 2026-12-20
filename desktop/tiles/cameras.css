@@ -35,37 +35,6 @@
   border-radius: 16px;
 }
 
-.sensor-camera {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-bottom: 1px solid var(--line);
-  padding: 10px 0;
-  gap: 12px;
-  overflow-wrap: anywhere;
-}
-
-.sensor-camera small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-}
-.sensor-camera .normal {
-  color: var(--mint);
-}
-.sensor-camera .alarm {
-  color: var(--error);
-}
-
-.sensor-camera .button {
-  max-width: 60%;
-  white-space: normal;
-}
-
-.sensor-camera .button:enabled .icon {
-  color: var(--mint);
-}
-
 input:not([type='checkbox'], [type='range']),
 select {
   min-width: 0;
@@ -136,5 +105,154 @@ summary:focus-visible {
 
   :host .camera-monitor-screen input {
     width: 140px;
+  }
+}
+
+:host .camera-monitor-frame.detached {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+:host .detached .button.small {
+  font-size: 13px;
+  min-height: 36px;
+  padding: 7px 11px;
+  gap: 7px;
+}
+
+.detached .camera-monitor-actions > select {
+  max-width: 175px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
+.monitor-toolbar,
+.monitor-modes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.monitor-modes {
+  background: var(--inset);
+  border: 1px solid var(--line);
+  padding: 3px;
+  border-radius: 10px;
+  gap: 3px;
+}
+
+.monitor-modes button {
+  min-height: 28px;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 7px;
+  font-size: 13px;
+  padding: 4px 12px;
+}
+
+.monitor-modes button[aria-pressed='true'] {
+  color: var(--mint);
+  background: var(--tint);
+}
+
+.detached .camera-monitor-empty {
+  align-content: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.monitor-archive {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: auto minmax(160px, 1fr);
+  gap: 16px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.monitor-toolbar {
+  flex-wrap: wrap;
+}
+
+.monitor-toolbar input {
+  color: var(--text);
+  height: 36px;
+}
+
+.monitor-timeline {
+  position: relative;
+  height: 23px;
+  margin: 0 8px 18px;
+  background: var(--inset);
+  border-radius: 4px;
+}
+
+.monitor-ticks {
+  position: absolute;
+  inset: auto 0 -19px;
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.monitor-timeline svg,
+.monitor-timeline input[type='range'] {
+  position: absolute;
+  margin: 0;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.monitor-timeline path {
+  stroke: var(--accent-border);
+  stroke-width: 4px;
+}
+
+.monitor-timeline input[type='range'] {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  appearance: none;
+  padding: 0;
+  left: -1px;
+  width: calc(100% + 2px);
+}
+
+.monitor-timeline input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  height: 29px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px var(--bg);
+}
+
+:host .detached [hidden],
+.detached:fullscreen .monitor-archive,
+.detached:fullscreen .camera-monitor-empty span {
+  display: none !important;
+}
+
+.detached .camera-video-player canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.detached:fullscreen .camera-video-player canvas {
+  object-fit: cover;
+}
+
+@media (max-width: 990px) {
+  .monitor-archive {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
   }
 }

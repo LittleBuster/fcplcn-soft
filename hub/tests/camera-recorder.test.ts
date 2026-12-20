@@ -162,6 +162,31 @@ test('a replaced parent folder cannot redirect archive access or cleanup through
   assert.equal(await exists(target), true);
 });
 
+test('a restored hub keeps the camera and its archive until the disk is confirmed', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-restored-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const archive = join(root, 'archive');
+  const video = await clip(new CameraArchiveStorage(archive), first, Date.now(), 'a');
+  new CameraStore(root).save([{ ...first, recording: { ...first.recording!, enabled: false } }]);
+  const remove = (service: CameraService) =>
+    service.dispatch({ kind: 'remove', id: first.id }, { baseRevision: first.revision }, {});
+  const paused = new CameraService(root, false, undefined, undefined, null);
+  try {
+    await assert.rejects(remove(paused), { statusCode: 409 });
+    assert.equal(new CameraStore(root).cameras[0].id, first.id);
+    assert.equal(await exists(video), true);
+  } finally {
+    await paused.close();
+  }
+  const confirmed = new CameraService(root, false, undefined, undefined, archive);
+  try {
+    assert.equal((await remove(confirmed)).status, 200);
+    assert.equal(await exists(video), false);
+  } finally {
+    await confirmed.close();
+  }
+});
+
 test('camera deletion commits settings first and resumes unavailable archive cleanup on restart', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-recording-removal-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -194,6 +219,9 @@ test('camera deletion commits settings first and resumes unavailable archive cle
     await service.close();
   }
 
+  const paused = new CameraService(settings, false, undefined, undefined, null);
+  await paused.close();
+  assert.deepEqual(new CameraStore(settings).pendingRemovals, [first.id]);
   await writeFile(join(archive, '.fcplcn-recordings'), '');
   const restarted = new CameraService(settings, false, undefined, undefined, archive, true);
   await restarted.close();
@@ -356,6 +384,95 @@ test('removing a camera clears its recordings across folders and preserves unrel
 });
 
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+
+test(
+  'archive seeks retain the preceding keyframe and the final seconds of the original TS',
+  { skip: !ffmpegAvailable, timeout: 20000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-archive-seek-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const archive = join(root, 'recordings');
+    const start = Date.now() - 15000;
+    const file = await clip(new CameraArchiveStorage(archive), first, start, 'a', {
+      durationMs: 13000,
+    });
+    const source = spawnSync('ffmpeg', [
+      '-v',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=128x72:rate=15',
+      '-t',
+      '13',
+      '-c:v',
+      'libx264',
+      '-threads',
+      '1',
+      '-g',
+      '30',
+      '-sc_threshold',
+      '0',
+      '-f',
+      'mpegts',
+      file,
+    ]);
+    assert.equal(source.status, 0, String(source.stderr));
+    const hashes = (path: string) => {
+      const read = spawnSync(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-select_streams',
+          'v:0',
+          '-show_packets',
+          '-show_entries',
+          'packet=flags,data_hash',
+          '-show_data_hash',
+          'sha256',
+          '-of',
+          'json',
+          path,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(read.status, 0, read.stderr);
+      const { packets } = JSON.parse(read.stdout) as {
+        packets: { flags: string; data_hash: string }[];
+      };
+      return packets
+        .filter((packet) => packet.flags.startsWith('K'))
+        .map((packet) => packet.data_hash);
+    };
+    const original = hashes(file);
+    assert.equal(original.length, 7);
+    new CameraStore(root).save([{ ...first, recording: { ...first.recording!, enabled: false } }]);
+    const service = new CameraService(root);
+    try {
+      for (const skip of [2100, 12200]) {
+        const { data } = await service.dispatch(
+          { kind: 'stream', id: first.id },
+          { archiveAt: start + skip },
+          {},
+        );
+        const { id, archiveStartAt } = data as { id: string; archiveStartAt: number };
+        const index = Math.floor(skip / 2000);
+        assert.equal(archiveStartAt, start + index * 2000);
+        await waitFor(() => service.streams.status(id).ready);
+        const segment = await service.streams.media(id, 'segment-00000000.ts');
+        const result = join(root, 'played.ts');
+        await writeFile(result, segment);
+        assert.ok(original[index]);
+        assert.equal(hashes(result)[0], original[index]);
+        await service.streams.stop(id, {});
+      }
+    } finally {
+      await service.close();
+    }
+  },
+);
 
 async function waitFor<T>(check: () => T | Promise<T>): Promise<NonNullable<T>> {
   for (let attempt = 0; attempt < 75; attempt++) {

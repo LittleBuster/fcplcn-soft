@@ -14,7 +14,7 @@ import { useHubScenes } from '../../hub/web/src/hooks/use-hub-scenes';
 import { ActionNotice, ConnectionNotice } from '../../hub/web/src/app/notices';
 import { Icon } from '../../hub/web/src/icons';
 import { ScenesPanel } from '../../hub/web/src/scenes';
-import { DevicesPage } from '../../hub/web/src/pages/devices';
+import { DevicesPage, PlcDiscoveryButton } from '../../hub/web/src/pages/devices';
 import { DevicePage } from '../../hub/web/src/pages/device';
 import { ActivityPage } from '../../hub/web/src/pages/activity';
 import { CloudFirmwarePanel } from '../../cloud/web/src/firmware';
@@ -22,6 +22,7 @@ import { HistoryPage } from '../../cloud/web/src/pages/history-page';
 import { useCloudHistory } from '../../cloud/web/src/hooks/use-cloud-history';
 import { download } from './panel-bridge';
 import { PLCEditor } from './panels-editor';
+import { TemperaturePanel, type TemperatureSession } from './temperature';
 
 type Upload = NonNullable<Parameters<typeof CloudFirmwarePanel>[0]['upload']>;
 export interface PanelSession {
@@ -29,6 +30,7 @@ export interface PanelSession {
   home: HomeView;
   user: CloudUser;
   deviceId?: string;
+  discoverPlc(): void;
   api: {
     portal(
       id: string,
@@ -210,7 +212,8 @@ function Panels({ session }: { session: PanelSession }) {
           <ConnectionNotice snapshot={snapshot} loadError={loadError} />
           <ActionNotice notice={notices.notice} onDismiss={() => notices.setNotice(null)} />
           {!snapshot ? (
-            <div class="panel empty-state" role="status">
+            <div class="panel empty-state panel-connecting" role="status">
+              {tab === 'controllers' && <PlcDiscoveryButton onDiscover={session.discoverPlc} />}
               {loadError ? (
                 <button class="button secondary" onClick={() => void data.refresh()}>
                   <Icon name="refresh" />
@@ -286,6 +289,7 @@ function Panels({ session }: { session: PanelSession }) {
           ) : (
             <DevicesPage
               snapshot={snapshot}
+              onDiscover={session.discoverPlc}
               navigation={{
                 ...navigation,
                 view: 'devices',
@@ -302,7 +306,7 @@ function Panels({ session }: { session: PanelSession }) {
   );
 }
 
-export function mount(container: HTMLElement, session: PanelSession) {
+export function mount(container: HTMLElement, session: PanelSession | TemperatureSession) {
   const shadow = container.attachShadow({ mode: 'open' });
   const styles = document.createElement('link');
   styles.rel = 'stylesheet';
@@ -311,6 +315,7 @@ export function mount(container: HTMLElement, session: PanelSession) {
   shadow.append(styles, panel);
   shadow.addEventListener('click', download);
   if (!session.home) panel.textContent = 'Сначала выберите дом.';
+  else if ('settings' in session) render(<TemperaturePanel session={session} />, panel);
   else if (session.tab === 'controllers' && !(session.user.isAdmin && session.home.canConfigure))
     panel.textContent = 'Настройки контроллеров доступны администратору дома.';
   else render(<Panels session={session} />, panel);

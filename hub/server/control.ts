@@ -105,6 +105,8 @@ export class HubControl {
       meteoHistory: readers.meteoHistory ?? this.historyReaders.meteoHistory,
       thermostatHistory: readers.thermostatHistory ?? this.historyReaders.thermostatHistory,
       heatingHistory: readers.heatingHistory ?? this.historyReaders.heatingHistory,
+      powerHistory: readers.powerHistory ?? this.historyReaders.powerHistory,
+      runtimeHistory: readers.runtimeHistory ?? this.historyReaders.runtimeHistory,
       connectionOutages: readers.connectionOutages ?? this.historyReaders.connectionOutages,
     };
   }

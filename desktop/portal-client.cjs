@@ -15,6 +15,7 @@ const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const userUpdate = new RegExp('^PATCH /admin/users/' + uuid + '$');
 const member = new RegExp('^(?:PATCH|DELETE) /members/' + uuid + '$');
 const revoke = new RegExp('^DELETE /hubs/' + uuid + '$');
+const alarmPhoto = new RegExp('^GET /notifications/' + uuid + '/photo$');
 const install = new RegExp('^POST /firmware/' + uuid + '/install$');
 const journal = /^GET \/system\/logs\/(\d{4}-\d{2}-\d{2})(\?download=1)?$/;
 const account = new Set([
@@ -112,6 +113,7 @@ function portalRoute(user, home, scope, route, method, body, snapshot) {
   if (scope !== 'cloud') return;
   const operation = method + ' ' + route;
   if (account.has(operation)) return { path: route };
+  if (user.notificationsEnabled && alarmPhoto.test(operation)) return { path: route };
   if (user.isAdmin) {
     if (administration.has(operation) || userUpdate.test(operation)) return { path: route };
     const file = journal.exec(operation);

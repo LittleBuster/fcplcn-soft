@@ -29,10 +29,13 @@ const tables13 = [
   'hub_heating_points',
   'hub_cloud_notification_outbox',
 ];
-const tables = [...tables13, 'hub_power_intervals'];
-export const databaseSchema = 14;
+const tables14 = [...tables13, 'hub_power_intervals'];
+const tables = [...tables14, 'hub_runtime_intervals'];
+export const databaseSchema = 16;
 const snapshotTables = new Map([
   [13, tables13],
+  [14, tables14],
+  [15, tables14],
   [databaseSchema, tables],
 ]);
 export const supportsDatabaseSchema = (schema: number) => snapshotTables.has(schema);
@@ -140,6 +143,7 @@ async function history(db: Client) {
        UNION ALL SELECT to_timestamp(min(at_ms)/1000.), to_timestamp(max(at_ms)/1000.) FROM hub_heating_points
        UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_heating_intervals
        UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_power_intervals
+       UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_runtime_intervals
      ) AS dates`,
   );
   const { first, last } = rows[0];
@@ -225,6 +229,8 @@ async function transferVersion(db: Client, schema: string) {
   );
   if (!rows.length) return;
   if (rows[0].owned && rows[0].marker === marker13) return 13;
+  if (rows[0].owned && rows[0].marker === marker13 + ' v14') return 14;
+  if (rows[0].owned && rows[0].marker === marker13 + ' v15') return 15;
   if (rows[0].owned && rows[0].marker === marker) return databaseSchema;
   throw new Error('Служебное имя схемы восстановления уже занято');
 }
@@ -289,10 +295,9 @@ async function move(db: Client, source: string, destination: string) {
 
 /** Recovery can precede normal startup migrations on the first launch after an upgrade. */
 async function verifyPair(db: Client, live: string, peer: string, version: number) {
-  if (version === 13) {
-    // Only the old service marker permits the pre-power schema. Never infer it from
-    // a missing table in a current transfer. Both upgrades share the swap transaction.
-    await layout(db, peer, tables13);
+  if (version < databaseSchema) {
+    // Only a known older service marker permits upgrades during the swap.
+    await layout(db, peer, snapshotTables.get(version));
     const files = (await migrations()).slice(version);
     for (const schema of [peer, live]) {
       await db.query(`SET LOCAL search_path TO ${quote(schema)}`);

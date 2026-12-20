@@ -223,6 +223,31 @@ test('hourly history observes only live meteo packets from the current online PL
   }
 });
 
+test('runtime observes live outputs only after matching the heartbeat, never retained packets or polls', () => {
+  const observed: number[] = [];
+  const f = fixture({ onOutput: (_id, generation) => observed.push(generation) });
+  const topic = 'controllers/sockets/status';
+  try {
+    f.receive(topic, sockets(), true);
+    f.receive('system/status', heartbeat(), true);
+    f.receive(topic, sockets());
+    assert.deepEqual(observed, []);
+    f.receive('system/status', heartbeat(2));
+    f.registry.snapshot();
+    f.receive(topic, sockets(), true);
+    f.receive(topic, sockets('unconfirmed'));
+    assert.equal(observed.length, 1);
+    f.registry.setConnection(false);
+    f.registry.setConnection(true);
+    f.receive('system/status', heartbeat(3));
+    f.receive(topic, sockets());
+    assert.equal(observed.length, 2);
+    assert.notEqual(observed[0], observed[1]);
+  } finally {
+    f.registry.close();
+  }
+});
+
 test('thermostat history observes current live relay reports without coalescing changes', () => {
   const observed: unknown[] = [];
   const f = fixture({

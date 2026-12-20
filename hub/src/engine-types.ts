@@ -10,6 +10,7 @@ import type {
 } from '../shared/security-sync.js';
 import type {
   CommandView,
+  ControllerView,
   DeviceLabel,
   DeviceView,
   ManagementReply,
@@ -107,6 +108,7 @@ export interface EngineOptions {
   labels: Record<string, DeviceLabel>;
   onLabelsChanged(labels: Record<string, DeviceLabel>): void;
   onMeteo?(deviceId: string, data: Record<string, unknown>, receivedAt: string): void;
+  onOutput?(deviceId: string, generation: number, report: ControllerView): void;
   onThermostats?(
     device: Pick<
       DeviceView,

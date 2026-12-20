@@ -1,6 +1,7 @@
 /** @file Durable alarm journal and leased Telegram deliveries on the Linux hub. */
 import { randomUUID } from 'node:crypto';
 import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
+import { alarmMetadata } from '../../shared/notification.js';
 import type { HubDatabase, HubSql } from '../database.js';
 import { enqueueCloudNotifications, type CloudNotificationTarget } from '../cloud/notifications.js';
 import {
@@ -55,6 +56,7 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
   constructor(
     private readonly database: HubDatabase,
     private readonly deliverLocally = true,
+    private readonly onQueued?: () => void,
   ) {}
 
   async observe(
@@ -65,8 +67,9 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     held: string[] = [],
     recovered: TelegramAlarm[] = [],
     cloudTarget?: CloudNotificationTarget,
+    cameraId?: string,
   ) {
-    await this.database.transaction(async (sql) => {
+    const queued = await this.database.transaction(async (sql) => {
       // A pairing upgrade keeps the old observation journal and all active incident keys.
       await sql.query('SELECT pg_advisory_xact_lock(646345)');
       if (this.deliverLocally)
@@ -140,15 +143,25 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
       );
       if (cloudTarget && rows.length) {
         const inserted = new Set(rows.map(({ id }) => id));
+        const messages = deliverable
+          .filter(({ id }) => inserted.has(id))
+          .map(({ id, message, jpeg, recovered_from }) => ({
+            id,
+            message,
+            jpeg,
+            metadata: alarmMetadata(source, recovered_from !== null, cameraId),
+          }));
         await enqueueCloudNotifications(
           sql,
           cloudTarget,
           observedAt,
-          deliverable.filter(({ id }) => inserted.has(id)),
+          messages,
           !this.deliverLocally,
         );
+        return messages.length;
       }
     });
+    if (queued) this.onQueued?.();
   }
 
   async claim({ tokenHash, chatIds }: TelegramAlarmAudience, at: number) {

@@ -47,7 +47,7 @@ def _environment(role):
     environment = {"PATH": os.pathsep.join(paths), "HOME": str(Path.home()), "GIT_TERMINAL_PROMPT": "0"}
     keys = ("DOCKER_CONFIG", "DOCKER_CONTEXT", "DOCKER_HOST", "FCPLCN_PLATFORM")
     if role == "hub":
-        keys += ("FCPLCN_HUB_BIND", "FCPLCN_MQTT_BIND", "FCPLCN_HUB_RECORDINGS_STORAGE")
+        keys += ("FCPLCN_HUB_BIND", "FCPLCN_MQTT_BIND", "FCPLCN_HUB_RECORDINGS_STORAGE", "FCPLCN_HUB_ANNOUNCE")
     for key in keys:
         value = os.environ.get(key)
         if not value:

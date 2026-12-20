@@ -95,15 +95,24 @@ export async function passwordMatches(password: string, encoded: string | null):
 }
 export class LoginLimiter {
   private readonly attempts = new Map<string, { count: number; expires: number }>();
-  take(key: string, maximum = 10): void {
+  take(key: string, maximum = 10, onLimited?: (seconds: number) => void) {
     const now = Date.now();
     for (const [id, item] of this.attempts) if (item.expires <= now) this.attempts.delete(id);
     const item = this.attempts.get(key) || { count: 0, expires: now + 15 * 60_000 };
-    if (++item.count > maximum)
+    if (item.count >= maximum) {
+      onLimited?.(Math.ceil((item.expires - now) / 1000));
       throw new CloudError('Слишком много попыток. Повторите позже.', 429);
+    }
+    item.count++;
     if (this.attempts.size >= 4096 && !this.attempts.has(key))
       this.attempts.delete(this.attempts.keys().next().value!);
     this.attempts.set(key, item);
+    // An authenticated request may transfer its reservation to a more specific quota.
+    let held = true;
+    return () => {
+      if (held) item.count--;
+      held = false;
+    };
   }
 }
 export class CloudAuth {
@@ -119,8 +128,13 @@ export class CloudAuth {
   ) {
     this.cookieName = secure ? '__Host-fcplcn_cloud' : 'fcplcn_cloud';
   }
-  async setupRequired(): Promise<boolean> {
-    return (await this.db.query('SELECT 1 FROM cloud_users LIMIT 1')).rowCount === 0;
+  async sessionInfo() {
+    // Sample the same clock as cloud_notifications.received_at, even on a remote database.
+    const { rows } = await this.db.query<{ setupRequired: boolean; notificationSinceUs: number }>(
+      `SELECT NOT EXISTS(SELECT 1 FROM cloud_users) AS "setupRequired",
+              (extract(epoch FROM statement_timestamp()) * 1000000)::float8 AS "notificationSinceUs"`,
+    );
+    return rows[0];
   }
   /** Only an empty database receives admin/empty-password; existing accounts are never reset. */
   async initializeDefaultAdmin(): Promise<void> {

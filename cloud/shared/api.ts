@@ -28,6 +28,7 @@ export interface AdminUserCreate extends AdminUserUpdate {
 export interface CloudSession {
   authenticated: boolean;
   setupRequired: boolean;
+  notificationSinceUs?: number;
   product: { name: string; fullName: string; id: string };
   user: CloudUser | null;
   csrfToken: string | null;

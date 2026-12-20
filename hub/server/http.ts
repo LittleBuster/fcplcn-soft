@@ -144,6 +144,8 @@ export function createHubServer({
   meteoHistory,
   thermostatHistory,
   heatingHistory,
+  runtimeHistory,
+  powerHistory,
   connectionOutages,
   clearDeviceHistory,
 }: ServerOptions) {
@@ -187,6 +189,8 @@ export function createHubServer({
     meteoHistory,
     thermostatHistory,
     heatingHistory,
+    runtimeHistory,
+    powerHistory,
     connectionOutages,
   });
   onControlReady?.(controls);

@@ -158,6 +158,40 @@ export class PowerHistoryStore {
     this.pending.set(key, row);
   }
 
+  /** Expose confirmed phase intervals only. Silence must not be interpreted as a power cut. */
+  async query(deviceId: string, lineId: string, period: 'day' | 'week') {
+    const to = this.now();
+    const from = to - (period === 'day' ? 86_400_000 : HISTORY_WINDOW_MS);
+    const { rows } = await this.database.query<{
+      start_ms: string;
+      end_ms: string;
+      enabled: boolean;
+      phase_present: (boolean | null)[];
+    }>(
+      `SELECT start_ms, end_ms, enabled, phase_present
+       FROM hub_power_intervals
+       WHERE device_id = $1 AND line_id = $2 AND end_ms > $3 AND start_ms < $4
+         AND end_ms > start_ms
+       ORDER BY start_ms DESC LIMIT 2001`,
+      [deviceId, lineId, from, to],
+    );
+    if (!rows.length) return null;
+    return {
+      period,
+      from: new Date(from).toISOString(),
+      to: new Date(to).toISOString(),
+      truncated: rows.length > 2000,
+      intervals: rows
+        .slice(0, 2000)
+        .reverse()
+        .map((row) => ({
+          from: new Date(Math.max(from, Number(row.start_ms))).toISOString(),
+          to: new Date(Math.min(to, Number(row.end_ms))).toISOString(),
+          phases: row.enabled ? row.phase_present : row.phase_present.map(() => null),
+        })),
+    };
+  }
+
   private async flush() {
     if (this.writing || !this.pending.size || this.now() < this.retryAt) return;
     const rows = takeHistoryRows(this.pending, this.now() - HISTORY_WINDOW_MS, (row) => row.endMs);

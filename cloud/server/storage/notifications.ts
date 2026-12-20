@@ -1,12 +1,14 @@
 /** @file Durable alarm delivery and per-user read state, scoped by current home membership. */
+import { randomUUID } from 'node:crypto';
 import { cloudAccessLock, type CloudDatabase } from '../db.js';
 import { CloudError, object, only, uuid } from '../errors.js';
 import { insertCloudNotifications } from './notification-insert.js';
 import { authenticatePairedHub } from './paired-hub-auth.js';
 import { enqueueCloudTelegramNotifications } from './telegram-alerts.js';
 import { MAX_ALARM_CAMERA_JPEG_BYTES } from '../../../hub/shared/cameras.js';
+import { isAlarmMetadata, type AlarmMetadata } from '../../../hub/shared/notification.js';
 import { decodeCameraJpeg } from '../camera-jpeg.js';
-import { currentNotification } from './history.js';
+import { currentNotification, historyCutoff } from './history.js';
 
 function alarmJpeg(value: unknown): string | undefined {
   if (value === undefined) return;
@@ -20,7 +22,8 @@ function alarmJpeg(value: unknown): string | undefined {
 function notificationEvent(input: unknown) {
   if (
     !object(input) ||
-    !only(input, ['id', 'at', 'message', 'telegram', 'jpeg']) ||
+    !only(input, ['id', 'at', 'message', 'telegram', 'jpeg', 'metadata']) ||
+    (input.metadata !== undefined && !isAlarmMetadata(input.metadata)) ||
     !uuid(input.id) ||
     typeof input.at !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.at) ||
@@ -37,6 +40,7 @@ function notificationEvent(input: unknown) {
     id: input.id,
     at: input.at,
     message: input.message,
+    metadata: input.metadata,
     telegram: input.telegram === true,
     jpeg: alarmJpeg(input.jpeg),
   };
@@ -45,16 +49,24 @@ function notificationEvent(input: unknown) {
 export class CloudNotifications {
   constructor(private readonly db: CloudDatabase) {}
 
-  async receive(input: Record<string, unknown>, authorization: unknown): Promise<void> {
+  async receive(
+    input: Record<string, unknown>,
+    authorization: unknown,
+    admit?: (hubId: string, connectionsOnly: boolean) => void,
+  ) {
     if (!only(input, ['hubId', 'installationId', 'events']))
       throw new CloudError('Необходима индивидуальная авторизация хаба', 401);
-    await this.db.transaction(async (sql) => {
+    return this.db.transaction(async (sql) => {
       // Serialize recipient selection with edits to notification flags and home grants.
       await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
       const { hubId, homeId } = await authenticatePairedHub(sql, input, authorization);
       if (!Array.isArray(input.events) || !input.events.length || input.events.length > 8)
         throw new CloudError('Укажите от одного до восьми событий хаба');
       const events = input.events.map(notificationEvent);
+      admit?.(
+        hubId,
+        events.every((event) => event.metadata?.kind === 'offline'),
+      );
       const added = await insertCloudNotifications(sql, { hubId, homeId }, events);
       const requested = new Set(events.filter(({ telegram }) => telegram).map(({ id }) => id));
       await enqueueCloudTelegramNotifications(
@@ -62,6 +74,46 @@ export class CloudNotifications {
         homeId,
         added.filter(({ event_id }) => requested.has(event_id)).map(({ id }) => id),
       );
+      return new Set(added.flatMap(({ recipients }) => recipients));
+    });
+  }
+
+  /** Only the cloud can detect a disconnected hub. Persist each edge with its receipts. */
+  async hubConnections(online: string[]) {
+    return this.db.transaction(async (sql) => {
+      await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
+      // Snapshots may be persisted up to 15 s apart. Confirm loss against live MQTT too.
+      const { rows } = await sql.query<{
+        hubId: string;
+        homeId: string;
+        name: string;
+        recovered: boolean;
+      }>(
+        `WITH changed AS (
+           SELECT id FROM cloud_hubs WHERE broker_state='active' AND revoked_at IS NULL
+             AND ((link_lost AND id=ANY($1::uuid[]))
+               OR (NOT link_lost AND id<>ALL($1::uuid[]) AND last_seen_at>${historyCutoff}
+                   AND last_seen_at<now()-interval '30 seconds'))
+           ORDER BY id LIMIT 16 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE cloud_hubs h SET link_lost=NOT h.link_lost FROM changed WHERE h.id=changed.id
+         RETURNING h.id AS "hubId",h.home_id AS "homeId",h.name,NOT h.link_lost AS recovered`,
+        [online],
+      );
+      const recipients = new Set<string>();
+      for (const hub of rows) {
+        const status = hub.recovered ? 'Связь с хабом восстановлена' : 'Потеряна связь с хабом';
+        const [added] = await insertCloudNotifications(sql, hub, [
+          {
+            id: randomUUID(),
+            at: new Date().toISOString(),
+            message: status + ' «' + hub.name + '»',
+            metadata: { kind: 'offline', recovered: hub.recovered },
+          },
+        ]);
+        for (const id of added?.recipients ?? []) recipients.add(id);
+      }
+      return recipients;
     });
   }
 
@@ -71,11 +123,16 @@ export class CloudNotifications {
       homeId: string;
       homeName: string;
       at: Date;
+      receivedUs: number;
       message: string;
+      metadata: AlarmMetadata | null;
+      hasPhoto: boolean;
       read: boolean;
       unread: number;
     }>(
       `SELECT n.id,n.home_id AS "homeId",h.name AS "homeName",n.observed_at AS at,n.message,
+              (extract(epoch FROM n.received_at) * 1000000)::float8 AS "receivedUs",
+              n.metadata,(n.jpeg IS NOT NULL) AS "hasPhoto",
               (r.read_at IS NOT NULL) AS read,
               (count(*) FILTER (WHERE r.read_at IS NULL) OVER ())::integer AS unread
          FROM cloud_notification_receipts r JOIN cloud_notifications n ON n.id=r.notification_id
@@ -87,8 +144,25 @@ export class CloudNotifications {
     );
     return {
       unread: rows[0]?.unread ?? 0,
-      notifications: rows.map(({ unread: _, ...row }) => ({ ...row, at: row.at.toISOString() })),
+      notifications: rows.map(({ unread: _, metadata, ...row }) => ({
+        ...row,
+        ...metadata,
+        at: row.at.toISOString(),
+      })),
     };
+  }
+
+  /** Fetch one attachment on demand. A receipt is deleted when membership is revoked. */
+  async photo(userId: string, id: string) {
+    if (!uuid(id)) throw new CloudError('Снимок недоступен', 404);
+    const { rows } = await this.db.query<{ jpeg: Buffer }>(
+      `SELECT n.jpeg FROM cloud_notification_receipts r JOIN cloud_notifications n ON n.id=r.notification_id
+         JOIN cloud_users u ON u.id=r.user_id AND u.notifications_enabled
+        WHERE r.user_id=$1 AND n.id=$2 AND n.jpeg IS NOT NULL AND ${currentNotification}`,
+      [userId, id],
+    );
+    if (!rows.length) throw new CloudError('Снимок недоступен', 404);
+    return { jpeg: rows[0].jpeg.toString('base64') };
   }
 
   async markRead(userId: string, input: Record<string, unknown>): Promise<void> {

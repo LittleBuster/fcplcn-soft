@@ -221,6 +221,7 @@ export function App() {
       ) : view === 'new-devices' && !portal ? (
         <NewDevicesPage
           devices={devices}
+          scanOnOpen={navigation.scanOnOpen}
           refreshOverview={refresh}
           onConnected={() => {
             navigation.setQuery('');

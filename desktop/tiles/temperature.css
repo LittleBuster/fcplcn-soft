@@ -1,0 +1,39 @@
+.temperature-dialog {
+  width: min(590px, 94vw);
+  margin: auto;
+  padding: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.temperature-dialog::backdrop {
+  background: var(--backdrop);
+}
+.temperature-dialog .pult-temperature-settings {
+  margin: 0;
+  padding: 24px;
+  background: transparent;
+  border: 0;
+}
+.temperature-dialog .pult-temperature-settings-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.temperature-dialog .pult-temperature-settings-fields select,
+.temperature-dialog .pult-temperature-settings-actions button {
+  font-size: 14px;
+  min-height: 42px;
+}
+.temperature-dialog .pult-temperature-settings-actions button:not(.pult-temperature-save) {
+  background: var(--secondary-bg);
+  color: var(--text);
+}
+.temperature-dialog .pult-temperature-settings-actions button:hover:enabled {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.temperature-dialog .pult-temperature-settings-actions .pult-temperature-save:hover:enabled {
+  background: var(--accent-hover);
+  color: var(--accent-text);
+}

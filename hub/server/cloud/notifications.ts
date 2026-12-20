@@ -2,6 +2,7 @@
 import { log } from '../../shared/node/service-log.js';
 import type { HubDatabase, HubSql } from '../database.js';
 import { MAX_ALARM_PHOTOS } from '../../shared/history-retention.js';
+import type { AlarmMetadata } from '../../shared/notification.js';
 import { applyHubMigrations } from '../migrations.js';
 import type { CloudSettings, HubCloudStore } from './store.js';
 
@@ -15,10 +16,13 @@ interface CloudNotification {
   id: string;
   message: string;
   jpeg?: string;
+  metadata?: AlarmMetadata;
 }
 
 const batchSize = 8;
 const pollMs = 5000;
+// Allow two attempts per batch on older clouds (160 uploads per 15 min).
+const connectionBatchMs = 12_000;
 const requestTimeoutMs = 5000;
 const maximumRequestBytes = 80 * 1024;
 const maximumPhotoRequestBytes = 2 * 1024 * 1024;
@@ -67,8 +71,9 @@ export async function enqueueCloudNotifications(
   telegram = false,
 ): Promise<void> {
   const rows = incidents
-    .map(({ id, message, jpeg }) => ({
+    .map(({ id, message, jpeg, metadata }) => ({
       id,
+      metadata,
       message: plainMessage(message),
       ...(telegram && jpeg && { jpeg }),
     }))
@@ -76,9 +81,9 @@ export async function enqueueCloudNotifications(
   if (!rows.length) return;
   await sql.query(
     `INSERT INTO hub_cloud_notification_outbox
-       (event_id, hub_id, installation_id, cloud_origin, observed_at, message, telegram, jpeg)
-     SELECT item.id, $1, $2, $3, $4, item.message, $6, decode(item.jpeg, 'base64')
-       FROM jsonb_to_recordset($5::jsonb) AS item(id uuid, message text, jpeg text)
+       (event_id, hub_id, installation_id, cloud_origin, observed_at, message, telegram, jpeg, metadata)
+     SELECT item.id, $1, $2, $3, $4, item.message, $6, decode(item.jpeg, 'base64'), item.metadata
+       FROM jsonb_to_recordset($5::jsonb) AS item(id uuid, message text, jpeg text, metadata jsonb)
      ON CONFLICT (event_id) DO NOTHING`,
     [...identity(target), observedAt, JSON.stringify(rows), telegram],
   );
@@ -116,7 +121,9 @@ export class HubCloudNotifications {
   private interval?: ReturnType<typeof setInterval>;
   private lifecycle?: AbortController;
   private task?: Promise<void>;
+  private pending = false;
   private reportedFailure = false;
+  private cooldown = { pairing: '', connections: 0, alarms: 0 };
 
   private constructor(
     private readonly database: HubDatabase,
@@ -156,6 +163,12 @@ export class HubCloudNotifications {
     this.lifecycle = undefined;
   }
 
+  /** Wake on commit; keep the timer as a retry after downtime or failed transfers. */
+  flush(): void {
+    if (this.task) this.pending = true;
+    else this.tick();
+  }
+
   private tick(): void {
     const signal = this.lifecycle?.signal;
     if (this.task || !signal || signal.aborted) return;
@@ -171,6 +184,10 @@ export class HubCloudNotifications {
       })
       .finally(() => {
         this.task = undefined;
+        if (this.pending) {
+          this.pending = false;
+          this.tick();
+        }
       });
   }
 
@@ -181,6 +198,12 @@ export class HubCloudNotifications {
     const config = this.store.privateConfig();
     const target = cloudNotificationTarget(config);
     if (!target || signal.aborted || !this.mayDeliver()) return;
+    const pairing = JSON.stringify(identity(target));
+    if (this.cooldown.pairing !== pairing) this.cooldown = { pairing, connections: 0, alarms: 0 };
+    const now = performance.now();
+    const connections = now >= this.cooldown.connections;
+    const alarms = now >= this.cooldown.alarms;
+    if (!connections && !alarms) return;
     await this.database.transaction(async (sql) => {
       // One bounded attempt per pairing, even when two processes overlap during a restart.
       const { rows: locks } = await sql.query<{ acquired: boolean }>(
@@ -191,12 +214,14 @@ export class HubCloudNotifications {
       const { rows } = await sql.query<
         Omit<CloudNotification, 'jpeg'> & { at: Date; telegram: boolean; jpeg: Buffer | null }
       >(
-        `SELECT event_id AS id, observed_at AS at, message, telegram, jpeg
+        `SELECT event_id AS id, observed_at AS at, message, telegram, jpeg, metadata
            FROM hub_cloud_notification_outbox
           WHERE hub_id = $1 AND installation_id = $2 AND cloud_origin = $3
             AND observed_at > now() - interval '168 hours'
-          ORDER BY observed_at, event_id LIMIT $4`,
-        [...identity(target), batchSize],
+            AND ($5 OR (metadata->>'kind') IS DISTINCT FROM 'offline')
+            AND ($6 OR metadata->>'kind' = 'offline')
+          ORDER BY (metadata->>'kind' IS NOT DISTINCT FROM 'offline'), observed_at, event_id LIMIT $4`,
+        [...identity(target), batchSize, connections, alarms],
       );
       const current = this.store.privateConfig();
       const destination = cloudNotificationTarget(current);
@@ -211,23 +236,18 @@ export class HubCloudNotifications {
         !current.claim
       )
         return;
-      const events = rows.map(({ id, at, message, telegram, jpeg }) => ({
+      const events = rows.map(({ id, at, message, telegram, jpeg, metadata }) => ({
         id,
         at: at.toISOString(),
         message,
+        ...(metadata && { metadata }),
         ...(telegram && { telegram: true }),
         ...(telegram && jpeg && { jpeg: jpeg.toString('base64') }),
       }));
       const payload = { hubId: target.hubId, installationId: target.installationId, events };
-      const limit = events.some(({ jpeg }) => jpeg)
-        ? maximumPhotoRequestBytes
-        : maximumRequestBytes;
-      let body = JSON.stringify(payload);
-      while (Buffer.byteLength(body) > limit && events.length > 1) {
-        events.pop();
-        body = JSON.stringify(payload);
-      }
-      const hasPhoto = events.some(({ jpeg }) => jpeg);
+      const channel = events.every(({ metadata }) => metadata?.kind === 'offline')
+        ? 'connections'
+        : 'alarms';
       const authorization = 'Bearer ' + current.claim.broker.password;
       const send = (body: string, timeout: number) =>
         this.request(target.origin + '/api/v1/hubs/notifications', {
@@ -240,8 +260,22 @@ export class HubCloudNotifications {
           redirect: 'error',
           signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
         });
-      let response = await send(body, hasPhoto ? 9000 : requestTimeoutMs).catch(
-        (error: unknown) => {
+      const upload = async (hasPhoto: boolean) => {
+        const limit = hasPhoto ? maximumPhotoRequestBytes : maximumRequestBytes;
+        let body = JSON.stringify(payload);
+        while (Buffer.byteLength(body) > limit && events.length > 1) {
+          events.pop();
+          body = JSON.stringify(payload);
+        }
+        try {
+          const timeout = hasPhoto ? 9000 : requestTimeoutMs;
+          const response = await send(body, timeout);
+          // A photo failure can precede the first schema rejection on the text fallback.
+          if (response.status !== 400 || !events.some(({ metadata }) => metadata)) return response;
+          await response.body?.cancel();
+          for (const event of events) delete event.metadata;
+          return await send(JSON.stringify(payload), timeout);
+        } catch (error) {
           if (
             hasPhoto &&
             !signal.aborted &&
@@ -250,30 +284,35 @@ export class HubCloudNotifications {
           )
             return undefined;
           throw error;
-        },
-      );
+        }
+      };
+      const hasPhoto = events.some(({ jpeg }) => jpeg);
+      let response = await upload(hasPhoto);
       // Older cloud versions reject the attachment field. A slow upload must not hide the alarm.
       if (hasPhoto && (!response || response.status === 400 || response.status === 413)) {
         await response?.body?.cancel();
-        const textEvents = events.map(({ jpeg: _, ...event }) => event);
-        while (
-          Buffer.byteLength(JSON.stringify({ ...payload, events: textEvents })) >
-            maximumRequestBytes &&
-          textEvents.length > 1
-        ) {
-          textEvents.pop();
-          events.pop();
-        }
-        response = await send(JSON.stringify({ ...payload, events: textEvents }), requestTimeoutMs);
+        for (const event of events) delete event.jpeg;
+        response = await upload(false);
       }
       if (!response) throw new Error('Cloud notifications not acknowledged');
+      if (response.status === 429) {
+        // Link rate limits must not hold up the first leak, security or power alarm.
+        const seconds = Number(response.headers.get('retry-after'));
+        const wait =
+          Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 900) * 1000 : pollMs;
+        this.cooldown[channel] = performance.now() + wait;
+        this.pending = true;
+      }
       if (!(await acknowledged(response))) throw new Error('Cloud notifications not acknowledged');
+      if (channel === 'connections')
+        this.cooldown.connections = performance.now() + connectionBatchMs;
       await sql.query(
         `DELETE FROM hub_cloud_notification_outbox
           WHERE hub_id = $1 AND installation_id = $2 AND cloud_origin = $3
             AND event_id = ANY($4::uuid[])`,
         [...identity(target), events.map(({ id }) => id)],
       );
+      if (rows.length === batchSize || events.length < rows.length) this.pending = true;
     });
   }
 }

@@ -42,7 +42,7 @@ type Channel = {
   name: string;
   online: boolean;
   value: boolean | null;
-  triggered?: boolean;
+  phase?: string | null;
   deviceName: string;
   writable: boolean;
   tile: PultEntry | PultMonitoringEntry | { kind: 'security' };

@@ -18,6 +18,11 @@ const name = product.name + ' Home';
 const icon = 'assets/icon.png';
 const entryFiles = [
   'main.cjs',
+  'shell.cjs',
+  'reports.cjs',
+  'windows.cjs',
+  'notification-client.cjs',
+  'local-hub.cjs',
   'preload.cjs',
   'cloud.cjs',
   'portal-client.cjs',
@@ -149,6 +154,10 @@ async function main(target, ...flags) {
         ],
         afterPack: verify,
         mac: {
+          extendInfo: {
+            NSLocalNetworkUsageDescription:
+              name + ' ищет хабы в вашей локальной сети для прямого подключения.',
+          },
           icon,
           category: 'public.app-category.utilities',
           identity: '-',

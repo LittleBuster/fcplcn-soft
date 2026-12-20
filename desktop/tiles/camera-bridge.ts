@@ -1,18 +1,17 @@
 /** Adapter for the shared hub camera page. A scope is captured per mount by scripts/tiles.cjs. */
+import type { MonitorContext } from './cameras-model';
+
 declare const cameraSession: {
+  monitor?: MonitorContext;
   home: { id: string; canConfigure: boolean };
   security?: {
-    deviceId: string;
-    zones: {
-      id: string;
-      name: string;
-      input: string;
-      active: boolean | null;
-      latched: boolean;
-      error: string;
-    }[];
+    initialDeviceId?: string;
+    toggle(id: string, expected: boolean): void;
   };
   api: {
+    monitorContext(): Promise<MonitorContext>;
+    moveMonitor(displayId: number): Promise<void>;
+    openMonitor(target: { homeId: string; cameraId?: string }): Promise<void>;
     camera(
       id: string,
       home: string,
@@ -27,6 +26,15 @@ declare const cameraSession: {
   status(connected: boolean): void;
   notify(message: string, failed?: boolean): void;
 };
+export const viewer = cameraSession;
+
+export async function openMonitor() {
+  try {
+    await cameraSession.api.openMonitor({ homeId });
+  } catch (reason) {
+    cameraSession.notify(failure(reason).message, true);
+  }
+}
 
 export const portal = true;
 export const homeId = cameraSession.home?.id || '';
@@ -55,6 +63,14 @@ function failure(error: unknown) {
 }
 
 export async function api<T>(route: string, options: RequestInit = {}): Promise<T> {
+  return requestCamera<T>(homeId, route, options);
+}
+
+export async function requestCamera<T>(
+  homeId: string,
+  route: string,
+  options: RequestInit = {},
+): Promise<T> {
   const { signal, method = 'GET', body } = options;
   const id = crypto.randomUUID();
   const cancel = () => void cameraSession.api.cancelCamera(id).catch(() => {});

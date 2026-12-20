@@ -12,10 +12,12 @@ const migrations = {
   thermostatHistory: ['008_thermostat_history.sql'],
   heatingHistory: ['009_heating_history.sql'],
   powerHistory: ['014_power_history.sql'],
+  runtimeHistory: ['016_runtime_history.sql'],
   cloudNotifications: [
     '010_cloud_notification_outbox.sql',
     '012_cloud_notification_telegram.sql',
     '013_cloud_notification_jpeg.sql',
+    '015_cloud_notification_metadata.sql',
   ],
 };
 

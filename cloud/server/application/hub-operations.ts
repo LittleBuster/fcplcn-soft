@@ -30,6 +30,7 @@ interface HubResult {
 
 export interface CloudBridgeAPI {
   snapshot(hubId: string): CloudHubView;
+  onlineHubIds?(): string[];
   pruneHistory?(): void;
   request(
     hubId: string,

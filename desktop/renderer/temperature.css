@@ -1,0 +1,59 @@
+.object-temperature,
+.temperature-heading span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.object-temperature + strong {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.home-temperature {
+  flex: 1 1 130px;
+}
+.home-temperature ~ .metric {
+  flex-shrink: 0;
+}
+.home-temperature ~ .metric > span,
+.temperature-heading {
+  height: 20px;
+}
+.temperature-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.temperature-heading button {
+  justify-content: flex-start;
+  font-size: inherit;
+  font-weight: inherit;
+  gap: 5px;
+  color: var(--mint);
+  min-height: 26px;
+}
+.temperature-heading button:hover:enabled {
+  background: var(--tint);
+  box-shadow: 0 0 0 1px var(--mint);
+}
+.temperature-heading [data-action='temperature-chart'] {
+  flex-shrink: 0;
+  padding-inline: 4px;
+}
+.temperature-heading span span,
+.temperature-heading button span {
+  display: block;
+}
+.temperature-heading button:hover:enabled span {
+  color: inherit;
+}
+.metric .temperature-empty {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  font-size: 14px;
+  line-height: 1.25;
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: normal;
+  white-space: normal;
+}

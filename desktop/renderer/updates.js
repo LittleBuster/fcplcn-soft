@@ -45,7 +45,7 @@ export function initUpdates(cloudBusy) {
     display(
       'Доступно обновление',
       `<p>Версия <strong>${esc(info.version)}</strong>${size}</p>
-       <p>После установки приложение перезапустится. Потребуется снова войти в облако.</p>`,
+       <p>После установки приложение перезапустится.</p>`,
       '<button data-update="close">Позже</button><button data-update="install" class="primary">Обновить</button>',
     );
   }

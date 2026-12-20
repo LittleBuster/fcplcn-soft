@@ -25,7 +25,7 @@ docker run --rm --platform linux/amd64 \
         mkdir -p /build/home/desktop /build/home/config /build/home/cloud/shared
         cp /config/product.json /build/home/config/
         cd /build/home/desktop
-        cp -R /source/{package.json,package-lock.json,scripts,assets,renderer,tiles,updates,main.cjs,cloud.cjs,login.cjs,preload.cjs,portal-client.cjs,camera-client.cjs,camera-media.cjs} .
+        cp -R /source/{package.json,package-lock.json,scripts,assets,renderer,tiles,updates} /source/*.cjs .
         rm -rf renderer/generated
         npm ci --prefer-offline --no-fund --no-audit
         npm run dist:linux

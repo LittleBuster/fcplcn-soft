@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { CameraSecurityDeviceBindings } from '../../../../shared/cameras.js';
+import { securityPhase } from '../../../../shared/controller-items.js';
 import type { HubSnapshot } from '../../../../shared/types.js';
 import { api } from '../../api';
 import { SecurityZoneGrid } from '../../components/security-zone-grid';
@@ -25,9 +26,7 @@ function securitySummary(modules: SecurityModules, connected: boolean) {
     ({ device, module }) =>
       connected && device.online && device.status === 'online' && module.fresh,
   );
-  const alarms = fresh.filter(
-    ({ module }) => module.data.triggered === true || module.data.phase === 'alarm',
-  );
+  const alarms = fresh.filter(({ module }) => securityPhase(module.data) === 'alarm');
   const entering = fresh.some(({ module }) => module.data.phase === 'entry_delay');
   const exiting = fresh.some(({ module }) => module.data.phase === 'exit_delay');
   const armed = fresh.filter(({ module }) => module.data.armed === true);
@@ -188,7 +187,7 @@ export function PultSecurityTile({
           name: 'Охрана',
           deviceName: deviceName(device),
           online,
-          triggered: data.triggered === true || data.phase === 'alarm',
+          phase: securityPhase(data),
           value: typeof data.armed === 'boolean' ? data.armed : null,
         }}
         open={() => setOpen(true)}

@@ -26,8 +26,30 @@ contextBridge.exposeInMainWorld('homeCloud', {
     return () => ipcRenderer.off('home:update-progress', listener);
   },
   loginHint: () => invoke('login-hint'),
+  restoreSession: () => invoke('restore-session'),
+  setRestore: (enabled) => invoke('set-restore', enabled),
   forgetLogin: () => invoke('forget-login'),
   login: (credentials) => invoke('login', credentials),
+  invitation: (origin, token) => invoke('invitation', origin, token),
+  enroll: (input) => invoke('enroll', input),
+  discoverLocalHubs: () => invoke('local-discover'),
+  openLocalHub: (address, destination) => invoke('local-open', address, destination),
+  openMonitor: (options) => invoke('open-monitor', options),
+  monitorContext: () => invoke('monitor-context'),
+  moveMonitor: (id) => invoke('move-monitor', id),
+  onMonitorClose(handler) {
+    const listener = () => handler();
+    ipcRenderer.on('home:monitor-close', listener);
+    return () => ipcRenderer.off('home:monitor-close', listener);
+  },
+  settings: () => invoke('shell-settings'),
+  saveReport: (homeId, rows) => invoke('save-report', homeId, rows),
+  saveSettings: (value) => invoke('shell-save', value),
+  onShell(handler) {
+    const listener = (_event, data) => handler(data);
+    ipcRenderer.on('home:shell', listener);
+    return () => ipcRenderer.off('home:shell', listener);
+  },
   logout: () => invoke('logout'),
   homes: () => invoke('homes'),
   refreshAccount: () => invoke('refreshAccount'),

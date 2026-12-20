@@ -53,6 +53,7 @@ async function hub(t: TestContext, username: string) {
     'thermostatHistory',
     'heatingHistory',
     'powerHistory',
+    'runtimeHistory',
     'cloudNotifications',
   ] as const)
     await applyHubMigrations(db, store);
@@ -77,6 +78,7 @@ test(
       INSERT INTO hub_heating_points VALUES ('device',7200001,25.3,NULL,NULL,NULL,'[{"floor":"зал"}]');
       INSERT INTO hub_power_intervals VALUES ('device','line',1,5000,'Щит','Котёл',true,
         ARRAY['in1','in2','in3'],ARRAY[true,false,NULL],ARRAY[false,true,NULL]);
+      INSERT INTO hub_runtime_intervals VALUES ('device','lights','light','Свет',100,5000,true,true);
       INSERT INTO hub_telegram_alarms VALUES ('00000000-0000-0000-0000-000000000001','plc','door',
         '2025-01-03T11:00:00+03',NULL,'дверь');
       SELECT setval('hub_telegram_alarm_queue_position',9007199254740993,false);
@@ -92,7 +94,7 @@ test(
     const original = await source.account();
     const summary = await exportDatabase(source.url, source.directory);
     assert.deepEqual(summary, {
-      schema: 14,
+      schema: 16,
       historyFrom: '1970-01-01T00:00:00.001Z',
       historyTo: '2025-01-03T08:00:00.000Z',
     });
@@ -120,6 +122,7 @@ test(
       'hub_heating_intervals',
       'hub_heating_points',
       'hub_power_intervals',
+      'hub_runtime_intervals',
       'hub_telegram_alarm_deliveries',
     ])
       assert.deepEqual(
@@ -162,9 +165,26 @@ test(
       "INSERT INTO hub_heating_points VALUES ('device',1,21,NULL,NULL,NULL,'[]')",
     );
     await exportDatabase(source.url, folder);
-    // Schema 14 introduced only this table. Recreate an exact pre-upgrade file set.
+    // Recreate earlier file sets without runtime, metadata and then power.
     const manifest = join(folder, 'database.json');
     const saved = JSON.parse(await readFile(manifest, 'utf8'));
+    saved.schema = 15;
+    saved.layout = saved.layout.filter(
+      ({ name }: { name: string }) => name !== 'hub_runtime_intervals',
+    );
+    delete saved.rows.hub_runtime_intervals;
+    await rm(join(folder, 'hub_runtime_intervals.copy'));
+    await writeFile(manifest, JSON.stringify(saved));
+    await stageDatabase(target.url, folder, 15);
+    await rollbackDatabase(target.url);
+    saved.schema = 14;
+    const outbox = saved.layout.find(
+      ({ name }: { name: string }) => name === 'hub_cloud_notification_outbox',
+    );
+    assert.equal(outbox.columns.pop(), 'metadata:jsonb');
+    await writeFile(manifest, JSON.stringify(saved));
+    await stageDatabase(target.url, folder, 14);
+    await rollbackDatabase(target.url);
     saved.schema = 13;
     saved.layout = saved.layout.filter(
       ({ name }: { name: string }) => name !== 'hub_power_intervals',
@@ -251,7 +271,7 @@ test(
     await exportDatabase(source.url, source.directory);
     await stageDatabase(url, source.directory);
 
-    // Missing power data in a v14 trial is corruption, not an earlier schema.
+    // Missing power data in a current trial is corruption, not an earlier schema.
     await db.query(`DROP TABLE ${staging}.hub_power_intervals`);
     await assert.rejects(activateDatabase(url), /Состав таблиц/);
     assert.equal(await username(), 'destination');
@@ -264,6 +284,8 @@ test(
     // Reproduce a v13 swap that committed before the hub could finish recovery.
     await db.query(`
       COMMENT ON SCHEMA ${previous} IS 'FCPLCn hub database transfer';
+      DROP TABLE ${previous}.hub_runtime_intervals;
+      DROP TABLE hub_runtime_intervals;
       DROP TABLE hub_power_intervals;
       ALTER TABLE ${previous}.hub_heating_points RENAME TO missing_heating_points;
     `);
@@ -279,6 +301,7 @@ test(
     await stageDatabase(url, source.directory);
     await db.query(`
       COMMENT ON SCHEMA ${staging} IS 'FCPLCn hub database transfer';
+      DROP TABLE ${staging}.hub_runtime_intervals;
       DROP TABLE ${staging}.hub_power_intervals;
     `);
     await activateDatabase(url);
@@ -296,7 +319,7 @@ test(
     const { url, db, account, directory } = await hub(t, 'owner');
     const admin = join(directory, 'hub_accounts.copy');
     const manifest = join(directory, 'database.json');
-    assert.deepEqual(await exportDatabase(url, directory), { schema: 14 });
+    assert.deepEqual(await exportDatabase(url, directory), { schema: 16 });
     const saved = JSON.parse(await readFile(manifest, 'utf8'));
     const credentials = await readFile(admin, 'utf8');
     await stageDatabase(url, directory);

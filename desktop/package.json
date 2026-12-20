@@ -18,6 +18,7 @@
     "test": "node --test tests/*.test.cjs",
     "pretest:cameras": "npm run build:tiles",
     "test:cameras": "node scripts/camera-check.cjs",
+    "test:home": "npm run build:tiles && node scripts/home-check.cjs",
     "prepreview": "npm run build:tiles",
     "preview": "node scripts/preview.cjs",
     "icons": "node scripts/icon.cjs",
