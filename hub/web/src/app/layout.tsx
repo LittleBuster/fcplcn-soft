@@ -1,7 +1,7 @@
 /** @file Постоянная оболочка панели: меню, верхняя строка и подпись состояния. */
 import type { ComponentChildren } from 'preact';
 import type { SessionView, HubSnapshot, DeviceView } from '../../../shared/types.js';
-import type { View } from './types';
+import { isSystemPage, type View } from './types';
 import { Icon } from '../icons';
 import { time } from '../model';
 import { portal } from '../portal';
@@ -30,6 +30,7 @@ export function HubLayout({
   children,
 }: HubLayoutProps) {
   const devices = snapshot?.devices || [];
+  const system = !portal && isSystemPage(view);
   return (
     <div
       class={`app-shell${portal ? ' cloud-portal-shell' : ''}${view === 'pult' ? ' pult-shell' : ''}`}
@@ -125,7 +126,7 @@ export function HubLayout({
                 Облако
               </button>
               <button
-                class={view === 'backup' || view === 'restore' ? 'nav-item active' : 'nav-item'}
+                class={system ? 'nav-item active' : 'nav-item'}
                 onClick={() => navigate('backup')}
                 data-nav="system"
               >
@@ -172,7 +173,7 @@ export function HubLayout({
                             ? 'Камеры'
                             : view === 'cloud'
                               ? 'Облако'
-                              : view === 'backup' || view === 'restore'
+                              : system
                                 ? 'Система'
                                 : view === 'account'
                                   ? 'Учётная запись'
@@ -219,6 +220,29 @@ export function HubLayout({
               <Icon name="plc" />
             </div>
           ) : null}
+          {system && (
+            <nav class="module-tabs system-tabs" aria-label="Система">
+              <button
+                type="button"
+                class={view !== 'monitoring' ? 'active' : ''}
+                aria-current={view !== 'monitoring' ? 'page' : undefined}
+                onClick={() => navigate('backup')}
+              >
+                <Icon name="settings" />
+                Обслуживание
+              </button>
+              <button
+                type="button"
+                class={view === 'monitoring' ? 'active' : ''}
+                aria-current={view === 'monitoring' ? 'page' : undefined}
+                data-nav="monitoring"
+                onClick={() => navigate('monitoring')}
+              >
+                <Icon name="activity" />
+                Мониторинг
+              </button>
+            </nav>
+          )}
           {children}
           <footer class="page-footer">
             <span>{session.product.name} · Локальный хаб</span>

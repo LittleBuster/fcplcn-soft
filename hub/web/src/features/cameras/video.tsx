@@ -1,8 +1,8 @@
 /** @file Воспроизведение HLS только после явного запроса пользователя. */
 import type Hls from 'hls.js';
 import type { RefObject } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-import type { CameraRecordingStatus } from '../../../../shared/cameras.js';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { validArchiveStart, type CameraRecordingStatus } from '../../../../shared/cameras.js';
 import { api, ApiError, jsonBody } from '../../api';
 import { apiBase } from '../../portal';
 import { CameraMediaDialog } from './media-dialog';
@@ -10,7 +10,8 @@ import { archivePlaybackTime, CameraArchiveTimeline } from './archive-timeline';
 import { CameraProfileSelect } from './profile-select';
 
 type VideoState =
-  { kind: 'starting' | 'reconnecting' | 'ready' } | { kind: 'error'; message: string };
+  | { kind: 'starting' | 'reconnecting' | 'ready' }
+  | { kind: 'error'; message: string; unsupportedCodec?: boolean };
 const hlsType = 'application/vnd.apple.mpegurl';
 const hevc4kType = 'video/mp4; codecs="hvc1.1.6.L153.B0"';
 const reconnectDelays = [1000, 2000, 4000, 8000, 15_000, 30_000];
@@ -19,8 +20,12 @@ const monitorStallMs = 15_000;
 
 const streamPath = (id: string) => `/camera-streams/${encodeURIComponent(id)}`;
 
-function stopStream(id: string) {
-  return api(streamPath(id), {
+// A Home window can mix hubs. Both the JSON session and HLS URL must stay on the same hub.
+const localTransport = { request: api, base: apiBase };
+type CameraTransport = typeof localTransport;
+
+function stopStream(id: string, request: typeof api) {
+  return request(streamPath(id), {
     method: 'DELETE',
     ...jsonBody({}),
     keepalive: true,
@@ -65,13 +70,15 @@ function watchMonitorFrames(video: HTMLVideoElement, stalled: () => void): () =>
   };
 }
 
-function useCameraPlayback({
+export function useCameraPlayback({
   id,
   channel,
   archiveAt,
   enabled = true,
   reconnect = false,
   videoRelease,
+  transport = localTransport,
+  synchronized = false,
 }: {
   id: string;
   channel?: string;
@@ -79,14 +86,19 @@ function useCameraPlayback({
   enabled?: boolean;
   reconnect?: boolean;
   videoRelease: RefObject<Promise<void>>;
+  transport?: CameraTransport;
+  synchronized?: boolean;
 }) {
   const media = useRef<HTMLVideoElement>(null);
   const consecutiveFailures = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<VideoState>({ kind: 'starting' });
   const [resolution, setResolution] = useState('');
+  const [archiveStartAt, setArchiveStartAt] = useState(archiveAt);
 
-  useEffect(() => {
+  // Publish videoRelease.current synchronously on unmount, even in a hidden window.
+  // Preact defers passive cleanups until after paint, when Electron may already be closed.
+  useLayoutEffect(() => {
     if (!enabled) return;
     const video = media.current!;
     const status = new AbortController();
@@ -97,6 +109,8 @@ function useCameraPlayback({
     let reconnectTimer: number | undefined;
     let readyAt: number | undefined;
     let streamId: string | undefined;
+    let startPosition = 0;
+    let initialSeek = false;
     let stopWatchingFrames: (() => void) | undefined;
     setState((current) =>
       current.kind === 'starting' || current.kind === 'reconnecting'
@@ -104,6 +118,7 @@ function useCameraPlayback({
         : { kind: 'starting' },
     );
     setResolution('');
+    setArchiveStartAt(archiveAt);
 
     function updateResolution() {
       const { videoWidth, videoHeight } = video;
@@ -112,6 +127,19 @@ function useCameraPlayback({
 
     function ready() {
       if (status.signal.aborted) return;
+      if (archiveAt !== undefined && readyAt === undefined) {
+        if (video.seeking) return;
+        if (
+          !initialSeek &&
+          startPosition > 0 &&
+          Math.abs(video.currentTime - startPosition) > 0.001
+        ) {
+          initialSeek = true;
+          video.currentTime = startPosition;
+          return;
+        }
+        if (!synchronized) void video.play().catch(() => {});
+      }
       window.clearTimeout(deadline);
       readyAt ??= performance.now();
       if (reconnect)
@@ -128,6 +156,7 @@ function useCameraPlayback({
       window.clearTimeout(deadline);
       stopWatchingFrames?.();
       video.removeEventListener('canplay', ready);
+      video.removeEventListener('seeked', ready);
       video.removeEventListener('resize', updateResolution);
       video.removeEventListener('error', mediaError);
       video.removeEventListener('ended', mediaError);
@@ -138,7 +167,7 @@ function useCameraPlayback({
       // Wait for this start to return the stream ID even when it outlives the dialog.
       videoRelease.current = previousRelease.then(async () => {
         const streamId = await starting?.catch(() => undefined);
-        if (streamId) await stopStream(streamId);
+        if (streamId) await stopStream(streamId, transport.request);
       });
     }
 
@@ -160,7 +189,22 @@ function useCameraPlayback({
       );
     }
 
+    // Reconnecting to the same camera profile cannot change the original codec.
+    function unsupportedCodec() {
+      if (status.signal.aborted) return;
+      release();
+      setState({
+        kind: 'error',
+        unsupportedCodec: true,
+        message:
+          archiveAt === undefined
+            ? 'Плеер не поддерживает кодек камеры. Выберите поток H.264.'
+            : 'Плеер не поддерживает кодек записи. Скачайте фрагмент из архива камеры.',
+      });
+    }
+
     function mediaError() {
+      if (video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) return unsupportedCodec();
       fail('Браузер потерял видеопоток камеры.', true);
     }
 
@@ -172,22 +216,35 @@ function useCameraPlayback({
       if (status.signal.aborted) return;
       const useHls = HlsPlayer.isSupported();
       if (!native && !useHls) throw new Error('В этом браузере недоступно воспроизведение HLS.');
-      // HEVC in MPEG-TS uses hls.js for transmuxing before playback through MediaSource.
+      // Older hubs require this hint. Always try the actual stream regardless of this sample profile.
       const allowHevc = useHls && HlsPlayer.getMediaSource()?.isTypeSupported(hevc4kType);
 
-      starting = api<{ id: string }>(`/cameras/${encodeURIComponent(id)}/stream`, {
-        method: 'POST',
-        ...(reconnect && { signal: AbortSignal.timeout?.(30_000) }),
-        ...jsonBody({
-          ...(channel === undefined ? {} : { channel }),
-          ...(allowHevc ? { allowHevc } : {}),
-          ...(archiveAt === undefined ? {} : { archiveAt }),
-        }),
-      }).then((started) => {
-        if (typeof started?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(started.id))
-          throw new Error('Хаб вернул некорректный идентификатор видеопотока.');
-        return started.id;
-      });
+      starting = transport
+        .request<{ id: string; archiveStartAt?: number }>(
+          `/cameras/${encodeURIComponent(id)}/stream`,
+          {
+            method: 'POST',
+            ...(reconnect && { signal: AbortSignal.timeout?.(30_000) }),
+            ...jsonBody({
+              ...(channel === undefined ? {} : { channel }),
+              ...(allowHevc ? { allowHevc } : {}),
+              ...(archiveAt === undefined ? {} : { archiveAt }),
+            }),
+          },
+        )
+        .then((started) => {
+          if (typeof started?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(started.id))
+            throw new Error('Хаб вернул некорректный идентификатор видеопотока.');
+          if (
+            !status.signal.aborted &&
+            archiveAt !== undefined &&
+            validArchiveStart(started.archiveStartAt, archiveAt)
+          ) {
+            startPosition = (archiveAt - started.archiveStartAt) / 1000;
+            setArchiveStartAt(started.archiveStartAt);
+          }
+          return started.id;
+        });
       streamId = await starting;
       if (status.signal.aborted) return;
       const route = streamPath(streamId);
@@ -196,14 +253,17 @@ function useCameraPlayback({
         25_000,
       );
       while (!status.signal.aborted) {
-        const reply = await api<{ ready: boolean }>(`${route}/status`, { signal: status.signal });
+        const reply = await transport.request<{ ready: boolean }>(`${route}/status`, {
+          signal: status.signal,
+        });
         if (reply.ready) break;
         await new Promise((resolve) => window.setTimeout(resolve, 600));
       }
       if (status.signal.aborted) return;
 
-      const url = `${apiBase}${route}/index.m3u8`;
+      const url = `${transport.base}${route}/index.m3u8`;
       video.addEventListener('canplay', ready);
+      if (archiveAt !== undefined) video.addEventListener('seeked', ready);
       video.addEventListener('resize', updateResolution);
       video.addEventListener('error', mediaError);
       if (reconnect) video.addEventListener('ended', mediaError);
@@ -212,8 +272,17 @@ function useCameraPlayback({
           enableWorker: false,
           preferManagedMediaSource: true,
           backBufferLength: 10,
+          ...(archiveAt !== undefined && { startPosition }),
         });
         player.on(HlsPlayer.Events.ERROR, (_event, data) => {
+          const errors = HlsPlayer.ErrorDetails;
+          if (
+            data.details === errors.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+            data.details === errors.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
+            (data.details === errors.BUFFER_ADD_CODEC_ERROR &&
+              data.error.name === 'NotSupportedError')
+          )
+            return unsupportedCodec();
           if (data.fatal) fail('Не удалось воспроизвести видеопоток камеры.', true);
         });
         player.loadSource(url);
@@ -235,7 +304,7 @@ function useCameraPlayback({
       window.clearTimeout(reconnectTimer);
       release();
     };
-  }, [attempt, id, channel, videoRelease, archiveAt, enabled, reconnect]);
+  }, [attempt, id, channel, videoRelease, archiveAt, enabled, reconnect, transport, synchronized]);
 
   function restart() {
     consecutiveFailures.current = 0;
@@ -244,10 +313,10 @@ function useCameraPlayback({
     setAttempt((value) => value + 1);
   }
 
-  return { media, state, resolution, restart };
+  return { media, state, resolution, restart, archiveStartAt };
 }
 
-function CameraPlaybackStatus({
+export function CameraPlaybackStatus({
   state,
   loadingMessage,
   restart,
@@ -282,15 +351,18 @@ export function CameraMonitorVideo({
   id,
   name,
   videoRelease,
+  transport,
 }: {
   id: string;
   name: string;
   videoRelease?: RefObject<Promise<void>>;
+  transport?: CameraTransport;
 }) {
   const localRelease = useRef<Promise<void>>(Promise.resolve());
   const { media, state, restart } = useCameraPlayback({
     id,
     reconnect: true,
+    transport,
     videoRelease: videoRelease ?? localRelease,
   });
   return (
@@ -319,7 +391,7 @@ export function CameraVideoDialog({
   const [channel, setChannel] = useState<string>();
   const [archiveAt, setArchiveAt] = useState<number>();
   const waitingForTime = archive && archiveAt === undefined;
-  const { media, state, resolution, restart } = useCameraPlayback({
+  const { media, state, resolution, restart, archiveStartAt } = useCameraPlayback({
     id,
     channel: archive ? undefined : channel,
     archiveAt,
@@ -333,7 +405,6 @@ export function CameraVideoDialog({
       archive={archive}
       actions={
         archive ? (
-          state.kind === 'ready' &&
           archiveAt !== undefined && (
             <a
               class="button secondary"
@@ -341,7 +412,13 @@ export function CameraVideoDialog({
               download
               data-camera-download
               onClick={(event) => {
-                const at = archivePlaybackTime(archiveAt, media.current?.currentTime ?? 0);
+                const at =
+                  state.kind === 'ready'
+                    ? archivePlaybackTime(
+                        archiveStartAt ?? archiveAt,
+                        media.current?.currentTime ?? 0,
+                      )
+                    : archiveAt;
                 event.currentTarget.href = archiveDownloadUrl(id, at);
               }}
             >
@@ -364,7 +441,7 @@ export function CameraVideoDialog({
         <CameraArchiveTimeline
           cameraId={id}
           recordingStatus={recordingStatus}
-          playbackStart={state.kind === 'ready' ? archiveAt : undefined}
+          playbackStart={state.kind === 'ready' ? archiveStartAt : undefined}
           media={media}
           onPlay={(at) => {
             setArchiveAt(at);
@@ -377,7 +454,7 @@ export function CameraVideoDialog({
           ref={media}
           aria-label={`Видео с камеры ${name}`}
           controls
-          autoPlay
+          autoPlay={!archive}
           playsInline
           muted
         />

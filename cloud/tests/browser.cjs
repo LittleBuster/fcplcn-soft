@@ -10,6 +10,36 @@ const { chromium, expect } = require('@playwright/test');
 const camerasBrowser = require('../../hub/tests/cameras.browser.cjs');
 const { checkBuiltinAppearance } = require('../../hub/tests/scenes.browser.cjs');
 
+async function checkLocalPlcLink(page, portal) {
+  await portal.locator('[data-nav="devices"]').click();
+  await expect(portal.locator('[data-nav="new-devices"]')).toHaveCount(0);
+  const search = portal.getByRole('button', { name: 'Найти и добавить ПЛК' });
+  await search.click();
+  const input = portal.getByLabel('Локальный адрес хаба');
+  const submit = portal.getByRole('button', { name: 'Открыть поиск ПЛК' });
+  for (const address of ['example.com', '8.8.8.8', '10.0.0.1:65536', '192.168.0.1/path']) {
+    await input.fill(address);
+    await submit.click();
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+  }
+  const url = 'http://127.0.0.1:34567/';
+  // Only serve a synthetic destination. The portal must not forward cloud credentials.
+  const local = (route) => route.fulfill({ contentType: 'text/html', body: '<main>Hub</main>' });
+  await page.context().route(url, local);
+  try {
+    await input.fill('127.0.0.1:34567');
+    const [opened] = await Promise.all([page.context().waitForEvent('page'), submit.click()]);
+    await expect(opened).toHaveURL(url + '#new-devices');
+    assert.ok(await opened.evaluate(() => !window.opener && !document.referrer));
+    await opened.close();
+  } finally {
+    await page.context().unroute(url, local);
+  }
+  await search.click();
+  await expect(input).toHaveCount(0);
+  await portal.locator('[data-nav="overview"]').click();
+}
+
 /** @brief Save a scene's appearance through the owner Pult and check the same card on the hub overview. */
 async function checkSceneAppearance(page, portal) {
   await checkBuiltinAppearance(portal.locator('.scene-cards'));
@@ -525,10 +555,18 @@ async function run() {
     config.publicOrigin = base;
     browser = await chromium.launch({ headless: true });
     await require('./web-update.browser.cjs').checkCloudUpdate(browser, base, artifacts);
+    await require('../../hub/tests/system-monitor.browser.cjs').checkSystemMonitor(
+      browser,
+      base,
+      'cloud',
+      expect,
+      artifacts,
+    );
     await require('../../hub/tests/system-logs.browser.cjs').checkSystemLogs(
       browser,
       base,
       'cloud',
+      expect,
     );
     const owner = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
     page = await owner.newPage();
@@ -907,6 +945,7 @@ async function run() {
     await page.locator('[data-cloud-nav="control"]').click();
     const portal = page.frameLocator('[data-hub-portal]');
     await portal.locator('[data-device-id="fcplcn-demo-living"]').waitFor();
+    await checkLocalPlcLink(page, portal);
     if (!illustrationOnly && !securityOnly && !noticesOnly && !leaksOnly)
       await require('./portal-resize.cjs').checkPortalResize({
         page,

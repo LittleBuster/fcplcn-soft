@@ -5,6 +5,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CloudSession } from '../../../shared/api.js';
 import { SystemLogs } from '../../../../hub/web/src/features/system-logs';
+import { SystemMonitor } from '../../../../hub/web/src/features/system-monitor';
+import type { SystemMetricsView } from '../../../../hub/shared/system-metrics.js';
 import { SystemUpdates, type UpdateApi } from '../../../../hub/web/src/features/web-update';
 import { api } from '../api';
 import { cloudViews, type CloudView } from './types';
@@ -32,9 +34,12 @@ import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
 
 const updateApi: UpdateApi = (path, body, signal) => api(path, body, undefined, signal);
+const getMetrics = (path: string, signal: AbortSignal) =>
+  api<SystemMetricsView>(path, undefined, 'GET', signal);
 
 const administrativeViews = new Set<CloudView>([
   'users',
+  'monitoring',
   'connection',
   'access',
   'firmware',
@@ -75,6 +80,7 @@ export function App() {
 
   function canVisit(target: CloudView) {
     if (target === 'notifications') return Boolean(inboxUser);
+    if (target === 'monitoring' && auth.session?.setupRequired) return false;
     return isAdmin || !administrativeViews.has(target);
   }
 
@@ -240,6 +246,13 @@ export function App() {
               onPasswordChanged={() => setPasswordPromptUser('')}
             />
           </>
+        ) : view === 'monitoring' && canManageServer ? (
+          <SystemMonitor
+            key={'monitoring-' + session.user?.id}
+            service="cloud"
+            get={getMetrics}
+            homes={data.homes.filter((entry) => entry.canConfigure)}
+          />
         ) : view === 'users' && isAdmin ? (
           <AdminUsersPage
             onBack={() => setView('control')}

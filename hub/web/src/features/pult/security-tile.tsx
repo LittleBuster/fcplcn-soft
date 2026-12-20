@@ -9,23 +9,28 @@ export function SecurityTile({
     id: string;
     name: string;
     online: boolean;
-    triggered?: boolean;
+    phase?: string | null;
     value: boolean | null;
     deviceName: string;
   };
   open: () => void;
   openDevice?: () => void;
 }) {
-  const alarm = channel.online && channel.triggered;
+  const phase = channel.online ? channel.phase : null;
+  const alarm = phase === 'alarm';
   const known = channel.online && typeof channel.value === 'boolean';
   const tone = alarm ? 'error' : known ? 'on' : 'unknown';
   const caption = alarm
     ? 'Тревога'
-    : !known
-      ? 'Нет свежих данных'
-      : channel.value
-        ? 'Под охраной'
-        : 'Охрана снята';
+    : phase === 'entry_delay'
+      ? 'Время на снятие'
+      : phase === 'exit_delay'
+        ? 'Постановка на охрану'
+        : !known
+          ? 'Нет свежих данных'
+          : channel.value
+            ? 'Под охраной'
+            : 'Охрана снята';
   return (
     <article
       class={'pult-tile pult-kind-security pult-state-' + tone}

@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   CAMERA_ARCHIVE_DOWNLOAD_CHUNK_BYTES,
+  MAX_CAMERA_ARCHIVE_STREAMS,
   MAX_CAMERA_ARCHIVE_PLAYBACK_SECONDS,
   MAX_CAMERA_RECORDING_SEGMENT_SECONDS,
   type CameraArchive,
@@ -12,7 +13,12 @@ import {
   type CameraRecordingStatus,
 } from '../../shared/cameras.js';
 import { startRecording, type CameraSource, type startHlsCapture } from './capture.js';
-import { playRecordedVideo, playRecordingLive, startDemoRecording } from './capture-rtsp.js';
+import {
+  archiveSeek,
+  playRecordedVideo,
+  playRecordingLive,
+  startDemoRecording,
+} from './capture-rtsp.js';
 import { cameraSource, CameraError, type StoredCamera } from './config.js';
 import { CameraArchiveStorage, type ArchiveClip } from './recorder-store.js';
 
@@ -83,6 +89,7 @@ export class CameraRecorder {
     { cameraId: string; done: Promise<void> }
   >();
   private readonly removals = new Map<string, Promise<void>>();
+  private readonly searches = new Map<AbortController, string>();
   private cameras = new Map<string, StoredCamera>();
   private cleanup?: Promise<void>;
   private readonly timer?: ReturnType<typeof setInterval>;
@@ -115,6 +122,7 @@ export class CameraRecorder {
 
   async close(): Promise<void> {
     this.closed = true;
+    for (const search of this.searches.keys()) search.abort();
     clearInterval(this.timer);
     const workers = [...this.workers.values()];
     const downloads = [...this.downloads.entries()];
@@ -150,6 +158,7 @@ export class CameraRecorder {
     if (pending) return pending;
 
     const remove = Promise.resolve().then(async () => {
+      for (const [search, id] of this.searches) if (id === cameraId) search.abort();
       const worker = this.workers.get(cameraId);
       if (worker) this.retireWorker(cameraId, worker);
       const downloads = [...this.downloads.entries()].filter(
@@ -277,9 +286,45 @@ export class CameraRecorder {
     void transfer().catch(() => {});
   }
 
-  /** Fail before acknowledging playback if the selected time falls in a gap. */
-  async assertPlayback(camera: StoredCamera, at: number): Promise<void> {
-    await this.playbackClips(camera.id, at);
+  /** Resolve the exact source start before the hub acknowledges an archive stream. */
+  async preparePlayback(camera: StoredCamera, at: number, request?: AbortSignal) {
+    const storage = this.archiveStorage;
+    if (this.searches.size >= MAX_CAMERA_ARCHIVE_STREAMS)
+      throw new CameraError('Слишком много одновременных запросов к архиву', 429);
+    const search = new AbortController();
+    this.searches.set(search, camera.id);
+    const signal = AbortSignal.any([
+      search.signal,
+      AbortSignal.timeout(8000),
+      ...(request ? [request] : []),
+    ]);
+    try {
+      const clips = await this.playbackClips(camera.id, at);
+      const first = clips[0];
+      const file = await storage.acquire(first);
+      try {
+        const { offsetMs, byteOffset } = await archiveSeek(
+          file.handle.fd,
+          first.endAt - first.startAt,
+          at - first.startAt,
+          signal,
+        );
+        signal.throwIfAborted();
+        if (byteOffset >= file.size) throw new Error('Invalid video position');
+        const archiveStartAt = first.startAt + offsetMs;
+        return {
+          archiveStartAt,
+          play: (directory: string, abort: AbortSignal) =>
+            this.play(clips, archiveStartAt, byteOffset, directory, abort),
+        };
+      } catch {
+        throw new CameraError('Не удалось определить начало видеозаписи', 503);
+      } finally {
+        await file.close();
+      }
+    } finally {
+      this.searches.delete(search);
+    }
   }
 
   /** Reuse one RTSP connection when the chosen viewing and recording profiles coincide. */
@@ -302,28 +347,21 @@ export class CameraRecorder {
       }
       const live = worker.live;
       if (live && !worker.abort.signal.aborted) {
-        return playRecordingLive(
-          () => live.subscribe(),
-          directory,
-          signal,
-          source.videoQuality,
-          source.allowHevc,
-        );
+        return playRecordingLive(() => live.subscribe(), directory, signal);
       }
     }
     return fallback(source, directory, signal);
   }
 
-  async play(
-    camera: StoredCamera,
-    at: number,
-    source: CameraSource,
+  private async play(
+    clips: ArchiveClip[],
+    archiveStartAt: number,
+    byteOffset: number,
     directory: string,
     signal: AbortSignal,
   ): Promise<void> {
     const storage = this.storage;
     if (!storage) throw new CameraError('Хранилище записей недоступно', 503);
-    const clips = await this.playbackClips(camera.id, at);
     const files: Awaited<ReturnType<CameraArchiveStorage['acquire']>>[] = [];
     try {
       for (const clip of clips) {
@@ -333,13 +371,11 @@ export class CameraRecorder {
       await playRecordedVideo(
         files.map(({ handle }, index) => ({
           fd: handle.fd,
-          seconds: (clips[index].endAt - clips[index].startAt) / 1000,
+          seconds: (clips[index].endAt - (index ? clips[index].startAt : archiveStartAt)) / 1000,
         })),
-        (at - clips[0].startAt) / 1000,
+        byteOffset,
         directory,
         signal,
-        source.videoQuality,
-        source.allowHevc,
       );
     } finally {
       await Promise.allSettled(files.map((file) => file.close()));

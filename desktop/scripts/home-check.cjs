@@ -1,0 +1,503 @@
+'use strict';
+// A separate Electron profile and loopback server. No real credentials or devices.
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
+const fs = require('node:fs/promises');
+const https = require('node:https');
+const { _electron, expect } = require('@playwright/test');
+const root = join(__dirname, '..');
+
+async function run() {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'fcplcn-home-smoke-'));
+  const homes = ['Дом у озера', 'Дача', 'Офис'].map((name, i) => ({
+    id: randomUUID(),
+    name,
+    illustration: ['house', 'dacha', 'office'][i],
+    role: 'owner',
+    canConfigure: true,
+  }));
+  const user = {
+    id: randomUUID(),
+    username: 'tester',
+    name: 'Александр',
+    isAdmin: true,
+    notificationsEnabled: true,
+  };
+  const errors = [];
+  const metrics = [];
+  let hubCpu = 64;
+  let app, server;
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-new',
+        '-x509',
+        '-nodes',
+        '-newkey',
+        'rsa:2048',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=localhost',
+        '-addext',
+        'subjectAltName=IP:127.0.0.1',
+        '-keyout',
+        'key.pem',
+        '-out',
+        'cert.pem',
+      ],
+      { cwd: dir, stdio: 'ignore' },
+    );
+    const cert = await fs.readFile(join(dir, 'cert.pem'), 'utf8'),
+      key = await fs.readFile(join(dir, 'key.pem'));
+    const cookie = '__Host-fcplcn_cloud=' + 'c'.repeat(43),
+      csrfToken = 'a'.repeat(43);
+    const controllers = {
+      lights: {
+        fresh: true,
+        data: { enabled: true, items: [{ id: 'hall', name: 'Бра', enabled: true, actual: true }] },
+      },
+      thermostats: {
+        fresh: true,
+        data: {
+          enabled: true,
+          items: [
+            {
+              id: 'floor',
+              name: 'Тёплый пол',
+              enabled: true,
+              sensorAvailable: true,
+              temperatureC: 24,
+              setpointC: 25,
+            },
+          ],
+        },
+      },
+      meteo: {
+        fresh: true,
+        data: {
+          enabled: true,
+          items: [{ id: 'window', name: 'Воздух', temperatureC: 22, available: true }],
+        },
+      },
+      security: { fresh: true, data: { enabled: true, armed: true, items: [] } },
+      leaks: {
+        fresh: true,
+        data: {
+          enabled: true,
+          items: [{ id: 'tap', available: true, latched: false, sensors: [{ wet: false }] }],
+        },
+      },
+    };
+    const id = 'fcplcn-1';
+    const device = {
+      id,
+      name: 'Первый этаж',
+      room: 'Гостиная',
+      online: true,
+      status: 'online',
+      controllers,
+      monitoring: {
+        power: {
+          enabled: true,
+          fresh: true,
+          items: [{ id: 'line', name: 'Ввод', phasePresent: [true, true, true] }],
+        },
+        heating: {
+          enabled: true,
+          fresh: true,
+          boilerAssigned: true,
+          boilerActual: true,
+          pumpAssigned: true,
+          pumpActual: false,
+        },
+      },
+    };
+    let pult = { revision: 1, temperatureSource: null };
+    const guard = {
+      deviceId: id,
+      name: device.name,
+      configured: true,
+      enabled: true,
+      online: true,
+      actualArmed: true,
+      status: 'confirmed',
+    };
+    const houseSecurity = { desiredArmed: true, devices: [guard] };
+    let officeOnline = false;
+    let changed = false,
+      created = false,
+      joined = false;
+    server = https.createServer({ cert, key }, async (req, res) => {
+      const { pathname, searchParams } = new URL(req.url, 'https://localhost');
+      const json = (data) =>
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+      const session = { authenticated: true, user, csrfToken };
+      let text = '';
+      for await (const part of req) text += part;
+      if (pathname.endsWith('/invites/' + 'i'.repeat(43)))
+        return json({ role: 'operator', homeName: 'Дача' });
+      if (
+        [
+          '/api/v1/auth/setup',
+          '/api/v1/auth/login',
+          '/api/v1/auth/account',
+          '/api/v1/invites/accept',
+        ].includes(pathname)
+      ) {
+        const payload = JSON.parse(text);
+        if (pathname.endsWith('account'))
+          changed = payload.currentPassword === '' && payload.password === 'sampleSecret1';
+        if (pathname.endsWith('setup')) created = payload.setupKey === 'test-key';
+        if (pathname.endsWith('accept')) joined = payload.token === 'i'.repeat(43);
+        res.setHeader('Set-Cookie', cookie + '; Secure; HttpOnly; Path=/');
+        return json({ ...session, homeId: homes[1].id });
+      }
+      if (req.headers.cookie !== cookie) errors.push('No cookie on ' + pathname);
+      if (pathname.endsWith('/session')) return json(session);
+      if (pathname.endsWith('/homes')) return json({ homes });
+      if (pathname.endsWith('/admin/users')) return json({ users: [], homes });
+      if (pathname.endsWith('/system/metrics')) {
+        metrics.push(req.url);
+        const period = searchParams.get('period');
+        const now = Date.now();
+        const current = {
+          at: now,
+          system: 'linux',
+          cores: 4,
+          cpuPercent: pathname.includes(homes[1].id) ? hubCpu : 31,
+          memoryPercent: 50,
+          memoryTotal: 8 * 2 ** 30,
+          memoryAvailable: 4 * 2 ** 30,
+          diskPercent: 25,
+          diskTotal: 100 * 2 ** 30,
+          diskAvailable: 75 * 2 ** 30,
+          readBps: 6 * 2 ** 20,
+          writeBps: 24 * 2 ** 20,
+        };
+        const [intervalMs, intervals] = {
+          live: [2000, 30],
+          hour: [15000, 240],
+          day: [300000, 288],
+          week: [1800000, 336],
+        }[period];
+        const points = Array.from({ length: intervals }, (_, i) => ({
+          ...current,
+          at: now - (intervals - i) * intervalMs,
+          cpuPercent: current.cpuPercent + 8 * Math.sin(i / 8) + (i % 7) + (i % 13 === 1 ? 12 : 0),
+          memoryPercent: 46 + (4 * i) / intervals + 2 * Math.sin(i / 11),
+          diskPercent: period === 'live' ? current.diskPercent : 18 + (7 * i) / intervals,
+          readBps: current.readBps * (1 + Math.sin(i / 9)) + (i % 5) * 2 ** 19,
+          writeBps: current.writeBps * (1 + Math.cos(i / 12) / 9) + (i % 7) * 2 ** 19,
+        }));
+        points.push(current);
+        return json({ period, now, current, intervalMs, points });
+      }
+      if (pathname.endsWith('/notifications/stream')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        return res.write(': hello\n\n');
+      }
+      if (pathname.endsWith('/notifications')) return json({ notifications: [], unread: 0 });
+      if (pathname.endsWith('/tile-layout')) return json({ revision: 0, order: [] });
+      if (pathname.endsWith('/pult/settings')) {
+        if (req.method === 'PUT') {
+          const { baseRevision, temperatureSource } = JSON.parse(text);
+          if (
+            !pathname.includes(homes[0].id) ||
+            baseRevision !== pult.revision ||
+            temperatureSource?.deviceId !== id ||
+            temperatureSource?.itemId !== 'window'
+          )
+            errors.push('Incorrect temperature source or revision');
+          pult = {
+            revision: pult.revision + 1,
+            temperatureSource: {
+              ...temperatureSource,
+              deviceName: device.name,
+              itemName: 'Воздух',
+            },
+          };
+        }
+        return json(pult);
+      }
+      if (pathname.endsWith('/overview'))
+        return json({
+          ...(pathname.includes(homes[0].id) && { pult, houseSecurity }),
+          cloud: { online: officeOnline || !pathname.includes(homes[2].id) },
+          broker: { connected: true },
+          devices: [device],
+          scenes: { definitions: [], runs: [] },
+        });
+      const period = searchParams.get('period');
+      const n = period === 'day' ? 24 : 168,
+        end = Date.now();
+      const at = (i) => new Date(end - (n - i) * 3600000).toISOString();
+      const history = { period, from: at(0), to: at(n) };
+      if (pathname.endsWith('/runtime/history'))
+        return json({
+          ...history,
+          outputs: [
+            {
+              kind: 'lights',
+              id: 'hall',
+              name: 'Бра',
+              onMs: 7200000,
+              observedMs: 14400000,
+              starts: 3,
+            },
+          ],
+        });
+      if (pathname.endsWith('/connection-history'))
+        return json({
+          ...history,
+          devices: [device],
+          outages: [{ deviceId: id, offlineAt: at(9), onlineAt: at(11) }],
+        });
+      if (pathname.endsWith('/history')) {
+        const points = Array.from({ length: n + 1 }, (_, i) => ({
+          at: at(i),
+          hour: at(i),
+          temperatureC: pathname.includes('meteo') ? 22 + Math.cos(i / 3) : 24 + Math.sin(i / 2),
+          humidityPct: null,
+          boilerSupplyC: 55 + Math.sin(i),
+          floor: [],
+        }));
+        const intervals = [
+          {
+            from: at(1),
+            to: at(10),
+            boilerOn: true,
+            pumpOn: false,
+            phases: [true, true, true],
+            relayOn: true,
+          },
+          {
+            from: at(10),
+            to: at(12),
+            boilerOn: false,
+            pumpOn: true,
+            phases: [true, false, null],
+            relayOn: false,
+          },
+        ];
+        return json({ ...history, points, intervals, sampleIntervalMs: 3600000, circuits: [] });
+      }
+      return json({ ok: true });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = 'https://127.0.0.1:' + server.address().port;
+    const args = process.env.HOME_TEST_EXECUTABLE
+      ? ['--user-data-dir=' + dir]
+      : ['.', '--user-data-dir=' + dir];
+    app = await _electron.launch({
+      executablePath: process.env.HOME_TEST_EXECUTABLE || require('electron'),
+      args,
+      cwd: root,
+    });
+    const p = await app.firstWindow();
+    p.setDefaultTimeout(7500);
+    if (process.env.HOME_TEST_EXECUTABLE) {
+      // A packaged build can offer a newer release during the smoke test.
+      const later = p.locator('#updates[open] [data-update="close"]').filter({ hasText: 'Позже' });
+      await p.addLocatorHandler(later, () => later.click());
+    }
+    p.on('pageerror', (e) => errors.push(e.message));
+    await app.evaluate(
+      ({ app }, { dir, cert }) => {
+        app.setPath('downloads', dir);
+        process.getBuiltinModule('tls').setDefaultCACertificates([cert]);
+      },
+      { dir, cert },
+    );
+    const shot = async (label) => {
+      await p.screenshot({
+        path: join(root, '.artifacts', 'home-' + label + '.png'),
+        scale: 'css',
+      });
+    };
+    const action = (name) => p.locator('[data-action="' + name + '"]').click();
+    const field = (name, value) => p.locator('dialog[open] [name="' + name + '"]').fill(value);
+    const submit = () => p.locator('dialog[open] [type=submit]').click();
+    const logout = async () => {
+      await action('profile');
+      await action('logout');
+      await p.locator('#login').waitFor();
+    };
+    const remember = p.locator('#login [name=remember]');
+    const restore = p.locator('#login [name=restore]');
+    await remember.uncheck();
+    await expect(restore).toBeDisabled();
+    await expect(restore).not.toBeChecked();
+    await remember.check();
+    await expect(restore).toBeEnabled();
+    await expect(restore).toBeChecked();
+    await p.locator('#login [name=origin]').fill(origin);
+    await p.locator('#login [name=username]').fill(user.username);
+    await p.locator('#login [type=submit]').click();
+    await field('password', 'sampleSecret1');
+    await field('repeat', 'sampleSecret1');
+    await submit();
+    await expect(p.locator('.object-state.mint')).toHaveCount(2);
+    assert.ok(changed);
+    const office = p.locator(`[data-object="${homes[2].id}"]`);
+    await expect(office.locator('.object-state')).toHaveText('Нет связи');
+    await expect(office.locator('img')).toHaveCSS('filter', 'grayscale(1)');
+    await expect(p.locator('.object-image:has(.mint) img').first()).toHaveCSS('filter', 'none');
+    await shot('objects');
+    officeOnline = true;
+    await action('refresh');
+    await expect(office.locator('img')).toHaveCSS('filter', 'none');
+    officeOnline = false;
+    await action('refresh');
+    await expect(office.locator('img')).toHaveCSS('filter', 'grayscale(1)');
+    await office.click();
+    await expect(p.locator('.hero .house')).toHaveCSS('filter', 'grayscale(1)');
+    await action('homes');
+    await expect(p.locator(`[data-home="${homes[2].id}"] img`)).toHaveCSS('filter', 'grayscale(1)');
+    await p.locator(`[data-home="${homes[0].id}"]`).click();
+    await expect(p.locator('.hero .house')).toHaveCSS('filter', 'none');
+    const reading = p.locator('[data-pult-temperature-value]');
+    const shield = p.locator('.hero [data-action=security]');
+    await expect(shield).toContainText('Под охраной');
+    await expect(reading).toHaveText('Не выбран');
+    await action('temperature');
+    await p.locator('[data-pult-temperature-device]').selectOption(id);
+    await p.locator('[data-pult-temperature-sensor]').selectOption('window');
+    await shot('temperature');
+    await p.locator('[data-pult-temperature-save]').click();
+    await expect(reading).toContainText('22,0');
+    assert.equal(pult.revision, 2);
+    await action('temperature-chart');
+    await expect(p.locator('.meteo-history-dialog .meteo-history-caption')).toBeVisible();
+    await p.locator('.meteo-history-dialog button').first().click();
+    const roomPicker = await p.locator('#room').elementHandle();
+    houseSecurity.desiredArmed = false;
+    guard.status = 'pending';
+    controllers.meteo.data.items[0].temperatureC = 23.5;
+    await expect(reading).toContainText('23,5', { timeout: 4500 });
+    await expect(shield).toContainText('Проверьте охрану');
+    assert.ok(await roomPicker.evaluate((el) => el.isConnected));
+    controllers.meteo.fresh = false;
+    await expect(reading).toHaveText('Нет свежих данных', { timeout: 4500 });
+    controllers.meteo.fresh = true;
+    controllers.meteo.data.items[0].temperatureC = 22;
+    await p.locator('nav [data-tab=objects]').click();
+    await expect(p.locator('.object-state.mint')).toHaveCount(2);
+    const lake = p.locator(`[data-object="${homes[0].id}"]`);
+    await expect(lake).toContainText('Проверить');
+    await expect(lake.locator('.object-temperature')).toHaveText('Воздух');
+    guard.status = 'confirmed';
+    guard.actualArmed = controllers.security.data.armed = false;
+    await action('refresh');
+    await expect(lake).toContainText('Снята');
+    for (const width of [1040, 1150, 1191, 1230, 1301, 1344, 1480, 1531, 1600, 1661, 1740]) {
+      await app.evaluate(
+        ({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0].setContentSize(w, 780),
+        width,
+      );
+      await expect
+        .poll(() =>
+          p.evaluate(() => {
+            const header = document.querySelector('.top .wrap');
+            return header.scrollWidth - header.clientWidth;
+          }),
+        )
+        .toBeLessThan(3);
+    }
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].setContentSize(1344, 825),
+    );
+    await p.locator('nav [data-tab=admin]').click();
+    const monitor = p.locator('[data-admin-section=monitoring]');
+    await expect(monitor).toBeVisible();
+    assert.equal(metrics.length, 0);
+    await monitor.click();
+    const cpu = p.locator('.system-monitor [data-resource=cpuPercent] .monitor-number');
+    await expect(cpu).toContainText('31');
+    assert.equal(metrics.at(-1), '/api/v1/system/metrics?period=live');
+    await expect(p.getByRole('button', { name: 'Сейчас', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await p.getByLabel('Источник данных').selectOption(homes[1].id);
+    await expect(cpu).toContainText('64');
+    const hubMetrics = '/api/v1/homes/' + homes[1].id + '/hub/system/metrics?period=';
+    assert.equal(metrics.at(-1), hubMetrics + 'live');
+    hubCpu = 57;
+    await expect(cpu).toContainText('57', { timeout: 4500 });
+    await shot('monitoring');
+    await p.getByRole('button', { name: 'Неделя', exact: true }).click();
+    await expect.poll(() => metrics.at(-1)).toBe(hubMetrics + 'week');
+    await expect(cpu).toContainText('57');
+    await p.locator('nav [data-tab=analytics]').click();
+    await expect(p.locator('.plot-legend span')).toHaveCount(2);
+    await shot('analytics');
+    await p.locator('[data-period=week]').click();
+    await expect(p.locator('.plot-legend span')).toHaveCount(2);
+    for (const [category, count] of [
+      ['runtime', 3],
+      ['heating', 2],
+      ['connection', 1],
+      ['power', 3],
+    ]) {
+      await p.locator('[data-category=' + category + ']').click();
+      await expect(p.locator('.report-lane')).toHaveCount(count);
+      if (category === 'runtime') {
+        await expect(p.locator('.report-total')).toContainText('Включений · 3');
+        await expect(p.locator('.report-total')).toContainText('50,0 %');
+        await shot('runtime');
+      }
+    }
+    await expect(p.locator('.report-lane').nth(1)).toContainText('2 ч');
+    await action('export');
+    await expect
+      .poll(async () => (await fs.readdir(dir)).some((f) => f.endsWith('.csv')))
+      .toBe(true);
+    await action('profile');
+    await action('settings');
+    await expect(p.locator('dialog[open] [name=restore]')).toBeDisabled();
+    await p.locator('select[name=sound]').selectOption('pulse');
+    await shot('preferences');
+    await submit();
+    await expect
+      .poll(() => p.evaluate(async () => (await window.homeCloud.settings()).sound))
+      .toBe('pulse');
+    await action('profile');
+    await action('invite');
+    await field('link', origin + '/?invite=' + 'i'.repeat(43));
+    await submit();
+    await p.getByText('Принять приглашение', { exact: true }).last().click();
+    await expect(p.locator('.overview')).toBeVisible();
+    assert.ok(joined);
+    await logout();
+    await action('setup');
+    await field('origin', origin);
+    await field('setupKey', 'test-key');
+    await field('name', user.name);
+    await field('email', 'user@example.org');
+    await field('password', 'sampleSecret1');
+    await field('repeat', 'sampleSecret1');
+    await submit();
+    await expect(p.locator('.object-state.mint')).toHaveCount(2);
+    assert.ok(created);
+    await logout();
+    assert.deepEqual(errors, []);
+    console.log(
+      'Home setup, account, invitation, settings, overview, live temperature, monitoring, reports and CSV passed.',
+    );
+  } finally {
+    await app?.close();
+    server?.close();
+    server?.closeAllConnections();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+run().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

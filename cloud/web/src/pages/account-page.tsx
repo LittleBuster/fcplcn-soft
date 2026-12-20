@@ -8,7 +8,7 @@ import { copy, failure } from '../lib/presentation';
 
 /** Текущая учётная запись и повторное чтение сессии после её изменения. */
 interface AccountProps {
-  session: CloudSession;
+  session: Pick<CloudSession, 'user'>;
   refresh: () => Promise<void>;
   passwordPrompt: boolean;
   onPasswordChanged: () => void;

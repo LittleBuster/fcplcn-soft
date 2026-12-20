@@ -2249,6 +2249,47 @@ test(
 );
 
 test(
+  'notification ingestion reserves alarms and isolates hubs behind one IP',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const endpoint = `http://127.0.0.1:${(f.server.address() as AddressInfo).port}/api/v1/hubs/notifications`;
+    async function bind(name: string) {
+      const { hubId, broker } = await f.claim((await f.home(name)).id);
+      const { rows } = await f.db.query('SELECT installation_id FROM cloud_hubs WHERE id=$1', [
+        hubId,
+      ]);
+      return async (kind: 'offline' | 'security', token = broker.password) => {
+        const event = {
+          id: randomUUID(),
+          at: new Date().toISOString(),
+          message: kind,
+          metadata: { kind },
+        };
+        const reply = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+          body: JSON.stringify({ hubId, installationId: rows[0].installation_id, events: [event] }),
+        });
+        await reply.body?.cancel();
+        return reply;
+      };
+    }
+    const home = await bind('Дом');
+    const office = await bind('Офис');
+    for (let i = 0; i < 160; i++) assert.equal((await home('offline')).status, 200);
+    const limited = await home('offline');
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+    assert.equal((await home('security')).status, 200);
+    assert.equal((await office('offline')).status, 200);
+    // Invalid credentials still consume the original shared IP allowance.
+    for (let i = 0; i < 160; i++) assert.equal((await office('offline', 'bad')).status, 401);
+    assert.equal((await office('offline', 'bad')).status, 429);
+  },
+);
+
+test(
   'cloud alarms reach only eligible home members, deduplicate across retries and persist unread state',
   options,
   async (t) => {
@@ -2304,11 +2345,24 @@ test(
         assert.equal(reply.status, 200);
         return (await reply.json()) as {
           unread: number;
-          notifications: { id: string; homeId: string; message: string; read: boolean }[];
+          notifications: {
+            id: string;
+            receivedUs: number;
+            homeId: string;
+            message: string;
+            read: boolean;
+            hasPhoto: boolean;
+            kind?: string;
+            deviceId?: string;
+            cameraId?: string;
+          }[];
         };
       });
 
     assert.equal((await configure(false)).status, 200);
+    const streamRoute = '/api/v1/notifications/stream';
+    assert.equal((await f.client().call(streamRoute)).status, 401);
+    assert.equal((await member.call(streamRoute)).status, 204);
     const first = notification('Тревога, пока уведомления выключены');
     assert.equal((await ingest(first, randomBytes(32).toString('base64url'))).status, 401);
     assert.equal((await ingest(first)).status, 200);
@@ -2320,6 +2374,9 @@ test(
     assert.equal((await configure(true)).status, 200);
     assert.equal((await ingest(first)).status, 200);
     assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
+    const { notificationSinceUs } = await member.session(await member.call('/api/v1/session'));
+    assert.ok(notificationSinceUs && Number.isSafeInteger(notificationSinceUs));
+    assert.ok((await inbox(f.owner)).notifications[0].receivedUs < notificationSinceUs);
     const sample = await readFile(
       new URL('../../hub/server/assets/camera-demo.jpg', import.meta.url),
     );
@@ -2330,9 +2387,12 @@ test(
     const jpeg = Buffer.concat([sample.subarray(0, 2), applicationMarker, sample.subarray(2)]);
     const second = {
       ...notification('Тревога охраны\nВходная дверь'),
+      metadata: { kind: 'security' as const, cameraId: randomUUID(), deviceId: 'fcplcn-guard' },
       telegram: true,
       jpeg: jpeg.toString('base64'),
     };
+    const badCamera = { ...second, metadata: { kind: 'security', cameraId: 'rtsp://invalid' } };
+    assert.equal((await ingest(badCamera)).status, 400);
     const oversizedJpeg = Buffer.concat([
       sample.subarray(0, 2),
       ...Array.from({ length: 12 }, () => applicationMarker),
@@ -2365,7 +2425,12 @@ test(
         },
       }),
     });
+    const stream = await member.call(streamRoute);
+    const reader = stream.body!.getReader();
     try {
+      assert.equal(stream.status, 200);
+      assert.match(stream.headers.get('content-type')!, /^text\/event-stream/);
+      assert.equal(new TextDecoder().decode((await reader.read()).value), ': ready\n\n');
       const target = { hubId: hub.hubId, installationId, origin };
       await enqueueCloudNotifications(local, target, new Date(second.at), [second], true);
       publisher.start();
@@ -2374,7 +2439,9 @@ test(
       for (let attempt = 0; attempt < 120 && (await pending()); attempt++)
         await new Promise((resolve) => setTimeout(resolve, 25));
       assert.equal(await pending(), 0, 'Cloud acknowledged and cleared the persisted hub event');
+      assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: changed\n\n');
     } finally {
+      await reader.cancel();
       await publisher.stop();
       await local.close();
     }
@@ -2382,9 +2449,13 @@ test(
     const delivered = await inbox();
     assert.equal(delivered.unread, 1);
     assert.equal(delivered.notifications.length, 1);
+    assert.ok(delivered.notifications[0].receivedUs >= notificationSinceUs);
     assert.equal(delivered.notifications[0].message, second.message);
     assert.equal(delivered.notifications[0].homeId, home.id);
     assert.equal('jpeg' in delivered.notifications[0], false);
+    const { hasPhoto, kind, cameraId, deviceId } = delivered.notifications[0];
+    assert.equal(hasPhoto, true);
+    assert.deepEqual({ kind, cameraId, deviceId }, second.metadata);
     const { rows: attachments } = await f.db.query<{ jpeg: Buffer }>(
       'SELECT jpeg FROM cloud_notifications WHERE hub_id=$1 AND event_id=$2',
       [hub.hubId, second.id],
@@ -2394,6 +2465,12 @@ test(
       [jpeg],
     );
     const { id } = delivered.notifications[0];
+    const photoRoute = '/api/v1/notifications/' + id + '/photo';
+    assert.equal((await outsider.call(photoRoute)).status, 404);
+    assert.equal((await f.client().call(photoRoute)).status, 401);
+    const photo = await member.call(photoRoute);
+    assert.deepEqual(await photo.json(), { jpeg: second.jpeg });
+    assert.equal(photo.headers.get('cache-control'), 'no-store');
     assert.equal(
       (await member.call('/api/v1/notifications/read', { id }, 'PATCH', undefined, false)).status,
       403,
@@ -2404,8 +2481,10 @@ test(
     assert.equal((await inbox(f.owner)).unread, 2);
 
     assert.equal((await configure(true, [])).status, 200);
+    assert.equal((await member.call(photoRoute)).status, 404);
     assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
     assert.equal((await configure(true)).status, 200);
+    assert.equal((await member.call(photoRoute)).status, 404);
     assert.deepEqual(await inbox(), { unread: 0, notifications: [] });
     assert.equal(
       (await f.owner.call(`/api/v1/homes/${home.id}/hubs/${hub.hubId}`, {}, 'DELETE')).status,
@@ -2802,3 +2881,41 @@ test(
     );
   },
 );
+
+test('only cloud admins can read server and remote hub resources', options, async (t) => {
+  const f = await fixture(t);
+  const home = await f.home();
+  const source = '/api/v1/system/metrics';
+  const remote = '/api/v1/homes/' + home.id + '/hub/system/metrics';
+  const member = f.client();
+  await member.session(
+    await member.call('/api/v1/invites/accept', {
+      token: await f.invite(home.id, 'owner'),
+      email: 'member@example.test',
+      name: 'Владелец дома',
+      password: 'Member-password-123',
+    }),
+  );
+  for (const path of [source, remote]) {
+    assert.equal((await f.client().call(path)).status, 401);
+    assert.equal((await member.call(path)).status, 403);
+    assert.equal((await member.call(path + '?period=live')).status, 403);
+    assert.equal((await f.owner.call(path + '?period=day&period=week')).status, 400);
+  }
+  const server = await f.owner.call(source);
+  assert.equal(server.status, 200);
+  assert.equal(server.headers.get('cache-control'), 'no-store');
+  assert.equal(((await server.json()) as { period: string }).period, 'hour');
+  const live = await f.owner.call(source + '?period=live');
+  assert.equal(live.status, 200);
+  assert.equal(((await live.json()) as { intervalMs: number }).intervalMs, 2000);
+  assert.equal((await f.owner.call(remote)).status, 503);
+  const { hubId } = await f.claim(home.id);
+  assert.equal((await f.owner.call(remote + '?period=week')).status, 200);
+  assert.deepEqual(f.requests.at(-1)?.body, { period: 'week' });
+  assert.equal(f.requests.at(-1)?.hubId, hubId);
+  assert.equal(f.requests.at(-1)?.path, '/system/metrics');
+  assert.equal((await f.owner.call(remote + '?period=live')).status, 200);
+  assert.deepEqual(f.requests.at(-1)?.body, { period: 'live' });
+  assert.equal((await f.db.query('SELECT 1 FROM cloud_system_metrics')).rowCount, 1);
+});

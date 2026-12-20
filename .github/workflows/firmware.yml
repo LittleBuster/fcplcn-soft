@@ -1,25 +1,124 @@
 name: FCPLCn firmware
 
 on:
+  # Every PR exercises all six profiles, including PRs from forks.
+  pull_request:
   push:
     paths:
       - '.github/workflows/firmware.yml'
-      - 'firmware/main/**'
+      - 'config/product.json'
+      - 'config/firmware-profiles.json'
+      - 'firmware/**'
+      - '!firmware/**/*.md'
+      - '!firmware/tests/**'
+      - '!firmware/simulator/**'
+      - 'tools/firmware/build-base'
+      - 'tools/firmware/idf'
       - 'tools/firmware/check-hardware-layer'
-  pull_request:
-    paths:
-      - '.github/workflows/firmware.yml'
-      - 'firmware/main/**'
-      - 'tools/firmware/check-hardware-layer'
+      - 'tools/firmware/release*.cjs'
+      - 'tools/release/github.cjs'
+      - 'hub/shared/node/firmware-image.ts'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Keep version planning, all builds and publication in one serialized main run.
+concurrency:
+  group: fcplcn-firmware-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   hardware-layer:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Check physical driver boundaries
         run: python3 tools/firmware/check-hardware-layer
+
+  prepare:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      profiles: ${{ steps.plan.outputs.profiles }}
+      version: ${{ steps.plan.outputs.version }}
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Test release and image checks
+        run: node --test tools/firmware/release.test.cjs desktop/tests/release.test.cjs
+      - name: Plan firmware version and profiles
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/firmware/release.cjs prepare
+
+  build:
+    name: ESP32-S3 · ${{ matrix.profile }}
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(needs.prepare.outputs.profiles) }}
+    env:
+      PROFILE: ${{ matrix.profile }}
+      FCPLCN_FIRMWARE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Build application and full flash image with ESP-IDF 6.1
+        run: |
+          export FCPLCN_BOARD_PROFILE="$PROFILE"
+          if [[ "$PROFILE" == universal ]]; then export FCPLCN_BOARD_PROFILE=""; fi
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project \
+            -e IDF_TARGET=esp32s3 -e FCPLCN_BOARD_PROFILE -e FCPLCN_FIRMWARE_VERSION \
+            -e FCPLCN_BASE_BUILD_DIR=/tmp/fcplcn-build -e FCPLCN_BASE_DIST_DIR=/project/firmware/dist \
+            espressif/idf:v6.1@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c \
+            bash -ec 'export ESP_IDF_SDK_DIR="$IDF_PATH"; tools/firmware/build-base'
+      - name: Verify board, embedded version, checksums and USB image
+        run: |
+          (cd firmware/dist && sha256sum -c SHA256SUMS)
+          node tools/firmware/release.cjs stage "$FCPLCN_FIRMWARE_VERSION" "$PROFILE" firmware/dist release-assets
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.profile }}
+          path: release-assets/*.bin
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: [hardware-layer, prepare, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: release-assets
+      - name: Check all images and publish a single firmware release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node tools/firmware/release.cjs publish "$VERSION" release-assets

@@ -29,9 +29,7 @@ export interface CameraSource extends CameraCredentials {
   rtspPath?: string;
   rtspPort?: number;
   rtspAuthentication?: CameraRtspAuthentication;
-  allowHevc?: boolean;
   photoQuality?: CameraQuality;
-  videoQuality?: CameraQuality;
   maxPhotoBytes?: number;
 }
 
@@ -336,13 +334,5 @@ export async function startHlsCapture(
       camera.protocol === 'rtsp' ? 'rtsp-stream-setup' : 'onvif-stream-setup',
     );
   });
-  await captureRtspHls(
-    url,
-    camera,
-    directory,
-    signal,
-    camera.rtspAuthentication,
-    camera.allowHevc,
-    camera.videoQuality,
-  );
+  await captureRtspHls(url, camera, directory, signal, camera.rtspAuthentication);
 }

@@ -78,6 +78,10 @@
   padding: 25px 38px 19px;
 }
 
+.module-tabs.system-tabs button {
+  font-size: 13px;
+}
+
 .demo-banner {
   display: flex;
   align-items: center;

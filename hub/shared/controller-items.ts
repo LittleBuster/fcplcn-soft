@@ -16,6 +16,20 @@ export const isNtcSensor = (item: Row) =>
   item.sensorType === 'ntc10k' ||
   (item.sensorType === 'modbus_rtu' && item.sensorModel === 'ntc10k');
 
+// A tripped sensor also sets triggered during the entry countdown. Only legacy
+// reports without a recognized phase need that flag to identify an alarm.
+export function securityPhase({ phase, triggered }: Row) {
+  if (
+    phase === 'armed' ||
+    phase === 'disarmed' ||
+    phase === 'entry_delay' ||
+    phase === 'exit_delay' ||
+    phase === 'alarm'
+  )
+    return phase;
+  return triggered === true ? 'alarm' : null;
+}
+
 const securitySensorLabels = {
   door: 'Геркон двери',
   window: 'Геркон окна',

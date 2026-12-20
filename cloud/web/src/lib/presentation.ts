@@ -20,9 +20,36 @@ export const failure = (error: unknown) =>
 
 /** Копирует значение; если Clipboard API недоступен, оставляет способ скопировать вручную. */
 export async function copy(text: string) {
+  const host = document.activeElement?.shadowRoot;
   try {
     await navigator.clipboard.writeText(text);
+    return true;
   } catch {
-    window.prompt('Скопируйте значение:', text);
+    if (!host) {
+      window.prompt('Скопируйте значение:', text);
+      return false;
+    }
+    // Electron does not support window.prompt. Keep the field in the current
+    // panel so it is removed with any one-time codes when the user leaves.
+    if (!host.isConnected) return false;
+    const dialog = document.createElement('dialog');
+    const title = document.createElement('label');
+    const field = document.createElement('textarea');
+    const close = document.createElement('button');
+    dialog.className = 'panel copy-dialog';
+    title.textContent = 'Скопируйте значение';
+    field.value = text;
+    field.readOnly = true;
+    field.rows = Math.min(12, text.split('\n').length + 1);
+    close.textContent = 'Закрыть';
+    close.className = 'button secondary';
+    close.onclick = () => dialog.close();
+    title.append(field);
+    dialog.append(title, close);
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    host.append(dialog);
+    dialog.showModal();
+    field.select();
+    return false;
   }
 }

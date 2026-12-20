@@ -113,6 +113,16 @@ test(
     );
     assert.equal(records[0].line_name, 'Этаж');
     assert.equal(records[0].device_name, 'Щит');
+    const history = await f.store.query('plc', 'mains', 'day');
+    assert.ok(history);
+    assert.equal(history.intervals.length, 4);
+    assert.equal(history.truncated, false);
+    assert.deepEqual(history.intervals[1], {
+      from: new Date(start + 20000).toISOString(),
+      to: new Date(start + 23000).toISOString(),
+      phases: [true, false, null],
+    });
+    assert.equal(await f.store.query('plc', 'other', 'day'), null);
     f.record(32000, [true], { id: 'second' });
     f.record(33000, [true]);
     f.store.observe({ broker: { connected: false, error: 'offline' }, devices: [] });

@@ -4,6 +4,34 @@
   margin-bottom: 18px;
 }
 
+.local-plc-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 16px;
+}
+
+.local-plc-search p {
+  flex: 1 0 100%;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.local-plc-search label {
+  display: grid;
+  gap: 6px;
+  flex: 1 1 220px;
+  max-width: 360px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.local-plc-search .button.small {
+  min-height: 41px;
+}
+
 .section-heading {
   display: flex;
   align-items: center;

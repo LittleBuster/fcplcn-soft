@@ -6,6 +6,7 @@ const { mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises'
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { HomeCloud, illustrations } = require('../cloud.cjs');
+const { securitySummary } = require('../renderer/security.js');
 
 const credentials = {
   origin: 'https://cloud.example.test:8443',
@@ -601,6 +602,233 @@ test('scene projection leaves defaults to the hub palette and preserves user ove
   assert.equal(scenes[3].schedule.enabled, true);
 });
 
+test('the dashboard exposes only public house confirmations, token label and sensor type', async () => {
+  const { api, plc, snapshot } = fixture({ role: 'viewer' });
+  plc.controllers.security.data.items = [
+    { id: 'door', sensorType: 'reed', active: true, available: true, private: 'private' },
+  ];
+  snapshot.houseSecurity = {
+    desiredArmed: true,
+    busy: false,
+    devices: [{ deviceId: plc.id, status: 'pending', name: 'Этаж', secret: 'private' }],
+    lastEvent: { deviceId: plc.id, keyName: 'Ключ 2', at: '2026-01-03T08:18:00Z', uid: 'private' },
+    private: 'private',
+  };
+  await api.login(credentials);
+  const data = await api.snapshot(homeId);
+  assert.equal(data.houseSecurity.devices[0].status, 'pending');
+  assert.equal(data.houseSecurity.lastEvent.keyName, 'Ключ 2');
+  assert.doesNotMatch(JSON.stringify(data.houseSecurity), /private/);
+  const guard = data.devices.find((channel) => channel.controller === 'security');
+  assert.equal(guard.zones[0].sensorType, 'reed');
+  assert.equal(guard.writable, false);
+  snapshot.cloud.online = false;
+  const stale = await api.snapshot(homeId);
+  assert.equal(stale.online, false);
+  assert.equal(stale.devices.find((d) => d.controller === 'security').zones[0].active, null);
+});
+
+test('security details include only fresh inputs and no private sensor metadata', async () => {
+  const { api, plc } = fixture({ securityControl: true });
+  const controller = plc.controllers.security;
+  Object.assign(controller.data, {
+    armed: true,
+    phase: 'alarm',
+    sirenActual: true,
+    alarmReason: 'Дверь',
+    items: [
+      {
+        id: 'door',
+        name: 'Вход',
+        inputId: 'in-0/1',
+        available: true,
+        active: true,
+        latched: true,
+        private: 'hidden',
+      },
+    ],
+  });
+  await api.login(credentials);
+  const read = async () =>
+    (await api.snapshot(homeId)).devices.find((d) => d.controller === 'security');
+  const active = await read();
+  assert.equal(active.siren, true);
+  assert.equal(active.reason, 'Дверь');
+  assert.deepEqual(active.zones, [
+    { id: 'door', name: 'Вход', input: 'in-0/1', active: true, latched: true, error: '' },
+  ]);
+  controller.fresh = false;
+  const offline = await read();
+  assert.equal(offline.writable, false);
+  assert.equal(offline.zones[0].active, null);
+  assert.equal(offline.siren, null);
+});
+
+test('security uses the PLC phase during entry and still prioritizes an alarm on another PLC', async () => {
+  const { api, plc, snapshot } = fixture();
+  const guard = plc.controllers.security.data;
+  Object.assign(guard, { armed: true, phase: 'entry_delay', triggered: true, sirenActual: false });
+  await api.login(credentials);
+  const dashboard = await api.snapshot(homeId);
+  const entry = dashboard.devices.find((channel) => channel.controller === 'security');
+  assert.equal(entry.triggered, false);
+  assert.equal(entry.tile.module.data.triggered, false);
+  assert.equal(entry.phase, 'entry_delay');
+  assert.equal(securitySummary(dashboard).label, 'Время на снятие');
+
+  const second = structuredClone(plc);
+  second.id = 'fcplcn-other';
+  snapshot.devices.push(second);
+  const other = second.controllers.security;
+  Object.assign(other.data, { phase: 'alarm', triggered: false });
+  const label = async () => securitySummary(await api.snapshot(homeId)).label;
+  assert.equal(await label(), 'Тревога');
+  other.fresh = false;
+  assert.equal(await label(), 'Время на снятие');
+  guard.phase = 'alarm';
+  assert.equal(await label(), 'Тревога');
+  Object.assign(guard, { phase: 'disarmed', armed: false });
+  snapshot.devices.pop();
+  assert.equal(await label(), 'Охрана снята');
+  delete guard.phase;
+  assert.equal(await label(), 'Тревога'); // Legacy PLC with triggered only.
+});
+
+test('only an admin can reopen a dry valve, with fresh readings and relay confirmation', async () => {
+  const { api, calls, routes, plc } = fixture({ isAdmin: true, role: 'owner' });
+  const controller = plc.controllers.leaks;
+  const item = controller.data.items[0];
+  const action = { id: plcId + '/leaks/tap', open: true };
+  item.relayId = 'rly-0/1';
+  item.error = null;
+  const sensor = { id: 'floor', inputId: 'in-0/1', contact: 'no', name: 'Пол', wet: false };
+  item.sensors = [sensor];
+  const route = 'POST ' + device + '/service/controllers/leaks/valve';
+  const reply = (valveOpen) => ({
+    status: 200,
+    data: { ok: true, revision: 11, items: [{ id: 'tap', valveOpen }] },
+  });
+  routes[route] = () => reply(false);
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  sensor.wet = true;
+  await assert.rejects(api.command(homeId, action), { code: 'FORBIDDEN' });
+  sensor.wet = false;
+  controller.data.revision++;
+  await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+  assert.ok(!calls.some((call) => call.key === route));
+  controller.data.revision--;
+  await assert.rejects(api.command(homeId, action), { code: 'UNCONFIRMED' });
+  routes[route] = () => reply(true);
+  assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+  assert.deepEqual(calls.at(-1).body, { id: 'tap', open: true, baseRevision: 11 });
+});
+
+test('operators can close water on a wet alarm, viewers cannot move the valve', async () => {
+  for (const role of ['operator', 'viewer']) {
+    const { api, calls, routes } = fixture({ role });
+    const id = plcId + '/leaks/tap';
+    const route = 'POST ' + device + '/service/controllers/leaks/valve';
+    routes[route] = () => ({
+      status: 200,
+      data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
+    });
+    await api.login(credentials);
+    await api.snapshot(homeId);
+    await assert.rejects(api.command(homeId, { id, open: true }), { code: 'FORBIDDEN' });
+    const closing = api.command(homeId, { id, open: false });
+    if (role === 'viewer') {
+      await assert.rejects(closing, { code: 'FORBIDDEN' });
+      assert.ok(!calls.some((call) => call.key === route));
+    } else {
+      assert.deepEqual(await closing, { status: 'applied' });
+      assert.deepEqual(calls.at(-1).body, { id: 'tap', open: false });
+    }
+  }
+});
+
+test('during a scene only valve closing remains available with a valid PLC and role', async () => {
+  for (const role of ['owner', 'operator', 'viewer']) {
+    const { api, calls, routes, plc, snapshot } = fixture({ role, isAdmin: role === 'owner' });
+    const id = plcId + '/leaks/tap';
+    const controller = plc.controllers.leaks;
+    if (role === 'owner')
+      Object.assign(controller.data.items[0], {
+        relayId: 'rly-0/1',
+        error: null,
+        sensors: [{ id: 'floor', inputId: 'in-0/1', contact: 'no', name: 'Пол', wet: false }],
+      });
+    const route = 'POST ' + device + '/service/controllers/leaks/valve';
+    routes[route] = () => ({
+      status: 200,
+      data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
+    });
+    await api.login(credentials);
+    const read = async () => (await api.snapshot(homeId)).devices.find((d) => d.id === id);
+    assert.equal((await read()).canOpen, role === 'owner');
+    snapshot.scenes.activeRun = { id: 'r1', status: 'running' };
+    const valve = await read();
+    assert.equal(valve.canClose, role !== 'viewer');
+    assert.equal(valve.canOpen, false);
+    await assert.rejects(api.command(homeId, { id, open: true }), { code: 'FORBIDDEN' });
+    await assert.rejects(api.command(homeId, { id: light, value: true }), { code: 'FORBIDDEN' });
+    const close = () => api.command(homeId, { id, open: false });
+    if (role === 'viewer') await assert.rejects(close(), { code: 'FORBIDDEN' });
+    else assert.deepEqual(await close(), { status: 'applied' });
+    controller.fresh = false;
+    await assert.rejects(close(), { code: 'FORBIDDEN' });
+    assert.equal((await read()).canClose, false);
+    controller.fresh = true;
+    plc.management.supported = false;
+    assert.equal((await read()).canClose, false);
+    plc.management.supported = true;
+    delete plc.bootId;
+    assert.equal((await read()).canClose, false);
+    assert.equal(calls.filter((c) => c.key === route).length, role === 'viewer' ? 0 : 1);
+  }
+});
+
+test('a scene launched here allows one concurrent emergency close and holds both write locks', async () => {
+  for (const sceneFirst of [true, false]) {
+    const { api, routes, snapshot } = fixture();
+    const action = { id: plcId + '/leaks/tap', open: false };
+    const submitted = Promise.withResolvers();
+    const sceneReply = Promise.withResolvers();
+    const valveReply = Promise.withResolvers();
+    routes['POST ' + base + '/scenes/light/run'] = () => {
+      snapshot.scenes.activeRun = { id: 'r1', status: 'running' };
+      submitted.resolve();
+      return sceneReply.promise;
+    };
+    routes['POST ' + device + '/service/controllers/leaks/valve'] = () => valveReply.promise;
+    await api.login(credentials);
+    await api.snapshot(homeId);
+    const scene = api.command(homeId, { sceneId: 'light' });
+    await submitted.promise;
+    const close = api.command(homeId, action);
+    await assert.rejects(api.command(homeId, action), /предыдущей команды/);
+    const finishScene = () => {
+      snapshot.scenes.activeRun = null;
+      sceneReply.resolve({
+        status: 200,
+        data: { id: 'r1', sceneId: 'light', status: 'completed' },
+      });
+      return scene;
+    };
+    const finishClose = () => {
+      valveReply.resolve({
+        status: 200,
+        data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
+      });
+      return close;
+    };
+    await (sceneFirst ? finishScene() : finishClose());
+    await assert.rejects(api.command(homeId, { id: light, value: true }), /предыдущей команды/);
+    await (sceneFirst ? finishClose() : finishScene());
+    assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+  }
+});
+
 test('projection respects security and owner-only actions and omits stale measurements', async () => {
   const { api, snapshot } = fixture();
   await api.login(credentials);
@@ -932,6 +1160,47 @@ test('thermostat sensor availability is independent of relay readiness and tank 
   assert.equal(item('legacy').temperatureC, 20);
   assert.equal(item('sensor').available, true);
   assert.equal(item('tank').levelPct, null);
+});
+
+test('Home and overview honor the exact hub sensor even when another PLC uses the same ID', async () => {
+  const { homeTemperature } = await import('../renderer/temperature.mjs');
+  const { api, plc, snapshot } = fixture({ role: 'viewer' });
+  const chosen = structuredClone(plc);
+  chosen.id = 'fcplcn-2';
+  chosen.controllers.meteo.data.items[0].temperatureC = 24;
+  snapshot.devices.push(chosen);
+  const source = { deviceId: chosen.id, itemId: 'room', deviceName: 'Второй', itemName: 'Спальня' };
+  snapshot.pult = { revision: 1, temperatureSource: { ...source, extra: 'private' } };
+  await api.login(credentials);
+  const data = await api.snapshot(homeId);
+  assert.deepEqual(data.pult, { revision: 1, temperatureSource: source });
+  assert.equal(homeTemperature(data).inside.temperatureC, 24);
+  assert.equal(homeTemperature(data, true).inside.temperatureC, 24);
+  chosen.controllers.meteo.fresh = false;
+  assert.equal(homeTemperature(await api.snapshot(homeId)).inside, undefined);
+  snapshot.devices.pop();
+  const missing = await api.snapshot(homeId);
+  assert.equal(homeTemperature(missing, true).inside, undefined);
+  assert.equal(homeTemperature(missing).name, 'Спальня');
+  snapshot.pult.temperatureSource = null;
+  assert.equal(homeTemperature(await api.snapshot(homeId)).inside, undefined);
+  delete snapshot.pult;
+  assert.equal(homeTemperature(await api.snapshot(homeId)).inside.temperatureC, 18);
+});
+
+test('only an administrator of the selected home can change the dashboard sensor', async () => {
+  const body = { baseRevision: 0, temperatureSource: { deviceId: plcId, itemId: 'room' } };
+  for (const role of ['owner', 'viewer', 'operator']) {
+    const { api, routes } = fixture({ role, isAdmin: role === 'owner' });
+    await api.login(credentials);
+    routes['PUT ' + base + '/pult/settings'] = (payload) => {
+      assert.deepEqual(payload, body);
+      return { status: 200, data: { revision: 1, temperatureSource: payload.temperatureSource } };
+    };
+    const result = api.portal(homeId, 'hub', '/pult/settings', 'PUT', body);
+    if (role === 'owner') assert.equal((await result).revision, 1);
+    else await assert.rejects(result, { code: 'FORBIDDEN' });
+  }
 });
 
 test('day and week chart requests use only existing meteo, thermostat and heating entries', async () => {

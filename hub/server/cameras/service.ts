@@ -70,8 +70,7 @@ const demoBackend: CameraBackend = {
     ];
   },
   capture: (_camera, signal) => readFile(demoFixture, { signal }),
-  stream: (camera, directory, signal) =>
-    startDemoHlsCapture(directory, signal, camera.videoQuality),
+  stream: (_camera, directory, signal) => startDemoHlsCapture(directory, signal),
 };
 
 /** Reject untrusted request fields even when a caller bypasses the same-origin browser API. */
@@ -101,6 +100,7 @@ export class CameraService {
   private readonly monitor: CameraMonitorStore;
   private readonly backend: CameraBackend;
   private readonly recorder: CameraRecorder;
+  private readonly recordingsPaused: boolean;
   private readonly active = new Map<string, { id?: string; abort: AbortController }>();
   private readonly removals = new Map<string, Promise<boolean>>();
   private cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -125,17 +125,17 @@ export class CameraService {
             capture: captureCamera,
             stream: startHlsCapture,
           });
+    this.recordingsPaused = recordingsDir === null;
     this.recorder = new CameraRecorder(recordingsDir ?? undefined, demo, recordingsRequireMarker);
     const live = this.backend.stream;
     this.streams = new CameraStreams(
       live && ((...args) => this.recorder.stream(...args, live)),
-      (...args) => this.recorder.play(...args),
       directory,
     );
     this.discovery = new CameraDiscovery(demo);
     try {
       this.recorder.reconcile(this.store.cameras);
-      this.retryArchiveCleanup();
+      if (!this.recordingsPaused) this.retryArchiveCleanup();
     } catch (error) {
       // Other hub functions must start even if the private camera database cannot be read.
       if (!(error instanceof CameraError)) throw error;
@@ -233,16 +233,24 @@ export class CameraService {
     if (current.length !== bindings.length) this.store.save(this.store.cameras, bindings);
   }
 
+  private securityBinding(deviceId: string, zoneId: string) {
+    if (!this.securityZones(deviceId)?.has(zoneId)) return;
+    return this.store.bindings.find(
+      (entry) => entry.deviceId === deviceId && entry.zoneId === zoneId,
+    );
+  }
+
+  securityCameraId(deviceId: string, zoneId: string) {
+    return this.securityBinding(deviceId, zoneId)?.cameraId;
+  }
+
   /** Resolve the active sensor binding locally; alarms never carry camera configuration. */
   async captureSecurityAttachment(
     deviceId: string,
     zoneId: string,
     signal?: AbortSignal,
   ): Promise<Buffer | undefined> {
-    if (!this.securityZones(deviceId)?.has(zoneId)) return;
-    const binding = this.store.bindings.find(
-      (entry) => entry.deviceId === deviceId && entry.zoneId === zoneId,
-    );
+    const binding = this.securityBinding(deviceId, zoneId);
     const camera = binding && this.store.cameras.find(({ id }) => id === binding.cameraId);
     if (!camera) return;
     const image = await this.captureFrame(camera, { signal }, { quality: 'medium', alarm: true });
@@ -328,9 +336,14 @@ export class CameraService {
         const valid = options.actor ? cameraStreamGrant(body) : cameraPlaybackOptions(body);
         if (!valid || typeof body.archiveAt !== 'number')
           throw new CameraError('Укажите время записи для просмотра');
-        await this.recorder.assertPlayback(camera, body.archiveAt);
+        const playback = await this.recorder.preparePlayback(
+          camera,
+          body.archiveAt,
+          options.signal,
+        );
         if (options.signal?.aborted) throw new CameraError('Запрос к архиву отменён', 408);
-        this.find(route.id);
+        this.find(route.id, camera.revision, true);
+        return { status: 202, data: this.streams.start(camera, body, options, playback) };
       }
       return { status: 202, data: this.streams.start(camera, body, options) };
     }
@@ -371,6 +384,11 @@ export class CameraService {
     const current = this.find(route.id, baseRevision, true);
     if (route.kind === 'remove') {
       requireEmpty(input);
+      if (this.recordingsPaused)
+        throw new CameraError(
+          'После восстановления хаба подтвердите диск для видеозаписей перед удалением камеры',
+          409,
+        );
       this.store.beginRemoval(current.id);
       this.reconcileRecorder();
       const cleanupPending = !(await this.cleanupArchive(current.id));

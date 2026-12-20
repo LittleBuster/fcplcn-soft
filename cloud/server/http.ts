@@ -4,6 +4,12 @@ import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
 import type { Product } from '../../hub/shared/types.js';
 import { HostUpdates, WebUpdateError } from '../../hub/shared/node/web-update.js';
+import { SystemMetrics } from '../../hub/shared/node/system-metrics.js';
+import {
+  systemMetricsPath,
+  systemPeriod,
+  invalidSystemPeriod,
+} from '../../hub/shared/system-metrics.js';
 import { logsEndpoint, serveLogs, trackServerErrors } from '../../hub/shared/node/log-http.js';
 import { log } from '../../hub/shared/node/service-log.js';
 import { scheduleHistoryCleanup } from '../../hub/server/history-cleanup.js';
@@ -32,6 +38,7 @@ import { CloudCameraMedia } from './camera-media.js';
 import { requireSession, reply } from './http/request.js';
 import { serveCloudWeb } from './http/web.js';
 import { inboxRoutes, notificationIngestRoute } from './http/notifications.js';
+import { NotificationStreams } from './http/notification-streams.js';
 import { CloudNotifications } from './storage/notifications.js';
 import { pruneCloudHistory } from './storage/history.js';
 import { CloudTelegram } from './telegram/index.js';
@@ -142,6 +149,7 @@ export function createCloudServer(options: CloudServerOptions) {
     config.masterKey,
   );
   const operations = new HubOperations(bridge, homes, pairing, auditResults);
+  const metrics = new SystemMetrics('cloud', config, db);
   const updates = new HostUpdates({
     role: 'cloud',
     webUpdateDir: config.webUpdateDir,
@@ -151,6 +159,7 @@ export function createCloudServer(options: CloudServerOptions) {
   const cameraMedia = new CloudCameraMedia();
   const cameraDownloads = new CloudCameraDownloads();
   const notifications = new CloudNotifications(db);
+  const streams = new NotificationStreams();
   const telegram =
     options.telegram ??
     new CloudTelegram({
@@ -211,7 +220,7 @@ export function createCloudServer(options: CloudServerOptions) {
       );
       if (await publicAuthRoutes(context, auth, product, session)) return;
       if (await pairingClientRoutes(context, auth, pairing)) return;
-      if (await notificationIngestRoute(context, auth, notifications)) return;
+      if (await notificationIngestRoute(context, auth, notifications, streams)) return;
       if (await telegramImportRoutes(context, auth, db, telegram)) return;
       if (await invitationRoutes(context, auth, homes, product, session)) return;
 
@@ -219,6 +228,14 @@ export function createCloudServer(options: CloudServerOptions) {
         const current = requireSession(session);
         if (!['GET', 'HEAD'].includes(method)) auth.csrf(request, current);
         if (await privateAuthRoutes(context, auth, product, current)) return;
+        if (method === 'GET' && path === '/api/v1' + systemMetricsPath) {
+          if (!current.user.isAdmin)
+            throw new CloudError('Действие доступно администратору облака', 403);
+          const period = systemPeriod(url.searchParams);
+          if (!period) throw new CloudError(invalidSystemPeriod);
+          reply(response, 200, await metrics.view(period));
+          return;
+        }
         if (method === 'GET' && (path === logsEndpoint || path.startsWith(logsEndpoint + '/'))) {
           if (!current.user.isAdmin)
             throw new CloudError('Действие доступно администратору облака', 403);
@@ -227,7 +244,7 @@ export function createCloudServer(options: CloudServerOptions) {
         }
         if (await cloudUpdateRoutes(context, auth, current, updates)) return;
         if (await adminUserRoutes(context, homes, current)) return;
-        if (await inboxRoutes(context, current, notifications)) return;
+        if (await inboxRoutes(context, current, notifications, auth, streams)) return;
         if (await homesListRoutes(context, homes, current)) return;
         const home = /^\/api\/v1\/homes\/([a-f0-9-]{36})(.*)$/.exec(path);
         if (home) {
@@ -272,7 +289,26 @@ export function createCloudServer(options: CloudServerOptions) {
   let auditRetry: ReturnType<typeof setInterval> | undefined;
   let stopHistoryCleanup: (() => Promise<void>) | undefined;
   let cameraPrune: ReturnType<typeof setInterval> | undefined;
+  let linkCheck: ReturnType<typeof setInterval> | undefined;
   server.on('listening', () => {
+    metrics.start();
+    const onlineHubIds = bridge.onlineHubIds?.bind(bridge);
+    if (onlineHubIds) {
+      // Allow hubs to publish fresh state after a cloud restart before reporting outages.
+      const after = Date.now() + 30_000;
+      let checking = false;
+      linkCheck = setInterval(async () => {
+        if (checking || Date.now() < after) return;
+        checking = true;
+        try {
+          streams.notify(await notifications.hubConnections(onlineHubIds()));
+        } catch {
+          // A rolled-back transition remains eligible on the next pass.
+        } finally {
+          checking = false;
+        }
+      }, 5000).unref();
+    }
     stopHistoryCleanup = scheduleHistoryCleanup(async () => {
       if (!ready) return initialize();
       await ready;
@@ -292,10 +328,12 @@ export function createCloudServer(options: CloudServerOptions) {
     }, 2000).unref();
   });
   server.on('close', () => {
+    void metrics.close();
     updates.close();
     clearInterval(auditRetry);
     void stopHistoryCleanup?.();
     clearInterval(cameraPrune);
+    clearInterval(linkCheck);
     cameraMedia.clear();
     cameraDownloads.clear();
   });

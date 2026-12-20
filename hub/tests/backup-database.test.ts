@@ -53,6 +53,8 @@ async function hub(t: TestContext, username: string) {
     'thermostatHistory',
     'heatingHistory',
     'powerHistory',
+    'runtimeHistory',
+    'systemMetrics',
     'cloudNotifications',
   ] as const)
     await applyHubMigrations(db, store);
@@ -77,6 +79,8 @@ test(
       INSERT INTO hub_heating_points VALUES ('device',7200001,25.3,NULL,NULL,NULL,'[{"floor":"зал"}]');
       INSERT INTO hub_power_intervals VALUES ('device','line',1,5000,'Щит','Котёл',true,
         ARRAY['in1','in2','in3'],ARRAY[true,false,NULL],ARRAY[false,true,NULL]);
+      INSERT INTO hub_runtime_intervals VALUES ('device','lights','light','Свет',100,5000,true,true);
+      INSERT INTO hub_system_metrics VALUES (1735891260000,25.5,50,47.5,1024,2048);
       INSERT INTO hub_telegram_alarms VALUES ('00000000-0000-0000-0000-000000000001','plc','door',
         '2025-01-03T11:00:00+03',NULL,'дверь');
       SELECT setval('hub_telegram_alarm_queue_position',9007199254740993,false);
@@ -92,9 +96,9 @@ test(
     const original = await source.account();
     const summary = await exportDatabase(source.url, source.directory);
     assert.deepEqual(summary, {
-      schema: 14,
+      schema: 17,
       historyFrom: '1970-01-01T00:00:00.001Z',
-      historyTo: '2025-01-03T08:00:00.000Z',
+      historyTo: '2025-01-03T08:01:00.000Z',
     });
     assert.ok((await readdir(source.directory)).every((name) => /^[a-z0-9_.-]+$/.test(name)));
     await stageDatabase(target.url, source.directory);
@@ -120,6 +124,8 @@ test(
       'hub_heating_intervals',
       'hub_heating_points',
       'hub_power_intervals',
+      'hub_runtime_intervals',
+      'hub_system_metrics',
       'hub_telegram_alarm_deliveries',
     ])
       assert.deepEqual(
@@ -162,9 +168,39 @@ test(
       "INSERT INTO hub_heating_points VALUES ('device',1,21,NULL,NULL,NULL,'[]')",
     );
     await exportDatabase(source.url, folder);
-    // Schema 14 introduced only this table. Recreate an exact pre-upgrade file set.
+    // Recreate earlier file sets without host metrics, runtime, metadata and then power.
     const manifest = join(folder, 'database.json');
     const saved = JSON.parse(await readFile(manifest, 'utf8'));
+    saved.schema = 16;
+    saved.layout = saved.layout.filter(
+      ({ name }: { name: string }) => name !== 'hub_system_metrics',
+    );
+    delete saved.rows.hub_system_metrics;
+    await rm(join(folder, 'hub_system_metrics.copy'));
+    await writeFile(manifest, JSON.stringify(saved));
+    await target.db.query('INSERT INTO hub_system_metrics VALUES (1,NULL,50,80,NULL,NULL)');
+    await stageDatabase(target.url, folder, 16);
+    await activateDatabase(target.url);
+    assert.equal((await target.db.query('SELECT * FROM hub_system_metrics')).rowCount, 0);
+    await rollbackDatabase(target.url);
+    assert.equal((await target.db.query('SELECT * FROM hub_system_metrics')).rowCount, 1);
+    saved.schema = 15;
+    saved.layout = saved.layout.filter(
+      ({ name }: { name: string }) => name !== 'hub_runtime_intervals',
+    );
+    delete saved.rows.hub_runtime_intervals;
+    await rm(join(folder, 'hub_runtime_intervals.copy'));
+    await writeFile(manifest, JSON.stringify(saved));
+    await stageDatabase(target.url, folder, 15);
+    await rollbackDatabase(target.url);
+    saved.schema = 14;
+    const outbox = saved.layout.find(
+      ({ name }: { name: string }) => name === 'hub_cloud_notification_outbox',
+    );
+    assert.equal(outbox.columns.pop(), 'metadata:jsonb');
+    await writeFile(manifest, JSON.stringify(saved));
+    await stageDatabase(target.url, folder, 14);
+    await rollbackDatabase(target.url);
     saved.schema = 13;
     saved.layout = saved.layout.filter(
       ({ name }: { name: string }) => name !== 'hub_power_intervals',
@@ -233,12 +269,13 @@ test(
     await service.restore(preview.id, false);
     assert.equal((await target.account()).snapshot().username, 'original');
     assert.equal((await target.db.query('SELECT * FROM hub_power_intervals')).rowCount, 0);
+    assert.equal((await target.db.query('SELECT * FROM hub_system_metrics')).rowCount, 0);
     assert.equal((await target.db.query('SELECT * FROM hub_heating_points')).rowCount, 1);
   },
 );
 
 test(
-  'an interrupted schema 13 swap can be rolled back before the upgraded hub starts',
+  'an interrupted schema 13 swap rolls back and schema 13 or 16 trials can still activate',
   { skip: !connection },
   async (t) => {
     const source = await hub(t, 'original');
@@ -251,7 +288,7 @@ test(
     await exportDatabase(source.url, source.directory);
     await stageDatabase(url, source.directory);
 
-    // Missing power data in a v14 trial is corruption, not an earlier schema.
+    // Missing power data in a current trial is corruption, not an earlier schema.
     await db.query(`DROP TABLE ${staging}.hub_power_intervals`);
     await assert.rejects(activateDatabase(url), /Состав таблиц/);
     assert.equal(await username(), 'destination');
@@ -264,6 +301,10 @@ test(
     // Reproduce a v13 swap that committed before the hub could finish recovery.
     await db.query(`
       COMMENT ON SCHEMA ${previous} IS 'FCPLCn hub database transfer';
+      DROP TABLE ${previous}.hub_system_metrics;
+      DROP TABLE hub_system_metrics;
+      DROP TABLE ${previous}.hub_runtime_intervals;
+      DROP TABLE hub_runtime_intervals;
       DROP TABLE hub_power_intervals;
       ALTER TABLE ${previous}.hub_heating_points RENAME TO missing_heating_points;
     `);
@@ -276,16 +317,22 @@ test(
     assert.equal((await db.query('SELECT * FROM hub_power_intervals')).rowCount, 0);
 
     // A trial left before the swap may instead be continued after a live migration.
-    await stageDatabase(url, source.directory);
-    await db.query(`
-      COMMENT ON SCHEMA ${staging} IS 'FCPLCn hub database transfer';
-      DROP TABLE ${staging}.hub_power_intervals;
-    `);
-    await activateDatabase(url);
-    await activateDatabase(url);
-    assert.equal(await username(), 'original');
-    await rollbackDatabase(url);
-    assert.equal(await username(), 'destination');
+    for (const suffix of ['', ' v16']) {
+      await stageDatabase(url, source.directory);
+      await db.query(`
+        COMMENT ON SCHEMA ${staging} IS 'FCPLCn hub database transfer${suffix}';
+        DROP TABLE ${staging}.hub_system_metrics;
+      `);
+      if (!suffix)
+        await db.query(
+          `DROP TABLE ${staging}.hub_runtime_intervals, ${staging}.hub_power_intervals`,
+        );
+      await activateDatabase(url);
+      await activateDatabase(url);
+      assert.equal(await username(), 'original');
+      await rollbackDatabase(url);
+      assert.equal(await username(), 'destination');
+    }
   },
 );
 
@@ -296,7 +343,7 @@ test(
     const { url, db, account, directory } = await hub(t, 'owner');
     const admin = join(directory, 'hub_accounts.copy');
     const manifest = join(directory, 'database.json');
-    assert.deepEqual(await exportDatabase(url, directory), { schema: 14 });
+    assert.deepEqual(await exportDatabase(url, directory), { schema: 17 });
     const saved = JSON.parse(await readFile(manifest, 'utf8'));
     const credentials = await readFile(admin, 'utf8');
     await stageDatabase(url, directory);

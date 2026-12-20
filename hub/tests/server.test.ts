@@ -62,6 +62,8 @@ test('only a local session sees the technical journal and can stream a complete 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/v1';
   const logs = base + '/system/logs';
+  const metrics = base + '/system/metrics';
+  assert.equal((await fetch(metrics)).status, 401);
   const date = new Date().toISOString().slice(0, 10);
   const text = 'Полная строка\n'.repeat(10000);
   await mkdir(join(dataDir, 'logs'));
@@ -75,6 +77,18 @@ test('only a local session sees the technical journal and can stream a complete 
     body: JSON.stringify({ username: 'admin', password: '' }),
   });
   const headers = { cookie: login.headers.get('set-cookie')!.split(';')[0] };
+  const sample = await fetch(metrics + '?period=day', { headers });
+  assert.equal(sample.status, 200);
+  assert.equal(sample.headers.get('cache-control'), 'no-store');
+  assert.equal(((await sample.json()) as { period: string }).period, 'day');
+  const live = await fetch(metrics + '?period=live', { headers });
+  assert.equal(live.status, 200);
+  assert.equal(live.headers.get('cache-control'), 'no-store');
+  const report = (await live.json()) as { period: string; intervalMs: number; points: unknown[] };
+  assert.equal(report.period, 'live');
+  assert.equal(report.intervalMs, 2000);
+  assert.equal(report.points.length, 1);
+  assert.equal((await fetch(metrics + '?period=day&path=/', { headers })).status, 400);
   assert.deepEqual(await (await fetch(logs, { headers })).json(), {
     files: [{ date, size: Buffer.byteLength(text) }],
   });
@@ -113,6 +127,7 @@ test('local heating history requires a session and accepts only known periods an
     product,
     control,
     webDir: dataDir,
+    runtimeHistory: async (_, period) => ({ period, from: chart.from, to: chart.to, outputs: [] }),
     heatingHistory: async (id, period) => {
       if (id === 'fcplcn-removed')
         assert.fail('Deleted devices must never reach the history store');
@@ -124,6 +139,8 @@ test('local heating history requires a session and accepts only known periods an
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
     const route = '/devices/fcplcn-boiler/heating/history';
+    const runtime = '/devices/fcplcn-boiler/runtime/history';
+    assert.equal((await fetch(base + runtime)).status, 401);
     assert.equal((await fetch(base + route)).status, 401);
     const login = await fetch(base + '/auth/login', {
       method: 'POST',
@@ -133,6 +150,13 @@ test('local heating history requires a session and accepts only known periods an
     assert.equal(login.status, 200);
     const cookie = login.headers.get('set-cookie')!.split(';')[0];
     const get = (path: string) => fetch(base + path, { headers: { cookie } });
+    assert.equal((await get(runtime + '?period=month')).status, 400);
+    assert.deepEqual(await (await get(runtime + '?period=week')).json(), {
+      period: 'week',
+      from: chart.from,
+      to: chart.to,
+      outputs: [],
+    });
     assert.equal((await get(route + '?period=month')).status, 400);
     assert.equal((await get(route + '?period=day&period=week')).status, 400);
     assert.equal((await get(route + '?period=day&deviceId=other')).status, 400);

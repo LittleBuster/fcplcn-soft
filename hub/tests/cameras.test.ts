@@ -724,10 +724,10 @@ test('Camera monitor shares nine captures across LAN and cloud viewer limits', a
     directories.push(directory);
     return delay(60_000, undefined, { signal, ref: false });
   };
-  const streams = new CameraStreams(
-    (_camera, _source, directory, signal) => hold(directory, signal),
-    (_camera, _at, _source, directory, signal) => hold(directory, signal),
+  const streams = new CameraStreams((_camera, _source, directory, signal) =>
+    hold(directory, signal),
   );
+  const playback = { archiveStartAt: 0, play: hold };
   const camera = (number: number) => ({
     ...readCameraConfig({ ...input }),
     id: `test-camera-${number}`,
@@ -749,17 +749,19 @@ test('Camera monitor shares nine captures across LAN and cloud viewer limits', a
     assert.throws(() => streams.start(camera(1), grant(32), remote), busy);
     assert.equal(directories.length, 9);
 
-    streams.start(camera(1), { archiveAt: 1 }, {});
-    streams.start(camera(2), { ...grant(32), archiveAt: 1 }, remote);
-    streams.start(camera(3), { archiveAt: 1 }, {});
-    streams.start(camera(3), { ...grant(33), archiveAt: 1 }, remote);
-    assert.throws(() => streams.start(camera(1), { archiveAt: 1 }, {}), busy);
-    assert.equal(directories.length, 13);
+    for (let index = 0; index < 9; index++)
+      streams.start(camera(index + 1), { ...grant(32 + index), archiveAt: 1 }, remote, playback);
+    assert.throws(() => streams.start(camera(1), { archiveAt: 1 }, {}, playback), busy);
+    assert.throws(
+      () => streams.start(camera(1), { ...grant(41), archiveAt: 1 }, remote, playback),
+      busy,
+    );
+    assert.equal(directories.length, 18);
 
     await streams.stop(first.id, {});
     assert.ok((await stat(directories[0])).isDirectory());
     streams.start(camera(12), {}, {});
-    assert.equal(directories.length, 14);
+    assert.equal(directories.length, 19);
   } finally {
     await streams.close();
   }
@@ -770,7 +772,7 @@ test('Camera live uplink shares LAN video and releases only the departing viewer
   const config = loadConfig({ FCPLCN_HUB_MODE: 'demo' }, []);
   const engine = createEngine(engineOptions(config, product, { labels: {}, onLabelsChanged() {} }));
   const scenes = new Scenes(engine);
-  const playback: [string, string | undefined, boolean | undefined][] = [];
+  const playback: string[] = [];
   const control = new HubControl({
     engine,
     scenes,
@@ -779,7 +781,7 @@ test('Camera live uplink shares LAN video and releases only the departing viewer
     cameraBackend: {
       ...testedBackend,
       stream: (target, directory, signal) => {
-        playback.push([target.channel, target.videoQuality, target.allowHevc]);
+        playback.push(target.channel);
         return testedBackend.stream!(target, directory, signal);
       },
     },
@@ -805,7 +807,8 @@ test('Camera live uplink shares LAN video and releases only the departing viewer
     });
     const sameSource = { channel: 'sub', quality: 'low', allowHevc: true };
     const playbackOptions = { ...grant, ...sameSource };
-    const liveLocal = await dispatchHubRoute(control, 'POST', camera, sameSource);
+    // Different legacy codec and quality requests for one channel use a single original stream.
+    const liveLocal = await dispatchHubRoute(control, 'POST', camera, { channel: 'sub' });
     const localId = (liveLocal.data as { id: string }).id;
     const started = await dispatchHubRoute(control, 'POST', camera, playbackOptions, options);
     assert.deepEqual(started, { status: 202, data: { id: grant.id } });
@@ -837,7 +840,7 @@ test('Camera live uplink shares LAN video and releases only the departing viewer
       dispatchHubRoute(control, 'POST', camera, { ...playbackOptions, quality: 'high' }, options),
       { statusCode: 409 },
     );
-    assert.deepEqual(playback, [['sub', 'low', true]]);
+    assert.deepEqual(playback, ['sub']);
     await dispatchHubRoute(control, 'DELETE', stream, {}, options);
     assert.deepEqual(await control.cameras.streams.media(localId, segmentName), segment);
 
@@ -854,10 +857,7 @@ test('Camera live uplink shares LAN video and releases only the departing viewer
     assert.deepEqual(await control.cameras.streams.media(localId, segmentName), segment);
 
     const local = await dispatchHubRoute(control, 'POST', camera, {});
-    assert.deepEqual(playback, [
-      ['sub', 'low', true],
-      ['main', 'high', false],
-    ]);
+    assert.deepEqual(playback, ['sub', 'main']);
     await dispatchHubRoute(control, 'DELETE', '/camera-streams/' + localId);
     await dispatchHubRoute(
       control,

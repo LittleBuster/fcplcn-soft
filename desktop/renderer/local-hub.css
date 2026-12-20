@@ -1,0 +1,79 @@
+#local-hub {
+  width: 478px;
+  max-height: calc(100dvh - 34px);
+}
+#local-hub .modal-head {
+  margin-bottom: 12px;
+}
+#local-hub h2 {
+  flex: 1;
+}
+#local-hub p strong {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.local-symbol {
+  color: var(--mint);
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+}
+#local-hub form {
+  display: grid;
+  gap: 9px;
+}
+#local-hub label,
+#local-hub h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+#local-hub .primary {
+  margin-top: 6px;
+  min-height: 45px;
+}
+#local-hub section {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 22px;
+}
+#local-hub [role='status'],
+#local-hub small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#local-hub [role='status'] {
+  margin-top: 8px;
+}
+#local-hub [data-refresh]:disabled .icon {
+  animation: local-search 1.5s linear infinite;
+}
+.local-results {
+  display: grid;
+  max-height: 162px;
+  overflow-y: auto;
+  gap: 6px;
+}
+.local-results:not(:empty) {
+  margin-top: 12px;
+}
+.local-results span {
+  flex: 1;
+  text-align: left;
+}
+.local-results .icon:first-child {
+  color: var(--mint);
+}
+@keyframes local-search {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #local-hub [data-refresh]:disabled .icon {
+    animation: none;
+  }
+}

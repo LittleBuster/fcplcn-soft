@@ -1,4 +1,5 @@
 /** @file One local control authority shared by the LAN web, Telegram and authenticated cloud uplink. */
+import { SystemMetrics } from '../shared/node/system-metrics.js';
 import { performance } from 'node:perf_hooks';
 import type { HubEngine } from '../src/engine-types.js';
 import type {
@@ -22,6 +23,7 @@ import { PultSettings } from './pult-settings.js';
 import { CameraService, type CameraBackend } from './cameras/service.js';
 
 export interface HubControlOptions extends HistoryReaders {
+  metrics?: SystemMetrics;
   engine: HubEngine;
   scenes: Scenes;
   scheduler?: SceneScheduler;
@@ -55,6 +57,7 @@ export const fail = (message: string, statusCode = 409) =>
 export class HubControl {
   readonly houseSecurity?: HouseSecurity;
   readonly cameras: CameraService;
+  readonly metrics: SystemMetrics;
   private readonly pult: PultSettings;
   private historyReaders: HistoryReaders;
   private firmware?: {
@@ -68,6 +71,8 @@ export class HubControl {
   private readonly timer: ReturnType<typeof setInterval>;
   constructor(private readonly options: HubControlOptions) {
     this.historyReaders = options;
+    this.metrics =
+      options.metrics ?? new SystemMetrics('hub', { dataDir: options.dataDir ?? process.cwd() });
     this.pult = new PultSettings(options.dataDir);
     this.cameras = new CameraService(
       options.dataDir,
@@ -89,10 +94,10 @@ export class HubControl {
         : undefined);
     this.houseSecurity?.start();
   }
-  close(): Promise<void> {
+  async close(): Promise<void> {
     clearInterval(this.timer);
     this.houseSecurity?.stop();
-    return this.cameras.close();
+    await Promise.all([this.cameras.close(), this.metrics.close()]);
   }
   setFirmware(value: {
     start(deviceId: string, body: Record<string, unknown>): DispatchResult;
@@ -105,6 +110,8 @@ export class HubControl {
       meteoHistory: readers.meteoHistory ?? this.historyReaders.meteoHistory,
       thermostatHistory: readers.thermostatHistory ?? this.historyReaders.thermostatHistory,
       heatingHistory: readers.heatingHistory ?? this.historyReaders.heatingHistory,
+      powerHistory: readers.powerHistory ?? this.historyReaders.powerHistory,
+      runtimeHistory: readers.runtimeHistory ?? this.historyReaders.runtimeHistory,
       connectionOutages: readers.connectionOutages ?? this.historyReaders.connectionOutages,
     };
   }

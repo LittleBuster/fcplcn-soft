@@ -1,4 +1,6 @@
 import { icon } from './icons.js';
+import { homeTemperature } from './temperature.mjs';
+import { securitySummary } from './security.js';
 import { orderedTiles, sceneArtwork, sceneIds } from './generated/tiles.js';
 const { name, fullName } = window.homeCloud.product;
 const { illustrations } = window.homeCloud;
@@ -10,13 +12,27 @@ const brand = `<div class="brand"><img src="../assets/icon.svg" width="46" heigh
 export const time = (at) =>
   new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const tabs = {
+  objects: 'Дома',
   dashboard: 'Пульт',
   thermo: 'Климат',
   scenes: 'Сценарии',
   cameras: 'Камеры',
+  controllers: 'Контроллеры',
   events: 'События',
+  analytics: 'Аналитика',
+  admin: 'Администрирование',
   users: 'Доступ',
 };
+export function tabAllowed(s, id) {
+  if (id === 'objects') return !s.demo && s.homes.length > 1;
+  if (id === 'analytics') return !s.demo && !!s.home;
+  if (id === 'admin') return !s.demo && s.user.isAdmin;
+  if (id === 'controllers') return !s.demo && s.user.isAdmin && s.home?.canConfigure === true;
+  if (id === 'users') return s.demo && s.user.isAdmin;
+  if (id === 'notifications') return !s.demo && s.user.notificationsEnabled;
+  if (id === 'profile') return !s.demo;
+  return Object.hasOwn(tabs, id);
+}
 const family = {
   lights: 'Свет',
   sockets: 'Розетки',
@@ -65,8 +81,14 @@ export function login(origin) {
      <label><input type="checkbox" name="remember" checked>Запомнить меня</label>
      <button type="button" class="quiet" data-action="forget-login" hidden>Забыть данные</button>
    </div>
+   <div class="remember-row restore-row">
+     <label><input type="checkbox" name="restore" checked>Восстанавливать сеанс при запуске</label>
+   </div>
    <p role="alert" hidden></p>
    <button class="primary" type="submit">Войти ${icon('arrow')}</button>
+   <div class="auth-links"><button class="quiet" type="button" data-action="invite">Приглашение</button>
+   <button class="quiet" type="button" data-action="setup">Первый запуск</button></div>
+   <button type="button" data-action="local-hub">${icon('wifi', 18)} Локальный хаб</button>
    ${window.homeCloud.config.preview ? '<button class="quiet" type="button" data-action="demo">Открыть деморежим</button>' : updateButton()}
   </form>
  </section></main>`;
@@ -76,21 +98,31 @@ export function heading(s) {
   return `<header class="top"><div class="wrap">
  ${brand}
  <nav aria-label="Разделы">${Object.entries(tabs)
-   .filter(([id]) => id !== 'users' || user.isAdmin)
+   .filter(([id]) => tabAllowed(s, id))
    .map(
      ([id, t]) =>
-       `<button data-tab="${id}" aria-pressed="${id === s.tab}">${icon(id, 18)}${t}</button>`,
+       `<button data-tab="${id}" aria-pressed="${id === s.tab}" title="${t}" aria-label="${t}">${icon(id === 'analytics' ? 'graph' : id, 18)}<span>${t}</span></button>`,
    )
    .join('')}</nav>
  <div class="profile"><button class="bare" data-action="refresh" title="Обновить" aria-label="Обновить">${icon('refresh')}</button>
+ ${tabAllowed(s, 'notifications') ? notificationButton(s) : ''}
  <button data-action="profile" class="bare" aria-label="Профиль · ${esc(user.name || user.username)}">${avatar(user)}<span>${esc((user.name || user.username).split(' ')[0])}</span>${icon('down', 16)}</button></div>
  </div></header>`;
 }
+export function notificationButton(s) {
+  const count = s.unread || 0;
+  const label = count ? 'Уведомления · непрочитанных ' + count : 'Уведомления';
+  return `<button class="bare bell" data-tab="notifications" title="${label}" aria-label="${label}" aria-pressed="${s.tab === 'notifications'}">${icon('bell', 21)}${count ? `<b>${count > 99 ? '99+' : count}</b>` : ''}</button>`;
+}
+export function homeOnline(s) {
+  return s.tab === 'cameras' ? s.cameraOnline : (s.panelOnline ?? s.data?.online);
+}
 export function footer(s) {
-  const active = (s.tab === 'cameras' ? s.cameraOnline : s.data?.online) && !s.problem;
+  const online = homeOnline(s);
+  const active = online && !s.problem;
   const saving = s.layouts.get(s.home?.id)?.saving;
   return `<footer><div class="wrap"><span class="${s.problem ? 'red' : active ? 'mint' : ''}">${icon('cloud', 18)} ${s.demo ? 'Деморежим' : s.problem ? 'Связь прервана' : s.host}</span><b>·</b><span>${esc(roleName(s.user, s.home))}</span><div class="spacer"></div>
- ${s.home ? `<span class="link-state">${icon('wifi', 16)} ${s.loading || (s.tab === 'cameras' && s.cameraOnline === undefined && !s.problem) ? 'Подключение…' : active ? 'Хаб на связи' : 'Хаб недоступен'}</span><b>·</b>` : ''}
+ ${s.home && (online !== undefined || s.loading || s.tab === 'cameras') ? `<span class="link-state">${icon('wifi', 16)} ${s.loading || (s.tab === 'cameras' && s.cameraOnline === undefined && !s.problem) ? 'Подключение…' : active ? 'Хаб на связи' : 'Хаб недоступен'}</span><b>·</b>` : ''}
  <span data-layout-status role="status">${saving ? 'Сохраняем раскладку…' : s.stamp ? 'Обновлено в ' + time(s.stamp) : esc(name) + ' Home'}</span></div></footer>`;
 }
 export function homePicker(s) {
@@ -125,8 +157,24 @@ export function illustrationGallery(s) {
 function metric(symbol, title, value, unit) {
   return `<div class="metric"><span>${icon(symbol, 16)}${esc(title)}</span><strong>${value}<small>${unit}</small></strong></div>`;
 }
+function temperatureMetric(s, { inside, deviceName, name }) {
+  const source = s.data.pult.temperatureSource;
+  const editable = s.user.isAdmin && s.home.canConfigure && s.data.online;
+  const title = source ? esc(deviceName + ' · ' + name) : 'Датчик температуры не выбран';
+  const label = esc(name || 'Датчик');
+  const heading = editable
+    ? `<button class="bare" data-action="temperature" aria-label="Выбрать датчик температуры" title="${source ? title : 'Выбрать датчик температуры'}" aria-haspopup="dialog">${icon('settings', 16)}<span>${label}</span></button>`
+    : `<span>${icon('thermo', 16)}<span>${label}</span></span>`;
+  const chart = source
+    ? `<button class="bare" data-action="temperature-chart" title="График выбранного датчика" aria-label="График выбранного датчика" aria-haspopup="dialog">${icon('graph', 16)}</button>`
+    : '';
+  return `<div class="metric home-temperature" data-pult-temperature title="${title}">
+    <div class="temperature-heading">${heading}${chart}</div>
+    ${inside ? `<strong data-pult-temperature-value>${fmt(inside.temperatureC)}<small> °C</small></strong>` : `<strong class="temperature-empty" data-pult-temperature-value>${source ? 'Нет свежих данных' : 'Не выбран'}</strong>`}
+  </div>`;
+}
 export function hero(s) {
-  const start = `<section class="panel hero"><div class="dots"></div>${homeArt(s)}
+  const start = `<section class="panel hero${s.data?.online ? '' : ' offline'}"><div class="dots"></div>${homeArt(s)}
     <div class="summary">${homePicker(s)}`;
   if (!s.data)
     return (
@@ -134,26 +182,12 @@ export function hero(s) {
       `<div class="protection dim">${icon('wifi', 18)} Нет данных от хаба</div></div></section>`
     );
   const { devices, online } = s.data;
-  const security = devices.filter((d) => d.controller === 'security');
-  const alarm = security.some((d) => d.online && d.triggered === true);
-  const armed = security.every((d) => d.online && d.value === true);
-  const disarmed = security.every((d) => d.online && d.value === false);
-  const securityLabel = alarm
-    ? 'Тревога'
-    : armed
-      ? 'Под охраной'
-      : disarmed
-        ? 'Охрана снята'
-        : 'Проверьте охрану';
-  const sensors = devices.filter(
-    (d) => d.controller === 'meteo' && d.online && Number.isFinite(d.temperatureC),
-  );
-  const outdoors = sensors.find((d) =>
-    /улиц|двор|балкон|участок|outdoor/i.test(d.room + ' ' + d.name),
-  );
-  const inside = sensors.find((d) => d !== outdoors);
+  const security = securitySummary(s.data);
+  const air = homeTemperature(s.data);
+  const { inside, outdoors } = air;
   const measures = [];
-  if (inside)
+  if (s.data.pult) measures.push(temperatureMetric(s, air));
+  else if (inside)
     measures.push(metric('thermo', inside.room || inside.name, fmt(inside.temperatureC), ' °C'));
   if (Number.isFinite(inside?.humidityPct))
     measures.push(metric('drop', 'Влажность', fmt(inside.humidityPct, 0), ' %'));
@@ -169,7 +203,11 @@ export function hero(s) {
     );
   if (measures.length < 2) measures.push(metric('scenes', 'Сценарии', s.data.scenes.length, ''));
   return `${start}
- <div class="protection ${!online || alarm ? 'red' : security.length && !armed && !disarmed ? 'gold' : 'mint'}">${icon(security.length ? 'shield' : 'wifi', 18)}${!online ? 'Хаб недоступен' : security.length ? securityLabel : 'Хаб на связи'}</div>
+ ${
+   security
+     ? `<button class="bare protection ${security.tone || 'gold'}" data-action="security">${icon('shield', 18)}${security.label}${icon('right', 14)}</button>`
+     : `<div class="protection ${online ? 'mint' : 'red'}">${icon('wifi', 18)}${online ? 'Хаб на связи' : 'Хаб недоступен'}</div>`
+ }
  <div class="metrics">${measures.join('')}</div>
  </div></section>`;
 }
@@ -188,7 +226,10 @@ export function stateLabel(d) {
     case 'sockets':
       return label(d.value, 'Включена', 'Выключена');
     case 'security':
-      return d.triggered ? 'Тревога' : label(d.value, 'Под охраной', 'Охрана снята');
+      if (d.triggered) return 'Тревога';
+      if (d.tile?.module?.data.phase === 'entry_delay') return 'Время на снятие';
+      if (d.tile?.module?.data.phase === 'exit_delay') return 'Время на выход';
+      return label(d.value, 'Под охраной', 'Охрана снята');
     case 'leaks':
       return label(d.value, 'Протечка', 'Сухо');
     case 'irrigation':
@@ -236,13 +277,13 @@ export function dashboard(s) {
     .filter((i) => i >= 0);
   const categories = ['Все', ...new Set(devices.map((d) => family[d.controller]).filter(Boolean))];
   const rooms = [...new Set(devices.map((d) => d.room).filter(Boolean))];
-  return `<div class="overview">${hero(s)}<section class="panel quick-panel"><div class="row"><h2>Быстрые сценарии</h2><button class="bare link" data-tab="scenes">Все ${icon('arrow', 16)}</button></div>
+  const summary = `<div class="overview">${hero(s)}<section class="panel quick-panel"><div class="row"><h2>Быстрые сценарии</h2><button class="bare link" data-tab="scenes">Все ${icon('arrow', 16)}</button></div>
  ${
    quick.length
      ? quick.map((i) => sceneCard(scenes[i], i, true)).join('')
      : empty('Сценариев пока нет', '', 'scenes')
- }</section></div>
- <div class="toolbar"><h2>Устройства <b>${filtered.length}</b></h2>
+ }</section></div>`;
+  const grid = `<div class="toolbar"><h2>Устройства <b>${filtered.length}</b></h2>
  <div class="filters">${categories.map((f) => `<button data-filter="${f}" aria-pressed="${f === s.filter}">${f}</button>`).join('')}</div>
  <span class="spacer"></span>
  <div class="tile-pager" role="group" aria-label="Страницы устройств" hidden></div>
@@ -252,6 +293,7 @@ export function dashboard(s) {
  <div class="edge-prompt previous" aria-hidden="true">${icon('left')}</div>
  <div class="edge-prompt next" aria-hidden="true">${icon('right')}</div>
  </div>`;
+  return { summary, grid };
 }
 export function sceneList(s) {
   return `<div class="scenes">${s.data.scenes.map((a, i) => sceneCard(a, i)).join('') || empty('Нет сценариев для этого дома', '', 'scenes')}</div>`;

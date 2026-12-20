@@ -7,6 +7,7 @@ import {
   cameraPlaybackOptions,
   cameraRoute,
   cameraStreamRoute,
+  validArchiveStart,
   cameraIdPattern,
 } from '../../../hub/shared/cameras.js';
 import type { HubOperations } from '../application/hub-operations.js';
@@ -89,6 +90,7 @@ export async function homeCameraRoutes(
     if (response.destroyed) return true;
     const disconnected = new AbortController();
     let viewerId: string | undefined;
+    let archiveStartAt: number | undefined;
     const cancel = () => {
       if (response.writableFinished) return;
       disconnected.abort();
@@ -119,6 +121,11 @@ export async function homeCameraRoutes(
             );
           if (result.status !== 202 || !object(result.data) || result.data.id !== grant.id)
             throw new CloudError('Хаб не подтвердил запуск видеопотока', 502);
+          if (result.data.archiveStartAt !== undefined) {
+            if (!validArchiveStart(result.data.archiveStartAt, playback.archiveAt))
+              throw new CloudError('Хаб вернул некорректное время видеозаписи', 502);
+            archiveStartAt = result.data.archiveStartAt;
+          }
         },
         disconnected.signal,
       );
@@ -127,7 +134,7 @@ export async function homeCameraRoutes(
       if (response.destroyed) {
         cameraMedia.remove(id);
       } else {
-        reply(response, 202, { id });
+        reply(response, 202, { id, archiveStartAt });
       }
       return true;
     } catch (error) {

@@ -13,6 +13,8 @@ import type { DispatchResult } from './control.js';
 import type { ReadMeteoHistory } from './meteo-query.js';
 
 export interface HistoryReaders {
+  runtimeHistory?: import('./runtime-history.js').RuntimeHistoryStore['query'];
+  powerHistory?: import('./power-history.js').PowerHistoryStore['query'];
   meteoHistory?: ReadMeteoHistory;
   thermostatHistory?: (
     deviceId: string,
@@ -24,6 +26,14 @@ export interface HistoryReaders {
 }
 
 const messages = {
+  runtime: {
+    missing: 'Нет данных о наработке оборудования',
+    unavailable: 'История наработки оборудования недоступна',
+  },
+  power: {
+    missing: 'Линия электропитания не найдена',
+    unavailable: 'История электропитания недоступна',
+  },
   meteo: {
     missing: 'Метеодатчик не найден',
     unavailable: 'История метеодатчиков недоступна',
@@ -83,6 +93,12 @@ export async function readHubHistory(
   try {
     let data: unknown;
     switch (route.kind) {
+      case 'runtime':
+        data = await readers.runtimeHistory?.(route.deviceId, period);
+        break;
+      case 'power':
+        data = await readers.powerHistory?.(route.deviceId, route.itemId, period);
+        break;
       case 'meteo':
         data = await readers.meteoHistory?.(route.deviceId, route.itemId, period);
         break;

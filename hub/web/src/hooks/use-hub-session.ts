@@ -72,4 +72,8 @@ export function useHubSession(onLogout: () => void) {
   };
 }
 
-export type HubSession = ReturnType<typeof useHubSession>;
+/** Состояние, общее для локального входа и управляемой облаком сессии Home. */
+export type HubSession = Pick<
+  ReturnType<typeof useHubSession>,
+  'session' | 'setSession' | 'sessionRef' | 'sessionVersion'
+>;

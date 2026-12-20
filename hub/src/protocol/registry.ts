@@ -915,6 +915,7 @@ export class HubRegistry {
         this.reportHeating(device, at);
         this.reportPowerAlarm(device, at);
         this.reportThermostats(device, at);
+        for (const kind of device.controllers.keys()) this.reportOutput(device, kind, at);
       }
     }
   }
@@ -957,6 +958,7 @@ export class HubRegistry {
       epoch: this.epoch,
     };
     device.controllers.set(kind, observation);
+    if (!retained) this.reportOutput(device, kind, observation.at);
     if (kind === 'security') this.reportSecurityAlarm(device, observation.at);
     if (kind === 'leaks') {
       this.leakRoster.remember([id]);
@@ -971,6 +973,13 @@ export class HubRegistry {
       this.liveHeartbeat(device, observation.at)?.data.bootId === data.bootId
     )
       this.options.onMeteo(id, observation.data, observation.wall);
+  }
+
+  private reportOutput(device: Device, kind: ControllerKind, at: number): void {
+    if (!this.options.onOutput || !['lights', 'sockets', 'tanks', 'irrigation'].includes(kind))
+      return;
+    const report = this.controllerView(device, kind, at);
+    if (report?.fresh) this.options.onOutput(device.id, device.connectionGeneration, report);
   }
 
   private reportThermostats(device: Device, at: number): void {

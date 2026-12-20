@@ -11,6 +11,7 @@ export const cloudViews = [
   'firmware',
   'telegram',
   'users',
+  'monitoring',
   'notifications',
 ] as const;
 export type CloudView = (typeof cloudViews)[number];

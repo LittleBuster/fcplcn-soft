@@ -1,5 +1,6 @@
 /** @file Bounded cloud uplink contract; the local hub remains the sole PLC command authority. */
 import { historyRoute } from './history-routes.js';
+import { isSystemPeriod, systemMetricsPath } from './system-metrics.js';
 import {
   cameraArchiveDownloadGrant,
   cameraArchiveOptions,
@@ -103,7 +104,7 @@ export function cloudRoute(method: string, path: string): boolean {
     return true;
   if (method === 'GET')
     return (
-      ['/overview', '/scenes', '/pult/settings'].includes(path) ||
+      ['/overview', '/scenes', '/pult/settings', systemMetricsPath].includes(path) ||
       Boolean(historyRoute(path)) ||
       /^\/firmware\/jobs\/[a-zA-Z0-9_-]{1,96}$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/diagnostics$/.test(path) ||
@@ -140,6 +141,14 @@ export function cloudPermitted(
 ): boolean {
   if (!actor || !['owner', 'operator', 'viewer'].includes(actor.role) || !cloudRoute(method, path))
     return false;
+  if (path === systemMetricsPath)
+    return (
+      actor.role === 'owner' &&
+      actor.source !== 'telegram' &&
+      cloudObject(body) &&
+      Object.keys(body).length === 1 &&
+      isSystemPeriod(body.period)
+    );
   const camera = cameraRoute(method, path);
   if (camera && actor.source === 'telegram')
     return (

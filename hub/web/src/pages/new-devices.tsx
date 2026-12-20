@@ -146,10 +146,12 @@ function PairingDialog({ device, onCancel, onAccepted }: PairingDialogProps) {
 
 export function NewDevicesPage({
   devices,
+  scanOnOpen,
   refreshOverview,
   onConnected,
 }: {
   devices: DeviceView[];
+  scanOnOpen: boolean;
   refreshOverview: () => Promise<void>;
   onConnected: () => void;
 }) {
@@ -158,6 +160,7 @@ export function NewDevicesPage({
   const activeAdd = useRef<AbortController | null>(null);
   const [address, setAddress] = useState('');
   const [scan, setScan] = useState<PlcScanResult | null>(null);
+  const [started, setStarted] = useState(false);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState<DiscoveredPlc | null>(null);
@@ -170,6 +173,7 @@ export function NewDevicesPage({
     const request = new AbortController();
     activeScan.current = request;
     lastAddress.current = target;
+    setStarted(true);
     setSearching(true);
     setError('');
     try {
@@ -222,7 +226,10 @@ export function NewDevicesPage({
   }
 
   useEffect(() => {
-    void search('');
+    if (scanOnOpen && !started) void search('');
+  }, [scanOnOpen, started]);
+
+  useEffect(() => {
     return () => {
       activeScan.current?.abort();
       activeAdd.current?.abort();
@@ -230,12 +237,12 @@ export function NewDevicesPage({
   }, []);
 
   useEffect(() => {
-    if (adding || selected || pending) return;
+    if (!started || adding || selected || pending) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void search(lastAddress.current);
     }, 20_000);
     return () => window.clearInterval(timer);
-  }, [adding, selected, pending]);
+  }, [started, adding, selected, pending]);
 
   useEffect(() => {
     if (pending && devices.some((device) => device.id === pending.deviceId && device.online))
@@ -277,6 +284,12 @@ export function NewDevicesPage({
           <Icon name={searching ? 'refresh' : 'search'} />
           {searching ? 'Ищем PLC…' : 'Искать PLC'}
         </button>
+        {!started && (
+          <p class="new-devices-note">
+            Нажмите «Искать PLC». Оставьте поле пустым, чтобы хаб сам определил адрес в локальной
+            сети.
+          </p>
+        )}
         {scan?.subnet && (
           <p class="new-devices-note">
             Подсеть <code>{scan.subnet}</code>

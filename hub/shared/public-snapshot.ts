@@ -83,7 +83,7 @@ export function projectPublicScenes(scenes: ScenesSnapshot, cloud = false): Scen
   };
 }
 
-function projectSecurity(security: HouseSecurityView): HouseSecurityView {
+export function projectSecurity(security: HouseSecurityView): HouseSecurityView {
   return {
     ...publicFields(security, ['desiredArmed', 'revision', 'busy', 'error']),
     devices: publicRows(security.devices, (device) =>

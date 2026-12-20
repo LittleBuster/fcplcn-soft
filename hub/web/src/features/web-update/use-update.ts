@@ -21,7 +21,7 @@ function released(next: WebUpdate, job: Job) {
 }
 
 /** При потере связи повторяется только чтение статуса. Повторный запуск требует подтверждения. */
-export function useUpdate(api: UpdateApi) {
+export function useUpdate(api: UpdateApi, onUpdated?: () => void) {
   const [update, setUpdate] = useState<WebUpdate>();
   const [sending, setSending] = useState<Action>();
   const [waiting, setWaiting] = useState(false);
@@ -46,8 +46,9 @@ export function useUpdate(api: UpdateApi) {
 
     function accept(next: WebUpdate) {
       if (job && released(next, job)) {
-        window.location.reload();
-        return;
+        if (!onUpdated) return window.location.reload();
+        job = undefined;
+        onUpdated();
       }
       if (next.status === 'updating' && next.job && next.version) {
         if (!job) job = { version: next.version, started: Date.now() };
@@ -151,7 +152,7 @@ export function useUpdate(api: UpdateApi) {
       window.removeEventListener('online', resume);
       request.current = () => {};
     };
-  }, [api]);
+  }, [api, onUpdated]);
 
   return { update, sending, waiting, reconnecting, interrupted, error, setError, request };
 }

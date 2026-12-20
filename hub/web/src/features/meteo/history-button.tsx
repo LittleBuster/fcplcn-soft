@@ -18,7 +18,7 @@ type RequestState =
 
 const periods: Record<MeteoHistoryPeriod, string> = { day: '24 часа', week: '7 дней' };
 
-function MeteoHistoryDialog({
+export function MeteoHistoryDialog({
   deviceId,
   sensorId,
   name,

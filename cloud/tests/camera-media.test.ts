@@ -319,7 +319,7 @@ test('nine-camera monitors for multiple viewers coexist with individual live and
   const start = async () => {
     starts += 1;
   };
-  for (let viewer = 0; viewer < 8; viewer++)
+  for (let viewer = 0; viewer < 7; viewer++)
     for (let index = 0; index < 9; index++)
       await media.open(
         { ...scope, userId: `family-${viewer}` },
@@ -329,15 +329,15 @@ test('nine-camera monitors for multiple viewers coexist with individual live and
   assert.equal(starts, 9);
   for (let index = 9; index < 24; index++)
     await media.open(scope, { cameraId: `camera-${index}` }, start);
-  for (let index = 0; index < 6; index++)
+  for (let index = 0; index < 9; index++)
     await media.open(scope, { cameraId: `camera-${index}`, archiveAt: 1 }, start);
-  assert.equal(starts, 30);
+  assert.equal(starts, 33);
   await assert.rejects(media.open(scope, { cameraId: 'extra-live' }, start), { statusCode: 429 });
   await assert.rejects(media.open(scope, { cameraId: 'extra-archive', archiveAt: 1 }, start), {
     statusCode: 429,
   });
-  for (let viewer = 0; viewer < 3; viewer++)
+  for (let viewer = 0; viewer < 9; viewer++)
     await media.open({ ...scope, userId: `guest-${viewer}` }, { cameraId: 'camera-0' }, start);
-  assert.equal(starts, 30);
+  assert.equal(starts, 33);
   await assert.rejects(media.open(scope, { cameraId: 'camera-0' }, start), { statusCode: 429 });
 });

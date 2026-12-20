@@ -4,6 +4,11 @@ import {
   historyRoute,
   HISTORY_PERIOD_ERROR,
 } from '../../../hub/shared/history-routes.js';
+import {
+  systemPeriod,
+  systemMetricsPath,
+  invalidSystemPeriod,
+} from '../../../hub/shared/system-metrics.js';
 import type { Product } from '../../../hub/shared/types.js';
 import {
   cameraArchiveQuery,
@@ -45,6 +50,15 @@ export async function homeHubRoutes(
   }
   if (!suffix.startsWith('/hub/')) return false;
   const path = suffix.slice(4);
+  if (method === 'GET' && path === systemMetricsPath) {
+    if (!current.user.isAdmin || !membership.canConfigure)
+      throw new CloudError('Действие доступно администратору облака', 403);
+    const period = systemPeriod(query);
+    if (!period) throw new CloudError(invalidSystemPeriod);
+    const result = await operations.forward(current, membership, method, path, { period });
+    reply(response, result.status, result.data);
+    return true;
+  }
   const camera = cameraRoute(method, path);
   if (camera?.kind === 'playback-profiles' && query.size > 0)
     throw new CloudError('Запрос профилей камеры не принимает параметры');

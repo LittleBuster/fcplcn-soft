@@ -164,7 +164,8 @@ function cameraResult({ kind }, data, owner) {
       };
     case 'stream':
       valid(cameraId(data.id));
-      return { id: data.id };
+      valid(data.archiveStartAt === undefined || shared.cameraArchiveTime(data.archiveStartAt));
+      return pick(data, ['id', 'archiveStartAt']);
     case 'status':
       valid(typeof data.ready === 'boolean');
       return { ready: data.ready };

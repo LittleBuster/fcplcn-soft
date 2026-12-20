@@ -40,6 +40,7 @@ export interface TelegramAlarmStore extends TelegramAlarmDeliveryStore {
     held?: string[],
     recovered?: TelegramAlarm[],
     cloudTarget?: CloudNotificationTarget,
+    cameraId?: string,
   ): Promise<void>;
   forgetDevice(deviceId: string): Promise<void>;
 }

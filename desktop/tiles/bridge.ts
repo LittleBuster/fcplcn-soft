@@ -30,7 +30,7 @@ export async function api<T>(url: string, options: RequestInit = {}): Promise<T>
   }
 }
 
-// The shared leak card also has a valve editor outside the dashboard. Never enable it here.
+// Valve commands use the inspected channel and the same fresh-snapshot checks as other tiles.
 export function jsonBody(): never {
-  throw new Error('Управление краном недоступно.');
+  throw new Error('Выберите кран на пульте.');
 }

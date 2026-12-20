@@ -7,6 +7,15 @@ const https = require('node:https');
 const { join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { cameraRoute, cameraResult, cameraResponse, cameraError } = require('./camera-client.cjs');
+const {
+  validLeakRevision,
+  validLeakTelemetry,
+  leakStatus,
+  projectSecurity,
+  securityPhase,
+} = require('./generated/cloud.cjs');
+const { portalRoute, portalResult, saveLog } = require('./portal-client.cjs');
+const { watchNotifications } = require('./notification-client.cjs');
 const illustrations = Object.freeze(
   require(
     process.versions.electron && require('electron').app.isPackaged
@@ -145,7 +154,7 @@ function originOf(input) {
   throw new ClientError('Укажите HTTPS-адрес облака без пути, логина и пароля.', 'INVALID_ORIGIN');
 }
 
-function httpsRequest(url, { method, headers, body, signal, media }) {
+function httpsRequest(url, { method, headers, body, signal, media, log, progress }) {
   // Keep the downloadable response streaming and never forward a session to a redirect.
   if (media) return fetch(url, { method, headers, signal, redirect: 'manual' });
   // Native HTTPS does not follow redirects or transfer cookies to another origin.
@@ -165,13 +174,15 @@ function httpsRequest(url, { method, headers, body, signal, media }) {
         let size = 0;
         response.on('data', (chunk) => {
           size += chunk.length;
-          if (size > 4 * 1024 * 1024) response.destroy(new Error('size'));
+          if (size > (log ? 8 : 4) * 1024 * 1024) response.destroy(new Error('size'));
           else chunks.push(chunk);
         });
         response.once('error', reject);
         response.once('end', () => {
           let data;
-          if (response.headers['content-type']?.split(';')[0] === 'application/json') {
+          const type = response.headers['content-type']?.split(';')[0];
+          if (log && type === 'text/plain') data = Buffer.concat(chunks).toString('utf8');
+          else if (type === 'application/json') {
             try {
               data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             } catch {}
@@ -185,7 +196,19 @@ function httpsRequest(url, { method, headers, body, signal, media }) {
       },
     );
     req.once('error', reject);
-    req.end(body);
+    if (!progress) return req.end(body);
+    // Keep at most one firmware chunk in flight. A completed upload is not yet
+    // confirmation that the server verified the image.
+    let offset = 0;
+    function send(error) {
+      if (error || req.destroyed || signal.aborted) return;
+      progress(Math.floor((offset * 100) / body.length));
+      if (offset === body.length) return req.end();
+      const start = offset;
+      offset = Math.min(body.length, start + 64 * 1024);
+      req.write(body.subarray(start, offset), send);
+    }
+    send();
   });
 }
 
@@ -371,10 +394,7 @@ function tileEntry(d, device, source, item) {
         armed: d.value,
         triggered: d.triggered,
         readyToArm: fresh && data.readyToArm === true,
-        phase:
-          fresh && ['disarmed', 'armed', 'entry_delay', 'exit_delay', 'alarm'].includes(data.phase)
-            ? data.phase
-            : null,
+        phase: d.phase,
       });
     }
   }
@@ -388,19 +408,41 @@ const probeKeys = [
   'pumpReturnTemperatureC',
 ];
 
+// Older hubs omit the preference. A deliberate empty selection is distinct from that.
+function projectTemperatureSettings(settings) {
+  if (!record(settings)) return undefined;
+  const { revision, temperatureSource: source } = settings;
+  const valid =
+    typeof source?.deviceId === 'string' &&
+    /^fcplcn-[\w-]{1,96}$/.test(source.deviceId) &&
+    itemId(source.itemId);
+  return {
+    revision: Number.isSafeInteger(revision) && revision >= 0 ? revision : 0,
+    temperatureSource: valid
+      ? {
+          deviceId: source.deviceId,
+          itemId: source.itemId,
+          deviceName: text(source.deviceName, source.deviceId),
+          itemName: text(source.itemName, source.itemId),
+        }
+      : null,
+  };
+}
+
 function project(snapshot, home, user, includeTiles = false) {
   if (!Array.isArray(snapshot.devices) || !record(snapshot.scenes)) invalid();
   const online = snapshot.cloud?.online === true && snapshot.broker?.connected === true;
   const admin = user.isAdmin && home.canConfigure;
-  const control = online && home.role !== 'viewer' && !snapshot.scenes.activeRun;
+  const operator = online && home.role !== 'viewer';
+  const control = operator && !snapshot.scenes.activeRun;
   const devices = [],
     plcs = [],
     scenes = [];
   for (const plc of rows(snapshot.devices)) {
     if (typeof plc.id !== 'string' || !/^fcplcn-[\w-]{1,96}$/.test(plc.id)) continue;
     const active = online && plc.online === true && plc.status === 'online';
-    const canControl =
-      control && typeof plc.bootId === 'string' && /^[\w-]{1,96}$/.test(plc.bootId);
+    const validBoot = typeof plc.bootId === 'string' && /^[\w-]{1,96}$/.test(plc.bootId);
+    const canControl = control && validBoot;
     const name = text(plc.name, plc.id);
     const room = text(plc.room, name);
     // IrrigationCard also looks up device.controllers.tanks when used outside the pult.
@@ -444,17 +486,31 @@ function project(snapshot, home, user, includeTiles = false) {
       if (kind === 'security') {
         const alarm = channel(kind, { id: 'alarm', name: 'Охрана' }, fresh);
         alarm.value = fresh ? flag(data.armed) : null;
-        alarm.triggered = fresh ? data.phase === 'alarm' || flag(data.triggered) : null;
+        alarm.phase = fresh ? securityPhase(data) : null;
+        alarm.triggered = fresh ? alarm.phase === 'alarm' : null;
         alarm.writable =
           canControl &&
-          home.securityControl &&
+          (home.securityControl || admin) &&
           alarm.value !== null &&
           !snapshot.houseSecurity?.busy &&
           (alarm.value || data.readyToArm === true);
         if (includeTiles) {
+          alarm.siren = fresh ? flag(data.sirenActual) : null;
+          alarm.remaining = fresh ? inRange(data.remainingSeconds, 0, 3600) : null;
+          alarm.reason = fresh
+            ? text(data.alarmReason) || text(data.armBlockReason) || text(data.error)
+            : '';
           alarm.zones = rows(data.items)
             .filter((zone) => itemId(zone.id))
-            .map((zone) => ({ id: zone.id, name: text(zone.name, zone.id) }));
+            .map((zone) => ({
+              id: zone.id,
+              name: text(zone.name, zone.id),
+              input: text(zone.inputId),
+              ...(text(zone.sensorType) && { sensorType: text(zone.sensorType) }),
+              active: fresh && zone.available === true ? flag(zone.active) : null,
+              latched: fresh && alarm.value === true && zone.latched === true,
+              error: fresh ? text(zone.error) : '',
+            }));
           alarm.tile = tileEntry(alarm, tileDevice, module, { id: 'alarm', name: alarm.name });
         }
         continue;
@@ -476,6 +532,15 @@ function project(snapshot, home, user, includeTiles = false) {
             sensors.every((sensor) => sensor.wet === false);
           device.value = !fresh ? null : wet ? true : dry ? false : null;
           device.valveOpen = fresh ? flag(item.valveOpen) : null;
+          // HubControl explicitly allows closing the water during a scene.
+          device.canClose = operator && validBoot && fresh && plc.management?.supported === true;
+          device.canOpen =
+            canControl &&
+            device.canClose &&
+            admin &&
+            validLeakRevision(data.revision) &&
+            validLeakTelemetry(item) &&
+            leakStatus(item, fresh, data.enabled).canOpen;
         } else if (kind !== 'meteo') {
           device.value = fresh ? flag(item.enabled) : null;
           device.writable = canControl && device.value !== null;
@@ -563,7 +628,18 @@ function project(snapshot, home, user, includeTiles = false) {
       writable: control && (admin || (!restricted && (!security || home.securityControl))),
     });
   }
-  return { online, lastSeenAt: text(snapshot.cloud?.lastSeenAt) || null, devices, plcs, scenes };
+  return {
+    online,
+    lastSeenAt: text(snapshot.cloud?.lastSeenAt) || null,
+    devices,
+    plcs,
+    scenes,
+    ...(includeTiles &&
+      record(snapshot.houseSecurity) && {
+        houseSecurity: projectSecurity(snapshot.houseSecurity),
+      }),
+    ...(includeTiles && { pult: projectTemperatureSettings(snapshot.pult) }),
+  };
 }
 
 function thermostatPayload(config, target, observed, setpointC) {
@@ -699,9 +775,13 @@ class HomeCloud {
     this.positionWrites = Promise.resolve();
   }
 
-  async #request(session, path, payload, method = payload ? 'POST' : 'GET', camera) {
-    const login = path === '/auth/login',
-      logout = path === '/auth/logout';
+  async #request(session, path, payload, method = payload ? 'POST' : 'GET', options) {
+    const portal = options?.portal;
+    const camera = portal ? undefined : options;
+    const enrolling = path === '/auth/setup' || path === '/invites/accept';
+    const login = path === '/auth/login' || (enrolling && !session.cookie),
+      logout = path === '/auth/logout',
+      changingAccount = path === '/auth/account';
     if (!logout && this.session !== session) expired();
     const headers = { Accept: 'application/json', Origin: session.origin };
     if (!login) {
@@ -710,7 +790,12 @@ class HomeCloud {
       if (payload) headers['X-FCPLCN-CSRF'] = session.csrf;
     }
     if (payload) headers['Content-Type'] = 'application/json';
-    const media = camera?.media;
+    if (portal?.upload) {
+      headers['Content-Type'] = 'application/octet-stream';
+      headers['Content-Length'] = String(payload.byteLength);
+    }
+    if (portal?.log) headers.Accept = 'text/plain, application/json';
+    const media = portal?.stream ? 'text/event-stream' : camera?.media;
     if (media) {
       headers.Accept = media;
       headers['Accept-Encoding'] = 'identity';
@@ -721,18 +806,22 @@ class HomeCloud {
     let response;
     try {
       const timeout = AbortSignal.timeout(
-        camera?.timeout ?? (logout ? 1500 : writing ? 30000 : 15000),
+        portal?.timeout ?? camera?.timeout ?? (logout ? 1500 : writing ? 30000 : 15000),
       );
       const signals = [session.abort.signal, timeout];
-      if (camera?.signal) signals.push(camera.signal);
+      if (options?.signal) signals.push(options.signal);
       response = await this.transport(new URL(session.origin + '/api/v1' + path), {
         method,
         headers,
-        body: JSON.stringify(payload),
+        body: portal?.upload ? Buffer.from(payload) : JSON.stringify(payload),
         signal: logout ? timeout : AbortSignal.any(signals),
         ...(media && { media: true }),
+        ...(portal?.upload && { progress: options.progress }),
+        ...(portal?.log && { log: true }),
       });
     } catch {
+      if (!logout && this.session !== session) expired();
+      if (portal && options.signal?.aborted) throw new ClientError('Запрос отменён.', 'ABORTED');
       if (camera) {
         if (this.session !== session) expired();
         if (camera.signal?.aborted) throw new ClientError('Запрос камеры отменён.', 'ABORTED');
@@ -745,11 +834,39 @@ class HomeCloud {
         'Не удалось подключиться к облаку. Проверьте адрес, сеть и сертификат HTTPS.',
       );
     }
-    if (media && (response.status !== 200 || this.session !== session))
+    const superseded = !login && !logout && headers.Cookie !== session.cookie;
+    if (media && (response.status !== 200 || this.session !== session || superseded))
       await response.body?.cancel().catch(() => {});
     if (!logout && this.session !== session) expired();
     const { status, data, cookies } = response;
+    if (enrolling && status >= 400 && status !== 401 && status !== 429) {
+      if (path === '/auth/setup')
+        throw new ClientError(
+          'Проверьте код первого запуска и данные владельца. Настройка доступна только для нового облака.',
+        );
+      throw new ClientError(
+        status === 404
+          ? 'Приглашение истекло или уже использовано.'
+          : status === 409
+            ? 'Учётная запись уже есть. Войдите и примите приглашение в профиле.'
+            : 'Проверьте приглашение и адрес электронной почты.',
+      );
+    }
+    // A reply from the old cookie must never invalidate a renewed session.
+    if (superseded || (session.updatingAccount && !changingAccount && status === 401))
+      throw new ClientError('Учётные данные изменились. Обновите страницу.', 'ABORTED');
     if (status === 401) {
+      // The service editor has its own PLC login. Its HTTP 401 does not
+      // necessarily mean the cloud account has signed out.
+      if (portal && path.includes('/service/')) {
+        const current = await this.#request(session, '/session');
+        if (
+          current.authenticated === true &&
+          current.user?.id === session.user.id &&
+          current.csrfToken === session.csrf
+        )
+          throw new ClientError('Войдите в контроллер заново.', 'PLC_LOGIN', 401);
+      }
       if (login) {
         if (
           typeof data?.error === 'string' &&
@@ -763,9 +880,27 @@ class HomeCloud {
       }
       if (!logout) {
         this.session = undefined;
-        session.abort.abort();
+        session.abort.abort('expired');
       }
       expired();
+    }
+    if (portal) {
+      if (!Number.isInteger(status) || status < 200 || status >= 300) {
+        if (status === 403 && !path.startsWith('/auth/') && path !== '/system/update/install')
+          deny();
+        const message = {
+          400: 'Проверьте введённые данные.',
+          403: 'Проверьте текущий пароль и код подтверждения.',
+          404: 'Данные не найдены.',
+          409: 'Данные изменились. Обновите страницу и повторите действие.',
+          413: 'Размер файла или запроса превышает ограничение.',
+          429: 'Слишком много запросов. Повторите попытку позже.',
+          503: 'Служба временно недоступна. Проверьте подключение.',
+        }[status];
+        throw new ClientError(message || 'Облако не подтвердило операцию.', 'PORTAL', status);
+      }
+      if (portal.stream) return response;
+      if (!changingAccount) return data;
     }
     if (status === 403) deny();
     if (camera) {
@@ -806,7 +941,7 @@ class HomeCloud {
       if (writing) unconfirmed();
       invalid();
     }
-    if (login) {
+    if (login || changingAccount) {
       const cookie = cookies?.find(
         (row) => /^__Host-fcplcn_cloud=[\w-]{43};/.test(row) && /; Secure(?:;|$)/i.test(row),
       );
@@ -817,8 +952,22 @@ class HomeCloud {
         !/^[\w-]{43}$/.test(data.csrfToken)
       )
         invalid();
+      if (changingAccount) {
+        if (data.user?.id !== session.user.id) invalid();
+        const user = userView(data.user);
+        if (user.isAdmin !== session.user.isAdmin) {
+          session.snapshots.clear();
+          session.homes = [];
+        }
+        session.user = user;
+        if (payload?.password) session.passwordPrompt = false;
+        ++session.accountRevision;
+        ++session.homeRevision;
+      }
       session.cookie = cookie.split(';')[0];
       session.csrf = data.csrfToken;
+      if (changingAccount) session.notifications?.reconnect();
+      if (changingAccount) return { authenticated: true, user: session.user };
     }
     return data;
   }
@@ -835,6 +984,94 @@ class HomeCloud {
       (totp != null && (typeof totp !== 'string' || totp.length > 64))
     )
       throw new ClientError('Проверьте данные для входа.');
+    return this.#authenticate(server, '/auth/login', {
+      username: username.trim(),
+      password,
+      ...(totp?.trim() && { totp: totp.trim() }),
+    });
+  }
+
+  async invitation(origin, token) {
+    const server = originOf(origin);
+    if (
+      typeof token !== 'string' ||
+      !/^[\w-]{43}$/.test(token) ||
+      (this.session && this.session.origin !== server)
+    )
+      throw new ClientError('Укажите ссылку приглашения в выбранное облако.');
+    let response;
+    try {
+      response = await this.transport(new URL(server + '/api/v1/invites/' + token), {
+        method: 'GET',
+        headers: { Accept: 'application/json', Origin: server },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      throw new ClientError('Не удалось связаться с облаком.');
+    }
+    if (response.status !== 200 || !text(response.data?.homeName))
+      throw new ClientError('Приглашение недействительно или истекло.');
+    return {
+      homeName: text(response.data.homeName),
+      role: text(response.data.role),
+      emailRequired: response.data.emailRequired === true,
+    };
+  }
+
+  async enroll(input) {
+    const { origin, mode, token, setupKey, email, name, password } = input || {};
+    const server = originOf(origin);
+    const invite = mode === 'invite';
+    if (
+      invite
+        ? typeof token !== 'string' || !/^[\w-]{43}$/.test(token)
+        : mode !== 'setup' ||
+          typeof setupKey !== 'string' ||
+          !setupKey.trim() ||
+          setupKey.length > 512
+    )
+      throw new ClientError('Проверьте код или приглашение.');
+    if (this.session) {
+      const session = this.session;
+      if (
+        !invite ||
+        server !== session.origin ||
+        !session.user ||
+        input.existing !== true ||
+        session.busy
+      )
+        deny();
+      session.busy = true;
+      try {
+        const { homeId } = await this.#request(session, '/invites/accept', { token });
+        const homes = await this.#loadHomes(session);
+        return { homeId, user: session.user, homes };
+      } finally {
+        session.busy = false;
+      }
+    }
+    if (input.existing) expired();
+    if (
+      typeof email !== 'string' ||
+      email.length > 254 ||
+      !email.trim() ||
+      typeof name !== 'string' ||
+      !name.trim() ||
+      name.length > 96 ||
+      typeof password !== 'string' ||
+      password.length < 10 ||
+      Buffer.byteLength(password) > 256
+    )
+      throw new ClientError('Укажите имя, почту и пароль от 10 символов.');
+    return this.#authenticate(server, invite ? '/invites/accept' : '/auth/setup', {
+      email: email.trim(),
+      name: name.trim(),
+      password,
+      ...(invite ? { token } : { setupKey: setupKey.trim() }),
+    });
+  }
+
+  #startSession(server) {
     if (this.session) throw new ClientError('Завершите текущий сеанс перед новым входом.');
     const session = {
       origin: server,
@@ -845,29 +1082,88 @@ class HomeCloud {
       accountRevision: 0,
     };
     this.session = session;
+    return session;
+  }
+
+  async #authenticate(server, path, body) {
+    const session = this.#startSession(server);
     try {
-      const result = await this.#request(session, '/auth/login', {
-        username: username.trim(),
-        password,
-        ...(totp?.trim() && { totp: totp.trim() }),
-      });
+      const result = await this.#request(session, path, body);
       const user = userView(result.user);
       const homes = await this.#loadHomes(session, user);
       if (this.session !== session) expired();
       session.user = user;
-      return { user, homes };
+      session.notificationSinceUs = result.notificationSinceUs;
+      session.passwordPrompt = body.password === '';
+      return {
+        user,
+        homes,
+        ...(body.password === '' && { passwordPrompt: true }),
+        ...(path === '/invites/accept' && { homeId: result.homeId }),
+      };
     } catch (error) {
       if (this.session === session) await this.logout();
       throw error;
     }
   }
 
+  // Only the native login store can supply this credential. Never assume a cached
+  // user or any previous permissions until both server checks have succeeded.
+  async restore({ origin, cookie, csrf, userId }) {
+    if (
+      !uuid(userId) ||
+      typeof cookie !== 'string' ||
+      !/^__Host-fcplcn_cloud=[\w-]{43}$/.test(cookie) ||
+      typeof csrf !== 'string' ||
+      !/^[\w-]{43}$/.test(csrf)
+    )
+      expired();
+    const session = this.#startSession(originOf(origin));
+    session.cookie = cookie;
+    session.csrf = csrf;
+    try {
+      const data = await this.#request(session, '/session');
+      const user = this.#sessionUser(session, data, userId);
+      const homes = await this.#loadHomes(session, user);
+      if (this.session !== session) expired();
+      session.user = user;
+      session.notificationSinceUs = data.notificationSinceUs;
+      return { user, homes };
+    } catch (error) {
+      // An interrupted check is not an explicit sign-out.
+      if (this.session === session) await this.disconnect();
+      throw error;
+    }
+  }
+
+  subscribeNotifications(onEvent, onExpired, onUnread) {
+    const session = this.session;
+    if (!session?.user) expired();
+    session.notifications?.stop();
+    if (!session.user.notificationsEnabled) return () => {};
+    const subscription = watchNotifications(
+      session,
+      (path, signal, portal) => this.#request(session, path, undefined, 'GET', { signal, portal }),
+      { onEvent, onExpired, onUnread },
+    );
+    session.notifications = subscription;
+    return () => {
+      subscription.stop();
+      if (session.notifications === subscription) delete session.notifications;
+    };
+  }
+
+  disconnect() {
+    const session = this.session;
+    this.session = undefined;
+    session?.abort.abort();
+    return this.positionWrites;
+  }
+
   async logout() {
     const session = this.session;
     if (!session) return this.positionWrites;
-    this.session = undefined;
-    session.abort.abort();
-    const pendingPosition = this.positionWrites;
+    const pendingPosition = this.disconnect();
     if (session.cookie) {
       try {
         await this.#request(session, '/auth/logout', {});
@@ -886,9 +1182,9 @@ class HomeCloud {
     return { session, home, base: '/homes/' + home.id + '/hub' };
   }
 
-  async #loadHomes(session, user = session.user) {
+  async #loadHomes(session, user = session.user, options) {
     const revision = ++session.homeRevision;
-    const { homes } = await this.#request(session, '/homes');
+    const { homes } = await this.#request(session, '/homes', undefined, 'GET', options);
     // Discard a delayed refresh if a newer list or a confirmed image has superseded it.
     if (revision !== session.homeRevision) return session.homes;
     if (!Array.isArray(homes)) invalid();
@@ -908,27 +1204,37 @@ class HomeCloud {
     return this.#loadHomes(session);
   }
 
-  async refreshAccount() {
-    const session = this.session;
-    if (!session?.user) expired();
-    const revision = ++session.accountRevision;
-    // GET /session renews the same cookie on the server. An expired session returns HTTP 200.
-    const data = await this.#request(session, '/session');
-    if (revision !== session.accountRevision) return { user: session.user, homes: session.homes };
+  #sessionUser(session, data, userId) {
+    if (this.session !== session) expired();
     if (
       data.authenticated !== true ||
-      data.user?.id !== session.user.id ||
+      data.user?.id !== userId ||
       data.csrfToken !== session.csrf
     ) {
       this.session = undefined;
-      session.abort.abort();
+      session.abort.abort('expired');
       expired();
     }
-    const user = userView(data.user);
+    return userView(data.user);
+  }
+
+  async refreshAccount() {
+    const session = this.session;
+    if (!session?.user) expired();
+    // A password change invalidates the old cookie before we receive its replacement.
+    if (session.updatingAccount) return { user: session.user, homes: session.homes };
+    const revision = ++session.accountRevision;
+    // GET /session renews the same cookie on the server. An expired session returns HTTP 200.
+    const data = await this.#request(session, '/session');
+    if (session.updatingAccount || revision !== session.accountRevision)
+      return { user: session.user, homes: session.homes };
+    const user = this.#sessionUser(session, data, session.user.id);
     if (user.isAdmin !== session.user.isAdmin) {
       session.snapshots.clear();
       session.homes = [];
     }
+    if (!session.user.notificationsEnabled && user.notificationsEnabled)
+      session.notificationSinceUs = data.notificationSinceUs;
     session.user = user;
     await this.#loadHomes(session);
     if (this.session !== session) expired();
@@ -1073,6 +1379,71 @@ class HomeCloud {
     return view;
   }
 
+  async portal(homeId, scope, route, method = 'GET', payload, signal, native = {}) {
+    const session = this.session;
+    if (!session?.user) expired();
+    const home = homeId ? this.#access(homeId).home : undefined;
+    const admin = session.user.isAdmin;
+    const request = portalRoute(
+      session.user,
+      home,
+      scope,
+      route,
+      method,
+      payload,
+      session.snapshots.get(homeId),
+    );
+    if (!request) deny();
+    const check = () => {
+      if (this.session !== session) expired();
+      if (admin !== session.user.isAdmin || (home && !sameAccess(home, this.#access(homeId).home)))
+        deny();
+      if (signal?.aborted) throw new ClientError('Запрос отменён.', 'ABORTED');
+    };
+    check();
+    const changingAccount = request.path === '/auth/account';
+    const writing = method !== 'GET' || request.download;
+    if (writing && session.busy) throw new ClientError('Дождитесь завершения предыдущей команды.');
+    if (writing) session.busy = true;
+    if (changingAccount) session.updatingAccount = true;
+    try {
+      // If the server replaces the cookie we must consume its reply, even after
+      // the settings page unmounts. Logout still cancels the entire session.
+      const options = {
+        portal: request,
+        signal: changingAccount ? undefined : signal,
+        progress: native.progress,
+      };
+      if (request.path === '/homes' && method === 'GET') {
+        const homes = await this.#loadHomes(session, session.user, options);
+        check();
+        return { homes };
+      }
+      const result = await this.#request(session, request.path, payload, method, options);
+      if (changingAccount) await native.forget?.();
+      check();
+      let data;
+      try {
+        data = portalResult(request, result, session);
+      } catch {
+        invalid();
+      }
+      if (request.overview) session.snapshots.set(homeId, data);
+      if (request.download) {
+        try {
+          return await saveLog(request.log, data, native.downloads, signal);
+        } catch {
+          check();
+          throw new ClientError('Не удалось сохранить журнал в загрузках.');
+        }
+      }
+      return data;
+    } finally {
+      if (changingAccount) session.updatingAccount = false;
+      if (writing) session.busy = false;
+    }
+  }
+
   async #camera(type, homeId, route, method, payload, signal) {
     const { session, home, base } = this.#access(homeId);
     const request = cameraRoute(type, route, method, payload, home.canConfigure);
@@ -1161,13 +1532,24 @@ class HomeCloud {
     if (!record(action)) deny();
     const keys = Object.keys(action).sort().join(',');
     const scene = keys === 'sceneId' && typeof action.sceneId === 'string';
+    const valve = keys === 'id,open' && typeof action.open === 'boolean';
     const setting =
       keys === 'id,setpointC' &&
       Number.isFinite(action.setpointC) &&
       action.setpointC >= -55 &&
       action.setpointC <= 125;
-    if (!scene && !(setting || (keys === 'id,value' && typeof action.value === 'boolean'))) deny();
-    if (session.busy) throw new ClientError('Дождитесь завершения предыдущей команды.');
+    if (
+      !scene &&
+      !valve &&
+      !(setting || (keys === 'id,value' && typeof action.value === 'boolean'))
+    )
+      deny();
+    // A scene may take seconds to finish. Permit one concurrent close in its
+    // own home, keeping the lock until both requests have settled, in any order.
+    const closingDuringScene =
+      valve && !action.open && session.busy?.sceneHome === homeId && !session.busy.command;
+    if (session.busy && !closingDuringScene)
+      throw new ClientError('Дождитесь завершения предыдущей команды.');
     const previous = session.snapshots.get(homeId);
     if (!previous) stale();
     function target(data) {
@@ -1182,7 +1564,10 @@ class HomeCloud {
       const entry = scene
         ? view.scenes.find((row) => row.id === action.sceneId)
         : view.devices.find((row) => row.id === action.id);
-      if (!entry || !(setting ? entry.setpointWritable : entry.writable)) deny();
+      if (!entry) deny();
+      if (valve) {
+        if (entry.controller !== 'leaks' || !(action.open ? entry.canOpen : entry.canClose)) deny();
+      } else if (!(setting ? entry.setpointWritable : entry.writable)) deny();
       if (scene) {
         const definition = data.scenes.definitions.find((row) => row.id === entry.id);
         return { entry, baseRevision: definition.revision };
@@ -1197,7 +1582,9 @@ class HomeCloud {
       };
     }
     const before = target(previous);
-    session.busy = true;
+    const lock = (session.busy ||= {});
+    if (scene) lock.sceneHome = homeId;
+    else lock.command = true;
     try {
       // Re-read before sending. Never silently retarget a click after reconnection or edits.
       const current = await this.#request(session, base + '/overview');
@@ -1206,6 +1593,7 @@ class HomeCloud {
         before.bootId !== bootId ||
         before.generation !== generation ||
         before.baseRevision !== baseRevision ||
+        before.entry.valveOpen !== entry.valveOpen ||
         before.entry.value !== entry.value ||
         before.entry.setpointC !== entry.setpointC
       )
@@ -1215,7 +1603,19 @@ class HomeCloud {
       } else {
         const { deviceId, controller, itemId } = entry;
         const device = base + '/devices/' + deviceId;
-        if (setting) {
+        if (valve) {
+          const result = await this.#request(
+            session,
+            device + '/service/controllers/leaks/valve',
+            action.open ? { id: itemId, open: true, baseRevision } : { id: itemId, open: false },
+          );
+          if (
+            result.ok !== true ||
+            (action.open && result.revision !== baseRevision) ||
+            rows(result.items).find((row) => row.id === itemId)?.valveOpen !== action.open
+          )
+            unconfirmed();
+        } else if (setting) {
           const path = device + '/service/controllers/thermostats';
           const config = await this.#request(session, path);
           const body = thermostatPayload(config, entry, observed, action.setpointC);
@@ -1243,7 +1643,9 @@ class HomeCloud {
       }
       return { status: 'applied' };
     } finally {
-      session.busy = false;
+      if (scene) delete lock.sceneHome;
+      else delete lock.command;
+      if (!lock.sceneHome && !lock.command) session.busy = false;
     }
   }
 

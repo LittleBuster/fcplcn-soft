@@ -7,7 +7,11 @@ test -f ../cloud/shared/home-illustrations.json
 mkdir -p dist .build/linux-cache
 docker run --rm --platform linux/amd64 \
     -v "$PWD:/source:ro" -v "$PWD/../config/product.json:/config/product.json:ro" \
-    -v "$PWD/../cloud/shared/home-illustrations.json:/config/home-illustrations.json:ro" \
+    -v "$PWD/../cloud/web/src:/build/home/cloud/web/src:ro" \
+    -v "$PWD/../cloud/shared:/build/home/cloud/shared:ro" \
+    -v "$PWD/../cloud/tsconfig.json:/build/home/cloud/tsconfig.json:ro" \
+    -v "$PWD/../firmware/web:/build/home/firmware/web:ro" \
+    -v "$PWD/../hub/web/plc-embedded:/build/home/hub/web/plc-embedded:ro" \
     -v "$PWD/../hub/web/src:/build/home/hub/web/src:ro" \
     -v "$PWD/../hub/shared:/build/home/hub/shared:ro" \
     -v "$PWD/../hub/tsconfig.json:/build/home/hub/tsconfig.json:ro" \
@@ -20,9 +24,8 @@ docker run --rm --platform linux/amd64 \
         fi
         mkdir -p /build/home/desktop /build/home/config /build/home/cloud/shared
         cp /config/product.json /build/home/config/
-        cp /config/home-illustrations.json /build/home/cloud/shared/
         cd /build/home/desktop
-        cp -R /source/{package.json,package-lock.json,scripts,assets,renderer,tiles,updates,main.cjs,cloud.cjs,login.cjs,preload.cjs,camera-client.cjs,camera-media.cjs} .
+        cp -R /source/{package.json,package-lock.json,scripts,assets,renderer,tiles,updates} /source/*.cjs .
         rm -rf renderer/generated
         npm ci --prefer-offline --no-fund --no-audit
         npm run dist:linux

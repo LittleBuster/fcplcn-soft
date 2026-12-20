@@ -16,6 +16,7 @@ test('one history classifier validates all graph paths and the single optional p
     [`${root}/meteo/room-1/history`, { kind: 'meteo', deviceId, itemId: 'room-1' }],
     [`${root}/thermostats/floor-1/history`, { kind: 'thermostats', deviceId, itemId: 'floor-1' }],
     [`${root}/heating/history`, { kind: 'heating', deviceId }],
+    [`${root}/runtime/history`, { kind: 'runtime', deviceId }],
     [`${root}/connection-history`, { kind: 'connection', deviceId }],
     ['/devices/connection-history', { kind: 'connection', deviceId: null }],
   ];
@@ -47,6 +48,11 @@ test('every history excludes forgotten PLCs before and after archive reads', asy
   } satisfies DeviceOutage;
   let reads = 0;
   const readers: HistoryReaders = {
+    async runtimeHistory(_, period) {
+      reads++;
+      forgotten = true;
+      return { from: now, to: now, period, outputs: [] };
+    },
     async meteoHistory(_, __, period) {
       reads++;
       forgotten = true;
@@ -89,6 +95,7 @@ test('every history excludes forgotten PLCs before and after archive reads', asy
     { kind: 'meteo', deviceId, itemId: 'supply' },
     { kind: 'thermostats', deviceId, itemId: 'floor' },
     { kind: 'heating', deviceId },
+    { kind: 'runtime', deviceId },
     { kind: 'connection', deviceId },
   ];
   for (const route of routes) {
@@ -96,7 +103,7 @@ test('every history excludes forgotten PLCs before and after archive reads', asy
     assert.equal((await readHubHistory(engine, readers, route, 'week')).status, 404);
     assert.equal((await readHubHistory(engine, readers, route, 'week')).status, 404);
   }
-  assert.equal(reads, 4);
+  assert.equal(reads, 5);
   const fleet = await readHubHistory(
     engine,
     readers,

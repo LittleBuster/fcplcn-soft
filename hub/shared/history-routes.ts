@@ -2,8 +2,8 @@
 export type HistoryPeriod = 'day' | 'week';
 
 export type HistoryRoute =
-  | { kind: 'meteo' | 'thermostats'; deviceId: string; itemId: string }
-  | { kind: 'heating'; deviceId: string }
+  | { kind: 'meteo' | 'thermostats' | 'power'; deviceId: string; itemId: string }
+  | { kind: 'heating' | 'runtime'; deviceId: string }
   | { kind: 'connection'; deviceId: string | null };
 
 export const HISTORY_PERIOD_ERROR = 'Выберите график за сутки или за неделю';
@@ -21,19 +21,26 @@ export function historyPeriodFromQuery(params: URLSearchParams): HistoryPeriod |
 export function historyRoute(path: string): HistoryRoute | undefined {
   if (path === '/devices/connection-history') return { kind: 'connection', deviceId: null };
   const device =
-    /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/(heating\/history|connection-history)$/.exec(path);
+    /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/(heating\/history|runtime\/history|connection-history)$/.exec(
+      path,
+    );
   if (device?.[0] === path)
     return {
-      kind: device[2] === 'heating/history' ? 'heating' : 'connection',
+      kind:
+        device[2] === 'runtime/history'
+          ? 'runtime'
+          : device[2] === 'heating/history'
+            ? 'heating'
+            : 'connection',
       deviceId: device[1],
     };
   const item =
-    /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/(meteo|thermostats)\/([a-zA-Z0-9_-]{1,32})\/history$/.exec(
+    /^\/devices\/(fcplcn-[a-zA-Z0-9_-]{1,96})\/(meteo|thermostats|power)\/([a-zA-Z0-9_-]{1,32})\/history$/.exec(
       path,
     );
   if (item?.[0] === path)
     return {
-      kind: item[2] === 'meteo' ? 'meteo' : 'thermostats',
+      kind: item[2] === 'power' ? 'power' : item[2] === 'meteo' ? 'meteo' : 'thermostats',
       deviceId: item[1],
       itemId: item[3],
     };

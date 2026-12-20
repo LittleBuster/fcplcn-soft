@@ -109,13 +109,14 @@ async function checkSecuritySensors(page, base) {
     const garage = snapshot.devices.find(({ id }) => id === 'fcplcn-demo-garage');
     const living = snapshot.devices.find(({ id }) => id === 'fcplcn-demo-living');
     const source = garage.controllers.security;
+    Object.assign(source.data, { phase: 'entry_delay', triggered: true, armed: true });
     living.controllers.security = {
       ...source,
       data: {
         ...source.data,
-        phase: 'disarmed',
-        armed: false,
-        triggered: false,
+        phase: active ? 'alarm' : 'disarmed',
+        armed: active,
+        triggered: active,
         items: [
           {
             id: 'zone-window',
@@ -150,6 +151,7 @@ async function checkSecuritySensors(page, base) {
       await expect(card.locator(`svg[data-icon="${kind}"]`)).toBeVisible();
     }
     await expect(windowStatus.getByRole('heading', { name: 'Окно гостиной' })).toBeVisible();
+    await expect(trigger.locator('strong')).toHaveText('Время на снятие');
 
     await livingFilter.tap();
     await expect(garageGroup).toBeHidden();
@@ -157,6 +159,7 @@ async function checkSecuritySensors(page, base) {
     await expect(windowStatus).toHaveClass(/\bstate-normal\b/);
     active = true;
     await expect(windowStatus.locator('.equipment-state')).toHaveText('Сработка');
+    await expect(trigger.locator('strong')).toHaveText('Тревога');
     await expect(windowStatus).toHaveClass(/\bstate-alarm\b/);
     await expect(windowStatus.locator('svg[data-icon="window"]')).toBeVisible();
     await expect(garageGroup).toBeHidden();

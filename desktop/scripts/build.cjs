@@ -18,8 +18,15 @@ const name = product.name + ' Home';
 const icon = 'assets/icon.png';
 const entryFiles = [
   'main.cjs',
+  'shell.cjs',
+  'reports.cjs',
+  'windows.cjs',
+  'notification-client.cjs',
+  'local-hub.cjs',
   'preload.cjs',
   'cloud.cjs',
+  'portal-client.cjs',
+  'generated/cloud.cjs',
   'login.cjs',
   'camera-client.cjs',
   'camera-media.cjs',
@@ -56,10 +63,10 @@ async function verify({ appOutDir, packager, arch }) {
     'Missing update service',
   );
   assert.ok(renderer.includes('index.html'));
-  assert.ok(renderer.includes(path.join('generated', 'tiles.js')));
-  assert.ok(renderer.includes(path.join('generated', 'tiles.css')));
-  assert.ok(renderer.includes(path.join('generated', 'cameras.js')));
-  assert.ok(renderer.includes(path.join('generated', 'cameras.css')));
+  for (const page of ['tiles', 'cameras', 'admin', 'panels', 'panels-plc']) {
+    assert.ok(renderer.includes(path.join('generated', page + '.js')));
+    assert.ok(renderer.includes(path.join('generated', page + '.css')));
+  }
   for (const id of Object.keys(illustrations)) {
     const file = id === 'house' ? 'house.svg' : path.join('buildings', id + '.svg');
     assert.ok(renderer.includes(file), 'Missing home illustration: ' + file);
@@ -147,6 +154,10 @@ async function main(target, ...flags) {
         ],
         afterPack: verify,
         mac: {
+          extendInfo: {
+            NSLocalNetworkUsageDescription:
+              name + ' ищет хабы в вашей локальной сети для прямого подключения.',
+          },
           icon,
           category: 'public.app-category.utilities',
           identity: '-',

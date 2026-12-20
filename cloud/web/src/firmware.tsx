@@ -30,6 +30,13 @@ interface Artifact {
 interface CloudFirmwarePanelProps {
   homeId: string;
   csrfToken: string | null;
+  /** Home keeps its authenticated transport in Electron's main process. */
+  upload?: (
+    file: File,
+    progress: (percent: number) => void,
+    signal: AbortSignal,
+  ) => Promise<Artifact>;
+  initialDeviceId?: string;
 }
 
 /** Завершённые задания больше не блокируют запуск следующего обновления. */
@@ -47,9 +54,14 @@ const phases: Record<string, string> = {
 };
 
 /** Показывает выбор PLC, загрузку бинарника и фактический результат установки. */
-export function CloudFirmwarePanel({ homeId, csrfToken }: CloudFirmwarePanelProps) {
+export function CloudFirmwarePanel({
+  homeId,
+  csrfToken,
+  upload,
+  initialDeviceId = '',
+}: CloudFirmwarePanelProps) {
   const [snapshot, setSnapshot] = useState<HubSnapshot | null>(null);
-  const [deviceId, setDevice] = useState('');
+  const [deviceId, setDevice] = useState(initialDeviceId);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -59,7 +71,7 @@ export function CloudFirmwarePanel({ homeId, csrfToken }: CloudFirmwarePanelProp
 
   // Refs сохраняют текущую операцию между рендерами и защищают от ответа после ухода.
   const alive = useRef(true);
-  const xhr = useRef<XMLHttpRequest | null>(null);
+  const transfer = useRef<{ abort(): void } | null>(null);
   const jobId = useRef('');
   const polling = useRef(false);
   const uploadingRef = useRef(false);
@@ -105,22 +117,30 @@ export function CloudFirmwarePanel({ homeId, csrfToken }: CloudFirmwarePanelProp
     return () => {
       alive.current = false;
       clearInterval(timer);
-      xhr.current?.abort();
+      transfer.current?.abort();
     };
   }, [homeId]);
 
   const active = uploading || Boolean(job && !terminal(job));
   const devices = snapshot?.devices || [];
+  const ready = devices.some(
+    (device) => device.id === deviceId && device.online && device.management?.supported,
+  );
 
   /**
    * Загружает файл один раз; XHR нужен для прогресса передачи и явной отмены.
    * @param selected Бинарник приложения, выбранный пользователем.
    * @returns Метаданные облачного артефакта для отдельного запроса установки.
    */
-  const stage = (selected: File) =>
-    new Promise<Artifact>((resolve, reject) => {
+  const stage = (selected: File) => {
+    if (upload) {
+      const request = new AbortController();
+      transfer.current = request;
+      return upload(selected, setUploadProgress, request.signal);
+    }
+    return new Promise<Artifact>((resolve, reject) => {
       const request = new XMLHttpRequest();
-      xhr.current = request;
+      transfer.current = request;
       request.open('POST', '/api/v1/homes/' + homeId + '/firmware');
       request.withCredentials = true;
       request.timeout = 125000;
@@ -148,6 +168,7 @@ export function CloudFirmwarePanel({ homeId, csrfToken }: CloudFirmwarePanelProp
       request.onabort = () => reject(new Error('Загрузка файла отменена'));
       request.send(selected);
     });
+  };
 
   return (
     <section class="cloud-firmware panel" data-cloud-firmware>
@@ -164,7 +185,7 @@ export function CloudFirmwarePanel({ homeId, csrfToken }: CloudFirmwarePanelProp
       <form
         onSubmit={async (event) => {
           event.preventDefault();
-          if (active || !file || !deviceId || !csrfToken) return;
+          if (active || !file || !ready || (!upload && !csrfToken)) return;
           if (!/\.bin$/i.test(file.name) || file.size < 288 || file.size > 6 * 1024 * 1024) {
             setError('Выберите бинарник приложения FCPLCn.bin размером до 6 МБ');
             return;
@@ -195,7 +216,7 @@ export function CloudFirmwarePanel({ homeId, csrfToken }: CloudFirmwarePanelProp
               setError(failure instanceof Error ? failure.message : 'Обновление не принято');
           } finally {
             if (alive.current) setUploading(false);
-            xhr.current = null;
+            transfer.current = null;
           }
         }}
       >
@@ -255,11 +276,15 @@ export function CloudFirmwarePanel({ homeId, csrfToken }: CloudFirmwarePanelProp
           <div class="notice success">PLC подтвердил новый образ и загрузочный раздел.</div>
         ) : null}
         <div class="cloud-firmware-actions">
-          <button class="button" disabled={active || !file || !deviceId}>
+          <button class="button" disabled={active || !file || !ready}>
             Загрузить и обновить
           </button>
           {uploading ? (
-            <button type="button" class="button secondary" onClick={() => xhr.current?.abort()}>
+            <button
+              type="button"
+              class="button secondary"
+              onClick={() => transfer.current?.abort()}
+            >
               Отменить загрузку
             </button>
           ) : null}

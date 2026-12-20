@@ -56,7 +56,7 @@ function historyPath(route: HistoryRoute): string {
     return route.deviceId
       ? `/devices/${route.deviceId}/connection-history`
       : '/devices/connection-history';
-  if (route.kind === 'heating') return `/devices/${route.deviceId}/heating/history`;
+  if (!('itemId' in route)) return `/devices/${route.deviceId}/${route.kind}/history`;
   return `/devices/${route.deviceId}/${route.kind}/${route.itemId}/history`;
 }
 

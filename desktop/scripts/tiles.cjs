@@ -5,6 +5,7 @@ const { build } = require('esbuild');
 
 const root = path.resolve(__dirname, '..');
 const hub = path.resolve(root, '../hub/web/src');
+const cloud = path.resolve(root, '../cloud/web/src');
 const bridged = new Set([path.join(hub, 'api'), path.join(hub, 'portal')]);
 
 function componentBundle(entry, bridge, options = {}) {
@@ -30,6 +31,8 @@ function componentBundle(entry, bridge, options = {}) {
           }));
           builder.onResolve({ filter: /\/(api|portal)(\.[jt]s)?$/ }, (args) => {
             const file = path.resolve(args.resolveDir, args.path.replace(/\.[jt]s$/, ''));
+            if (file === path.join(cloud, 'api'))
+              return { path: path.join(root, 'tiles/cloud-bridge.ts') };
             if (bridged.has(file)) return { path: path.join(root, bridge) };
           });
         },
@@ -41,6 +44,37 @@ function componentBundle(entry, bridge, options = {}) {
 
 async function buildTiles() {
   await Promise.all([
+    ...['admin', 'panels'].map((name) =>
+      componentBundle('tiles/' + name + '.tsx', 'tiles/panel-bridge.ts', {
+        outfile: 'renderer/generated/' + name + '.js',
+        loader: { '.html': 'text', '.svg': 'text' },
+        format: 'iife',
+        globalName: 'page',
+        banner: {
+          js: 'export function mount(container, panelSession) { const cameraSession = panelSession;',
+        },
+        footer: { js: 'return page.mount(container, panelSession); }' },
+      }),
+    ),
+    build({
+      absWorkingDir: root,
+      entryPoints: ['tiles/panels-plc.ts'],
+      outfile: 'renderer/generated/panels-plc.js',
+      bundle: true,
+      format: 'iife',
+      platform: 'browser',
+      target: 'es2022',
+      minify: true,
+      define: { fetch: 'window.panelApi' },
+    }),
+    build({
+      absWorkingDir: root,
+      entryPoints: ['tiles/cloud-rules.ts'],
+      outfile: 'generated/cloud.cjs',
+      bundle: true,
+      format: 'cjs',
+      platform: 'node',
+    }),
     componentBundle('tiles/index.tsx', 'tiles/bridge.ts', {
       outfile: 'renderer/generated/tiles.js',
     }),

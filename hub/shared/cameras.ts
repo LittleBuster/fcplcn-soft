@@ -164,6 +164,8 @@ export const monitorLayouts = {
   '9': { label: '9 камер', slots: 9 },
   focus: { label: '1 крупная + 5 малых', slots: 6 },
 };
+// Archive viewers cannot share a live encoder. Bound each home to one full 3×3 archive grid.
+export const MAX_CAMERA_ARCHIVE_STREAMS = monitorLayouts['9'].slots;
 
 export type MonitorSettings = {
   layout: keyof typeof monitorLayouts;
@@ -224,12 +226,21 @@ type CameraPlaybackOptions = CameraSnapshotOptions & {
   archiveAt?: number;
 };
 
-function cameraArchiveTime(value: unknown): value is number {
+export function cameraArchiveTime(value: unknown): value is number {
   return (
     typeof value === 'number' &&
     Number.isSafeInteger(value) &&
     value >= 0 &&
     value < 253402300800000
+  );
+}
+
+export function validArchiveStart(value: unknown, requested?: number): value is number {
+  return (
+    cameraArchiveTime(value) &&
+    cameraArchiveTime(requested) &&
+    value <= requested &&
+    requested - value <= MAX_CAMERA_RECORDING_SEGMENT_SECONDS * 1000
   );
 }
 

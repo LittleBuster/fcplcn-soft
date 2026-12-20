@@ -100,6 +100,11 @@ test('Home cameras use the selected cloud home, preserve per-viewer layouts and 
   assert.deepEqual(await client.camera(homeId, camera + '/stream', 'POST', { archiveAt: 1500 }), {
     id: streamId,
   });
+  answer({ id: streamId, ticket: 'private', archiveStartAt: 1000 });
+  assert.deepEqual(await client.camera(homeId, camera + '/stream', 'POST', { archiveAt: 1500 }), {
+    id: streamId,
+    archiveStartAt: 1000,
+  });
   answer({ ready: true });
   assert.deepEqual(await client.camera(homeId, stream + '/status'), { ready: true });
   answer({ ok: true });

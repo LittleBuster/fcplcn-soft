@@ -9,6 +9,7 @@ import { LabelStore } from './storage.js';
 import { cleanInterruptedWrites } from './interrupted-writes.js';
 import { PlcMqttAccounts } from './plc-mqtt.js';
 import { createHubServer, createPanel } from './http.js';
+import { announceHub } from './announcement.js';
 import { Sessions } from './auth.js';
 import { HubBackups } from './backup/service.js';
 import type { BackupEndpoint } from './backup/http.js';
@@ -30,6 +31,8 @@ import {
 import { CloudFirmwareInstaller } from './cloud/firmware.js';
 import { CredentialStore, PostgresCredentialStore } from './credentials.js';
 import { HubDatabase } from './database.js';
+import { applyHubMigrations } from './migrations.js';
+import { SystemMetrics } from '../shared/node/system-metrics.js';
 import { ActivityJournal } from './activity-journal.js';
 import { currentActivity } from './activity-context.js';
 import { MeteoHistoryStore, type MeteoHistoryBackend } from './meteo-history.js';
@@ -38,6 +41,7 @@ import { createMeteoHistoryQuery } from './meteo-query.js';
 import { ThermostatHistoryStore } from './thermostat-history.js';
 import { HeatingHistoryStore } from './heating-history.js';
 import { PowerHistoryStore } from './power-history.js';
+import { RuntimeHistoryStore } from './runtime-history.js';
 
 /** A retired listener must never leave a container running without a working panel. */
 async function reopen(backups: HubBackups) {
@@ -69,6 +73,7 @@ async function main(existing?: HubBackups): Promise<void> {
   let thermostatHistory: ThermostatHistoryStore | undefined;
   let heatingHistory: HeatingHistoryStore | undefined;
   let powerHistory: PowerHistoryStore | undefined;
+  let runtimeHistory: RuntimeHistoryStore | undefined;
   try {
     const credentials = database
       ? await PostgresCredentialStore.open(database, config.dataDir, config.password)
@@ -100,6 +105,7 @@ async function main(existing?: HubBackups): Promise<void> {
         server.once('error', reject);
         server.listen(config.port, config.host, resolve);
       });
+      announceHub(server, config, product);
       return;
     }
     const telegramStore = database
@@ -108,6 +114,7 @@ async function main(existing?: HubBackups): Promise<void> {
     if (database) {
       history = await PostgresMeteoHistoryStore.open(database, config.dataDir);
       journal = await ActivityJournal.open(database);
+      await applyHubMigrations(database, 'systemMetrics');
     } else {
       try {
         history = new MeteoHistoryStore(config.dataDir, true);
@@ -119,6 +126,7 @@ async function main(existing?: HubBackups): Promise<void> {
     thermostatHistory = await ThermostatHistoryStore.open(demo ? undefined : database, { demo });
     heatingHistory = await HeatingHistoryStore.open(demo ? undefined : database, { demo });
     if (database && !demo) powerHistory = await PowerHistoryStore.open(database);
+    runtimeHistory = await RuntimeHistoryStore.open(database);
     await startHub(
       config,
       product,
@@ -128,6 +136,7 @@ async function main(existing?: HubBackups): Promise<void> {
       telegramStore,
       thermostatHistory,
       heatingHistory,
+      runtimeHistory,
       powerHistory,
       history,
       database,
@@ -141,6 +150,7 @@ async function main(existing?: HubBackups): Promise<void> {
         thermostatHistory?.close(),
         heatingHistory?.close(),
         powerHistory?.close(),
+        runtimeHistory?.close(),
       ]);
     } finally {
       await database?.close();
@@ -158,6 +168,7 @@ async function startHub(
   telegramStore: TelegramStore | PostgresTelegramStore,
   thermostatHistory: ThermostatHistoryStore,
   heatingHistory: HeatingHistoryStore,
+  runtimeHistory: RuntimeHistoryStore,
   powerHistory?: PowerHistoryStore,
   history?: MeteoHistoryBackend,
   database?: HubDatabase,
@@ -196,6 +207,10 @@ async function startHub(
       config.dataDir,
       () => cloudNotificationTarget(cloudStore.privateConfig()),
       async (...arguments_) => captureAlarmPhoto?.(...arguments_),
+      {
+        onQueued: () => cloudNotifications?.flush(),
+        securityCameraId: (deviceId, zoneId) => controls.cameras.securityCameraId(deviceId, zoneId),
+      },
     ));
   let labels = store.load();
   const knownPlcIds =
@@ -246,6 +261,7 @@ async function startHub(
         }
       },
       onThermostats: (device) => thermostatHistory.observeDevice(device),
+      onOutput: (id, generation, report) => runtimeHistory.record(id, generation, report),
       onHeating: (device, alarm) => heatingHistory.observeDevice(device, alarm),
       onLeaks: (...arguments_) => {
         void alarmPublisher?.notifyLeaks(...arguments_).catch(() => {});
@@ -297,8 +313,10 @@ async function startHub(
     thermostatHistory.observe(snapshot);
     heatingHistory.observe(snapshot);
     powerHistory?.observe(snapshot);
+    runtimeHistory.observe(snapshot);
   };
   const controls = new HubControl({
+    metrics: new SystemMetrics('hub', config, database),
     engine,
     scenes,
     scheduler,
@@ -312,6 +330,8 @@ async function startHub(
     thermostatHistory: (deviceId, thermostatId, period) =>
       thermostatHistory.query(deviceId, thermostatId, period),
     heatingHistory: (deviceId, period) => heatingHistory.query(deviceId, period),
+    powerHistory: powerHistory?.query.bind(powerHistory),
+    runtimeHistory: runtimeHistory.query.bind(runtimeHistory),
     connectionOutages: journal?.readConnectionOutages.bind(journal),
     onBusy: (busy) => {
       manualBusy = busy;
@@ -371,6 +391,7 @@ async function startHub(
       await thermostatHistory.removeDevice(deviceId);
       await heatingHistory.removeDevice(deviceId);
       await powerHistory?.removeDevice(deviceId);
+      await runtimeHistory.removeDevice(deviceId);
       await journal?.forgetDevice(deviceId);
       await alarmPublisher?.forgetDeviceAlarms(deviceId);
     },
@@ -390,6 +411,7 @@ async function startHub(
     await alarmPublisher?.stop();
     throw error;
   });
+  announceHub(server, config, product);
   const observationTimer = setInterval(observeHistory, 1_000).unref();
   scheduler.start();
   alarmPublisher?.start();
@@ -439,6 +461,7 @@ async function startHub(
         thermostatHistory.close(),
         heatingHistory.close(),
         powerHistory?.close(),
+        runtimeHistory.close(),
       ]);
     } finally {
       await database?.close();
