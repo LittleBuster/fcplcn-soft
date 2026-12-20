@@ -8,6 +8,8 @@ import type { HubEngine } from '../src/engine-types.js';
 import type { Product } from '../shared/types.js';
 import { Sessions } from './auth.js';
 import { WebUpdates } from './web-update.js';
+import { SystemMetrics } from '../shared/node/system-metrics.js';
+import { systemMetricsPath, systemPeriod, invalidSystemPeriod } from '../shared/system-metrics.js';
 import { logsEndpoint, serveLogs, trackServerErrors } from '../shared/node/log-http.js';
 import { log } from '../shared/node/service-log.js';
 import { TileLayoutStore, tileLayoutBytes } from './pult-settings.js';
@@ -174,6 +176,7 @@ export function createHubServer({
   const controls =
     suppliedControl ||
     new HubControl({
+      metrics: new SystemMetrics('hub', config),
       engine,
       scenes,
       scheduler,
@@ -611,7 +614,14 @@ export function createPanel(
                 ? 32 * 1024
                 : 8192;
         let payload: Record<string, unknown> = {};
-        if (method === 'GET' && historyRoute(relative)) {
+        if (method === 'GET' && relative === systemMetricsPath) {
+          const period = systemPeriod(url.searchParams);
+          if (!period) {
+            reply(response, 400, { error: invalidSystemPeriod });
+            return;
+          }
+          payload = { period };
+        } else if (method === 'GET' && historyRoute(relative)) {
           const period = historyPeriodFromQuery(url.searchParams);
           if (!period) {
             reply(response, 400, { error: HISTORY_PERIOD_ERROR });
@@ -704,6 +714,7 @@ export function createPanel(
     setInterval(() => {
       if (!backup?.service.busy && !updates?.busy) void active.discovery.retryCleanups();
     }, 15_000).unref();
+  server.once('listening', () => active?.controls.metrics.start());
   server.once('close', () => {
     updates?.close();
     clearInterval(nightly);

@@ -7,6 +7,7 @@ type Name =
   | 'camera'
   | 'home'
   | 'users'
+  | 'activity'
   | 'bell'
   | 'hub'
   | 'shield'
@@ -48,6 +49,7 @@ const paths: Record<Name, ComponentChildren> = {
       <path d="M2 22v-3a7 7 0 0 1 14 0v3m1-18a4 4 0 0 1 0 8m2 3a6 6 0 0 1 3 5v2" />
     </>
   ),
+  activity: <path d="M2 12h5l3-9 4 18 3-9h5" />,
   bell: <path d="M10 21h4M5 17h14l-2-3V9a5 5 0 0 0-5-5v-2m0 2a5 5 0 0 0-5 5v5Z" />,
   hub: (
     <>

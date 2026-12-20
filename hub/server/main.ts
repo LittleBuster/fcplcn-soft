@@ -31,6 +31,8 @@ import {
 import { CloudFirmwareInstaller } from './cloud/firmware.js';
 import { CredentialStore, PostgresCredentialStore } from './credentials.js';
 import { HubDatabase } from './database.js';
+import { applyHubMigrations } from './migrations.js';
+import { SystemMetrics } from '../shared/node/system-metrics.js';
 import { ActivityJournal } from './activity-journal.js';
 import { currentActivity } from './activity-context.js';
 import { MeteoHistoryStore, type MeteoHistoryBackend } from './meteo-history.js';
@@ -112,6 +114,7 @@ async function main(existing?: HubBackups): Promise<void> {
     if (database) {
       history = await PostgresMeteoHistoryStore.open(database, config.dataDir);
       journal = await ActivityJournal.open(database);
+      await applyHubMigrations(database, 'systemMetrics');
     } else {
       try {
         history = new MeteoHistoryStore(config.dataDir, true);
@@ -313,6 +316,7 @@ async function startHub(
     runtimeHistory.observe(snapshot);
   };
   const controls = new HubControl({
+    metrics: new SystemMetrics('hub', config, database),
     engine,
     scenes,
     scheduler,

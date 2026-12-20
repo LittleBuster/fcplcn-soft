@@ -30,12 +30,14 @@ const tables13 = [
   'hub_cloud_notification_outbox',
 ];
 const tables14 = [...tables13, 'hub_power_intervals'];
-const tables = [...tables14, 'hub_runtime_intervals'];
-export const databaseSchema = 16;
+const tables16 = [...tables14, 'hub_runtime_intervals'];
+const tables = [...tables16, 'hub_system_metrics'];
+export const databaseSchema = 17;
 const snapshotTables = new Map([
   [13, tables13],
   [14, tables14],
   [15, tables14],
+  [16, tables16],
   [databaseSchema, tables],
 ]);
 export const supportsDatabaseSchema = (schema: number) => snapshotTables.has(schema);
@@ -144,6 +146,7 @@ async function history(db: Client) {
        UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_heating_intervals
        UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_power_intervals
        UNION ALL SELECT to_timestamp(min(start_ms)/1000.), to_timestamp(max(end_ms)/1000.) FROM hub_runtime_intervals
+       UNION ALL SELECT to_timestamp(min(at_ms)/1000.), to_timestamp(max(at_ms)/1000.) FROM hub_system_metrics
      ) AS dates`,
   );
   const { first, last } = rows[0];
@@ -228,10 +231,12 @@ async function transferVersion(db: Client, schema: string) {
     [schema],
   );
   if (!rows.length) return;
-  if (rows[0].owned && rows[0].marker === marker13) return 13;
-  if (rows[0].owned && rows[0].marker === marker13 + ' v14') return 14;
-  if (rows[0].owned && rows[0].marker === marker13 + ' v15') return 15;
-  if (rows[0].owned && rows[0].marker === marker) return databaseSchema;
+  if (rows[0].owned) {
+    for (const version of snapshotTables.keys()) {
+      const expected = version === 13 ? marker13 : marker13 + ' v' + version;
+      if (rows[0].marker === expected) return version;
+    }
+  }
   throw new Error('Служебное имя схемы восстановления уже занято');
 }
 

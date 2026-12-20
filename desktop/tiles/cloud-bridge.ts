@@ -34,6 +34,7 @@ export async function request<T>(
   method: string,
   body?: unknown,
   signal?: AbortSignal | null,
+  homeId = session.home?.id,
 ): Promise<T> {
   const id = crypto.randomUUID();
   const combined = signal ? AbortSignal.any([signal, session.signal]) : session.signal;
@@ -42,7 +43,7 @@ export async function request<T>(
   combined.addEventListener('abort', cancel, { once: true });
   const overview = scope === 'hub' && route === '/overview';
   try {
-    const data = await session.api.portal(id, session.home?.id, scope, route, method, body);
+    const data = await session.api.portal(id, homeId, scope, route, method, body);
     combined.throwIfAborted();
     if (overview)
       session.status((data as { cloud?: { online?: boolean } })?.cloud?.online === true);

@@ -46,33 +46,53 @@ export function CloudTopbar({
           <small>Ваш дом в облаке</small>
         </span>
       </a>
-      <div class="home-select">
-        <Icon name="home" />
-        <label class="sr-only" for="selected-home">
-          Выбрать дом
-        </label>
-        <select
-          id="selected-home"
-          value={selected}
-          onChange={(event) => onSelectHome(event.currentTarget.value)}
-        >
-          {homes.length ? (
-            homes.map((entry) => (
-              <option value={entry.id} key={entry.id}>
-                {entry.name}
-              </option>
-            ))
-          ) : (
-            <option value="">Нет домов</option>
-          )}
-        </select>
-        {isAdmin ? (
-          <button class="icon-button" aria-label="Добавить дом" onClick={onCreateHome}>
-            <Icon name="plus" />
+      {view === 'monitoring' ? (
+        <button class="button secondary monitor-back" onClick={() => setView('control')}>
+          <Icon name="back" />К дому
+        </button>
+      ) : (
+        <div class="home-select">
+          <Icon name="home" />
+          <label class="sr-only" for="selected-home">
+            Выбрать дом
+          </label>
+          <select
+            id="selected-home"
+            value={selected}
+            onChange={(event) => onSelectHome(event.currentTarget.value)}
+          >
+            {homes.length ? (
+              homes.map((entry) => (
+                <option value={entry.id} key={entry.id}>
+                  {entry.name}
+                </option>
+              ))
+            ) : (
+              <option value="">Нет домов</option>
+            )}
+          </select>
+          {isAdmin ? (
+            <button class="icon-button" aria-label="Добавить дом" onClick={onCreateHome}>
+              <Icon name="plus" />
+            </button>
+          ) : null}
+        </div>
+      )}
+      <div class="account-actions">
+        {isAdmin && !session.setupRequired ? (
+          <button
+            type="button"
+            class={`icon-button monitor-nav${view === 'monitoring' ? ' active' : ''}`}
+            aria-label="Мониторинг"
+            aria-current={view === 'monitoring' ? 'page' : undefined}
+            title="Мониторинг"
+            data-cloud-nav="monitoring"
+            onClick={() => setView('monitoring')}
+          >
+            <Icon name="activity" />
+            <span>Мониторинг</span>
           </button>
         ) : null}
-      </div>
-      <div class="account-actions">
         {isAdmin ? (
           <button
             type="button"

@@ -27,6 +27,8 @@ async function run() {
     notificationsEnabled: true,
   };
   const errors = [];
+  const metrics = [];
+  let hubCpu = 64;
   let app, server;
   try {
     execFileSync(
@@ -159,6 +161,43 @@ async function run() {
       if (req.headers.cookie !== cookie) errors.push('No cookie on ' + pathname);
       if (pathname.endsWith('/session')) return json(session);
       if (pathname.endsWith('/homes')) return json({ homes });
+      if (pathname.endsWith('/admin/users')) return json({ users: [], homes });
+      if (pathname.endsWith('/system/metrics')) {
+        metrics.push(req.url);
+        const period = searchParams.get('period');
+        const now = Date.now();
+        const current = {
+          at: now,
+          system: 'linux',
+          cores: 4,
+          cpuPercent: pathname.includes(homes[1].id) ? hubCpu : 31,
+          memoryPercent: 50,
+          memoryTotal: 8 * 2 ** 30,
+          memoryAvailable: 4 * 2 ** 30,
+          diskPercent: 25,
+          diskTotal: 100 * 2 ** 30,
+          diskAvailable: 75 * 2 ** 30,
+          readBps: 6 * 2 ** 20,
+          writeBps: 24 * 2 ** 20,
+        };
+        const [intervalMs, intervals] = {
+          live: [2000, 30],
+          hour: [15000, 240],
+          day: [300000, 288],
+          week: [1800000, 336],
+        }[period];
+        const points = Array.from({ length: intervals }, (_, i) => ({
+          ...current,
+          at: now - (intervals - i) * intervalMs,
+          cpuPercent: current.cpuPercent + 8 * Math.sin(i / 8) + (i % 7) + (i % 13 === 1 ? 12 : 0),
+          memoryPercent: 46 + (4 * i) / intervals + 2 * Math.sin(i / 11),
+          diskPercent: period === 'live' ? current.diskPercent : 18 + (7 * i) / intervals,
+          readBps: current.readBps * (1 + Math.sin(i / 9)) + (i % 5) * 2 ** 19,
+          writeBps: current.writeBps * (1 + Math.cos(i / 12) / 9) + (i % 7) * 2 ** 19,
+        }));
+        points.push(current);
+        return json({ period, now, current, intervalMs, points });
+      }
       if (pathname.endsWith('/notifications/stream')) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         return res.write(': hello\n\n');
@@ -373,6 +412,28 @@ async function run() {
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].setContentSize(1344, 825),
     );
+    await p.locator('nav [data-tab=admin]').click();
+    const monitor = p.locator('[data-admin-section=monitoring]');
+    await expect(monitor).toBeVisible();
+    assert.equal(metrics.length, 0);
+    await monitor.click();
+    const cpu = p.locator('.system-monitor [data-resource=cpuPercent] .monitor-number');
+    await expect(cpu).toContainText('31');
+    assert.equal(metrics.at(-1), '/api/v1/system/metrics?period=live');
+    await expect(p.getByRole('button', { name: 'Сейчас', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await p.getByLabel('Источник данных').selectOption(homes[1].id);
+    await expect(cpu).toContainText('64');
+    const hubMetrics = '/api/v1/homes/' + homes[1].id + '/hub/system/metrics?period=';
+    assert.equal(metrics.at(-1), hubMetrics + 'live');
+    hubCpu = 57;
+    await expect(cpu).toContainText('57', { timeout: 4500 });
+    await shot('monitoring');
+    await p.getByRole('button', { name: 'Неделя', exact: true }).click();
+    await expect.poll(() => metrics.at(-1)).toBe(hubMetrics + 'week');
+    await expect(cpu).toContainText('57');
     await p.locator('nav [data-tab=analytics]').click();
     await expect(p.locator('.plot-legend span')).toHaveCount(2);
     await shot('analytics');
@@ -427,7 +488,7 @@ async function run() {
     await logout();
     assert.deepEqual(errors, []);
     console.log(
-      'Home setup, account, invitation, settings, overview, live temperature, reports and CSV passed.',
+      'Home setup, account, invitation, settings, overview, live temperature, monitoring, reports and CSV passed.',
     );
   } finally {
     await app?.close();

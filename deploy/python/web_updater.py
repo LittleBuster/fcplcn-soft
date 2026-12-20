@@ -15,6 +15,7 @@ import time
 from fcplcn import parser
 from lib.common import DeploymentError, Runner, deployment_lock, docker_prefix, read_json
 from lib.docker import installed_stack
+from lib.host_metrics import host_metrics
 from lib.hub_announcement import announce
 from lib.lifecycle import deploy
 from lib.recovery import require_recovered
@@ -195,18 +196,19 @@ def main(argv=None, *, hub_only=False):
         threading.Thread(target=worker.heartbeat, daemon=True).start()
         if worker.role == "hub" and os.environ.get("FCPLCN_HUB_ANNOUNCE") != "0":
             threading.Thread(target=announce, args=(state,), daemon=True).start()
-        while True:
-            try:
-                if worker.tick():
-                    # Pick up the new installer code as well as the new application.
-                    command = worker_command(state, worker.role)
-                    if not command:
-                        raise DeploymentError("В новой версии отсутствует служба обновлений.")
-                    os.execv(command[0], command)
-            except (OSError, DeploymentError, ValueError, KeyError):
-                worker.publish("error", message="Не удалось проверить установку. Проверьте журнал службы.")
-                worker.next_check = time.monotonic() + CHECK_INTERVAL
-            time.sleep(1)
+        with host_metrics(state):
+            while True:
+                try:
+                    if worker.tick():
+                        # Pick up the new installer code as well as the new application.
+                        command = worker_command(state, worker.role)
+                        if not command:
+                            raise DeploymentError("В новой версии отсутствует служба обновлений.")
+                        os.execv(command[0], command)
+                except (OSError, DeploymentError, ValueError, KeyError):
+                    worker.publish("error", message="Не удалось проверить установку. Проверьте журнал службы.")
+                    worker.next_check = time.monotonic() + CHECK_INTERVAL
+                time.sleep(1)
 
 
 if __name__ == "__main__":

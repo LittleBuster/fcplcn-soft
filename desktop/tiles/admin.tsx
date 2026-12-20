@@ -18,6 +18,9 @@ import { Icon } from '../../cloud/web/src/icons';
 import { copy, failure } from '../../cloud/web/src/lib/presentation';
 import { SystemUpdates, type UpdateApi } from '../../hub/web/src/features/web-update';
 import { SystemLogs } from '../../hub/web/src/features/system-logs';
+import { SystemMonitor } from '../../hub/web/src/features/system-monitor';
+import type { SystemMetricsView } from '../../hub/shared/system-metrics';
+import { request } from './cloud-bridge';
 import './admin.css';
 
 const sections = [
@@ -25,6 +28,7 @@ const sections = [
   ['homes', 'home', 'Дома и хабы'],
   ['access', 'key', 'Доступ к дому'],
   ['telegram', 'telegram', 'Telegram'],
+  ['monitoring', 'activity', 'Мониторинг'],
   ['logs', 'clock', 'Журналы'],
   ['updates', 'refresh', 'Обновления'],
 ] as const;
@@ -34,6 +38,7 @@ interface Session {
   tab: 'admin' | 'profile' | 'notifications';
   adminSection?: Section;
   home?: HomeView;
+  homes: HomeView[];
   user: CloudUser;
   origin: string;
   onSection: (section: Section) => void;
@@ -78,6 +83,12 @@ function Profile({ session }: { session: Session }) {
 }
 
 const updateApi: UpdateApi = (path, body, signal) => api(path, body, undefined, signal);
+
+function getMetrics(path: string, signal: AbortSignal) {
+  // The monitoring selector can target a different home from the dashboard.
+  const homeId = path.startsWith('/homes/') ? path.split('/')[2] : undefined;
+  return request<SystemMetricsView>('cloud', path, 'GET', undefined, signal, homeId);
+}
 
 function Logs({ session }: { session: Session }) {
   return (
@@ -254,7 +265,7 @@ function Administration({ session }: { session: Session }) {
     <>
       <header class="section-heading">
         <h1>Администрирование</h1>
-        <slot />
+        {section !== 'monitoring' && <slot />}
       </header>
       <nav class="home-tabs" aria-label="Администрирование">
         {sections.map(([key, icon, title]) => (
@@ -282,6 +293,13 @@ function Administration({ session }: { session: Session }) {
       )}
       {(section === 'homes' || section === 'access' || section === 'telegram') && (
         <HomeSettings session={session} section={section} go={go} />
+      )}
+      {section === 'monitoring' && (
+        <SystemMonitor
+          service="cloud"
+          get={getMetrics}
+          homes={session.homes.filter((home) => home.canConfigure)}
+        />
       )}
       {section === 'logs' && <Logs session={session} />}
       {section === 'updates' && (

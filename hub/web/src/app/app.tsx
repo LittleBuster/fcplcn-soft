@@ -16,6 +16,8 @@ import { CloudPanel } from '../cloud';
 import { AccountPanel } from '../account';
 import { BackupPanel } from '../features/backup/panel';
 import { SystemLogs } from '../features/system-logs';
+import { SystemMonitor } from '../features/system-monitor';
+import type { SystemMetricsView } from '../../../shared/system-metrics.js';
 import { SystemUpdates, type UpdateApi } from '../features/web-update';
 import { api, jsonBody } from '../api';
 import { HouseSecurityStatus } from '../house-security';
@@ -24,10 +26,14 @@ import { ActivityPage } from '../pages/activity';
 import { StartupPage } from '../pages/startup';
 import { Login } from '../auth/login';
 import { HubLayout } from './layout';
+import { isSystemPage } from './types';
 import { PageHeading } from './page-heading';
 import { ActionNotice, ConnectionNotice } from './notices';
 import { Icon } from '../icons';
 import { canConfigure, canControl, portal } from '../portal';
+
+const getMetrics = (path: string, signal: AbortSignal) =>
+  api<SystemMetricsView>(path, { signal, cache: 'no-store' });
 
 const updateApi: UpdateApi = (path, body, signal) =>
   api(path, {
@@ -85,7 +91,7 @@ export function App() {
   const { session, initialError, loadSession, loginUsername, logout } = auth;
   const { snapshot, loadError, refreshing, refresh } = data;
   const { view, selectedId, configuringId, navigate } = navigation;
-  const system = !portal && (view === 'backup' || view === 'restore');
+  const system = !portal && isSystemPage(view);
   const devices = snapshot?.devices || [];
   const selected = devices.find((device) => device.id === selectedId);
   const brokerConnected = Boolean(snapshot?.broker.connected && !loadError && data.connectionFresh);
@@ -203,7 +209,9 @@ export function App() {
           showQuick={view === 'overview' && !selected && !configuringId}
         />
       ) : null}
-      {system ? (
+      {system && view === 'monitoring' ? (
+        <SystemMonitor service="hub" get={getMetrics} />
+      ) : system ? (
         <BackupPanel
           key={view}
           restore={view === 'restore'}

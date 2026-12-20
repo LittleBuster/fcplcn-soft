@@ -1,4 +1,9 @@
 /** @file Shared route adapter for the LAN API and the correlated cloud protocol. */
+import {
+  invalidSystemPeriod,
+  isSystemPeriod,
+  systemMetricsPath,
+} from '../shared/system-metrics.js';
 import { cloudPermitted, type CloudMethod } from '../shared/cloud.js';
 import { cameraRoute, cameraSecurityRoute, cameraStreamRoute } from '../shared/cameras.js';
 import type { SwitchCommandTarget, WritableControllerKind } from '../shared/types.js';
@@ -23,6 +28,11 @@ export async function dispatchHubRoute(
     throw fail('Нет разрешения на эту операцию', 403);
   if (options.signal?.aborted || (options.remainingMs !== undefined && options.remainingMs < 250))
     throw fail('Срок запроса истёк до отправки', 408);
+  if (method === 'GET' && path === systemMetricsPath) {
+    if (!isRecord(body) || !only(body, ['period']) || !isSystemPeriod(body.period))
+      throw fail(invalidSystemPeriod, 400);
+    return { status: 200, data: await control.metrics.view(body.period) };
+  }
   const camera = cameraRoute(method, path);
   if (camera) return control.cameras.dispatch(camera, body, options);
   const binding = cameraSecurityRoute(method, path);

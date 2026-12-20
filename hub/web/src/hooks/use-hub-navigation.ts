@@ -1,7 +1,7 @@
 /** @file Навигация и фильтры хаба; изменения страницы не затрагивают автоматику. */
 import { useEffect, useState } from 'preact/hooks';
 import type { ControllerKind } from '../../../shared/types.js';
-import type { View } from '../app/types';
+import { isSystemPage, systemPages, type View } from '../app/types';
 import type { SceneGroup } from '../features/scenes/types';
 import { portal } from '../portal';
 
@@ -22,8 +22,11 @@ function pultSectionFromHash(): PultSection {
 
 function viewFromHash(): View {
   if (!portal && window.location.hash === '#new-devices') return 'new-devices';
-  if (!portal && window.location.hash === '#system/backup') return 'backup';
-  if (!portal && window.location.hash === '#system/backup/restore') return 'restore';
+  if (!portal) {
+    for (const page of Object.keys(systemPages) as (keyof typeof systemPages)[]) {
+      if (window.location.hash === systemPages[page]) return page;
+    }
+  }
   if (window.location.hash === '#pult' || pultSectionFromHash() !== null) return 'pult';
   return window.location.hash === '#cameras' ? 'cameras' : 'overview';
 }
@@ -75,13 +78,11 @@ export function useHubNavigation(clearNotice: () => void) {
     window.history.replaceState(
       null,
       '',
-      next === 'backup'
-        ? '#system/backup'
-        : next === 'restore'
-          ? '#system/backup/restore'
-          : next === 'pult' || next === 'cameras' || (next === 'new-devices' && !portal)
-            ? `#${next}`
-            : window.location.pathname + window.location.search,
+      isSystemPage(next)
+        ? systemPages[next]
+        : next === 'pult' || next === 'cameras' || (next === 'new-devices' && !portal)
+          ? `#${next}`
+          : window.location.pathname + window.location.search,
     );
     window.scrollTo({ top: 0, behavior: 'instant' });
     clearNotice();

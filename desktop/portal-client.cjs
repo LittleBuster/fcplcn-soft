@@ -18,6 +18,7 @@ const revoke = new RegExp('^DELETE /hubs/' + uuid + '$');
 const alarmPhoto = new RegExp('^GET /notifications/' + uuid + '/photo$');
 const install = new RegExp('^POST /firmware/' + uuid + '/install$');
 const journal = /^GET \/system\/logs\/(\d{4}-\d{2}-\d{2})(\?download=1)?$/;
+const metrics = /^GET \/system\/metrics\?period=(live|hour|day|week)$/;
 const account = new Set([
   'GET /notifications',
   'PATCH /notifications/read',
@@ -115,7 +116,8 @@ function portalRoute(user, home, scope, route, method, body, snapshot) {
   if (account.has(operation)) return { path: route };
   if (user.notificationsEnabled && alarmPhoto.test(operation)) return { path: route };
   if (user.isAdmin) {
-    if (administration.has(operation) || userUpdate.test(operation)) return { path: route };
+    if (administration.has(operation) || userUpdate.test(operation) || metrics.test(operation))
+      return { path: route };
     const file = journal.exec(operation);
     if (file) return { path: route, log: file[1], download: !!file[2] };
   }
@@ -123,6 +125,9 @@ function portalRoute(user, home, scope, route, method, body, snapshot) {
   const suffix = method + ' ' + route.slice(base.length);
   if (suffix === 'GET ' || suffix === 'GET /history') return { path: route };
   if (!owner) return;
+  const hub = base + '/hub';
+  if (route.startsWith(hub) && metrics.test(method + ' ' + route.slice(hub.length)))
+    return { path: route };
   if (suffix === 'GET /hub/overview') return { path: route, overview: true };
   if (
     configuration.has(suffix) ||

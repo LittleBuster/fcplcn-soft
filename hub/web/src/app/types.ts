@@ -1,4 +1,10 @@
 /** @file Типы навигации и единственного уведомления панели хаба. */
+export const systemPages = {
+  backup: '#system/backup',
+  restore: '#system/backup/restore',
+  monitoring: '#system/monitoring',
+} as const;
+
 export type View =
   | 'pult'
   | 'overview'
@@ -8,7 +14,11 @@ export type View =
   | 'scenes'
   | 'cameras'
   | 'cloud'
-  | 'backup'
-  | 'restore'
+  | keyof typeof systemPages
   | 'account';
+
+export function isSystemPage(view: View): view is keyof typeof systemPages {
+  return Object.hasOwn(systemPages, view);
+}
+
 export type Notice = { tone: 'success' | 'error' | 'warning'; text: string };

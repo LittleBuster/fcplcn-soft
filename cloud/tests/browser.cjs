@@ -555,6 +555,13 @@ async function run() {
     config.publicOrigin = base;
     browser = await chromium.launch({ headless: true });
     await require('./web-update.browser.cjs').checkCloudUpdate(browser, base, artifacts);
+    await require('../../hub/tests/system-monitor.browser.cjs').checkSystemMonitor(
+      browser,
+      base,
+      'cloud',
+      expect,
+      artifacts,
+    );
     await require('../../hub/tests/system-logs.browser.cjs').checkSystemLogs(
       browser,
       base,

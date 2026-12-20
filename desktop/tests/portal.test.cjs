@@ -138,10 +138,59 @@ test('portal supports personal settings, admin, scenes, diagnostics, history and
   }
 });
 
+test('monitoring reads only an admin’s cloud and configured hubs for supported periods', async () => {
+  const { api, calls, cloud, hub, routes, membership, account } = await client();
+  const remote = '/homes/' + id + '/hub';
+  const second = { ...membership, id, name: 'Дача' };
+  routes['GET /homes'] = () => ok({ homes: [membership, second] });
+  await api.homes();
+  for (const period of ['live', 'hour', 'day', 'week']) {
+    const path = '/system/metrics?period=' + period;
+    await api.portal(null, 'cloud', path);
+    assert.equal(calls.at(-1).key, 'GET ' + path);
+    await api.portal(id, 'cloud', remote + path);
+    assert.equal(calls.at(-1).key, 'GET ' + remote + path);
+  }
+  const path = '/system/metrics?period=live';
+  calls.length = 0;
+  await assert.rejects(cloud(remote + path), { status: 403 });
+  await assert.rejects(hub(path), { status: 403 });
+  for (const prefix of ['', base + '/hub']) {
+    for (const query of ['period=month', 'period=week?period=day', 'period=live&x=1', 'other=day'])
+      await assert.rejects(cloud(prefix + '/system/metrics?' + query), { status: 403 });
+    await assert.rejects(cloud(prefix + path, 'POST', {}), { status: 403 });
+  }
+  assert.equal(calls.length, 0);
+
+  const pending = Promise.withResolvers();
+  routes['GET ' + remote + path] = () => pending.promise;
+  const delayed = api.portal(id, 'cloud', remote + path);
+  second.canConfigure = false;
+  await api.homes();
+  pending.resolve(ok({ period: 'live' }));
+  await assert.rejects(delayed, { status: 403 });
+  await assert.rejects(api.portal(id, 'cloud', remote + path), { status: 403 });
+
+  // Home ownership alone never grants global monitoring access.
+  account.isAdmin = false;
+  await api.refreshAccount();
+  calls.length = 0;
+  await assert.rejects(cloud(path), { status: 403 });
+  await assert.rejects(cloud(base + '/hub' + path), { status: 403 });
+  assert.equal(calls.length, 0);
+});
+
 test('roles restrict admin configuration, security, valve opening and custom scenes', async () => {
   for (const role of ['operator', 'viewer']) {
     const { api, calls, cloud, hub, routes, membership } = await client(role);
-    for (const path of ['/admin/users', '/system/update', '/system/logs', base + '/telegram'])
+    for (const path of [
+      '/admin/users',
+      '/system/update',
+      '/system/logs',
+      '/system/metrics?period=live',
+      base + '/hub/system/metrics?period=live',
+      base + '/telegram',
+    ])
       await assert.rejects(cloud(path), { status: 403 });
     await assert.rejects(cloud('/homes', 'POST', {}), { status: 403 });
     await assert.rejects(cloud(base + '/firmware', 'POST', new ArrayBuffer(300)), { status: 403 });

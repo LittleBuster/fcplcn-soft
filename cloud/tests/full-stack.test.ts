@@ -306,6 +306,7 @@ test(
       runtimeHistory: runtimeHistory.query.bind(runtimeHistory),
       connectionOutages: connectionJournal.readConnectionOutages.bind(connectionJournal),
     });
+    await control.metrics.collect();
     const store = new HubCloudStore(hubDir, true);
     uplink = new HubCloud(store, control, { allowInsecureLoopback: true, publishIntervalMs: 100 });
     installer = new CloudFirmwareInstaller({
@@ -1077,6 +1078,24 @@ test(
     const runtimeChart = `/devices/${living}/runtime/history`;
     const deviceConnection = `/devices/${living}/connection-history`;
     const fleetConnection = '/devices/connection-history';
+    const resources = hub + '/system/metrics?period=week';
+    for (const account of [viewer, operator])
+      assert.equal((await account.call(resources)).status, 403);
+    const metrics = await owner.call(resources);
+    assert.equal(metrics.status, 200, await metrics.clone().text());
+    const report = (await metrics.json()) as { period: string; current: { diskTotal: number } };
+    assert.equal(report.period, 'week');
+    assert.ok(report.current.diskTotal > 0);
+    const liveMetrics = await owner.call(hub + '/system/metrics?period=live');
+    assert.equal(liveMetrics.status, 200, await liveMetrics.clone().text());
+    const liveReport = (await liveMetrics.json()) as {
+      period: string;
+      intervalMs: number;
+      current: { diskTotal: number };
+    };
+    assert.equal(liveReport.period, 'live');
+    assert.equal(liveReport.intervalMs, 2000);
+    assert.equal(liveReport.current.diskTotal, report.current.diskTotal);
     const histories = [
       meteoChart,
       thermostatChart,

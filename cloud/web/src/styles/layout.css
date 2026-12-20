@@ -18,12 +18,38 @@
   gap: 10px;
 }
 
+.cloud-topbar > .brand {
+  flex-shrink: 0;
+}
+
 .home-select > .icon {
   color: var(--accent);
 }
 
 .home-select select {
   background: var(--panel);
+}
+
+.monitor-back {
+  margin-left: auto;
+}
+
+.monitor-nav span {
+  display: none;
+}
+
+@media (min-width: 1200px) {
+  .monitor-nav {
+    display: inline-flex;
+    gap: 8px;
+    width: auto;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+
+  .monitor-nav span {
+    display: inline;
+  }
 }
 
 .account-actions {

@@ -2881,3 +2881,41 @@ test(
     );
   },
 );
+
+test('only cloud admins can read server and remote hub resources', options, async (t) => {
+  const f = await fixture(t);
+  const home = await f.home();
+  const source = '/api/v1/system/metrics';
+  const remote = '/api/v1/homes/' + home.id + '/hub/system/metrics';
+  const member = f.client();
+  await member.session(
+    await member.call('/api/v1/invites/accept', {
+      token: await f.invite(home.id, 'owner'),
+      email: 'member@example.test',
+      name: 'Владелец дома',
+      password: 'Member-password-123',
+    }),
+  );
+  for (const path of [source, remote]) {
+    assert.equal((await f.client().call(path)).status, 401);
+    assert.equal((await member.call(path)).status, 403);
+    assert.equal((await member.call(path + '?period=live')).status, 403);
+    assert.equal((await f.owner.call(path + '?period=day&period=week')).status, 400);
+  }
+  const server = await f.owner.call(source);
+  assert.equal(server.status, 200);
+  assert.equal(server.headers.get('cache-control'), 'no-store');
+  assert.equal(((await server.json()) as { period: string }).period, 'hour');
+  const live = await f.owner.call(source + '?period=live');
+  assert.equal(live.status, 200);
+  assert.equal(((await live.json()) as { intervalMs: number }).intervalMs, 2000);
+  assert.equal((await f.owner.call(remote)).status, 503);
+  const { hubId } = await f.claim(home.id);
+  assert.equal((await f.owner.call(remote + '?period=week')).status, 200);
+  assert.deepEqual(f.requests.at(-1)?.body, { period: 'week' });
+  assert.equal(f.requests.at(-1)?.hubId, hubId);
+  assert.equal(f.requests.at(-1)?.path, '/system/metrics');
+  assert.equal((await f.owner.call(remote + '?period=live')).status, 200);
+  assert.deepEqual(f.requests.at(-1)?.body, { period: 'live' });
+  assert.equal((await f.db.query('SELECT 1 FROM cloud_system_metrics')).rowCount, 1);
+});

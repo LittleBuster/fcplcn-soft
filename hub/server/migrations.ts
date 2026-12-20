@@ -13,6 +13,7 @@ const migrations = {
   heatingHistory: ['009_heating_history.sql'],
   powerHistory: ['014_power_history.sql'],
   runtimeHistory: ['016_runtime_history.sql'],
+  systemMetrics: ['017_system_metrics.sql'],
   cloudNotifications: [
     '010_cloud_notification_outbox.sql',
     '012_cloud_notification_telegram.sql',

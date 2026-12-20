@@ -8,6 +8,7 @@ import {
   type CloudMethod,
 } from '../../../hub/shared/cloud.js';
 import { historyRoute } from '../../../hub/shared/history-routes.js';
+import { systemMetricsPath } from '../../../hub/shared/system-metrics.js';
 import { cameraRoute } from '../../../hub/shared/cameras.js';
 import { projectPublicMonitoring } from '../../../hub/shared/monitoring.js';
 import { sceneRequiresOwner } from '../../../hub/shared/scene-targets.js';
@@ -140,7 +141,7 @@ export class HubOperations {
     if (!hubId || !live || !live.online) {
       if (cameraRoute(method, path)) throw new CloudError('Хаб не в сети. Камеры недоступны.', 503);
       throw new CloudError(
-        method === 'GET' && historyRoute(path)
+        method === 'GET' && (historyRoute(path) || path === systemMetricsPath)
           ? 'Хаб не в сети. График недоступен.'
           : 'Хаб не в сети. Команда не отправлена.',
         503,

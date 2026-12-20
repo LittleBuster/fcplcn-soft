@@ -136,6 +136,13 @@ async function run() {
   }
   try {
     await require('./web-update.browser.cjs').checkHubUpdate(browser, base, artifacts);
+    await require('./system-monitor.browser.cjs').checkSystemMonitor(
+      browser,
+      base,
+      'hub',
+      expect,
+      artifacts,
+    );
     await require('./system-logs.browser.cjs').checkSystemLogs(browser, base, 'hub', expect);
     await page.goto(base);
     await expect(page).toHaveTitle(title);

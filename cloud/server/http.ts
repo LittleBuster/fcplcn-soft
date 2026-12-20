@@ -4,6 +4,12 @@ import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
 import type { Product } from '../../hub/shared/types.js';
 import { HostUpdates, WebUpdateError } from '../../hub/shared/node/web-update.js';
+import { SystemMetrics } from '../../hub/shared/node/system-metrics.js';
+import {
+  systemMetricsPath,
+  systemPeriod,
+  invalidSystemPeriod,
+} from '../../hub/shared/system-metrics.js';
 import { logsEndpoint, serveLogs, trackServerErrors } from '../../hub/shared/node/log-http.js';
 import { log } from '../../hub/shared/node/service-log.js';
 import { scheduleHistoryCleanup } from '../../hub/server/history-cleanup.js';
@@ -143,6 +149,7 @@ export function createCloudServer(options: CloudServerOptions) {
     config.masterKey,
   );
   const operations = new HubOperations(bridge, homes, pairing, auditResults);
+  const metrics = new SystemMetrics('cloud', config, db);
   const updates = new HostUpdates({
     role: 'cloud',
     webUpdateDir: config.webUpdateDir,
@@ -221,6 +228,14 @@ export function createCloudServer(options: CloudServerOptions) {
         const current = requireSession(session);
         if (!['GET', 'HEAD'].includes(method)) auth.csrf(request, current);
         if (await privateAuthRoutes(context, auth, product, current)) return;
+        if (method === 'GET' && path === '/api/v1' + systemMetricsPath) {
+          if (!current.user.isAdmin)
+            throw new CloudError('Действие доступно администратору облака', 403);
+          const period = systemPeriod(url.searchParams);
+          if (!period) throw new CloudError(invalidSystemPeriod);
+          reply(response, 200, await metrics.view(period));
+          return;
+        }
         if (method === 'GET' && (path === logsEndpoint || path.startsWith(logsEndpoint + '/'))) {
           if (!current.user.isAdmin)
             throw new CloudError('Действие доступно администратору облака', 403);
@@ -276,6 +291,7 @@ export function createCloudServer(options: CloudServerOptions) {
   let cameraPrune: ReturnType<typeof setInterval> | undefined;
   let linkCheck: ReturnType<typeof setInterval> | undefined;
   server.on('listening', () => {
+    metrics.start();
     const onlineHubIds = bridge.onlineHubIds?.bind(bridge);
     if (onlineHubIds) {
       // Allow hubs to publish fresh state after a cloud restart before reporting outages.
@@ -312,6 +328,7 @@ export function createCloudServer(options: CloudServerOptions) {
     }, 2000).unref();
   });
   server.on('close', () => {
+    void metrics.close();
     updates.close();
     clearInterval(auditRetry);
     void stopHistoryCleanup?.();

@@ -165,3 +165,21 @@ label {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+@media (max-height: 980px) {
+  @container monitor (min-width: 786px) {
+    .account-workspace .monitor-chart {
+      height: clamp(96px, 50vh - 309px, 175px);
+    }
+    .account-workspace .monitor-toolbar > :first-child {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .account-workspace .monitor-toolbar h1 {
+      font-size: 25px;
+      margin-bottom: 0;
+    }
+  }
+}
