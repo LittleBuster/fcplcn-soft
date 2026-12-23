@@ -53,7 +53,7 @@ jobs:
         with:
           node-version: '24'
       - name: Test release and image checks
-        run: node --test tools/firmware/release.test.cjs desktop/tests/release.test.cjs
+        run: node --test tools/firmware/release.test.cjs desktop/tests/release.test.cjs tools/release/retry-runners.test.cjs
       - name: Plan firmware version and profiles
         id: plan
         env:
