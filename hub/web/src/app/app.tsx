@@ -292,7 +292,7 @@ export function App() {
       ) : view === 'activity' ? (
         <ActivityPage snapshot={snapshot} />
       ) : view === 'scenes' ? null : (
-        <DevicesPage snapshot={snapshot} navigation={navigation} />
+        <DevicesPage snapshot={snapshot} navigation={navigation} refreshOverview={refresh} />
       )}
     </HubLayout>
   );

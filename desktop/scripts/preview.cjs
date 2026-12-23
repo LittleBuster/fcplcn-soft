@@ -96,10 +96,10 @@ const { _electron } = require('@playwright/test');
     await saveArt();
     assert.equal(await heroArt(), 'buildings/village.svg');
     await click('[data-action=homes]');
-    await click('[data-home="flat"]');
+    await click('[data-object="flat"]');
     assert.equal(await heroArt(), 'buildings/apartment.svg');
     await click('[data-action=homes]');
-    await click('[data-home="country"]');
+    await click('[data-object="country"]');
     assert.equal(await heroArt(), 'buildings/village.svg');
     await openGallery();
     await selectArt('office');
@@ -120,7 +120,7 @@ const { _electron } = require('@playwright/test');
     };
     const slot = (n) => grid.locator('[data-slot="' + n + '"]');
     const drag = async (n) => {
-      const box = await slot(n).boundingBox();
+      const box = await slot(n).locator('.tile-grip').boundingBox();
       await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await p.mouse.down();
     };
@@ -139,6 +139,24 @@ const { _electron } = require('@playwright/test');
     assert.match(await tile('thermostats').locator('[data-pult-setpoint]').innerText(), /27/);
     assert.match(await tile('meteo').locator('[data-pult-humidity]').innerText(), /48/);
     assert.equal(await tile('leaks').locator('.leak-sensors li').count(), 2);
+    const drop = await tile('leaks').locator('.leak-heading > svg').boundingBox();
+    for (const indicator of [
+      tile('leaks').locator('.leak-heading > svg'),
+      tile('meteo').locator('[data-pult-humidity]'),
+    ]) {
+      assert.equal(
+        await indicator.evaluate((el) => getComputedStyle(el).color),
+        'rgb(119, 197, 250)',
+      );
+    }
+    const lamp = await tile('lights').locator('[data-icon="light"]').boundingBox();
+    assert.equal(drop.height, lamp.height);
+    assert.ok(
+      await tile('leaks')
+        .locator('.leak-sensors')
+        .evaluate((list) => list.clientHeight > 0 && list.scrollHeight <= list.clientHeight + 1),
+      'Both leak sensors should fit on the tile',
+    );
     assert.equal(await tile('tanks').locator('[data-tank-output]').count(), 2);
     assert.equal(await grid.locator('.pult-tile').count(), 8);
     await click('[data-step-page="1"]');
@@ -152,6 +170,14 @@ const { _electron } = require('@playwright/test');
     await page(2);
     await p.mouse.wheel(-120, 0);
     await page(1);
+    // Holding or moving on a device face must not pick it up.
+    await hoverTile(0);
+    await p.mouse.down();
+    await p.waitForTimeout(420);
+    await hoverTile(1);
+    assert.equal(await p.locator('.drag-label, .picked-up, .drop-target').count(), 0);
+    await p.mouse.up();
+    assert.equal(await slot(0).getAttribute('data-pult-tile'), 'd0');
     // A drag that is cancelled on the way back must never switch a real channel.
     await drag(0);
     await hoverTile(1);
@@ -172,10 +198,10 @@ const { _electron } = require('@playwright/test');
     assert.equal(await slot(9).getAttribute('data-pult-tile'), 'd0');
     assert.equal(await slot(9).locator('[data-pult-command]').getAttribute('aria-pressed'), 'true');
     await click('[data-action=homes]');
-    await click('[data-home="flat"]');
+    await click('[data-object="flat"]');
     await page(1);
     await click('[data-action=homes]');
-    await click('[data-home="country"]');
+    await click('[data-object="country"]');
     await page(2);
     assert.equal(await slot(9).getAttribute('data-pult-tile'), 'd0');
     await drag(9);
@@ -238,7 +264,7 @@ const { _electron } = require('@playwright/test');
     await tab('dashboard');
     await click('[data-action=homes]');
     await shot('07-homes');
-    await click('[data-home="flat"]');
+    await click('[data-object="flat"]');
     await p.locator('.choose-home').filter({ hasText: 'Квартира' }).waitFor();
     await tab('thermo');
     await p.locator('[data-adjust]').last().click();

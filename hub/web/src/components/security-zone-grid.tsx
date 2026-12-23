@@ -1,7 +1,8 @@
 /** @file Просмотр камер и настройка привязки к датчикам охраны. */
+import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CameraSecurityBindings } from '../../../shared/cameras.js';
-import type { ControllerView, DeviceView } from '../../../shared/types.js';
+import type { ControllerKind, ControllerView, DeviceView } from '../../../shared/types.js';
 import { api, jsonBody } from '../api';
 import { PhotoDialog } from '../features/cameras/photo';
 import { Icon } from '../icons';
@@ -16,6 +17,8 @@ export function SecurityZoneGrid({
   connected,
   editable = false,
   cameraBindings,
+  renderGrid = (cards) => <div class="equipment-grid">{cards}</div>,
+  renderItem,
 }: {
   device: DeviceView;
   module: ControllerView;
@@ -23,6 +26,14 @@ export function SecurityZoneGrid({
   connected: boolean;
   editable?: boolean;
   cameraBindings?: CameraSecurityBindings | null;
+  renderGrid?: (cards: ComponentChildren[]) => ComponentChildren;
+  renderItem?: (
+    kind: ControllerKind,
+    item: Row,
+    card: ComponentChildren,
+    headerAction?: ComponentChildren,
+    onCameraSaved?: (bindings: CameraSecurityBindings) => void,
+  ) => ComponentChildren;
 }) {
   const [loaded, setLoaded] = useState<CameraSecurityBindings | null>(null);
   const [change, setChange] = useState<{ zoneId: string; cameraId: string } | null>(null);
@@ -33,14 +44,16 @@ export function SecurityZoneGrid({
     trigger: HTMLButtonElement;
   }>();
   const request = useRef<AbortController | null>(null);
+  const initialLoad = useRef<AbortController | null>(null);
   const route = `/devices/${encodeURIComponent(device.id)}/security/cameras`;
   const supplied = cameraBindings !== undefined;
   const values = supplied ? cameraBindings : loaded;
-  const canEdit = editable && canConfigure;
+  const canEdit = editable && canConfigure && !renderItem;
 
   useEffect(() => {
     if (supplied) return;
     const load = new AbortController();
+    initialLoad.current = load;
     api<CameraSecurityBindings>(route, { signal: load.signal }).then(
       (data) => {
         if (!load.signal.aborted) {
@@ -58,6 +71,13 @@ export function SecurityZoneGrid({
       request.current?.abort();
     };
   }, [route, supplied]);
+
+  function cameraSaved(bindings: CameraSecurityBindings) {
+    // The settings dialog can finish before the initial grid request.
+    initialLoad.current?.abort();
+    setLoaded(bindings);
+    setError('');
+  }
 
   async function save(zoneId: string, cameraId: string) {
     if (request.current) return;
@@ -88,8 +108,8 @@ export function SecurityZoneGrid({
           {error}
         </p>
       )}
-      <div class="equipment-grid">
-        {items.map((item) => {
+      {renderGrid(
+        items.map((item) => {
           const id = text(item.id);
           const name = text(item.name, id);
           const assigned = values?.bindings[id];
@@ -98,29 +118,30 @@ export function SecurityZoneGrid({
           const cameraLabel = camera
             ? `Открыть снимок камеры ${camera.name}`
             : 'Камера не назначена';
-          return (
+          const previewButton = (
+            <button
+              type="button"
+              class={renderItem ? 'button secondary small' : 'visual-action security-zone-preview'}
+              aria-label={cameraLabel}
+              title={cameraLabel}
+              aria-haspopup={camera ? 'dialog' : undefined}
+              disabled={!camera || change?.zoneId === id}
+              data-security-camera-preview={id}
+              onClick={(event) => {
+                if (camera) setPreview({ ...camera, trigger: event.currentTarget });
+              }}
+            >
+              <Icon name="camera" />
+            </button>
+          );
+          const card = (
             <SecurityZoneCard
-              key={id}
+              key={`security/${id}`}
               device={device}
               module={module}
               item={item}
               connected={connected}
-              action={
-                <button
-                  type="button"
-                  class="visual-action security-zone-preview"
-                  aria-label={cameraLabel}
-                  title={cameraLabel}
-                  aria-haspopup={camera ? 'dialog' : undefined}
-                  disabled={!camera || change?.zoneId === id}
-                  data-security-camera-preview={id}
-                  onClick={(event) => {
-                    if (camera) setPreview({ ...camera, trigger: event.currentTarget });
-                  }}
-                >
-                  <Icon name="camera" />
-                </button>
-              }
+              action={renderItem ? null : previewButton}
             >
               {canEdit && values && id && (
                 <label class="security-zone-camera">
@@ -147,8 +168,9 @@ export function SecurityZoneGrid({
               )}
             </SecurityZoneCard>
           );
-        })}
-      </div>
+          return renderItem ? renderItem('security', item, card, previewButton, cameraSaved) : card;
+        }),
+      )}
       {preview && (
         <PhotoDialog
           key={preview.id}

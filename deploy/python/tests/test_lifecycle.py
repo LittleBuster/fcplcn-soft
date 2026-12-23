@@ -359,6 +359,18 @@ class LifecycleTests(unittest.TestCase):
         for name in ("hub", "broker", "broker-setup"):
             self.assertEqual(services[name]["volumes"], expected)
 
+    def test_only_hub_receives_read_only_host_status_for_lan_discovery(self):
+        worker = self.stack.source / "deploy/python/web_updater.py"
+        worker.parent.mkdir(parents=True)
+        worker.touch()
+        self.stack.write_override()
+        services = read_json(self.stack.release / "installer.compose.json")["services"]
+        directory = services["hub"]["environment"]["FCPLCN_HUB_UPDATE_DIR"]
+        self.assertIn(f"{self.state}/web-update/status:{directory}/status:ro", services["hub"]["volumes"])
+        for name, service in services.items():
+            if name != "hub":
+                self.assertNotIn("web-update/status", str(service))
+
     def test_arm64_runtime_uses_node24_without_broker_architecture_override(self):
         self.stack.prepare_image(image="custom/hub:arm64", source_build=True)
         self.stack.pin_release()

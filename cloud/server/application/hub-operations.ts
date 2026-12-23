@@ -18,6 +18,7 @@ import type { CloudRole, HomeView } from '../../shared/api.js';
 import type { Authenticated } from '../auth.js';
 import type { CloudArtifacts } from '../artifacts.js';
 import { CloudBridgeError } from '../bridge.js';
+import type { HubLinkEvidence } from '../hub-links.js';
 import { CloudError, object } from '../errors.js';
 import type { CloudPairing } from '../pairing.js';
 import type { CloudHomes } from '../users.js';
@@ -31,7 +32,7 @@ interface HubResult {
 
 export interface CloudBridgeAPI {
   snapshot(hubId: string): CloudHubView;
-  onlineHubIds?(): string[];
+  linkEvidence?(): HubLinkEvidence;
   pruneHistory?(): void;
   request(
     hubId: string,

@@ -93,8 +93,6 @@ export class TilePages {
     this.wheelRoot = this.frame.closest('.inside') || this.frame;
     listen(this.wheelRoot, 'wheel', this.wheel, { passive: false });
     listen(grid, 'pointerdown', this.down, { capture: true });
-    // Let ordinary vertical swipes scroll, but reserve a held tile for free movement.
-    listen(grid, 'touchmove', this.touchMove, { passive: false });
     listen(window, 'pointermove', this.move, { capture: true });
     listen(window, 'pointerup', this.up, { capture: true });
     listen(window, 'pointercancel', this.cancel);
@@ -153,13 +151,24 @@ export class TilePages {
     this.actions.draw(devices.slice(this.start, this.end));
     this.tiles = [...grid.querySelectorAll(':scope > .pult-tile')];
     this.tiles.forEach((card, i) => {
+      // Keep the grab target separate from the device's action button.
+      if (!card.querySelector(':scope > .tile-grip')) {
+        const grip = document.createElement('span');
+        grip.className = 'tile-grip';
+        grip.title = 'Перетащить плитку';
+        grip.setAttribute('aria-hidden', 'true');
+        card.append(grip);
+      }
       card.dataset.slot = String(this.start + i);
       card.tabIndex = 0;
       card.setAttribute(
         'aria-label',
         devices[this.start + i].name + '. Для перемещения используйте Alt и стрелки.',
       );
-      card.classList.toggle('picked-up', this.gesture?.from === this.start + i);
+      card.classList.toggle(
+        'picked-up',
+        this.gesture?.mode === 'drag' && this.gesture.from === this.start + i,
+      );
     });
     controls.hidden = this.pages < 2;
     const markup = pagingButtons(this.page, this.pages);
@@ -275,31 +284,23 @@ export class TilePages {
       e.target.closest('select, input, textarea, dialog')
     )
       return;
+    // A swipe stays a swipe, even after a long press or crossing the grip.
+    const grip = e.target.closest('.tile-grip');
+    if (!grip && e.pointerType !== 'touch') return;
     this.gesture = {
       pointer: e.pointerId,
       x: e.clientX,
       y: e.clientY,
       from: Number(tile.dataset.slot),
-      start: performance.now(),
+      grip: Boolean(grip),
       original: this.position,
       tile,
     };
   }
 
-  touchMove(event) {
-    const g = this.gesture;
-    if (
-      g &&
-      event.cancelable &&
-      event.touches.length === 1 &&
-      (g.mode === 'drag' || (!g.mode && performance.now() - g.start >= 350))
-    )
-      event.preventDefault();
-  }
-
   begin(e, g) {
     suppressDragClick();
-    g.mode = e.pointerType === 'touch' && performance.now() - g.start < 350 ? 'swipe' : 'drag';
+    g.mode = g.grip ? 'drag' : 'swipe';
     this.frame.setPointerCapture(e.pointerId);
     this.actions.hold?.();
     if (g.mode === 'swipe') return;

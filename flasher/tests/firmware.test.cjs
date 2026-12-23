@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { readFileSync, statSync } = require('node:fs');
 const { mkdtemp, mkdir, writeFile, rm, readFile, lstat, symlink } = require('node:fs/promises');
 const { availableParallelism, tmpdir } = require('node:os');
 const path = require('node:path');
@@ -72,8 +73,10 @@ test('flash command sends the validated profile, serial port and baud to the exi
   const source = await fixture(t, 'printf \'%s\\n\' "$@"');
   let output = '';
   const states = [];
+  const progress = [];
   const service = new FirmwareService({
     sourceDir: source,
+    onProgress: (event) => progress.push(event),
     onOutput: (text) => {
       output += text;
     },
@@ -101,6 +104,7 @@ test('flash command sends the validated profile, serial port and baud to the exi
     { action: 'flash', running: false },
   ]);
   assert.equal(service.busy, false);
+  assert.deepEqual(progress, []);
 
   output = '';
   for (const input of [
@@ -126,6 +130,271 @@ test('native Windows firmware operation receives the selected COM port, profile 
   output = '';
   assert.equal((await service.execute('flash', { profile: 'universal', port: '/dev/ttyACM0', baud: 460800 })).ok, false);
   assert.equal(output, '');
+});
+
+const binaryPort = process.platform === 'win32' ? 'COM14' : '/dev/ttyACM0';
+
+async function bundleFixture(t, profile, lines, exitCode = 0) {
+  const source = await fixture(t,
+    lines.map((line) => `printf '%s\\n' '${line}'\n`).join('') + `exit ${exitCode}`,
+    lines.map((line) => `Write-Output '${line}'\n`).join('') + `exit ${exitCode}\n`);
+  const progress = [];
+  let output = '';
+  const service = new FirmwareService({
+    sourceDir: source,
+    onProgress: (event) => progress.push(event),
+    onOutput: (text) => { output += text; },
+  });
+  const product = require('../../config/product.json');
+  await writeFile(path.join(source, 'config/product.json'), JSON.stringify(product));
+  const directory = service.bundle(profile);
+  for (const [file, size] of [
+    ['bootloader/bootloader.bin', 16384],
+    ['partition_table/partition-table.bin', 3072],
+    ['ota_data_initial.bin', 8192],
+    [`${product.name}.bin`, 37888],
+  ]) {
+    const target = path.join(directory, file);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, Buffer.alloc(size));
+  }
+  const flash = () => service.execute('flash', { profile, port: binaryPort, baud: 460800 });
+  return { flash, progress, directory, output: () => output };
+}
+
+test('source flash measures the selected bundle and resets on the CLI low-baud retry', async (t) => {
+  const lines = [
+    '[>] [............] 0/3  Проверка комплекта прошивки',
+    'Writing at 0x00004000 100.0%',
+    'Writing at 0x00008c00 100.0%',
+    'Writing at 0x00011000 100.0%',
+    'Writing at 0x00021400 18.5%',
+    'FCPLCn: Запись на 460800 бод не удалась. Повторяю на 115200 бод.',
+    'Writing at 0x00004000 100.0%',
+    'Writing at 0x00029400 100.0%',
+    'Verifying written data...',
+  ];
+  const { flash, progress, output } = await bundleFixture(t, 'universal', lines);
+  assert.deepEqual(await flash(), { ok: true, code: 0 });
+  assert.deepEqual(output().trim().split(/\r?\n/), lines);
+  assert.ok(progress.every((event) => event.action === 'flash' && event.total === 65536));
+  assert.deepEqual(progress.map((event) => event.percent), [25, 29, 42, 50, 0, 25, 99, 99]);
+  assert.equal(progress[4].baud, 115200);
+  assert.equal(progress[4].retry, true);
+  assert.equal(progress.at(-1).label, 'Проверка записи');
+});
+
+test('source flash retains CLI failures without compiler diagnostics', async (t) => {
+  const { flash, progress } = await bundleFixture(t, 'fcplcn-161608-1v0', ['Writing at 0x00004000 100.0%'], 2);
+  const result = await flash();
+  assert.deepEqual(result, { ok: false, code: 2, error: 'Операция завершилась с кодом 2.' });
+  assert.deepEqual(progress.map((event) => event.percent), [25]);
+});
+
+test('source flash leaves an incomplete bundle to the CLI without byte progress', async (t) => {
+  const incomplete = await bundleFixture(t, 'universal', ['Writing at 0x00004000 100.0%']);
+  await rm(path.join(incomplete.directory, 'ota_data_initial.bin'));
+  assert.deepEqual(await incomplete.flash(), { ok: true, code: 0 });
+  assert.deepEqual(incomplete.progress, []);
+});
+
+test('source flash runs with legacy CLI output without making up percentages', async (t) => {
+  const legacy = await bundleFixture(t, 'universal', ['Verifying written data...', 'Hash of data verified.']);
+  assert.deepEqual(await legacy.flash(), { ok: true, code: 0 });
+  assert.deepEqual(legacy.progress, []);
+});
+
+function testBinary(kind = 'full') {
+  const segments = [
+    { offset: '0x0', data: Buffer.from('boot') },
+    { offset: '0x8000', data: Buffer.from('table') },
+    { offset: '0xf000', data: Buffer.alloc(8192, 0xff) },
+    { offset: '0x20000', data: Buffer.from('app') },
+  ];
+  return {
+    name: '../untrusted name.bin',
+    kind,
+    segments: kind === 'full' ? segments : segments.slice(2),
+  };
+}
+
+async function binaryFixture(t, script, onOutput = () => {}) {
+  // Only the Python marker exists. There is no profile catalogue, SDK, CLI or build.
+  const source = await mkdtemp(path.join(tmpdir(), 'fcplcn прошивка-'));
+  t.after(() => rm(source, { recursive: true, force: true }));
+  const python = path.join(source, 'tools/esp/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  await mkdir(path.dirname(python), { recursive: true });
+  await writeFile(python, '', { mode: 0o700 });
+  const states = [];
+  const calls = [];
+  const progress = [];
+  let output = '';
+  const service = new FirmwareService({
+    sourceDir: source,
+    onProgress: (event) => progress.push(event),
+    onOutput(text) {
+      output += text;
+      onOutput(output);
+    },
+    onState: (state) => states.push(state),
+  });
+  t.after(() => service.stop());
+  const run = service.runCommand.bind(service);
+  t.mock.method(service, 'runCommand', (operation, command, ...rest) => {
+    // Keep the real process launcher, streams, cancellation and exit handling on all OSes.
+    // A child Node process stands in for Python and never opens a serial port.
+    const { executable, args, cwd } = command;
+    const files = [];
+    for (let index = args.indexOf('--flash-freq') + 2; index < args.length; index += 2) {
+      const file = args[index + 1];
+      assert.equal(path.dirname(file), cwd);
+      if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o077, 0);
+      files.push({ offset: args[index], data: readFileSync(file) });
+    }
+    if (process.platform !== 'win32') assert.equal(statSync(cwd).mode & 0o077, 0);
+    calls.push({ executable, args, cwd, files });
+    return run(operation, { executable: process.execPath, cwd, args: ['-e', script, '--', ...args] }, ...rest);
+  });
+  return { service, calls, states, progress, python, output: () => output };
+}
+
+for (const kind of ['full', 'app']) {
+  test(`binary ${kind} flashes only checked FCPLCn segments without a toolchain or profile`, async (t) => {
+    const { service, calls, python, output } = await binaryFixture(t, 'console.log("written"); console.error("verified")');
+    const binary = testBinary(kind);
+    const result = await service.execute('flash', { binary, port: binaryPort, baud: 460800 });
+    assert.deepEqual(result, { ok: true, code: 0 });
+    assert.equal(calls.length, 1);
+    const [{ executable, args, files, cwd }] = calls;
+    assert.equal(executable, python);
+    assert.deepEqual(args, [
+      '-I', '-u', '-X', 'utf8', '-m', 'esptool', '--chip', 'esp32s3', '--port', binaryPort, '--baud', '460800',
+      '--before', 'default-reset', '--after', 'hard-reset', 'write-flash',
+      '--flash-mode', 'dio', '--flash-size', '16MB', '--flash-freq', '80m',
+      ...binary.segments.flatMap(({ offset }) => [offset, path.join(cwd, `${offset}.bin`)]),
+    ]);
+    assert.deepEqual(files, binary.segments);
+    assert.match(output(), /written/);
+    assert.match(output(), /verified/);
+    await assert.rejects(lstat(cwd), { code: 'ENOENT' });
+  });
+}
+
+test('binary flash restarts actual write progress at zero on the 115200 baud retry', async (t) => {
+  const script = `
+    console.log("Writing at 0x00011000 100.0%");
+    console.log("Writing at 0x00022000 45.1%");
+    if (process.argv.includes('460800')) process.exitCode = 2;
+    else console.log("Writing at 0x00026000 100.0%\\nVerifying written data...");
+  `;
+  const { service, progress, output } = await binaryFixture(t, script);
+  const binary = testBinary('app');
+  binary.segments[1].data = Buffer.alloc(0x6000);
+  const result = await service.execute('flash', { binary, port: binaryPort, baud: 460800 });
+  assert.equal(result.ok, true);
+  assert.match(output(), /Writing at 0x00026000 100.0%/);
+  assert.deepEqual(
+    progress.map(({ baud, retry, percent }) => [baud, retry, percent]),
+    [
+      [460800, false, 0],
+      [460800, false, 25],
+      [460800, false, 50],
+      [115200, true, 0],
+      [115200, true, 25],
+      [115200, true, 50],
+      [115200, true, 99],
+      [115200, true, 99],
+    ],
+  );
+  assert.equal(progress[3].label, 'Повтор на 115200 бод');
+  assert.equal(progress.at(-1).label, 'Проверка записи');
+});
+
+test('binary flash rejects invalid serial settings, missing Python and unsafe writes before spawning', async (t) => {
+  const { service, python } = await binaryFixture(t, 'process.exit(0)');
+  const options = { binary: testBinary(), port: binaryPort, baud: 460800 };
+  for (const change of [{ port: '/dev/../bad' }, { baud: 115199 }, { baud: 2000001 }, { baud: 460800.1 }]) {
+    assert.equal((await service.execute('flash', { ...options, ...change })).ok, false);
+  }
+  const { segments } = options.binary;
+  for (const binary of [
+    null,
+    { kind: 'unknown', segments },
+    { kind: 'app', segments },
+    { kind: 'full', segments: segments.slice(1) },
+    { kind: 'full', segments: segments.toReversed() },
+    ...[
+      [0, { data: Buffer.alloc(0x8001) }],
+      [1, { data: Buffer.alloc(0x1001) }],
+      [2, { offset: '0x9000' }],
+      [2, { data: Buffer.alloc(0x2000) }],
+      [2, { data: Buffer.alloc(0x2001, 0xff) }],
+      [3, { data: Buffer.alloc(0x600001) }],
+      [3, { data: Buffer.alloc(0) }],
+      [3, { data: '../app.bin' }],
+    ].map(([index, change]) => ({
+      kind: 'full',
+      segments: segments.with(index, { ...segments[index], ...change }),
+    })),
+  ]) {
+    assert.equal((await service.execute('flash', { ...options, binary })).ok, false);
+  }
+  await rm(python);
+  assert.match((await service.execute('flash', options)).error, /инструменты ESP/);
+  assert.equal(service.runCommand.mock.callCount(), 0);
+  assert.equal(service.busy, false);
+});
+
+for (const [baud, code, retryCode] of [[460800, 1, 0], [460800, 2, 1], [460800, 130], [115200, 1], [921600, 2]]) {
+  test(`binary flash at ${baud} with exit ${code} ${retryCode == null ? 'stops' : 'retries once at 115200'}`, async (t) => {
+    const script = `const speed = process.argv[process.argv.indexOf('--baud') + 1];
+      process.exit(speed === '115200' ? ${retryCode ?? code} : ${code})`;
+    const { service, calls, states, output } = await binaryFixture(t, script);
+    const result = await service.execute('flash', { binary: testBinary('app'), port: binaryPort, baud });
+    assert.equal(result.ok, retryCode === 0);
+    assert.equal(result.code, retryCode ?? code);
+    assert.equal(calls.length, retryCode == null ? 1 : 2);
+    assert.equal(output().includes('Повторяю на 115200 бод.'), retryCode != null);
+    if (retryCode != null) {
+      assert.deepEqual(calls[1].args, calls[0].args.with(calls[0].args.indexOf('--baud') + 1, '115200'));
+      assert.deepEqual(calls[1].files, calls[0].files);
+    }
+    assert.deepEqual(states, [
+      { action: 'flash', running: true },
+      { action: 'flash', running: false },
+    ]);
+    await assert.rejects(lstat(calls[0].cwd), { code: 'ENOENT' });
+  });
+}
+
+for (const attempt of [1, 2]) {
+  test(`binary flash keeps the lock and drops staged files when stopped during attempt ${attempt}`, { timeout: 20000 }, async (t) => {
+    const ready = Promise.withResolvers();
+    const script = `if (${attempt} === 2 && process.argv.includes('460800')) process.exit(1);
+      console.log("flash running"); setInterval(() => {}, 1000)`;
+    const { service, calls } = await binaryFixture(t, script, (text) => {
+      if (text.includes('flash running')) ready.resolve();
+    });
+    const running = service.execute('flash', { binary: testBinary(), port: binaryPort, baud: 460800 });
+    await Promise.race([ready.promise, running]);
+    assert.equal(service.busy, true);
+    assert.equal((await service.execute('tools')).ok, false);
+    await service.stop();
+    assert.deepEqual(await running, { ok: false, code: 130, error: 'Операция прервана.' });
+    assert.equal(service.busy, false);
+    assert.equal(calls.length, attempt);
+    await assert.rejects(lstat(calls[0].cwd), { code: 'ENOENT' });
+  });
+}
+
+test('cancellation between binary attempts never starts a second write', async (t) => {
+  const { service, calls } = await binaryFixture(t, 'process.exit(1)', (text) => {
+    if (text.includes('Повторяю на 115200 бод.')) void service.stop();
+  });
+  const result = await service.execute('flash', { binary: testBinary(), port: binaryPort, baud: 460800 });
+  assert.deepEqual(result, { ok: false, code: 130, error: 'Операция прервана.' });
+  assert.equal(calls.length, 1);
+  await assert.rejects(lstat(calls[0].cwd), { code: 'ENOENT' });
 });
 
 for (const cancelled of [false, true]) {

@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import { leakStatus, validLeakRevision } from '../../../shared/leaks.js';
 import type { ControllerView, DeviceView } from '../../../shared/types.js';
 import { api, jsonBody } from '../api';
+import { useConfirmAction } from '../hooks/use-confirm-action';
 import { Icon } from '../icons';
 import { deviceName, text, type Row } from '../model';
 import { canConfigure, canControl } from '../portal';
@@ -49,6 +50,16 @@ export function LeakCard({
   const canSend = canControl && fresh && device.management?.supported;
   const canOpen =
     canConfigure && !controlsBlocked && validLeakRevision(baseRevision) && state.canOpen;
+  const confirmOpen = useConfirmAction(
+    device.id,
+    device.bootId,
+    device.connectionGeneration,
+    baseRevision,
+    id,
+    canSend,
+    canOpen,
+    pending,
+  );
   const tone = state.alarm
     ? 'error'
     : !fresh
@@ -63,7 +74,11 @@ export function LeakCard({
     if (pending || !canSend || (open && !canOpen)) return;
     if (
       open &&
-      !window.confirm(`Открыть воду в зоне «${name}»? Убедитесь, что причина протечки устранена.`)
+      !(await confirmOpen(
+        `Открыть воду в зоне «${name}»? Убедитесь, что причина протечки устранена.`,
+        'Открыть воду',
+        true,
+      ))
     )
       return;
     setPending(true);

@@ -4,6 +4,7 @@ const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net, screen } = re
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { FirmwareService } = require('./firmware.cjs');
+const { readBinary } = require('./binary.cjs');
 const { SerialService } = require('./serial.cjs');
 const { checkProject, bundledProject } = require('./project.cjs');
 const { findUpdate, downloadUpdate, createElectronFetch } = require('./update-release.cjs');
@@ -14,6 +15,7 @@ let firmware;
 let activeRun;
 let currentRequest;
 let selectingSource = false;
+let selectedBinary;
 let reconnecting = false;
 let closeDialog = false;
 let releasingPort = false;
@@ -191,6 +193,9 @@ async function runOperation(action, options = {}) {
   requireIdle();
   if (!['tools', 'build', 'flash', 'clean'].includes(action)) throw new Error('Неизвестная операция.');
   if (options === null || typeof options !== 'object') throw new Error('Некорректные параметры.');
+  // Only the main process can supply bytes and flash addresses to FirmwareService.
+  if ('binary' in options || ('binaryId' in options && (action !== 'flash' || 'profile' in options)))
+    throw new Error('Некорректный источник прошивки.');
   const request = { action, cancelled: false };
   currentRequest = request;
   const run = async () => {
@@ -201,8 +206,23 @@ async function runOperation(action, options = {}) {
       if (action === 'flash') {
         monitorBaud = baudRate(options.monitorBaud ?? 115200);
         baudRate(options.baud);
+        if ('binaryId' in options) {
+          try {
+            if (!selectedBinary || options.binaryId !== selectedBinary.sha256)
+              throw new Error('Выберите файл прошивки заново.');
+            const binary = await readBinary(selectedBinary.file);
+            if (binary.sha256 !== selectedBinary.sha256)
+              throw new Error('Файл прошивки изменился. Выберите его заново.');
+            options = { binary, port: options.port, baud: options.baud, monitorBaud };
+          } catch (error) {
+            selectedBinary = undefined;
+            return { ok: false, code: 1, binaryInvalid: true, error: error.message };
+          }
+        }
         port = (await serial.list()).find((entry) => entry.path === options.port);
         if (!port) throw new Error('Выбранный порт недоступен. Подключите контроллер и обновите список.');
+        if (request.cancelled) return { ok: false, code: 130, error: 'Операция прервана.' };
+        if (options.binary) emit('progress', { action: 'flash', label: 'Освобождение USB-порта', percent: 0 });
         emit('output', '\nОстанавливаю монитор и освобождаю USB-порт…\n');
         serial.cancelReconnect();
         try {
@@ -261,6 +281,25 @@ function handle(name, handler) {
 function registerHandlers() {
   handle('info', info);
   handle('ports', () => serial.list());
+  handle('binary', async () => {
+    requireIdle();
+    selectingSource = true;
+    try {
+      const result = await dialog.showOpenDialog(window, {
+        title: 'Выберите прошивку FCPLCn',
+        properties: ['openFile'],
+        filters: [{ name: 'Прошивка FCPLCn', extensions: ['bin'] }],
+      });
+      if (result.canceled) return null;
+      selectedBinary = undefined;
+      const file = result.filePaths[0];
+      const { name, size, kind, version, sha256 } = await readBinary(file);
+      selectedBinary = { file, sha256 };
+      return { name, size, kind, version, sha256 };
+    } finally {
+      selectingSource = false;
+    }
+  });
   handle('source', async () => {
     requireIdle();
     selectingSource = true;

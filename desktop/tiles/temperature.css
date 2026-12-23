@@ -1,5 +1,7 @@
 .temperature-dialog {
   width: min(590px, 94vw);
+  max-height: 94dvh;
+  overflow: auto;
   margin: auto;
   padding: 0;
   background: var(--panel);

@@ -11,10 +11,8 @@ import { isNtcSensor, securitySensorPresentation } from '../../../shared/control
 import { IrrigationCard } from './irrigation-card';
 import { LeakCard } from './leak-card';
 import { TankCard } from './tank-card';
-import { MeteoHistoryButton } from '../features/meteo/history-button';
-import { ThermostatHistoryButton } from '../features/thermostat-history/history-button';
 import { Icon, type IconName } from '../icons';
-import { number, temperature, text, type Row } from '../model';
+import { number, temperature, text, thermostatTemperature, type Row } from '../model';
 import type { CommandAction, ConfigureIrrigation } from './types';
 
 export function SecurityZoneCard({
@@ -84,6 +82,7 @@ export function ItemCard({
   controlsBlocked,
   onCommand,
   configureIrrigation,
+  history,
 }: {
   device: DeviceView;
   kind: ControllerKind;
@@ -94,6 +93,7 @@ export function ItemCard({
   controlsBlocked: boolean;
   onCommand: CommandAction;
   configureIrrigation?: ConfigureIrrigation;
+  history?: ComponentChildren;
 }) {
   if (kind === 'leaks')
     return (
@@ -185,7 +185,13 @@ export function ItemCard({
       <Icon name={icon} className="equipment-icon" />
       {sensor || thermostat ? (
         <div class="reading">
-          <strong>{fresh && item.available === true ? temperature(item.temperatureC) : '—'}</strong>
+          <strong>
+            {thermostat
+              ? thermostatTemperature(device, item, fresh)
+              : known
+                ? temperature(item.temperatureC)
+                : '—'}
+          </strong>
           <span>°C</span>
         </div>
       ) : null}
@@ -263,10 +269,7 @@ export function ItemCard({
                 ? `Кнопка ${text(item.inputId)}`
                 : 'Управление из веба и хаба'}
         </p>
-        {sensor ? <MeteoHistoryButton deviceId={device.id} sensorId={id} name={name} /> : null}
-        {thermostat ? (
-          <ThermostatHistoryButton deviceId={device.id} thermostatId={id} name={name} />
-        ) : null}
+        {history}
         {fresh && text(item.error) ? <p class="inline-error">{text(item.error)}</p> : null}
       </div>
     </article>

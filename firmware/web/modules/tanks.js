@@ -30,6 +30,21 @@ export function createTanksUI(context) {
     };
   }
 
+  // Home supplies its shared diagram. The standalone service UI keeps its lightweight SVG.
+  function renderTankArt(art, pct) {
+    if (!art.firstChild) {
+      const clip = `${art.id}-clip`;
+      // Trusted, fixed SVG geometry. API names and percentages are never inserted as HTML.
+      art.innerHTML = `<svg viewBox="0 0 200 220" aria-hidden="true" focusable="false"><defs><clipPath id="${clip}"><path d="M40 35C40 9 160 9 160 35V185C160 211 40 211 40 185Z"/></clipPath></defs><path class="tank-shell" d="M40 35C40 9 160 9 160 35V185C160 211 40 211 40 185Z"/><g clip-path="url(#${clip})" class="tank-water"><rect data-tank-water x="40" y="185" width="120" height="20"/><ellipse data-tank-surface cx="100" cy="185" rx="60" ry="20"/></g><path class="tank-outline" d="M40 35V185C40 211 160 211 160 185V35M40 35C40 61 160 61 160 35C160 9 40 9 40 35Z"/><path class="tank-reflection" d="M53 65V175"/></svg>`;
+    }
+    const water = art.querySelector('.tank-water');
+    water.style.opacity = pct === null || pct === 0 ? '0' : '1';
+    const y = 185 - (pct || 0) * 1.5;
+    art.querySelector('[data-tank-water]').setAttribute('y', String(y));
+    art.querySelector('[data-tank-water]').setAttribute('height', String(205 - y));
+    art.querySelector('[data-tank-surface]').setAttribute('cy', String(y));
+  }
+
   function createTankCard(model, item) {
     const card = element('article', 'socket-card tank-card');
     card.dataset.tankId = item.id;
@@ -39,9 +54,7 @@ export function createTanksUI(context) {
     visual.dataset.tankEnabled = item.id;
     visual.addEventListener('click', () => setTankEnabled(model, item.id));
     const art = element('span', 'tank-art');
-    const clip = `tank-water-${++visualSequence}`;
-    // Trusted, fixed SVG geometry. API names and percentages are never inserted as HTML.
-    art.innerHTML = `<svg viewBox="0 0 200 220" aria-hidden="true" focusable="false"><defs><clipPath id="${clip}"><path d="M40 35C40 9 160 9 160 35V185C160 211 40 211 40 185Z"/></clipPath></defs><path class="tank-shell" d="M40 35C40 9 160 9 160 35V185C160 211 40 211 40 185Z"/><g clip-path="url(#${clip})" class="tank-water"><rect data-tank-water x="40" y="185" width="120" height="20"/><ellipse data-tank-surface cx="100" cy="185" rx="60" ry="20"/></g><path class="tank-outline" d="M40 35V185C40 211 160 211 160 185V35M40 35C40 61 160 61 160 35C160 9 40 9 40 35Z"/><path class="tank-reflection" d="M53 65V175"/></svg>`;
+    art.id = `tank-art-${++visualSequence}`;
     const percentage = element('strong', 'tank-percentage', '—');
     percentage.dataset.tankPercentage = '';
     const caption = element('span', 'tank-caption', 'Мониторинг выключен');
@@ -61,9 +74,9 @@ export function createTanksUI(context) {
     card.append(visual, heading);
     for (const [field, label, tag] of [
       ['name', 'Название', 'input'],
-      ['pumpRelayId', 'Реле откачивающего насоса', 'select'],
+      ['pumpRelayId', 'Реле насоса откачки', 'select'],
       ['valveRelayId', 'Реле крана наполнения', 'select'],
-      ['levelCount', 'Количество датчиков уровня', 'select'],
+      ['levelCount', 'Число датчиков уровня', 'select'],
     ]) {
       const input = document.createElement(tag);
       input.id = `tank-${item.id}-${field}`;
@@ -157,12 +170,10 @@ export function createTanksUI(context) {
               : pct === 100
                 ? 'Бак заполнен'
                 : 'Уровень воды';
-    const water = card.querySelector('.tank-water');
-    water.style.opacity = pct === null || pct === 0 ? '0' : '1';
-    const y = 185 - (pct || 0) * 1.5;
-    card.querySelector('[data-tank-water]').setAttribute('y', String(y));
-    card.querySelector('[data-tank-water]').setAttribute('height', String(205 - y));
-    card.querySelector('[data-tank-surface]').setAttribute('cy', String(y));
+    const contacts = item.levelInputs.map((_, index) =>
+      active && typeof saved.levelsWet?.[index] === 'boolean' ? saved.levelsWet[index] : null,
+    );
+    context.renderTankArt(visual.querySelector('.tank-art'), pct, contacts);
     for (const field of ['pumpRelayId', 'valveRelayId']) {
       const select = card.querySelector(`[data-tank-field="${field}"]`);
       context.controllerOptions(
@@ -210,9 +221,11 @@ export function createTanksUI(context) {
         item.id,
         claims,
       );
-      select.options[0].textContent = 'Выберите цифровой вход';
-      const wet = fresh && active ? saved.levelsWet?.[index] : null;
-      levels.querySelector(`[data-tank-level-state="${index}"]`).textContent =
+      select.options[0].textContent = 'Выберите вход';
+      const wet = contacts[index];
+      const stateLabel = levels.querySelector(`[data-tank-level-state="${index}"]`);
+      stateLabel.dataset.wet = String(wet);
+      stateLabel.textContent =
         typeof wet === 'boolean'
           ? wet
             ? 'В воде · контакт замкнут'
@@ -297,5 +310,12 @@ export function createTanksUI(context) {
       );
     });
   }
-  return { newTankBinding, createTankCard, renderTankCard, validateTankSettings, setTankEnabled };
+  return {
+    newTankBinding,
+    createTankCard,
+    renderTankArt,
+    renderTankCard,
+    validateTankSettings,
+    setTankEnabled,
+  };
 }

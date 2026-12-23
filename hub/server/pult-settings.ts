@@ -22,7 +22,15 @@ const itemIdPattern = /^[a-zA-Z0-9_-]{1,32}$/;
 const object = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const keys = (value: Record<string, unknown>, expected: string[]) =>
-  Object.keys(value).sort().join(',') === expected.sort().join(',');
+  Object.keys(value).length === expected.length &&
+  expected.every((key) => Object.hasOwn(value, key));
+const settingsKeys = (value: Record<string, unknown>, required: string[]) =>
+  keys(
+    value,
+    Object.hasOwn(value, 'secondaryTemperatureSource')
+      ? [...required, 'secondaryTemperatureSource']
+      : required,
+  );
 const revision = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0;
 const name = (value: unknown): value is string =>
@@ -44,6 +52,11 @@ const source = (value: unknown): value is PultTemperatureSource =>
   reference(value) &&
   name(value.deviceName) &&
   name(value.itemName);
+type TemperatureRef = Pick<PultTemperatureSource, 'deviceId' | 'itemId'>;
+const selection = (value: unknown): value is TemperatureRef | null =>
+  value === null || (reference(value) && keys(value, ['deviceId', 'itemId']));
+const sameSensor = (a?: TemperatureRef | null, b?: TemperatureRef | null) =>
+  !!a && !!b && a.deviceId === b.deviceId && a.itemId === b.itemId;
 const fail = (message: string, statusCode = 400) =>
   Object.assign(new Error(message), { statusCode });
 
@@ -112,14 +125,22 @@ export class PultSettingsStore extends PultFile {
     if (saved === undefined) return { revision: 0, temperatureSource: null };
     if (
       !object(saved) ||
-      !keys(saved, ['version', 'revision', 'temperatureSource']) ||
+      !settingsKeys(saved, ['version', 'revision', 'temperatureSource']) ||
       saved.version !== 1 ||
       !revision(saved.revision) ||
-      (saved.temperatureSource !== null && !source(saved.temperatureSource))
+      (saved.temperatureSource !== null && !source(saved.temperatureSource)) ||
+      (saved.secondaryTemperatureSource != null && !source(saved.secondaryTemperatureSource)) ||
+      sameSensor(saved.temperatureSource, saved.secondaryTemperatureSource)
     )
       throw new Error('Неподдерживаемый формат настроек пульта; данные сохранены без изменений');
     chmodSync(this.path!, 0o600);
-    return { revision: saved.revision, temperatureSource: saved.temperatureSource };
+    return {
+      revision: saved.revision,
+      temperatureSource: saved.temperatureSource,
+      ...(saved.secondaryTemperatureSource && {
+        secondaryTemperatureSource: saved.secondaryTemperatureSource,
+      }),
+    };
   }
 
   save(value: PultSettingsView, committed: () => void): void {
@@ -168,44 +189,52 @@ export class PultSettings {
     return structuredClone(this.value);
   }
 
+  private resolve(
+    target: TemperatureRef | null,
+    devices: DeviceView[],
+  ): PultTemperatureSource | null {
+    if (!target) return null;
+    const device = devices.find((entry) => entry.id === target.deviceId);
+    const items = device?.controllers.meteo?.data.items;
+    const item = Array.isArray(items)
+      ? items.find((entry) => object(entry) && entry.id === target.itemId)
+      : undefined;
+    if (device && object(item)) {
+      const deviceName = device.name || device.id;
+      const itemName = typeof item.name === 'string' && item.name ? item.name : target.itemId;
+      if (!name(deviceName) || !name(itemName))
+        throw fail('Слишком длинное или некорректное имя выбранного датчика');
+      return { ...target, deviceName, itemName };
+    }
+    // Keep an existing offline sensor even if the two positions are swapped.
+    for (const previous of [this.value.temperatureSource, this.value.secondaryTemperatureSource])
+      if (previous && sameSensor(previous, target)) return previous;
+    throw fail('Выбранный датчик температуры не найден');
+  }
+
   update(body: Record<string, unknown>, devices: DeviceView[]): PultSettingsView {
     if (
-      !keys(body, ['baseRevision', 'temperatureSource']) ||
+      !settingsKeys(body, ['baseRevision', 'temperatureSource']) ||
       !revision(body.baseRevision) ||
-      (body.temperatureSource !== null &&
-        (!object(body.temperatureSource) ||
-          !keys(body.temperatureSource, ['deviceId', 'itemId']) ||
-          !reference(body.temperatureSource)))
+      !selection(body.temperatureSource) ||
+      (body.secondaryTemperatureSource !== undefined && !selection(body.secondaryTemperatureSource))
     )
       throw fail('Выберите контроллер и датчик температуры');
     if (body.baseRevision !== this.value.revision)
       throw fail('Настройки пульта уже изменены. Обновите их перед сохранением.', 409);
     if (this.value.revision === Number.MAX_SAFE_INTEGER)
       throw fail('Достигнут предел ревизий настроек пульта', 409);
-    let selected: PultTemperatureSource | null = null;
-    if (body.temperatureSource !== null) {
-      const target = body.temperatureSource;
-      const device = devices.find((entry) => entry.id === target.deviceId);
-      const items = device?.controllers.meteo?.data.items;
-      const item = Array.isArray(items)
-        ? items.find((entry) => object(entry) && entry.id === target.itemId)
-        : undefined;
-      if (device && object(item)) {
-        const deviceName = device.name || device.id;
-        const itemName = typeof item.name === 'string' && item.name ? item.name : target.itemId;
-        if (!name(deviceName) || !name(itemName))
-          throw fail('Слишком длинное или некорректное имя выбранного датчика');
-        selected = { ...target, deviceName, itemName };
-      } else if (
-        this.value.temperatureSource?.deviceId === target.deviceId &&
-        this.value.temperatureSource.itemId === target.itemId
-      )
-        selected = this.value.temperatureSource;
-      else throw fail('Выбранный датчик температуры не найден');
-    }
+    // Legacy clients edit only the first position. Explicit null clears the second.
+    const secondary =
+      body.secondaryTemperatureSource === undefined
+        ? this.value.secondaryTemperatureSource
+        : this.resolve(body.secondaryTemperatureSource, devices);
+    if (sameSensor(body.temperatureSource, secondary))
+      throw fail('Выберите два разных датчика температуры');
     const next: PultSettingsView = {
       revision: this.value.revision + 1,
-      temperatureSource: selected,
+      temperatureSource: this.resolve(body.temperatureSource, devices),
+      ...(secondary && { secondaryTemperatureSource: secondary }),
     };
     this.store.save(next, () => {
       this.value = next;

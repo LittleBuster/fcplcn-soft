@@ -26,9 +26,9 @@ function validActor(value: unknown): value is ActivityActor {
 
 export function resultStatus(run: SceneRun): SceneRun['status'] {
   const applied = run.results.filter((result) => result.status === 'applied').length;
-  const failed = run.results.some((result) =>
-    ['rejected', 'unknown', 'unavailable'].includes(result.status),
-  );
+  const failed =
+    !!run.error ||
+    run.results.some((result) => ['rejected', 'unknown', 'unavailable'].includes(result.status));
   return failed ? (applied ? 'partial' : 'failed') : applied ? 'completed' : 'empty';
 }
 

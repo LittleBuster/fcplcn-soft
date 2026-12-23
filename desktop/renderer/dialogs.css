@@ -1,0 +1,69 @@
+.home-confirm {
+  width: min(460px, 94vw);
+  padding: 22px;
+}
+.home-confirm .modal-head {
+  align-items: flex-start;
+  margin-bottom: 0;
+}
+.home-confirm h2 {
+  flex: 1;
+  font-size: 19px;
+  line-height: 1.35;
+  padding-block: 6px;
+}
+.home-confirm .confirm-symbol {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  background: var(--tint);
+  color: var(--mint);
+  border-radius: 11px;
+}
+.home-confirm .modal-head button {
+  margin-top: 3px;
+}
+.home-confirm p {
+  margin: 14px 0 0;
+}
+.home-confirm .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 22px;
+}
+.home-confirm.danger .confirm-symbol {
+  background: #42292f;
+  color: #ffaba7;
+}
+.home-confirm.danger .primary {
+  background: #ffaba7;
+  color: #36161d;
+}
+.home-confirm.danger .primary:hover {
+  background: #ffc1bd;
+  border-color: #ffc1bd;
+}
+.home-field-hint:popover-open {
+  position: fixed;
+  inset: auto;
+  position-area: block-end span-all;
+  position-try-fallbacks: flip-block;
+  justify-self: anchor-center;
+  width: max-content;
+  max-width: min(460px, 90vw);
+  margin: 7px;
+  padding: 12px 18px;
+  border: 1px solid #714247;
+  border-radius: 11px;
+  background: #38252a;
+  color: #ffaba7;
+  font:
+    500 14px/1.5 system-ui,
+    sans-serif;
+  text-align: center;
+  overflow-wrap: anywhere;
+  box-shadow: 0 8px 26px #0005;
+  pointer-events: none;
+}

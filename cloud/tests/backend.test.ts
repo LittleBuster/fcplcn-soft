@@ -1746,6 +1746,42 @@ test(
     );
   },
 );
+
+test('PLC discovery is limited to the selected home and its active hub', options, async (t) => {
+  const f = await fixture(t);
+  const home = await f.home();
+  const { hubId } = await f.claim(home.id);
+  await f.claim((await f.home('Другой дом')).id);
+  const member = f.client();
+  await member.session(
+    await member.call('/api/v1/invites/accept', {
+      token: await f.invite(home.id, 'operator'),
+      email: 'member@example.test',
+      name: 'Оператор',
+      password: 'Member-password-123',
+    }),
+  );
+  const route = `/api/v1/homes/${home.id}/hub/plc-discovery`;
+  const device = { deviceId: 'fcplcn-test', ip: '192.168.5.32' };
+  assert.equal((await member.call(route + '/network')).status, 403);
+  assert.equal((await member.call(route + '/scan', {})).status, 403);
+  assert.equal((await member.call(route + '/add', device)).status, 403);
+  const override = await f.owner.call(route + '/scan', { address: '192.168.99.1' });
+  assert.ok([400, 403].includes(override.status));
+  assert.equal(f.requests.length, 0);
+
+  assert.equal((await f.owner.call(route + '/scan', {})).status, 200);
+  assert.equal(f.requests.at(-1)?.hubId, hubId);
+  assert.equal(f.requests.at(-1)?.path, '/plc-discovery/scan');
+  assert.deepEqual(f.requests.at(-1)?.body, {});
+
+  f.views.delete(hubId);
+  assert.equal((await f.owner.call(route + '/network')).status, 503);
+  assert.equal((await f.owner.call(route + '/scan', {})).status, 503);
+  assert.equal((await f.owner.call(route + '/add', device)).status, 503);
+  assert.equal(f.requests.length, 1);
+});
+
 test('home viewers can choose a live camera profile through the cloud', options, async (t) => {
   const f = await fixture(t);
   const home = await f.home();

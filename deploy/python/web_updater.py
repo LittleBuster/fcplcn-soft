@@ -16,7 +16,7 @@ from fcplcn import parser
 from lib.common import DeploymentError, Runner, deployment_lock, docker_prefix, read_json
 from lib.docker import installed_stack
 from lib.host_metrics import host_metrics
-from lib.hub_announcement import announce
+from lib.hub_announcement import announce, hub_lan_address
 from lib.lifecycle import deploy
 from lib.recovery import require_recovered
 from lib.sources import github_repository
@@ -172,6 +172,8 @@ class WebUpdater:
 
     def heartbeat(self):
         while True:
+            if self.role == "hub":
+                self.box.publish_hub_lan(hub_lan_address())
             time.sleep(10)
             self.box.heartbeat()
 

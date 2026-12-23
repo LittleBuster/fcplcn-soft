@@ -8,6 +8,7 @@
 @import '../../cloud/web/src/styles/admin-users.css';
 @import '../../cloud/web/src/styles/notifications.css';
 @import '../../cloud/web/src/styles/responsive.css';
+@import '../renderer/select.css';
 
 :host {
   --panel-2: #151a20;

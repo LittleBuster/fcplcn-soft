@@ -86,7 +86,14 @@ export function MeteoHistoryChart({
       <figcaption>
         <strong>{name}</strong>
         <span>
-          Минимум {formatValue(minimum)} {unit} · максимум {formatValue(maximum)} {unit}
+          Минимум{' '}
+          <data value={minimum}>
+            {formatValue(minimum)} {unit}
+          </data>{' '}
+          · максимум{' '}
+          <data value={maximum}>
+            {formatValue(maximum)} {unit}
+          </data>
         </span>
       </figcaption>
       <svg

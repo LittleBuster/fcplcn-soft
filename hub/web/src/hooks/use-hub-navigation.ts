@@ -1,6 +1,6 @@
 /** @file Навигация и фильтры хаба; изменения страницы не затрагивают автоматику. */
 import { useEffect, useState } from 'preact/hooks';
-import type { ControllerKind } from '../../../shared/types.js';
+import type { DeviceModuleKind } from '../model';
 import { isSystemPage, systemPages, type View } from '../app/types';
 import type { SceneGroup } from '../features/scenes/types';
 import { portal } from '../portal';
@@ -38,7 +38,7 @@ export function useHubNavigation(clearNotice: () => void) {
   const [scanOnOpen, setScanOnOpen] = useState(false);
   const [pultSection, setPultSection] = useState(pultSectionFromHash);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<ControllerKind | 'all'>('all');
+  const [filter, setFilter] = useState<DeviceModuleKind | 'all'>('all');
   const [query, setQuery] = useState('');
   const [room, setRoom] = useState('all');
   const [configuration, setConfiguration] = useState<{

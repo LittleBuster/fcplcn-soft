@@ -8,8 +8,17 @@ export interface DiscoveredPlc {
   boardName?: string;
 }
 
-export interface PlcScanResult {
+export interface PlcNetwork {
   address: string | null;
   subnet: string | null;
+}
+
+export interface PlcScanResult extends PlcNetwork {
   devices: DiscoveredPlc[];
+}
+
+export function plcDiscoveryRoute(method: string, path: string) {
+  if (method === 'GET' && path === '/plc-discovery/network') return 'network';
+  if (method === 'POST' && path === '/plc-discovery/scan') return 'scan';
+  if (method === 'POST' && path === '/plc-discovery/add') return 'add';
 }

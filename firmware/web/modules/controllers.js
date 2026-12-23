@@ -1035,12 +1035,14 @@ export function createControllersUI(context) {
     });
   }
 
-  function reloadController(model) {
+  async function reloadController(model) {
     if (
       state.dirty.has(model.dirtyKey) &&
-      !window.confirm(
+      !(await context.confirmAction(
+        byId(`${model.id}-reload`),
         `Загрузить сохранённые настройки «${model.title}»? Несохранённые изменения этой формы будут потеряны.`,
-      )
+        'Загрузить',
+      ))
     )
       return;
     controllerCommand(model, 'reload', '', async (sessionVersion) => {

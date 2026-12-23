@@ -1,8 +1,8 @@
 /** @file Страница PLC: его оборудование, имя, помещение и иллюстрация. */
 
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, ComponentType } from 'preact';
 import { useRef, useState } from 'preact/hooks';
-import type { ControllerKind, DeviceView } from '../../../shared/types.js';
+import type { DeviceView } from '../../../shared/types.js';
 import {
   DEFAULT_DEVICE_ILLUSTRATION,
   type DeviceIllustrationId,
@@ -12,8 +12,12 @@ import { Icon } from '../icons';
 import { DeviceArt } from '../device-art';
 import { IllustrationPicker } from '../illustration-picker';
 import { HeatingHistoryButton } from '../features/heating-history/history-button';
+import { MeteoHistoryButton } from '../features/meteo/history-button';
+import { ThermostatHistoryButton } from '../features/thermostat-history/history-button';
 import { canConfigure, canManageSecurity } from '../portal';
 import {
+  configuredHeating,
+  type DeviceModuleKind,
   deviceName,
   kinds,
   moduleIcons,
@@ -44,10 +48,13 @@ export function DeviceDetail({
   onConfigure,
   unlinkAction,
   onSecurityTouch,
+  moduleGrid,
+  renderItem,
+  heatingTile,
 }: {
   device: DeviceView;
-  filter: ControllerKind | 'all';
-  setFilter: (kind: ControllerKind | 'all') => void;
+  filter: DeviceModuleKind | 'all';
+  setFilter: (kind: DeviceModuleKind | 'all') => void;
   pending: Set<string>;
   connected: boolean;
   onCommand: CommandAction;
@@ -62,7 +69,12 @@ export function DeviceDetail({
   onConfigure?: () => void;
   unlinkAction?: ComponentChildren;
   onSecurityTouch?: (deviceId: string) => Promise<void>;
+  /** Home uses one paged grid for the current filter, including «Все». */
+  moduleGrid?: ComponentType<{ class: string; children: ComponentChildren }>;
+  renderItem?: Parameters<typeof SecurityZoneGrid>[0]['renderItem'];
+  heatingTile?: ComponentChildren;
 }) {
+  const Grid = moduleGrid ?? 'div';
   const [editing, setEditing] = useState(false);
   const [artEditing, setArtEditing] = useState(false);
   const artTrigger = useRef<HTMLButtonElement>(null);
@@ -70,8 +82,105 @@ export function DeviceDetail({
   const [room, setRoom] = useState(device.room);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
-  const availableKinds = kinds.filter((kind) => device.controllers[kind]);
-  const heating = device.monitoring?.heating;
+  const heating = configuredHeating(device);
+  const channels = kinds.flatMap((kind) => {
+    const module = device.controllers[kind];
+    return module
+      ? [
+          {
+            kind,
+            module,
+            items: rows(module.data.items),
+            busy: pending.has(`${device.id}/${kind}`),
+          },
+        ]
+      : [];
+  });
+  type Group =
+    | (typeof channels)[number]
+    | {
+        kind: 'heating';
+        module: NonNullable<typeof heating>;
+        items: [ComponentChildren];
+      };
+  const modules: Group[] = [...channels];
+  if (heating && heatingTile) {
+    const index = modules.findIndex(({ kind }) => kind === 'thermostats');
+    modules.splice(index < 0 ? modules.length : index + 1, 0, {
+      kind: 'heating',
+      module: heating,
+      items: [heatingTile],
+    });
+  }
+  const total = modules.reduce((count, group) => count + group.items.length, 0);
+
+  function equipment(groups: typeof modules) {
+    const entries = groups.flatMap((group) => group.items.map((_, index) => ({ group, index })));
+    // Чередуем типы в общем списке, сохраняя порядок элементов каждого модуля.
+    if (groups.length > 1) entries.sort((a, b) => a.index - b.index);
+
+    function renderGrid(zones: ComponentChildren[] = []) {
+      return (
+        <Grid class="equipment-grid">
+          {entries.map(({ group, index }) => {
+            if (group.kind === 'heating') return group.items[0];
+            const { kind, module, items, busy } = group;
+            const item = items[index];
+            if (kind === 'security') return zones[index];
+            const id = text(item.id);
+            const name = text(item.name, id);
+            const history =
+              kind === 'meteo' ? (
+                <MeteoHistoryButton
+                  deviceId={device.id}
+                  sensorId={id}
+                  name={name}
+                  iconOnly={!!renderItem}
+                />
+              ) : kind === 'thermostats' ? (
+                <ThermostatHistoryButton
+                  deviceId={device.id}
+                  thermostatId={id}
+                  name={name}
+                  iconOnly={!!renderItem}
+                />
+              ) : null;
+            const card = (
+              <ItemCard
+                key={`${kind}/${id}`}
+                history={renderItem ? null : history}
+                device={device}
+                kind={kind}
+                module={module}
+                item={item}
+                pending={busy}
+                connected={connected}
+                controlsBlocked={controlsBlocked}
+                configureIrrigation={configureIrrigation}
+                onCommand={onCommand}
+              />
+            );
+            return renderItem ? renderItem(kind, item, card, history) : card;
+          })}
+        </Grid>
+      );
+    }
+
+    const security = groups.find((group) => group.kind === 'security');
+    if (security?.kind !== 'security' || !security.items.length) return renderGrid();
+    return (
+      <SecurityZoneGrid
+        key={device.id}
+        device={device}
+        module={security.module}
+        items={security.items}
+        connected={connected}
+        editable={filter === 'security'}
+        renderGrid={renderGrid}
+        renderItem={renderItem}
+      />
+    );
+  }
 
   return (
     <>
@@ -94,7 +203,7 @@ export function DeviceDetail({
           </div>
         </div>
         <div class="detail-actions">
-          {(heating?.boilerAssigned || heating?.pumpAssigned) && (
+          {heating && !heatingTile && (
             <HeatingHistoryButton deviceId={device.id} name={deviceName(device)} />
           )}
           <button
@@ -209,38 +318,53 @@ export function DeviceDetail({
         </span>
       </div>
       <nav class="module-tabs" aria-label="Контроллеры PLC">
-        <button class={filter === 'all' ? 'active' : ''} onClick={() => setFilter('all')}>
-          <Icon name="settings" />
-          Все модули
+        <button
+          class={filter === 'all' ? 'active' : ''}
+          onClick={() => setFilter('all')}
+          data-module-tab="all"
+          aria-pressed={filter === 'all'}
+        >
+          <Icon name={moduleGrid ? 'room' : 'settings'} />
+          {moduleGrid ? 'Все' : 'Все модули'}
+          {moduleGrid && <span>{total}</span>}
         </button>
-        {availableKinds.map((kind) => (
+        {modules.map(({ kind, items }) => (
           <button
             key={kind}
             class={filter === kind ? 'active' : ''}
             onClick={() => setFilter(kind)}
             data-module-tab={kind}
+            aria-pressed={filter === kind}
           >
             <Icon name={moduleIcons[kind]} />
             {titles[kind]}
-            <span>
-              {kind === 'security' ? '' : rows(device.controllers[kind]?.data.items).length}
-            </span>
+            <span>{kind === 'security' && !moduleGrid ? '' : items.length}</span>
           </button>
         ))}
       </nav>
-      {!availableKinds.length ? (
+      {!modules.length ? (
         <Empty
           icon="link"
           title="Ожидаем данные модулей"
           detail="PLC появится на панели после подключения к локальному MQTT-брокеру и публикации состояний."
         />
+      ) : moduleGrid && filter === 'all' ? (
+        <section class="controller-section" key="all" data-module="all">
+          {total ? (
+            equipment(modules)
+          ) : (
+            <div class="empty-module">На этом ПЛК пока нет настроенных устройств.</div>
+          )}
+        </section>
       ) : (
-        availableKinds
-          .filter((kind) => filter === 'all' || filter === kind)
-          .map((kind) => {
-            const module = device.controllers[kind]!;
-            const items = rows(module.data.items);
-            const busy = pending.has(`${device.id}/${kind}`);
+        modules
+          .filter(({ kind }) => filter === 'all' || filter === kind)
+          .map((group) => {
+            const { kind, module, items } = group;
+            const enabled = kind === 'heating' ? module.enabled : module.data.enabled === true;
+            const fresh =
+              module.fresh &&
+              (kind !== 'heating' || (connected && device.online && device.status === 'online'));
             return (
               <section class="controller-section" key={kind} data-module={kind}>
                 <div class="section-heading">
@@ -262,23 +386,15 @@ export function DeviceDetail({
                       {items.length ? 'Настроить полив' : 'Добавить правило полива'}
                     </button>
                   ) : null}
-                  <Badge
-                    tone={
-                      !module.fresh ? 'muted' : module.data.enabled === true ? 'green' : 'muted'
-                    }
-                  >
-                    {!module.fresh
-                      ? 'Данные устарели'
-                      : module.data.enabled === true
-                        ? 'Модуль включён'
-                        : 'Модуль выключен'}
+                  <Badge tone={fresh && enabled ? 'green' : 'muted'}>
+                    {!fresh ? 'Данные устарели' : enabled ? 'Модуль включён' : 'Модуль выключен'}
                   </Badge>
                 </div>
                 {kind === 'security' ? (
                   <SecurityPanel
                     device={device}
                     module={module}
-                    pending={busy}
+                    pending={group.busy}
                     connected={connected}
                     controlsBlocked={controlsBlocked || !canManageSecurity}
                     onCommand={onCommand}
@@ -291,32 +407,8 @@ export function DeviceDetail({
                       ? 'Датчики охраны ещё не настроены на PLC.'
                       : 'В этом модуле пока нет настроенных устройств.'}
                   </div>
-                ) : kind === 'security' ? (
-                  <SecurityZoneGrid
-                    key={device.id}
-                    device={device}
-                    module={module}
-                    items={items}
-                    connected={connected}
-                    editable={filter === 'security'}
-                  />
                 ) : (
-                  <div class="equipment-grid">
-                    {items.map((item) => (
-                      <ItemCard
-                        key={text(item.id)}
-                        device={device}
-                        kind={kind}
-                        module={module}
-                        item={item}
-                        pending={busy}
-                        connected={connected}
-                        controlsBlocked={controlsBlocked}
-                        configureIrrigation={configureIrrigation}
-                        onCommand={onCommand}
-                      />
-                    ))}
-                  </div>
+                  equipment([group])
                 )}
               </section>
             );

@@ -6,6 +6,7 @@ import { HouseSecurityStatus } from '../../hub/web/src/house-security';
 import { PhotoDialog } from '../../hub/web/src/features/cameras/photo';
 import { Icon } from '../../hub/web/src/icons';
 import { api, type security } from './camera-bridge';
+import { Collection } from './collection';
 import './security.css';
 
 interface Channel {
@@ -83,6 +84,9 @@ export function SecurityDetails({
   }, [hasZones, online]);
   const filter = channels.some((channel) => channel.deviceId === selected) ? selected : '';
   const visible = filter ? channels.filter((channel) => channel.deviceId === filter) : channels;
+  const zones = visible.flatMap((channel) =>
+    (channel.zones ?? []).map((zone) => ({ channel, zone })),
+  );
   return (
     <div class="security-details">
       <HouseSecurityStatus view={houseSecurity} unavailable={!online} />
@@ -108,13 +112,12 @@ export function SecurityDetails({
         </p>
       )}
       {!channels.length && <p>Данные контроллеров охраны недоступны.</p>}
-      {visible.map((channel) => {
-        const { id, deviceId, deviceName, room, remaining, value, siren, reason } = channel;
-        const fresh = online && channel.online;
-        const bound = bindings[deviceId];
-        return (
-          <section class="security-device" key={id} data-security-device={deviceId}>
-            <header>
+      <div class="security-devices">
+        {visible.map((channel) => {
+          const { id, deviceId, deviceName, room, remaining, value, siren, reason } = channel;
+          const fresh = online && channel.online;
+          return (
+            <section class="security-device" key={id} data-security-device={deviceId}>
               <div>
                 <h3>
                   {deviceName}
@@ -140,35 +143,47 @@ export function SecurityDetails({
                   {value ? 'Снять с охраны' : 'Поставить под охрану'}
                 </button>
               )}
-            </header>
-            {channel.zones?.map((zone) => {
-              const camera = bound?.cameras.find(({ id }) => id === bound.bindings[zone.id]);
-              const label = camera ? 'Открыть снимок камеры ' + camera.name : 'Камера не назначена';
-              const sensor = securitySensorPresentation(zone.sensorType);
-              const alarm = fresh && (zone.active || zone.latched || zone.error);
-              const caption = !fresh
-                ? 'Нет свежих данных'
-                : zone.error ||
-                  (zone.active
-                    ? 'Сработка'
-                    : zone.latched
-                      ? 'Сработал ранее'
-                      : zone.active === false
-                        ? 'Норма'
-                        : 'Нет данных входа');
-              return (
-                <div class="sensor-camera" key={zone.id} data-security-zone={zone.id}>
-                  <Icon name={sensor.icon} />
+            </section>
+          );
+        })}
+      </div>
+      {zones.length > 0 && (
+        <Collection
+          label="Датчики охраны"
+          className="security-zone-grid"
+          resetKey={filter}
+          twoRowHeight={0}
+        >
+          {zones.map(({ channel, zone }) => {
+            const { deviceId, deviceName } = channel;
+            const fresh = online && channel.online;
+            const bound = bindings[deviceId];
+            const camera = bound?.cameras.find(({ id }) => id === bound.bindings[zone.id]);
+            const label = camera ? 'Открыть снимок камеры ' + camera.name : 'Камера не назначена';
+            const sensor = securitySensorPresentation(zone.sensorType);
+            const alarm = fresh && (zone.active || zone.latched || zone.error);
+            const tone = alarm ? 'alarm' : fresh && zone.active === false ? 'normal' : 'unknown';
+            const caption = !fresh
+              ? 'Нет свежих данных'
+              : zone.error ||
+                (zone.active
+                  ? 'Сработка'
+                  : zone.latched
+                    ? 'Сработал ранее'
+                    : zone.active === false
+                      ? 'Норма'
+                      : 'Нет данных входа');
+            return (
+              <article
+                class={`sensor-camera ${tone}`}
+                key={deviceId + '/' + zone.id}
+                data-security-zone={zone.id}
+              >
+                <header>
                   <div>
-                    <strong>{zone.name}</strong>
-                    <small>
-                      {sensor.label}
-                      {zone.input && ' · ' + zone.input}
-                    </small>
+                    <h3 title={zone.name}>{zone.name}</h3>
+                    {visible.length > 1 && <small title={deviceName}>{deviceName}</small>}
                   </div>
-                  <span class={alarm ? 'alarm' : fresh && zone.active === false ? 'normal' : ''}>
-                    {caption}
-                  </span>
                   <button
                     type="button"
                     class="button secondary small"
@@ -180,14 +195,23 @@ export function SecurityDetails({
                     onClick={() => setPhoto(camera)}
                   >
                     <Icon name="camera" />
-                    {camera?.name}
                   </button>
+                </header>
+                <div class="sensor-reading">
+                  <Icon name={sensor.icon} />
+                  <div>
+                    <strong title={caption}>{caption}</strong>
+                    <div class="sensor-info">
+                      {zone.input && <span>{zone.input}</span>}
+                      {sensor.label}
+                    </div>
+                  </div>
                 </div>
-              );
-            })}
-          </section>
-        );
-      })}
+              </article>
+            );
+          })}
+        </Collection>
+      )}
       {online && photo && <PhotoDialog {...photo} close={() => setPhoto(undefined)} />}
     </div>
   );

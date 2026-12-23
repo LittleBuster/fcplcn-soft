@@ -61,7 +61,9 @@ function hubRequest(user, home, route, method, body, snapshot) {
   )
     return;
   if (
-    !/^\/(?:overview$|devices\/|security\/cameras$|scenes(?:\/|$)|pult\/settings$)/.test(path) ||
+    !/^\/(?:overview$|devices\/|plc-discovery\/|security\/cameras$|scenes(?:\/|$)|pult\/settings$)/.test(
+      path,
+    ) ||
     /\/firmware\//.test(path)
   )
     return;
@@ -176,8 +178,20 @@ function redact(value, session) {
 // Only date-derived filenames in the operating system's Downloads directory.
 async function saveLog(date, data, directory, signal) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error('Invalid log date');
+  const filename = await saveDownload(directory, 'FCPLCn-cloud-' + date, '.log', data, signal);
+  return { filename };
+}
+
+// The stem is derived from a validated PLC ID, never a user-editable device
+// name or a filename supplied in an HTTP header.
+function saveBackup(directory, deviceId, product, data, signal, check) {
+  const stem = deviceId.replace(/^fcplcn-/, product + '-') + '-config';
+  return saveDownload(directory, stem, '.json', data, signal, check);
+}
+
+async function saveDownload(directory, stem, extension, data, signal, check) {
   for (let i = 0; i < 1000; i++) {
-    const filename = 'FCPLCn-cloud-' + date + (i ? ' (' + i + ')' : '') + '.log';
+    const filename = stem + (i ? ' (' + i + ')' : '') + extension;
     const target = join(directory, filename);
     signal?.throwIfAborted();
     let file;
@@ -188,16 +202,18 @@ async function saveLog(date, data, directory, signal) {
       throw error;
     }
     try {
+      check?.();
       await file.writeFile(data, { signal });
       await file.close();
-      return { filename };
+      check?.();
+      return filename;
     } catch (error) {
       await file.close().catch(() => {});
       await unlink(target).catch(() => {});
       throw error;
     }
   }
-  throw Error('Log name in use');
+  throw Error('Download name in use');
 }
 
-module.exports = { portalRoute, portalResult, saveLog };
+module.exports = { portalRoute, portalResult, saveLog, saveBackup };

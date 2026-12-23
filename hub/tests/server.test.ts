@@ -18,6 +18,7 @@ import { engineOptions, loadConfig } from '../server/config.js';
 import { Scenes } from '../server/scenes.js';
 import { LabelStore } from '../server/storage.js';
 import { PlcMqttAccounts } from '../server/plc-mqtt.js';
+import { hubLanAddress } from '../server/plc-network.js';
 
 const product: Product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 function fixtureEngine(): HubEngine {
@@ -48,6 +49,95 @@ test('LAN listener supports the default account and malformed broker settings fa
   const config = loadConfig({}, ['--demo']);
   assert.equal(config.host, '127.0.0.1');
   assert.equal(config.mode, 'demo');
+});
+
+test('Managed PLC discovery uses a fresh host address, never the Docker bridge or client IP', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'fcplcn-hub-lan-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const config = loadConfig(
+    {
+      FCPLCN_HUB_UPDATE_DIR: directory,
+      FCPLCN_HUB_HOST: '172.18.0.4',
+      FCPLCN_HUB_LAN_ADDRESS: '172.18.0.5',
+    },
+    [],
+  );
+  await mkdir(join(directory, 'status'));
+  const path = join(directory, 'status/hub-lan.json');
+  const sample = (address: string, sampledAt = Date.now()) =>
+    writeFile(path, JSON.stringify({ address, sampledAt }));
+  const engine = fixtureEngine();
+  const control = new HubControl({ engine, scenes: new Scenes(engine), product, mode: 'mqtt' });
+  t.after(() => control.close());
+  control.discovery.configure({ mqttPort: 1883, lanAddress: () => hubLanAddress(config) });
+  const options = { actor: { role: 'owner' as const, userId: 'owner' }, localHost: '10.99.0.1' };
+  const candidate = { deviceId: 'fcplcn-test', ip: '192.168.10.32', name: 'ПЛК' };
+  // Stub the LAN boundary so even a failed assertion cannot reach physical devices.
+  const lanProbe = control.discovery as unknown as {
+    inspectSubnet(address: string): Promise<PlcScanResult['devices']>;
+  };
+  const inspect = t.mock.method(lanProbe, 'inspectSubnet', async () => [candidate]);
+  const scan = (body = {}) =>
+    dispatchHubRoute(control, 'POST', '/plc-discovery/scan', body, options);
+  const network = () => dispatchHubRoute(control, 'GET', '/plc-discovery/network', {}, options);
+  assert.deepEqual((await network()).data, { address: null, subnet: null });
+  await assert.rejects(scan(), { statusCode: 409 });
+  await writeFile(path, 'invalid');
+  assert.equal(await hubLanAddress(config), null);
+  for (const address of ['127.0.0.1', '203.0.113.1', '192.168.1.0', '10.0.1.255']) {
+    await sample(address);
+    await assert.rejects(scan(), { statusCode: 409 });
+  }
+  const address = '192.168.10.8';
+  for (const age of [31000, -10000]) {
+    await sample(address, Date.now() - age);
+    await assert.rejects(scan(), { statusCode: 409 });
+  }
+  await sample(address);
+  await assert.rejects(scan({ address: '10.0.1.2' }), { statusCode: 403 });
+  assert.equal(inspect.mock.callCount(), 0);
+  const lan = { address, subnet: '192.168.10.0/24' };
+  assert.deepEqual((await network()).data, lan);
+  assert.deepEqual((await scan()).data, { ...lan, devices: [candidate] });
+  assert.deepEqual(inspect.mock.calls[0].arguments, [address]);
+  const add = (ip: string) =>
+    dispatchHubRoute(
+      control,
+      'POST',
+      '/plc-discovery/add',
+      { deviceId: candidate.deviceId, ip },
+      options,
+    );
+  await assert.rejects(add('192.168.10.33'), { statusCode: 409 });
+  await sample('192.168.20.8');
+  assert.deepEqual((await network()).data, { address: '192.168.20.8', subnet: '192.168.20.0/24' });
+  await assert.rejects(add(candidate.ip), { statusCode: 409 });
+});
+
+test('Standalone discovery uses an unambiguous private adapter or configured LAN address', async () => {
+  const nic = (address: string) => [
+    {
+      address,
+      family: 'IPv4' as const,
+      internal: false,
+      netmask: '255.255.255.0',
+      mac: '00:00:00:00:00:00',
+      cidr: address + '/24',
+    },
+  ];
+  const adapters = () => ({
+    docker0: nic('172.17.0.1'),
+    utun1: nic('10.14.2.1'),
+    en0: nic('192.168.1.23'),
+  });
+  const host = '0.0.0.0';
+  assert.equal(await hubLanAddress({ host }, adapters), '192.168.1.23');
+  assert.equal(
+    await hubLanAddress({ host }, () => ({ ...adapters(), en1: nic('10.1.2.3') })),
+    null,
+  );
+  assert.equal(await hubLanAddress({ host, lanAddress: '0.0.0.0' }, adapters), null);
+  assert.equal(await hubLanAddress({ host, lanAddress: '10.1.2.3' }, adapters), '10.1.2.3');
 });
 
 test('only a local session sees the technical journal and can stream a complete day', async (t) => {

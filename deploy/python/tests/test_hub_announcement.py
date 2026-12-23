@@ -22,12 +22,44 @@ class HostAnnouncementTests(unittest.TestCase):
         config = self.state / "current/source/config"
         config.mkdir(parents=True)
         (config / "product.json").write_text(json.dumps({"name": "Test", "id": "test"}))
-        env = patch.dict(os.environ, {"FCPLCN_HUB_BIND": "127.0.0.1"})
+        env = patch.dict(os.environ, {"FCPLCN_HUB_BIND": "127.0.0.1", "FCPLCN_MQTT_BIND": "0.0.0.0"})
         env.start()
         self.addCleanup(env.stop)
 
     def metadata(self, role, port):
         (self.state / "metadata.json").write_text(json.dumps({"role": role, "ports": {"http": port}}))
+
+    @patch.object(discovery.socket, "socket")
+    def test_plc_address_uses_private_host_route_without_sending_anything(self, socket):
+        # A local-only web panel does not change the LAN route for MQTT.
+        os.environ["FCPLCN_HUB_BIND"] = "127.0.0.1"
+        sender = socket.return_value.__enter__.return_value
+        sender.getsockname.return_value = ("192.168.10.3", 9000)
+        self.assertEqual(discovery.hub_lan_address(), "192.168.10.3")
+        sender.connect.assert_called_once_with((discovery.GROUP, discovery.PORT))
+        sender.bind.assert_not_called()
+        for invalid in ("8.8.8.8", "127.0.0.1", "169.254.1.1", "172.32.0.8", "10.0.0.0", "10.0.1.255"):
+            sender.getsockname.return_value = (invalid, 9000)
+            self.assertIsNone(discovery.hub_lan_address())
+        sender.connect.side_effect = OSError("no route")
+        self.assertIsNone(discovery.hub_lan_address())
+        sender.send.assert_not_called()
+        sender.sendto.assert_not_called()
+
+    @patch.object(discovery.socket, "socket")
+    def test_plc_address_prefers_mqtt_bind_and_checks_it_is_still_available(self, socket):
+        sender = socket.return_value.__enter__.return_value
+        os.environ["FCPLCN_HUB_BIND"] = "10.1.2.3"
+        sender.getsockname.return_value = ("10.1.2.3", 0)
+        self.assertEqual(discovery.hub_lan_address(), "10.1.2.3")
+        sender.bind.assert_called_once_with(("10.1.2.3", 0))
+        os.environ["FCPLCN_MQTT_BIND"] = "172.16.0.4"
+        sender.getsockname.return_value = ("172.16.0.4", 0)
+        self.assertEqual(discovery.hub_lan_address(), "172.16.0.4")
+        sender.bind.assert_called_with(("172.16.0.4", 0))
+        sender.bind.side_effect = OSError("address no longer assigned")
+        self.assertIsNone(discovery.hub_lan_address())
+        sender.connect.assert_not_called()
 
     def test_published_port_with_local_http_server(self):
         health = {"product": "Test", "mode": "mqtt", "status": "ok", "brokerConnected": False}

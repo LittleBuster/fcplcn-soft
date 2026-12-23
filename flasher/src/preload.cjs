@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('fcplcn', {
   info: () => ipcRenderer.invoke('flasher:info'),
   ports: () => ipcRenderer.invoke('flasher:ports'),
   chooseSource: () => ipcRenderer.invoke('flasher:source'),
+  chooseBinary: () => ipcRenderer.invoke('flasher:binary'),
   run: (action, options) => ipcRenderer.invoke('flasher:run', action, options),
   stop: () => ipcRenderer.invoke('flasher:stop'),
   updateCheck: () => ipcRenderer.invoke('flasher:update-check'),

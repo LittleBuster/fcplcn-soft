@@ -4,25 +4,29 @@ import type { CommandView, ControllerKind, DeviceView, HubSnapshot } from '../..
 import type { IconName } from './icons';
 
 export type Row = Record<string, unknown>;
-export const titles: Record<ControllerKind, string> = {
+// Heating is a single monitored module, not a channel accepting equipment commands.
+export type DeviceModuleKind = ControllerKind | 'heating';
+export const titles: Record<DeviceModuleKind, string> = {
   sockets: 'Розетки',
   lights: 'Свет',
   meteo: 'Метео',
   thermostats: 'Термостаты',
+  heating: 'Отопление',
   security: 'Охрана',
   tanks: 'Баки',
   irrigation: 'Полив',
   leaks: 'Защита от протечек',
 };
-export const moduleIcons: Record<ControllerKind, IconName> = {
+export const moduleIcons: Record<DeviceModuleKind, IconName> = {
   sockets: 'socket',
   lights: 'light',
   meteo: 'weather',
-  thermostats: 'thermometer',
+  thermostats: 'heating',
+  heating: 'boiler',
   security: 'shield',
   tanks: 'tank',
   irrigation: 'irrigation',
-  leaks: 'droplet',
+  leaks: 'leak',
 };
 export const kinds: ControllerKind[] = [
   'sockets',
@@ -59,8 +63,29 @@ export const temperature = (value: unknown): string =>
     ? '—'
     : (value as number).toLocaleString('ru-RU', { maximumFractionDigits: 1 });
 
+/** У выключенного термостата ПЛК может не публиковать рабочее измерение.
+ * В этом случае показываем только свежие данные привязанного местного датчика. */
+export function thermostatTemperature(device: DeviceView, item: Row, fresh: boolean): string {
+  if (!fresh) return '—';
+  if (item.sensorAvailable === true || (item.sensorAvailable == null && item.available === true))
+    return temperature(item.temperatureC);
+  if (item.enabled !== false && device.controllers.thermostats?.data.enabled !== false) return '—';
+  const meteo = device.controllers.meteo;
+  if (!meteo?.fresh || meteo.data.enabled !== true || !text(item.meteoId)) return '—';
+  const source = rows(meteo.data.items).find((row) => row.id === item.meteoId);
+  if (source?.available !== true) return '—';
+  const age = number(source.ageMs);
+  if (source.ageMs != null && (age === null || age < 0 || age > 15000)) return '—';
+  return temperature(source.temperatureC);
+}
+
 /** Выбирает имя PLC с запасным вариантом в виде его стабильного идентификатора. */
 export const deviceName = (device: DeviceView) => device.name || device.id;
+
+export function configuredHeating(device: DeviceView) {
+  const heating = device.monitoring?.heating;
+  return heating?.boilerAssigned || heating?.pumpAssigned ? heating : undefined;
+}
 
 /** Переводит состояние связи PLC в подпись для пользователя. */
 export const statusText = (device: DeviceView) =>

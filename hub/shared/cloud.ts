@@ -1,5 +1,6 @@
 /** @file Bounded cloud uplink contract; the local hub remains the sole PLC command authority. */
 import { historyRoute } from './history-routes.js';
+import { plcDiscoveryRoute } from './plc-discovery.js';
 import { isSystemPeriod, systemMetricsPath } from './system-metrics.js';
 import {
   cameraArchiveDownloadGrant,
@@ -94,9 +95,17 @@ export const cloudHubId = (value: unknown): value is string =>
 export const cloudObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
+/** A slow LAN search or photo must not hold up an unrelated command to the house. */
+export function cloudBackgroundRead(method: string, path: string): boolean {
+  return (
+    plcDiscoveryRoute(method, path) === 'scan' || cameraRoute(method, path)?.kind === 'snapshot'
+  );
+}
+
 /** Exact application allowlist; the uplink cannot issue arbitrary HTTP, MQTT or shell operations. */
 export function cloudRoute(method: string, path: string): boolean {
   if (
+    plcDiscoveryRoute(method, path) ||
     cameraRoute(method, path) ||
     cameraSecurityRoute(method, path) ||
     cameraStreamRoute(method, path)?.kind === 'stop'
@@ -117,6 +126,9 @@ export function cloudRoute(method: string, path: string): boolean {
       path === '/scenes' ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/security\/key$/.test(path) ||
       /^\/scenes\/[a-zA-Z0-9_-]{1,64}\/run$/.test(path) ||
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/controllers\/heating\/enabled$/.test(
+        path,
+      ) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/probe$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/(?:commands|firmware\/install|service\/(?:login|logout|config(?:\/(?:restore|factory-reset)|-storage)?|hardware\/(?:scan|relay)|controllers\/(?:(?:sockets|lights|meteo|thermostats|security|tanks)(?:\/(?:state|enabled|armed|scan))?|irrigation(?:\/enabled)?|buttons|leaks(?:\/valve)?|heating|power)|user|time|reboot|firmware\/(?:begin|chunk|finish|abort)))$/.test(
         path,
@@ -141,6 +153,36 @@ export function cloudPermitted(
 ): boolean {
   if (!actor || !['owner', 'operator', 'viewer'].includes(actor.role) || !cloudRoute(method, path))
     return false;
+  const discovery = plcDiscoveryRoute(method, path);
+  if (discovery) {
+    if (actor.role !== 'owner' || actor.source === 'telegram') return false;
+    if (discovery === 'network' && body === undefined) return true;
+    if (!cloudObject(body)) return false;
+    // The hub alone decides which network to use. It also checks the selected
+    // identity and IP against its own fresh search before any login attempt.
+    if (discovery !== 'add') return Object.keys(body).length === 0;
+    return (
+      Object.keys(body).every((key) => ['deviceId', 'ip', 'username', 'password'].includes(key)) &&
+      typeof body.deviceId === 'string' &&
+      /^fcplcn-[a-zA-Z0-9_-]{1,57}$/.test(body.deviceId) &&
+      typeof body.ip === 'string' &&
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(body.ip) &&
+      ((body.username === undefined && body.password === undefined) ||
+        (typeof body.username === 'string' && typeof body.password === 'string'))
+    );
+  }
+  if (path.endsWith('/service/controllers/heating/enabled'))
+    return (
+      actor.role === 'owner' &&
+      actor.source !== 'telegram' &&
+      cloudObject(body) &&
+      Object.keys(body).length === 2 &&
+      typeof body.value === 'boolean' &&
+      typeof body.baseRevision === 'number' &&
+      Number.isInteger(body.baseRevision) &&
+      body.baseRevision >= 1 &&
+      body.baseRevision <= 0xffff_ffff
+    );
   if (path === systemMetricsPath)
     return (
       actor.role === 'owner' &&

@@ -56,15 +56,10 @@ async function buildTiles() {
         footer: { js: 'return page.mount(container, panelSession); }' },
       }),
     ),
-    build({
-      absWorkingDir: root,
-      entryPoints: ['tiles/panels-plc.ts'],
+    componentBundle('tiles/panels-plc.ts', 'tiles/panel-bridge.ts', {
       outfile: 'renderer/generated/panels-plc.js',
-      bundle: true,
+      loader: { '.svg': 'text' },
       format: 'iife',
-      platform: 'browser',
-      target: 'es2022',
-      minify: true,
       define: { fetch: 'window.panelApi' },
     }),
     build({

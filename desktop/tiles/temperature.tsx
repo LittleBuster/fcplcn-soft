@@ -11,6 +11,7 @@ export interface TemperatureSession extends Pick<PanelSession, 'home' | 'user'> 
   tab: 'temperature' | 'temperature-chart';
   entries: PultEntry[];
   settings: PultSettingsView;
+  secondary: boolean;
   onSaved: (settings: PultSettingsView) => void;
   onClose: () => void;
 }
@@ -18,7 +19,9 @@ export interface TemperatureSession extends Pick<PanelSession, 'home' | 'user'> 
 export function TemperaturePanel({ session }: { session: TemperatureSession }) {
   const { entries, settings, onSaved, onClose } = session;
   const dialog = useRef<HTMLDialogElement>(null);
-  const source = settings.temperatureSource;
+  const source = session.secondary
+    ? settings.secondaryTemperatureSource
+    : settings.temperatureSource;
   const edit = session.tab === 'temperature' && session.user.isAdmin && session.home.canConfigure;
   useHistoryDialog(dialog, edit);
   if (!edit)

@@ -55,6 +55,35 @@ class WebUpdaterTests(unittest.TestCase):
         self.assertEqual(self.worker.view["availableVersion"], "0.1.53")
         return self.box.requests / ("install-" + self.box.nonce)
 
+    @patch.dict(os.environ, {"FCPLCN_HUB_ANNOUNCE": "0"})
+    @patch("web_updater.time.sleep", side_effect=StopIteration)
+    @patch("web_updater.hub_lan_address")
+    def test_hub_heartbeat_publishes_only_current_plc_lan_even_without_announcements(self, address, sleep):
+        path = self.box.status.with_name("hub-lan.json")
+        self.worker.publish("current")
+        status = self.box.status.read_bytes()
+        for value in ("192.168.0.12", "10.1.2.3", None):
+            address.return_value = value
+            start = time.time_ns() // 1_000_000
+            with self.assertRaises(StopIteration):
+                self.worker.heartbeat()
+            sleep.assert_called_with(10)
+            if value:
+                data = json.loads(path.read_text())
+                self.assertEqual(set(data), {"address", "sampledAt"})
+                self.assertEqual(data["address"], value)
+                self.assertLessEqual(start, data["sampledAt"])
+                self.assertLessEqual(data["sampledAt"], time.time_ns() // 1_000_000)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+            else:
+                self.assertFalse(path.exists())
+            self.assertEqual(self.box.status.read_bytes(), status)
+        address.reset_mock()
+        with self.assertRaises(StopIteration):
+            self.cloud().heartbeat()
+        address.assert_not_called()
+        self.assertFalse(path.exists())
+
     def test_exact_commit_job_and_restart(self):
         def install(args, runner, state, checkout, *, web_commit, on_stage):
             self.assertEqual((args.role, args.action, args.ref), ("hub", "update", self.version))

@@ -5,7 +5,15 @@ import { DEFAULT_DEVICE_ILLUSTRATION } from '../../../shared/device-art.js';
 import { plcBoardLabel } from '../board-illustration';
 import { Icon } from '../icons';
 import { DeviceArt } from '../device-art';
-import { deviceName, kinds, moduleIcons, rows, statusText, titles } from '../model';
+import {
+  configuredHeating,
+  deviceName,
+  kinds,
+  moduleIcons,
+  rows,
+  statusText,
+  titles,
+} from '../model';
 import { Badge } from './common';
 
 /** Показывает PLC, его иллюстрацию и только свежую подтверждённую тревогу. */
@@ -51,6 +59,11 @@ export function DeviceCard({ device, onOpen }: { device: DeviceView; onOpen: () 
                 : rows(device.controllers[kind]?.data.items).length}
             </span>
           ))}
+        {configuredHeating(device) && (
+          <span title={titles.heating}>
+            <Icon name={moduleIcons.heating} />1
+          </span>
+        )}
       </div>
       <span class="device-open-label">
         Открыть контроллер <Icon name="arrow" />

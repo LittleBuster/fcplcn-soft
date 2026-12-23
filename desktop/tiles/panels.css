@@ -11,6 +11,7 @@
 @import '../../hub/web/src/styles/reduced-motion.css';
 @import '../../hub/web/src/features/cameras/styles.css';
 @import '../../cloud/web/src/styles/history.css';
+@import '../renderer/select.css';
 
 :host {
   --panel-2: #151a20;
@@ -46,8 +47,7 @@
   display: none !important;
 }
 
-.home-panel-heading,
-.panel-back {
+.home-panel-heading {
   display: flex;
   align-items: center;
   gap: 18px;
@@ -146,6 +146,31 @@
   background: var(--panel-2);
 }
 
+/* Keep the time zone editable and use the same picker as the other fields. */
+.scene-timezone {
+  min-width: 0;
+  position: relative;
+}
+.scene-timezone input {
+  padding-right: 40px;
+}
+:host .scene-timezone select {
+  position: absolute;
+  bottom: 1px;
+  right: 1px;
+  min-width: 0;
+  width: 36px;
+  background: transparent;
+  color: transparent;
+  border: none;
+}
+.scene-timezone select::picker(select) {
+  min-width: 240px;
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block;
+  justify-self: end;
+}
+
 .schedule-switch {
   flex: none;
   width: 38px;
@@ -177,17 +202,149 @@
   opacity: 0.6;
 }
 
-:host .device-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+:host([data-home-panel='controllers']) .home-panel-heading {
+  margin-bottom: 14px;
 }
-
-.home-plc-editor {
-  display: block;
+:host([data-home-panel='controllers']) .devices-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  gap: 12px;
+}
+.devices-toolbar > .section-heading {
+  margin: 0;
+  order: 2;
+}
+.devices-toolbar .section-meta {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.devices-toolbar .section-heading > h2 {
+  display: none;
+}
+.devices-toolbar .device-filters {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+}
+.devices-toolbar .search-field {
+  max-width: 338px;
+}
+.devices-toolbar .room-filter {
+  max-width: 220px;
+}
+.devices-toolbar :is(input, select) {
+  min-height: 38px;
+  font-size: 13px;
+}
+.controller-tile {
+  position: relative;
+  min-height: 0;
+}
+.controller-tile .device-card {
   width: 100%;
-  height: max(410px, calc(100dvh - 255px));
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--bg);
+  height: 100%;
+  padding: 11px 16px 0;
+  display: grid;
+  grid-template-rows: 32px minmax(0, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.controller-tile .device-card:focus-visible {
+  outline-offset: -2px;
+}
+.controller-tile .device-topline {
+  flex-wrap: nowrap;
+  padding-right: 41px;
+}
+.controller-tile .device-topline .eyebrow {
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.1px;
+}
+.controller-tile .badge {
+  flex: none;
+  padding-inline: 9px;
+  font-size: 11px;
+}
+.controller-tile .device-illustration {
+  min-height: 0;
+  height: auto;
+  margin: 4px 0;
+}
+.controller-tile .device-art {
+  width: 100%;
+  height: 100%;
+}
+.controller-tile .device-art svg {
+  height: 100%;
+}
+.controller-tile .device-card-title h3 {
+  font-size: 17px;
+}
+.controller-tile .device-card-title .icon {
+  color: var(--mint);
+}
+.controller-tile :is(.eyebrow, h3, .device-model) {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.controller-tile .device-model {
+  margin-top: 2px;
+  font-size: 11px;
+}
+.controller-tile .device-modules {
+  margin-top: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  gap: 6px clamp(7px, 3cqw, 16px);
+  min-height: 38px;
+}
+.controller-tile .device-modules:empty {
+  display: none;
+}
+.controller-tile .device-card:has(.device-modules:empty) {
+  padding-bottom: 14px;
+}
+.controller-tile .device-modules span {
+  font-size: 12px;
+}
+.controller-tile .device-open-label {
+  display: none;
+}
+:host .controller-tile .controller-settings {
+  position: absolute;
+  top: 11px;
+  right: 12px;
+  padding: 0;
+  min-height: 32px;
+  width: 32px;
+}
+@container card (height < 248px) {
+  .controller-tile .device-card {
+    padding: 7px 12px 0;
+  }
+  :host .controller-tile .controller-settings {
+    top: 8px;
+  }
+  .controller-tile .device-card-title h3 {
+    font-size: 15px;
+  }
+  .controller-tile .device-modules {
+    min-height: 30px;
+    margin-top: 6px;
+    padding: 6px 0;
+  }
+}
+:host .firmware-sheet .cloud-firmware {
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.firmware-sheet .cloud-firmware-heading {
+  display: none;
 }
 
 .card,

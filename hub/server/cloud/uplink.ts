@@ -1,5 +1,5 @@
 /** @file Outbound cloud uplink. PLC traffic and autonomous logic remain entirely local. */
-import { log } from '../../shared/node/service-log.js';
+import { LinkDiagnostics, mqttErrorCode } from '../../shared/node/link-diagnostics.js';
 import { dispatchHubRoute } from '../control-routes.js';
 import mqtt, { type MqttClient } from 'mqtt';
 import { randomUUID, createHash } from 'node:crypto';
@@ -9,6 +9,7 @@ import {
   CLOUD_TOPIC_PREFIX,
   cloudObject,
   cloudPermitted,
+  cloudBackgroundRead,
   type CloudReply,
   type CloudRequest,
   type HubCloudView,
@@ -32,11 +33,12 @@ interface Context {
   abort: AbortController;
   ready: boolean;
   sequence: number;
+  lastPublication?: { at: number; sequence: number; bytes: number };
   requestSequence: number;
   pending: number;
   chain: Promise<void>;
-  pendingPhotos: number;
-  photoChain: Promise<void>;
+  pendingBackground: number;
+  backgroundChain: Promise<void>;
   inFlight: Set<string>;
   cache: Map<string, { signature: string; reply: CloudReply }>;
 }
@@ -68,10 +70,12 @@ async function responseJson(response: Response, maximum = 65536): Promise<unknow
   }
 }
 export class HubCloud {
+  private readonly diagnostics = new LinkDiagnostics('CLOUD');
   private context: Context | null = null;
   private generation = 0;
   private readonly began = performance.now();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly publishIntervalMs: number;
   private pairing = false;
   private readonly request: typeof fetch;
   private status: HubCloudView['status'] = {
@@ -86,6 +90,7 @@ export class HubCloud {
     private readonly options: HubCloudOptions = {},
   ) {
     this.request = options.request || fetch;
+    this.publishIntervalMs = options.publishIntervalMs ?? 2000;
   }
   private uptime(): number {
     return Math.floor(performance.now() - this.began);
@@ -113,6 +118,7 @@ export class HubCloud {
     );
   }
   private async retire(): Promise<void> {
+    this.diagnostics.stop();
     this.generation++;
     const context = this.context;
     this.context = null;
@@ -135,6 +141,7 @@ export class HubCloud {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     old?.client.end(true);
+    this.diagnostics.stop();
     const config = this.store.privateConfig();
     this.status = {
       state: this.store.error ? 'error' : 'disabled',
@@ -143,6 +150,7 @@ export class HubCloud {
       lastPublishedAt: null,
     };
     if (!config.enabled || !config.claim || this.store.error) return;
+    this.diagnostics.start();
     const credentials = config.claim.broker;
     this.status.state = 'connecting';
     const client = mqtt.connect(credentials.brokerUrl, {
@@ -169,15 +177,24 @@ export class HubCloud {
       requestSequence: 0,
       pending: 0,
       chain: Promise.resolve(),
-      pendingPhotos: 0,
-      photoChain: Promise.resolve(),
+      pendingBackground: 0,
+      backgroundChain: Promise.resolve(),
       inFlight: new Set(),
       cache: new Map(),
     };
     this.context = context;
+    let offlineSince: number | undefined;
     const offline = () => {
       if (!this.current(context)) return;
-      if (context.ready) log.warn('CLOUD', 'Связь с облаком потеряна');
+      // MQTT.js can emit both offline and close for the same interruption.
+      if (offlineSince === undefined) {
+        offlineSince = this.uptime();
+        const last = context.lastPublication;
+        const detail = last
+          ? ` Последняя отправка №${last.sequence}, ${last.bytes} Б, ${offlineSince - last.at} мс назад.`
+          : ' Успешных отправок не было.';
+        this.diagnostics.warn('offline', 'Соединение с облачным брокером закрыто.' + detail);
+      }
       context.ready = false;
       context.abort.abort();
       context.abort = new AbortController();
@@ -193,18 +210,30 @@ export class HubCloud {
     };
     client.on('offline', offline);
     client.on('close', offline);
-    client.on('error', () => {
+    client.on('disconnect', ({ reasonCode }) => {
       if (this.current(context))
-        this.status = {
-          ...this.status,
-          state: 'error',
-          error: 'Не удалось подключиться к облачному брокеру',
-        };
+        this.diagnostics.warn(
+          'disconnect',
+          `Облачный брокер прислал MQTT DISCONNECT, код ${reasonCode ?? 0}`,
+        );
+    });
+    client.on('error', (error) => {
+      if (!this.current(context)) return;
+      this.diagnostics.warn(
+        'mqtt-error',
+        `Ошибка связи с облачным брокером, код ${mqttErrorCode(error)}`,
+      );
+      this.status = {
+        ...this.status,
+        state: 'error',
+        error: 'Не удалось подключиться к облачному брокеру',
+      };
     });
     client.on('connect', () => {
       if (!this.current(context)) return;
       context.sessionId = randomUUID();
       context.sequence = 0;
+      context.lastPublication = undefined;
       context.requestSequence = 0;
       context.cache.clear();
       client.subscribe(
@@ -214,7 +243,11 @@ export class HubCloud {
           if (!this.current(context)) return;
           context.ready = !error && grants?.length === 1 && grants[0].qos <= 2;
           if (!context.ready) {
-            log.warn('CLOUD', 'Брокер не разрешил канал управления хабом');
+            const code = error ? mqttErrorCode(error) : (grants?.[0]?.qos ?? 'нет ответа');
+            this.diagnostics.warn(
+              'subscribe',
+              `Брокер не разрешил канал управления хабом, код ${code}`,
+            );
             this.status = {
               ...this.status,
               state: 'error',
@@ -228,7 +261,12 @@ export class HubCloud {
             lastConnectedAt: new Date().toISOString(),
             lastPublishedAt: null,
           };
-          log.info('CLOUD', 'Хаб подключён к облаку');
+          this.diagnostics.info(
+            offlineSince === undefined
+              ? 'Хаб подключён к облаку'
+              : `Связь с облаком восстановлена после ${this.uptime() - offlineSince} мс простоя`,
+          );
+          offlineSince = undefined;
           this.publish(context, 'hello');
         },
       );
@@ -251,10 +289,7 @@ export class HubCloud {
       if (!cloudObject(value)) return;
       this.receive(context, value as unknown as CloudRequest);
     });
-    this.timer = setInterval(
-      () => this.publish(context, 'state'),
-      this.options.publishIntervalMs ?? 2000,
-    ).unref();
+    this.timer = setInterval(() => this.publish(context, 'state'), this.publishIntervalMs).unref();
   }
   private publish(context: Context, kind: 'hello' | 'state'): void {
     const config = this.store.privateConfig();
@@ -282,27 +317,67 @@ export class HubCloud {
       requestSequence: context.requestSequence,
       snapshot,
     });
-    if (!state) return;
+    if (!state) {
+      this.diagnostics.warn(
+        'invalid',
+        `Снимок №${context.sequence} не прошёл проверку, отправка пропущена`,
+      );
+      return;
+    }
+    const { sequence, sessionId } = state;
     let encoded = JSON.stringify(state);
-    if (Buffer.byteLength(encoded) > CLOUD_MAX_PACKET) {
+    const originalBytes = Buffer.byteLength(encoded);
+    let bytes = originalBytes;
+    if (bytes > CLOUD_MAX_PACKET) {
       state.snapshot.scenes.runs = [];
       state.snapshot.commands = [];
       state.snapshot.outages = [];
       state.snapshot.cloudTruncated = true;
       encoded = JSON.stringify(state);
+      bytes = Buffer.byteLength(encoded);
     }
-    if (Buffer.byteLength(encoded) > CLOUD_MAX_PACKET) {
+    if (bytes > CLOUD_MAX_PACKET) {
       state.snapshot.devices = state.snapshot.devices.slice(0, 32);
       state.snapshot.scenes.definitions = state.snapshot.scenes.definitions.slice(0, 8);
       encoded = JSON.stringify(state);
+      bytes = Buffer.byteLength(encoded);
     }
-    if (Buffer.byteLength(encoded) > CLOUD_MAX_PACKET) return;
+    if (bytes > CLOUD_MAX_PACKET) {
+      this.diagnostics.warn(
+        'oversized',
+        `Снимок №${sequence} пропущен. После сокращения ${bytes} Б из ${originalBytes} Б, лимит ${CLOUD_MAX_PACKET} Б`,
+      );
+      return;
+    }
+    if (originalBytes > CLOUD_MAX_PACKET)
+      this.diagnostics.warn(
+        'truncated',
+        `Снимок №${sequence} сокращён с ${originalBytes} до ${bytes} Б`,
+      );
+    const last = context.lastPublication;
+    if (last) {
+      const gap = this.uptime() - last.at;
+      if (gap >= 3 * this.publishIntervalMs)
+        this.diagnostics.warn(
+          'gap',
+          `Пауза между отправками ${gap} мс. Снимок №${sequence}, ${bytes} Б`,
+        );
+    }
     context.client.publish(
       `${CLOUD_TOPIC_PREFIX}/${config.claim.hubId}/${kind}`,
       encoded,
       { qos: 0, retain: false, properties: { messageExpiryInterval: 10 } },
       (error) => {
-        if (!error && this.current(context)) this.status.lastPublishedAt = new Date().toISOString();
+        if (!this.current(context) || context.sessionId !== sessionId) return;
+        if (error) {
+          this.diagnostics.warn(
+            'publish',
+            `Снимок №${sequence}, ${bytes} Б не отправлен, код ${mqttErrorCode(error)}`,
+          );
+          return;
+        }
+        context.lastPublication = { at: this.uptime(), sequence, bytes };
+        this.status.lastPublishedAt = new Date().toISOString();
       },
     );
   }
@@ -330,8 +405,7 @@ export class HubCloud {
       !cloudPermitted(request.actor, request.method, request.path, request.body)
     )
       return;
-    const camera = cameraRoute(request.method, request.path)?.kind;
-    const photo = camera === 'snapshot';
+    const background = cloudBackgroundRead(request.method, request.path);
     const signature = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const existing = context.cache.get(request.id);
     if (existing) {
@@ -340,20 +414,20 @@ export class HubCloud {
     }
     if (
       context.inFlight.has(request.id) ||
-      (photo ? context.pendingPhotos >= 2 : context.pending >= 8)
+      (background ? context.pendingBackground >= 2 : context.pending >= 8)
     )
       return;
     const remaining = request.expiresAtUptimeMs - this.uptime();
     if (request.sequence <= context.requestSequence || remaining < 250 || remaining > 15000) {
-      this.finishRequest(context, this.expired(request), signature, photo);
+      this.finishRequest(context, this.expired(request), signature, background);
       return;
     }
     // Both queues share a wire sequence. Admit in MQTT arrival order before either queue runs.
     context.requestSequence = request.sequence;
     context.inFlight.add(request.id);
     const connectionSignal = context.abort.signal;
-    const pending = photo ? 'pendingPhotos' : 'pending';
-    const chain = photo ? 'photoChain' : 'chain';
+    const pending = background ? 'pendingBackground' : 'pending';
+    const chain = background ? 'backgroundChain' : 'chain';
     context[pending]++;
     context[chain] = context[chain]
       .then(() => this.consume(context, request, connectionSignal, config.url, signature))
@@ -444,23 +518,28 @@ export class HubCloud {
       }
     }
     if (!live()) return;
-    this.finishRequest(context, reply, signature, camera === 'snapshot');
+    this.finishRequest(
+      context,
+      reply,
+      signature,
+      cloudBackgroundRead(request.method, request.path),
+    );
   }
   private finishRequest(
     context: Context,
     reply: CloudReply,
     signature: string,
-    photo: boolean,
+    background: boolean,
   ): void {
     // Private configuration/backup replies stay only in this bounded RAM duplicate cache, never telemetry.
-    // A one-shot picture has no replay value; the sequence check rejects an old request.
+    // Skip transient LAN results and snapshots. The sequence check rejects an old request.
     if (Buffer.byteLength(JSON.stringify(reply)) > CLOUD_MAX_PACKET)
       reply = {
         ...reply,
         status: 413,
         data: { error: 'Ответ слишком велик. Запросите меньшую часть истории.' },
       };
-    if (!photo) {
+    if (!background) {
       context.cache.set(reply.id, { signature, reply });
       while (context.cache.size > 16) context.cache.delete(context.cache.keys().next().value!);
     }

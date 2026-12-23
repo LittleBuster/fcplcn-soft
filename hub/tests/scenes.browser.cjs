@@ -74,6 +74,18 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
     await editor.waitFor();
     while (await editor.locator('[data-scene-action-id]').count())
       await editor.locator('[data-scene-action-id]').last().locator('[data-scene-remove]').click();
+    const fixed = editor.locator('[data-scene-fixed]');
+    if (id === 'home' || id === 'away') {
+      assert.deepEqual(await fixed.locator('strong').allTextContents(), [
+        id === 'home' ? 'Снять с охраны' : 'Поставить на охрану',
+        id === 'home' ? 'Открыть краны' : 'Закрыть краны',
+      ]);
+      assert.equal(await fixed.locator('button, input, select').count(), 0);
+      assert.equal(await editor.locator('.scene-empty-actions').count(), 0);
+      assert.match(await editor.textContent(), /Дополнительные действия\s*0 \/ 64/);
+    } else {
+      assert.equal(await fixed.count(), 0);
+    }
     for (const action of actions) {
       await editor.locator('[data-scene-add]').click();
       const row = editor.locator('[data-scene-action-id]').last();
@@ -235,6 +247,11 @@ async function checkScenes({ page, context, base, engine, artifacts }) {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('[data-nav="scenes"]').click();
   assert.match(await page.locator('[data-scenes-group="instant"]').textContent(), /Мгновенные/);
+  for (const id of ['home', 'away', 'prepare']) {
+    const heading = page.locator(`[data-scene-definition-id="${id}"] .scene-library-card-heading`);
+    // Home and Away each have two fixed actions and one extra. Prepare has three extras.
+    assert.match(await heading.textContent(), /3 действия/);
+  }
   assert.match(
     await page.locator('[data-scenes-group="scheduled"]').textContent(),
     /По расписанию/,

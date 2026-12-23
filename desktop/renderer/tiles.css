@@ -90,8 +90,89 @@
 .devices .pult-pump-temperatures small {
   color: inherit;
 }
+
+.devices.pult-page .pult-kind-heating {
+  container-type: inline-size;
+}
+.devices.pult-page .pult-tile.pult-kind-heating .pult-monitoring-face {
+  position: relative;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+
+  .pult-tile-power {
+    grid-area: 1 / -2 / 3 / -1;
+    padding: 0;
+  }
+  .pult-tile-power[aria-pressed='true'] {
+    color: var(--accent-text);
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .pult-tile-power:enabled:hover {
+    box-shadow: 0 0 0 3px var(--accent-line);
+  }
+  /* Extend the native switch across the face, keeping the floor dialog independent. */
+  .pult-tile-power:enabled::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .pult-tile-power:enabled:hover::after {
+    background: #83e5c107;
+  }
+  .pult-floor-trigger {
+    position: relative;
+    z-index: 1;
+  }
+  .pult-boiler-temperatures:not(:has([data-available='true'])) {
+    display: none;
+  }
+  @container (width < 265px) {
+    column-gap: 4px;
+    .pult-tile-name {
+      font-size: 14px;
+    }
+    .pult-boiler-temperatures .pult-tile-reading {
+      font-size: 18px;
+    }
+    .pult-boiler-temperatures .pult-tile-humidity {
+      font-size: 14px;
+    }
+  }
+}
+
+/* A boiler without floor circuits or probe readings has room for a full-size icon. */
+.devices.pult-page
+  .pult-kind-heating
+  .pult-monitoring-face:not(
+    :has(.pult-floor-trigger, .pult-pump-temperatures, [data-available='true'])
+  ) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 36px 24px 1fr;
+  column-gap: 10px;
+  padding: 14px 16px 10px;
+
+  .pult-tile-icon {
+    grid-row: 1 / span 2;
+  }
+  .pult-tile-icon .icon {
+    width: 60px;
+    height: 60px;
+  }
+  .pult-tile-name {
+    align-self: end;
+  }
+  .pult-tile-state {
+    grid-column: 2;
+    font-size: 12px;
+  }
+  .pult-monitoring-outputs {
+    padding-top: 9px;
+    gap: 6px;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
-  .devices [aria-busy='true'] :is(.pult-tile-power, .irrigation-switch) .icon {
+  .devices [aria-busy='true'] :is(.pult-tile-power, .irrigation-switch) .icon,
+  .devices .pult-tile-power[aria-busy='true'] .icon {
     animation: spin 1s linear infinite;
   }
 }

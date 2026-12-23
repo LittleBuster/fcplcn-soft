@@ -200,6 +200,87 @@ async function pending(check: () => boolean) {
   }
 }
 
+test('built-in modes command each guard once without extra actions or water zones', async (t) => {
+  const { control, scenes, engine, house } = fixture(t);
+  for (const [mode, armed] of [
+    ['home', false],
+    ['away', true],
+  ] as const) {
+    engine.calls.length = 0;
+    control.runScene(mode);
+    await settled(scenes);
+    const run = scenes.snapshot().runs[0];
+    assert.equal(run.status, 'completed');
+    assert.equal(run.results.length, 2);
+    assert.ok(
+      run.results.every(
+        (r) =>
+          r.source === 'security' &&
+          r.itemId === 'alarm' &&
+          r.value === armed &&
+          r.status === 'applied',
+      ),
+    );
+    assert.deepEqual(engine.calls.map((c) => c.deviceId).sort(), ['fcplcn-a', 'fcplcn-b']);
+    assert.ok(house.snapshot().devices.every((d) => d.actualArmed === armed));
+  }
+});
+
+test('a house without PLCs records the intent but cannot confirm security or report an empty scene', async (t) => {
+  const engine = new Engine();
+  engine.state.devices = [];
+  const { control, scenes, house } = fixture(t, engine);
+  for (const mode of ['home', 'away'] as const) {
+    control.runScene(mode);
+    const run = scenes.snapshot().runs[0];
+    assert.equal(house.snapshot().desiredArmed, mode === 'away');
+    assert.equal(run.status, 'failed');
+    assert.match(run.error!, /Хаб не видит ПЛК с охраной/);
+    assert.equal(engine.calls.length, 0);
+  }
+  assert.equal(scenes.run('prepare').status, 'empty');
+});
+
+test('home can disarm a live armed module without zones but never enables a disabled guard', async (t) => {
+  const engine = new Engine();
+  const [armed, disabled] = engine.state.devices;
+  Object.assign(armed.controllers.security!.data, {
+    items: [],
+    readyToArm: false,
+    armed: true,
+    triggered: true,
+  });
+  disabled.controllers.security!.data.enabled = false;
+  const { control, scenes } = fixture(t, engine);
+  control.runScene('home');
+  await settled(scenes);
+  assert.equal(scenes.snapshot().runs[0].status, 'completed');
+  assert.deepEqual(
+    engine.calls.map((c) => [c.deviceId, c.controller, c.value]),
+    [[armed.id, 'security', false]],
+  );
+  assert.equal(armed.controllers.security!.data.armed, false);
+  control.runScene('away');
+  await settled(scenes);
+  assert.equal(scenes.snapshot().runs[0].status, 'failed');
+  assert.equal(engine.calls.length, 1);
+});
+
+test('a rediscovered PLC awaiting fresh security data stays in the scene as unavailable', async (t) => {
+  const { engine, control, house, scenes } = fixture(t);
+  house.snapshot();
+  delete engine.state.devices[0].controllers.security;
+  control.runScene('home');
+  await settled(scenes);
+  const run = scenes.snapshot().runs[0];
+  assert.equal(run.status, 'partial');
+  assert.equal(run.results.find((r) => r.deviceId === 'fcplcn-a')?.status, 'unavailable');
+  assert.deepEqual(
+    engine.calls.map((c) => c.deviceId),
+    ['fcplcn-b'],
+  );
+});
+
 test('concurrent source touches use one durable CAS intent; duplicates and old revisions never toggle twice', async (t) => {
   const f = fixture(t);
   assert.equal(f.house.snapshot().desiredArmed, null);

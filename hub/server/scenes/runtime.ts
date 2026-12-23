@@ -2,7 +2,11 @@
 import { randomUUID } from 'node:crypto';
 import type { ActivityActor } from '../../shared/activity.js';
 import { rows } from '../../shared/controller-items.js';
-import { sceneTargetChannels } from '../../shared/scene-targets.js';
+import {
+  houseSecurityAction,
+  missingHouseSecurity,
+  sceneTargetChannels,
+} from '../../shared/scene-targets.js';
 import type { HubEngine, EngineSnapshot } from '../../src/engine-types.js';
 import type {
   DeviceView,
@@ -106,8 +110,9 @@ export class SceneRuntime {
     const definition = findDefinition(this.store.definitions, id);
     const snapshot = this.engine.snapshot();
     const planned: PlannedTarget[] = [];
-    const water = id === 'home' || id === 'away' ? planWater(snapshot, id === 'home') : [];
-    if (id === 'home' || id === 'away') {
+    const security = houseSecurityAction(id);
+    const water = security ? planWater(snapshot, id === 'home') : [];
+    if (security) {
       for (const device of this.houseSecurity?.inventory(snapshot, trigger) || snapshot.devices) {
         if (!device.controllers.security) continue;
         planned.push(
@@ -116,9 +121,7 @@ export class SceneRuntime {
             {
               id: `security:${device.id}`,
               deviceId: device.id,
-              controller: 'security',
-              itemId: 'alarm',
-              value: id === 'away',
+              ...security,
             },
             'security',
             snapshot,
@@ -156,7 +159,7 @@ export class SceneRuntime {
       startedAt: new Date().toISOString(),
       completedAt: null,
       results,
-      error: null,
+      error: missingHouseSecurity(id, results),
     };
     if (run.status !== 'running') {
       run.status = resultStatus(run);
@@ -282,7 +285,13 @@ export class SceneRuntime {
     } else if (
       this.houseSecurity &&
       controller === 'security' &&
-      !rows(module?.data.items).length
+      !rows(module?.data.items).length &&
+      // An active alarm must still be disarmed if the PLC reports no zones.
+      !(
+        source === 'security' &&
+        !action.value &&
+        (module?.data.armed === true || module?.data.triggered === true)
+      )
     ) {
       result.status = 'skipped';
       result.error = 'Охрана не настроена; добавьте датчики на PLC';

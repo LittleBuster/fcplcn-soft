@@ -211,8 +211,31 @@ test('Remote role allowlist does not expose private services or maintenance to a
   assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt'), false);
   assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt/shared'), false);
   assert.equal(cloudPermitted(owner, 'POST', '/plc-mqtt/shared/disable'), false);
-  assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/scan'), false);
-  assert.equal(cloudPermitted(owner, 'POST', '/plc-discovery/add'), false);
+  const search = '/plc-discovery/';
+  const candidate = { deviceId: 'fcplcn-1', ip: '192.168.10.12' };
+  assert.equal(cloudPermitted(owner, 'GET', search + 'network'), true);
+  assert.equal(cloudPermitted(owner, 'POST', search + 'scan', {}), true);
+  assert.equal(cloudPermitted(owner, 'POST', search + 'add', candidate), true);
+  for (const actor of [viewer, operator, { ...owner, source: 'telegram' as const }]) {
+    assert.equal(cloudPermitted(actor, 'GET', search + 'network'), false);
+    assert.equal(cloudPermitted(actor, 'POST', search + 'scan', {}), false);
+    assert.equal(cloudPermitted(actor, 'POST', search + 'add', candidate), false);
+  }
+  for (const path of ['network', 'scan', 'add']) {
+    assert.equal(
+      cloudPermitted(owner, path === 'network' ? 'GET' : 'POST', search + path, {
+        ...(path === 'add' ? candidate : {}),
+        address: '10.0.1.1',
+      }),
+      false,
+    );
+  }
+  assert.equal(
+    cloudPermitted(owner, 'POST', search + 'add', { ...candidate, password: 'alone' }),
+    false,
+  );
+  assert.equal(cloudPermitted(owner, 'GET', search + 'scan'), false);
+  assert.equal(cloudPermitted(owner, 'POST', search + 'unlink', candidate), false);
   const rs485 = '/devices/fcplcn-test/service/network/rs485';
   assert.equal(cloudPermitted(owner, 'GET', rs485 + '/diagnostics'), true);
   assert.equal(cloudPermitted(owner, 'POST', rs485 + '/probe'), true);
@@ -341,6 +364,35 @@ test('Archive download grants accept a time and ticket for web viewers only', ()
   assert.equal(cameraArchiveDownloadQuery(new URLSearchParams('at=100&at=200')), null);
   assert.equal(cameraArchiveDownloadFilename('FCPLCn-2026-12-11_12-00-00.ts'), true);
   assert.equal(cameraArchiveDownloadFilename('FCPLCn-2026-12-11.ts\n'), false);
+});
+
+test('only the owner can change heating permission against a specific PLC revision', () => {
+  const owner = { userId: 'owner', role: 'owner' } as const;
+  const path = '/devices/fcplcn-test/service/controllers/heating/enabled';
+  const body = { value: true, baseRevision: 1 };
+  for (const value of [false, true]) {
+    for (const role of ['owner', 'viewer', 'operator'] as const) {
+      assert.equal(
+        cloudPermitted({ userId: role, role }, 'POST', path, { ...body, value }),
+        role === 'owner',
+      );
+    }
+  }
+  assert.equal(cloudPermitted({ ...owner, source: 'telegram' }, 'POST', path, body), false);
+  for (const method of ['GET', 'PUT', 'PATCH', 'DELETE'])
+    assert.equal(cloudRoute(method, path), false);
+  for (const invalid of [path + '/other', path + '?value=true', path.replace('heating', 'power')])
+    assert.equal(cloudRoute('POST', invalid), false);
+  for (const invalid of [
+    undefined,
+    { value: false },
+    { ...body, value: 'true' },
+    { ...body, boilerRelayId: 'rly-0/1' },
+    { ...body, baseRevision: 0 },
+    { ...body, baseRevision: 1.5 },
+    { ...body, baseRevision: 0x1_0000_0000 },
+  ])
+    assert.equal(cloudPermitted(owner, 'POST', path, invalid), false);
 });
 
 test('all graph types are read-only for cloud home members', () => {

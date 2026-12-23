@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { AdminUserUpdate, AdminUserView, AdminUsersView } from '../../../shared/api.js';
+import type {
+  AdminUserUpdate,
+  AdminUserView,
+  AdminUsersView,
+  CloudUser,
+} from '../../../shared/api.js';
 import { api } from '../api';
 import { AdminUserPermissions } from '../components/admin-user-permissions';
+import { ChangePasswordDialog } from '../components/change-password-dialog';
 import { CreateUserDialog } from '../components/create-user-dialog';
 import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
@@ -10,10 +16,12 @@ function UserCard({
   user,
   homes,
   onSaved,
+  onChangePassword,
 }: {
   user: AdminUserView;
   homes: AdminUsersView['homes'];
   onSaved: (user: AdminUserView) => void;
+  onChangePassword?: (button: HTMLButtonElement) => void;
 }) {
   const [draft, setDraft] = useState<AdminUserUpdate>(user);
   const [saving, setSaving] = useState(false);
@@ -81,6 +89,18 @@ function UserCard({
             {user.email && user.email !== user.username ? ` · ${user.email}` : ''}
           </span>
         </div>
+        {onChangePassword && (
+          <button
+            type="button"
+            class="button secondary"
+            aria-haspopup="dialog"
+            disabled={saving}
+            onClick={(event) => onChangePassword(event.currentTarget)}
+          >
+            <Icon name="key" />
+            Изменить пароль
+          </button>
+        )}
       </header>
       <AdminUserPermissions value={draft} homes={homes} disabled={saving} onChange={edit} />
       <footer class="admin-user-footer">
@@ -101,15 +121,20 @@ function UserCard({
 export function AdminUsersPage({
   onBack,
   onUserSaved,
+  currentUser,
+  onPasswordChanged,
 }: {
   onBack: () => void;
   onUserSaved: (userId: string) => void;
+  currentUser: CloudUser | null;
+  onPasswordChanged: () => void;
 }) {
   const [directory, setDirectory] = useState<AdminUsersView>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [creating, setCreating] = useState(false);
-  const [createdMessage, setCreatedMessage] = useState('');
+  const [message, setMessage] = useState('');
+  const [passwordTrigger, setPasswordTrigger] = useState<HTMLButtonElement | null>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -141,7 +166,7 @@ export function AdminUsersPage({
         : [...current.users, user];
       return { ...current, users };
     });
-    setCreatedMessage(`Пользователь «${user.username}» создан`);
+    setMessage(`Пользователь «${user.username}» создан`);
   }
 
   return (
@@ -156,7 +181,7 @@ export function AdminUsersPage({
             disabled={!directory}
             aria-haspopup="dialog"
             onClick={() => {
-              setCreatedMessage('');
+              setMessage('');
               setCreating(true);
             }}
           >
@@ -168,12 +193,25 @@ export function AdminUsersPage({
           </button>
         </div>
       </section>
-      {createdMessage ? (
+      {message ? (
         <p class="notice success" role="status">
           <Icon name="check" />
-          {createdMessage}
+          {message}
         </p>
       ) : null}
+      {passwordTrigger && currentUser?.isAdmin && (
+        <ChangePasswordDialog
+          user={currentUser}
+          onClose={(changed) => {
+            setPasswordTrigger(null);
+            passwordTrigger.focus({ preventScroll: true });
+            if (changed) {
+              setMessage('Пароль изменён. На других устройствах потребуется войти заново.');
+              onPasswordChanged();
+            }
+          }}
+        />
+      )}
       {creating && directory ? (
         <CreateUserDialog
           homes={directory.homes}
@@ -201,7 +239,20 @@ export function AdminUsersPage({
       ) : directory ? (
         <div class="admin-users-grid">
           {directory.users.map((user) => (
-            <UserCard key={user.id} user={user} homes={directory.homes} onSaved={acceptUser} />
+            <UserCard
+              key={user.id}
+              user={user}
+              homes={directory.homes}
+              onSaved={acceptUser}
+              onChangePassword={
+                currentUser?.isAdmin && user.id === currentUser.id && user.isAdmin
+                  ? (button) => {
+                      setMessage('');
+                      setPasswordTrigger(button);
+                    }
+                  : undefined
+              }
+            />
           ))}
         </div>
       ) : (

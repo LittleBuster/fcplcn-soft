@@ -101,12 +101,20 @@ export function createLeaksUI(context) {
     );
   }
 
-  function commandValve(model, id, open) {
+  async function commandValve(model, id, open, button) {
     const draft = () => model.draft.find((item) => item.id === id);
     const item = draft();
     if (state.controllersBusy || !item || !canOperate(model, item, open)) return;
     const baseRevision = model.snapshot.revision;
-    if (open && !window.confirm(`Открыть кран зоны «${item.name}» и сбросить срабатывание защиты?`))
+    if (
+      open &&
+      !(await context.confirmAction(
+        button,
+        `Открыть кран зоны «${item.name}»? ПЛК сбросит срабатывание защиты от протечки.`,
+        'Открыть кран',
+        true,
+      ))
+    )
       return;
     context.controllerCommand(model, 'state', id, async (version) => {
       const current = draft();
@@ -182,7 +190,7 @@ export function createLeaksUI(context) {
     close.addEventListener('click', () => commandValve(model, item.id, false));
     const open = action('Открыть кран…', 'button primary');
     open.dataset.leakOpen = '';
-    open.addEventListener('click', () => commandValve(model, item.id, true));
+    open.addEventListener('click', () => commandValve(model, item.id, true, open));
     actions.append(close, open);
 
     const heading = element('div', 'socket-card-header');

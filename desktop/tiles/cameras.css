@@ -3,6 +3,7 @@
 @import '../../hub/web/src/styles/base.css';
 @import '../../hub/web/src/styles/controls.css';
 @import '../../hub/web/src/styles/reduced-motion.css';
+@import '../renderer/select.css';
 
 :host {
   --accent: var(--mint);
@@ -50,11 +51,6 @@ input[type='checkbox']:enabled {
   cursor: pointer;
 }
 
-summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-
 .button {
   font-size: 13px;
   padding: 9px 13px;
@@ -68,34 +64,238 @@ summary:focus-visible {
   gap: 6px;
 }
 
+:host .cameras-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
 :host .cameras-heading h1 {
-  font-size: 30px;
+  font-size: 28px;
   line-height: 1.2;
   font-weight: 620;
   letter-spacing: -0.02em;
 }
 
-.cameras-heading-actions {
-  margin-left: auto;
+:host .cameras-heading,
+:host .cameras-heading-actions {
+  flex-wrap: nowrap;
 }
 
-:host .camera-card-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 292px), 1fr));
-  gap: 14px;
+.cameras-heading slot {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.cameras-heading .button {
+  min-height: 38px;
+  padding: 8px 11px;
+  gap: 7px;
+}
+
+@media (max-width: 1260px) {
+  .cameras-heading [data-monitor-window] span {
+    display: none;
+  }
+}
+
+@media (max-width: 1110px) {
+  .cameras-heading .button {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+}
+
+/* The pager measures the available space. Only the image grows inside a cell. */
+.collection-grid.camera-card-grid {
+  align-items: stretch;
+}
+
+.collection-cell > .camera-card {
+  grid-template-rows: 32px minmax(0, 1fr);
+  gap: 8px;
+  padding: 9px 11px 11px;
+  min-height: 0;
+  height: 100%;
+}
+
+.collection-cell .camera-card-heading {
+  min-width: 0;
+  gap: 9px;
+}
+
+.camera-card-heading > h2 {
+  flex: 1;
+  font-size: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 
 :host .camera-card-heading > span {
+  width: 30px;
+  height: 30px;
+  border: 0;
   background: var(--accent-soft);
 }
 
-:host .camera-preview-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+.camera-card-heading > span .icon {
+  width: 17px;
+  height: 17px;
 }
 
-:host .camera-preview-video-actions {
-  display: grid;
-  grid-template-columns: 3fr 2fr;
+.collection-cell .camera-preview {
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 8px;
+  min-height: 0;
+  position: relative;
+}
+
+.camera-preview > .camera-thumbnail {
+  min-height: 0;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.camera-preview .camera-preview-actions,
+.camera-preview .camera-preview-video-actions {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.camera-preview .camera-preview-video-actions {
+  flex: 1;
+}
+
+.camera-preview-actions .button.small {
+  flex: auto;
+  min-height: 32px;
+  padding: 6px 8px;
+}
+
+.camera-card .button[data-camera-settings],
+.camera-card .button[data-camera-refresh] {
+  flex: 0 0 32px;
+  min-height: 32px;
+  padding: 0;
+  gap: 0;
+  font-size: 0;
+}
+
+.camera-preview > .camera-error {
+  position: absolute;
+  inset: auto 6px 46px;
+  background: #210f16ed;
+  padding: 4px 8px;
+  border-radius: 6px;
+  max-height: 3.8em;
+  overflow: auto;
+}
+
+@container (max-width: 358px) {
+  .camera-preview-photo-actions > time {
+    position: absolute;
+    bottom: 48px;
+    right: 8px;
+    border-radius: 6px;
+    padding: 2px 6px;
+    background: #090c0fcc;
+    color: var(--text);
+    pointer-events: none;
+  }
+}
+
+@container (max-height: 235px) {
+  .collection-cell > .camera-card {
+    gap: 5px;
+    padding: 6px 8px 8px;
+  }
+}
+
+/* Keep the connection, profile and recorder fields visible together. */
+.home-camera-search .camera-add-card {
+  width: 100%;
+  border: 0;
+  padding: 0;
+}
+
+.home-camera-search .camera-add-card > h2 {
+  display: none;
+}
+
+.home-camera-search .camera-discovery-form {
+  grid-template-columns: 1fr auto;
+  align-items: end;
+}
+
+.home-camera-search .camera-discovery-form > button {
+  grid-area: 1 / 2;
+}
+
+.home-camera-editor .camera-settings-form legend {
+  font-weight: 650;
+  font-size: 14px;
+  margin-bottom: 12px;
+  padding: 0;
+}
+
+.home-camera-editor .camera-fields {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.home-camera-editor .camera-fields label,
+.home-camera-editor .camera-recording-folder label {
+  color: var(--muted);
+}
+
+.home-camera-editor .camera-fields :is(input, select) {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.home-camera-editor .camera-fields .camera-clear-password {
+  grid-column: 1 / -1;
+  justify-self: end;
+  margin-top: -6px;
+}
+
+.home-camera-editor .camera-fields :has(> [data-camera-field='rtspPath']),
+.home-camera-editor .camera-rtsp-authentication,
+.home-camera-editor .camera-fields .camera-recording-folder {
+  grid-column: span 2;
+}
+
+.home-camera-editor
+  .camera-fields
+  :has(> [data-camera-field='channel']):has(~ .camera-rtsp-authentication) {
+  grid-column: span 2;
+}
+
+.home-camera-editor .camera-recording-settings {
+  padding: 15px 0 3px;
+  margin-top: 5px;
+  gap: 12px;
+}
+
+.home-camera-editor .camera-recording-toggle {
+  font-size: 14px;
+}
+
+.home-camera-editor .camera-form-actions {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.home-camera-editor .camera-delete {
+  margin-right: auto;
+}
+
+.home-camera-editor .camera-form-actions .button {
+  font-size: 13px;
+  padding-inline: 16px;
 }
 
 @media (max-width: 1150px) {

@@ -13,7 +13,7 @@ import {
   projectSceneAppearance,
   type SceneAppearance,
 } from '../../shared/scene-appearance.js';
-import { heatingSceneItemId } from '../../shared/scene-targets.js';
+import { heatingSceneItemId, houseSecurityAction } from '../../shared/scene-targets.js';
 import { SceneError, object, text, identifier, revision, only } from './validation.js';
 
 const MAX_ACTIONS = 64;
@@ -151,7 +151,7 @@ export function decodeActions(value: unknown, sceneId: string): SceneAction[] {
     const action = row as unknown as SceneAction;
     if (
       action.controller === 'security' &&
-      (action.itemId !== 'alarm' || sceneId === 'home' || sceneId === 'away')
+      (action.itemId !== 'alarm' || houseSecurityAction(sceneId))
     )
       throw new SceneError(
         'В режимах «Я дома» и «Ушел» охрана управляется общим действием; в остальных сценариях выберите канал alarm',

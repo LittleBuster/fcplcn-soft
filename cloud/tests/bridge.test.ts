@@ -302,6 +302,18 @@ test(
       { id: 'socket-1', name: 'Розетка', available: true, actual: false },
     ]);
     const actor = { userId: 'integration-owner', role: 'owner' as const };
+    const scanStarted = deferred<void>();
+    const scanReady = deferred<void>();
+    t.after(() => scanReady.resolve());
+    const search = control.discovery.scan.bind(control.discovery);
+    t.mock.method(control.discovery, 'scan', async (...args: Parameters<typeof search>) => {
+      scanStarted.resolve();
+      await scanReady.promise;
+      return search(...args);
+    });
+    const pendingScan = bridge.request(hubId, 'POST', '/plc-discovery/scan', {}, actor);
+    void pendingScan.catch(() => {});
+    await scanStarted.promise;
     const result = await bridge.request(
       hubId,
       'POST',
@@ -312,6 +324,8 @@ test(
     assert.equal(result.status, 200);
     assert.equal(calls, 1);
     assert.ok(lastBudget >= 250 && lastBudget <= 1000, 'WAN budget is not extended on the LAN hop');
+    scanReady.resolve();
+    assert.equal((await pendingScan).status, 200);
     await assert.rejects(
       bridge.request(
         hubId,
@@ -378,7 +392,7 @@ test(
     const photo = await pendingPhoto;
     assert.equal(photo.status, 200);
     assert.deepEqual(Buffer.from((photo.data as CameraSnapshot).jpeg, 'base64'), jpeg);
-    await until(() => Boolean(lastState && lastState.requestSequence >= 6));
+    await until(() => Boolean(lastState && lastState.requestSequence >= 7));
     assert.doesNotMatch(JSON.stringify(lastState), /private-camera-test-password|Камера TLS|jpeg/);
     const observed = lastState as unknown as CloudState;
     const request: CloudRequest = {
@@ -493,6 +507,18 @@ test(
     await denied;
     assert.equal(permissionChecks, 1);
     assert.equal(calls, 5, 'The permission change prevents the queued command reaching the hub');
+    const heating = '/devices/fcplcn-cloud-test/service/controllers/heating/enabled';
+    const mode = { value: true, baseRevision: 8 };
+    const service = t.mock.method(control, 'service');
+    await assert.rejects(
+      bridge.request(hubId, 'POST', heating, mode, { userId: 'member', role: 'operator' }),
+      { statusCode: 403 },
+    );
+    assert.equal((await bridge.request(hubId, 'POST', heating, mode, actor)).status, 200);
+    assert.deepEqual(
+      service.mock.calls.map((call) => call.arguments.slice(0, 4)),
+      [['fcplcn-cloud-test', 'POST', '/controllers/heating/enabled', mode]],
+    );
     bridge.revoke(hubId);
     await admin.revoke(hubId);
     assert.equal(bridge.snapshot(hubId).online, false);
@@ -587,12 +613,14 @@ test(
     await sleep(50);
     assert.equal(bridge.snapshot(hubId).online, false);
     assert.equal(checks, 1, 'Expired backlog never enters authorization');
+    assert.deepEqual(bridge.linkEvidence(), { recent: [], stable: [] });
 
     const beforeReceive = Date.now();
     await send('first', 31);
     await until(() => saved.length === 1);
     const received = bridge.snapshot(hubId);
     assert.equal(received.online, true);
+    assert.deepEqual(bridge.linkEvidence(), { recent: [hubId], stable: [] });
     assert.ok(Date.parse(received.lastSeenAt!) >= beforeReceive);
     for (let sequence = 32; sequence <= 60; sequence++) await send('second', sequence);
     await send('first', 61);
@@ -603,10 +631,15 @@ test(
     await until(() => saved.length === 2);
     assert.deepEqual(saved, [atSequence(31), atSequence(60)]);
 
+    await sleep(staleAfterMs + 50);
+    assert.equal(bridge.snapshot(hubId).online, false);
+    assert.deepEqual(bridge.linkEvidence(), { recent: [hubId], stable: [] });
+
     bridge.revoke(hubId);
     await send('second', 62);
     await sleep(30);
     assert.equal(bridge.snapshot(hubId).snapshot, null);
+    assert.deepEqual(bridge.linkEvidence(), { recent: [], stable: [] });
     await admin.revoke(hubId);
     await admin.revoke(hubId);
   },

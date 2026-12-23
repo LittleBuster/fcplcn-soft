@@ -1,4 +1,13 @@
 /* Header, room and category selectors stay put while the devices move. */
+.inside:has([data-home-panel='controllers'], [data-home-cameras]) {
+  overflow: clip;
+  padding-block: clamp(10px, 2vh, 20px) 12px;
+}
+.inside:has([data-home-panel='controllers'], [data-home-cameras]) > .wrap,
+[data-home-panel='controllers'],
+[data-home-cameras] {
+  height: 100%;
+}
 .inside.paged {
   overflow: clip;
   padding-bottom: 12px;

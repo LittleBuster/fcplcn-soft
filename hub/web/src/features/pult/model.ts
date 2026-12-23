@@ -2,7 +2,7 @@
 import type { ControllerView, DeviceView, HubSnapshot } from '../../../../shared/types.js';
 import type { PultTemperatureSource } from '../../../../shared/pult.js';
 import type { IconName } from '../../icons';
-import { deviceName, number, rows, text, type Row } from '../../model';
+import { configuredHeating, deviceName, number, rows, text, type Row } from '../../model';
 
 const controlKinds = [
   'lights',
@@ -34,11 +34,11 @@ export const pultIcons: Record<PultFilter, IconName> = {
   all: 'home',
   lights: 'light',
   sockets: 'socket',
-  thermostats: 'thermometer',
+  thermostats: 'heating',
   meteo: 'weather',
   tanks: 'tank',
   irrigation: 'irrigation',
-  leaks: 'droplet',
+  leaks: 'leak',
   power: 'electricity',
   heating: 'boiler',
   security: 'shield',
@@ -63,7 +63,7 @@ export interface PultSecurityEntry extends PultTileLocation {
 
 type Monitoring = NonNullable<DeviceView['monitoring']>;
 type PowerMonitoring = NonNullable<Monitoring['power']>;
-type HeatingMonitoring = NonNullable<Monitoring['heating']>;
+export type HeatingMonitoring = NonNullable<Monitoring['heating']>;
 
 export type PultMonitoringEntry = PultTileLocation &
   (
@@ -95,7 +95,7 @@ export function pultMonitoringEntries(snapshot: HubSnapshot): PultMonitoringEntr
   const entries: PultMonitoringEntry[] = [];
   for (const device of snapshot.devices) {
     const power = device.monitoring?.power;
-    const heating = device.monitoring?.heating;
+    const heating = configuredHeating(device);
     const room = device.room || deviceName(device);
     if (power)
       for (const line of power.items)
@@ -107,7 +107,7 @@ export function pultMonitoringEntries(snapshot: HubSnapshot): PultMonitoringEntr
           module: power,
           line,
         });
-    if (heating && (heating.boilerAssigned || heating.pumpAssigned))
+    if (heating)
       entries.push({
         key: `${device.id}/heating/automation`,
         kind: 'heating',

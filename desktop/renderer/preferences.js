@@ -170,6 +170,8 @@ const password = () =>
   ) + field('Повторите пароль', 'repeat', 'password', 'maxlength="256"');
 function confirm(values) {
   if (values.password !== values.repeat) throw Error('Пароли не совпадают.');
+  if (new TextEncoder().encode(values.password).length > 256)
+    throw Error('Пароль должен занимать не более 256 байт.');
 }
 export function initialPassword(result, done, signOut) {
   const { user } = result;
@@ -184,7 +186,6 @@ export function initialPassword(result, done, signOut) {
     async (values) => {
       confirm(values);
       await cloud.portal(crypto.randomUUID(), undefined, 'cloud', '/auth/account', 'POST', {
-        username: user.username,
         currentPassword: '',
         password: values.password,
         ...(values.code && { code: values.code }),

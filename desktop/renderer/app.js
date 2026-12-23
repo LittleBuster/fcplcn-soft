@@ -24,9 +24,7 @@ import {
   dashboard,
   visibleDevices,
   homePicker,
-  homeOnline,
   hero,
-  illustrationPath,
   canEditIllustration,
   illustrationGallery,
   people,
@@ -117,10 +115,6 @@ async function showPanel(s, container) {
       back() {
         if (current()) navigate('dashboard');
       },
-      discoverPlc() {
-        if (current() && s.tab === 'controllers' && tabAllowed(s, 'controllers'))
-          showLocalHub({ plcHome: s.home.name });
-      },
       async account() {
         const { user } = await s.api.refreshAccount();
         if (!current()) throw new DOMException('Страница закрыта', 'AbortError');
@@ -210,7 +204,11 @@ function modal(title, body, handler) {
 }
 function setSavedPassword(form, saved) {
   form.toggleAttribute('data-saved', saved);
-  form.elements.password.placeholder = saved ? '••••••••  Пароль сохранён' : 'Пароль';
+  form.elements.password.placeholder = saved
+    ? '••••••••  Пароль сохранён'
+    : form.elements.username.value === 'admin'
+      ? 'Для нового облака оставьте пустым'
+      : 'Пароль';
   form.querySelector('[data-action=eye]').hidden = saved;
 }
 
@@ -230,6 +228,7 @@ function signIn() {
   unmountTiles(root.querySelector('.devices'));
   root.innerHTML = login(lastOrigin);
   const form = root.querySelector('#login');
+  setSavedPassword(form, false);
   const forget = form.querySelector('[data-action=forget-login]');
   function remember(enabled, restore = true) {
     form.elements.remember.checked = enabled;
@@ -240,6 +239,8 @@ function signIn() {
   let edited = false;
   form.oninput = ({ target }) => {
     edited = true;
+    if (target.name === 'origin' && form.hasAttribute('data-saved'))
+      form.elements.username.value = form.elements.username.defaultValue;
     if (['origin', 'username', 'password'].includes(target.name)) {
       setSavedPassword(form, false);
       form.elements.totp.value = '';
@@ -615,7 +616,8 @@ function render(automatic = false) {
     );
   else if (s.loading && s.tab !== 'objects') html = empty('Получаем данные…');
   else if (next) html = next.summary + next.grid;
-  else if (panelTab(s)) html = `<div data-home-panel>${s.home ? homePicker(s) : ''}</div>`;
+  else if (panelTab(s))
+    html = `<div data-home-panel="${s.tab}">${s.home ? homePicker(s) : ''}</div>`;
   else html = pages[s.tab](s);
   const paged = Boolean(next);
   root.innerHTML = `${heading(s)}<main class="inside${paged ? ' paged' : ''}"><div class="wrap">${title}${html}</div></main>${footer(s)}`;
@@ -783,7 +785,7 @@ function scheduleRefresh(s, elapsed = 0) {
     if (s === state && !document.hidden) refresh(false, undefined, true);
   }, delay);
 }
-function navigate(tab, home = state.home) {
+function navigate(tab, home = state.home, afterHomeSelection) {
   if (!tabAllowed({ ...state, home }, tab)) return;
   closeTemperature();
   const s = state;
@@ -803,6 +805,7 @@ function navigate(tab, home = state.home) {
     s.selected = null;
   }
   s.tab = tab;
+  s.afterHomeSelection = afterHomeSelection;
   s.problem = '';
   s.history = null;
   s.users = null;
@@ -847,26 +850,6 @@ function demo() {
        `<button class="option" data-demo="${role}">${icon(['shield', 'user', 'eye'][i], 24)}<span><strong>${label}</strong><small>${notes[i]}</small></span>${icon('right', 16)}</button>`,
    )
    .join('')}`,
-  );
-}
-function selectHome() {
-  const offline = (home) => {
-    const snapshot = state.objects?.get(home.id);
-    if (home.id === state.home.id) {
-      if (state.problem) return true;
-      const online = homeOnline(state);
-      if (online !== undefined) return !online;
-    }
-    return snapshot === null || snapshot?.online === false;
-  };
-  modal(
-    'Выберите дом',
-    state.homes
-      .map(
-        (home) =>
-          `<button data-home="${esc(home.id)}" class="option${offline(home) ? ' offline' : ''}"><img src="${illustrationPath(home.illustration)}" width="92" height="52" alt=""><span><strong>${esc(home.name)}</strong><small>${esc(roleName(state.user, home))}</small></span>${icon(home.id === state.home.id ? 'check' : 'right', 18)}</button>`,
-      )
-      .join(''),
   );
 }
 function chooseIllustration(s) {
@@ -976,30 +959,19 @@ function toggle(item) {
   if (!item.writable || !item.online || typeof item.value !== 'boolean' || !state.data.online)
     return;
   const action = { id: item.id, value: !item.value };
-  const caption =
-    item.controller === 'security'
-      ? item.value
-        ? 'Снять с охраны'
-        : 'Поставить под охрану'
-      : item.value
-        ? 'Выключить'
-        : 'Включить';
   const send = () => {
     const current = state.data?.devices.find((device) => device.id === item.id);
     if (!current?.writable || !current.online || current.value !== item.value)
       return notify('Состояние изменилось. Проверьте устройство перед повторной командой.', true);
     return execute(action, 'Состояние изменено');
   };
-  if (state.demo || item.controller === 'lights') send();
-  else
-    modal(
-      caption +
-        ' «' +
-        (item.controller === 'security' ? item.deviceName || item.deviceId : item.name) +
-        '»?',
-      `<p>${esc(state.home.name)} · ${esc(item.room)}</p>${buttonRow(caption)}`,
-      send,
-    );
+  if (state.demo || item.controller !== 'security') return send();
+  const caption = item.value ? 'Снять с охраны' : 'Поставить под охрану';
+  modal(
+    caption + ' «' + (item.deviceName || item.deviceId) + '»?',
+    `<p>${esc(state.home.name)} · ${esc(item.room)}</p>${buttonRow(caption)}`,
+    send,
+  );
 }
 function adjust(item, by = 0) {
   if (
@@ -1038,8 +1010,10 @@ function inspect(item) {
   if (item.controller === 'security')
     return openSecurity(state, modal, toggle, handleFailure, item.deviceId);
   const rows = [];
-  const add = (name, value) =>
-    rows.push(`<div class="row detail"><span>${name}</span><strong>${esc(value)}</strong></div>`);
+  const add = (name, value, key) =>
+    rows.push(
+      `<div class="row detail"><span>${name}</span><strong${key ? ` data-reading="${key}"` : ''}>${esc(value)}</strong></div>`,
+    );
   if (item.room) add('Комната', item.room);
   if (item.deviceName) add('Контроллер', item.deviceName);
   if (stateLabel(item)) add('Состояние', stateLabel(item));
@@ -1053,7 +1027,7 @@ function inspect(item) {
   ];
   if (item.online)
     for (const [key, name, unit] of fields)
-      if (Number.isFinite(item[key])) add(name, fmt(item[key]) + ' ' + unit);
+      if (Number.isFinite(item[key])) add(name, fmt(item[key]) + ' ' + unit, key);
   if (item.online && item.controller === 'leaks' && typeof item.valveOpen === 'boolean')
     add('Кран', item.valveOpen ? 'Открыт' : 'Закрыт');
   const thermostat = item.controller === 'thermostats';
@@ -1153,11 +1127,12 @@ document.addEventListener('click', async (event) => {
   if (!s) return;
   if (data.object !== undefined) {
     const home = s.homes.find((h) => h.id === data.object);
-    if (home) return navigate('dashboard', home);
-    return refresh(true);
+    if (!home) return refresh(true);
+    const tab = s.afterHomeSelection;
+    return navigate(tab && tabAllowed({ ...s, home }, tab) ? tab : 'dashboard', home);
   }
   if (data.action === 'temperature' || data.action === 'temperature-chart')
-    return openTemperature(s, data.action, { refresh, handleFailure, notify });
+    return openTemperature(s, data, { refresh, handleFailure, notify });
   if (data.action === 'export') return exportReport(s, notify);
   if (s.tab === 'analytics' && (data.category || data.period || data.source)) {
     if (changeReport(s, data, notify)) {
@@ -1173,7 +1148,10 @@ document.addEventListener('click', async (event) => {
   }
   if (data.action === 'profile') return showProfile();
   if (data.action === 'security') return openSecurity(s, modal, toggle, handleFailure);
-  if (data.action === 'homes') return selectHome();
+  if (data.action === 'homes') {
+    const keepTab = s.tab === 'cameras' || s.tab === 'analytics' || panelTab(s);
+    return navigate('objects', s.home, keepTab ? s.tab : undefined);
+  }
   if (data.action === 'illustration') return chooseIllustration(s);
   if (data.action === 'save-illustration') return saveIllustration(s, button);
   if (data.action === 'logout') {
@@ -1194,18 +1172,6 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (data.action === 'refresh') return refresh(true);
-  if (data.home !== undefined) {
-    dialog.close();
-    const home = s.homes.find((entry) => entry.id === data.home);
-    if (!home) return refresh(true);
-    return navigate(
-      (s.tab === 'cameras' || s.tab === 'analytics' || panelTab(s)) &&
-        tabAllowed({ ...s, home }, s.tab)
-        ? s.tab
-        : 'dashboard',
-      home,
-    );
-  }
   if (data.tab) {
     if (dialog.open) dialog.close();
     return navigate(data.tab);

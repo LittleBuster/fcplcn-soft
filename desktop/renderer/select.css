@@ -1,0 +1,111 @@
+/* Keep the native keyboard, form and popover behaviour in every Home document. */
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select:not([multiple], [hidden]):is(:not([size]), [size='1']) {
+    --select-accent: var(--mint, var(--accent));
+    appearance: base-select;
+    /* Chromium renders the selected label inside an anonymous block. Clamp that
+       block and reserve space for the arrow even in compact PLC forms. */
+    display: -webkit-inline-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    position: relative;
+    overflow: clip;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: 34px;
+    padding-block: 1px !important;
+    padding-inline-end: 30px !important;
+
+    &:enabled:is(:hover, :open) {
+      border-color: var(--select-accent);
+    }
+
+    &::picker-icon {
+      content: '';
+      position: absolute;
+      inset-inline-end: 12px;
+      top: calc(50% - 6px);
+      width: 7px;
+      height: 7px;
+      border: solid var(--muted);
+      border-width: 0 2px 2px 0;
+      transform: rotate(45deg);
+    }
+
+    &:open::picker-icon {
+      border-color: var(--select-accent);
+      transform: translateY(3px) rotate(225deg);
+    }
+
+    /* The room filter already has its own chevron. */
+    .picker &::picker-icon {
+      display: none;
+    }
+
+    &::picker(select) {
+      appearance: base-select;
+      box-sizing: border-box;
+      max-inline-size: min(100vw - 16px, max(anchor-size(width), 28rem));
+      max-block-size: min(45vh, 360px);
+      margin-block: 4px;
+      padding: 5px;
+      border: 1px solid #40534f;
+      border-radius: 12px;
+      background: var(--panel, var(--surface));
+      color: var(--text);
+      line-height: 1.4;
+      box-shadow: 0 12px 30px #0006;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: #47545d transparent;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    optgroup {
+      color: var(--muted);
+    }
+
+    optgroup + optgroup {
+      margin-top: 5px;
+      padding-top: 5px;
+      border-top: 1px solid var(--line);
+    }
+
+    option {
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      color: var(--text);
+      background: transparent;
+      font-weight: 450;
+      line-height: 1.4;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    option:checked {
+      color: var(--select-accent);
+      background: var(--tint, var(--success-bg));
+    }
+
+    option::checkmark {
+      order: 1;
+      margin-inline-start: auto;
+      flex: none;
+    }
+
+    option:enabled:is(:hover, :focus-visible) {
+      color: var(--select-accent);
+      background: var(--panel-hover, #242b33);
+      outline: 1px solid #487965;
+      outline-offset: -1px;
+    }
+
+    option:disabled {
+      color: #818fa2;
+      background: transparent;
+    }
+  }
+}

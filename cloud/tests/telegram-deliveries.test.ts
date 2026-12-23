@@ -5,6 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { cloudAccessLock, CloudDatabase } from '../server/db.js';
 import { digest } from '../server/totp.js';
 import { CloudNotifications } from '../server/storage/notifications.js';
+import { hubLinkEvidence } from '../server/hub-links.js';
 import { pruneCloudHistory } from '../server/storage/history.js';
 import { MAX_ALARM_PHOTOS } from '../../hub/shared/history-retention.js';
 import {
@@ -82,22 +83,34 @@ test(
       [homeId, user],
     );
     const empty = new Set();
-    assert.deepEqual(await ingress.hubConnections([]), empty);
-    await db.query("UPDATE cloud_hubs SET last_seen_at=now()-interval '20 seconds' WHERE id=$1", [
+    const absent = () => ({ recent: [], stable: [] });
+    const sample = (now: number, at: number, onlineSince: number | null) => () =>
+      hubLinkEvidence(new Map([[hubId, { at, onlineSince }]]), now, () => now - at <= 15_000);
+    assert.deepEqual(await ingress.hubConnections(absent), empty);
+    await db.query("UPDATE cloud_hubs SET last_seen_at=now()-interval '35 seconds' WHERE id=$1", [
       hubId,
     ]);
-    assert.deepEqual(await ingress.hubConnections([]), empty);
+    assert.deepEqual(await ingress.hubConnections(absent), empty);
     await db.query("UPDATE cloud_hubs SET last_seen_at=now()-interval '2 minutes' WHERE id=$1", [
       hubId,
     ]);
-    assert.deepEqual(await ingress.hubConnections([hubId]), empty);
-    assert.deepEqual(await ingress.hubConnections([]), new Set([user]));
+    // A delayed database write and a brief disconnect must not produce either notification.
+    assert.deepEqual(await ingress.hubConnections(sample(0, 0, 0)), empty);
+    assert.deepEqual(await ingress.hubConnections(sample(40_000, 0, null)), empty);
+    assert.deepEqual(await ingress.hubConnections(sample(45_000, 42_000, 42_000)), empty);
+    assert.deepEqual(await ingress.hubConnections(sample(85_000, 42_000, null)), empty);
+    assert.deepEqual(await ingress.hubConnections(sample(90_000, 42_000, null)), new Set([user]));
     const restarted = new CloudNotifications(db);
-    assert.deepEqual(await restarted.hubConnections([]), empty);
-    assert.deepEqual(await restarted.hubConnections([hubId]), new Set([user]));
-    assert.deepEqual(await restarted.hubConnections([hubId]), empty);
+    assert.deepEqual(await restarted.hubConnections(absent), empty);
+    assert.deepEqual(await restarted.hubConnections(sample(0, 0, 0)), empty);
+    assert.deepEqual(await restarted.hubConnections(sample(10_000, 0, 0)), empty);
+    assert.deepEqual(await restarted.hubConnections(sample(50_000, 0, 0)), empty);
+    assert.deepEqual(await restarted.hubConnections(sample(60_000, 58_000, 50_000)), empty);
+    const restored = sample(65_000, 64_000, 50_000);
+    assert.deepEqual(await restarted.hubConnections(restored), new Set([user]));
+    assert.deepEqual(await restarted.hubConnections(restored), empty);
     await db.query('UPDATE cloud_hubs SET revoked_at=now() WHERE id=$1', [hubId]);
-    assert.deepEqual(await ingress.hubConnections([]), empty);
+    assert.deepEqual(await ingress.hubConnections(absent), empty);
     const { notifications } = await ingress.list(user);
     assert.deepEqual(
       notifications.map(({ kind, recovered }) => [kind, recovered]),

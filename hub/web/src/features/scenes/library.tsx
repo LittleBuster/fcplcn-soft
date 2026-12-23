@@ -4,10 +4,17 @@ import type { ScenesSnapshot } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { canConfigure } from '../../portal';
 import { resolveSceneAppearance } from './appearance';
-import { weekdays } from './editor-options';
+import { fixedSceneActions, weekdays } from './editor-options';
 import { scenes, readableError } from './labels';
 import type { ScenesPanelModel } from './use-scenes-panel';
 import type { ScenesPanelProps } from './types';
+
+const actionForms = new Intl.PluralRules('ru');
+
+function actionCount(count: number) {
+  const form = actionForms.select(count);
+  return `${count} ${form === 'one' ? 'действие' : form === 'few' ? 'действия' : 'действий'}`;
+}
 
 interface SceneLibraryProps extends Pick<
   ScenesPanelModel,
@@ -23,12 +30,14 @@ interface SceneLibraryProps extends Pick<
   | 'run'
 > {
   snapshot: ScenesSnapshot;
+  devices: ScenesPanelProps['devices'];
   scheduleControl?: ScenesPanelProps['scheduleControl'];
 }
 
 /** Разделяет способы запуска, сохраняя ручной запуск запланированных сценариев. */
 export function SceneLibrary({
   snapshot,
+  devices,
   scheduleControl,
   group,
   setGroup,
@@ -86,6 +95,7 @@ export function SceneLibrary({
       <div class="scene-library-grid">
         {grouped.map((definition) => {
           const builtin = scenes.some((scene) => scene.id === definition.id);
+          const fixed = fixedSceneActions(definition.id, devices);
           const appearance = resolveSceneAppearance(definition);
           const permission = restriction(definition.id);
           return (
@@ -104,8 +114,8 @@ export function SceneLibrary({
                 <div>
                   <h3>{definition.name}</h3>
                   <span>
-                    {builtin ? 'Сценарий дома' : 'Свой сценарий'} · {definition.actions.length}{' '}
-                    дополнительных действий
+                    {builtin ? 'Сценарий дома' : 'Свой сценарий'} ·{' '}
+                    {actionCount(fixed.length + definition.actions.length)}
                   </span>
                 </div>
                 <button
@@ -115,6 +125,7 @@ export function SceneLibrary({
                   data-scene-settings-again={builtin ? definition.id : undefined}
                   onClick={() => edit(definition)}
                   disabled={busy || Boolean(storageError)}
+                  title={`Настроить сценарий «${definition.name}»`}
                   aria-label={`Настроить сценарий ${definition.name}`}
                 >
                   <Icon name="settings" />

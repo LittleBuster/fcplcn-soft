@@ -4,6 +4,7 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../hub/shared/types.js';
+import { useConfirmAction } from '../../../hub/web/src/hooks/use-confirm-action';
 import { api, APIError } from './api';
 import './firmware.css';
 
@@ -123,8 +124,17 @@ export function CloudFirmwarePanel({
 
   const active = uploading || Boolean(job && !terminal(job));
   const devices = snapshot?.devices || [];
-  const ready = devices.some(
-    (device) => device.id === deviceId && device.online && device.management?.supported,
+  const selected = devices.find((device) => device.id === deviceId);
+  const ready = selected?.online && selected.management?.supported;
+  const confirmInstall = useConfirmAction(
+    homeId,
+    deviceId,
+    selected?.bootId,
+    selected?.connectionGeneration,
+    file,
+    ready,
+    active,
+    csrfToken,
   );
 
   /**
@@ -191,9 +201,11 @@ export function CloudFirmwarePanel({
             return;
           }
           if (
-            !window.confirm(
+            !(await confirmInstall(
               'Обновить выбранный PLC? После проверки файла он перезагрузится. Сохранённые настройки останутся.',
-            )
+              'Обновить PLC',
+              true,
+            ))
           )
             return;
           setUploading(true);

@@ -17,6 +17,9 @@ interface DevicePageProps {
   clearNotice: () => void;
   onNotice: (notice: Notice | null) => void;
   onUnlinked: (deviceId: string, cleanupPending: boolean) => void;
+  moduleGrid?: Parameters<typeof DeviceDetail>[0]['moduleGrid'];
+  renderItem?: Parameters<typeof DeviceDetail>[0]['renderItem'];
+  heatingTile?: Parameters<typeof DeviceDetail>[0]['heatingTile'];
 }
 
 /** Сохраняет ключ и положение вложенного редактора между обновлениями снимка. */
@@ -29,6 +32,9 @@ export function DevicePage({
   clearNotice,
   onNotice,
   onUnlinked,
+  moduleGrid,
+  renderItem,
+  heatingTile,
 }: DevicePageProps) {
   const { configuringId, setConfiguringId, filter, setFilter } = navigation;
   const { pending, sceneStarting, command, rename, securityTouch } = commands;
@@ -52,6 +58,9 @@ export function DevicePage({
       key={selected.id}
       device={selected}
       filter={filter}
+      moduleGrid={moduleGrid}
+      heatingTile={heatingTile}
+      renderItem={canConfigure ? renderItem : undefined}
       setFilter={setFilter}
       pending={pending}
       connected={brokerConnected}

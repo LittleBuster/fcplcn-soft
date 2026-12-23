@@ -4,95 +4,8 @@ import type { ControllerView, DeviceView } from '../../../shared/types.js';
 import { Icon } from '../icons';
 import { deviceName, number, text, type Row } from '../model';
 import type { CommandAction } from './types';
+import { TankDiagram } from './tank-diagram';
 import './tank-card.css';
-
-/** Draw a cylindrical vessel; missing measurements never become an empty/full reading. */
-export function TankDiagram({
-  level,
-  levels,
-  compact = false,
-}: {
-  level: number | null;
-  levels: unknown[];
-  compact?: boolean;
-}) {
-  const id = useId().replace(/:/g, '-');
-  const known = level !== null && level >= 0 && level <= 100;
-  const surface = 145 - (known ? (115 * level) / 100 : 0);
-  return (
-    <svg
-      class="tank-cylinder"
-      viewBox="0 0 220 180"
-      role="img"
-      aria-label={known ? `Уровень воды ${level} %` : 'Нет достоверных данных об уровне воды'}
-      data-tank-level={known ? level : 'unknown'}
-    >
-      <defs>
-        <linearGradient id={`${id}-shell`} x1="0" x2="1">
-          <stop stop-color="#213b34" />
-          <stop offset=".45" stop-color="#2b5044" />
-          <stop offset="1" stop-color="#172f29" />
-        </linearGradient>
-        <linearGradient id={`${id}-water`} x1="0" y1="0" x2="0" y2="1">
-          <stop stop-color="#80e1ff" />
-          <stop offset="1" stop-color="#238ac6" />
-        </linearGradient>
-        <clipPath id={`${id}-clip`}>
-          <path d="M45 30c0-22 130-22 130 0v115c0 22-130 22-130 0Z" />
-        </clipPath>
-      </defs>
-      <path d="M45 30c0-22 130-22 130 0v115c0 22-130 22-130 0Z" fill={`url(#${id}-shell)`} />
-      {known && level > 0 ? (
-        <g clip-path={`url(#${id}-clip)`} data-tank-water>
-          <rect x="45" y={surface} width="130" height={162 - surface} fill={`url(#${id}-water)`} />
-          <ellipse cx="110" cy={surface} rx="65" ry="15" fill="#8ae5ff" opacity=".8" />
-          <path
-            d={`M55 ${surface + 5}q28-8 55 0t55 0`}
-            fill="none"
-            stroke="#d5f6ff"
-            opacity=".6"
-            stroke-width="2"
-          />
-        </g>
-      ) : null}
-      <path
-        d="M45 30c0-22 130-22 130 0v115c0 22-130 22-130 0Z"
-        fill="none"
-        stroke={known ? 'var(--accent)' : 'var(--subtle)'}
-        stroke-width="2.5"
-      />
-      <ellipse
-        cx="110"
-        cy="30"
-        rx="65"
-        ry="16"
-        fill="none"
-        stroke="var(--accent)"
-        stroke-width="2"
-      />
-      <path d="M57 45v86" stroke="#d2ecf5" stroke-width="5" opacity=".12" stroke-linecap="round" />
-      {!compact ? (
-        <text x="110" y="110" text-anchor="middle" class="tank-level-number">
-          {known ? `${level} %` : '—'}
-        </text>
-      ) : null}
-      {(compact ? [] : levels).map((wet, index) => (
-        <g
-          key={index}
-          transform={`translate(187 ${levels.length === 1 ? 132 : 132 - (100 * index) / (levels.length - 1)})`}
-        >
-          <path d="M-10 0H0" stroke="var(--accent-outline)" stroke-width="2" />
-          <circle
-            r="5"
-            fill={known && wet === true ? 'var(--accent)' : 'var(--accent-soft)'}
-            stroke="var(--accent)"
-            stroke-width="1.5"
-          />
-        </g>
-      ))}
-    </svg>
-  );
-}
 
 /** Monitoring permission is explicit; draining and filling themselves are always PLC-local. */
 export function TankCard({
@@ -130,7 +43,14 @@ export function TankCard({
     level === null &&
     (!diagnostic || diagnostic === 'Ожидается подтверждение датчиков уровня');
   const error = awaitingLevel ? '' : diagnostic;
-  const levels = Array.isArray(item.levelsWet) ? item.levelsWet : [];
+  const readings = Array.isArray(item.levelsWet) ? item.levelsWet : [];
+  // The number of configured contacts is independent of available measurements.
+  const inputs = Array.isArray(item.levelInputs) ? item.levelInputs : readings;
+  const levels = inputs.map((_, index) =>
+    active && inputs.length === readings.length && typeof readings[index] === 'boolean'
+      ? readings[index]
+      : null,
+  );
   const id = text(item.id),
     name = text(item.name, id);
   const canCommand =
@@ -230,7 +150,7 @@ export function TankCard({
           data-pult-command
         >
           <span class="pult-tile-top pult-tank-top">
-            <TankDiagram level={level} levels={levels} compact />
+            <TankDiagram id={outputsDescriptionId} level={level} levels={levels} compact />
             <span class="pult-tile-reading pult-tank-reading">
               {level === null ? '—' : level}
               <small>%</small>
@@ -301,7 +221,7 @@ export function TankCard({
         aria-busy={pending}
         data-tank-monitoring
       >
-        <TankDiagram level={level} levels={levels} />
+        <TankDiagram id={outputsDescriptionId} level={level} levels={levels} />
         <span class="tank-copy">
           <strong>{name}</strong>
           <span class="tank-monitoring-status">
@@ -320,9 +240,9 @@ export function TankCard({
       </button>
       <div class="tank-levels" aria-label="Датчики уровня">
         {levels.map((wet, index) => (
-          <span key={index} class={active && wet === true ? 'wet' : ''}>
+          <span key={index} class={wet === true ? 'wet' : ''}>
             {labels[index]}
-            <b>{!active || wet === null ? '—' : wet ? 'Вода' : 'Сухо'}</b>
+            <b>{wet === null ? '—' : wet ? 'Вода' : 'Сухо'}</b>
           </span>
         ))}
       </div>

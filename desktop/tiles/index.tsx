@@ -8,12 +8,16 @@ import { PultControlTile } from '../../hub/web/src/features/pult/control-tile';
 import { PultMonitoringTile } from '../../hub/web/src/features/pult/monitoring-tile';
 import type { PultEntry, PultMonitoringEntry } from '../../hub/web/src/features/pult/model';
 import { bindHistory, type HistoryReader } from './bridge';
+import { confirmAction, styleValidation } from './confirmation';
 import '../../hub/web/src/styles/pult.css';
 import '../../hub/web/src/styles/tile-pager.css';
 import '../../hub/web/src/features/scenes/styles/palette.css';
 export { TilePages } from '../../hub/web/src/features/pult/pages.mjs';
 export { moveTile, orderedTiles } from '../../hub/web/src/features/pult/layout.mjs';
 export { sceneIds } from '../../hub/shared/types';
+
+window.fcplcnConfirm = confirmAction;
+styleValidation(document);
 
 // Only locally bundled hub drawings can enter Home's HTML templates.
 const sceneDrawings = new Map<SceneIcon, string>();
@@ -64,6 +68,7 @@ export function mountTiles(container: HTMLElement, channels: Channel[], actions:
     if (entry.kind === 'security')
       return <SecurityTile key={channel.id} channel={channel} open={openDevice} />;
     const path = '/devices/' + encodeURIComponent(entry.device.id) + '/' + entry.kind;
+    const blocked = actions.readOnly || !channel.online || !channel.writable || !actions.connected;
     if (entry.kind === 'heating') paths.set(path + '/history', channel.id);
     if (entry.kind === 'heating' || entry.kind === 'power')
       return (
@@ -72,11 +77,19 @@ export function mountTiles(container: HTMLElement, channels: Channel[], actions:
           entry={entry}
           connected={actions.connected}
           openDevice={openDevice}
+          heatingControl={
+            entry.kind === 'heating'
+              ? {
+                  disabled: blocked,
+                  pending: channel.id === actions.pendingId,
+                  toggle: () => actions.toggle(channel),
+                }
+              : undefined
+          }
         />
       );
     if (entry.kind === 'meteo' || entry.kind === 'thermostats')
       paths.set(path + '/' + encodeURIComponent(String(entry.item.id)) + '/history', channel.id);
-    const blocked = actions.readOnly || !channel.online || !channel.writable || !actions.connected;
     return (
       <PultControlTile
         key={entry.key}

@@ -1,9 +1,15 @@
-/** @file Read-only phase and heating relay status on the home panel. */
+/** @file Phase and heating status, with optional control of the PLC heating automation. */
 import { Icon } from '../../icons';
 import { deviceName, number, temperature } from '../../model';
 import { HeatingHistoryButton } from '../heating-history/history-button';
 import { PultFloorTemperatures } from './heating-floor';
-import { pultFresh, pultIcons, pultLabels, type PultMonitoringEntry } from './model';
+import {
+  pultFresh,
+  pultIcons,
+  pultLabels,
+  type HeatingMonitoring,
+  type PultMonitoringEntry,
+} from './model';
 
 const phaseLabels = {
   on: 'Под напряжением',
@@ -66,7 +72,7 @@ function showPower(entry: Extract<PultMonitoringEntry, { kind: 'power' }>, fresh
   };
 }
 
-function showHeating(entry: Extract<PultMonitoringEntry, { kind: 'heating' }>, fresh: boolean) {
+export function showHeating(module: HeatingMonitoring, fresh: boolean) {
   const {
     enabled,
     boilerAssigned,
@@ -75,7 +81,7 @@ function showHeating(entry: Extract<PultMonitoringEntry, { kind: 'heating' }>, f
     pumpActual,
     pumpSupplyTemperatureC,
     pumpReturnTemperatureC,
-  } = entry.module;
+  } = module;
   const outputs = [
     {
       id: 'boiler',
@@ -149,7 +155,7 @@ function showHeating(entry: Extract<PultMonitoringEntry, { kind: 'heating' }>, f
   };
 }
 
-function HeatingTemperatures({
+export function HeatingTemperatures({
   equipment,
   supply,
   returnTemperature,
@@ -193,16 +199,23 @@ export function PultMonitoringTile({
   entry,
   connected,
   openDevice,
+  heatingControl,
 }: {
   entry: PultMonitoringEntry;
   connected: boolean;
   openDevice: (id: string) => void;
+  heatingControl?: { disabled: boolean; pending: boolean; toggle: () => void };
 }) {
   const { device, kind } = entry;
   const fresh = pultFresh(entry, connected);
   const heating = entry.kind === 'heating' ? entry.module : null;
+  const action = !fresh
+    ? 'Автоматика отопления недоступна'
+    : heating?.enabled
+      ? 'Выключить автоматику отопления'
+      : 'Включить автоматику отопления';
   const { title, itemId, tone, caption, detail } =
-    entry.kind === 'power' ? showPower(entry, fresh) : showHeating(entry, fresh);
+    entry.kind === 'power' ? showPower(entry, fresh) : showHeating(entry.module, fresh);
   return (
     <article
       class={`pult-tile pult-kind-${kind} pult-state-${tone}`}
@@ -231,6 +244,21 @@ export function PultMonitoringTile({
         <span class="pult-tile-state">{caption}</span>
         {heating && (
           <>
+            {heatingControl && (
+              <button
+                type="button"
+                class="pult-tile-power"
+                data-pult-command
+                aria-label={action}
+                title={action}
+                aria-pressed={fresh ? heating.enabled : 'mixed'}
+                aria-busy={heatingControl.pending}
+                disabled={!fresh || heatingControl.disabled || heatingControl.pending}
+                onClick={heatingControl.toggle}
+              >
+                <Icon name={heatingControl.pending ? 'refresh' : 'power'} />
+              </button>
+            )}
             {detail}
             <PultFloorTemperatures
               device={deviceName(device)}

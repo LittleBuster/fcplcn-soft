@@ -25,6 +25,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     FCPLCN_HUB_ANNOUNCE=0 \
+    FCPLCN_HUB_LAN_ADDRESS=0.0.0.0 \
     FCPLCN_HUB_HOST=0.0.0.0 \
     FCPLCN_HUB_PORT=3000 \
     FCPLCN_HUB_DATA_DIR=/var/lib/fcplcn

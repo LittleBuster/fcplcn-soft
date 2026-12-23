@@ -6,6 +6,7 @@ import type {
   SceneId,
   SceneRun,
 } from '../../../../shared/types.js';
+import { houseSecurityAction } from '../../../../shared/scene-targets.js';
 import { titles } from '../../model';
 
 export const scenes: { id: SceneId; name: string; caption: string }[] = [
@@ -27,6 +28,7 @@ const runLabels: Record<SceneRun['status'], string> = {
 };
 
 export function runLabel(run: SceneRun): string {
+  if (run.status === 'empty' && houseSecurityAction(run.sceneId)) return 'Охрана не подтверждена';
   if (run.status === 'completed' && run.results.some(({ status }) => status === 'skipped'))
     return 'Выполнено с пропусками';
   return runLabels[run.status];

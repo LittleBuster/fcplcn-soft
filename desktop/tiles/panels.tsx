@@ -1,4 +1,5 @@
 /** Reuse the hub's live panels and the cloud's history and firmware jobs within Home. */
+import { styleValidation } from './confirmation';
 import './panels.css';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -14,14 +15,16 @@ import { useHubScenes } from '../../hub/web/src/hooks/use-hub-scenes';
 import { ActionNotice, ConnectionNotice } from '../../hub/web/src/app/notices';
 import { Icon } from '../../hub/web/src/icons';
 import { ScenesPanel } from '../../hub/web/src/scenes';
-import { DevicesPage, PlcDiscoveryButton } from '../../hub/web/src/pages/devices';
-import { DevicePage } from '../../hub/web/src/pages/device';
+import { DevicesPage } from '../../hub/web/src/pages/devices';
+import { DeviceCard } from '../../hub/web/src/components/device-card';
+import { deviceName } from '../../hub/web/src/model';
 import { ActivityPage } from '../../hub/web/src/pages/activity';
 import { CloudFirmwarePanel } from '../../cloud/web/src/firmware';
 import { HistoryPage } from '../../cloud/web/src/pages/history-page';
 import { useCloudHistory } from '../../cloud/web/src/hooks/use-cloud-history';
 import { download } from './panel-bridge';
-import { PLCEditor } from './panels-editor';
+import { Collection, Sheet } from './collection';
+import { ControllerSheet } from './controller-sheet';
 import { TemperaturePanel, type TemperatureSession } from './temperature';
 
 type Upload = NonNullable<Parameters<typeof CloudFirmwarePanel>[0]['upload']>;
@@ -30,7 +33,6 @@ export interface PanelSession {
   home: HomeView;
   user: CloudUser;
   deviceId?: string;
-  discoverPlc(): void;
   api: {
     portal(
       id: string,
@@ -40,6 +42,7 @@ export interface PanelSession {
       method: 'POST',
       data: ArrayBuffer,
     ): ReturnType<Upload>;
+    savePlcBackup(homeId: string, deviceId: string): Promise<string>;
     cancelPortal(id: string): Promise<void>;
     onUploadProgress(handler: (data: { id: string; percent: number }) => void): () => void;
   };
@@ -123,7 +126,7 @@ function ScheduleSwitch({
 }
 
 /** Home owns login, expiry and account changes. Only the polling and command hooks run here. */
-function usePanelData(session: PanelSession, paused: boolean) {
+export function usePanelData(session: PanelSession, paused: boolean) {
   const [active, setSession] = useState<SessionView | null>({
     authenticated: true,
     requiresLogin: false,
@@ -162,8 +165,8 @@ function Panels({ session }: { session: PanelSession }) {
   const { data, notices, commands, scenes } = usePanelData(session, remote);
   const { snapshot, loadError, connectionFresh } = data;
   const navigation = useHubNavigation(() => notices.setNotice(null));
-  const { setSelectedId, selectedId, configuringId, setConfiguringId } = navigation;
-  const [irrigationRule, setIrrigationRule] = useState<string>();
+  const { setSelectedId, selectedId, setConfiguringId } = navigation;
+  const [firmware, setFirmware] = useState(false);
   useEffect(() => {
     if (session.deviceId && tab === 'controllers') setSelectedId(session.deviceId);
   }, []);
@@ -171,49 +174,51 @@ function Panels({ session }: { session: PanelSession }) {
     connectionFresh && !loadError && snapshot?.broker.connected && snapshot.cloud?.online !== false,
   );
   const device = snapshot?.devices.find((entry) => entry.id === selectedId);
-  const configuring = configuringId && tab === 'controllers' && !remote;
-  const back = () => {
-    setIrrigationRule(undefined);
-    if (configuring) setConfiguringId(null);
-    else setSelectedId(null);
+  const closeDevice = () => {
+    setConfiguringId(null);
+    setSelectedId(null);
     notices.setNotice(null);
   };
   return (
     <>
       <header class="home-panel-heading">
         <h1>{titles[tab]}</h1>
-        {tab !== 'scenes' && !configuring && (
+        {tab === 'events' && (
           <nav class="activity-sections" aria-label="Источник данных">
             <button type="button" aria-pressed={!remote} onClick={() => setRemote(false)}>
               <Icon name="plc" />
-              {tab === 'events' ? 'Хаб' : 'Устройства'}
+              Хаб
             </button>
             <button type="button" aria-pressed={remote} onClick={() => setRemote(true)}>
-              <Icon name={tab === 'events' ? 'cloud' : 'restore'} />
-              {tab === 'events' ? 'Облачные действия' : 'Прошивка PLC'}
+              <Icon name="cloud" />
+              Облачные действия
             </button>
           </nav>
+        )}
+        {tab === 'controllers' && (
+          <button
+            type="button"
+            class="button secondary small"
+            aria-haspopup="dialog"
+            onClick={() => setFirmware(true)}
+            data-controller-firmware
+          >
+            <Icon name="restore" />
+            Прошивка PLC
+          </button>
         )}
         <slot />
       </header>
       {remote ? (
-        tab === 'events' ? (
-          <CloudHistory session={session} />
-        ) : (
-          <CloudFirmwarePanel
-            homeId={session.home.id}
-            csrfToken={null}
-            initialDeviceId={device?.id}
-            upload={uploadFor(session)}
-          />
-        )
+        <CloudHistory session={session} />
       ) : (
         <>
           <ConnectionNotice snapshot={snapshot} loadError={loadError} />
-          <ActionNotice notice={notices.notice} onDismiss={() => notices.setNotice(null)} />
+          {!(tab === 'controllers' && device) && (
+            <ActionNotice notice={notices.notice} onDismiss={() => notices.setNotice(null)} />
+          )}
           {!snapshot ? (
             <div class="panel empty-state panel-connecting" role="status">
-              {tab === 'controllers' && <PlcDiscoveryButton onDiscover={session.discoverPlc} />}
               {loadError ? (
                 <button class="button secondary" onClick={() => void data.refresh()}>
                   <Icon name="refresh" />
@@ -245,62 +250,77 @@ function Panels({ session }: { session: PanelSession }) {
             />
           ) : tab === 'events' ? (
             <ActivityPage snapshot={snapshot} />
-          ) : selectedId ? (
+          ) : (
             <>
-              <div class="panel-back">
-                <button class="button secondary small" onClick={back}>
-                  <Icon name="back" />
-                  {configuring ? 'К управлению' : 'Все контроллеры'}
-                </button>
-                {configuring && (
-                  <strong>{device?.name || selectedId} · Настройки и диагностика</strong>
+              <DevicesPage
+                snapshot={snapshot}
+                homeName={session.home.name}
+                refreshOverview={data.refresh}
+                navigation={{ ...navigation, view: 'devices' }}
+                renderGrid={(devices) => (
+                  <Collection
+                    label="Контроллеры"
+                    className="controller-cards"
+                    resetKey={JSON.stringify([navigation.query, navigation.room])}
+                  >
+                    {devices.map((plc) => (
+                      <div class="controller-tile" key={plc.id}>
+                        <DeviceCard device={plc} onOpen={() => navigation.openDevice(plc.id)} />
+                        <button
+                          type="button"
+                          class="button secondary small controller-settings"
+                          data-controller-settings={plc.id}
+                          aria-haspopup="dialog"
+                          aria-label={'Настройки ПЛК ' + deviceName(plc)}
+                          title="Настройки и диагностика"
+                          onClick={() => {
+                            navigation.openDevice(plc.id);
+                            setConfiguringId(plc.id);
+                          }}
+                        >
+                          <Icon name="settings" />
+                        </button>
+                      </div>
+                    ))}
+                  </Collection>
                 )}
-              </div>
-              {configuring ? (
-                <PLCEditor
-                  key={configuringId}
-                  deviceId={configuringId}
-                  supported={device?.management?.supported === true}
+              />
+              {device && (
+                <ControllerSheet
+                  key={device.id}
                   session={session}
-                  irrigationRule={irrigationRule}
-                />
-              ) : device ? (
-                <DevicePage
                   snapshot={snapshot}
-                  selected={device}
-                  navigation={{
-                    ...navigation,
-                    configureIrrigation(id, rule = '') {
-                      if (id !== selectedId) return;
-                      setIrrigationRule(rule);
-                      setConfiguringId(id);
-                    },
-                  }}
+                  device={device}
+                  navigation={navigation}
                   commands={commands}
-                  brokerConnected={connected}
-                  clearNotice={() => notices.setNotice(null)}
-                  onNotice={notices.setNotice}
+                  connected={connected}
+                  notices={notices}
                   onUnlinked={data.acceptUnlinkedDevice}
+                  onClose={closeDevice}
+                  onRefresh={data.refresh}
+                  onFirmware={() => setFirmware(true)}
+                  onBackup={() => session.api.savePlcBackup(session.home.id, device.id)}
                 />
-              ) : (
-                <p role="status">Контроллер недоступен.</p>
               )}
             </>
-          ) : (
-            <DevicesPage
-              snapshot={snapshot}
-              onDiscover={session.discoverPlc}
-              navigation={{
-                ...navigation,
-                view: 'devices',
-                openDevice: (id) => {
-                  navigation.setFilter('all');
-                  setSelectedId(id);
-                },
-              }}
-            />
           )}
         </>
+      )}
+      {firmware && (
+        <Sheet
+          className="firmware-sheet"
+          icon="restore"
+          title="Прошивка PLC"
+          subtitle="Файл загружается в облако, хаб проверяет и передаёт его контроллеру."
+          onClose={() => setFirmware(false)}
+        >
+          <CloudFirmwarePanel
+            homeId={session.home.id}
+            csrfToken={null}
+            initialDeviceId={device?.id}
+            upload={uploadFor(session)}
+          />
+        </Sheet>
       )}
     </>
   );
@@ -308,6 +328,7 @@ function Panels({ session }: { session: PanelSession }) {
 
 export function mount(container: HTMLElement, session: PanelSession | TemperatureSession) {
   const shadow = container.attachShadow({ mode: 'open' });
+  styleValidation(shadow);
   const styles = document.createElement('link');
   styles.rel = 'stylesheet';
   styles.href = 'generated/panels.css';

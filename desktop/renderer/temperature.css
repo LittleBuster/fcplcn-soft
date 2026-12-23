@@ -11,8 +11,47 @@
 .home-temperature {
   flex: 1 1 130px;
 }
-.home-temperature ~ .metric {
+.summary:has(.temperature-humidity) {
+  padding-block: 22px;
+}
+.metric .temperature-humidity {
+  margin-top: 4px;
+  gap: 4px;
+  color: var(--water);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+.home-temperature ~ .metric:not(.home-temperature) {
   flex-shrink: 0;
+}
+.metrics:has(.home-temperature + .home-temperature) {
+  width: 100%;
+}
+.hero:has(.home-temperature + .home-temperature) .hero-art .house {
+  width: 100%;
+}
+.metrics:has(.home-temperature + .home-temperature) .home-temperature {
+  box-sizing: content-box;
+  flex: 1 1 0;
+}
+.metrics:has(.home-temperature + .home-temperature) .metric + .metric {
+  padding-left: clamp(7px, 2vw - 14px, 19px);
+  margin-left: clamp(7px, 2vw - 14px, 19px);
+}
+.temperature-heading > :first-child {
+  min-width: 0;
+}
+@media (max-width: 1210px) {
+  .metrics:has(.home-temperature + .home-temperature) {
+    max-width: 52%;
+  }
+  .home-temperature .temperature-heading {
+    gap: 3px;
+  }
+  .home-temperature .temperature-heading [data-action='temperature-chart'] {
+    padding-inline: 1px;
+  }
 }
 .home-temperature ~ .metric > span,
 .temperature-heading {
@@ -21,6 +60,7 @@
 .temperature-heading {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
 }
 .temperature-heading button {
@@ -49,6 +89,7 @@
 .metric .temperature-empty {
   display: flex;
   align-items: center;
+  justify-content: center;
   height: 36px;
   font-size: 14px;
   line-height: 1.25;
