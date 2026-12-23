@@ -4,7 +4,7 @@ import { IrrigationCard } from '../../components/irrigation-card';
 import { LeakCard } from '../../components/leak-card';
 import { TankCard } from '../../components/tank-card';
 import { Icon, type IconName } from '../../icons';
-import { deviceName, number, temperature, text } from '../../model';
+import { deviceName, number, temperature, text, thermostatTemperature } from '../../model';
 import type { CommandAction, ConfigureIrrigation } from '../../components/types';
 import { MeteoHistoryButton } from '../meteo/history-button';
 import { ThermostatHistoryButton } from '../thermostat-history/history-button';
@@ -147,10 +147,14 @@ export function PultControlTile({
         <span class="pult-tile-icon">
           <Icon name={icon} />
         </span>
-        {sensor || thermostat ? (
+        {(sensor || thermostat) && (
           <span class="pult-tile-readings">
             <span class="pult-tile-reading" data-pult-reading aria-label="Температура">
-              {available ? temperature(item.temperatureC) : '—'}
+              {thermostat
+                ? thermostatTemperature(device, item, fresh)
+                : available
+                  ? temperature(item.temperatureC)
+                  : '—'}
               <small>°C</small>
             </span>
             {hasHumidity ? (
@@ -174,7 +178,8 @@ export function PultControlTile({
               </span>
             ) : null}
           </span>
-        ) : (
+        )}
+        {!sensor && (
           <span class="pult-tile-power" aria-hidden="true">
             <Icon name={pending ? 'refresh' : 'power'} />
           </span>

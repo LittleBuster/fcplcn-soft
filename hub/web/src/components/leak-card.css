@@ -16,7 +16,7 @@
   width: 36px;
   height: 36px;
   flex: none;
-  color: var(--accent);
+  color: var(--water, #77c5fa);
 }
 .leak-heading h3,
 .leak-content p {

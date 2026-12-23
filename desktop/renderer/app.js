@@ -204,7 +204,11 @@ function modal(title, body, handler) {
 }
 function setSavedPassword(form, saved) {
   form.toggleAttribute('data-saved', saved);
-  form.elements.password.placeholder = saved ? '••••••••  Пароль сохранён' : 'Пароль';
+  form.elements.password.placeholder = saved
+    ? '••••••••  Пароль сохранён'
+    : form.elements.username.value === 'admin'
+      ? 'Для нового облака оставьте пустым'
+      : 'Пароль';
   form.querySelector('[data-action=eye]').hidden = saved;
 }
 
@@ -224,6 +228,7 @@ function signIn() {
   unmountTiles(root.querySelector('.devices'));
   root.innerHTML = login(lastOrigin);
   const form = root.querySelector('#login');
+  setSavedPassword(form, false);
   const forget = form.querySelector('[data-action=forget-login]');
   function remember(enabled, restore = true) {
     form.elements.remember.checked = enabled;
@@ -234,6 +239,8 @@ function signIn() {
   let edited = false;
   form.oninput = ({ target }) => {
     edited = true;
+    if (target.name === 'origin' && form.hasAttribute('data-saved'))
+      form.elements.username.value = form.elements.username.defaultValue;
     if (['origin', 'username', 'password'].includes(target.name)) {
       setSavedPassword(form, false);
       form.elements.totp.value = '';
@@ -609,7 +616,8 @@ function render(automatic = false) {
     );
   else if (s.loading && s.tab !== 'objects') html = empty('Получаем данные…');
   else if (next) html = next.summary + next.grid;
-  else if (panelTab(s)) html = `<div data-home-panel>${s.home ? homePicker(s) : ''}</div>`;
+  else if (panelTab(s))
+    html = `<div data-home-panel="${s.tab}">${s.home ? homePicker(s) : ''}</div>`;
   else html = pages[s.tab](s);
   const paged = Boolean(next);
   root.innerHTML = `${heading(s)}<main class="inside${paged ? ' paged' : ''}"><div class="wrap">${title}${html}</div></main>${footer(s)}`;
@@ -951,30 +959,19 @@ function toggle(item) {
   if (!item.writable || !item.online || typeof item.value !== 'boolean' || !state.data.online)
     return;
   const action = { id: item.id, value: !item.value };
-  const caption =
-    item.controller === 'security'
-      ? item.value
-        ? 'Снять с охраны'
-        : 'Поставить под охрану'
-      : item.value
-        ? 'Выключить'
-        : 'Включить';
   const send = () => {
     const current = state.data?.devices.find((device) => device.id === item.id);
     if (!current?.writable || !current.online || current.value !== item.value)
       return notify('Состояние изменилось. Проверьте устройство перед повторной командой.', true);
     return execute(action, 'Состояние изменено');
   };
-  if (state.demo || item.controller === 'lights') send();
-  else
-    modal(
-      caption +
-        ' «' +
-        (item.controller === 'security' ? item.deviceName || item.deviceId : item.name) +
-        '»?',
-      `<p>${esc(state.home.name)} · ${esc(item.room)}</p>${buttonRow(caption)}`,
-      send,
-    );
+  if (state.demo || item.controller !== 'security') return send();
+  const caption = item.value ? 'Снять с охраны' : 'Поставить под охрану';
+  modal(
+    caption + ' «' + (item.deviceName || item.deviceId) + '»?',
+    `<p>${esc(state.home.name)} · ${esc(item.room)}</p>${buttonRow(caption)}`,
+    send,
+  );
 }
 function adjust(item, by = 0) {
   if (
@@ -1013,8 +1010,10 @@ function inspect(item) {
   if (item.controller === 'security')
     return openSecurity(state, modal, toggle, handleFailure, item.deviceId);
   const rows = [];
-  const add = (name, value) =>
-    rows.push(`<div class="row detail"><span>${name}</span><strong>${esc(value)}</strong></div>`);
+  const add = (name, value, key) =>
+    rows.push(
+      `<div class="row detail"><span>${name}</span><strong${key ? ` data-reading="${key}"` : ''}>${esc(value)}</strong></div>`,
+    );
   if (item.room) add('Комната', item.room);
   if (item.deviceName) add('Контроллер', item.deviceName);
   if (stateLabel(item)) add('Состояние', stateLabel(item));
@@ -1028,7 +1027,7 @@ function inspect(item) {
   ];
   if (item.online)
     for (const [key, name, unit] of fields)
-      if (Number.isFinite(item[key])) add(name, fmt(item[key]) + ' ' + unit);
+      if (Number.isFinite(item[key])) add(name, fmt(item[key]) + ' ' + unit, key);
   if (item.online && item.controller === 'leaks' && typeof item.valveOpen === 'boolean')
     add('Кран', item.valveOpen ? 'Открыт' : 'Закрыт');
   const thermostat = item.controller === 'thermostats';

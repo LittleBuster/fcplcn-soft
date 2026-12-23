@@ -11,7 +11,8 @@
   gap: 8px;
 }
 
-.admin-create-user {
+.admin-create-user,
+.admin-password {
   width: min(560px, calc(100% - 24px));
   max-width: none;
   max-height: calc(100dvh - 24px);
@@ -19,7 +20,13 @@
   color: inherit;
 }
 
-.admin-create-user::backdrop {
+.admin-password {
+  width: min(460px, calc(100% - 24px));
+  overflow-wrap: anywhere;
+}
+
+.admin-create-user::backdrop,
+.admin-password::backdrop {
   background: #090c0fbb;
 }
 
@@ -44,13 +51,20 @@
 
 .admin-user-identity {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 12px;
 }
 
 .admin-user-identity > div {
+  flex: 1 1 140px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.admin-user-identity .button {
+  align-self: center;
+  margin-left: auto;
 }
 
 .admin-user-identity h2 {

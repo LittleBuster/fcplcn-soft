@@ -16,7 +16,7 @@ const {
   houseSecurityAction,
   missingHouseSecurity,
 } = require('./generated/cloud.cjs');
-const { portalRoute, portalResult, saveLog } = require('./portal-client.cjs');
+const { portalRoute, portalResult, saveLog, saveBackup } = require('./portal-client.cjs');
 const { watchNotifications } = require('./notification-client.cjs');
 const illustrations = Object.freeze(
   require(
@@ -251,6 +251,38 @@ function sameAccess(before, now) {
     now.canConfigure === before.canConfigure &&
     now.securityControl === before.securityControl
   );
+}
+
+// Check the private export envelope, including fields omitted from normal
+// configuration reads. The PLC validates each module when restoring it.
+function backupJson(data, deviceId, product) {
+  const config = data?.config;
+  if (
+    data?.format !== 'fcplcn-config' ||
+    data.product !== product ||
+    data.sourceDeviceId !== deviceId ||
+    !Number.isInteger(data.version) ||
+    data.version < 1 ||
+    typeof data.boardId !== 'string' ||
+    !data.boardId ||
+    config?.hardware?.boardId !== data.boardId ||
+    typeof config.device?.name !== 'string' ||
+    !record(config.time) ||
+    !record(config.ethernet) ||
+    ![config.wifi?.ap, config.wifi?.sta, config.linux].every(
+      (settings) => typeof settings?.password === 'string',
+    ) ||
+    !data.user?.username ||
+    !data.user.salt ||
+    !data.user.hash ||
+    !Array.isArray(data.controllers?.sockets?.items)
+  )
+    throw new ClientError('ПЛК вернул неполную конфигурацию. Файл не сохранён.');
+  // The firmware importer measures file bytes, including whitespace.
+  const json = JSON.stringify(data);
+  if (Buffer.byteLength(json) > 32 * 1024)
+    throw new ClientError('Конфигурация превышает лимит импорта ПЛК в 32 КБ.');
+  return json;
 }
 
 // Public reading fields consumed by the hub's PultControlTile and PultMonitoringTile.
@@ -604,15 +636,28 @@ function project(snapshot, home, user, includeTiles = false) {
     }
     const heat = plc.monitoring?.heating;
     if (heat && (heat.boilerAssigned === true || heat.pumpAssigned === true)) {
-      const fresh = active && heat.fresh === true && heat.enabled === true;
+      const fresh = active && heat.fresh === true;
       const device = channel('heating', { id: 'automation', name: 'Отопление' }, fresh);
+      // The switch controls PLC automation. Both relays can be idle while it is enabled.
+      device.value = fresh ? flag(heat.enabled) : null;
+      device.writable =
+        admin &&
+        canControl &&
+        device.value !== null &&
+        heat.sceneControl === true &&
+        heat.boilerAssigned === true &&
+        revision(heat.revision) &&
+        Number.isSafeInteger(plc.connectionGeneration) &&
+        plc.connectionGeneration >= 0 &&
+        plc.management?.supported === true &&
+        !plc.management.busy;
       device.boilerActual = fresh && heat.boilerAssigned ? flag(heat.boilerActual) : null;
       device.pumpActual = fresh && heat.pumpAssigned ? flag(heat.pumpActual) : null;
       const outputs = [
         heat.boilerAssigned ? device.boilerActual : false,
         heat.pumpAssigned ? device.pumpActual : false,
       ];
-      device.value = outputs.includes(true) ? true : outputs.includes(null) ? null : false;
+      device.actual = outputs.includes(true) ? true : outputs.includes(null) ? null : false;
       for (const key of probeKeys) device[key] = fresh ? temperature(heat[key]) : null;
       if (includeTiles) device.tile = tileEntry(device, tileDevice, heat);
     }
@@ -1397,6 +1442,15 @@ class HomeCloud {
     return view;
   }
 
+  async savePlcBackup(homeId, deviceId, downloads, product) {
+    if (typeof deviceId !== 'string' || !/^fcplcn-[\w-]{1,96}$/.test(deviceId)) deny();
+    const route = '/devices/' + deviceId + '/service/config/backup';
+    return this.portal(homeId, 'hub', route, 'GET', undefined, undefined, {
+      downloads,
+      backup: { deviceId, product },
+    });
+  }
+
   async portal(homeId, scope, route, method = 'GET', payload, signal, native = {}) {
     const session = this.session;
     if (!session?.user) expired();
@@ -1412,6 +1466,10 @@ class HomeCloud {
       session.snapshots.get(homeId),
     );
     if (!request) deny();
+    // This private result includes Wi-Fi credentials and the PLC account.
+    // Ordinary portal IPC cannot request it, even with owner privileges.
+    const backup = request.path.endsWith('/service/config/backup');
+    if (backup && !(admin && home?.canConfigure && native.backup)) deny();
     const check = () => {
       if (this.session !== session) expired();
       if (admin !== session.user.isAdmin || (home && !sameAccess(home, this.#access(homeId).home)))
@@ -1420,7 +1478,7 @@ class HomeCloud {
     };
     check();
     const changingAccount = request.path === '/auth/account';
-    const writing = method !== 'GET' || request.download;
+    const writing = method !== 'GET' || request.download || backup;
     if (writing && session.busy) throw new ClientError('Дождитесь завершения предыдущей команды.');
     if (writing) session.busy = true;
     if (changingAccount) session.updatingAccount = true;
@@ -1440,6 +1498,25 @@ class HomeCloud {
       const result = await this.#request(session, request.path, payload, method, options);
       if (changingAccount) await native.forget?.();
       check();
+      if (backup) {
+        const { deviceId, product } = native.backup;
+        const json = backupJson(result, deviceId, product);
+        try {
+          return await saveBackup(
+            native.downloads,
+            deviceId,
+            product,
+            json,
+            session.abort.signal,
+            check,
+          );
+        } catch {
+          check();
+          throw new ClientError(
+            'Не удалось сохранить конфигурацию ПЛК. Проверьте папку загрузок и свободное место.',
+          );
+        }
+      }
       let data;
       try {
         data = portalResult(request, result, session);
@@ -1591,12 +1668,16 @@ class HomeCloud {
         return { entry, baseRevision: definition.revision };
       }
       const plc = data.devices.find((row) => row.id === entry.deviceId);
+      const observed =
+        entry.controller === 'heating'
+          ? plc.monitoring.heating
+          : plc.controllers[entry.controller].data;
       return {
         entry,
         bootId: plc.bootId,
         generation: plc.connectionGeneration,
-        observed: plc.controllers[entry.controller].data,
-        baseRevision: plc.controllers[entry.controller].data.revision,
+        observed,
+        baseRevision: observed.revision,
       };
     }
     const before = target(previous);
@@ -1621,7 +1702,27 @@ class HomeCloud {
       } else {
         const { deviceId, controller, itemId } = entry;
         const device = base + '/devices/' + deviceId;
-        if (valve) {
+        if (controller === 'heating') {
+          const result = await this.#request(
+            session,
+            device + '/service/controllers/heating/enabled',
+            {
+              value: action.value,
+              baseRevision,
+            },
+          );
+          const stopped =
+            result.boilerActual === false &&
+            (result.pumpActual === false || (!observed.pumpAssigned && result.pumpRelayId === ''));
+          if (
+            result.ok !== true ||
+            result.enabled !== action.value ||
+            !revision(result.revision) ||
+            (result.revision !== baseRevision && result.revision !== baseRevision + 1) ||
+            (!action.value && !stopped)
+          )
+            unconfirmed();
+        } else if (valve) {
           const result = await this.#request(
             session,
             device + '/service/controllers/leaks/valve',

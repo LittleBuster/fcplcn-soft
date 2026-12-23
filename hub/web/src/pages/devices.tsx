@@ -1,4 +1,5 @@
 /** @file Обзор оборудования и список PLC с фильтрами по имени и помещению. */
+import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../shared/types.js';
 import type { HubNavigation } from '../hooks/use-hub-navigation';
@@ -15,10 +16,17 @@ interface DevicesPageProps {
   navigation: HubNavigation;
   refreshOverview: () => Promise<void>;
   homeName?: string;
+  renderGrid?: (devices: HubSnapshot['devices']) => ComponentChildren;
 }
 
 /** Общий список сохраняет фильтры при переходах между обзором и выбранным PLC. */
-export function DevicesPage({ snapshot, navigation, refreshOverview, homeName }: DevicesPageProps) {
+export function DevicesPage({
+  snapshot,
+  navigation,
+  refreshOverview,
+  homeName,
+  renderGrid,
+}: DevicesPageProps) {
   const { view, room, setRoom, query, setQuery, openDevice, navigate } = navigation;
   const devices = snapshot.devices;
   const [discovering, setDiscovering] = useState(false);
@@ -167,6 +175,8 @@ export function DevicesPage({ snapshot, navigation, refreshOverview, homeName }:
           title="Ничего не найдено"
           detail="Попробуйте другое название или выберите все помещения."
         />
+      ) : renderGrid ? (
+        renderGrid(visibleDevices)
       ) : (
         <div class="device-grid">
           {visibleDevices.map((device) => (

@@ -6,6 +6,7 @@ export type IconName =
   | 'tank'
   | 'irrigation'
   | 'droplet'
+  | 'leak'
   | 'tablet'
   | 'home'
   | 'away'
@@ -69,6 +70,8 @@ export type IconName =
   | 'cloud'
   | 'key';
 
+const droplet =
+  'M12 2c-2.8 4.3-7 8.3-7 12.4a7 7 0 0 0 14 0C19 10.3 14.8 6.3 12 2ZM8 15a4 4 0 0 0 4 4';
 const drawings: Record<IconName, ComponentChildren> = {
   folder: (
     <path d="M2.5 7V5.5a2 2 0 0 1 2-2H9l2.5 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7Zm0 2.5h19" />
@@ -108,13 +111,15 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="M8.5 19.5V22m7-2.5V22m-4.8-8.5c-1.6-2.2 1.6-3.4 1.3-5.8 2.4 2.2 3.2 3.8 2.4 5.3-.6 1.4-2.7 2-3.7.5ZM8 16.8h8" />
     </>
   ),
-  droplet: (
-    <path d="M12 2c-2.8 4.3-7 8.3-7 12.4a7 7 0 0 0 14 0C19 10.3 14.8 6.3 12 2ZM8 15a4 4 0 0 0 4 4" />
-  ),
+  droplet: <path d={droplet} />,
+  leak: <path d={droplet} stroke="var(--water, #77c5fa)" />,
   irrigation: (
     <>
-      <path d="M3 21h18M10 21v-3h4v3M9 18h6M12 15v-3M9 13c-1.5-4-4-6-7-5M15 13c1.5-4 4-6 7-5" />
-      <path d="M12 8V5m0-3v.3M6 6l-2-2m14 2 2-2M3 12l-1 2m19-2 1 2" />
+      <path d="M3 21h18M10 21v-3h4v3M9 18h6" />
+      <path
+        stroke="var(--spray-color, currentColor)"
+        d="M9 13c-1.5-4-4-6-7-5M15 13c1.5-4 4-6 7-5M12 15v-3M12 8V5m0-3v.3M6 6l-2-2m14 2 2-2M3 12l-1 2m19-2 1 2"
+      />
     </>
   ),
   tank: (

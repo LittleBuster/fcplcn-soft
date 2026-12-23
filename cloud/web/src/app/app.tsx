@@ -255,6 +255,11 @@ export function App() {
           />
         ) : view === 'users' && isAdmin ? (
           <AdminUsersPage
+            currentUser={session.user}
+            onPasswordChanged={() => {
+              setPasswordPromptUser('');
+              void auth.refreshSession().catch((cause) => setError(failure(cause)));
+            }}
             onBack={() => setView('control')}
             onUserSaved={(userId) => {
               if (userId === session.user?.id)

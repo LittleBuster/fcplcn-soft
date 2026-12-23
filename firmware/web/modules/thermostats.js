@@ -205,7 +205,8 @@ export function createThermostatsUI(context) {
 
   /**
    * @brief Render settings separately from confirmed thermostat demand and enabled state.
-   * @note An unavailable saved source never falls back to a cached Meteo value for that source.
+   * @note A running thermostat must report its own sample. An idle one can display
+   * the fresh reading of its selected sensor without changing the state of the output.
    */
   function renderThermostatCard(card, model, item, claims) {
     const meteo = controllers.find((entry) => entry.isMeteo);
@@ -318,13 +319,16 @@ export function createThermostatsUI(context) {
       saved.meteoId === item.meteoId &&
       saved.sensorAvailable === true &&
       Number.isFinite(saved.temperatureC);
+    const idle = model.fresh && (saved?.enabled === false || model.snapshot?.enabled === false);
     const sourceKnown =
-      (!saved || saved.meteoId !== item.meteoId) &&
+      (!saved || saved.meteoId !== item.meteoId || idle) &&
       (remoteSelected
         ? model.fresh && Number.isFinite(source?.temperatureC)
         : meteo.fresh &&
           meteo.snapshot?.enabled === true &&
           source?.available === true &&
+          (source.ageMs == null ||
+            (Number.isFinite(source.ageMs) && source.ageMs >= 0 && source.ageMs <= 15000)) &&
           Number.isFinite(source.temperatureC));
     const temperature = sensorKnown ? saved.temperatureC : sourceKnown ? source.temperatureC : null;
     renderThermostatReadings(toggle, temperature, parameters.setpointC);

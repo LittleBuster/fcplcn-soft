@@ -5,6 +5,17 @@ import { weekdays } from './editor-options';
 import type { SceneEditorProps } from './types';
 import type { SceneEditorModel } from './use-scene-editor';
 
+const timeZones = [
+  'Asia/Novosibirsk',
+  'Europe/Moscow',
+  'Europe/Kaliningrad',
+  'Asia/Yekaterinburg',
+  'Asia/Krasnoyarsk',
+  'Asia/Irkutsk',
+  'Asia/Vladivostok',
+  'UTC',
+];
+
 type EditorScheduleProps = Pick<SceneEditorProps, 'disabled'> &
   Pick<SceneEditorModel, 'schedule' | 'setSchedule' | 'saving'> & { paused: boolean };
 
@@ -16,6 +27,8 @@ export function EditorSchedule({
   setSchedule,
   saving,
 }: EditorScheduleProps) {
+  const inHome = 'homeCloud' in window;
+  const changeZone = (timeZone: string) => setSchedule((value) => ({ ...value, timeZone }));
   return (
     <section class="scene-schedule-settings">
       <h3>
@@ -89,28 +102,37 @@ export function EditorSchedule({
               required
             />
           </label>
-          <label>
-            Часовой пояс
-            <input
-              data-scene-schedule-timezone
-              list="scene-timezones"
-              value={schedule.timeZone}
-              onInput={(event) =>
-                setSchedule((value) => ({ ...value, timeZone: event.currentTarget.value }))
-              }
-              required
-            />
-            <datalist id="scene-timezones">
-              <option value="Asia/Novosibirsk" />
-              <option value="Europe/Moscow" />
-              <option value="Europe/Kaliningrad" />
-              <option value="Asia/Yekaterinburg" />
-              <option value="Asia/Krasnoyarsk" />
-              <option value="Asia/Irkutsk" />
-              <option value="Asia/Vladivostok" />
-              <option value="UTC" />
-            </datalist>
-          </label>
+          <div class="scene-timezone">
+            <label>
+              Часовой пояс
+              <input
+                data-scene-schedule-timezone
+                list={inHome ? undefined : 'scene-timezones'}
+                autoComplete="off"
+                value={schedule.timeZone}
+                onInput={(event) => changeZone(event.currentTarget.value)}
+                required
+              />
+            </label>
+            {inHome ? (
+              <select
+                aria-label="Выбрать часовой пояс"
+                value={timeZones.includes(schedule.timeZone) ? schedule.timeZone : ''}
+                onChange={(event) => changeZone(event.currentTarget.value)}
+              >
+                <option value="" hidden />
+                {timeZones.map((zone) => (
+                  <option key={zone}>{zone}</option>
+                ))}
+              </select>
+            ) : (
+              <datalist id="scene-timezones">
+                {timeZones.map((zone) => (
+                  <option key={zone} value={zone} />
+                ))}
+              </datalist>
+            )}
+          </div>
         </div>
       </fieldset>
       <p class="scene-editor-hint">

@@ -546,12 +546,17 @@ test(
     assert.equal(powerAgain.items.find(({ id }) => id === line.id)?.notify, true);
 
     const meteoRoute = `${hub}/devices/${living}/service/controllers/meteo`;
-    const meteoSettings = await owner.call(meteoRoute);
-    assert.equal(meteoSettings.status, 200);
-    const meteo = (await meteoSettings.json()) as {
+    let meteo!: {
       revision: number;
       items: (Data & { devices: { address: string; temperatureC: number | null }[] })[];
     };
+    // The virtual OneWire scan can still be in progress when the hub comes online.
+    await until(async () => {
+      const settings = await owner.call(meteoRoute);
+      assert.equal(settings.status, 200);
+      meteo = (await settings.json()) as typeof meteo;
+      return meteo.items.some(({ id, devices }) => id === 'temp-floor' && devices.length > 0);
+    }, 'The virtual OneWire bus did not finish its initial scan');
     const supply = meteo.items.find(({ id }) => id === 'temp-floor');
     assert.ok(supply);
     const returnProbe = supply.devices.find(({ address }) => address !== supply.address);

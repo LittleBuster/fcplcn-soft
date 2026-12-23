@@ -68,5 +68,6 @@ export function icon(name, size = 20) {
     name === 'tanks'
       ? '<path fill="#77c5fa" fill-opacity=".72" stroke="none" d="M5 13q3-2 7 0t7 0v5a7 3 0 0 1-14 0z"/>'
       : '';
-  return `<svg class="icon" width="${size}" height="${size}" aria-hidden="true" viewBox="0 0 24 24">${water}<path d="${path}"/></svg>`;
+  const drop = name === 'drop' || name === 'leaks' ? ' water-drop' : '';
+  return `<svg class="icon${drop}" width="${size}" height="${size}" aria-hidden="true" viewBox="0 0 24 24">${water}<path d="${path}"/></svg>`;
 }

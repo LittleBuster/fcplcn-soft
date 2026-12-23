@@ -1,0 +1,176 @@
+/* The module chooser and the individual editors share Home's pager. */
+.module-off-page {
+  display: none !important;
+}
+
+.module-pager:not(:empty) {
+  display: flex;
+  justify-content: center;
+  margin-top: 8px;
+  --mint: var(--accent);
+  --tint: var(--success-bg);
+}
+
+:is(.socket-save-bar, .form-footer) .module-pager:not(:empty) {
+  margin-top: 0;
+}
+
+.controllers-heading,
+body:not(:has(#panel-controllers:not([hidden]) #controllers-list-view:not([hidden]))) .ports-help,
+.controller-open-link {
+  display: none;
+}
+
+.ports-help {
+  font-size: inherit;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.controllers-port-hint.module-help {
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+#controllers-list-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.controller-grid {
+  flex: 1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.controller-tile {
+  display: flex;
+  flex-direction: column;
+  container: module / size;
+}
+
+.controller-tile:not(.security-alarm):has(.controller-open:is(:hover, :focus-visible)) {
+  border-color: #69bca4;
+}
+
+.controller-open {
+  flex: 1;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto 2.8em;
+  align-items: center;
+  justify-items: center;
+  min-height: 0;
+  padding: 10px 16px 14px;
+  gap: 4px;
+  font-size: 13px;
+  text-align: center;
+}
+
+.controller-open .module-art {
+  width: min(41cqh, 32cqw, 108px);
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0;
+  color: #78899e;
+  stroke-width: 1.35;
+}
+
+.controller-tile.module-on .module-art {
+  color: var(--accent);
+  --spray-color: #77c5fa;
+  --tank-water: 0.72;
+  --lamp-rays: 1;
+}
+
+.controller-tile.module-on:is(
+    [data-controller-id='lights'],
+    [data-controller-id='thermostats'],
+    [data-controller-id='heating']
+  )
+  .module-art {
+  color: var(--amber);
+}
+
+.controller-tile.security-alarm .module-art {
+  color: var(--alarm);
+}
+
+.controller-title {
+  color: #edf2f7;
+  font-size: 18px;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+
+.controller-description {
+  align-self: start;
+  font-size: inherit;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+
+.controller-tile-footer {
+  padding: 2px 12px 2px 18px;
+}
+
+.controller-tile-footer .badge {
+  background: transparent;
+  gap: 8px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.controller-tile-footer .badge::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.controller-tile-footer .state-on::before {
+  box-shadow: 0 0 10px #83e5c15e;
+}
+
+@container module (height < 248px) {
+  .controller-open {
+    grid-template-columns: 35% minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-content: center;
+    justify-items: start;
+    gap: 6px 12px;
+    text-align: left;
+    padding: 8px 14px 8px 8px;
+  }
+
+  .controller-open .module-art {
+    grid-row: 1 / span 2;
+    width: min(100%, 40cqh);
+    justify-self: center;
+  }
+
+  .controller-title {
+    align-self: end;
+    font-size: 17px;
+  }
+
+  .controller-description {
+    text-wrap: pretty;
+  }
+}
+
+@media (max-width: 900px) {
+  .controller-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-height: 660px) {
+  .controller-grid {
+    gap: 10px;
+  }
+}

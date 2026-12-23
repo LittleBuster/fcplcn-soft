@@ -42,6 +42,7 @@ async function checkTilePages({ page, base, artifacts }) {
   const window = page.locator('.tile-window');
   const grid = window.locator('.pult-controls:not(.departing)');
   const slot = (n) => grid.locator(`[data-slot="${n}"]`);
+  const grip = (n) => slot(n).locator('.tile-grip');
   const channel = (n) => slot(n).getAttribute('data-pult-tile');
   const center = async (locator) => {
     const box = await locator.boundingBox();
@@ -73,12 +74,29 @@ async function checkTilePages({ page, base, artifacts }) {
     await page.mouse.move(1, 1);
 
     const first = await channel(0);
-    const from = await center(slot(0));
+    const gripOpacity = () =>
+      grip(0).evaluate((element) => getComputedStyle(element, '::before').opacity);
+    await expect.poll(gripOpacity).toBe('0');
+    // A movement starting on the card itself must never pick it up.
+    await page.mouse.move(...(await center(slot(0))));
+    await expect.poll(gripOpacity).toBe('0');
+    await page.mouse.down();
+    await page.mouse.move(...(await center(slot(2))), { steps: 6 });
+    await expect(window).not.toHaveClass(/reordering/);
+    await expect(page.locator('.drag-label')).toHaveCount(0);
+    await page.mouse.up();
+    assert.deepEqual(writes, []);
+    assert.deepEqual(commands, []);
+
+    const from = await center(grip(0));
     await page.mouse.move(...from);
+    await expect.poll(gripOpacity).toBe('1');
     await page.mouse.down();
     await page.mouse.move(...(await center(slot(2))), { steps: 6 });
     await expect(slot(2)).toHaveClass(/drop-target/);
+    await expect.poll(gripOpacity).toBe('1');
     await page.keyboard.press('Escape');
+    await expect.poll(gripOpacity).toBe('0');
     await page.mouse.move(...from);
     await page.mouse.up();
     assert.deepEqual(writes, []);
@@ -127,14 +145,28 @@ async function checkTilePages({ page, base, artifacts }) {
     try {
       const [x, y] = await center(slot(0));
       const [a, b] = await center(slot(1));
+      // Even after the old long-press delay, a slight movement must not start a drag.
+      await send('Start', x, y);
+      // The next live refresh used to dim the held tile before any movement.
+      await page.waitForResponse(base + '/api/v1/overview');
+      await page.waitForTimeout(410);
+      await expect(slot(0)).not.toHaveClass(/picked-up/);
+      await send('Move', x - 20, y);
+      await expect(window).not.toHaveClass(/reordering/);
+      await expect(page.locator('.drag-label')).toHaveCount(0);
+      await send('End');
+      await pageNumber(1);
+      assert.equal(writes.length, 2);
+      assert.deepEqual(commands, []);
+
       await send('Start', x, y);
       await send('Move', x - 115, y);
       await send('End');
       await pageNumber(2);
       const before = await channel(2);
-      await send('Start', x, y);
-      await page.waitForTimeout(410);
-      await send('Move', x, y + 20);
+      const [gx, gy] = await center(grip(2));
+      await send('Start', gx, gy);
+      await send('Move', gx, gy + 20);
       await send('Move', a, b);
       await expect(slot(3)).toHaveClass(/drop-target/);
       await send('End');
@@ -145,7 +177,7 @@ async function checkTilePages({ page, base, artifacts }) {
     assert.equal(writes.length, 3);
     assert.deepEqual(commands, []);
     console.log(
-      'Pult pages passed: heating, keyboard, mouse, touch, filtered order, reload and zero commands.',
+      'Pult pages passed: heating, keyboard, grip-only drag, long press, swipe, filtered order, reload and zero commands.',
     );
   } finally {
     page.off('request', record);

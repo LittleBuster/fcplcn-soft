@@ -728,11 +728,13 @@
   gap: 6px;
 }
 .pult-page .pult-kind-thermostats .pult-tile-top {
-  flex-wrap: nowrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px;
 }
 .pult-page .pult-kind-thermostats .pult-tile-readings {
-  min-width: 0;
-  flex-shrink: 1;
+  margin-left: 0;
+  align-items: center;
 }
 .pult-page :is(.pult-tile-humidity, .pult-tile-setpoint) {
   font-size: calc(29px / 1.5);
@@ -741,11 +743,14 @@
 .pult-page .pult-tile-humidity {
   color: var(--accent);
 }
+.pult-page [data-pult-humidity] {
+  color: var(--water);
+}
 .pult-page .pult-tile-setpoint {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 3px 5px;
   color: var(--accent);
 }
@@ -861,6 +866,7 @@
   border: 1px solid currentColor;
 }
 .pult-page .pult-state-on .pult-tile-power,
+.pult-page .pult-kind-thermostats [aria-pressed='true'] .pult-tile-power,
 .pult-page .pult-tile .irrigation-face[aria-pressed='true'] .irrigation-switch {
   color: var(--accent-text);
   background: var(--accent);

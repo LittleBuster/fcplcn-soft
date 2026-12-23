@@ -269,13 +269,40 @@ export function createHeatingUI(context) {
         add(config?.[field], model.id, role, name);
   }
 
+  function missingBinding(controlId, message) {
+    // Home splits this form into tabs. Reveal the field that needs attention.
+    byId(controlId).dispatchEvent(new Event('fcplcn:show-field', { bubbles: true }));
+    throw new Error(message);
+  }
+
   function validateBindings(model, config, claims) {
     const catalog = thermostatCatalog(model);
     const selected = assignedThermostats(config);
-    if (config.enabled && (!config.boilerRelayId || !selected.length))
-      throw new Error('Для включения отопления назначьте реле котла и хотя бы один термостат.');
+    if (config.enabled && !config.boilerRelayId) {
+      const available = state.controllerResources.some(
+        (port) =>
+          port.kind === 'relay' &&
+          !context.otherPortClaims(port.id, model, 'boiler', claims).length,
+      );
+      missingBinding(
+        'heating-boiler-relay',
+        available
+          ? 'В разделе «Котёл» выберите реле запроса тепла и сохраните настройки.'
+          : 'Нет свободного реле для котла. Освободите отдельный выход и назначьте его в разделе «Котёл».',
+      );
+    }
+    if (config.enabled && !selected.length)
+      missingBinding(
+        'heating-air-add',
+        catalog.length
+          ? 'Добавьте термостат в «Воздух» или «Тёплый пол» и сохраните настройки.'
+          : 'Сначала создайте и сохраните термостат в режиме нагрева в модуле «Термостат».',
+      );
     if (config.enabled && config.floorThermostatIds.length && !config.pumpRelayId)
-      throw new Error('Для тёплого пола назначьте реле циркуляционного насоса.');
+      missingBinding(
+        'heating-pump-relay',
+        'Для тёплого пола назначьте реле циркуляционного насоса.',
+      );
     if (config.boilerRelayId && config.boilerRelayId === config.pumpRelayId)
       throw new Error('Для котла и насоса нужны разные реле.');
     if (
@@ -344,6 +371,8 @@ export function createHeatingUI(context) {
     const baseRevision = toggle ? model.snapshot.revision : model.baseRevision;
     context.controllerCommand(model, toggle ? 'enabled' : 'save', '', async (sessionVersion) => {
       // Stopping the module must remain possible when another controller invalidated a binding.
+      if (toggle && enabled && state.dirty.has(model.dirtyKey))
+        throw new Error('Сохраните изменения в отоплении перед включением модуля.');
       if (!toggle || enabled) validateBindings(model, config, context.controllerClaims());
       const result = await context.post('/controllers/heating', { ...config, baseRevision });
       if (!context.currentSession(sessionVersion)) return;
@@ -506,7 +535,7 @@ export function createHeatingUI(context) {
       context.groupedOptions(select, options, id, 'Выберите термостат');
       select.disabled = editingDisabled;
       if (group === 'floor') renderFloorProbe(card, model, id, meteo, editingDisabled);
-      const remove = card.querySelector('button');
+      const remove = card.querySelector('.socket-remove');
       remove.disabled = editingDisabled;
       remove.setAttribute('aria-label', `Удалить термостат «${title}»`);
       const visual = card.querySelector('.thermostat-visual');

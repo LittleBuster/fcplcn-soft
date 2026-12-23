@@ -1,0 +1,13 @@
+.tile-pager {
+  flex: none;
+  align-self: center;
+  max-width: 100%;
+}
+.tile-pager button {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.tile-pager button:focus-visible {
+  outline-offset: -2px;
+}

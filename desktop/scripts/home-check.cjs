@@ -21,13 +21,15 @@ async function run() {
   }));
   const user = {
     id: randomUUID(),
-    username: 'tester',
+    username: 'admin',
     name: 'Александр',
     isAdmin: true,
     notificationsEnabled: true,
   };
   const errors = [];
-  let visibleHomes = homes;
+  let visibleHomes = [];
+  const credentials = [];
+  const otherAdmin = { ...user, id: randomUUID(), username: 'office', name: 'Администратор офиса' };
   const metrics = [];
   let hubCpu = 64;
   let app, server;
@@ -58,10 +60,12 @@ async function run() {
       key = await fs.readFile(join(dir, 'key.pem'));
     const cookie = '__Host-fcplcn_cloud=' + 'c'.repeat(43),
       csrfToken = 'a'.repeat(43);
+    const commands = [];
     const controllers = {
       lights: {
         fresh: true,
         data: {
+          revision: 1,
           enabled: true,
           items: [{ id: 'hall', name: 'Бра', enabled: true, available: true, actual: true }],
         },
@@ -119,6 +123,7 @@ async function run() {
     const id = 'fcplcn-1';
     const device = {
       id,
+      bootId: 'test-boot',
       name: 'Первый этаж',
       room: 'Гостиная',
       online: true,
@@ -153,7 +158,7 @@ async function run() {
     };
     const houseSecurity = { desiredArmed: true, devices: [guard] };
     let officeOnline = false;
-    let changed = false,
+    let activePassword = '',
       created = false,
       joined = false;
     server = https.createServer({ cert, key }, async (req, res) => {
@@ -174,8 +179,21 @@ async function run() {
         ].includes(pathname)
       ) {
         const payload = JSON.parse(text);
-        if (pathname.endsWith('account'))
-          changed = payload.currentPassword === '' && payload.password === 'sampleSecret1';
+        if (pathname.endsWith('login')) {
+          assert.equal(payload.username, 'admin');
+          if (payload.password !== activePassword) {
+            res.writeHead(401, { 'Content-Type': 'application/json' }).end('{}');
+            return;
+          }
+        }
+        if (pathname.endsWith('account')) {
+          credentials.push(payload);
+          if (payload.currentPassword !== activePassword) {
+            res.writeHead(403, { 'Content-Type': 'application/json' }).end('{}');
+            return;
+          }
+          activePassword = payload.password;
+        }
         if (pathname.endsWith('setup')) created = payload.setupKey === 'test-key';
         if (pathname.endsWith('accept')) joined = payload.token === 'i'.repeat(43);
         res.setHeader('Set-Cookie', cookie + '; Secure; HttpOnly; Path=/');
@@ -184,7 +202,11 @@ async function run() {
       if (req.headers.cookie !== cookie) errors.push('No cookie on ' + pathname);
       if (pathname.endsWith('/session')) return json(session);
       if (pathname.endsWith('/homes')) return json({ homes: visibleHomes });
-      if (pathname.endsWith('/admin/users')) return json({ users: [], homes });
+      if (pathname.endsWith('/admin/users'))
+        return json({
+          users: [otherAdmin, user].map((row) => ({ ...row, homeIds: [homes[0].id] })),
+          homes,
+        });
       if (pathname.endsWith('/system/metrics')) {
         metrics.push(req.url);
         const period = searchParams.get('period');
@@ -227,6 +249,18 @@ async function run() {
       }
       if (pathname.endsWith('/notifications')) return json({ notifications: [], unread: 0 });
       if (pathname.endsWith('/tile-layout')) return json({ revision: 0, order: [] });
+      if (
+        req.method === 'POST' &&
+        pathname === `/api/v1/homes/${homes[0].id}/hub/devices/${id}/commands`
+      ) {
+        const { controller, itemId, value } = JSON.parse(text);
+        commands.push([controller, itemId, value]);
+        const item = controllers[controller]?.data.items.find((row) => row.id === itemId);
+        if (!item) return json({ status: 'rejected' });
+        if (controller === 'lights' || controller === 'sockets') item.actual = value;
+        else item.enabled = value;
+        return json({ status: 'applied', deviceId: id, controller, itemId, value });
+      }
       if (pathname.endsWith('/pult/settings')) {
         if (req.method === 'PUT') {
           const { baseRevision, temperatureSource, secondaryTemperatureSource } = JSON.parse(text);
@@ -368,13 +402,36 @@ async function run() {
     await expect(restore).toBeEnabled();
     await expect(restore).toBeChecked();
     await p.locator('#login [name=origin]').fill(origin);
-    await p.locator('#login [name=username]').fill(user.username);
+    await expect(p.locator('#login [name=username]')).toHaveValue('admin');
+    await expect(p.locator('#login [name=password]')).toHaveValue('');
+    await shot('first-login');
     await p.locator('#login [type=submit]').click();
+    await expect(p.getByRole('dialog', { name: 'Установите пароль' })).toBeVisible();
+    await shot('initial-password');
+    await p.keyboard.press('Escape');
+    await expect(p.locator('#login [type=submit]')).toBeEnabled();
+    await expect(p.locator('#login [name=username]')).toHaveValue('admin');
+    await p.locator('#login [type=submit]').click();
+    await expect(p.getByRole('dialog', { name: 'Установите пароль' })).toBeVisible();
     await field('password', 'sampleSecret1');
+    await field('repeat', 'sampleSecret2');
+    await submit();
+    await expect(p.locator('dialog[open] [role=alert]')).toHaveText('Пароли не совпадают.');
+    assert.equal(credentials.length, 0);
     await field('repeat', 'sampleSecret1');
     await submit();
+    await expect(p.getByText('Нет доступных домов')).toBeVisible();
+    assert.deepEqual(credentials, [{ currentPassword: '', password: 'sampleSecret1' }]);
+    await logout();
+    visibleHomes = homes;
+    await remember.uncheck();
+    await p.locator('#login [name=origin]').fill(origin);
+    await p.locator('#login [type=submit]').click();
+    await expect(p.locator('#login [role=alert]')).toContainText('Проверьте логин');
+    await expect(p.getByRole('dialog', { name: 'Установите пароль' })).toHaveCount(0);
+    await p.locator('#login [name=password]').fill('sampleSecret1');
+    await p.locator('#login [type=submit]').click();
     await expect(p.locator('.object-state.mint')).toHaveCount(2);
-    assert.ok(changed);
     const office = p.locator(`[data-object="${homes[2].id}"]`);
     await expect(office.locator('.object-state')).toHaveText('Нет связи');
     await expect(office.locator('img')).toHaveCSS('filter', 'grayscale(1)');
@@ -412,6 +469,7 @@ async function run() {
     await expect(outside).toContainText('-12,5');
     const humidity = p.locator('.hero [data-pult-temperature-humidity]');
     await expect(humidity).toHaveText(['47 %', '82 %']);
+    await expect(humidity.first()).toHaveCSS('color', 'rgb(119, 197, 250)');
     assert.equal(pult.revision, 2);
     await expect(p.locator('#toast')).toBeHidden();
     await shot('two-temperatures');
@@ -516,6 +574,40 @@ async function run() {
       BrowserWindow.getAllWindows()[0].setContentSize(1344, 825),
     );
     await p.locator('nav [data-tab=admin]').click();
+    const ownCard = p.locator('[data-admin-user="' + user.id + '"]');
+    const change = p.getByRole('button', { name: 'Изменить пароль', exact: true });
+    await expect(change).toHaveCount(1);
+    await expect(ownCard.locator('[aria-haspopup=dialog]')).toBeVisible();
+    const draft = ownCard.getByLabel('Получать уведомления в облаке');
+    await draft.uncheck();
+    await change.click();
+    const passwordForm = p.locator('dialog.admin-password');
+    await expect(passwordForm.locator('[name=code]')).toHaveCount(0);
+    await shot('admin-password');
+    await passwordForm.locator('[name=currentPassword]').fill('wrong');
+    await p.keyboard.press('Escape');
+    await expect(change).toBeFocused();
+    await change.click();
+    await expect(passwordForm.locator('[name=currentPassword]')).toHaveValue('');
+    await passwordForm.locator('[name=currentPassword]').fill('wrong');
+    await passwordForm.locator('[name=password]').fill('sampleSecret2');
+    await passwordForm.locator('[name=repeatPassword]').fill('sampleSecret3');
+    await passwordForm.locator('[type=submit]').click();
+    await expect(passwordForm.getByRole('alert')).toHaveText('Пароли не совпадают.');
+    assert.equal(credentials.length, 1);
+    await passwordForm.locator('[name=repeatPassword]').fill('sampleSecret2');
+    await passwordForm.locator('[type=submit]').click();
+    await expect(passwordForm.getByRole('alert')).toContainText('текущий пароль');
+    await passwordForm.locator('[name=currentPassword]').fill('sampleSecret1');
+    await passwordForm.locator('[type=submit]').click();
+    await expect(passwordForm).toHaveCount(0);
+    await expect(p.locator('.notice.success')).toContainText('Пароль изменён');
+    assert.equal(credentials.length, 3);
+    assert.deepEqual(credentials.at(-1), {
+      currentPassword: 'sampleSecret1',
+      password: 'sampleSecret2',
+    });
+    await expect(draft).not.toBeChecked();
     const monitor = p.locator('[data-admin-section=monitoring]');
     await expect(monitor).toBeVisible();
     assert.equal(metrics.length, 0);
@@ -600,12 +692,58 @@ async function run() {
     await action('refresh');
     await expect(lake.locator('.object-state')).toHaveText('На связи');
     await shot('single-object');
+    for (const [kind, name] of [
+      ['sockets', 'Телевизор'],
+      ['tanks', 'Бак'],
+      ['irrigation', 'Газон'],
+    ]) {
+      controllers[kind] = {
+        fresh: true,
+        data: {
+          revision: 1,
+          enabled: true,
+          items: [{ id: kind, name, enabled: true, available: true, actual: false }],
+        },
+      };
+    }
+    // Regulation stays enabled while the heating relay is idle.
+    controllers.thermostats.data.items[0].actual = false;
     await lake.click();
     await expect(p.locator('.overview')).toBeVisible();
+    // Use the signed-in cloud path. Preview mode already skips the confirmation dialog.
+    for (const [category, kind, itemId, value] of [
+      ['Розетки', 'sockets', 'sockets', true],
+      ['Свет', 'lights', 'hall', false],
+      ['Климат', 'thermostats', 'floor', false],
+      ['Вода', 'tanks', 'tanks', false],
+      ['Вода', 'irrigation', 'irrigation', false],
+    ]) {
+      await p.locator(`[data-filter="${category}"]`).click();
+      const toggle = p.locator(`[data-controller-kind="${kind}"] [data-pult-command]`);
+      if (kind === 'irrigation') {
+        const water = toggle.locator('.irrigation-symbol path[stroke]');
+        await expect(water).toHaveCSS('stroke', 'rgb(119, 197, 250)');
+        await expect(water).toHaveAttribute('d', /M12 15v-3/);
+        await shot('irrigation');
+      }
+      if (kind === 'thermostats') {
+        const power = toggle.locator('.pult-tile-power');
+        await expect(power).toHaveCSS('background-color', 'rgb(131, 229, 193)');
+        await expect(toggle.locator('.pult-tile-state')).toContainText('Поддержание');
+        await expect(toggle.locator('[data-pult-reading]')).toContainText('24');
+        await expect(toggle.locator('[data-pult-setpoint]')).toContainText('25');
+        await power.click();
+        await expect(power).not.toHaveCSS('background-color', 'rgb(131, 229, 193)');
+      } else await toggle.click();
+      await expect(p.locator('#dialog')).toBeHidden();
+      await expect(toggle).toHaveAttribute('aria-pressed', String(value));
+      assert.deepEqual(commands.splice(0), [[kind, itemId, value]]);
+    }
+    await expect(p.locator('#toast')).toHaveText('Состояние изменено');
     await logout();
     assert.deepEqual(errors, []);
     console.log(
-      'Home setup, account, invitation, settings, overview, live temperature, monitoring, reports and CSV passed.',
+      'Home setup, account, invitation, settings, overview, device toggles, live temperature, monitoring, reports and CSV passed.',
     );
   } finally {
     await app?.close();

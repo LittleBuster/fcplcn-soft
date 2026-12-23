@@ -1,9 +1,12 @@
+@import './select.css';
+
 :root {
   color-scheme: dark;
   --bg: #101317;
   --panel: #191e24;
   --line: #303640;
   --mint: #83e5c1;
+  --water: #77c5fa;
   --muted: #a1acb9;
   --gold: #ffcc80;
   --text: #e9edf4;
@@ -65,6 +68,12 @@ small {
 }
 .mint {
   color: var(--mint);
+}
+.icon.water-drop {
+  color: var(--water);
+}
+.fault .water-drop {
+  color: inherit;
 }
 .icon {
   fill: none;
@@ -857,7 +866,13 @@ dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 #dialog:has([data-sensor-cameras]) {
-  width: min(820px, calc(100vw - 48px));
+  width: min(1040px, 100vw - 40px);
+  max-width: calc(100vw - 40px);
+  max-height: calc(100dvh - 32px);
+  padding: clamp(14px, 2.3vh, 22px) 20px;
+}
+#dialog:has([data-sensor-cameras]) .modal-head {
+  margin-bottom: 12px;
 }
 .modal-head {
   margin-bottom: 21px;
@@ -882,6 +897,9 @@ dialog p,
 .detail strong {
   color: var(--text);
   text-align: right;
+}
+.detail [data-reading='humidityPct'] {
+  color: var(--water);
 }
 .actions {
   justify-content: flex-end;

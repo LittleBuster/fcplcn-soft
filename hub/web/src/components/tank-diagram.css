@@ -1,0 +1,17 @@
+.tank-cylinder {
+  display: block;
+  width: 100%;
+  max-width: 250px;
+  height: auto;
+  margin: auto;
+}
+.tank-level-number {
+  font-size: 28px;
+  font-weight: 650;
+  fill: #e9fff7;
+  paint-order: stroke;
+  stroke: #173a2e;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  font-variant-numeric: tabular-nums;
+}

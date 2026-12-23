@@ -46,6 +46,40 @@ export function createBootstrapUI(context) {
   const updateHardwarePolling = (...args) => context.updateHardwarePolling(...args);
   const value = (...args) => context.value(...args);
 
+  // Home's modal is asynchronous. Status polling, reauthentication and draft
+  // replacement can continue while the user is deciding.
+  let confirming = false;
+  async function confirmAction(button, message, accept, danger = false) {
+    if (confirming || !state.authenticated) return false;
+    const { sessionVersion, config, activeTab, networkView, controllersView } = state;
+    const edits = [...state.formEdits];
+    const form = button.form;
+    const dialog = button.closest('dialog');
+    confirming = true;
+    try {
+      const approved =
+        typeof window.fcplcnConfirm === 'function'
+          ? await window.fcplcnConfirm(message, accept, danger)
+          : window.confirm(message);
+      return (
+        approved &&
+        currentSession(sessionVersion) &&
+        state.config === config &&
+        state.activeTab === activeTab &&
+        state.networkView === networkView &&
+        state.controllersView === controllersView &&
+        button.isConnected &&
+        !button.disabled &&
+        button.form === form &&
+        (!dialog || (dialog.open && dialog.contains(button))) &&
+        edits.length === state.formEdits.size &&
+        edits.every(([key, version]) => state.formEdits.get(key) === version)
+      );
+    } finally {
+      confirming = false;
+    }
+  }
+
   function mergedConfig(config, patch, revision) {
     const result = JSON.parse(JSON.stringify(config));
     function merge(target, changes) {
@@ -133,18 +167,27 @@ export function createBootstrapUI(context) {
 
   async function saveHardware() {
     if (!state.hardwareStatus || state.hardwareStatus.profileLocked) return;
+    const sessionVersion = state.sessionVersion;
+    const boardId = value('hardware-board-id');
     if (
       [...state.dirty].some((key) => key !== 'hardware') &&
-      !window.confirm(
-        'В других формах есть несохранённые изменения. При перезагрузке они будут потеряны. Сохранить модель платы и перезагрузить контроллер?',
-      )
+      !(await confirmAction(
+        byId('hardware-save'),
+        'Сохранить модель платы и перезагрузить ПЛК? Несохранённые изменения в других формах будут потеряны.',
+        'Сохранить и перезагрузить',
+      ))
     )
       return;
-    const sessionVersion = state.sessionVersion;
+    if (
+      state.hardwareSaving ||
+      !state.hardwareStatus ||
+      state.hardwareStatus.profileLocked ||
+      value('hardware-board-id') !== boardId
+    )
+      return;
     state.hardwareSaving = true;
     updateHardwareControls();
     try {
-      const boardId = value('hardware-board-id');
       if (!state.profilesLoaded || !state.profiles.some((profile) => profile.boardId === boardId))
         throw new Error('Выберите доступную модель платы.');
       const patch = { hardware: { boardId } };
@@ -216,10 +259,17 @@ export function createBootstrapUI(context) {
       }
     });
 
-    byId('logout').addEventListener('click', async () => {
-      if (state.dirty.size && !window.confirm('Выйти? Несохранённые изменения будут потеряны.'))
-        return;
+    byId('logout').addEventListener('click', async (event) => {
       const sessionVersion = state.sessionVersion;
+      if (
+        state.dirty.size &&
+        !(await confirmAction(
+          event.currentTarget,
+          'Выйти? Несохранённые изменения будут потеряны.',
+          'Выйти',
+        ))
+      )
+        return;
       try {
         await post('/logout', {});
         if (currentSession(sessionVersion)) showLogin('Вы вышли из контроллера.');
@@ -228,7 +278,9 @@ export function createBootstrapUI(context) {
       }
     });
 
-    byId('reload-config').addEventListener('click', async () => {
+    byId('reload-config').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const sessionVersion = state.sessionVersion;
       if (state.activeTab === 'controllers') {
         reloadController(
           controllers.find((model) => model.id === state.controllersView) || controllers[0],
@@ -236,16 +288,26 @@ export function createBootstrapUI(context) {
         return;
       }
       if (state.activeTab === 'network' && state.networkView === 'rs485') {
-        if (!state.dirty.has('rs485') || window.confirm('Загрузить сохранённые параметры RS-485?'))
+        if (
+          !state.dirty.has('rs485') ||
+          (await confirmAction(
+            button,
+            'Загрузить сохранённые параметры RS-485? Несохранённые изменения будут потеряны.',
+            'Загрузить',
+          ))
+        )
           await context.loadRs485Settings(true);
         return;
       }
       if (
         state.dirty.size &&
-        !window.confirm('Загрузить сохранённые настройки? Несохранённые изменения будут потеряны.')
+        !(await confirmAction(
+          button,
+          'Загрузить сохранённые настройки? Несохранённые изменения будут потеряны.',
+          'Загрузить',
+        ))
       )
         return;
-      const sessionVersion = state.sessionVersion;
       const editVersions = new Map(state.formEdits);
       try {
         const config = await api('/config');
@@ -490,15 +552,17 @@ export function createBootstrapUI(context) {
       });
     });
 
-    byId('reboot').addEventListener('click', async () => {
+    byId('reboot').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const sessionVersion = state.sessionVersion;
       if (
-        !window.confirm(
+        !(await confirmAction(
+          button,
           'Перезагрузить ESP32? Соединение временно прервётся. Несохранённые изменения не будут применены.',
-        )
+          'Перезагрузить',
+        ))
       )
         return;
-      const button = byId('reboot');
-      const sessionVersion = state.sessionVersion;
       button.disabled = true;
       try {
         await requestReboot(
@@ -512,15 +576,18 @@ export function createBootstrapUI(context) {
     });
 
     byId('factory-reset').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const sessionVersion = state.sessionVersion;
       if (
-        !window.confirm(
+        !(await confirmAction(
+          button,
           'Сбросить ПЛК до заводских настроек? Настройки сети, MQTT, учётной записи и контроллеров будут удалены. ПЛК перезагрузится.',
-        )
+          'Сбросить',
+          true,
+        ))
       )
         return;
 
-      const button = event.currentTarget;
-      const sessionVersion = state.sessionVersion;
       button.disabled = true;
       button.setAttribute('aria-busy', 'true');
       try {
@@ -583,6 +650,7 @@ export function createBootstrapUI(context) {
   }
 
   return {
+    confirmAction,
     mergedConfig,
     withBusy,
     saveConfig,

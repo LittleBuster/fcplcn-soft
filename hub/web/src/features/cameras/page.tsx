@@ -1,5 +1,5 @@
 /** @file Камеры дома в локальном хабе и в облачном портале. */
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, ComponentType, VNode } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CameraDiscoveryCandidate, CameraView } from '../../../../shared/cameras.js';
 import { api } from '../../api';
@@ -8,10 +8,26 @@ import { canConfigure, portal } from '../../portal';
 import { CameraDiscovery } from './discovery';
 import { CameraMonitor } from './monitor';
 import { CameraPreview, captureCameraPhoto } from './photo';
-import { CameraSettingsForm } from './settings';
+import { CameraSettingsForm, type CameraSettingsFormProps } from './settings';
 import { createSnapshotQueue } from './snapshot-queue';
 import { CameraVideoDialog } from './video';
 import './styles.css';
+
+/** Home supplies a paged grid and dialogs. All clients share capture, status and editing logic. */
+interface CameraLayout {
+  Grid: ComponentType<{ class: string; children: VNode[] }>;
+  Settings: ComponentType<CameraSettingsFormProps>;
+  Discovery: ComponentType<Parameters<typeof CameraDiscovery>[0] & { onClose: () => void }>;
+}
+
+function InlineAdd(props: CameraSettingsFormProps) {
+  return (
+    <article class="panel camera-card camera-add-card">
+      <h2>Новая камера</h2>
+      <CameraSettingsForm {...props} />
+    </article>
+  );
+}
 
 function CameraCard({
   camera,
@@ -22,6 +38,7 @@ function CameraCard({
   showArchive,
   onSaved,
   onDeleted,
+  layout,
 }: {
   camera: CameraView;
   compact: boolean;
@@ -31,10 +48,29 @@ function CameraCard({
   showArchive: (trigger: HTMLButtonElement) => void;
   onSaved: (camera: CameraView) => void;
   onDeleted: (cleanupPending: boolean) => void;
+  layout?: CameraLayout;
 }) {
   const [saved, setSaved] = useState(false);
   // Only a full save resets the connection draft and refreshes the preview.
   const [formVersion, setFormVersion] = useState(0);
+  const Settings = layout?.Settings ?? CameraSettingsForm;
+
+  const editor = !compact && canConfigure && camera.settings && (
+    <Settings
+      key={layout ? undefined : formVersion}
+      camera={camera}
+      onFolderSaved={(result) => {
+        onSaved(result);
+        setSaved(false);
+      }}
+      onSaved={(result) => {
+        onSaved(result);
+        setFormVersion((current) => current + 1);
+        setSaved(true);
+      }}
+      onDeleted={onDeleted}
+    />
+  );
 
   function capture(signal: AbortSignal, channel?: string) {
     return captureQueue(camera.settings?.host ?? camera.id, signal, () =>
@@ -49,7 +85,8 @@ function CameraCard({
           <span>
             <Icon name="camera" />
           </span>
-          <h2>{camera.name}</h2>
+          <h2 title={layout ? camera.name : undefined}>{camera.name}</h2>
+          {layout && editor}
         </header>
       )}
       <CameraPreview
@@ -63,7 +100,7 @@ function CameraCard({
         showVideo={showVideo}
         showArchive={showArchive}
       />
-      {!compact && canConfigure && camera.settings && (
+      {!layout && editor && (
         <details
           class="camera-settings"
           data-camera-settings
@@ -76,20 +113,7 @@ function CameraCard({
             Настройки камеры
             <span class="camera-settings-marker" aria-hidden="true" />
           </summary>
-          <CameraSettingsForm
-            key={formVersion}
-            camera={camera}
-            onFolderSaved={(result) => {
-              onSaved(result);
-              setSaved(false);
-            }}
-            onSaved={(result) => {
-              onSaved(result);
-              setFormVersion((current) => current + 1);
-              setSaved(true);
-            }}
-            onDeleted={onDeleted}
-          />
+          {editor}
           {saved && (
             <p class="camera-saved" role="status">
               Настройки сохранены
@@ -104,9 +128,11 @@ function CameraCard({
 export function CamerasPage({
   compact = false,
   homePicker,
+  layout,
 }: {
   compact?: boolean;
   homePicker?: ComponentChildren;
+  layout?: CameraLayout;
 }) {
   const [cameras, setCameras] = useState<CameraView[] | null>(null);
   const [adding, setAdding] = useState<{ prefill?: CameraDiscoveryCandidate } | null>(null);
@@ -196,6 +222,9 @@ export function CamerasPage({
   }
 
   const Heading = compact ? 'h2' : 'h1';
+  const Grid = layout?.Grid ?? 'div';
+  const Discovery = layout?.Discovery ?? CameraDiscovery;
+  const Add = layout?.Settings ?? InlineAdd;
 
   return (
     <section
@@ -239,6 +268,7 @@ export function CamerasPage({
                   type="button"
                   class="button secondary"
                   aria-expanded={discovering}
+                  aria-haspopup={layout && 'dialog'}
                   onClick={() => setDiscovering((value) => !value)}
                   data-camera-discover
                 >
@@ -250,6 +280,7 @@ export function CamerasPage({
                   class="button"
                   ref={addButton}
                   aria-expanded={Boolean(adding)}
+                  aria-haspopup={layout && 'dialog'}
                   onClick={() => setAdding((value) => (value ? null : {}))}
                   data-camera-add
                 >
@@ -289,7 +320,8 @@ export function CamerasPage({
       ) : (
         <>
           {discovering && (
-            <CameraDiscovery
+            <Discovery
+              onClose={() => setDiscovering(false)}
               choose={(prefill) => {
                 setAdding({ prefill });
                 setDiscovering(false);
@@ -297,26 +329,24 @@ export function CamerasPage({
             />
           )}
           {adding && (
-            <article class="panel camera-card camera-add-card">
-              <h2>Новая камера</h2>
-              <CameraSettingsForm
-                key={adding.prefill?.host ?? 'manual'}
-                prefill={adding.prefill}
-                onCancel={closeAdd}
-                onSaved={(camera) => {
-                  setCameras((current) => [...(current ?? []), camera]);
-                  closeAdd();
-                }}
-              />
-            </article>
+            <Add
+              key={adding.prefill?.host ?? 'manual'}
+              prefill={adding.prefill}
+              onCancel={closeAdd}
+              onSaved={(camera) => {
+                setCameras((current) => [...(current ?? []), camera]);
+                closeAdd();
+              }}
+            />
           )}
           {cameras.length ? (
-            <div class="camera-card-grid">
+            <Grid class="camera-card-grid">
               {cameras.map((camera) => (
                 <CameraCard
                   key={camera.id}
                   camera={camera}
                   compact={compact}
+                  layout={layout}
                   refreshVersion={refreshVersion}
                   captureQueue={captureQueue}
                   showVideo={(trigger) => setVideo({ camera, trigger })}
@@ -333,7 +363,7 @@ export function CamerasPage({
                   }}
                 />
               ))}
-            </div>
+            </Grid>
           ) : (
             !adding &&
             !discovering && (

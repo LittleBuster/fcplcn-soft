@@ -1,0 +1,569 @@
+/* Only the packaged Home editor loads this sheet. Keep navigation outside long forms. */
+@import '../renderer/select.css';
+
+:root {
+  font-size: 14px;
+  line-height: 1.4;
+  scrollbar-width: thin;
+  scrollbar-color: #424b55 transparent;
+}
+
+html,
+body,
+html[data-fcplcn-hub-embedded='true'] .shell,
+main,
+#app-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  padding: 0;
+}
+
+.header,
+.shell > footer {
+  display: none;
+}
+
+.tabs,
+.toolbar {
+  flex: none;
+  padding-inline: 18px;
+}
+
+.tabs {
+  padding-top: 6px;
+  gap: 8px;
+}
+
+.tab {
+  padding: 10px 16px;
+  border-bottom-width: 2px;
+}
+
+.toolbar {
+  padding-block: 9px;
+  gap: 12px;
+}
+
+#device-summary {
+  margin-right: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#reload-config,
+#footer-revision {
+  flex: none;
+  padding: 2px;
+}
+
+.panel {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 18px 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: 12px 68px;
+}
+
+.card,
+.socket-card {
+  padding: 16px;
+}
+
+.button,
+input:not([type='checkbox']),
+select {
+  min-height: 36px;
+}
+
+.socket-save-bar,
+.form-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  position: sticky;
+  z-index: 3;
+  bottom: -16px;
+  background: var(--bg);
+  padding-block: 10px;
+}
+
+.socket-page-heading .text-button,
+.socket-page-hint,
+.sockets-toolbar,
+.tank-toolbar {
+  margin-block: 4px 8px;
+}
+
+#panel-controllers .socket-page-heading {
+  flex-wrap: nowrap;
+}
+
+#panel-controllers .socket-page-heading .module-control {
+  flex: none;
+}
+
+#panel-controllers .socket-page-heading > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: 0 12px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+#panel-controllers .socket-page-heading h2 {
+  margin: 0;
+}
+
+#panel-controllers .socket-page-heading .muted {
+  flex-basis: 100%;
+}
+
+.tank-toolbar {
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.tank-toolbar-heading {
+  flex: 1;
+  justify-content: start;
+}
+
+#irrigation-add {
+  min-height: 36px;
+}
+
+.plc-groups .text-button {
+  margin-left: auto;
+}
+
+/* Keep the live preview to the left of the editable fields. */
+.module-help {
+  max-width: 500px;
+  margin: auto;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 16px 56px #0008;
+}
+
+.module-help .hint {
+  font-size: 13px;
+  margin: 0;
+  line-height: 1.65;
+}
+
+.module-help .hint + .hint {
+  margin-top: 12px;
+}
+
+.module-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  text-align: center;
+}
+
+.module-preview .controller-visual {
+  display: flex;
+  flex: 1;
+  min-height: 150px;
+  padding: 28px 8px 12px;
+  gap: 8px;
+}
+
+.module-preview .controller-visual-art {
+  width: min(94px, 85%);
+  height: 94px;
+}
+
+.plc-item-editor[data-kind='tanks'] .item-body {
+  align-content: start;
+}
+
+.plc-item-editor .module-preview .controller-visual.tank-visual {
+  max-height: none;
+  padding: 14px 8px;
+  gap: 6px;
+  text-wrap: balance;
+}
+
+.module-preview .tank-art {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 180 / 176;
+}
+
+.module-preview .tank-percentage {
+  display: none;
+}
+
+.module-preview .tank-caption,
+.module-preview .controller-visual-caption {
+  font-size: 13px;
+}
+
+.module-preview .controller-visual-number {
+  left: 8px;
+  top: 8px;
+}
+
+.module-preview .meteo-reading > strong.has-value {
+  font-size: 24px;
+}
+
+.module-preview .badge {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.module-preview > :not(.controller-visual) {
+  margin: 0;
+  justify-content: center;
+}
+
+.module-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  align-items: end;
+  gap: 8px 14px;
+}
+
+:is(#tanks-items, #thermostats-items) .module-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.module-fields > :is(p, .socket-card-header, .leak-sensors, .power-inputs),
+.module-fields :is(.meteo-address-field, .meteo-modbus-mapping) {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.module-fields :is(.module-field, .tank-level-field) {
+  min-width: 0;
+  gap: 2px;
+}
+
+.module-field:has(> label[hidden]) {
+  display: none;
+}
+
+.module-fields label:not(.check, .checkbox-field),
+.module-fields .hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+.module-fields :is(input:not([type='checkbox']), select) {
+  min-height: 34px;
+  padding: 7px 10px;
+  min-width: 0;
+}
+
+.module-fields :is(input, select):focus-visible {
+  outline-width: 2px;
+  outline-offset: 0;
+}
+
+.module-fields .checkbox-field {
+  margin: 0;
+  align-self: center;
+}
+
+.module-fields .socket-remove {
+  min-height: 28px;
+}
+
+.module-fields :is([data-meteo-cpu], [data-meteo-modbus]) {
+  display: contents;
+}
+
+.module-fields .tank-level-fields {
+  grid-column: 1 / -1;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.module-fields .tank-level-field [data-wet='true'] {
+  color: var(--accent);
+}
+
+.module-fields .tank-outputs {
+  font-size: 13px;
+}
+
+.module-fields .thermostat-parameters-row,
+.module-field:has([data-tank-field='fillLevel']),
+.module-field:has([data-thermostat-field='meteoId'], [data-thermostat-field='inputId']) {
+  grid-column: span 2;
+}
+
+.module-fields .thermostat-thresholds {
+  padding: 8px;
+}
+
+.module-fields .leak-sensor-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.5fr;
+  gap: 4px 10px;
+  padding: 8px 10px;
+}
+
+.leak-sensor-fields .badge {
+  justify-self: start;
+  align-self: center;
+}
+
+.leak-sensor-fields label {
+  grid-row: 2;
+}
+
+.leak-sensor-fields :is(input, select) {
+  grid-row: 3;
+}
+
+.module-fields .leak-sensor-fields [data-leak-sensor-remove] {
+  margin: 0;
+  grid-column: 3;
+  justify-self: end;
+}
+
+.heating-toolbar,
+.heating-outputs {
+  display: none;
+}
+
+.module-group {
+  margin-top: 10px;
+}
+
+.module-group .heating-output {
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr);
+}
+
+.module-group .heating-output-fields {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+
+.module-group label:not(.check) {
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.module-group .hint {
+  margin-top: 5px;
+}
+
+.module-group .heating-output-fields h3 {
+  margin-bottom: 4px;
+}
+
+.module-group .heating-protection {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 14px;
+}
+
+.module-group .heating-protection > fieldset:first-of-type {
+  display: contents;
+}
+
+.module-group .heating-protection-fields,
+.module-group .heating-protection-fields + p,
+.module-group .heating-protection > fieldset:last-of-type {
+  grid-column: 1 / -1;
+}
+
+.module-group .heating-protection > fieldset:last-of-type {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+#desktop-heating-protection:has(#heating-protection[hidden])::before {
+  content: 'ПЛК не передал данные о защите котла.';
+  color: var(--muted);
+}
+
+.security-arm-visual {
+  width: 30%;
+  margin: 4px 0 10px;
+}
+
+.security-arm-visual .controller-visual {
+  min-height: 56px;
+  flex-direction: row;
+  padding: 8px;
+  margin: 0;
+}
+
+.security-arm-visual .controller-visual-art {
+  width: 36px;
+  height: 36px;
+}
+
+.security-common,
+.security-keys {
+  margin: 0;
+}
+
+.security-common-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.security-key-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  gap: 0 12px;
+  align-items: end;
+}
+
+.security-key-controls label {
+  grid-row: 1;
+}
+
+.security-key-controls .button-row {
+  margin: 0;
+}
+
+.security-key-controls input,
+.security-key-controls select {
+  min-width: 0;
+}
+
+/* System, hardware and long module forms share a secondary navigation strip. */
+.plc-groups {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plc-groups button {
+  border-radius: 8px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--surface);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.plc-groups button:hover,
+.plc-groups button[aria-pressed='true'] {
+  border-color: var(--active-line);
+  background: var(--success-bg);
+  color: var(--accent);
+}
+
+#panel-system {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+#panel-system > .content-grid {
+  display: none;
+}
+
+.system-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  align-content: start;
+  gap: 14px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.system-group .status-list > div {
+  padding-block: 5px;
+}
+
+#desktop-system-status .status-card {
+  grid-row: span 2;
+}
+
+.system-group .button,
+.system-group .section-title,
+.system-group .form-actions {
+  margin-top: 12px;
+}
+
+.system-group .form-actions .button {
+  margin: 0;
+}
+
+@media (max-height: 660px) {
+  .toolbar {
+    padding-block: 4px;
+  }
+  #panel-controllers {
+    padding-bottom: 4px;
+  }
+  #panel-controllers .socket-page-heading > div:first-child > p.muted {
+    display: none;
+  }
+  .socket-page-heading .text-button {
+    margin: 0;
+  }
+  .tank-toolbar {
+    position: static;
+    background: none;
+    border: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+  .module-fields {
+    row-gap: 4px;
+  }
+  .module-preview .controller-visual-art {
+    width: 72px;
+    height: 72px;
+  }
+  .module-preview .controller-visual {
+    gap: 5px;
+    min-height: 128px;
+  }
+  .socket-save-bar,
+  .form-footer {
+    bottom: -4px;
+    margin-top: 6px;
+    padding-block: 4px;
+  }
+  .module-group .heating-output {
+    padding-block: 10px;
+  }
+  .system-group .card {
+    padding: 10px;
+  }
+  .system-group .section-title {
+    padding-top: 8px;
+  }
+  .system-group .hint,
+  .system-group label:not(.check) {
+    margin-top: 4px;
+  }
+  .system-group .check {
+    margin-block: 9px;
+  }
+  .system-group .status-list > div {
+    padding-block: 4px;
+  }
+}

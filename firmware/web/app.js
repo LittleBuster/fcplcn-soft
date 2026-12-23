@@ -20,6 +20,8 @@ import { createFirmwareUI } from './modules/firmware.js';
 import { createBootstrapUI } from './modules/bootstrap.js';
 
 const context = {};
+// The bundled Home editor shares the same drafts, validation and command handlers.
+export { context as serviceUI };
 Object.assign(context, createCoreUI(context));
 Object.assign(context, createHardwareUI(context));
 Object.assign(context, createControllersUI(context));

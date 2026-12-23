@@ -300,6 +300,9 @@ app.whenReady().then(() => {
   expose('local-open', localHub.open);
   expose('shell-settings', shell.get);
   expose('shell-save', shell.save);
+  exposeWrite('save-plc-backup', (homeId, deviceId) =>
+    cloud.savePlcBackup(homeId, deviceId, app.getPath('downloads'), product.name),
+  );
   exposeWrite('save-report', async (homeId, rows) => {
     if (!cloud.session?.homes.some((h) => h.id === homeId))
       throw new ClientError('Нет доступа к дому.');

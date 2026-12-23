@@ -235,7 +235,7 @@ button.equipment-visual:not(:disabled):hover {
 }
 
 .humidity b {
-  color: var(--accent);
+  color: var(--water);
   margin-left: 6px;
   font-weight: 550;
 }

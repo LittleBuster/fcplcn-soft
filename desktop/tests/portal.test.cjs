@@ -2,10 +2,11 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { mkdtemp, readFile, readdir, rm, stat, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { HomeCloud } = require('../cloud.cjs');
+const product = require('../../config/product.json');
 
 const home = '0b5405ab-6e59-4172-abb0-5d6592770042';
 const id = '1c602743-4a46-4273-aa58-56dbf9f26f75';
@@ -378,6 +379,84 @@ test('admin log preview is text, saving uses fixed names and never overwrites a 
   assert.equal(result.filename, 'FCPLCn-cloud-2026-12-10 (1).log');
   assert.equal(await readFile(join(downloads, existing), 'utf8'), 'old');
   assert.equal(await readFile(join(downloads, result.filename), 'utf8'), 'full log');
+});
+
+test('only the dedicated PLC download saves the full private backup and returns a basename', async (t) => {
+  const downloads = await mkdtemp(join(tmpdir(), 'home-plc-'));
+  t.after(() => rm(downloads, { recursive: true, force: true }));
+  const { api, hub, calls, routes } = await client();
+  const deviceId = 'fcplcn-office';
+  const path = '/devices/' + deviceId + '/service/config/backup';
+  const key = 'GET ' + base + '/hub' + path;
+  const boardId = 'kincony-b8';
+  const document = {
+    format: 'fcplcn-config',
+    product: product.name,
+    version: 10,
+    sourceDeviceId: deviceId,
+    boardId,
+    config: {
+      device: { name: '../untrusted' },
+      hardware: { boardId },
+      wifi: { ap: { password: 'ap-secret' }, sta: { password: 'station-secret' } },
+      linux: { password: 'broker-secret' },
+      ethernet: {},
+      time: {},
+    },
+    user: { username: 'admin', salt: '0123', hash: '4567' },
+    controllers: { sockets: { enabled: false, items: [] } },
+  };
+  routes[key] = () => ok(document);
+  const save = () => api.savePlcBackup(home, deviceId, downloads, product.name);
+  await assert.rejects(hub(path), { status: 403 });
+  assert.equal(calls.length, 0);
+  await writeFile(join(downloads, 'FCPLCn-office-config.json'), 'old');
+  const name = await save();
+  assert.equal(name, 'FCPLCn-office-config (1).json');
+  assert.equal(calls[0].key, key);
+  assert.equal(await readFile(join(downloads, 'FCPLCn-office-config.json'), 'utf8'), 'old');
+  const file = join(downloads, name);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), document);
+  if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o077, 0);
+  routes[key] = () => ok({ ...document, sourceDeviceId: 'fcplcn-other' });
+  await assert.rejects(save(), /неполную конфигурацию/);
+  routes[key] = () => ok({ ...document, extra: 'я'.repeat(17000) });
+  await assert.rejects(save(), /32 КБ/);
+  delete document.config.wifi.ap.password;
+  routes[key] = () => ok(document);
+  await assert.rejects(save(), /неполную конфигурацию/);
+  assert.equal((await readdir(downloads)).length, 2);
+});
+
+test('PLC backup refuses invalid targets and revoked permissions before creating a file', async (t) => {
+  const downloads = await mkdtemp(join(tmpdir(), 'home-plc-access-'));
+  t.after(() => rm(downloads, { recursive: true, force: true }));
+  const deviceId = 'fcplcn-demo';
+  for (const role of ['operator', 'viewer']) {
+    const { api, calls } = await client(role);
+    await assert.rejects(api.savePlcBackup(home, deviceId, downloads, product.name), {
+      status: 403,
+    });
+    assert.equal(calls.length, 0);
+  }
+  const { api, calls, routes, membership } = await client();
+  const save = (target) => api.savePlcBackup(home, target, downloads, product.name);
+  for (const target of [null, [deviceId], 'fcplcn-../demo', 'fcplcn-demo/other', 'fcplcn-\n'])
+    await assert.rejects(save(target), { status: 403 });
+  await assert.rejects(api.savePlcBackup(id, deviceId, downloads, product.name), { status: 403 });
+  assert.equal(calls.length, 0);
+  const pending = Promise.withResolvers();
+  routes['GET ' + base + '/hub/devices/' + deviceId + '/service/config/backup'] = () =>
+    pending.promise;
+  const saving = save(deviceId);
+  await assert.rejects(save(deviceId), /Дождитесь/);
+  membership.canConfigure = false;
+  await api.homes();
+  pending.resolve(ok({}));
+  await assert.rejects(saving, { status: 403 });
+  await assert.rejects(save(deviceId), { status: 403 });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(await readdir(downloads), []);
 });
 
 test('PLC profile arrays and controller authentication remain distinct from cloud login', async () => {

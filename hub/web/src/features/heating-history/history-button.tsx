@@ -107,10 +107,12 @@ export function HeatingHistoryButton({
   deviceId,
   name,
   footer = false,
+  iconOnly = false,
 }: {
   deviceId: string;
   name: string;
   footer?: boolean;
+  iconOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -126,12 +128,13 @@ export function HeatingHistoryButton({
         }
         data-heating-history-trigger
         aria-label="Графики отопления"
+        title={iconOnly ? 'Графики отопления' : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
         <Icon name="activity" />
-        Графики
+        {!iconOnly && 'Графики'}
       </button>
       {open && (
         <HeatingHistoryDialog

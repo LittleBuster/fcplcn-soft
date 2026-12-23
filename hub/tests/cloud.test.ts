@@ -366,6 +366,35 @@ test('Archive download grants accept a time and ticket for web viewers only', ()
   assert.equal(cameraArchiveDownloadFilename('FCPLCn-2026-12-11.ts\n'), false);
 });
 
+test('only the owner can change heating permission against a specific PLC revision', () => {
+  const owner = { userId: 'owner', role: 'owner' } as const;
+  const path = '/devices/fcplcn-test/service/controllers/heating/enabled';
+  const body = { value: true, baseRevision: 1 };
+  for (const value of [false, true]) {
+    for (const role of ['owner', 'viewer', 'operator'] as const) {
+      assert.equal(
+        cloudPermitted({ userId: role, role }, 'POST', path, { ...body, value }),
+        role === 'owner',
+      );
+    }
+  }
+  assert.equal(cloudPermitted({ ...owner, source: 'telegram' }, 'POST', path, body), false);
+  for (const method of ['GET', 'PUT', 'PATCH', 'DELETE'])
+    assert.equal(cloudRoute(method, path), false);
+  for (const invalid of [path + '/other', path + '?value=true', path.replace('heating', 'power')])
+    assert.equal(cloudRoute('POST', invalid), false);
+  for (const invalid of [
+    undefined,
+    { value: false },
+    { ...body, value: 'true' },
+    { ...body, boilerRelayId: 'rly-0/1' },
+    { ...body, baseRevision: 0 },
+    { ...body, baseRevision: 1.5 },
+    { ...body, baseRevision: 0x1_0000_0000 },
+  ])
+    assert.equal(cloudPermitted(owner, 'POST', path, invalid), false);
+});
+
 test('all graph types are read-only for cloud home members', () => {
   const methods = ['POST', 'PUT', 'PATCH', 'DELETE'];
   const device = '/devices/fcplcn-test';

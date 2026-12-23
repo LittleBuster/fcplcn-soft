@@ -852,6 +852,102 @@ test('projection respects security and owner-only actions and omits stale measur
   assert.ok(offline.scenes.every((s) => !s.writable));
 });
 
+const heatingId = plcId + '/heating/automation';
+const heatingCommand = 'POST ' + device + '/service/controllers/heating/enabled';
+function heatingFixture(access = { role: 'owner', isAdmin: true }) {
+  const instance = fixture(access);
+  instance.plc.connectionGeneration = 3;
+  const heat = instance.plc.monitoring.heating;
+  Object.assign(heat, { sceneControl: true, revision: 12, pumpActual: false });
+  return { ...instance, heat };
+}
+
+test('heating switches automation even while idle, independently of boiler demand', async () => {
+  const { api, heat, routes, calls } = heatingFixture();
+  routes[heatingCommand] = ({ value }) => {
+    Object.assign(heat, { enabled: value, revision: heat.revision + 1, boilerActual: false });
+    return { status: 200, data: { ok: true, ...heat } };
+  };
+  await api.login(credentials);
+  for (const value of [false, true]) {
+    const snapshot = await api.snapshot(homeId);
+    const channel = snapshot.devices.find((d) => d.id === heatingId);
+    assert.equal(channel.online, true);
+    assert.equal(channel.writable, true);
+    assert.equal(channel.actual, false);
+    assert.equal(channel.value, !value);
+    assert.equal(channel.tile.module.enabled, !value);
+    if (!value) heat.boilerActual = true; // Demand may change between display and click.
+    const baseRevision = heat.revision;
+    assert.deepEqual(await api.command(homeId, { id: heatingId, value }), { status: 'applied' });
+    assert.equal(calls.at(-1).key, heatingCommand);
+    assert.deepEqual(calls.at(-1).body, { value, baseRevision });
+  }
+});
+
+test('heating requires administrative control and an unchanged, fresh PLC configuration', async () => {
+  const action = { id: heatingId, value: false };
+  for (const access of [{ role: 'operator' }, { role: 'viewer' }, { role: 'owner' }]) {
+    const { api } = heatingFixture(access);
+    await api.login(credentials);
+    await api.snapshot(homeId);
+    await assert.rejects(api.command(homeId, action), { code: 'FORBIDDEN' });
+  }
+  const { api, calls, plc, heat, snapshot } = heatingFixture();
+  await api.login(credentials);
+  for (const [object, key, value, code] of [
+    [plc, 'bootId', 'boot2', 'STALE'],
+    [plc, 'connectionGeneration', 4, 'STALE'],
+    [heat, 'revision', 13, 'STALE'],
+    [heat, 'enabled', false, 'STALE'],
+    [heat, 'fresh', false],
+    [heat, 'sceneControl', undefined],
+    [heat, 'boilerAssigned', false],
+    [heat, 'revision', 0],
+    [plc.management, 'busy', true],
+    [plc.management, 'supported', false],
+    [snapshot.scenes, 'activeRun', { id: 'run' }],
+  ]) {
+    await api.snapshot(homeId);
+    const previous = object[key];
+    object[key] = value;
+    await assert.rejects(api.command(homeId, action), { code: code || 'FORBIDDEN' });
+    object[key] = previous;
+  }
+  assert.equal(calls.filter(({ key }) => key.startsWith('POST /homes/')).length, 0);
+});
+
+test('heating shutdown needs confirmed automation and outputs, without retrying', async () => {
+  const { api, heat, calls, routes } = heatingFixture();
+  await api.login(credentials);
+  await api.snapshot(homeId);
+  const shutdown = () => api.command(homeId, { id: heatingId, value: false });
+  const response = {
+    ok: true,
+    enabled: false,
+    revision: 13,
+    boilerActual: false,
+    pumpActual: false,
+  };
+  const failures = [
+    { ok: false },
+    { enabled: true },
+    { revision: 14 },
+    { boilerActual: null },
+    { boilerActual: true },
+    { pumpActual: true },
+    { pumpActual: null, pumpRelayId: '' },
+  ];
+  for (const change of failures) {
+    routes[heatingCommand] = () => ({ status: 200, data: { ...response, ...change } });
+    await assert.rejects(shutdown(), { code: 'UNCONFIRMED' });
+  }
+  assert.equal(calls.filter(({ key }) => key === heatingCommand).length, failures.length);
+  heat.pumpAssigned = false;
+  await api.snapshot(homeId);
+  assert.deepEqual(await shutdown(), { status: 'applied' });
+});
+
 test('a relay command uses the selected boot and revision, with no silent retry or optimistic success', async () => {
   const { api, routes, calls, plc } = fixture();
   await api.login(credentials);

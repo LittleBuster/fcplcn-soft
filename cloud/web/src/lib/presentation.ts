@@ -20,13 +20,15 @@ export const failure = (error: unknown) =>
 
 /** Копирует значение; если Clipboard API недоступен, оставляет способ скопировать вручную. */
 export async function copy(text: string) {
-  const host = document.activeElement?.shadowRoot;
+  const host =
+    document.activeElement?.shadowRoot ??
+    (window.fcplcnConfirm && document.querySelector('[data-home-panel]')?.shadowRoot);
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
     if (!host) {
-      window.prompt('Скопируйте значение:', text);
+      if (!window.fcplcnConfirm) window.prompt('Скопируйте значение:', text);
       return false;
     }
     // Electron does not support window.prompt. Keep the field in the current

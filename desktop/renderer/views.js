@@ -74,8 +74,8 @@ export function login(origin) {
   <form id="login">
    <h1>Вход в облако</h1>
    <label>Адрес облака<span class="field">${icon('cloud')}<input name="origin" value="${esc(origin)}" placeholder="https://cloud.example.ru" required maxlength="300" spellcheck="false" autocapitalize="off"></span></label>
-   <label>Логин<span class="field">${icon('user')}<input name="username" placeholder="Имя пользователя" required autocomplete="username" maxlength="160" spellcheck="false" autocapitalize="off"></span></label>
-   <label>Пароль<span class="field">${icon('lock')}<input name="password" placeholder="Пароль" type="password" autocomplete="current-password" maxlength="256"><button type="button" class="bare" data-action="eye" aria-label="Показать пароль">${icon('eye')}</button></span></label>
+   <label>Логин<span class="field">${icon('user')}<input name="username" value="admin" placeholder="Имя пользователя" required autocomplete="username" maxlength="254" spellcheck="false" autocapitalize="off"></span></label>
+   <label>Пароль<span class="field">${icon('lock')}<input name="password" type="password" autocomplete="current-password" maxlength="256"><button type="button" class="bare" data-action="eye" aria-label="Показать пароль">${icon('eye')}</button></span></label>
    <label id="otp" hidden>Код подтверждения<span class="field">${icon('shield')}<input disabled name="totp" autocomplete="one-time-code" placeholder="Код из приложения" maxlength="32"></span></label>
    <div class="remember-row">
      <label><input type="checkbox" name="remember" checked>Запомнить меня</label>
@@ -87,7 +87,7 @@ export function login(origin) {
    <p role="alert" hidden></p>
    <button class="primary" type="submit">Войти ${icon('arrow')}</button>
    <div class="auth-links"><button class="quiet" type="button" data-action="invite">Приглашение</button>
-   <button class="quiet" type="button" data-action="setup">Первый запуск</button></div>
+   <button class="quiet" type="button" data-action="setup">Настройка по коду</button></div>
    <button type="button" data-action="local-hub">${icon('wifi', 18)} Локальный хаб</button>
    ${window.homeCloud.config.preview ? '<button class="quiet" type="button" data-action="demo">Открыть деморежим</button>' : updateButton()}
   </form>
@@ -254,7 +254,8 @@ export function stateLabel(d) {
     case 'power':
       return label(d.value, 'Все фазы в норме', 'Сбой питания');
     case 'heating':
-      return label(d.value, 'Идёт нагрев', 'Нагрев выключен');
+      if (d.value === false) return 'Автоматика выключена';
+      return label(d.actual, 'Идёт нагрев', 'Ожидание');
     case 'thermostats':
       return label(d.actual, d.mode === 'cooling' ? 'Идёт охлаждение' : 'Идёт нагрев', 'Ожидание');
     case 'tanks':
@@ -271,7 +272,8 @@ export function tone(d) {
     (d.controller === 'power' && d.value === false)
   )
     return 'fault';
-  if (d.controller === 'lights' || d.controller === 'heating') return d.value ? 'hot' : 'off';
+  if (d.controller === 'lights') return d.value ? 'hot' : 'off';
+  if (d.controller === 'heating') return d.actual ? 'hot' : 'off';
   if (d.controller === 'thermostats') return d.actual ? 'hot' : 'ok';
   if (d.controller === 'sockets') return d.value ? 'ok' : 'off';
   return 'ok';

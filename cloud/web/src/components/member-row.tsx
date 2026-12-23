@@ -1,5 +1,6 @@
 /** @file Строка участника дома с самостоятельным черновиком роли и разрешения охраны. */
 import { useEffect, useState } from 'preact/hooks';
+import { useConfirmAction } from '../../../../hub/web/src/hooks/use-confirm-action';
 import type { CloudRole, MemberView } from '../../../shared/api.js';
 import { Icon } from '../icons';
 import { failure, roles } from '../lib/presentation';
@@ -19,6 +20,7 @@ export function MemberRow({ member, isOwner, onSave, onRemove }: MemberProps) {
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const confirmRemoval = useConfirmAction(member.userId, isOwner, busy);
 
   const dirty = role !== member.role || security !== member.securityControl;
 
@@ -87,7 +89,14 @@ export function MemberRow({ member, isOwner, onSave, onRemove }: MemberProps) {
             aria-label={'Удалить доступ ' + member.name}
             disabled={busy}
             onClick={async () => {
-              if (!window.confirm('Удалить доступ этого пользователя к дому?')) return;
+              if (
+                !(await confirmRemoval(
+                  'Удалить доступ этого пользователя к дому?',
+                  'Удалить доступ',
+                  true,
+                ))
+              )
+                return;
               setBusy(true);
               try {
                 await onRemove();

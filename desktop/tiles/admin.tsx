@@ -1,4 +1,5 @@
 /** Cloud account and administration pages mounted locally inside FCPLCn Home. */
+import { styleValidation } from './confirmation';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { name as product } from '../../config/product.json';
@@ -285,6 +286,8 @@ function Administration({ session }: { session: Session }) {
       </nav>
       {section === 'users' && (
         <AdminUsersPage
+          currentUser={session.user}
+          onPasswordChanged={() => session.notify('Сохранённые данные для входа удалены')}
           onBack={session.back}
           onUserSaved={(id) => {
             if (id === session.user.id) session.refresh();
@@ -321,6 +324,7 @@ function Administration({ session }: { session: Session }) {
 
 export function mount(container: HTMLElement, session: Session) {
   const shadow = container.attachShadow({ mode: 'open' });
+  styleValidation(shadow);
   const styles = document.createElement('link');
   styles.rel = 'stylesheet';
   styles.href = 'generated/admin.css';

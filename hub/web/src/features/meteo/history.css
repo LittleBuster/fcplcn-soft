@@ -89,6 +89,10 @@
   font-size: 11px;
 }
 
+.meteo-history-series[data-history-series='humidityPct'] figcaption data {
+  color: var(--water);
+}
+
 .meteo-history-series svg {
   display: block;
   width: 100%;

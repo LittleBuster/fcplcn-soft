@@ -13,6 +13,7 @@
   --line: #303640;
   --input: #12161a;
   --accent: #83e5c1;
+  --water: #77c5fa;
   --accent-text: #092a21;
   --accent-hover: #acf4d9;
   --accent-border: #69bca4;
@@ -1697,7 +1698,10 @@ button.controller-visual:disabled {
   letter-spacing: -0.035em;
   line-height: 1.15;
 }
-.controller-visual .meteo-reading > :is([data-meteo-humidity], [data-thermostat-target]).has-value {
+.controller-visual .meteo-reading > [data-meteo-humidity].has-value {
+  color: var(--water);
+}
+.controller-visual .meteo-reading > [data-thermostat-target].has-value {
   color: var(--accent);
 }
 .controller-visual-meteo:has(.meteo-humidity[hidden]) .meteo-readings {

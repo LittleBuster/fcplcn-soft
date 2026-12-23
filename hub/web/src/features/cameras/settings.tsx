@@ -16,6 +16,7 @@ import type {
   CameraView,
 } from '../../../../shared/cameras.js';
 import { api, jsonBody } from '../../api';
+import { useConfirmAction } from '../../hooks/use-confirm-action';
 import { Icon } from '../../icons';
 import { RecordingFolderDialog } from './recording-folder';
 
@@ -45,13 +46,14 @@ function initialInput(camera?: CameraView, prefill?: CameraDiscoveryCandidate): 
   };
 }
 
-interface CameraSettingsFormProps {
+export interface CameraSettingsFormProps {
   camera?: CameraView;
   prefill?: CameraDiscoveryCandidate;
   onSaved: (camera: CameraView) => void;
   onFolderSaved?: (camera: CameraView) => void;
   onDeleted?: (cleanupPending: boolean) => void;
   onCancel?: () => void;
+  onSaving?: (busy: boolean) => void;
 }
 
 type Operation = 'profiles' | 'save' | 'delete';
@@ -63,11 +65,13 @@ export function CameraSettingsForm({
   onFolderSaved,
   onDeleted,
   onCancel,
+  onSaving,
 }: CameraSettingsFormProps) {
   const [draft, setDraft] = useState(() => initialInput(camera, prefill));
   const [discovery, setDiscovery] = useState<CameraProfileDiscovery>();
   const [erasePassword, setErasePassword] = useState(false);
   const [pending, setPending] = useState<Operation | null>(null);
+  const confirmDelete = useConfirmAction(camera?.id, camera?.revision, pending);
   const [error, setError] = useState('');
   const [folderTrigger, setFolderTrigger] = useState<HTMLButtonElement | null>(null);
   const [folderNotice, setFolderNotice] = useState('');
@@ -138,6 +142,7 @@ export function CameraSettingsForm({
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
+    if (operation !== 'profiles') onSaving?.(true);
     setPending(operation);
     setError('');
     try {
@@ -147,7 +152,10 @@ export function CameraSettingsForm({
         setError(reason instanceof Error ? reason.message : 'Не удалось выполнить операцию.');
     } finally {
       request.current = null;
-      if (!controller.signal.aborted) setPending(null);
+      if (!controller.signal.aborted) {
+        setPending(null);
+        if (operation !== 'profiles') onSaving?.(false);
+      }
     }
   }
 
@@ -201,11 +209,15 @@ export function CameraSettingsForm({
     });
   }
 
-  function remove() {
+  async function remove() {
     if (
       !camera ||
       !route ||
-      !window.confirm(`Удалить камеру «${camera.name}» вместе со всеми её записями в архиве хаба?`)
+      !(await confirmDelete(
+        `Удалить камеру «${camera.name}» вместе со всеми её записями в архиве хаба?`,
+        'Удалить камеру',
+        true,
+      ))
     )
       return;
     void run('delete', async (signal) => {

@@ -120,7 +120,7 @@ const { _electron } = require('@playwright/test');
     };
     const slot = (n) => grid.locator('[data-slot="' + n + '"]');
     const drag = async (n) => {
-      const box = await slot(n).boundingBox();
+      const box = await slot(n).locator('.tile-grip').boundingBox();
       await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await p.mouse.down();
     };
@@ -140,6 +140,15 @@ const { _electron } = require('@playwright/test');
     assert.match(await tile('meteo').locator('[data-pult-humidity]').innerText(), /48/);
     assert.equal(await tile('leaks').locator('.leak-sensors li').count(), 2);
     const drop = await tile('leaks').locator('.leak-heading > svg').boundingBox();
+    for (const indicator of [
+      tile('leaks').locator('.leak-heading > svg'),
+      tile('meteo').locator('[data-pult-humidity]'),
+    ]) {
+      assert.equal(
+        await indicator.evaluate((el) => getComputedStyle(el).color),
+        'rgb(119, 197, 250)',
+      );
+    }
     const lamp = await tile('lights').locator('[data-icon="light"]').boundingBox();
     assert.equal(drop.height, lamp.height);
     assert.ok(
@@ -161,6 +170,14 @@ const { _electron } = require('@playwright/test');
     await page(2);
     await p.mouse.wheel(-120, 0);
     await page(1);
+    // Holding or moving on a device face must not pick it up.
+    await hoverTile(0);
+    await p.mouse.down();
+    await p.waitForTimeout(420);
+    await hoverTile(1);
+    assert.equal(await p.locator('.drag-label, .picked-up, .drop-target').count(), 0);
+    await p.mouse.up();
+    assert.equal(await slot(0).getAttribute('data-pult-tile'), 'd0');
     // A drag that is cancelled on the way back must never switch a real channel.
     await drag(0);
     await hoverTile(1);

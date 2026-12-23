@@ -97,7 +97,7 @@ export function EditorOverview({
           </h3>
           {fixed.map(({ kind, title, hint }) => (
             <div class="scene-fixed-action" key={kind} data-scene-fixed={kind}>
-              <Icon name={kind === 'security' ? 'shield' : 'droplet'} />
+              <Icon name={kind === 'security' ? 'shield' : 'leak'} />
               <div>
                 <strong>{title}</strong>
                 <p>{hint}</p>

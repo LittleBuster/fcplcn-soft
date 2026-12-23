@@ -1,0 +1,277 @@
+/* Home keeps all three interface selectors visible, even inside their settings. */
+#panel-network {
+  --network-gap: clamp(10px, 2vh, 16px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--network-gap);
+  overflow: hidden;
+}
+#network-list-view,
+#panel-network .network-back,
+.network-card :is(.network-card-summary, .network-card-details, .network-card-link),
+:is(#panel-wifi, #panel-ethernet) > .content-grid,
+.network-form h2,
+.network-form .wifi-mode-diagram figcaption {
+  display: none;
+}
+#panel-network .network-grid {
+  display: flex;
+  gap: 12px;
+}
+#panel-network .network-card {
+  flex: 1;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+}
+#panel-network .network-card[aria-pressed='true'] {
+  border-color: var(--accent-border);
+  background: var(--success-bg);
+  color: var(--accent);
+}
+.network-card-heading {
+  display: contents;
+}
+#network-open-rs485 .badge {
+  background: var(--soft);
+  color: var(--muted);
+}
+#panel-network:has(#network-ethernet-status.state-on) #status-ethernet-link {
+  color: var(--accent);
+}
+.network-card-heading .badge {
+  margin-left: auto;
+  order: 1;
+  font-size: 12px;
+}
+#panel-network .network-icon {
+  width: 24px;
+  height: 24px;
+}
+#panel-network .network-card-title {
+  margin: 0;
+  font-size: 16px;
+}
+:is(#panel-wifi, #panel-ethernet),
+.network-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.network-form {
+  gap: var(--network-gap);
+}
+.network-form .module-group {
+  margin-top: 0;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 1px;
+  scrollbar-width: thin;
+}
+.network-form .check {
+  margin: 0;
+  font-size: 13px;
+}
+.network-form .net-switch {
+  margin-left: auto;
+  color: var(--muted);
+}
+.network-form .net-switch,
+.net-title .check {
+  flex-direction: row-reverse;
+  font-weight: 550;
+}
+.network-form :is(.net-switch, .net-title) input[type='checkbox'] {
+  appearance: none;
+  width: 36px;
+  height: 21px;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--soft);
+  cursor: pointer;
+}
+.network-form :is(.net-switch, .net-title) input[type='checkbox']::before {
+  content: '';
+  display: block;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.network-form :is(.net-switch, .net-title) input:checked {
+  background: var(--accent);
+}
+.network-form :is(.net-switch, .net-title) input:checked::before {
+  background: var(--accent-text);
+  transform: translateX(15px);
+}
+.network-form .check:has(input:disabled) {
+  opacity: 0.6;
+}
+.net-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--network-gap);
+}
+.network-form .status-card {
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  background: none;
+}
+.net-card {
+  min-width: 0;
+  padding: clamp(14px, 2.8vh, 22px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.net-card h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.net-card .status-list {
+  margin-top: 12px;
+}
+.net-card .status-list > div {
+  padding: clamp(6px, 1.65vh, 14px) 0;
+  align-items: center;
+}
+.net-card .status-list > div:last-child {
+  padding-bottom: 0;
+}
+.net-card dt {
+  font-size: 13px;
+}
+.net-card dd {
+  font-size: 14px;
+  font-weight: 550;
+}
+.network-form .field-error {
+  grid-column: 1/-1;
+  margin: 0;
+}
+#panel-wifi .wifi-mode-diagram {
+  display: grid;
+  margin-top: 12px;
+  place-items: center;
+  border-radius: 10px;
+  padding: 4px;
+}
+#panel-wifi .wifi-mode-diagram svg {
+  height: clamp(50px, 13vh, 103px);
+}
+.wifi-status-card:not([data-ap-state='on'], [data-ap-state='waiting']) [data-wifi-mode='ap'],
+.wifi-status-card:not([data-sta-state='on'], [data-sta-state='waiting']) [data-wifi-mode='sta'] {
+  --wifi-signal-color: var(--muted);
+  --wifi-mode-border: var(--line);
+  --wifi-mode-bg: var(--input);
+}
+
+.network-form fieldset.net-card {
+  position: relative;
+  padding-top: 72px;
+}
+.network-form legend {
+  position: absolute;
+  inset: 18px 22px auto;
+  padding: 0;
+}
+.net-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.network-form fieldset .net-columns {
+  gap: 30px;
+}
+.net-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 16px 14px;
+}
+#ap-fields .net-inputs {
+  grid-template-columns: 1.45fr 1fr;
+}
+.net-security {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+.net-security .hint {
+  margin: 0;
+}
+.network-form .net-field label {
+  margin: 0 0 6px;
+}
+.network-form .form-actions {
+  flex: none;
+  border-top: 1px solid var(--line);
+  margin: 0;
+  padding-top: 14px;
+  gap: 16px;
+}
+.network-form .form-actions .hint {
+  margin: 0 auto 0 0;
+}
+.network-form .form-actions .button,
+.network-form .form-actions .save-state {
+  white-space: nowrap;
+}
+.network-form .form-actions .save-state:empty,
+.network-form .form-actions:has(.save-state:not(:empty)) .status-list {
+  display: none;
+}
+.network-form .form-actions .status-list > div {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+@media (max-height: 660px) {
+  #panel-network {
+    --network-gap: 10px;
+    padding-bottom: 10px;
+  }
+  #panel-network .network-card {
+    padding: 8px 12px;
+  }
+  .net-card {
+    padding: 12px 16px;
+  }
+  .net-card .status-list {
+    margin-top: 5px;
+  }
+  .net-card .status-list > div {
+    padding-block: 5px;
+  }
+  #panel-wifi .wifi-mode-diagram {
+    margin-top: 6px;
+  }
+  #panel-wifi .wifi-mode-diagram svg {
+    height: clamp(44px, calc(100vh - 470px), 90px);
+  }
+  .network-form fieldset.net-card {
+    padding-top: 54px;
+  }
+  .network-form legend {
+    inset: 10px 16px auto;
+  }
+  .net-title {
+    padding-bottom: 10px;
+  }
+  .net-inputs,
+  .net-security {
+    row-gap: 9px;
+  }
+  .network-form .form-actions {
+    padding-top: 8px;
+  }
+}

@@ -126,6 +126,9 @@ export function cloudRoute(method: string, path: string): boolean {
       path === '/scenes' ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/security\/key$/.test(path) ||
       /^\/scenes\/[a-zA-Z0-9_-]{1,64}\/run$/.test(path) ||
+      /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/controllers\/heating\/enabled$/.test(
+        path,
+      ) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/service\/network\/rs485\/probe$/.test(path) ||
       /^\/devices\/fcplcn-[a-zA-Z0-9_-]{1,96}\/(?:commands|firmware\/install|service\/(?:login|logout|config(?:\/(?:restore|factory-reset)|-storage)?|hardware\/(?:scan|relay)|controllers\/(?:(?:sockets|lights|meteo|thermostats|security|tanks)(?:\/(?:state|enabled|armed|scan))?|irrigation(?:\/enabled)?|buttons|leaks(?:\/valve)?|heating|power)|user|time|reboot|firmware\/(?:begin|chunk|finish|abort)))$/.test(
         path,
@@ -168,6 +171,18 @@ export function cloudPermitted(
         (typeof body.username === 'string' && typeof body.password === 'string'))
     );
   }
+  if (path.endsWith('/service/controllers/heating/enabled'))
+    return (
+      actor.role === 'owner' &&
+      actor.source !== 'telegram' &&
+      cloudObject(body) &&
+      Object.keys(body).length === 2 &&
+      typeof body.value === 'boolean' &&
+      typeof body.baseRevision === 'number' &&
+      Number.isInteger(body.baseRevision) &&
+      body.baseRevision >= 1 &&
+      body.baseRevision <= 0xffff_ffff
+    );
   if (path === systemMetricsPath)
     return (
       actor.role === 'owner' &&

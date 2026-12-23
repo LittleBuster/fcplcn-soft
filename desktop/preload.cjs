@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('homeCloud', {
   },
   settings: () => invoke('shell-settings'),
   saveReport: (homeId, rows) => invoke('save-report', homeId, rows),
+  savePlcBackup: (homeId, deviceId) => invoke('save-plc-backup', homeId, deviceId),
   saveSettings: (value) => invoke('shell-save', value),
   onShell(handler) {
     const listener = (_event, data) => handler(data);

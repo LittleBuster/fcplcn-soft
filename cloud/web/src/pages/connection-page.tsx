@@ -1,5 +1,6 @@
 /** @file Подключение и отзыв Linux-хаба, название дома и одноразовый код привязки. */
 import type { HomeDetail, HomeView, HubView, PairingView } from '../../../shared/api.js';
+import { useConfirmAction } from '../../../../hub/web/src/hooks/use-confirm-action';
 import type { CloudAction } from '../app/types';
 import type { useConnectionDraft } from '../hooks/use-home-drafts';
 import { Icon } from '../icons';
@@ -27,6 +28,7 @@ export function ConnectionPage({
   draft,
 }: ConnectionPageProps) {
   const { homeName, setHomeName, pairing, setPairing } = draft;
+  const confirmRevoke = useConfirmAction(home.id, activeHub?.id, owner, busy);
   return (
     <div class="connection-grid">
       <article class="panel card">
@@ -62,8 +64,10 @@ export function ConnectionPage({
                     disabled={busy}
                     onClick={async () => {
                       if (
-                        window.confirm(
+                        await confirmRevoke(
                           'Отозвать облачный доступ этого хаба? Локальная работа сохранится.',
+                          'Отозвать доступ',
+                          true,
                         )
                       )
                         try {

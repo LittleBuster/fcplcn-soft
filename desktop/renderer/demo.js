@@ -43,9 +43,10 @@ export function demoSession(role) {
         deviceName: flat ? 'Квартира' : 'Первый этаж',
         ...fields,
       });
+      return devices.at(-1);
     }
     device('lights', 'Верхний свет', 'Гостиная', true);
-    device('thermostats', 'Тёплый пол', 'Ванная', true, {
+    const floor = device('thermostats', 'Тёплый пол', 'Ванная', true, {
       temperatureC: 26.4,
       setpointC: 27,
       actual: true,
@@ -82,6 +83,8 @@ export function demoSession(role) {
     if (!flat) {
       device('heating', 'Отопление', 'Котельная', true, {
         deviceName: 'Котельная',
+        writable: writable && user.isAdmin,
+        actual: true,
         boilerAssigned: true,
         boilerActual: true,
         pumpAssigned: true,
@@ -186,7 +189,7 @@ export function demoSession(role) {
             break;
           case 'prepare':
             devices[0].value = true;
-            devices[1].setpointC = 28;
+            floor.setpointC = 28;
             break;
           case 'evening':
             devices[0].value = false;
@@ -204,6 +207,13 @@ export function demoSession(role) {
       for (const device of devices)
         if (device.controller === 'thermostats')
           device.actual = device.value && device.temperatureC < device.setpointC;
+      const heat = devices.find((d) => d.controller === 'heating');
+      if (heat) {
+        heat.boilerActual =
+          heat.value && devices.some((d) => d.controller === 'thermostats' && d.actual);
+        heat.pumpActual = heat.value && floor.actual;
+        heat.actual = heat.boilerActual || heat.pumpActual;
+      }
       return { status: 'applied' };
     }
     return {
@@ -325,7 +335,8 @@ function demoTile(d) {
   const shared = { key: d.id, device, kind: d.controller, room: d.room };
   const module = { fresh: d.online, enabled: true };
   if (d.controller === 'power') return { ...shared, module, line: d };
-  if (d.controller === 'heating') return { ...shared, module: { ...module, ...d } };
+  if (d.controller === 'heating')
+    return { ...shared, module: { ...module, ...d, enabled: d.value } };
   const item = {
     available: d.online,
     enabled: d.value,

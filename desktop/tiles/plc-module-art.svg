@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="svg-definitions" aria-hidden="true">
+  <defs>
+    <!-- Same 24-unit grid, round strokes and state colours as the Home controls. -->
+    <g id="module-sockets">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="5.5"/>
+      <circle cx="12" cy="12" r="6.3"/>
+      <path d="M9.5 11v2m5-2v2M12 5.7v1.8m0 9v1.8"/>
+    </g>
+    <g id="module-lights">
+      <path d="M9 16c0-2.7-3.1-3.8-3.1-7.5a6.1 6.1 0 0 1 12.2 0c0 3.7-3.1 4.8-3.1 7.5Z"/>
+      <path d="m9.8 8.6 2.2 2.2 2.2-2.2M12 11v5m-3 3h6m-4.5 2.8h3"/>
+      <path d="M1.5 9h1.2m18.6 0h1.2M3 3l1 1m16 0 1-1" opacity="var(--lamp-rays, 0)"/>
+    </g>
+    <g id="module-meteo">
+      <path d="M7.5 10.2a3.3 3.3 0 1 1 4.4-4.1M8.8 1.1v1M2.3 7.2h1.1M3.8 2.7l.8.8m8.4 0 .8-.8"/>
+      <path d="M7.4 17.4a3.6 3.6 0 1 1 0-7.2 5.4 5.4 0 0 1 10.3.8 3.3 3.3 0 1 1 .8 6.4Z"/>
+      <path d="m9 20.2-.8 1.6m5.3-1.6-.8 1.6m5.3-1.6-.8 1.6"/>
+    </g>
+    <g id="module-thermostats">
+      <rect x="3" y="9" width="18" height="10.5" rx="2.3"/>
+      <path d="M7.5 12v4.5m4.5-4.5v4.5m4.5-4.5v4.5M6 19.5v2m12-2v2"/>
+      <path d="M7 6.2C5 4.5 9 3.8 7 2m5 4.2C10 4.5 14 3.8 12 2m5 4.2C15 4.5 19 3.8 17 2"/>
+    </g>
+    <g id="module-tanks">
+      <path d="M5 13q3-2 7 0t7 0v5a7 3 0 0 1-14 0Z" fill="#77c5fa" fill-opacity="var(--tank-water, .26)" stroke="none"/>
+      <ellipse cx="12" cy="5.5" rx="7.5" ry="3"/>
+      <path d="M4.5 5.5v13c0 4 15 4 15 0v-13M5 13q3-2 7 0t7 0"/>
+    </g>
+    <g id="module-power">
+      <path d="M13.5 2 4 14h7l-1 8 10-12h-7.5Z"/>
+    </g>
+    <g id="module-leaks">
+      <path d="m12 2 8.5 3.4V11c0 6.5-8.5 11-8.5 11S3.5 17.5 3.5 11V5.4Z"/>
+      <path stroke="var(--water)" d="M12 7c-1.4 2.1-3.3 4-3.3 5.7a3.3 3.3 0 0 0 6.6 0C15.3 11 13.4 9.1 12 7Z"/>
+    </g>
+    <g id="module-irrigation">
+      <path d="M3 21h18m-11 0v-5h4v5m-6-5h8"/>
+      <path stroke="var(--spray-color, currentColor)" d="M12 12V6m0-4v.8M9 12C8 7 5.5 5.5 2.7 7.2M15 12c1-5 3.5-6.5 6.3-4.8M2.5 10.7 2 12m4-1.7L5.5 12m16-1.3.5 1.3m-4-1.7.5 1.7"/>
+    </g>
+    <g id="module-buttons">
+      <rect x="3" y="10" width="18" height="9.5" rx="2.5"/>
+      <path d="M8 10V6.8h8V10m-9 4.8h10M7.5 19.5V22m9-2.5V22M12 2v1.5M5 3.5l1.2 1.3m12.8-1.3-1.2 1.3"/>
+    </g>
+  </defs>
+</svg>

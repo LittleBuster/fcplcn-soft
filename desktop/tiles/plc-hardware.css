@@ -1,0 +1,88 @@
+#panel-hardware {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+  --mint: var(--accent);
+  --tint: var(--success-bg);
+}
+#panel-hardware > .hardware-detail-grid,
+#panel-hardware .hardware-heading > div,
+.hardware-inactive,
+.hardware-off-page {
+  display: none !important;
+}
+#panel-hardware .hardware-heading {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+#panel-hardware .hardware-tabs {
+  gap: 4px;
+  flex: 1;
+}
+#panel-hardware .hardware-tabs button {
+  padding: 7px clamp(5px, 0.8vw, 11px);
+}
+#panel-hardware > .notice:not([hidden]) {
+  margin-bottom: 10px;
+}
+.hardware-area {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.hardware-area > .card {
+  padding: 15px 18px;
+}
+.hardware-area .hardware-intro {
+  margin: 6px 0 12px;
+}
+.hardware-area .channel-grid {
+  gap: 10px;
+}
+.hardware-area .channel-card,
+.hardware-area .hardware-bus {
+  padding: 12px;
+}
+.hardware-area .channel-binding {
+  margin-top: 6px;
+}
+.hardware-area .relay-toggle {
+  min-height: 56px;
+  margin-top: 9px;
+}
+.hardware-area .pin-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.hardware-area :is(#hardware-leds, #hardware-i2c, #hardware-peripherals) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.hardware-area :is([data-analog-panel], [data-sd-panel], .hardware-bus:only-child) {
+  grid-column: 1 / -1;
+}
+.hardware-area .pin-table {
+  table-layout: fixed;
+}
+.hardware-area .pin-table :is(td, th) {
+  padding-block: 8px;
+}
+.hardware-paging {
+  display: flex;
+  justify-content: center;
+  flex: none;
+}
+.hardware-paging:not(:empty) {
+  padding-top: 8px;
+}
+@media (max-height: 570px) {
+  .hardware-area > .card,
+  .hardware-area .channel-card {
+    padding: 10px 12px;
+  }
+  .hardware-area .channel-grid {
+    gap: 8px;
+  }
+}

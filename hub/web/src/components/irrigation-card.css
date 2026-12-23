@@ -19,6 +19,7 @@
   margin-bottom: 8px;
 }
 .irrigation-top .irrigation-symbol {
+  --spray-color: var(--water, #77c5fa);
   width: 45px;
   height: 45px;
   stroke-width: 1.5;

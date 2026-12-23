@@ -261,16 +261,21 @@ export function createFirmwareUI(context) {
   }
 
   /** @brief Send one bounded chunk at a time and activate only after the PLC verifies the entire image. */
-  async function uploadFirmware() {
+  async function uploadFirmware(event) {
     if (busy || !file || !status?.supported || uncertain || accepted) return;
+    const selected = file;
+    const version = generation;
     if (
-      !window.confirm(
+      !(await context.confirmAction(
+        event.currentTarget,
         'Обновить прошивку контроллера? После проверки файла он перезагрузится. Сохранённые настройки останутся, несохранённые правки не применятся.',
-      )
+        'Обновить',
+      )) ||
+      version !== generation ||
+      file !== selected
     )
       return;
     const token = ++generation;
-    const selected = file;
     busy = true;
     cancelRequested = false;
     activating = false;
