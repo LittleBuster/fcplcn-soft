@@ -6,6 +6,7 @@ on:
     tags: ['flasher-v*']
     paths:
       - '.github/workflows/flasher.yml'
+      - 'tools/release/github.cjs'
       - 'flasher/**'
       - 'config/product.json'
       - 'config/firmware-profiles.json'
@@ -26,6 +27,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/flasher.yml'
+      - 'tools/release/github.cjs'
       - 'flasher/**'
       - 'config/product.json'
       - 'config/firmware-profiles.json'
@@ -58,32 +60,21 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
+      skip: ${{ steps.version.outputs.skip }}
     steps:
       - uses: actions/checkout@v6
         with:
-          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Validate release version
+      - name: Test release planning and package stamping
+        run: node --test flasher/tests/release.test.cjs
+      - name: Choose Flasher version
         id: version
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const { version } = require('./flasher/package.json');
-          const lock = require('./flasher/package-lock.json');
-          assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
-          assert.equal(lock.version, version);
-          assert.equal(lock.packages[''].version, version);
-          const tag = `flasher-v${version}`;
-          if (process.env.REF_TYPE === 'tag') assert.equal(process.env.REF_NAME, tag);
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ntag=${tag}\n`);
-          NODE
+          GH_TOKEN: ${{ github.token }}
+        run: node flasher/scripts/release.cjs prepare
       - name: Test firmware build and flash commands
         run: |
           python3 -m unittest discover -s deploy/python/tests -p 'test_firmware_operations.py'
@@ -91,6 +82,7 @@ jobs:
 
   build:
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     name: ${{ matrix.platform }} · ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -141,6 +133,11 @@ jobs:
           architecture: ${{ matrix.arch }}
           cache: npm
           cache-dependency-path: flasher/package-lock.json
+      - name: Set version in the runner workspace
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/release.cjs stamp "$VERSION"
       - name: Verify native runner
         env:
           EXPECTED_PLATFORM: ${{ matrix.node_platform }}
@@ -198,43 +195,35 @@ jobs:
           name: flasher-${{ matrix.platform }}-${{ matrix.arch }}
           path: flasher/release-assets/*
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
 
   publish:
     name: Publish FCPLCn Flasher release
     needs: [prepare, build]
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/flasher-v'))
+    if: needs.prepare.outputs.skip != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/flasher-v'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: fcplcn-flasher-release-${{ needs.prepare.outputs.tag }}
+      group: fcplcn-flasher-release-${{ needs.prepare.outputs.version }}
       cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: flasher-v${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
-      - name: Check whether this version is already published
-        id: release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          set -euo pipefail
-          published=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -r --arg tag "$TAG" 'any(.[][]; .tag_name == $tag and (.draft | not))')
-          printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
-          if [[ "$published" == true ]]; then
-            printf 'Release %s is already published. A new version is required to publish another release.\n' "$TAG"
-          fi
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Recheck version against remote tags
+        run: node flasher/scripts/release.cjs verify-publish "$VERSION"
       - uses: actions/download-artifact@v8
-        if: steps.release.outputs.published == 'false'
         with:
           pattern: flasher-*
           merge-multiple: true
           path: release-assets
       - name: Verify and publish the complete release
-        if: steps.release.outputs.published == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          TAG: ${{ needs.prepare.outputs.tag }}
         run: bash flasher/scripts/publish-release.sh "$VERSION" "$TAG" release-assets
