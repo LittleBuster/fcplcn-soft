@@ -36,6 +36,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Test automatic image numbering
+        run: python3 -m unittest discover -s deploy/python/tests -p 'test_app_version.py'
+
       - name: Name the image
         id: image
         shell: bash
@@ -76,6 +79,14 @@ jobs:
             org.opencontainers.image.version=${{ steps.image.outputs.app_version }}
           cache-from: type=gha,scope=${{ inputs.app }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ inputs.app }}-${{ matrix.arch }}
+
+      - name: Verify the version used by the installer
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+          APP_VERSION: ${{ steps.image.outputs.app_version }}
+        run: |
+          actual=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")
+          test "$actual" = "$APP_VERSION"
 
       - name: Verify hub server on the target runtime
         if: inputs.app == 'hub'
@@ -137,7 +148,11 @@ jobs:
           APP_VERSION: ${{ needs.build.outputs.app_version }}
         run: |
           arguments=()
-          if [[ "$GITHUB_REF" == refs/heads/main && -n "$APP_VERSION" ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[1-9][0-9]*$ ]]; then
+              echo "::error::Missing or invalid application version for the main image"
+              exit 1
+            fi
             arguments+=(--tag "${IMAGE}:main-${APP_VERSION}")
           fi
           while IFS= read -r tag; do
