@@ -34,7 +34,8 @@ verify_tag() {
 
 release=$(find_release)
 if [[ "$release" != null && "$(jq -r '.draft' <<< "$release")" == false ]]; then
-    printf 'Release %s is already published. Increment flasher/package.json to publish a new version.\n' "$tag"
+    verify_tag
+    printf 'Release %s is already published for this commit.\n' "$tag"
     exit 0
 fi
 

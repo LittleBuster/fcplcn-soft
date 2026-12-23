@@ -10,6 +10,7 @@ on:
       - '.github/workflows/container-app.yml'
       - 'config/product.json'
       - 'deploy/python/lib/app_version.py'
+      - 'deploy/python/tests/test_app_version.py'
       - 'firmware/web/**'
       - 'firmware/simulator/**'
       - 'hub/**'

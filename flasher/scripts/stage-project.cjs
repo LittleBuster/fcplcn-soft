@@ -6,30 +6,7 @@ const { createHash } = require('node:crypto');
 
 const repository = path.resolve(__dirname, '../..');
 const destination = path.resolve(__dirname, '../.build/project');
-const sources = [
-  'config/product.json',
-  'config/firmware-profiles.json',
-  'firmware/CMakeLists.txt',
-  'firmware/partitions.csv',
-  'firmware/sdkconfig.defaults',
-  'firmware/dependencies.lock',
-  'firmware/cmake',
-  'firmware/main',
-  'firmware/web',
-  'firmware/setup_web',
-  'firmware/tools',
-  'tools/firmware/build-base',
-  'tools/firmware/idf',
-  'tools/esp/requirements.lock.txt',
-  'tools/esp/esptool',
-  'tools/esp/ports',
-  'install.sh',
-  'deploy/entrypoint.sh',
-  'deploy/platform.sh',
-  'deploy/platform',
-  'deploy/python/firmware.py',
-  'deploy/python/lib',
-];
+const sources = require('./project-sources.cjs');
 const excluded = new Set(['.DS_Store', '__pycache__', '.test-output', '.venv', 'node_modules']);
 const hash = createHash('sha256');
 

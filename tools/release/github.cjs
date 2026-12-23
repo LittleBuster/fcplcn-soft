@@ -1,6 +1,6 @@
 'use strict';
 
-// Shared by the Home and firmware workflows. No npm install or build tools needed.
+// Shared by Home, Flasher and firmware. No npm install or build tools needed.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { hash } = require('node:crypto');
@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const stable = /^[1-9]\d*\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
 
 function parts(version) {
@@ -192,7 +192,7 @@ function releaseChannel(channel, base, product) {
     );
   }
 
-  return { tag, plan, prepare, publish, waitForDraft };
+  return { tag, plan, remotePlan, prepare, publish, waitForDraft };
 }
 
 module.exports = { releaseChannel, manifest, parts, compare, verifyUpload, run };
