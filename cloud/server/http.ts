@@ -12,6 +12,7 @@ import {
 } from '../../hub/shared/system-metrics.js';
 import { logsEndpoint, serveLogs, trackServerErrors } from '../../hub/shared/node/log-http.js';
 import { log } from '../../hub/shared/node/service-log.js';
+import { LinkDiagnostics } from '../../hub/shared/node/link-diagnostics.js';
 import { scheduleHistoryCleanup } from '../../hub/server/history-cleanup.js';
 import type { CloudConfig } from './config.js';
 import type { CloudDatabase } from './db.js';
@@ -21,6 +22,7 @@ import { CloudPairing, type HubProvisioner } from './pairing.js';
 import type { CloudHubRepository } from './storage/hubs.js';
 import { CloudError } from './errors.js';
 import { CloudBridgeError } from './bridge.js';
+import { HUB_LOSS_MS } from './hub-links.js';
 import type { CloudArtifacts } from './artifacts.js';
 import { createCloudAccounts } from './application/accounts.js';
 import { HubOperations, type CloudBridgeAPI } from './application/hub-operations.js';
@@ -159,6 +161,7 @@ export function createCloudServer(options: CloudServerOptions) {
   const cameraMedia = new CloudCameraMedia();
   const cameraDownloads = new CloudCameraDownloads();
   const notifications = new CloudNotifications(db);
+  const diagnostics = new LinkDiagnostics('HTTP');
   const streams = new NotificationStreams();
   const telegram =
     options.telegram ??
@@ -206,6 +209,21 @@ export function createCloudServer(options: CloudServerOptions) {
       );
       const context = { path, method, address, request, response };
       trackServerErrors(response, path);
+      if (
+        method === 'GET' &&
+        (path.endsWith('/hub/overview') || path === '/api/v1/notifications')
+      ) {
+        const source = path.endsWith('/hub/overview') ? 'пульт' : 'уведомления';
+        const started = performance.now();
+        response.once('close', () => {
+          const ms = Math.round(performance.now() - started);
+          if (ms < 2000) return;
+          const result = response.writableFinished
+            ? 'HTTP ' + response.statusCode
+            : 'соединение прервано';
+          diagnostics.warn('slow:' + source, `Облачный клиент, ${source}, ${ms} мс, ${result}`);
+        });
+      }
       if (method === 'POST' && path === '/api/v1/auth/login')
         response.once('finish', () => {
           if (response.statusCode === 200) log.info('AUTH', 'Вход в облако');
@@ -292,18 +310,26 @@ export function createCloudServer(options: CloudServerOptions) {
   let linkCheck: ReturnType<typeof setInterval> | undefined;
   server.on('listening', () => {
     metrics.start();
-    const onlineHubIds = bridge.onlineHubIds?.bind(bridge);
-    if (onlineHubIds) {
+    const linkEvidence = bridge.linkEvidence?.bind(bridge);
+    if (linkEvidence) {
       // Allow hubs to publish fresh state after a cloud restart before reporting outages.
-      const after = Date.now() + 30_000;
+      const after = performance.now() + HUB_LOSS_MS;
       let checking = false;
       linkCheck = setInterval(async () => {
-        if (checking || Date.now() < after) return;
+        if (checking || performance.now() < after) return;
         checking = true;
+        const started = performance.now();
         try {
-          streams.notify(await notifications.hubConnections(onlineHubIds()));
+          streams.notify(await notifications.hubConnections(linkEvidence));
+          const ms = Math.round(performance.now() - started);
+          if (ms >= 2000)
+            diagnostics.warn('slow-links', `Проверка связи с хабами заняла ${ms} мс`, 'DATABASE');
         } catch {
-          // A rolled-back transition remains eligible on the next pass.
+          diagnostics.warn(
+            'links',
+            'Не удалось сохранить результат проверки связи с хабами. Проверка повторится',
+            'DATABASE',
+          );
         } finally {
           checking = false;
         }

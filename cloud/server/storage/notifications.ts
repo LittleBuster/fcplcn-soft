@@ -1,7 +1,9 @@
 /** @file Durable alarm delivery and per-user read state, scoped by current home membership. */
 import { randomUUID } from 'node:crypto';
+import { log } from '../../../hub/shared/node/service-log.js';
 import { cloudAccessLock, type CloudDatabase } from '../db.js';
 import { CloudError, object, only, uuid } from '../errors.js';
+import { HUB_LOSS_MS, type HubLinkEvidence } from '../hub-links.js';
 import { insertCloudNotifications } from './notification-insert.js';
 import { authenticatePairedHub } from './paired-hub-auth.js';
 import { enqueueCloudTelegramNotifications } from './telegram-alerts.js';
@@ -79,10 +81,11 @@ export class CloudNotifications {
   }
 
   /** Only the cloud can detect a disconnected hub. Persist each edge with its receipts. */
-  async hubConnections(online: string[]) {
-    return this.db.transaction(async (sql) => {
+  async hubConnections(readEvidence: () => HubLinkEvidence) {
+    const result = await this.db.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
-      // Snapshots may be persisted up to 15 s apart. Confirm loss against live MQTT too.
+      // Sample after waiting for the pool and lock. Snapshot writes can lag live MQTT.
+      const { recent, stable } = readEvidence();
       const { rows } = await sql.query<{
         hubId: string;
         homeId: string;
@@ -91,14 +94,14 @@ export class CloudNotifications {
       }>(
         `WITH changed AS (
            SELECT id FROM cloud_hubs WHERE broker_state='active' AND revoked_at IS NULL
-             AND ((link_lost AND id=ANY($1::uuid[]))
+             AND ((link_lost AND id=ANY($2::uuid[]))
                OR (NOT link_lost AND id<>ALL($1::uuid[]) AND last_seen_at>${historyCutoff}
-                   AND last_seen_at<now()-interval '30 seconds'))
+                   AND last_seen_at<=now()-$3 * interval '1 millisecond'))
            ORDER BY id LIMIT 16 FOR UPDATE SKIP LOCKED
          )
          UPDATE cloud_hubs h SET link_lost=NOT h.link_lost FROM changed WHERE h.id=changed.id
          RETURNING h.id AS "hubId",h.home_id AS "homeId",h.name,NOT h.link_lost AS recovered`,
-        [online],
+        [recent, stable, HUB_LOSS_MS],
       );
       const recipients = new Set<string>();
       for (const hub of rows) {
@@ -113,8 +116,13 @@ export class CloudNotifications {
         ]);
         for (const id of added?.recipients ?? []) recipients.add(id);
       }
-      return recipients;
+      return { recipients, rows };
     });
+    for (const { hubId, recovered } of result.rows) {
+      if (recovered) log.info('MQTT', 'Подтверждено восстановление связи с хабом ' + hubId);
+      else log.warn('MQTT', 'Подтверждена потеря связи с хабом ' + hubId);
+    }
+    return result.recipients;
   }
 
   async list(userId: string) {
