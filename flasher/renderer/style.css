@@ -97,6 +97,36 @@ button.tab[aria-selected="true"] {
 .tab-dot { width: 6px; height: 6px; background: var(--accent); border-radius: 50%; }
 .view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .section-heading { justify-content: space-between; gap: 14px; margin: 23px 0 14px; }
+.firmware-view .section-heading { flex-wrap: wrap; }
+.firmware-mode {
+  display: flex;
+  padding: 3px;
+  gap: 3px;
+  margin-right: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #171a20;
+}
+.firmware-mode button {
+  min-height: 31px;
+  padding: 5px 10px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+}
+.firmware-mode button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: #37594f;
+  background: #213430;
+}
+.firmware-mode svg { width: 16px; height: 16px; }
+#binary-row, #profile-row { border-top: 0; }
+#binary-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#binary-detail[data-level="ok"] { color: var(--accent); }
+#binary-detail[data-level="error"] { color: var(--red); }
+#binary-note { flex: 1 1 200px; }
+#binary-note[data-app="true"] { color: var(--amber); }
 h1 { font-size: 26px; font-weight: 650; letter-spacing: -.65px; line-height: 1.25; }
 h2, .row-label > label { font-size: 15px; font-weight: 590; line-height: 1.4; }
 p { color: var(--muted); font-size: 13px; line-height: 1.5; }
@@ -392,6 +422,9 @@ progress:indeterminate::-webkit-progress-value { background: transparent; }
   .serial-terminal pre { min-height: 0; height: auto; }
 }
 @media (max-width: 755px) {
+  .firmware-mode svg { display: none; }
+  .firmware-view .section-heading { gap: 9px; }
+  .firmware-view h1 { font-size: 21px; }
   .row { padding-inline: 15px; gap: 12px; }
   .row-controls { width: min(300px, 50%); }
   .primary.build { min-width: 120px; }
@@ -402,6 +435,8 @@ progress:indeterminate::-webkit-progress-value { background: transparent; }
 }
 @media (max-width: 605px) {
   .shell { width: min(94vw, 940px); }
+  .tabs { max-width: 100%; }
+  button.tab { min-width: 0; padding-inline: 8px; }
   .row { flex-wrap: wrap; gap: 9px; padding: 13px; }
   .row-label { flex: 1 1 calc(100% - 46px); }
   .row-controls, .source-row .row-controls { width: 100%; margin-left: 35px; }
@@ -430,7 +465,7 @@ progress:indeterminate::-webkit-progress-value { background: transparent; }
   .update-versions { gap: 8px; }
   .update-version { padding-inline: 9px; }
   .update-version strong { font-size: 19px; }
-  .tab { min-width: 0 !important; }
+  .tabs .tab svg { display: none; }
   .bar { gap: 7px; padding-left: 11px; }
   .bar .status, .section-heading .status { font-size: 12px; }
   .action-row .actions, .action-row .actions .primary { flex: 1; }

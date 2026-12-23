@@ -30,6 +30,10 @@
     <symbol id="icon-folder" viewBox="0 0 24 24">
       <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/>
     </symbol>
+    <symbol id="icon-binary" viewBox="0 0 24 24">
+      <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7"/>
+      <rect x="8" y="12" width="3" height="5" rx="1.5"/><path d="m14 13 1.5-1v5"/>
+    </symbol>
     <symbol id="icon-refresh" viewBox="0 0 24 24">
       <path d="M20 5v6h-6M4 19v-6h6M5.6 8a7.5 7.5 0 0 1 12.6-2l1.8 5m-16 2 1.8 5A7.5 7.5 0 0 0 18.4 16"/>
     </symbol>
@@ -47,6 +51,9 @@
     </symbol>
     <symbol id="icon-copy" viewBox="0 0 24 24">
       <rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/>
+    </symbol>
+    <symbol id="icon-log" viewBox="0 0 24 24">
+      <rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>
     </symbol>
     <symbol id="icon-trash" viewBox="0 0 24 24">
       <path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/>
@@ -87,16 +94,33 @@
       <button class="tab" type="button" id="monitor-tab" role="tab" aria-selected="false" aria-controls="monitor-panel" tabindex="-1" data-tab="monitor">
         <svg><use href="#icon-terminal"/></svg> Монитор порта <span class="tab-dot" id="monitor-dot" hidden></span>
       </button>
+      <button class="tab" type="button" id="log-tab" role="tab" aria-selected="false" aria-controls="log-panel" tabindex="-1" data-tab="log">
+        <svg><use href="#icon-log"/></svg> Журнал
+      </button>
     </nav>
 
     <section class="view firmware-view" id="firmware-panel" role="tabpanel" aria-labelledby="firmware-tab">
       <div class="section-heading">
         <h1>Прошивка ПЛК</h1>
+        <div class="firmware-mode" role="group" aria-label="Источник прошивки">
+          <button type="button" data-mode="binary" aria-pressed="true"><svg><use href="#icon-binary"/></svg>Готовый бинарник</button>
+          <button type="button" data-mode="source" aria-pressed="false"><svg><use href="#icon-build"/></svg>Исходники</button>
+        </div>
         <span class="status" id="tools-status" data-level="idle" role="status">Проверка инструментов</span>
       </div>
 
       <div class="panel configuration">
-        <div class="row">
+        <div class="row source-row" id="binary-row">
+          <svg class="row-icon"><use href="#icon-binary"/></svg>
+          <div class="row-label" aria-live="polite">
+            <h2 id="binary-name">Файл прошивки</h2>
+            <p id="binary-detail">Для первой записи выберите полный образ FCPLCn с окончанием -full.bin</p>
+          </div>
+          <div class="row-controls">
+            <button type="button" id="choose-binary" disabled><svg><use href="#icon-folder"/></svg>Выбрать .bin…</button>
+          </div>
+        </div>
+        <div class="row" id="profile-row" hidden>
           <svg class="row-icon"><use href="#icon-board"/></svg>
           <div class="row-label">
             <label for="profile">Аппаратный профиль</label>
@@ -139,7 +163,7 @@
           </div>
         </div>
 
-        <div class="row source-row">
+        <div class="row source-row" id="source-row" hidden>
           <svg class="row-icon"><use href="#icon-folder"/></svg>
           <div class="row-label">
             <h2>Исходники прошивки</h2>
@@ -151,45 +175,34 @@
 
       <div class="action-row">
         <button id="prepare-tools" type="button"><svg><use href="#icon-tools"/></svg> Подготовить ESP-IDF</button>
+        <p id="binary-note" hidden></p>
         <div class="actions">
           <button type="button" id="stop" class="danger" hidden disabled><svg><use href="#icon-stop"/></svg> Остановить</button>
-          <button type="button" id="clean" class="clean" title="Очистить каталог сборки выбранной платы" disabled><svg><use href="#icon-clean"/></svg> Очистить</button>
-          <button type="button" id="build" class="primary build" disabled><svg><use href="#icon-build"/></svg> Собрать</button>
+          <button type="button" id="clean" class="clean" title="Очистить каталог сборки выбранной платы" hidden disabled><svg><use href="#icon-clean"/></svg> Очистить</button>
+          <button type="button" id="build" class="primary build" hidden disabled><svg><use href="#icon-build"/></svg> Собрать</button>
           <button type="button" id="flash" class="primary" disabled><svg><use href="#icon-flash"/></svg> Записать прошивку</button>
         </div>
       </div>
 
       <section class="panel build-progress" id="build-progress-panel" aria-labelledby="compile-title">
         <div class="bar">
-          <h2 id="compile-title"><svg><use href="#icon-build"/></svg><span>Сборка прошивки</span></h2>
+          <h2 id="compile-title"><svg><use href="#icon-flash"/></svg><span>Запись прошивки</span></h2>
           <span class="status" id="compile-status" data-level="idle" role="status">Ожидание</span>
           <button type="button" class="diagnostic-button" id="build-errors" hidden><svg><use href="#icon-warning"/></svg> Подробнее</button>
         </div>
         <div class="progress-content">
           <div class="meter-heading">
             <div class="meter-stage">
-              <p id="progress-stage">Готов к сборке</p>
-              <p id="progress-detail">Выберите плату и нажмите «Собрать».</p>
+              <p id="progress-stage">Выберите файл прошивки</p>
+              <p id="progress-detail">После выбора Flasher проверит образ для ESP32-S3.</p>
             </div>
             <div class="meter-value">
               <strong id="progress-percent">0%</strong>
               <span id="progress-count" hidden></span>
             </div>
           </div>
-          <progress id="compile-progress" aria-label="Выполнение текущего этапа сборки" max="100" value="0"></progress>
+          <progress id="compile-progress" aria-label="Запись прошивки на ПЛК" max="100" value="0"></progress>
         </div>
-      </section>
-
-      <section class="panel terminal build-terminal" id="build-output-panel" aria-labelledby="build-log-title" hidden>
-        <div class="bar">
-          <h2 id="build-log-title"><svg><use href="#icon-terminal"/></svg> Журнал</h2>
-          <span class="status" id="build-status" data-level="idle" role="status">Ожидание</span>
-          <div class="log-actions">
-            <button type="button" class="flat square" id="copy-build" title="Скопировать журнал" aria-label="Скопировать журнал" disabled><svg><use href="#icon-copy"/></svg></button>
-            <button type="button" class="flat square" id="clear-build" title="Очистить журнал" aria-label="Очистить журнал" disabled><svg><use href="#icon-trash"/></svg></button>
-          </div>
-        </div>
-        <pre id="build-log" tabindex="0" aria-label="Журнал операций">Здесь появится вывод записи прошивки.</pre>
       </section>
     </section>
 
@@ -230,6 +243,21 @@
         </form>
       </section>
     </section>
+
+    <section class="view log-view" id="log-panel" role="tabpanel" aria-labelledby="log-tab" hidden>
+      <div class="section-heading"><h1>Журнал операций</h1></div>
+      <section class="panel terminal build-terminal" id="build-output-panel" aria-labelledby="build-log-title">
+        <div class="bar">
+          <h2 id="build-log-title"><svg><use href="#icon-terminal"/></svg> Вывод</h2>
+          <span class="status" id="build-status" data-level="idle" role="status">Ожидание</span>
+          <div class="log-actions">
+            <button type="button" class="flat square" id="copy-build" title="Скопировать журнал" aria-label="Скопировать журнал" disabled><svg><use href="#icon-copy"/></svg></button>
+            <button type="button" class="flat square" id="clear-build" title="Очистить журнал" aria-label="Очистить журнал" disabled><svg><use href="#icon-trash"/></svg></button>
+          </div>
+        </div>
+        <pre id="build-log" tabindex="0" aria-label="Журнал операций">Здесь появятся сообщения подготовки, сборки и записи прошивки.</pre>
+      </section>
+    </section>
   </main>
   <dialog class="diagnostic-dialog" id="diagnostic-dialog" aria-labelledby="diagnostic-title" aria-describedby="diagnostic-summary">
     <div class="dialog-header">
@@ -240,7 +268,7 @@
       </div>
       <button type="button" class="flat square" id="close-diagnostics" title="Закрыть" aria-label="Закрыть окно ошибок"><svg><use href="#icon-close"/></svg></button>
     </div>
-    <div class="dialog-content" id="diagnostic-list" tabindex="0" aria-label="Сообщения компилятора"></div>
+    <div class="dialog-content" id="diagnostic-list" tabindex="0" aria-label="Диагностика операции"></div>
     <div class="dialog-actions">
       <button type="button" id="copy-diagnostics" aria-label="Скопировать ошибки"><svg><use href="#icon-copy"/></svg> Скопировать ошибки</button>
       <button type="button" class="primary" id="dismiss-diagnostics" autofocus>Закрыть</button>

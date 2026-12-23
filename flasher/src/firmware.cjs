@@ -3,10 +3,11 @@
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { constants, existsSync } = require('node:fs');
-const { access, lstat, mkdir, readFile, readdir, realpath, rmdir, unlink, writeFile } = require('node:fs/promises');
+const { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, unlink, writeFile } = require('node:fs/promises');
 const { availableParallelism, homedir, tmpdir } = require('node:os');
 const path = require('node:path');
 const { BuildLogParser, ToolsLogParser } = require('./build-log.cjs');
+const { FlashLogParser, FLASH_RETRY_MESSAGE } = require('./flash-log.cjs');
 const { asciiWindowsPath, windowsRoot, windowsCommand, windowsTaskkillCommand } = require('./windows-paths.cjs');
 
 const actions = new Set(['tools', 'build', 'flash', 'clean']);
@@ -45,6 +46,51 @@ function validPort(port) {
     /^(?:\/dev\/(?:[A-Za-z0-9._+:-]+\/)*[A-Za-z0-9._+:-]+|COM[1-9][0-9]*)$/.test(port) &&
     !port.split('/').some((part) => part === '.' || part === '..')
   );
+}
+
+function flashPython(source) {
+  const interpreter = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python';
+  return path.join(source, 'tools/esp/.venv', interpreter);
+}
+
+// Match firmware/partitions.csv and the CLI's sector-aligned limits. Never
+// write a merged image across NVS (0x9000–0xefff) or into the second OTA slot.
+const flashLayout = [
+  ['0x0', 0x8000, 'bootloader/bootloader.bin'],
+  ['0x8000', 0x1000, 'partition_table/partition-table.bin'],
+  ['0xf000', 0x2000, 'ota_data_initial.bin'],
+  ['0x20000', 0x600000],
+];
+
+async function bundleSegments(source, directory) {
+  // Sizes are for progress only. The CLI still verifies and stages its own copy.
+  try {
+    const { name } = JSON.parse(await readFile(path.join(source, 'config/product.json'), 'utf8'));
+    if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) return null;
+    const segments = await Promise.all(flashLayout.map(async ([offset, limit, file = `${name}.bin`]) => {
+      const entry = await lstat(path.join(directory, file));
+      if (!entry.isFile() || !entry.size || entry.size > limit) return null;
+      return { offset, size: entry.size };
+    }));
+    return segments.every(Boolean) ? segments : null;
+  } catch {
+    return null;
+  }
+}
+
+function binarySegments(binary) {
+  const expected = binary?.kind === 'full' ? flashLayout : binary?.kind === 'app' ? flashLayout.slice(2) : null;
+  if (!expected || !Array.isArray(binary.segments) || binary.segments.length !== expected.length)
+    throw new Error('Неверный набор сегментов прошивки FCPLCn.');
+  return expected.map(([offset, limit], index) => {
+    const segment = binary.segments[index];
+    const data = segment?.data;
+    if (segment?.offset !== offset || !Buffer.isBuffer(data) || !data.length || data.length > limit)
+      throw new Error(`Неверный адрес или размер сегмента прошивки FCPLCn (${offset}).`);
+    if (offset === '0xf000' && !data.equals(Buffer.alloc(limit, 0xff)))
+      throw new Error('Неверные начальные данные OTA прошивки FCPLCn.');
+    return { offset, data, size: data.length };
+  });
 }
 
 function buildDirectory(source, profile) {
@@ -205,7 +251,7 @@ class FirmwareService {
     const windows = process.platform === 'win32';
     const [sdkReady, flashReady] = await Promise.all([
       windows ? windowsSdkReady() : exists(path.join(sdkPath, 'export.sh')),
-      exists(path.join(this.source, windows ? 'tools/esp/.venv/Scripts/python.exe' : 'tools/esp/.venv/bin/python'), constants.X_OK),
+      exists(flashPython(this.source), constants.X_OK),
     ]);
     const detailed = await Promise.all(
       profiles.map(async (profile) => {
@@ -227,7 +273,7 @@ class FirmwareService {
     };
   }
 
-  async execute(action, { profile, port, baud } = {}) {
+  async execute(action, { profile, port, baud, binary } = {}) {
     if (!actions.has(action)) return failure('Неизвестная операция прошивки.');
     if (this.busy) return failure('Дождитесь завершения текущей операции.');
 
@@ -237,7 +283,7 @@ class FirmwareService {
       finished = resolve;
     });
     this.operation = operation;
-    const parser =
+    let parser =
       action === 'build'
         ? new BuildLogParser(this.onProgress)
         : action === 'tools'
@@ -245,7 +291,7 @@ class FirmwareService {
           : null;
     const failed = (message, code = 1) => ({
       ...failure(message, code),
-      ...(parser && !operation.cancelled ? { diagnostics: parser.diagnostics(message) } : {}),
+      ...(parser?.diagnostics && !operation.cancelled ? { diagnostics: parser.diagnostics(message) } : {}),
     });
 
     try {
@@ -257,6 +303,16 @@ class FirmwareService {
         environment.IDF_PY_BUILD_JOBS ||= String(availableParallelism());
       }
       const windows = process.platform === 'win32';
+      if (action === 'flash') {
+        if (!validPort(port) || (windows && !port.startsWith('COM')))
+          return failure('Выберите локальный USB-порт ПЛК.');
+        if (!Number.isInteger(baud) || baud < 115200 || baud > 2000000)
+          return failure('Укажите скорость прошивки от 115200 до 2000000 бод.');
+        if (binary !== undefined) {
+          const result = await this.flashBinary(operation, environment, binary, port, baud);
+          return operation.cancelled ? failure('Операция прервана.', 130) : result;
+        }
+      }
       if (windows && !asciiWindowsPath(this.source))
         return failed('Для ESP-IDF нужен каталог исходников с ASCII-путём без пробелов.');
       const args = [path.join(this.source, 'install.sh'), 'firmware', action];
@@ -279,43 +335,18 @@ class FirmwareService {
         }
       }
       if (action === 'flash') {
-        if (!validPort(port) || (windows && !port.startsWith('COM')))
-          return failure('Выберите локальный USB-порт ПЛК.');
-        if (!Number.isInteger(baud) || baud < 115200 || baud > 2000000) {
-          return failure('Укажите скорость прошивки от 115200 до 2000000 бод.');
-        }
         args.push('--port', port, '--baud', String(baud), '--yes');
+        const segments = await bundleSegments(this.source, environment.FCPLCN_BASE_DIST_DIR);
+        // Let the first esptool write line start progress. Older CLIs without
+        // address output keep the indeterminate display and normal operation log.
+        if (segments) parser = this.flashParser(operation, segments, baud);
       }
       if (operation.cancelled) return failure('Операция прервана.', 130);
 
       const command = windows
         ? windowsCommand(windowsScript(), this.source, windowsRoot(), action, { profile, port, baud }, environment)
         : { executable: '/bin/bash', args };
-      const child = spawn(command.executable, command.args, {
-        cwd: this.source,
-        env: environment,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: !windows,
-        windowsHide: true,
-      });
-      operation.child = child;
-      for (const [name, stream] of [
-        ['stdout', child.stdout],
-        ['stderr', child.stderr],
-      ]) {
-        stream.setEncoding('utf8');
-        stream.on('data', (data) => {
-          parser?.accept(data, name);
-          this.onOutput(data);
-        });
-      }
-      const outcome = await new Promise((resolve) => {
-        let error;
-        child.once('error', (reason) => {
-          error = reason.message;
-        });
-        child.once('close', (code) => resolve({ code, error }));
-      });
+      const outcome = await this.runCommand(operation, command, environment, parser);
       parser?.finish();
       if (operation.cancelled) return failure('Операция прервана.', 130);
       if (outcome.code === 0) {
@@ -351,6 +382,87 @@ class FirmwareService {
         finished();
       }
     }
+  }
+
+  flashParser(operation, segments, baud, retry = false) {
+    return new FlashLogParser(segments, { baud, retry }, (event) => {
+      if (!operation.cancelled) this.onProgress(event);
+    });
+  }
+
+  async flashBinary(operation, environment, binary, port, baud) {
+    const segments = binarySegments(binary);
+    const executable = flashPython(this.source);
+    if (!(await exists(executable, constants.X_OK)))
+      return failure('Подготовьте инструменты ESP в FCPLCn Flasher.');
+    const directory = await mkdtemp(path.join(tmpdir(), 'fcplcn-flash-'));
+    try {
+      const files = [];
+      for (const { offset, data } of segments) {
+        if (operation.cancelled) return failure('Операция прервана.', 130);
+        const file = path.join(directory, `${offset}.bin`);
+        await writeFile(file, data, { flag: 'wx', mode: 0o600 });
+        files.push(offset, file);
+      }
+      if (operation.cancelled) return failure('Операция прервана.', 130);
+      this.onOutput(`FCPLCn: Запись прошивки из файла на ${port}, ${baud} бод.\n`);
+      for (const speed of baud === 460800 ? [460800, 115200] : [baud]) {
+        if (speed !== baud) this.onOutput(FLASH_RETRY_MESSAGE + '\n');
+        if (operation.cancelled) return failure('Операция прервана.', 130);
+        const args = [
+          '-I', '-u', '-X', 'utf8', '-m', 'esptool', '--chip', 'esp32s3', '--port', port, '--baud', String(speed),
+          '--before', 'default-reset', '--after', 'hard-reset', 'write-flash',
+          '--flash-mode', 'dio', '--flash-size', '16MB', '--flash-freq', '80m', ...files,
+        ];
+        const command = { executable, args, cwd: directory };
+        const parser = this.flashParser(operation, segments, speed, speed !== baud);
+        parser.start();
+        if (operation.cancelled) return failure('Операция прервана.', 130);
+        const { code, error } = await this.runCommand(operation, command, environment, parser);
+        parser.finish();
+        if (operation.cancelled) return failure('Операция прервана.', 130);
+        if (code === 0) return { ok: true, code: 0 };
+        // Match the CLI: retry only esptool serial/fatal errors at 460800.
+        if (!error && speed === 460800 && (code === 1 || code === 2)) continue;
+        const message = speed === baud
+          ? `Не удалось записать прошивку на ${speed} бод (код ${code ?? '—'}).`
+          : `Запись на 460800 и 115200 бод не удалась. Код последней попытки — ${code ?? '—'}.`;
+        return failure(error || `${message} Проверьте доступ к порту и режим загрузки ПЛК.`, code ?? 1);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+
+  async runCommand(operation, command, environment, parser) {
+    const child = spawn(command.executable, command.args, {
+      cwd: command.cwd ?? this.source,
+      env: environment,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    operation.child = child;
+    for (const [name, stream] of [
+      ['stdout', child.stdout],
+      ['stderr', child.stderr],
+    ]) {
+      stream.setEncoding('utf8');
+      stream.on('data', (data) => {
+        parser?.accept(data, name);
+        this.onOutput(data);
+      });
+    }
+    return new Promise((resolve) => {
+      let error;
+      child.once('error', (reason) => {
+        error = reason.message;
+      });
+      child.once('close', (code) => {
+        if (!operation.cancelled) operation.child = null;
+        resolve({ code, error });
+      });
+    });
   }
 
   signalGroup(operation, signal) {

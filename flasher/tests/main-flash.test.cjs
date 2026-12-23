@@ -16,9 +16,12 @@ async function fixture(platform = process.platform, updates = null, {
   workArea = { x: 0, y: 25, width: 1440, height: 900 },
   outerSize,
   closeResponse = 0,
+  chooseFile,
+  readBinary,
 } = {}) {
   const handlers = new Map();
   const calls = [];
+  const flashed = [];
   const events = [];
   const { promise: windowReady, resolve: ready } = Promise.withResolvers();
   const { promise: quit, resolve: didQuit } = Promise.withResolvers();
@@ -51,7 +54,10 @@ async function fixture(platform = process.platform, updates = null, {
   }
 
   class FirmwareService {
-    constructor({ onOutput }) { this.onOutput = onOutput; }
+    constructor({ onOutput, onProgress }) {
+      this.onOutput = onOutput;
+      this.onProgress = onProgress;
+    }
     async execute(action, settings) {
       if (action === 'clean') {
         assert.equal(settings.profile, 'universal');
@@ -63,6 +69,8 @@ async function fixture(platform = process.platform, updates = null, {
       assert.equal(settings.port, port.path);
       assert.equal(connected, false, 'monitor must release the port before writing');
       calls.push('flash');
+      flashed.push(settings);
+      if (settings.binary) this.onProgress({ action: 'flash', label: 'Запись приложения', percent: 58 });
       assert.equal(settings.baud, 460800);
       requestedMonitorBaud = settings.monitorBaud;
       if (!retryGate) return { ok: true, code: 0 };
@@ -129,6 +137,7 @@ async function fixture(platform = process.platform, updates = null, {
     Menu: { setApplicationMenu(menu) { applicationMenu = menu; }, buildFromTemplate(template) { return template; } },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     dialog: {
+      showOpenDialog: async (_, settings) => chooseFile(settings),
       showErrorBox: (_, error) => assert.fail(error),
       async showMessageBox() { calls.push('confirm-close'); return { response: closeResponse }; },
     },
@@ -136,6 +145,7 @@ async function fixture(platform = process.platform, updates = null, {
   const mocks = {
     electron,
     './firmware.cjs': { FirmwareService },
+    './binary.cjs': { readBinary },
     './serial.cjs': { SerialService },
     './project.cjs': { checkProject: async (source) => source, bundledProject: async () => '/unused' },
     './update-release.cjs': {
@@ -171,6 +181,7 @@ async function fixture(platform = process.platform, updates = null, {
   const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
   return {
     calls,
+    flashed,
     events,
     app: electron.app,
     window,
@@ -192,6 +203,70 @@ async function fixture(platform = process.platform, updates = null, {
     },
   };
 }
+
+test('binary selection exposes metadata only and reopens the selected file before releasing the monitor', async () => {
+  const file = '/private/FCPLCn-full.bin';
+  const metadata = { name: 'FCPLCn-full.bin', kind: 'full', version: '1.0.0', size: 1024, sha256: 'a'.repeat(64) };
+  const writes = { ...metadata, segments: [{ offset: '0x0', data: Buffer.alloc(1024) }] };
+  let cancelled = false;
+  const { calls, events, flashed, invoke } = await fixture(undefined, null, {
+    chooseFile(settings) {
+      assert.equal(settings.properties.join(), 'openFile');
+      assert.equal(settings.filters[0].extensions.join(), 'bin');
+      return { canceled: cancelled, filePaths: cancelled ? [] : [file] };
+    },
+    async readBinary(selected) {
+      assert.equal(selected, file);
+      calls.push('read');
+      return calls.length === 1 ? { ...metadata } : writes;
+    },
+  });
+  await invoke('serial-open', port.path, options.monitorBaud);
+  const selection = await invoke('binary');
+  assert.deepEqual({ ...selection }, metadata);
+  cancelled = true;
+  assert.equal(await invoke('binary'), null);
+  const { profile, ...usb } = options;
+  const result = await invoke('run', 'flash', { ...usb, binaryId: selection.sha256, file: '/other.bin' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ['read', 'read', 'close-start', 'close-complete', 'flash', 'reconnect']);
+  assert.deepEqual({ ...flashed[0] }, { ...usb, binary: writes });
+  assert.equal((await invoke('run', 'flash', options)).ok, true);
+  assert.equal(flashed[1].profile, profile);
+  assert.equal(flashed[1].binary, undefined);
+  const progress = events.filter(({ channel }) => channel === 'flasher:progress');
+  assert.deepEqual(progress.map(({ value }) => value.percent), [0, 58]);
+  assert.ok(events.indexOf(progress[1]) < events.findIndex(({ channel }) => channel === 'flasher:flashed'));
+});
+
+test('unselected, injected, changed or invalid binary files never release the USB port', async () => {
+  const binaryId = 'a'.repeat(64);
+  const settings = { port: port.path, baud: options.baud, binaryId };
+  let sha256 = binaryId;
+  const { calls, invoke } = await fixture(undefined, null, {
+    chooseFile: () => ({ canceled: false, filePaths: ['/firmware.bin'] }),
+    async readBinary() {
+      if (!sha256) throw new Error('Файл повреждён');
+      return { sha256 };
+    },
+  });
+  await invoke('serial-open', port.path, options.monitorBaud);
+  assert.match((await invoke('run', 'flash', settings)).error, /выберите/i);
+  await assert.rejects(invoke('run', 'flash', { ...options, binary: {} }), /источник/);
+  await assert.rejects(invoke('run', 'flash', { ...options, binaryId }), /источник/);
+  await assert.rejects(invoke('run', 'build', settings), /источник/);
+  await invoke('binary');
+  sha256 = 'b'.repeat(64);
+  const changed = await invoke('run', 'flash', settings);
+  assert.match(changed.error, /изменился/);
+  assert.equal(changed.binaryInvalid, true);
+  assert.match((await invoke('run', 'flash', settings)).error, /выберите/i);
+  await invoke('binary');
+  sha256 = null;
+  await assert.rejects(invoke('binary'), /повреждён/);
+  assert.match((await invoke('run', 'flash', settings)).error, /выберите/i);
+  assert.deepEqual(calls, []);
+});
 
 test('repeat flashing closes the monitor before writing and reconnects only after success', async () => {
   const { calls, invoke, delayClose } = await fixture();

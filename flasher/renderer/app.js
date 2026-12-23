@@ -12,8 +12,11 @@ const fields = {
   command: $('#serial-input'),
   ending: $('#ending'),
 };
+const tabs = Array.from(document.querySelectorAll('[data-tab]'), (button) => button.dataset.tab);
 const state = {
   info: null,
+  mode: 'binary',
+  binary: null,
   profiles: [],
   profile: '',
   ports: [],
@@ -54,6 +57,16 @@ const actionLabels = {
   flash: 'Запись прошивки',
 };
 const progressLabels = {
+  flash: {
+    icon: '#icon-flash',
+    aria: 'Запись прошивки на ПЛК',
+    start: 'Проверка прошивки',
+    success: 'Прошивка записана',
+    cancelled: 'Запись остановлена',
+    failed: 'Ошибка записи',
+    diagnosticTitle: 'Ошибка записи прошивки',
+    diagnosticSource: 'Сообщение Flasher',
+  },
   tools: {
     icon: '#icon-tools',
     aria: 'Выполнение этапов подготовки ESP-IDF',
@@ -100,7 +113,7 @@ function errorText(error) {
     .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '');
 }
 
-function formatUpdateBytes(bytes) {
+function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   const units = ['Б', 'КБ', 'МБ', 'ГБ'];
   let value = bytes;
@@ -149,7 +162,7 @@ function renderUpdateDialog() {
   if (offer) {
     $('#update-current-version').textContent = updater.currentVersion || '—';
     $('#update-new-version').textContent = offer.version;
-    $('#update-size').textContent = formatUpdateBytes(offer.size);
+    $('#update-size').textContent = formatBytes(offer.size);
     $('#update-size').title = Number.isFinite(offer.size) ? `${offer.size.toLocaleString('ru-RU')} байт` : '';
   }
 
@@ -174,7 +187,7 @@ function renderUpdateDialog() {
     $('#update-percent').textContent = '';
   }
   $('#update-bytes').hidden = !downloading;
-  $('#update-bytes').textContent = `${formatUpdateBytes(updater.received)} / ${updater.total > 0 ? formatUpdateBytes(updater.total) : '—'}`;
+  $('#update-bytes').textContent = `${formatBytes(updater.received)} / ${updater.total > 0 ? formatBytes(updater.total) : '—'}`;
   $('#update-bytes').title = `${updater.received.toLocaleString('ru-RU')}${updater.total > 0 ? ` / ${updater.total.toLocaleString('ru-RU')}` : ''} байт`;
   $('#update-detail').hidden = !active || !updater.detail;
   $('#update-detail').textContent = updater.detail;
@@ -332,27 +345,35 @@ function dismissUpdate() {
   }
 }
 
-function progressAction(action) {
-  return Object.hasOwn(progressLabels, action);
-}
-
 function showRunPanel(action) {
-  const progress = progressAction(action);
-  $('#build-progress-panel').hidden = !progress;
-  $('#build-output-panel').hidden = progress;
-  if (progress) {
-    $('#compile-title span').textContent = actionLabels[action];
-    $('#compile-title use').setAttribute('href', progressLabels[action].icon);
-    $('#compile-progress').setAttribute('aria-label', progressLabels[action].aria);
-  }
+  state.diagnostics = [];
+  $('#build-errors').hidden = true;
+  $('#compile-title span').textContent = actionLabels[action];
+  $('#compile-title use').setAttribute('href', progressLabels[action].icon);
+  $('#compile-progress').setAttribute('aria-label', progressLabels[action].aria);
 }
 
 function operationStatus(action, level, text) {
-  if (progressAction(action)) {
-    $('#build-progress-panel').dataset.level = level;
-    status('#compile-status', level, text);
+  $('#build-progress-panel').dataset.level = level;
+  status('#compile-status', level, text);
+  status('#build-status', level, `${actionLabels[action]} · ${text}`);
+}
+
+function idleProgress(error = '') {
+  const binary = state.mode === 'binary';
+  const action = binary ? 'flash' : 'build';
+  showRunPanel(action);
+  $('#compile-progress').value = 0;
+  $('#progress-percent').textContent = '0%';
+  $('#progress-count').hidden = true;
+  if (error) {
+    operationStatus(action, 'error', 'Ошибка');
+    progressText('Не удалось подготовить прошивку', error);
   } else {
-    status('#build-status', level, text);
+    operationStatus(action, 'idle', 'Ожидание');
+    if (!binary) progressText('Готов к сборке', 'Выберите плату и нажмите «Собрать».');
+    else if (state.binary) progressText('Файл проверен', 'Выберите USB-порт и нажмите «Записать прошивку».');
+    else progressText('Выберите файл прошивки', 'После выбора Flasher проверит образ для ESP32-S3.');
   }
 }
 
@@ -381,14 +402,23 @@ function operationProgress(action, progress) {
   if (action === 'build' && phase !== 'package' && Number.isSafeInteger(jobs) && jobs > 0) {
     mode = retry ? 'Повтор в один поток' : `Потоков: ${jobs}`;
   }
-  const fullDetail = String(detail || '');
+  const fullDetail = action === 'flash'
+    ? [state.port, `${progress.baud || fields.flashBaud.value} бод`].filter(Boolean).join(' · ')
+    : String(detail || '');
   let visibleDetail = action === 'build' ? compactBuildDetail(fullDetail) : fullDetail;
   if (action === 'clean' && fullDetail.length > 90) {
     const segments = fullDetail.split(/[\\/]/);
     if (segments.length > 3) visibleDetail = `…/${segments.slice(-3).join('/')}`;
   }
   progressText([stage, mode].filter(Boolean).join(' · '), visibleDetail, fullDetail);
-  if (determinate) {
+  if (action === 'flash' && Number.isFinite(progress?.percent)) {
+    // The final verification still has to pass when esptool reports the last byte.
+    const percent = Math.max(0, Math.min(99, Math.floor(progress.percent)));
+    meter.value = percent;
+    $('#progress-percent').textContent = `${percent}%`;
+    $('#progress-count').hidden = !determinate;
+    if (determinate) $('#progress-count').textContent = `${formatBytes(completed)} / ${formatBytes(total)}`;
+  } else if (determinate) {
     const done = Math.min(completed, total);
     const percent = Math.floor(done / total * 100);
     if (done === total) {
@@ -408,11 +438,14 @@ function operationProgress(action, progress) {
   }
 }
 
-function resetOperationProgress(action, profile) {
-  state.diagnostics = [];
-  $('#build-errors').hidden = true;
+function resetOperationProgress(action, selection) {
+  showRunPanel(action);
   operationStatus(action, 'busy', 'Выполняется');
-  operationProgress(action, { label: progressLabels[action].start, detail: action === 'tools' ? '' : profile?.name || '' });
+  operationProgress(action, {
+    label: progressLabels[action].start,
+    detail: action === 'tools' ? '' : selection,
+    percent: action === 'flash' && state.mode === 'binary' ? 0 : undefined,
+  });
 }
 
 function finishOperationProgress(action, level, label, detail = '') {
@@ -420,7 +453,7 @@ function finishOperationProgress(action, level, label, detail = '') {
   if (level === 'ok') {
     meter.value = 100;
     $('#progress-percent').textContent = '100%';
-    if (action === 'build') $('#progress-count').hidden = true;
+    if (action === 'build' || action === 'flash') $('#progress-count').hidden = true;
   } else if (!meter.hasAttribute('value')) {
     // Stop the indefinite animation when the process has terminated.
     meter.value = 0;
@@ -480,7 +513,7 @@ function showDiagnostics(action, result) {
   $('#diagnostic-summary').textContent = `Сообщений об ошибках: ${state.diagnostics.length}`;
   $('#build-errors').hidden = false;
   const dialog = $('#diagnostic-dialog');
-  if (!dialog.open) dialog.showModal();
+  if (action !== 'flash' && !dialog.open) dialog.showModal();
   list.scrollTop = 0;
 }
 
@@ -503,6 +536,8 @@ function makeLog(id, clearButton, copyButton, autoFollow) {
   }
 
   function schedule() {
+    // Collect output while the log is hidden without redrawing the entire build on each line.
+    if (id === '#build-log' && state.activeTab !== 'log') return;
     if (frame === null) frame = requestAnimationFrame(draw);
   }
 
@@ -554,7 +589,7 @@ function selectedPort() {
 }
 
 function setTab(tab, keyboard = false) {
-  if (!['firmware', 'monitor'].includes(tab)) return;
+  if (!tabs.includes(tab)) return;
   state.activeTab = tab;
   for (const button of document.querySelectorAll('[data-tab]')) {
     const active = button.dataset.tab === tab;
@@ -563,6 +598,7 @@ function setTab(tab, keyboard = false) {
     $(`#${button.dataset.tab}-panel`).hidden = !active;
     if (keyboard && active) button.focus();
   }
+  if (tab === 'log') buildLog.follow();
   if (tab === 'monitor' && $('#autoscroll').checked) serialLog.follow();
 }
 
@@ -624,6 +660,20 @@ function profileDetail() {
   }
 }
 
+function setMode(mode) {
+  if (busy() || mode === state.mode) return;
+  state.mode = mode;
+  const binary = mode === 'binary';
+  for (const button of document.querySelectorAll('[data-mode]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  }
+  $('#binary-row').hidden = !binary;
+  $('#profile-row').hidden = $('#source-row').hidden = binary;
+  $('#clean').hidden = $('#build').hidden = binary;
+  idleProgress();
+  updateControls();
+}
+
 function updateControls() {
   const active = busy();
   const ready = Boolean(api && state.info);
@@ -635,7 +685,16 @@ function updateControls() {
   const flashing = state.pendingRun === 'flash' || state.operation === 'flash';
   const flashReady = state.info?.flashReady ?? state.info?.toolchainReady;
   const sdkReady = state.info?.sdkReady ?? state.info?.toolchainReady;
-  fields.profile.disabled = !ready || active;
+  const binary = state.mode === 'binary';
+  const imageReady = binary ? Boolean(state.binary) : profile && profile.bundleReady !== false;
+  for (const button of document.querySelectorAll('[data-mode]')) button.disabled = active;
+  $('#choose-binary').disabled = !api?.chooseBinary || active;
+  $('#binary-note').hidden = !binary || !state.binary;
+  if (ready) {
+    const toolsReady = binary ? flashReady : state.info.toolchainReady;
+    status('#tools-status', toolsReady ? 'ok' : 'warning', toolsReady ? 'Инструменты готовы' : 'Требуются инструменты');
+  }
+  fields.profile.disabled = binary || !ready || active;
   fields.flashBaud.disabled = !ready || active;
   fields.port.disabled = !api || active || connected || serialLocked;
   fields.monitorPort.disabled = !api || active || connected || serialLocked;
@@ -644,14 +703,18 @@ function updateControls() {
   $('#refresh-ports').disabled = !api || active || state.scanning;
   $('#refresh-monitor').disabled = $('#refresh-ports').disabled;
   $('#choose-source').disabled = !api || active;
+  $('#prepare-tools').hidden = binary && Boolean(flashReady);
   $('#prepare-tools').disabled = !ready || active;
   $('#prepare-tools').title = state.info?.toolchainReady
     ? 'Проверить и при необходимости обновить инструменты'
     : 'Установить инструменты сборки и записи прошивки';
-  $('#clean').disabled = !ready || active || !profile;
-  $('#build').disabled = !ready || active || !sdkReady || !profile;
-  $('#flash').disabled = !ready || active || serialLocked || !flashReady || !portAvailable || !profile || profile.bundleReady === false;
-  $('#flash').title = !portAvailable ? 'Выберите USB-порт' : profile?.bundleReady === false ? 'Сначала соберите прошивку' : connected ? 'Отключить монитор и записать прошивку' : 'Записать выбранный комплект прошивки';
+  $('#clean').disabled = binary || !ready || active || !profile;
+  $('#build').disabled = binary || !ready || active || !sdkReady || !profile;
+  $('#flash').disabled = !ready || active || serialLocked || !flashReady || !portAvailable || !imageReady;
+  $('#flash').title = !imageReady ? (binary ? 'Выберите файл .bin' : 'Сначала соберите прошивку')
+    : !flashReady ? 'Подготовьте инструменты записи'
+    : !portAvailable ? 'Выберите USB-порт'
+    : connected ? 'Отключить монитор и записать прошивку' : 'Записать выбранную прошивку';
   const action = state.pendingRun || state.operation;
   $('#stop').hidden = !action || action === 'clean';
   $('#stop').disabled = state.stopRequested || action === 'clean';
@@ -682,7 +745,6 @@ function applyInfo(info) {
   $('#product-name').title = info.product?.fullName || product;
   document.title = product;
   $('#platform span').textContent = info.platform === 'darwin' ? 'На этом Mac' : info.platform === 'linux' ? 'На этом Linux' : info.platform === 'win32' ? 'На Windows' : 'Локально';
-  status('#tools-status', info.toolchainReady ? 'ok' : 'warning', info.toolchainReady ? 'Инструменты готовы' : 'Требуются инструменты');
   updateControls();
 }
 
@@ -695,8 +757,7 @@ async function loadInfo() {
     const message = errorText(error);
     $('#tools-status').title = message;
     if (!$('#diagnostic-dialog').open) {
-      showRunPanel('log');
-      status('#build-status', 'error', 'Не удалось получить сведения');
+      idleProgress(message);
     }
     buildLog.append(`\n${message}\n`);
     updateControls();
@@ -732,16 +793,63 @@ async function refreshPorts() {
   }
 }
 
+function clearBinary() {
+  state.binary = null;
+  const name = $('#binary-name');
+  const detail = $('#binary-detail');
+  name.textContent = 'Файл прошивки';
+  name.title = detail.title = '';
+  detail.dataset.level = 'error';
+  detail.textContent = 'Выберите файл .bin заново';
+}
+
+async function chooseBinary() {
+  if (busy() || !api?.chooseBinary) return;
+  state.choosing = true;
+  updateControls();
+  const name = $('#binary-name');
+  const detail = $('#binary-detail');
+  const note = $('#binary-note');
+  try {
+    const file = await api.chooseBinary();
+    if (!file) return;
+    state.binary = file;
+    const app = file.kind === 'app';
+    const type = app ? 'Только приложение' : 'Полный образ';
+    name.textContent = name.title = file.name;
+    detail.dataset.level = 'ok';
+    detail.textContent = [type, file.version, formatBytes(file.size), 'ESP32-S3'].filter(Boolean).join(' · ');
+    detail.title = 'SHA-256 · ' + file.sha256;
+    note.dataset.app = String(app);
+    note.textContent = app
+      ? 'Только для ПЛК с загрузчиком и штатной разметкой FCPLCn. После записи запустится OTA0.'
+      : 'Перед записью убедитесь, что прошивка подходит вашей плате.';
+    idleProgress();
+    buildLog.append(`\n${file.name} · ${detail.textContent}\nSHA-256 · ${file.sha256}\n`);
+    buildLog.follow();
+  } catch (error) {
+    clearBinary();
+    idleProgress(errorText(error));
+    buildLog.append(`\n${errorText(error)}\n`);
+    buildLog.follow();
+  } finally {
+    state.choosing = false;
+    updateControls();
+  }
+}
+
 async function chooseSource() {
   if (busy() || !api?.chooseSource) return;
   state.choosing = true;
   updateControls();
   try {
     const info = await api.chooseSource();
-    if (info) applyInfo(info);
+    if (info) {
+      applyInfo(info);
+      idleProgress();
+    }
   } catch (error) {
-    showRunPanel('log');
-    status('#build-status', 'error', 'Не удалось выбрать исходники');
+    idleProgress(errorText(error));
     buildLog.append(`\n${errorText(error)}\n`);
   } finally {
     state.choosing = false;
@@ -751,10 +859,12 @@ async function chooseSource() {
 
 async function run(action) {
   if (!api || busy()) return;
+  const binary = state.mode === 'binary' && action === 'flash';
+  if (binary && !state.binary) return;
   state.pendingRun = action;
   state.stopRequested = false;
   const profile = selectedProfile();
-  const options = { profile: profile?.id };
+  const options = binary ? { binaryId: state.binary.sha256 } : { profile: profile?.id };
   if (action !== 'clean') {
     Object.assign(options, {
       port: state.port,
@@ -762,24 +872,22 @@ async function run(action) {
       monitorBaud: Number(fields.bootBaud.value),
     });
   }
-  showRunPanel(action);
-  if (progressAction(action)) {
-    resetOperationProgress(action, profile);
-  } else {
-    buildLog.append(`\n— ${actionLabels[action]}${action === 'tools' ? '' : ` · ${profile?.name || ''}`}${action === 'flash' ? ` · ${state.port}` : ''} —\n`);
-    buildLog.follow();
-    operationStatus(action, 'busy', actionLabels[action]);
-  }
+  const selection = binary ? state.binary.name : profile?.name || '';
+  resetOperationProgress(action, selection);
+  const title = [actionLabels[action], action === 'tools' ? '' : selection, action === 'flash' ? state.port : ''];
+  buildLog.append(`\n— ${title.filter(Boolean).join(' · ')} —\n`);
+  buildLog.follow();
   updateControls();
   try {
     const result = await api.run(action, options);
     if (!result?.ok) {
+      if (result?.binaryInvalid) clearBinary();
       failRun(action, result);
-    } else if (progressAction(action)) {
-      const labels = progressLabels[action];
-      finishOperationProgress(action, 'ok', labels.success, labels.detail || profile?.name || '');
     } else {
-      operationStatus(action, result.monitorError ? 'warning' : 'ok', result.monitorError ? 'Записано, монитор недоступен' : 'Прошивка записана');
+      const labels = progressLabels[action];
+      finishOperationProgress(action, 'ok', labels.success, labels.detail || selection);
+      if (result.monitorError) operationStatus(action, 'warning', 'Записано, монитор недоступен');
+      buildLog.append(`\n${labels.success}.\n`);
     }
   } catch (error) {
     failRun(action, { error: errorText(error), diagnostics: error?.diagnostics, code: error?.code });
@@ -795,23 +903,20 @@ async function run(action) {
 function failRun(action, result) {
   const cancelled = state.stopRequested || result?.code === 130 || result?.cancelled === true;
   const message = errorText(result?.error || (cancelled ? 'Операция прервана' : 'Операция завершилась с ошибкой'));
-  if (progressAction(action)) {
-    if (cancelled) {
-      finishOperationProgress(action, 'warning', progressLabels[action].cancelled);
-    } else {
-      finishOperationProgress(action, 'error', progressLabels[action].failed, 'Сведения об ошибках доступны в окне диагностики.');
-      showDiagnostics(action, result);
-    }
+  if (cancelled) {
+    finishOperationProgress(action, 'warning', progressLabels[action].cancelled);
   } else {
-    operationStatus(action, cancelled ? 'warning' : 'error', cancelled ? 'Остановлено' : 'Ошибка');
-    buildLog.append(`\n${message}\n`);
+    const detail = action === 'flash' ? message : 'Сведения об ошибках доступны в окне диагностики.';
+    finishOperationProgress(action, 'error', progressLabels[action].failed, detail);
+    showDiagnostics(action, result);
   }
+  buildLog.append(`\n${message}\n`);
 }
 
 async function stop() {
   if (!api || state.stopRequested) return;
   const action = state.pendingRun || state.operation;
-  if (action === 'clean') return;
+  if (!action || action === 'clean') return;
   state.stopRequested = true;
   operationStatus(action, 'busy', 'Остановка…');
   updateControls();
@@ -819,8 +924,8 @@ async function stop() {
     await api.stop();
   } catch (error) {
     state.stopRequested = false;
-    if (progressAction(action)) progressText('Не удалось остановить операцию', errorText(error));
-    else buildLog.append(`\n${errorText(error)}\n`);
+    progressText('Не удалось остановить операцию', errorText(error));
+    buildLog.append(`\n${errorText(error)}\n`);
     updateControls();
   }
 }
@@ -918,8 +1023,9 @@ for (const button of document.querySelectorAll('[data-tab]')) {
   button.addEventListener('keydown', (event) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const tab = event.key === 'Home' ? 'firmware' : event.key === 'End' ? 'monitor' : state.activeTab === 'firmware' ? 'monitor' : 'firmware';
-    setTab(tab, true);
+    const step = event.key === 'ArrowLeft' ? -1 : 1;
+    const next = (tabs.indexOf(state.activeTab) + step + tabs.length) % tabs.length;
+    setTab(event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : tabs[next], true);
   });
 }
 fields.profile.addEventListener('change', () => {
@@ -935,6 +1041,10 @@ for (const field of [fields.port, fields.monitorPort]) {
 }
 for (const field of [fields.bootBaud, fields.monitorBaud]) field.addEventListener('change', () => syncBaud(field.value));
 for (const id of ['#refresh-ports', '#refresh-monitor']) $(id).addEventListener('click', refreshPorts);
+for (const button of document.querySelectorAll('[data-mode]')) {
+  button.addEventListener('click', () => setMode(button.dataset.mode));
+}
+$('#choose-binary').addEventListener('click', chooseBinary);
 $('#choose-source').addEventListener('click', chooseSource);
 $('#prepare-tools').addEventListener('click', () => run('tools'));
 $('#clean').addEventListener('click', () => run('clean'));
@@ -979,27 +1089,26 @@ $('#copy-diagnostics').addEventListener('click', (event) => copyLog({ text: diag
 
 if (api) {
   $('#choose-source').hidden = !api.chooseSource;
-  api.onOutput((text) => {
-    if (!$('#build-output-panel').hidden) buildLog.append(text);
-  });
+  api.onOutput(buildLog.append);
   api.onProgress?.((progress) => {
     const action = state.pendingRun || state.operation;
-    if (!state.stopRequested && progressAction(action)) operationProgress(action, progress);
+    if (action && !state.stopRequested) operationProgress(action, progress);
   });
   api.onOperation(({ action, running }) => {
     state.operation = running ? action : null;
-    if (running) operationStatus(action, 'busy', progressAction(action) ? 'Выполняется' : actionLabels[action]);
+    if (running) operationStatus(action, 'busy', 'Выполняется');
     updateControls();
   });
   api.onSerialData(serialLog.append);
   api.onSerialState(serialState);
   api.onFlashed(({ port, monitorBaud }) => {
+    finishOperationProgress('flash', 'ok', progressLabels.flash.success, port);
     state.port = port;
     syncBaud(String(monitorBaud));
     renderPorts();
-    serialLog.append('\n— Прошивка записана. Ожидание запуска ПЛК —\n');
+    serialLog.append('\n— Прошивка записана · 100%. Ожидание запуска ПЛК —\n');
     status('#serial-status', 'busy', 'Подключение после прошивки…');
-    setTab('monitor');
+    if (state.activeTab !== 'log') setTab('monitor');
     updateControls();
   });
   updateControls();
@@ -1015,5 +1124,5 @@ if (api) {
 } else {
   updateControls();
   status('#tools-status', 'error', 'Приложение недоступно');
-  finishOperationProgress('build', 'error', 'Приложение недоступно', 'Запустите FCPLCn Flasher через отдельное приложение.');
+  finishOperationProgress('flash', 'error', 'Приложение недоступно', 'Запустите FCPLCn Flasher через отдельное приложение.');
 }
