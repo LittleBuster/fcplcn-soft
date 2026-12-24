@@ -4,6 +4,20 @@
 
 # FCPLCn — Future City PLC Next
 
+<p align="center">
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/firmware.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/firmware.yml/badge.svg?branch=main" alt="Сборка прошивки FCPLCn"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/home.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/home.yml/badge.svg?branch=main" alt="Сборка FCPLCn Home"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/flasher.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/flasher.yml/badge.svg?branch=main" alt="Сборка FCPLCn Flasher"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/container-images.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/container-images.yml/badge.svg?branch=main" alt="Сборка контейнеров хаба и облака"></a>
+  <br>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=%D0%BF%D1%80%D0%BE%D1%88%D0%B8%D0%B2%D0%BA%D0%B0"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=firmware-v*&amp;label=" alt="Версия прошивки FCPLCn"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=home"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=home-v*&amp;label=" alt="Версия FCPLCn Home"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=flasher"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=flasher-v*&amp;label=" alt="Версия FCPLCn Flasher"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases"><img src="https://img.shields.io/github/downloads/LittleBuster/fcplcn-soft/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9" alt="Всего скачиваний"></a>
+  <img src="https://img.shields.io/badge/%D0%BF%D0%BB%D0%B0%D1%82%D1%84%D0%BE%D1%80%D0%BC%D1%8B-Windows%20%7C%20Linux%20%7C%20macOS-informational" alt="Платформы приложений — Windows, Linux и macOS">
+  <img src="https://img.shields.io/badge/C%2B%2B%20%2B%20TypeScript-blue" alt="C++ и TypeScript">
+</p>
+
 **FCPLCn объединяет автоматику дома, видеонаблюдение и удалённое управление.**
 Контроллеры PLC сами управляют оборудованием. Локальный хаб собирает показания,
 запускает сценарии и ведёт видеоархив. Для доступа извне можно подключить хаб
@@ -21,6 +35,7 @@
   <a href="#telegram">Telegram</a> ·
   <a href="#ota">Обновления</a> ·
   <a href="#flasher">FCPLCn Flasher</a> ·
+  <a href="#cli">CLI</a> ·
   <a href="#hub-hardware">Оборудование хаба</a> ·
   <a href="#installation">Установка на сервер</a> ·
   <a href="#development">Разработка</a>
@@ -62,7 +77,7 @@ _Демонстрационный дом с тремя виртуальными 
 
 ## FCPLCn Home для компьютера
 
-[Скачать из GitHub Releases](https://github.com/LittleBuster/fcplcn-soft/releases?q=home-v) · [Установка и обновление](desktop/README.md)
+[Скачать из GitHub Releases](https://github.com/LittleBuster/fcplcn-soft/releases?q=home) · [Установка и обновление](desktop/README.md)
 
 Укажите адрес облака по HTTPS, логин, пароль и, если потребуется, одноразовый код.
 На экране входа можно создать первого владельца, принять приглашение или открыть
@@ -928,7 +943,7 @@ PLC проверяет целостность файла по SHA-256. Пров�
 
 ## FCPLCn Flasher
 
-[Скачать из GitHub Releases](https://github.com/LittleBuster/fcplcn-soft/releases?q=flasher-v) · [Установка и обновление](flasher/README.md)
+[Скачать из GitHub Releases](https://github.com/LittleBuster/fcplcn-soft/releases?q=flasher) · [Установка и обновление](flasher/README.md)
 
 **FCPLCn Flasher** — настольное приложение для подготовки, сборки и записи
 прошивок PLC по USB, а также просмотра загрузочного журнала и работы с
@@ -968,6 +983,7 @@ _На снимке показана симуляция записи универ
 - **Монитор порта** — автоматический переход с экрана прошивки к терминалу после успешной записи,
   повторное подключение к тому же USB-устройству, отправка команд с выбором
   окончания строки, копирование и очистка журнала.
+  [Справочник команд USB-консоли](docs/firmware/USB-CLI-COMMANDS.md) содержит примеры диагностики и настройки ПЛК.
 - **Обновление приложения** — проверка стабильных версий в GitHub Releases
   при запуске, скачивание подходящего пакета после подтверждения пользователя,
   проверка SHA-256 и автоматическая замена приложения с перезапуском. Для ручной
@@ -1007,6 +1023,26 @@ npm start
 например с `0.2.4` до `0.2.5`. После успешной сборки всех пяти платформ под тегом
 `flasher-vX.Y.Z` публикуются семь пакетов и файл `SHA256SUMS`.
 Повторная сборка того же коммита сохраняет номер выпуска.
+
+<a id="cli"></a>
+
+## CLI — USB-консоль ПЛК
+
+[Подключение и вход](docs/firmware/USB-CLI.md) · **[Полный справочник команд CLI](docs/firmware/USB-CLI-COMMANDS.md)**
+
+Через USB можно узнать IP-адрес ПЛК, восстановить подключение к сети и проверить
+оборудование, даже если хаб и веб-интерфейс недоступны.
+
+1. Подключите ПЛК по USB. В [FCPLCn Flasher](#flasher) откройте **«Монитор порта»**,
+   выберите порт платы и нажмите **«Подключить»**. Параметры порта — **115200 бод, 8N1**.
+2. Нажмите **Enter** и введите логин и пароль от локального веб-интерфейса ПЛК.
+3. После появления `FCPLCn#` введите `?` для справки или `show wifi`, чтобы узнать
+   IP-адрес в разделе «Состояние» → `sta` → `ip`. Клавиша **Tab** дополняет команды,
+   **↑** и **↓** листают историю.
+
+Для проверки оборудования выполните `show hardware`, для просмотра времени — `show clock`.
+Команда `conf wifi` открывает настройки Wi-Fi. В этом режиме `show` показывает черновик,
+`apply` сохраняет изменения, а `end` отменяет их. Чтобы завершить сеанс, введите `exit` в `FCPLCn#`.
 
 ## Автономность и восстановление связи
 
@@ -1536,6 +1572,7 @@ FCPLCN_BOARD_PROFILE=waveshare-lcd-4 tools/firmware/build-base
 | Начальные профили и упаковка образов     | `tools/firmware/test-base-board-profiles` |
 | Драйверы FRAM и EEPROM                   | `tools/firmware/test-base-state-memory`   |
 | Настройки универсальных и фиксированных профилей | `tools/firmware/test-base-config`  |
+| [USB-консоль ПЛК](docs/firmware/USB-CLI.md)      | `tools/firmware/test-base-cli`            |
 | Авторизация в веб-панели                 | `tools/firmware/test-base-auth`           |
 | Перенос полной конфигурации              | `tools/firmware/test-base-backup`         |
 | Удалённая настройка PLC                  | `tools/firmware/test-base-management`     |
@@ -1634,6 +1671,8 @@ tools/firmware/docs-base
 | [Установщик и обновление](deploy/README.md) | Debian, Ubuntu, Armbian, Arch Linux, macOS, образы, резервные копии и откат |
 | [Развёртывание VPS](cloud/DEPLOY.md)              | Docker Compose, HTTPS, PostgreSQL, MQTT и резервные копии        |
 | [FCPLCn Flasher](flasher/README.md)               | Настольная сборка, запись по USB, монитор порта и упаковка приложения |
+| [CLI — USB-консоль ПЛК](docs/firmware/USB-CLI.md) | Подключение, вход и работа в терминале |
+| [Справочник команд CLI](docs/firmware/USB-CLI-COMMANDS.md) | Команды по режимам, параметры, ограничения и примеры |
 | [Инструменты прошивки](tools/firmware/README.md)  | SDK, сборка, симулятор, тесты и оформление кода                  |
 
 ---

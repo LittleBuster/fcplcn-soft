@@ -6,7 +6,7 @@
 
 ## Установка и вход
 
-Откройте [выпуски FCPLCn Home](https://github.com/LittleBuster/fcplcn-soft/releases?q=home-v) и выберите последний стабильный выпуск с тегом `home-v`. Для запуска готовой сборки Node.js не нужен.
+Откройте [выпуски FCPLCn Home](https://github.com/LittleBuster/fcplcn-soft/releases?q=home) и выберите последний стабильный выпуск с тегом `home-v`. Для запуска готовой сборки Node.js не нужен.
 
 | Система | Как запустить |
 | --- | --- |
