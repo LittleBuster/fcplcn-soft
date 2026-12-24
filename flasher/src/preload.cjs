@@ -8,6 +8,13 @@ function listen(channel, callback) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+// Bind keystrokes to the handle the user saw when typing, even if the device
+// is reopened at the same path before the main process receives the IPC.
+let serialSessionId = null;
+listen('flasher:serial-state', (state) => {
+  serialSessionId = state.sessionId;
+});
+
 contextBridge.exposeInMainWorld('fcplcn', {
   info: () => ipcRenderer.invoke('flasher:info'),
   ports: () => ipcRenderer.invoke('flasher:ports'),
@@ -21,7 +28,7 @@ contextBridge.exposeInMainWorld('fcplcn', {
   rendererReady: () => ipcRenderer.invoke('flasher:renderer-ready'),
   serialOpen: (port, baud) => ipcRenderer.invoke('flasher:serial-open', port, baud),
   serialClose: () => ipcRenderer.invoke('flasher:serial-close'),
-  serialSend: (text, ending) => ipcRenderer.invoke('flasher:serial-send', text, ending),
+  serialSend: (text, ending) => ipcRenderer.invoke('flasher:serial-send', text, ending, serialSessionId),
   copy: (text) => ipcRenderer.invoke('flasher:copy', text),
   onOutput: (callback) => listen('flasher:output', callback),
   onProgress: (callback) => listen('flasher:progress', callback),

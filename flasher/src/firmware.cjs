@@ -8,6 +8,7 @@ const { availableParallelism, homedir, tmpdir } = require('node:os');
 const path = require('node:path');
 const { BuildLogParser, ToolsLogParser } = require('./build-log.cjs');
 const { FlashLogParser, FLASH_RETRY_MESSAGE } = require('./flash-log.cjs');
+const { flashTools } = require('./flash-tools.cjs');
 const { asciiWindowsPath, windowsRoot, windowsCommand, windowsTaskkillCommand } = require('./windows-paths.cjs');
 
 const actions = new Set(['tools', 'build', 'flash', 'clean']);
@@ -46,11 +47,6 @@ function validPort(port) {
     /^(?:\/dev\/(?:[A-Za-z0-9._+:-]+\/)*[A-Za-z0-9._+:-]+|COM[1-9][0-9]*)$/.test(port) &&
     !port.split('/').some((part) => part === '.' || part === '..')
   );
-}
-
-function flashPython(source) {
-  const interpreter = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python';
-  return path.join(source, 'tools/esp/.venv', interpreter);
 }
 
 // Match firmware/partitions.csv and the CLI's sector-aligned limits. Never
@@ -220,8 +216,9 @@ function failure(error, code = 1) {
 }
 
 class FirmwareService {
-  constructor({ sourceDir, onOutput = () => {}, onState = () => {}, onProgress = () => {} }) {
+  constructor({ sourceDir, projectRoot, onOutput = () => {}, onState = () => {}, onProgress = () => {} }) {
     this.source = path.resolve(sourceDir);
+    this.projectRoot = projectRoot;
     this.onOutput = onOutput;
     this.onState = onState;
     this.onProgress = onProgress;
@@ -249,10 +246,11 @@ class FirmwareService {
     const sdk = environment.ESP_IDF_SDK_DIR || path.join(homedir(), 'esp/esp-idf-v6.1');
     const sdkPath = sdk.startsWith('~/') ? path.join(homedir(), sdk.slice(2)) : sdk;
     const windows = process.platform === 'win32';
-    const [sdkReady, flashReady] = await Promise.all([
+    const [sdkReady, { local, binary }] = await Promise.all([
       windows ? windowsSdkReady() : exists(path.join(sdkPath, 'export.sh')),
-      exists(flashPython(this.source), constants.X_OK),
+      flashTools(this.source, this.projectRoot),
     ]);
+    const flashReady = Boolean(local.python);
     const detailed = await Promise.all(
       profiles.map(async (profile) => {
         const bundle = this.bundle(profile.id);
@@ -270,6 +268,9 @@ class FirmwareService {
       toolchainReady: sdkReady && flashReady,
       sdkReady,
       flashReady,
+      missingFlashTools: local.missing,
+      binaryReady: Boolean(binary.python),
+      missingBinaryTools: binary.missing,
     };
   }
 
@@ -392,9 +393,10 @@ class FirmwareService {
 
   async flashBinary(operation, environment, binary, port, baud) {
     const segments = binarySegments(binary);
-    const executable = flashPython(this.source);
-    if (!(await exists(executable, constants.X_OK)))
-      return failure('Подготовьте инструменты ESP в FCPLCn Flasher.');
+    const { binary: tools } = await flashTools(this.source, this.projectRoot);
+    const executable = tools.python;
+    if (!executable)
+      return failure(`Перед записью установите инструменты ESP (${tools.missing.join(' и ')}) в FCPLCn Flasher.`);
     const directory = await mkdtemp(path.join(tmpdir(), 'fcplcn-flash-'));
     try {
       const files = [];

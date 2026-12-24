@@ -23,9 +23,13 @@ async function checkProject(directory) {
   return root;
 }
 
-async function bundledProject(resources, root = process.platform === 'win32'
-  ? path.join(windowsRoot(), 'project')
-  : path.join(os.homedir(), 'esp', 'fcplcn', 'flasher')) {
+function bundledRoot() {
+  return process.platform === 'win32'
+    ? path.join(windowsRoot(), 'project')
+    : path.join(os.homedir(), 'esp', 'fcplcn', 'flasher');
+}
+
+async function bundledProject(resources, root = bundledRoot()) {
   const source = path.join(resources, 'project');
   const id = (await fs.readFile(path.join(source, 'source-id.txt'), 'utf8')).trim();
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Неверная версия комплекта исходников FCPLCn.');
@@ -46,4 +50,4 @@ async function bundledProject(resources, root = process.platform === 'win32'
   }
 }
 
-module.exports = { checkProject, bundledProject };
+module.exports = { checkProject, bundledProject, bundledRoot };

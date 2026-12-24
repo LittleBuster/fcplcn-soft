@@ -8,6 +8,7 @@
   <title>FCPLCn Flasher</title>
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
+  <script defer src="terminal.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -67,9 +68,6 @@
     </symbol>
     <symbol id="icon-connect" viewBox="0 0 24 24">
       <path d="M8 3v6m8-6v6M6 9h12v3a6 6 0 0 1-6 6v3M6 9v3a6 6 0 0 0 6 6"/>
-    </symbol>
-    <symbol id="icon-send" viewBox="0 0 24 24">
-      <path d="m3 4 18 8-18 8 4-8zM7 12h14"/>
     </symbol>
     <symbol id="icon-stop" viewBox="0 0 24 24">
       <rect x="6" y="6" width="12" height="12" rx="2"/>
@@ -174,7 +172,13 @@
       </div>
 
       <div class="action-row">
-        <button id="prepare-tools" type="button"><svg><use href="#icon-tools"/></svg> Подготовить ESP-IDF</button>
+        <div id="tools-setup" hidden>
+          <div id="tools-warning" role="alert" hidden>
+            <svg aria-hidden="true"><use href="#icon-warning"/></svg>
+            <div><strong></strong><p>Для установки потребуется интернет.</p></div>
+          </div>
+          <button id="prepare-tools" type="button" disabled><svg><use href="#icon-tools"/></svg><span>Подготовить ESP-IDF</span></button>
+        </div>
         <p id="binary-note" hidden></p>
         <div class="actions">
           <button type="button" id="stop" class="danger" hidden disabled><svg><use href="#icon-stop"/></svg> Остановить</button>
@@ -234,13 +238,21 @@
             <button type="button" class="flat square" id="clear-serial" title="Очистить консоль" aria-label="Очистить консоль" disabled><svg><use href="#icon-trash"/></svg></button>
           </div>
         </div>
-        <pre id="serial-log" tabindex="0" aria-label="Сообщения последовательного порта">Подключитесь к порту, чтобы получать сообщения ПЛК.</pre>
-        <form class="send-row" id="send-form">
-          <input id="serial-input" type="text" maxlength="10000" autocomplete="off" spellcheck="false" placeholder="Введите команду…" aria-label="Команда в последовательный порт" disabled>
-          <label class="sr-only" for="ending">Окончание строки</label>
-          <select id="ending" title="Окончание строки"><option value="none">Без окончания</option><option value="lf" selected>LF (\n)</option><option value="cr">CR (\r)</option><option value="crlf">CR + LF</option></select>
-          <button type="submit" id="send" class="primary" disabled><svg><use href="#icon-send"/></svg> Отправить</button>
-        </form>
+        <pre id="serial-log" tabindex="0" role="textbox" aria-multiline="true" aria-readonly="true"
+          aria-label="Терминал USB" aria-describedby="terminal-hint"
+          data-placeholder="Подключитесь к порту, чтобы получать сообщения ПЛК."></pre>
+        <div class="terminal-footer">
+          <div id="terminal-hint">
+            <span><kbd>Enter</kbd> Вход в CLI</span>
+            <span><kbd>?</kbd> Справка</span>
+            <span><kbd>Tab</kbd> Дополнить</span>
+            <span><kbd>↑ ↓</kbd> История</span>
+            <span><kbd>Ctrl+C</kbd> Отмена</span>
+            <span><kbd>Ctrl+D</kbd> Выход</span>
+          </div>
+          <label class="sr-only" for="ending">Окончание строки при нажатии Enter</label>
+          <select id="ending" title="Окончание строки при нажатии Enter" disabled><option value="lf" selected>LF (\n)</option><option value="cr">CR (\r)</option><option value="crlf">CR + LF</option></select>
+        </div>
       </section>
     </section>
 
