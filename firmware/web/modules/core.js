@@ -60,6 +60,7 @@ export function createCoreUI(context) {
     controllersTimer: null,
     controllersGeneration: 0,
     controllersPending: null,
+    controllersLoadError: '',
     controllersBusy: false,
     controllersAction: null,
     controllerResources: [],
@@ -188,7 +189,6 @@ export function createCoreUI(context) {
     errors: new Map(),
     uncertain: new Set(),
     conflict: false,
-    loadError: '',
     notice: '',
     noticeKind: '',
   }));

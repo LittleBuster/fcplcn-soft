@@ -258,7 +258,6 @@ export function createControllersUI(context) {
     } else {
       model.conflict = true;
     }
-    model.loadError = '';
   }
 
   function acceptControllersSnapshot(snapshot, replaceIds = []) {
@@ -293,6 +292,7 @@ export function createControllersUI(context) {
     );
     for (const model of supported)
       acceptControllerSnapshot(model, snapshot[model.id], replaceIds.includes(model.id));
+    state.controllersLoadError = '';
     if (state.controllersView === 'meteo' && controllersActive()) {
       const meteo = controllers.find((model) => model.isMeteo);
       for (const item of meteo.draft) {
@@ -563,9 +563,6 @@ export function createControllersUI(context) {
       ? `Конфигурация «${model.title}»: ${snapshot.revision}`
       : '';
     const visible = !state.controllersView || state.controllersView === model.id;
-    const error = byId(`${model.id}-error`);
-    error.textContent = model.loadError;
-    error.hidden = !model.loadError || !visible;
     const noticeElement = byId(`${model.id}-notice`);
     noticeElement.textContent = model.notice;
     noticeElement.className = `notice ${model.noticeKind}`.trim();
@@ -784,6 +781,19 @@ export function createControllersUI(context) {
   }
 
   function renderControllers() {
+    // One aggregate request covers every module. Avoid announcing the same failure on each poll.
+    const error = byId('controllers-error');
+    if (error.textContent !== state.controllersLoadError) {
+      error.textContent = state.controllersLoadError;
+      error.hidden = !state.controllersLoadError;
+    }
+    // A previous /status warning or recovery toast is superseded by this panel's alert.
+    if (
+      state.controllersLoadError &&
+      state.activeTab === 'controllers' &&
+      state.noticeKey === 'connection'
+    )
+      context.notice('');
     byId('controllers-list-view').hidden = Boolean(state.controllersView);
     const claims = controllerClaims();
     for (const model of controllers) renderController(model, claims);
@@ -821,6 +831,11 @@ export function createControllersUI(context) {
     }
   }
 
+  function markControllersUnavailable(error) {
+    for (const model of controllers) model.fresh = false;
+    state.controllersLoadError = error.message;
+  }
+
   async function pollControllers() {
     if (!controllersActive() || state.controllersPending || state.controllersBusy) return;
     const generation = state.controllersGeneration;
@@ -844,10 +859,7 @@ export function createControllersUI(context) {
           sessionVersion !== state.sessionVersion
         )
           return;
-        for (const model of controllers) {
-          model.fresh = false;
-          model.loadError = error.message;
-        }
+        markControllersUnavailable(error);
         renderControllers();
       }
     })();
@@ -890,6 +902,11 @@ export function createControllersUI(context) {
       await operation(sessionVersion);
     } catch (error) {
       if (state.authenticated && sessionVersion === state.sessionVersion) {
+        // Manual refresh uses the same aggregate read. Keep failed writes as separate notices.
+        if (kind === 'reload') {
+          markControllersUnavailable(error);
+          return;
+        }
         if (kind === 'state' || kind === 'item-enabled') {
           model.errors.set(id, error.message);
           model.uncertain.add(id);
@@ -1115,6 +1132,7 @@ export function createControllersUI(context) {
     if (noticeTimer !== null) window.clearTimeout(noticeTimer);
     noticeTimer = null;
     state.controllersView = '';
+    state.controllersLoadError = '';
     state.controllerResources = [];
     state.controllersBusy = false;
     state.controllersAction = null;
@@ -1129,7 +1147,6 @@ export function createControllersUI(context) {
         loaded: false,
         fresh: false,
         conflict: false,
-        loadError: '',
         notice: '',
         noticeKind: '',
         ...(model.isSecurity ? { common: null, scan: null } : {}),

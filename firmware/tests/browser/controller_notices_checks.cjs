@@ -131,9 +131,10 @@ async function checkControllerNotices({ browser, createMock, artifacts }) {
     );
     await advance(2500);
     assert.equal(await toast.isVisible(), false);
+    await checkControllerOutage(page, artifacts);
     assert.deepEqual(errors, []);
     console.log(
-      'FCPLCn controller notice checks passed: fixed bottom placement, stable layout, expiry, replacement, dismissal, polling and session isolation.',
+      'FCPLCn controller notice checks passed: layout, expiry, replacement, dismissal, session isolation, deduplicated timeouts and draft recovery.',
     );
   } finally {
     await context.close();
@@ -141,6 +142,84 @@ async function checkControllerNotices({ browser, createMock, artifacts }) {
     mock.server.closeAllConnections();
     await new Promise((resolve) => mock.server.close(resolve));
   }
+}
+
+/** A failed aggregate read must not produce an alert per module or discard local edits. */
+async function checkControllerOutage(page, artifacts) {
+  const controllers = '**/api/v1/controllers';
+  const status = '**/api/v1/status';
+  const alert = page.locator('#controllers-error');
+  const toast = page.locator('#action-toast');
+  const field = page.locator('#sockets-items [data-socket-name]').last();
+  await page.locator('#sockets-open').click();
+  await page.locator('#sockets-add').click();
+  await field.fill('Черновик розетки');
+  await page.locator('#sockets-back').click();
+
+  // The status warning can already be visible when the controller request fails.
+  await page.route(status, (route) => route.abort());
+  await page.clock.fastForward(5000);
+  await toast.getByText(/Нет связи с контроллером/).waitFor();
+  await page.route(controllers, (route) => route.abort());
+  await page.clock.fastForward(1100);
+  await alert.waitFor();
+  await toast.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#panel-controllers > [role="alert"]:visible').count(), 1);
+  assert.match(await alert.textContent(), /Нет связи с контроллером/);
+  const original = await alert.evaluateHandle((element) => element.firstChild);
+  const retry = page.waitForEvent('requestfailed', (r) => r.url().endsWith('/api/v1/controllers'));
+  await page.clock.fastForward(5000);
+  await retry;
+  await page.locator('#lights-open').click();
+  await page.locator('#lights-reload').click();
+  await page.locator('#lights-reload:enabled').waitFor();
+  assert.equal(await toast.isVisible(), false, 'Manual refresh uses the same outage message');
+  await page.locator('#lights-back').click();
+  await page.locator('#sockets-open').click();
+  assert.equal(
+    await alert.evaluate((element, node) => element.firstChild === node, original),
+    true,
+  );
+  assert.equal(await toast.isVisible(), false);
+  await original.dispose();
+
+  // Let the real fetch deadline expire with the module editor still open.
+  await page.unroute(controllers);
+  await page.route(controllers, () => {}, { times: 2 });
+  const pending = page.waitForRequest(controllers);
+  await page.clock.fastForward(1100);
+  await pending;
+  await page.clock.fastForward(10001);
+  await alert.getByText(/Контроллер не ответил вовремя/).waitFor();
+  await page.locator('#sockets-back').click();
+  assert.equal(await toast.isVisible(), false);
+  assert.equal(
+    await page
+      .getByText(/Контроллер не ответил вовремя/)
+      .filter({ visible: true })
+      .count(),
+    1,
+  );
+  if (artifacts)
+    await page.screenshot({
+      path: path.join(artifacts, 'controllers-timeout.png'),
+      animations: 'disabled',
+    });
+
+  // The status endpoint alone coming back cannot confirm a successful controller refresh.
+  await page.unroute(status);
+  const secondRequest = page.waitForRequest(controllers);
+  await page.clock.fastForward(5000);
+  await secondRequest;
+  await page.locator('#connection-badge').getByText('На связи').waitFor();
+  assert.equal(await alert.isVisible(), true);
+  assert.equal(await toast.isVisible(), false);
+  await page.clock.fastForward(10001);
+  await page.clock.fastForward(1100);
+  await alert.waitFor({ state: 'hidden' });
+  await page.locator('#sockets-open').click();
+  assert.equal(await field.inputValue(), 'Черновик розетки');
+  assert.equal(await page.locator('#sockets-save').isEnabled(), true);
 }
 
 module.exports = { checkControllerNotices };
