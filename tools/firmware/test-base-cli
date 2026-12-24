@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+CLI_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CLI_SOURCE_DIR="$CLI_TOOLS_DIR/../../firmware/tests/cli"
+CLI_BUILD_DIR="${FCPLCN_CLI_BUILD_DIR:-$HOME/esp/build/fcplcn/firmware-cli}"
+export PATH="/opt/homebrew/bin:$PATH"
+cmake -S "$CLI_SOURCE_DIR" -B "$CLI_BUILD_DIR" -G Ninja -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3 "$@"
+cmake --build "$CLI_BUILD_DIR" --parallel
+ctest --test-dir "$CLI_BUILD_DIR" --output-on-failure

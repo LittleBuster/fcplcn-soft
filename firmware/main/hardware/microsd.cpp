@@ -168,6 +168,12 @@ esp_err_t release_card()
         state.drive = FF_DRV_NOT_USED;
     }
     if (state.device != kNoDevice) {
+        // IDF 6.1 reserves CS as an output, but SDSPI teardown configures it
+        // as an input without revoking that reservation. Release only our CS
+        // while the bus is idle. Reset provides a pull-up until deselect().
+        const auto reset = gpio_reset_pin(state.select);
+        if (reset != ESP_OK)
+            return error == ESP_OK ? reset : error;
         const auto detached = sdspi_host_remove_device(state.device);
         if (detached != ESP_OK)
             return error == ESP_OK ? detached : error;
@@ -217,7 +223,11 @@ esp_err_t attach_card(const BoardSdSpi& wiring)
     state.host = host;
     state.select = static_cast<gpio_num_t>(wiring.csGpio);
 
-    error = deselect(state.select);
+    // With no card driving MISO the SPI idle value must be 0xff. A floating
+    // line can otherwise look like a response to CMD0 and fail CMD8.
+    error = gpio_set_pull_mode(static_cast<gpio_num_t>(wiring.misoGpio), GPIO_PULLUP_ONLY);
+    if (error == ESP_OK)
+        error = deselect(state.select);
     if (error == ESP_OK)
         error = sdspi_host_init();
     if (error != ESP_OK)

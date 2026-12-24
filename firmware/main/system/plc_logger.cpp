@@ -28,6 +28,7 @@
 #include "product_identity.h"
 
 namespace {
+std::atomic<bool> usb_paused{false};
 using fcplcn::log::Level;
 constexpr std::size_t kQueueDepth = 48;
 constexpr std::size_t kUsbQueueDepth = 16;
@@ -223,6 +224,8 @@ Line format_event(const Event& event)
  */
 void print_usb(const Line& line)
 {
+    if (usb_paused.load())
+        return;
     if (std::fwrite(line.text, 1, line.length, stdout) != line.length)
         std::clearerr(stdout);
 }
@@ -534,4 +537,12 @@ void plc_logger_enable_sd(bool enabled)
         fcplcn::log::write(
             Level::Error, "logger", "Не удалось запустить запись журнала на microSD");
     }
+}
+
+/** @brief Yield the USB log sink to the local terminal without affecting microSD.
+ * @param paused Whether the command terminal is active.
+ */
+void plc_logger_pause_usb(bool paused)
+{
+    usb_paused.store(paused);
 }

@@ -6,6 +6,7 @@
  */
 #pragma once
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include "esp_err.h"
@@ -61,6 +62,24 @@ AuthResult auth_login(httpd_req_t* request,
                       AuthCookie& cookie,
                       bool secure_cookie = false);
 
+/** @brief Authenticate a local console against the shared account and login backoff.
+ * @param[in] username UTF-8 account name, 1..64 bytes without controls.
+ * @param[in] password Password bytes, 0..128 bytes without embedded NUL.
+ * @param[out] generation Current account generation on success, zero on failure.
+ * @return Login outcome. No HTTP session is created, rotated or evicted.
+ * @note Keep generation in trusted console RAM only. Clear it on logout or timeout.
+ */
+AuthResult auth_console_login(const std::string& username,
+                              const std::string& password,
+                              std::uint64_t& generation);
+
+/** @brief Check whether the account has changed since a successful console login.
+ * @param[in] generation Value held by the console for this boot, never user input.
+ * @return True only for a nonzero generation matching the initialized account.
+ * @note The console owns session lifetime and must check this before each command.
+ */
+bool auth_console_valid(std::uint64_t generation);
+
 /** @brief Revoke the presented session and set an expired browser cookie.
  * @param[in] request Borrowed HTTP request; must not be nullptr.
  * @param[out] cookie Header storage retained through response completion.
@@ -75,7 +94,7 @@ esp_err_t auth_logout(httpd_req_t* request, AuthCookie& cookie, bool secure_cook
  * @param[in] new_username Valid UTF-8 account name.
  * @param[in] new_password nullopt preserves the password; an empty string clears it.
  * @return Outcome. Successful persistence invalidates all sessions, including the caller.
- * @pre The HTTP layer first requires a valid session and matching Origin/Host.
+ * @pre The caller requires a valid session. HTTP additionally requires matching Origin/Host.
  * @note Thread-safe; takes a SettingsWriteGuard before authentication/store locks.
  */
 AuthResult auth_change_user(const std::string& current_password,

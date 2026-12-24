@@ -174,6 +174,58 @@ void defaults()
     REQUIRE(cJSON_GetArraySize(field(ports, "inputs")) == 16);
 }
 
+void fcplc_switch_timeout()
+{
+    start(kFcplc080806BoardProfileId);
+    configure();
+    for (unsigned i = 0; i < 6; ++i)
+        REQUIRE(command(i % 2 == 0) == SocketResult::Ok);
+
+    socket_test::timeout_state_reads(1);
+    REQUIRE(command(true) == SocketResult::StorageError);
+    REQUIRE(!state() && !socket_test::relay(0));
+    Json failed(controllers_state_storage_json(), cJSON_Delete);
+    REQUIRE(failed && !boolean(failed.get(), "valid"));
+    REQUIRE(field(failed.get(), "lastError")->valuedouble == ESP_ERR_TIMEOUT);
+    reboot();
+    REQUIRE(!state() && !socket_test::relay(0));
+    REQUIRE(command(true) == SocketResult::Ok);
+    reboot();
+    REQUIRE(state() && socket_test::relay(0));
+}
+
+void fcplc_cold_boot()
+{
+    // The first boot saves defaults and stages a journal record before starting the worker.
+    start(kFcplc080806BoardProfileId);
+    REQUIRE(socket_test::nvs_commits() > 0);
+    REQUIRE(socket_test::fram_commits() > 0);
+    REQUIRE(!boolean(status().get(), "enabled"));
+    const auto writes = socket_test::nvs_commits();
+    reboot();
+    REQUIRE(socket_test::nvs_commits() == writes);
+    REQUIRE(!socket_test::relay(0));
+
+    configure();
+    const auto saved = revision();
+    REQUIRE(command(true) == SocketResult::Ok);
+    const auto commits = socket_test::commits();
+    socket_test::timeout_state_reads(1);
+    reboot();
+    REQUIRE(revision() == saved);
+    REQUIRE(state() && socket_test::relay(0));
+    REQUIRE(socket_test::commits() == commits);
+
+    // Two timeouts must still start with outputs off and the last valid record intact.
+    socket_test::timeout_state_reads(2);
+    reboot();
+    REQUIRE(!state() && !socket_test::relay(0));
+    REQUIRE(socket_test::commits() == commits);
+    reboot();
+    REQUIRE(state() && socket_test::relay(0));
+    REQUIRE(socket_test::commits() == commits);
+}
+
 void persistence()
 {
     start();
@@ -3784,6 +3836,8 @@ void automation_mqtt_revision_fence()
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> tests = {
+        {"fcplc_cold_boot", fcplc_cold_boot},
+        {"fcplc_switch_timeout", fcplc_switch_timeout},
         {"controller_event_logs", controller_event_logs},
         {"irrigation_no_tank", irrigation_no_tank},
         {"irrigation_remote_grant", irrigation_remote_grant},

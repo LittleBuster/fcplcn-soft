@@ -3,6 +3,15 @@ include("${CMAKE_CURRENT_LIST_DIR}/controllers/sources.cmake")
 idf_component_register(
     SRCS
         "main.cpp"
+        "cli/console.cpp"
+        "cli/maintenance.cpp"
+        "cli/session.cpp"
+        "cli/line_editor.cpp"
+        "cli/clock_cli.cpp"
+        "cli/hardware_cli.cpp"
+        "cli/output.cpp"
+        "cli/rs485_cli.cpp"
+        "cli/settings.cpp"
         "config/model.cpp"
         "config/config.cpp"
         "config/settings_store.cpp"

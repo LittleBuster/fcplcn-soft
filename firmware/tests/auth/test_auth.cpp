@@ -37,11 +37,90 @@ bool check(const std::string& cookie)
     request.headers["Cookie"] = cookie;
     return auth_check_request(&request);
 }
+
+void console_login()
+{
+    using namespace auth_test;
+    std::uint64_t generation = 42;
+    require(auth_console_login("admin", "", generation) == AuthResult::InternalError
+                && generation == 0 && !auth_console_valid(0),
+            "console fails closed before initialization");
+    require(auth_init() == ESP_OK && !auth_console_valid(0), "console starts logged out");
+
+    std::vector<std::string> sessions;
+    for (int i = 0; i < 4; ++i) {
+        now_us += 100;
+        sessions.push_back(login("admin", ""));
+    }
+    require(auth_console_login("admin", "", generation) == AuthResult::Ok
+                && auth_console_valid(generation),
+            "console uses the factory account");
+    for (const auto& session : sessions)
+        require(check(session), "console consumes no web session slot");
+
+    const auto first = generation;
+    require(auth_console_login("admin", std::string("x\0y", 3), generation)
+                    == AuthResult::InvalidInput
+                && generation == 0,
+            "invalid console input clears the output");
+    require(auth_console_login(std::string(65, 'u'), "", generation) == AuthResult::InvalidInput,
+            "console shares username limit");
+    httpd_req_t request;
+    AuthCookie cookie;
+    require(auth_login(nullptr, "admin", "", cookie) == AuthResult::InvalidInput,
+            "web login still requires a request");
+    require(auth_login(&request, "admin", "wrong", cookie) == AuthResult::InvalidCredentials,
+            "first web failure");
+    require(auth_console_login("other", "", generation) == AuthResult::InvalidCredentials,
+            "wrong console username rejected");
+    generation = first;
+    require(auth_console_login("admin", "wrong", generation) == AuthResult::InvalidCredentials
+                && generation == 0,
+            "wrong console password clears the output");
+    require(auth_login(&request, "admin", "", cookie) == AuthResult::RateLimited,
+            "mixed failures block web login");
+    generation = first;
+    require(auth_console_login("admin", "", generation) == AuthResult::RateLimited
+                && generation == 0,
+            "mixed failures block console login");
+    now_us += 1000001;
+    require(auth_console_login("admin", "", generation) == AuthResult::Ok && generation == first,
+            "console login after shared backoff");
+    require(auth_login(&request, "admin", "wrong", cookie) == AuthResult::InvalidCredentials,
+            "another web failure");
+    const auto web = login("admin", "");
+
+    require(auth_change_user("wrong", "other", std::nullopt) == AuthResult::InvalidCredentials
+                && auth_console_valid(first) && check(web),
+            "rejected update preserves both sessions");
+    fail_next_commit = true;
+    require(auth_change_user("", "other", std::string("new")) == AuthResult::StorageError
+                && auth_console_valid(first) && check(web),
+            "failed commit preserves both sessions");
+    require(auth_change_user("", "оператор", std::nullopt) == AuthResult::Ok
+                && !auth_console_valid(first) && !check(web),
+            "rename revokes console and web sessions");
+    require(auth_console_login("оператор", "", generation) == AuthResult::Ok
+                && auth_console_valid(generation),
+            "console accepts the renamed account");
+    require(auth_change_user("", "оператор", std::string("new")) == AuthResult::Ok
+                && !auth_console_valid(generation),
+            "password change revokes console login");
+    require(auth_console_login("оператор", "", generation) == AuthResult::InvalidCredentials,
+            "console rejects old password");
+    require(auth_console_login("оператор", "new", generation) == AuthResult::Ok
+                && auth_console_valid(generation) && check(login("оператор", "new")),
+            "new credentials accepted by both transports");
+}
 }  // namespace
 
 int main(int argc, char** argv)
 {
     using namespace auth_test;
+    if (argc > 1 && std::string(argv[1]) == "console") {
+        console_login();
+        return 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "corrupt") {
         storage["account"] = std::vector<unsigned char>(128, 0);
         require(auth_init() != ESP_OK, "corrupt record fails closed");

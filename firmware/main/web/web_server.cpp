@@ -17,12 +17,11 @@
 #include "network/network.h"
 #include "network/management_routes.h"
 #include "product_identity.h"
-#include "time/rtc_clock.h"
 #include "controllers/socket_controller.h"
 #include "config/settings_store.h"
 #include "config/settings_json.h"
 #include "system/firmware_update.h"
-#include "system/system_metrics.h"
+#include "system/hardware_snapshot.h"
 #include "platform/runtime_supervisor.h"
 #include "platform/plc_log.h"
 #include "time/time_service.h"
@@ -427,33 +426,6 @@ esp_err_t get_board_profiles(httpd_req_t* req)
 }
 
 /**
- * @brief Combine hardware readback, live FRAM/RTC status and active-profile pin metadata.
- * @return Owned JSON snapshot, or nullptr if any allocation/attachment fails; delete with
- * cJSON_Delete.
- */
-cJSON* hardware_snapshot()
-{
-    Json snapshot(hardware_io_status_json(), cJSON_Delete);
-    Json rtc(rtc_clock_status_json(), cJSON_Delete);
-    Json pins(board_profile_pin_map_json(board_profile_active()), cJSON_Delete);
-    Json storage(controllers_probe_state_storage_json(), cJSON_Delete);
-    if (!snapshot || !rtc || !pins || !storage)
-        return nullptr;
-    if (!cJSON_AddItemToObject(snapshot.get(), "rtc", rtc.get()))
-        return nullptr;
-    rtc.release();
-    if (!cJSON_AddItemToObject(snapshot.get(), "pinMap", pins.get()))
-        return nullptr;
-    pins.release();
-    if (!cJSON_AddItemToObject(snapshot.get(), "stateStorage", storage.get()))
-        return nullptr;
-    storage.release();
-    if (!system_metrics_add_flash(snapshot.get()))
-        return nullptr;
-    return snapshot.release();
-}
-
-/**
  * @brief Return hardware readback, RTC status and the active profile pin map.
  * @param[in] req Borrowed ESP-IDF request handled by the HTTP server task.
  * @return SDK response-send result, or ESP_OK when a guard/parser has already answered.
@@ -463,7 +435,7 @@ esp_err_t get_hardware(httpd_req_t* req)
 {
     if (!require(req))
         return ESP_OK;
-    return send_json(req, hardware_snapshot());
+    return send_json(req, fcplcn::hardware_snapshot(fcplcn::StorageCheck::Probe));
 }
 
 /**
@@ -799,7 +771,7 @@ esp_err_t set_relay(httpd_req_t* req)
     const auto result = controllers_set_relay(id, cJSON_IsTrue(desired), message);
     if (result != SocketResult::Ok)
         return socket_error(req, result, message);
-    Json snapshot(hardware_snapshot(), cJSON_Delete);
+    Json snapshot(fcplcn::hardware_snapshot(fcplcn::StorageCheck::Probe), cJSON_Delete);
     if (!snapshot)
         return error(req, "500 Internal Server Error", "Не удалось прочитать аппаратные состояния");
     Json response(ok(), cJSON_Delete);

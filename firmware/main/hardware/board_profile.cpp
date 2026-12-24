@@ -278,8 +278,10 @@ const BoardProfile kFcplc080806Board = [] {
     board.rtc = BoardRtc{"DS3231MZ+", "io-expanders", 0x68, -1, -1};
     // U42 A0/A1/A2 are grounded. The schematic swaps the U42 SDA/SCL net labels;
     // this profile requires the EEPROM wired to the same SDA/SCL as MCP and RTC.
+    // ACK polling includes the shared I/O lock. Allow for a 20 ms scan on the
+    // isolated bus, the 5 ms program cycle and scheduler/expander traffic.
     board.stateMemory = BoardStateMemory{
-        BoardMemoryKind::Eeprom24lc512, "24LC512-I/SM", "io-expanders", 0x50, 65536, 128, 10};
+        BoardMemoryKind::Eeprom24lc512, "24LC512-I/SM", "io-expanders", 0x50, 65536, 128, 40};
     board.sdSpi = BoardSdSpi{BoardSpiBus::Spi2, 14, 13, 11, 12};
     return board;
 }();

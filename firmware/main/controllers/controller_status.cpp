@@ -160,12 +160,13 @@ cJSON* status_locked(ControllerKind kind)
 
 /**
  * @brief Build the active-board port catalog with owners and resource-conflict flags.
+ * @param includeSensorTypes Include the probe protocol for hardware diagnostics.
  * @return Newly allocated JSON array owned by the caller, or nullptr on allocation failure.
  * @pre The caller holds controller_mutex.
  * @note Disabled rows retain claims; compatible OneWire sharing is represented without an
  * exclusive-port conflict.
  */
-cJSON* resources_locked()
+cJSON* resources_locked(bool includeSensorTypes)
 {
     Json resources(cJSON_CreateArray(), cJSON_Delete);
     if (!resources)
@@ -232,6 +233,10 @@ cJSON* resources_locked()
                                                    : "Перезапуск котла"))
                 return false;
         } else if (owner) {
+            if (includeSensorTypes && owner_kind == ControllerKind::Meteo
+                && !cJSON_AddStringToObject(
+                    object.get(), "sensorType", sensor_id(owner->sensorType)))
+                return false;
             if (!cJSON_AddStringToObject(object.get(), "ownerController", controller_id(owner_kind))
                 || !cJSON_AddStringToObject(object.get(), "ownerId", owner->id.c_str())
                 || !cJSON_AddStringToObject(object.get(), "ownerName", owner->name.c_str()))

@@ -17,6 +17,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "hardware/board_profile.h"
@@ -397,7 +398,73 @@ struct TemperatureSample {
     std::string name, signature, error;
 };
 
-using Configurations = std::array<Configuration, kControllerCount>;
+/**
+ * @brief Fixed set of modules with independently owned storage for staged changes.
+ * @details Boot, decoding and journal preparation can nest several copies. Each inline
+ * array would consume over 4 KiB of a task's stack. Assign elements in place so references
+ * to the live modules remain valid when a staged configuration is committed.
+ */
+class Configurations {
+    using Modules = std::array<Configuration, kControllerCount>;
+    std::unique_ptr<Modules> modules_ = std::make_unique<Modules>();
+
+public:
+    Configurations() = default;
+
+    Configurations(const Configurations& other)
+        : modules_(std::make_unique<Modules>(*other.modules_))
+    {
+    }
+
+    Configurations& operator=(const Configurations& other)
+    {
+        *modules_ = *other.modules_;
+        return *this;
+    }
+
+    Configurations& operator=(Configurations&& other) noexcept
+    {
+        *modules_ = std::move(*other.modules_);
+        return *this;
+    }
+
+    static constexpr std::size_t size()
+    {
+        return kControllerCount;
+    }
+
+    Configuration& operator[](std::size_t i)
+    {
+        return (*modules_)[i];
+    }
+
+    const Configuration& operator[](std::size_t i) const
+    {
+        return (*modules_)[i];
+    }
+
+    auto begin()
+    {
+        return modules_->begin();
+    }
+
+    auto end()
+    {
+        return modules_->end();
+    }
+
+    auto begin() const
+    {
+        return modules_->cbegin();
+    }
+
+    auto end() const
+    {
+        return modules_->cend();
+    }
+};
+
+static_assert(sizeof(Configurations) <= 64, "Controller snapshots must fit on small task stacks");
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
 extern std::mutex controller_mutex;
@@ -749,7 +816,7 @@ void meteo_log_step_locked();
 
 cJSON* status_locked(ControllerKind kind);
 
-cJSON* resources_locked();
+cJSON* resources_locked(bool includeSensorTypes = false);
 
 cJSON* backup_module_json(const Configuration& config, ControllerKind kind);
 

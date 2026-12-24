@@ -8,6 +8,7 @@
  * the account and unrelated local control settings.
  */
 #include "security/auth.h"
+#include "cli/console.h"
 #include "hardware/board_gpio.h"
 #include "hardware/board_profile.h"
 #include "hardware/can_bus.h"
@@ -37,7 +38,10 @@
 #include "time/time_service.h"
 #include "web/web_server.h"
 
+#include "cJSON.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_psram.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
@@ -232,6 +236,17 @@ esp_err_t write_card_startup(const SettingsSnapshot& snapshot)
  */
 extern "C" void app_main()
 {
+    // A hardware snapshot contains hundreds of small nodes. The default allocator
+    // puts each one in internal RAM, which Wi-Fi also needs for PHY timers. Set
+    // process-wide hooks once, before any JSON is created or service tasks start.
+    if (esp_psram_is_initialized()) {
+        cJSON_Hooks hooks{};
+        hooks.malloc_fn = [](std::size_t size) {
+            return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        };
+        hooks.free_fn = heap_caps_free;
+        cJSON_InitHooks(&hooks);
+    }
     require_boot("nvs_flash_init", nvs_flash_init());
     std::string boot_board;
     bool first_ap = false;
@@ -306,10 +321,12 @@ extern "C" void app_main()
         service_result("time", time_service_init());
         service_result("http", web_server_start());
     }
+    service_result("usb_cli", fcplcn::cli::start());
     write(controls == ESP_OK ? Level::Info : Level::Warning,
           "startup",
-          "Запуск завершён, контроллеры: %s",
-          esp_err_to_name(controls));
+          "Запуск завершён, контроллеры: %s, минимум свободного стека main: %u байт",
+          esp_err_to_name(controls),
+          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
     const auto& recovery = board.recoveryButton;
     const auto recovery_button = board_gpio_setup_recovery_button(recovery);
     service_result("recovery_button", recovery_button.direction);

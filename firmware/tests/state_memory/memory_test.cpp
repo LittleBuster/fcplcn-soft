@@ -185,12 +185,13 @@ void eeprom_busy()
 
 void eeprom_timeout()
 {
-    cycle_us = 50000;
+    const auto deadline_us = board_profile_active().stateMemory->writeCycleTimeoutMs * 1000;
+    cycle_us = deadline_us + 10000;
     const std::uint8_t value = 0x55;
     const auto start = now_us.load();
     CHECK(state_memory_write(0, &value, 1) == ESP_ERR_TIMEOUT);
     CHECK(writes == 1);
-    CHECK(now_us - start == 10000);
+    CHECK(now_us - start == deadline_us);
     // Lost ACK does not cause a data-write retry or a second chunk.
     CHECK(operation_count('w') == 1);
 }
@@ -222,7 +223,7 @@ void eeprom_transport_deadline()
     CHECK(probes == 1 && reads == 0 && writes == 0 && waits == 0);
     // An already-running transport can complete after the polling deadline.
     // Even an eventual ACK must not be mistaken for a timely successful operation.
-    probe_elapsed_us = 11000;
+    probe_elapsed_us = board_profile_active().stateMemory->writeCycleTimeoutMs * 1000 + 1000;
     probe_error = ESP_OK;
     CHECK(state_memory_read(0, &output, 1) == ESP_ERR_TIMEOUT);
     CHECK(probes == 2 && reads == 0 && writes == 0 && waits == 0);
@@ -333,6 +334,21 @@ void journal_roundtrip()
             CHECK(t.offset + t.bytes.size() <= kStateJournalReservedBytes);
             CHECK(t.offset / 128 == (t.offset + t.bytes.size() - 1) / 128);
         }
+}
+
+void journal_scan_contention()
+{
+    const auto key = journal_key();
+    StateJournalPayload output;
+    for (unsigned i = 0; i < 8; ++i) {
+        // A probe can wait behind a 20 ms scan of the isolated bus on the same I/O lock.
+        // Delays include lock acquisition, even when the EEPROM itself ACKs immediately.
+        probe_elapsed_us = i == 4 ? 20500 : 0;
+        const auto next = journal_payload(0x10 + i);
+        CHECK(state_journal_save(key, next) == ESP_OK);
+        CHECK(state_journal_load(key, output) == ESP_OK && output == next);
+        CHECK(state_journal_status().generation == i + 1);
+    }
 }
 
 void compact_journal_24c02()
@@ -631,6 +647,8 @@ int main(int argc, char** argv)
             eeprom24c02_errors();
         else if (name == "journal_roundtrip")
             journal_roundtrip();
+        else if (name == "journal_scan_contention")
+            journal_scan_contention();
         else if (name == "journal_power_cut")
             journal_power_cut();
         else if (name == "journal_busy_disconnect")
