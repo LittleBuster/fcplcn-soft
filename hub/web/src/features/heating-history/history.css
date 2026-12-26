@@ -17,7 +17,7 @@
 }
 .heating-history-chart {
   --heating-history-supply: #ff8b79;
-  --heating-history-return: #87c8ff;
+  --heating-history-return: var(--water);
   --heating-history-delta: #a4d5b9;
   --heating-history-floor-min: #87c8ff;
   --heating-history-floor-max: #f1c291;

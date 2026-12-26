@@ -570,13 +570,16 @@ function render(automatic = false) {
   closeCameras();
   const previous = root.querySelector('.devices:not(.departing)');
   const dashboardVisible = s.tab === 'dashboard' && !s.problem && s.data && !s.loading;
-  const next = dashboardVisible ? dashboard(s) : null;
-  // Keep the select, keyboard focus, page and live charts in place between periodic reads.
+  const top = heading(s);
+  const bottom = footer(s);
+  const next = dashboardVisible ? { ...dashboard(s), top, bottom } : null;
+  // Polls and command acknowledgements share the same live grid and open charts.
   if (automatic && previous && next && s.dashboard?.grid === next.grid) {
+    if (s.dashboard.top !== top) root.querySelector('.top').outerHTML = top;
     if (s.dashboard.summary !== next.summary)
       root.querySelector('.overview').outerHTML = next.summary;
+    if (s.dashboard.bottom !== bottom) root.querySelector('footer').outerHTML = bottom;
     s.dashboard = next;
-    root.querySelector('footer').outerHTML = footer(s);
     drawGrid(s, previous);
     return;
   }
@@ -620,7 +623,7 @@ function render(automatic = false) {
     html = `<div data-home-panel="${s.tab}">${s.home ? homePicker(s) : ''}</div>`;
   else html = pages[s.tab](s);
   const paged = Boolean(next);
-  root.innerHTML = `${heading(s)}<main class="inside${paged ? ' paged' : ''}"><div class="wrap">${title}${html}</div></main>${footer(s)}`;
+  root.innerHTML = `${top}<main class="inside${paged ? ' paged' : ''}"><div class="wrap">${title}${html}</div></main>${bottom}`;
   const cameraHost = root.querySelector('[data-home-cameras]');
   if (cameraHost) void showCameras(s, cameraHost);
   const panelHost = root.querySelector('[data-home-panel]');
@@ -659,7 +662,7 @@ async function refresh(force = false, requestedHome, automatic = false) {
   const started = performance.now();
   const gen = ++generation;
   const current = () => s === state && gen === generation;
-  if (!automatic) root.querySelector('[data-action=refresh]')?.classList.add('spin');
+  root.querySelector('[data-action=refresh]')?.classList.toggle('spin', !automatic);
   try {
     if (
       !s.demo &&
@@ -684,7 +687,6 @@ async function refresh(force = false, requestedHome, automatic = false) {
       const previous = s.home;
       s.home = homes.find((h) => h.id === (requestedHome || previous?.id)) || homes[0];
       if (!tabAllowed(s, s.tab)) s.tab = 'dashboard';
-      if (automatic && s.tab === 'dashboard') root.querySelector('.top').outerHTML = heading(s);
       if (
         adminChanged ||
         notificationsChanged ||
@@ -946,7 +948,7 @@ async function execute(action, message) {
     }
     if (current()) {
       s.history = null;
-      await refresh(true);
+      await refresh(true, undefined, s.tab === 'dashboard');
     }
   }
 }

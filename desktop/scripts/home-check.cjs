@@ -61,6 +61,7 @@ async function run() {
     const cookie = '__Host-fcplcn_cloud=' + 'c'.repeat(43),
       csrfToken = 'a'.repeat(43);
     const commands = [];
+    const socketReply = Promise.withResolvers();
     const controllers = {
       lights: {
         fresh: true,
@@ -255,6 +256,7 @@ async function run() {
       ) {
         const { controller, itemId, value } = JSON.parse(text);
         commands.push([controller, itemId, value]);
+        if (controller === 'sockets') await socketReply.promise;
         const item = controllers[controller]?.data.items.find((row) => row.id === itemId);
         if (!item) return json({ status: 'rejected' });
         if (controller === 'lights' || controller === 'sockets') item.actual = value;
@@ -706,6 +708,10 @@ async function run() {
         },
       };
     }
+    Object.assign(controllers.tanks.data.items[0], {
+      levelPct: 67,
+      levelsWet: [true, true, false],
+    });
     // Regulation stays enabled while the heating relay is idle.
     controllers.thermostats.data.items[0].actual = false;
     await lake.click();
@@ -720,7 +726,19 @@ async function run() {
     ]) {
       await p.locator(`[data-filter="${category}"]`).click();
       const toggle = p.locator(`[data-controller-kind="${kind}"] [data-pult-command]`);
+      const dashboard = await p.evaluateHandle(() => [
+        ...document.querySelectorAll('.top, .overview, #room, .devices, .devices .pult-tile'),
+      ]);
+      if (kind === 'tanks') {
+        const tank = toggle.locator('.tank-cylinder');
+        await expect(tank).toHaveCSS('width', '60px');
+        await expect(tank).toHaveCSS('height', '60px');
+        await expect(tank.locator('[data-tank-sensor][data-state="wet"]')).toHaveCount(2);
+        await expect(tank.locator('[data-tank-sensor="2"]')).toHaveAttribute('data-state', 'dry');
+      }
       if (kind === 'irrigation') {
+        await expect(toggle.locator('.irrigation-symbol')).toHaveCSS('width', '60px');
+        await expect(toggle.locator('.irrigation-symbol')).toHaveCSS('height', '60px');
         const water = toggle.locator('.irrigation-symbol path[stroke]');
         await expect(water).toHaveCSS('stroke', 'rgb(119, 197, 250)');
         await expect(water).toHaveAttribute('d', /M12 15v-3/);
@@ -735,8 +753,21 @@ async function run() {
         await power.click();
         await expect(power).not.toHaveCSS('background-color', 'rgb(131, 229, 193)');
       } else await toggle.click();
+      if (kind === 'sockets') {
+        // Hold the response so even a single frame of dashboard dimming is detectable.
+        try {
+          await expect(toggle).toHaveAttribute('aria-busy', 'true');
+          await expect(p.locator('#app')).toHaveCSS('opacity', '1');
+        } finally {
+          socketReply.resolve();
+        }
+      }
       await expect(p.locator('#dialog')).toBeHidden();
       await expect(toggle).toHaveAttribute('aria-pressed', String(value));
+      if (kind === 'tanks')
+        await expect(toggle.locator('[data-tank-sensor][data-state="unknown"]')).toHaveCount(3);
+      assert.ok(await dashboard.evaluate((nodes) => nodes.every((node) => node.isConnected)), kind);
+      await dashboard.dispose();
       assert.deepEqual(commands.splice(0), [[kind, itemId, value]]);
     }
     await expect(p.locator('#toast')).toHaveText('Состояние изменено');

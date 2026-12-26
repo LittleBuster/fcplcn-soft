@@ -67,7 +67,7 @@
 }
 
 .meteo-history-series[data-history-series='humidityPct'] {
-  --meteo-history-color: var(--accent);
+  --meteo-history-color: var(--water);
 }
 
 .meteo-history-series figcaption {
@@ -90,7 +90,7 @@
 }
 
 .meteo-history-series[data-history-series='humidityPct'] figcaption data {
-  color: var(--water);
+  color: var(--meteo-history-color);
 }
 
 .meteo-history-series svg {

@@ -11,6 +11,10 @@ async function checkTanks({ page, context, base, artifacts, expectActivePalette 
     .first();
   await card.waitFor();
   await expect(card.locator('[data-tank-level]')).toHaveAttribute('data-tank-level', '50');
+  const sensors = card.locator('[data-tank-sensor]');
+  await expect(sensors).toHaveCount(2);
+  await expect(sensors.first()).toHaveAttribute('data-state', 'wet');
+  await expect(sensors.last()).toHaveAttribute('data-state', 'dry');
   const monitoringDot = card.locator('.pult-tile-state:not([data-tank-output]) .pult-state-dot');
   const activeDotColor = await monitoringDot.evaluate(
     (element) => getComputedStyle(element).backgroundColor,
@@ -197,6 +201,7 @@ async function checkTanks({ page, context, base, artifacts, expectActivePalette 
         .first();
       await expect(light).toBeVisible();
       const regular = await light.boundingBox();
+      const icon = await light.locator('.pult-tile-icon .icon').boundingBox();
       await page.locator('[data-pult-filter="tanks"]').click();
       await expect(card).toBeVisible();
       await expect(card).toHaveCSS('height', '210px');
@@ -221,6 +226,7 @@ async function checkTanks({ page, context, base, artifacts, expectActivePalette 
       );
       assert.equal(await card.locator('.tank-levels,.tank-estimate').count(), 0);
       const diagram = await card.locator('[data-tank-level]').boundingBox();
+      assert.equal(diagram.width, icon.width, `${name}: tank and light icons have the same width`);
       assert.ok(
         diagram.width <= 120 && diagram.width < tankBox.width * 0.55,
         `${name}: compact tank diagram leaves room for readings`,
@@ -242,6 +248,7 @@ async function checkTanks({ page, context, base, artifacts, expectActivePalette 
     stale = true;
     await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
     await expect(card.locator('[data-tank-level]')).toHaveAttribute('data-tank-level', 'unknown');
+    await expect(card.locator('[data-tank-sensor][data-state="unknown"]')).toHaveCount(2);
     await expect(monitoring).toBeDisabled();
     await expect(monitoring).toHaveAttribute('aria-pressed', 'mixed');
     await expect(card).toHaveAttribute('data-pult-state', 'unknown');

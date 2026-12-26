@@ -2,6 +2,7 @@
 
 /* Крупные touch-элементы домашнего пульта; все правила ограничены его страницей. */
 .pult-page {
+  --pult-icon-size: 60px;
   font-size: 16px;
 }
 .pult-page .pult-summary {
@@ -435,11 +436,13 @@
   align-items: stretch;
 }
 .pult-page .pult-tile {
+  --tile-radius: 18px;
+  --tile-inner-radius: calc(var(--tile-radius) - 1px);
   min-width: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--tile-radius);
   overflow: hidden;
   background: var(--panel);
 }
@@ -470,8 +473,8 @@
   place-items: center;
 }
 .pult-page .pult-tile-icon .icon {
-  width: 60px;
-  height: 60px;
+  width: var(--pult-icon-size);
+  height: var(--pult-icon-size);
   stroke-width: 1.45;
 }
 .pult-page .pult-tile-power {
@@ -584,7 +587,7 @@
 .pult-page
   .pult-tile
   :is([data-boiler-temperature='return'], [data-pump-temperature='return'])[data-available='true'] {
-  color: #87c8ff;
+  color: var(--water);
 }
 .pult-page
   .pult-tile
@@ -651,15 +654,16 @@
 }
 .pult-page .pult-tank-top {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr) 34px;
+  grid-template-columns: var(--pult-icon-size) minmax(0, 1fr) 34px;
+  grid-template-rows: minmax(0, 1fr);
   gap: 6px;
   width: 100%;
-  min-height: 46px;
+  height: var(--pult-icon-size);
   margin-bottom: 7px;
 }
 .pult-page .pult-tank-top .tank-cylinder {
-  width: 56px;
-  height: 46px;
+  width: 100%;
+  height: 100%;
   margin: 0;
 }
 .pult-page .pult-tank-top .pult-tank-reading {
@@ -774,6 +778,7 @@
   min-height: 48px;
   padding: 11px 16px;
   border-top: 1px solid var(--line);
+  border-bottom-left-radius: var(--tile-inner-radius);
   background: #12161a40;
   color: #b7bfca;
   text-align: left;
@@ -815,6 +820,10 @@
   border-radius: 0;
   background: #12161a40;
   color: var(--accent);
+}
+.pult-page .pult-tile > .pult-tile-source,
+.pult-page .pult-tile-footer > button:last-of-type {
+  border-bottom-right-radius: var(--tile-inner-radius);
 }
 .pult-page .pult-tile.pult-state-on {
   border-color: var(--accent-line);
@@ -977,14 +986,12 @@
   }
 }
 @media (max-width: 680px) {
-  .pult-page .pult-tank-top {
-    grid-template-columns: 38px minmax(0, 1fr) 28px;
-    gap: 4px;
-    min-height: 34px;
+  .pult-page {
+    --pult-icon-size: 52px;
   }
-  .pult-page .pult-tank-top .tank-cylinder {
-    width: 38px;
-    height: 32px;
+  .pult-page .pult-tank-top {
+    grid-template-columns: var(--pult-icon-size) minmax(0, 1fr) 28px;
+    gap: 4px;
   }
   .pult-page .pult-tank-top .pult-tile-power {
     width: 28px;
@@ -996,10 +1003,6 @@
   .pult-page .pult-tank-reading small {
     margin-left: 2px;
     font-size: 11px;
-  }
-  .pult-page .pult-tile-icon .icon {
-    width: 52px;
-    height: 52px;
   }
   .pult-page .pult-kind-thermostats [data-pult-reading] {
     font-size: 22px;

@@ -386,17 +386,15 @@ footer b {
   height: 32px;
   top: 14px;
   right: 14px;
-  border: 1px solid #83e5c14a;
+  border: 1px solid var(--mint);
   border-radius: 9px;
   color: var(--mint);
-  background: #10191ddd;
-  transition:
-    background 0.15s,
-    border-color 0.15s;
-}
-.hero-art:is(:hover, :focus-visible) .art-pencil {
   background: var(--tint);
-  border-color: var(--mint);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.hero-art:hover .art-pencil {
+  opacity: 1;
 }
 .wrap > .hero {
   height: 215px;
@@ -1050,7 +1048,6 @@ dialog p,
 }
 .waiting {
   cursor: progress;
-  opacity: 0.72;
 }
 .valve-note {
   display: block;
