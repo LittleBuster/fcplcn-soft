@@ -350,6 +350,52 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.assertFalse(destination.exists())
         self.assert_no_mutations()
 
+    def test_change_address_menu_skips_component_and_branch(self):
+        destination = self.directory / "cloud data"
+        result = self.arrow_terminal_cli((
+            ("Выберите действие", b"6"),
+            ("  › Изменить адрес облака", b"\r"),
+        ), "--dry-run", "--dir", str(destination))
+        self.assert_success(result)
+        self.assertIn("FCPLCn cloud, действие change-address", result.stdout)
+        self.assertNotIn("Выберите компонент", result.stdout)
+        self.assertNotIn("Выберите ветку", result.stdout)
+        self.assertIn(str(destination), result.stdout)
+        self.assertFalse(destination.exists())
+        self.assert_no_mutations()
+
+    def test_change_address_accepts_domain_and_ip_without_updating_cloud(self):
+        for arguments, address in (
+            (("change-address", "--domain", "New.Example.org"), "new.example.org"),
+            (("change-address", "cloud", "--ip", "1.1.1.1"), "1.1.1.1"),
+            (("cloud", "change-address", "--ip", "[2606:4700:0:0::1111]"), "2606:4700::1111"),
+        ):
+            with self.subTest(arguments=arguments):
+                result = self.cli(INSTALLER, *arguments, "--yes", "--dry-run")
+                self.assert_success(result)
+                self.assertIn("FCPLCn cloud, действие change-address", result.stdout)
+                self.assertIn(f"Новый адрес облака: {address}", result.stdout)
+                self.assertNotIn("Ветка:", result.stdout)
+        self.assert_no_mutations()
+
+    def test_change_address_rejects_hub_and_incompatible_arguments(self):
+        for arguments in (("hub",), ("--branch", "main"), ("--https-port", "8443"),
+                          ("--domain", "example.org", "--ip", "1.1.1.1"),
+                          ("--domain", "https://example.org"), ("--ip", "192.168.1.1")):
+            with self.subTest(arguments=arguments):
+                result = self.cli(INSTALLER, "change-address", *arguments, "--dry-run")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assert_no_mutations()
+
+    def test_change_address_never_creates_a_missing_installation(self):
+        destination = self.directory / "missing cloud"
+        result = self.cli(INSTALLER, "change-address", "--dir", str(destination),
+                          "--domain", "new.example.org", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("--dir", result.stderr)
+        self.assertFalse(destination.exists())
+        self.assert_no_mutations()
+
     def test_invalid_menu_choices_retry_before_dispatching(self):
         result = self.terminal_cli(INSTALLER, "wrong\n2\n2\n", "update", "--dry-run")
         self.assert_success(result)

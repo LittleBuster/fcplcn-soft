@@ -20,15 +20,17 @@ fcplcn_deployment_usage() {
 FCPLCn — Future City PLC Next
 
 Использование: ./install.sh [install|update|remove] [cloud|hub] [ОПЦИИ]
+               ./install.sh change-address [cloud] [--domain NAME | --ip ADDRESS] [--dir PATH] [--yes] [--dry-run]
                ./install.sh restore-zip hub [--dir PATH] [--backup FILE.zip]
                ./install.sh firmware [tools|build|flash] [ОПЦИИ]
 Без аргументов откроется меню выбора действия, компонента и ветки.
 
-  install   Установить FCPLCn или запустить сохранённую установку.
-  update    Обновить выбранную установку с резервной копией.
-  remove    Удалить контейнеры, сохранив настройки, базы и резервные копии.
-  restore-zip  Проверить ZIP и восстановить установленный хаб с подтверждением.
-  firmware  Подготовить сборку ПЛК, собрать прошивку или записать её по USB.
+  install         Установить FCPLCn или запустить сохранённую установку.
+  update          Обновить выбранную установку с резервной копией.
+  remove          Удалить контейнеры, сохранив настройки, базы и резервные копии.
+  restore-zip     Проверить ZIP и восстановить установленный хаб с подтверждением.
+  firmware        Подготовить сборку ПЛК, собрать прошивку или записать её по USB.
+  change-address  Изменить домен или публичный IP облака с резервной копией.
 
   --branch main|develop  Ветка установки или обновления (по умолчанию main).
   --repo URL             Репозиторий на GitHub.
@@ -40,9 +42,11 @@ FCPLCn — Future City PLC Next
   --dry-run              Показать план без изменений.
   --help                 Показать справку.
 
-Параметры новой установки
+Адрес облака при установке или смене адреса
   --domain NAME          Публичный домен облака.
   --ip ADDRESS           Публичный IPv4 или IPv6 облака вместо домена.
+
+Параметры новой установки
   --project NAME         Имя проекта Docker Compose.
   --http-port N          Внешний HTTP-порт новой установки (80).
   --https-port N         Внешний HTTPS-порт новой установки облака (443).
@@ -121,7 +125,7 @@ fcplcn_deployment_command() {
         return
     fi
     case "${1:-}" in
-        install|update|remove|restore-zip) action=$1; shift ;;
+        install|update|remove|restore-zip|change-address) action=$1; shift ;;
     esac
     case "${1:-}" in
         1|cloud) role=cloud; shift ;;
@@ -131,7 +135,7 @@ fcplcn_deployment_command() {
     # Existing calls such as ./install.sh hub and ./install.sh hub install remain valid.
     if [ -n "$role" ] && [ -z "$action" ]; then
         case "${1:-}" in
-            install|update|remove|restore-zip) action=$1; shift ;;
+            install|update|remove|restore-zip|change-address) action=$1; shift ;;
             *) action=install ;;
         esac
     fi
@@ -141,6 +145,12 @@ fcplcn_deployment_command() {
             return 2
         fi
         role=hub
+    elif [ "$action" = change-address ]; then
+        if [ "$role" = hub ]; then
+            fcplcn_cli_error 'Смена адреса поддерживается только для облака.'
+            return 2
+        fi
+        role=cloud
     fi
     case "${1:-}" in
         ''|--*) ;;

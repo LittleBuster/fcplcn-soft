@@ -94,6 +94,27 @@ def make_backup(stack, *, restart=True, activity=nullcontext, automatic=False, r
             stack.start()
 
 
+def restore_cloud_address(stack, backup):
+    """Undo just the four files changed by setup, retaining new messages and DB writes."""
+    manifest = read_json(backup / "manifest.json")
+    if stack.role != "cloud" or manifest["metadata"] != stack.metadata:
+        raise DeploymentError("Настройки копии не совпадают с исходной установкой облака.")
+    private, broker = stack.project + "_private", stack.project + "_broker"
+    targets = [
+        (private, manifest["volumes"][private], ["./deployment.json"]),
+        (broker, manifest["volumes"][broker], ["./tls/server.key", "./tls/server.crt"]),
+        (str(stack.state / "runtime"), "runtime.tar.gz", ["./cloud/.env"]),
+    ]
+    for _, filename, _ in targets:
+        archive = backup / filename
+        if (Path(filename).name != filename or archive.is_symlink()
+                or sha256_file(archive) != manifest["archives"][filename]):
+            raise DeploymentError("Контрольная сумма резервной копии не совпала.")
+        validate_archive(archive)
+    for mount, filename, members in targets:
+        stack.restore_archive(mount, backup / filename, members=members)
+
+
 def load_backup(path, *, role, project):
     path = Path(path).expanduser().resolve()
     manifest = read_json(path / "manifest.json")

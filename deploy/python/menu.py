@@ -15,7 +15,9 @@ ACTIONS = {
     "3": ("Удалить", "Убрать контейнеры, сохранив настройки и базы", "remove"),
     "4": ("Прошивка ПЛК", "Инструменты ESP-IDF, сборка и запись по USB", "firmware"),
     "5": ("Восстановить хаб из ZIP", "Проверить копию и перенести данные на установленный хаб", "restore-zip"),
+    "6": ("Изменить адрес облака", "Сменить домен или публичный IP с резервной копией", "change-address"),
 }
+FIXED_ROLES = {"restore-zip": "hub", "change-address": "cloud"}
 ACTION_TITLES = {"install": "Установка", "update": "Обновление", "remove": "Удаление", "firmware": "Прошивка ПЛК"}
 ROLES = {
     "1": ("Облако (cloud)", "Удалённое управление домом через VPS", "cloud"),
@@ -60,9 +62,9 @@ def main(argv=None):
             action = arguments.action or choose(title, ACTIONS, "Выберите действие", "Выход", "Завершить работу")
             if action is None:
                 return 0
-            if action == "restore-zip":
+            if action in FIXED_ROLES:
                 print(flush=True)
-                os.execv("/bin/bash", ["bash", arguments.installer, action, "hub", *arguments.options])
+                os.execv("/bin/bash", ["bash", arguments.installer, action, FIXED_ROLES[action], *arguments.options])
             back = ("Выход", "Завершить работу") if arguments.action else ("Назад", "Вернуться к выбору действия")
             choices, prompt = (
                 (FIRMWARE_ACTIONS, "Выберите действие ПЛК")

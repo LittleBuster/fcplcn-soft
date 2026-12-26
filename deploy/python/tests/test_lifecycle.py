@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+import socket
 import ssl
 import subprocess
 import sys
@@ -1276,6 +1277,10 @@ class LifecycleTests(unittest.TestCase):
         with patch("lib.lifecycle.host_platform", return_value="linux/arm64"):
             with self.assertRaises(DeploymentError):
                 validate_identity(self.args("hub", "update", "--project", "different"), self.metadata)
+            metadata = dict(self.metadata, role="cloud", domain="cloud.example.com")
+            for action in ("install", "update", "certificates"):
+                with self.subTest(action=action), self.assertRaisesRegex(DeploymentError, "Адрес существующего"):
+                    validate_identity(self.args("cloud", action, "--domain", "new.example.com"), metadata)
 
     def test_low_memory_default_local_build_requires_explicit_choice(self):
         record = dict(self.record)
@@ -1300,6 +1305,104 @@ class LifecycleTests(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             renew_certificates(self.stack)
         self.assertEqual(events, ["backup", "initialize", "start"])
+
+    def address_fixture(self, endpoint="new.example.com", *, ipv6=False):
+        self.update_fixture("cloud")
+        self.metadata["ports"]["https"] = 8443
+        atomic_json(self.state / "metadata.json", self.metadata)
+        host = f"[{endpoint}]" if ipv6 else endpoint
+        self.runner.config["volumes"] = {name: {"name": name} for name in self.stack.expected_volumes()}
+        services = self.runner.config["services"]
+        services["cloud"]["environment"] = {
+            "FCPLCN_CLOUD_PUBLIC_ORIGIN": f"https://{host}:8443",
+            "FCPLCN_CLOUD_PUBLIC_MQTT_URL": f"mqtts://{host}:1890",
+        }
+        services["caddy"]["environment"] = {
+            "FCPLCN_DOMAIN": endpoint,
+            "FCPLCN_CADDY_TLS_POLICY": "ip_tls" if ipv6 else "dns_tls",
+        }
+        return self.args("cloud", "change-address", "--ip" if ipv6 else "--domain", endpoint, "--yes")
+
+    def run_address_change(self, args):
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             patch("lib.cloud_endpoint.socket.getaddrinfo", return_value=[(socket.AF_INET, 1, 6, "", ("1.1.1.1", 0))]), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            operate(args, self.runner, self.state, self.root)
+
+    def test_address_change_uses_new_installer_but_keeps_release_and_ports(self):
+        args = self.address_fixture("2606:4700:4700::1111", ipv6=True)
+        with patch("lib.docker.wait_for_cloud_https") as https:
+            self.run_address_change(args)
+        https.assert_called_once_with("https://[2606:4700:4700::1111]:8443", 8443)
+        self.assertEqual(read_json(self.state / "metadata.json"), dict(self.metadata, domain=args.domain))
+        self.assertEqual(read_json(self.state / "current/release.json"), self.record)
+        self.assertIsNone(pending_recovery(self.state))
+        manifest = read_json(next((self.state / "backups").glob("*/manifest.json")))
+        self.assertEqual(manifest["metadata"], self.metadata)
+        setup = next(i for i, (cmd, _) in enumerate(self.runner.calls) if "--previous-address" in cmd)
+        self.assertTrue(any("stop" in cmd for cmd, _ in self.runner.calls[:setup]))
+        command, options = self.runner.calls[setup]
+        self.assertEqual(command, ["sh", str(self.root / "cloud/deploy/setup.sh"), args.domain,
+                                   "--previous-address", "cloud.example.com"])
+        self.assertEqual(options["env"]["FCPLCN_DOMAIN"], args.domain)
+        self.assertFalse(any("pull" in cmd or "down" in cmd for cmd, _ in self.runner.calls))
+
+    def test_address_change_dns_failure_cancel_and_noop_leave_services_running(self):
+        args = self.address_fixture()
+        with patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]), \
+             patch("lib.cloud_endpoint.socket.getaddrinfo", side_effect=socket.gaierror()), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(DeploymentError, "DNS"):
+                operate(args, self.runner, self.state, self.root)
+        args.domain = "CLOUD.EXAMPLE.COM"
+        self.run_address_change(args)
+        args.domain = None
+        with self.assertRaisesRegex(DeploymentError, "--domain"):
+            self.run_address_change(args)
+        self.assertEqual(self.runner.calls, [])
+        args.yes = False
+        with patch("lib.lifecycle.sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=["1", "new.example.com", "нет"]):
+            with self.assertRaisesRegex(DeploymentError, "отменена"):
+                self.run_address_change(args)
+        self.assertFalse(any("stop" in cmd for cmd, _ in self.runner.calls))
+        self.assertFalse((self.state / "backups").exists())
+
+    def test_address_change_https_failure_restores_only_address_files(self):
+        args = self.address_fixture()
+        with patch("lib.docker.wait_for_cloud_https", side_effect=DeploymentError("TLS")) as https:
+            with self.assertRaisesRegex(DeploymentError, "TLS"):
+                self.run_address_change(args)
+        https.assert_called_once_with("https://new.example.com:8443", 8443)
+        self.assertEqual(read_json(self.state / "metadata.json"), self.metadata)
+        self.assertIsNone(pending_recovery(self.state))
+        started = [kw["env"]["FCPLCN_DOMAIN"] for cmd, kw in self.runner.calls if "up" in cmd]
+        self.assertEqual(started, [args.domain, self.metadata["domain"]])
+        restored = [cmd for cmd, _ in self.runner.calls if "--interactive" in cmd]
+        self.assertEqual([cmd[cmd.index("-v") + 1] for cmd in restored],
+                         ["test_private:/data", "test_broker:/data", str(self.state / "runtime") + ":/data"])
+        self.assertEqual([name for cmd in restored for name in cmd if name.startswith("./")],
+                         ["./deployment.json", "./tls/server.key", "./tls/server.crt", "./cloud/.env"])
+        self.assertFalse(any("rm -rf" in arg for cmd in restored for arg in cmd))
+
+    def test_address_change_refuses_missing_database_before_downtime(self):
+        args = self.address_fixture()
+        self.runner.fail = lambda command: "inspect" in command and "test_database" in command
+        with self.assertRaises(DeploymentError):
+            self.run_address_change(args)
+        self.assertFalse(any("stop" in cmd or "--previous-address" in cmd for cmd, _ in self.runner.calls))
+        self.assertEqual(read_json(self.state / "metadata.json"), self.metadata)
+
+    def test_failed_address_rollback_keeps_safety_copy_despite_unchanged_revision(self):
+        args = self.address_fixture()
+        self.runner.fail = lambda command: "--previous-address" in command or "--interactive" in command
+        with self.assertRaises(DeploymentError):
+            self.run_address_change(args)
+        entry = pending_recovery(self.state)
+        self.assertEqual(entry["phase"], "change-address")
+        self.assertTrue((Path(entry["safety"]) / "manifest.json").is_file())
+        with self.assertRaisesRegex(DeploymentError, "restore"):
+            self.run_address_change(args)
 
     def test_certificate_setup_failure_restarts_old_cloud(self):
         with patch("lib.lifecycle.make_backup", return_value=self.root), \
