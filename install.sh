@@ -6,4 +6,5 @@ umask 077
 fcplcn_source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$fcplcn_source_dir/deploy/entrypoint.sh"
 
+fcplcn_clear_terminal
 fcplcn_deployment_command "$@"

@@ -42,7 +42,7 @@ class DeploymentProgressTests(unittest.TestCase):
 
         output = terminal.getvalue()
         self.assertIn("━━ Подготовка", output)
-        self.assertIn("\x1b[92m✓\x1b[0m Подготовка", output)
+        self.assertIn("\x1b[38;5;115m✓\x1b[0m Подготовка", output)
         self.assertIn("\x1b[91m✕\x1b[0m Сбой на этапе «Запуск».", output)
         self.assertIn(f"{'░' * 20}\x1b[0m  0/2", output)
         self.assertIn(f"{'█' * 10}{'░' * 10}\x1b[0m  1/2", output)

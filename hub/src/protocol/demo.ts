@@ -47,7 +47,7 @@ interface PowerRound {
 export function createDemo(
   registry: HubRegistry,
   product: Product,
-  options: { dataDir?: string } = {},
+  options: { dataDir?: string; presets?: readonly DemoPreset[] } = {},
 ): {
   command(topic: string, payload: string): void;
   discover(): DiscoveredPlc[];
@@ -68,7 +68,12 @@ export function createDemo(
   const entry = demoEntryPreset(product);
   const kincony = demoKinconyPreset(product);
   const kinconyB16 = demoKinconyB16Preset(product);
-  const presets = [...demoPresets(product, demoRoms, demoKeys), entry, kincony, kinconyB16];
+  const presets = options.presets ?? [
+    ...demoPresets(product, demoRoms, demoKeys),
+    entry,
+    kincony,
+    kinconyB16,
+  ];
   const enrollmentMarkers = new Map([
     [entry.id, join(directory, 'entry-enrolled')],
     [kincony.id, join(directory, 'kincony-enrolled')],

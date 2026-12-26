@@ -3,6 +3,7 @@ import type { ActivityContext, DeviceOutage } from '../shared/activity.js';
 import type { DeviceIllustrationId } from '../shared/device-art.js';
 import type { HeatingMonitorState } from '../shared/monitoring.js';
 import type { DiscoveredPlc } from '../shared/plc-discovery.js';
+import type { DemoPreset } from './protocol/demo-presets.js';
 import type {
   SecurityCommandFence,
   SecurityLeaseInput,
@@ -135,6 +136,7 @@ export interface EngineOptions {
   ): void;
   activity?: EngineActivityHooks;
   demoDataDir?: string;
+  demoPresets?: readonly DemoPreset[];
   deviceRegistryDataDir?: string;
   knownPlcIds?: readonly string[];
 }

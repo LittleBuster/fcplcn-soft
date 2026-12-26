@@ -1,0 +1,65 @@
+{
+  "homes": [
+    {
+      "name": "Загородный дом",
+      "illustration": "house",
+      "plcs": [
+        {
+          "name": "Первый этаж",
+          "room": "Гостиная",
+          "socket": "Телевизор",
+          "light": "Люстра",
+          "temperature": { "name": "Гостиная", "celsius": 21.4, "setpoint": 22 },
+          "security": "Входная дверь",
+          "leaks": "Кухня",
+          "tank": { "name": "Питьевая вода", "wet": [true, false] },
+          "irrigation": {
+            "name": "Газон у дома",
+            "days": [1, 3, 5],
+            "start": "05:20",
+            "minutes": 10
+          }
+        },
+        {
+          "name": "Второй этаж",
+          "room": "Спальня",
+          "socket": "Торшер",
+          "light": "Бра",
+          "temperature": { "name": "Улица", "celsius": -5.4, "setpoint": 20 },
+          "security": "Дверь балкона",
+          "leaks": "Ванная",
+          "tank": { "name": "Запас воды", "wet": [true, true, false] },
+          "irrigation": { "name": "Балкон", "days": [2, 4, 6], "start": "06:15", "minutes": 12 }
+        }
+      ]
+    },
+    {
+      "name": "Городской дом",
+      "illustration": "apartment",
+      "plcs": [
+        {
+          "name": "Основной щит",
+          "room": "Гостиная",
+          "socket": "Кофемашина",
+          "light": "Верхний свет",
+          "temperature": { "name": "Гостиная", "celsius": 23.6, "setpoint": 22 },
+          "security": "Дверь квартиры",
+          "leaks": "Под мойкой",
+          "tank": { "name": "Чистая вода", "wet": [true, false] },
+          "irrigation": { "name": "Цветы", "days": [1, 3, 5], "start": "07:00", "minutes": 5 }
+        },
+        {
+          "name": "Мастерская",
+          "room": "Лоджия",
+          "socket": "Верстак",
+          "light": "Подсветка",
+          "temperature": { "name": "Улица", "celsius": 3.2, "setpoint": 17 },
+          "security": "Дверь мастерской",
+          "leaks": "Раковина",
+          "tank": { "name": "Резерв воды", "wet": [true, true, false] },
+          "irrigation": { "name": "Лоджия", "days": [2, 4, 6], "start": "08:30", "minutes": 15 }
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""Keyboard selection for the installer, with a numbered fallback."""
+"""Keyboard selection for the installer and simulator, with a numbered fallback."""
 from __future__ import annotations
 
 import os
@@ -36,7 +36,9 @@ def _read_key(fd):
 
 def _menu_lines(options, selected, title, prompt, back, size):
     width = max(1, min(76, size.columns - 2))
-    compact = size.lines < 6 + 3 * len(options) or width < 42
+    # Keep descriptions in a standard 24-row terminal by dropping spacer rows first.
+    compact = size.lines < 6 + 2 * len(options) or width < 42
+    spaced = size.lines >= 6 + 3 * len(options)
 
     def row(text, style=None, fill=False):
         text = truncate(text, width)
@@ -50,33 +52,46 @@ def _menu_lines(options, selected, title, prompt, back, size):
         prefix = "  › " if active else "    "
         lines.append(row(prefix + label, "selected" if active else None, active))
         if not compact:
-            lines.extend((row("    " + detail, "selected" if active else "muted", active), ""))
+            lines.append(row("    " + detail, "selected" if active else "muted", active))
+            if spaced:
+                lines.append("")
     lines.extend(("", row(f"  ↑ ↓  выбор     Enter  открыть     Esc / Q  {back.lower()}", "muted")))
     return lines
 
 
-def _choose_with_arrows(title, options, prompt, back):
-    shortcuts = {number.encode(): index for index, (number, _, _, _) in enumerate(options)}
+def _choose_with_arrows(title, choices, prompt, back, back_detail):
     fd = sys.stdin.fileno()
     original = termios.tcgetattr(fd)
     selected = 0
     rendered = 0
     dimensions = None
+    previous = None
     try:
         tty.setcbreak(fd, termios.TCSANOW)
         print("\n\x1b[?25l", end="", flush=True)
         while True:
+            items = choices() if callable(choices) else choices
+            options = [(number, *item) for number, item in items.items()]
+            options.append(("0", back, back_detail, None))
+            shortcuts = {number.encode(): index for index, (number, _, _, _) in enumerate(options)}
+            selected = min(selected, len(options) - 1)
             size = terminal_size(sys.stdout)
             if dimensions is not None and size != dimensions:
                 # Resizing can reflow previous rows, so start a fresh frame.
                 print()
                 rendered = 0
+                previous = None
             dimensions = size
             lines = _menu_lines(options, selected, title, prompt, back, size)
-            if rendered:
-                print(f"\x1b[{rendered}A", end="")
-            print("".join(f"\r\x1b[2K{line}\n" for line in lines), end="", flush=True)
-            rendered = len(lines) if len(lines) < size.lines else 0
+            if lines != previous:
+                if rendered:
+                    print(f"\x1b[{rendered}A", end="")
+                print("".join(f"\r\x1b[2K{line}\n" for line in lines), end="", flush=True)
+                rendered = len(lines) if len(lines) < size.lines else 0
+                previous = lines
+            # Refresh running simulations without redrawing an unchanged menu.
+            if callable(choices) and not select.select([fd], [], [], 1)[0]:
+                continue
             key = _read_key(fd)
             if key in (b"\n", b"\r"):
                 return options[selected][3]
@@ -101,9 +116,9 @@ def _choose_with_arrows(title, options, prompt, back):
 
 def choose(title, choices, prompt, back, back_detail, *, number_default="0"):
     if os.name != "nt" and interactive(sys.stdout):
-        options = [(number, *item) for number, item in choices.items()]
-        options.append(("0", back, back_detail, None))
-        return _choose_with_arrows(title, options, prompt, back)
+        return _choose_with_arrows(title, choices, prompt, back, back_detail)
+    if callable(choices):
+        choices = choices()
     print(f"\n{title}")
     for number, (label, _, _) in choices.items():
         print(f"  {number} — {label}")

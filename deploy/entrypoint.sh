@@ -181,7 +181,10 @@ fcplcn_dispatch() {
     if [ "$prepare" = 1 ] && [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
         terminal=1
         if [ -z "${NO_COLOR+x}" ]; then
-            accent='\033[96m'; success='\033[92m'; reset='\033[0m'
+            accent='\033[38;5;122m'; success='\033[38;5;115m'; reset='\033[0m'
+            case "${COLORTERM:-}" in
+                truecolor|24bit) accent='\033[38;2;131;229;193m'; success='\033[38;2;166;239;215m' ;;
+            esac
             if [ -t 2 ]; then error='\033[91m'; fi
         fi
     fi

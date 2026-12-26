@@ -223,7 +223,7 @@ class PlatformBoundaryTests(unittest.TestCase):
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
             original_mode = termios.tcgetattr(slave)
             command = ["/bin/bash", str(INSTALLER), *arguments]
-            environment = {**self.environment, "TERM": "xterm-256color"}
+            environment = {**self.environment, "TERM": "xterm-256color", "COLORTERM": ""}
             if color:
                 environment.pop("NO_COLOR", None)
             else:
@@ -419,6 +419,7 @@ class PlatformBoundaryTests(unittest.TestCase):
             ("  › Обновить", b"q"),
         ), "--dry-run", color=True)
         self.assert_success(result)
+        self.assertTrue(result.stdout.startswith("\x1b[H\x1b[2J\x1b[3J"))
         self.assertIn("↑ ↓  выбор     Enter  открыть     Esc / Q", result.stdout)
         self.assertNotIn("1 — Установить", result.stdout)
         self.assertNotIn("2 — Обновить", result.stdout)
@@ -445,7 +446,7 @@ class PlatformBoundaryTests(unittest.TestCase):
 
     @staticmethod
     def highlighted_menu_rows(output):
-        selected = "\x1b[1;97;44m"
+        selected = "\x1b[1;38;5;235;48;5;115m"
         reset = "\x1b[0m"
         return [line.split(selected, 1)[1].split(reset, 1)[0]
                 for line in output.splitlines() if selected in line]

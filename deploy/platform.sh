@@ -9,6 +9,13 @@ fcplcn_platform_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fcplcn_note() { printf '%s\n' "$*"; }
 fcplcn_fail() { printf 'FCPLCn: %s\n' "$*" >&2; return 1; }
 
+fcplcn_clear_terminal() {
+    if [ -t 0 ] && [ -t 1 ] && [ -n "${TERM:-}" ] && [ "$TERM" != dumb ]; then
+        # Clear the visible screen and, where supported, its scrollback.
+        printf '\033[H\033[2J\033[3J'
+    fi
+}
+
 fcplcn_os_value() {
     # Parse os-release as data; do not execute a derivative's shell contents.
     awk -v key="$1" 'index($0,key "=")==1 {

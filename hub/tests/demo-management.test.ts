@@ -50,9 +50,9 @@ async function until(check: () => boolean | Promise<boolean>, timeout = 4000) {
   }
   assert.fail('Virtual PLC did not settle');
 }
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, presets?: EngineOptions['demoPresets']) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-management-demo-'));
-  const engine = createEngine(options(directory));
+  const engine = createEngine({ ...options(directory), demoPresets: presets });
   await engine.start();
   t.after(async () => {
     await engine.stop();
@@ -60,6 +60,21 @@ async function fixture(t: TestContext) {
   });
   return { engine, directory };
 }
+
+test('a custom demo exposes only its selected PLCs and starts with their own level readings', async (t) => {
+  const [, utility] = demoPresets(product, demoRoms);
+  const { engine } = await fixture(t, [
+    { ...utility, id: 'fcplcn-sim-1', tankLevels: { 'tank-water': [true, true] } },
+  ]);
+  assert.deepEqual(
+    engine.snapshot().devices.map((device) => device.id),
+    ['fcplcn-sim-1'],
+  );
+  assert.deepEqual(engine.discoverDemoDevices?.(), []);
+  const tank = () => items(engine.snapshot().devices[0].controllers.tanks!.data)[0];
+  await until(() => tank().levelPct === 100);
+  assert.deepEqual(tank().levelsWet, [true, true]);
+});
 
 test('demo management CRUD, core commands, hardware claims, backup and reboot share one PLC state', async (t) => {
   const { engine } = await fixture(t);
