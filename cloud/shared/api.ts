@@ -5,6 +5,7 @@ export type HomeIllustration = keyof typeof homeIllustrations;
 export type CloudRole = 'owner' | 'operator' | 'viewer';
 export interface CloudUser {
   id: string;
+  avatarVersion?: string;
   username: string;
   email: string | null;
   name: string;

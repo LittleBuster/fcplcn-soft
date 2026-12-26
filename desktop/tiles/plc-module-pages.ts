@@ -2,24 +2,9 @@
 import { h, render } from 'preact';
 import { pageWindow } from '../../hub/web/src/features/pult/layout.mjs';
 import { Pager } from './pager';
-import artwork from './plc-module-art.svg';
 import './plc-module-pages.css';
 
-function setupGallery(grid: HTMLElement) {
-  const sprite = new DOMParser().parseFromString(artwork, 'image/svg+xml');
-  document.body.prepend(document.importNode(sprite.documentElement, true));
-  for (const tile of grid.querySelectorAll<HTMLElement>('[data-controller-id]')) {
-    const symbol = 'module-' + tile.dataset.controllerId;
-    const icon = tile.querySelector<SVGSVGElement>('.tile-icon')!;
-    icon.classList.add('module-art');
-    // Keep the PLC's own boiler symbol and its dynamic security shield.
-    if (sprite.getElementById(symbol))
-      icon.querySelector('use')!.setAttribute('href', '#' + symbol);
-  }
-  document
-    .querySelector('#thermostats-page-title use')
-    ?.setAttribute('href', '#module-thermostats');
-
+function setupPortHelp() {
   const hint = document.querySelector<HTMLElement>('.controllers-port-hint')!;
   hint.popover = 'auto';
   hint.classList.add('module-help');
@@ -39,7 +24,7 @@ export function setupModulePages() {
     const gallery = grid.classList.contains('controller-grid');
     if (gallery) {
       if (window.panelItem) continue;
-      setupGallery(grid);
+      setupPortHelp();
     }
     const controls = document.createElement('div');
     controls.className = 'module-pager';

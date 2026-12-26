@@ -8,6 +8,7 @@ import { decryptSecret, digest, encryptSecret, secret, verifyTOTP } from './totp
 
 interface UserRow {
   auth_version: number;
+  avatar_version: string | null;
   id: string;
   username: string;
   email: string | null;
@@ -20,6 +21,10 @@ interface UserRow {
   totp_pending: string | null;
   recovery_hashes: string[];
 }
+// Authentication and session polling must never read avatar_jpeg.
+const userFields = `u.id,u.username,u.email,u.name,u.default_admin,u.is_admin,u.notifications_enabled,
+                    u.auth_version,u.password_hash,u.totp_secret,u.totp_pending,u.recovery_hashes,u.avatar_version`;
+const userQuery = `SELECT ${userFields} FROM cloud_users u`;
 export interface Authenticated {
   user: CloudUser;
   csrfToken: string;
@@ -31,10 +36,18 @@ const sessionRenewalThresholdSeconds = sessionLifetimeSeconds - 24 * 60 * 60;
 export const userView = (
   row: Pick<
     UserRow,
-    'id' | 'username' | 'email' | 'name' | 'is_admin' | 'notifications_enabled' | 'totp_secret'
+    | 'id'
+    | 'username'
+    | 'email'
+    | 'name'
+    | 'is_admin'
+    | 'notifications_enabled'
+    | 'totp_secret'
+    | 'avatar_version'
   >,
 ): CloudUser => ({
   id: row.id,
+  ...(row.avatar_version && { avatarVersion: row.avatar_version }),
   username: row.username,
   email: row.email,
   name: row.name,
@@ -223,9 +236,7 @@ export class CloudAuth {
     return this.db.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock($1)', [cloudAccessLock]);
       const existing = (
-        await sql.query<UserRow>(
-          'SELECT * FROM cloud_users ORDER BY created_at,id LIMIT 2 FOR UPDATE',
-        )
+        await sql.query<UserRow>(userQuery + ' ORDER BY created_at,id LIMIT 2 FOR UPDATE')
       ).rows;
       if (existing.length) {
         const initial = existing[0];
@@ -259,9 +270,7 @@ export class CloudAuth {
       throw new CloudError('Неверный логин, пароль или код подтверждения', 401);
     const row = (
       await this.db.query<UserRow>(
-        byUsername
-          ? 'SELECT * FROM cloud_users WHERE lower(username)=$1'
-          : 'SELECT * FROM cloud_users WHERE email=$1',
+        userQuery + (byUsername ? ' WHERE lower(username)=$1' : ' WHERE email=$1'),
         [account],
       )
     ).rows[0];
@@ -288,9 +297,8 @@ export class CloudAuth {
       csrfToken = randomBytes(32).toString('base64url');
     const tokenHash = digest(token);
     const currentUser = await this.db.transaction(async (sql) => {
-      const row = (
-        await sql.query<UserRow>('SELECT * FROM cloud_users WHERE id=$1 FOR UPDATE', [user.id])
-      ).rows[0];
+      const row = (await sql.query<UserRow>(userQuery + ' WHERE id=$1 FOR UPDATE', [user.id]))
+        .rows[0];
       const expected = this.verified.get(user);
       if (!row || (expected !== undefined && row.auth_version !== expected))
         throw new CloudError('Учётные данные изменились. Войдите заново.', 401);
@@ -320,7 +328,7 @@ export class CloudAuth {
   private async lookupSession(tokenHash: string) {
     return (
       await this.db.query<UserRow & { csrf_token: string; remaining_seconds: number }>(
-        `SELECT u.*,s.csrf_token,
+        `SELECT ${userFields},s.csrf_token,
                 floor(extract(epoch FROM s.expires_at-now()))::double precision AS remaining_seconds
            FROM cloud_sessions s JOIN cloud_users u ON u.id=s.user_id
           WHERE s.token_hash=$1 AND s.expires_at>now()`,
@@ -409,9 +417,8 @@ export class CloudAuth {
     session: Authenticated,
     password: unknown,
   ): Promise<{ secret: string; uri: string }> {
-    const row = (
-      await this.db.query<UserRow>('SELECT * FROM cloud_users WHERE id=$1', [session.user.id])
-    ).rows[0];
+    const row = (await this.db.query<UserRow>(userQuery + ' WHERE id=$1', [session.user.id]))
+      .rows[0];
     if (
       typeof password !== 'string' ||
       Buffer.byteLength(password) > 256 ||
@@ -439,9 +446,7 @@ export class CloudAuth {
   async confirmTOTP(session: Authenticated, code: unknown): Promise<string[]> {
     return this.db.transaction(async (sql) => {
       const row = (
-        await sql.query<UserRow>('SELECT * FROM cloud_users WHERE id=$1 FOR UPDATE', [
-          session.user.id,
-        ])
+        await sql.query<UserRow>(userQuery + ' WHERE id=$1 FOR UPDATE', [session.user.id])
       ).rows[0];
       if (
         !(
@@ -471,9 +476,8 @@ export class CloudAuth {
     });
   }
   async disableTOTP(session: Authenticated, password: unknown, code: unknown): Promise<void> {
-    const row = (
-      await this.db.query<UserRow>('SELECT * FROM cloud_users WHERE id=$1', [session.user.id])
-    ).rows[0];
+    const row = (await this.db.query<UserRow>(userQuery + ' WHERE id=$1', [session.user.id]))
+      .rows[0];
     if (
       typeof password !== 'string' ||
       password.length > 256 ||
@@ -516,9 +520,8 @@ export class CloudAuth {
     const changingPassword = Object.hasOwn(input, 'password');
     if (changingPassword && !passwordValid(input.password))
       throw new CloudError('Пароль оставьте пустым или задайте от 10 символов');
-    const row = (
-      await this.db.query<UserRow>('SELECT * FROM cloud_users WHERE id=$1', [session.user.id])
-    ).rows[0];
+    const row = (await this.db.query<UserRow>(userQuery + ' WHERE id=$1', [session.user.id]))
+      .rows[0];
     if (
       typeof input.currentPassword !== 'string' ||
       Buffer.byteLength(input.currentPassword) > 256 ||
@@ -532,9 +535,8 @@ export class CloudAuth {
     let updatedRow: UserRow;
     try {
       updatedRow = await this.db.transaction(async (sql) => {
-        const locked = (
-          await sql.query<UserRow>('SELECT * FROM cloud_users WHERE id=$1 FOR UPDATE', [row.id])
-        ).rows[0];
+        const locked = (await sql.query<UserRow>(userQuery + ' WHERE id=$1 FOR UPDATE', [row.id]))
+          .rows[0];
         if (
           !locked ||
           locked.auth_version !== row.auth_version ||
@@ -547,7 +549,7 @@ export class CloudAuth {
         )
           throw new CloudError('Учётные данные изменились. Войдите заново.', 401);
         const updated = await sql.query<UserRow>(
-          'UPDATE cloud_users SET password_hash=$2,username=$3,name=$4,default_admin=false,auth_version=auth_version+1 WHERE id=$1 RETURNING *',
+          `UPDATE cloud_users u SET password_hash=$2,username=$3,name=$4,default_admin=false,auth_version=auth_version+1 WHERE id=$1 RETURNING ${userFields}`,
           [
             row.id,
             hash,

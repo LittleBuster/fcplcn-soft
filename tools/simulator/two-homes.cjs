@@ -10,6 +10,7 @@ const { once } = require('node:events');
 const { dispatchHubRoute } = require('../../hub/dist/server/control-routes.js');
 const { TileLayoutStore } = require('../../hub/dist/server/pult-settings.js');
 const illustrations = require('../../cloud/shared/home-illustrations.json');
+const { readAvatar } = require('../../cloud/shared/avatar.ts');
 const { startHub } = require('./two-hubs.cjs');
 const { certificate } = require('./tls.cjs');
 
@@ -19,6 +20,7 @@ function adapter(homes, hubs, user, password) {
   const actor = { userId: user.id, role: 'owner', securityControl: true };
   let cookie;
   let session;
+  let avatar = null;
   return async (req, res) => {
     const reply = (status, data) =>
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
@@ -52,6 +54,18 @@ function adapter(homes, hubs, user, password) {
       if (path === '/auth/logout' && method === 'POST') {
         session = undefined;
         return ok({ ok: true });
+      }
+      if (path === '/auth/avatar' || path === '/admin/users/' + user.id + '/avatar') {
+        if (method === 'POST') {
+          try {
+            avatar = readAvatar(payload);
+          } catch {
+            return reply(400, { error: 'Некорректное фото профиля.' });
+          }
+          if (avatar) user.avatarVersion = randomUUID();
+          else delete user.avatarVersion;
+        } else if (method !== 'GET') return missing();
+        return ok({ avatar });
       }
       if (method === 'GET') {
         if (path === '/session') return ok(session);

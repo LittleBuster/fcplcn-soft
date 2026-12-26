@@ -159,6 +159,7 @@ async function run() {
     };
     const houseSecurity = { desiredArmed: true, devices: [guard] };
     let officeOnline = false;
+    const avatars = new Map();
     let activePassword = '',
       created = false,
       joined = false;
@@ -202,6 +203,26 @@ async function run() {
       }
       if (req.headers.cookie !== cookie) errors.push('No cookie on ' + pathname);
       if (pathname.endsWith('/session')) return json(session);
+      if (pathname.endsWith('/avatar')) {
+        const target =
+          [user, otherAdmin].find(
+            (row) => pathname === '/api/v1/admin/users/' + row.id + '/avatar',
+          ) ?? (pathname === '/api/v1/auth/avatar' ? user : null);
+        assert.ok(target);
+        if (req.method === 'POST') {
+          assert.equal(req.headers['x-fcplcn-csrf'], csrfToken);
+          const { avatar } = JSON.parse(text);
+          if (avatar === null) {
+            delete target.avatarVersion;
+            avatars.delete(target.id);
+          } else {
+            assert.ok(Buffer.from(avatar, 'base64').length <= 48 * 1024);
+            target.avatarVersion = randomUUID();
+            avatars.set(target.id, avatar);
+          }
+        }
+        return json({ avatar: avatars.get(target.id) ?? null });
+      }
       if (pathname.endsWith('/homes')) return json({ homes: visibleHomes });
       if (pathname.endsWith('/admin/users'))
         return json({
@@ -424,6 +445,26 @@ async function run() {
     await submit();
     await expect(p.getByText('Нет доступных домов')).toBeVisible();
     assert.deepEqual(credentials, [{ currentPassword: '', password: 'sampleSecret1' }]);
+    const photo = p.locator('[data-action=profile] .avatar img');
+    const editor = p.locator('#dialog [data-profile-avatar]');
+    const sample = {
+      name: 'profile.png',
+      mimeType: 'image/png',
+      buffer: await p.locator('.top .brand img').screenshot(),
+    };
+    await action('profile');
+    await editor.locator('input[type=file]').setInputFiles(sample);
+    await expect(editor.locator('.avatar-editor-preview img')).toHaveJSProperty(
+      'naturalWidth',
+      256,
+    );
+    await editor.locator('[data-avatar-cancel]').click();
+    assert.equal(avatars.size, 0);
+    await editor.locator('input[type=file]').setInputFiles(sample);
+    await editor.locator('[data-avatar-save]').click();
+    await expect(photo).toHaveJSProperty('naturalWidth', 256);
+    await shot('profile-avatar');
+    await p.keyboard.press('Escape');
     await logout();
     visibleHomes = homes;
     await remember.uncheck();
@@ -434,6 +475,7 @@ async function run() {
     await p.locator('#login [name=password]').fill('sampleSecret1');
     await p.locator('#login [type=submit]').click();
     await expect(p.locator('.object-state.mint')).toHaveCount(2);
+    await expect(photo).toHaveAttribute('src', 'data:image/jpeg;base64,' + avatars.get(user.id));
     const office = p.locator(`[data-object="${homes[2].id}"]`);
     await expect(office.locator('.object-state')).toHaveText('Нет связи');
     await expect(office.locator('img')).toHaveCSS('filter', 'grayscale(1)');
@@ -577,6 +619,14 @@ async function run() {
     );
     await p.locator('nav [data-tab=admin]').click();
     const ownCard = p.locator('[data-admin-user="' + user.id + '"]');
+    await expect(ownCard.locator('.person-avatar img')).toBeVisible();
+    const otherCard = p.locator('[data-admin-user="' + otherAdmin.id + '"]');
+    await otherCard.locator('.person-avatar').click();
+    await otherCard.locator('input[type=file]').setInputFiles(sample);
+    await otherCard.locator('[data-avatar-save]').click();
+    await expect(otherCard.locator('.person-avatar img')).toBeVisible();
+    assert.equal(avatars.size, 2);
+    await otherCard.locator('.person-avatar').click();
     const change = p.getByRole('button', { name: 'Изменить пароль', exact: true });
     await expect(change).toHaveCount(1);
     await expect(ownCard.locator('[aria-haspopup=dialog]')).toBeVisible();
@@ -656,6 +706,10 @@ async function run() {
       .poll(async () => (await fs.readdir(dir)).some((f) => f.endsWith('.csv')))
       .toBe(true);
     await action('profile');
+    await editor.locator('[data-avatar-remove]').click();
+    await editor.locator('[data-avatar-save]').click();
+    await expect(photo).toHaveCount(0);
+    assert.deepEqual([...avatars.keys()], [otherAdmin.id]);
     await action('settings');
     await expect(p.locator('dialog[open] [name=restore]')).toBeDisabled();
     await p.locator('select[name=sound]').selectOption('pulse');

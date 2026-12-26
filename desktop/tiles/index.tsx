@@ -1,5 +1,6 @@
 /** Mount the same channel components used by the hub inside the desktop dashboard. */
 import { render } from 'preact';
+import { AvatarEditor } from '../../cloud/web/src/components/avatar-editor';
 import { projectSceneAppearance, type SceneIcon } from '../../hub/shared/scene-appearance';
 import { Icon } from '../../hub/web/src/icons';
 import { resolveSceneAppearance } from '../../hub/web/src/features/scenes/appearance';
@@ -12,12 +13,30 @@ import { confirmAction, styleValidation } from './confirmation';
 import '../../hub/web/src/styles/pult.css';
 import '../../hub/web/src/styles/tile-pager.css';
 import '../../hub/web/src/features/scenes/styles/palette.css';
+export { homeIcons } from '../../hub/web/src/home-icons';
+export { readAvatar } from '../../cloud/shared/avatar';
 export { TilePages } from '../../hub/web/src/features/pult/pages.mjs';
 export { moveTile, orderedTiles } from '../../hub/web/src/features/pult/layout.mjs';
 export { sceneIds } from '../../hub/shared/types';
 
 window.fcplcnConfirm = confirmAction;
 styleValidation(document);
+
+export function mountAvatarEditor(
+  container: HTMLElement,
+  name: string,
+  avatar: string | null,
+  save: (value: string | null) => Promise<void>,
+) {
+  const update = (value: string | null) =>
+    render(<AvatarEditor name={name} avatar={value} onSave={onSave} />, container);
+  async function onSave(value: string | null) {
+    await save(value);
+    if (container.isConnected) update(value);
+  }
+  update(avatar);
+  return () => render(null, container);
+}
 
 // Only locally bundled hub drawings can enter Home's HTML templates.
 const sceneDrawings = new Map<SceneIcon, string>();

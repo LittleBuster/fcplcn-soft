@@ -26,8 +26,10 @@
     >
       <defs>
         <symbol id="icon-irrigation" viewBox="0 0 24 24">
+          <path d="M3 21h18m-11 0v-5h4v5m-6-5h8" />
           <path
-            d="M2 21h20m-14-3h8m-6-1v-4h4v4m-2-7V4m-3 7C8 6 6 5 3 6m12 5c1-5 3-6 6-5M2 9v1m20-1v1"
+            stroke="var(--spray-color, currentColor)"
+            d="M12 12V6m0-4v.8M9 12C8 7 5.5 5.5 2.7 7.2M15 12c1-5 3.5-6.5 6.3-4.8M2.5 10.7 2 12m4-1.7L5.5 12m16-1.3.5 1.3m-4-1.7.5 1.7"
           />
         </symbol>
         <symbol id="visual-irrigation" viewBox="0 0 128 128">
@@ -39,8 +41,10 @@
           />
         </symbol>
         <symbol id="icon-push-button" viewBox="0 0 24 24">
-          <rect x="4" y="11" width="16" height="8" rx="2" />
-          <path d="M8 11V8h8v3M8 19v3m8-3v3M12 2v2M6 4l1 2m11-2-1 2" />
+          <rect x="3" y="10" width="18" height="9.5" rx="2.5" />
+          <path
+            d="M8 10V6.8h8V10m-9 4.8h10M7.5 19.5V22m9-2.5V22M12 2v1.5M5 3.5l1.2 1.3m12.8-1.3-1.2 1.3"
+          />
         </symbol>
         <symbol id="visual-push-button" viewBox="0 0 128 128">
           <rect class="visual-soft" x="20" y="66" width="88" height="36" rx="10" />
@@ -48,14 +52,20 @@
           <path d="M32 83h64" />
         </symbol>
         <symbol id="icon-tank" viewBox="0 0 24 24">
-          <ellipse cx="12" cy="5" rx="8" ry="3" />
-          <path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0" />
+          <path
+            d="M5 13q3-2 7 0t7 0v5a7 3 0 0 1-14 0Z"
+            fill="var(--water)"
+            fill-opacity="var(--tank-water, .26)"
+            stroke="none"
+          />
+          <ellipse cx="12" cy="5.5" rx="7.5" ry="3" />
+          <path d="M4.5 5.5v13c0 4 15 4 15 0v-13M5 13q3-2 7 0t7 0" />
         </symbol>
         <symbol id="icon-leak" viewBox="0 0 24 24">
-          <path d="M12 2l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V5z" />
+          <path d="m12 2 8.5 3.4V11c0 6.5-8.5 11-8.5 11S3.5 17.5 3.5 11V5.4Z" />
           <path
             stroke="var(--water)"
-            d="M12 7c1.7 2.4 3 4 3 5.3a3 3 0 0 1-6 0c0-1.3 1.3-2.9 3-5.3z"
+            d="M12 7c-1.4 2.1-3.3 4-3.3 5.7a3.3 3.3 0 0 0 6.6 0C15.3 11 13.4 9.1 12 7Z"
           />
         </symbol>
         <symbol id="visual-leak" viewBox="0 0 128 128">
@@ -66,7 +76,7 @@
           />
         </symbol>
         <symbol id="icon-power-line" viewBox="0 0 24 24">
-          <path d="M6 22 10 3h4l4 19M3 8h18M5 13h14M8 16l8 3m0-3-8 3M3 8v3m18-3v3M5 13v3m14-3v3" />
+          <path d="M13.5 2 4 14h7l-1 8 10-12h-7.5Z" />
         </symbol>
         <symbol id="visual-power-single" viewBox="0 0 128 128">
           <path class="visual-soft" d="M31 25h8v87h-8zM89 25h8v87h-8z" />
@@ -89,11 +99,9 @@
           <path d="M4 3h16v12h-4v5H8v-5H4zM7 3v5m3-5v5m4-5v5m3-5v5M10 20v3m4-3v3" />
         </symbol>
         <symbol id="icon-hub" viewBox="0 0 24 24">
-          <rect x="7" y="2" width="10" height="7" rx="2" />
-          <path d="M12 9v5M4 14h16M4 14v3m8-3v3m8-3v3" />
-          <rect x="1" y="17" width="6" height="5" rx="1" />
-          <rect x="9" y="17" width="6" height="5" rx="1" />
-          <rect x="17" y="17" width="6" height="5" rx="1" />
+          <path
+            d="M5 5h14v14H5zM9 9h6v6H9zM8 2v3m4-3v3m4-3v3M8 19v3m4-3v3m4-3v3M2 8h3m-3 4h3m-3 4h3M19 8h3m-3 4h3m-3 4h3"
+          />
         </symbol>
         <symbol id="icon-link" viewBox="0 0 24 24">
           <path d="m10 7 2-2a5 5 0 0 1 7 7l-2 2M14 17l-2 2a5 5 0 0 1-7-7l2-2m1 6 8-8" />
@@ -173,20 +181,26 @@
           <path d="M2 12h3m14 0h3M3 19h4L17 5" />
         </symbol>
         <symbol id="icon-plug" viewBox="0 0 24 24">
-          <rect x="3" y="3" width="18" height="18" rx="5" />
-          <circle cx="12" cy="12" r="6" />
-          <path d="M9 11v2m6-2v2m-3-7v2m0 8v2" />
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" />
+          <circle cx="12" cy="12" r="6.3" />
+          <path d="M9.5 11v2m5-2v2M12 5.7v1.8m0 9v1.8" />
         </symbol>
         <symbol id="icon-light" viewBox="0 0 24 24">
-          <path
-            d="M8 16c0-3-3-4-3-8a7 7 0 0 1 14 0c0 4-3 5-3 8H8Zm0 3h8m-6 3h4M2 4 0 2m22 2 2-2M2 11H0m24 0h-2"
-          />
+          <path d="M9 16c0-2.7-3.1-3.8-3.1-7.5a6.1 6.1 0 0 1 12.2 0c0 3.7-3.1 4.8-3.1 7.5Z" />
+          <path d="m9.8 8.6 2.2 2.2 2.2-2.2M12 11v5m-3 3h6m-4.5 2.8h3" />
+          <path d="M1.5 9h1.2m18.6 0h1.2M3 3l1 1m16 0 1-1" opacity="var(--lamp-rays, 0)" />
         </symbol>
         <symbol id="icon-weather" viewBox="0 0 24 24">
-          <circle cx="8" cy="8" r="4" />
           <path
-            d="M8 1V0M1 8H0m2-6L1 1m14 1 1-1M5 15a5 5 0 0 1 9-3 4 4 0 1 1 3 7H7a3 3 0 0 1-2-4Zm3 7-1 2m7-2-1 2m7-2-1 2"
+            d="M7.5 10.2a3.3 3.3 0 1 1 4.4-4.1M8.8 1.1v1M2.3 7.2h1.1M3.8 2.7l.8.8m8.4 0 .8-.8"
           />
+          <path d="M7.4 17.4a3.6 3.6 0 1 1 0-7.2 5.4 5.4 0 0 1 10.3.8 3.3 3.3 0 1 1 .8 6.4Z" />
+          <path d="m9 20.2-.8 1.6m5.3-1.6-.8 1.6m5.3-1.6-.8 1.6" />
+        </symbol>
+        <symbol id="icon-radiator" viewBox="0 0 24 24">
+          <rect x="3" y="9" width="18" height="10.5" rx="2.3" />
+          <path d="M7.5 12v4.5m4.5-4.5v4.5m4.5-4.5v4.5M6 19.5v2m12-2v2" />
+          <path d="M7 6.2C5 4.5 9 3.8 7 2m5 4.2C10 4.5 14 3.8 12 2m5 4.2C15 4.5 19 3.8 17 2" />
         </symbol>
         <symbol id="icon-heating" viewBox="0 0 24 24">
           <path
@@ -1483,7 +1497,7 @@
                       aria-hidden="true"
                       focusable="false"
                     >
-                      <use href="#icon-probe"></use>
+                      <use href="#icon-radiator"></use>
                     </svg>
                     <span class="controller-title">Термостат</span>
                     <span class="controller-description"
@@ -1961,7 +1975,7 @@
                 <div
                   ><button id="thermostats-back" class="text-button" type="button"
                     >← Назад к контроллерам</button
-                  ><h2 id="thermostats-page-title" tabindex="-1" data-card-icon="probe"
+                  ><h2 id="thermostats-page-title" tabindex="-1" data-card-icon="radiator"
                     >Термостат</h2
                   ><p class="muted">Настройте автономное поддержание температуры на PLC.</p></div
                 >
@@ -2004,7 +2018,7 @@
                   ></div
                 >
                 <div id="thermostats-empty" class="card sockets-empty"
-                  ><h3 data-card-icon="probe">Термостаты ещё не добавлены</h3
+                  ><h3 data-card-icon="radiator">Термостаты ещё не добавлены</h3
                   ><p class="muted"
                     >Добавьте термостат, выберите источник температуры и выходное реле.</p
                   ></div

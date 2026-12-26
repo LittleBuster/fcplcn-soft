@@ -188,7 +188,7 @@ export function DevicesPage({
         <>
           <div class="section-heading journal-heading">
             <h2>
-              <Icon name="activity" />
+              <Icon name="events" />
               Последние действия
             </h2>
             <button class="text-button" onClick={() => navigate('activity')}>

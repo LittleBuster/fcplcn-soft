@@ -62,6 +62,31 @@
   overflow-wrap: anywhere;
 }
 
+.admin-user-identity button.person-avatar {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--accent-line);
+  padding: 0;
+  cursor: pointer;
+}
+
+.admin-user-identity .person-avatar:is(:hover, [aria-expanded='true']) {
+  border-color: var(--accent);
+}
+
+.admin-user-identity .person-avatar .icon {
+  position: absolute;
+  bottom: -3px;
+  right: -3px;
+  width: 19px;
+  height: 19px;
+  padding: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
 .admin-user-identity .button {
   align-self: center;
   margin-left: auto;

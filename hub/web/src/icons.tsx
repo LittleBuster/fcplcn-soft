@@ -1,16 +1,24 @@
 /** @file Единый набор SVG-иконок и изображение платы для интерфейса FCPLCn. */
 
 import type { ComponentChildren } from 'preact';
+import { homeIcons } from './home-icons';
 
 export type IconName =
   | 'tank'
   | 'irrigation'
   | 'droplet'
   | 'leak'
-  | 'tablet'
+  | 'dashboard'
+  | 'objects'
+  | 'scenes'
+  | 'events'
+  | 'hub'
+  | 'users'
+  | 'bell'
+  | 'plus'
+  | 'lock'
   | 'home'
   | 'away'
-  | 'prepare'
   | 'car'
   | 'camera'
   | 'camera-off'
@@ -21,6 +29,7 @@ export type IconName =
   | 'plc'
   | 'activity'
   | 'settings'
+  | 'download'
   | 'backup'
   | 'restore'
   | 'filter'
@@ -76,19 +85,11 @@ const drawings: Record<IconName, ComponentChildren> = {
   folder: (
     <path d="M2.5 7V5.5a2 2 0 0 1 2-2H9l2.5 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7Zm0 2.5h19" />
   ),
-  pencil: <path d="M4 16 16.3 3.7a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4M4 16l4 4" />,
-  backup: (
-    <>
-      <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
-    </>
-  ),
+  pencil: <path d={homeIcons.pencil} />,
+  download: <path d={homeIcons.download} />,
+  backup: <path d={homeIcons.download} />,
   restore: <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8m7-11v5l3 2" />,
-  camera: (
-    <>
-      <path d="m5 7 12.5-4 2.5 7-12.5 4L5 7Z" />
-      <path d="m5.4 8.2-3.4 1.1 1.7 5 3.4-1.1M13 12.3l1.5 4.7H22m0-4v8" />
-    </>
-  ),
+  camera: <path d={homeIcons.cameras} />,
   'camera-off': (
     <>
       <path d="M3 8v9a2 2 0 0 0 2 2h10m3-6V7a2 2 0 0 0-2-2H7m11 5 4-2v8l-3-1.5M3 3l18 18" />
@@ -128,14 +129,15 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="M4 5v14c0 4 16 4 16 0V5M4 13c0 4 16 4 16 0" />
     </>
   ),
-  tablet: (
-    <>
-      <rect x="2" y="4" width="20" height="16" rx="3" />
-      <path d="M17 4v16" />
-      <circle cx="19.5" cy="12" r=".6" />
-      <path d="M6 8h7M6 12h3m-3 4h7m-1-4h1" />
-    </>
-  ),
+  dashboard: <path d={homeIcons.dashboard} />,
+  objects: <path d={homeIcons.objects} />,
+  scenes: <path d={homeIcons.scenes} />,
+  events: <path d={homeIcons.events} />,
+  hub: <path d={homeIcons.controllers} />,
+  users: <path d={homeIcons.users} />,
+  bell: <path d={homeIcons.bell} />,
+  plus: <path d={homeIcons.plus} />,
+  lock: <path d={homeIcons.lock} />,
   key: (
     <>
       <circle cx="8" cy="8" r="5" />
@@ -150,24 +152,14 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="m3 17 5-5 4 4 4-6 5 7" />
     </>
   ),
-  cloud: (
-    <>
-      <path d="M6 18a5 5 0 1 1 1-10 7 7 0 0 1 13 2 4 4 0 0 1-1 8H6Z" />
-      <path d="m9 14 3-3 3 3m-3-3v11" />
-    </>
-  ),
+  cloud: <path d={homeIcons.cloud} />,
   telegram: (
     <>
       <path d="m3 10 18-7-5 18-5-7-8-4Z" />
       <path d="m11 14 6-7m-6 7v6l4-4" />
     </>
   ),
-  person: (
-    <>
-      <circle cx="12" cy="8" r="4" />
-      <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
-    </>
-  ),
+  person: <path d={homeIcons.user} />,
   'person-add': (
     <>
       <circle cx="9" cy="8" r="4" />
@@ -197,12 +189,6 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="M15 17h8m-3-3 3 3-3 3" />
     </>
   ),
-  prepare: (
-    <>
-      <path d="M5 18a7 7 0 0 1 14 0M3 18h18M2 22h20M12 2v3M3 7l2 2m16-2-2 2M1 14h3m16 0h3" />
-      <path d="M8 17c-2-2 2-3 0-5m4 5c-2-2 2-3 0-5m4 5c-2-2 2-3 0-5" />
-    </>
-  ),
   car: (
     <>
       <path d="M4 16H2v-3a2 2 0 0 1 1-1.7L6 10l3-4h7l4 4 2 2v4h-2m-4 0H8M6 10h14" />
@@ -210,18 +196,8 @@ const drawings: Record<IconName, ComponentChildren> = {
       <circle cx="18" cy="16" r="2" />
     </>
   ),
-  home: (
-    <>
-      <path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7" />
-    </>
-  ),
-  plc: (
-    <>
-      <rect x="4" y="4" width="16" height="16" rx="3" />
-      <rect x="8" y="8" width="8" height="8" rx="1.5" />
-      <path d="M8 1v3m8-3v3M8 20v3m8-3v3M1 8h3m-3 8h3m16-8h3m-3 8h3" />
-    </>
-  ),
+  home: <path d={homeIcons.home} />,
+  plc: <path d={homeIcons.controllers} />,
   activity: (
     <>
       <path d="M2 12h4l3-8 5 16 3-8h5" />
@@ -235,11 +211,7 @@ const drawings: Record<IconName, ComponentChildren> = {
       <rect x="16.5" y="5" width="5" height="5" rx="1" />
     </>
   ),
-  arrow: (
-    <>
-      <path d="M4 12h16m-6-6 6 6-6 6" />
-    </>
-  ),
+  arrow: <path d={homeIcons.arrow} />,
   back: (
     <>
       <path d="M20 12H4m6-6-6 6 6 6" />
@@ -251,11 +223,7 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="m15 15 6 6" />
     </>
   ),
-  logout: (
-    <>
-      <path d="M9 4H4v16h5m5-13 5 5-5 5m-6-5h11" />
-    </>
-  ),
+  logout: <path d={homeIcons.logout} />,
   link: (
     <>
       <rect x="3" y="7" width="7" height="10" rx="2" />
@@ -282,13 +250,7 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="M8 0v1M1 7H0m2-5L1 1m12 1 1-1M6 17a4 4 0 1 1 1-8 5 5 0 0 1 9 1 3.5 3.5 0 1 1 2 7ZM8 20l-1 2m6-2-1 2m6-2-1 2" />
     </>
   ),
-  thermometer: (
-    <>
-      <path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0Z" />
-      <path d="M12 8v10m6-12h3m-3 4h2" />
-      <circle cx="12" cy="18" r="1.3" />
-    </>
-  ),
+  thermometer: <path d={homeIcons.thermo} />,
   thermistor: (
     <>
       <rect x="5" y="9" width="14" height="6" rx=".5" />
@@ -306,12 +268,7 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="M12 2v20M3.5 7l17 10M3.5 17l17-10M9 4l3 3 3-3M9 20l3-3 3 3M4 10l4-1-1-4m13 9-4 1 1 4M4 14l4 1-1 4m13-9-4-1 1-4" />
     </>
   ),
-  shield: (
-    <>
-      <path d="m12 2 8 3v6c0 6-8 11-8 11S4 17 4 11V5Z" />
-      <path d="m8 12 3 3 5-6" />
-    </>
-  ),
+  shield: <path d={homeIcons.shield} />,
   alarm: (
     <>
       <path d="m12 2 8 3v6c0 6-8 11-8 11S4 17 4 11V5Z" />
@@ -337,24 +294,10 @@ const drawings: Record<IconName, ComponentChildren> = {
       <path d="m10 8 5 2 4 4M10 8l-4 5m6-4-2 7-4 6m4-6 6 6M3 5a10 10 0 0 0 0 14" />
     </>
   ),
-  check: <path d="m5 12 4 4L19 6" />,
-  clock: (
-    <>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 6v6l4 2" />
-    </>
-  ),
-  wifi: (
-    <>
-      <path d="M2 8a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0m-10 4a5 5 0 0 1 6 0" />
-      <circle cx="12" cy="20" r=".7" class="filled" />
-    </>
-  ),
-  refresh: (
-    <>
-      <path d="M20 8a8.5 8.5 0 0 0-15-2L2 9m0-6v6h6M4 16a8.5 8.5 0 0 0 15 2l3-3m0 6v-6h-6" />
-    </>
-  ),
+  check: <path d={homeIcons.check} />,
+  clock: <path d={homeIcons.clock} />,
+  wifi: <path d={homeIcons.wifi} />,
+  refresh: <path d={homeIcons.refresh} />,
   room: (
     <>
       <rect x="3" y="4" width="18" height="17" rx="2" />

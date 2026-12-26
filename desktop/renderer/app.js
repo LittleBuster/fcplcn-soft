@@ -13,11 +13,19 @@ import {
   changeReport,
   exportReport,
 } from './insights.js';
-import { mountTiles, unmountTiles, TilePages, moveTile } from './generated/tiles.js';
+import {
+  mountTiles,
+  unmountTiles,
+  TilePages,
+  moveTile,
+  mountAvatarEditor,
+  readAvatar,
+} from './generated/tiles.js';
 import {
   login,
   updateButton,
   heading,
+  avatar,
   tabAllowed,
   notificationButton,
   footer,
@@ -121,6 +129,7 @@ async function showPanel(s, container) {
         if (s.user.isAdmin !== user.isAdmin) await refresh(true);
         else {
           s.user = user;
+          loadAvatar(s);
           root.querySelector('.top').outerHTML = heading(s);
         }
         return user;
@@ -320,6 +329,7 @@ function showSession({ user, homes, api, origin = lastOrigin, homeId, passwordPr
     loading: true,
   };
   render();
+  loadAvatar(state);
   refresh();
 }
 function errorMessage(reason) {
@@ -677,6 +687,7 @@ async function refresh(force = false, requestedHome, automatic = false) {
         s.unread = 0;
       }
       s.user = user;
+      loadAvatar(s);
       if (!user.isAdmin) {
         s.users = null;
         if (s.tab === 'users') s.tab = 'dashboard';
@@ -818,11 +829,76 @@ function navigate(tab, home = state.home, afterHomeSelection) {
   render();
   refresh();
 }
-function showProfile() {
+function setAvatar(s, value) {
+  if (state !== s) return;
+  s.avatar = value;
+  const badge = root.querySelector('[data-action=profile] .avatar');
+  if (badge) badge.outerHTML = avatar(s.user, 0, value);
+}
+
+// Keep photos out of the dashboard polling loop. A failed image must never block login.
+function loadAvatar(s) {
+  const version = s.user.avatarVersion;
+  if (s.demo) {
+    setAvatar(s, s.user.avatar ?? null);
+    return;
+  }
+  if (s.avatarVersion === version && !s.avatarFailed) return s.avatarLoad;
+  s.avatarVersion = version;
+  s.avatarFailed = false;
+  if (!version) {
+    s.avatarLoad = undefined;
+    setAvatar(s, null);
+    return;
+  }
+  const request = s.api
+    .portal(crypto.randomUUID(), undefined, 'cloud', '/auth/avatar', 'GET')
+    .then(readAvatar)
+    .then((value) => {
+      if (s.avatarLoad === request) setAvatar(s, value);
+    })
+    .catch(() => {
+      if (s.avatarLoad === request) s.avatarFailed = true;
+    });
+  s.avatarLoad = request;
+  return request;
+}
+
+async function saveAvatar(s, value) {
+  if (s !== state) throw new Error('Войдите в учётную запись.');
+  if (s.demo) {
+    s.user.avatar = value;
+  } else {
+    try {
+      const result = await s.api.portal(
+        crypto.randomUUID(),
+        undefined,
+        'cloud',
+        '/auth/avatar',
+        'POST',
+        { avatar: value },
+      );
+      if (readAvatar(result) !== value) throw new Error('Облако не подтвердило изменение фото.');
+    } catch (reason) {
+      if (state === s && reason?.code === 'SESSION_EXPIRED') handleFailure(reason);
+      throw new Error(
+        reason?.status === 404
+          ? 'Для сохранения фото обновите облако FCPLCn.'
+          : errorMessage(reason),
+      );
+    }
+    s.homesStamp = 0;
+  }
+  s.avatarLoad = undefined;
+  setAvatar(s, value);
+}
+
+async function showProfile() {
   const s = state;
   modal(
     'Профиль',
-    `<div class="profile-body"><strong>${esc(s.user.name)}</strong><small>${esc(s.user.username)} · ${esc(roleName(s.user, s.home))}</small></div>
+    `<div class="profile-body"><strong>${esc(s.user.name)}</strong><small>${esc(s.user.username)} · ${esc(roleName(s.user, s.home))}</small><div data-profile-avatar>Загрузка фото…</div></div>
+ ${s.demo ? '<small>Фото в деморежиме хранится до закрытия приложения.</small>' : ''}
  <div class="row detail"><span>Подключение</span><strong>${s.demo ? 'Деморежим' : esc(s.host)}</strong></div>
  <div class="row detail"><span>Доступных домов</span><strong>${s.homes.length}</strong></div>
  ${
@@ -836,6 +912,18 @@ function showProfile() {
  }
  <div class="actions">${s.demo ? '<button data-action="demo">Сменить роль</button>' : ''}<button data-action="logout">${icon('logout')} Выйти</button></div>`,
   );
+  const container = dialog.querySelector('[data-profile-avatar]');
+  await loadAvatar(s);
+  if (s !== state || !dialog.open || !container.isConnected) return;
+  if (s.avatarFailed) {
+    container.innerHTML = '<button data-action="profile">Загрузить фото повторно</button>';
+    return;
+  }
+  container.replaceChildren();
+  const unmount = mountAvatarEditor(container, s.user.name, s.avatar ?? null, (value) =>
+    saveAvatar(s, value),
+  );
+  dialog.addEventListener('close', unmount, { once: true });
 }
 function demo() {
   const notes = [

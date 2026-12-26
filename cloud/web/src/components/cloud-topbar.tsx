@@ -2,6 +2,7 @@
 import type { CloudSession, HomeView } from '../../../shared/api.js';
 import type { CloudView } from '../app/types';
 import { Icon } from '../icons';
+import { useAvatar } from '../hooks/use-avatar';
 
 interface CloudTopbarProps {
   session: CloudSession;
@@ -28,6 +29,7 @@ export function CloudTopbar({
   onCreateHome,
   onLogout,
 }: CloudTopbarProps) {
+  const { avatar } = useAvatar(session.user);
   return (
     <header class="cloud-topbar">
       <a
@@ -52,7 +54,7 @@ export function CloudTopbar({
         </button>
       ) : (
         <div class="home-select">
-          <Icon name="home" />
+          <Icon name="objects" />
           <label class="sr-only" for="selected-home">
             Выбрать дом
           </label>
@@ -133,7 +135,13 @@ export function CloudTopbar({
           aria-label="Профиль и безопасность"
           onClick={() => setView('account')}
         >
-          <span class="avatar">{session.user?.name.slice(0, 1).toLocaleUpperCase('ru')}</span>
+          <span class="avatar">
+            {avatar ? (
+              <img src={'data:image/jpeg;base64,' + avatar} alt="" />
+            ) : (
+              session.user?.name.slice(0, 1).toLocaleUpperCase('ru')
+            )}
+          </span>
           <span>{session.user?.name}</span>
         </button>
         <button class="icon-button" aria-label="Выйти из облака" onClick={onLogout}>

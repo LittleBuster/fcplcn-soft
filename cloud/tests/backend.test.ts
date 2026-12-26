@@ -2531,6 +2531,83 @@ test(
 );
 
 test(
+  'avatars are private, bounded, versioned and persist across sessions and migrations',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const self = '/api/v1/auth/avatar';
+    const users = '/api/v1/admin/users';
+    const credentials = { username: 'profile.user', password: 'Direct-password-123' };
+    const access = { isAdmin: false, notificationsEnabled: false, homeIds: [] };
+    const created = await f.owner.call(users, { ...credentials, ...access });
+    const { user } = (await created.json()) as { user: AdminUserView };
+    const target = users + '/' + user.id + '/avatar';
+    assert.ok(!('avatarVersion' in user));
+    const client = f.client();
+    assert.equal((await client.call(self)).status, 401);
+    await client.session(await client.call('/api/v1/auth/login', credentials));
+    assert.deepEqual(await client.call(self).then((r) => r.json()), { avatar: null });
+    assert.equal((await client.call(target)).status, 403);
+    assert.equal((await client.call(target, { avatar: null })).status, 403);
+    assert.equal((await f.owner.call(users + '/' + randomUUID() + '/avatar')).status, 404);
+    assert.equal((await f.owner.call(users + '/invalid/avatar')).status, 404);
+
+    // Solid grey 256 × 256 baseline JPEG.
+    const avatar =
+      '/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAyAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAEoAAQAAAAAAAAAAAAAAAAAAAAABAQAAAAAAAAAAAAAAAAAAAAAQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAEAAQADASIAAhEAAxEA/9oADAMBAAIRAxEAPw' +
+      'A'.repeat(512) +
+      'D/2Q==';
+    assert.equal((await client.call(self, { avatar }, 'POST', undefined, false)).status, 403);
+    assert.equal((await f.owner.call(target, { avatar }, 'POST', undefined, false)).status, 403);
+    const saved = await client.call(self, { avatar });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await saved.json(), { avatar });
+    await f.db.migrate();
+    const session = await client.session(await client.call('/api/v1/session'));
+    const version = session.user?.avatarVersion;
+    assert.ok(version);
+    assert.ok(!JSON.stringify(session).includes(avatar));
+    const again = f.client();
+    const login = await again.session(await again.call('/api/v1/auth/login', credentials));
+    assert.equal(login.user?.avatarVersion, version);
+    assert.deepEqual(await again.call(self).then((r) => r.json()), { avatar });
+    const list = (await f.owner.call(users).then((r) => r.json())) as AdminUsersView;
+    assert.equal(list.users.find((item) => item.id === user.id)?.avatarVersion, version);
+    assert.ok(!JSON.stringify(list).includes(avatar));
+    const updated = await f.owner.call(users + '/' + user.id, access, 'PATCH');
+    assert.equal(((await updated.json()) as { user: AdminUserView }).user.avatarVersion, version);
+    assert.deepEqual(await f.owner.call(self).then((r) => r.json()), { avatar: null });
+    assert.deepEqual(await f.owner.call(target).then((r) => r.json()), { avatar });
+
+    const wrongSize = Buffer.from(avatar, 'base64');
+    wrongSize.writeUInt16BE(257, wrongSize.indexOf(Buffer.from([0xff, 0xc0])) + 5);
+    for (const bad of [
+      {},
+      { avatar, userId: f.ownerSession.user!.id },
+      { avatar: false },
+      { avatar: 'data:image/jpeg;base64,' + avatar },
+      { avatar: avatar + ' ' },
+      { avatar: '/9j/2Q==' },
+      { avatar: wrongSize.toString('base64') },
+      { avatar: 'A'.repeat(65540) },
+    ])
+      assert.equal((await client.call(self, bad)).status, 400);
+    assert.equal((await client.call(self, { avatar: 'A'.repeat(70000) })).status, 413);
+    assert.deepEqual(await client.call(self).then((r) => r.json()), { avatar });
+    assert.deepEqual(await f.owner.call(target, { avatar }).then((r) => r.json()), { avatar });
+    const changed = await client.session(await client.call('/api/v1/session'));
+    assert.ok(changed.user?.avatarVersion && changed.user.avatarVersion !== version);
+    assert.deepEqual(await client.call(self, { avatar: null }).then((r) => r.json()), {
+      avatar: null,
+    });
+    assert.deepEqual(await f.owner.call(target).then((r) => r.json()), { avatar: null });
+    const cleared = await client.session(await client.call('/api/v1/session'));
+    assert.ok(!('avatarVersion' in cleared.user!));
+  },
+);
+
+test(
   'an administrator can create a scoped user who can sign in without an invitation',
   options,
   async (t) => {
