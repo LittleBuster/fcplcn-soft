@@ -87,8 +87,28 @@ async function checkControllers({ browser, createMock, artifacts }) {
     await page.locator('#login-form button').click();
     await page.locator('#app-view').waitFor({ state: 'visible' });
     await page.locator('#tab-controllers').click();
-    await page.locator('#lights-tile-enabled').waitFor();
-    assert.equal(await page.locator('[data-controller-id]').count(), 11);
+    await page.locator('.module-off #lights-open').waitFor();
+    const pictures = await page.locator('[data-controller-id]').evaluateAll((tiles) =>
+      tiles.map((tile) => {
+        const id = tile.dataset.controllerId;
+        const svg = tile.querySelector('.tile-icon');
+        const heading = document.getElementById(id + '-page-title');
+        return {
+          id,
+          tileIcon: svg.querySelector('use').getAttribute('href'),
+          headingIcon: heading.querySelector('use').getAttribute('href'),
+          drawn: svg.getBBox().width > 0 && svg.getBBox().height > 0,
+        };
+      }),
+    );
+    assert.equal(pictures.length, 11);
+    for (const { id, tileIcon, headingIcon, drawn } of pictures) {
+      assert.ok(drawn, `Visible artwork for ${id}`);
+      assert.equal(tileIcon, headingIcon, `Shared tile and heading artwork for ${id}`);
+    }
+    assert.equal(new Set(pictures.map(({ tileIcon }) => tileIcon)).size, pictures.length);
+    const lamp = page.locator('#lights-open .tile-icon');
+    const lampOff = await lamp.evaluate((icon) => getComputedStyle(icon).color);
     const initial = await (await context.request.get(`${url}/api/v1/controllers`)).json();
     assert.equal(initial.resources.length, 40);
     assert.equal(
@@ -100,6 +120,12 @@ async function checkControllers({ browser, createMock, artifacts }) {
     const enableLight = waitPost('lights');
     await page.locator('#lights-tile-enabled').click();
     assert.equal((await enableLight).status(), 200);
+    await page.locator('.module-on #lights-open').waitFor();
+    assert.notEqual(await lamp.evaluate((icon) => getComputedStyle(icon).color), lampOff);
+    assert.equal(
+      await lamp.evaluate((icon) => getComputedStyle(icon).getPropertyValue('--lamp-rays')),
+      '1',
+    );
     assert.equal(
       await page.locator('#controllers-list-view').isVisible(),
       true,

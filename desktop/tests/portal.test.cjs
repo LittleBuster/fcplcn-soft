@@ -42,6 +42,26 @@ async function client(role = 'owner') {
   return { api, calls, routes, account, membership, hub, cloud };
 }
 
+test('avatar requests are account scoped and editing other users requires an administrator', async () => {
+  const { api, calls, cloud, hub } = await client('viewer');
+  await api.portal(undefined, 'cloud', '/auth/avatar');
+  await api.portal(undefined, 'cloud', '/auth/avatar', 'POST', { avatar: null });
+  const route = '/admin/users/' + id + '/avatar';
+  await assert.rejects(cloud(route), { code: 'FORBIDDEN' });
+  await assert.rejects(cloud(route, 'POST', { avatar: null }), { code: 'FORBIDDEN' });
+  await assert.rejects(hub('/auth/avatar'), { code: 'FORBIDDEN' });
+  assert.deepEqual(
+    calls.map((request) => request.key),
+    ['GET /auth/avatar', 'POST /auth/avatar'],
+  );
+  const admin = await client();
+  await admin.cloud(route);
+  await admin.cloud(route, 'POST', { avatar: null });
+  await assert.rejects(admin.cloud(route, 'DELETE', {}), { code: 'FORBIDDEN' });
+  await assert.rejects(admin.cloud('/admin/users/invalid/avatar'), { code: 'FORBIDDEN' });
+  assert.equal(admin.calls.length, 2);
+});
+
 test('portal only forwards supported method/path pairs for the selected home', async () => {
   const { api, calls, hub, cloud } = await client();
   for (const route of [

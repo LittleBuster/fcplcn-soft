@@ -82,6 +82,7 @@
 }
 .devices :is(.pult-tile-source, .pult-tile-footer > button):enabled:hover {
   background: #29323a;
+  border-color: var(--line);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .devices :is(.pult-tile-source, .pult-tile-footer > button):enabled:active {

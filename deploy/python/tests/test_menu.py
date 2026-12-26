@@ -2,10 +2,12 @@ import contextlib
 import io
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import fcplcn
 import menu
 
 
@@ -107,6 +109,18 @@ class InstallerMenuTests(unittest.TestCase):
         self.assertIn("5 — Восстановить хаб из ZIP", output)
         self.assertNotIn("Выберите компонент", output)
         execute.assert_called_once_with("/bin/bash", ["bash", self.installer, "restore-zip", "hub", "--dir", "/hub"])
+
+    def test_change_address_prompts_for_a_directory_only_when_default_cloud_is_missing(self):
+        args = fcplcn.parser().parse_args(["cloud", "change-address"])
+        with tempfile.TemporaryDirectory() as root, patch("sys.stdin.isatty", return_value=True):
+            default = Path(root) / "missing"
+            cloud = Path(root).resolve() / "installed cloud"
+            (cloud / "current").mkdir(parents=True)
+            (cloud / "current/release.json").touch()
+            with patch("builtins.input", return_value=str(cloud)) as read:
+                self.assertEqual(fcplcn.select_cloud_installation(args, default), cloud)
+                self.assertEqual(fcplcn.select_cloud_installation(args, cloud), cloud)
+                read.assert_called_once()
 
     def test_exit_eof_and_interrupt_never_start_installer(self):
         for inputs, exit_code in (([""], 0), (["3", EOFError()], 0), ([KeyboardInterrupt()], 130)):

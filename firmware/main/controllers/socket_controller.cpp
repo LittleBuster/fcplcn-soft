@@ -781,6 +781,18 @@ cJSON* heating_alarm_status_json()
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Copy port assignments under the controller lock without accessing hardware.
+ * @return Owned array for cJSON_Delete(), or nullptr on allocation failure.
+ * @endcond
+ */
+cJSON* controllers_resources_json()
+{
+    std::lock_guard lock(controller_mutex);
+    return resources_locked(true);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Capture all module snapshots and the resource-owner catalog atomically.
  * @return Owned JSON object, or nullptr on allocation failure.
  * @details Disabled rows keep their claims. Sensors are shared only by distinct

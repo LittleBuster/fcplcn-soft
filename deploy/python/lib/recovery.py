@@ -17,16 +17,17 @@ def pending_recovery(state):
         return None
     entry = read_json(path)
     if (not isinstance(entry, dict) or entry.get("version") != 1
-            or entry.get("phase") not in ("update", "restoring", "restored")
+            or entry.get("phase") not in ("update", "change-address", "restoring", "restored")
             or not all(isinstance(entry.get(key), str) and entry[key]
                        for key in ("role", "project", "platform", "revision"))):
         raise DeploymentError("Повреждена запись о восстановлении установки FCPLCn.")
-    if entry["phase"] == "update":
+    if entry["phase"] in ("update", "change-address"):
         if not isinstance(entry.get("safety"), str) or not entry["safety"]:
-            raise DeploymentError("В записи обновления отсутствует путь к резервной копии.")
+            raise DeploymentError("В записи восстановления отсутствует путь к резервной копии.")
         current = Path(state) / "current/release.json"
         # A committed upgrade can leave its checkpoint behind if the process dies after publish.
-        if current.is_file() and read_json(current).get("revision") == entry["revision"]:
+        if (entry["phase"] == "update" and current.is_file()
+                and read_json(current).get("revision") == entry["revision"]):
             return None
     elif (not isinstance(entry.get("source"), str) or not entry["source"]
           or not isinstance(entry.get("digest"), str) or not entry["digest"]

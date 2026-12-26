@@ -1,6 +1,6 @@
 /**
  * @file auth.cpp
- * @brief Credential verification, rate-limited fixed-lifetime sessions and durable account changes.
+ * @brief Shared web and console login, HTTP sessions and durable account changes.
  * @details PBKDF2 runs outside the credential mutex. A single verification slot bounds CPU work,
  * and a generation check rejects a result computed for replaced credentials. Account
  * mutation enters the global settings gate before taking module/store locks.
@@ -506,6 +506,52 @@ start_verification(Credentials& credentials, std::uint64_t& generation, Verifica
 }
 
 /**
+ * @brief Verify a login and complete it while the checked account generation is current.
+ * @tparam Complete Callable taking the monotonic time and returning an AuthResult.
+ * @param[in] username Candidate account name.
+ * @param[in] password Candidate password, including the empty factory password.
+ * @param[in] complete Session-specific action called under g_mutex only on successful verification.
+ * @return Shared verification error or the result of completing the login.
+ * @note Web and console share both the KDF slot and the failed-attempt deadline.
+ */
+template <typename Complete>
+AuthResult verify_login(const std::string& username, const std::string& password, Complete complete)
+{
+    if (!valid_username(username) || !valid_password(password)) {
+        return AuthResult::InvalidInput;
+    }
+    Credentials credentials;
+    std::uint64_t generation = 0;
+    VerificationGuard verification;
+    const auto begin = start_verification(credentials, generation, verification);
+    if (begin != AuthResult::Ok) {
+        return begin;
+    }
+    Hash derived{};
+    if (!derive_password(password, credentials.salt, credentials.iterations, derived)) {
+        return AuthResult::InternalError;
+    }
+    const bool password_matches = equal_secret(derived, credentials.hash);
+    wipe(derived.data(), derived.size());
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (generation != g_generation) {
+        return AuthResult::InvalidCredentials;
+    }
+    const auto now = esp_timer_get_time();
+    if (!password_matches || username != credentials.username) {
+        failed_attempt(now);
+        return AuthResult::InvalidCredentials;
+    }
+
+    const auto result = complete(now);
+    if (result == AuthResult::Ok) {
+        g_failures = 0;
+        g_next_attempt_us = 0;
+    }
+    return result;
+}
+
+/**
  * @brief Format and attach a fixed-lifetime, HttpOnly session cookie header.
  * @param[in] request Borrowed live HTTP request.
  * @param[in] token Session token to encode as lowercase hexadecimal.
@@ -535,6 +581,62 @@ set_session_cookie(httpd_req_t* request, const Token& token, AuthCookie& cookie,
         return ESP_ERR_INVALID_SIZE;
     }
     return httpd_resp_set_hdr(request, "Set-Cookie", cookie.value.data());
+}
+
+/**
+ * @brief Rotate an existing HTTP session or issue a new one after login.
+ * @param[in] request Valid HTTP request from the caller.
+ * @param[out] cookie Borrowed response header storage.
+ * @param[in] secure_cookie True for an actual TLS request.
+ * @param[in] now Monotonic time in microseconds.
+ * @return Ok or InternalError if setting the response header failed.
+ * @pre The caller holds g_mutex and has verified the current account.
+ */
+AuthResult
+issue_http_session(httpd_req_t* request, AuthCookie& cookie, bool secure_cookie, std::int64_t now)
+{
+    expire_sessions(now);
+    Token previous_token{};
+    const bool has_previous = request_token(request, previous_token);
+    std::size_t chosen = kMaxSessions;
+    if (has_previous) {
+        for (std::size_t i = 0; i < g_sessions.size(); ++i) {
+            if (g_sessions[i].active && equal_secret(g_sessions[i].token, previous_token)) {
+                chosen = i;
+                break;
+            }
+        }
+    }
+    if (chosen == kMaxSessions) {
+        for (std::size_t i = 0; i < g_sessions.size(); ++i) {
+            if (!g_sessions[i].active) {
+                chosen = i;
+                break;
+            }
+        }
+    }
+    wipe(previous_token.data(), previous_token.size());
+    if (chosen == kMaxSessions) {
+        chosen = static_cast<std::size_t>(
+            std::min_element(g_sessions.begin(),
+                             g_sessions.end(),
+                             [](const Session& left, const Session& right) {
+                                 return left.last_used_us < right.last_used_us;
+                             })
+            - g_sessions.begin());
+    }
+    Session replacement{};
+    esp_fill_random(replacement.token.data(), replacement.token.size());
+    replacement.active = true;
+    replacement.last_used_us = now;
+    replacement.expires_us = now + kSessionLifetimeUs;
+    if (set_session_cookie(request, replacement.token, cookie, secure_cookie) != ESP_OK) {
+        wipe(replacement.token.data(), replacement.token.size());
+        return AuthResult::InternalError;
+    }
+    g_sessions[chosen] = replacement;
+    wipe(replacement.token.data(), replacement.token.size());
+    return AuthResult::Ok;
 }
 }  // namespace
 
@@ -643,76 +745,47 @@ AuthResult auth_login(httpd_req_t* request,
                       AuthCookie& cookie,
                       bool secure_cookie)
 {
-    if (request == nullptr || !valid_username(username) || !valid_password(password)) {
+    if (request == nullptr) {
         return AuthResult::InvalidInput;
     }
-    Credentials credentials;
-    std::uint64_t generation = 0;
-    VerificationGuard verification;
-    const auto begin = start_verification(credentials, generation, verification);
-    if (begin != AuthResult::Ok) {
-        return begin;
-    }
-    Hash derived{};
-    if (!derive_password(password, credentials.salt, credentials.iterations, derived)) {
-        return AuthResult::InternalError;
-    }
-    const bool password_matches = equal_secret(derived, credentials.hash);
-    wipe(derived.data(), derived.size());
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (generation != g_generation) {
-        return AuthResult::InvalidCredentials;
-    }
-    const auto now = esp_timer_get_time();
-    if (!password_matches || username != credentials.username) {
-        failed_attempt(now);
-        return AuthResult::InvalidCredentials;
-    }
+    return verify_login(username, password, [&](std::int64_t now) {
+        return issue_http_session(request, cookie, secure_cookie, now);
+    });
+}
 
-    expire_sessions(now);
-    Token previous_token{};
-    const bool has_previous = request_token(request, previous_token);
-    std::size_t chosen = kMaxSessions;
-    if (has_previous) {
-        for (std::size_t i = 0; i < g_sessions.size(); ++i) {
-            if (g_sessions[i].active && equal_secret(g_sessions[i].token, previous_token)) {
-                chosen = i;
-                break;
-            }
-        }
-    }
-    if (chosen == kMaxSessions) {
-        for (std::size_t i = 0; i < g_sessions.size(); ++i) {
-            if (!g_sessions[i].active) {
-                chosen = i;
-                break;
-            }
-        }
-    }
-    wipe(previous_token.data(), previous_token.size());
-    if (chosen == kMaxSessions) {
-        chosen = static_cast<std::size_t>(
-            std::min_element(g_sessions.begin(),
-                             g_sessions.end(),
-                             [](const Session& left, const Session& right) {
-                                 return left.last_used_us < right.last_used_us;
-                             })
-            - g_sessions.begin());
-    }
-    Session replacement{};
-    esp_fill_random(replacement.token.data(), replacement.token.size());
-    replacement.active = true;
-    replacement.last_used_us = now;
-    replacement.expires_us = now + kSessionLifetimeUs;
-    if (set_session_cookie(request, replacement.token, cookie, secure_cookie) != ESP_OK) {
-        wipe(replacement.token.data(), replacement.token.size());
-        return AuthResult::InternalError;
-    }
-    g_sessions[chosen] = replacement;
-    wipe(replacement.token.data(), replacement.token.size());
-    g_failures = 0;
-    g_next_attempt_us = 0;
-    return AuthResult::Ok;
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Authenticate a local console against the shared account and login backoff.
+ * @param[in] username UTF-8 account name, 1..64 bytes without controls.
+ * @param[in] password Password bytes, 0..128 bytes without embedded NUL.
+ * @param[out] generation Current account generation on success, zero on failure.
+ * @return Login outcome. No HTTP session is created, rotated or evicted.
+ * @note Keep generation in trusted console RAM only. Clear it on logout or timeout.
+ * @endcond
+ */
+AuthResult auth_console_login(const std::string& username,
+                              const std::string& password,
+                              std::uint64_t& generation)
+{
+    generation = 0;
+    return verify_login(username, password, [&](std::int64_t) {
+        generation = g_generation;
+        return AuthResult::Ok;
+    });
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Check whether the account has changed since a successful console login.
+ * @param[in] generation Value held by the console for this boot, never user input.
+ * @return True only for a nonzero generation matching the initialized account.
+ * @note The console owns session lifetime and must check this before each command.
+ * @endcond
+ */
+bool auth_console_valid(std::uint64_t generation)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_initialized && generation != 0 && generation == g_generation;
 }
 
 /**
@@ -758,7 +831,7 @@ esp_err_t auth_logout(httpd_req_t* request, AuthCookie& cookie, bool secure_cook
  * @param[in] new_username Valid UTF-8 account name.
  * @param[in] new_password nullopt preserves the password; an empty string clears it.
  * @return Outcome. Successful persistence invalidates all sessions, including the caller.
- * @pre The HTTP layer first requires a valid session and matching Origin/Host.
+ * @pre The caller requires a valid session. HTTP additionally requires matching Origin/Host.
  * @note Thread-safe; takes a SettingsWriteGuard before authentication/store locks.
  * @endcond
  */

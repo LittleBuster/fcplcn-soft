@@ -60,7 +60,7 @@ export function HubLayout({
             onClick={() => navigate('pult')}
             data-nav="pult"
           >
-            <Icon name="tablet" />
+            <Icon name="dashboard" />
             Пульт
           </button>
           <button
@@ -94,7 +94,7 @@ export function HubLayout({
             onClick={() => navigate('scenes')}
             data-nav="scenes"
           >
-            <Icon name="prepare" />
+            <Icon name="scenes" />
             Сценарии
           </button>
           {!portal && (
@@ -112,7 +112,7 @@ export function HubLayout({
             onClick={() => navigate('activity')}
             data-nav="activity"
           >
-            <Icon name="activity" />
+            <Icon name="events" />
             Журнал событий
           </button>
           {!portal ? (

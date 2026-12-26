@@ -51,7 +51,7 @@ export function HomeNavigation({
           class={view === 'control' ? 'active' : ''}
           onClick={() => setView('control')}
         >
-          <Icon name="home" />
+          <Icon name="dashboard" />
           {isAdmin ? 'Управление' : 'Пульт'}
         </button>
         <button
@@ -100,7 +100,7 @@ export function HomeNavigation({
             class={view === 'firmware' ? 'active' : ''}
             onClick={() => setView('firmware')}
           >
-            <Icon name="hub" />
+            <Icon name="download" />
             Прошивка PLC
           </button>
         ) : null}
@@ -109,7 +109,7 @@ export function HomeNavigation({
           class={view === 'history' ? 'active' : ''}
           onClick={() => setView('history')}
         >
-          <Icon name="clock" />
+          <Icon name="events" />
           Журнал
         </button>
       </nav>

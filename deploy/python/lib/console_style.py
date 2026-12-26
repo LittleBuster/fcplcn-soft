@@ -8,12 +8,18 @@ import unicodedata
 
 
 PALETTE = {
-    "accent": "\x1b[96m",
+    "accent": "\x1b[38;5;122m",
     "muted": "\x1b[90m",
-    "success": "\x1b[92m",
+    "success": "\x1b[38;5;115m",
     "error": "\x1b[91m",
     "bold": "\x1b[1m",
-    "selected": "\x1b[1;97;44m",
+    "selected": "\x1b[1;38;5;235;48;5;115m",
+}
+TRUECOLOR = {
+    **PALETTE,
+    "accent": "\x1b[38;2;131;229;193m",
+    "success": "\x1b[38;2;166;239;215m",
+    "selected": "\x1b[1;38;2;9;42;33;48;2;131;229;193m",
 }
 RESET = "\x1b[0m"
 
@@ -28,7 +34,8 @@ def interactive(stream):
 
 def paint(text, style, stream):
     if interactive(stream) and "NO_COLOR" not in os.environ:
-        return PALETTE[style] + text + RESET
+        colors = TRUECOLOR if os.environ.get("COLORTERM") in ("truecolor", "24bit") else PALETTE
+        return colors[style] + text + RESET
     return text
 
 

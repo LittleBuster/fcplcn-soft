@@ -28,6 +28,7 @@ interface Membership {
 }
 interface AdminUserRow {
   id: string;
+  avatar_version: string | null;
   username: string;
   email: string | null;
   name: string;
@@ -36,11 +37,12 @@ interface AdminUserRow {
   home_ids: string[];
 }
 const adminUserProjection = `
-  SELECT u.id,u.username,u.email,u.name,u.is_admin,u.notifications_enabled,
+  SELECT u.id,u.username,u.email,u.name,u.is_admin,u.notifications_enabled,u.avatar_version,
          ARRAY(SELECT m.home_id FROM cloud_members m WHERE m.user_id=u.id ORDER BY m.home_id) AS home_ids
   FROM cloud_users u`;
 const adminUserView = (row: AdminUserRow): AdminUserView => ({
   id: row.id,
+  ...(row.avatar_version && { avatarVersion: row.avatar_version }),
   username: row.username,
   email: row.email,
   name: row.name,
@@ -79,6 +81,27 @@ export class CloudHomes {
   async requireAdmin(actor: string, sql: SQL = this.db): Promise<void> {
     if (!(await sql.query('SELECT 1 FROM cloud_users WHERE id=$1 AND is_admin', [actor])).rowCount)
       throw new CloudError('Действие доступно администратору облака', 403);
+  }
+  /** An explicit target always denotes the administrator route. Omitted data means read, null deletes. */
+  async userAvatar(actor: string, target: string | undefined, image?: Buffer | null) {
+    const userId = target ?? actor;
+    if (!uuid(userId)) throw new CloudError('Пользователь не найден', 404);
+    async function access(sql: SQL) {
+      const { rows } = await sql.query<{ avatar_jpeg: Buffer | null }>(
+        image === undefined
+          ? 'SELECT avatar_jpeg FROM cloud_users WHERE id=$1'
+          : 'UPDATE cloud_users SET avatar_jpeg=$2,avatar_version=$3 WHERE id=$1 RETURNING avatar_jpeg',
+        image === undefined ? [userId] : [userId, image, image ? randomUUID() : null],
+      );
+      if (!rows[0]) throw new CloudError('Пользователь не найден', 404);
+      return { avatar: rows[0].avatar_jpeg?.toString('base64') ?? null };
+    }
+    if (target === undefined) return access(this.db);
+    return this.db.transaction(async (sql) => {
+      await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
+      await this.requireAdmin(actor, sql);
+      return access(sql);
+    });
   }
   async lockConfiguration(sql: SQL, actor: string, homeId: string): Promise<HomeView> {
     if (!uuid(homeId)) throw new CloudError('Дом не найден', 404);

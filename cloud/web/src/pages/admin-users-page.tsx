@@ -10,21 +10,27 @@ import { AdminUserPermissions } from '../components/admin-user-permissions';
 import { ChangePasswordDialog } from '../components/change-password-dialog';
 import { CreateUserDialog } from '../components/create-user-dialog';
 import { Icon } from '../icons';
+import { useAvatar } from '../hooks/use-avatar';
+import { UserPhoto } from '../components/user-photo';
 import { failure } from '../lib/presentation';
 
 function UserCard({
   user,
   homes,
   onSaved,
+  onPhotoSaved,
   onChangePassword,
 }: {
   user: AdminUserView;
   homes: AdminUsersView['homes'];
   onSaved: (user: AdminUserView) => void;
+  onPhotoSaved: (id: string) => void;
   onChangePassword?: (button: HTMLButtonElement) => void;
 }) {
   const [draft, setDraft] = useState<AdminUserUpdate>(user);
   const [saving, setSaving] = useState(false);
+  const [editingPhoto, setEditingPhoto] = useState(false);
+  const photo = useAvatar(user, true);
   const [status, setStatus] = useState<{ error: boolean; message: string }>();
   const pending = useRef<AbortController | null>(null);
   const changed =
@@ -79,9 +85,20 @@ function UserCard({
       }}
     >
       <header class="admin-user-identity">
-        <span class="person-avatar" aria-hidden="true">
-          {user.name.slice(0, 1).toLocaleUpperCase('ru')}
-        </span>
+        <button
+          type="button"
+          class="person-avatar"
+          aria-label={`Фото профиля «${user.name}»`}
+          aria-expanded={editingPhoto}
+          onClick={() => setEditingPhoto(!editingPhoto)}
+        >
+          {photo.avatar ? (
+            <img src={'data:image/jpeg;base64,' + photo.avatar} alt="" />
+          ) : (
+            user.name.slice(0, 1).toLocaleUpperCase('ru')
+          )}
+          <Icon name="pencil" />
+        </button>
         <div>
           <h2>{user.name}</h2>
           <span>
@@ -102,6 +119,9 @@ function UserCard({
           </button>
         )}
       </header>
+      {editingPhoto && (
+        <UserPhoto name={user.name} photo={photo} onSaved={() => onPhotoSaved(user.id)} />
+      )}
       <AdminUserPermissions value={draft} homes={homes} disabled={saving} onChange={edit} />
       <footer class="admin-user-footer">
         {status ? (
@@ -244,6 +264,7 @@ export function AdminUsersPage({
               user={user}
               homes={directory.homes}
               onSaved={acceptUser}
+              onPhotoSaved={onUserSaved}
               onChangePassword={
                 currentUser?.isAdmin && user.id === currentUser.id && user.isAdmin
                   ? (button) => {

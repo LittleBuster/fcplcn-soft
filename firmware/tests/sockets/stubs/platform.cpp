@@ -35,6 +35,7 @@ nvs_handle_t next_handle = 1;
 bool commit_error = false, write_error = false, write_after_apply_error = false;
 bool off_write_error = false;
 unsigned commit_count = 0, fram_commit_count = 0;
+unsigned state_read_timeouts = 0;
 std::array<std::uint8_t, 8192> fram_bytes{};
 bool fram_present = true, fram_commit_error = false;
 constexpr std::array<std::uint8_t, 8> fram_commit_marker = {
@@ -101,6 +102,7 @@ void reset()
     relay_read_hook_id.clear();
     relay_read_hook = nullptr;
     commit_count = fram_commit_count = 0;
+    state_read_timeouts = 0;
     fram_bytes.fill(0xff);
     fram_present = true;
     fram_commit_error = false;
@@ -263,6 +265,12 @@ void fail_fram_commit()
 {
     std::lock_guard<std::mutex> lock(mutex);
     fram_commit_error = true;
+}
+
+void timeout_state_reads(unsigned count)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    state_read_timeouts = count;
 }
 
 void set_fram_present(bool value)
@@ -510,6 +518,10 @@ void nvs_close(nvs_handle_t id)
 esp_err_t state_memory_read(std::uint16_t offset, std::uint8_t* data, std::size_t length)
 {
     std::lock_guard<std::mutex> lock(mutex);
+    if (state_read_timeouts) {
+        --state_read_timeouts;
+        return ESP_ERR_TIMEOUT;
+    }
     if (!fram_present)
         return ESP_ERR_NOT_FOUND;
     if (!data || offset > fram_bytes.size() || length > fram_bytes.size() - offset)

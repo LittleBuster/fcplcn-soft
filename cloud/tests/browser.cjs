@@ -220,6 +220,16 @@ async function checkDirectUserCreation({ page, browser, base, homeId, request, s
     const userCard = page.locator(`[data-admin-user="${user.id}"]`);
     await expect(userCard).toBeVisible();
     await expect(userCard.getByLabel('Дом FCPLCn', { exact: true })).toBeChecked();
+    const badge = userCard.locator('.person-avatar');
+    const sample = await badge.screenshot();
+    await badge.click();
+    await userCard.locator('input[type=file]').setInputFiles({
+      name: 'profile.png',
+      mimeType: 'image/png',
+      buffer: sample,
+    });
+    await userCard.locator('[data-avatar-save]').click();
+    await expect(badge.locator('img')).toBeVisible();
 
     const member = await context.newPage();
     await member.goto(base);
@@ -228,6 +238,7 @@ async function checkDirectUserCreation({ page, browser, base, homeId, request, s
     await member.getByRole('button', { name: 'Войти', exact: true }).click();
     await expect(member.locator('#selected-home option')).toHaveCount(1);
     await expect(member.locator('#selected-home')).toHaveValue(homeId);
+    await expect(member.locator('.account-button .avatar img')).toBeVisible();
     await expect(
       member
         .frameLocator('[data-hub-portal]')
@@ -785,6 +796,18 @@ async function run() {
     await expect.poll(async () => (await session()).user?.username).toBe('sergey');
     await expect(page.getByRole('heading', { name: 'Профиль и безопасность' })).toBeVisible();
     const defaultId = (await session()).user.id;
+    const avatar = page.locator('.account-button .avatar img');
+    const editor = page.locator('.account-grid .avatar-editor');
+    await editor.locator('input[type=file]').setInputFiles({
+      name: 'profile.png',
+      mimeType: 'image/png',
+      buffer: await page.locator('.cloud-topbar .brand-symbol').screenshot(),
+    });
+    await expect(editor.locator('[data-avatar-save]')).toBeEnabled();
+    await expect(avatar).toHaveCount(0);
+    await editor.locator('[data-avatar-save]').click();
+    await expect(avatar).toHaveJSProperty('naturalWidth', 256);
+    const savedPhoto = await avatar.getAttribute('src');
     await shot('cloud-account-desktop');
     const oldLogin = await browser.newContext();
     assert.equal(
@@ -802,6 +825,7 @@ async function run() {
     await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
     await page.reload();
     assert.equal((await session()).user.username, 'sergey');
+    await expect(avatar).toHaveAttribute('src', savedPhoto);
     assert.equal((await session()).user.id, defaultId);
     assert.equal(
       Number((await db.query('SELECT count(*) AS count FROM cloud_users')).rows[0].count),
@@ -969,6 +993,16 @@ async function run() {
     await page.locator('[data-cloud-nav="control"]').click();
     const portal = page.frameLocator('[data-hub-portal]');
     await portal.locator('[data-device-id="fcplcn-demo-living"]').waitFor();
+    // The portal is built separately. Check the actual drawings on both sides of the iframe.
+    for (const [cloudTab, hubTab] of [
+      ['control', 'pult'],
+      ['connection', 'devices'],
+      ['history', 'activity'],
+    ]) {
+      const shape = await page.locator(`[data-cloud-nav="${cloudTab}"] svg path`).getAttribute('d');
+      assert.ok(shape);
+      await expect(portal.locator(`[data-nav="${hubTab}"] svg path`)).toHaveAttribute('d', shape);
+    }
     await checkHubPlcDiscovery(page, portal, homeId, artifacts);
     if (!illustrationOnly && !securityOnly && !noticesOnly && !leaksOnly)
       await require('./portal-resize.cjs').checkPortalResize({

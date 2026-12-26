@@ -23,7 +23,7 @@ const eepromProfile = Object.freeze({
   address: 0x50,
   capacityBytes: 65536,
   pageSizeBytes: 128,
-  writeCycleTimeoutMs: 10,
+  writeCycleTimeoutMs: 40,
 });
 const eepromBoardProfile = Object.freeze({
   boardId: eepromBoardId,

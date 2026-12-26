@@ -332,9 +332,11 @@ export class DemoPLC {
     else this.fixture.config.device.name = preset.name;
     for (const [id, temperature] of Object.entries(preset.temperatures))
       this.fixture.setMeteoTemperature(id, temperature);
-    if (seeded && preset.controllers.tanks?.enabled) {
-      void this.fixture.controllers.simulateTankLevel({ id: 'tank-water', wet: [true, false] });
-    }
+    if (seeded && preset.controllers.tanks?.enabled)
+      for (const [id, wet] of Object.entries(preset.tankLevels ?? {}))
+        void this.fixture.controllers.simulateTankLevel({ id, wet });
+    for (const id of preset.activeInputs ?? [])
+      this.fixture.controllers.simulateInput({ id, pressed: true });
     if (seeded && preset.alarm) {
       this.fixture.hardware.setInputLevel('in-0/1', true);
       for (let i = 0; i < 3; i++) this.fixture.controllers.advanceSecurityTime(25);

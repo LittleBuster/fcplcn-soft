@@ -30,11 +30,12 @@ idf_component_register(
         "ssd1306.cpp"
         "st7701.cpp"
         "state_memory.cpp"
+        "usb_console.cpp"
     INCLUDE_DIRS "."
     REQUIRES esp_eth
     PRIV_REQUIRES platform esp_driver_gpio esp_driver_i2c esp_driver_spi esp_driver_sdspi
                   fatfs esp_driver_sdmmc esp_driver_tsens esp_lcd
-                  esp_driver_uart esp_driver_twai esp_hal_uart
+                  esp_driver_usb_serial_jtag esp_driver_uart esp_driver_twai esp_hal_uart
                   esp_timer espressif__cjson espressif__w5500 espressif__onewire_bus esp-idf-lib__dht
 )
 

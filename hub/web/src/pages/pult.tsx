@@ -116,7 +116,7 @@ export function PultPage({
           data-pult-tab="scenes"
           onClick={() => onSelectSceneGroup(sceneGroup ?? 'instant')}
         >
-          <Icon name="prepare" />
+          <Icon name="scenes" />
           Сценарии
         </button>
         <button

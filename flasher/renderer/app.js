@@ -9,7 +9,6 @@ const fields = {
   flashBaud: $('#flash-baud'),
   bootBaud: $('#boot-baud'),
   monitorBaud: $('#monitor-baud'),
-  command: $('#serial-input'),
   ending: $('#ending'),
 };
 const tabs = Array.from(document.querySelectorAll('[data-tab]'), (button) => button.dataset.tab);
@@ -29,7 +28,6 @@ const state = {
   choosing: false,
   serial: { connected: false, connecting: false },
   serialPending: false,
-  sending: false,
   activeTab: 'firmware',
   diagnostics: [],
 };
@@ -126,7 +124,7 @@ function formatBytes(bytes) {
 }
 
 function updateIdle() {
-  return !busy() && !state.serialPending && !state.serial.connecting && !state.sending && !$('#diagnostic-dialog').open;
+  return !busy() && !state.serialPending && !state.serial.connecting && !serialLog.sending && !$('#diagnostic-dialog').open;
 }
 
 function renderUpdateIndicator() {
@@ -371,9 +369,6 @@ function idleProgress(error = '') {
     progressText('Не удалось подготовить прошивку', error);
   } else {
     operationStatus(action, 'idle', 'Ожидание');
-    if (!binary) progressText('Готов к сборке', 'Выберите плату и нажмите «Собрать».');
-    else if (state.binary) progressText('Файл проверен', 'Выберите USB-порт и нажмите «Записать прошивку».');
-    else progressText('Выберите файл прошивки', 'После выбора Flasher проверит образ для ESP32-S3.');
   }
 }
 
@@ -517,8 +512,7 @@ function showDiagnostics(action, result) {
   list.scrollTop = 0;
 }
 
-// Rendering whole text nodes keeps serial data and process output separate from HTML.
-// Keep a bounded history for long-running builds and continuous serial monitoring.
+// Keep a bounded, plain-text history for long-running builds.
 function makeLog(id, clearButton, copyButton, autoFollow) {
   const element = $(id);
   const placeholder = element.textContent;
@@ -574,7 +568,19 @@ function makeLog(id, clearButton, copyButton, autoFollow) {
 }
 
 const buildLog = makeLog('#build-log', '#clear-build', '#copy-build', () => true);
-const serialLog = makeLog('#serial-log', '#clear-serial', '#copy-serial', () => $('#autoscroll').checked);
+const serialLog = SerialTerminal.attach({
+  surface: $('#serial-log'),
+  ending: fields.ending,
+  autoscroll: $('#autoscroll'),
+  clearButton: $('#clear-serial'),
+  copyButton: $('#copy-serial'),
+  write: (text, ending) => api.serialSend(text, ending),
+  onError: (error) => serialLog.append(`\n${errorText(error)}\n`),
+  onDrain() {
+    if (updater.pending) presentUpdate();
+    renderUpdateIndicator();
+  },
+});
 
 function busy() {
   return Boolean(state.pendingRun || state.operation || state.choosing || updater.active);
@@ -599,7 +605,10 @@ function setTab(tab, keyboard = false) {
     if (keyboard && active) button.focus();
   }
   if (tab === 'log') buildLog.follow();
-  if (tab === 'monitor' && $('#autoscroll').checked) serialLog.follow();
+  if (tab === 'monitor') {
+    if ($('#autoscroll').checked) serialLog.follow();
+    serialLog.focus();
+  }
 }
 
 function option(value, label) {
@@ -674,6 +683,33 @@ function setMode(mode) {
   updateControls();
 }
 
+function showToolRequirements(binary, flashReady, sdkReady) {
+  const missing = binary ? state.info.missingBinaryTools : state.info.missingFlashTools;
+  const required = flashReady ? [] : [...(missing ?? ['esptool', 'pyserial'])];
+  if (!binary && !sdkReady) required.unshift('ESP-IDF 6.1');
+  const warning = $('#tools-warning');
+  const prepare = $('#prepare-tools');
+  const installing = (state.pendingRun || state.operation) === 'tools';
+  const needsSetup = required.length > 0;
+  const prompt = needsSetup ? 'Установите ' + new Intl.ListFormat('ru').format(required) : '';
+  status('#tools-status', installing ? 'busy' : needsSetup ? 'warning' : 'ok',
+    installing ? 'Установка инструментов' : needsSetup ? 'Нужна установка' : 'Инструменты готовы');
+  $('#tools-setup').hidden = binary && !needsSetup;
+  warning.hidden = !needsSetup || installing;
+  const heading = warning.querySelector('strong');
+  const note = warning.querySelector('p');
+  const details = binary && !sdkReady
+    ? 'Также установится ESP-IDF 6.1. Нужен интернет.'
+    : 'Для установки потребуется интернет.';
+  if (heading.textContent !== prompt) heading.textContent = prompt;
+  if (note.textContent !== details) note.textContent = details;
+  prepare.querySelector('span').textContent = needsSetup ? 'Установить' : 'Подготовить ESP-IDF';
+  prepare.title = needsSetup
+    ? 'Установить ESP-IDF 6.1, esptool и pyserial'
+    : 'Проверить и при необходимости обновить инструменты';
+  return prompt;
+}
+
 function updateControls() {
   const active = busy();
   const ready = Boolean(api && state.info);
@@ -683,16 +719,25 @@ function updateControls() {
   const connecting = state.serial.connecting === true;
   const serialLocked = state.serialPending || connecting;
   const flashing = state.pendingRun === 'flash' || state.operation === 'flash';
-  const flashReady = state.info?.flashReady ?? state.info?.toolchainReady;
-  const sdkReady = state.info?.sdkReady ?? state.info?.toolchainReady;
   const binary = state.mode === 'binary';
+  const flashReady = (binary ? state.info?.binaryReady : undefined) ?? state.info?.flashReady ?? state.info?.toolchainReady;
+  const sdkReady = state.info?.sdkReady ?? state.info?.toolchainReady;
   const imageReady = binary ? Boolean(state.binary) : profile && profile.bundleReady !== false;
   for (const button of document.querySelectorAll('[data-mode]')) button.disabled = active;
   $('#choose-binary').disabled = !api?.chooseBinary || active;
-  $('#binary-note').hidden = !binary || !state.binary;
-  if (ready) {
-    const toolsReady = binary ? flashReady : state.info.toolchainReady;
-    status('#tools-status', toolsReady ? 'ok' : 'warning', toolsReady ? 'Инструменты готовы' : 'Требуются инструменты');
+  $('#binary-note').hidden = !binary || !state.binary || !flashReady;
+  const prompt = ready ? showToolRequirements(binary, flashReady, sdkReady) : '';
+  if (!ready) $('#tools-setup').hidden = true;
+  if (ready && !active && $('#build-progress-panel').dataset.level === 'idle') {
+    if (!binary) {
+      if (!sdkReady) progressText('Подготовка к сборке', prompt);
+      else progressText('Готов к сборке', 'Выберите плату и нажмите «Собрать».');
+    } else if (!state.binary) {
+      progressText('Выберите файл прошивки', 'После выбора Flasher проверит образ для ESP32-S3.');
+    } else {
+      progressText('Файл проверен', !flashReady ? 'Перед записью установите недостающие инструменты.'
+        : !portAvailable ? 'Выберите USB-порт ПЛК.' : 'Нажмите «Записать прошивку».');
+    }
   }
   fields.profile.disabled = binary || !ready || active;
   fields.flashBaud.disabled = !ready || active;
@@ -703,16 +748,12 @@ function updateControls() {
   $('#refresh-ports').disabled = !api || active || state.scanning;
   $('#refresh-monitor').disabled = $('#refresh-ports').disabled;
   $('#choose-source').disabled = !api || active;
-  $('#prepare-tools').hidden = binary && Boolean(flashReady);
   $('#prepare-tools').disabled = !ready || active;
-  $('#prepare-tools').title = state.info?.toolchainReady
-    ? 'Проверить и при необходимости обновить инструменты'
-    : 'Установить инструменты сборки и записи прошивки';
   $('#clean').disabled = binary || !ready || active || !profile;
   $('#build').disabled = binary || !ready || active || !sdkReady || !profile;
   $('#flash').disabled = !ready || active || serialLocked || !flashReady || !portAvailable || !imageReady;
   $('#flash').title = !imageReady ? (binary ? 'Выберите файл .bin' : 'Сначала соберите прошивку')
-    : !flashReady ? 'Подготовьте инструменты записи'
+    : !flashReady ? prompt
     : !portAvailable ? 'Выберите USB-порт'
     : connected ? 'Отключить монитор и записать прошивку' : 'Записать выбранную прошивку';
   const action = state.pendingRun || state.operation;
@@ -723,9 +764,8 @@ function updateControls() {
   connect.classList.toggle('disconnect', connected || connecting);
   connect.querySelector('span').textContent = connecting ? 'Отменить' : connected ? 'Отключить' : 'Подключить';
   connect.disabled = !api || state.serialPending || (connected ? active : !connecting && (active || !portAvailable));
-  fields.command.disabled = !connected || state.sending || flashing || updater.active;
-  fields.ending.disabled = fields.command.disabled;
-  $('#send').disabled = fields.command.disabled || (!fields.command.value && fields.ending.value === 'none');
+  fields.ending.disabled = !api || !connected || serialLocked || flashing || updater.active;
+  serialLog.setWritable(!fields.ending.disabled, state.activeTab === 'monitor');
   $('#monitor-dot').hidden = !connected;
   profileDetail();
   presentUpdate();
@@ -825,6 +865,7 @@ async function chooseBinary() {
       ? 'Только для ПЛК с загрузчиком и штатной разметкой FCPLCn. После записи запустится OTA0.'
       : 'Перед записью убедитесь, что прошивка подходит вашей плате.';
     idleProgress();
+    await loadInfo();
     buildLog.append(`\n${file.name} · ${detail.textContent}\nSHA-256 · ${file.sha256}\n`);
     buildLog.follow();
   } catch (error) {
@@ -979,26 +1020,6 @@ function syncBaud(value) {
   fields.bootBaud.value = fields.monitorBaud.value = value;
 }
 
-async function send(event) {
-  event.preventDefault();
-  if (!api || !state.serial.connected || state.sending || updater.active) return;
-  const text = fields.command.value;
-  const ending = fields.ending.value;
-  if (!text && ending === 'none') return;
-  state.sending = true;
-  updateControls();
-  try {
-    await api.serialSend(text, ending);
-    fields.command.value = '';
-  } catch (error) {
-    serialLog.append(`\n${errorText(error)}\n`);
-  } finally {
-    state.sending = false;
-    updateControls();
-    fields.command.focus();
-  }
-}
-
 async function copyLog(log, button) {
   if (!api || !log.text()) return;
   const use = button.querySelector('use');
@@ -1052,9 +1073,6 @@ $('#build').addEventListener('click', () => run('build'));
 $('#flash').addEventListener('click', () => run('flash'));
 $('#stop').addEventListener('click', stop);
 $('#connect').addEventListener('click', toggleConnection);
-$('#send-form').addEventListener('submit', send);
-fields.command.addEventListener('input', updateControls);
-fields.ending.addEventListener('change', updateControls);
 $('#autoscroll').addEventListener('change', () => { if ($('#autoscroll').checked) serialLog.follow(); });
 $('#clear-build').addEventListener('click', buildLog.clear);
 $('#clear-serial').addEventListener('click', serialLog.clear);

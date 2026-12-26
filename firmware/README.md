@@ -8,6 +8,14 @@
 **FCPLCN-161608-1v0**, **FCPLC-080806-3v1**, **KINCONY-B8**, **KINCONY-B16**
 и **WAVESHARE-LCD-4**.
 
+## Настройка через USB
+
+[Руководство по USB-консоли](../docs/firmware/USB-CLI.md) поможет подключиться к ПЛК без сети.
+В [справочнике команд](../docs/firmware/USB-CLI-COMMANDS.md) приведены синтаксис, допустимые значения и примеры для каждого режима.
+Откройте USB Serial/JTAG в терминале на 115200 бод, нажмите Enter и войдите с учётной записью веб-интерфейса ПЛК.
+После входа введите `?`, `show wifi` или `show clock`. При простое сеанс и черновик настроек сохраняются.
+В `FCPLCn#` команда `exit` завершает сеанс и сразу выводит `login:`. Для возврата к журналу используйте `logout` или Ctrl+D.
+
 ## Настройка из хаба
 
 Штатная сервисная панель доступна внутри локального хаба: настройки контроллеров,
@@ -986,6 +994,7 @@ tools/firmware/preview-base
 
 ```sh
 tools/firmware/test-base-config
+tools/firmware/test-base-cli
 tools/firmware/test-base-auth
 tools/firmware/test-base-metrics
 tools/firmware/test-base-hardware-io

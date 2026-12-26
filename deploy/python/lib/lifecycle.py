@@ -7,8 +7,10 @@ from pathlib import Path
 import re
 import sys
 
-from .backups import make_backup, restore_backup
-from .cloud_endpoint import choose_endpoint, https_origin, normalize_endpoint
+from .backups import make_backup, restore_backup, restore_cloud_address
+from .cloud_endpoint import (
+    choose_endpoint, endpoint_ip, https_origin, normalize_endpoint, resolve_cloud_addresses, url_host,
+)
 from .common import DeploymentError, atomic_json, docker_prefix, host_platform, point_release, read_json
 from .docker import HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME, Stack, installed_stack
 from .hub_restore import restore_hub_zip
@@ -62,7 +64,8 @@ def validate_identity(args, metadata):
         raise DeploymentError("Каталог принадлежит другому типу установки FCPLCn.")
     if args.project and args.project != metadata["project"]:
         raise DeploymentError("Имя проекта существующей установки менять нельзя.")
-    if args.domain and normalize_endpoint(args.domain) != metadata.get("domain", ""):
+    if (args.domain and args.action != "change-address"
+            and normalize_endpoint(args.domain) != metadata.get("domain", "")):
         raise DeploymentError("Адрес существующего облака менять этой командой нельзя.")
     if metadata["platform"] != host_platform():
         raise DeploymentError("Архитектура установки отличается от текущей машины.")
@@ -323,7 +326,87 @@ def renew_certificates(stack):
     print(f"Резервная копия перед проверкой: {backup}")
 
 
+def change_cloud_address(args, old, checkout):
+    """Keep the installed release and switch its public HTTPS and MQTT identities together."""
+    previous = old.metadata["domain"]
+    ports = old.metadata.get("ports", {})
+    https_port = ports.get("https", 443)
+    print("Текущий адрес облака: " + https_origin(previous, https_port))
+    endpoint = args.domain
+    if not endpoint and not args.yes and sys.stdin.isatty():
+        endpoint = choose_endpoint()
+    if not endpoint:
+        raise DeploymentError("Для смены адреса укажите --domain NAME или --ip ADDRESS.")
+    endpoint = normalize_endpoint(endpoint)
+    if previous == endpoint:
+        print("Облако уже использует этот адрес. Службы и данные не изменены.")
+        return
+
+    candidate = Stack(old.runner, old.state, {**old.metadata, "domain": endpoint}, old.record)
+    origin = https_origin(endpoint, https_port)
+    mqtt = f"mqtts://{url_host(endpoint)}:{ports.get('mqtt', 8883)}"
+    progress = DeploymentProgress(4)
+    with progress.stage("Проверка нового адреса и конфигурации облака"):
+        addresses = resolve_cloud_addresses(endpoint)
+        if endpoint_ip(endpoint) is None:
+            progress.note(f"DNS для {endpoint} → {', '.join(addresses)}. Проверьте, что адреса ведут на этот VPS.")
+        config = candidate.resolved_config()
+        services = config.get("services", {})
+        cloud = services.get("cloud", {}).get("environment", {})
+        caddy = services.get("caddy", {}).get("environment", {})
+        if (cloud.get("FCPLCN_CLOUD_PUBLIC_ORIGIN") != origin
+                or cloud.get("FCPLCN_CLOUD_PUBLIC_MQTT_URL") != mqtt
+                or caddy.get("FCPLCN_DOMAIN") != endpoint
+                or (endpoint_ip(endpoint) is not None and caddy.get("FCPLCN_CADDY_TLS_POLICY") != "ip_tls")):
+            raise DeploymentError("Текущая конфигурация не поддерживает новый адрес. Сначала обновите облако.")
+        volumes = old.expected_volumes()
+        if set(candidate.volume_names(config).values()) != volumes:
+            raise DeploymentError("Постоянные тома не совпадают с проектом облака. Смена адреса отменена.")
+        old.runner.run(old.prefix + ["volume", "inspect", *sorted(volumes)],
+                       label="Проверка наличия томов облака перед остановкой служб")
+    progress.note(f"Новые адреса: {origin} и {mqtt}")
+    progress.note("На время копирования и проверки сертификатов облако будет недоступно.")
+    progress.note("После смены адреса потребуется заново привязать хабы к своим домам.")
+    confirm("Создать резервную копию и изменить адрес облака?", args.yes)
+
+    with progress.stage("Резервная копия перед сменой адреса"):
+        backup = make_backup(old, restart=False, automatic=True, activity=progress.activity)
+    checkpoint = None
+    try:
+        with progress.stage("Изменение адреса и перевыпуск сертификата MQTT"):
+            checkpoint = save_recovery(old, "change-address", backup)
+            # Use this installer's migration helper even on releases predating the command.
+            old.runner.run(["sh", checkout / "cloud/deploy/setup.sh", endpoint,
+                            "--previous-address", previous], env=candidate.environment(),
+                           label="Проверка прежнего адреса, проекта и обновление настроек облака")
+        with progress.stage("Запуск служб и проверка HTTPS по новому адресу"):
+            candidate.start(verify_https=True)
+            atomic_json(old.state / "metadata.json", candidate.metadata)
+            finish_recovery(candidate)
+    except BaseException:
+        progress.note("Возвращаю прежний адрес и сертификат MQTT.")
+        try:
+            if checkpoint:
+                old.stop_project()
+                restore_cloud_address(old, backup)
+                atomic_json(old.state / "metadata.json", old.metadata)
+            old.start()
+            finish_recovery(old)
+        except BaseException:
+            progress.note("Не удалось завершить откат. Команда для восстановления из копии:")
+            progress.note(recovery_command(old.state, checkpoint or {"role": "cloud", "safety": str(backup)}))
+            raise
+        progress.note("Восстановлены прежние настройки облака. Службы запущены.")
+        raise
+    print(f"Адрес облака изменён. Откройте {origin}")
+    print("Войдите в FCPLCn Home по новому адресу.")
+    print("В разделе «Подключение» каждого дома отзовите прежний доступ хаба и получите новый код.")
+    print("На хабе в разделе «Облако» удалите прежнюю привязку и введите новый адрес и код.")
+
+
 def operate(args, runner, state, checkout):
+    if args.action == "change-address" and args.role != "cloud":
+        raise DeploymentError("Смена адреса поддерживается только для облака.")
     if args.action == "certificates" and args.role != "cloud":
         raise DeploymentError("Команда certificates предназначена только для облака FCPLCn.")
     if args.action in ("install", "update"):
@@ -386,3 +469,5 @@ def operate(args, runner, state, checkout):
         provision_plc(args, stack)
     elif args.action == "certificates":
         renew_certificates(stack)
+    elif args.action == "change-address":
+        change_cloud_address(args, stack, checkout)

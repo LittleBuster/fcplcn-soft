@@ -53,7 +53,7 @@
     flex: none;
     max-height: 2lh;
   }
-  :is(.pult-tank-face, .irrigation-face, .pult-tile-face:has(.pult-tile-error)) {
+  .pult-tile-face:has(.pult-tile-error) {
     padding-block: 9px;
   }
   :is(.pult-tank-face, .pult-tile-face:has(.pult-tile-error)) .pult-tile-name,
@@ -163,26 +163,36 @@
     font-size: 14px;
   }
 
-  /* Дополнительные строки бака, расписания и выносной ёмкости. */
-  .pult-tank-top {
-    margin-bottom: 5px;
+  /* Длинные названия и расписания могут занять часть высоты рисунка. */
+  :is(.pult-tank-top, .irrigation-top) {
+    flex: 0 1 var(--pult-icon-size);
+    min-height: 34px;
+    margin-bottom: 10px;
   }
   .pult-tank-statuses {
     flex: none;
+    grid-template-columns: auto auto;
+    justify-content: start;
+    column-gap: 16px;
+  }
+  .pult-tank-statuses > :first-child {
+    grid-column: 1 / -1;
   }
   .pult-tank-statuses .pult-tile-state {
     margin: 0;
   }
-  .irrigation-top {
-    margin-bottom: 5px;
+  .irrigation-top .pult-tile-icon {
+    height: 100%;
   }
   .irrigation-top .irrigation-symbol {
-    width: 45px;
-    height: 45px;
+    height: 100%;
   }
-  .irrigation-face:has(.irrigation-remote-tank) .irrigation-symbol {
+  .irrigation-switch {
     width: 34px;
     height: 34px;
+  }
+  .irrigation-face:has(.irrigation-remote-tank) {
+    padding-block: 9px;
   }
   .irrigation-details {
     flex: none;
@@ -225,7 +235,7 @@
     .pult-tile {
       --footer-height: 48px;
     }
-    :is(.pult-tank-face, .irrigation-face, .pult-tile-face:has(.pult-tile-error)) {
+    :is(.irrigation-face:has(.irrigation-remote-tank), .pult-tile-face:has(.pult-tile-error)) {
       padding-block: 6px;
     }
     .pult-kind-heating .pult-monitoring-face {

@@ -13,7 +13,7 @@
 #include "security/auth.h"
 #include "system/system_metrics.h"
 #include "system/firmware_update.h"
-#include "time/rtc_clock.h"
+#include "system/hardware_snapshot.h"
 #include "time/time_service.h"
 #include "platform/operation_context.h"
 #include "sensors/modbus_meteo.h"
@@ -276,32 +276,6 @@ ManagementRouteResult rs485_probe(const cJSON* body)
 }
 
 /**
- * @brief Combine actual hardware, verified FRAM diagnostics, RTC and immutable active-profile pins.
- * @return Owned object for cJSON_Delete(), or nullptr on allocation failure.
- */
-cJSON* hardware_snapshot()
-{
-    Json root(hardware_io_status_json(), cJSON_Delete);
-    Json rtc(rtc_clock_status_json(), cJSON_Delete);
-    Json pins(board_profile_pin_map_json(board_profile_active()), cJSON_Delete);
-    Json storage(controllers_probe_state_storage_json(), cJSON_Delete);
-    if (!root || !rtc || !pins || !storage)
-        return nullptr;
-    if (!cJSON_AddItemToObject(root.get(), "rtc", rtc.get()))
-        return nullptr;
-    rtc.release();
-    if (!cJSON_AddItemToObject(root.get(), "pinMap", pins.get()))
-        return nullptr;
-    pins.release();
-    if (!cJSON_AddItemToObject(root.get(), "stateStorage", storage.get()))
-        return nullptr;
-    storage.release();
-    if (!system_metrics_add_flash(root.get()))
-        return nullptr;
-    return root.release();
-}
-
-/**
  * @brief Validate selected controller mutations and preserve all autonomous service invariants.
  * @param[in] request Validated request with borrowed body.
  * @param[in] kind Selected controller family.
@@ -495,7 +469,7 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
         if (request.path == "/board-profiles")
             return {200, board_profiles_json(), {}};
         if (request.path == "/hardware")
-            return {200, hardware_snapshot(), {}};
+            return {200, fcplcn::hardware_snapshot(fcplcn::StorageCheck::Probe), {}};
         if (request.path == "/controllers")
             return {200, controllers_status_json(), {}};
         if (request.path == "/config/backup") {
@@ -546,7 +520,7 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
         if (result != ControllerResult::Ok)
             return controller_failure(result, error);
         auto* response = success();
-        attach_json(response, "hardware", hardware_snapshot());
+        attach_json(response, "hardware", fcplcn::hardware_snapshot(fcplcn::StorageCheck::Probe));
         return {200, response, {}};
     }
     if (request.path == "/hardware/scan") {

@@ -8,7 +8,7 @@ export function SceneRuns({ runs }: { runs: SceneRun[] }) {
   if (!runs.length)
     return (
       <Empty
-        icon="prepare"
+        icon="scenes"
         title="Запусков пока нет"
         detail="Здесь появятся запуски сценариев и результаты их действий."
       />

@@ -221,6 +221,7 @@ function userView(row) {
     name: text(row.name, row.username),
     username: text(row.username),
     email: text(row.email) || null,
+    ...(uuid(row.avatarVersion) && { avatarVersion: row.avatarVersion }),
     isAdmin: row.isAdmin === true,
     notificationsEnabled: row.notificationsEnabled === true,
     totpEnabled: row.totpEnabled === true,

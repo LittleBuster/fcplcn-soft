@@ -10,7 +10,7 @@ import '../features/activity/activity.css';
 
 const sections = [
   { id: 'commands', label: 'Команды', icon: 'activity' },
-  { id: 'scenes', label: 'Сценарии', icon: 'prepare' },
+  { id: 'scenes', label: 'Сценарии', icon: 'scenes' },
   { id: 'outages', label: 'Связь с PLC', icon: 'wifi' },
 ] as const;
 

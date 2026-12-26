@@ -231,6 +231,12 @@ cJSON* controller_status_json(ControllerKind kind, bool includeCatalogues = true
 cJSON* heating_alarm_status_json();
 
 /**
+ * @brief Copy the resource-owner catalog without exporting the controller configurations.
+ * @return Owned array for cJSON_Delete(), or nullptr on allocation failure.
+ */
+cJSON* controllers_resources_json();
+
+/**
  * @brief Capture all module snapshots and the resource-owner catalog atomically.
  * @return Owned JSON object, or nullptr on allocation failure.
  * @details Disabled rows keep their claims. Sensors are shared only by distinct

@@ -1335,6 +1335,8 @@ input[type='file']:enabled::file-selector-button {
   gap: 20px;
 }
 .controller-tile {
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -1359,6 +1361,7 @@ input[type='file']:enabled::file-selector-button {
   background: #a9abb0;
 }
 .controller-open {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1386,9 +1389,26 @@ input[type='file']:enabled::file-selector-button {
   stroke-linecap: round;
 }
 .tile-icon {
-  width: 64px;
-  height: 64px;
+  width: clamp(72px, 8vw, 88px);
+  height: auto;
+  aspect-ratio: 1;
   margin-bottom: 20px;
+  color: #78899e;
+  stroke-width: 1.35;
+}
+.controller-tile.module-on .tile-icon {
+  color: var(--accent);
+  --spray-color: var(--water);
+  --tank-water: 0.72;
+  --lamp-rays: 1;
+}
+.controller-tile.module-on:is(
+    [data-controller-id='lights'],
+    [data-controller-id='thermostats'],
+    [data-controller-id='heating']
+  )
+  .tile-icon {
+  color: var(--amber);
 }
 .socket-icon .socket-contact {
   fill: currentColor;
@@ -1400,6 +1420,7 @@ input[type='file']:enabled::file-selector-button {
   margin-bottom: 6px;
 }
 .controller-description {
+  flex: 1;
   color: var(--muted);
   font-size: 0.87rem;
 }

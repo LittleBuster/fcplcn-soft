@@ -61,6 +61,7 @@ async function run() {
     const cookie = '__Host-fcplcn_cloud=' + 'c'.repeat(43),
       csrfToken = 'a'.repeat(43);
     const commands = [];
+    const socketReply = Promise.withResolvers();
     const controllers = {
       lights: {
         fresh: true,
@@ -158,6 +159,7 @@ async function run() {
     };
     const houseSecurity = { desiredArmed: true, devices: [guard] };
     let officeOnline = false;
+    const avatars = new Map();
     let activePassword = '',
       created = false,
       joined = false;
@@ -201,6 +203,26 @@ async function run() {
       }
       if (req.headers.cookie !== cookie) errors.push('No cookie on ' + pathname);
       if (pathname.endsWith('/session')) return json(session);
+      if (pathname.endsWith('/avatar')) {
+        const target =
+          [user, otherAdmin].find(
+            (row) => pathname === '/api/v1/admin/users/' + row.id + '/avatar',
+          ) ?? (pathname === '/api/v1/auth/avatar' ? user : null);
+        assert.ok(target);
+        if (req.method === 'POST') {
+          assert.equal(req.headers['x-fcplcn-csrf'], csrfToken);
+          const { avatar } = JSON.parse(text);
+          if (avatar === null) {
+            delete target.avatarVersion;
+            avatars.delete(target.id);
+          } else {
+            assert.ok(Buffer.from(avatar, 'base64').length <= 48 * 1024);
+            target.avatarVersion = randomUUID();
+            avatars.set(target.id, avatar);
+          }
+        }
+        return json({ avatar: avatars.get(target.id) ?? null });
+      }
       if (pathname.endsWith('/homes')) return json({ homes: visibleHomes });
       if (pathname.endsWith('/admin/users'))
         return json({
@@ -255,6 +277,7 @@ async function run() {
       ) {
         const { controller, itemId, value } = JSON.parse(text);
         commands.push([controller, itemId, value]);
+        if (controller === 'sockets') await socketReply.promise;
         const item = controllers[controller]?.data.items.find((row) => row.id === itemId);
         if (!item) return json({ status: 'rejected' });
         if (controller === 'lights' || controller === 'sockets') item.actual = value;
@@ -422,6 +445,26 @@ async function run() {
     await submit();
     await expect(p.getByText('Нет доступных домов')).toBeVisible();
     assert.deepEqual(credentials, [{ currentPassword: '', password: 'sampleSecret1' }]);
+    const photo = p.locator('[data-action=profile] .avatar img');
+    const editor = p.locator('#dialog [data-profile-avatar]');
+    const sample = {
+      name: 'profile.png',
+      mimeType: 'image/png',
+      buffer: await p.locator('.top .brand img').screenshot(),
+    };
+    await action('profile');
+    await editor.locator('input[type=file]').setInputFiles(sample);
+    await expect(editor.locator('.avatar-editor-preview img')).toHaveJSProperty(
+      'naturalWidth',
+      256,
+    );
+    await editor.locator('[data-avatar-cancel]').click();
+    assert.equal(avatars.size, 0);
+    await editor.locator('input[type=file]').setInputFiles(sample);
+    await editor.locator('[data-avatar-save]').click();
+    await expect(photo).toHaveJSProperty('naturalWidth', 256);
+    await shot('profile-avatar');
+    await p.keyboard.press('Escape');
     await logout();
     visibleHomes = homes;
     await remember.uncheck();
@@ -432,6 +475,7 @@ async function run() {
     await p.locator('#login [name=password]').fill('sampleSecret1');
     await p.locator('#login [type=submit]').click();
     await expect(p.locator('.object-state.mint')).toHaveCount(2);
+    await expect(photo).toHaveAttribute('src', 'data:image/jpeg;base64,' + avatars.get(user.id));
     const office = p.locator(`[data-object="${homes[2].id}"]`);
     await expect(office.locator('.object-state')).toHaveText('Нет связи');
     await expect(office.locator('img')).toHaveCSS('filter', 'grayscale(1)');
@@ -575,6 +619,14 @@ async function run() {
     );
     await p.locator('nav [data-tab=admin]').click();
     const ownCard = p.locator('[data-admin-user="' + user.id + '"]');
+    await expect(ownCard.locator('.person-avatar img')).toBeVisible();
+    const otherCard = p.locator('[data-admin-user="' + otherAdmin.id + '"]');
+    await otherCard.locator('.person-avatar').click();
+    await otherCard.locator('input[type=file]').setInputFiles(sample);
+    await otherCard.locator('[data-avatar-save]').click();
+    await expect(otherCard.locator('.person-avatar img')).toBeVisible();
+    assert.equal(avatars.size, 2);
+    await otherCard.locator('.person-avatar').click();
     const change = p.getByRole('button', { name: 'Изменить пароль', exact: true });
     await expect(change).toHaveCount(1);
     await expect(ownCard.locator('[aria-haspopup=dialog]')).toBeVisible();
@@ -654,6 +706,10 @@ async function run() {
       .poll(async () => (await fs.readdir(dir)).some((f) => f.endsWith('.csv')))
       .toBe(true);
     await action('profile');
+    await editor.locator('[data-avatar-remove]').click();
+    await editor.locator('[data-avatar-save]').click();
+    await expect(photo).toHaveCount(0);
+    assert.deepEqual([...avatars.keys()], [otherAdmin.id]);
     await action('settings');
     await expect(p.locator('dialog[open] [name=restore]')).toBeDisabled();
     await p.locator('select[name=sound]').selectOption('pulse');
@@ -706,6 +762,10 @@ async function run() {
         },
       };
     }
+    Object.assign(controllers.tanks.data.items[0], {
+      levelPct: 67,
+      levelsWet: [true, true, false],
+    });
     // Regulation stays enabled while the heating relay is idle.
     controllers.thermostats.data.items[0].actual = false;
     await lake.click();
@@ -720,7 +780,19 @@ async function run() {
     ]) {
       await p.locator(`[data-filter="${category}"]`).click();
       const toggle = p.locator(`[data-controller-kind="${kind}"] [data-pult-command]`);
+      const dashboard = await p.evaluateHandle(() => [
+        ...document.querySelectorAll('.top, .overview, #room, .devices, .devices .pult-tile'),
+      ]);
+      if (kind === 'tanks') {
+        const tank = toggle.locator('.tank-cylinder');
+        await expect(tank).toHaveCSS('width', '60px');
+        await expect(tank).toHaveCSS('height', '60px');
+        await expect(tank.locator('[data-tank-sensor][data-state="wet"]')).toHaveCount(2);
+        await expect(tank.locator('[data-tank-sensor="2"]')).toHaveAttribute('data-state', 'dry');
+      }
       if (kind === 'irrigation') {
+        await expect(toggle.locator('.irrigation-symbol')).toHaveCSS('width', '60px');
+        await expect(toggle.locator('.irrigation-symbol')).toHaveCSS('height', '60px');
         const water = toggle.locator('.irrigation-symbol path[stroke]');
         await expect(water).toHaveCSS('stroke', 'rgb(119, 197, 250)');
         await expect(water).toHaveAttribute('d', /M12 15v-3/);
@@ -735,8 +807,21 @@ async function run() {
         await power.click();
         await expect(power).not.toHaveCSS('background-color', 'rgb(131, 229, 193)');
       } else await toggle.click();
+      if (kind === 'sockets') {
+        // Hold the response so even a single frame of dashboard dimming is detectable.
+        try {
+          await expect(toggle).toHaveAttribute('aria-busy', 'true');
+          await expect(p.locator('#app')).toHaveCSS('opacity', '1');
+        } finally {
+          socketReply.resolve();
+        }
+      }
       await expect(p.locator('#dialog')).toBeHidden();
       await expect(toggle).toHaveAttribute('aria-pressed', String(value));
+      if (kind === 'tanks')
+        await expect(toggle.locator('[data-tank-sensor][data-state="unknown"]')).toHaveCount(3);
+      assert.ok(await dashboard.evaluate((nodes) => nodes.every((node) => node.isConnected)), kind);
+      await dashboard.dispose();
       assert.deepEqual(commands.splice(0), [[kind, itemId, value]]);
     }
     await expect(p.locator('#toast')).toHaveText('Состояние изменено');

@@ -691,10 +691,11 @@ export function createSettingsUI(context) {
       if (!currentSession(sessionVersion)) return;
       fillStatus(status);
       if (state.activeTab === 'system') void loadConfigStorage();
+      const wasOffline = byId('connection-badge').classList.contains('offline');
       text('connection-badge', 'На связи');
       byId('connection-badge').classList.remove('offline');
-      if (state.noticeKey === 'connection')
-        notice('Связь с контроллером восстановлена.', 'success');
+      if (wasOffline && state.noticeKey === 'connection')
+        notice('Связь с контроллером восстановлена.', 'success', 'connection');
       if (state.networkChangedAt && Date.now() - state.networkChangedAt > 3000) {
         state.networkChangedAt = 0;
         if (state.noticeKey === 'network')
@@ -713,7 +714,10 @@ export function createSettingsUI(context) {
           networkBadge(`network-${name}-status`, 'Нет данных', 'unknown');
           text(`network-${name}-details`, 'Нет связи с контроллером');
         }
-        if (!state.noticeKey || state.noticeKey === 'connection')
+        if (
+          (!state.noticeKey || state.noticeKey === 'connection') &&
+          !(state.activeTab === 'controllers' && state.controllersLoadError)
+        )
           notice(error.message, 'warning', 'connection');
       }
     } finally {

@@ -246,7 +246,6 @@ export function createHeatingUI(context) {
     validateHeatingSnapshot(snapshot);
     model.snapshot = snapshot;
     model.loaded = model.fresh = true;
-    model.loadError = '';
     const config = heatingSettings(snapshot);
     const key = JSON.stringify(config);
     if (replaceDraft || !state.dirty.has(model.dirtyKey)) {

@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from lib.common import DeploymentError, Runner, default_state, deployment_lock
-from lib.cloud_endpoint import public_ip
+from lib.cloud_endpoint import normalize_endpoint, public_ip
 from lib.lifecycle import operate, selected_ref
 from lib.hub_restore import select_installation
 
@@ -20,10 +20,21 @@ def ip_argument(value):
         raise argparse.ArgumentTypeError(str(error)) from error
 
 
+def select_cloud_installation(args, state):
+    if args.dir is None and not args.yes and sys.stdin.isatty() and not (state / "current/release.json").is_file():
+        answer = input(f"Каталог установленного облака [{state}]: ").strip()
+        if answer:
+            state = Path(answer).expanduser().resolve()
+    if not (state / "current/release.json").is_file():
+        raise DeploymentError(f"В каталоге {state} нет установки FCPLCn. Укажите каталог облака через --dir PATH.")
+    return state
+
+
 def parser():
     command = argparse.ArgumentParser(description="Установка и обслуживание FCPLCn без удаления постоянных данных.")
     command.add_argument("role", choices=("cloud", "hub"))
-    command.add_argument("action", choices=("install", "update", "remove", "status", "logs", "backup", "rollback", "restore", "restore-zip", "doctor", "plc", "certificates"))
+    command.add_argument("action", choices=("install", "update", "remove", "status", "logs", "backup", "rollback",
+                                            "restore", "restore-zip", "doctor", "plc", "certificates", "change-address"))
     command.add_argument("--dir", type=Path, help="Постоянный каталог установки вне исходников")
     command.add_argument("--repo", help="GitHub URL исходников; токены в URL не допускаются")
     source = command.add_mutually_exclusive_group()
@@ -48,11 +59,26 @@ def parser():
 
 
 def main(arguments=None, runner=None):
-    args = parser().parse_args(arguments)
+    command = parser()
+    args = command.parse_args(arguments)
+    if args.action == "change-address":
+        if args.role != "cloud":
+            command.error("Смена адреса поддерживается только для облака.")
+        if (args.source_build or args.follow or any(value is not None for value in (
+                args.repo, args.ref, args.project, args.image, args.http_port, args.https_port,
+                args.mqtt_port, args.backup, args.plc_id))):
+            command.error("Для смены адреса доступны только --domain или --ip, --dir, --yes и --dry-run.")
+        if args.domain is not None:
+            try:
+                args.domain = normalize_endpoint(args.domain)
+            except DeploymentError as error:
+                command.error(str(error))
     state = (args.dir or default_state(args.role)).expanduser().resolve()
     checkout = Path(__file__).resolve().parents[2]
     if args.dry_run:
         print(f"Проверка без изменений: FCPLCn {args.role}, действие {args.action}.")
+        if args.action == "change-address" and args.domain:
+            print(f"Новый адрес облака: {args.domain}")
         if args.action in ("install", "update"):
             ref = selected_ref(args)
             if ref is None:
@@ -69,6 +95,8 @@ def main(arguments=None, runner=None):
     try:
         if args.action == "restore-zip":
             state = select_installation(args, state)
+        elif args.action == "change-address":
+            state = select_cloud_installation(args, state)
         # Keeping state inside the source would recursively copy data/secrets into a release.
         if state == checkout or checkout in state.parents:
             raise DeploymentError("--dir должен находиться вне каталога исходников FCPLCn.")

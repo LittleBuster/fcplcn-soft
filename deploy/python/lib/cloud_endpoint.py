@@ -42,6 +42,24 @@ def normalize_endpoint(endpoint):
     return dns_name(endpoint)
 
 
+def resolve_cloud_addresses(endpoint):
+    """Resolve both address families before stopping the existing cloud."""
+    if endpoint_ip(endpoint) is not None:
+        return [public_ip(endpoint)]
+    try:
+        records = socket.getaddrinfo(dns_name(endpoint), None, type=socket.SOCK_STREAM)
+    except socket.gaierror as error:
+        raise DeploymentError(f"Не удалось найти {endpoint} в DNS. Проверьте записи A и AAAA.") from error
+    addresses = {address[0] for family, _, _, _, address in records
+                 if family in (socket.AF_INET, socket.AF_INET6)}
+    if not addresses:
+        raise DeploymentError(f"У {endpoint} нет адресов IPv4 или IPv6. Проверьте записи A и AAAA.")
+    try:
+        return sorted(public_ip(address) for address in addresses)
+    except DeploymentError as error:
+        raise DeploymentError(f"DNS для {endpoint} содержит непубличный адрес. Проверьте записи A и AAAA.") from error
+
+
 def choose_endpoint():
     """Select the address type and collect a valid public cloud endpoint."""
     choices = {
@@ -51,7 +69,7 @@ def choose_endpoint():
     while True:
         try:
             selection = choose("Адрес облака", choices, "Выберите тип адреса",
-                               "Отменить установку", "Закрыть настройку облака")
+                               "Отмена", "Закрыть настройку облака")
             if selection is None:
                 raise DeploymentError("Операция отменена.")
             prompt, validate = selection

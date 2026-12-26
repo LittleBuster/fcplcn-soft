@@ -340,12 +340,13 @@ function registerHandlers() {
     serial.cancelReconnect();
     return serial.close();
   });
-  handle('serial-send', (text, ending) => {
+  handle('serial-send', (text, ending, sessionId) => {
     if (updateOperation) throw new Error('Монитор порта недоступен во время обновления приложения.');
     if (currentRequest?.action === 'flash') throw new Error('Монитор порта недоступен во время записи прошивки.');
     if (typeof text !== 'string' || Buffer.byteLength(text) > 65536 || !['none', 'lf', 'cr', 'crlf'].includes(ending))
       throw new Error('Некорректная команда терминала.');
-    return serial.send(text, ending);
+    if (!Number.isSafeInteger(sessionId)) throw new Error('Последовательный порт не подключён.');
+    return serial.send(text, ending, sessionId);
   });
   handle('copy', (text) => {
     if (typeof text !== 'string' || text.length > 2000000) throw new Error('Слишком большой журнал.');

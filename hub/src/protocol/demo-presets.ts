@@ -10,6 +10,8 @@ export interface DemoPreset {
   boardId?: string;
   controllers: Record<ControllerKind, Record<string, unknown>>;
   temperatures: Record<string, number>;
+  tankLevels?: Record<string, boolean[]>;
+  activeInputs?: string[];
   alarm?: boolean;
 }
 
@@ -221,6 +223,7 @@ export function demoPresets(
         ),
       },
       temperatures: { 'temp-utility': 19.4, 'temp-water': 42.5 },
+      tankLevels: { 'tank-water': [true, false] },
     },
     {
       id: product.id + '-demo-garage',

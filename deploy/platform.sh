@@ -9,6 +9,13 @@ fcplcn_platform_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fcplcn_note() { printf '%s\n' "$*"; }
 fcplcn_fail() { printf 'FCPLCn: %s\n' "$*" >&2; return 1; }
 
+fcplcn_clear_terminal() {
+    if [ -t 0 ] && [ -t 1 ] && [ -n "${TERM:-}" ] && [ "$TERM" != dumb ]; then
+        # Clear the visible screen and, where supported, its scrollback.
+        printf '\033[H\033[2J\033[3J'
+    fi
+}
+
 fcplcn_os_value() {
     # Parse os-release as data; do not execute a derivative's shell contents.
     awk -v key="$1" 'index($0,key "=")==1 {
@@ -236,6 +243,7 @@ fcplcn_bootstrap() {
             install:Linux:*) fcplcn_note 'План: проверить Python 3.10+, Git, Docker Engine и Compose; отсутствующие зависимости установить из apt и официального репозитория Docker.' ;;
             install:Darwin:*) fcplcn_note 'План: проверить Python, Git и Docker; при необходимости установить Homebrew и Docker Desktop. Первый запуск Desktop подтверждается в его окне.' ;;
             update:*) fcplcn_note 'План: получить образы выбранного компонента и создать копию перед перезапуском контейнеров.' ;;
+            change-address:*) fcplcn_note 'План: проверить адрес, создать резервную копию, сменить адрес облака и проверить сертификаты. При сбое вернуть прежние настройки.' ;;
             remove:*) fcplcn_note 'План: удалить контейнеры выбранного компонента с сохранением настроек, хранилищ и резервных копий.' ;;
         esac
         fcplcn_find_python || :

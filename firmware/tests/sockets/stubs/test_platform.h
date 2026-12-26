@@ -28,6 +28,7 @@ unsigned commits();
 unsigned nvs_commits();
 unsigned fram_commits();
 void fail_fram_commit();
+void timeout_state_reads(unsigned count);
 void set_fram_present(bool value);
 void corrupt_fram();
 void erase_fram();

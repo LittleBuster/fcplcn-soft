@@ -1,6 +1,7 @@
 import contextlib
 import io
 from pathlib import Path
+import socket
 import sys
 from types import SimpleNamespace
 import unittest
@@ -8,10 +9,26 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.common import DeploymentError
+from lib.cloud_endpoint import resolve_cloud_addresses
 from lib.lifecycle import initial_metadata
 
 
 class CloudAddressMenuTest(unittest.TestCase):
+    def test_address_change_resolves_both_families_once_and_skips_literal_ips(self):
+        ipv4 = (socket.AF_INET, 1, 6, "", ("1.1.1.1", 0))
+        ipv6 = (socket.AF_INET6, 1, 6, "", ("2606:4700:4700::1111", 0, 0, 0))
+        with patch("lib.cloud_endpoint.socket.getaddrinfo", return_value=[ipv6, ipv4, ipv4]) as lookup:
+            self.assertEqual(resolve_cloud_addresses("Cloud.Example.com"), ["1.1.1.1", "2606:4700:4700::1111"])
+            self.assertEqual(resolve_cloud_addresses("[2606:4700:4700::1111]"), ["2606:4700:4700::1111"])
+            lookup.assert_called_once_with("cloud.example.com", None, type=socket.SOCK_STREAM)
+
+    def test_address_change_rejects_empty_dns_and_mixed_private_records(self):
+        for records in ([], [(socket.AF_INET, 1, 6, "", ("1.1.1.1", 0)),
+                             (socket.AF_INET6, 1, 6, "", ("::1", 0, 0, 0))]):
+            with self.subTest(records=records), patch("lib.cloud_endpoint.socket.getaddrinfo", return_value=records):
+                with self.assertRaisesRegex(DeploymentError, "A и AAAA"):
+                    resolve_cloud_addresses("cloud.example.com")
+
     def install_metadata(self, **options):
         defaults = {"role": "cloud", "domain": None, "project": None, "yes": False}
         return initial_metadata(SimpleNamespace(**(defaults | options)), "linux/arm64")

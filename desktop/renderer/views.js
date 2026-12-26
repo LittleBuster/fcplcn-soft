@@ -56,7 +56,9 @@ export const roleName = (user, home) =>
 export function updateButton() {
   return `<button type="button" class="quiet app-version" data-action="check-update" title="Проверить обновления">${icon('refresh', 15)} ${esc(name)} Home · ${esc(window.homeCloud.config.version)}</button>`;
 }
-function avatar(person, i = 0) {
+export function avatar(person, i = 0, photo = null) {
+  if (photo)
+    return `<span class="avatar"><img src="data:image/jpeg;base64,${esc(photo)}" alt=""></span>`;
   const initials = (person.name || person.username)
     .trim()
     .split(/\s+/)
@@ -106,7 +108,7 @@ export function heading(s) {
    .join('')}</nav>
  <div class="profile"><button class="bare" data-action="refresh" title="Обновить" aria-label="Обновить">${icon('refresh')}</button>
  ${tabAllowed(s, 'notifications') ? notificationButton(s) : ''}
- <button data-action="profile" class="bare" aria-label="Профиль · ${esc(user.name || user.username)}">${avatar(user)}<span>${esc((user.name || user.username).split(' ')[0])}</span>${icon('down', 16)}</button></div>
+ <button data-action="profile" class="bare" aria-label="Профиль · ${esc(user.name || user.username)}">${avatar(user, 0, s.avatar)}<span>${esc((user.name || user.username).split(' ')[0])}</span>${icon('down', 16)}</button></div>
  </div></header>`;
 }
 export function notificationButton(s) {
@@ -322,7 +324,7 @@ export function people(s) {
   return `<section class="panel directory"><table><thead><tr><th>Пользователь</th><th>Права в облаке</th><th>Доступные дома</th><th>Уведомления</th></tr></thead><tbody>${s.users.users
     .map(
       (u, i) => `<tr>
- <td><div class="person">${avatar(u, i)}<div><strong>${esc(u.name)}</strong><small>${esc(u.username)}</small></div></div></td>
+ <td><div class="person">${avatar(u, i, s.demo ? u.avatar : null)}<div><strong>${esc(u.name)}</strong><small>${esc(u.username)}</small></div></div></td>
  <td><span class="${u.isAdmin ? 'mint' : ''}">${u.isAdmin ? 'Администратор' : 'Пользователь'}</span></td>
  <td>${
    s.users.homes

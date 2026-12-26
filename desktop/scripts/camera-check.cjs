@@ -1289,7 +1289,7 @@ async function checkModuleGallery(plc, sockets) {
   for (const index of [1, 0]) {
     const dot = dots.nth(index);
     await dot.click();
-    const pictures = gallery.locator('.controller-open svg.module-art:visible');
+    const pictures = gallery.locator('.controller-open svg.tile-icon:visible');
     await expect(pictures).toHaveCount(pages[index].length);
     assert.ok(
       await pictures.evaluateAll((icons) =>

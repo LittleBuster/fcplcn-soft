@@ -64,7 +64,7 @@ export function demoSession(role) {
     });
     if (!flat)
       device('tanks', 'Бак для полива', 'Участок', true, {
-        levelPct: 75,
+        levelPct: 67,
         levelsWet: [true, true, false],
         pumpActual: false,
         valveActual: true,

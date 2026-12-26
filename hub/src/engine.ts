@@ -93,7 +93,10 @@ export function createEngine(options: EngineOptions): HubEngine {
           const { createDemo } = await import('./protocol/demo.js');
           if (!started || generation !== startGeneration) return;
           registry.setConnection(true);
-          const demo = createDemo(registry, options.product, { dataDir: options.demoDataDir });
+          const demo = createDemo(registry, options.product, {
+            dataDir: options.demoDataDir,
+            presets: options.demoPresets,
+          });
           demoCommand = demo.command;
           stopDemo = demo.stop;
           demoService = demo.service;

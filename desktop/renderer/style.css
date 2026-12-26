@@ -271,6 +271,15 @@ footer span {
   font-weight: 650;
   border: 1px solid #385d52;
 }
+.avatar > img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.profile-body .avatar-editor {
+  margin-top: 16px;
+}
 .tone-1 {
   color: #c6b0f4;
   background: #302941;
@@ -386,17 +395,15 @@ footer b {
   height: 32px;
   top: 14px;
   right: 14px;
-  border: 1px solid #83e5c14a;
+  border: 1px solid var(--mint);
   border-radius: 9px;
   color: var(--mint);
-  background: #10191ddd;
-  transition:
-    background 0.15s,
-    border-color 0.15s;
-}
-.hero-art:is(:hover, :focus-visible) .art-pencil {
   background: var(--tint);
-  border-color: var(--mint);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.hero-art:hover .art-pencil {
+  opacity: 1;
 }
 .wrap > .hero {
   height: 215px;
@@ -918,7 +925,7 @@ dialog p,
 .option > svg:first-child {
   color: var(--mint);
 }
-.option > svg:last-child {
+.option > svg:last-child:not(:first-child) {
   margin-left: auto;
 }
 #dialog:has(.illustration-grid) {
@@ -1050,7 +1057,6 @@ dialog p,
 }
 .waiting {
   cursor: progress;
-  opacity: 0.72;
 }
 .valve-note {
   display: block;

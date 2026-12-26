@@ -108,11 +108,8 @@ class Stack:
             environment["FCPLCN_CLOUD_HTTP_PORT"] = str(ports.get("http", 80))
             environment["FCPLCN_CLOUD_HTTPS_PORT"] = str(ports.get("https", 443))
             environment["FCPLCN_CLOUD_MQTT_PORT"] = str(ports.get("mqtt", 8883))
-            origin = https_origin(endpoint, ports.get("https", 443))
-            if ip is not None or ports.get("https", 443) != 443:
-                environment["FCPLCN_CLOUD_PUBLIC_ORIGIN"] = origin
-            else:
-                environment.setdefault("FCPLCN_CLOUD_PUBLIC_ORIGIN", origin)
+            # A stale shell export must not send clients back to the previous address.
+            environment["FCPLCN_CLOUD_PUBLIC_ORIGIN"] = https_origin(endpoint, ports.get("https", 443))
         if extra:
             environment.update(extra)
         return environment
@@ -528,12 +525,18 @@ class Stack:
                             stdout=stream, label="Сохранение точных образов")
             os.fsync(stream.fileno())
 
-    def restore_archive(self, mount, archive):
+    def restore_archive(self, mount, archive, *, members=None):
+        if members is None:
+            command = ["sh", "-ec", "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; "
+                       "tar -xzpf - -C /data; sync -f /data"]
+        else:
+            # Address rollback must never replace unrelated broker or application data.
+            if not members:
+                raise DeploymentError("Не указаны файлы для восстановления.")
+            command = ["sh", "-ec", 'tar -xzpf - -C /data "$@"; sync -f /data', "sh", *members]
         with Path(archive).open("rb") as stream:
             self.runner.run(self.prefix + ["run", "--rm", "--log-driver", "none", "--interactive", "--network", "none",
-                            "--user", "0:0", "-v", mount + ":/data", HELPER_IMAGE, "sh", "-ec",
-                            "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; "
-                            "tar -xzpf - -C /data; sync -f /data"],
+                            "--user", "0:0", "-v", mount + ":/data", HELPER_IMAGE, *command],
                             stdin=stream, label="Восстановление постоянных данных")
 
 

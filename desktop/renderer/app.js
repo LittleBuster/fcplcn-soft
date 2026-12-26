@@ -13,11 +13,19 @@ import {
   changeReport,
   exportReport,
 } from './insights.js';
-import { mountTiles, unmountTiles, TilePages, moveTile } from './generated/tiles.js';
+import {
+  mountTiles,
+  unmountTiles,
+  TilePages,
+  moveTile,
+  mountAvatarEditor,
+  readAvatar,
+} from './generated/tiles.js';
 import {
   login,
   updateButton,
   heading,
+  avatar,
   tabAllowed,
   notificationButton,
   footer,
@@ -121,6 +129,7 @@ async function showPanel(s, container) {
         if (s.user.isAdmin !== user.isAdmin) await refresh(true);
         else {
           s.user = user;
+          loadAvatar(s);
           root.querySelector('.top').outerHTML = heading(s);
         }
         return user;
@@ -320,6 +329,7 @@ function showSession({ user, homes, api, origin = lastOrigin, homeId, passwordPr
     loading: true,
   };
   render();
+  loadAvatar(state);
   refresh();
 }
 function errorMessage(reason) {
@@ -570,13 +580,16 @@ function render(automatic = false) {
   closeCameras();
   const previous = root.querySelector('.devices:not(.departing)');
   const dashboardVisible = s.tab === 'dashboard' && !s.problem && s.data && !s.loading;
-  const next = dashboardVisible ? dashboard(s) : null;
-  // Keep the select, keyboard focus, page and live charts in place between periodic reads.
+  const top = heading(s);
+  const bottom = footer(s);
+  const next = dashboardVisible ? { ...dashboard(s), top, bottom } : null;
+  // Polls and command acknowledgements share the same live grid and open charts.
   if (automatic && previous && next && s.dashboard?.grid === next.grid) {
+    if (s.dashboard.top !== top) root.querySelector('.top').outerHTML = top;
     if (s.dashboard.summary !== next.summary)
       root.querySelector('.overview').outerHTML = next.summary;
+    if (s.dashboard.bottom !== bottom) root.querySelector('footer').outerHTML = bottom;
     s.dashboard = next;
-    root.querySelector('footer').outerHTML = footer(s);
     drawGrid(s, previous);
     return;
   }
@@ -620,7 +633,7 @@ function render(automatic = false) {
     html = `<div data-home-panel="${s.tab}">${s.home ? homePicker(s) : ''}</div>`;
   else html = pages[s.tab](s);
   const paged = Boolean(next);
-  root.innerHTML = `${heading(s)}<main class="inside${paged ? ' paged' : ''}"><div class="wrap">${title}${html}</div></main>${footer(s)}`;
+  root.innerHTML = `${top}<main class="inside${paged ? ' paged' : ''}"><div class="wrap">${title}${html}</div></main>${bottom}`;
   const cameraHost = root.querySelector('[data-home-cameras]');
   if (cameraHost) void showCameras(s, cameraHost);
   const panelHost = root.querySelector('[data-home-panel]');
@@ -659,7 +672,7 @@ async function refresh(force = false, requestedHome, automatic = false) {
   const started = performance.now();
   const gen = ++generation;
   const current = () => s === state && gen === generation;
-  if (!automatic) root.querySelector('[data-action=refresh]')?.classList.add('spin');
+  root.querySelector('[data-action=refresh]')?.classList.toggle('spin', !automatic);
   try {
     if (
       !s.demo &&
@@ -674,6 +687,7 @@ async function refresh(force = false, requestedHome, automatic = false) {
         s.unread = 0;
       }
       s.user = user;
+      loadAvatar(s);
       if (!user.isAdmin) {
         s.users = null;
         if (s.tab === 'users') s.tab = 'dashboard';
@@ -684,7 +698,6 @@ async function refresh(force = false, requestedHome, automatic = false) {
       const previous = s.home;
       s.home = homes.find((h) => h.id === (requestedHome || previous?.id)) || homes[0];
       if (!tabAllowed(s, s.tab)) s.tab = 'dashboard';
-      if (automatic && s.tab === 'dashboard') root.querySelector('.top').outerHTML = heading(s);
       if (
         adminChanged ||
         notificationsChanged ||
@@ -816,11 +829,76 @@ function navigate(tab, home = state.home, afterHomeSelection) {
   render();
   refresh();
 }
-function showProfile() {
+function setAvatar(s, value) {
+  if (state !== s) return;
+  s.avatar = value;
+  const badge = root.querySelector('[data-action=profile] .avatar');
+  if (badge) badge.outerHTML = avatar(s.user, 0, value);
+}
+
+// Keep photos out of the dashboard polling loop. A failed image must never block login.
+function loadAvatar(s) {
+  const version = s.user.avatarVersion;
+  if (s.demo) {
+    setAvatar(s, s.user.avatar ?? null);
+    return;
+  }
+  if (s.avatarVersion === version && !s.avatarFailed) return s.avatarLoad;
+  s.avatarVersion = version;
+  s.avatarFailed = false;
+  if (!version) {
+    s.avatarLoad = undefined;
+    setAvatar(s, null);
+    return;
+  }
+  const request = s.api
+    .portal(crypto.randomUUID(), undefined, 'cloud', '/auth/avatar', 'GET')
+    .then(readAvatar)
+    .then((value) => {
+      if (s.avatarLoad === request) setAvatar(s, value);
+    })
+    .catch(() => {
+      if (s.avatarLoad === request) s.avatarFailed = true;
+    });
+  s.avatarLoad = request;
+  return request;
+}
+
+async function saveAvatar(s, value) {
+  if (s !== state) throw new Error('Войдите в учётную запись.');
+  if (s.demo) {
+    s.user.avatar = value;
+  } else {
+    try {
+      const result = await s.api.portal(
+        crypto.randomUUID(),
+        undefined,
+        'cloud',
+        '/auth/avatar',
+        'POST',
+        { avatar: value },
+      );
+      if (readAvatar(result) !== value) throw new Error('Облако не подтвердило изменение фото.');
+    } catch (reason) {
+      if (state === s && reason?.code === 'SESSION_EXPIRED') handleFailure(reason);
+      throw new Error(
+        reason?.status === 404
+          ? 'Для сохранения фото обновите облако FCPLCn.'
+          : errorMessage(reason),
+      );
+    }
+    s.homesStamp = 0;
+  }
+  s.avatarLoad = undefined;
+  setAvatar(s, value);
+}
+
+async function showProfile() {
   const s = state;
   modal(
     'Профиль',
-    `<div class="profile-body"><strong>${esc(s.user.name)}</strong><small>${esc(s.user.username)} · ${esc(roleName(s.user, s.home))}</small></div>
+    `<div class="profile-body"><strong>${esc(s.user.name)}</strong><small>${esc(s.user.username)} · ${esc(roleName(s.user, s.home))}</small><div data-profile-avatar>Загрузка фото…</div></div>
+ ${s.demo ? '<small>Фото в деморежиме хранится до закрытия приложения.</small>' : ''}
  <div class="row detail"><span>Подключение</span><strong>${s.demo ? 'Деморежим' : esc(s.host)}</strong></div>
  <div class="row detail"><span>Доступных домов</span><strong>${s.homes.length}</strong></div>
  ${
@@ -834,6 +912,18 @@ function showProfile() {
  }
  <div class="actions">${s.demo ? '<button data-action="demo">Сменить роль</button>' : ''}<button data-action="logout">${icon('logout')} Выйти</button></div>`,
   );
+  const container = dialog.querySelector('[data-profile-avatar]');
+  await loadAvatar(s);
+  if (s !== state || !dialog.open || !container.isConnected) return;
+  if (s.avatarFailed) {
+    container.innerHTML = '<button data-action="profile">Загрузить фото повторно</button>';
+    return;
+  }
+  container.replaceChildren();
+  const unmount = mountAvatarEditor(container, s.user.name, s.avatar ?? null, (value) =>
+    saveAvatar(s, value),
+  );
+  dialog.addEventListener('close', unmount, { once: true });
 }
 function demo() {
   const notes = [
@@ -946,7 +1036,7 @@ async function execute(action, message) {
     }
     if (current()) {
       s.history = null;
-      await refresh(true);
+      await refresh(true, undefined, s.tab === 'dashboard');
     }
   }
 }

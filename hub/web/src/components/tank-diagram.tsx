@@ -17,7 +17,7 @@ export function TankDiagram({
   return (
     <svg
       class="tank-cylinder"
-      viewBox={compact ? '0 0 220 180' : '20 0 180 176'}
+      viewBox={compact ? '32 4 168 168' : '20 0 180 176'}
       role="img"
       aria-label={known ? `Уровень воды ${level} %` : 'Нет достоверных данных об уровне воды'}
       data-tank-level={known ? level : 'unknown'}
@@ -54,7 +54,7 @@ export function TankDiagram({
         d="M45 30c0-22 130-22 130 0v115c0 22-130 22-130 0Z"
         fill="none"
         stroke={known ? 'var(--accent)' : 'var(--subtle, var(--muted))'}
-        stroke-width="2.5"
+        stroke-width={compact ? 4 : 2.5}
       />
       <ellipse
         cx="110"
@@ -63,7 +63,7 @@ export function TankDiagram({
         ry="16"
         fill="none"
         stroke="var(--accent)"
-        stroke-width="2"
+        stroke-width={compact ? 3 : 2}
       />
       <path d="M57 45v86" stroke="#d2ecf5" stroke-width="5" opacity=".12" stroke-linecap="round" />
       {!compact ? (
@@ -71,19 +71,23 @@ export function TankDiagram({
           {known ? `${level} %` : '—'}
         </text>
       ) : null}
-      {(compact ? [] : levels).map((wet, index) => (
+      {levels.map((wet, index) => (
         <g
           key={index}
           data-tank-sensor={index}
           data-state={wet === null ? 'unknown' : wet ? 'wet' : 'dry'}
-          transform={`translate(187 ${levels.length === 1 ? 132 : 132 - (100 * index) / (levels.length - 1)})`}
+          transform={`translate(${compact ? 190 : 187} ${levels.length === 1 ? 132 : 132 - (100 * index) / (levels.length - 1)})`}
         >
-          <path d="M-10 0H0" stroke="var(--accent-outline, var(--active-line))" stroke-width="2" />
+          <path
+            d={compact ? 'M-13 0H0' : 'M-10 0H0'}
+            stroke="var(--accent-outline, var(--accent-line))"
+            stroke-width={compact ? 3 : 2}
+          />
           <circle
-            r="5"
-            fill={wet === true ? 'var(--accent)' : 'var(--accent-soft, var(--input))'}
+            r={compact ? 7 : 5}
+            fill={wet === true ? 'var(--accent)' : 'var(--accent-soft, var(--panel))'}
             stroke={wet === null ? 'var(--muted)' : 'var(--accent)'}
-            stroke-width="1.5"
+            stroke-width={compact ? 3 : 1.5}
           />
         </g>
       ))}

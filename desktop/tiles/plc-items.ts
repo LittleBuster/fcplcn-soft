@@ -16,7 +16,6 @@ interface Model {
   snapshot: unknown;
   fresh: boolean;
   loaded: boolean;
-  loadError: string;
   noticeKind: string;
   notice: string;
   conflict: boolean;
@@ -24,7 +23,7 @@ interface Model {
 interface Editor {
   renderTankArt(art: HTMLElement, level: number | null, levels: (boolean | null)[]): void;
   controllers: Model[];
-  state: { dirty: Set<string>; controllersBusy: boolean };
+  state: { dirty: Set<string>; controllersBusy: boolean; controllersLoadError: string };
   confirmAction(
     button: HTMLButtonElement,
     message: string,
@@ -364,7 +363,7 @@ export function setupItems(service: object, layout: (card: HTMLElement) => void)
         ? 'Настройки ПЛК изменились. Закройте окно и загрузите актуальные данные.'
         : model.noticeKind === 'error'
           ? model.notice
-          : model.loadError || camera?.error || '';
+          : ui.state.controllersLoadError || camera?.error || '';
       if (error.textContent !== message) error.textContent = message || '';
     }
     return { update, open };
@@ -413,7 +412,7 @@ export function setupItems(service: object, layout: (card: HTMLElement) => void)
       if (!target || active?.isConnected || target.kind !== model.id) continue;
       waiting.hidden = false;
       if (!model.loaded || !model.fresh || ui.state.controllersBusy) {
-        if (model.loadError) waiting.textContent = model.loadError;
+        waiting.textContent = ui.state.controllersLoadError || 'Загружаем настройки элемента…';
         continue;
       }
       const selected = (Array.from(grid.children) as HTMLElement[]).find(

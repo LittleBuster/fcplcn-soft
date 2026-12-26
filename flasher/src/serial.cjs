@@ -101,6 +101,7 @@ class SerialService {
     this.onData = onData;
     this.onState = onState;
     this.session = null;
+    this.nextSessionId = 0;
     this.request = null;
     this.operations = Promise.resolve();
     this.state = { connected: false, port: null, baud: null, connecting: false };
@@ -152,19 +153,33 @@ class SerialService {
     }
   }
 
-  async send(text, ending = 'none') {
+  async send(text, ending = 'none', sessionId = this.session?.id) {
     if (typeof text !== 'string' || !Object.hasOwn(endings, ending)) {
       throw new Error('Некорректные данные для отправки.');
     }
     const session = this.session;
-    if (!this.connected || session.closing) {
+    if (!this.connected || session.closing || this.state.connecting || session.id !== sessionId) {
       throw new Error('Последовательный порт не подключён.');
     }
+    // Keep the queue on the handle. Drop pending input on failure so a trailing
+    // Enter can't execute a truncated command.
+    const write = () => this.writeInput(session, text + endings[ending]);
+    const pending = session.writeTail ? session.writeTail.then(write) : write();
+    session.writeTail = pending;
+    try {
+      await pending;
+    } finally {
+      if (session.writeTail === pending) session.writeTail = null;
+    }
+  }
+
+  async writeInput(session, text) {
     const { signal } = session.lifetime;
-    await untilAborted(
-      invoke(session.port, 'write', Buffer.from(text + endings[ending], 'utf8')),
-      signal,
-    );
+    signal.throwIfAborted();
+    if (session !== this.session || !session.port.isOpen) {
+      throw new Error('Последовательный порт отключён.');
+    }
+    await untilAborted(invoke(session.port, 'write', Buffer.from(text, 'utf8')), signal);
     signal.throwIfAborted();
     // SerialPort.drain queues until opening when called on a closed handle.
     // Never queue an input for delivery after reconnecting.
@@ -235,7 +250,10 @@ class SerialService {
   }
 
   updateState({ port = null, baud = null, connecting = false, error } = {}) {
-    this.state = { connected: this.connected, port, baud, connecting, ...(error ? { error } : {}) };
+    const sessionId = this.connected && !connecting ? this.session.id : null;
+    this.state = {
+      connected: this.connected, port, baud, connecting, sessionId, ...(error ? { error } : {}),
+    };
     this.onState({ ...this.state });
     return { ...this.state };
   }
@@ -257,6 +275,8 @@ class SerialService {
       rtscts: false,
     });
     const session = {
+      id: ++this.nextSessionId,
+      writeTail: null,
       port,
       path,
       baud,

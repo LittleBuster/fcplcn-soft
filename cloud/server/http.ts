@@ -28,6 +28,7 @@ import { createCloudAccounts } from './application/accounts.js';
 import { HubOperations, type CloudBridgeAPI } from './application/hub-operations.js';
 import { publicAuthRoutes, privateAuthRoutes } from './http/auth.js';
 import { adminUserRoutes } from './http/admin.js';
+import { avatarRoutes } from './http/avatar.js';
 import { cloudUpdateRoutes } from './http/web-update.js';
 import { invitationRoutes, homesListRoutes, homeRoutes } from './http/homes.js';
 import { pairingClientRoutes, homePairingRoutes } from './http/pairing.js';
@@ -246,6 +247,7 @@ export function createCloudServer(options: CloudServerOptions) {
         const current = requireSession(session);
         if (!['GET', 'HEAD'].includes(method)) auth.csrf(request, current);
         if (await privateAuthRoutes(context, auth, product, current)) return;
+        if (await avatarRoutes(context, homes, current)) return;
         if (method === 'GET' && path === '/api/v1' + systemMetricsPath) {
           if (!current.user.isAdmin)
             throw new CloudError('Действие доступно администратору облака', 403);

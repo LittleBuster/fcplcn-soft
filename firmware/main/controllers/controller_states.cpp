@@ -7,6 +7,7 @@
  */
 #include "controllers/controller_internal.h"
 #include "hardware/state_memory.h"
+#include "platform/plc_log.h"
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
@@ -501,15 +502,26 @@ void activate_state_record(const SettingsBytes& record)
  */
 esp_err_t load_states(Configurations& configs)
 {
-    const auto result =
-        active_key_valid
-            ? restore_operatives(active_key, active_version, configs, &archived_payload_bytes)
-            : ESP_ERR_NOT_FOUND;
+    const auto restore = [&] {
+        return restore_operatives(active_key, active_version, configs, &archived_payload_bytes);
+    };
+    auto result = active_key_valid ? restore() : ESP_ERR_NOT_FOUND;
     if (!board_profile_active().stateMemory) {
         const bool seed_allowed = result == ESP_ERR_NOT_FOUND;
         storage_result = seed_allowed ? ESP_OK : result;
         storage_error = storage_result == ESP_OK ? "" : "Рабочие состояния в NVS повреждены";
         return storage_result;
+    }
+    // At boot a busy I2C bus can delay an ACK. Retry the complete read once before
+    // starting the worker. Never retry writes or bypass key and integrity checks.
+    if (result == ESP_ERR_TIMEOUT) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        result = restore();
+        fcplcn::log::write(result == ESP_OK ? fcplcn::log::Level::Info
+                                            : fcplcn::log::Level::Warning,
+                           "storage",
+                           "Повторное чтение состояний после тайм-аута: %s",
+                           esp_err_to_name(result));
     }
     storage_error = result == ESP_OK ? "" : "Состояния памяти недоступны или повреждены";
     storage_available = result == ESP_OK;
@@ -579,11 +591,19 @@ esp_err_t save_states(const Configurations& configs)
         storage_error.clear();
         archived_payload_bytes = 0;
     } else {
-        state_journal_save(active_key,
-                           encode_states(configurations),
-                           nullptr,
-                           configurations[index(ControllerKind::Security)].securityLatchedZones,
-                           state_journal_capacity());
+        const auto rollback =
+            state_journal_save(active_key,
+                               encode_states(configurations),
+                               nullptr,
+                               configurations[index(ControllerKind::Security)].securityLatchedZones,
+                               state_journal_capacity());
+        fcplcn::log::write(
+            fcplcn::log::Level::Error,
+            "storage",
+            "Журнал состояний %s, ошибка сохранения %s, восстановление прежней записи %s",
+            board_profile_active().stateMemory->model,
+            esp_err_to_name(result),
+            esp_err_to_name(rollback));
         storage_error = "Не удалось подтвердить сохранение состояний в памяти";
     }
     return result;

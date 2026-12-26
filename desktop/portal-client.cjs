@@ -13,6 +13,7 @@ const {
 // session or file path is accepted. Camera streams retain their own narrower bridge.
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const userUpdate = new RegExp('^PATCH /admin/users/' + uuid + '$');
+const userAvatar = new RegExp('^(GET|POST) /admin/users/' + uuid + '/avatar$');
 const member = new RegExp('^(?:PATCH|DELETE) /members/' + uuid + '$');
 const revoke = new RegExp('^DELETE /hubs/' + uuid + '$');
 const alarmPhoto = new RegExp('^GET /notifications/' + uuid + '/photo$');
@@ -24,6 +25,8 @@ const account = new Set([
   'PATCH /notifications/read',
   'GET /homes',
   'POST /auth/account',
+  'GET /auth/avatar',
+  'POST /auth/avatar',
   'POST /auth/totp/setup',
   'POST /auth/totp/confirm',
   'POST /auth/totp/disable',
@@ -118,7 +121,12 @@ function portalRoute(user, home, scope, route, method, body, snapshot) {
   if (account.has(operation)) return { path: route };
   if (user.notificationsEnabled && alarmPhoto.test(operation)) return { path: route };
   if (user.isAdmin) {
-    if (administration.has(operation) || userUpdate.test(operation) || metrics.test(operation))
+    if (
+      administration.has(operation) ||
+      userUpdate.test(operation) ||
+      userAvatar.test(operation) ||
+      metrics.test(operation)
+    )
       return { path: route };
     const file = journal.exec(operation);
     if (file) return { path: route, log: file[1], download: !!file[2] };

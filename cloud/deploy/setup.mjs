@@ -23,6 +23,14 @@ const root = '/state/private';
 const broker = '/state/broker';
 const cloud = '/state/cloud';
 const host = '/state/host';
+const issuer = join(root, 'issuer');
+const tls = join(broker, 'tls');
+const caKey = join(issuer, 'ca.key');
+const caCert = join(issuer, 'ca.crt');
+const serverKey = join(tls, 'server.key');
+const serverCert = join(tls, 'server.crt');
+const metadataFile = join(root, 'deployment.json');
+const environmentFile = join(host, '.env');
 
 /** Run a fixed utility with private arguments, discarding output that could contain credentials. */
 function run(command, args) {
@@ -161,12 +169,8 @@ function publicEndpoint(value) {
 
 /** Keep the issuing CA stable; renew only the expiring server certificate or on explicit request. */
 function certificates(endpoint, renew) {
-  const issuer = join(root, 'issuer');
-  const tls = join(broker, 'tls');
   directory(issuer, 0, 0);
   directory(tls, 1883, 1883);
-  const caKey = join(issuer, 'ca.key');
-  const caCert = join(issuer, 'ca.crt');
   if (existsSync(caKey) !== existsSync(caCert))
     throw new Error('The existing broker CA is incomplete; no key was replaced.');
   if (!existsSync(caKey)) {
@@ -193,11 +197,20 @@ function certificates(endpoint, renew) {
   }
   chmodSync(caKey, 0o600);
   chmodSync(caCert, 0o600);
+  serverCertificate(endpoint, renew);
+  atomic(join(tls, 'ca.crt'), readFileSync(caCert), 1883, 1883);
+  atomic(join(root, 'cloud', 'broker-ca.crt'), readFileSync(caCert), 1000, 1000);
+  for (const path of [serverKey, serverCert]) {
+    chownSync(path, 1883, 1883);
+    chmodSync(path, 0o600);
+  }
+}
+
+/** Address changes only replace the leaf certificate and key, never the existing trust chain. */
+function serverCertificate(endpoint, renew) {
   const certificate = new X509Certificate(readFileSync(caCert));
   if (Date.parse(certificate.validTo) < Date.now() + 45 * 86400000)
     throw new Error('The broker CA is expiring. Plan an explicit CA migration and re-pair hubs.');
-  const serverKey = join(tls, 'server.key');
-  const serverCert = join(tls, 'server.crt');
   const publicIP = Boolean(isIP(endpoint));
   let matches = false;
   if (existsSync(serverCert)) {
@@ -265,15 +278,55 @@ function certificates(endpoint, renew) {
         rmSync(temporary + extension, { force: true });
     }
   }
-  atomic(join(tls, 'ca.crt'), readFileSync(caCert), 1883, 1883);
-  atomic(join(root, 'cloud', 'broker-ca.crt'), readFileSync(caCert), 1000, 1000);
-  for (const path of [serverKey, serverCert]) {
-    chownSync(path, 1883, 1883);
-    chmodSync(path, 0o600);
-  }
 }
 
-/** Initialize private volumes without opening listeners or altering an existing installation. */
+/** The exact installer-generated environment is also the ownership check for address changes. */
+function composeEnvironment(project, domain) {
+  const ipVersion = isIP(domain);
+  const publicHost = ipVersion === 6 ? `[${domain}]` : domain;
+  const ipEnvironment = ipVersion
+    ? `FCPLCN_PUBLIC_HOST=${publicHost}\nFCPLCN_CADDY_TLS_POLICY=ip_tls\n`
+    : '';
+  return `FCPLCN_PROJECT=${project}\nFCPLCN_DOMAIN=${domain}\n${ipEnvironment}`;
+}
+
+/** Never bootstrap new credentials, broker accounts or an issuing CA during a migration. */
+function requireExistingDeployment() {
+  for (const path of [issuer, tls, join(root, 'cloud'), join(root, 'postgres')]) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
+      throw new Error('Address migration requires regular deployment directories.');
+  }
+  for (const path of [
+    metadataFile,
+    caKey,
+    caCert,
+    join(root, 'postgres', 'app-password'),
+    join(root, 'postgres', 'root-password'),
+    join(root, 'cloud', 'master-key'),
+    join(root, 'cloud', 'setup-key'),
+    join(root, 'cloud', 'mqtt-username'),
+    join(root, 'cloud', 'mqtt-password'),
+    join(root, 'cloud', 'database-url'),
+    join(root, 'cloud', 'broker-ca.crt'),
+    join(broker, 'dynamic-security.json'),
+    join(tls, 'ca.crt'),
+    serverCert,
+    serverKey,
+    environmentFile,
+  ]) {
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (!file?.isFile() || !file.size)
+      throw new Error('Address migration requires a complete existing deployment.');
+  }
+  const certificate = readFileSync(caCert);
+  if (
+    !certificate.equals(readFileSync(join(root, 'cloud', 'broker-ca.crt'))) ||
+    !certificate.equals(readFileSync(join(tls, 'ca.crt')))
+  )
+    throw new Error('The deployment broker CA does not match the existing issuer.');
+}
+
+/** Initialize private volumes or explicitly migrate a verified installation. */
 function main() {
   if (process.argv.includes('--show-setup-key')) {
     const path = join(root, 'cloud', 'setup-key');
@@ -283,6 +336,9 @@ function main() {
     return;
   }
   const domain = publicEndpoint(process.env.FCPLCN_SETUP_DOMAIN || '');
+  const previous = process.env.FCPLCN_SETUP_PREVIOUS_ADDRESS
+    ? publicEndpoint(process.env.FCPLCN_SETUP_PREVIOUS_ADDRESS)
+    : null;
   const project = process.env.FCPLCN_SETUP_PROJECT || '';
   const uid = Number(process.env.FCPLCN_SETUP_UID);
   const gid = Number(process.env.FCPLCN_SETUP_GID);
@@ -294,14 +350,26 @@ function main() {
     gid < 0
   )
     throw new Error('Specify a valid deployment project and owner.');
-  const metadataFile = join(root, 'deployment.json');
+  if (previous === domain) throw new Error('The deployment already uses this address.');
+  if (previous) requireExistingDeployment();
   const existed = existsSync(metadataFile);
-  if (existed) {
-    const metadata = JSON.parse(readFileSync(metadataFile, 'utf8'));
-    if (metadata.domain !== domain || metadata.project !== project)
-      throw new Error(
-        'Existing deployment belongs to another domain or project; it was preserved.',
-      );
+  const metadata = existed ? JSON.parse(readFileSync(metadataFile, 'utf8')) : null;
+  const expected = previous || domain;
+  if (
+    (existed || previous) &&
+    (metadata?.domain !== expected || metadata?.project !== project || metadata?.version !== 1)
+  )
+    throw new Error('Existing deployment belongs to another domain or project; it was preserved.');
+  if (
+    existsSync(environmentFile) &&
+    readFileSync(environmentFile, 'utf8') !== composeEnvironment(project, expected)
+  )
+    throw new Error('Existing Compose environment does not match; it was preserved.');
+  if (previous) {
+    serverCertificate(domain, true);
+    atomic(environmentFile, composeEnvironment(project, domain), uid, gid);
+    atomic(metadataFile, JSON.stringify({ ...metadata, domain }) + '\n', 0, 0);
+    return;
   }
   directory(root, 0, 0, 0o711);
   directory(join(root, 'cloud'), 1000, 1000);
@@ -327,16 +395,7 @@ function main() {
     throw new Error('Database credentials do not match; existing data was preserved.');
   initializeBroker(username, password);
   certificates(domain, process.env.FCPLCN_SETUP_RENEW === '1');
-  const ipVersion = isIP(domain);
-  const publicHost = ipVersion === 6 ? `[${domain}]` : domain;
-  const ipEnvironment = ipVersion
-    ? `FCPLCN_PUBLIC_HOST=${publicHost}\nFCPLCN_CADDY_TLS_POLICY=ip_tls\n`
-    : '';
-  const environment = `FCPLCN_PROJECT=${project}\nFCPLCN_DOMAIN=${domain}\n${ipEnvironment}`;
-  const environmentFile = join(host, '.env');
-  if (existsSync(environmentFile) && readFileSync(environmentFile, 'utf8') !== environment)
-    throw new Error('Existing Compose environment does not match; it was preserved.');
-  atomic(environmentFile, environment, uid, gid);
+  atomic(environmentFile, composeEnvironment(project, domain), uid, gid);
   if (!existed)
     atomic(
       metadataFile,

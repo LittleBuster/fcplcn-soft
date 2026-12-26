@@ -18,11 +18,11 @@ async function checkIrrigation({ page, base, expectActivePalette }) {
   const toggle = garden.locator('[data-irrigation-enable]');
   const state = garden.locator('.irrigation-state');
   await expect(cards).toHaveCount(1);
-  // The compact tile reserves more space for its schedule than a light tile needs.
+  // With a standard schedule the sprinkler matches the light icon.
   const sprinkler = garden.locator('.irrigation-symbol');
   await expect(sprinkler).toBeVisible();
-  await expect(sprinkler).toHaveCSS('width', '45px');
-  await expect(sprinkler).toHaveCSS('height', '45px');
+  await expect(sprinkler).toHaveCSS('width', '60px');
+  await expect(sprinkler).toHaveCSS('height', '60px');
   await expect(garden.locator('.irrigation-schedule')).toHaveText('Пн, Ср, Пт · 07:00 · 15 мин');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await toggle.click();
@@ -170,7 +170,7 @@ async function checkIrrigation({ page, base, expectActivePalette }) {
   await expect(standalone.locator('.irrigation-remote-tank')).toContainText(
     'Котельная · Бак с водой',
   );
-  await expect(standalone.locator('.irrigation-symbol')).toHaveCSS('width', '34px');
+  await expect(standalone.locator('.irrigation-symbol')).toHaveCSS('width', '60px');
   assert.ok(
     await standalone
       .locator('.irrigation-face')

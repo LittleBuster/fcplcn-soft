@@ -7,7 +7,7 @@ export function HistoryPage({ history }: { history: CloudAudit[] }) {
   return (
     <section class="panel card">
       <h2>
-        <Icon name="clock" />
+        <Icon name="events" />
         История облачных действий
       </h2>
       {history.length ? (
@@ -35,7 +35,7 @@ export function HistoryPage({ history }: { history: CloudAudit[] }) {
         </div>
       ) : (
         <div class="empty-history">
-          <Icon name="clock" />
+          <Icon name="events" />
           <p>
             Здесь появятся действия пользователей и результаты команд. Секретные настройки и файлы
             прошивки в журнал не попадают.

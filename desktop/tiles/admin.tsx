@@ -26,11 +26,11 @@ import './admin.css';
 
 const sections = [
   ['users', 'users', 'Пользователи'],
-  ['homes', 'home', 'Дома и хабы'],
+  ['homes', 'objects', 'Дома и хабы'],
   ['access', 'key', 'Доступ к дому'],
   ['telegram', 'telegram', 'Telegram'],
   ['monitoring', 'activity', 'Мониторинг'],
-  ['logs', 'clock', 'Журналы'],
+  ['logs', 'events', 'Журналы'],
   ['updates', 'refresh', 'Обновления'],
 ] as const;
 type Section = (typeof sections)[number][0];

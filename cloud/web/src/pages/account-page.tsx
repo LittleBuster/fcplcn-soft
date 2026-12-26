@@ -4,6 +4,8 @@ import type { CloudSession, TOTPSetup } from '../../../shared/api.js';
 import type { Notice } from '../app/types';
 import { api } from '../api';
 import { Icon } from '../icons';
+import { useAvatar } from '../hooks/use-avatar';
+import { UserPhoto } from '../components/user-photo';
 import { copy, failure } from '../lib/presentation';
 
 /** Текущая учётная запись и повторное чтение сессии после её изменения. */
@@ -16,6 +18,7 @@ interface AccountProps {
 
 /** Настраивает логин, пароль и TOTP, не передавая секреты во встроенную панель хаба. */
 export function AccountPage({ session, refresh, passwordPrompt, onPasswordChanged }: AccountProps) {
+  const photo = useAvatar(passwordPrompt ? null : session.user);
   const [username, setUsername] = useState(
     session.user?.username || session.user?.email || 'admin',
   );
@@ -53,6 +56,21 @@ export function AccountPage({ session, refresh, passwordPrompt, onPasswordChange
           <Icon name="users" />
           Ваш профиль
         </h2>
+        {session.user && !passwordPrompt && (
+          <UserPhoto
+            key={session.user.id}
+            name={session.user.name}
+            photo={photo}
+            onSaved={() => {
+              void refresh().catch(() =>
+                setNotice({
+                  kind: 'error',
+                  text: 'Фото сохранено. Обновите страницу для синхронизации.',
+                }),
+              );
+            }}
+          />
+        )}
         <dl class="facts">
           <div>
             <dt>Имя</dt>

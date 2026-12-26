@@ -33,4 +33,6 @@ endif()
 
 add_test(NAME fcplcn_auth_lifecycle COMMAND fcplcn_base_auth_tests)
 add_test(NAME fcplcn_auth_corrupt_record COMMAND fcplcn_base_auth_tests corrupt)
-set_tests_properties(fcplcn_auth_lifecycle fcplcn_auth_corrupt_record PROPERTIES TIMEOUT 30)
+add_test(NAME fcplcn_auth_console COMMAND fcplcn_base_auth_tests console)
+set_tests_properties(fcplcn_auth_lifecycle fcplcn_auth_corrupt_record fcplcn_auth_console
+    PROPERTIES TIMEOUT 30)

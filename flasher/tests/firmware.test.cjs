@@ -58,6 +58,8 @@ test('firmware catalog reports the selected source and existing profile bundles'
   const info = await service.info();
   assert.equal(info.source, source);
   assert.equal(info.flashReady, false);
+  assert.equal(info.binaryReady, false);
+  assert.deepEqual(info.missingBinaryTools, ['esptool', 'pyserial']);
   assert.deepEqual(info.profiles, [
     { id: 'universal', name: 'Универсальная', bundle, bundleReady: true },
     {
@@ -218,13 +220,24 @@ function testBinary(kind = 'full') {
   };
 }
 
-async function binaryFixture(t, script, onOutput = () => {}) {
-  // Only the Python marker exists. There is no profile catalogue, SDK, CLI or build.
-  const source = await mkdtemp(path.join(tmpdir(), 'fcplcn прошивка-'));
-  t.after(() => rm(source, { recursive: true, force: true }));
+async function fakeTools(source) {
   const python = path.join(source, 'tools/esp/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   await mkdir(path.dirname(python), { recursive: true });
   await writeFile(python, '', { mode: 0o700 });
+  const packages = path.join(source, 'tools/esp/.venv', process.platform === 'win32' ? 'Lib' : 'lib/python3.12', 'site-packages');
+  for (const [module, distribution] of [['esptool', 'esptool-5.6.0'], ['serial', 'pyserial-3.5']]) {
+    await mkdir(path.join(packages, module), { recursive: true });
+    await writeFile(path.join(packages, module, '__init__.py'), '');
+    await mkdir(path.join(packages, distribution + '.dist-info'));
+  }
+  return { python, packages };
+}
+
+async function binaryFixture(t, script, onOutput = () => {}) {
+  // There is no profile catalogue, SDK, CLI or build.
+  const source = await mkdtemp(path.join(tmpdir(), 'fcplcn прошивка-'));
+  t.after(() => rm(source, { recursive: true, force: true }));
+  const { python } = await fakeTools(source);
   const states = [];
   const calls = [];
   const progress = [];
@@ -257,6 +270,58 @@ async function binaryFixture(t, script, onOutput = () => {}) {
   });
   return { service, calls, states, progress, python, output: () => output };
 }
+
+test('a partial install identifies the missing module and blocks binary writes until repaired', async (t) => {
+  const source = await fixture(t);
+  const { packages } = await fakeTools(source);
+  await writeFile(path.join(source, 'tools/esp/requirements.lock.txt'), 'esptool==5.6.0\npyserial==3.5\n');
+  const service = new FirmwareService({ sourceDir: source });
+  const entry = path.join(packages, 'serial/__init__.py');
+  await rm(entry);
+  assert.deepEqual((await service.info()).missingBinaryTools, ['pyserial']);
+  const run = t.mock.method(service, 'runCommand', () => assert.fail('must not start esptool'));
+  const result = await service.execute('flash', { binary: testBinary(), port: binaryPort, baud: 460800 });
+  assert.match(result.error, /pyserial/);
+  assert.equal(run.mock.callCount(), 0);
+  await writeFile(entry, '');
+  assert.equal((await service.info()).binaryReady, true);
+  await rm(path.join(packages, 'esptool-5.6.0.dist-info'), { recursive: true });
+  assert.deepEqual((await service.info()).missingBinaryTools, ['esptool']);
+});
+
+test('only binary writes can reuse compatible tools from an earlier managed bundle', async (t) => {
+  const root = await fixture(t);
+  const lock = 'esptool==5.6.0\npyserial==3.5\n';
+  const bundle = async (letter) => {
+    const source = path.join(root, letter.repeat(24));
+    await mkdir(path.join(source, 'tools/esp'), { recursive: true });
+    await writeFile(path.join(source, 'source-id.txt'), letter.repeat(64));
+    await writeFile(path.join(source, 'tools/esp/requirements.lock.txt'), lock);
+    return source;
+  };
+  const previous = await bundle('a');
+  const { python } = await fakeTools(previous);
+  const source = await bundle('b');
+  await mkdir(path.join(source, 'config'));
+  await writeFile(path.join(source, 'config/firmware-profiles.json'), '{}');
+  const service = new FirmwareService({ sourceDir: source, projectRoot: root });
+  const info = await service.info();
+  assert.equal(info.binaryReady, true);
+  assert.equal(info.flashReady, false);
+  assert.equal(info.toolchainReady, false);
+  const run = t.mock.method(service, 'runCommand', async () => ({ code: 0 }));
+  const options = { binary: testBinary(), port: binaryPort, baud: 460800 };
+  assert.equal((await service.execute('flash', options)).ok, true);
+  assert.equal(run.mock.calls[0].arguments[1].executable, python);
+  assert.equal((await new FirmwareService({ sourceDir: source }).info()).binaryReady, false);
+  await writeFile(path.join(previous, 'tools/esp/requirements.lock.txt'), lock + 'other==1.0\n');
+  assert.equal((await service.info()).binaryReady, false);
+  assert.equal((await service.execute('flash', options)).ok, false);
+  assert.equal(run.mock.callCount(), 1);
+  await writeFile(path.join(previous, 'tools/esp/requirements.lock.txt'), lock);
+  await rm(path.join(previous, 'source-id.txt'));
+  assert.equal((await service.info()).binaryReady, false);
+});
 
 for (const kind of ['full', 'app']) {
   test(`binary ${kind} flashes only checked FCPLCn segments without a toolchain or profile`, async (t) => {
