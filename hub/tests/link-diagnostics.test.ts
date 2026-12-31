@@ -1,3 +1,7 @@
+/**
+ * @file link-diagnostics.test.ts
+ * @brief Transport error classification and redaction of broker details.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';

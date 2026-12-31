@@ -1,4 +1,7 @@
-/** @file Private reply-keyboard navigation over verified PLC states and explicit SET operations. */
+/**
+ * @file menu.ts
+ * @brief Private reply-keyboard navigation over verified PLC states and explicit SET operations.
+ */
 import { irrigationDays } from '../../shared/irrigation.js';
 import { leakStatus, validLeakRevision } from '../../shared/leaks.js';
 import { createHash } from 'node:crypto';
@@ -164,11 +167,15 @@ const icons: Record<ControllerKind, string> = {
 };
 const pageSize = 12;
 const cameraMenu = '📷 Камеры';
+/** @brief Construct the top-level home menu. */
 const home = (): Page => ({ view: 'home', page: 0 });
 // Include the complete target identity: names, ordinals and item IDs alone can repeat across PLCs.
+/** @brief Derive a stable selection tag from the complete target identity. */
 const tag = (...parts: string[]) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8);
+/** @brief Resolve an operator-facing device name. */
 const deviceName = (device: DeviceView) => text(device.name, device.id);
+/** @brief Describe the confirmed outcome of a controller command. */
 const commandResult = (command: CommandView) =>
   command.status === 'applied'
     ? '✅ PLC подтвердил изменение.'
@@ -179,16 +186,19 @@ const commandResult = (command: CommandView) =>
 /** @brief Bound per-chat menus and map exact displayed labels to IDs and captured explicit values. */
 export class TelegramMenu {
   private readonly sessions = new Map<string, Session>();
+  /** @brief Configure bot actions and the wait for device state to settle after a command. */
   constructor(
     private readonly actions: TelegramActions,
     private readonly settleMs = 2000,
     private readonly productName = 'FCPLCn',
   ) {}
 
+  /** @brief Discard the conversation’s navigation state. */
   clear(): void {
     this.sessions.clear();
   }
 
+  /** @brief Resolve the active menu state for a chat. */
   private session(chatId: string): Session {
     const now = Date.now();
     for (const [id, session] of this.sessions)
@@ -478,6 +488,7 @@ export class TelegramMenu {
     return this.render(session, notice);
   }
 
+  /** @brief Format the result of a requested scene. */
   private sceneResult(run: SceneRun): string {
     const applied = run.results.filter((result) => result.status === 'applied').length;
     const unknown = run.results.filter((result) => result.status === 'unknown').length;
@@ -488,6 +499,7 @@ export class TelegramMenu {
     );
   }
 
+  /** @brief Route setting edits to the active controller editor. */
   private async handleSettings(
     session: Session,
     action: SettingsAction,
@@ -549,6 +561,7 @@ export class TelegramMenu {
     return this.render(session);
   }
 
+  /** @brief Display available camera actions for the current selection. */
   private async renderCameras(session: Session, permitted: () => boolean): Promise<TelegramReply> {
     session.cameras = undefined;
     if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');

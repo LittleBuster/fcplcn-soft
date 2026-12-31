@@ -1,4 +1,7 @@
-/** @file Bounded cloud uplink contract; the local hub remains the sole PLC command authority. */
+/**
+ * @file cloud.ts
+ * @brief Bounded cloud uplink contract; the local hub remains the sole PLC command authority.
+ */
 import { historyRoute } from './history-routes.js';
 import { plcDiscoveryRoute } from './plc-discovery.js';
 import { isSystemPeriod, systemMetricsPath } from './system-metrics.js';
@@ -90,8 +93,10 @@ export interface CloudHubView {
   lastSeenAt: string | null;
   snapshot: HubSnapshot | null;
 }
+/** @brief Validate an uplink hub identifier. */
 export const cloudHubId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
+/** @brief Narrow a cloud payload to a non-array record. */
 export const cloudObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
 

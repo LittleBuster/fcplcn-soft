@@ -1,4 +1,7 @@
-/** @file Resolve meteo charts from the current inventory or the retained sensor history. */
+/**
+ * @file meteo-query.ts
+ * @brief Resolve meteo charts from the current inventory or the retained sensor history.
+ */
 import { itemName, rows } from '../shared/controller-items.js';
 import type { MeteoHistory, MeteoHistoryPeriod } from '../shared/meteo-history.js';
 import type { DeviceView } from '../shared/types.js';
@@ -10,6 +13,7 @@ export type ReadMeteoHistory = (
   period: MeteoHistoryPeriod,
 ) => Promise<MeteoHistory>;
 
+/** @brief Build a query handler for the selected PLC and sensor. */
 export function createMeteoHistoryQuery(
   history: Pick<MeteoHistoryBackend, 'read' | 'readSensorName'>,
   findDevice: (deviceId: string) => DeviceView | undefined,

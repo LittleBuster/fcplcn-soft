@@ -1,4 +1,7 @@
-/** Общие контуры FCPLCn Home, хаба и облака в системе координат 24 × 24. */
+/**
+ * @file home-icons.ts
+ * @brief Общие контуры FCPLCn Home, хаба и облака в системе координат 24 × 24.
+ */
 export const homeIcons = {
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   objects: 'M2 12 9 6l7 6M4 11v9h10v-9M8 20v-6h3v6M12 6l4-3 6 5M19 7v11h-2',

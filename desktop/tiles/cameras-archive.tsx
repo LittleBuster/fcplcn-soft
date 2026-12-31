@@ -1,3 +1,7 @@
+/**
+ * @file cameras-archive.tsx
+ * @brief Archive controls and synchronized playback.
+ */
 /** Multi-camera playback uses one absolute timestamp. Never substitute live video for missing clips. */
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { RefObject } from 'preact';
@@ -32,6 +36,7 @@ type Participant = {
   still: HTMLCanvasElement;
 };
 
+/** @brief Pause archive playback while reconfiguring streams. */
 function freeze(participant: Participant) {
   const { video, still } = participant;
   still.width = 0;
@@ -42,6 +47,7 @@ function freeze(participant: Participant) {
   still.getContext('2d')?.drawImage(video, 0, 0, still.width, still.height);
 }
 
+/** @brief Coordinate playback positions across selected cameras. */
 export function useArchive(enabled: boolean, cameras: Choice[]) {
   const [day, selectDay] = useState(() => localDay(Date.now()));
   const [position, selectPosition] = useState(Number.NaN);
@@ -164,6 +170,7 @@ export function useArchive(enabled: boolean, cameras: Choice[]) {
 
 type Player = ReturnType<typeof useArchive>;
 
+/** @brief Render archive time and playback controls. */
 export function ArchiveControls({ player, cameras }: { player: Player; cameras: Choice[] }) {
   const { day, time, position, from, to, tracks, active, paused, waiting, playable, loading } =
     player;
@@ -270,6 +277,7 @@ export function ArchiveControls({ player, cameras }: { player: Player; cameras: 
   );
 }
 
+/** @brief Attach a recorded stream to a video cell. */
 export function ArchiveVideo({
   id,
   name,

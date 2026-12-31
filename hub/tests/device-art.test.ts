@@ -20,6 +20,7 @@ import { Scenes } from '../server/scenes.js';
 
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 const id = 'fcplcn-card-test';
+/** @brief Construct the discovery options for the current hardware illustration case. */
 function options(
   labels: Record<string, DeviceLabel>,
   save: EngineOptions['onLabelsChanged'],
@@ -35,6 +36,7 @@ function options(
     onLabelsChanged: save,
   };
 }
+/** @brief Feed a virtual board announcement through the discovery path. */
 function discover(registry: HubRegistry) {
   registry.setConnection(true);
   registry.receive(`fcplcn/${id}/availability`, 'online');

@@ -1,4 +1,7 @@
-/** @file Планшетные плитки для немедленного запуска и переключения расписаний. */
+/**
+ * @file scenes.tsx
+ * @brief Планшетные плитки для немедленного запуска и переключения расписаний.
+ */
 import { useState } from 'preact/hooks';
 import type { DeviceView, SceneDefinition, ScenesSnapshot } from '../../../../shared/types.js';
 import { ActionNotice } from '../../app/notices';
@@ -34,7 +37,7 @@ const filters = [
   { group: 'scheduled', label: 'По расписанию', icon: 'clock' },
 ] as const;
 
-/** У каждой плитки свой ожидающий запрос. Подсветку определяет подтверждённый снимок. */
+/** @brief У каждой плитки свой ожидающий запрос. Подсветку определяет подтверждённый снимок. */
 function ScheduleTile({
   scene,
   disabled,
@@ -56,6 +59,7 @@ function ScheduleTile({
     schedule.days.length === 7
       ? 'Ежедневно'
       : schedule.days.map((day) => weekdays[day - 1]).join(', ');
+  /** @brief Меняет состояние расписания выбранного сценария. */
   async function toggle() {
     if (disabled || saving) return;
     setSaving(true);
@@ -87,6 +91,7 @@ function ScheduleTile({
   );
 }
 
+/** @brief Выводит сценарии с действиями запуска и управления расписанием. */
 export function PultScenes({
   group,
   onSelectGroup,

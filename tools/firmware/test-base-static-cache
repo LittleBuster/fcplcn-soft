@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-static-cache
+# @brief Build and run the PLC static cache host tests with isolated hardware substitutes.
 set -eu
 FCPLCN_STATIC_TOOLS="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FCPLCN_STATIC_SOURCE="$FCPLCN_STATIC_TOOLS/../../firmware/tests/static_cache"

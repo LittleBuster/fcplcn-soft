@@ -1,17 +1,20 @@
-/** @file Привязка локального хаба к облаку и отображение состояния исходящего соединения. */
-
+/**
+ * @file cloud.tsx
+ * @brief Привязка локального хаба к облаку и отображение состояния исходящего соединения.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { HubCloudView } from '../../shared/cloud.js';
-import { api, jsonBody } from './api';
+import { api, ApiError, jsonBody } from './api';
 import { Icon } from './icons';
 import './cloud.css';
 
-/** Форматирует время последнего подключения или подпись для ещё не подключавшегося хаба. */
+/** @brief Форматирует время последнего подключения или подпись для ещё не подключавшегося хаба. */
 const date = (value: string | null) =>
   value ? new Date(value).toLocaleString('ru-RU') : 'Ещё не подключался';
 
 const DEFAULT_HTTPS_PORT = '443';
 
+/** @brief Разбирает адрес подключения к облаку для формы хаба. */
 function parseAddress(input: string) {
   const address = input.trim();
   const scheme = /^[a-z][a-z\d+.-]*:\/\//i.exec(address)?.[0];
@@ -34,10 +37,11 @@ function parseAddress(input: string) {
   return { target, port: explicitPort ? String(Number(explicitPort)) : undefined };
 }
 
+/** @brief Подготавливает сохранённый адрес для редактирования. */
 const editableAddress = (url: URL) =>
   url.protocol === 'http:' ? `http://${url.hostname}` : url.hostname;
 
-/** Показывает живой статус облака отдельно от редактируемых полей привязки. */
+/** @brief Показывает живой статус облака отдельно от редактируемых полей привязки. */
 export function CloudPanel() {
   // Живой статус соединения не заменяет несохранённые поля привязки.
   const [view, setView] = useState<HubCloudView | null>(null);
@@ -47,64 +51,68 @@ export function CloudPanel() {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const mounted = useRef(true);
   const pending = useRef(false);
-  const loading = useRef(false);
+  const loading = useRef<AbortController | null>(null);
   const dirty = useRef(false);
-  const version = useRef(0);
   const portValue =
     port ?? (address.trim().toLowerCase().startsWith('http://') ? '80' : DEFAULT_HTTPS_PORT);
 
+  /** @brief Заполняет поля сервера по сохранённому адресу подключения. */
   function setEndpoint(origin: string) {
     const url = origin ? new URL(origin) : null;
     setAddress(url ? editableAddress(url) : '');
     setPort(url?.port || null);
   }
 
-  /** Обновляет статус без параллельных опросов и не затирает несохранённые URL и имя. */
-  async function load(signal?: AbortSignal) {
+  /** @brief Обновляет статус без параллельных опросов и не затирает несохранённые URL и имя. */
+  async function load() {
     if (pending.current || loading.current) return;
-    loading.current = true;
-    const generation = version.current;
+    const request = new AbortController();
+    loading.current = request;
     try {
-      const next = await api<HubCloudView>('/cloud', { signal });
-      if (!mounted.current || signal?.aborted || generation !== version.current) return;
+      const next = await api<HubCloudView>('/cloud', { signal: request.signal });
+      if (!mounted.current || request.signal.aborted) return;
       setView(next);
       if (!dirty.current) {
         setEndpoint(next.config.url);
         setName(next.config.name);
       }
-      setError('');
+      setLoadError('');
     } catch (failure) {
-      if (mounted.current && !signal?.aborted)
-        setError(failure instanceof Error ? failure.message : 'Не удалось прочитать настройки');
+      if (mounted.current && !request.signal.aborted)
+        setLoadError(failure instanceof Error ? failure.message : 'Не удалось прочитать настройки');
     } finally {
-      loading.current = false;
+      if (loading.current === request) loading.current = null;
     }
   }
 
   useEffect(() => {
     mounted.current = true;
-    const abort = new AbortController();
-    void load(abort.signal);
+    void load();
     const timer = window.setInterval(() => {
-      if (!document.hidden) void load(abort.signal);
+      if (!document.hidden) void load();
     }, 2000);
     return () => {
       mounted.current = false;
-      abort.abort();
+      loading.current?.abort();
+      loading.current = null;
       window.clearInterval(timer);
     };
   }, []);
 
-  /** Выполняет одну операцию привязки и принимает настройки только после ответа сервера. */
+  /** @brief Выполняет одну операцию привязки и принимает настройки только после ответа сервера. */
   async function mutate(path: string, body: unknown, success: string) {
     if (pending.current) return;
     pending.current = true;
-    version.current++;
+    loading.current?.abort();
+    loading.current = null;
+    let conflict = false;
     setBusy(true);
     setError('');
+    setLoadError('');
     setNotice('');
     try {
       const next = await api<HubCloudView>(path, { method: 'POST', ...jsonBody(body) });
@@ -116,11 +124,15 @@ export function CloudPanel() {
       dirty.current = false;
       setNotice(success);
     } catch (failure) {
+      conflict = failure instanceof ApiError && failure.status === 409;
       if (mounted.current)
         setError(failure instanceof Error ? failure.message : 'Операция не подтверждена');
     } finally {
       pending.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        setBusy(false);
+        if (conflict) void load();
+      }
     }
   }
 
@@ -151,11 +163,18 @@ export function CloudPanel() {
           {labels[state]}
         </span>
       </article>
-      {error ? (
+      {error || loadError ? (
         <div class="notice error" role="alert">
           <Icon name="alarm" />
-          <span>{error}</span>
-          <button class="text-button" type="button" onClick={() => void load()}>
+          <span>{loadError || error}</span>
+          <button
+            class="text-button"
+            type="button"
+            onClick={() => {
+              setError('');
+              void load();
+            }}
+          >
             Обновить
           </button>
         </div>
@@ -323,6 +342,7 @@ export function CloudPanel() {
                 class="button cloud-disconnect"
                 disabled={busy}
                 onClick={() => {
+                  const { revision: baseRevision, hubId } = view.config;
                   if (
                     window.confirm(
                       'Удалить привязку этого хаба к облаку? Локальные настройки и устройства сохранятся.',
@@ -330,7 +350,7 @@ export function CloudPanel() {
                   )
                     void mutate(
                       '/cloud/disconnect',
-                      {},
+                      { baseRevision, hubId },
                       'Облачная привязка удалена. Локальная работа продолжается.',
                     );
                 }}

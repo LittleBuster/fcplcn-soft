@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Debian and Debian/Ubuntu based Armbian dependency installation.
+## @file linux.sh
+# @brief Debian and Debian/Ubuntu based Armbian dependency installation.
 
 fcplcn_root_cmd() {
     if [ "$(id -u)" = 0 ]; then command "$@"; else command sudo "$@"; fi

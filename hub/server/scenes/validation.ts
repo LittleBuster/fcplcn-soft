@@ -1,7 +1,11 @@
-/** @file Shared scene identifier, text and validation errors. */
+/**
+ * @file validation.ts
+ * @brief Shared scene identifier, text and validation errors.
+ */
 /** @brief A visible validation, concurrency or storage refusal for the local API. */
 export class SceneError extends Error {
   readonly statusCode: number;
+  /** @brief Expose the scene failure status to both scene callers and HTTP handlers. */
   constructor(
     message: string,
     readonly status = 409,
@@ -12,10 +16,12 @@ export class SceneError extends Error {
   }
 }
 
+/** @brief Require a structured scene field. */
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** @brief Check a bounded scene string. */
 export function text(value: unknown, maximum: number): value is string {
   return (
     typeof value === 'string' &&
@@ -24,6 +30,7 @@ export function text(value: unknown, maximum: number): value is string {
   );
 }
 
+/** @brief Validate a scene or target identifier. */
 export function identifier(value: unknown, maximum = 64): value is string {
   return (
     text(value, maximum) &&
@@ -32,10 +39,12 @@ export function identifier(value: unknown, maximum = 64): value is string {
   );
 }
 
+/** @brief Validate a scene configuration revision. */
 export function revision(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 0xffff_ffff;
 }
 
+/** @brief Reject unsupported scene keys. */
 export function only(value: Record<string, unknown>, fields: string[]): boolean {
   return Object.keys(value).every((key) => fields.includes(key));
 }

@@ -1,4 +1,7 @@
-/** @file Live Mosquitto dynamic-security provisioning; credentials are individual and revocable. */
+/**
+ * @file broker.ts
+ * @brief Live Mosquitto dynamic-security provisioning; credentials are individual and revocable.
+ */
 import { randomBytes, randomUUID } from 'node:crypto';
 import mqtt, { type MqttClient } from 'mqtt';
 import { cloudHubId, type CloudBrokerCredentials } from '../../hub/shared/cloud.js';
@@ -12,6 +15,7 @@ export interface BrokerAdminOptions {
   publicCa?: string;
   allowInsecureLoopback?: boolean;
 }
+/** @brief Validate a broker endpoint against the configured connection policy. */
 export function checkedBrokerUrl(value: string, allowInsecureLoopback = false): string {
   const url = new URL(value);
   if (url.username || url.password || url.hash || url.search || url.pathname)
@@ -27,6 +31,7 @@ export function checkedBrokerUrl(value: string, allowInsecureLoopback = false): 
     throw new Error('Облачное MQTT-соединение требует TLS');
   return value;
 }
+/** @brief Manage per-hub broker access through the administrative channel. */
 export class BrokerAdmin {
   private client: MqttClient | null = null;
   private ready = false;
@@ -39,13 +44,16 @@ export class BrokerAdmin {
       absent?: string;
     }
   >();
+  /** @brief Validate both the service endpoint and the URL advertised to hubs. */
   constructor(private readonly options: BrokerAdminOptions) {
     checkedBrokerUrl(options.brokerUrl, options.allowInsecureLoopback);
     checkedBrokerUrl(options.publicBrokerUrl, options.allowInsecureLoopback);
   }
+  /** @brief Report the broker administration connection state. */
   get isReady(): boolean {
     return this.ready && this.client?.connected === true;
   }
+  /** @brief Open the administrative broker channel. */
   async start(): Promise<void> {
     if (this.client) return;
     const client = mqtt.connect(this.options.brokerUrl, {
@@ -123,6 +131,7 @@ export class BrokerAdmin {
       }, 20);
     });
   }
+  /** @brief Release the broker administration client. */
   async stop(): Promise<void> {
     const client = this.client;
     this.client = null;
@@ -134,6 +143,7 @@ export class BrokerAdmin {
     this.pending.clear();
     if (client) await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
   }
+  /** @brief Submit a broker command and handle expected missing entries. */
   private command(command: Record<string, unknown>, absent?: string): Promise<void> {
     const client = this.client;
     if (!client?.connected || !this.ready)
@@ -160,6 +170,7 @@ export class BrokerAdmin {
       );
     });
   }
+  /** @brief Provision an individual broker identity for the paired hub. */
   async provision(
     hubId: string,
     password = randomBytes(32).toString('base64url'),
@@ -192,6 +203,7 @@ export class BrokerAdmin {
     });
     return this.credentials(hubId, password);
   }
+  /** @brief Return the connection parameters assigned to this hub. */
   credentials(hubId: string, password: string): CloudBrokerCredentials {
     return {
       username: hubId,
@@ -200,6 +212,7 @@ export class BrokerAdmin {
       ...(this.options.publicCa ? { ca: this.options.publicCa } : {}),
     };
   }
+  /** @brief Remove the unlinked hub’s access to the broker. */
   async revoke(hubId: string): Promise<void> {
     if (!cloudHubId(hubId)) throw new Error('Некорректный идентификатор хаба');
     // Either operation may already have applied when its acknowledgement was lost.

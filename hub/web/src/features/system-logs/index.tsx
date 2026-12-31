@@ -1,4 +1,7 @@
-/** @file Просмотр технического журнала локального хаба или облачного сервера. */
+/**
+ * @file index.tsx
+ * @brief Просмотр технического журнала локального хаба или облачного сервера.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import './style.css';
 
@@ -12,6 +15,7 @@ interface LogFile {
   size: number;
 }
 
+/** @brief Переводит размер файла журнала в удобные единицы. */
 function fileSize(bytes: number) {
   if (bytes < 1024) return bytes + ' Б';
   const mb = bytes >= 1024 * 1024;
@@ -22,6 +26,7 @@ function fileSize(bytes: number) {
   );
 }
 
+/** @brief Запрашивает журнал текущей панели без кэширования ответа. */
 async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch('/api/v1' + path, {
     credentials: 'same-origin',
@@ -32,7 +37,7 @@ async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   return (path === endpoint ? await response.json() : await response.text()) as T;
 }
 
-/** При смене даты удаляем предыдущий текст и отменяем запрос к старому файлу. */
+/** @brief При смене даты удаляем предыдущий текст и отменяем запрос к старому файлу. */
 function Preview({ path, get }: { path: string; get: LogTransport['get'] }) {
   const [text, setText] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -61,6 +66,7 @@ function Preview({ path, get }: { path: string; get: LogTransport['get'] }) {
   );
 }
 
+/** @brief Сопоставляет список доступных журналов с выбранным файлом. */
 function LogFiles({ transport }: { transport?: LogTransport }) {
   const get = transport?.get ?? read;
   const [files, setFiles] = useState<LogFile[]>();
@@ -82,6 +88,7 @@ function LogFiles({ transport }: { transport?: LogTransport }) {
 
   const file = files?.find((entry) => entry.date === date) ?? files?.[0];
   const path = endpoint + '/' + file?.date;
+  /** @brief Обновляет список журналов и сведения о выбранном файле. */
   function refresh() {
     setFailed(false);
     setFiles(undefined);
@@ -154,6 +161,7 @@ function LogFiles({ transport }: { transport?: LogTransport }) {
   );
 }
 
+/** @brief Рисует значок действия с файлом журнала по переданному SVG-контуру. */
 function LogIcon({ path }: { path: string }) {
   return (
     <svg
@@ -171,7 +179,7 @@ function LogIcon({ path }: { path: string }) {
   );
 }
 
-/** Запрашиваем журнал только по действию администратора. Закрытие удаляет текст из панели. */
+/** @brief Запрашиваем журнал только по действию администратора. Закрытие удаляет текст из панели. */
 export function SystemLogs({
   service,
   transport,

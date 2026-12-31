@@ -1,3 +1,7 @@
+/**
+ * @file labels.ts
+ * @brief Подписи инициаторов событий, времени и длительности отключений.
+ */
 import type { ActivityActor } from '../../../../shared/activity.js';
 
 const sources: Record<ActivityActor['source'], string> = {
@@ -18,6 +22,7 @@ const timestamp = new Intl.DateTimeFormat('ru-RU', {
   second: '2-digit',
 });
 
+/** @brief Объединяет имя инициатора события и источник команды. */
 export function activityActorLabel(actor?: ActivityActor, fallback = 'Источник неизвестен') {
   if (!actor) return fallback;
   const source = sources[actor.source];
@@ -25,15 +30,18 @@ export function activityActorLabel(actor?: ActivityActor, fallback = 'Источ
   return name && name !== source ? `${name} · ${source}` : source;
 }
 
+/** @brief Показывает местное время события или прочерк для некорректной даты. */
 export function activityDateTime(value: string) {
   const milliseconds = Date.parse(value);
   return Number.isFinite(milliseconds) ? timestamp.format(milliseconds) : '—';
 }
 
+/** @brief Вычисляет длительность отключения по двум отметкам журнала. */
 export function outageDuration(start: string, end: string) {
   return formatOutageDuration(Date.parse(end) - Date.parse(start));
 }
 
+/** @brief Выбирает единицы времени по длительности перерыва в миллисекундах. */
 export function formatOutageDuration(elapsed: number) {
   if (!Number.isFinite(elapsed)) return '—';
   const seconds = Math.max(0, Math.floor(elapsed / 1000));

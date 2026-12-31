@@ -1,4 +1,7 @@
-/** Выбор и предпросмотр фотографии профиля в Home и в облаке. */
+/**
+ * @file avatar-editor.tsx
+ * @brief Выбор и предпросмотр фотографии профиля в Home и в облаке.
+ */
 import { useRef, useState } from 'preact/hooks';
 import { Icon } from '../icons';
 import '../styles/avatar-editor.css';
@@ -52,6 +55,7 @@ async function thumbnail(file: File) {
   throw new Error('Не удалось сжать фото. Выберите другое изображение.');
 }
 
+/** @brief Preview a selected image and submit the cropped profile thumbnail. */
 export function AvatarEditor({ avatar, name, onSave }: AvatarEditorProps) {
   const input = useRef<HTMLInputElement>(null);
   // undefined — без изменений, null — пользователь выбрал удаление.

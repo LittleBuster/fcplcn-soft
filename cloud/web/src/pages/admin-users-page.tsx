@@ -1,3 +1,7 @@
+/**
+ * @file admin-users-page.tsx
+ * @brief Cloud administrator view for accounts and per-home permissions.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type {
   AdminUserUpdate,
@@ -14,6 +18,7 @@ import { useAvatar } from '../hooks/use-avatar';
 import { UserPhoto } from '../components/user-photo';
 import { failure } from '../lib/presentation';
 
+/** @brief Edit one account’s role, notification preference and home access. */
 function UserCard({
   user,
   homes,
@@ -138,6 +143,7 @@ function UserCard({
   );
 }
 
+/** @brief List cloud accounts and coordinate user creation and access updates. */
 export function AdminUsersPage({
   onBack,
   onUserSaved,

@@ -1,5 +1,6 @@
 /** @file Deterministic ESP image fixture; full end-to-end checks also use the actual IDF artifact. */
 import { createHash } from 'node:crypto';
+/** @brief Construct the test application image consumed by the cloud update flow. */
 export function cloudAppImage(payload = 16384): Buffer {
   const end = 32 + payload + (15 - ((32 + payload) % 16));
   const image = Buffer.alloc(end + 33);

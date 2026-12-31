@@ -1,10 +1,13 @@
-/** @file Авторизация, сведения о продукте и поколение текущей браузерной сессии. */
+/**
+ * @file use-hub-session.ts
+ * @brief Авторизация, сведения о продукте и поколение текущей браузерной сессии.
+ */
 import { useState, useRef, useEffect } from 'preact/hooks';
 import type { SessionView } from '../../../shared/types.js';
 import { api, jsonBody } from '../api';
 import { migrateMonitor } from '../features/cameras/monitor-settings';
 
-/** Загружает сессию и отсекает результаты операций, начатых до выхода. */
+/** @brief Загружает сессию и отсекает результаты операций, начатых до выхода. */
 export function useHubSession(onLogout: () => void) {
   const [session, setSession] = useState<SessionView | null>(null);
   const [loginUsername, setLoginUsername] = useState('admin');
@@ -13,7 +16,7 @@ export function useHubSession(onLogout: () => void) {
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
-  /** Читает состояние входа и сведения о продукте для начального экрана. */
+  /** @brief Читает состояние входа и сведения о продукте для начального экрана. */
   async function loadSession() {
     setInitialError('');
     try {
@@ -39,7 +42,7 @@ export function useHubSession(onLogout: () => void) {
     document.title = `${session.product.name} · Хаб — ${session.product.fullName}`;
   }, [session?.product.name]);
 
-  /** Сразу закрывает локальный интерфейс и затем завершает серверную сессию. */
+  /** @brief Сразу закрывает локальный интерфейс и затем завершает серверную сессию. */
   async function logout(contactServer = true) {
     const version = ++sessionVersion.current;
     onLogout();
@@ -52,7 +55,7 @@ export function useHubSession(onLogout: () => void) {
     await loadSession();
   }
 
-  /** Новая авторизация получает отдельное поколение асинхронных действий. */
+  /** @brief Новая авторизация получает отдельное поколение асинхронных действий. */
   function acceptLogin(value: SessionView) {
     sessionVersion.current++;
     setSession(value);
@@ -72,7 +75,7 @@ export function useHubSession(onLogout: () => void) {
   };
 }
 
-/** Состояние, общее для локального входа и управляемой облаком сессии Home. */
+/** @brief Состояние, общее для локального входа и управляемой облаком сессии Home. */
 export type HubSession = Pick<
   ReturnType<typeof useHubSession>,
   'session' | 'setSession' | 'sessionRef' | 'sessionVersion'

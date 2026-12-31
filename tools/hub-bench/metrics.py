@@ -1,3 +1,4 @@
+## @file metrics.py
 """Small cgroup v2 probes for the hub, PostgreSQL and MQTT containers."""
 
 import os
@@ -34,6 +35,7 @@ done
 """
 
 
+## @brief Keep a single timestamped set of cumulative resource counters.
 class _Counters(NamedTuple):
     uptime: float
     usage_usec: int
@@ -44,6 +46,7 @@ class _Counters(NamedTuple):
     ffmpeg: int
 
 
+## @brief Read the next resource sample without exceeding the measurement deadline.
 def _read(stream, deadline):
     line = b""
     while not line.endswith(b"\n"):
@@ -63,6 +66,7 @@ def _read(stream, deadline):
     return counters
 
 
+## @brief Convert successive counter samples to interval rates.
 def _row(previous, current):
     row = {"cpu": 0.0, "ws": 0.0, "mem": 0.0}
     for service, now in current.items():
@@ -96,13 +100,16 @@ class Metrics:
         self.containers = containers
         self.probes = {}
 
+    ## @brief Start collecting counters for the lifetime of the measurement context.
     def __enter__(self):
         try:
             for service, name in self.containers.items():
                 self.probes[service] = subprocess.Popen(
                     ["docker", "exec", "-i", name, "sh", "-c", _PROBE, service],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, bufsize=0,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=0,
                 )
             self.previous = self._snapshot()
             return self
@@ -110,6 +117,7 @@ class Metrics:
             self.close()
             raise
 
+    ## @brief Read current cgroup counters from the benchmark containers.
     def _snapshot(self):
         if not self.probes:
             raise RuntimeError("Измеритель не запущен")
@@ -127,12 +135,14 @@ class Metrics:
             ) from error
         return result
 
+    ## @brief Return a new interval measurement relative to the preceding sample.
     def sample(self):
         current = self._snapshot()
         row = _row(self.previous, current)
         self.previous = current
         return row
 
+    ## @brief Release owned processes and streams after a run or failure.
     def close(self):
         for process in self.probes.values():
             process.stdin.close()
@@ -145,5 +155,6 @@ class Metrics:
             process.stdout.close()
         self.probes.clear()
 
+    ## @brief Release the active measurement resources even if the run failed.
     def __exit__(self, *_):
         self.close()

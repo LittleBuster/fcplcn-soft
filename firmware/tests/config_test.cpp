@@ -1,3 +1,7 @@
+/**
+ * @file config_test.cpp
+ * @brief Configuration defaults, partial updates, recovery and revision conflicts.
+ */
 #include "config/config.h"
 #include "test_platform.h"
 
@@ -16,6 +20,11 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
             throw std::runtime_error(std::string(__func__) + ": " #condition);                     \
     } while (false)
 
+/**
+ * @brief Read a test JSON document and require successful parsing.
+ * @param body Request body used by the test.
+ * @return Owned JSON tree for the supplied document.
+ */
 Json parse(const std::string& body)
 {
     Json result(cJSON_Parse(body.c_str()), cJSON_Delete);
@@ -23,6 +32,11 @@ Json parse(const std::string& body)
     return result;
 }
 
+/**
+ * @brief Serialize a JSON fixture for a service request or comparison.
+ * @param json JSON document under test.
+ * @return Serialized JSON document.
+ */
 std::string print(const cJSON* json)
 {
     char* data = cJSON_PrintUnformatted(json);
@@ -32,6 +46,10 @@ std::string print(const cJSON* json)
     return result;
 }
 
+/**
+ * @brief Serialize the settings exposed to an unauthenticated configuration viewer.
+ * @return User-visible settings as serialized JSON.
+ */
 std::string public_snapshot()
 {
     Json json(config_public_json(), cJSON_Delete);
@@ -39,6 +57,12 @@ std::string public_snapshot()
     return print(json.get());
 }
 
+/**
+ * @brief Extract a required string from the JSON object.
+ * @param object JSON object containing the requested property.
+ * @param key Name of the requested entry.
+ * @return String value of the named JSON member.
+ */
 std::string string_field(const cJSON* object, const char* key)
 {
     const char* value = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(object, key));
@@ -46,12 +70,20 @@ std::string string_field(const cJSON* object, const char* key)
     return value;
 }
 
+/** @brief Set up an independent configuration using empty test storage. */
 void fresh()
 {
     test_platform::reset();
     REQUIRE(config_init() == ESP_OK);
 }
 
+/**
+ * @brief Submit a configuration change and inspect its outcome.
+ * @param body Request body used by the test.
+ * @param error Failure code returned or injected by the fixture.
+ * @param network_changed Output indicating that network reconfiguration is needed.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t update(const std::string& body, std::string& error, bool& network_changed)
 {
     auto json = parse(body);
@@ -61,6 +93,11 @@ esp_err_t update(const std::string& body, std::string& error, bool& network_chan
     return config_update(json.get(), error, network_changed);
 }
 
+/**
+ * @brief Verify a successful configuration update and its network-change flag.
+ * @param body Request body used by the test.
+ * @param expected_network_change Expected result of the network change detector.
+ */
 void apply(const std::string& body, bool expected_network_change = true)
 {
     std::string error;
@@ -71,6 +108,11 @@ void apply(const std::string& body, bool expected_network_change = true)
     REQUIRE(changed == expected_network_change);
 }
 
+/**
+ * @brief Check that an invalid change leaves the active configuration intact.
+ * @param body Request body used by the test.
+ * @param expected Expected error code for the invalid configuration.
+ */
 void reject(const std::string& body, esp_err_t expected = ESP_ERR_INVALID_ARG)
 {
     const auto before = public_snapshot();
@@ -86,6 +128,12 @@ void reject(const std::string& body, esp_err_t expected = ESP_ERR_INVALID_ARG)
     REQUIRE(test_platform::commit_count() == commits);
 }
 
+/**
+ * @brief Search the JSON tree for a potentially sensitive property.
+ * @param value Root of the JSON subtree to inspect.
+ * @param key Name of the requested entry.
+ * @return True if the requested key occurs in the document.
+ */
 bool contains_key(const cJSON* value, const std::string& key)
 {
     for (const cJSON* child = value ? value->child : nullptr; child; child = child->next) {
@@ -97,6 +145,7 @@ bool contains_key(const cJSON* value, const std::string& key)
     return false;
 }
 
+/** @brief Check default settings and derived device identity. */
 void defaults_and_identity()
 {
     fresh();
@@ -125,6 +174,7 @@ void defaults_and_identity()
     REQUIRE(string_field(hardware, "boardId") == c.hardware.boardId);
 }
 
+/** @brief Check selection of the hardware profile during first setup. */
 void first_board_selection()
 {
     test_platform::reset();
@@ -165,6 +215,7 @@ void first_board_selection()
     REQUIRE(config_boot_board(board) == ESP_ERR_INVALID_ARG);
 }
 
+/** @brief Check retention of a fixed hardware profile. */
 void fixed_board_selection()
 {
     test_platform::reset();
@@ -201,6 +252,7 @@ void fixed_board_selection()
     REQUIRE(config_init() == ESP_OK && !config_get().wifi.enabled);
 }
 
+/** @brief Check default board assignment when upgrading legacy settings. */
 void legacy_hardware_default_and_persistence()
 {
     fresh();
@@ -230,6 +282,7 @@ void legacy_hardware_default_and_persistence()
     REQUIRE(config_get().linux.host == "legacy.local");
 }
 
+/** @brief Check display sensor assignments and validation. */
 void display_assignments()
 {
     fresh();
@@ -287,6 +340,7 @@ void display_assignments()
     REQUIRE(config_get().revision == empty_revision);
 }
 
+/** @brief Check persistence of display assignments across export and import. */
 void display_backup_round_trip()
 {
     fresh();
@@ -328,6 +382,7 @@ void display_backup_round_trip()
     REQUIRE(config_get().display.empty());
 }
 
+/** @brief Check migration of older display configuration. */
 void legacy_display_settings()
 {
     fresh();
@@ -352,6 +407,7 @@ void legacy_display_settings()
     REQUIRE(!cJSON_GetObjectItemCaseSensitive(display, "roomSensorId"));
 }
 
+/** @brief Check hardware profile validation and revision conflicts. */
 void hardware_profile_validation_and_cas()
 {
     fresh();
@@ -375,6 +431,7 @@ void hardware_profile_validation_and_cas()
     REQUIRE(test_platform::commit_count() == commits);
 }
 
+/** @brief Check preservation of the selected board during network recovery. */
 void known_hardware_survives_network_recovery()
 {
     fresh();
@@ -396,6 +453,7 @@ void known_hardware_survives_network_recovery()
     }
 }
 
+/** @brief Check UTF-8 settings and hostname restrictions. */
 void unicode_and_hostname_validation()
 {
     fresh();
@@ -416,6 +474,7 @@ void unicode_and_hostname_validation()
     reject(u8R"({"linux":{"host":"контроллер.local"}})");
 }
 
+/** @brief Check prevention of disabling every network interface. */
 void at_least_one_interface()
 {
     fresh();
@@ -434,6 +493,7 @@ void at_least_one_interface()
     REQUIRE(config_init() == ESP_OK && !config_get().wifi.enabled);
 }
 
+/** @brief Check static network addresses and masks. */
 void static_network_validation()
 {
     fresh();
@@ -456,6 +516,7 @@ void static_network_validation()
     REQUIRE(config_get().ethernet.ip == "10.10.20.30");
 }
 
+/** @brief Check password updates and removal of secrets from public data. */
 void password_patch_and_public_redaction()
 {
     fresh();
@@ -496,6 +557,7 @@ void password_patch_and_public_redaction()
     REQUIRE(config_get().linux.password.empty());
 }
 
+/** @brief Check value types, allowed ranges and stale revisions. */
 void types_ranges_and_revision_cas()
 {
     fresh();
@@ -516,6 +578,7 @@ void types_ranges_and_revision_cas()
     REQUIRE(test_platform::commit_count() == commits);
 }
 
+/** @brief Check retention of active settings when persistence fails. */
 void failed_commit_preserves_active_config()
 {
     fresh();
@@ -533,6 +596,7 @@ void failed_commit_preserves_active_config()
     REQUIRE(config_get().linux.password == "saved-secret");
 }
 
+/** @brief Check revision metadata after a successful settings commit. */
 void config_commit_metadata()
 {
     fresh();
@@ -563,6 +627,7 @@ void config_commit_metadata()
     REQUIRE(next.rebootRequired);
 }
 
+/** @brief Check recovery defaults after reading corrupt configuration. */
 void corrupt_storage_uses_recovery_defaults()
 {
     fresh();
@@ -581,6 +646,7 @@ void corrupt_storage_uses_recovery_defaults()
     REQUIRE(config_get().revision == 1);
 }
 
+/** @brief Check rejection of unsupported JSON before configuration changes. */
 void supported_json_input_guard()
 {
     const std::string raw_nul = std::string("{\"ssid\":\"before") + '\0' + "after\"}";
@@ -617,6 +683,7 @@ void supported_json_input_guard()
     REQUIRE(config_get().wifi.ap.ssid == R"(literal\u0000text)");
 }
 
+/** @brief Check recovery when a revision cannot advance further. */
 void recovery_revision_exhaustion()
 {
     fresh();
@@ -634,6 +701,7 @@ void recovery_revision_exhaustion()
 }
 }  // namespace
 
+/** @brief Check retention of stored settings when identity lookup fails. */
 void mac_failure_preserves_settings()
 {
     fresh();
@@ -649,6 +717,10 @@ void mac_failure_preserves_settings()
     REQUIRE(public_snapshot() == before);
 }
 
+/**
+ * @brief Exercise configuration defaults, revision conflicts and recovery in sequence.
+ * @return Zero when all selected checks pass.
+ */
 int main()
 {
     if (!kFixedBoardProfileId.empty()) {

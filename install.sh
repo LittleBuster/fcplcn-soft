@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# FCPLCn deployment and PLC firmware tools. Compatible with macOS Bash 3.2.
+## @file install.sh
+# @brief FCPLCn deployment and PLC firmware tools. Compatible with macOS Bash 3.2.
 set -euo pipefail
 umask 077
 

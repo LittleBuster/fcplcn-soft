@@ -1,4 +1,6 @@
+## @file test_menu.py
 """Terminal and lifecycle checks without Docker, Electron or connected devices."""
+
 import fcntl
 import os
 from pathlib import Path
@@ -19,17 +21,30 @@ ROOT = Path(__file__).resolve().parents[2]
 COMMAND = ROOT / "simulate.sh"
 
 
+## @brief Exercise menu selection and process cleanup without physical devices.
 class SimulatorMenu(unittest.TestCase):
     def test_numeric_menu_and_back_have_no_escape_codes(self):
-        proc = subprocess.run([COMMAND], cwd=ROOT, input="6\n0\n0\n", capture_output=True, text=True,
-                              check=True, timeout=10)
+        proc = subprocess.run(
+            [COMMAND],
+            cwd=ROOT,
+            input="6\n0\n0\n",
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
         self.assertIn("Короткий прогон", proc.stdout)
         self.assertEqual(proc.stdout.count("Выберите стенд"), 2)
         self.assertNotIn("\x1b", proc.stdout)
 
     def test_invalid_config_does_not_start_home(self):
-        result = subprocess.run([COMMAND, "two-homes", "--config", ROOT / "missing.json"],
-                                cwd=ROOT, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(
+            [COMMAND, "two-homes", "--config", ROOT / "missing.json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Файл не найден", result.stderr)
         self.assertNotIn("Открываю Home", result.stdout)
@@ -49,9 +64,12 @@ class SimulatorMenu(unittest.TestCase):
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 90, 0, 0))
             env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
             env.pop("NO_COLOR", None)
-            proc = subprocess.Popen([COMMAND], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave, env=env)
+            proc = subprocess.Popen(
+                [COMMAND], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave, env=env
+            )
             output = bytearray()
 
+            ## @brief Wait for a specific menu prompt in the pseudo-terminal output.
             def until(text):
                 end = time.monotonic() + 12
                 while text.encode() not in output:

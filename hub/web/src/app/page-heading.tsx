@@ -1,4 +1,7 @@
-/** @file Заголовок текущего раздела и ручное обновление снимка хаба. */
+/**
+ * @file page-heading.tsx
+ * @brief Заголовок текущего раздела и ручное обновление снимка хаба.
+ */
 import type { HubSnapshot, DeviceView } from '../../../shared/types.js';
 import type { HubNavigation } from '../hooks/use-hub-navigation';
 import { Icon } from '../icons';
@@ -13,7 +16,7 @@ interface PageHeadingProps {
   refresh: () => Promise<void>;
 }
 
-/** Отражает выбранный PLC или раздел, не меняя навигацию при периодическом опросе. */
+/** @brief Отражает выбранный PLC или раздел, не меняя навигацию при периодическом опросе. */
 export function PageHeading({
   snapshot,
   selected,

@@ -1,8 +1,12 @@
-/** @file Подтверждённые удалённые действия; журнал не содержит приватные настройки или прошивки. */
+/**
+ * @file history-page.tsx
+ * @brief Подтверждённые удалённые действия; журнал не содержит приватные настройки или прошивки.
+ */
 import type { CloudAudit } from '../../../shared/api.js';
 import { Icon } from '../icons';
 import { date } from '../lib/presentation';
 
+/** @brief Show the selected home’s cloud activity history. */
 export function HistoryPage({ history }: { history: CloudAudit[] }) {
   return (
     <section class="panel card">

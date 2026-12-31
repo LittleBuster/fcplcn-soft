@@ -1,4 +1,7 @@
-/** @file Manage local Mosquitto accounts and isolated demo credentials. */
+/**
+ * @file plc-mqtt.ts
+ * @brief Manage local Mosquitto accounts and isolated demo credentials.
+ */
 import { spawn } from 'node:child_process';
 import { pbkdf2, randomBytes } from 'node:crypto';
 import { open, readFile, rename, unlink } from 'node:fs/promises';
@@ -17,15 +20,18 @@ interface IssuedPlcCredentials {
   password: string;
 }
 
+/** @brief Derive a broker username for one PLC. */
 function accountName(row: string): string {
   const end = row.indexOf(':');
   return end > 0 && !row.startsWith('#') ? row.slice(0, end).trim() : '';
 }
 
+/** @brief Parse individual rows of the broker password file. */
 function passwordRows(contents: string): string[] {
   return contents ? contents.replace(/\n$/, '').split('\n') : [];
 }
 
+/** @brief Identify a shared PLC broker account. */
 function sharedName(rows: string[]): string | null {
   const records = rows.filter((row) => row.startsWith(sharedPrefix));
   if (records.length !== 1) return null;
@@ -36,6 +42,7 @@ function sharedName(rows: string[]): string | null {
   return match && !rows.some((row) => accountName(row) === match[1]) ? match[1] : null;
 }
 
+/** @brief Build a broker password entry for the selected account. */
 async function passwordRecord(username: string, password: string): Promise<string> {
   // Mosquitto 2.0 password file format: PBKDF2-HMAC-SHA512, 12-byte salt, 64-byte hash.
   const iterations = 20_000;
@@ -44,7 +51,9 @@ async function passwordRecord(username: string, password: string): Promise<strin
   return `${username}:$7$${iterations}$${salt.toString('base64')}$${hash.toString('base64')}`;
 }
 
+/** @brief Report a broker account management failure. */
 export class PlcMqttError extends Error {
+  /** @brief Preserve the API status when PLC broker account management fails. */
   constructor(
     readonly status: number,
     message: string,
@@ -53,10 +62,12 @@ export class PlcMqttError extends Error {
   }
 }
 
+/** @brief Maintain shared and individual PLC broker credentials. */
 export class PlcMqttAccounts {
   private readonly passwordFile: string;
   private demoWritePending = false;
 
+  /** @brief Keep simulator credentials separate from the broker password file. */
   constructor(
     private readonly options: { directory: string; hubUser: string; port: number } & (
       { mode: 'demo' } | { mode: 'broker'; brokerUrl: string }
@@ -68,6 +79,7 @@ export class PlcMqttAccounts {
     );
   }
 
+  /** @brief Describe configured PLC broker access without passwords. */
   async snapshot() {
     const rows = passwordRows(await this.readPasswords());
     const username = sharedName(rows);
@@ -83,6 +95,7 @@ export class PlcMqttAccounts {
     };
   }
 
+  /** @brief Provision an individual broker account for one PLC. */
   async issue(
     input: Record<string, unknown>,
     deliver?: (credentials: IssuedPlcCredentials) => Promise<void>,
@@ -129,6 +142,7 @@ export class PlcMqttAccounts {
     });
   }
 
+  /** @brief Revoke one device’s broker identity. */
   async revokeIndividual(deviceId: string): Promise<void> {
     if (!usernamePattern.test(deviceId) || deviceId === this.options.hubUser) return;
     await this.withWriteLock(async () => {
@@ -138,6 +152,7 @@ export class PlcMqttAccounts {
     });
   }
 
+  /** @brief Write replacement credentials for the shared account. */
   async saveShared(input: Record<string, unknown>) {
     const { username, password } = input;
     if (
@@ -174,6 +189,7 @@ export class PlcMqttAccounts {
     });
   }
 
+  /** @brief Disable shared access while retaining individual accounts. */
   async disableShared() {
     return this.withWriteLock(async () => {
       const rows = passwordRows(await this.readPasswords());
@@ -183,6 +199,7 @@ export class PlcMqttAccounts {
     });
   }
 
+  /** @brief Serialize changes to the broker password file. */
   async withWriteLock<T>(update: () => Promise<T>): Promise<T> {
     if (this.options.mode === 'demo') {
       if (this.demoWritePending)
@@ -235,6 +252,7 @@ export class PlcMqttAccounts {
     }
   }
 
+  /** @brief Install a broker password change. */
   private async applyPassword(
     previous: string,
     next: string[],
@@ -261,6 +279,7 @@ export class PlcMqttAccounts {
     );
   }
 
+  /** @brief Read the current broker password entries. */
   private async readPasswords() {
     try {
       return await readFile(this.passwordFile, 'utf8');
@@ -271,6 +290,7 @@ export class PlcMqttAccounts {
     }
   }
 
+  /** @brief Replace the password file with validated entries. */
   private async writePasswords(contents: string) {
     const temporary = join(this.options.directory, `.passwords.${randomBytes(12).toString('hex')}`);
     const permissions = this.options.mode === 'demo' ? 0o600 : 0o640;
@@ -292,6 +312,7 @@ export class PlcMqttAccounts {
     }
   }
 
+  /** @brief Verify that the selected broker credentials can establish a session. */
   private async canConnect(brokerUrl: string, username: string, password: string) {
     const probe = connect(brokerUrl, {
       clientId: `fcplcn-auth-${randomBytes(8).toString('hex')}`,

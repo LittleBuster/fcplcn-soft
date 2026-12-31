@@ -1,5 +1,7 @@
-/** @file Библиотека мгновенных сценариев, расписаний и журнал планировщика. */
-
+/**
+ * @file library.tsx
+ * @brief Библиотека мгновенных сценариев, расписаний и журнал планировщика.
+ */
 import type { ScenesSnapshot } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { canConfigure } from '../../portal';
@@ -11,6 +13,7 @@ import type { ScenesPanelProps } from './types';
 
 const actionForms = new Intl.PluralRules('ru');
 
+/** @brief Согласует слово «действие» с количеством команд сценария. */
 function actionCount(count: number) {
   const form = actionForms.select(count);
   return `${count} ${form === 'one' ? 'действие' : form === 'few' ? 'действия' : 'действий'}`;
@@ -34,7 +37,7 @@ interface SceneLibraryProps extends Pick<
   scheduleControl?: ScenesPanelProps['scheduleControl'];
 }
 
-/** Разделяет способы запуска, сохраняя ручной запуск запланированных сценариев. */
+/** @brief Разделяет способы запуска, сохраняя ручной запуск запланированных сценариев. */
 export function SceneLibrary({
   snapshot,
   devices,

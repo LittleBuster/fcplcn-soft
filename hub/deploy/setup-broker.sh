@@ -1,5 +1,6 @@
 #!/bin/sh
-# Generate one user's hash without passing a password in process arguments.
+## @file setup-broker.sh
+# @brief Generate one user's hash without passing a password in process arguments.
 # Run inside the broker-setup container; never replace the whole user database.
 set -eu
 umask 077

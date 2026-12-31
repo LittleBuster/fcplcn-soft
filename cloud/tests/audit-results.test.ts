@@ -1,3 +1,7 @@
+/**
+ * @file audit-results.test.ts
+ * @brief Persistence and recovery of pending cloud command audit outcomes.
+ */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

@@ -1,4 +1,7 @@
-/** @file Содержимое копии, сопоставление диска и проверка связи после восстановления. */
+/**
+ * @file details.tsx
+ * @brief Содержимое копии, сопоставление диска и проверка связи после восстановления.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../../shared/types.js';
 import type { HubCloudView } from '../../../../shared/cloud.js';
@@ -7,10 +10,12 @@ import { deviceName } from '../../model';
 import { Icon } from '../../icons';
 import type { ArchivePreview, BackupStatus } from './archive';
 
+/** @brief Форматирует дату создания резервной копии. */
 function date(value?: string) {
   return value ? new Date(value).toLocaleString('ru-RU') : '—';
 }
 
+/** @brief Подбирает единицы измерения размера архива. */
 export function size(bytes: number) {
   const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
   let unit = 0;
@@ -21,6 +26,7 @@ export function size(bytes: number) {
   return (Math.ceil(bytes * 100) / 100).toLocaleString('ru-RU') + ' ' + units[unit];
 }
 
+/** @brief Показывает сведения о составе выбранной резервной копии. */
 export function ArchiveDetails({ copy }: { copy: ArchivePreview }) {
   const history =
     copy.historyFrom || copy.historyTo
@@ -70,6 +76,7 @@ export function ArchiveDetails({ copy }: { copy: ArchivePreview }) {
   );
 }
 
+/** @brief Выводит путь к видеозаписям для проверки перед восстановлением. */
 export function VideoPath({ status }: { status: BackupStatus }) {
   return (
     <div class="backup-disk">
@@ -94,6 +101,7 @@ const cloudStates = {
   error: 'Нет связи',
 };
 
+/** @brief Сопоставляет состояние восстановленного хаба со сведениями о подключениях. */
 export function RestoredStatus({
   status,
   snapshot,
@@ -111,6 +119,7 @@ export function RestoredStatus({
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number;
+    /** @brief Обновляет сведения о связи с облаком, пока страница открыта. */
     async function check() {
       if (!document.hidden) {
         const view = await api<HubCloudView>('/cloud', { signal }).catch(() => null);

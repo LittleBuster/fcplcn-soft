@@ -1,3 +1,7 @@
+/**
+ * @file use-confirm-action.ts
+ * @brief Подтверждение действий с отменой устаревших запросов при смене контекста.
+ */
 import { useLayoutEffect, useRef } from 'preact/hooks';
 
 declare global {
@@ -6,7 +10,7 @@ declare global {
   }
 }
 
-/** Home keeps receiving state while the dialog is open. Discard a decision if its
+/** @brief Home keeps receiving state while the dialog is open. Discard a decision if its
  * target or permissions changed, or if the original panel was closed. */
 export function useConfirmAction(...dependencies: unknown[]) {
   const pending = useRef<Promise<boolean> | null>(null);

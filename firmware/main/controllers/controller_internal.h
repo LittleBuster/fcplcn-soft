@@ -141,6 +141,10 @@ struct BoilerProtectionSettings {
     bool restart = false, notify = false;
     std::string powerLineId;
 
+    /** @brief Compare boiler protection thresholds, timing and incident responses.
+     * @param other Protection policy to compare.
+     * @return True when the complete policies match.
+     */
     bool operator==(const BoilerProtectionSettings& other) const
     {
         return targetC == other.targetC && deltaC == other.deltaC
@@ -154,6 +158,10 @@ struct BoilerProtectionSettings {
 struct FloorProbeBinding {
     std::string thermostatId, meteoId;
 
+    /** @brief Compare both endpoints of a floor probe assignment.
+     * @param other Binding to check.
+     * @return True when both thermostat and probe IDs match.
+     */
     bool operator==(const FloorProbeBinding& other) const
     {
         return thermostatId == other.thermostatId && meteoId == other.meteoId;
@@ -172,7 +180,10 @@ struct HeatingSettings {
     std::string pumpSupplyMeteoId, pumpReturnMeteoId;
     BoilerProtectionSettings boilerProtection;
 
-    /** @param id Floor thermostat ID; @return Borrowed Meteo ID or an empty view. */
+    /** @brief Find the configured floor probe.
+     * @param id Floor thermostat ID.
+     * @return Borrowed Meteo ID or an empty view.
+     */
     std::string_view floor_probe(std::string_view id) const
     {
         const auto binding =
@@ -182,25 +193,35 @@ struct HeatingSettings {
         return binding == floorProbes.end() ? std::string_view{} : binding->meteoId;
     }
 
-    /** @return True when one of the separately configurable pump timings is assigned. */
+    /** @brief Check whether pump timing overrides are active.
+     * @return True for an explicit start delay or nonzero stop delay.
+     */
     bool has_pump_delays() const
     {
         return pumpOnDelaySeconds.has_value() || pumpOffDelaySeconds != 0;
     }
 
-    /** @return True when the newer controller record is needed for additional assignments. */
+    /** @brief Check for boiler monitoring and restart assignments.
+     * @return True when the extended controller record is required.
+     */
     bool has_monitoring_bindings() const
     {
         return !supplyMeteoId.empty() || !returnMeteoId.empty() || !restartRelayId.empty();
     }
 
-    /** @return True when the protection and pump probe extension must be stored. */
+    /** @brief Check for nondefault protection settings or pump probes.
+     * @return True when the protection extension must be stored.
+     */
     bool has_protection_settings() const
     {
         return !(boilerProtection == BoilerProtectionSettings{}) || !pumpSupplyMeteoId.empty()
                || !pumpReturnMeteoId.empty();
     }
 
+    /** @brief Compare the persisted heating configuration, including ordered probe bindings.
+     * @param other Settings to compare.
+     * @return True when outputs, zones, timing and protection settings match.
+     */
     bool operator==(const HeatingSettings& other) const
     {
         return boilerRelayId == other.boilerRelayId && pumpRelayId == other.pumpRelayId
@@ -216,6 +237,10 @@ struct HeatingSettings {
                && boilerProtection == other.boilerProtection;
     }
 
+    /** @brief Detect changes to persisted heating settings.
+     * @param other Candidate settings.
+     * @return True when at least one setting differs.
+     */
     bool operator!=(const HeatingSettings& other) const
     {
         return !(*this == other);
@@ -235,6 +260,10 @@ struct ButtonRs485 {
     std::uint8_t channel = 0;
     ModbusMeteoControlAction action = ModbusMeteoControlAction::Toggle;
 
+    /** @brief Compare a button destination and its action on the bus.
+     * @param other Button assignment to check.
+     * @return True when address, channel and action match.
+     */
     bool operator==(const ButtonRs485& other) const
     {
         return address == other.address && channel == other.channel && action == other.action;
@@ -409,55 +438,90 @@ class Configurations {
     std::unique_ptr<Modules> modules_ = std::make_unique<Modules>();
 
 public:
+    /** @brief Allocate a default module snapshot on the heap to keep the task stack small. */
     Configurations() = default;
 
+    /** @brief Copy all modules into independently owned storage.
+     * @param other Source snapshot, retained by its owner.
+     */
     Configurations(const Configurations& other)
         : modules_(std::make_unique<Modules>(*other.modules_))
     {
     }
 
+    /** @brief Copy every module without replacing the destination array.
+     * @param other Snapshot to read.
+     * @return Reference to the updated snapshot.
+     */
     Configurations& operator=(const Configurations& other)
     {
         *modules_ = *other.modules_;
         return *this;
     }
 
+    /** @brief Move module contents while keeping both backing arrays allocated.
+     * @param other Source with valid but moved-from entries after assignment.
+     * @return Reference to the destination snapshot.
+     */
     Configurations& operator=(Configurations&& other) noexcept
     {
         *modules_ = std::move(*other.modules_);
         return *this;
     }
 
+    /** @brief Report the fixed number of controller slots.
+     * @return One slot per controller kind, including disabled modules.
+     */
     static constexpr std::size_t size()
     {
         return kControllerCount;
     }
 
+    /** @brief Access a module for editing.
+     * @param i Controller index in [0, size()).
+     * @return Borrowed module configuration.
+     */
     Configuration& operator[](std::size_t i)
     {
         return (*modules_)[i];
     }
 
+    /** @brief Inspect a module without copying its items.
+     * @param i Controller index in [0, size()).
+     * @return Read-only reference to the stored configuration.
+     */
     const Configuration& operator[](std::size_t i) const
     {
         return (*modules_)[i];
     }
 
+    /** @brief Start mutable traversal in controller order.
+     * @return Iterator to the first slot.
+     */
     auto begin()
     {
         return modules_->begin();
     }
 
+    /** @brief Bound mutable traversal.
+     * @return Iterator one past the last slot.
+     */
     auto end()
     {
         return modules_->end();
     }
 
+    /** @brief Start read-only traversal in controller order.
+     * @return Constant iterator to the first slot.
+     */
     auto begin() const
     {
         return modules_->cbegin();
     }
 
+    /** @brief Bound read-only traversal.
+     * @return Constant iterator one past the last slot.
+     */
     auto end() const
     {
         return modules_->cend();

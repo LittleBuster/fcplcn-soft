@@ -401,7 +401,7 @@ npm --prefix cloud run format:web        # Применить оформлени
 npm --prefix cloud run format:web:check  # Проверить без изменения файлов.
 ```
 
-Оба интерфейса: `node tools/web/format-code.mjs --check` из корня проекта.
+Оба интерфейса: `node tools/web/format-code.mts --check` из корня проекта.
 Команда требует Node.js 24 и установленного форматтера из
 `tools/firmware/code-style`; сборки и рабочие данные она не затрагивает.
 

@@ -1,4 +1,7 @@
-/** @file Private durable hashes for local sessions; no bearer tokens or session TTL are stored. */
+/**
+ * @file session-store.ts
+ * @brief Private durable hashes for local sessions; no bearer tokens or session TTL are stored.
+ */
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
@@ -26,10 +29,12 @@ export const maximumSessions = 128;
 export class SessionStore {
   readonly path: string;
 
+  /** @brief Locate the durable session file without reading it before account validation. */
   constructor(private readonly directory: string) {
     this.path = join(directory, 'sessions.json');
   }
 
+  /** @brief Restore session records matching the current account binding. */
   load(binding: string): Set<string> {
     const information = lstatSync(this.path, { throwIfNoEntry: false });
     if (!information) return new Set();
@@ -75,6 +80,7 @@ export class SessionStore {
     }
   }
 
+  /** @brief Validate a saved session record before reuse. */
   private valid(value: unknown): value is SavedSessions {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const row = value as SavedSessions;

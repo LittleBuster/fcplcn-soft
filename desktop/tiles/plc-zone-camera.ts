@@ -1,3 +1,7 @@
+/**
+ * @file plc-zone-camera.ts
+ * @brief Camera assignment for a security zone.
+ */
 import type { CameraSecurityBindingPatch, CameraSecurityBindings } from '../../hub/shared/cameras';
 
 export type ZoneCameraApi = (

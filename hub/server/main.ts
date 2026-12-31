@@ -1,4 +1,7 @@
-/** @file Linux hub entrypoint: local web/API service and independent MQTT transport. */
+/**
+ * @file main.ts
+ * @brief Linux hub entrypoint: local web/API service and independent MQTT transport.
+ */
 import { log, startLogging, stopLogging } from '../shared/node/service-log.js';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +57,7 @@ async function reopen(backups: HubBackups) {
   }
 }
 
+/** @brief Start the configured hub and attach process lifecycle handlers. */
 async function main(existing?: HubBackups): Promise<void> {
   const config = loadConfig();
   startLogging(config.dataDir);
@@ -159,6 +163,7 @@ async function main(existing?: HubBackups): Promise<void> {
   }
 }
 
+/** @brief Initialize engine, persistence, HTTP and background services. */
 async function startHub(
   config: HubConfig,
   product: Product,

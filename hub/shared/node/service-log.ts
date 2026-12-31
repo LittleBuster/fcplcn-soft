@@ -1,4 +1,7 @@
-/** @file Bounded technical journal. Each service owns one private logs directory. */
+/**
+ * @file service-log.ts
+ * @brief Bounded technical journal. Each service owns one private logs directory.
+ */
 import { constants } from 'node:fs';
 import {
   lstat,
@@ -32,8 +35,10 @@ const maxPending = 512;
 const daily = /^(\d{4}-\d\d-\d\d)\.log$/;
 const partial = '.rotating';
 const safeFlags = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+/** @brief Recognize a missing log file error. */
 const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT';
 
+/** @brief Enumerate calendar days covered by log retention. */
 function dates(now: number) {
   const valid = new Set<string>();
   for (let age = 0; age < HISTORY_WINDOW_MS; age += dayMs)
@@ -52,10 +57,12 @@ function entry(now: number, level: Level, module: Module, message: string) {
   };
 }
 
+/** @brief Verify that the service log directory can be used. */
 async function checkFolder(directory: string) {
   if (!(await lstat(directory)).isDirectory()) throw Error('Недоступен каталог журналов');
 }
 
+/** @brief Reject nonregular log entries. */
 async function regularFile(path: string, flags: number) {
   const file = await open(path, flags | safeFlags, 0o600);
   try {
@@ -79,12 +86,14 @@ export async function logTail(file: FileHandle, size: number, limit: number) {
   return data.subarray(newline === -1 ? data.length : newline + 1);
 }
 
+/** @brief Load a selected daily service log. */
 export async function readLog(directory: string, day: string, now = Date.now()) {
   if (!dates(now).has(day)) return;
   await checkFolder(directory);
   return regularFile(join(directory, day + '.log'), constants.O_RDONLY);
 }
 
+/** @brief List available log files without exposing internal paths. */
 export async function listLogs(directory: string, now = Date.now()) {
   const files: { date: string; size: number }[] = [];
   try {
@@ -104,6 +113,7 @@ export async function listLogs(directory: string, now = Date.now()) {
   return files;
 }
 
+/** @brief Buffer and rotate technical journal entries by day. */
 export class ServiceLog {
   readonly directory: string;
   private readonly timer: NodeJS.Timeout;
@@ -115,6 +125,7 @@ export class ServiceLog {
   private flushing?: Promise<void>;
   private closed = false;
 
+  /** @brief Start the initial log flush and schedule subsequent maintenance. */
   constructor(
     dataDir: string,
     private readonly clock = Date.now,
@@ -124,6 +135,7 @@ export class ServiceLog {
     void this.flush();
   }
 
+  /** @brief Queue one labeled journal message. */
   write(level: Level, module: Module, message: string) {
     const item = entry(this.clock(), level, module, message);
     if (this.closed) return;
@@ -135,6 +147,7 @@ export class ServiceLog {
     if (!this.scheduled) this.scheduled = setTimeout(() => void this.flush(), 250).unref();
   }
 
+  /** @brief Drain pending messages to disk. */
   async flush(): Promise<void> {
     clearTimeout(this.scheduled);
     this.scheduled = undefined;
@@ -170,6 +183,7 @@ export class ServiceLog {
     await this.flushing;
   }
 
+  /** @brief Group a batch by log day and enforce retention. */
   private async save(now: number, batch: ReturnType<typeof entry>[]) {
     const keep = dates(now);
     const cleanup =
@@ -199,6 +213,7 @@ export class ServiceLog {
     for (const [day, lines] of groups) await this.append(day, Buffer.from(lines.join('\n') + '\n'));
   }
 
+  /** @brief Append one batch to a daily journal. */
   private async append(day: string, data: Buffer) {
     const path = join(this.directory, day + '.log');
     const { file, size } = await regularFile(
@@ -232,6 +247,7 @@ export class ServiceLog {
     }
   }
 
+  /** @brief Release the logger after its final flush. */
   async close() {
     this.closed = true;
     clearInterval(this.timer);
@@ -241,20 +257,24 @@ export class ServiceLog {
 
 // A process runs one service. Hub maintenance reopens its HTTP listener in the same process.
 let active: ServiceLog | undefined;
+/** @brief Initialize the process-wide technical journal. */
 export function startLogging(dataDir: string) {
   active ??= new ServiceLog(dataDir);
 }
 
+/** @brief Stop logging after pending writes complete. */
 export async function stopLogging() {
   const writer = active;
   active = undefined;
   await writer?.close();
 }
 
+/** @brief Wait until buffered messages have been written. */
 export async function flushLogs(directory: string) {
   if (active?.directory === directory) await active.flush();
 }
 
+/** @brief Route a message to the configured logging destination. */
 function report(level: Level, module: Module, text: string) {
   const line = entry(Date.now(), level, module, text).line;
   if (level === 'INFO') console.log(line);

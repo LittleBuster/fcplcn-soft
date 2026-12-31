@@ -1,4 +1,7 @@
-/** @file Private WAN MQTT request/reply bridge. No offline command outbox or transparent LAN bridge. */
+/**
+ * @file bridge.ts
+ * @brief Private WAN MQTT request/reply bridge. No offline command outbox or transparent LAN bridge.
+ */
 import { LinkDiagnostics, mqttErrorCode } from '../../hub/shared/node/link-diagnostics.js';
 import mqtt, { type MqttClient } from 'mqtt';
 import { randomUUID } from 'node:crypto';
@@ -35,7 +38,9 @@ export interface CloudBridgeOptions {
   staleAfterMs?: number;
   requestTimeoutMs?: number;
 }
+/** @brief Report an uplink failure with its HTTP status. */
 export class CloudBridgeError extends Error {
+  /** @brief Record the HTTP status and whether the operation outcome is unknown. */
   constructor(
     message: string,
     readonly statusCode = 503,
@@ -72,11 +77,13 @@ interface SnapshotWrite {
 const ACTIVE_SNAPSHOT_LANES = 8;
 const RETIRED_SESSIONS = 64;
 
+/** @brief Remember a superseded hub session so late frames cannot revive it. */
 function retireSession(sessions: Set<string>, id: string): void {
   sessions.add(id);
   if (sessions.size > RETIRED_SESSIONS) sessions.delete(sessions.values().next().value!);
 }
 
+/** @brief Check a received hub state before accepting its observation. */
 function validState(hubId: string, value: unknown): value is CloudState {
   return (
     cloudObject(value) &&
@@ -118,6 +125,7 @@ interface Entry {
   signal?: AbortSignal;
   cancel(): void;
 }
+/** @brief Correlate MQTT requests with current hub sessions and persist their latest views. */
 export class CloudBridge {
   private readonly diagnostics = new LinkDiagnostics('MQTT');
   private client: MqttClient | null = null;
@@ -129,12 +137,15 @@ export class CloudBridge {
   private readonly receiving = new Map<string, ReceiveLane>();
   private readonly persisting = new Map<string, SnapshotWrite>();
   private readonly revoked = new Set<string>();
+  /** @brief Validate the broker endpoint before starting any MQTT connections. */
   constructor(private readonly options: CloudBridgeOptions) {
     checkedBrokerUrl(options.brokerUrl, options.allowInsecureLoopback);
   }
+  /** @brief Check whether the MQTT bridge can handle requests. */
   get isReady(): boolean {
     return this.ready && this.client?.connected === true;
   }
+  /** @brief Subscribe to hub state and reply topics. */
   async start(): Promise<void> {
     if (this.client) return;
     const client = mqtt.connect(this.options.brokerUrl, {
@@ -262,6 +273,7 @@ export class CloudBridge {
       }, 20);
     });
   }
+  /** @brief Close the broker connection and release pending operations. */
   async stop(): Promise<void> {
     this.diagnostics.stop();
     const client = this.client;
@@ -270,10 +282,12 @@ export class CloudBridge {
     for (const work of this.persisting.values()) work.latest = undefined;
     if (client) await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
   }
+  /** @brief Prune expired cloud activity and observations. */
   pruneHistory(): void {
     for (const { state } of this.observations.values())
       state.snapshot = recentSnapshot(state.snapshot);
   }
+  /** @brief Return observed link loss and recovery evidence. */
   linkEvidence() {
     const now = performance.now();
     for (const [id, row] of this.observations) {
@@ -288,6 +302,7 @@ export class CloudBridge {
     }
     return hubLinkEvidence(this.observations, now, (id) => !!this.liveObservation(id));
   }
+  /** @brief Return the latest view and current command availability. */
   snapshot(hubId: string): CloudHubView {
     const row = this.observations.get(hubId);
     return {
@@ -297,6 +312,7 @@ export class CloudBridge {
       snapshot: row ? structuredClone(recentSnapshot(row.state.snapshot)) : null,
     };
   }
+  /** @brief Check the observation against the active session and freshness deadline. */
   private liveObservation(hubId: string, row = this.observations.get(hubId)) {
     return this.ready &&
       !this.revoked.has(hubId) &&
@@ -306,6 +322,7 @@ export class CloudBridge {
       ? row
       : undefined;
   }
+  /** @brief Invalidate pending work for a revoked hub. */
   revoke(hubId: string): void {
     this.revoked.add(hubId);
     this.observations.delete(hubId);
@@ -315,6 +332,7 @@ export class CloudBridge {
     if (persisting) persisting.latest = undefined;
     this.cancelHub(hubId, 'Доступ хаба отозван');
   }
+  /** @brief Mark the broker link unavailable and fail outstanding work. */
   private invalidateLink(message: string): void {
     this.ready = false;
     this.generation++;
@@ -328,6 +346,7 @@ export class CloudBridge {
       lane.retired.clear();
     }
   }
+  /** @brief Queue an incoming frame for the identified hub. */
   private receive(hubId: string, frame: ReceivedState): void {
     const { sessionId, sequence } = frame.state;
     const previous = this.observations.get(hubId);
@@ -368,6 +387,7 @@ export class CloudBridge {
     this.receiving.set(hubId, lane);
     void this.receiveLatest(hubId, lane, frame);
   }
+  /** @brief Process the newest buffered state in a hub lane. */
   private async receiveLatest(
     hubId: string,
     lane: ReceiveLane,
@@ -388,6 +408,7 @@ export class CloudBridge {
     }
     this.receiving.delete(hubId);
   }
+  /** @brief Reject superseded frames or retired sessions. */
   private isFresh(hubId: string, lane: ReceiveLane, frame: ReceivedState): boolean {
     return (
       this.ready &&
@@ -397,6 +418,7 @@ export class CloudBridge {
       performance.now() - frame.at <= (this.options.staleAfterMs ?? 15000)
     );
   }
+  /** @brief Accept a current observation and update connection timing. */
   private async observe(hubId: string, lane: ReceiveLane, frame: ReceivedState): Promise<void> {
     if (!this.isFresh(hubId, lane, frame)) return;
     if (this.options.authorizeHub) {
@@ -477,6 +499,7 @@ export class CloudBridge {
         snapshot: state.snapshot,
       });
   }
+  /** @brief Retain the latest snapshot awaiting persistence. */
   private queueStorage(hubId: string, view: CloudHubView): void {
     const worker = this.persisting.get(hubId);
     if (worker) {
@@ -495,6 +518,7 @@ export class CloudBridge {
     this.persisting.set(hubId, work);
     setImmediate(() => void this.storeLatest(hubId, work));
   }
+  /** @brief Store coalesced snapshots while new frames arrive. */
   private async storeLatest(hubId: string, work: SnapshotWrite): Promise<void> {
     while (work.latest) {
       const view = work.latest;
@@ -519,6 +543,7 @@ export class CloudBridge {
     }
     this.persisting.delete(hubId);
   }
+  /** @brief Validate and queue a request for a currently reachable hub. */
   async request(
     hubId: string,
     method: CloudMethod,
@@ -598,9 +623,11 @@ export class CloudBridge {
       if (queue.length === 1) void this.dispatch(entry);
     });
   }
+  /** @brief Select the background or interactive request queue. */
   private requestQueues(background: boolean): Map<string, Entry[]> {
     return background ? this.backgroundQueues : this.queues;
   }
+  /** @brief Recheck authorization before sending a queued operation. */
   private async dispatch(entry: Entry): Promise<void> {
     const queues = this.requestQueues(entry.background);
     if (entry.dispatching || queues.get(entry.hubId)?.[0] !== entry) return;
@@ -675,6 +702,7 @@ export class CloudBridge {
       },
     );
   }
+  /** @brief Correlate a hub reply with a pending exchange. */
   private reply(hubId: string, value: unknown): void {
     if (!cloudObject(value)) return;
     const entry = [this.queues.get(hubId)?.[0], this.backgroundQueues.get(hubId)?.[0]].find(
@@ -702,6 +730,7 @@ export class CloudBridge {
     this.remove(entry);
     entry.resolve({ status: Number(value.status), data: value.data });
   }
+  /** @brief Detach an exchange from its queue and timeout. */
   private remove(entry: Entry): void {
     clearTimeout(entry.timer);
     entry.signal?.removeEventListener('abort', entry.cancel);
@@ -719,11 +748,13 @@ export class CloudBridge {
       });
     }
   }
+  /** @brief Reject a pending exchange and release its resources. */
   private fail(entry: Entry, error: Error): void {
     if (!this.requestQueues(entry.background).get(entry.hubId)?.includes(entry)) return;
     this.remove(entry);
     entry.reject(error);
   }
+  /** @brief Fail all outstanding operations for one hub. */
   private cancelHub(hubId: string, message: string): void {
     for (const queues of [this.queues, this.backgroundQueues]) {
       const rows = queues.get(hubId);

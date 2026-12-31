@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/**/*.cts",
+    "renderer/**/*.ts",
+    "scripts/**/*.cts",
+    "scripts/**/*.ts",
+    "tests/**/*.cts"
+  ]
+}

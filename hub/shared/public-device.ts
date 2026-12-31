@@ -1,4 +1,7 @@
-/** @file Telemetry explicitly available in LAN and cloud snapshots. */
+/**
+ * @file public-device.ts
+ * @brief Telemetry explicitly available in LAN and cloud snapshots.
+ */
 import { isRecord } from './controller-items.js';
 import { projectPublicMonitoring } from './monitoring.js';
 import { publicFields, publicRows, publicValues } from './public-fields.js';
@@ -94,6 +97,7 @@ const controllerFields: Record<ControllerKind, readonly string[]> = {
   leaks: ['relayId', 'latched', 'valveOpen'],
 };
 
+/** @brief Select public fields for one controller item. */
 function projectItem(kind: ControllerKind, item: Record<string, unknown>) {
   const result = publicFields(item, [...itemFields, ...controllerFields[kind]]);
   if (kind === 'tanks') {
@@ -110,6 +114,7 @@ function projectItem(kind: ControllerKind, item: Record<string, unknown>) {
   return result;
 }
 
+/** @brief Project controller-specific telemetry into an exportable view. */
 function projectTelemetry(kind: ControllerKind, data: Record<string, unknown>) {
   const result = publicFields(data, moduleFields);
   if (!isRecord(data)) return result;
@@ -143,6 +148,7 @@ function projectTelemetry(kind: ControllerKind, data: Record<string, unknown>) {
   return result;
 }
 
+/** @brief Build the public PLC representation for the selected channel. */
 export function projectPublicDevice(device: DeviceView): DeviceView {
   const controllers: DeviceView['controllers'] = {};
   if (isRecord(device.controllers)) {

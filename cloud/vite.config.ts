@@ -1,4 +1,7 @@
-/** @file Build the public FCPLCn portal; all browser traffic stays on its own HTTPS origin. */
+/**
+ * @file vite.config.ts
+ * @brief Build the public FCPLCn portal; all browser traffic stays on its own HTTPS origin.
+ */
 import preact from '@preact/preset-vite';
 import { defineConfig } from 'vite';
 import { productHead } from '../hub/web/product-head.ts';

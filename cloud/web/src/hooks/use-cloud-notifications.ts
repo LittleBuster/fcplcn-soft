@@ -1,3 +1,7 @@
+/**
+ * @file use-cloud-notifications.ts
+ * @brief Inbox refresh and read state for cloud notifications.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api';
 import { failure } from '../lib/presentation';
@@ -31,6 +35,7 @@ interface InboxState {
   busy: boolean;
 }
 
+/** @brief Refresh the authenticated inbox when its event stream signals a change. */
 export function useCloudNotifications(userId: string) {
   const [snapshot, setSnapshot] = useState<InboxState>();
   const active = useRef<InboxSession | null>(null);

@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "typeRoots": ["../hub/node_modules/@types"],
+    "paths": { "playwright-core": ["../hub/node_modules/playwright-core"] }
+  },
+  "include": [
+    "firmware/*.cts",
+    "release/**/*.cts",
+    "web/*.mts",
+    "simulator/*.*ts",
+    "hub-bench/*.cts",
+    "../hub/scripts/*.mts",
+    "../cloud/scripts/*.mts",
+    "../cloud/deploy/setup.mts",
+    "../cloud/tests/setup-address.mts"
+  ]
+}

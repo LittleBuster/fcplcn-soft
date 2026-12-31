@@ -1,4 +1,7 @@
-/** One sampler per service. Production keeps raw samples in PostgreSQL, demo in memory. */
+/**
+ * @file system-metrics.ts
+ * @brief One sampler per service. Production keeps raw samples in PostgreSQL, demo in memory.
+ */
 import { HISTORY_WINDOW_MS } from '../history-retention.js';
 import {
   liveIntervalMs,
@@ -21,10 +24,12 @@ const ranges = {
   week: { span: HISTORY_WINDOW_MS, interval: 1_800_000 },
 };
 
+/** @brief Convert a sampled resource bucket into a chart point. */
 function point({ at, cpuPercent, memoryPercent, diskPercent, readBps, writeBps }: SystemPoint) {
   return { at, cpuPercent, memoryPercent, diskPercent, readBps, writeBps };
 }
 
+/** @brief Build demo history buckets for the selected period. */
 function demoBuckets(history: SystemPoint[], from: number, interval: number) {
   const groups = new Map<number, SystemPoint[]>();
   for (const row of history) {
@@ -67,10 +72,12 @@ class LiveMetrics {
   private started = 0;
   private lastRequest?: number;
 
+  /** @brief Select the live resource reader for this host and deployment mode. */
   constructor(private readonly config: ResourceConfig) {
     this.read = resourceReader(config, true);
   }
 
+  /** @brief Record the current host observation. */
   private async sample() {
     try {
       const sample = await this.read();
@@ -83,6 +90,7 @@ class LiveMetrics {
     }
   }
 
+  /** @brief Read the most recent host measurements. */
   async view(background: SystemSample | null): Promise<SystemMetricsView> {
     const request = Date.now();
     const elapsed = this.lastRequest === undefined ? Infinity : request - this.lastRequest;
@@ -124,6 +132,7 @@ class LiveMetrics {
   }
 }
 
+/** @brief Sample host resources and serve aggregated chart data. */
 export class SystemMetrics {
   private readonly live: LiveMetrics;
   private timer?: ReturnType<typeof setInterval>;
@@ -135,6 +144,7 @@ export class SystemMetrics {
   private readonly managed: boolean;
   private failed = false;
 
+  /** @brief Select the service history table and prepare historical and live resource readers. */
   constructor(
     private readonly service: 'hub' | 'cloud',
     config: ResourceConfig,
@@ -146,17 +156,20 @@ export class SystemMetrics {
     this.live = new LiveMetrics(config);
   }
 
+  /** @brief Start periodic resource sampling. */
   start() {
     if (this.timer) return;
     this.timer = setInterval(() => void this.collect(), sampleInterval).unref();
     void this.collect();
   }
 
+  /** @brief Stop sampling and wait for pending writes. */
   async close() {
     clearInterval(this.timer);
     await this.writing;
   }
 
+  /** @brief Read an observation into the current history bucket. */
   collect(): Promise<void> {
     return (this.writing ??= this.save()
       .then(() => {
@@ -175,6 +188,7 @@ export class SystemMetrics {
       }));
   }
 
+  /** @brief Persist the accumulated resource sample. */
   private async save() {
     const cutoff = Date.now() - HISTORY_WINDOW_MS;
     // Keep pruning even if the host worker is unavailable for an extended period.
@@ -201,6 +215,7 @@ export class SystemMetrics {
     }
   }
 
+  /** @brief Return graph data for the requested period. */
   async view(period: SystemPeriod): Promise<SystemMetricsView> {
     if (period === 'live') return this.live.view(this.latest);
     await this.writing;

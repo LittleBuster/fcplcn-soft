@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-sockets
+# @brief Build and run the PLC sockets host tests with isolated hardware substitutes.
 set -eu
 SOCKET_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 SOCKET_SOURCE_DIR="$SOCKET_TOOLS_DIR/../../firmware/tests/sockets"

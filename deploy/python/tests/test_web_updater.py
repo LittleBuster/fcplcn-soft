@@ -1,4 +1,6 @@
+## @file test_web_updater.py
 """Exercise web-initiated deployments without starting the system service."""
+
 import io
 import json
 import os
@@ -18,15 +20,23 @@ from lib.common import DeploymentError, atomic_json, deployment_lock, docker_pre
 from lib.docker import installed_stack
 
 
+## @brief Exercise request lifetimes, offer validation and interrupted update reporting.
 class WebUpdaterTests(unittest.TestCase):
+    ## @brief Build a temporary installation with a known installed and offered revision.
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.state = Path(temporary.name)
         self.current = "a" * 40
         self.version = "b" * 40
-        self.record = dict(commit=self.current, revision="git-" + self.current, hubVersion="0.1.52",
-                           repo="git@github.com:Owner/fcplcn-soft.git", image="example", imageId="sha256:test")
+        self.record = dict(
+            commit=self.current,
+            revision="git-" + self.current,
+            hubVersion="0.1.52",
+            repo="git@github.com:Owner/fcplcn-soft.git",
+            image="example",
+            imageId="sha256:test",
+        )
         self.metadata = dict(role="hub", project="test", platform="linux/arm64")
         atomic_json(self.state / "metadata.json", self.metadata)
         atomic_json(self.state / "current/release.json", self.record)
@@ -40,6 +50,7 @@ class WebUpdaterTests(unittest.TestCase):
         self.deploy = deploy.start()
         self.addCleanup(deploy.stop)
 
+    ## @brief Switch the fixture to cloud metadata and version fields.
     def cloud(self):
         self.metadata.update(role="cloud", domain="cloud.example.test")
         self.record.update(cloudVersion="0.2.34")
@@ -48,6 +59,7 @@ class WebUpdaterTests(unittest.TestCase):
         self.find.return_value = (self.version, "0.2.35")
         return WebUpdater(self.state, self.runner)
 
+    ## @brief Advance the worker to an available release before creating a request.
     def offer(self):
         self.worker.tick()
         self.assertEqual(self.worker.view["status"], "available")
@@ -58,7 +70,9 @@ class WebUpdaterTests(unittest.TestCase):
     @patch.dict(os.environ, {"FCPLCN_HUB_ANNOUNCE": "0"})
     @patch("web_updater.time.sleep", side_effect=StopIteration)
     @patch("web_updater.hub_lan_address")
-    def test_hub_heartbeat_publishes_only_current_plc_lan_even_without_announcements(self, address, sleep):
+    def test_hub_heartbeat_publishes_only_current_plc_lan_even_without_announcements(
+        self, address, sleep
+    ):
         path = self.box.status.with_name("hub-lan.json")
         self.worker.publish("current")
         status = self.box.status.read_bytes()
@@ -85,6 +99,7 @@ class WebUpdaterTests(unittest.TestCase):
         self.assertFalse(path.exists())
 
     def test_exact_commit_job_and_restart(self):
+        ## @brief Verify that a hub deployment uses only the approved revision.
         def install(args, runner, state, checkout, *, web_commit, on_stage):
             self.assertEqual((args.role, args.action, args.ref), ("hub", "update", self.version))
             self.assertIsNone(args.repo)
@@ -93,7 +108,11 @@ class WebUpdaterTests(unittest.TestCase):
             self.assertTrue((state / ".deployment-lock").exists())
             on_stage(3, 6, "Сохраняю копию")
             self.assertIn("копию", self.worker.view["message"])
-            atomic_json(state / "current/release.json", dict(self.record, commit=self.version, hubVersion="0.1.53"))
+            atomic_json(
+                state / "current/release.json",
+                dict(self.record, commit=self.version, hubVersion="0.1.53"),
+            )
+
         self.deploy.side_effect = install
         signal = self.offer()
         job = self.box.nonce
@@ -114,6 +133,7 @@ class WebUpdaterTests(unittest.TestCase):
     def test_cloud_role_controls_discovery_installation_progress_and_restart(self):
         cloud = self.cloud()
 
+        ## @brief Verify that a cloud deployment uses only the approved revision.
         def deploy(args, runner, state, checkout, *, web_commit, on_stage):
             self.assertEqual((args.role, args.action, args.ref), ("cloud", "update", self.version))
             self.assertIsNone(args.repo)
@@ -128,7 +148,10 @@ class WebUpdaterTests(unittest.TestCase):
             on_stage(4, 6, "Запуск контейнеров и проверка готовности")
             self.assertEqual(cloud.view["message"], "Перезапускаем облако…")
             self.assertEqual(cloud.view["progress"], 67)
-            atomic_json(state / "current/release.json", dict(self.record, commit=self.version, cloudVersion="0.2.35"))
+            atomic_json(
+                state / "current/release.json",
+                dict(self.record, commit=self.version, cloudVersion="0.2.35"),
+            )
 
         self.deploy.side_effect = deploy
         cloud.tick()
@@ -178,10 +201,17 @@ class WebUpdaterTests(unittest.TestCase):
     def test_legacy_cli_cannot_target_cloud(self):
         self.cloud()
         state = ["--dir", str(self.state)]
-        for command, args in ((hub_updater.main, state), (hub_updater.main, state + ["--role", "cloud"]),
-                              (web_updater.main, state + ["--role", "hub"])):
-            with patch.dict(os.environ), patch("web_updater.os.umask"), \
-                    patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as exc:
+        for command, args in (
+            (hub_updater.main, state),
+            (hub_updater.main, state + ["--role", "cloud"]),
+            (web_updater.main, state + ["--role", "hub"]),
+        ):
+            with (
+                patch.dict(os.environ),
+                patch("web_updater.os.umask"),
+                patch("sys.stderr", new_callable=io.StringIO),
+                self.assertRaises(SystemExit) as exc,
+            ):
                 command(args)
             self.assertEqual(exc.exception.code, 2)
         self.find.assert_not_called()
@@ -192,12 +222,27 @@ class WebUpdaterTests(unittest.TestCase):
         script = self.state / "current/source/deploy/python/web_updater.py"
         script.parent.mkdir(parents=True)
         script.touch()
-        with patch.dict(os.environ), patch("web_updater.os.umask"), patch("web_updater.threading.Thread"), \
-                patch.object(WebUpdater, "tick", return_value=True), \
-                patch("web_updater.os.execv", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
+        with (
+            patch.dict(os.environ),
+            patch("web_updater.os.umask"),
+            patch("web_updater.threading.Thread"),
+            patch.object(WebUpdater, "tick", return_value=True),
+            patch("web_updater.os.execv", side_effect=SystemExit) as execute,
+            self.assertRaises(SystemExit),
+        ):
             web_updater.main(["--dir", str(self.state)])
-        execute.assert_called_once_with(sys.executable, [sys.executable, "-B", str(script.resolve()),
-                                                        "--dir", str(self.state.resolve()), "--role", "cloud"])
+        execute.assert_called_once_with(
+            sys.executable,
+            [
+                sys.executable,
+                "-B",
+                str(script.resolve()),
+                "--dir",
+                str(self.state.resolve()),
+                "--role",
+                "cloud",
+            ],
+        )
 
     def test_short_web_labels_keep_stage_progress_and_unknown_steps(self):
         stages = (
@@ -218,6 +263,7 @@ class WebUpdaterTests(unittest.TestCase):
     def test_failure_retains_the_original_stage_and_error(self):
         title = "Подготовка Docker-образов и проверка совместимости"
 
+        ## @brief Emit deployment progress before simulating a controlled update failure.
         def fail(*args, on_stage, **kwargs):
             self.assertEqual(self.worker.view["message"], "Проверяем версию…")
             on_stage(2, 6, title)
@@ -233,8 +279,11 @@ class WebUpdaterTests(unittest.TestCase):
     def test_only_downloads_get_timeout_in_the_service(self, run):
         run.return_value.returncode = 0
         runner = ServiceRunner()
-        for arguments, timeout in [(["git", "fetch"], 300), (docker_prefix() + ["pull", "hub"], 900),
-                                   (docker_prefix() + ["run", "tar"], None)]:
+        for arguments, timeout in [
+            (["git", "fetch"], 300),
+            (docker_prefix() + ["pull", "hub"], 900),
+            (docker_prefix() + ["run", "tar"], None),
+        ]:
             runner.run(arguments)
             self.assertEqual(run.call_args.kwargs["timeout"], timeout)
 
@@ -284,7 +333,7 @@ class WebUpdaterTests(unittest.TestCase):
         self.assertTrue(signal.is_symlink())
         signal.unlink()
         signal.mkdir()
-        os.utime(signal, (time.time()-30, time.time()-30))
+        os.utime(signal, (time.time() - 30, time.time() - 30))
         self.worker.tick()
         self.assertFalse(signal.exists())
         signal.mkdir()
@@ -311,16 +360,24 @@ class WebUpdaterTests(unittest.TestCase):
         script.parent.mkdir(parents=True)
         script.touch()
         stack.write_override()
-        service = json.loads((stack.release / "installer.compose.json").read_text())["services"]["hub"]
+        service = json.loads((stack.release / "installer.compose.json").read_text())["services"][
+            "hub"
+        ]
         self.assertEqual(service["environment"]["FCPLCN_HUB_RELEASE"], self.current)
         self.assertIn(str(self.box.requests) + ":/run/fcplcn-update/requests", service["volumes"])
-        self.assertIn(str(self.box.status.parent) + ":/run/fcplcn-update/status:ro", service["volumes"])
+        self.assertIn(
+            str(self.box.status.parent) + ":/run/fcplcn-update/status:ro", service["volumes"]
+        )
         self.assertNotIn("docker.sock", str(service))
-        self.runner.output.return_value = self.current + " https://github.com/Owner/fcplcn-soft linux/arm64"
+        self.runner.output.return_value = (
+            self.current + " https://github.com/Owner/fcplcn-soft linux/arm64"
+        )
         stack.verify_web_image(self.current)
         with self.assertRaises(DeploymentError):
             stack.verify_web_image(self.version)
-        self.runner.output.return_value = self.current + " https://github.com/other/fcplcn-soft linux/arm64"
+        self.runner.output.return_value = (
+            self.current + " https://github.com/other/fcplcn-soft linux/arm64"
+        )
         with self.assertRaises(DeploymentError):
             stack.verify_web_image(self.current)
 
@@ -333,13 +390,20 @@ class WebUpdaterTests(unittest.TestCase):
             script.parent.mkdir(parents=True, exist_ok=True)
             script.touch()
             stack.write_override()
-            services = json.loads((stack.release / "installer.compose.json").read_text())["services"]
+            services = json.loads((stack.release / "installer.compose.json").read_text())[
+                "services"
+            ]
             env = services[role]["environment"]
             self.assertEqual(env[f"FCPLCN_{role.upper()}_RELEASE"], self.current)
             self.assertEqual(env[f"FCPLCN_{role.upper()}_VERSION"], number)
             self.assertEqual(env[f"FCPLCN_{role.upper()}_UPDATE_DIR"], "/run/fcplcn-update")
-            self.assertIn(str(self.box.requests) + ":/run/fcplcn-update/requests", services[role]["volumes"])
-            self.assertIn(str(self.box.status.parent) + ":/run/fcplcn-update/status:ro", services[role]["volumes"])
+            self.assertIn(
+                str(self.box.requests) + ":/run/fcplcn-update/requests", services[role]["volumes"]
+            )
+            self.assertIn(
+                str(self.box.status.parent) + ":/run/fcplcn-update/status:ro",
+                services[role]["volumes"],
+            )
             self.assertNotIn("docker.sock", str(services))
             for name, service in services.items():
                 if name != role:

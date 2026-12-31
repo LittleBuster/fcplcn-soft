@@ -1,4 +1,7 @@
-/** @file Explicit background OTA: download one verified cloud artifact, then use the existing LAN service. */
+/**
+ * @file firmware.ts
+ * @brief Explicit background OTA: download one verified cloud artifact, then use the existing LAN service.
+ */
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -34,8 +37,10 @@ interface Active {
   abort: AbortController;
   task: Promise<void>;
 }
+/** @brief Validate the shape of an incoming firmware request. */
 const object = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
+/** @brief Represent a failed cloud firmware operation for the caller. */
 const failure = (message: string, statusCode = 409) =>
   Object.assign(new Error(message), { statusCode });
 
@@ -43,6 +48,7 @@ const failure = (message: string, statusCode = 409) =>
 export class CloudFirmwareInstaller {
   private readonly jobs = new Map<string, FirmwareJob>();
   private active: Active | null = null;
+  /** @brief Remove temporary OTA images left behind by interrupted transfers. */
   constructor(private readonly options: CloudFirmwareOptions) {
     const directory = join(options.dataDir, 'cloud-ota');
     if (existsSync(directory))
@@ -56,6 +62,7 @@ export class CloudFirmwareInstaller {
       }
   }
 
+  /** @brief Create a firmware installation job for the requested PLC. */
   start(deviceId: string, body: Record<string, unknown>): DispatchResult {
     if (this.active) throw failure('Установка прошивки уже выполняется');
     if (!this.options.isActive() || !this.options.connection())
@@ -101,6 +108,7 @@ export class CloudFirmwareInstaller {
     return { status: 202, data: { jobId: job.id, job: { ...job } } };
   }
 
+  /** @brief Read the current job phase and progress. */
   status(jobId: string): DispatchResult {
     if (jobId === 'active')
       return { status: 200, data: { job: this.active ? { ...this.active.job } : null } };
@@ -110,6 +118,7 @@ export class CloudFirmwareInstaller {
       : { status: 404, data: { error: 'Задание обновления не найдено' } };
   }
 
+  /** @brief Cancel active transfers during hub shutdown. */
   async stop(): Promise<void> {
     const active = this.active;
     if (!active) return;
@@ -117,6 +126,7 @@ export class CloudFirmwareInstaller {
     await active.task;
   }
 
+  /** @brief Fetch and verify the cloud artifact before requesting PLC installation. */
   private async run(
     active: Active,
     body: Record<string, unknown>,

@@ -1,7 +1,12 @@
+/**
+ * @file app.tsx
+ * @brief Preact build and interaction smoke fixture for firmware tooling.
+ */
 import { useState } from 'preact/hooks';
 import product from '../../../../config/product.json';
 
 // This page verifies the web build tools; it is not the device interface.
+/** @brief Exercise the Preact state transition used by the web toolchain smoke test. */
 export function App() {
   const [checked, setChecked] = useState(false);
 

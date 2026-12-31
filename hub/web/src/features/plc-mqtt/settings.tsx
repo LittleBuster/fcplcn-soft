@@ -1,4 +1,7 @@
-/** @file Учётные записи локального MQTT-брокера для подключения PLC. */
+/**
+ * @file settings.tsx
+ * @brief Учётные записи локального MQTT-брокера для подключения PLC.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { DeviceView } from '../../../../shared/types.js';
 import { api, jsonBody } from '../../api';
@@ -22,6 +25,7 @@ interface PlcMqttCredentials {
 
 const endpoint = '/plc-mqtt';
 
+/** @brief Управляет доступом выбранного ПЛК к локальному MQTT-брокеру. */
 function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
@@ -55,6 +59,7 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
     };
   }, []);
 
+  /** @brief Переключает выбранный ПЛК и очищает сведения предыдущей учётной записи. */
   function selectDevice(id: string) {
     setDeviceId(id);
     setCredentials(null);
@@ -62,11 +67,13 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
     setError('');
   }
 
+  /** @brief Меняет режим настройки доступа к брокеру. */
   function selectMode(next: typeof mode) {
     setMode(next);
     setError('');
   }
 
+  /** @brief Запрашивает замену пароля выбранного ПЛК после подтверждения. */
   async function rotatePassword() {
     if (!settings?.enabled || !selected || busy) return;
     if (
@@ -94,6 +101,7 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
     }
   }
 
+  /** @brief Копирует выданный пароль в буфер обмена по запросу пользователя. */
   async function copyPassword(password: string) {
     try {
       if (navigator.clipboard) {
@@ -268,7 +276,7 @@ function PlcMqttDialog({ devices, onClose }: { devices: DeviceView[]; onClose: (
   );
 }
 
-/** Открывает настройки, даже когда к хабу ещё не подключён ни один PLC. */
+/** @brief Открывает настройки, даже когда к хабу ещё не подключён ни один PLC. */
 export function PlcMqttSettings({ devices }: { devices: DeviceView[] }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);

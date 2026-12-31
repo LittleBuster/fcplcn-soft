@@ -1,13 +1,26 @@
+## @file hub.py
 """Private HTTP client and post-run checks for the disposable hub only."""
+
 import http.client
 import json
 import time
 
-TYPES = ("sockets", "lights", "meteo", "thermostats", "security", "tanks",
-         "irrigation", "leaks", "heating", "power")
+TYPES = (
+    "sockets",
+    "lights",
+    "meteo",
+    "thermostats",
+    "security",
+    "tanks",
+    "irrigation",
+    "leaks",
+    "heating",
+    "power",
+)
 ARCHIVE = "/var/lib/fcplcn-recordings"
 
 
+## @brief Access the benchmark hub through its isolated local HTTP API.
 class Hub:
     def __init__(self, port, media):
         self.port = port
@@ -15,13 +28,21 @@ class Hub:
         self.cookie = ""
         self.ids = {}
 
+    ## @brief Issue a request in the current benchmark session and decode its response.
     def request(self, route, body=None, method=None):
-        headers = {"Content-Type": "application/json", "Cookie": self.cookie,
-                   "Origin": f"http://127.0.0.1:{self.port}"}
+        headers = {
+            "Content-Type": "application/json",
+            "Cookie": self.cookie,
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
         try:
-            conn.request(method or ("GET" if body is None else "POST"), "/api/v1/" + route,
-                         None if body is None else json.dumps(body), headers)
+            conn.request(
+                method or ("GET" if body is None else "POST"),
+                "/api/v1/" + route,
+                None if body is None else json.dumps(body),
+                headers,
+            )
             response = conn.getresponse()
             if response.status >= 300:
                 raise RuntimeError(f"Хаб ответил HTTP {response.status} на {route.split('/')[0]}")
@@ -31,12 +52,22 @@ class Hub:
         finally:
             conn.close()
 
+    ## @brief Configure one virtual camera for the selected measurement phase.
     def camera(self, number, enabled):
-        return dict(name=f"Camera {number:02d}", channel="2", protocol="rtsp",
-                    host=self.media, username="", password="", rtspPort=8554, onvifPort=80,
-                    rtspPath=f"/c{number}/{{channel}}",
-                    recording=dict(enabled=enabled, folder="Archive", channel="1", retentionDays=7))
+        return dict(
+            name=f"Camera {number:02d}",
+            channel="2",
+            protocol="rtsp",
+            host=self.media,
+            username="",
+            password="",
+            rtspPort=8554,
+            onvifPort=80,
+            rtspPath=f"/c{number}/{{channel}}",
+            recording=dict(enabled=enabled, folder="Archive", channel="1", retentionDays=7),
+        )
 
+    ## @brief Prepare a new benchmark hub and its test devices.
     def initialize(self):
         for _ in range(60):
             try:
@@ -52,6 +83,7 @@ class Hub:
             camera = self.request("cameras", self.camera(i, False))
             self.ids[camera["id"]] = i
 
+    ## @brief Change recording mode for the benchmark camera set.
     def recording(self, enabled):
         cameras = self.request("cameras")["cameras"]
         if set(self.ids) != {c["id"] for c in cameras}:
@@ -60,8 +92,9 @@ class Hub:
             data = self.camera(self.ids[camera["id"]], enabled)
             data["baseRevision"] = camera["revision"]
             self.request("cameras/" + camera["id"], data, "PUT")
-            time.sleep(.21)
+            time.sleep(0.21)
 
+    ## @brief Read the current service state for the next measurement sample.
     def status(self):
         start = time.monotonic()
         cameras = self.request("cameras")["cameras"]
@@ -73,19 +106,30 @@ class Hub:
                 if name in fresh and ctrl.get("fresh"):
                     value = ctrl.get("data") or ctrl
                     items = value.get("items", value.get("zones"))
-                    fresh[name] += len(items) if items is not None else int(bool(value.get("enabled")))
+                    fresh[name] += (
+                        len(items) if items is not None else int(bool(value.get("enabled")))
+                    )
         states = [c.get("recordingStatus") or {} for c in cameras]
-        return dict(api_ms=round((time.monotonic()-start)*1000, 1),
-                    online=sum(bool(d["online"]) for d in devices),
-                    mqtt=hub["broker"]["connected"], **fresh,
-                    recording=sum(c.get("state") == "recording" for c in states),
-                    errors=sum(bool(c.get("error")) for c in states),
-                    published=sum(bool(c.get("lastRecordedAt")) for c in states))
+        return dict(
+            api_ms=round((time.monotonic() - start) * 1000, 1),
+            online=sum(bool(d["online"]) for d in devices),
+            mqtt=hub["broker"]["connected"],
+            **fresh,
+            recording=sum(c.get("state") == "recording" for c in states),
+            errors=sum(bool(c.get("error")) for c in states),
+            published=sum(bool(c.get("lastRecordedAt")) for c in states),
+        )
 
 
+## @brief Check whether the expected devices and streams are available.
 def healthy(row, expected):
-    return (row["online"] == 10 and row["mqtt"] and row["recording"] == expected
-            and row["errors"] == 0 and all(row[name] == 10 for name in TYPES))
+    return (
+        row["online"] == 10
+        and row["mqtt"]
+        and row["recording"] == expected
+        and row["errors"] == 0
+        and all(row[name] == 10 for name in TYPES)
+    )
 
 
 # Only the disposable container sees storage paths. Preserve the final short
@@ -120,16 +164,18 @@ for (const camera of cameras) {
 """
 
 
+## @brief Collect the archive entries for the completed recording interval.
 def archive_rows(output, ids):
     rows = []
     for line in output.splitlines():
         clip = json.loads(line)
         clip["camera"] = ids[clip["camera"]]
-        clip["full"] = abs(clip["duration"] - 300) < .1
+        clip["full"] = abs(clip["duration"] - 300) < 0.1
         rows.append(clip)
     return sorted(rows, key=lambda x: (x["camera"], x["start_ms"]))
 
 
+## @brief Verify that the recorded segment can be read back after the benchmark.
 def valid_archive(rows, quick):
     for camera in range(1, 17):
         parts = [r for r in rows if r["camera"] == camera]
@@ -138,11 +184,14 @@ def valid_archive(rows, quick):
         for i, r in enumerate(parts):
             if (r["codec"], r["width"], r["height"], r["fps"]) != ("hevc", 3840, 2160, "15/1"):
                 return False
-            if (not r["packets"] or abs(r["packets"] - r["duration"] * 15) > .5
-                    or (r["full"] and r["packets"] != 4500)):
+            if (
+                not r["packets"]
+                or abs(r["packets"] - r["duration"] * 15) > 0.5
+                or (r["full"] and r["packets"] != 4500)
+            ):
                 return False
-            if i and parts[i-1]["end_ms"] != r["start_ms"]:
+            if i and parts[i - 1]["end_ms"] != r["start_ms"]:
                 return False
-            if not r["full"] and i != len(parts)-1:
+            if not r["full"] and i != len(parts) - 1:
                 return False
     return True

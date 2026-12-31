@@ -1,4 +1,7 @@
-/** @file One-way transfer of private legacy Telegram configuration to the paired cloud. */
+/**
+ * @file telegram-migration.ts
+ * @brief One-way transfer of private legacy Telegram configuration to the paired cloud.
+ */
 import { log } from '../../shared/node/service-log.js';
 import type { StoredTelegram } from '../telegram/store.js';
 import { cloudNotificationTarget } from './notifications.js';
@@ -14,12 +17,15 @@ export type TransferDeliveries = (
   send: (rows: unknown[]) => Promise<void>,
 ) => Promise<boolean>;
 
+/** @brief Distinguish a conflicting remote Telegram configuration. */
 class MigrationConflict extends Error {
+  /** @brief Identify the hub whose Telegram settings conflict with the cloud copy. */
   constructor(readonly hubId: string) {
     super('Cloud Telegram settings conflict');
   }
 }
 
+/** @brief Check the cloud acknowledgement before retiring local settings. */
 async function acknowledgement(response: Response): Promise<Record<string, unknown> | undefined> {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -47,6 +53,7 @@ async function acknowledgement(response: Response): Promise<Record<string, unkno
   }
 }
 
+/** @brief Transfer legacy Telegram settings to the paired cloud. */
 export class HubTelegramMigration {
   private lifetime?: AbortController;
   private interval?: ReturnType<typeof setInterval>;
@@ -54,6 +61,7 @@ export class HubTelegramMigration {
   private conflictingHub?: string;
   private warned = false;
 
+  /** @brief Connect legacy bot settings and pending deliveries to the paired cloud. */
   constructor(
     private readonly source: LegacyTelegramSource,
     private readonly cloud: Pick<HubCloudStore, 'privateConfig'>,
@@ -61,6 +69,7 @@ export class HubTelegramMigration {
     private readonly request: typeof fetch = fetch,
   ) {}
 
+  /** @brief Start checking for a pending local bot transfer. */
   start(): void {
     if (this.lifetime) return;
     this.lifetime = new AbortController();
@@ -68,6 +77,7 @@ export class HubTelegramMigration {
     this.tick();
   }
 
+  /** @brief Cancel future transfer attempts. */
   async stop(): Promise<void> {
     clearInterval(this.interval);
     this.lifetime?.abort();
@@ -81,6 +91,7 @@ export class HubTelegramMigration {
     return !this.source.cloudTransferState() || target?.hubId === this.conflictingHub;
   }
 
+  /** @brief Retry transfer when the active cloud link permits it. */
   private tick(): void {
     const signal = this.lifetime?.signal;
     if (this.pending || !signal || signal.aborted) return;
@@ -107,6 +118,7 @@ export class HubTelegramMigration {
       });
   }
 
+  /** @brief Submit the legacy settings and verify the cloud acknowledgement. */
   private async transfer(signal: AbortSignal): Promise<void> {
     const state = this.source.cloudTransferState();
     if (!state) return;

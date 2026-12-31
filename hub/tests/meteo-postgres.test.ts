@@ -1,3 +1,7 @@
+/**
+ * @file meteo-postgres.test.ts
+ * @brief PostgreSQL persistence and per-device deletion of weather observations.
+ */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

@@ -1,4 +1,7 @@
-/** @file Selectable channels and access rules for scene actions on the hub and in the portal. */
+/**
+ * @file scene-targets.ts
+ * @brief Selectable channels and access rules for scene actions on the hub and in the portal.
+ */
 import { rows } from './controller-items.js';
 import type { DeviceView, SceneAction, SceneActionResult, SceneControllerKind } from './types.js';
 
@@ -26,6 +29,7 @@ export function missingHouseSecurity(sceneId: string, results: readonly SceneAct
   );
 }
 
+/** @brief Enumerate available channels for one scene action and controller kind. */
 export function sceneTargetChannels(device: DeviceView | undefined, kind: SceneControllerKind) {
   if (kind === 'heating') {
     const heating = device?.monitoring?.heating;

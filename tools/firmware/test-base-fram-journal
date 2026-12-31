@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-fram-journal
+# @brief Build and run the PLC fram journal host tests with isolated hardware substitutes.
 set -eu
 FCPLCN_FRAM_JOURNAL_TOOLS="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FCPLCN_FRAM_JOURNAL_SOURCE="$FCPLCN_FRAM_JOURNAL_TOOLS/../../firmware/tests/fram_journal"

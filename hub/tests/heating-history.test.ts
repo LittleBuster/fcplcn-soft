@@ -1,3 +1,7 @@
+/**
+ * @file heating-history.test.ts
+ * @brief Boiler and pump transition counts when telemetry has gaps.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HeatingHistoryStore } from '../server/heating-history.js';
@@ -9,6 +13,7 @@ const origin = Date.parse('2026-12-05T00:00:00Z');
 const id = 'fcplcn-heating-test';
 const iso = (time: number) => new Date(time).toISOString();
 
+/** @brief Build a PLC snapshot with the fields required by this scenario. */
 function device(
   at: number,
   patch: Partial<HeatingMonitorState> = {},

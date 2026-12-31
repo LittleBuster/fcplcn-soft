@@ -1,4 +1,7 @@
-/** @file Участники дома и создание приглашения с отдельным разрешением управления охраной. */
+/**
+ * @file access-page.tsx
+ * @brief Участники дома и создание приглашения с отдельным разрешением управления охраной.
+ */
 import type { CloudRole, HomeDetail, HomeView, InvitationView } from '../../../shared/api.js';
 import type { CloudAction } from '../app/types';
 import type { useAccessDraft } from '../hooks/use-home-drafts';
@@ -18,6 +21,7 @@ interface AccessPageProps {
   onManageUsers: () => void;
 }
 
+/** @brief Render home members and invitation controls subject to the caller’s role. */
 export function AccessPage({
   home,
   detail,

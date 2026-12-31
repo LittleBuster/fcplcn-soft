@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file ports
+# @brief List serial ports and USB descriptors using the local pyserial environment.
 set -eu
 
 ESP_TOOL_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

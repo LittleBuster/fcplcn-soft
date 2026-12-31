@@ -1,4 +1,7 @@
-/** @file Explicit, read-only ONVIF camera discovery on a single private IPv4 subnet. */
+/**
+ * @file discovery.ts
+ * @brief Explicit, read-only ONVIF camera discovery on a single private IPv4 subnet.
+ */
 import { performance } from 'node:perf_hooks';
 import type { CameraDiscoveryCandidate, CameraDiscoveryResult } from '../../shared/cameras.js';
 import type { DispatchOptions } from '../control.js';
@@ -13,9 +16,11 @@ const PROBE_MS = 550;
 const DISCOVERY_MS = 8_200;
 const WORKERS = 32;
 
+/** @brief Identify the local subnet prefix for camera discovery. */
 const prefix = (address: string) => address.slice(0, address.lastIndexOf('.') + 1);
 const noAddress: CameraDiscoveryResult = { address: null, subnet: null, cameras: [] };
 
+/** @brief Coordinate bounded camera discovery on the hub network. */
 export class CameraDiscovery {
   private pending?: AbortController;
   private last?: {
@@ -25,15 +30,18 @@ export class CameraDiscovery {
     cameras: CameraDiscoveryCandidate[];
   };
 
+  /** @brief Choose simulated discovery or supply the ONVIF probe for local cameras. */
   constructor(
     private readonly demo: boolean,
     private readonly probe = probeOnvifCamera,
   ) {}
 
+  /** @brief Cancel outstanding discovery probes. */
   close(): void {
     this.pending?.abort();
   }
 
+  /** @brief Search the hub network for supported camera endpoints. */
   async scan(
     body: Record<string, unknown>,
     options: DispatchOptions,
@@ -91,6 +99,7 @@ export class CameraDiscovery {
     }
   }
 
+  /** @brief Probe candidate addresses within a selected subnet. */
   private async inspectSubnet(
     base: string,
     address: string,

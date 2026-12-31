@@ -1,4 +1,7 @@
-/** @file Public history of measured heating temperatures and confirmed output states. */
+/**
+ * @file heating-history.ts
+ * @brief Public history of measured heating temperatures and confirmed output states.
+ */
 export type HeatingHistoryPeriod = 'day' | 'week';
 
 export interface HeatingHistoryCircuit {

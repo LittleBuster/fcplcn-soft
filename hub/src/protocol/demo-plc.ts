@@ -1,4 +1,7 @@
-/** @file Adapt the tested PLC web-service model to a private, demo-only management transport. */
+/**
+ * @file demo-plc.ts
+ * @brief Adapt the tested PLC web-service model to a private, demo-only management transport.
+ */
 import { createRequire } from 'node:module';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -153,11 +156,12 @@ interface Fixture {
   setMeteoTemperature(id: string, value: number): void;
 }
 const require = createRequire(import.meta.url);
-const fixturePath = new URL('../../firmware/simulator/service.cjs', import.meta.url);
+const fixturePath = new URL('../../firmware/simulator/service.cts', import.meta.url);
 const { createMock, defaultProfiles } = require(fileURLToPath(fixturePath)) as {
   createMock(options: Data): Fixture;
   defaultProfiles: readonly { boardId: string; boardName: string }[];
 };
+/** @brief Resolve a board description for a simulated PLC. */
 export function demoBoard(id = defaultProfiles[0].boardId) {
   const profile = defaultProfiles.find(({ boardId }) => boardId === id);
   if (!profile) throw new Error('Неизвестный профиль виртуального PLC');
@@ -165,14 +169,15 @@ export function demoBoard(id = defaultProfiles[0].boardId) {
   return { boardId, boardName };
 }
 export const { demoRoms } = require(
-  fileURLToPath(new URL('../../firmware/simulator/meteo_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/simulator/meteo_mock.cts', import.meta.url)),
 ) as { demoRoms(port: string): string[] };
 export const { demoKeys } = require(
-  fileURLToPath(new URL('../../firmware/simulator/security_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/simulator/security_mock.cts', import.meta.url)),
 ) as { demoKeys: string[] };
 const { emptyHeating } = require(
-  fileURLToPath(new URL('../../firmware/simulator/heating_mock.cjs', import.meta.url)),
+  fileURLToPath(new URL('../../firmware/simulator/heating_mock.cts', import.meta.url)),
 ) as { emptyHeating(): Data };
+/** @brief Create an independent copy of simulated configuration data. */
 const clone = <T>(value: T): T => structuredClone(value);
 const methods = new Set(['GET', 'POST']);
 const route =
@@ -211,6 +216,7 @@ export class DemoPLC {
   private buttonCatalogueSequence = 0;
   private lastSecurityTouch: Data | null = null;
 
+  /** @brief Allocate a fresh boot identity so telemetry from a restarted simulator stays distinguishable. */
   constructor(
     readonly preset: DemoPreset,
     directory: string,
@@ -343,9 +349,11 @@ export class DemoPLC {
     }
   }
 
+  /** @brief Read simulated uptime since the most recent virtual boot. */
   uptimeMs(): number {
     return this.baseUptime + Math.floor(performance.now() - this.began);
   }
+  /** @brief Return the selected simulated board profile. */
   boardId(): string {
     return this.fixture.activeBoardId;
   }
@@ -355,6 +363,7 @@ export class DemoPLC {
     publish(JSON.stringify({ bootId: this.bootId, sequence: ++this.buttonCatalogueSequence }));
   }
 
+  /** @brief Apply the current button target directory. */
   receiveButtonTargets(data: {
     bootId?: string;
     sequence?: number;
@@ -411,6 +420,7 @@ export class DemoPLC {
     this.securityLease = clone(value);
   }
 
+  /** @brief Check whether the latest security lease remains valid. */
   private freshSecurityLease(): SecurityLeasePacket | null {
     return this.securityLease?.bootId === this.bootId &&
       this.securityLease.expiresAtUptimeMs > this.uptimeMs()
@@ -489,6 +499,7 @@ export class DemoPLC {
     return pending;
   }
 
+  /** @brief Pass one high-level command to the virtual controller. */
   private async applyCommand(kind: ControllerKind, packet: CommandPacket): Promise<Result> {
     if (this.stopped) throw new Error('Demo stopped');
     if (packet.bootId !== this.bootId || packet.expiresAtUptimeMs <= this.uptimeMs())
@@ -606,6 +617,7 @@ export class DemoPLC {
     for (let i = 0; i < 3; i++) this.fixture.controllers.advanceSecurityTime(25);
   }
 
+  /** @brief Queue a simulated device restart. */
   private scheduleReboot(): void {
     const timer = setTimeout(() => {
       this.timers.delete(timer);
@@ -658,6 +670,7 @@ export class DemoPLC {
     return this.listening;
   }
 
+  /** @brief Dispatch a management operation within its remaining deadline. */
   private async fetch(
     path: string,
     method: 'GET' | 'POST' = 'GET',
@@ -706,6 +719,7 @@ export class DemoPLC {
     }
   }
 
+  /** @brief Stop virtual PLC timers and transport activity. */
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
@@ -717,6 +731,7 @@ export class DemoPLC {
     else this.fixture.controllers.close();
   }
 
+  /** @brief Retire the virtual PLC from the active demo. */
   async retire(): Promise<void> {
     await Promise.allSettled([this.queue, ...this.activeCommands]);
     await this.stop();

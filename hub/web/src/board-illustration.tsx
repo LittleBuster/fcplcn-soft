@@ -1,4 +1,7 @@
-/** @file Виды плат PLC для карточек устройств. */
+/**
+ * @file board-illustration.tsx
+ * @brief Виды плат PLC для карточек устройств.
+ */
 import currentBoardArt from '../../../firmware/web/board-art/fcplcn-161608-1v0.svg?raw';
 import legacyBoardArt from '../../../firmware/web/board-art/fcplc-080806-3v1.svg?raw';
 import kinconyB8Art from '../../../firmware/web/board-art/kincony-b8.svg?raw';
@@ -18,17 +21,19 @@ const boardArt = new Map([
   [waveshareBoardId, waveshareArt],
 ]);
 
+/** @brief Определяет, нужна ли иллюстрация для конкретной модели ПЛК. */
 export function usesModelBoardArt(boardId?: string | null) {
   return (
     boardId === kinconyB8BoardId || boardId === kinconyB16BoardId || boardId === waveshareBoardId
   );
 }
 
+/** @brief Подбирает подпись аппаратного профиля для карточки устройства. */
 export function plcBoardLabel(boardId?: string | null) {
   return boardId && usesModelBoardArt(boardId) ? boardId.toUpperCase() : boardId;
 }
 
-/** The model name beside this illustration supplies the accessible identity. */
+/** @brief The model name beside this illustration supplies the accessible identity. */
 export function PlcBoardIllustration({ boardId }: { boardId?: string | null }) {
   const art = boardId ? boardArt.get(boardId) : undefined;
   if (!art) return <BoardArt />;

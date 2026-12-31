@@ -1,5 +1,7 @@
-/** @file Выбор ручного запуска либо недельного расписания сценария. */
-
+/**
+ * @file editor-schedule.tsx
+ * @brief Выбор ручного запуска либо недельного расписания сценария.
+ */
 import { Icon } from '../../icons';
 import { weekdays } from './editor-options';
 import type { SceneEditorProps } from './types';
@@ -19,7 +21,7 @@ const timeZones = [
 type EditorScheduleProps = Pick<SceneEditorProps, 'disabled'> &
   Pick<SceneEditorModel, 'schedule' | 'setSchedule' | 'saving'> & { paused: boolean };
 
-/** Меняет дни, время и часовой пояс только в черновике редактора. */
+/** @brief Меняет дни, время и часовой пояс только в черновике редактора. */
 export function EditorSchedule({
   disabled,
   paused,
@@ -28,6 +30,7 @@ export function EditorSchedule({
   saving,
 }: EditorScheduleProps) {
   const inHome = 'homeCloud' in window;
+  /** @brief Изменяет часовой пояс в черновике расписания. */
   const changeZone = (timeZone: string) => setSchedule((value) => ({ ...value, timeZone }));
   return (
     <section class="scene-schedule-settings">

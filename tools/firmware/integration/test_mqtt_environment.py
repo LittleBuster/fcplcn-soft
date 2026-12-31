@@ -1,3 +1,4 @@
+## @file test_mqtt_environment.py
 """Check the FCPLCn local MQTT test environment, not the ESP32 application."""
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import pytest
 TIMEOUT_SECONDS = 5.0
 
 
+## @brief Find the local broker executable used by the integration test.
 def _mosquitto_binary() -> str:
     candidates = (
         os.environ.get("MOSQUITTO_BIN"),
@@ -43,9 +45,7 @@ def local_broker(tmp_path: Path):
 
     config = tmp_path / "mosquitto.conf"
     config.write_text(
-        f"listener {port} 127.0.0.1\n"
-        "allow_anonymous true\n"
-        "persistence false\n",
+        f"listener {port} 127.0.0.1\nallow_anonymous true\npersistence false\n",
         encoding="utf-8",
     )
     log_path = tmp_path / "mosquitto.log"
@@ -81,6 +81,7 @@ def local_broker(tmp_path: Path):
                     broker.wait(timeout=3)
 
 
+## @brief Wait for the expected MQTT message until the test deadline.
 def _receive(events: queue.Queue, description: str):
     try:
         return events.get(timeout=TIMEOUT_SECONDS)
@@ -88,6 +89,7 @@ def _receive(events: queue.Queue, description: str):
         pytest.fail(f"Timed out after 5 seconds waiting for {description}.")
 
 
+## @brief Start a test client and verify its broker connection before returning it.
 @contextmanager
 def _connected_client(host: str, port: int, role: str):
     connected = queue.Queue()
@@ -99,6 +101,7 @@ def _connected_client(host: str, port: int, role: str):
     )
     client.connect_timeout = TIMEOUT_SECONDS
 
+    ## @brief Signal completion of the broker handshake to the test thread.
     def on_connect(_client, _userdata, _flags, reason_code, _properties):
         connected.put(reason_code)
 
@@ -132,9 +135,11 @@ def test_mqtt_qos1_publish_subscribe(local_broker):
         _connected_client(host, port, "subscriber") as subscriber,
         _connected_client(host, port, "publisher") as publisher,
     ):
+        ## @brief Record the broker's subscription acknowledgement.
         def on_subscribe(_client, _userdata, _mid, reason_codes, _properties):
             subscribed.put(reason_codes)
 
+        ## @brief Deliver the received MQTT payload to the waiting test.
         def on_message(_client, _userdata, message):
             received.put((message.topic, message.payload, message.qos, message.retain))
 

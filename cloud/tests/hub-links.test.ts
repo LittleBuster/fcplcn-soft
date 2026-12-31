@@ -1,4 +1,7 @@
-/** Regression coverage for transient MQTT gaps and asymmetric cloud link notifications. */
+/**
+ * @file hub-links.test.ts
+ * @brief Regression coverage for transient MQTT gaps and asymmetric cloud link notifications.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hubLinkEvidence, type HubLinkTiming } from '../server/hub-links.js';

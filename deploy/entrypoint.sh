@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Shared shell interface for FCPLCn installation, update and maintenance.
+## @file entrypoint.sh
+# @brief Shared shell interface for FCPLCn installation, update and maintenance.
 . "$fcplcn_source_dir/deploy/platform.sh"
 
 fcplcn_wants_help() {

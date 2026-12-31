@@ -1,5 +1,7 @@
-/** @file Сборка быстрых сценариев, библиотеки, результата и редактора. */
-
+/**
+ * @file panel.tsx
+ * @brief Сборка быстрых сценариев, библиотеки, результата и редактора.
+ */
 import type { ScenesPanelProps } from './types';
 import { useScenesPanel } from './use-scenes-panel';
 import { QuickScenes } from './quick-scenes';
@@ -9,7 +11,7 @@ import { RunResult } from './run-result';
 import { SceneEditor } from './editor';
 import { readableError } from './labels';
 
-/** Панель соединяет представления с подтверждённым снимком и состоянием локального черновика. */
+/** @brief Панель соединяет представления с подтверждённым снимком и состоянием локального черновика. */
 export function ScenesPanel(props: ScenesPanelProps) {
   const { snapshot, devices, onSaved, onDeleted, expanded = false, showQuick = true } = props;
   const {

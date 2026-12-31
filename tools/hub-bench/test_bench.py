@@ -1,3 +1,5 @@
+## @file test_bench.py
+# @brief Validate report generation and lifecycle handling with synthetic metrics.
 import json
 from pathlib import Path
 import shutil
@@ -13,31 +15,81 @@ from run import check_run, joint_samples
 from stack import sandbox
 
 
+## @brief Create a minimal benchmark record for report assertions.
 def fixture(quick=False):
     sample = dict(cpu=39, ws=700, mem=4000, tx=20, rx=223, nb=25, phase="joint", t=12)
-    status = dict(phase="joint", t=12, online=10, mqtt=True, errors=0, recording=16,
-                  api_ms=5, **dict.fromkeys(TYPES, 10))
-    clips = [dict(camera=c, start_ms=i*300000, end_ms=(i+1)*300000, duration=300,
-                  full=True, bytes=450000000, codec="hevc", width=3840, height=2160,
-                  fps="15/1", packets=4500)
-             for c in range(1, 17) for i in range(2)]
+    status = dict(
+        phase="joint",
+        t=12,
+        online=10,
+        mqtt=True,
+        errors=0,
+        recording=16,
+        api_ms=5,
+        **dict.fromkeys(TYPES, 10),
+    )
+    clips = [
+        dict(
+            camera=c,
+            start_ms=i * 300000,
+            end_ms=(i + 1) * 300000,
+            duration=300,
+            full=True,
+            bytes=450000000,
+            codec="hevc",
+            width=3840,
+            height=2160,
+            fps="15/1",
+            packets=4500,
+        )
+        for c in range(1, 17)
+        for i in range(2)
+    ]
     if quick:
-        clips = [dict(c, full=False, duration=60, end_ms=60000, packets=900,
-                      bytes=90000000) for c in clips if not c["start_ms"]]
-    browser = [dict(t=t, dt=5, frames=675, dropped=9, playing=9, advancing=9, hd=9,
-                    streamStarts=9, failedRequests=0, fullscreen=True, cpuPct=14,
-                    rssMiB=592) for t in (6, 11, 16, 21, 26, 31)]
-    return dict(meta=dict(utc="test", quick=quick, product="FCPLCn", epoch=0),
-                events=dict(joint=10, end=32), clips=clips, hub=[sample],
-                browser=browser, status=[status], issues=[])
+        clips = [
+            dict(c, full=False, duration=60, end_ms=60000, packets=900, bytes=90000000)
+            for c in clips
+            if not c["start_ms"]
+        ]
+    browser = [
+        dict(
+            t=t,
+            dt=5,
+            frames=675,
+            dropped=9,
+            playing=9,
+            advancing=9,
+            hd=9,
+            streamStarts=9,
+            failedRequests=0,
+            fullscreen=True,
+            cpuPct=14,
+            rssMiB=592,
+        )
+        for t in (6, 11, 16, 21, 26, 31)
+    ]
+    return dict(
+        meta=dict(utc="test", quick=quick, product="FCPLCn", epoch=0),
+        events=dict(joint=10, end=32),
+        clips=clips,
+        hub=[sample],
+        browser=browser,
+        status=[status],
+        issues=[],
+    )
 
 
+## @brief Validate report generation and lifecycle handling with synthetic metrics.
 class BenchTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_one_of_nine_tiles_drops_every_frame(self):
-        subprocess.run(["node", "-e", """
+        subprocess.run(
+            [
+                "node",
+                "-e",
+                """
             const assert = require('node:assert/strict');
-            const { advancingTiles } = require('./monitor.cjs');
+            const { advancingTiles } = require('./monitor.cts');
             const before = Array(9).fill({ time: 1, frames: 15, dropped: 1 });
             const after = Array(9).fill({ time: 6, frames: 90, dropped: 2 });
             assert.equal(advancingTiles(after, before), 9);
@@ -45,7 +97,11 @@ class BenchTest(unittest.TestCase):
             assert.equal(advancingTiles(after, before), 8);
             after[6] = { time: 6, frames: 90, dropped: 0 };
             assert.equal(advancingTiles(after, before), 8);
-        """], cwd=Path(__file__).parent, check=True)
+        """,
+            ],
+            cwd=Path(__file__).parent,
+            check=True,
+        )
 
     def test_dropped_frames_in_exported_samples(self):
         data = fixture()
@@ -71,11 +127,18 @@ class BenchTest(unittest.TestCase):
         self.assertTrue(check_run(full))
 
     def test_failed_checks(self):
-        for section, key, value in (("hub", "nb", 24), ("status", "online", 9),
-                                    ("status", "meteo", 0), ("status", "errors", 1),
-                                    ("browser", "advancing", 8), ("browser", "hd", 8),
-                                    ("browser", "failedRequests", 1), ("clips", "packets", 4499),
-                                    ("clips", "codec", "h264"), ("clips", "width", 1280)):
+        for section, key, value in (
+            ("hub", "nb", 24),
+            ("status", "online", 9),
+            ("status", "meteo", 0),
+            ("status", "errors", 1),
+            ("browser", "advancing", 8),
+            ("browser", "hd", 8),
+            ("browser", "failedRequests", 1),
+            ("clips", "packets", 4499),
+            ("clips", "codec", "h264"),
+            ("clips", "width", 1280),
+        ):
             with self.subTest(section=section, key=key):
                 run = fixture()
                 run[section][-1][key] = value
@@ -95,8 +158,17 @@ class BenchTest(unittest.TestCase):
             private.write_text("test-private-token")
             report = export(data, Path(output), joint_samples(data))
             with zipfile.ZipFile(report) as z:
-                self.assertEqual(set(z.namelist()), {"hub.csv", "browser.csv", "status.csv",
-                                                      "clips.csv", "results.json", "report.html"})
+                self.assertEqual(
+                    set(z.namelist()),
+                    {
+                        "hub.csv",
+                        "browser.csv",
+                        "status.csv",
+                        "clips.csv",
+                        "results.json",
+                        "report.html",
+                    },
+                )
                 page = z.read("report.html")
                 self.assertNotIn(b"test-private-token", page)
                 self.assertNotIn(b"</script>test", page)

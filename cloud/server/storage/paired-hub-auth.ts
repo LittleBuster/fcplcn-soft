@@ -1,9 +1,13 @@
-/** @file Authenticate a paired hub against the current home binding in the caller's transaction. */
+/**
+ * @file paired-hub-auth.ts
+ * @brief Authenticate a paired hub against the current home binding in the caller's transaction.
+ */
 import { timingSafeEqual } from 'node:crypto';
 import type { SQL } from '../db.js';
 import { CloudError, uuid } from '../errors.js';
 import { digest } from '../totp.js';
 
+/** @brief Check that the supplied credentials belong to a currently authorized hub. */
 export async function authenticatePairedHub(
   sql: SQL,
   input: Record<string, unknown>,

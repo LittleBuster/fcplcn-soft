@@ -1,3 +1,7 @@
+/**
+ * @file panels.tsx
+ * @brief Home administration and hub maintenance panels.
+ */
 /** Reuse the hub's live panels and the cloud's history and firmware jobs within Home. */
 import { styleValidation } from './confirmation';
 import './panels.css';
@@ -51,6 +55,7 @@ export interface PanelSession {
   signal: AbortSignal;
 }
 
+/** @brief Create a scoped upload handler with progress reporting. */
 function uploadFor(session: PanelSession): Upload {
   return async (file, progress, signal) => {
     const id = crypto.randomUUID();
@@ -86,6 +91,7 @@ function uploadFor(session: PanelSession): Upload {
   };
 }
 
+/** @brief Toggle the selected automation schedule. */
 function ScheduleSwitch({
   scene,
   disabled,
@@ -150,6 +156,7 @@ export function usePanelData(session: PanelSession, paused: boolean) {
   return { data, notices, commands, scenes };
 }
 
+/** @brief Render the cloud history view. */
 function CloudHistory({ session }: { session: PanelSession }) {
   const events = useCloudHistory('history', session.home.id, (notice) => {
     if (!session.signal.aborted) session.notify(notice.text, true);
@@ -159,6 +166,7 @@ function CloudHistory({ session }: { session: PanelSession }) {
 
 const titles = { scenes: 'Сценарии', controllers: 'Контроллеры', events: 'События' };
 
+/** @brief Select the corresponding administration panel. */
 function Panels({ session }: { session: PanelSession }) {
   const { tab } = session;
   const [remote, setRemote] = useState(false);
@@ -326,6 +334,7 @@ function Panels({ session }: { session: PanelSession }) {
   );
 }
 
+/** @brief Attach the requested view to its host and return a cleanup function. */
 export function mount(container: HTMLElement, session: PanelSession | TemperatureSession) {
   const shadow = container.attachShadow({ mode: 'open' });
   styleValidation(shadow);

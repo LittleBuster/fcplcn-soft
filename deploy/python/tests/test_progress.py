@@ -1,3 +1,5 @@
+## @file test_progress.py
+# @brief Check progress output in interactive terminals and redirected logs.
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
@@ -11,14 +13,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.progress import DeploymentProgress
 
 
+## @brief Capture terminal output and notify the test when the first spinner frame appears.
 class Terminal(StringIO):
+    ## @brief Create a synchronization event for the background animation.
     def __init__(self):
         super().__init__()
         self.frame = threading.Event()
 
+    ## @brief Enable the interactive rendering path on the memory stream.
     def isatty(self):
         return True
 
+    ## @brief Save the output and signal the arrival of the first frame.
     def write(self, text):
         size = super().write(text)
         if "⠋" in text:
@@ -26,14 +32,18 @@ class Terminal(StringIO):
         return size
 
 
+## @brief Check bar advancement, animation cleanup and prompt compatibility.
 class DeploymentProgressTests(unittest.TestCase):
     def test_terminal_bar_advances_only_on_success_and_colors_status(self):
         terminal = Terminal()
         progress = DeploymentProgress(2)
-        with patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=True), \
-             patch.object(sys, "stdin", terminal), \
-             patch("lib.progress.terminal_size", return_value=os.terminal_size((80, 24))), \
-             redirect_stdout(terminal), redirect_stderr(terminal):
+        with (
+            patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=True),
+            patch.object(sys, "stdin", terminal),
+            patch("lib.progress.terminal_size", return_value=os.terminal_size((80, 24))),
+            redirect_stdout(terminal),
+            redirect_stderr(terminal),
+        ):
             with progress.stage("Подготовка"):
                 progress.note("Версия исходников")
             with self.assertRaises(RuntimeError):
@@ -51,10 +61,13 @@ class DeploymentProgressTests(unittest.TestCase):
     def test_activity_clears_the_animation_before_reporting_an_error(self):
         terminal = Terminal()
         progress = DeploymentProgress(1)
-        with patch.dict(os.environ, {"TERM": "xterm-256color", "NO_COLOR": "1"}, clear=True), \
-             patch.object(sys, "stdin", terminal), \
-             patch("lib.progress.terminal_size", return_value=os.terminal_size((80, 24))), \
-             redirect_stdout(terminal), redirect_stderr(terminal):
+        with (
+            patch.dict(os.environ, {"TERM": "xterm-256color", "NO_COLOR": "1"}, clear=True),
+            patch.object(sys, "stdin", terminal),
+            patch("lib.progress.terminal_size", return_value=os.terminal_size((80, 24))),
+            redirect_stdout(terminal),
+            redirect_stderr(terminal),
+        ):
             with self.assertRaises(ValueError):
                 with progress.activity("Архивирую том"):
                     self.assertTrue(terminal.frame.wait(2), "spinner did not run")
@@ -71,11 +84,18 @@ class DeploymentProgressTests(unittest.TestCase):
         for output, variables, expected in (
             (StringIO(), {"TERM": "xterm"}, "    · Подготовка\n"),
             (Terminal(), {"TERM": "dumb"}, "    · Подготовка\n"),
-            (Terminal(), {"TERM": "xterm", "FCPLCN_DOCKER_SUDO": "1", "NO_COLOR": "1"},
-             "  ● Подготовка\n"),
+            (
+                Terminal(),
+                {"TERM": "xterm", "FCPLCN_DOCKER_SUDO": "1", "NO_COLOR": "1"},
+                "  ● Подготовка\n",
+            ),
         ):
-            with self.subTest(variables=variables), patch.dict(os.environ, variables, clear=True), \
-                 patch.object(sys, "stdin", Terminal()), redirect_stdout(output):
+            with (
+                self.subTest(variables=variables),
+                patch.dict(os.environ, variables, clear=True),
+                patch.object(sys, "stdin", Terminal()),
+                redirect_stdout(output),
+            ):
                 with progress.activity("Подготовка"):
                     pass
             self.assertEqual(output.getvalue(), expected)

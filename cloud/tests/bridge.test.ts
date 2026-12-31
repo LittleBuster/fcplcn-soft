@@ -1,4 +1,7 @@
-/** @file Exercise the actual TLS broker, individual credentials and outbound hub RPC with isolated I/O. */
+/**
+ * @file bridge.test.ts
+ * @brief Exercise the actual TLS broker, individual credentials and outbound hub RPC with isolated I/O.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -23,7 +26,9 @@ import {
 } from '../../hub/shared/cameras.js';
 import { deferred } from './deferred.js';
 
+/** @brief Delay the next broker observation. */
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** @brief Poll until the requested bridge condition is satisfied. */
 async function until(check: () => boolean, timeout = 5000) {
   const end = Date.now() + timeout;
   while (!check()) {
@@ -31,6 +36,7 @@ async function until(check: () => boolean, timeout = 5000) {
     await sleep(20);
   }
 }
+/** @brief Start a private MQTT broker for the test. */
 function isolatedBroker() {
   const env = process.env;
   if (!env.FCPLCN_CLOUD_MQTT_URL) return null;
@@ -644,5 +650,6 @@ test(
     await admin.revoke(hubId);
   },
 );
+/** @brief Read certificate material used by the local broker fixture. */
 const pem = (value: string | undefined) =>
   value && !value.includes('-----BEGIN') ? readFileSync(value, 'utf8') : value;

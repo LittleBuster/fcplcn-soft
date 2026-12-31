@@ -144,10 +144,13 @@ void Session::prompt()
     }
 }
 
-/** @brief Handle physical disconnect, command editing and CR/LF normalization.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Handle physical disconnect, command editing and CR/LF normalization.
  * @param input Bytes received in one driver read.
  * @param now_ms Monotonic time in milliseconds.
  * @param connected Current USB host presence.
+ * @endcond
  */
 void Session::poll(std::string_view input, std::int64_t now_ms, bool connected)
 {

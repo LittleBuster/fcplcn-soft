@@ -1,4 +1,7 @@
-/** @file История управления домом и связи с контроллерами. */
+/**
+ * @file activity.tsx
+ * @brief История управления домом и связи с контроллерами.
+ */
 import { useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../shared/types.js';
 import { CommandLog } from '../components';
@@ -14,6 +17,7 @@ const sections = [
   { id: 'outages', label: 'Связь с PLC', icon: 'wifi' },
 ] as const;
 
+/** @brief Переключает журнал команд, запуски сценариев и историю связи. */
 export function ActivityPage({ snapshot }: { snapshot: HubSnapshot }) {
   const [section, setSection] = useState<(typeof sections)[number]['id']>('commands');
   return (

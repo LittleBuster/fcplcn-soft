@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-backup
+# @brief Build and run the PLC backup host tests with isolated hardware substitutes.
 set -eu
 BACKUP_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 BACKUP_SOURCE_DIR="$BACKUP_TOOLS_DIR/../../firmware/tests/backup"

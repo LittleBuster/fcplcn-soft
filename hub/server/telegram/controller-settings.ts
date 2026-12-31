@@ -1,4 +1,7 @@
-/** @file Edit operational PLC settings through the private, revision-checked hub service. */
+/**
+ * @file controller-settings.ts
+ * @brief Edit operational PLC settings through the private, revision-checked hub service.
+ */
 import { irrigationDays, remoteTankReference } from '../../shared/irrigation.js';
 import { remoteMeteoReference } from '../../shared/remote-temperature.js';
 import type { EngineSnapshot } from '../../src/engine-types.js';
@@ -53,13 +56,17 @@ const settingsFields: Record<ControllerKind, readonly string[]> = {
   leaks: ['relayId'],
 };
 const optionalBindings = new Set(['inputId', 'pumpRelayId', 'valveRelayId', 'tankId']);
+/** @brief Require a controller settings record. */
 const record = (value: unknown): value is Row =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+/** @brief Parse a bounded integer setting. */
 const integer = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+/** @brief Report a rejected PLC configuration change. */
 const statusError = (data: unknown, fallback: string) =>
   record(data) && typeof data.error === 'string' && data.error.trim() ? data.error : fallback;
 
+/** @brief Resolve a currently available PLC for a bot action. */
 function currentDevice(
   actions: TelegramControllerSettingsActions,
   target: ModuleTarget,
@@ -85,6 +92,7 @@ function currentDevice(
   return device;
 }
 
+/** @brief Read the current module configuration from the PLC. */
 async function readModule(
   actions: TelegramControllerSettingsActions,
   target: ModuleTarget,
@@ -113,6 +121,7 @@ async function readModule(
   return { revision: data.revision, enabled: data.enabled, items: data.items, data, connection };
 }
 
+/** @brief Locate an editable controller item by ID. */
 function settingsRow(row: Row, fields: readonly string[]): Row {
   const result: Row = {};
   for (const field of fields) {
@@ -124,6 +133,7 @@ function settingsRow(row: Row, fields: readonly string[]): Row {
   return result;
 }
 
+/** @brief Read fields shared by supported controller settings. */
 function commonSettings(kind: ControllerKind, data: Row): Row {
   if (kind !== 'security') return {};
   if (!Array.isArray(data.keys) || data.keys.length > 16 || !data.keys.every(record))
@@ -134,6 +144,7 @@ function commonSettings(kind: ControllerKind, data: Row): Row {
   };
 }
 
+/** @brief Submit an edited module to the PLC. */
 async function writeModule(
   actions: TelegramControllerSettingsActions,
   kind: ControllerKind,
@@ -168,6 +179,7 @@ async function writeModule(
     throw new Error(statusError(result.data, 'PLC не подтвердил сохранение. Обновите меню.'));
 }
 
+/** @brief Format a sensor or water source label. */
 function sourceLabel(value: unknown, fallback: string): string {
   return typeof value === 'string'
     ? value
@@ -177,6 +189,7 @@ function sourceLabel(value: unknown, fallback: string): string {
     : fallback;
 }
 
+/** @brief Collect available tank choices for watering rules. */
 async function irrigationTanks(
   actions: TelegramControllerSettingsActions,
   irrigation: ModuleSettings,
@@ -208,6 +221,7 @@ async function irrigationTanks(
   return [...results].map(([id, label]) => ({ id, label }));
 }
 
+/** @brief Read irrigation tank options for the selected PLC. */
 export async function readTelegramIrrigationTanks(
   actions: TelegramControllerSettingsActions,
   target: TelegramControllerSettingsTarget,
@@ -219,6 +233,7 @@ export async function readTelegramIrrigationTanks(
   return irrigationTanks(actions, module, permitted);
 }
 
+/** @brief Collect available thermostat sensor references. */
 async function thermostatSensors(
   actions: TelegramControllerSettingsActions,
   thermostat: ModuleSettings,
@@ -251,6 +266,7 @@ async function thermostatSensors(
   return [...results].map(([id, label]) => ({ id, label }));
 }
 
+/** @brief Read thermostat sensor options for the selected PLC. */
 export async function readTelegramThermostatSensors(
   actions: TelegramControllerSettingsActions,
   target: TelegramControllerSettingsTarget,
@@ -262,6 +278,7 @@ export async function readTelegramThermostatSensors(
   return thermostatSensors(actions, module, permitted);
 }
 
+/** @brief Extract a validated value for the requested setting. */
 function settingValue(setting: TelegramControllerSetting, item: Row): unknown {
   const { field, value } = setting;
   switch (field) {
@@ -299,6 +316,7 @@ function settingValue(setting: TelegramControllerSetting, item: Row): unknown {
   }
 }
 
+/** @brief Update one controller field while preserving other settings. */
 export async function updateTelegramControllerSetting(
   actions: TelegramControllerSettingsActions,
   target: TelegramControllerSettingsTarget,
@@ -332,6 +350,7 @@ export async function updateTelegramControllerSetting(
   );
 }
 
+/** @brief Change the enabled state of an entire controller module. */
 export async function updateTelegramModuleEnabled(
   actions: TelegramControllerSettingsActions,
   target: ModuleTarget,

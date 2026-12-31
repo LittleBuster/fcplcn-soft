@@ -15,7 +15,11 @@ namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 constexpr auto kChannel = MqttTelemetryChannel::Meteo;
 
-/** @brief Stop a native scenario when its observable requirement fails. */
+/**
+ * @brief Stop a native scenario when its observable requirement fails.
+ * @param value Condition that must hold.
+ * @param message Failure description emitted by the assertion.
+ */
 void require(bool value, const char* message)
 {
     if (!value) {
@@ -24,7 +28,11 @@ void require(bool value, const char* message)
     }
 }
 
-/** @brief Parse one owned JSON fixture. */
+/**
+ * @brief Parse one owned JSON fixture.
+ * @param text Text to parse or send.
+ * @return Owned tree for the supplied JSON data.
+ */
 Json json(const char* text)
 {
     Json result(cJSON_Parse(text), cJSON_Delete);
@@ -32,7 +40,11 @@ Json json(const char* text)
     return result;
 }
 
-/** @brief Build a semantic key from a valid fixture without changing it. */
+/**
+ * @brief Build a semantic key from a valid fixture without changing it.
+ * @param value Telemetry document to compare.
+ * @return Comparison key for the telemetry document.
+ */
 std::string key(const cJSON* value)
 {
     std::string result;
@@ -40,20 +52,31 @@ std::string key(const cJSON* value)
     return result;
 }
 
-/** @brief Retrieve the first meteo item from a fixture. */
+/**
+ * @brief Retrieve the first meteo item from a fixture.
+ * @param value JSON document containing the item list.
+ * @return Borrowed pointer to the requested array element.
+ */
 cJSON* item(cJSON* value)
 {
     return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(value, "items"), 0);
 }
 
-/** @brief Create a fresh sample whose original successful timestamp remains explicit. */
+/**
+ * @brief Create a fresh sample whose original successful timestamp remains explicit.
+ * @return Parsed telemetry message for the synthetic sample.
+ */
 Json sample()
 {
     return json(
         R"({"items":[{"temperatureC":21,"available":true,"ageMs":100,"sampledAtUptimeMs":1000,"devices":[{"ageMs":100,"sampledAtUptimeMs":1000}]}],"uptimeMs":1100,"bootId":"a"})");
 }
 
-/** @brief Produce a distinct CRC-valid DS18B20 ROM for a shared-bus fixture. */
+/**
+ * @brief Produce a distinct CRC-valid DS18B20 ROM for a shared-bus fixture.
+ * @param serial Serial number used to construct the ROM.
+ * @return Printable sensor address.
+ */
 std::string address(unsigned serial)
 {
     std::array<std::uint8_t, 8> bytes{
@@ -66,7 +89,12 @@ std::string address(unsigned serial)
 }
 }  // namespace
 
-/** @brief Run one independently initialized telemetry behavior scenario. */
+/**
+ * @brief Run one independently initialized telemetry behavior scenario.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     require(argc == 2, "expected scenario name");

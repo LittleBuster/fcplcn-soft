@@ -1,6 +1,10 @@
-/** @file Начальный экран учётной записи без доступных домов. */
+/**
+ * @file empty-home-page.tsx
+ * @brief Начальный экран учётной записи без доступных домов.
+ */
 import { Icon } from '../icons';
 
+/** @brief Offer initial home setup when the account has no available homes. */
 export function EmptyHomePage({ onCreateHome }: { onCreateHome?: () => void }) {
   return (
     <section class="empty-state panel">

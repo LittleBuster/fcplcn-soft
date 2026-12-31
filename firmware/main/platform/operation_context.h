@@ -48,7 +48,11 @@ public:
         active_operation_context = previous_;
     }
 
+    /** @brief Prevent a second guard from restoring the same previous context. */
     ScopedOperationContext(const ScopedOperationContext&) = delete;
+    /** @brief Keep restoration bound to the scope that installed the context.
+     * @return Assignment is disabled.
+     */
     ScopedOperationContext& operator=(const ScopedOperationContext&) = delete;
 
 private:

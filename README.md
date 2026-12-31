@@ -5,17 +5,22 @@
 # FCPLCn — Future City PLC Next
 
 <p align="center">
-  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/firmware.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/firmware.yml/badge.svg?branch=main" alt="Сборка прошивки FCPLCn"></a>
-  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/home.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/home.yml/badge.svg?branch=main" alt="Сборка FCPLCn Home"></a>
-  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/flasher.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/flasher.yml/badge.svg?branch=main" alt="Сборка FCPLCn Flasher"></a>
-  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/container-images.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/container-images.yml/badge.svg?branch=main" alt="Сборка контейнеров хаба и облака"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/firmware.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/firmware.yml/badge.svg?branch=main" height="22" alt="Сборка прошивки FCPLCn"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/home.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/home.yml/badge.svg?branch=main" height="22" alt="Сборка FCPLCn Home"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/flasher.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/flasher.yml/badge.svg?branch=main" height="22" alt="Сборка FCPLCn Flasher"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/container-images.yml"><img src="https://github.com/LittleBuster/fcplcn-soft/actions/workflows/container-images.yml/badge.svg?branch=main" height="22" alt="Сборка контейнеров хаба и облака"></a>
   <br>
-  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=%D0%BF%D1%80%D0%BE%D1%88%D0%B8%D0%B2%D0%BA%D0%B0"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=firmware-v*&amp;label=" alt="Версия прошивки FCPLCn"></a>
-  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=home"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=home-v*&amp;label=" alt="Версия FCPLCn Home"></a>
-  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=flasher"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=flasher-v*&amp;label=" alt="Версия FCPLCn Flasher"></a>
-  <a href="https://github.com/LittleBuster/fcplcn-soft/releases"><img src="https://img.shields.io/github/downloads/LittleBuster/fcplcn-soft/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9" alt="Всего скачиваний"></a>
-  <img src="https://img.shields.io/badge/%D0%BF%D0%BB%D0%B0%D1%82%D1%84%D0%BE%D1%80%D0%BC%D1%8B-Windows%20%7C%20Linux%20%7C%20macOS-informational" alt="Платформы приложений — Windows, Linux и macOS">
-  <img src="https://img.shields.io/badge/C%2B%2B%20%2B%20TypeScript-blue" alt="C++ и TypeScript">
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases"><img src="docs/badges/release.svg" alt="Скачать все выпуски FCPLCn"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=%D0%BF%D1%80%D0%BE%D1%88%D0%B8%D0%B2%D0%BA%D0%B0"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=firmware-v*&amp;label=&amp;style=flat&amp;color=7fe7c5" height="22" alt="Версия прошивки FCPLCn"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=home"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=home-v*&amp;label=&amp;style=flat&amp;color=7fe7c5" height="22" alt="Версия FCPLCn Home"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases?q=flasher"><img src="https://img.shields.io/github/v/release/LittleBuster/fcplcn-soft?filter=flasher-v*&amp;label=&amp;style=flat&amp;color=7fe7c5" height="22" alt="Версия FCPLCn Flasher"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases"><img src="https://img.shields.io/github/downloads/LittleBuster/fcplcn-soft/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&amp;style=flat&amp;labelColor=243446&amp;color=bdadff" height="22" alt="Всего скачиваний"></a>
+  <br>
+  <a href="docs/firmware/USB-CLI-COMMANDS.md"><img src="docs/badges/cli.svg" alt="CLI · справочник команд USB-консоли"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases"><img src="docs/badges/mac.svg" alt="macOS · DMG для Apple Silicon и Intel"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases"><img src="docs/badges/win.svg" alt="Windows x64 · EXE"></a>
+  <a href="https://github.com/LittleBuster/fcplcn-soft/releases"><img src="docs/badges/linux.svg" alt="Linux · AppImage"></a>
+  <a href="#development"><img src="docs/badges/stack.svg" alt="C++ и TypeScript"></a>
 </p>
 
 **FCPLCn объединяет автоматику дома, видеонаблюдение и удалённое управление.**
@@ -120,8 +125,9 @@ _Демонстрационный дом с тремя виртуальными 
 в облаке и открывается без повторного входа. Одноразовый код не сохраняется.
 На общем компьютере снимите флажок **Запомнить меня** перед входом.
 
-Для macOS выберите ZIP с пометкой `mac-arm64` для Apple Silicon или `mac-x64`
-для Intel. Для Linux x86-64 доступен AppImage, для Windows x64 — `FCPLCn-Home-Portable.exe`.
+На Mac откройте DMG с пометкой `mac-arm64` для Apple Silicon или `mac-x64`
+для Intel и перенесите FCPLCn Home в «Программы».
+Для Linux x86-64 доступен AppImage, для Windows x64 — `FCPLCn-Home-Portable.exe`.
 Home проверяет обновления при запуске. Для ручной проверки нажмите на версию
 на экране входа или в профиле.
 
@@ -959,7 +965,9 @@ _На снимке показана симуляция записи универ
 `*-full.bin`. Если загрузчик и штатная разметка FCPLCn уже есть, подойдёт и
 `*-ota.bin` или `FCPLCn.bin`. Flasher проверяет файл при выборе и перед записью.
 При записи по USB приложение попадает в раздел `ota_0`. Для сборки своей версии
-переключитесь на **«Исходники»**.
+переключитесь на **«Исходники»**. Для внешнего проекта с веб-интерфейсом на TypeScript
+нужен Node.js 24 или новее. Для встроенного комплекта и записи готового бинарника
+отдельно устанавливать Node.js не требуется.
 
 - **Выбор платы** — универсальная прошивка с выбором модели при первом запуске PLC
   или фиксированный образ для любого из [поддерживаемых аппаратных профилей](#hardware-profiles).
@@ -976,8 +984,11 @@ _На снимке показана симуляция записи универ
   Последний проверенный комплект остаётся доступным для записи.
 - **Запись прошивки** — проверка SHA-256 комплекта, запись разделов штатной
   разметки ESP32-S3 с сохранением NVS. Перед каждой записью приложение закрывает
-  монитор и дожидается освобождения USB-порта. При ошибке esptool на 460800 бод
-  выполняется один повтор на 115200 бод.
+  монитор и дожидается освобождения USB-порта. При ошибке связи на 460800 бод
+  выполняется один повтор на 115200 бод. Перед каждой попыткой Flasher сверяет
+  доступные идентификаторы выбранной платы. Если они изменились, выберите плату
+  заново. Для старых внешних проектов без такой проверки выберите 115200 бод
+  или обновите исходники.
 - **Прогресс записи** — текущий этап, объём данных и общий процент по всем разделам.
   Подробный вывод доступен на отдельной вкладке **«Журнал»**. Его можно скопировать или очистить.
 - **Монитор порта** — автоматический переход с экрана прошивки к терминалу после успешной записи,
@@ -995,7 +1006,7 @@ _На снимке показана симуляция записи универ
 
 | Платформа | Архитектуры | Файлы в GitHub Releases |
 | --------- | ----------- | ----------------------- |
-| macOS | Apple Silicon (`mac-arm64`), Intel (`mac-x64`) | DMG и ZIP с приложением `.app` |
+| macOS | Apple Silicon (`mac-arm64`), Intel (`mac-x64`) | DMG для каждой архитектуры |
 | Linux | ARM64, x86-64 | AppImage для каждой архитектуры |
 | Windows 10/11 | x86-64 | `FCPLCn-Flasher-Portable.exe` |
 
@@ -1021,7 +1032,7 @@ npm start
 При изменении Flasher или встроенных в него исходников прошивки в `main`
 [GitHub Actions](.github/workflows/flasher.yml) автоматически повышает номер исправления,
 например с `0.2.4` до `0.2.5`. После успешной сборки всех пяти платформ под тегом
-`flasher-vX.Y.Z` публикуются семь пакетов и файл `SHA256SUMS`.
+`flasher-vX.Y.Z` публикуются пять пакетов и файл `SHA256SUMS`.
 Повторная сборка того же коммита сохраняет номер выпуска.
 
 <a id="cli"></a>
@@ -1486,8 +1497,9 @@ fcplcn-soft/
 Код пульта, сценариев и камер находится в `hub/web/src/features/`,
 настройки бота — в `cloud/web/src/features/telegram/`.
 
-Серверы и веб-панели хаба и облака написаны на TypeScript. Сборка выпускает
-JavaScript для Node.js и браузера. Автономная логика PLC написана на C++.
+Серверы, веб-панели, Home, Flasher, симуляторы и сервисный веб PLC используют
+TypeScript. Скрипты `.mts` и `.cts` запускаются на Node.js 24. При сборке
+браузер получает JavaScript. Автономная логика PLC написана на C++.
 
 ## Сборка прошивки
 
@@ -1507,6 +1519,9 @@ pull request. Когда изменения прошивки попадают в
 Версии Home и Flasher ведутся отдельно.
 
 Целевая платформа — **ESP-IDF 6.1 / ESP32-S3 N16R8**.
+Для сборки из репозитория установите **Node.js 24**. Он подготавливает
+веб-интерфейс PLC. Для записи готового `.bin` и сборки из комплекта
+FCPLCn Flasher отдельная установка Node.js не нужна.
 В `./install.sh` откройте **«Прошивка ПЛК»**, чтобы подготовить инструменты
 на macOS, Debian или Ubuntu, собрать образ и записать его на контроллер по USB.
 [Установка инструментов и прошивка по USB](tools/firmware/README.md#установка-инструментов-и-прошивка-по-usb).
@@ -1643,18 +1658,28 @@ npm ci --prefix tools/firmware/web-smoke
 
 ### Стиль кода и документация
 
-Используются единые настройки форматирования, clang-format, Prettier и
-русские JSDoc-пояснения веб-компонентов. Именованные функции production C++
-имеют Doxygen-контракты в заголовках и исходных файлах.
+Настройки редактора хранятся в [`.editorconfig`](.editorconfig).
+Код C++ оформляется с помощью clang-format, TypeScript — с помощью Prettier.
+Для C++ используются комментарии Doxygen, для TypeScript — блоки JSDoc
+с описанием назначения модулей и функций. В HTML-справочник Doxygen входит
+API прошивки на C++.
 
 В подготовленном окружении:
 
 ```sh
-# Проверка оформления веб-интерфейсов
-node tools/web/format-code.mjs --check
+# Типы в служебных скриптах, симуляторе и браузерных тестах
+hub/node_modules/.bin/tsc -p tools
+npm --prefix tools/firmware/web-smoke run typecheck
+npm --prefix hub run typecheck:browser
+npm --prefix cloud run typecheck:browser
+
+# Оформление прошивки, веб-интерфейсов и исходников TypeScript
+tools/firmware/format-code --check
+node tools/web/format-code.mts --check
+tools/firmware/code-style/node_modules/.bin/prettier --check '**/*.{ts,tsx,cts,mts}' --ignore-path .gitignore --ignore-path .prettierignore
 
 # Проверка Doxygen и генерация документации C++
-tools/firmware/check-doxygen
+tools/firmware/check-doxygen --include-tests
 tools/firmware/docs-base
 ```
 

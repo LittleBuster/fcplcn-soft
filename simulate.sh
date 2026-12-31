@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the development simulators with the same terminal menu as install.sh.
+## @file simulate.sh
+# @brief Run the development simulators with the same terminal menu as install.sh.
 set -euo pipefail
 umask 077
 

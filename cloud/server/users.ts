@@ -1,4 +1,7 @@
-/** @file Home-scoped membership, invitation and audit transactions. */
+/**
+ * @file users.ts
+ * @brief Home-scoped membership, invitation and audit transactions.
+ */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isTileLayout, maxTileRevision, type TileLayout } from '../../hub/shared/tile-layout.js';
 import type {
@@ -40,6 +43,7 @@ const adminUserProjection = `
   SELECT u.id,u.username,u.email,u.name,u.is_admin,u.notifications_enabled,u.avatar_version,
          ARRAY(SELECT m.home_id FROM cloud_members m WHERE m.user_id=u.id ORDER BY m.home_id) AS home_ids
   FROM cloud_users u`;
+/** @brief Project an account and its home assignments into the administrator view. */
 const adminUserView = (row: AdminUserRow): AdminUserView => ({
   id: row.id,
   ...(row.avatar_version && { avatarVersion: row.avatar_version }),
@@ -51,6 +55,7 @@ const adminUserView = (row: AdminUserRow): AdminUserView => ({
   homeIds: row.home_ids,
 });
 const userAccessFields = ['isAdmin', 'notificationsEnabled', 'homeIds'];
+/** @brief Validate the submitted administrator and home access flags. */
 function adminUserAccess(input: Record<string, unknown>): AdminUserUpdate {
   const { isAdmin, notificationsEnabled, homeIds } = input;
   if (
@@ -65,6 +70,7 @@ function adminUserAccess(input: Record<string, unknown>): AdminUserUpdate {
     throw new CloudError('Дом указан несколько раз');
   return { isAdmin, notificationsEnabled, homeIds: normalized };
 }
+/** @brief Map a home and its effective role to the public view. */
 export const homeView = (row: Membership): HomeView => ({
   id: row.id,
   name: row.name,
@@ -73,11 +79,14 @@ export const homeView = (row: Membership): HomeView => ({
   securityControl: row.is_admin || row.role === 'owner' || row.security_control,
   canConfigure: row.is_admin,
 });
+/** @brief Manage homes, membership, invitations and personal tile layouts. */
 export class CloudHomes {
+  /** @brief Connect home membership queries to the account service. */
   constructor(
     readonly db: CloudDatabase,
     readonly auth: CloudAuth,
   ) {}
+  /** @brief Require site administration privileges for an account operation. */
   async requireAdmin(actor: string, sql: SQL = this.db): Promise<void> {
     if (!(await sql.query('SELECT 1 FROM cloud_users WHERE id=$1 AND is_admin', [actor])).rowCount)
       throw new CloudError('Действие доступно администратору облака', 403);
@@ -103,12 +112,14 @@ export class CloudHomes {
       return access(sql);
     });
   }
+  /** @brief Lock and verify the caller’s configuration grant. */
   async lockConfiguration(sql: SQL, actor: string, homeId: string): Promise<HomeView> {
     if (!uuid(homeId)) throw new CloudError('Дом не найден', 404);
     await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
     await sql.query('SELECT id FROM cloud_homes WHERE id=$1 FOR UPDATE', [homeId]);
     return this.membership(actor, homeId, true, sql);
   }
+  /** @brief List accounts and their assigned homes. */
   async adminUsers(actor: string): Promise<AdminUsersView> {
     return this.db.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
@@ -122,6 +133,7 @@ export class CloudHomes {
       return { users: users.rows.map(adminUserView), homes: homes.rows };
     });
   }
+  /** @brief Create an account with the selected role and home grants. */
   async createAdminUser(actor: string, input: Record<string, unknown>): Promise<AdminUserView> {
     if (!only(input, ['username', 'password', 'name', ...userAccessFields]))
       throw new CloudError('Некорректные поля создания пользователя');
@@ -141,6 +153,7 @@ export class CloudHomes {
       return adminUserView(await this.adminUserRow(sql, user.id));
     });
   }
+  /** @brief Update account privileges and home assignments together. */
   async updateAdminUser(
     actor: string,
     userId: string,
@@ -196,6 +209,7 @@ export class CloudHomes {
       return adminUserView(await this.adminUserRow(sql, userId));
     });
   }
+  /** @brief Read an administrator-visible account row. */
   private async adminUserRow(sql: SQL, userId: string): Promise<AdminUserRow> {
     const { rows } = await sql.query<AdminUserRow>(adminUserProjection + ' WHERE u.id=$1', [
       userId,
@@ -203,6 +217,7 @@ export class CloudHomes {
     if (!rows[0]) throw new CloudError('Пользователь не найден', 404);
     return rows[0];
   }
+  /** @brief Lock old and new home assignments before editing access. */
   private async lockAssignedHomes(
     sql: SQL,
     required: string[],
@@ -216,6 +231,7 @@ export class CloudHomes {
     if (required.some((id) => !locked.has(id))) throw new CloudError('Дом не найден', 404);
     return [...locked];
   }
+  /** @brief Apply the requested home grants to one user. */
   private async assignHomes(sql: SQL, actor: string, userId: string, homeIds: string[]) {
     for (const homeId of homeIds) {
       await sql.query(
@@ -225,6 +241,7 @@ export class CloudHomes {
       await this.audit(homeId, actor, 'member.assign', userId, 'applied', null, sql);
     }
   }
+  /** @brief Resolve a user’s effective permissions in a home. */
   async membership(
     userId: string,
     homeId: string,
@@ -245,6 +262,7 @@ export class CloudHomes {
       throw new CloudError('Действие доступно администратору облака', 403);
     return homeView(row);
   }
+  /** @brief List homes accessible to the signed-in user. */
   async list(userId: string): Promise<HomeView[]> {
     return (
       await this.db.query<Membership>(
@@ -255,6 +273,7 @@ export class CloudHomes {
       )
     ).rows.map(homeView);
   }
+  /** @brief Create a home and its initial owner membership. */
   async create(userId: string, name: unknown): Promise<HomeView> {
     if (!label(name)) throw new CloudError('Укажите название дома до 96 байт');
     return this.db.transaction(async (sql) => {
@@ -284,6 +303,7 @@ export class CloudHomes {
       return { ...rows[0], role: 'owner', securityControl: true, canConfigure: true };
     });
   }
+  /** @brief Rename a home after checking access. */
   async rename(userId: string, homeId: string, name: unknown): Promise<HomeView> {
     if (!label(name)) throw new CloudError('Укажите название дома до 96 байт');
     return this.db.transaction(async (sql) => {
@@ -292,6 +312,7 @@ export class CloudHomes {
       return { ...home, name: name.trim() };
     });
   }
+  /** @brief Save the chosen home illustration. */
   async setIllustration(userId: string, homeId: string, illustration: unknown): Promise<HomeView> {
     if (typeof illustration !== 'string' || !Object.hasOwn(homeIllustrations, illustration))
       throw new CloudError('Выберите изображение дома из списка');
@@ -305,6 +326,7 @@ export class CloudHomes {
       return { ...home, illustration: rows[0].illustration };
     });
   }
+  /** @brief Read the user’s tile order for one home. */
   async tileLayout(userId: string, homeId: string): Promise<TileLayout> {
     const { rows } = await this.db.query<TileLayout>(
       `SELECT tile_order AS "order", tile_revision AS revision
@@ -314,6 +336,7 @@ export class CloudHomes {
     if (!rows.length) throw new CloudError('Дом не найден', 404);
     return rows[0];
   }
+  /** @brief Replace a personal tile order after checking its revision. */
   async setTileLayout(
     userId: string,
     homeId: string,
@@ -336,6 +359,7 @@ export class CloudHomes {
     }
     return rows[0];
   }
+  /** @brief List accounts granted access to this home. */
   async members(userId: string, homeId: string): Promise<MemberView[]> {
     await this.membership(userId, homeId, true);
     return (
@@ -359,6 +383,7 @@ export class CloudHomes {
       securityControl: row.role === 'owner' || row.security_control,
     }));
   }
+  /** @brief Change or remove a member’s home permissions. */
   async updateMember(
     actor: string,
     homeId: string,
@@ -424,6 +449,7 @@ export class CloudHomes {
       );
     });
   }
+  /** @brief Invalidate grants after configuration access is withdrawn. */
   private async revokeConfigurationTokens(
     sql: SQL,
     userId: string,
@@ -438,6 +464,7 @@ export class CloudHomes {
       [userId, homeId ?? null],
     );
   }
+  /** @brief Issue an invitation with a role scoped to one home. */
   async invite(userId: string, homeId: string, input: Record<string, unknown>, origin: string) {
     return this.db.transaction(async (sql) => {
       await this.lockConfiguration(sql, userId, homeId);
@@ -468,6 +495,7 @@ export class CloudHomes {
       };
     });
   }
+  /** @brief Resolve an outstanding invitation from its token. */
   async invitation(token: string) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token))
       throw new CloudError('Приглашение не найдено или истекло', 404);
@@ -484,6 +512,7 @@ export class CloudHomes {
     if (!row) throw new CloudError('Приглашение не найдено или истекло', 404);
     return { homeName: row.name, role: row.role, emailRequired: Boolean(row.email) };
   }
+  /** @brief Accept an invitation and establish the account membership. */
   async accept(
     input: Record<string, unknown>,
     existing: CloudUser | null,
@@ -542,6 +571,7 @@ export class CloudHomes {
       return { user, homeId: invite.home_id as string };
     });
   }
+  /** @brief Record an attributed home operation for the audit log. */
   async audit(
     homeId: string,
     actor: string | null,
@@ -581,6 +611,7 @@ export class CloudHomes {
       ['Облачный сервер перезапущен до получения подтверждения'],
     );
   }
+  /** @brief Read activity visible to the requesting home member. */
   async history(actor: string, homeId: string) {
     await this.membership(actor, homeId);
     return (

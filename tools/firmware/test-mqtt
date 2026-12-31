@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-mqtt
+# @brief Exercise the local MQTT test environment through the dedicated Python environment.
 set -eu
 
 MQTT_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

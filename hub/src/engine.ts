@@ -1,4 +1,7 @@
-/** @file Connect the autonomous-PLC registry to MQTT or an isolated demonstration object. */
+/**
+ * @file engine.ts
+ * @brief Connect the autonomous-PLC registry to MQTT or an isolated demonstration object.
+ */
 import mqtt, { type MqttClient } from 'mqtt';
 import type { EngineOptions, HubEngine } from './engine-types.js';
 import type { ManagementRequest } from '../shared/types.js';
@@ -50,6 +53,7 @@ export function createEngine(options: EngineOptions): HubEngine {
   let enrollDemo: HubEngine['enrollDemoDevice'];
   let discoverDemo: HubEngine['discoverDemoDevices'];
   let forgetDemo: HubEngine['forgetDevice'];
+  const liveBootId = (deviceId: string) => registry.liveBootId(deviceId);
   const management = new ManagementClient(
     () => registry.snapshot(),
     async (deviceId, request, expiry) => {
@@ -213,7 +217,7 @@ export function createEngine(options: EngineOptions): HubEngine {
             parts[2] !== REMOTE_TEMPERATURE_TOPIC &&
             parts[2] !== REMOTE_BOILER_POWER_TOPIC
           )
-            management.observe();
+            management.observe(liveBootId);
         }
       });
       active.on('offline', () => {
@@ -284,12 +288,12 @@ export function createEngine(options: EngineOptions): HubEngine {
       if (options.mode === 'demo') {
         if (!forgetDemo) throw new EngineError('Демонстрация недоступна', 503);
         const pending = forgetDemo(deviceId);
-        management.observe();
+        management.observe(liveBootId);
         await Promise.all([pending, registry.flushActivity(deviceId)]);
         return;
       }
       registry.forgetDevice(deviceId);
-      management.observe();
+      management.observe(liveBootId);
       await registry.flushActivity(deviceId);
     },
     isDeviceForgotten: (deviceId) => registry.isDeviceForgotten(deviceId),

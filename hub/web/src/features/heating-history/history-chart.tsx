@@ -1,4 +1,7 @@
-/** @file Temperature samples and confirmed Heating output intervals. */
+/**
+ * @file history-chart.tsx
+ * @brief Temperature samples and confirmed Heating output intervals.
+ */
 import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { HeatingHistory } from '../../../../shared/heating-history.js';
 import { temperature } from '../../model';
@@ -27,12 +30,14 @@ export interface TemperatureSeries {
   values: (number | null)[];
 }
 
+/** @brief Измеряет доступную область для графика температур. */
 function usePlot() {
   const ref = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ width: 720, height: 240 });
   useLayoutEffect(() => {
     const svg = ref.current;
     if (!svg) return;
+    /** @brief Подстраивает область построения графика под размер контейнера. */
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = svg;
       if (width && height)
@@ -48,11 +53,13 @@ function usePlot() {
   return { ref, ...size };
 }
 
+/** @brief Рассчитывает положение точек и плотность подписей временной оси. */
 function timeAxis(history: ChartWindow, width: number, left: number) {
   const from = Date.parse(history.from);
   const to = Date.parse(history.to);
   const right = width - 25;
   const span = to - from;
+  /** @brief Переводит время события в горизонтальную координату графика. */
   const x = (time: number) => left + ((time - from) / Math.max(span, 1)) * (right - left);
   const ticks = (width < 400 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1]).map((fraction) => {
     const at = from + span * fraction;
@@ -61,6 +68,7 @@ function timeAxis(history: ChartWindow, width: number, left: number) {
   return { from, to, right, x, ticks };
 }
 
+/** @brief Выводит метки времени в координатах графика. */
 function TimeTicks({
   ticks,
   bottom,
@@ -84,6 +92,7 @@ function TimeTicks({
   );
 }
 
+/** @brief Сопоставляет измеренные температуры отопления на общей шкале. */
 export function HeatingTemperatureChart({
   history,
   id,
@@ -108,6 +117,7 @@ export function HeatingTemperatureChart({
   );
 }
 
+/** @brief Строит температурные кривые, сохраняя разрывы между измерениями. */
 function TemperaturePlot({
   history,
   id,
@@ -132,8 +142,10 @@ function TemperaturePlot({
   const maximum = Math.max(...values);
   const middle = (minimum + maximum) / 2;
   const paddedHalf = Math.max(maximum - minimum, 2) * 0.62;
+  /** @brief Преобразует показание в вертикальную координату графика. */
   const y = (value: number) =>
     top + ((middle + paddedHalf - value) / (paddedHalf * 2)) * (bottom - top);
+  /** @brief Проверяет, попадает ли отсчёт в видимый период. */
   const inWindow = (time: number) => time >= from && time <= to;
   return (
     <figure class="heating-history-chart" data-heating-chart={id}>
@@ -217,6 +229,7 @@ const lanes = [
   { field: 'alarmOn', label: 'Тревога котла' },
 ] as const;
 
+/** @brief Форматирует суммарное время работы за выбранный период. */
 function formattedDuration(milliseconds: number): string {
   const seconds = Math.round(milliseconds / 1000);
   const hours = Math.floor(seconds / 3600);
@@ -226,6 +239,7 @@ function formattedDuration(milliseconds: number): string {
   return `${seconds} с`;
 }
 
+/** @brief Показывает интервалы работы оборудования отопления. */
 export function HeatingWorkChart({ history }: { history: HeatingHistory }) {
   const { ref, width, height } = usePlot();
   const description = useId();

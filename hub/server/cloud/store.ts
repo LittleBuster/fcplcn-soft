@@ -1,4 +1,7 @@
-/** @file Private, atomic cloud pairing credentials. Defaults never open an external connection. */
+/**
+ * @file store.ts
+ * @brief Private, atomic cloud pairing credentials. Defaults never open an external connection.
+ */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -25,7 +28,9 @@ export interface CloudSettings {
   claim: CloudClaim | null;
   pendingPair?: { origin: string; codeHash: string; proof: string };
 }
+/** @brief Report an invalid cloud link or rejected pairing response. */
 export class HubCloudError extends Error {
+  /** @brief Preserve the HTTP status of a hub-to-cloud configuration failure. */
   constructor(
     message: string,
     readonly statusCode = 400,
@@ -33,6 +38,7 @@ export class HubCloudError extends Error {
     super(message);
   }
 }
+/** @brief Validate and normalize a configured cloud origin. */
 export function checkedCloudOrigin(value: unknown, allowInsecureLoopback = false): string {
   if (typeof value !== 'string' || value.length > 512)
     throw new HubCloudError('Укажите HTTPS-адрес облака');
@@ -58,6 +64,7 @@ export function checkedCloudOrigin(value: unknown, allowInsecureLoopback = false
     throw new HubCloudError('Нужен корневой HTTPS-адрес облака');
   return url.origin;
 }
+/** @brief Verify pairing response fields before storing a new link. */
 export function checkedClaim(value: unknown, allowInsecureLoopback = false): CloudClaim {
   if (
     !cloudObject(value) ||
@@ -97,6 +104,7 @@ export function checkedClaim(value: unknown, allowInsecureLoopback = false): Clo
     throw new HubCloudError('Облачный брокер должен использовать TLS', 502);
   return structuredClone(value) as unknown as CloudClaim;
 }
+/** @brief Keep private cloud pairing data separate from operator-facing state. */
 export class HubCloudStore {
   readonly path: string;
   private value: CloudSettings = {
@@ -109,6 +117,7 @@ export class HubCloudStore {
     claim: null,
   };
   private failure: string | null = null;
+  /** @brief Load the local cloud binding from the protected data directory. */
   constructor(
     directory: string,
     private readonly allowInsecureLoopback = false,
@@ -162,12 +171,15 @@ export class HubCloudStore {
         'Не удалось прочитать настройки облака. Подключение остановлено; файл сохранён.';
     }
   }
+  /** @brief Report the most recent cloud storage problem. */
   get error(): string | null {
     return this.failure;
   }
+  /** @brief Check whether persisted connection settings can be used. */
   private healthy(): void {
     if (this.failure) throw new HubCloudError(this.failure, 503);
   }
+  /** @brief Persist and publish a new link state. */
   private commit(next: CloudSettings, retryPairing = false): void {
     this.healthy();
     const temporary = this.path + '.' + randomUUID() + '.tmp';
@@ -201,6 +213,7 @@ export class HubCloudStore {
       throw new HubCloudError(this.failure, 503);
     }
   }
+  /** @brief Read connection settings including private broker details. */
   privateConfig(): CloudSettings {
     const value = structuredClone(this.value);
     if (this.failure) {
@@ -209,6 +222,7 @@ export class HubCloudStore {
     }
     return value;
   }
+  /** @brief Prepare a new pairing attempt before network I/O. */
   stagePairing(origin: string, code: string): string {
     this.healthy();
     const codeHash = createHash('sha256')
@@ -220,6 +234,7 @@ export class HubCloudStore {
     this.commit({ ...this.value, pendingPair: { origin, codeHash, proof } });
     return proof;
   }
+  /** @brief Project cloud link status without credentials. */
   publicConfig() {
     const value = this.value;
     return {
@@ -232,6 +247,7 @@ export class HubCloudStore {
       name: value.name,
     };
   }
+  /** @brief Claim a home pairing code and persist the assigned connection. */
   pair(url: string, claim: unknown, name: string): void {
     this.healthy();
     const checked = checkedClaim(claim, this.allowInsecureLoopback);
@@ -246,6 +262,7 @@ export class HubCloudStore {
     delete next.pendingPair;
     this.commit(next, Boolean(this.value.pendingPair));
   }
+  /** @brief Save changes to an existing cloud connection. */
   update(body: unknown): void {
     this.healthy();
     if (
@@ -263,8 +280,16 @@ export class HubCloudStore {
       throw new HubCloudError('Сначала привяжите хаб к дому в облаке');
     this.commit({ ...this.value, revision: this.value.revision + 1, enabled: body.enabled });
   }
-  disconnect(): void {
+  /** @brief Clear only the association that was active when the unlink began. */
+  disconnect(expected: CloudSettings): void {
     this.healthy();
+    // Staging a claim persists its proof without advancing the public revision.
+    if (
+      expected.revision !== this.value.revision ||
+      expected.claim?.hubId !== this.value.claim?.hubId ||
+      expected.pendingPair?.proof !== this.value.pendingPair?.proof
+    )
+      throw new HubCloudError('Настройки облака изменены. Обновите страницу.', 409);
     const next = {
       ...this.value,
       revision: this.value.revision + 1,

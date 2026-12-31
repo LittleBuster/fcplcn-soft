@@ -1,5 +1,10 @@
+/**
+ * @file security-tile.tsx
+ * @brief Плитка состояния охраны с переходом к контроллеру.
+ */
 import { Icon } from '../../icons';
 
+/** @brief Отображает состояние охранного канала и переход к его контроллеру. */
 export function SecurityTile({
   channel,
   open,

@@ -1,8 +1,12 @@
-/** @file Hub pairing, claim and revocation endpoints. */
+/**
+ * @file pairing.ts
+ * @brief Hub pairing, claim and revocation endpoints.
+ */
 import type { CloudAuth } from '../auth.js';
 import type { CloudPairing } from '../pairing.js';
 import { body, reply, type HomeContext, type RequestContext } from './request.js';
 
+/** @brief Handle pairing requests made by a local hub. */
 export async function pairingClientRoutes(
   { method, path, request, response, address }: RequestContext,
   auth: CloudAuth,
@@ -22,6 +26,7 @@ export async function pairingClientRoutes(
   return false;
 }
 
+/** @brief Route owner operations for pairing and unlinking a hub. */
 export async function homePairingRoutes(
   { method, suffix, current, homeId, request, response }: HomeContext,
   auth: CloudAuth,

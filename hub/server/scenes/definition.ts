@@ -1,4 +1,7 @@
-/** @file Built-in modes and the constraints on persisted and edited scene definitions. */
+/**
+ * @file definition.ts
+ * @brief Built-in modes and the constraints on persisted and edited scene definitions.
+ */
 import {
   sceneControllerKinds,
   sceneIds,
@@ -19,6 +22,7 @@ import { SceneError, object, text, identifier, revision, only } from './validati
 const MAX_ACTIONS = 64;
 export const MAX_SCENES = 32;
 
+/** @brief Construct built-in scene definitions. */
 export function fixedDefinitions(demo: boolean): SceneDefinition[] {
   return [
     {
@@ -176,6 +180,7 @@ export function decodeActions(value: unknown, sceneId: string): SceneAction[] {
   });
 }
 
+/** @brief Extract editable scene presentation fields. */
 export function sceneMetadata(
   name: unknown,
   description: unknown,
@@ -185,6 +190,7 @@ export function sceneMetadata(
   return { name: name.trim(), description: description.trim() };
 }
 
+/** @brief Resolve a scene by identifier. */
 export function findDefinition(
   definitions: readonly SceneDefinition[],
   id: string,
@@ -195,6 +201,7 @@ export function findDefinition(
   return definition;
 }
 
+/** @brief Reject writes based on an outdated scene revision. */
 export function checkRevision(current: SceneDefinition, base: number): void {
   if (!revision(base)) throw new SceneError('Нужна корректная версия сценария', 400);
   if (current.revision !== base)
@@ -203,6 +210,7 @@ export function checkRevision(current: SceneDefinition, base: number): void {
     throw new SceneError('Исчерпан счётчик версий сценария', 409);
 }
 
+/** @brief Read and validate the saved scene definition set. */
 export function decodeDefinitions(rows: unknown[]): {
   definitions: SceneDefinition[];
   normalized: boolean;

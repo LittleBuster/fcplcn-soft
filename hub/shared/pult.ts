@@ -1,4 +1,7 @@
-/** @file Hub-owned sources for the tablet temperature summary. */
+/**
+ * @file pult.ts
+ * @brief Hub-owned sources for the tablet temperature summary.
+ */
 export interface PultTemperatureSource {
   deviceId: string;
   itemId: string;

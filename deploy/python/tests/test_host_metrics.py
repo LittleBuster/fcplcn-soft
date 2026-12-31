@@ -1,4 +1,6 @@
+## @file test_host_metrics.py
 """Host sampling is independent of Docker and never needs elevated permissions."""
+
 import json
 import os
 from pathlib import Path
@@ -14,7 +16,9 @@ from lib import host_metrics as metrics
 from lib.web_mailbox import Mailbox
 
 
+## @brief Exercise independent gauges, live sampling and monitor lifetime.
 class HostMetricsTests(unittest.TestCase):
+    ## @brief Allocate an isolated status area for host samples and request signals.
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -28,14 +32,18 @@ class HostMetricsTests(unittest.TestCase):
     def test_linux_cpu_deltas_memory_and_whole_disk_sectors(self):
         stat = self.state / "stat"
         stat.write_text("cpu 40 0 20 30 10 0 0 0 10 5\ncpu0 3 2 1 4 5\n")
-        (self.state / "meminfo").write_text("MemTotal: 1000 kB\nMemFree: 20 kB\nMemAvailable: 600 kB\n")
+        (self.state / "meminfo").write_text(
+            "MemTotal: 1000 kB\nMemFree: 20 kB\nMemAvailable: 600 kB\n"
+        )
         for name in ("sda", "nvme0n1", "dm-0", "loop1"):
             disk = metrics.BLOCK / name
             disk.mkdir(parents=True)
             if name in ("sda", "nvme0n1"):
                 (disk / "device").mkdir()
             (disk / "stat").write_text("1 2 3 4 5 6 7 8 9 10 11\n")
-        with patch.object(metrics.shutil, "disk_usage", return_value=Mock(total=2345, free=1987)) as usage:
+        with patch.object(
+            metrics.shutil, "disk_usage", return_value=Mock(total=2345, free=1987)
+        ) as usage:
             first, previous = metrics.sample(self.state, "linux")
             usage.assert_called_once_with(self.state)
         self.assertNotIn("cpuPercent", first)
@@ -50,11 +58,19 @@ class HostMetricsTests(unittest.TestCase):
             self.assertNotIn("cpuPercent", metrics.sample(self.state, "linux", previous)[0])
 
     def test_macos_cpu_available_pages_and_storage_drivers(self):
-        drivers = [{"Statistics": {"Bytes (Read)": 7, "Bytes (Write)": 3}},
-                   {"Statistics": {"Bytes (Read)": 2, "Bytes (Write)": 10}}]
-        with patch.object(metrics, "_mach_stats", side_effect=[[25, 16, 110, 9], [10, 30, 20, 40]]), \
-                patch.object(metrics.os, "sysconf", side_effect={"SC_PAGE_SIZE": 16384, "SC_PHYS_PAGES": 100}.get), \
-                patch.object(metrics.subprocess, "run", return_value=Mock(stdout=plistlib.dumps(drivers))):
+        drivers = [
+            {"Statistics": {"Bytes (Read)": 7, "Bytes (Write)": 3}},
+            {"Statistics": {"Bytes (Read)": 2, "Bytes (Write)": 10}},
+        ]
+        with (
+            patch.object(metrics, "_mach_stats", side_effect=[[25, 16, 110, 9], [10, 30, 20, 40]]),
+            patch.object(
+                metrics.os, "sysconf", side_effect={"SC_PAGE_SIZE": 16384, "SC_PHYS_PAGES": 100}.get
+            ),
+            patch.object(
+                metrics.subprocess, "run", return_value=Mock(stdout=plistlib.dumps(drivers))
+            ),
+        ):
             data, ticks = metrics.sample(self.state, "macos", (100, 80))
         self.assertEqual(ticks, (160, 110))
         self.assertEqual(data["cpuPercent"], 50)
@@ -67,7 +83,13 @@ class HostMetricsTests(unittest.TestCase):
         data, previous = metrics.sample(self.state, "linux")
         self.assertIsNone(previous)
         self.assertIn("diskTotal", data)
-        for key in ("cpuPercent", "memoryAvailable", "memoryTotal", "diskReadBytes", "diskWrittenBytes"):
+        for key in (
+            "cpuPercent",
+            "memoryAvailable",
+            "memoryTotal",
+            "diskReadBytes",
+            "diskWrittenBytes",
+        ):
             self.assertNotIn(key, data)
 
     def test_worker_retries_write_and_publishes_only_latest_snapshot(self):
@@ -76,11 +98,18 @@ class HostMetricsTests(unittest.TestCase):
         path = box.status.with_name("host-metrics.json")
         stop = Mock()
         stop.is_set.side_effect = [False, False, False, True]
-        with patch.object(metrics.sys, "platform", "linux"), \
-                patch.object(metrics.time, "time_ns", side_effect=[1000000, 2000000, 3000000]), \
-                patch.object(metrics.time, "monotonic", side_effect=[0, 0.25, 15, 15.25, 30, 30.25]), \
-                patch.object(metrics, "_linux_cpu", side_effect=[(20, 10), (40, 15), (60, 30)]), \
-                patch.object(metrics, "atomic_json", wraps=metrics.atomic_json, side_effect=[OSError(), DEFAULT, DEFAULT]):
+        with (
+            patch.object(metrics.sys, "platform", "linux"),
+            patch.object(metrics.time, "time_ns", side_effect=[1000000, 2000000, 3000000]),
+            patch.object(metrics.time, "monotonic", side_effect=[0, 0.25, 15, 15.25, 30, 30.25]),
+            patch.object(metrics, "_linux_cpu", side_effect=[(20, 10), (40, 15), (60, 30)]),
+            patch.object(
+                metrics,
+                "atomic_json",
+                wraps=metrics.atomic_json,
+                side_effect=[OSError(), DEFAULT, DEFAULT],
+            ),
+        ):
             metrics._monitor(self.state, stop)
         self.assertEqual(stop.wait.call_count, 3)
         stop.wait.assert_called_with(0.75)  # Poll signals once per second, including sampling time.
@@ -120,11 +149,13 @@ class HostMetricsTests(unittest.TestCase):
         tick = 0
         regular_samples, live_samples, reads = {}, {}, []
 
+        ## @brief Simulate a change in CPU load while recording the sample times.
         def cpu():
             reads.append(tick)
             # CPU changes from 40% to 90% at t=13.
             return tick * 100, min(tick, 13) * 60 + max(tick - 13, 0) * 10
 
+        ## @brief Advance the simulated clock one monitor tick at a time.
         def wait(delay):
             nonlocal tick
             self.assertEqual(delay, 1)
@@ -143,8 +174,11 @@ class HostMetricsTests(unittest.TestCase):
         stop = Mock()
         stop.wait.side_effect = wait
         stop.is_set.side_effect = lambda: tick > 31
-        with patch.object(metrics.sys, "platform", "linux"), \
-                patch.object(metrics, "time") as clock, patch.object(metrics, "_linux_cpu", cpu):
+        with (
+            patch.object(metrics.sys, "platform", "linux"),
+            patch.object(metrics, "time") as clock,
+            patch.object(metrics, "_linux_cpu", cpu),
+        ):
             clock.monotonic.side_effect = clock.time.side_effect = lambda: tick
             clock.time_ns.side_effect = lambda: tick * 1_000_000_000
             metrics._monitor(self.state, stop)
@@ -159,6 +193,7 @@ class HostMetricsTests(unittest.TestCase):
         started = threading.Event()
         done = threading.Event()
 
+        ## @brief Signal worker startup and wait for the context to request shutdown.
         def monitor(state, stop):
             started.set()
             if stop.wait(5):

@@ -1,3 +1,7 @@
+/**
+ * @file heating-postgres.test.ts
+ * @brief Persistence and retention of heating events across database connections.
+ */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';

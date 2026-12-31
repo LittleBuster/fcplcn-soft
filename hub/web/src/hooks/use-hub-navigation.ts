@@ -1,4 +1,7 @@
-/** @file Навигация и фильтры хаба; изменения страницы не затрагивают автоматику. */
+/**
+ * @file use-hub-navigation.ts
+ * @brief Навигация и фильтры хаба; изменения страницы не затрагивают автоматику.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { DeviceModuleKind } from '../model';
 import { isSystemPage, systemPages, type View } from '../app/types';
@@ -13,6 +16,7 @@ const pultHashes: Record<NonNullable<PultSection>, string> = {
   cameras: '#pult/cameras',
 };
 
+/** @brief Определяет раздел пульта по фрагменту адреса. */
 function pultSectionFromHash(): PultSection {
   if (window.location.hash === pultHashes.instant) return 'instant';
   if (window.location.hash === pultHashes.scheduled) return 'scheduled';
@@ -20,6 +24,7 @@ function pultSectionFromHash(): PultSection {
   return null;
 }
 
+/** @brief Выбирает доступный экран для адреса локального хаба или портала. */
 function viewFromHash(): View {
   if (!portal && window.location.hash === '#new-devices') return 'new-devices';
   if (!portal) {
@@ -31,7 +36,7 @@ function viewFromHash(): View {
   return window.location.hash === '#cameras' ? 'cameras' : 'overview';
 }
 
-/** Держит выбор PLC и фильтры отдельно от серверных данных. */
+/** @brief Держит выбор PLC и фильтры отдельно от серверных данных. */
 export function useHubNavigation(clearNotice: () => void) {
   const [view, setView] = useState<View>(viewFromHash);
   // Внешняя ссылка только открывает форму. Поиск запускается действием в панели хаба.
@@ -45,10 +50,12 @@ export function useHubNavigation(clearNotice: () => void) {
     id: string;
     irrigationRule?: string;
   } | null>(null);
+  /** @brief Открывает настройки указанного ПЛК либо закрывает редактор. */
   function setConfiguringId(id: string | null) {
     setConfiguration(id ? { id } : null);
   }
 
+  /** @brief Переходит сразу к выбранному правилу полива на указанном ПЛК. */
   function configureIrrigation(id: string, ruleId = '') {
     openDevice(id);
     setFilter('irrigation');
@@ -56,6 +63,7 @@ export function useHubNavigation(clearNotice: () => void) {
   }
 
   useEffect(() => {
+    /** @brief Синхронизирует активный экран с изменением адреса в браузере. */
     const followLink = () => {
       setConfiguringId(null);
       setSelectedId(null);
@@ -68,7 +76,7 @@ export function useHubNavigation(clearNotice: () => void) {
     return () => window.removeEventListener('hashchange', followLink);
   }, []);
 
-  /** Меняет раздел и закрывает выбранный PLC и его настройки. */
+  /** @brief Меняет раздел и закрывает выбранный PLC и его настройки. */
   function navigate(next: View) {
     setConfiguringId(null);
     setScanOnOpen(next === 'new-devices');
@@ -88,13 +96,14 @@ export function useHubNavigation(clearNotice: () => void) {
     clearNotice();
   }
 
+  /** @brief Запоминает текущий раздел пульта в адресе страницы. */
   function selectPultSection(section: PultSection) {
     setPultSection(section);
     window.history.replaceState(null, '', section ? pultHashes[section] : '#pult');
     clearNotice();
   }
 
-  /** Открывает PLC с общим фильтром модулей и возвращает страницу к началу. */
+  /** @brief Открывает PLC с общим фильтром модулей и возвращает страницу к началу. */
   function openDevice(id: string) {
     setConfiguringId(null);
     setSelectedId(id);

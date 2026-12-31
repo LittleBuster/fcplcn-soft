@@ -1,4 +1,7 @@
-/** @file Reuse the Hub history service for Telegram chart attachments. */
+/**
+ * @file history.ts
+ * @brief Reuse the Hub history service for Telegram chart attachments.
+ */
 import type { ConnectionFleetHistory, ConnectionHistory } from '../../shared/activity.js';
 import type { HeatingHistory } from '../../shared/heating-history.js';
 import type { HistoryPeriod } from '../../shared/history-routes.js';
@@ -14,6 +17,7 @@ export type TelegramHistoryRoute =
   | { kind: 'heating'; deviceId: string }
   | { kind: 'connection'; deviceId: string | null };
 
+/** @brief Render the selected history query as a bot chart attachment. */
 export function createTelegramHistoryChart(
   readHistory: HubControl['readHistory'],
   snapshot: () => EngineSnapshot,

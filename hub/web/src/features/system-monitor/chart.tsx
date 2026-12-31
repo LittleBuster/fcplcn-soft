@@ -1,4 +1,7 @@
-/** @file Временные ряды с общей отметкой времени и разрывами при потере показаний. */
+/**
+ * @file chart.tsx
+ * @brief Временные ряды с общей отметкой времени и разрывами при потере показаний.
+ */
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   liveWindowMs,
@@ -32,13 +35,17 @@ export const timestamp = new Intl.DateTimeFormat('ru-RU', {
 });
 const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const units = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ', 'ПиБ'];
+/** @brief Форматирует процент загрузки для шкалы монитора. */
 export const formatPercent = (value: number) => decimal.format(value);
+/** @brief Выбирает единицы объёма по порядку величины числа байтов. */
 export function formatBytes(value: number) {
   const scale = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, value)) / 10));
   return decimal.format(value / 1024 ** scale) + '\u00a0' + units[scale];
 }
+/** @brief Выводит скорость передачи данных в подходящих единицах за секунду. */
 export const formatRate = (value: number) => formatBytes(value) + '/с';
 
+/** @brief Округляет верхнюю границу шкалы с учётом пиковой скорости. */
 function rateLimit(peak: number) {
   const scale = 1024 ** Math.floor(Math.log2(Math.max(1, peak)) / 10);
   const step = 10 ** Math.floor(Math.log10(Math.max(1, peak / scale)));
@@ -46,6 +53,7 @@ function rateLimit(peak: number) {
   return (peak <= unit * 2 ? 2 : peak <= unit * 5 ? 5 : 10) * unit;
 }
 
+/** @brief Размещает выборки и разрывы измерений в координатах графика ресурсов. */
 function plot(view: SystemMetricsView, fields: Field[], width: number, height: number) {
   const { period, now, current, intervalMs } = view;
   const from = now - span[period];
@@ -65,7 +73,9 @@ function plot(view: SystemMetricsView, fields: Field[], width: number, height: n
   const right = width - 8;
   const top = 10;
   const bottom = height - 26;
+  /** @brief Размещает выборку на общей временной шкале ресурсов. */
   const x = (at: number) => left + ((at - from) / span[period]) * (right - left);
+  /** @brief Переводит показатель в высоту относительно текущего предела шкалы. */
   const y = (value: number) => bottom - (value / limit) * (bottom - top);
   const live = period === 'live';
   const formatter = live ? clock : period === 'week' ? date : time;
@@ -86,6 +96,7 @@ function plot(view: SystemMetricsView, fields: Field[], width: number, height: n
     let line = '';
     let area = '';
     const dots: SystemPoint[] = [];
+    /** @brief Проверяет, можно ли соединить соседние точки без пропуска данных. */
     const connected = (a?: SystemPoint, b?: SystemPoint) =>
       a?.[key] != null &&
       b?.[key] != null &&
@@ -109,6 +120,7 @@ function plot(view: SystemMetricsView, fields: Field[], width: number, height: n
   return { points, rates, limit, from, left, right, top, bottom, x, y, ticks, series };
 }
 
+/** @brief Отображает ряд показателей и значение в выбранный момент. */
 export function SystemChart({ view, fields, label, selected, setSelected }: ChartProps) {
   const id = useId().replace(/:/g, '-');
   const root = useRef<HTMLDivElement>(null);
@@ -127,7 +139,9 @@ export function SystemChart({ view, fields, label, selected, setSelected }: Char
     [view, fields[0], fields[1], width, height],
   );
 
+  /** @brief Выбирает представление скорости или доли ресурса. */
   const format = (value: number) => (rates ? formatRate(value) : formatPercent(value) + ' %');
+  /** @brief Дополняет показание подписью операции чтения или записи. */
   const describe = (point: SystemPoint, key: Field) => {
     const prefix = key === 'readBps' ? 'Чтение ' : key === 'writeBps' ? 'Запись ' : '';
     return prefix + (point[key] == null ? '—' : format(point[key]));
@@ -147,6 +161,7 @@ export function SystemChart({ view, fields, label, selected, setSelected }: Char
       ),
     );
 
+  /** @brief Находит ближайшую к указателю отметку времени. */
   function inspect(clientX: number) {
     if (!available) return;
     const px = clientX - root.current!.getBoundingClientRect().left;

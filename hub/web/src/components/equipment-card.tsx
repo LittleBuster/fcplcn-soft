@@ -1,5 +1,7 @@
-/** @file Показания и управление отдельной розеткой, лампой, датчиком или термостатом. */
-
+/**
+ * @file equipment-card.tsx
+ * @brief Показания и управление отдельной розеткой, лампой, датчиком или термостатом.
+ */
 import type { ComponentChildren } from 'preact';
 import type {
   ControllerKind,
@@ -15,6 +17,7 @@ import { Icon, type IconName } from '../icons';
 import { number, temperature, text, thermostatTemperature, type Row } from '../model';
 import type { CommandAction, ConfigureIrrigation } from './types';
 
+/** @brief Показывает показание одного охранного датчика и доступные действия. */
 export function SecurityZoneCard({
   device,
   module,
@@ -71,7 +74,7 @@ export function SecurityZoneCard({
   );
 }
 
-/** Показывает собственную иконку канала; активное состояние требует свежего подтверждения PLC. */
+/** @brief Показывает собственную иконку канала; активное состояние требует свежего подтверждения PLC. */
 export function ItemCard({
   device,
   kind,

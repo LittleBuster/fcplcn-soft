@@ -1,3 +1,7 @@
+/**
+ * @file bridge.ts
+ * @brief Home history adapter for shared dashboard tiles.
+ */
 /** The embedded hub components can read a chart only for a tile in the selected home.
  * No general HTTP transport or controller management is exposed in the renderer.
  */
@@ -9,11 +13,13 @@ export type HistoryReader = (id: string, period: Period) => Promise<unknown>;
 let routes = new Map<string, string>();
 let historyReader: HistoryReader | undefined;
 
+/** @brief Bind a scoped history provider to this tile session. */
 export function bindHistory(paths: Map<string, string>, read?: HistoryReader) {
   routes = paths;
   historyReader = read;
 }
 
+/** @brief Read day or week history for a channel bound to the current dashboard. */
 export async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
   const [route, query] = url.split('?', 2);
   const channel = routes.get(route);
@@ -30,7 +36,7 @@ export async function api<T>(url: string, options: RequestInit = {}): Promise<T>
   }
 }
 
-// Valve commands use the inspected channel and the same fresh-snapshot checks as other tiles.
+/** @brief Reject direct valve writes. The dashboard checks fresh channel state before sending commands. */
 export function jsonBody(): never {
   throw new Error('Выберите кран на пульте.');
 }

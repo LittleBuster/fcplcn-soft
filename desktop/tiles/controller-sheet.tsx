@@ -1,3 +1,7 @@
+/**
+ * @file controller-sheet.tsx
+ * @brief Live controller modules and device settings.
+ */
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { CameraSecurityBindings } from '../../hub/shared/cameras';
@@ -26,6 +30,7 @@ import './controller-sheet.css';
 
 type PanelData = ReturnType<typeof usePanelData>;
 
+/** @brief Arrange controller items within a paged grid. */
 function ModuleGrid({ children }: { children: ComponentChildren }) {
   return (
     <Collection label="Оборудование" className="equipment-grid" twoRowHeight={380}>
@@ -34,6 +39,7 @@ function ModuleGrid({ children }: { children: ComponentChildren }) {
   );
 }
 
+/** @brief Arrange security sensors and the house alarm controls. */
 function SecurityGrid({ children }: { children: ComponentChildren }) {
   return (
     <Collection label="Датчики охраны" className="equipment-grid" twoRowHeight={300}>
@@ -42,6 +48,7 @@ function SecurityGrid({ children }: { children: ComponentChildren }) {
   );
 }
 
+/** @brief Display boiler automation and heating demand. */
 function HeatingCard({ module, fresh }: { module: HeatingMonitoring; fresh: boolean }) {
   const { tone, caption, detail } = showHeating(module, fresh);
   return (

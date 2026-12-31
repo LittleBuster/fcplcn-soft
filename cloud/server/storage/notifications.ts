@@ -1,4 +1,7 @@
-/** @file Durable alarm delivery and per-user read state, scoped by current home membership. */
+/**
+ * @file notifications.ts
+ * @brief Durable alarm delivery and per-user read state, scoped by current home membership.
+ */
 import { randomUUID } from 'node:crypto';
 import { log } from '../../../hub/shared/node/service-log.js';
 import { cloudAccessLock, type CloudDatabase } from '../db.js';
@@ -12,6 +15,7 @@ import { isAlarmMetadata, type AlarmMetadata } from '../../../hub/shared/notific
 import { decodeCameraJpeg } from '../camera-jpeg.js';
 import { currentNotification, historyCutoff } from './history.js';
 
+/** @brief Validate an optional alarm image before storing it. */
 function alarmJpeg(value: unknown): string | undefined {
   if (value === undefined) return;
   if (typeof value !== 'string' || value.length > 4 * Math.ceil(MAX_ALARM_CAMERA_JPEG_BYTES / 3))
@@ -21,6 +25,7 @@ function alarmJpeg(value: unknown): string | undefined {
   return value;
 }
 
+/** @brief Decode accepted event fields from a hub notification. */
 function notificationEvent(input: unknown) {
   if (
     !object(input) ||
@@ -48,9 +53,12 @@ function notificationEvent(input: unknown) {
   };
 }
 
+/** @brief Store hub events and expose per-user inbox and read state. */
 export class CloudNotifications {
+  /** @brief Share the cloud database between event storage and inbox queries. */
   constructor(private readonly db: CloudDatabase) {}
 
+  /** @brief Accept authenticated events and resolve their intended recipients. */
   async receive(
     input: Record<string, unknown>,
     authorization: unknown,
@@ -125,6 +133,7 @@ export class CloudNotifications {
     return result.recipients;
   }
 
+  /** @brief Load the current user’s notification inbox. */
   async list(userId: string) {
     const { rows } = await this.db.query<{
       id: string;
@@ -173,6 +182,7 @@ export class CloudNotifications {
     return { jpeg: rows[0].jpeg.toString('base64') };
   }
 
+  /** @brief Acknowledge selected inbox entries for one account. */
   async markRead(userId: string, input: Record<string, unknown>): Promise<void> {
     if (!only(input, ['id']) || (input.id !== undefined && !uuid(input.id)))
       throw new CloudError('Некорректный идентификатор уведомления');

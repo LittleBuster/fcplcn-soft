@@ -1,4 +1,7 @@
-/** @file Форма создания отдельного дома; черновик хранится в оболочке между открытиями. */
+/**
+ * @file create-home-form.tsx
+ * @brief Форма создания отдельного дома; черновик хранится в оболочке между открытиями.
+ */
 import type { HomeView } from '../../../shared/api.js';
 import type { CloudAction } from '../app/types';
 
@@ -11,6 +14,7 @@ interface CreateHomeFormProps {
   onCreated: (id: string) => void;
 }
 
+/** @brief Submit a new home name and select the created home. */
 export function CreateHomeForm({
   newHome,
   setNewHome,

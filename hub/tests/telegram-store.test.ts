@@ -19,12 +19,14 @@ import { TelegramStore, TelegramStoreError } from '../server/telegram/store.js';
 const token = '123456789:abcdefghijklmnopqrstuvwxyz_123456789';
 const secondToken = '987654321:ABCDEFGHIJKLMNOPQRSTUVWXYZ_123456789';
 const receivedAt = '2026-11-20T04:30:00.000Z';
+/** @brief Create an isolated telegram store fixture for this test. */
 function fixture(t: { after(callback: () => void): void }) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-telegram-store-'));
   const store = new TelegramStore(directory);
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return { directory, store };
 }
+/** @brief Persist test settings so the following read can check the saved revision. */
 function save(store: TelegramStore, changes: Record<string, unknown> = {}) {
   const { config } = store.snapshot();
   return store.update({
@@ -34,6 +36,7 @@ function save(store: TelegramStore, changes: Record<string, unknown> = {}) {
     ...changes,
   });
 }
+/** @brief Return the last recorded state for assertions about delivery. */
 function status(statusCode: number) {
   return (error: unknown) => error instanceof TelegramStoreError && error.statusCode === statusCode;
 }

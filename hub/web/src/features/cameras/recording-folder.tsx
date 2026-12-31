@@ -1,4 +1,7 @@
-/** @file Выбор каталога на диске регистратора. Браузер не работает с локальными файлами. */
+/**
+ * @file recording-folder.tsx
+ * @brief Выбор каталога на диске регистратора. Браузер не работает с локальными файлами.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import {
   MAX_CAMERA_ARCHIVE_FOLDER_DEPTH,
@@ -11,11 +14,14 @@ import { Icon } from '../../icons';
 import './recording-folder.css';
 
 const route = '/cameras/archive-folders';
+/** @brief Вычисляет путь к родительскому каталогу регистратора. */
 const parent = (path: string) => path.split('/').slice(0, -1).join('/');
+/** @brief Формирует путь к выбранной подпапке. */
 const child = (path: string, name: string) => (path ? path + '/' : '') + name;
 
 type ArchiveFolders = { root?: string; folders: string[] };
 
+/** @brief Позволяет выбрать или создать каталог на диске регистратора. */
 export function RecordingFolderDialog({
   camera,
   selected,
@@ -70,18 +76,21 @@ export function RecordingFolderDialog({
     if (creating) nameInput.current?.focus();
   }, [creating]);
 
+  /** @brief Запрашивает содержимое выбранной папки у регистратора. */
   function navigate(folder: string) {
     setOpened(folder);
     setNewName(null);
     setError('');
   }
 
+  /** @brief Запрещает закрытие выбора папки во время сохранения. */
   function dismiss() {
     if (pending.current) return;
     dialog.current?.close();
     close();
   }
 
+  /** @brief Применяет проверенный путь для записи видео. */
   async function save() {
     if (!storage || !valid || pending.current) return;
     const request = new AbortController();

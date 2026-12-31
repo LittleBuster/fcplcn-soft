@@ -1,4 +1,7 @@
-/** @file Home-scoped hub operations, authorization and command audit. */
+/**
+ * @file hub-operations.ts
+ * @brief Home-scoped hub operations, authorization and command audit.
+ */
 import { log } from '../../../hub/shared/node/service-log.js';
 import {
   cloudPermitted,
@@ -54,6 +57,7 @@ const outcomeMessage: Record<AuditOutcome, string> = {
   unknown: 'Хаб не подтвердил выполнение команды.',
 };
 
+/** @brief Map a hub response to its recorded audit outcome. */
 function auditOutcome(result: HubResult): AuditOutcome {
   const data = object(result.data) ? result.data : {};
   if (data.unknown === true || data.status === 'unknown' || data.status === 'interrupted')
@@ -71,11 +75,13 @@ function auditOutcome(result: HubResult): AuditOutcome {
   return 'confirmed';
 }
 
+/** @brief Resolve the caller’s effective role in this home. */
 export function cloudHomeRole(membership: HomeView): CloudRole {
   if (membership.canConfigure) return 'owner';
   return membership.role === 'viewer' ? 'viewer' : 'operator';
 }
 
+/** @brief Build the actor sent to the hub from validated membership. */
 function actorFor(current: Authenticated, membership: HomeView): CloudActor {
   return {
     userId: current.user.id,
@@ -85,7 +91,9 @@ function actorFor(current: Authenticated, membership: HomeView): CloudActor {
   };
 }
 
+/** @brief Route authorized home operations and persist their audit results. */
 export class HubOperations {
+  /** @brief Connect the hub transport to home permissions, pairing and audit storage. */
   constructor(
     private readonly bridge: CloudBridgeAPI,
     private readonly homes: CloudHomes,
@@ -93,6 +101,7 @@ export class HubOperations {
     private readonly auditResults: CloudAuditResults,
   ) {}
 
+  /** @brief Resolve the current hub view for one home. */
   async overview(homeId: string): Promise<HubSnapshot> {
     const hubId = await this.pairing.active(homeId);
     const live = hubId ? this.bridge.snapshot(hubId) : null;
@@ -117,6 +126,7 @@ export class HubOperations {
     return result;
   }
 
+  /** @brief Forward an authorized request with its expected hub identity. */
   async forward(
     current: Authenticated,
     membership: HomeView,
@@ -197,12 +207,14 @@ export class HubOperations {
     });
   }
 
+  /** @brief Recheck the viewer’s grants before continuing media delivery. */
   async confirmCameraViewer(userId: string, homeId: string, hubId: string): Promise<void> {
     await this.homes.membership(userId, homeId);
     if ((await this.pairing.active(homeId)) !== hubId)
       throw new CloudError('Подключение хаба изменилось во время запроса', 409);
   }
 
+  /** @brief Start a hub installation with a scoped artifact ticket. */
   async installFirmware(
     current: Authenticated,
     homeId: string,
@@ -230,6 +242,7 @@ export class HubOperations {
     );
   }
 
+  /** @brief Read an installation job for the requesting account. */
   async firmwareStatus(current: Authenticated, homeId: string, jobId: string): Promise<HubResult> {
     const membership = await this.homes.membership(current.user.id, homeId, true);
     const hubId = await this.pairing.active(homeId);
@@ -247,6 +260,7 @@ export class HubOperations {
     return result;
   }
 
+  /** @brief Dispatch under the final access check and track the audit outcome. */
   private async dispatch(
     homeId: string,
     hubId: string,
@@ -285,6 +299,7 @@ export class HubOperations {
     return result;
   }
 
+  /** @brief Record the operation result against its pending audit entry. */
   private async finishAudit(id: string, outcome: AuditOutcome): Promise<void> {
     try {
       await this.auditResults.record(id, outcome);
@@ -293,6 +308,7 @@ export class HubOperations {
     }
   }
 
+  /** @brief Check access again before exposing a completed response. */
   private async afterDispatch(
     result: HubResult,
     writes: boolean,

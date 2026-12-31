@@ -1,10 +1,12 @@
-/** @file JSON-запросы к своему хабу или облачному порталу; секреты брокера остаются на сервере. */
-
+/**
+ * @file api.ts
+ * @brief JSON-запросы к своему хабу или облачному порталу; секреты брокера остаются на сервере.
+ */
 import { apiBase, acceptSession, csrfToken, homeId, portal } from './portal';
 
-/** Ошибка JSON API с HTTP-кодом; код 0 обозначает недоступность сети. */
+/** @brief Ошибка JSON API с HTTP-кодом; код 0 обозначает недоступность сети. */
 export class ApiError extends Error {
-  /** Сохраняет безопасное сообщение сервера и код результата для вызывающего интерфейса. */
+  /** @brief Сохраняет безопасное сообщение сервера и код результата для вызывающего интерфейса. */
   constructor(
     message: string,
     public readonly status: number,
@@ -14,7 +16,7 @@ export class ApiError extends Error {
 }
 
 /**
- * Отправляет JSON-запрос с сессионной cookie и, для облачного портала, CSRF-токеном.
+ * @brief Отправляет JSON-запрос с сессионной cookie и, для облачного портала, CSRF-токеном.
  * @param route Путь относительно API текущего хаба или дома.
  * @param options Параметры запроса, включая необязательный сигнал отмены.
  * @returns Разобранный ответ сервера; ошибки HTTP и сети преобразуются в ApiError.
@@ -54,7 +56,7 @@ export async function api<T>(route: string, options: RequestInit = {}): Promise<
   return value as T;
 }
 
-/** Сериализует тело JSON, сохраняя остальную настройку запроса за вызывающим кодом. */
+/** @brief Сериализует тело JSON, сохраняя остальную настройку запроса за вызывающим кодом. */
 export const jsonBody = (data: unknown): Pick<RequestInit, 'body'> => ({
   body: JSON.stringify(data),
 });

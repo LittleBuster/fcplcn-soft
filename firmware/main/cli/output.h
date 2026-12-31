@@ -7,10 +7,14 @@ namespace fcplcn::cli {
 /** @brief Shared command catalogue for terminal help and context-sensitive completion. */
 class Help {
 public:
-    /** @brief Visit a syntax row. The command must refer to static storage for Tab completion. */
+    /** @brief Visit one entry in the command catalogue.
+     * @param[in] command Syntax in static storage, also used for Tab completion.
+     * @param[in] description Explanation shown beside the syntax in the help listing.
+     */
     virtual void help(std::string_view command, std::string_view description) = 0;
 
 protected:
+    /** @brief Leave destruction to the concrete catalogue consumer. */
     ~Help() = default;
 };
 
@@ -20,7 +24,10 @@ public:
     /** @brief Byte sink. The supplied view is valid only for the duration of the callback. */
     using Writer = void (*)(void*, std::string_view);
 
-    /** @brief Borrow a non-null writer and its caller-managed context. */
+    /** @brief Bind the synchronous byte sink used for terminal output.
+     * @param[in] writer Non-null callback that consumes each view before returning.
+     * @param[in] context Caller-managed pointer forwarded to every invocation.
+     */
     Output(Writer writer, void* context) : writer_(writer), context_(context)
     {
     }

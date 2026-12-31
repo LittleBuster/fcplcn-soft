@@ -1,4 +1,7 @@
-/** @file Restricted Telegram HTTPS transport with redacted failures and bounded responses. */
+/**
+ * @file client.ts
+ * @brief Restricted Telegram HTTPS transport with redacted failures and bounded responses.
+ */
 import { validTelegramToken } from './store.js';
 
 export interface TelegramPhoto {
@@ -30,6 +33,7 @@ export interface TelegramIdentity {
 /** @brief A safe public diagnostic; it never includes an API URL, token or response body. */
 export class TelegramAPIError extends Error {
   readonly statusCode: number;
+  /** @brief Map rejected credentials and polling conflicts to the corresponding service response. */
   constructor(
     message: string,
     readonly code = 0,
@@ -48,11 +52,13 @@ export interface TelegramTransport {
   send(chatId: string, reply: TelegramReply, signal: AbortSignal): Promise<void>;
 }
 
+/** @brief Check Telegram API response structure. */
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** @brief Contact only the official Bot API; the injectable fetch exists solely for isolated tests. */
 export class TelegramClient implements TelegramTransport {
+  /** @brief Validate the token format before allowing any Telegram requests. */
   constructor(
     private readonly token: string,
     private readonly request: typeof fetch = fetch,
@@ -61,6 +67,7 @@ export class TelegramClient implements TelegramTransport {
       throw new TelegramAPIError('Неверный формат токена Telegram', 401);
   }
 
+  /** @brief Issue a Telegram API request and validate the response. */
   private async call(
     method: 'getMe' | 'getWebhookInfo' | 'getUpdates' | 'sendMessage' | 'sendPhoto',
     body: Record<string, unknown> | FormData,
@@ -131,6 +138,7 @@ export class TelegramClient implements TelegramTransport {
     }
   }
 
+  /** @brief Read the configured bot identity. */
   async identity(signal: AbortSignal): Promise<TelegramIdentity> {
     const value = await this.call('getMe', {}, signal);
     if (
@@ -148,6 +156,7 @@ export class TelegramClient implements TelegramTransport {
     };
   }
 
+  /** @brief Inspect the current webhook configuration. */
   async webhook(signal: AbortSignal): Promise<boolean> {
     const value = await this.call('getWebhookInfo', {}, signal);
     if (!object(value) || typeof value.url !== 'string')
@@ -155,6 +164,7 @@ export class TelegramClient implements TelegramTransport {
     return Boolean(value.url);
   }
 
+  /** @brief Poll for Telegram updates after a checkpoint. */
   async updates(offset: number, timeout: number, signal: AbortSignal): Promise<unknown[]> {
     const value = await this.call(
       'getUpdates',
@@ -172,6 +182,7 @@ export class TelegramClient implements TelegramTransport {
     return value;
   }
 
+  /** @brief Deliver a bot message to one configured chat. */
   async send(chatId: string, reply: TelegramReply, signal: AbortSignal): Promise<void> {
     const jpeg = reply.cameraPhoto ?? reply.alarmPhoto;
     const photo = jpeg ?? reply.chart;

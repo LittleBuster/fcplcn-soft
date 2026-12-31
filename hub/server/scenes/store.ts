@@ -1,4 +1,7 @@
-/** @file Scene definitions on disk and durable run history with optional PostgreSQL storage. */
+/**
+ * @file store.ts
+ * @brief Scene definitions on disk and durable run history with optional PostgreSQL storage.
+ */
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -37,6 +40,7 @@ export interface SceneStorageOptions {
   database?: HubDatabase;
 }
 
+/** @brief Persist scene definitions, pending plans and run history. */
 export class SceneStore {
   definitions: SceneDefinition[];
   runs: SceneRun[] = [];
@@ -44,6 +48,7 @@ export class SceneStore {
   private readonly path?: string;
   private stopCleanup?: () => Promise<void>;
 
+  /** @brief Initialize built-in scenarios and load persisted definitions if storage is configured. */
   constructor(
     options: SceneStorageOptions,
     private readonly journal?: PostgresSceneJournal,
@@ -57,6 +62,7 @@ export class SceneStore {
     }
   }
 
+  /** @brief Restore saved definitions and pending execution state. */
   static async open(options: SceneStorageOptions): Promise<SceneStore> {
     const journal =
       options.database && !options.demo ? new PostgresSceneJournal(options.database) : undefined;
@@ -79,11 +85,13 @@ export class SceneStore {
     return store;
   }
 
+  /** @brief Read the most recent scene runs. */
   recentRuns() {
     const cutoff = Date.now() - HISTORY_WINDOW_MS;
     return this.runs.filter((run) => Date.parse(run.startedAt) > cutoff);
   }
 
+  /** @brief Discard expired run history. */
   private async prune() {
     const recent = this.recentRuns();
     if (recent.length !== this.runs.length) {
@@ -93,28 +101,34 @@ export class SceneStore {
     await this.journal?.prune();
   }
 
+  /** @brief Complete pending scene writes on shutdown. */
   async close() {
     await this.stopCleanup?.();
     await this.flush();
   }
 
+  /** @brief Check whether a durable execution journal is configured. */
   get hasJournal(): boolean {
     return Boolean(this.journal);
   }
 
+  /** @brief Wait for queued journal writes. */
   async flush(): Promise<void> {
     await this.journal?.flush();
   }
 
+  /** @brief Replace the persisted scene definition set. */
   saveDefinitions(definitions: SceneDefinition[]): void {
     this.persist(definitions);
     this.definitions = definitions;
   }
 
+  /** @brief Record an execution plan before dispatch. */
   savePlan(runs: SceneRun[]): void {
     this.persist(this.definitions, runs);
   }
 
+  /** @brief Save the latest result of an in-progress or complete run. */
   async persistRun(run: SceneRun, starting = false): Promise<void> {
     if (!this.journal) {
       this.persist();

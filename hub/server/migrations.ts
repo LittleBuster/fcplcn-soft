@@ -1,4 +1,7 @@
-/** @file PostgreSQL schema resources shared by startup and deployment schema checks. */
+/**
+ * @file migrations.ts
+ * @brief PostgreSQL schema resources shared by startup and deployment schema checks.
+ */
 import { readFile } from 'node:fs/promises';
 import type { HubSql } from './database.js';
 

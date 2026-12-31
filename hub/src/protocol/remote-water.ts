@@ -1,4 +1,7 @@
-/** @file Serve fresh remote tank observations to irrigation controllers on the local broker. */
+/**
+ * @file remote-water.ts
+ * @brief Serve fresh remote tank observations to irrigation controllers on the local broker.
+ */
 import { remoteTankReference } from '../../shared/irrigation.js';
 import {
   MAX_SEQUENCE,
@@ -41,6 +44,7 @@ interface WaterRegistry {
   label(deviceId: string): string | undefined;
 }
 
+/** @brief Check the wire format of a remote tank source. */
 function waterSource(value: unknown): value is WaterSource {
   return (
     object(value) &&
@@ -50,17 +54,21 @@ function waterSource(value: unknown): value is WaterSource {
   );
 }
 
+/** @brief Route recent tank observations to remote irrigation controllers. */
 export class RemoteWaterDirectory {
   private readonly reports = new Map<string, WaterReport>();
   private readonly requests = new Map<string, { bootId: string; sequence: number; at: number }>();
 
+  /** @brief Use registry heartbeats to check whether remote tank readings are current. */
   constructor(private readonly registry: WaterRegistry) {}
 
+  /** @brief Forget a device’s reported tank states. */
   forget(id: string): void {
     this.reports.delete(id);
     this.requests.delete(id);
   }
 
+  /** @brief Resolve a configured remote tank reference to a display label. */
   sourceLabel(reference: unknown, at: number): string | undefined {
     const source = remoteTankReference(reference);
     if (!source) return undefined;
@@ -70,6 +78,7 @@ export class RemoteWaterDirectory {
     return `${this.registry.label(deviceId) || deviceId} · ${item?.name || tankId}`;
   }
 
+  /** @brief Refresh tank state from the reporting PLC. */
   report(id: string, data: Record<string, unknown>): void {
     const device = this.registry.devices.get(id);
     const at = this.registry.now();
@@ -125,6 +134,7 @@ export class RemoteWaterDirectory {
       : [];
   }
 
+  /** @brief Answer a remote irrigation query using current water availability. */
   reply(id: string, data: Record<string, unknown>): void {
     const target = this.registry.devices.get(id);
     const at = this.registry.now();

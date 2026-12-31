@@ -1,5 +1,7 @@
-/** @file Цвет и иконка сценария с предварительным просмотром. */
-
+/**
+ * @file editor-appearance.tsx
+ * @brief Цвет и иконка сценария с предварительным просмотром.
+ */
 import { sceneColors, sceneIcons } from '../../../../shared/scene-appearance.js';
 import type { SceneAppearance } from '../../../../shared/scene-appearance.js';
 import type { SceneSchedule } from '../../../../shared/types.js';
@@ -14,6 +16,7 @@ interface EditorAppearanceProps {
   disabled: boolean;
 }
 
+/** @brief Позволяет выбрать оформление плитки сценария. */
 export function EditorAppearance({
   sceneId,
   schedule,

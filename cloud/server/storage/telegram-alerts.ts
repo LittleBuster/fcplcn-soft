@@ -1,4 +1,7 @@
-/** @file Per-home Telegram delivery leases for durable, authenticated hub alarms. */
+/**
+ * @file telegram-alerts.ts
+ * @brief Per-home Telegram delivery leases for durable, authenticated hub alarms.
+ */
 import { randomUUID } from 'node:crypto';
 import {
   alarmClaimLimit,
@@ -38,6 +41,7 @@ export async function enqueueCloudTelegramNotifications(sql: SQL, homeId: string
   );
 }
 
+/** @brief Cancel queued alarm deliveries whose grants have been revoked. */
 export async function cancelRevokedCloudTelegramAlerts(
   sql: SQL,
   homeId: string,
@@ -51,6 +55,7 @@ export async function cancelRevokedCloudTelegramAlerts(
   );
 }
 
+/** @brief Decode a database delivery row for the Telegram worker. */
 function parseDelivery(value: unknown) {
   if (
     !object(value) ||
@@ -114,16 +119,20 @@ export async function importTelegramDeliveries(
   );
 }
 
+/** @brief Lease and finalize home-scoped Telegram alarm deliveries. */
 export class CloudTelegramAlarmStore implements TelegramAlarmDeliveryStore {
+  /** @brief Restrict delivery leases and acknowledgements to one home. */
   constructor(
     private readonly db: CloudDatabase,
     private readonly homeId: string,
   ) {}
 
+  /** @brief Reconcile queued notifications with the current audience. */
   async cancelRevoked(audience: TelegramAlarmAudience): Promise<void> {
     await cancelRevokedCloudTelegramAlerts(this.db, this.homeId, audience);
   }
 
+  /** @brief Reserve eligible messages for the delivery worker. */
   async claim(
     { tokenHash, chatIds }: TelegramAlarmAudience,
     at: number,
@@ -169,6 +178,7 @@ export class CloudTelegramAlarmStore implements TelegramAlarmDeliveryStore {
     }));
   }
 
+  /** @brief Commit delivery results and any retry deadline. */
   async finish(
     { eventId, chatId, lease }: TelegramAlarmDelivery,
     result: TelegramAlarmResult,

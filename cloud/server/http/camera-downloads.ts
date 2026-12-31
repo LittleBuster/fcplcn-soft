@@ -1,4 +1,7 @@
-/** @file Authenticated archive download and paired-hub upload endpoints. */
+/**
+ * @file camera-downloads.ts
+ * @brief Authenticated archive download and paired-hub upload endpoints.
+ */
 import {
   cameraArchiveDownloadQuery,
   cameraIdPattern,
@@ -13,6 +16,7 @@ import { reply, requireSession, type HomeContext, type RequestContext } from './
 
 const uploadPath = new RegExp(`^/api/v1/camera-downloads/(${cameraIdPattern})$`);
 
+/** @brief Receive an authorized archive chunk from the hub. */
 export async function uploadCameraArchive(
   { method, path, request, response }: RequestContext,
   downloads: CloudCameraDownloads,
@@ -27,6 +31,7 @@ export async function uploadCameraArchive(
   return true;
 }
 
+/** @brief Start a camera archive download for a permitted home viewer. */
 export async function homeCameraArchiveDownload(
   { method, suffix, request, response, current, membership, homeId }: HomeContext,
   query: URLSearchParams,

@@ -1,4 +1,7 @@
-/** @file Plan, dispatch and track one explicit multi-PLC scene at a time. */
+/**
+ * @file runtime.ts
+ * @brief Plan, dispatch and track one explicit multi-PLC scene at a time.
+ */
 import { randomUUID } from 'node:crypto';
 import type { ActivityActor } from '../../shared/activity.js';
 import { rows } from '../../shared/controller-items.js';
@@ -32,6 +35,7 @@ export interface HouseSceneHooks {
   singleCommand(deviceId: string, value: boolean): Promise<CommandView>;
 }
 
+/** @brief Plan scene actions and collect individual target confirmations. */
 export class SceneRuntime {
   private active: SceneRun | null = null;
   private stopped = false;
@@ -39,15 +43,18 @@ export class SceneRuntime {
   private readonly inFlight = new Set<string>();
   private houseSecurity?: HouseSceneHooks;
 
+  /** @brief Bind scene execution to live devices and the configured scene store. */
   constructor(
     private readonly engine: HubEngine,
     private readonly store: SceneStore,
   ) {}
 
+  /** @brief Read the currently active scene run. */
   get activeRun(): SceneRun | null {
     return this.active;
   }
 
+  /** @brief Attach the shared security controller. */
   setHouseSecurity(hooks: HouseSceneHooks): void {
     this.houseSecurity = hooks;
   }
@@ -103,6 +110,7 @@ export class SceneRuntime {
     }
   }
 
+  /** @brief Resolve a scene definition into concrete target operations. */
   private plan(id: SceneId, trigger: 'manual' | 'schedule') {
     this.assertIdle();
     if (trigger !== 'manual' && trigger !== 'schedule')
@@ -197,6 +205,7 @@ export class SceneRuntime {
     }
   }
 
+  /** @brief Mark a prepared run interrupted before any command is sent. */
   private interruptBeforeDispatch(run: SceneRun, error: unknown): void {
     run.status = 'interrupted';
     run.completedAt = new Date().toISOString();
@@ -241,11 +250,13 @@ export class SceneRuntime {
     }
   }
 
+  /** @brief Reject overlapping scene execution. */
   assertIdle(): void {
     if (this.stopped) throw new SceneError('Сервис сценариев остановлен', 503);
     if (this.active) throw new SceneError('Другой сценарий ещё выполняется', 409);
   }
 
+  /** @brief Resolve the current device and requested channel. */
   private target(
     device: DeviceView | undefined,
     action: SceneAction,
@@ -302,6 +313,7 @@ export class SceneRuntime {
     return target;
   }
 
+  /** @brief Send a single validated scene operation. */
   private async dispatchTarget(
     run: SceneRun,
     target: PlannedTarget,
@@ -367,6 +379,7 @@ export class SceneRuntime {
     return result.status;
   }
 
+  /** @brief Execute the plan and persist each target outcome. */
   private async execute(
     run: SceneRun,
     planned: PlannedTarget[],

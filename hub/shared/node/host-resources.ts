@@ -1,4 +1,7 @@
-/** Host snapshots from the installer, or the OS visible to a standalone Node process. */
+/**
+ * @file host-resources.ts
+ * @brief Host snapshots from the installer, or the OS visible to a standalone Node process.
+ */
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
 import { cpus, freemem, totalmem } from 'node:os';
@@ -10,6 +13,7 @@ type Counters = { diskReadBytes?: number; diskWrittenBytes?: number };
 type Resources = Omit<SystemSample, 'memoryPercent' | 'diskPercent' | 'readBps' | 'writeBps'> &
   Counters;
 
+/** @brief Check a nonnegative host resource counter. */
 function validBytes(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -61,6 +65,7 @@ export function hostSnapshot(raw: unknown, now: number): Resources | undefined {
   };
 }
 
+/** @brief Read Linux storage activity counters. */
 async function linuxIO(): Promise<Counters> {
   const disks = await readFile('/proc/diskstats', 'utf8');
   let diskReadBytes = 0,
@@ -77,6 +82,7 @@ async function linuxIO(): Promise<Counters> {
   return count ? { diskReadBytes, diskWrittenBytes } : {};
 }
 
+/** @brief Collect cumulative CPU tick totals. */
 function cpuTicks() {
   let total = 0,
     idle = 0;
@@ -88,8 +94,10 @@ function cpuTicks() {
   return { total, idle, cores: processors.length };
 }
 
+/** @brief Convert a resource ratio to a bounded percentage. */
 const percent = (part: number, total: number) => Math.round((10000 * part) / total) / 100;
 
+/** @brief Produce a timestamped host resource observation. */
 export function systemSample(value: Resources, previous?: Resources): SystemSample {
   const { diskReadBytes, diskWrittenBytes, ...gauges } = value;
   const elapsed = previous ? value.at - previous.at : 0;
@@ -116,6 +124,7 @@ export interface ResourceConfig {
   webUpdateDir?: string;
 }
 
+/** @brief Select installer-provided snapshots or native host measurements. */
 export function resourceReader({ dataDir, webUpdateDir }: ResourceConfig, live = false) {
   let previous: Resources | undefined;
   let ticks: ReturnType<typeof cpuTicks> | undefined;

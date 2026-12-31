@@ -1,4 +1,7 @@
-/** Resolve the MQTT host on the hub's LAN. Never use a cloud/client address or Docker's bridge. */
+/**
+ * @file plc-network.ts
+ * @brief Resolve the MQTT host on the hub's LAN. Never use a cloud/client address or Docker's bridge.
+ */
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +10,7 @@ import { localIpv4 } from './plc-web.js';
 
 type Settings = Pick<HubConfig, 'host' | 'webUpdateDir' | 'lanAddress'>;
 
+/** @brief Select the hub address reachable by PLCs on its LAN. */
 export async function hubLanAddress(
   config: Settings,
   interfaces = networkInterfaces,

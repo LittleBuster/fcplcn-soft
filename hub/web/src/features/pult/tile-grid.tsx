@@ -1,10 +1,14 @@
+/**
+ * @file tile-grid.tsx
+ * @brief Связь между компонентами Preact и постраничной сеткой пульта.
+ */
 import { render, type VNode } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from '../../icons';
 import { portal } from '../../portal';
 import type { DashboardTile } from './model';
 import { layoutScope } from './layout-api';
-import { TilePages } from './pages.mjs';
+import { TilePages } from './pages.mts';
 import '../../styles/tile-pager.css';
 import './tile-grid.css';
 
@@ -16,7 +20,10 @@ interface GridProps {
   move: (from: number, to: number) => boolean;
 }
 
-// Store only the screen anchor here. The order itself always comes from the server.
+/**
+ * @brief Восстанавливает проверенную позицию в сетке для выбранного дома.
+ * Store only the screen anchor here. The order itself always comes from the server.
+ */
 function lastPosition(key: string) {
   try {
     const n = Number(localStorage.getItem(key));
@@ -27,11 +34,15 @@ function lastPosition(key: string) {
   return 0;
 }
 
-// Measure the outer page independently of the iframe height, which follows its content.
+/**
+ * @brief Измеряет доступную высоту пульта в окне родительской страницы.
+ * Measure the outer page independently of the iframe height, which follows its content.
+ */
 function sizePortal(main: HTMLElement) {
   if (!portal || !window.frameElement) return;
   const frame = window.frameElement;
   const parent = window.parent;
+  /** @brief Синхронизирует размеры сетки с видимой областью портала. */
   const measure = () => {
     const top = frame.getBoundingClientRect().top + parent.scrollY;
     main.style.setProperty('--pult-viewport', Math.max(0, parent.innerHeight - top) + 'px');
@@ -47,7 +58,7 @@ function sizePortal(main: HTMLElement) {
   };
 }
 
-/** The shared pager owns the visible slice, Preact keeps the cards and their dialogs live. */
+/** @brief The shared pager owns the visible slice, Preact keeps the cards and their dialogs live. */
 export function TileGrid(props: GridProps) {
   const grid = useRef<HTMLDivElement>(null);
   const pager = useRef<TilePages<DashboardTile> | null>(null);
@@ -58,6 +69,7 @@ export function TileGrid(props: GridProps) {
     const node = grid.current!;
     const release = sizePortal(node.closest<HTMLElement>('.main-content')!);
     const key = 'fcplcn.pult.anchor.' + layoutScope();
+    /** @brief Сохраняет позицию только для полного списка плиток. */
     function remember(index: number) {
       if (latest.current.filtered) return;
       try {

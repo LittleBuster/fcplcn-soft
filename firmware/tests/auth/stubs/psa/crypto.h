@@ -1,3 +1,7 @@
+/**
+ * @file crypto.h
+ * @brief PSA declarations required by the test crypto adapter.
+ */
 #pragma once
 
 #include <cstddef>
@@ -24,13 +28,37 @@ struct psa_key_derivation_operation_t {
     {                                                                                              \
     }
 
+/**
+ * @brief Initialize the host adapter for the PSA test interface.
+ * @return PSA_SUCCESS on success or the adapter error code.
+ */
 psa_status_t psa_crypto_init();
+/**
+ * @brief Begin a simulated key derivation operation.
+ * @return PSA_SUCCESS on success or the adapter error code.
+ */
 psa_status_t psa_key_derivation_setup(psa_key_derivation_operation_t*, int);
+/**
+ * @brief Record a numeric parameter for the test operation.
+ * @return PSA_SUCCESS on success or the adapter error code.
+ */
 psa_status_t psa_key_derivation_input_integer(psa_key_derivation_operation_t*, int, std::uint64_t);
+/**
+ * @brief Record a byte parameter for the test operation.
+ * @return PSA_SUCCESS on success or the adapter error code.
+ */
 psa_status_t psa_key_derivation_input_bytes(psa_key_derivation_operation_t*,
                                             int,
                                             const unsigned char*,
                                             std::size_t);
+/**
+ * @brief Produce the requested fixture output for comparison.
+ * @return PSA_SUCCESS on success or the adapter error code.
+ */
 psa_status_t
 psa_key_derivation_output_bytes(psa_key_derivation_operation_t*, unsigned char*, std::size_t);
+/**
+ * @brief Discard the test derivation state.
+ * @return PSA_SUCCESS on success or the adapter error code.
+ */
 psa_status_t psa_key_derivation_abort(psa_key_derivation_operation_t*);

@@ -24,8 +24,8 @@ struct Status {
 
 /** @brief Result of the latest I2C refresh or failed helper transfer. */
 struct Health {
-    esp_err_t error = ESP_ERR_INVALID_STATE;
-    std::uint32_t recoveries = 0;
+    esp_err_t error = ESP_ERR_INVALID_STATE;  ///< Latest helper result, ESP_OK when healthy.
+    std::uint32_t recoveries = 0;  ///< Successful refreshes after a recorded fault.
     bool lcdResetObserved = false;  ///< A previously released LCD reset read back asserted.
 };
 

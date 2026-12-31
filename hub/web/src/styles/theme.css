@@ -31,3 +31,13 @@
   --secondary-hover: #29323a;
   --secondary-active: #1c2329;
 }
+
+/* Браузер может принудительно задать фон при автозаполнении. Сохраняем цвет поля и рамку фокуса. */
+@media (forced-colors: none) {
+  input:is(:autofill, :-webkit-autofill) {
+    box-shadow: inset 0 0 0 1000px var(--input);
+    -webkit-text-fill-color: var(--text);
+    caret-color: var(--text);
+    filter: none;
+  }
+}

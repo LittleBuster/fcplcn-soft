@@ -1,4 +1,7 @@
-/** @file Настройки IP-камеры и выбор ONVIF-профиля или канала RTSP. */
+/**
+ * @file settings.tsx
+ * @brief Настройки IP-камеры и выбор ONVIF-профиля или канала RTSP.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import {
   DEFAULT_CAMERA_ARCHIVE_FOLDER,
@@ -30,6 +33,7 @@ const defaultRecording: CameraRecordingSettings = {
   folder: DEFAULT_CAMERA_ARCHIVE_FOLDER,
 };
 
+/** @brief Формирует начальные значения полей новой или существующей камеры. */
 function initialInput(camera?: CameraView, prefill?: CameraDiscoveryCandidate): CameraInput {
   const { settings } = camera ?? {};
   return {
@@ -58,6 +62,7 @@ export interface CameraSettingsFormProps {
 
 type Operation = 'profiles' | 'save' | 'delete';
 
+/** @brief Редактирует подключение, профили и параметры записи одной камеры. */
 export function CameraSettingsForm({
   camera,
   prefill,
@@ -99,6 +104,7 @@ export function CameraSettingsForm({
     settings.onvifPort === draft.onvifPort &&
     settings.rtspPort === draft.rtspPort;
 
+  /** @brief Обновляет черновик камеры и при необходимости сбрасывает профили. */
   function change(patch: Partial<CameraInput>, resetProfiles = false) {
     setError('');
     if (resetProfiles) setDiscovery({ profiles: [] });
@@ -114,6 +120,7 @@ export function CameraSettingsForm({
     }));
   }
 
+  /** @brief Собирает настройки камеры и передаёт пароль только при его изменении. */
   function input(): CameraInput {
     const { password, ...values } = draft;
     const folder = recording.folder.trim();
@@ -138,6 +145,7 @@ export function CameraSettingsForm({
     };
   }
 
+  /** @brief Запускает одну операцию формы с поддержкой отмены запроса. */
   async function run(operation: Operation, action: (signal: AbortSignal) => Promise<void>) {
     if (request.current) return;
     const controller = new AbortController();
@@ -159,6 +167,7 @@ export function CameraSettingsForm({
     }
   }
 
+  /** @brief Проверяет подключение и загружает доступные профили камеры. */
   function findProfiles() {
     void run('profiles', async (signal) => {
       const { recording: _recording, ...connection } = input();
@@ -178,6 +187,7 @@ export function CameraSettingsForm({
         return;
       }
       setDiscovery(result);
+      /** @brief Сохраняет выбранный профиль, пока он есть в ответе камеры. */
       const selected = (value: string) =>
         profiles.some(({ id }) => id === value)
           ? value
@@ -194,6 +204,7 @@ export function CameraSettingsForm({
     });
   }
 
+  /** @brief Отправляет настройки новой или существующей камеры на хаб. */
   function save() {
     void run('save', async (signal) => {
       const saved = await api<CameraView>(route ?? '/cameras', {
@@ -209,6 +220,7 @@ export function CameraSettingsForm({
     });
   }
 
+  /** @brief Запрашивает удаление камеры, открытой в редакторе. */
   async function remove() {
     if (
       !camera ||
@@ -230,6 +242,7 @@ export function CameraSettingsForm({
     });
   }
 
+  /** @brief Возвращает управление форме после выбора каталога записи. */
   function closeFolder() {
     setFolderTrigger(null);
     folderTrigger?.focus({ preventScroll: true });
@@ -505,6 +518,7 @@ export function CameraSettingsForm({
   );
 }
 
+/** @brief Показывает параметры хранения и записи видео для текущей камеры. */
 function RecordingSettings({
   value,
   liveChannel,

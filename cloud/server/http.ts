@@ -1,4 +1,7 @@
-/** @file Same-origin HTTP composition for the FCPLCn cloud application. */
+/**
+ * @file http.ts
+ * @brief Same-origin HTTP composition for the FCPLCn cloud application.
+ */
 import { createServer, type IncomingMessage } from 'node:http';
 import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
@@ -66,7 +69,9 @@ export interface CloudServerOptions {
   mqttReady?: () => boolean;
   telegram?: CloudTelegramAPI;
 }
+/** @brief Identify requests received on a local loopback address. */
 const loopback = (host: string) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host);
+/** @brief Normalize client address representations before comparison. */
 function normalizedAddress(address: string): string {
   const parsed = SocketAddress.parse(isIP(address) === 6 ? `[${address}]:0` : `${address}:0`);
   const value = parsed?.address ?? address;
@@ -89,6 +94,7 @@ export async function clientAddress(
     : peer;
 }
 
+/** @brief Check the browser origin against the public cloud endpoint. */
 function originAllowed(request: IncomingMessage, config: CloudConfig): boolean {
   try {
     const configured = new URL(config.publicOrigin),
@@ -108,6 +114,7 @@ function originAllowed(request: IncomingMessage, config: CloudConfig): boolean {
     return false;
   }
 }
+/** @brief Project errors into a response safe for the web client. */
 function errorBody(error: unknown) {
   return error instanceof CloudError ||
     error instanceof CloudBridgeError ||
@@ -119,6 +126,7 @@ function errorBody(error: unknown) {
       }
     : { status: 503, message: 'Сервис временно недоступен' };
 }
+/** @brief Assemble cloud routes, authenticated APIs and static web delivery. */
 export function createCloudServer(options: CloudServerOptions) {
   const { config, db, product, bridge, broker, artifacts } = options;
   const {

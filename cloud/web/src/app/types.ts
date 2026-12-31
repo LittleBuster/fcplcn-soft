@@ -1,4 +1,7 @@
-/** @file Типы оболочки облачной панели и её адресованных операций. */
+/**
+ * @file types.ts
+ * @brief Типы оболочки облачной панели и её адресованных операций.
+ */
 import type { CloudSession, HomeDetail, HomeView } from '../../../shared/api.js';
 
 export const cloudViews = [

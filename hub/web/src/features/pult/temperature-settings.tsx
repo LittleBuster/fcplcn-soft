@@ -1,4 +1,7 @@
-/** @file Выбор двух датчиков верхней карточки пульта с общим черновиком и проверкой ревизии. */
+/**
+ * @file temperature-settings.tsx
+ * @brief Выбор двух датчиков верхней карточки пульта с общим черновиком и проверкой ревизии.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { PultSettingsView, PultTemperatureSource } from '../../../../shared/pult.js';
 import { api, ApiError, jsonBody } from '../../api';
@@ -20,14 +23,17 @@ interface SensorOption extends PultTemperatureSource {
 
 type SensorRef = Pick<PultTemperatureSource, 'deviceId' | 'itemId'>;
 
+/** @brief Оставляет в ссылке на датчик только идентификаторы ПЛК и канала. */
 const reference = (source?: SensorRef | null): SensorRef | null =>
   source ? { deviceId: source.deviceId, itemId: source.itemId } : null;
 
+/** @brief Сохраняет в списке ранее выбранные, но временно недоступные датчики. */
 const savedOptions = (settings: PultSettingsView | null): SensorOption[] =>
   [settings?.temperatureSource, settings?.secondaryTemperatureSource].flatMap((source) =>
     source ? [{ ...source, online: false }] : [],
   );
 
+/** @brief Связывает выбор ПЛК и датчика для одной позиции сводки. */
 function SensorFields({
   value,
   other,
@@ -97,6 +103,7 @@ function SensorFields({
   );
 }
 
+/** @brief Собирает варианты источников температуры из доступных каналов. */
 const optionsFrom = (entries: PultEntry[]): SensorOption[] =>
   entries
     .filter((entry) => entry.kind === 'meteo')
@@ -108,7 +115,7 @@ const optionsFrom = (entries: PultEntry[]): SensorOption[] =>
       online: entry.device.online && entry.device.status === 'online',
     }));
 
-/** Ограничивает ожидание даже если браузер после сна не завершил отменённый запрос. */
+/** @brief Ограничивает ожидание даже если браузер после сна не завершил отменённый запрос. */
 async function requestSettings(
   options: RequestInit,
   controller: AbortController,
@@ -135,7 +142,7 @@ async function requestSettings(
   }
 }
 
-/** Опрос телеметрии обновляет список устройств, сохраняя начатый пользователем выбор. */
+/** @brief Опрос телеметрии обновляет список устройств, сохраняя начатый пользователем выбор. */
 export function TemperatureSettings({
   entries,
   settings,
@@ -175,6 +182,7 @@ export function TemperatureSettings({
     first && second && first.deviceId === second.deviceId && first.itemId === second.itemId;
   const blocked = loading || saving || !base || conflict || Boolean(duplicate);
 
+  /** @brief Обновляет исходную ревизию и выбранную пару датчиков. */
   function acceptDraft(value: PultSettingsView) {
     setBase(value);
     setFirst(reference(value.temperatureSource));
@@ -182,6 +190,7 @@ export function TemperatureSettings({
     setConflict(false);
   }
 
+  /** @brief Загружает настройки сводки с отменой предыдущего запроса. */
   async function load() {
     request.current?.abort();
     const controller = new AbortController();
@@ -213,6 +222,7 @@ export function TemperatureSettings({
     };
   }, []);
 
+  /** @brief Отправляет обе привязки датчиков с общей ревизией настроек. */
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!base || blocked) return;

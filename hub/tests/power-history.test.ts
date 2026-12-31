@@ -1,3 +1,7 @@
+/**
+ * @file power-history.test.ts
+ * @brief Phase changes and interruptions in the electrical supply timeline.
+ */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
@@ -9,6 +13,7 @@ import type { PowerAlarmStatus } from '../src/engine-types.js';
 const url = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
 const start = Date.now() - 3_600_000;
 
+/** @brief Create an isolated power history fixture for this test. */
 async function fixture(t: TestContext) {
   assert.ok(url);
   const schema = 'power_test_' + randomUUID().replaceAll('-', '');

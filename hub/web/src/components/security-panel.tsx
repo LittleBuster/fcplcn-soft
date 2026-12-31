@@ -1,5 +1,7 @@
-/** @file Локальная охрана PLC, подтверждённый режим и демонстрационное касание ключа. */
-
+/**
+ * @file security-panel.tsx
+ * @brief Локальная охрана PLC, подтверждённый режим и демонстрационное касание ключа.
+ */
 import { useState } from 'preact/hooks';
 import type { ControllerView, DeviceView } from '../../../shared/types.js';
 import { Icon } from '../icons';
@@ -7,7 +9,7 @@ import { number, text } from '../model';
 import { Badge } from './common';
 import type { CommandAction } from './types';
 
-/** Отправляет явную постановку или снятие; неготовность охраны не препятствует её снятию. */
+/** @brief Отправляет явную постановку или снятие; неготовность охраны не препятствует её снятию. */
 export function SecurityPanel({
   device,
   module,

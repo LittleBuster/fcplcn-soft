@@ -15,8 +15,8 @@
 !firmware/
 !firmware/web/**
 !firmware/simulator/
-!firmware/simulator/*.cjs
-!firmware/simulator/simulator-inputs.js
+!firmware/simulator/*.cts
+!firmware/simulator/simulator-inputs.ts
 **/node_modules
 **/dist
 **/data

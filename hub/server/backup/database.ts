@@ -1,4 +1,7 @@
-/** @file Portable hub database snapshots. Only local migrations ever supply SQL. */
+/**
+ * @file database.ts
+ * @brief Portable hub database snapshots. Only local migrations ever supply SQL.
+ */
 import { createReadStream, createWriteStream } from 'node:fs';
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -40,9 +43,11 @@ const snapshotTables = new Map([
   [16, tables16],
   [databaseSchema, tables],
 ]);
+/** @brief Check whether this backup schema has a known table layout. */
 export const supportsDatabaseSchema = (schema: number) => snapshotTables.has(schema);
 const sequence = 'hub_telegram_alarm_queue_position';
 const metadata = 'database.json';
+/** @brief Map the selected snapshot tables to export filenames. */
 const filesFor = (names: string[]) => [metadata, ...names.map((table) => table + '.copy')];
 export const databaseFiles = Object.freeze(filesFor(tables));
 const migrationDir = new URL('../migrations/', import.meta.url);
@@ -57,6 +62,7 @@ type Snapshot = {
   sequence: SequenceState;
 };
 
+/** @brief Read database migrations in application order. */
 async function migrations() {
   const files = (await readdir(migrationDir)).filter((name) => name.endsWith('.sql')).sort();
   if (
@@ -105,6 +111,7 @@ async function transfer<T>(
   }
 }
 
+/** @brief Validate the tables in a snapshot schema. */
 async function layout(db: Client, schema: string, expected = tables) {
   const { rows } = await db.query<{ name: string; kind: string; columns: string[] }>(
     `SELECT c.relname AS name, c.relkind AS kind,
@@ -126,12 +133,14 @@ async function layout(db: Client, schema: string, expected = tables) {
   return rows;
 }
 
+/** @brief Verify the database role used for backup operations. */
 async function checkAccount(db: Client) {
   const { rows } = await db.query('SELECT username FROM hub_accounts WHERE id = 1');
   if (rows.length !== 1 || !validUsername(rows[0].username))
     throw new Error('В копии нет корректной учётной записи администратора хаба');
 }
 
+/** @brief Inspect the current migration history. */
 async function history(db: Client) {
   const { rows } = await db.query<{ first: Date | null; last: Date | null }>(
     `SELECT min(first) AS first, max(last) AS last FROM (
@@ -153,6 +162,7 @@ async function history(db: Client) {
   return first && last ? { historyFrom: first.toISOString(), historyTo: last.toISOString() } : {};
 }
 
+/** @brief Estimate storage required for a database snapshot. */
 export async function databaseBytes(url: string) {
   return transfer(url, async (db) => {
     const { rows } = await db.query('SELECT pg_database_size(current_database()) AS bytes');
@@ -160,6 +170,7 @@ export async function databaseBytes(url: string) {
   });
 }
 
+/** @brief Export consistent database tables into the snapshot directory. */
 export async function exportDatabase(url: string, directory: string) {
   return transfer(url, async (db, { live }) => {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -195,6 +206,7 @@ export async function exportDatabase(url: string, directory: string) {
   });
 }
 
+/** @brief Load and validate the metadata of the selected snapshot. */
 async function readSnapshot(directory: string, schema: number, names: string[]): Promise<Snapshot> {
   const files = await readdir(directory, { withFileTypes: true });
   const expected = new Set(filesFor(names));
@@ -224,6 +236,7 @@ async function readSnapshot(directory: string, schema: number, names: string[]):
   return saved;
 }
 
+/** @brief Read the staged schema transfer version. */
 async function transferVersion(db: Client, schema: string) {
   const { rows } = await db.query(
     `SELECT obj_description(oid, 'pg_namespace') AS marker, nspowner = current_user::regrole AS owned
@@ -240,12 +253,14 @@ async function transferVersion(db: Client, schema: string) {
   throw new Error('Служебное имя схемы восстановления уже занято');
 }
 
+/** @brief Create the temporary database schema. */
 async function create(db: Client, schema: string) {
   await db.query(
     `CREATE SCHEMA ${quote(schema)}; COMMENT ON SCHEMA ${quote(schema)} IS '${marker}'`,
   );
 }
 
+/** @brief Drop an obsolete staging schema. */
 async function discard(db: Client, schema: string) {
   if (!(await transferVersion(db, schema))) return;
   const names = tables.map((table) => `${quote(schema)}.${table}`);
@@ -293,6 +308,7 @@ export async function stageDatabase(url: string, directory: string, schema = dat
 
 // SET SCHEMA moves indexes and owned sequences with their tables and preserves
 // the original live schema's owner, permissions and any unrelated objects.
+/** @brief Move a schema into its target slot during activation. */
 async function move(db: Client, source: string, destination: string) {
   for (const table of tables)
     await db.query(`ALTER TABLE ${quote(source)}.${table} SET SCHEMA ${quote(destination)}`);
@@ -335,6 +351,7 @@ export async function activateDatabase(url: string) {
   });
 }
 
+/** @brief Restore the previous live database after an interrupted import. */
 export async function rollbackDatabase(url: string) {
   await transfer(url, async (db, { live, staging, previous }) => {
     await db.query('BEGIN');
@@ -352,6 +369,7 @@ export async function rollbackDatabase(url: string) {
   });
 }
 
+/** @brief Remove temporary database state after a successful restore. */
 export async function finishDatabase(url: string) {
   await transfer(url, async (db, { previous }) => {
     await db.query('BEGIN');

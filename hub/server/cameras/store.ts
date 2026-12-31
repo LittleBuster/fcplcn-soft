@@ -1,4 +1,7 @@
-/** @file Atomically retain private camera settings in the hub's backed-up data volume. */
+/**
+ * @file store.ts
+ * @brief Atomically retain private camera settings in the hub's backed-up data volume.
+ */
 import { readCameraFile, writeCameraFile } from './files.js';
 import { isRecord } from '../../shared/controller-items.js';
 import { identifier } from '../../src/protocol/registry-state.js';
@@ -28,6 +31,7 @@ interface CameraStoreState {
   pendingRemovals: string[];
 }
 
+/** @brief Decode saved camera-to-security associations. */
 function readBindings(value: unknown, cameraIds: Set<string>): StoredCameraBinding[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_CAMERA_BINDINGS)
@@ -52,10 +56,12 @@ function readBindings(value: unknown, cameraIds: Set<string>): StoredCameraBindi
   });
 }
 
+/** @brief Persist camera settings and pending archive removals. */
 export class CameraStore {
   private value: CameraStoreState = { cameras: [], bindings: [], pendingRemovals: [] };
   private unavailable = false;
 
+  /** @brief Mark unreadable camera settings unavailable to guard against accidental replacement. */
   constructor(private readonly directory?: string) {
     if (!directory) return;
     try {
@@ -65,25 +71,30 @@ export class CameraStore {
     }
   }
 
+  /** @brief Return saved camera connection settings. */
   get cameras(): readonly StoredCamera[] {
     if (this.unavailable) throw new CameraError(unavailable, 503);
     return this.value.cameras;
   }
 
+  /** @brief Read configured security-to-camera associations. */
   get bindings(): readonly StoredCameraBinding[] {
     if (this.unavailable) throw new CameraError(unavailable, 503);
     return this.value.bindings;
   }
 
+  /** @brief List archive deletions that still require cleanup. */
   get pendingRemovals(): readonly string[] {
     if (this.unavailable) throw new CameraError(unavailable, 503);
     return this.value.pendingRemovals;
   }
 
+  /** @brief Persist a revised camera configuration. */
   save(cameras: readonly StoredCamera[], bindings = this.bindings): void {
     this.saveState(cameras, bindings, this.pendingRemovals);
   }
 
+  /** @brief Record a pending removal before touching archive files. */
   beginRemoval(id: string): void {
     if (this.pendingRemovals.length >= MAX_CAMERAS)
       throw new CameraError('Дождитесь очистки архивов удалённых камер', 503);
@@ -94,6 +105,7 @@ export class CameraStore {
     );
   }
 
+  /** @brief Retire the removal entry after archive cleanup. */
   finishRemoval(id: string): void {
     this.saveState(
       this.cameras,
@@ -102,6 +114,7 @@ export class CameraStore {
     );
   }
 
+  /** @brief Save camera configuration and cleanup state together. */
   private saveState(
     cameras: readonly StoredCamera[],
     bindings: readonly StoredCameraBinding[],
@@ -118,6 +131,7 @@ export class CameraStore {
     this.value = next;
   }
 
+  /** @brief Validate the camera store loaded from disk. */
   private read(directory: string): CameraStoreState {
     const value = readCameraFile(directory, 'cameras.json', MAX_FILE_BYTES);
     if (value === undefined) return { cameras: [], bindings: [], pendingRemovals: [] };
@@ -159,6 +173,7 @@ export class CameraStore {
     return { cameras, bindings: readBindings(value.bindings, ids), pendingRemovals };
   }
 
+  /** @brief Replace the saved camera store. */
   private write(directory: string, state: CameraStoreState): void {
     let renamed = false;
     try {

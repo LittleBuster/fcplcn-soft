@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-host
+# @brief Build and run the host C++ toolchain checks.
 set -eu
 
 HOST_SETUP_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

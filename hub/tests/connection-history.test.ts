@@ -1,3 +1,7 @@
+/**
+ * @file connection-history.test.ts
+ * @brief Exact interval clipping at the edges of a connection history window.
+ */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';

@@ -1,9 +1,13 @@
-/** @file Bounded direct HTTP requests to the local service web interface of a PLC. */
+/**
+ * @file plc-web.ts
+ * @brief Bounded direct HTTP requests to the local service web interface of a PLC.
+ */
 import { request } from 'node:http';
 import { isIPv4 } from 'node:net';
 
 type PlcPath = '/discovery' | '/login' | '/logout' | '/status' | '/config';
 
+/** @brief Require a local IPv4 destination for PLC configuration. */
 export function localIpv4(value: unknown): string | null {
   if (typeof value !== 'string' || !isIPv4(value)) return null;
   const [first, second, , host] = value.split('.').map(Number);
@@ -15,6 +19,7 @@ export function localIpv4(value: unknown): string | null {
     : null;
 }
 
+/** @brief Check that a returned PLC payload is a JSON object. */
 export function jsonRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -27,6 +32,7 @@ interface PlcResponse {
   cookie: string | undefined;
 }
 
+/** @brief Issue a bounded request to the PLC service interface. */
 export function plcRequest(
   ip: string,
   path: PlcPath,

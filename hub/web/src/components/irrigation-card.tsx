@@ -1,4 +1,7 @@
-/** @file Одна плитка на локальное недельное правило полива. */
+/**
+ * @file irrigation-card.tsx
+ * @brief Одна плитка на локальное недельное правило полива.
+ */
 import {
   irrigationDays,
   irrigationRuleState,
@@ -23,6 +26,7 @@ interface IrrigationCardProps {
   openDevice?: (id: string) => void;
 }
 
+/** @brief Совмещает расписание полива, состояние крана и управление правилом. */
 export function IrrigationCard({
   device,
   module,

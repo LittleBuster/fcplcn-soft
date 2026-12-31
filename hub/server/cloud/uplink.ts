@@ -1,4 +1,7 @@
-/** @file Outbound cloud uplink. PLC traffic and autonomous logic remain entirely local. */
+/**
+ * @file uplink.ts
+ * @brief Outbound cloud uplink. PLC traffic and autonomous logic remain entirely local.
+ */
 import { LinkDiagnostics, mqttErrorCode } from '../../shared/node/link-diagnostics.js';
 import { dispatchHubRoute } from '../control-routes.js';
 import mqtt, { type MqttClient } from 'mqtt';
@@ -7,6 +10,7 @@ import { performance } from 'node:perf_hooks';
 import {
   CLOUD_MAX_PACKET,
   CLOUD_TOPIC_PREFIX,
+  cloudHubId,
   cloudObject,
   cloudPermitted,
   cloudBackgroundRead,
@@ -69,6 +73,7 @@ async function responseJson(response: Response, maximum = 65536): Promise<unknow
     reader.releaseLock();
   }
 }
+/** @brief Maintain the outbound hub session and dispatch authenticated cloud operations. */
 export class HubCloud {
   private readonly diagnostics = new LinkDiagnostics('CLOUD');
   private context: Context | null = null;
@@ -76,7 +81,7 @@ export class HubCloud {
   private readonly began = performance.now();
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly publishIntervalMs: number;
-  private pairing = false;
+  private changingLink = false;
   private readonly request: typeof fetch;
   private status: HubCloudView['status'] = {
     state: 'disabled',
@@ -84,6 +89,7 @@ export class HubCloud {
     lastConnectedAt: null,
     lastPublishedAt: null,
   };
+  /** @brief Select the transport and publication cadence for this hub. */
   constructor(
     private readonly store: HubCloudStore,
     private readonly control: HubControl,
@@ -92,9 +98,11 @@ export class HubCloud {
     this.request = options.request || fetch;
     this.publishIntervalMs = options.publishIntervalMs ?? 2000;
   }
+  /** @brief Return monotonic hub uptime for the uplink protocol. */
   private uptime(): number {
     return Math.floor(performance.now() - this.began);
   }
+  /** @brief Build a current public snapshot. */
   snapshot(): HubCloudView {
     return {
       config: this.store.publicConfig(),
@@ -103,12 +111,15 @@ export class HubCloud {
         : { ...this.status },
     };
   }
+  /** @brief Expose the active outbound connection identity. */
   sessionId(): string | null {
     return this.status.state === 'online' && this.context?.ready ? this.context.sessionId : null;
   }
+  /** @brief Connect the hub to its configured broker endpoint. */
   start(): void {
     this.reload();
   }
+  /** @brief Check that asynchronous work still owns the live connection. */
   private current(context: Context): boolean {
     return (
       this.context === context &&
@@ -117,6 +128,7 @@ export class HubCloud {
       this.store.privateConfig().enabled
     );
   }
+  /** @brief Invalidate a superseded connection and pending requests. */
   private async retire(): Promise<void> {
     this.diagnostics.stop();
     this.generation++;
@@ -128,10 +140,12 @@ export class HubCloud {
     if (context)
       await new Promise<void>((resolve) => context.client.end(true, {}, () => resolve()));
   }
+  /** @brief Shut down the outbound cloud connection. */
   async stop(): Promise<void> {
     await this.retire();
     this.status.state = 'disabled';
   }
+  /** @brief Apply saved cloud link changes to the running client. */
   reload(): void {
     // Abort synchronously before creating a replacement client, even when the old end callback is delayed.
     this.generation++;
@@ -291,6 +305,7 @@ export class HubCloud {
     });
     this.timer = setInterval(() => this.publish(context, 'state'), this.publishIntervalMs).unref();
   }
+  /** @brief Publish the latest eligible state observation. */
   private publish(context: Context, kind: 'hello' | 'state'): void {
     const config = this.store.privateConfig();
     if (
@@ -381,6 +396,7 @@ export class HubCloud {
       },
     );
   }
+  /** @brief Validate an incoming operation against the current session. */
   private receive(context: Context, request: CloudRequest): void {
     const config = this.store.privateConfig();
     if (
@@ -437,6 +453,7 @@ export class HubCloud {
         if (!connectionSignal.aborted) context.inFlight.delete(request.id);
       });
   }
+  /** @brief Check operation expiry using the hub uptime. */
   private expired(request: CloudRequest): CloudReply {
     return {
       version: 1,
@@ -448,6 +465,7 @@ export class HubCloud {
       data: { error: 'Запрос устарел или не соответствует текущей сессии' },
     };
   }
+  /** @brief Handle an accepted operation within its remaining deadline. */
   private async consume(
     context: Context,
     request: CloudRequest,
@@ -525,6 +543,7 @@ export class HubCloud {
       cloudBackgroundRead(request.method, request.path),
     );
   }
+  /** @brief Release the request’s pending state and timer. */
   private finishRequest(
     context: Context,
     reply: CloudReply,
@@ -546,6 +565,7 @@ export class HubCloud {
     this.respond(context, reply);
     this.publish(context, 'state');
   }
+  /** @brief Bind camera segment delivery to the current cloud connection. */
   private cameraUploader(origin: string, connectionSignal: AbortSignal): CameraMediaUpload {
     return async (id, ticket, filename, content, signal) => {
       if (connectionSignal.aborted) throw new HubCloudError('Облачная сессия завершена', 410);
@@ -567,6 +587,7 @@ export class HubCloud {
       if (!response.ok) throw new HubCloudError('Облако не приняло сегмент видео', response.status);
     };
   }
+  /** @brief Bind archive chunk delivery to the current connection. */
   private cameraArchiveDownloadUploader(
     origin: string,
     connectionSignal: AbortSignal,
@@ -599,6 +620,7 @@ export class HubCloud {
         throw new HubCloudError('Облако не приняло фрагмент записи', response.status);
     };
   }
+  /** @brief Publish a correlated response for the active session. */
   private respond(context: Context, reply: CloudReply): void {
     if (
       !this.current(context) ||
@@ -613,14 +635,21 @@ export class HubCloud {
       properties: { messageExpiryInterval: 10 },
     });
   }
+  /** @brief Reject overlapping link changes while a claim or revocation is in flight. */
+  private requireIdleLink(): void {
+    if (this.changingLink)
+      throw new HubCloudError('Дождитесь завершения изменения привязки к облаку', 409);
+  }
+  /** @brief Apply revised cloud endpoint settings. */
   update(body: unknown): HubCloudView {
-    if (this.pairing) throw new HubCloudError('Дождитесь завершения привязки', 409);
+    this.requireIdleLink();
     this.store.update(body);
     this.reload();
     return this.snapshot();
   }
+  /** @brief Complete a pairing request and reload the uplink. */
   async pair(body: unknown): Promise<HubCloudView> {
-    if (this.pairing) throw new HubCloudError('Привязка уже выполняется', 409);
+    this.requireIdleLink();
     if (this.store.error) throw new HubCloudError(this.store.error, 503);
     if (
       !cloudObject(body) ||
@@ -648,7 +677,7 @@ export class HubCloud {
         redirect: 'error',
         signal: AbortSignal.timeout(20000),
       });
-    this.pairing = true;
+    this.changingLink = true;
     try {
       let response = await post({ ...binding, claimProof });
       // Older clouds reject extra fields before provisioning. Fall back only to that
@@ -688,15 +717,28 @@ export class HubCloud {
       if (error instanceof HubCloudError) throw error;
       throw new HubCloudError('Не удалось связаться с облаком. Проверьте адрес и сертификат.', 503);
     } finally {
-      this.pairing = false;
+      this.changingLink = false;
     }
   }
-  async disconnect(): Promise<HubCloudView> {
-    if (this.pairing) throw new HubCloudError('Дождитесь завершения привязки', 409);
-    const config = this.store.privateConfig();
-    await this.retire();
-    let revoked = true;
-    if (config.claim) {
+  /** @brief Revoke only the link the operator confirmed, even across a concurrent re-pair. */
+  async disconnect(body: unknown): Promise<HubCloudView> {
+    this.requireIdleLink();
+    if (this.store.error) throw new HubCloudError(this.store.error, 503);
+    if (
+      !cloudObject(body) ||
+      Object.keys(body).some((key) => !['baseRevision', 'hubId'].includes(key)) ||
+      !Number.isSafeInteger(body.baseRevision) ||
+      !cloudHubId(body.hubId)
+    )
+      throw new HubCloudError('Обновите страницу и подтвердите удаление привязки заново.');
+    this.changingLink = true;
+    try {
+      const config = this.store.privateConfig();
+      // Check before stopping MQTT or contacting the cloud. The store checks again on commit.
+      if (config.revision !== body.baseRevision || config.claim?.hubId !== body.hubId)
+        throw new HubCloudError('Привязка изменилась. Проверьте текущее подключение.', 409);
+      await this.retire();
+      let revoked: boolean;
       try {
         const response = await this.request(config.url + '/api/v1/hubs/disconnect', {
           method: 'POST',
@@ -715,16 +757,18 @@ export class HubCloud {
       } catch {
         revoked = false;
       }
+      this.store.disconnect(config);
+      this.status = {
+        state: 'disabled',
+        error: revoked
+          ? null
+          : 'Локально отключено. Облако не подтвердило отзыв; удалите хаб в облачной панели.',
+        lastConnectedAt: null,
+        lastPublishedAt: null,
+      };
+      return this.snapshot();
+    } finally {
+      this.changingLink = false;
     }
-    this.store.disconnect();
-    this.status = {
-      state: 'disabled',
-      error: revoked
-        ? null
-        : 'Локально отключено. Облако не подтвердило отзыв; удалите хаб в облачной панели.',
-      lastConnectedAt: null,
-      lastPublishedAt: null,
-    };
-    return this.snapshot();
   }
 }

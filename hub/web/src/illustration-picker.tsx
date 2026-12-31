@@ -1,5 +1,7 @@
-/** @file Выбор иллюстрации PLC с отдельным черновиком и явным сохранением. */
-
+/**
+ * @file illustration-picker.tsx
+ * @brief Выбор иллюстрации PLC с отдельным черновиком и явным сохранением.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import {
   deviceIllustrations,
@@ -15,7 +17,7 @@ import './illustration-picker.css';
 const groups = [...new Set(deviceIllustrations.map((entry) => entry.group))];
 
 /**
- * Хранит выбор отдельно от телеметрии и применяет его через API метаданных только по сохранению.
+ * @brief Хранит выбор отдельно от телеметрии и применяет его через API метаданных только по сохранению.
  */
 export function IllustrationPicker({
   value,

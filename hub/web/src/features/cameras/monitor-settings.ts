@@ -1,4 +1,7 @@
-/** @file Only the selected screen is browser-local. The hub owns all camera assignments. */
+/**
+ * @file monitor-settings.ts
+ * @brief Only the selected screen is browser-local. The hub owns all camera assignments.
+ */
 import {
   MAX_MONITOR_SCREENS,
   monitorLayout,
@@ -15,10 +18,12 @@ const legacyKey = homeId ? `fcplcn.camera-monitor.${homeId}` : 'fcplcn.camera-mo
 export const screens = Array.from({ length: MAX_MONITOR_SCREENS }, (_, i) => i + 1);
 export const slots = Array.from({ length: monitorLayouts['9'].slots }, (_, i) => i);
 
+/** @brief Разделяет сохранённые номера экранов монитора по домам. */
 function selectedKey(owner: string) {
   return `${legacyKey}.screen.${owner}`;
 }
 
+/** @brief Запоминает выбранный экран только в текущем браузере. */
 export function selectScreen(owner: string, screen: number) {
   try {
     localStorage.setItem(selectedKey(owner), String(screen));
@@ -29,6 +34,7 @@ export function selectScreen(owner: string, screen: number) {
   }
 }
 
+/** @brief Читает локальные настройки монитора с учётом прежнего формата. */
 function stored(key: string, tab = false) {
   try {
     return (tab ? sessionStorage : localStorage).getItem(key);
@@ -37,6 +43,7 @@ function stored(key: string, tab = false) {
   }
 }
 
+/** @brief Проверяет сохранённую в браузере раскладку перед переносом на хаб. */
 function legacySettings(raw: string, cameraIds: Set<string>): MonitorSettings | null {
   try {
     const saved = JSON.parse(raw) as Partial<MonitorSettings> | null;
@@ -55,6 +62,7 @@ function legacySettings(raw: string, cameraIds: Set<string>): MonitorSettings | 
   }
 }
 
+/** @brief Отправляет назначения камер одного экрана с текущей ревизией. */
 export function writeScreen(view: MonitorView, screen: number, settings: MonitorSettings) {
   return api<MonitorView>(endpoint, {
     method: 'PUT',
@@ -70,7 +78,7 @@ export function writeScreen(view: MonitorView, screen: number, settings: Monitor
 
 let migration: Promise<void> | undefined;
 
-/** Before the next hub backup, import this browser's old grid even if the monitor isn't opened. */
+/** @brief Before the next hub backup, import this browser's old grid even if the monitor isn't opened. */
 export function migrateMonitor(signal: AbortSignal) {
   if (!stored(legacyKey)) return;
   migration = api<{ cameras: CameraView[] }>('/cameras', { signal })
@@ -83,12 +91,13 @@ export function migrateMonitor(signal: AbortSignal) {
     );
 }
 
+/** @brief Загружает экраны и восстанавливает допустимый номер выбранного экрана. */
 export async function loadMonitor(cameraIds: Set<string>, signal: AbortSignal) {
   await migration;
   return readMonitor(cameraIds, signal);
 }
 
-/** Other browsers can have different legacy grids. Import into a free screen, never over a saved one. */
+/** @brief Other browsers can have different legacy grids. Import into a free screen, never over a saved one. */
 async function readMonitor(cameraIds: Set<string>, signal: AbortSignal) {
   let view = await api<MonitorView>(endpoint, { signal });
   const key = selectedKey(view.owner);

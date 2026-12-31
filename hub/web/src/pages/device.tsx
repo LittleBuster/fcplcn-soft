@@ -1,4 +1,7 @@
-/** @file Выбранный PLC: оперативное управление или его постоянный сервисный редактор. */
+/**
+ * @file device.tsx
+ * @brief Выбранный PLC: оперативное управление или его постоянный сервисный редактор.
+ */
 import type { HubSnapshot, DeviceView } from '../../../shared/types.js';
 import type { HubNavigation } from '../hooks/use-hub-navigation';
 import type { HubCommands } from '../hooks/use-hub-commands';
@@ -22,7 +25,7 @@ interface DevicePageProps {
   heatingTile?: Parameters<typeof DeviceDetail>[0]['heatingTile'];
 }
 
-/** Сохраняет ключ и положение вложенного редактора между обновлениями снимка. */
+/** @brief Сохраняет ключ и положение вложенного редактора между обновлениями снимка. */
 export function DevicePage({
   snapshot,
   selected,

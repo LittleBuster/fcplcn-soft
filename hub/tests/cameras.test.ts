@@ -71,6 +71,7 @@ const testedBackend: CameraBackend = {
   },
 };
 
+/** @brief Poll the observable state up to the test deadline. */
 async function waitFor(probe: () => boolean | Promise<boolean>): Promise<void> {
   for (let attempt = 0; attempt < 100; ++attempt) {
     if (await probe()) return;

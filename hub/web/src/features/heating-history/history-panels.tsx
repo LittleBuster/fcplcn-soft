@@ -1,4 +1,7 @@
-/** @file Prepare the chart series for the four Heating history views. */
+/**
+ * @file history-panels.tsx
+ * @brief Prepare the chart series for the four Heating history views.
+ */
 import { useState } from 'preact/hooks';
 import type { HeatingHistory } from '../../../../shared/heating-history.js';
 import { number } from '../../model';
@@ -12,6 +15,7 @@ const panels = [
 ] as const;
 export type HeatingPanel = (typeof panels)[number]['id'];
 
+/** @brief Сопоставляет температуры подачи и обратки. */
 function PipeTemperatures({
   history,
   group,
@@ -66,6 +70,7 @@ function PipeTemperatures({
   );
 }
 
+/** @brief Показывает историю измерений выбранного контура тёплого пола. */
 function FloorHistory({ history }: { history: HeatingHistory }) {
   const [selected, setSelected] = useState('');
   const circuit = history.circuits.find(({ id }) => id === selected);
@@ -119,6 +124,7 @@ function FloorHistory({ history }: { history: HeatingHistory }) {
   );
 }
 
+/** @brief Группирует графики котла, насоса и контуров тёплого пола. */
 export function HeatingHistoryPanels({
   history,
   panel,

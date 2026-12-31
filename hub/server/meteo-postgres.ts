@@ -1,4 +1,7 @@
-/** @file PostgreSQL history for live PLCs and a transactional import of the previous SQLite file. */
+/**
+ * @file meteo-postgres.ts
+ * @brief PostgreSQL history for live PLCs and a transactional import of the previous SQLite file.
+ */
 import { copyFileSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,6 +68,7 @@ const addSample = `
   WHERE excluded.last_minute > hub_meteo_hourly.last_minute
 `;
 
+/** @brief Distinguish an existing regular data file during history import. */
 function isRegularFile(path: string): boolean {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return false;
@@ -108,12 +112,14 @@ async function importLegacyHistory(client: HubSql, directory: string, cutoff: nu
 type MeteoDatabase = Pick<HubDatabase, 'query' | 'transaction'>;
 type Sample = ReturnType<typeof meteoSamples>[number];
 
+/** @brief Persist weather observations and sensor labels in PostgreSQL. */
 export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
   private readonly pending = new Map<string, Promise<void>>();
   private readonly stopCleanup: () => Promise<void>;
   private queuedFrames = 0;
   private closed = false;
 
+  /** @brief Schedule pruning of hourly weather observations beyond the weekly history range. */
   private constructor(
     private readonly database: MeteoDatabase,
     private readonly now: () => number,
@@ -125,6 +131,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     });
   }
 
+  /** @brief Open the persistent weather store and prepare existing records. */
   static async open(database: MeteoDatabase, directory: string, now = Date.now) {
     const cutoff = meteoHistoryRange('week', now()).start;
     await database.transaction(async (client) => {
@@ -142,6 +149,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     return new PostgresMeteoHistoryStore(database, now);
   }
 
+  /** @brief Accept the latest meteo observations for storage. */
   async record(deviceId: string, data: Record<string, unknown>, receivedAt: string): Promise<void> {
     if (this.closed) return;
     const cutoff = meteoHistoryRange('week', this.now()).start;
@@ -164,6 +172,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     }
   }
 
+  /** @brief Write the pending weather measurements. */
   private async write(deviceId: string, samples: readonly Sample[], previous?: Promise<void>) {
     await previous?.catch(() => {});
     await this.database.transaction(async (client) => {
@@ -186,6 +195,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     });
   }
 
+  /** @brief Read hourly observations for a sensor and period. */
   async read(deviceId: string, sensorId: string, period: MeteoHistoryPeriod) {
     const { start, end, count } = meteoHistoryRange(period, this.now());
     const { rows } = await this.database.query<{
@@ -202,6 +212,7 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     return meteoHistoryPoints(start, count, rows);
   }
 
+  /** @brief Find the last known sensor name. */
   async readSensorName(deviceId: string, sensorId: string): Promise<string | null> {
     const { start, end } = meteoHistoryRange('week', this.now());
     const { rows } = await this.database.query<{ name: string }>(
@@ -213,11 +224,13 @@ export class PostgresMeteoHistoryStore implements MeteoHistoryBackend {
     return rows[0]?.name ?? null;
   }
 
+  /** @brief Remove weather history belonging to one PLC. */
   async forgetDevice(deviceId: string): Promise<void> {
     await this.pending.get(deviceId)?.catch(() => {});
     await this.database.query('DELETE FROM hub_meteo_hourly WHERE device_id = $1', [deviceId]);
   }
 
+  /** @brief Flush pending weather observations before shutdown. */
   async close() {
     this.closed = true;
     await Promise.allSettled([...this.pending.values(), this.stopCleanup()]);

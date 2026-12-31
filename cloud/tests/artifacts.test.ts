@@ -1,4 +1,7 @@
-/** @file Real HTTP firmware staging: image validation, private files, quotas and one-use downloads. */
+/**
+ * @file artifacts.test.ts
+ * @brief Real HTTP firmware staging: image validation, private files, quotas and one-use downloads.
+ */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -21,6 +24,7 @@ import type { AddressInfo } from 'node:net';
 import { CloudArtifacts, type ArtifactView } from '../server/artifacts.js';
 import { cloudAppImage } from '../../hub/tests/cloud-fixtures.js';
 
+/** @brief Isolate a firmware artifact store and its test uploads. */
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-cloud-artifacts-'));
   let now = Date.now();

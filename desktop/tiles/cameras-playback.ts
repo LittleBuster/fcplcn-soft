@@ -1,8 +1,13 @@
+/**
+ * @file cameras-playback.ts
+ * @brief Archive loading, segment selection and synchronization.
+ */
 import type { CameraArchive, CameraArchiveInterval } from '../../hub/shared/cameras.ts';
 import type { Choice } from './cameras-model.ts';
 
 export type Tracks = Record<string, { intervals: CameraArchiveInterval[]; error?: string }>;
 
+/** @brief Delay an archive retry until the request is cancelled or ready. */
 function waitToRetry(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
     function done() {
@@ -17,6 +22,7 @@ function waitToRetry(ms: number, signal: AbortSignal) {
 
 // Archive listings share the eight general RPC slots on a hub with other clients.
 // Limit reads per home and retry only this idempotent request if the queue was full.
+/** @brief Limit simultaneous archive requests per home. */
 export async function loadArchives(
   cameras: Choice[],
   signal: AbortSignal,
@@ -62,6 +68,7 @@ export async function loadArchives(
 export type PlaybackPlan = { at: number; streams: Map<string, { at: number; until: number }> };
 
 // One HLS stream can span several adjacent fragments, but must never cross a gap.
+/** @brief Find the end of continuous recorded coverage. */
 function continuousEnd(intervals: CameraArchiveInterval[], at: number) {
   let until = at;
   for (const { startAt, endAt } of intervals) {

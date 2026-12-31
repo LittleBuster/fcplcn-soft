@@ -5,7 +5,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/home.yml'
-      - 'tools/release/github.cjs'
+      - 'tools/release/github.cts'
+      - 'tools/release/dmg/**'
       - 'desktop/**'
       - '!desktop/**/*.md'
       - 'config/product.json'
@@ -20,7 +21,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/home.yml'
-      - 'tools/release/github.cjs'
+      - 'tools/release/github.cts'
+      - 'tools/release/dmg/**'
       - 'desktop/**'
       - '!desktop/**/*.md'
       - 'config/product.json'
@@ -57,12 +59,12 @@ jobs:
         with:
           node-version: '24'
       - name: Test release planning and publication
-        run: node --test desktop/tests/release.test.cjs
+        run: node --test desktop/tests/release.test.cts
       - name: Choose numeric Home version
         id: plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node desktop/scripts/release.cjs prepare
+        run: node desktop/scripts/release.cts prepare
 
   build:
     name: ${{ matrix.target }} · ${{ matrix.arch }}
@@ -99,11 +101,12 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - name: Set version in the runner workspace
         shell: bash
-        run: node scripts/release.cjs stamp "$VERSION"
+        run: node scripts/release.cts stamp "$VERSION"
       - name: Check macOS build architecture
         if: matrix.target == 'mac'
         run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
       - run: npm ci --include=optional --no-audit --no-fund
+      - run: npm run typecheck
       - run: npm test
       - name: Package native app
         if: matrix.target != 'linux'
@@ -114,7 +117,7 @@ jobs:
       - name: Check native package
         id: asset
         shell: bash
-        run: node scripts/release.cjs asset "$VERSION"
+        run: node scripts/release.cts asset "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
           name: home-${{ matrix.target }}-${{ matrix.arch }}
@@ -143,4 +146,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: node desktop/scripts/release.cjs publish "$VERSION" release-assets
+        run: node desktop/scripts/release.cts publish "$VERSION" release-assets

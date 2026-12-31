@@ -1,3 +1,7 @@
+/**
+ * @file remote-power.test.ts
+ * @brief Freshness and connectivity rules for remote boiler power evidence.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REMOTE_BOILER_POWER_TOPIC } from '../shared/remote-power.js';

@@ -1,3 +1,7 @@
+/**
+ * @file meteo_test.cpp
+ * @brief 1-Wire measurement and iButton polling with deterministic device replies.
+ */
 #include "hardware/meteo_codec.h"
 #include "hardware/sensor_ports.h"
 #include "sensors/meteo_sensors.h"
@@ -54,6 +58,11 @@ int activeBuses = 0, conversionCount = 0, dhtReads = 0;
 int releaseFailures = 0;
 std::int16_t dhtHumidity = 563, dhtTemperature = -123;
 
+/**
+ * @brief Construct the ROM address for a simulated temperature probe.
+ * @param serial Serial number used to construct the ROM.
+ * @return Constructed 1-Wire ROM value.
+ */
 std::uint64_t rom(unsigned serial)
 {
     std::array<std::uint8_t, 8> bytes{
@@ -65,6 +74,11 @@ std::uint64_t rom(unsigned serial)
     return result;
 }
 
+/**
+ * @brief Construct a simulated iButton ROM identifier.
+ * @param serial Serial number used to construct the ROM.
+ * @return ROM value of the test key.
+ */
 std::uint64_t key_rom(unsigned serial)
 {
     std::array<std::uint8_t, 8> bytes{
@@ -76,6 +90,10 @@ std::uint64_t key_rom(unsigned serial)
     return result;
 }
 
+/**
+ * @brief Advance time and poll the key reader.
+ * @param milliseconds Elapsed time in milliseconds.
+ */
 void key_step(unsigned milliseconds = 100)
 {
     clockMs += milliseconds;
@@ -85,6 +103,7 @@ void key_step(unsigned milliseconds = 100)
 
 void init();
 
+/** @brief Prepare the reader for a simulated physical touch. */
 void key_ready()
 {
     init();
@@ -93,6 +112,11 @@ void key_ready()
     key_step();
 }
 
+/**
+ * @brief Locate the currently selected device on the test bus.
+ * @param bus Identifier or handle of the simulated bus.
+ * @return Selected device, or null if no device matches.
+ */
 FakeDevice* selected(FakeBus* bus)
 {
     auto& devices = wire[bus->gpio];
@@ -102,6 +126,12 @@ FakeDevice* selected(FakeBus* bus)
     return item == devices.end() ? nullptr : &*item;
 }
 
+/**
+ * @brief Build the sensor scratchpad and its check byte.
+ * @param temperature Temperature reading used by the sensor model.
+ * @param config Resolution bits and configuration for the 1-Wire device.
+ * @return Nine bytes of simulated sensor scratchpad data.
+ */
 std::array<std::uint8_t, 9> scratch(double temperature, std::uint8_t config = 0x7f)
 {
     const auto raw = static_cast<std::uint16_t>(static_cast<std::int16_t>(temperature * 16));
@@ -118,23 +148,31 @@ std::array<std::uint8_t, 9> scratch(double temperature, std::uint8_t config = 0x
     return result;
 }
 
+/** @brief Initialize the simulated 1-Wire devices and polling state. */
 void init()
 {
     CHECK(board_profile_activate(kDefaultBoardProfileId));
     CHECK(meteo_sensors_init() == ESP_OK);
 }
 
+/**
+ * @brief Activate the simulated sensor with the selected protocol.
+ * @param type Selected device or operation type.
+ * @param enabled Whether to enable the requested feature.
+ */
 void configure(MeteoSensorType type = MeteoSensorType::OneWire, bool enabled = true)
 {
     meteo_sensors_configure(enabled, {{"sens-0/1", type}});
 }
 
+/** @brief Advance the firmware worker through a test cycle. */
 void step()
 {
     CHECK(meteo_sensors_test_step());
     CHECK(activeBuses == 0);
 }
 
+/** @brief Check encoding and validation of wire-format values. */
 void codec()
 {
     double value = 999;
@@ -160,6 +198,7 @@ void codec()
     CHECK(!meteo_parse_address("280000000000000g", bytes));
 }
 
+/** @brief Check independent measurements on several 1-Wire devices. */
 void multiwire()
 {
     init();
@@ -186,6 +225,7 @@ void multiwire()
     CHECK(conversionCount == 1);
 }
 
+/** @brief Check temperature and humidity acquisition from the DHT driver. */
 void dht()
 {
     init();
@@ -203,6 +243,7 @@ void dht()
     CHECK(dhtReads == 2);
 }
 
+/** @brief Check discovery behavior when sensor polling is disabled. */
 void scan_disabled()
 {
     init();
@@ -216,6 +257,7 @@ void scan_disabled()
     CHECK(meteo_sensors_request_scan("sens-99/1", true, scan) == ESP_ERR_NOT_FOUND);
 }
 
+/** @brief Check handling of failed or invalid readings. */
 void read_faults()
 {
     init();
@@ -242,6 +284,7 @@ void read_faults()
     CHECK(meteo_sensors_read("sens-0/1").devices[0].available);
 }
 
+/** @brief Check expiry of an incomplete temperature conversion. */
 void conversion_timeout()
 {
     init();
@@ -254,6 +297,7 @@ void conversion_timeout()
     CHECK(result.devices[0].lastSuccessMs == -1);
 }
 
+/** @brief Check invalidation of old sensor samples. */
 void stale()
 {
     init();
@@ -268,6 +312,7 @@ void stale()
     CHECK(!meteo_sensors_read("sens-0/1").available);
 }
 
+/** @brief Check transition between active and replacement configurations. */
 void reconfigure()
 {
     init();
@@ -284,6 +329,7 @@ void reconfigure()
     CHECK(result.temperatureC == -12.3);
 }
 
+/** @brief Check handling of probes using parasitic power. */
 void parasite()
 {
     init();
@@ -295,6 +341,7 @@ void parasite()
     CHECK(result.devices[1].available && result.devices[1].temperatureC == 24);
 }
 
+/** @brief Check polling fairness across independent sensor ports. */
 void fair_ports()
 {
     init();
@@ -313,6 +360,7 @@ void fair_ports()
     CHECK(dhtReads == 1 && activeBuses == 0);
 }
 
+/** @brief Check decoding and validation of key ROM identifiers. */
 void ibutton_codec()
 {
     std::array<std::uint8_t, 8> bytes{};
@@ -330,6 +378,7 @@ void ibutton_codec()
     CHECK(!ibutton_parse_address(address, bytes));
 }
 
+/** @brief Check debounce and release of a physical key. */
 void ibutton_touch()
 {
     init();
@@ -367,6 +416,7 @@ void ibutton_touch()
     CHECK(ibutton_read().eventAddress == meteo_rom_address(key_rom(2)));
 }
 
+/** @brief Check key handling when a bus transaction fails. */
 void ibutton_faults()
 {
     key_ready();
@@ -400,6 +450,7 @@ void ibutton_faults()
     CHECK(ibutton_read().eventSequence == 2);
 }
 
+/** @brief Check enumeration of keys during enrollment. */
 void ibutton_scan()
 {
     init();
@@ -421,6 +472,7 @@ void ibutton_scan()
     CHECK(activeBuses == 0);
 }
 
+/** @brief Check invalidation of an obsolete key observation. */
 void ibutton_stale()
 {
     key_ready();
@@ -433,6 +485,7 @@ void ibutton_stale()
     CHECK(!ibutton_read().available && !ibutton_worker_step());
 }
 
+/** @brief Check reader state when moving the key input to another port. */
 void ibutton_rebind()
 {
     key_ready();
@@ -457,6 +510,7 @@ void ibutton_rebind()
     CHECK(ibutton_read().eventSequence == before.eventSequence + 1);
 }
 
+/** @brief Check key detection while temperature conversion is active. */
 void ibutton_during_conversion()
 {
     key_ready();
@@ -484,6 +538,7 @@ void ibutton_during_conversion()
     duringDelay = {};
 }
 
+/** @brief Check rejection of a key with an invalid check byte. */
 void ibutton_crc()
 {
     key_ready();
@@ -504,6 +559,7 @@ void ibutton_crc()
     CHECK(ibutton_read().eventSequence == 1);
 }
 
+/** @brief Check behavior with several keys on one bus. */
 void ibutton_multiple()
 {
     key_ready();
@@ -525,6 +581,7 @@ void ibutton_multiple()
     CHECK(ibutton_read().eventSequence == 0);
 }
 
+/** @brief Check cancellation of an outstanding enrollment scan. */
 void ibutton_scan_cancel()
 {
     init();
@@ -551,6 +608,7 @@ void ibutton_scan_cancel()
     CHECK(scan.complete && scan.addresses.size() == 1);
 }
 
+/** @brief Check release of a key before accepting a new touch. */
 void ibutton_enrollment_release()
 {
     key_ready();
@@ -583,22 +641,39 @@ void ibutton_enrollment_release()
 }
 }  // namespace
 
+/**
+ * @brief Format an ESP error code for host diagnostics.
+ * @param error Failure code returned or injected by the fixture.
+ * @return Printable name associated with the status code.
+ */
 const char* esp_err_to_name(esp_err_t error)
 {
     return error == ESP_OK ? "ESP_OK" : "FAKE_IO_ERROR";
 }
 
+/**
+ * @brief Read the simulated monotonic clock in microseconds.
+ * @return Simulated monotonic time in microseconds.
+ */
 std::int64_t esp_timer_get_time()
 {
     return clockMs * 1000;
 }
 
+/**
+ * @brief Model worker creation without starting an ESP scheduler.
+ * @return FreeRTOS status for creation of a simulated task.
+ */
 BaseType_t
 xTaskCreate(TaskFunction_t, const char*, std::uint32_t, void*, UBaseType_t, TaskHandle_t*)
 {
     return pdPASS;
 }
 
+/**
+ * @brief Simulate a FreeRTOS worker delay.
+ * @param ticks FreeRTOS ticks to wait.
+ */
 void vTaskDelay(TickType_t ticks)
 {
     clockMs += ticks;
@@ -609,29 +684,55 @@ void vTaskDelay(TickType_t ticks)
     }
 }
 
+/**
+ * @brief Model a digital output level change.
+ * @param level Requested pin level.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_level(gpio_num_t, std::uint32_t level)
 {
     CHECK(level == 1);
     return ESP_OK;
 }
 
+/**
+ * @brief Record the direction selected for a modeled GPIO pin.
+ * @param mode Requested operating mode.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_direction(gpio_num_t, gpio_mode_t mode)
 {
     CHECK(mode == GPIO_MODE_INPUT_OUTPUT_OD);
     return ESP_OK;
 }
 
+/**
+ * @brief Model a GPIO pull resistor selection.
+ * @param mode Requested operating mode.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_pull_mode(gpio_num_t, gpio_pull_mode_t mode)
 {
     CHECK(mode == GPIO_FLOATING);
     return ESP_OK;
 }
 
+/**
+ * @brief Sample a simulated GPIO level.
+ * @return Zero for low or one for high.
+ */
 int gpio_get_level(gpio_num_t)
 {
     return lineLow ? 0 : 1;
 }
 
+/**
+ * @brief Read the scripted humidity and temperature values.
+ * @param type Selected device or operation type.
+ * @param humidity Output for the simulated humidity reading.
+ * @param temperature Temperature reading used by the sensor model.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t
 dht_read_data(dht_sensor_type_t type, gpio_num_t, std::int16_t* humidity, std::int16_t* temperature)
 {
@@ -642,6 +743,13 @@ dht_read_data(dht_sensor_type_t type, gpio_num_t, std::int16_t* humidity, std::i
     return ESP_OK;
 }
 
+/**
+ * @brief Allocate a simulated 1-Wire bus handle.
+ * @param config Configuration supplied by the code under test.
+ * @param rmt RMT peripheral settings supplied by the caller.
+ * @param bus Identifier or handle of the simulated bus.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_new_bus_rmt(const onewire_bus_config_t* config,
                               const onewire_bus_rmt_config_t* rmt,
                               onewire_bus_handle_t* bus)
@@ -655,6 +763,11 @@ esp_err_t onewire_new_bus_rmt(const onewire_bus_config_t* config,
     return ESP_OK;
 }
 
+/**
+ * @brief Model release of the 1-Wire bus and injected cleanup faults.
+ * @param bus Identifier or handle of the simulated bus.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_bus_del(onewire_bus_handle_t bus)
 {
     if (releaseFailures > 0) {
@@ -666,11 +779,23 @@ esp_err_t onewire_bus_del(onewire_bus_handle_t bus)
     return ESP_OK;
 }
 
+/**
+ * @brief Simulate the reset and presence pulse sequence.
+ * @param bus Identifier or handle of the simulated bus.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_bus_reset(onewire_bus_handle_t bus)
 {
     return wire[bus->gpio].empty() ? ESP_ERR_NOT_FOUND : ESP_OK;
 }
 
+/**
+ * @brief Apply a ROM or sensor command on the test bus.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param data Buffer used for the test transfer.
+ * @param size Number of bytes.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t
 onewire_bus_write_bytes(onewire_bus_handle_t bus, const std::uint8_t* data, std::uint8_t size)
 {
@@ -689,6 +814,12 @@ onewire_bus_write_bytes(onewire_bus_handle_t bus, const std::uint8_t* data, std:
     return ESP_OK;
 }
 
+/**
+ * @brief Read a simulated conversion-complete bit.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param bit Destination for the completion bit.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_bus_read_bit(onewire_bus_handle_t bus, std::uint8_t* bit)
 {
     if (bus->command == 0xb4) {
@@ -701,6 +832,13 @@ esp_err_t onewire_bus_read_bit(onewire_bus_handle_t bus, std::uint8_t* bit)
     return ESP_OK;
 }
 
+/**
+ * @brief Transfer the selected device reply.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param bytes Binary payload for this operation.
+ * @param size Number of bytes.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_bus_read_bytes(onewire_bus_handle_t bus, std::uint8_t* bytes, std::size_t size)
 {
     CHECK(bus->command == 0xbe && size == 9);
@@ -716,18 +854,35 @@ esp_err_t onewire_bus_read_bytes(onewire_bus_handle_t bus, std::uint8_t* bytes, 
     return ESP_OK;
 }
 
+/**
+ * @brief Start an enumeration of devices on the test bus.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param iter Active device enumeration.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_new_device_iter(onewire_bus_handle_t bus, onewire_device_iter_handle_t* iter)
 {
     *iter = new FakeIterator{bus};
     return ESP_OK;
 }
 
+/**
+ * @brief Release the device discovery iterator.
+ * @param iter Active device enumeration.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_del_device_iter(onewire_device_iter_handle_t iter)
 {
     delete iter;
     return ESP_OK;
 }
 
+/**
+ * @brief Advance to the next simulated device.
+ * @param iter Active device enumeration.
+ * @param result Destination for the result of the operation.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t onewire_device_iter_get_next(onewire_device_iter_handle_t iter, onewire_device_t* result)
 {
     if (duringSearch) {
@@ -743,6 +898,7 @@ esp_err_t onewire_device_iter_get_next(onewire_device_iter_handle_t iter, onewir
     return ESP_OK;
 }
 
+/** @brief Check retry after a failed 1-Wire bus release. */
 void onewire_release_retry()
 {
     constexpr int pin = 4;
@@ -758,6 +914,7 @@ void onewire_release_retry()
     CHECK(sensor_port_read_dht22(pin).sampledAtMs >= 0 && dhtReads == 1);
 }
 
+/** @brief Check cleanup retries while the 1-Wire bus is idle. */
 void onewire_idle_release_retry()
 {
     init();
@@ -785,6 +942,12 @@ void onewire_idle_release_retry()
     CHECK(meteo_sensors_read("sens-0/1").available);
 }
 
+/**
+ * @brief Select the requested sensor or iButton transaction sequence.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     try {

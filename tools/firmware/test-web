@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-web
+# @brief Check types, build the Preact fixture and run its unit and browser tests.
 set -eu
 
 WEB_SETUP_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

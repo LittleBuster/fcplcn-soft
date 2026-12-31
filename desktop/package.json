@@ -5,36 +5,39 @@
   "version": "1.0.0",
   "private": true,
   "description": "Управление умным домом FCPLCn",
-  "main": "main.cjs",
+  "main": "generated/main.cjs",
   "author": "Denisov Foundation Ltd.",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "build:tiles": "node scripts/tiles.cjs",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tiles.json",
+    "build:tiles": "node scripts/tiles.cts",
     "prestart": "npm run build:tiles",
     "start": "electron .",
     "pretest": "npm run build:tiles",
-    "test": "node --test tests/*.test.cjs",
+    "test": "node --test tests/*.test.cts",
     "pretest:cameras": "npm run build:tiles",
-    "test:cameras": "node scripts/camera-check.cjs",
-    "test:home": "npm run build:tiles && node scripts/home-check.cjs",
+    "test:cameras": "node scripts/camera-check.cts",
+    "test:home": "npm run build:tiles && node scripts/home-check.cts",
     "prepreview": "npm run build:tiles",
-    "preview": "node scripts/preview.cjs",
-    "icons": "node scripts/icon.cjs",
-    "dist:mac": "node scripts/build.cjs mac",
-    "dist:linux": "node scripts/build.cjs linux",
+    "preview": "node scripts/preview.cts",
+    "icons": "node scripts/icon.cts",
+    "dist:mac": "node scripts/build.cts mac",
+    "dist:linux": "node scripts/build.cts linux",
     "dist:linux:docker": "bash scripts/build-linux-docker.sh",
-    "dist:win": "node scripts/build.cjs win"
+    "dist:win": "node scripts/build.cts win"
   },
   "devDependencies": {
     "@electron/asar": "3.4.1",
     "@playwright/test": "1.65.0",
     "@resvg/resvg-wasm": "2.6.2",
+    "@types/node": "24.19.2",
     "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "hls.js": "1.7.5",
-    "preact": "11.2.0"
+    "preact": "11.2.0",
+    "typescript": "7.0.2"
   }
 }

@@ -1,4 +1,7 @@
-/** @file FCPLCn own-VPS entry point: PostgreSQL identities and a private hub MQTT uplink. */
+/**
+ * @file main.ts
+ * @brief FCPLCn own-VPS entry point: PostgreSQL identities and a private hub MQTT uplink.
+ */
 import { log, startLogging, stopLogging } from '../../hub/shared/node/service-log.js';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +15,7 @@ import { CloudArtifacts } from './artifacts.js';
 import { createCloudAccounts } from './application/accounts.js';
 import { CloudHubRepository } from './storage/hubs.js';
 
+/** @brief Initialize cloud services and coordinate orderly shutdown. */
 async function main(): Promise<void> {
   const config = loadCloudConfig();
   startLogging(config.dataDir);

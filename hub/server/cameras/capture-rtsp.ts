@@ -1,4 +1,7 @@
-/** @file Capture camera images and HLS over an RTSP connection pinned to the camera. */
+/**
+ * @file capture-rtsp.ts
+ * @brief Capture camera images and HLS over an RTSP connection pinned to the camera.
+ */
 import { spawn } from 'node:child_process';
 import { readdir, readFile, rm } from 'node:fs/promises';
 import { createConnection, createServer, type Socket } from 'node:net';
@@ -37,6 +40,7 @@ type CaptureFailure =
 
 /** Fixed diagnostic codes are safe to log without including URLs or camera replies. */
 export class CameraCaptureError extends Error {
+  /** @brief Keep the capture diagnostic separate from the public playback message. */
   constructor(readonly diagnostic: CaptureFailure) {
     super('Не удалось продолжить трансляцию камеры.');
   }
@@ -89,6 +93,7 @@ const demoVideo = [
   '15',
 ];
 
+/** @brief Select a frame scaling filter for the requested image quality. */
 function scaleFilter(width: number, height: number) {
   return `scale=w=min(${width}\\,iw):h=min(${height}\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2`;
 }
@@ -103,6 +108,7 @@ export class RtspReplyGuard extends Transform {
   private pending = Buffer.alloc(0);
   private bodyBytes = 0;
 
+  /** @brief Process the next media chunk before passing it to the capture pipeline. */
   override _transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
     let data = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
     try {
@@ -137,6 +143,7 @@ export class RtspReplyGuard extends Transform {
   }
 }
 
+/** @brief Decode the declared camera response length. */
 function contentLength(header: string): number {
   const [statusLine, ...headers] = header.split('\r\n');
   const status = /^RTSP\/1\.0 ([1-5]\d{2})(?: [\x20-\x7e]*)?$/.exec(statusLine);
@@ -157,6 +164,7 @@ function contentLength(header: string): number {
   return length ?? 0;
 }
 
+/** @brief Open a private relay for the configured RTSP source. */
 async function openRtspRelay(target: URL) {
   let decoder: Socket | undefined;
   let camera: Socket | undefined;
@@ -213,8 +221,10 @@ async function openRtspRelay(target: URL) {
   };
 }
 
+/** @brief Distinguish a frame exceeding the JPEG byte limit. */
 class JpegSizeError extends Error {}
 
+/** @brief Encode an individual frame as a JPEG. */
 function encodeJpeg(
   inputArguments: string[],
   signal: AbortSignal,
@@ -281,6 +291,7 @@ function encodeJpeg(
   });
 }
 
+/** @brief Read the pixel dimensions of a JPEG frame. */
 function jpegDimensions(image: Buffer) {
   const end = image.length - 2;
   if (end < 2 || image.readUInt16BE(0) !== 0xffd8 || image.readUInt16BE(end) !== 0xffd9)
@@ -305,6 +316,7 @@ function jpegDimensions(image: Buffer) {
   return null;
 }
 
+/** @brief Produce a JPEG that fits the delivery limit. */
 export async function boundedJpeg(
   image: Buffer,
   signal: AbortSignal,
@@ -340,6 +352,7 @@ export async function boundedJpeg(
   throw new JpegSizeError('Снимок камеры превышает допустимый размер.');
 }
 
+/** @brief Capture a still image from an RTSP stream. */
 export async function captureRtsp(
   target: URL,
   credentials: CameraCredentials,
@@ -362,6 +375,7 @@ export async function captureRtsp(
   return boundedJpeg(frame, signal, options);
 }
 
+/** @brief Scope an RTSP input and its cleanup to a capture operation. */
 async function withRtspInput<T>(
   target: URL,
   credentials: CameraCredentials,
@@ -417,6 +431,7 @@ export async function captureRtspHls(
   );
 }
 
+/** @brief Start synthetic HLS output for a demonstration camera. */
 export function startDemoHlsCapture(directory: string, signal: AbortSignal): Promise<void> {
   return ffmpegHls(directory, signal, 'demo');
 }
@@ -448,6 +463,7 @@ export function startDemoRecording(output: RecordingOutput): Promise<void> {
   return recordSegments(output, 'demo');
 }
 
+/** @brief Write time-based fragments into the camera recorder. */
 async function recordSegments(
   { directory, signal, segment, active, packet }: RecordingOutput,
   source: Buffer | 'demo',
@@ -635,6 +651,7 @@ async function precedingKeyframe(
   }
 }
 
+/** @brief Compute the starting offset for archived playback. */
 export async function archiveSeek(
   fd: number,
   durationMs: number,
@@ -677,6 +694,7 @@ export async function playRecordedVideo(
   });
 }
 
+/** @brief Deliver input bytes to the media process. */
 function feedInput(input: Buffer | Readable | undefined, stdin: Writable, stop: () => void) {
   stdin.on('error', () => {});
   if (input instanceof Readable) {

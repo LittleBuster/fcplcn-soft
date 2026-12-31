@@ -1,4 +1,7 @@
-/** @file Durable interval and sample storage without interpolation across hub restarts. */
+/**
+ * @file thermostat-postgres.ts
+ * @brief Durable interval and sample storage without interpolation across hub restarts.
+ */
 import type { HubDatabase } from './database.js';
 import { applyHubMigrations } from './migrations.js';
 import type {
@@ -43,9 +46,12 @@ const upsertSamples = `
   ON CONFLICT (device_id, thermostat_id, at_ms) DO UPDATE SET temperature_c = excluded.temperature_c
 `;
 
+/** @brief Persist thermostat measurements and state intervals in PostgreSQL. */
 export class PostgresThermostatArchive implements ThermostatArchive {
+  /** @brief Use the hub database for thermostat samples and operating intervals. */
   private constructor(private readonly database: HubDatabase) {}
 
+  /** @brief Prepare the persistent thermostat history tables. */
   static async open(database: HubDatabase) {
     await database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(884062)');
@@ -54,6 +60,7 @@ export class PostgresThermostatArchive implements ThermostatArchive {
     return new PostgresThermostatArchive(database);
   }
 
+  /** @brief Write a batch of temperatures and relay intervals. */
   write(batch: HistoryBatch) {
     return this.database.transaction(async (sql) => {
       if (batch.series.length) await sql.query(upsertSeries, [JSON.stringify(batch.series)]);
@@ -62,6 +69,7 @@ export class PostgresThermostatArchive implements ThermostatArchive {
     });
   }
 
+  /** @brief Load samples and intervals intersecting the selected period. */
   async read(address: Pick<Series, 'deviceId' | 'thermostatId'>, from: number, to: number) {
     const identity = [address.deviceId, address.thermostatId];
     const [[series], spans, samples] = await this.database.transaction(async (sql) => {
@@ -94,6 +102,7 @@ export class PostgresThermostatArchive implements ThermostatArchive {
     return { series, spans, samples };
   }
 
+  /** @brief Remove expired thermostat records. */
   prune(cutoff: number) {
     return this.database.transaction(async (sql) => {
       await sql.query('DELETE FROM hub_thermostat_intervals WHERE end_ms < $1', [cutoff]);
@@ -107,6 +116,7 @@ export class PostgresThermostatArchive implements ThermostatArchive {
     });
   }
 
+  /** @brief Delete archived thermostat observations for one device. */
   removeDevice(deviceId: string) {
     return this.database.transaction(async (sql) => {
       await sql.query('DELETE FROM hub_thermostat_intervals WHERE device_id = $1', [deviceId]);

@@ -1,3 +1,5 @@
+## @file test_metrics.py
+# @brief Exercise counter deltas, gaps and invalid readings without a running Docker daemon.
 import os
 import subprocess
 import time
@@ -7,6 +9,7 @@ from unittest.mock import patch
 from metrics import Metrics, _Counters, _read, _row
 
 
+## @brief Exercise counter deltas, gaps and invalid readings without a running Docker daemon.
 class MetricsTest(unittest.TestCase):
     def test_cpu_uses_one_core_and_network_uses_hub_only(self):
         mib = 2**20
@@ -15,11 +18,23 @@ class MetricsTest(unittest.TestCase):
         db = old._replace(uptime=104, usage_usec=8_400_000, tx=9_000_000)
         broker = old._replace(uptime=103, usage_usec=8_030_000, rx=11_999_999_999)
         after = dict(hub=hub, db=db, broker=broker)
-        self.assertEqual(_row(dict.fromkeys(after, old), after), {
-            "cpu": 161, "hubcpu": 150, "dbcpu": 10, "brokercpu": 1,
-            "mem": 32, "ws": 22, "hubws": 12, "dbws": 5, "brokerws": 5,
-            "rx": 200, "tx": 20, "nb": 25,
-        })
+        self.assertEqual(
+            _row(dict.fromkeys(after, old), after),
+            {
+                "cpu": 161,
+                "hubcpu": 150,
+                "dbcpu": 10,
+                "brokercpu": 1,
+                "mem": 32,
+                "ws": 22,
+                "hubws": 12,
+                "dbws": 5,
+                "brokerws": 5,
+                "rx": 200,
+                "tx": 20,
+                "nb": 25,
+            },
+        )
 
     def test_refuses_stale_or_reset_counters(self):
         old = _Counters(10, 100, 5000, 5, 600, 800, 1)
@@ -42,6 +57,7 @@ class MetricsTest(unittest.TestCase):
         launch = subprocess.Popen
         processes = []
 
+        ## @brief Start the selected workload and wait for its required services.
         def start(_, **kwargs):
             script = 'i=0; while read -r request; do i=$((i+1)); echo "$i 100 22 10 5 5 1"; done'
             process = launch(["sh", "-c", script], **kwargs)

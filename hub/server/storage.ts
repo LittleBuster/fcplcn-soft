@@ -1,10 +1,14 @@
-/** @file Atomic hub-owned names, room labels and card illustrations; PLC settings stay on the device. */
+/**
+ * @file storage.ts
+ * @brief Atomic hub-owned names, room labels and card illustrations; PLC settings stay on the device.
+ */
 import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DeviceLabel } from '../shared/types.js';
 import { isDeviceIllustrationId } from '../shared/device-art.js';
 
+/** @brief Validate the saved name and room for one PLC. */
 export function validLabel(value: unknown): value is string {
   return (
     typeof value === 'string' && Buffer.byteLength(value) <= 96 && !/[\x00-\x1f\x7f]/.test(value)
@@ -37,13 +41,16 @@ function deviceLabels(value: unknown): Record<string, DeviceLabel> {
   return result;
 }
 
+/** @brief Load and persist operator-assigned PLC labels. */
 export class LabelStore {
   readonly path: string;
+  /** @brief Prepare the local directory and file for persisted PLC labels. */
   constructor(directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.path = join(directory, 'devices.json');
   }
 
+  /** @brief Load persisted PLC names and room assignments. */
   load(): Record<string, DeviceLabel> {
     let text: string;
     try {
@@ -65,6 +72,7 @@ export class LabelStore {
     return deviceLabels(value.devices);
   }
 
+  /** @brief Replace the saved label set. */
   save(labels: Record<string, DeviceLabel>): void {
     const document = JSON.stringify({ version: 1, devices: deviceLabels(labels) }, null, 2) + '\n';
     if (Buffer.byteLength(document) > 128 * 1024)

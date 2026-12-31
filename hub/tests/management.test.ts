@@ -5,6 +5,7 @@ import type { EngineSnapshot } from '../src/engine-types.js';
 import type { ManagementRequest, ManagementReply } from '../shared/types.js';
 import { ManagementClient, ManagementError } from '../src/protocol/management.js';
 
+/** @brief Create an isolated management fixture for this test. */
 function fixture(timeout = 1000) {
   const snapshot: EngineSnapshot = {
     broker: { connected: true, error: null },
@@ -27,9 +28,13 @@ function fixture(timeout = 1000) {
     ],
   };
   const sent: ManagementRequest[] = [];
+  let snapshots = 0;
   let client: ManagementClient;
   client = new ManagementClient(
-    () => snapshot,
+    () => {
+      snapshots++;
+      return snapshot;
+    },
     async (_device, request, expiry) => {
       assert.ok(expiry > 0);
       sent.push(request);
@@ -52,7 +57,7 @@ function fixture(timeout = 1000) {
         data,
       }),
     );
-  return { client, snapshot, sent, reply };
+  return { client, snapshot, sent, reply, snapshots: () => snapshots };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -140,9 +145,34 @@ test('disconnect or reboot cancels active and queued work with no replay on a ne
   const third = f.client.request('fcplcn-unit', 'GET', '/config');
   const rejected = assert.rejects(third, /перезапущен/);
   f.snapshot.devices[0].bootId = 'boot-two';
-  f.client.observe();
+  f.client.observe(() => f.snapshot.devices[0].bootId ?? undefined);
   await rejected;
   assert.equal(f.sent.length, 2);
+});
+
+test('observing telemetry checks only queued PLCs once each without reading a snapshot', async () => {
+  const f = fixture();
+  const ids: string[] = [];
+  const current = (id: string) => {
+    ids.push(id);
+    return 'boot-one';
+  };
+  f.client.observe(current);
+  assert.deepEqual(ids, []);
+  assert.equal(f.snapshots(), 0);
+
+  const pending = Promise.allSettled([
+    f.client.request('fcplcn-unit', 'GET', '/config'),
+    f.client.request('fcplcn-unit', 'GET', '/controllers'),
+  ]);
+  const before = f.snapshots();
+  f.client.observe(current);
+  assert.deepEqual(ids, ['fcplcn-unit']);
+  assert.equal(f.snapshots(), before);
+  f.client.observe(() => undefined);
+  assert.ok((await pending).every((reply) => reply.status === 'rejected'));
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.snapshots(), before);
 });
 
 test('an unconfirmed write times out even if the transport never completes; no implicit retry', async () => {

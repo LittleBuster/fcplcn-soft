@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-cli
+# @brief Build and run the PLC cli host tests with isolated hardware substitutes.
 set -eu
 CLI_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 CLI_SOURCE_DIR="$CLI_TOOLS_DIR/../../firmware/tests/cli"

@@ -1,3 +1,7 @@
+/**
+ * @file playwright.config.ts
+ * @brief Serve the built Preact smoke fixture on loopback for browser tests.
+ */
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({

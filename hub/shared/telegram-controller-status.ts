@@ -1,4 +1,7 @@
-/** @file Present confirmed PLC telemetry in the Telegram menu and its preview. */
+/**
+ * @file telegram-controller-status.ts
+ * @brief Present confirmed PLC telemetry in the Telegram menu and its preview.
+ */
 import {
   isNtcSensor,
   isRecord,
@@ -29,11 +32,14 @@ const minimumCycle: Record<string, string> = {
   minimum_off: 'Минимальная пауза',
 };
 
+/** @brief Require a finite number before formatting a measurement. */
 const numeric = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
+/** @brief Render a measurement with its unit and unavailable fallback. */
 export const reading = (value: unknown, unit = ' °C') =>
   numeric(value) ? value.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + unit : '—';
 
+/** @brief Display a reported binary state. */
 const state = (value: unknown, on: string, off: string) =>
   value === true ? on : value === false ? off : 'нет данных';
 
@@ -70,12 +76,15 @@ const heatingRestartOutcomes = new Map([
   ['unconfirmed', 'переключение реле не подтверждено'],
 ]);
 
+/** @brief Translate a boiler protection phase. */
 export const heatingProtectionStateLabel = (value: unknown) =>
   (typeof value === 'string' && heatingProtectionStates.get(value)) || 'нет данных';
 
+/** @brief Translate the current boiler restart phase. */
 export const heatingRestartStateLabel = (value: unknown) =>
   (typeof value === 'string' && heatingRestartStates.get(value)) || 'нет данных';
 
+/** @brief Explain the most recent restart outcome. */
 export const heatingRestartOutcomeLabel = (value: unknown) =>
   typeof value === 'string' ? heatingRestartOutcomes.get(value) : undefined;
 
@@ -107,6 +116,7 @@ export function boilerProtectionLines(value: unknown): string[] {
 
 type StatusSection = [heading: string, ...details: string[]];
 
+/** @brief Describe missing or stale monitoring data. */
 export function monitoringUnavailable(
   module: { fresh: boolean; enabled: boolean } | undefined,
   freshDevice: boolean,
@@ -117,6 +127,7 @@ export function monitoringUnavailable(
   return null;
 }
 
+/** @brief Group power and heating observations into bot sections. */
 export function monitoringSections(
   monitoring: DeviceMonitoringView | undefined,
   kind: TelegramMonitoringKind,
@@ -167,20 +178,25 @@ export function monitoringSections(
   return sections;
 }
 
+/** @brief Present the controller operating mode. */
 const mode = (value: unknown) =>
   value === 'heating' ? '🔥 Нагрев' : value === 'cooling' ? '❄️ Охлаждение' : 'не задан';
 
+/** @brief Label a confirmed output state. */
 const output = (port: unknown, value: unknown, on: string, off: string, fresh: boolean) =>
   port === '' ? 'не назначен' : state(fresh ? value : null, on, off);
 
+/** @brief Describe water presence for a level sensor. */
 const water = (value: unknown) => state(value, 'есть', 'нет');
 
+/** @brief Format the thermostat’s reported temperature. */
 function thermostatTemperature(item: Row): string {
   return (item.sensorAvailable ?? item.available) === true && numeric(item.temperatureC)
     ? reading(item.temperatureC)
     : 'нет показаний';
 }
 
+/** @brief Describe thermostat mode and heating demand. */
 function thermostatStatus(item: Row): string {
   if (item.inhibited === true) return 'заблокирован';
   if (item.enabled !== true) return 'выключен';
@@ -193,6 +209,7 @@ function thermostatStatus(item: Row): string {
   return 'поддерживает температуру';
 }
 
+/** @brief Resolve the watering rule’s tank label. */
 function irrigationTank(device: DeviceView, item: Row): string {
   if (item.tankId === '') return 'Без бака';
   if (remoteTankReference(item.tankId)) {
@@ -387,6 +404,7 @@ export function controllerItemDetails(
   return info;
 }
 
+/** @brief Show the current security phase in a bot message. */
 function securityPhase(data: Row): string {
   const phase = phases[text(data.phase)];
   return typeof phase === 'string' ? phase : 'Неизвестный режим охраны';
@@ -481,10 +499,12 @@ export const telegramSettingLabels = {
   tankId: '🛢 Бак',
 } as const;
 
+/** @brief Format a tank selection including fallback identity. */
 export function telegramTankChoiceLabel(id: string, label: string): string {
   return `${id ? '🛢' : '➖'} ${label}`;
 }
 
+/** @brief Name the available float levels for the selected sensor count. */
 export function telegramLevelChoiceLabels(levelCount: number): string[] {
   if (levelCount === 3) return ['💧 Нижний', '💧 Средний', '💧 Верхний'];
   if (levelCount === 2) return ['💧 Нижний', '💧 Верхний'];

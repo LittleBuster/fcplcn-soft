@@ -1,4 +1,7 @@
-/** @file Durable cloud Telegram grants, retries and cutover deduplication in PostgreSQL. */
+/**
+ * @file telegram-deliveries.test.ts
+ * @brief Durable cloud Telegram grants, retries and cutover deduplication in PostgreSQL.
+ */
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
@@ -17,6 +20,7 @@ import {
 const databaseUrl = process.env.FCPLCN_CLOUD_TEST_DATABASE_URL;
 const options = { skip: !databaseUrl };
 
+/** @brief Create an isolated Telegram delivery store. */
 async function fixture(t: TestContext) {
   assert.ok(databaseUrl);
   const schema = 'telegram_deliveries_' + randomBytes(8).toString('hex');
@@ -65,6 +69,7 @@ async function fixture(t: TestContext) {
   return { db, home, ingress };
 }
 
+/** @brief Build a sample alarm event for the delivery queue. */
 const event = (message: string) => ({ id: randomUUID(), at: new Date().toISOString(), message });
 
 test(

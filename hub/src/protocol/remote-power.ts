@@ -1,4 +1,7 @@
-/** @file Reply to PLC boiler protection polls with short-lived power observations. */
+/**
+ * @file remote-power.ts
+ * @brief Reply to PLC boiler protection polls with short-lived power observations.
+ */
 import {
   REMOTE_BOILER_POWER_TOPIC,
   REMOTE_BOILER_POWER_TTL_MS,
@@ -41,6 +44,7 @@ interface PowerRegistry {
   label(id: string): string | undefined;
 }
 
+/** @brief Validate a single monitored power line. */
 function isPowerLine(value: unknown): value is PowerLine {
   return (
     object(value) &&
@@ -53,17 +57,21 @@ function isPowerLine(value: unknown): value is PowerLine {
   );
 }
 
+/** @brief Answer local broker requests for fresh boiler supply observations. */
 export class RemotePowerDirectory {
   private readonly reports = new Map<string, PowerReport>();
   private readonly requests = new Map<string, { bootId: string; sequence: number; at: number }>();
 
+  /** @brief Use registry heartbeats and transport to share fresh power line readings. */
   constructor(private readonly registry: PowerRegistry) {}
 
+  /** @brief Remove the cached power lines of one PLC. */
   forget(id: string) {
     this.reports.delete(id);
     this.requests.delete(id);
   }
 
+  /** @brief Accept current power observations from a reporting device. */
   report(id: string, data: Record<string, unknown>) {
     const device = this.registry.devices.get(id);
     const at = this.registry.now();
@@ -92,6 +100,7 @@ export class RemotePowerDirectory {
     });
   }
 
+  /** @brief Respond to a request for a specific remote power line. */
   reply(id: string, data: Record<string, unknown>) {
     const target = this.registry.devices.get(id);
     const at = this.registry.now();
@@ -150,6 +159,7 @@ export class RemotePowerDirectory {
     }
   }
 
+  /** @brief Return fresh power line observations for one device. */
   private powerLines(deviceId: string, at: number): PowerLine[] {
     const device = this.registry.devices.get(deviceId);
     const report = this.reports.get(deviceId);

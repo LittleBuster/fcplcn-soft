@@ -1,4 +1,7 @@
-/** @file Обзор оборудования и список PLC с фильтрами по имени и помещению. */
+/**
+ * @file devices.tsx
+ * @brief Обзор оборудования и список PLC с фильтрами по имени и помещению.
+ */
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../shared/types.js';
@@ -19,7 +22,7 @@ interface DevicesPageProps {
   renderGrid?: (devices: HubSnapshot['devices']) => ComponentChildren;
 }
 
-/** Общий список сохраняет фильтры при переходах между обзором и выбранным PLC. */
+/** @brief Общий список сохраняет фильтры при переходах между обзором и выбранным PLC. */
 export function DevicesPage({
   snapshot,
   navigation,

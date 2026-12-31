@@ -1,4 +1,7 @@
-/** @file Верхняя панель: переход между домами, профиль и выход из облака. */
+/**
+ * @file cloud-topbar.tsx
+ * @brief Верхняя панель: переход между домами, профиль и выход из облака.
+ */
 import type { CloudSession, HomeView } from '../../../shared/api.js';
 import type { CloudView } from '../app/types';
 import { Icon } from '../icons';
@@ -17,6 +20,7 @@ interface CloudTopbarProps {
   onLogout: () => Promise<void>;
 }
 
+/** @brief Display home selection, inbox status and the current account. */
 export function CloudTopbar({
   session,
   isAdmin,

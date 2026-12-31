@@ -1,3 +1,7 @@
+/**
+ * @file modbus_rtu_driver_test.cpp
+ * @brief Modbus RTU timing, framing and direction on a simulated UART.
+ */
 #include "hardware/board_profile.h"
 #include "hardware/modbus_rtu.h"
 #include "mock_idf.h"
@@ -76,12 +80,14 @@ struct MockUart {
     std::deque<std::uint8_t> rxRing;
 } uart;
 
+/** @brief Choose the board profile with the required RS-485 interface. */
 void select_modern_board()
 {
     board.id = kCurrentBoardProfileId;
     board.rs485 = BoardRs485{kUart, 8, 47, kDirection, true, true};
 }
 
+/** @brief Set up the simulated RS-485 port for the next exchange. */
 void configure_port()
 {
     Frame received;
@@ -109,6 +115,7 @@ void configure_port()
     CHECK(uart.config.stop_bits == UART_STOP_BITS_2 && uart.characterGapBits == 87);
 }
 
+/** @brief Check matching of RTU responses to outstanding transactions. */
 void replies()
 {
     select_modern_board();
@@ -135,6 +142,7 @@ void replies()
     CHECK(!framingError.reply && received.size == 0 && !uart.directionHigh);
 }
 
+/** @brief Check automatic bus direction changes during RTU exchanges. */
 void automatic_direction()
 {
     board.rs485 = BoardRs485{kUart, kAutomaticTx, 38, UART_PIN_NO_CHANGE, false, true};
@@ -157,6 +165,7 @@ void automatic_direction()
     CHECK(configure({}) == ESP_OK && uart.installs == 2);
 }
 
+/** @brief Check termination of an RTU exchange without a valid reply. */
 void timeout()
 {
     select_modern_board();
@@ -201,6 +210,14 @@ void timeout()
     CHECK(!uart.directionHigh && !uart.directionMuxed && !uart.installed);
 }
 
+/**
+ * @brief Supply register values to the simulated RTU server.
+ * @param first First address in the requested range.
+ * @param values Register values transferred by the server.
+ * @param count Number of entries to process.
+ * @param context Callback state supplied by the caller.
+ * @return True when the register buffer is ready.
+ */
 bool register_reader(std::uint16_t first, std::uint16_t* values, std::size_t count, void* context)
 {
     CHECK(first == 1 && count == 2);
@@ -210,6 +227,10 @@ bool register_reader(std::uint16_t first, std::uint16_t* values, std::size_t cou
     return true;
 }
 
+/**
+ * @brief Construct a test RTU request in wire order.
+ * @return Encoded RTU request bytes.
+ */
 std::vector<std::uint8_t> server_request()
 {
     Frame frame;
@@ -217,6 +238,10 @@ std::vector<std::uint8_t> server_request()
     return {frame.bytes.begin(), frame.bytes.begin() + frame.size};
 }
 
+/**
+ * @brief Build the expected RTU server response.
+ * @return Captured RTU response bytes.
+ */
 std::vector<std::uint8_t> server_reply()
 {
     std::vector<std::uint8_t> data{17, 4, 4, 0xff, 0x9c, 0x80, 0x00};
@@ -226,6 +251,7 @@ std::vector<std::uint8_t> server_reply()
     return data;
 }
 
+/** @brief Verify RTU server replies and exception handling. */
 void server()
 {
     board.rs485 = BoardRs485{kUart, kAutomaticTx, 38, UART_PIN_NO_CHANGE, false, true};
@@ -256,6 +282,7 @@ void server()
     CHECK(calls == 1 && uart.sends == 1);
 }
 
+/** @brief Check response selection on a bus with multiple slave addresses. */
 void server_multidrop()
 {
     select_modern_board();
@@ -312,6 +339,7 @@ void server_multidrop()
     CHECK(calls == 3 && uart.sends == 2);
 }
 
+/** @brief Check handoff between server receive and response phases. */
 void server_handoff()
 {
     select_modern_board();
@@ -332,6 +360,7 @@ void server_handoff()
     CHECK(calls == 1 && uart.sends == 2);
 }
 
+/** @brief Check rejection of a delayed server frame. */
 void server_late_frame()
 {
     select_modern_board();
@@ -355,6 +384,7 @@ void server_late_frame()
     CHECK(calls == 2 && uart.sends == 2);
 }
 
+/** @brief Check Modbus write-coil echo against the original request. */
 void coil_echo()
 {
     board.rs485 = BoardRs485{kUart, kAutomaticTx, 38, UART_PIN_NO_CHANGE, false, true};
@@ -409,11 +439,22 @@ void coil_echo()
 }
 }  // namespace
 
+/**
+ * @brief Supply the board capabilities used by the test driver.
+ * @return Board profile selected for the test.
+ */
 const BoardProfile& board_profile_active()
 {
     return board;
 }
 
+/**
+ * @brief Retrieve the next simulated event within the supplied timeout.
+ * @param queue Handle of the simulated event queue.
+ * @param result Destination for the result of the operation.
+ * @param ticks FreeRTOS ticks to wait.
+ * @return FreeRTOS status indicating whether a queued event was read.
+ */
 int xQueueReceive(QueueHandle_t queue, void* result, TickType_t ticks)
 {
     CHECK(queue == &uart);
@@ -430,6 +471,11 @@ int xQueueReceive(QueueHandle_t queue, void* result, TickType_t ticks)
     return pdTRUE;
 }
 
+/**
+ * @brief Clear pending UART events.
+ * @param queue Handle of the simulated event queue.
+ * @return FreeRTOS status of the queue reset.
+ */
 int xQueueReset(QueueHandle_t queue)
 {
     CHECK(queue == &uart);
@@ -438,17 +484,32 @@ int xQueueReset(QueueHandle_t queue)
     return pdTRUE;
 }
 
+/**
+ * @brief Count UART events waiting for the driver.
+ * @param queue Handle of the simulated event queue.
+ * @return Number of events waiting in the simulated queue.
+ */
 unsigned uxQueueMessagesWaiting(QueueHandle_t queue)
 {
     CHECK(queue == &uart);
     return !uart.scheduled.empty() && uart.scheduled.front().atUs <= uart.timeUs;
 }
 
+/**
+ * @brief Simulate a FreeRTOS worker delay.
+ * @param ticks FreeRTOS ticks to wait.
+ */
 void vTaskDelay(TickType_t ticks)
 {
     uart.timeUs += kTickUs * ticks;
 }
 
+/**
+ * @brief Record the direction selected for a modeled GPIO pin.
+ * @param gpio GPIO number in the board profile.
+ * @param mode Requested operating mode.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_direction(gpio_num_t gpio, int mode)
 {
     CHECK(mode == GPIO_MODE_OUTPUT);
@@ -456,6 +517,12 @@ esp_err_t gpio_set_direction(gpio_num_t gpio, int mode)
     return ESP_OK;
 }
 
+/**
+ * @brief Model a digital output level change.
+ * @param gpio GPIO number in the board profile.
+ * @param level Requested pin level.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_level(gpio_num_t gpio, std::uint32_t level)
 {
     if (uart.mode == UART_MODE_UART) {
@@ -468,6 +535,13 @@ esp_err_t gpio_set_level(gpio_num_t gpio, std::uint32_t level)
     return ESP_OK;
 }
 
+/**
+ * @brief Record the GPIO signal used for hardware direction control.
+ * @param gpio GPIO number in the board profile.
+ * @param signal Peripheral output signal assigned to the GPIO.
+ * @param invert Whether to invert the output signal.
+ * @param invertEnable Whether to invert the output enable signal.
+ */
 void esp_rom_gpio_connect_out_signal(std::uint32_t gpio,
                                      std::uint32_t signal,
                                      bool invert,
@@ -482,16 +556,29 @@ void esp_rom_gpio_connect_out_signal(std::uint32_t gpio,
     }
 }
 
+/**
+ * @brief Model a ROM delay using the host fixture clock.
+ * @param us Duration in microseconds.
+ */
 void esp_rom_delay_us(std::uint32_t us)
 {
     uart.timeUs += us;
 }
 
+/**
+ * @brief Read the simulated monotonic clock in microseconds.
+ * @return Simulated monotonic time in microseconds.
+ */
 std::int64_t esp_timer_get_time()
 {
     return uart.timeUs;
 }
 
+/**
+ * @brief Resolve the simulated UART register block.
+ * @param port Port assigned to the test device.
+ * @return Simulated hardware registers for the requested UART.
+ */
 uart_dev_t* UART_LL_GET_HW(uart_port_t port)
 {
     CHECK(port == kUart);
@@ -500,24 +587,48 @@ uart_dev_t* UART_LL_GET_HW(uart_port_t port)
     return &peripheral;
 }
 
+/**
+ * @brief Record the receive timeout threshold.
+ * @param device Simulated device register block.
+ * @param threshold Trigger level for the UART hardware.
+ */
 void uart_ll_set_rx_tout(uart_dev_t* device, std::uint16_t threshold)
 {
     CHECK(device == &peripheral);
     uart.characterGapBits = threshold;
 }
 
+/**
+ * @brief Inspect the number of bytes waiting in the simulated FIFO.
+ * @param device Simulated device register block.
+ * @return Number of bytes available in the modeled receive FIFO.
+ */
 std::uint32_t uart_ll_get_rxfifo_len(uart_dev_t* device)
 {
     CHECK(device == &peripheral);
     return uart.rxInFifoFromUs <= uart.timeUs && uart.timeUs < uart.rxInFifoUntilUs ? 1 : 0;
 }
 
+/**
+ * @brief Check the current driver installation state.
+ * @param port Port assigned to the test device.
+ * @return True when the test UART driver is installed.
+ */
 bool uart_is_driver_installed(uart_port_t port)
 {
     CHECK(port == kUart);
     return uart.installed;
 }
 
+/**
+ * @brief Create a simulated UART and its event queue.
+ * @param port Port assigned to the test device.
+ * @param rx Receive pin or receive buffer capacity.
+ * @param tx Transmit pin or transmit buffer capacity.
+ * @param queueLength Event queue capacity.
+ * @param queue Handle of the simulated event queue.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t
 uart_driver_install(uart_port_t port, int rx, int tx, int queueLength, QueueHandle_t* queue, int)
 {
@@ -529,6 +640,11 @@ uart_driver_install(uart_port_t port, int rx, int tx, int queueLength, QueueHand
     return ESP_OK;
 }
 
+/**
+ * @brief Remove the simulated serial driver.
+ * @param port Port assigned to the test device.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_driver_delete(uart_port_t port)
 {
     CHECK(port == kUart && uart.installed && !uart.directionMuxed && !uart.directionHigh);
@@ -537,6 +653,12 @@ esp_err_t uart_driver_delete(uart_port_t port)
     return ESP_OK;
 }
 
+/**
+ * @brief Record the selected UART framing parameters.
+ * @param port Port assigned to the test device.
+ * @param config Configuration supplied by the code under test.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_param_config(uart_port_t port, const uart_config_t* config)
 {
     CHECK(port == kUart && config->flow_ctrl == UART_HW_FLOWCTRL_DISABLE);
@@ -544,6 +666,12 @@ esp_err_t uart_param_config(uart_port_t port, const uart_config_t* config)
     return ESP_OK;
 }
 
+/**
+ * @brief Apply the selected simulated UART mode.
+ * @param port Port assigned to the test device.
+ * @param mode Requested operating mode.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_set_mode(uart_port_t port, int mode)
 {
     const bool manualDirection = board.rs485->directionGpio >= 0;
@@ -553,6 +681,12 @@ esp_err_t uart_set_mode(uart_port_t port, int mode)
     return ESP_OK;
 }
 
+/**
+ * @brief Record the receive FIFO interrupt threshold.
+ * @param port Port assigned to the test device.
+ * @param threshold Trigger level for the UART hardware.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_set_rx_full_threshold(uart_port_t port, int threshold)
 {
     CHECK(port == kUart);
@@ -560,24 +694,45 @@ esp_err_t uart_set_rx_full_threshold(uart_port_t port, int threshold)
     return ESP_OK;
 }
 
+/**
+ * @brief Suspend receive interrupt delivery in the test model.
+ * @param port Port assigned to the test device.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_disable_rx_intr(uart_port_t port)
 {
     CHECK(port == kUart);
     return ESP_OK;
 }
 
+/**
+ * @brief Resume receive interrupt delivery in the test model.
+ * @param port Port assigned to the test device.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_enable_rx_intr(uart_port_t port)
 {
     CHECK(port == kUart);
     return ESP_OK;
 }
 
+/**
+ * @brief Record whether the driver requests idle receive timeouts.
+ * @param port Port assigned to the test device.
+ * @param enabled Whether to enable the requested feature.
+ */
 void uart_set_always_rx_timeout(uart_port_t port, bool enabled)
 {
     CHECK(port == kUart);
     uart.alwaysRxTimeout = enabled;
 }
 
+/**
+ * @brief Apply the selected set of interrupt sources.
+ * @param port Port assigned to the test device.
+ * @param enableMask Bitmask of UART interrupt sources.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_enable_intr_mask(uart_port_t port, std::uint32_t enableMask)
 {
     CHECK(port == kUart);
@@ -585,6 +740,15 @@ esp_err_t uart_enable_intr_mask(uart_port_t port, std::uint32_t enableMask)
     return ESP_OK;
 }
 
+/**
+ * @brief Record the serial line pin assignments.
+ * @param port Port assigned to the test device.
+ * @param tx Transmit pin or transmit buffer capacity.
+ * @param rx Receive pin or receive buffer capacity.
+ * @param rts Pin assigned to the direction output.
+ * @param cts Pin assigned to clear-to-send.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_set_pin(uart_port_t port, int tx, int rx, int rts, int cts)
 {
     CHECK(port == kUart && !uart.directionHigh);
@@ -593,6 +757,11 @@ esp_err_t uart_set_pin(uart_port_t port, int tx, int rx, int rts, int cts)
     return ESP_OK;
 }
 
+/**
+ * @brief Discard bytes waiting in the simulated UART.
+ * @param port Port assigned to the test device.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_flush_input(uart_port_t port)
 {
     CHECK(port == kUart && !uart.directionHigh);
@@ -600,6 +769,12 @@ esp_err_t uart_flush_input(uart_port_t port)
     return ESP_OK;
 }
 
+/**
+ * @brief Inspect the pending receive byte count.
+ * @param port Port assigned to the test device.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_get_buffered_data_len(uart_port_t port, std::size_t* length)
 {
     CHECK(port == kUart);
@@ -607,6 +782,12 @@ esp_err_t uart_get_buffered_data_len(uart_port_t port, std::size_t* length)
     return ESP_OK;
 }
 
+/**
+ * @brief Record a change of the serial direction line.
+ * @param port Port assigned to the test device.
+ * @param level Requested pin level.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_set_rts(uart_port_t port, int level)
 {
     CHECK(port == kUart && uart.mode == UART_MODE_RS485_HALF_DUPLEX && (level == 0 || level == 1));
@@ -616,6 +797,12 @@ esp_err_t uart_set_rts(uart_port_t port, int level)
     return ESP_OK;
 }
 
+/**
+ * @brief Inspect the simulated transmit capacity.
+ * @param port Port assigned to the test device.
+ * @param size Number of bytes.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_get_tx_buffer_free_size(uart_port_t port, std::size_t* size)
 {
     CHECK(port == kUart);
@@ -628,6 +815,13 @@ esp_err_t uart_get_tx_buffer_free_size(uart_port_t port, std::size_t* size)
     return ESP_OK;
 }
 
+/**
+ * @brief Capture the RTU request transmitted to the test port.
+ * @param port Port assigned to the test device.
+ * @param bytes Binary payload for this operation.
+ * @param size Number of bytes.
+ * @return Number of bytes accepted by the simulated transmitter.
+ */
 int uart_write_bytes(uart_port_t port, const void* bytes, std::size_t size)
 {
     CHECK(port == kUart && uart.installed);
@@ -642,6 +836,14 @@ int uart_write_bytes(uart_port_t port, const void* bytes, std::size_t size)
     return static_cast<int>(size);
 }
 
+/**
+ * @brief Consume bytes from the scripted RTU reply.
+ * @param port Port assigned to the test device.
+ * @param bytes Binary payload for this operation.
+ * @param size Number of bytes.
+ * @param ticks FreeRTOS ticks to wait.
+ * @return Number of bytes copied into the destination buffer.
+ */
 int uart_read_bytes(uart_port_t port, void* bytes, std::uint32_t size, TickType_t ticks)
 {
     CHECK(port == kUart && !uart.directionHigh && ticks == 0);
@@ -651,6 +853,12 @@ int uart_read_bytes(uart_port_t port, void* bytes, std::uint32_t size, TickType_
     return static_cast<int>(size);
 }
 
+/**
+ * @brief Model the completion or timeout of a transmission.
+ * @param port Port assigned to the test device.
+ * @param ticks FreeRTOS ticks to wait.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t ticks)
 {
     CHECK(port == kUart && ticks > 0 && uart.ringChecksBeforeEmpty == 0);
@@ -675,6 +883,12 @@ esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t ticks)
     return ESP_OK;
 }
 
+/**
+ * @brief Expose a scripted RS-485 collision indication.
+ * @param port Port assigned to the test device.
+ * @param collision Destination for the simulated collision flag.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t uart_get_collision_flag(uart_port_t port, bool* collision)
 {
     CHECK(port == kUart);
@@ -682,6 +896,12 @@ esp_err_t uart_get_collision_flag(uart_port_t port, bool* collision)
     return ESP_OK;
 }
 
+/**
+ * @brief Replay the selected RTU exchange through the simulated UART.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     try {

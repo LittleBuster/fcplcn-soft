@@ -1,5 +1,7 @@
-/** @file Названия встроенных сценариев, статусов и пояснения результатов. */
-
+/**
+ * @file labels.ts
+ * @brief Названия встроенных сценариев, статусов и пояснения результатов.
+ */
 import type {
   SceneActionResult,
   SceneControllerKind,
@@ -27,6 +29,7 @@ const runLabels: Record<SceneRun['status'], string> = {
   interrupted: 'Запуск прерван',
 };
 
+/** @brief Форматирует результат выполнения сценария. */
 export function runLabel(run: SceneRun): string {
   if (run.status === 'empty' && houseSecurityAction(run.sceneId)) return 'Охрана не подтверждена';
   if (run.status === 'completed' && run.results.some(({ status }) => status === 'skipped'))
@@ -43,7 +46,7 @@ export const resultLabels: Record<SceneActionResult['status'], string> = {
 };
 
 /**
- * Заменяет внутренние сообщения протокола понятной причиной отказа или отсутствия подтверждения.
+ * @brief Заменяет внутренние сообщения протокола понятной причиной отказа или отсутствия подтверждения.
  */
 export function readableError(error: string | null): string {
   if (!error) return '';
@@ -54,6 +57,7 @@ export function readableError(error: string | null): string {
   return 'Действие не выполнено. Проверьте состояние PLC.';
 }
 
+/** @brief Подбирает заголовок модуля для редактора сценариев. */
 export function sceneControllerTitle(kind: SceneControllerKind): string {
   return kind === 'heating' ? 'Отопление' : titles[kind];
 }
@@ -66,11 +70,12 @@ const stateLabels: Partial<Record<SceneControllerKind, [enable: string, disable:
   heating: ['Разрешить отопление', 'Приостановить отопление'],
 };
 
+/** @brief Формирует читаемое описание действия над выбранным оборудованием. */
 export function sceneActionText(kind: SceneControllerKind, value: boolean): string {
   return (stateLabels[kind] ?? ['Включить', 'Выключить'])[value ? 0 : 1];
 }
 
-/** Формирует подпись подтверждения с понятным названием операции. */
+/** @brief Формирует подпись подтверждения с понятным названием операции. */
 export function actionLabel({ controller, value, itemId, itemName }: SceneActionResult): string {
   const action = sceneActionText(controller, value);
   const target = itemName || itemId;

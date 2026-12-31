@@ -1,3 +1,7 @@
+/**
+ * @file esp_err.h
+ * @brief ESP-IDF status codes used by the host fixture.
+ */
 #pragma once
 
 #include <cstdint>

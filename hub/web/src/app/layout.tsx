@@ -1,4 +1,7 @@
-/** @file Постоянная оболочка панели: меню, верхняя строка и подпись состояния. */
+/**
+ * @file layout.tsx
+ * @brief Постоянная оболочка панели: меню, верхняя строка и подпись состояния.
+ */
 import type { ComponentChildren } from 'preact';
 import type { SessionView, HubSnapshot, DeviceView } from '../../../shared/types.js';
 import { isSystemPage, type View } from './types';
@@ -18,7 +21,7 @@ interface HubLayoutProps {
   children: ComponentChildren;
 }
 
-/** Не пересоздаёт рабочее пространство и вложенный редактор при опросе состояний. */
+/** @brief Не пересоздаёт рабочее пространство и вложенный редактор при опросе состояний. */
 export function HubLayout({
   session,
   snapshot,

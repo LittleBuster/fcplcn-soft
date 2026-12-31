@@ -1,4 +1,7 @@
-/** @file Durable results of PLC commands and observed connection losses. */
+/**
+ * @file activity-journal.ts
+ * @brief Durable results of PLC commands and observed connection losses.
+ */
 import { log } from '../shared/node/service-log.js';
 import { pruneActivity, type DeviceOutage } from '../shared/activity.js';
 import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
@@ -11,12 +14,14 @@ const recent = 100;
 const retryMs = 2000;
 const maxQueued = 1024;
 
+/** @brief Remove expired activity from the retained journal. */
 async function pruneJournal(sql: HubSql, cutoff: Date) {
   await sql.query('DELETE FROM hub_command_journal WHERE created_at <= $1', [cutoff]);
   // Use the recovery time so a long outage can still close after a restart.
   await sql.query('DELETE FROM hub_device_outages WHERE online_at <= $1', [cutoff]);
 }
 
+/** @brief Persist device activity, command outcomes and connection outages. */
 export class ActivityJournal {
   private readonly queued = new Map<string, DeviceOutage>();
   private readonly pendingResults = new Map<string, CommandView>();
@@ -27,6 +32,7 @@ export class ActivityJournal {
   private outageError = false;
   private commandError = false;
 
+  /** @brief Schedule retries for pending journal entries and expire old activity. */
   private constructor(
     private readonly database: HubDatabase,
     readonly commands: CommandView[],
@@ -40,6 +46,7 @@ export class ActivityJournal {
     });
   }
 
+  /** @brief Initialize durable activity and outage history. */
   static async open(database: HubDatabase): Promise<ActivityJournal> {
     const { commands, outages } = await database.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(884071)');
@@ -73,6 +80,7 @@ export class ActivityJournal {
     return new ActivityJournal(database, commands, outages);
   }
 
+  /** @brief Record an operation awaiting confirmation. */
   async commandStarted(command: CommandView): Promise<void> {
     await this.database.query(
       'INSERT INTO hub_command_journal (id, created_at, entry) VALUES ($1, $2, $3)',
@@ -80,6 +88,7 @@ export class ActivityJournal {
     );
   }
 
+  /** @brief Associate a completed operation with its journal entry. */
   async commandFinished(command: CommandView): Promise<void> {
     const writes = this.finalWrites.get(command.deviceId) ?? new Set<Promise<void>>();
     this.finalWrites.set(command.deviceId, writes);
@@ -93,6 +102,7 @@ export class ActivityJournal {
     }
   }
 
+  /** @brief Queue a confirmed command result for persistence. */
   private async recordResult(command: CommandView): Promise<void> {
     try {
       await this.saveResults([command]);
@@ -106,6 +116,7 @@ export class ActivityJournal {
     }
   }
 
+  /** @brief Write outstanding command outcomes to storage. */
   private async saveResults(commands: CommandView[]): Promise<void> {
     // A delayed retry must not recreate a command after the retention window.
     const cutoff = Date.now() - HISTORY_WINDOW_MS;
@@ -121,6 +132,7 @@ export class ActivityJournal {
     );
   }
 
+  /** @brief Track a newly opened or resolved connection outage. */
   outageChanged(outage: DeviceOutage): void {
     if (outage.onlineAt !== null) {
       const restored = this.outages.find((row) => row.id === outage.id);
@@ -135,6 +147,7 @@ export class ActivityJournal {
     void this.flush();
   }
 
+  /** @brief Query outage intervals for the connection graph. */
   async readConnectionOutages(
     deviceId: string | null,
     from: string,
@@ -155,6 +168,7 @@ export class ActivityJournal {
     return [...rows.map(({ entry }) => entry), ...beforeRead, ...buffered()];
   }
 
+  /** @brief Wait for pending journal writes. */
   private flush(): Promise<void> {
     if (!this.queued.size && !this.pendingResults.size) return Promise.resolve();
     this.draining ??= Promise.all([this.saveOutages(), this.retryResults()])
@@ -165,6 +179,7 @@ export class ActivityJournal {
     return this.draining;
   }
 
+  /** @brief Retry results retained after a storage failure. */
   private async retryResults(): Promise<void> {
     while (this.pendingResults.size) {
       const frame = [...this.pendingResults.values()].slice(0, recent);
@@ -180,6 +195,7 @@ export class ActivityJournal {
     }
   }
 
+  /** @brief Persist pending device connection transitions. */
   private async saveOutages(): Promise<void> {
     // A recovery can arrive while its opening row is being written. Keep the newer snapshot.
     while (this.queued.size) {
@@ -212,6 +228,7 @@ export class ActivityJournal {
     }
   }
 
+  /** @brief Drop stored history for a deliberately removed device. */
   async forgetDevice(deviceId: string): Promise<void> {
     await Promise.all(this.finalWrites.get(deviceId) ?? []);
     for (const [id, outage] of this.queued) {
@@ -232,6 +249,7 @@ export class ActivityJournal {
     });
   }
 
+  /** @brief Stop the journal after flushing remaining records. */
   async close(): Promise<void> {
     clearInterval(this.retry);
     await this.stopCleanup();

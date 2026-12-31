@@ -1,4 +1,6 @@
+## @file menu.py
 """Start and supervise interactive FCPLCn simulations from a terminal."""
+
 from __future__ import annotations
 
 import argparse
@@ -18,10 +20,12 @@ from lib.terminal_menu import choose
 PROGRESS = DeploymentProgress(1)
 
 
+## @brief Keep the active simulation under terminal ownership until the menu exits.
 @contextmanager
 def session():
     running = {}
 
+    ## @brief Convert an interrupt signal into a controlled shutdown of the current run.
     def interrupt(*_):
         raise KeyboardInterrupt
 
@@ -38,6 +42,7 @@ def session():
                     sim.stop()
 
 
+## @brief Start the selected workload and wait for its required services.
 def start(running, mode, config, full):
     sim = Simulation(mode, config=config, full=full)
     running[mode] = sim
@@ -46,9 +51,11 @@ def start(running, mode, config, full):
     PROGRESS.note(f"Журнал — {sim.log}")
 
 
+## @brief Display the available simulation modes and handle the selected action.
 def menu(running, config):
     results = {}
 
+    ## @brief Build the choices appropriate for the current simulator state.
     def choices():
         for key, sim in list(running.items()):
             code = sim.poll()
@@ -70,8 +77,11 @@ def menu(running, config):
 
     while True:
         mode = choose(
-            PRODUCT["name"] + "  /  Симулятор", choices, "Выберите стенд",
-            "Остановить всё и выйти", "Завершить только запущенные из этого меню процессы",
+            PRODUCT["name"] + "  /  Симулятор",
+            choices,
+            "Выберите стенд",
+            "Остановить всё и выйти",
+            "Завершить только запущенные из этого меню процессы",
         )
         if mode is None:
             return 0
@@ -82,10 +92,16 @@ def menu(running, config):
             continue
         full = False
         if mode == "bench":
-            full = choose("Нагрузочный стенд", {
-                "1": ("Короткий прогон", "Проверка потоков и записи", False),
-                "2": ("Полный прогон", "Замер нагрузки с записью архива", True),
-            }, "Выберите режим", "Назад", "Вернуться к списку стендов")
+            full = choose(
+                "Нагрузочный стенд",
+                {
+                    "1": ("Короткий прогон", "Проверка потоков и записи", False),
+                    "2": ("Полный прогон", "Замер нагрузки с записью архива", True),
+                },
+                "Выберите режим",
+                "Назад",
+                "Вернуться к списку стендов",
+            )
             if full is None:
                 continue
         results.pop(mode, None)
@@ -97,8 +113,11 @@ def menu(running, config):
             print(paint(str(exc), "error", sys.stderr), file=sys.stderr)
 
 
+## @brief Start and supervise interactive FCPLCn simulations from a terminal.
 def main():
-    parser = argparse.ArgumentParser(prog="./simulate.sh", description="Без аргументов откроется меню симуляций.")
+    parser = argparse.ArgumentParser(
+        prog="./simulate.sh", description="Без аргументов откроется меню симуляций."
+    )
     parser.add_argument("mode", choices=MODES, nargs="?", help="запустить один стенд до Ctrl+C")
     parser.add_argument("--config", type=Path, help="конфигурация двух домов в JSON")
     parser.add_argument("--full", action="store_true", help="полный прогон нагрузочного стенда")

@@ -1,4 +1,7 @@
-/** @file Capture one optional security image without delaying the durable alarm text. */
+/**
+ * @file alarm-photos.ts
+ * @brief Capture one optional security image without delaying the durable alarm text.
+ */
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,6 +18,7 @@ const identifier = new RegExp(`^${cameraIdPattern}$`);
 const maxPending = 4;
 const maxFiles = 32;
 
+/** @brief Check whether an alarm photograph can be retained. */
 function acceptable(jpeg: Buffer) {
   return (
     jpeg.length >= 5 &&
@@ -27,12 +31,14 @@ function acceptable(jpeg: Buffer) {
   );
 }
 
+/** @brief Store and retrieve private security alarm photographs. */
 export class SecurityAlarmPhotos {
   private readonly pending = new Map<string, { abort: AbortController; work: Promise<void> }>();
   private readonly memory = new Map<string, Buffer>();
   private readonly directory?: string;
   private lastPrune = 0;
 
+  /** @brief Set the pending photo location and optional camera capture callback. */
   constructor(
     directory?: string,
     private readonly capture?: SecurityAlarmCapture,
@@ -70,6 +76,7 @@ export class SecurityAlarmPhotos {
     return id;
   }
 
+  /** @brief Read a privately stored alarm image. */
   async read(id: string): Promise<string | undefined> {
     if (!identifier.test(id)) return;
     await this.pending.get(id)?.work;
@@ -88,12 +95,14 @@ export class SecurityAlarmPhotos {
     }
   }
 
+  /** @brief Delete an image no longer referenced by an alarm. */
   async remove(id: string): Promise<void> {
     if (!identifier.test(id)) return;
     this.memory.delete(id);
     if (this.directory) await unlink(join(this.directory, id + '.jpg')).catch(() => {});
   }
 
+  /** @brief Cancel pending alarm image capture. */
   abort(): void {
     for (const { abort } of this.pending.values()) abort.abort();
   }
@@ -125,6 +134,7 @@ export class SecurityAlarmPhotos {
     }
   }
 
+  /** @brief Save a validated photograph for a security event. */
   private async save(id: string, jpeg: Buffer): Promise<void> {
     const directory = this.directory;
     if (!directory) {

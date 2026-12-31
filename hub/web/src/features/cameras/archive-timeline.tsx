@@ -1,4 +1,7 @@
-/** @file Календарь архива и шкала доступных записей в локальном времени браузера. */
+/**
+ * @file archive-timeline.tsx
+ * @brief Календарь архива и шкала доступных записей в локальном времени браузера.
+ */
 import type { RefObject } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type {
@@ -9,17 +12,21 @@ import type {
 import { api } from '../../api';
 import { Icon } from '../../icons';
 
+/** @brief Дополняет компонент даты или времени до двух цифр. */
 const pad = (value: number) => String(value).padStart(2, '0');
 
+/** @brief Преобразует момент записи в местную дату для календаря. */
 function localDate(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** @brief Форматирует время фрагмента по часам браузера. */
 function localTime(at: number) {
   const date = new Date(at);
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+/** @brief Прибавляет позицию проигрывателя в секундах к началу записи в миллисекундах. */
 export function archivePlaybackTime(startAt: number, position: number): number {
   return Number.isFinite(position) ? startAt + Math.floor(position * 1000) : startAt;
 }
@@ -29,6 +36,7 @@ type ArchiveState =
   | { kind: 'loaded'; day: string; archive: CameraArchive }
   | { kind: 'error'; day: string; message: string };
 
+/** @brief Связывает календарь и шкалу записей камеры с позицией проигрывателя. */
 export function CameraArchiveTimeline({
   cameraId,
   recordingStatus,
@@ -100,6 +108,7 @@ export function CameraArchiveTimeline({
       setPlayingFragment(undefined);
       return;
     }
+    /** @brief Синхронизирует отметку на шкале с воспроизводимым фрагментом. */
     const updatePlayingFragment = () => {
       const position = archivePlaybackTime(playbackStart, video.currentTime);
       setPlayingFragment(

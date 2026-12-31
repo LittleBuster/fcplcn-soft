@@ -1,5 +1,7 @@
-/** @file Страница PLC: его оборудование, имя, помещение и иллюстрация. */
-
+/**
+ * @file device-detail.tsx
+ * @brief Страница PLC: его оборудование, имя, помещение и иллюстрация.
+ */
 import type { ComponentChildren, ComponentType } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import type { DeviceView } from '../../../shared/types.js';
@@ -34,7 +36,7 @@ import { SecurityPanel } from './security-panel';
 import { SecurityZoneGrid } from './security-zone-grid';
 import type { CommandAction, ConfigureIrrigation } from './types';
 
-/** Объединяет управление оборудованием, сведения о PLC и черновики имени и иллюстрации. */
+/** @brief Объединяет управление оборудованием, сведения о PLC и черновики имени и иллюстрации. */
 export function DeviceDetail({
   device,
   filter,
@@ -69,7 +71,7 @@ export function DeviceDetail({
   onConfigure?: () => void;
   unlinkAction?: ComponentChildren;
   onSecurityTouch?: (deviceId: string) => Promise<void>;
-  /** Home uses one paged grid for the current filter, including «Все». */
+  /** @brief Home uses one paged grid for the current filter, including «Все». */
   moduleGrid?: ComponentType<{ class: string; children: ComponentChildren }>;
   renderItem?: Parameters<typeof SecurityZoneGrid>[0]['renderItem'];
   heatingTile?: ComponentChildren;
@@ -114,11 +116,13 @@ export function DeviceDetail({
   }
   const total = modules.reduce((count, group) => count + group.items.length, 0);
 
+  /** @brief Чередует типы оборудования, сохраняя порядок каналов внутри каждого модуля. */
   function equipment(groups: typeof modules) {
     const entries = groups.flatMap((group) => group.items.map((_, index) => ({ group, index })));
     // Чередуем типы в общем списке, сохраняя порядок элементов каждого модуля.
     if (groups.length > 1) entries.sort((a, b) => a.index - b.index);
 
+    /** @brief Размещает выбранные каналы и зоны охраны в общей сетке. */
     function renderGrid(zones: ComponentChildren[] = []) {
       return (
         <Grid class="equipment-grid">

@@ -1,5 +1,7 @@
-/** @file SVG-иллюстрации помещений и оборудования FCPLCn без внешних ресурсов. */
-
+/**
+ * @file device-art.tsx
+ * @brief SVG-иллюстрации помещений и оборудования FCPLCn без внешних ресурсов.
+ */
 import type { ComponentChildren } from 'preact';
 import {
   DEFAULT_DEVICE_ILLUSTRATION,
@@ -9,7 +11,7 @@ import {
 import { PlcBoardIllustration, usesModelBoardArt } from './board-illustration';
 import './device-art.css';
 
-/** Задаёт общую плоскость основания и тень для архитектурных иллюстраций. */
+/** @brief Задаёт общую плоскость основания и тень для архитектурных иллюстраций. */
 function Ground() {
   return (
     <>
@@ -19,7 +21,7 @@ function Ground() {
   );
 }
 
-/** Рисует окно с рамой и бликом, различимыми в уменьшенной карточке. */
+/** @brief Рисует окно с рамой и бликом, различимыми в уменьшенной карточке. */
 function Window({
   x,
   y,
@@ -52,7 +54,7 @@ function Window({
   );
 }
 
-/** Рисует комнатное растение с заданным положением и масштабом. */
+/** @brief Рисует комнатное растение с заданным положением и масштабом. */
 function Plant({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
   return (
     <g transform={`translate(${x} ${y}) scale(${scale})`}>
@@ -66,7 +68,7 @@ function Plant({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
   );
 }
 
-/** Рисует дерево для уличных сцен с заданным положением и масштабом. */
+/** @brief Рисует дерево для уличных сцен с заданным положением и масштабом. */
 function Tree({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
   return (
     <g transform={`translate(${x} ${y}) scale(${scale})`}>
@@ -84,7 +86,7 @@ function Tree({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
   );
 }
 
-/** Задаёт общую геометрию комнаты для интерьерных сцен. */
+/** @brief Задаёт общую геометрию комнаты для интерьерных сцен. */
 function Room() {
   return (
     <>
@@ -96,7 +98,7 @@ function Room() {
   );
 }
 
-/** Рисует автомобиль, переиспользуемый в сценах гаража и парковки. */
+/** @brief Рисует автомобиль, переиспользуемый в сценах гаража и парковки. */
 function Car({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
   return (
     <g transform={`translate(${x} ${y}) scale(${scale})`}>
@@ -113,7 +115,7 @@ function Car({ x, y, scale = 1 }: { x: number; y: number; scale?: number }) {
   );
 }
 
-/** Рисует вентиль инженерного оборудования. */
+/** @brief Рисует вентиль инженерного оборудования. */
 function Valve({ x, y }: { x: number; y: number }) {
   return (
     <g transform={`translate(${x} ${y})`}>
@@ -126,7 +128,7 @@ function Valve({ x, y }: { x: number; y: number }) {
 
 type Scene = Exclude<DeviceIllustrationId, 'board'>;
 
-/** У каждой сцены своя композиция; повторяющиеся строительные детали вынесены в общие элементы. */
+/** @brief У каждой сцены своя композиция; повторяющиеся строительные детали вынесены в общие элементы. */
 const scenes: Record<Scene, () => ComponentChildren> = {
   house: () => (
     <>
@@ -757,7 +759,7 @@ const scenes: Record<Scene, () => ComponentChildren> = {
 };
 
 /**
- * Выбирает сцену по сохранённому идентификатору; неизвестное значение оставляет изображение PLC.
+ * @brief Выбирает сцену по сохранённому идентификатору; неизвестное значение оставляет изображение PLC.
  */
 export function DeviceArt({
   id,

@@ -1,4 +1,7 @@
-/** @file Bounded, persistent wall-clock scheduling with no catch-up or command replay. */
+/**
+ * @file scheduler.ts
+ * @brief Bounded, persistent wall-clock scheduling with no catch-up or command replay.
+ */
 import {
   closeSync,
   fsyncSync,
@@ -41,7 +44,9 @@ const MAX_CLAIMS = 4096;
 const MAX_EVENTS = 30;
 const MAX_DUE = 32;
 const MAX_STORE_BYTES = 2 * 1024 * 1024;
+/** @brief Resolve the requested minute in the schedule clock. */
 const minuteOf = (value: number) => Math.floor(value / 60_000);
+/** @brief Explain the scheduling decision for a scene. */
 const reason = (error: unknown) =>
   (error instanceof Error ? error.message : 'Неизвестная ошибка').slice(0, 1000);
 const weekdays: Record<string, number> = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
@@ -117,6 +122,7 @@ export class SceneScheduler {
   private lastMinute: number | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
+  /** @brief Restore scheduling checkpoints using the selected clock and execution guard. */
   constructor(
     private readonly scenes: Scenes,
     private readonly options: Options = {},

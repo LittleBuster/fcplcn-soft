@@ -1,5 +1,7 @@
-/** @file Безопасное представление снимков PLC: подписи, телеметрия и сводные показатели. */
-
+/**
+ * @file model.ts
+ * @brief Безопасное представление снимков PLC: подписи, телеметрия и сводные показатели.
+ */
 import type { CommandView, ControllerKind, DeviceView, HubSnapshot } from '../../shared/types.js';
 import type { IconName } from './icons';
 
@@ -39,17 +41,17 @@ export const kinds: ControllerKind[] = [
   'leaks',
 ];
 
-/** Принимает только строку; значения другого типа заменяются запасной подписью. */
+/** @brief Принимает только строку; значения другого типа заменяются запасной подписью. */
 export const text = (value: unknown, fallback = ''): string =>
   typeof value === 'string' ? value : fallback;
 
 /**
- * Принимает только конечное число; отсутствующее или некорректное значение остаётся неизвестным.
+ * @brief Принимает только конечное число; отсутствующее или некорректное значение остаётся неизвестным.
  */
 export const number = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
 
-/** Оставляет в массиве только объекты строк телеметрии. */
+/** @brief Оставляет в массиве только объекты строк телеметрии. */
 export const rows = (value: unknown): Row[] =>
   Array.isArray(value)
     ? value.filter((row): row is Row =>
@@ -57,13 +59,13 @@ export const rows = (value: unknown): Row[] =>
       )
     : [];
 
-/** Форматирует температуру с одним десятичным знаком или показывает отсутствие показания. */
+/** @brief Форматирует температуру с одним десятичным знаком или показывает отсутствие показания. */
 export const temperature = (value: unknown): string =>
   number(value) === null
     ? '—'
     : (value as number).toLocaleString('ru-RU', { maximumFractionDigits: 1 });
 
-/** У выключенного термостата ПЛК может не публиковать рабочее измерение.
+/** @brief У выключенного термостата ПЛК может не публиковать рабочее измерение.
  * В этом случае показываем только свежие данные привязанного местного датчика. */
 export function thermostatTemperature(device: DeviceView, item: Row, fresh: boolean): string {
   if (!fresh) return '—';
@@ -79,15 +81,16 @@ export function thermostatTemperature(device: DeviceView, item: Row, fresh: bool
   return temperature(source.temperatureC);
 }
 
-/** Выбирает имя PLC с запасным вариантом в виде его стабильного идентификатора. */
+/** @brief Выбирает имя PLC с запасным вариантом в виде его стабильного идентификатора. */
 export const deviceName = (device: DeviceView) => device.name || device.id;
 
+/** @brief Возвращает сведения об отоплении при назначенном котле или насосе. */
 export function configuredHeating(device: DeviceView) {
   const heating = device.monitoring?.heating;
   return heating?.boilerAssigned || heating?.pumpAssigned ? heating : undefined;
 }
 
-/** Переводит состояние связи PLC в подпись для пользователя. */
+/** @brief Переводит состояние связи PLC в подпись для пользователя. */
 export const statusText = (device: DeviceView) =>
   ({
     online: 'На связи',
@@ -96,7 +99,7 @@ export const statusText = (device: DeviceView) =>
     unknown: 'Ожидаем данные',
   })[device.status];
 
-/** Переводит результат команды в подпись, отличая ожидание от подтверждения. */
+/** @brief Переводит результат команды в подпись, отличая ожидание от подтверждения. */
 export const commandText = (command: CommandView) =>
   ({
     pending: 'Ожидаем PLC',
@@ -105,7 +108,7 @@ export const commandText = (command: CommandView) =>
     unknown: 'Не подтверждено',
   })[command.status];
 
-/** Форматирует локальное время события; отсутствие времени отображается прочерком. */
+/** @brief Форматирует локальное время события; отсутствие времени отображается прочерком. */
 export function time(value: string | null): string {
   return value
     ? new Date(value).toLocaleTimeString('ru-RU', {
@@ -116,7 +119,7 @@ export function time(value: string | null): string {
     : '—';
 }
 
-/** Представляет время работы PLC в днях, часах и минутах. */
+/** @brief Представляет время работы PLC в днях, часах и минутах. */
 export function uptime(value: number | null): string {
   if (value === null) return '—';
   const days = Math.floor(value / 86400);
@@ -125,7 +128,7 @@ export function uptime(value: number | null): string {
   return days ? `${days} д ${hours} ч` : hours ? `${hours} ч ${minutes} мин` : `${minutes} мин`;
 }
 
-/** Считает показатели обзора только по свежим устройствам и свежим состояниям модулей. */
+/** @brief Считает показатели обзора только по свежим устройствам и свежим состояниям модулей. */
 export function metrics(snapshot: HubSnapshot) {
   const fresh = snapshot.devices.filter((device) => device.online && device.status === 'online');
   let outputs = 0;

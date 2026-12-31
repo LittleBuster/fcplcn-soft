@@ -1,3 +1,7 @@
+/**
+ * @file plc-network.ts
+ * @brief Wired and wireless network settings.
+ */
 /** Reuse the firmware forms, live readings and validation inside the Home editor. */
 import { addGroups } from './plc-groups';
 import { setupRs485 } from './plc-rs485';
@@ -6,6 +10,7 @@ import './plc-network.css';
 const byId = (id: string) => document.getElementById(id)!;
 const check = (id: string) => byId(id).closest('label')!;
 
+/** @brief Group related network fields. */
 function box(className: string, ...children: Element[]) {
   const node = document.createElement('div');
   node.className = className;
@@ -13,6 +18,7 @@ function box(className: string, ...children: Element[]) {
   return node;
 }
 
+/** @brief Render a heading for the selected network interface. */
 function heading(text: string, icon: string) {
   const node = document.createElement('h3');
   node.className = 'icon-heading';
@@ -26,6 +32,7 @@ function heading(text: string, icon: string) {
   return node;
 }
 
+/** @brief Render current interface readings. */
 function readings(...ids: string[]) {
   const list = document.createElement('dl');
   list.className = 'status-list';
@@ -33,6 +40,7 @@ function readings(...ids: string[]) {
   return list;
 }
 
+/** @brief Summarize wireless connectivity. */
 function wifiStatus() {
   const card = byId('wifi-status-card');
   const ap = box(
@@ -53,6 +61,7 @@ function wifiStatus() {
   return card;
 }
 
+/** @brief Summarize wired connectivity. */
 function ethernetStatus() {
   const card = byId('ethernet-status-title').closest('aside')!;
   const link = box(
@@ -71,11 +80,13 @@ function ethernetStatus() {
   return card;
 }
 
+/** @brief Create a labeled network setting. */
 function field(id: string) {
   return box('net-field', document.querySelector('label[for="' + id + '"]')!, byId(id));
 }
 
 // The first legend stays interactive when the firmware disables its fieldset.
+/** @brief Build permitted network setting choices. */
 function options(
   fields: HTMLElement,
   title: string,
@@ -90,6 +101,7 @@ function options(
   return fields;
 }
 
+/** @brief Build the wireless configuration form. */
 function wifiFields(mode: 'ap' | 'sta') {
   const ap = mode === 'ap';
   const fields = byId(mode + '-fields');
@@ -116,6 +128,7 @@ function wifiFields(mode: 'ap' | 'sta') {
   );
 }
 
+/** @brief Connect fields to the selected interface. */
 function setupInterface(kind: 'wifi' | 'ethernet') {
   const form = byId(kind + '-form');
   const wifi = kind === 'wifi';
@@ -159,6 +172,7 @@ function setupInterface(kind: 'wifi' | 'ethernet') {
   byId('panel-' + kind).append(form);
 }
 
+/** @brief Initialize both PLC network interfaces. */
 export function setupNetwork() {
   const panel = byId('panel-network');
   // Keep the firmware navigation handlers in charge of the active interface and polling.

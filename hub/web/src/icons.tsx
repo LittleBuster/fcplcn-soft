@@ -1,5 +1,7 @@
-/** @file Единый набор SVG-иконок и изображение платы для интерфейса FCPLCn. */
-
+/**
+ * @file icons.tsx
+ * @brief Единый набор SVG-иконок и изображение платы для интерфейса FCPLCn.
+ */
 import type { ComponentChildren } from 'preact';
 import { homeIcons } from './home-icons';
 
@@ -355,7 +357,7 @@ const drawings: Record<IconName, ComponentChildren> = {
   ),
 };
 
-/** Рисует именованную иконку из общего набора с необязательным дополнительным классом. */
+/** @brief Рисует именованную иконку из общего набора с необязательным дополнительным классом. */
 export function Icon({ name, className = '' }: { name: IconName; className?: string }) {
   return (
     <svg
@@ -375,7 +377,7 @@ export function Icon({ name, className = '' }: { name: IconName; className?: str
   );
 }
 
-/** Рисует стандартную плату PLC для карточек без выбранной тематической иллюстрации. */
+/** @brief Рисует стандартную плату PLC для карточек без выбранной тематической иллюстрации. */
 export function BoardArt() {
   return (
     <svg class="board-art" viewBox="0 0 280 160" fill="none" aria-hidden="true" focusable="false">

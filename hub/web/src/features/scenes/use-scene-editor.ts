@@ -1,5 +1,7 @@
-/** @file Локальный черновик сценария, выбор целей и сохранение с проверкой ревизии. */
-
+/**
+ * @file use-scene-editor.ts
+ * @brief Локальный черновик сценария, выбор целей и сохранение с проверкой ревизии.
+ */
 import { useRef, useState } from 'preact/hooks';
 import type { SceneAppearance } from '../../../../shared/scene-appearance.js';
 import { houseSecurityAction } from '../../../../shared/scene-targets.js';
@@ -10,7 +12,7 @@ import { createEditorTargets } from './editor-targets';
 import { builtinIds, standardKinds } from './editor-options';
 import type { SceneEditorProps } from './types';
 
-/** Удерживает исходную ревизию и поля формы до явного успешного сохранения. */
+/** @brief Удерживает исходную ревизию и поля формы до явного успешного сохранения. */
 export function useSceneEditor({
   definition,
   devices,
@@ -51,14 +53,14 @@ export function useSceneEditor({
     actionKinds,
   );
 
-  /** Обновляет только выбранную строку черновика действий. */
+  /** @brief Обновляет только выбранную строку черновика действий. */
   function change(id: string, patch: Partial<SceneAction>) {
     setActions((values) =>
       values.map((action) => (action.id === id ? { ...action, ...patch } : action)),
     );
   }
 
-  /** Перемещает действие внутри черновика, не выходя за границы списка. */
+  /** @brief Перемещает действие внутри черновика, не выходя за границы списка. */
   function reorder(index: number, direction: number) {
     setActions((values) => {
       const result = [...values];
@@ -69,7 +71,7 @@ export function useSceneEditor({
     });
   }
 
-  /** Отправляет действия и расписание с исходной ревизией; конфликт сохраняет открытый черновик. */
+  /** @brief Отправляет действия и расписание с исходной ревизией; конфликт сохраняет открытый черновик. */
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (disabled || saving) return;
@@ -103,7 +105,7 @@ export function useSceneEditor({
     }
   }
 
-  /** Удаляет пользовательский сценарий с проверкой ревизии; встроенные сценарии защищены. */
+  /** @brief Удаляет пользовательский сценарий с проверкой ревизии; встроенные сценарии защищены. */
   async function remove() {
     if (builtin || isNew || saving || disabled) return;
     setSaving(true);
@@ -147,5 +149,5 @@ export function useSceneEditor({
   };
 }
 
-/** Контракт черновика для простых компонентов полей редактора. */
+/** @brief Контракт черновика для простых компонентов полей редактора. */
 export type SceneEditorModel = ReturnType<typeof useSceneEditor>;

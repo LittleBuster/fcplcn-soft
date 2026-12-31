@@ -25,6 +25,7 @@ const config: CloudSettings = {
   },
 };
 
+/** @brief Build a pre-migration configuration to verify backward compatibility. */
 function legacy() {
   const state = defaultTelegramState();
   state.config.token = token;

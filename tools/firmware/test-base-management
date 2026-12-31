@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-management
+# @brief Build and run the PLC management host tests with isolated hardware substitutes.
 set -eu
 MANAGEMENT_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 MANAGEMENT_SOURCE_DIR="$MANAGEMENT_TOOLS_DIR/../../firmware/tests/management"

@@ -32,6 +32,7 @@ const id = 'fcplcn-main';
 const service = '/controllers/leaks/valve';
 const cloudPath = `/devices/${id}/service${service}`;
 
+/** @brief Create an isolated leak protection fixture for this test. */
 function fixture() {
   const item = structuredClone(zone);
   const device: DeviceView = {

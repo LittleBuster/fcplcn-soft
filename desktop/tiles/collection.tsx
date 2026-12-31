@@ -1,7 +1,11 @@
+/**
+ * @file collection.tsx
+ * @brief Paged collections and detail dialogs.
+ */
 /** Fixed-viewport lists and native dialogs for the Home shadow roots. */
 import { toChildArray, type ComponentChildren } from 'preact';
 import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { pageWindow } from '../../hub/web/src/features/pult/layout.mjs';
+import { pageWindow } from '../../hub/web/src/features/pult/layout.mts';
 import { Icon, type IconName } from '../../hub/web/src/icons';
 import { Pager } from './pager';
 import './collection.css';
@@ -15,6 +19,7 @@ interface CollectionProps {
   children: ComponentChildren;
 }
 
+/** @brief Paginate items according to the available space. */
 export function Collection({
   label,
   className = '',
@@ -127,6 +132,7 @@ interface SheetProps {
   footer?: ComponentChildren;
 }
 
+/** @brief Present a controller detail dialog. */
 export function Sheet({
   title,
   subtitle,

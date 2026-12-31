@@ -1,3 +1,7 @@
+/**
+ * @file driver.cpp
+ * @brief Processor temperature driver with injected installation and read errors.
+ */
 #include "test_driver.h"
 #include "esp_log.h"
 
@@ -24,16 +28,28 @@ std::atomic<unsigned> installs{0}, enables{0}, uninstalls{0}, reads{0}, warnings
     max_parallel_reads{0};
 }  // namespace test_driver
 
+/**
+ * @brief Format an ESP error code for host diagnostics.
+ * @param error Failure code returned or injected by the fixture.
+ * @return Printable name associated with the status code.
+ */
 const char* esp_err_to_name(esp_err_t error)
 {
     return error == ESP_OK ? "ESP_OK" : "ESP_FAIL";
 }
 
+/** @brief Record a warning raised by the metrics collector. */
 void metrics_test_log_warning(const char*, const char*, ...)
 {
     ++test_driver::warnings;
 }
 
+/**
+ * @brief Simulate allocating the ESP temperature sensor handle.
+ * @param config Configuration supplied by the code under test.
+ * @param output Destination for the simulated sensor handle.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t temperature_sensor_install(const temperature_sensor_config_t* config,
                                      temperature_sensor_handle_t* output)
 {
@@ -48,6 +64,11 @@ esp_err_t temperature_sensor_install(const temperature_sensor_config_t* config,
     return ESP_OK;
 }
 
+/**
+ * @brief Simulate enabling the installed chip sensor.
+ * @param sensor Installed sensor handle.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t temperature_sensor_enable(temperature_sensor_handle_t sensor)
 {
     ++test_driver::enables;
@@ -58,6 +79,11 @@ esp_err_t temperature_sensor_enable(temperature_sensor_handle_t sensor)
     return test_driver::enable_result;
 }
 
+/**
+ * @brief Release the simulated chip temperature sensor.
+ * @param sensor Installed sensor handle.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t temperature_sensor_uninstall(temperature_sensor_handle_t sensor)
 {
     ++test_driver::uninstalls;
@@ -67,6 +93,12 @@ esp_err_t temperature_sensor_uninstall(temperature_sensor_handle_t sensor)
     return ESP_OK;
 }
 
+/**
+ * @brief Supply the configured temperature sample or a driver error.
+ * @param sensor Installed sensor handle.
+ * @param output Destination for the chip temperature in degrees Celsius.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t temperature_sensor_get_celsius(temperature_sensor_handle_t sensor, float* output)
 {
     ++test_driver::reads;

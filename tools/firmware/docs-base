@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+## @file docs-base
 """Check every source contract, then generate the FCPLCn firmware API reference."""
 
 import json
@@ -8,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 
+## @brief Check every source contract, then generate the FCPLCn firmware API reference.
 def main():
     root = Path(__file__).resolve().parents[2]
     coverage = subprocess.run([str(root / "tools/firmware/check-doxygen")], cwd=root)
@@ -17,7 +19,9 @@ def main():
     if not doxygen:
         raise SystemExit("Doxygen is missing; install it with brew install doxygen")
     identity = json.loads((root / "config/product.json").read_text())
-    output = Path(os.environ.get("FCPLCN_DOCS_DIR", "~/esp/build/fcplcn/docs")).expanduser().resolve()
+    output = (
+        Path(os.environ.get("FCPLCN_DOCS_DIR", "~/esp/build/fcplcn/docs")).expanduser().resolve()
+    )
     output.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ)
     environment.update(

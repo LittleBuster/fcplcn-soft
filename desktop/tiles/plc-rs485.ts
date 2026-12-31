@@ -1,5 +1,9 @@
+/**
+ * @file plc-rs485.ts
+ * @brief Serial bus configuration and paging.
+ */
 import { h, render } from 'preact';
-import { pageWindow } from '../../hub/web/src/features/pult/layout.mjs';
+import { pageWindow } from '../../hub/web/src/features/pult/layout.mts';
 import { Pager } from './pager';
 import './plc-rs485.css';
 
@@ -68,6 +72,7 @@ function paginate(list: Element, viewport: HTMLElement, label: string) {
   };
 }
 
+/** @brief Bind the serial bus configuration controls. */
 export function setupRs485() {
   const form = byId('form');
   const port = form.querySelector<HTMLElement>('.content-grid')!;

@@ -1,3 +1,7 @@
+/**
+ * @file pager.tsx
+ * @brief Accessible dashboard page navigation.
+ */
 import { useEffect, useRef } from 'preact/hooks';
 import '../../hub/web/src/styles/tile-pager.css';
 import './pager.css';

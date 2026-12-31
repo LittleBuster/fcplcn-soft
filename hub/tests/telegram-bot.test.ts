@@ -41,6 +41,7 @@ const until = async (check: () => boolean) => {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 };
+/** @brief Capture outgoing Telegram requests without contacting the external service. */
 class Transport implements TelegramTransport {
   sent: { chatId: string; reply: TelegramReply }[] = [];
   polls: number[] = [];
@@ -51,14 +52,17 @@ class Transport implements TelegramTransport {
   conflict = false;
   identityError: Error | null = null;
   sendError: Error | null = null;
+  /** @brief Return the test bot identity without contacting Telegram. */
   async identity() {
     this.identityCalls++;
     if (this.identityError) throw this.identityError;
     return { id: 123456, username: 'FCPLCn_test_bot', name: 'FCPLCn' };
   }
+  /** @brief Return the configured test webhook state. */
   async webhook() {
     return this.conflict;
   }
+  /** @brief Supply the pending Telegram updates for this poll. */
   async updates(offset: number, _timeout: number, signal: AbortSignal): Promise<unknown[]> {
     this.polls.push(offset);
     if (offset === -1) return this.bootstrap.splice(0);
@@ -75,10 +79,12 @@ class Transport implements TelegramTransport {
       if (signal.aborted) cancel();
     });
   }
+  /** @brief Queue an incoming message for the next test poll. */
   push(value: unknown) {
     if (this.waiting) this.waiting([value]);
     else this.queued.push([value]);
   }
+  /** @brief Capture outgoing messages for assertions about delivery. */
   async send(chatId: string, reply: TelegramReply) {
     if (this.sendError) {
       const error = this.sendError;
@@ -88,6 +94,7 @@ class Transport implements TelegramTransport {
     this.sent.push({ chatId, reply });
   }
 }
+/** @brief Create an isolated Telegram bot fixture for this test. */
 function fixture(alarms?: TelegramAlarmDeliveryStore) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-telegram-bot-'));
   const store = new TelegramStore(directory);

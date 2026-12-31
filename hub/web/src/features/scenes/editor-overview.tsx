@@ -1,5 +1,7 @@
-/** @file Название сценария, штатное действие дома и предупреждение о конфликте ревизий. */
-
+/**
+ * @file editor-overview.tsx
+ * @brief Название сценария, штатное действие дома и предупреждение о конфликте ревизий.
+ */
 import { Icon } from '../../icons';
 import { EditorAppearance } from './editor-appearance';
 import { fixedSceneActions } from './editor-options';
@@ -25,7 +27,7 @@ type EditorOverviewProps = Pick<
     | 'saving'
   >;
 
-/** Сохраняет пользовательские поля и отдельно показывает защищённую часть встроенного сценария. */
+/** @brief Сохраняет пользовательские поля и отдельно показывает защищённую часть встроенного сценария. */
 export function EditorOverview({
   definition,
   devices,

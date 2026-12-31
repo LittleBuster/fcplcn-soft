@@ -1,3 +1,7 @@
+/**
+ * @file smoke_main.cpp
+ * @brief ESP32-S3 smoke test entry point for the target board.
+ */
 #include <cstdint>
 #include <cstdlib>
 #include <inttypes.h>
@@ -24,6 +28,10 @@ constexpr std::uint32_t kExpectedFlash = 16U * 1024U * 1024U;
 constexpr std::size_t kExpectedPsram = 8U * 1024U * 1024U;
 constexpr std::size_t kSampleBytes = 64U * 1024U;
 
+/**
+ * @brief Report a failed target check and stop the smoke test.
+ * @param reason Failure description printed before stopping the test.
+ */
 [[noreturn]] void fail(const char* reason)
 {
     ESP_LOGE(kTag, "%s", reason);
@@ -31,6 +39,7 @@ constexpr std::size_t kSampleBytes = 64U * 1024U;
 }
 }  // namespace
 
+/** @brief Run the firmware smoke checks on the target board. */
 extern "C" void app_main()
 {
     ESP_LOGI(kTag, "%s | %s", FCPLCN_PRODUCT_NAME, FCPLCN_PRODUCT_FULL_NAME);

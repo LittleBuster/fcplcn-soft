@@ -1,4 +1,6 @@
+## @file hub_announcement.py
 """Resolve the hub LAN and announce its web port from outside Docker's bridge."""
+
 from __future__ import annotations
 
 from http.client import HTTPConnection, HTTPException
@@ -17,6 +19,7 @@ PRIVATE = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16
 LOCAL = (*PRIVATE, IPv4Network("127.0.0.0/8"), IPv4Network("169.254.0.0/16"))
 
 
+## @brief Choose the announcement interface from the local bind or multicast route.
 def _source(sender, bind: IPv4Address):
     if bind.is_unspecified:
         # Ask the kernel which local interface routes LAN multicast. UDP connect
@@ -62,15 +65,22 @@ def published_hub(state: Path):
     try:
         http.request("GET", "/health")
         response = http.getresponse()
-        if response.status != 200 or response.getheader("Content-Type", "").split(";")[0] != "application/json":
+        if (
+            response.status != 200
+            or response.getheader("Content-Type", "").split(";")[0] != "application/json"
+        ):
             return None
         health = json.loads(response.read(4097))
-        if not (health.get("product") == product["name"] and health.get("status") == "ok"
-                and health.get("mode") in ("demo", "mqtt") and isinstance(health.get("brokerConnected"), bool)):
+        if not (
+            health.get("product") == product["name"]
+            and health.get("status") == "ok"
+            and health.get("mode") in ("demo", "mqtt")
+            and isinstance(health.get("brokerConnected"), bool)
+        ):
             return None
     finally:
         http.close()
-    return bind, f'{product["id"]}-hub/1 {port}'.encode("ascii")
+    return bind, f"{product['id']}-hub/1 {port}".encode("ascii")
 
 
 def announce(state: Path):
@@ -85,7 +95,9 @@ def announce(state: Path):
                     if not bind.is_loopback:
                         sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
                         if not bind.is_unspecified:
-                            sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, bind.packed)
+                            sender.setsockopt(
+                                socket.IPPROTO_IP, socket.IP_MULTICAST_IF, bind.packed
+                            )
                     destination = ("127.0.0.1" if bind.is_loopback else GROUP, PORT)
                     # An unrestricted bind must not announce on a public interface.
                     if any(source in net for net in LOCAL):
@@ -96,6 +108,14 @@ def announce(state: Path):
                                 sender.sendto(message, destination)
                             time.sleep(2.5)
                         continue
-        except (OSError, DeploymentError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        except (
+            OSError,
+            DeploymentError,
+            HTTPException,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ):
             pass
         time.sleep(5)

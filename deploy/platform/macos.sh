@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Docker Desktop runs Linux containers natively on Apple Silicon, including M5.
+## @file macos.sh
+# @brief Docker Desktop runs Linux containers natively on Apple Silicon, including M5.
 
 fcplcn_macos_brew() {
     if [ "$(id -u)" = 0 ]; then

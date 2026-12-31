@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-hardware-io
+# @brief Build and run the PLC hardware io host tests with isolated hardware substitutes.
 set -eu
 IO_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 IO_SOURCE_DIR="$IO_TOOLS_DIR/../../firmware/tests/hardware_io"

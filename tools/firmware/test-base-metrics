@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-metrics
+# @brief Build and run the PLC metrics host tests with isolated hardware substitutes.
 set -eu
 
 METRICS_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

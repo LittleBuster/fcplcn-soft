@@ -1,4 +1,7 @@
-/** @file Подключение и отзыв Linux-хаба, название дома и одноразовый код привязки. */
+/**
+ * @file connection-page.tsx
+ * @brief Подключение и отзыв Linux-хаба, название дома и одноразовый код привязки.
+ */
 import type { HomeDetail, HomeView, HubView, PairingView } from '../../../shared/api.js';
 import { useConfirmAction } from '../../../../hub/web/src/hooks/use-confirm-action';
 import type { CloudAction } from '../app/types';
@@ -17,6 +20,7 @@ interface ConnectionPageProps {
   draft: ReturnType<typeof useConnectionDraft>;
 }
 
+/** @brief Display the selected hub link and pairing controls. */
 export function ConnectionPage({
   origin = window.location.origin,
   home,

@@ -1,4 +1,7 @@
-/** @file Public hub scene service for edits, execution and snapshots. */
+/**
+ * @file scenes.ts
+ * @brief Public hub scene service for edits, execution and snapshots.
+ */
 import { randomUUID } from 'node:crypto';
 import type { HubEngine } from '../src/engine-types.js';
 import { sceneTargetChannels } from '../shared/scene-targets.js';
@@ -25,9 +28,11 @@ import { SceneError, object, only } from './scenes/validation.js';
 export { SceneError } from './scenes/validation.js';
 export type { HouseSceneHooks } from './scenes/runtime.js';
 
+/** @brief Manage scene definitions, schedules and recorded execution results. */
 export class Scenes {
   private readonly runtime: SceneRuntime;
 
+  /** @brief Share the configured scene store between management and execution. */
   constructor(
     private readonly engine: HubEngine,
     options: Omit<SceneStorageOptions, 'database'> = {},
@@ -36,6 +41,7 @@ export class Scenes {
     this.runtime = new SceneRuntime(engine, store);
   }
 
+  /** @brief Load scene definitions, schedules and recent runs. */
   static async open(engine: HubEngine, options: SceneStorageOptions = {}): Promise<Scenes> {
     return new Scenes(engine, options, await SceneStore.open(options));
   }
@@ -49,6 +55,7 @@ export class Scenes {
       storageError: this.store.storageError,
     });
   }
+  /** @brief Attach the shared house security service to scene execution. */
   setHouseSecurity(hooks: HouseSceneHooks): void {
     this.runtime.setHouseSecurity(hooks);
   }
@@ -142,6 +149,7 @@ export class Scenes {
     });
   }
 
+  /** @brief Commit an edited definition against its current revision. */
   private replaceDefinition(copy: SceneDefinition): SceneDefinition {
     const next = this.store.definitions.map((definition) =>
       definition.id === copy.id ? copy : definition,
@@ -160,6 +168,7 @@ export class Scenes {
     this.store.saveDefinitions(next);
   }
 
+  /** @brief Remove targets belonging to an explicitly unlinked device. */
   forgetDevice(deviceId: string): void {
     this.runtime.assertIdle();
     const next = this.store.definitions.map((definition) => {
@@ -179,6 +188,7 @@ export class Scenes {
       this.store.saveDefinitions(next);
   }
 
+  /** @brief List currently recognized scene targets. */
   private knownTargets(actions: SceneAction[]): void {
     const devices = this.engine.snapshot().devices;
     for (const action of actions) {
@@ -188,10 +198,12 @@ export class Scenes {
     }
   }
 
+  /** @brief Execute a scene and await all target outcomes. */
   run(id: SceneId, trigger: 'manual' | 'schedule' = 'manual'): SceneRun {
     return this.runtime.run(id, trigger);
   }
 
+  /** @brief Start an asynchronous run after validating its definition. */
   startRun(
     id: SceneId,
     trigger: 'manual' | 'schedule' = 'manual',
@@ -200,6 +212,7 @@ export class Scenes {
     return this.runtime.startRun(id, trigger, signal);
   }
 
+  /** @brief Stop scene execution and flush its journal. */
   async stop(): Promise<void> {
     try {
       await this.runtime.stop();

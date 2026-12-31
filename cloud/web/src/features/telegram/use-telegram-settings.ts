@@ -1,4 +1,7 @@
-/** @file Черновик Telegram, отменяемый опрос и сохранение с проверкой ревизии. */
+/**
+ * @file use-telegram-settings.ts
+ * @brief Черновик Telegram, отменяемый опрос и сохранение с проверкой ревизии.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { TelegramView } from '../../../../../hub/shared/telegram.js';
 import { api, APIError } from '../../api';

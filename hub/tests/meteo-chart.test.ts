@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { meteoChartSvg, renderMeteoChart } from '../server/meteo-chart.js';
 import type { MeteoHistory, MeteoHistoryPeriod } from '../shared/meteo-history.js';
 
+/** @brief Build a deterministic series with known sampling boundaries. */
 function history(period: MeteoHistoryPeriod, humidity: boolean): MeteoHistory {
   return {
     period,

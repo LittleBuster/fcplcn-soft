@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Shared platform checks. Sourcing this file never installs or starts anything.
+## @file platform.sh
+# @brief Shared platform checks. Sourcing this file never installs or starts anything.
 
 fcplcn_platform_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$fcplcn_platform_dir/platform/linux.sh"

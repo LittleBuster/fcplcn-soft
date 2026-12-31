@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install host prerequisites from the configured Arch repositories.
+## @file arch.sh
+# @brief Install host prerequisites from the configured Arch repositories.
 
 fcplcn_arch_install_packages() {
     command -v pacman >/dev/null 2>&1 ||

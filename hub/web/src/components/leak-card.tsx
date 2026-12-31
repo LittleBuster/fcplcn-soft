@@ -1,3 +1,7 @@
+/**
+ * @file leak-card.tsx
+ * @brief Управление краном и отображение состояний датчиков одной зоны протечки.
+ */
 import { useState } from 'preact/hooks';
 import { leakStatus, validLeakRevision } from '../../../shared/leaks.js';
 import type { ControllerView, DeviceView } from '../../../shared/types.js';
@@ -8,6 +12,7 @@ import { deviceName, text, type Row } from '../model';
 import { canConfigure, canControl } from '../portal';
 import './leak-card.css';
 
+/** @brief Показывает состояние датчиков зоны и доступность управления краном. */
 export function LeakCard({
   device,
   module,
@@ -70,6 +75,7 @@ export function LeakCard({
           ? 'on'
           : 'error';
 
+  /** @brief Отправляет запрос на открытие или закрытие крана в выбранной зоне. */
   async function setValve(open: boolean) {
     if (pending || !canSend || (open && !canOpen)) return;
     if (

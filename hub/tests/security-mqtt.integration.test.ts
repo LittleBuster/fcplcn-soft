@@ -16,6 +16,7 @@ import type {
 } from '../shared/security-sync.js';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** @brief Wait for a test condition within a bounded interval. */
 async function until(check: () => boolean, timeout = 5000) {
   const limit = Date.now() + timeout;
   while (!check()) {
@@ -23,6 +24,7 @@ async function until(check: () => boolean, timeout = 5000) {
     await delay(20);
   }
 }
+/** @brief Ask the operating system for an available loopback port. */
 async function freePort() {
   const server = net.createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -365,7 +367,9 @@ test(
           { qos: 1 },
         );
         const reply = () =>
-          temperatureReplies.find(({ body }) => body.sequence === sequence && body.source === other);
+          temperatureReplies.find(
+            ({ body }) => body.sequence === sequence && body.source === other,
+          );
         await until(() => Boolean(reply()));
         assert.equal(reply()!.packet.retain, false);
         assert.equal(reply()!.packet.qos, 0);
@@ -373,7 +377,11 @@ test(
         return reply()!.body.temperatureC;
       };
       await reportTemperature(true);
-      assert.equal(await requestTemperature(1), null, 'A retained temperature cannot drive a relay');
+      assert.equal(
+        await requestTemperature(1),
+        null,
+        'A retained temperature cannot drive a relay',
+      );
       await reportTemperature(false);
       assert.equal(await requestTemperature(2), 18.3);
       await outsider.publishAsync(`fcplcn/${other}/availability`, 'offline', { qos: 1 });

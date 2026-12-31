@@ -1,3 +1,7 @@
+/**
+ * @file metrics_test.cpp
+ * @brief Chip temperature lifecycle and serialization of system metrics.
+ */
 #include "system/system_metrics.h"
 #include "test_driver.h"
 
@@ -20,6 +24,10 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
             throw std::runtime_error(std::string(__func__) + ": " #condition);                     \
     } while (false)
 
+/**
+ * @brief Collect metrics from the simulated system.
+ * @return Current system metrics as an owned document.
+ */
 Json snapshot()
 {
     Json value(system_metrics_json(), cJSON_Delete);
@@ -27,6 +35,11 @@ Json snapshot()
     return value;
 }
 
+/**
+ * @brief Extract the chip temperature from the metrics snapshot.
+ * @param value Current metrics document.
+ * @return Temperature node in the metrics document.
+ */
 const cJSON* temperature(const Json& value)
 {
     const auto* result = cJSON_GetObjectItemCaseSensitive(value.get(), "chipTemperatureC");
@@ -34,12 +47,17 @@ const cJSON* temperature(const Json& value)
     return result;
 }
 
+/** @brief Check representation of an unavailable temperature as JSON null. */
 void null_temperature()
 {
     const auto value = snapshot();
     REQUIRE(cJSON_IsNull(temperature(value)));
 }
 
+/**
+ * @brief Assert that the serialized temperature matches the expected reading.
+ * @param expected Expected result of the operation.
+ */
 void numeric_temperature(double expected)
 {
     const auto value = snapshot();
@@ -48,12 +66,14 @@ void numeric_temperature(double expected)
     REQUIRE(std::abs(item->valuedouble - expected) < 0.000001);
 }
 
+/** @brief Check metrics before the processor sensor is initialized. */
 void before_init()
 {
     null_temperature();
     REQUIRE(test_driver::reads == 0);
 }
 
+/** @brief Check behavior when allocating the processor sensor fails. */
 void install_failure()
 {
     test_driver::install_result = ESP_FAIL;
@@ -65,6 +85,7 @@ void install_failure()
     REQUIRE(test_driver::warnings == 1);
 }
 
+/** @brief Check cleanup after the installed sensor fails to enable. */
 void enable_failure()
 {
     test_driver::enable_result = ESP_FAIL;
@@ -80,6 +101,7 @@ void enable_failure()
     REQUIRE(test_driver::uninstalls == 1);
 }
 
+/** @brief Check recovery on a later processor sensor initialization attempt. */
 void retry()
 {
     test_driver::install_result = ESP_FAIL;
@@ -92,6 +114,7 @@ void retry()
     REQUIRE(test_driver::installed_config.range_max == 100);
 }
 
+/** @brief Check handling of a failed temperature read. */
 void read_failure()
 {
     system_metrics_init();
@@ -106,6 +129,7 @@ void read_failure()
     numeric_temperature(43.25);
 }
 
+/** @brief Check that a zero-degree sample remains a valid reading. */
 void zero()
 {
     test_driver::reading = 0;
@@ -113,6 +137,7 @@ void zero()
     numeric_temperature(0);
 }
 
+/** @brief Check repeated initialization without duplicate resources. */
 void idempotent()
 {
     std::vector<std::thread> threads;
@@ -126,6 +151,7 @@ void idempotent()
     numeric_temperature(43.25);
 }
 
+/** @brief Check concurrent access to the temperature driver. */
 void concurrent_reads()
 {
     system_metrics_init();
@@ -158,6 +184,12 @@ void concurrent_reads()
 }
 }  // namespace
 
+/**
+ * @brief Run the requested chip temperature or system metrics case.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     const std::pair<const char*, std::function<void()>> cases[] = {

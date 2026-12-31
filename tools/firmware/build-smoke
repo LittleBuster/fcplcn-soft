@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file build-smoke
+# @brief Build and merge the minimal ESP32-S3 toolchain test image.
 set -eu
 
 FIRMWARE_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-modbus-rtu
+# @brief Build and run the PLC modbus rtu host tests with isolated hardware substitutes.
 set -eu
 FCPLCN_MODBUS_RTU_TOOLS="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FCPLCN_MODBUS_RTU_SOURCE="$FCPLCN_MODBUS_RTU_TOOLS/../../firmware/tests/modbus_rtu"

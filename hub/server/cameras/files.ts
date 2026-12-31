@@ -1,4 +1,7 @@
-/** @file Private, bounded and atomically replaced camera documents in the hub volume. */
+/**
+ * @file files.ts
+ * @brief Private, bounded and atomically replaced camera documents in the hub volume.
+ */
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -16,6 +19,7 @@ import { join } from 'node:path';
 
 type Filename = 'cameras.json' | 'camera-monitor.json';
 
+/** @brief Read a persisted camera configuration file. */
 export function readCameraFile(directory: string, filename: Filename, maxBytes: number): unknown {
   let descriptor: number;
   try {
@@ -42,6 +46,7 @@ export function readCameraFile(directory: string, filename: Filename, maxBytes: 
   }
 }
 
+/** @brief Replace camera configuration through a private temporary file. */
 export function writeCameraFile(
   directory: string,
   filename: Filename,

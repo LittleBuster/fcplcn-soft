@@ -1,4 +1,6 @@
 #!/bin/bash
+## @file build-linux-docker.sh
+# @brief Build the Linux Flasher AppImage using the isolated Docker toolchain.
 set -euo pipefail
 
 flasher_dir="$(cd "$(dirname "$0")/.." && pwd)"

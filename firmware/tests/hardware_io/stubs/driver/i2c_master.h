@@ -1,3 +1,7 @@
+/**
+ * @file i2c_master.h
+ * @brief Host I2C master contract for scripted peripheral transactions.
+ */
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -36,15 +40,51 @@ struct i2c_device_config_t {
     } flags;
 };
 
+/**
+ * @brief Allocate a simulated I2C master with optional startup failure.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t*, i2c_master_bus_handle_t*);
+/**
+ * @brief Apply the configured recovery policy to a bus reset.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t);
+/**
+ * @brief Bind an addressed peripheral to the simulated bus.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t,
                                     const i2c_device_config_t*,
                                     i2c_master_dev_handle_t*);
+/**
+ * @brief Release the simulated I2C device handle.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t);
+/**
+ * @brief Release the host bus model.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t);
+/**
+ * @brief Deliver a write transaction to the test device.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t, const std::uint8_t*, std::size_t, int);
+/**
+ * @brief Read raw peripheral bytes without an address phase.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_master_receive(i2c_master_dev_handle_t, std::uint8_t*, std::size_t, int);
+/**
+ * @brief Read a simulated device after a register-selection write.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_master_transmit_receive(
     i2c_master_dev_handle_t, const std::uint8_t*, std::size_t, std::uint8_t*, std::size_t, int);
+/**
+ * @brief Check whether the emulated peripheral responds.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t i2c_master_probe(i2c_master_bus_handle_t, std::uint16_t, int);

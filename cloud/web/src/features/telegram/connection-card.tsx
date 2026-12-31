@@ -1,4 +1,7 @@
-/** @file Подключение бота и работа с секретным токеном. */
+/**
+ * @file connection-card.tsx
+ * @brief Подключение бота и работа с секретным токеном.
+ */
 import { Icon } from '../../../../../hub/web/src/icons';
 import { date } from './model';
 import type { TelegramSettings } from './use-telegram-settings';

@@ -1,9 +1,13 @@
-/** @file Окно снимка или видео в видимой области страницы хаба и облака. */
+/**
+ * @file media-dialog.tsx
+ * @brief Окно снимка или видео в видимой области страницы хаба и облака.
+ */
 import type { ComponentChildren } from 'preact';
 import { useEffect, useId, useRef } from 'preact/hooks';
 import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { portal } from '../../portal';
 
+/** @brief Размещает снимок или видео в пределах видимой области портала. */
 export function CameraMediaDialog({
   name,
   close,
@@ -30,6 +34,7 @@ export function CameraMediaDialog({
   }, []);
   useHistoryDialog(dialog);
 
+  /** @brief Закрывает просмотр и возвращает прежнее положение страницы. */
   function dismiss() {
     dialog.current?.close();
     if (previousScroll.current !== null)

@@ -1,4 +1,7 @@
-/** @file Hub activity identities and controller connection intervals. */
+/**
+ * @file activity.ts
+ * @brief Hub activity identities and controller connection intervals.
+ */
 import type { CommandView } from './types.js';
 
 export interface ActivityActor {

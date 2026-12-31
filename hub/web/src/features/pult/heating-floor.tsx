@@ -1,4 +1,7 @@
-/** @file Live floor temperature range and readings for the configured heating circuits. */
+/**
+ * @file heating-floor.tsx
+ * @brief Live floor temperature range and readings for the configured heating circuits.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { Icon } from '../../icons';
 import { number, temperature } from '../../model';
@@ -11,11 +14,13 @@ interface FloorCircuit {
 
 const pluralRules = new Intl.PluralRules('ru');
 
+/** @brief Подбирает форму слова «контур» для указанного количества. */
 function circuitCount(count: number) {
   const form = pluralRules.select(count);
   return `${count} ${form === 'one' ? 'контур' : form === 'few' ? 'контура' : 'контуров'}`;
 }
 
+/** @brief Показывает температуру каждого назначенного контура тёплого пола. */
 function FloorTemperaturesDialog({
   device,
   measured,
@@ -88,6 +93,7 @@ function FloorTemperaturesDialog({
   );
 }
 
+/** @brief Выводит диапазон температур пола со ссылкой на показания отдельных контуров. */
 export function PultFloorTemperatures({
   device,
   circuits,

@@ -1,3 +1,7 @@
+/**
+ * @file create-user-dialog.tsx
+ * @brief Account creation dialog with initial home permissions.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type {
   AdminUserCreate,
@@ -10,6 +14,7 @@ import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
 import { AdminUserPermissions } from './admin-user-permissions';
 
+/** @brief Submit initial credentials and home grants for a new account. */
 export function CreateUserDialog({
   homes,
   onClose,

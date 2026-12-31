@@ -1,10 +1,14 @@
-/** @file Подтверждение удаления PLC из локального хаба. */
+/**
+ * @file device-unlink.tsx
+ * @brief Подтверждение удаления PLC из локального хаба.
+ */
 import { useId, useRef, useState } from 'preact/hooks';
 import type { DeviceView } from '../../../shared/types.js';
 import { api, jsonBody } from '../api';
 import { Icon } from '../icons';
 import { deviceName } from '../model';
 
+/** @brief Показывает действие отвязки выбранного ПЛК от хаба. */
 export function DeviceUnlink({
   device,
   onUnlinked,
@@ -19,6 +23,7 @@ export function DeviceUnlink({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  /** @brief Запрашивает отвязку и сообщает об изменении списка устройств. */
   async function unlink() {
     if (busy) return;
     setBusy(true);

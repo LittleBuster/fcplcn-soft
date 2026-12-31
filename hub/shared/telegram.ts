@@ -1,4 +1,7 @@
-/** @file Public Telegram configuration contracts; credentials are never part of a view. */
+/**
+ * @file telegram.ts
+ * @brief Public Telegram configuration contracts; credentials are never part of a view.
+ */
 
 export interface TelegramAllowedChat {
   chatId: string;

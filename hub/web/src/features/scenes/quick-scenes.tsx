@@ -1,5 +1,7 @@
-/** @file Три быстрых сценария на главной странице хаба. */
-
+/**
+ * @file quick-scenes.tsx
+ * @brief Три быстрых сценария на главной странице хаба.
+ */
 import type { ScenesSnapshot } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { canConfigure } from '../../portal';
@@ -15,7 +17,7 @@ interface QuickScenesProps extends Pick<
   snapshot: ScenesSnapshot;
 }
 
-/** Отображает встроенные карточки без отдельного состояния и повторного запуска команд. */
+/** @brief Отображает встроенные карточки без отдельного состояния и повторного запуска команд. */
 export function QuickScenes({
   snapshot,
   starting,

@@ -1,3 +1,7 @@
+/**
+ * @file plc-hardware.ts
+ * @brief Paginated hardware inventory and diagnostics.
+ */
 /** Desktop navigation for the live firmware hardware cards. Keep their listeners and IDs intact. */
 import { h, render } from 'preact';
 import { Pager } from './pager';
@@ -33,6 +37,7 @@ function rowPages(items: HTMLElement[], bottom: number) {
   return starts;
 }
 
+/** @brief Bind the hardware diagnostics page. */
 export function setupHardware() {
   const panel = document.getElementById('panel-hardware')!;
   const nav = document.createElement('nav');

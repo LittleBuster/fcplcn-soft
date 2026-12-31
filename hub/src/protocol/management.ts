@@ -1,4 +1,7 @@
-/** @file Bounded, private configuration RPC; no stored commands or automatic retries. */
+/**
+ * @file management.ts
+ * @brief Bounded, private configuration RPC; no stored commands or automatic retries.
+ */
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { EngineSnapshot } from '../engine-types.js';
@@ -64,7 +67,9 @@ export function serviceRoute(method: string, path: string): boolean {
   );
 }
 
+/** @brief Associate a PLC management failure with its response status. */
 export class ManagementError extends Error {
+  /** @brief Distinguish a rejected request from one whose result is still unknown. */
   constructor(
     message: string,
     readonly statusCode = 503,
@@ -92,9 +97,11 @@ interface Entry {
   abort(): void;
 }
 
+/** @brief Coordinate time-limited management operations for each connected PLC. */
 export class ManagementClient {
   private readonly queues = new Map<string, Entry[]>();
   private readonly sequences = new Map<string, { bootId: string; sequence: number }>();
+  /** @brief Supply device snapshots, request transport and the clock for operation timeouts. */
   constructor(
     private readonly snapshot: () => EngineSnapshot,
     private readonly publish: (
@@ -106,10 +113,12 @@ export class ManagementClient {
     private readonly now = () => performance.now(),
   ) {}
 
+  /** @brief Check whether the PLC has a pending management operation. */
   busy(deviceId: string): boolean {
     return Boolean(this.queues.get(deviceId)?.length);
   }
 
+  /** @brief Queue a bounded operation subject to admission and cancellation. */
   request(
     deviceId: string,
     method: 'GET' | 'POST',
@@ -257,12 +266,11 @@ export class ManagementClient {
   }
 
   /** Reboots/offline observations cancel queued work instead of moving it onto a new boot. */
-  observe(): void {
-    const snapshot = this.snapshot();
+  observe(liveBootId: (deviceId: string) => string | undefined): void {
     for (const [id, entries] of this.queues) {
-      const device = snapshot.devices.find((device) => device.id === id);
+      const bootId = liveBootId(id);
       for (const entry of [...entries])
-        if (!snapshot.broker.connected || !device?.online || device.bootId !== entry.bootId)
+        if (bootId !== entry.bootId)
           this.fail(
             entry,
             new ManagementError(
@@ -274,6 +282,7 @@ export class ManagementClient {
     }
   }
 
+  /** @brief Fail outstanding requests on broker loss. */
   disconnect(): void {
     for (const entries of [...this.queues.values()])
       for (const entry of [...entries])
@@ -287,6 +296,7 @@ export class ManagementClient {
         );
   }
 
+  /** @brief Publish a queued operation within its remaining time budget. */
   private dispatch(entry: Entry): void {
     const snapshot = this.snapshot(),
       device = snapshot.devices.find((device) => device.id === entry.deviceId);
@@ -350,12 +360,14 @@ export class ManagementClient {
     );
   }
 
+  /** @brief Reject one pending exchange with its original failure. */
   private fail(entry: Entry, error: Error): void {
     if (!this.queues.get(entry.deviceId)?.includes(entry)) return;
     this.remove(entry);
     entry.reject(error);
   }
 
+  /** @brief Release the pending slot and cancellation handlers. */
   private remove(entry: Entry): void {
     const queue = this.queues.get(entry.deviceId);
     if (!queue) return;

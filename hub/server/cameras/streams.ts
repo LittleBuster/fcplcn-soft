@@ -1,4 +1,7 @@
-/** @file Bounded, temporary HLS sessions shared by the LAN player and the cloud uplink. */
+/**
+ * @file streams.ts
+ * @brief Bounded, temporary HLS sessions shared by the LAN player and the cloud uplink.
+ */
 import { log } from '../../shared/node/service-log.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, mkdtempSync } from 'node:fs';
@@ -109,6 +112,7 @@ async function mediaFile(capture: CaptureRun, filename: string): Promise<Buffer 
   }
 }
 
+/** @brief Check whether a requested media segment is available. */
 async function segmentExists(directory: string, filename: string): Promise<boolean> {
   try {
     const stat = await lstat(join(directory, filename));
@@ -121,6 +125,7 @@ async function segmentExists(directory: string, filename: string): Promise<boole
   }
 }
 
+/** @brief Identify a stream bound to a cloud upload grant. */
 function remoteStream(body: Record<string, unknown>, options: DispatchOptions): RemoteStream {
   const { actor, cameraUpload: upload } = options;
   if (!actor || !upload) throw new CameraError('Облачная передача видео недоступна', 503);
@@ -130,6 +135,7 @@ function remoteStream(body: Record<string, unknown>, options: DispatchOptions): 
   return { id: body.id, userId: actor.userId, ticket: body.ticket, requestOptions, upload };
 }
 
+/** @brief Extract the response status from a stream failure. */
 function responseStatus(error: unknown): number | undefined {
   const details = error as { statusCode?: number; status?: number } | null;
   return details?.statusCode ?? details?.status;
@@ -168,6 +174,7 @@ export async function pruneHls(root: string, prefix: string, active: (path: stri
   }
 }
 
+/** @brief Share camera capture while maintaining individual playback sessions. */
 export class CameraStreams {
   private readonly active = new Map<string, Stream>();
   private readonly captures = new Set<CaptureRun>();
@@ -177,6 +184,7 @@ export class CameraStreams {
   private cleanup?: Promise<void>;
   private closed = false;
 
+  /** @brief Isolate temporary HLS streams by hub data directory and schedule cleanup. */
   constructor(
     private readonly capture?: LiveCapture,
     dataDir?: string,
@@ -199,6 +207,7 @@ export class CameraStreams {
     }
   }
 
+  /** @brief Attach a viewer to a compatible camera capture. */
   start(
     camera: StoredCamera,
     body: Record<string, unknown>,
@@ -288,12 +297,14 @@ export class CameraStreams {
     return live ? { id } : { id, archiveStartAt: run.archiveStartAt };
   }
 
+  /** @brief Report whether playback media is ready. */
   status(id: string): { ready: boolean } {
     const stream = this.local(id);
     stream.lastAccess = performance.now();
     return { ready: stream.capture.playlist !== undefined };
   }
 
+  /** @brief Read the requested local playlist or segment. */
   async media(id: string, filename: string): Promise<Buffer> {
     const stream = this.local(id);
     const content = await mediaFile(stream.capture, filename);
@@ -305,6 +316,7 @@ export class CameraStreams {
     return content;
   }
 
+  /** @brief End an authorized playback session. */
   async stop(id: string, options: DispatchOptions): Promise<void> {
     const stream = this.active.get(id);
     // Unknown sessions have already stopped. Never stop a session owned by another user.
@@ -313,6 +325,7 @@ export class CameraStreams {
     await Promise.all([stream.done, stream.capture.viewers.size ? undefined : stream.capture.done]);
   }
 
+  /** @brief Cancel a camera’s active playback sessions. */
   async cancel(cameraId?: string): Promise<void> {
     const captures = [...this.captures].filter((run) => !cameraId || run.cameraId === cameraId);
     const streams = captures.flatMap((run) => [...run.viewers]);
@@ -323,12 +336,14 @@ export class CameraStreams {
     ]);
   }
 
+  /** @brief Stop all capture workers and publishers. */
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.sweep);
     await Promise.all([this.cancel(), this.cleanup]);
   }
 
+  /** @brief Resolve a stream available for local playback. */
   private local(id: string): Stream {
     const stream = this.active.get(id);
     const failure = this.failed.get(id);
@@ -339,6 +354,7 @@ export class CameraStreams {
     return stream;
   }
 
+  /** @brief Release a viewer and retire unused capture resources. */
   private release(stream: Stream): void {
     if (this.active.get(stream.id) !== stream) return;
     this.active.delete(stream.id);
@@ -348,6 +364,7 @@ export class CameraStreams {
     if (!run.viewers.size) run.abort.abort();
   }
 
+  /** @brief Run the capture pipeline for a shared stream. */
   private async runCapture(run: CaptureRun, source: CameraSource, capture: Capture): Promise<void> {
     const signal = run.abort.signal;
     let failed = false;
@@ -428,6 +445,7 @@ export class CameraStreams {
     return false;
   }
 
+  /** @brief Notify the remote viewer that publication failed. */
   private async reportFailure(stream: Stream): Promise<void> {
     if (stream.remote) {
       const { ticket, upload } = stream.remote;
@@ -511,6 +529,7 @@ export class CameraStreams {
     }
   }
 
+  /** @brief Forward media from a local capture to the remote grant. */
   private async runPublisher(stream: Stream, remote: RemoteStream): Promise<void> {
     const { signal } = stream.abort;
     let failed = false;
@@ -565,6 +584,7 @@ export class CameraStreams {
     }
   }
 
+  /** @brief Upload one playlist or segment under the current grant. */
   private upload(
     stream: Stream,
     remote: RemoteStream,

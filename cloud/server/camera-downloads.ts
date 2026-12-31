@@ -1,4 +1,7 @@
-/** @file Relay a completed archive file from the paired hub to a browser in bounded chunks. */
+/**
+ * @file camera-downloads.ts
+ * @brief Relay a completed archive file from the paired hub to a browser in bounded chunks.
+ */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -39,6 +42,7 @@ interface Download extends DownloadScope {
   file?: DownloadFile;
 }
 
+/** @brief Expose completion signals for one pending archive transfer. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((settle) => {
@@ -47,19 +51,24 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+/** @brief Digest the private ticket used to authorize an upload. */
 function secretHash(ticket: string) {
   return createHash('sha256').update(ticket).digest();
 }
 
+/** @brief Report an archive transfer that can no longer be served. */
 const unavailable = () => new CloudError('Скачивание записи завершено', 410);
 
+/** @brief Read a bounded numeric header from an incoming archive chunk. */
 function integerHeader(value: string | string[] | undefined): number {
   return typeof value === 'string' && /^\d{1,10}$/.test(value) ? Number(value) : NaN;
 }
 
+/** @brief Bridge an authorized hub upload to the waiting viewer. */
 export class CloudCameraDownloads {
   private readonly active = new Map<string, Download>();
 
+  /** @brief Bind a pending download to the viewer response and grant. */
   start(scope: DownloadScope, response: ServerResponse, authorize: () => Promise<void>) {
     const home = [...this.active.values()].filter((item) => item.homeId === scope.homeId);
     if (
@@ -98,6 +107,7 @@ export class CloudCameraDownloads {
     };
   }
 
+  /** @brief Accept one ordered archive chunk using its upload ticket. */
   async receive(id: string, ticket: string, request: IncomingMessage): Promise<void> {
     const download = this.active.get(id);
     if (!download) throw unavailable();
@@ -176,10 +186,12 @@ export class CloudCameraDownloads {
     }
   }
 
+  /** @brief Cancel pending camera archive transfers. */
   clear(): void {
     for (const download of this.active.values()) this.finish(download, unavailable());
   }
 
+  /** @brief Refresh the transfer inactivity timeout. */
   private refresh(download: Download) {
     clearTimeout(download.timeout);
     download.timeout = setTimeout(
@@ -188,6 +200,7 @@ export class CloudCameraDownloads {
     ).unref();
   }
 
+  /** @brief Close a transfer and release its pending download slot. */
   private finish(download: Download, error?: CloudError) {
     if (!this.active.delete(download.id)) return;
     clearTimeout(download.timeout);

@@ -1,6 +1,10 @@
-/** @file Проверка отправителя высоты iframe без обратной связи с размером окна. */
+/**
+ * @file use-hub-portal.ts
+ * @brief Проверка отправителя высоты iframe без обратной связи с размером окна.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 
+/** @brief Coordinate the nested hub view with its cloud host. */
 export function useHubPortal(selected: string, selectedRef: { current: string }) {
   const [height, setHeight] = useState(1250);
   const frame = useRef<HTMLIFrameElement | null>(null);

@@ -1,4 +1,7 @@
-/** @file Общая учётная запись PLC в локальном MQTT-брокере. */
+/**
+ * @file shared-access.tsx
+ * @brief Общая учётная запись PLC в локальном MQTT-брокере.
+ */
 import { useState } from 'preact/hooks';
 import { api, jsonBody } from '../../api';
 
@@ -9,6 +12,7 @@ export interface SharedAccount {
 const endpoint = '/plc-mqtt/shared';
 const loginPattern = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** @brief Управляет общей локальной учётной записью для подключения ПЛК. */
 export function SharedMqttAccess({
   account,
   simulated,
@@ -37,6 +41,7 @@ export function SharedMqttAccess({
     new TextEncoder().encode(password).length <= 128 &&
     !/[\x00-\x1f\x7f]/.test(password);
 
+  /** @brief Обновляет общую учётную запись или отключает её использование. */
   async function change(disable = false) {
     if (busy || (disable ? !account : !validLogin || !validPassword)) return;
     if (account) {

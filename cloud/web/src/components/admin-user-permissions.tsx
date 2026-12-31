@@ -1,5 +1,10 @@
+/**
+ * @file admin-user-permissions.tsx
+ * @brief Shared administrator, notification and home access controls for account forms.
+ */
 import type { AdminUserUpdate, AdminUsersView } from '../../../shared/api.js';
 
+/** @brief Edit role, notifications and accessible homes in one permission form. */
 export function AdminUserPermissions({
   value,
   homes,

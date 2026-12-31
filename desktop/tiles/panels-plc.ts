@@ -1,11 +1,15 @@
+/**
+ * @file panels-plc.ts
+ * @brief Home integration of firmware configuration panels.
+ */
 /** Local PLC editor. esbuild binds its JSON transport to the containing panel's scoped adapter. */
 import '../../firmware/web/style.css';
 import '../../hub/web/plc-embedded/hub-embedded.css';
 import './panels-plc.css';
 import '../renderer/dialogs.css';
 import { confirmAction, styleValidation } from './confirmation';
-import { serviceUI } from '../../firmware/web/app.js';
-import { watchActionNotices } from '../../firmware/web/modules/notices.js';
+import { serviceUI } from '../../firmware/web/app.ts';
+import { watchActionNotices } from '../../firmware/web/modules/notices.ts';
 import { addGroups } from './plc-groups';
 import { setupNetwork } from './plc-network';
 import { setupHardware } from './plc-hardware';
@@ -27,6 +31,7 @@ declare global {
 }
 
 window.fcplcnConfirm = confirmAction;
+/** @brief Present field errors in the application theme. */
 styleValidation(document);
 const login = document.getElementById('login-view')!;
 login.querySelector('h2')!.textContent = 'Подключение к PLC';
@@ -45,6 +50,7 @@ form.addEventListener(
 
 const byId = (id: string) => document.getElementById(id)!;
 
+/** @brief Initialize controller module groups. */
 function setupControllerGroups() {
   const heating = byId('heating-form');
   const tabs = addGroups(heating, 'heating', 'Настройки отопления', [
@@ -104,6 +110,7 @@ function layoutCard(card: HTMLElement) {
   }
 }
 
+/** @brief Bind controller editing forms. */
 function setupModuleForms() {
   setupItems(serviceUI, layoutCard);
   for (const heading of document.querySelectorAll('#panel-controllers .socket-page-heading')) {
@@ -124,6 +131,7 @@ function setupModuleForms() {
   }
 }
 
+/** @brief Connect the PLC system preferences section. */
 function setupSystem() {
   // The standalone uploader cannot access this PLC directly. Always use Home's cloud job.
   const uploader = document.querySelector<HTMLElement>('.firmware-card')!;
@@ -199,11 +207,17 @@ const startEditor = new MutationObserver(() => {
 });
 startEditor.observe(app, { attributes: true, attributeFilter: ['hidden'] });
 
+/** @brief Connect the PLC system preferences section. */
 setupSystem();
+/** @brief Initialize both PLC network interfaces. */
 setupNetwork();
+/** @brief Initialize controller module groups. */
 setupControllerGroups();
+/** @brief Bind controller editing forms. */
 setupModuleForms();
+/** @brief Bind the hardware diagnostics page. */
 setupHardware();
+/** @brief Connect module pages and the shared navigation controls. */
 setupModulePages();
 const stop = watchActionNotices(window.panelNotice);
 window.addEventListener(

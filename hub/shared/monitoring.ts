@@ -1,4 +1,7 @@
-/** @file Read-only Power and Heating status for the LAN and cloud panels. */
+/**
+ * @file monitoring.ts
+ * @brief Read-only Power and Heating status for the LAN and cloud panels.
+ */
 import { isRecord } from './controller-items.js';
 
 type ObservedState = boolean | null;
@@ -40,14 +43,17 @@ export interface DeviceMonitoringView {
   power?: { fresh: boolean; enabled: boolean; items: PowerLineView[] };
 }
 
+/** @brief Check a reported state including unavailable observations. */
 function isObservedState(value: unknown): value is ObservedState {
   return value === null || typeof value === 'boolean';
 }
 
+/** @brief Extract a validated temperature probe reading. */
 function probeReading(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+/** @brief Check the fields used for one monitoring display row. */
 function validDisplayRow(id: unknown, name: unknown): id is string {
   return (
     typeof id === 'string' &&
@@ -60,6 +66,7 @@ function validDisplayRow(id: unknown, name: unknown): id is string {
   );
 }
 
+/** @brief Collect reported floor probe temperatures. */
 function floorTemperatures(value: unknown, fresh: boolean): FloorTemperatureView[] | undefined {
   if (!Array.isArray(value)) return;
   const result: FloorTemperatureView[] = [];

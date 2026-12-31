@@ -131,10 +131,13 @@ esp_err_t clear_unsynced(const char* directory)
 }
 }  // namespace
 
-/** @brief Apply the existing 2024–2099 UTC clock window before using local dates.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Apply the existing 2024–2099 UTC clock window before using local dates.
  * @param[in] timestamp UTC seconds.
  * @param[out] local Local calendar on success.
  * @return True for a trusted clock.
+ * @endcond
  */
 bool log_local_time(std::time_t timestamp, std::tm& local)
 {
@@ -142,11 +145,14 @@ bool log_local_time(std::time_t timestamp, std::tm& local)
            && localtime_r(&timestamp, &local) != nullptr;
 }
 
-/** @brief Run at mount, date change or retry, independent of pending writes.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Run at mount, date change or retry, independent of pending writes.
  * @param[in] directory Trusted logs directory.
  * @param[in] now Current UTC seconds.
  * @param[in] uptimeMs Time since boot in milliseconds.
  * @return ESP_OK or a cleanup error.
+ * @endcond
  */
 esp_err_t LogFiles::maintain(const char* directory, std::time_t now, std::int64_t uptimeMs)
 {
@@ -174,11 +180,14 @@ esp_err_t LogFiles::maintain(const char* directory, std::time_t now, std::int64_
     return result;
 }
 
-/** @brief Do not recreate an expired daily file from a stalled writer backlog.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Do not recreate an expired daily file from a stalled writer backlog.
  * @param[in] directory Trusted logs directory.
  * @param[in] day Logger-produced date or unsynced marker.
  * @param[in] lines Complete log records.
  * @return Confirmed success or a write error with its duplication risk.
+ * @endcond
  */
 LogAppendResult
 LogFiles::append(const char* directory, const char* day, std::string_view lines) const

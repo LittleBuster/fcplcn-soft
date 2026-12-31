@@ -1,4 +1,7 @@
-/** @file Сборка локальной панели хаба и того же интерфейса в облачном портале. */
+/**
+ * @file app.tsx
+ * @brief Сборка локальной панели хаба и того же интерфейса в облачном портале.
+ */
 import { useState } from 'preact/hooks';
 import { useHubSession } from '../hooks/use-hub-session';
 import { useHubSnapshot } from '../hooks/use-hub-snapshot';
@@ -32,9 +35,11 @@ import { ActionNotice, ConnectionNotice } from './notices';
 import { Icon } from '../icons';
 import { canConfigure, canControl, portal } from '../portal';
 
+/** @brief Запрашивает свежие показатели хаба с возможностью отмены. */
 const getMetrics = (path: string, signal: AbortSignal) =>
   api<SystemMetricsView>(path, { signal, cache: 'no-store' });
 
+/** @brief Передаёт запрос обновления системы через API текущей панели. */
 const updateApi: UpdateApi = (path, body, signal) =>
   api(path, {
     signal,
@@ -42,7 +47,7 @@ const updateApi: UpdateApi = (path, body, signal) =>
     ...(body !== undefined && { method: 'POST', ...jsonBody(body) }),
   });
 
-/** Запоминает предложение для этого хаба в текущем браузере. */
+/** @brief Запоминает предложение для этого хаба в текущем браузере. */
 function offerPasswordOnce() {
   const key = 'fcplcn-hub-password-offered';
   try {
@@ -54,7 +59,7 @@ function offerPasswordOnce() {
   return true;
 }
 
-/** Соединяет страницы и хуки; автоматизация и MQTT выполняются независимо от браузера. */
+/** @brief Соединяет страницы и хуки; автоматизация и MQTT выполняются независимо от браузера. */
 export function App() {
   usePortalHeight();
   const [passwordOffer, setPasswordOffer] = useState(false);
@@ -95,7 +100,9 @@ export function App() {
   const devices = snapshot?.devices || [];
   const selected = devices.find((device) => device.id === selectedId);
   const brokerConnected = Boolean(snapshot?.broker.connected && !loadError && data.connectionFresh);
+  /** @brief Скрывает активное уведомление панели. */
   const clearNotice = () => notices.setNotice(null);
+  /** @brief Завершает старый сеанс и подставляет обновлённый логин. */
   function accountChanged(username: string) {
     auth.setLoginUsername(username);
     void logout(false);

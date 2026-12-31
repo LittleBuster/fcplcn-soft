@@ -1,3 +1,7 @@
+/**
+ * @file FreeRTOS.h
+ * @brief FreeRTOS scalar types and constants for host builds.
+ */
 #pragma once
 #include <cstdint>
 using BaseType_t = int;

@@ -1,9 +1,11 @@
-/** @file Общие метки и пустые состояния интерфейса хаба. */
-
+/**
+ * @file common.tsx
+ * @brief Общие метки и пустые состояния интерфейса хаба.
+ */
 import type { ComponentChildren } from 'preact';
 import { Icon, type IconName } from '../icons';
 
-/** Отображает компактную текстовую метку состояния с общей цветовой индикацией. */
+/** @brief Отображает компактную текстовую метку состояния с общей цветовой индикацией. */
 export function Badge({ tone = '', children }: { tone?: string; children: ComponentChildren }) {
   return (
     <span class={`badge ${tone}`}>
@@ -13,7 +15,7 @@ export function Badge({ tone = '', children }: { tone?: string; children: Compon
   );
 }
 
-/** Выводит единое пустое состояние с иконкой, заголовком и пояснением. */
+/** @brief Выводит единое пустое состояние с иконкой, заголовком и пояснением. */
 export function Empty({ icon, title, detail }: { icon: IconName; title: string; detail: string }) {
   return (
     <div class="empty-state panel">

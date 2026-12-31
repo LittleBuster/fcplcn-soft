@@ -1,3 +1,7 @@
+/**
+ * @file network-summary.tsx
+ * @brief Количество доступных ПЛК и переход к истории связи.
+ */
 import { useId, useRef, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../../shared/types.js';
 import { useHistoryDialog } from '../../hooks/use-history-dialog';
@@ -5,6 +9,7 @@ import { Icon } from '../../icons';
 import { DeviceConnectionHistory } from '../activity/connection-history';
 import './network-summary.css';
 
+/** @brief Считает доступные ПЛК и открывает историю соединений. */
 export function PultNetworkSummary({
   snapshot,
   connected,

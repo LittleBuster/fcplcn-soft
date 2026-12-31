@@ -1,4 +1,7 @@
-/** @file Scoped firmware uploads, installations and hub artifact downloads. */
+/**
+ * @file firmware.ts
+ * @brief Scoped firmware uploads, installations and hub artifact downloads.
+ */
 import { pipeline } from 'node:stream/promises';
 import type { HubOperations } from '../application/hub-operations.js';
 import type { CloudArtifacts } from '../artifacts.js';
@@ -7,6 +10,7 @@ import type { CloudPairing } from '../pairing.js';
 import type { CloudHomes } from '../users.js';
 import { body, reply, type HomeContext, type RequestContext } from './request.js';
 
+/** @brief Serve an authorized firmware artifact to the linked hub. */
 export async function firmwareDownload(
   { method, path, request, response }: RequestContext,
   pairing: CloudPairing,
@@ -37,6 +41,7 @@ export async function firmwareDownload(
   return false;
 }
 
+/** @brief Handle firmware uploads, installation requests and job status for a home. */
 export async function homeFirmwareRoutes(
   { method, suffix, current, homeId, membership, request, response }: HomeContext,
   homes: CloudHomes,

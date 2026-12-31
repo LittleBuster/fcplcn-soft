@@ -1,3 +1,7 @@
+/**
+ * @file base64.h
+ * @brief Host Base64 conversion for console backup and update tests.
+ */
 #pragma once
 
 #include <cstddef>
@@ -6,6 +10,15 @@
 #include <vector>
 
 // The device uses Mbed TLS. Host fixtures use the existing OpenSSL dependency.
+/**
+ * @brief Encode an upload or backup payload using the host test implementation.
+ * @param dst Buffer receiving the converted bytes.
+ * @param capacity Number of bytes available in the destination.
+ * @param written Output length or required capacity.
+ * @param src Source bytes to convert.
+ * @param length Number of bytes in the transfer.
+ * @return Zero on success or the Base64 encoder error code.
+ */
 inline int mbedtls_base64_encode(unsigned char* dst,
                                  std::size_t capacity,
                                  std::size_t* written,
@@ -18,6 +31,15 @@ inline int mbedtls_base64_encode(unsigned char* dst,
     return 0;
 }
 
+/**
+ * @brief Decode a transfer payload with bounded output storage.
+ * @param dst Buffer receiving the converted bytes.
+ * @param capacity Number of bytes available in the destination.
+ * @param written Output length or required capacity.
+ * @param src Source bytes to convert.
+ * @param length Number of bytes in the transfer.
+ * @return Zero on success or the Base64 decoder error code.
+ */
 inline int mbedtls_base64_decode(unsigned char* dst,
                                  std::size_t capacity,
                                  std::size_t* written,

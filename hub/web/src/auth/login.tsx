@@ -1,9 +1,12 @@
-/** @file Локальный вход в хаб; облачный портал использует свою сессию. */
+/**
+ * @file login.tsx
+ * @brief Локальный вход в хаб; облачный портал использует свою сессию.
+ */
 import { useState } from 'preact/hooks';
 import type { SessionView } from '../../../shared/types.js';
 import { api, jsonBody } from '../api';
 import { Icon } from '../icons';
-/** Форма авторизации очищает пароль после успешного входа. */
+/** @brief Форма авторизации очищает пароль после успешного входа. */
 export function Login({
   session,
   onLogin,

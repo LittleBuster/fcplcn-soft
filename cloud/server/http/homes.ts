@@ -1,4 +1,7 @@
-/** @file Homes, memberships, invitations and cloud history endpoints. */
+/**
+ * @file homes.ts
+ * @brief Homes, memberships, invitations and cloud history endpoints.
+ */
 import type { Product } from '../../../hub/shared/types.js';
 import type { Authenticated, CloudAuth } from '../auth.js';
 import { only, CloudError } from '../errors.js';
@@ -7,6 +10,7 @@ import type { CloudHomes } from '../users.js';
 import { sessionView } from './auth.js';
 import { body, reply, requireSession, type HomeContext, type RequestContext } from './request.js';
 
+/** @brief Resolve or accept a pending invitation. */
 export async function invitationRoutes(
   { method, path, request, response, address }: RequestContext,
   auth: CloudAuth,
@@ -33,6 +37,7 @@ export async function invitationRoutes(
   return false;
 }
 
+/** @brief List accessible homes or create a new home. */
 export async function homesListRoutes(
   { method, path, request, response }: RequestContext,
   homes: CloudHomes,
@@ -51,6 +56,7 @@ export async function homesListRoutes(
   return false;
 }
 
+/** @brief Handle settings and membership changes for one selected home. */
 export async function homeRoutes(
   { method, suffix, request, response, current, homeId, membership }: HomeContext,
   homes: CloudHomes,

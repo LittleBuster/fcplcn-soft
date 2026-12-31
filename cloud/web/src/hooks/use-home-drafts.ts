@@ -1,7 +1,11 @@
-/** @file Постоянно смонтированные черновики разделов: навигация не уничтожает введённые поля. */
+/**
+ * @file use-home-drafts.ts
+ * @brief Постоянно смонтированные черновики разделов: навигация не уничтожает введённые поля.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { CloudRole, HomeDetail, InvitationView, PairingView } from '../../../shared/api.js';
 
+/** @brief Track pending changes to the current home connection. */
 export function useConnectionDraft(scope: string, detail: HomeDetail | null) {
   const [homeName, setHomeName] = useState('');
   const [pairing, setPairing] = useState<PairingView | null>(null);
@@ -14,6 +18,7 @@ export function useConnectionDraft(scope: string, detail: HomeDetail | null) {
   return { homeName, setHomeName, pairing, setPairing };
 }
 
+/** @brief Keep invitation and membership edits local until submitted. */
 export function useAccessDraft(scope: string) {
   const [invitation, setInvitation] = useState<InvitationView | null>(null);
   const [inviteEmail, setInviteEmail] = useState('');

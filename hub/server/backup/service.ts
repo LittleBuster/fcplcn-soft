@@ -1,4 +1,7 @@
-/** @file Offline backup operations shared by the local web service and the installer. */
+/**
+ * @file service.ts
+ * @brief Offline backup operations shared by the local web service and the installer.
+ */
 import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -37,9 +40,11 @@ type State = {
   recordingsPaused?: boolean;
   enableRecordings?: boolean;
 };
+/** @brief Remove temporary backup resources after an operation. */
 const remove = (path: string) => rm(path, { force: true, recursive: true });
 const ttl = 15 * 60_000;
 
+/** @brief Coordinate consistent export, staged restore and rollback. */
 export class HubBackups {
   readonly root: string;
   private readonly marker: string;
@@ -49,6 +54,7 @@ export class HubBackups {
   private state: State = { phase: 'active' };
   busy = false;
   pausedForBackup = false;
+  /** @brief Reserve separate areas for incoming files, rollback state and the restore marker. */
   constructor(
     readonly config: HubConfig,
     readonly product: Product,
@@ -58,18 +64,23 @@ export class HubBackups {
     this.previous = join(this.root, 'previous');
     this.incoming = join(this.root, 'incoming');
   }
+  /** @brief Report whether an interrupted restore needs attention. */
   get recovery() {
     return ['switching', 'reverting'].includes(this.state.phase);
   }
+  /** @brief Expose the current backup transfer state. */
   get transfer() {
     return this.state.phase === 'transfer';
   }
+  /** @brief Check whether maintenance blocks normal operations. */
   get maintenance() {
     return this.recovery || this.transfer;
   }
+  /** @brief Report whether camera recording is paused for restore. */
   get recordingsPaused() {
     return Boolean(this.state.recordingsPaused);
   }
+  /** @brief Describe backup availability and recovery progress. */
   async status() {
     return {
       transfer: this.transfer,
@@ -81,10 +92,12 @@ export class HubBackups {
       restoredAt: this.state.restoredAt,
     };
   }
+  /** @brief Persist the recovery checkpoint. */
   private async save(next: State) {
     await atomic(this.marker, JSON.stringify(next) + '\n');
     this.state = next;
   }
+  /** @brief Recover the last backup state during startup. */
   async open() {
     await dir(this.root);
     if (await exists(this.marker)) {
@@ -100,11 +113,13 @@ export class HubBackups {
       if (/^(export|upload)-[a-f0-9-]{36}(\.zip)?$/.test(name)) await remove(join(this.root, name));
     return this;
   }
+  /** @brief Remove the current staged import. */
   async discard() {
     clearTimeout(this.preview?.timeout);
     this.preview = undefined;
     if (!this.recovery) await remove(this.incoming);
   }
+  /** @brief Collect a consistent filesystem and database snapshot. */
   private async snapshot(folder: string) {
     const paths = await snapshotFiles(this.config, folder);
     const db = join(folder, 'db');
@@ -121,12 +136,14 @@ export class HubBackups {
     }
     return { paths, history, bytes };
   }
+  /** @brief Estimate spare space needed for a safe restore. */
   private async safetyBytes() {
     return (
       (await currentFileBytes(this.config)) +
       (this.config.databaseUrl ? await databaseBytes(this.config.databaseUrl) : 0)
     );
   }
+  /** @brief Export a prepared snapshot to the caller. */
   async export(
     password: string,
     transfer: boolean,
@@ -178,6 +195,7 @@ export class HubBackups {
     }
   }
 
+  /** @brief Validate an archive and prepare a restore preview. */
   async inspect(
     stream: AsyncIterable<Uint8Array>,
     password: string,
@@ -271,6 +289,7 @@ export class HubBackups {
       await remove(path);
     }
   }
+  /** @brief Require the current preview ID before accepting a restore. */
   checkPreview(id: unknown) {
     if (
       this.maintenance ||
@@ -281,6 +300,7 @@ export class HubBackups {
       throw new BackupError('Срок проверки истёк. Загрузите ZIP ещё раз.', 409);
     return this.preview.schema;
   }
+  /** @brief Start restoration of the confirmed preview. */
   async restore(id: unknown, enableRecordings: boolean) {
     const schema = this.checkPreview(id);
     clearTimeout(this.preview?.timeout);
@@ -308,6 +328,7 @@ export class HubBackups {
       await this.discard();
     }
   }
+  /** @brief Apply staged files and database changes. */
   private async apply() {
     try {
       if (this.state.enableRecordings && !(await recordingsReady(this.config)))
@@ -326,11 +347,13 @@ export class HubBackups {
     }
     await this.finish();
   }
+  /** @brief Finalize restoration and discard rollback data. */
   private async finish() {
     if (this.config.databaseUrl) await finishDatabase(this.config.databaseUrl);
     await this.save({ ...this.state, phase: 'active' });
     await this.discard();
   }
+  /** @brief Roll back a failed restore to its previous state. */
   private async undo() {
     await this.save({ ...this.state, phase: 'reverting' });
     if (this.config.databaseUrl) await rollbackDatabase(this.config.databaseUrl);
@@ -338,6 +361,7 @@ export class HubBackups {
     await this.save({ ...this.state, phase: 'active', enableRecordings: undefined });
     await this.discard();
   }
+  /** @brief Continue or reverse an interrupted maintenance operation. */
   async resume(action: 'cancel' | 'rollback' | 'continue' | 'recordings') {
     if (action === 'cancel' && this.transfer) return this.save({ ...this.state, phase: 'active' });
     if (action === 'recordings' && !this.maintenance && this.recordingsPaused) {

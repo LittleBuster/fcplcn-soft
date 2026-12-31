@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-rtc
+# @brief Build and run the PLC rtc host tests with isolated hardware substitutes.
 set -eu
 
 RTC_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

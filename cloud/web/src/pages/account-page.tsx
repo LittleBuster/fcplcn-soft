@@ -1,4 +1,7 @@
-/** @file Личная учётная запись: логин, пароль, TOTP и коды восстановления. */
+/**
+ * @file account-page.tsx
+ * @brief Личная учётная запись: логин, пароль, TOTP и коды восстановления.
+ */
 import { useState } from 'preact/hooks';
 import type { CloudSession, TOTPSetup } from '../../../shared/api.js';
 import type { Notice } from '../app/types';

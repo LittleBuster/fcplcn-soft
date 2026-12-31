@@ -1,4 +1,7 @@
-/** @file Scene results, persisted run format and outcome reconciliation after a restart. */
+/**
+ * @file run.ts
+ * @brief Scene results, persisted run format and outcome reconciliation after a restart.
+ */
 import type { ActivityActor } from '../../shared/activity.js';
 import {
   sceneControllerKinds,
@@ -14,6 +17,7 @@ const MAX_RESULTS = 320 + 256 * 16;
 const runStates = ['running', 'completed', 'partial', 'failed', 'empty', 'interrupted'];
 const resultStates = ['pending', 'applied', 'rejected', 'unknown', 'unavailable', 'skipped'];
 
+/** @brief Validate the recorded initiator of a scene. */
 function validActor(value: unknown): value is ActivityActor {
   return (
     object(value) &&
@@ -24,6 +28,7 @@ function validActor(value: unknown): value is ActivityActor {
   );
 }
 
+/** @brief Summarize the result of the scene’s actions. */
 export function resultStatus(run: SceneRun): SceneRun['status'] {
   const applied = run.results.filter((result) => result.status === 'applied').length;
   const failed =
@@ -32,6 +37,7 @@ export function resultStatus(run: SceneRun): SceneRun['status'] {
   return failed ? (applied ? 'partial' : 'failed') : applied ? 'completed' : 'empty';
 }
 
+/** @brief Restore a run interrupted before all actions were confirmed. */
 export function recoverRun(run: SceneRun, commands: RecordedSceneCommand[] = []): boolean {
   let changed = run.status === 'running';
   if (changed) {
@@ -62,6 +68,7 @@ export function recoverRun(run: SceneRun, commands: RecordedSceneCommand[] = [])
   return changed;
 }
 
+/** @brief Validate saved scene run data. */
 export function decodeRun(value: unknown): SceneRun {
   if (
     !object(value) ||

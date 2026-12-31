@@ -1,4 +1,7 @@
-/** @file Компактная сводка пульта по фактической охране, температуре и связи. */
+/**
+ * @file summary.tsx
+ * @brief Компактная сводка пульта по фактической охране, температуре и связи.
+ */
 import { useRef, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../../shared/types.js';
 import type { PultSettingsView, PultTemperatureSource } from '../../../../shared/pult.js';
@@ -11,6 +14,7 @@ import { PultNetworkSummary } from './network-summary';
 import { PultSecuritySummary } from './security-summary';
 import { TemperatureSettings } from './temperature-settings';
 
+/** @brief Извлекает подтверждённое показание выбранного датчика. */
 function temperatureReading(
   entries: PultEntry[],
   connected: boolean,
@@ -38,6 +42,7 @@ function temperatureReading(
   };
 }
 
+/** @brief Показывает относительную влажность при наличии измерения. */
 function Humidity({ value }: { value: string }) {
   return (
     <span class="pult-temperature-humidity" data-pult-temperature-humidity title="Влажность">
@@ -47,7 +52,7 @@ function Humidity({ value }: { value: string }) {
   );
 }
 
-/** У каждого показания своя кнопка графика и независимая проверка свежести. */
+/** @brief У каждого показания своя кнопка графика и независимая проверка свежести. */
 function CompactTemperature({
   reading,
   showController,
@@ -83,7 +88,7 @@ function CompactTemperature({
   );
 }
 
-/** Показывает сводку без команд постановки и без запуска домашних сценариев. */
+/** @brief Показывает сводку без команд постановки и без запуска домашних сценариев. */
 export function PultSummary({
   snapshot,
   entries,
@@ -106,6 +111,7 @@ export function PultSummary({
     (source) => (source ? [temperatureReading(entries, connected, source)] : []),
   );
   const [first, second] = readings;
+  /** @brief Закрывает настройку датчиков сводки. */
   const closeSettings = () => {
     setEditing(false);
     configureButton.current?.focus({ preventScroll: true });

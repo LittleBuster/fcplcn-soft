@@ -1,4 +1,7 @@
-/** @file Общий диалог обновления хаба и облачной панели. */
+/**
+ * @file index.tsx
+ * @brief Общий диалог обновления хаба и облачной панели.
+ */
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { WebUpdate } from '../../../../shared/web-update.js';
@@ -7,10 +10,12 @@ import './style.css';
 
 export type { UpdateApi };
 
+/** @brief Выделяет номер выпуска из строки с тремя числовыми частями. */
 function versionNumber(value?: string) {
   return value && /^\d+\.\d+\.\d+$/.test(value) ? value : undefined;
 }
 
+/** @brief Строит ссылку на коммит или историю проверенного репозитория. */
 function source(update: WebUpdate) {
   const { repository, version } = update;
   if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) return;
@@ -18,6 +23,7 @@ function source(update: WebUpdate) {
   return 'https://github.com/' + repository + '/' + path;
 }
 
+/** @brief Объясняет состояние обновления хаба или облака. */
 function statusText(update: WebUpdate | undefined, cloud: boolean) {
   if (!update) return 'Получаем сведения об обновлениях…';
   switch (update.status) {
@@ -57,6 +63,7 @@ interface Props {
   showSource?: boolean;
 }
 
+/** @brief Показывает доступную версию и ход запрошенного обновления. */
 export function SystemUpdates({
   api,
   icon,
@@ -122,6 +129,7 @@ export function SystemUpdates({
     return () => element?.close();
   }, [visible]);
 
+  /** @brief Откладывает предложение установки и скрывает окно, пока операция не началась. */
   function close() {
     if (locked) return;
     if (available && update.version) {
@@ -136,12 +144,14 @@ export function SystemUpdates({
     setError('');
   }
 
+  /** @brief Открывает сведения о версии и при необходимости запускает проверку. */
   function check() {
     setVisible(true);
     if (!available && !checking && !disabled && !sending)
       request.current(interrupted || update?.status === 'updating' ? 'reconnect' : 'check');
   }
 
+  /** @brief Отправляет действие обновления, исключая параллельный запуск. */
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if (locked || sending || disabled || checking) return;
@@ -158,6 +168,7 @@ export function SystemUpdates({
   }
 
   const title = available && !locked ? status : 'Обновления';
+  /** @brief Подбирает пояснение для прерванного обновления или ожидания связи. */
   function message() {
     if (interrupted) return interrupted;
     if (locked) {

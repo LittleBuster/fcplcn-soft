@@ -1,3 +1,7 @@
+/**
+ * @file ads_pcf_test.cpp
+ * @brief ADS conversion and PCF expander behavior with scripted I2C exchanges.
+ */
 #include "hardware/ads1115.h"
 #include "hardware/board_profile.h"
 #include "hardware/hardware_io.h"
@@ -38,6 +42,15 @@ std::deque<Step> steps;
 std::int64_t clockUs = 0;
 BoardProfile profile{};
 
+/**
+ * @brief Match the next scripted I2C operation and advance the test sequence.
+ * @param transfer Expected I2C transaction type.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param reg Peripheral register address.
+ * @param length Number of bytes in the transfer.
+ * @return Scripted response for the matching bus transaction.
+ */
 Step consume(
     Transfer transfer, std::string_view bus, std::uint8_t address, int reg, std::size_t length)
 {
@@ -51,6 +64,7 @@ Step consume(
     return next;
 }
 
+/** @brief Check signed ADC conversion results. */
 void ads_signed()
 {
     constexpr auto addr = std::uint8_t{0x4a};
@@ -70,6 +84,7 @@ void ads_signed()
     CHECK(clockUs >= 1000);
 }
 
+/** @brief Check ADC conversion readiness before reading a sample. */
 void ads_busy()
 {
     constexpr auto addr = std::uint8_t{0x48};
@@ -90,6 +105,7 @@ void ads_busy()
     CHECK(result.counts == 16384 && std::abs(result.volts - 0.256F) < 0.000001F);
 }
 
+/** @brief Check error handling for failed ADS transactions. */
 void ads_faults()
 {
     const Ads1115 adc;
@@ -122,6 +138,7 @@ void ads_faults()
     CHECK(result.counts == 123 && result.volts == 1.0F);
 }
 
+/** @brief Check mapping of named ADC inputs. */
 void ads_named()
 {
     Ads1115::Sample result{123, 1.0F};
@@ -157,6 +174,7 @@ void ads_named()
     CHECK(result.counts == 16384 && std::abs(result.volts - 2.048F) < 0.000001F);
 }
 
+/** @brief Check preservation of the PCF output latch. */
 void pcf_latch()
 {
     constexpr auto addr = std::uint8_t{0x20};
@@ -176,6 +194,7 @@ void pcf_latch()
     CHECK(port.update(0x0001, 0xffff) == ESP_OK);
 }
 
+/** @brief Check recovery from failed PCF transactions. */
 void pcf_faults()
 {
     constexpr auto addr = std::uint8_t{0x27};
@@ -202,11 +221,24 @@ void pcf_faults()
 }
 }  // namespace
 
+/**
+ * @brief Supply the board capabilities used by the test driver.
+ * @return Board profile selected for the test.
+ */
 const BoardProfile& board_profile_active()
 {
     return profile;
 }
 
+/**
+ * @brief Read registers from an addressed peripheral in the bus model.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param reg Peripheral register address.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_read(std::string_view bus,
                             std::uint8_t address,
                             std::uint8_t reg,
@@ -221,6 +253,15 @@ esp_err_t hardware_i2c_read(std::string_view bus,
     return step.result;
 }
 
+/**
+ * @brief Apply a register write to the addressed peripheral model.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param reg Peripheral register address.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_write(std::string_view bus,
                              std::uint8_t address,
                              std::uint8_t reg,
@@ -232,6 +273,14 @@ esp_err_t hardware_i2c_write(std::string_view bus,
     return step.result;
 }
 
+/**
+ * @brief Consume a scripted raw I2C read.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_receive(std::string_view bus,
                                std::uint8_t address,
                                std::uint8_t* data,
@@ -245,6 +294,14 @@ esp_err_t hardware_i2c_receive(std::string_view bus,
     return step.result;
 }
 
+/**
+ * @brief Consume a scripted raw I2C write.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_transmit(std::string_view bus,
                                 std::uint8_t address,
                                 const std::uint8_t* data,
@@ -255,16 +312,30 @@ esp_err_t hardware_i2c_transmit(std::string_view bus,
     return step.result;
 }
 
+/**
+ * @brief Read the simulated monotonic clock in microseconds.
+ * @return Simulated monotonic time in microseconds.
+ */
 std::int64_t esp_timer_get_time()
 {
     return clockUs;
 }
 
+/**
+ * @brief Simulate a FreeRTOS worker delay.
+ * @param ticks FreeRTOS ticks to wait.
+ */
 void vTaskDelay(TickType_t ticks)
 {
     clockUs += 1000LL * ticks;
 }
 
+/**
+ * @brief Replay the requested ADS or PCF transaction sequence.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     CHECK(argc == 2);

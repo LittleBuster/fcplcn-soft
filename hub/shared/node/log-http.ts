@@ -1,4 +1,7 @@
-/** @file Read-only journal API. Mounted after authentication, outside the home/PLC proxy. */
+/**
+ * @file log-http.ts
+ * @brief Read-only journal API. Mounted after authentication, outside the home/PLC proxy.
+ */
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -22,6 +25,7 @@ export function trackServerErrors(response: ServerResponse, path: string) {
   });
 }
 
+/** @brief Serve authorized technical log listings and selected log files. */
 export async function serveLogs(
   response: ServerResponse,
   dataDir: string,

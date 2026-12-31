@@ -1,4 +1,7 @@
-/** @file Home-scoped browser adapter for the local hub API. */
+/**
+ * @file hub.ts
+ * @brief Home-scoped browser adapter for the local hub API.
+ */
 import {
   historyPeriodFromQuery,
   historyRoute,
@@ -20,12 +23,14 @@ import { cloudHomeRole, type HubOperations } from '../application/hub-operations
 import { CloudError } from '../errors.js';
 import { body, reply, type HomeContext } from './request.js';
 
+/** @brief Parse the requested graph period before forwarding to the hub. */
 function historyPeriod(query: URLSearchParams) {
   const period = historyPeriodFromQuery(query);
   if (!period) throw new CloudError(HISTORY_PERIOD_ERROR);
   return period;
 }
 
+/** @brief Route the embedded portal’s authenticated hub operations. */
 export async function homeHubRoutes(
   { method, suffix, request, response, current, membership }: HomeContext,
   product: Product,

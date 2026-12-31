@@ -1,8 +1,12 @@
-/** @file Выбор канала камеры для снимков и прямого эфира. */
+/**
+ * @file profile-select.tsx
+ * @brief Выбор канала камеры для снимков и прямого эфира.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { CameraPlaybackProfiles } from '../../../../shared/cameras.js';
 import { api, ApiError } from '../../api';
 
+/** @brief Предлагает доступные каналы камеры для снимков и трансляции. */
 export function CameraProfileSelect({
   id,
   channel,
@@ -21,6 +25,7 @@ export function CameraProfileSelect({
     const request = new AbortController();
     let timer: number;
     let retries = 10;
+    /** @brief Получает список профилей, доступных по введённым параметрам подключения. */
     async function loadProfiles() {
       try {
         const reply = await api<CameraPlaybackProfiles>(

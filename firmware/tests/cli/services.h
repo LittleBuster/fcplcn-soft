@@ -1,3 +1,7 @@
+/**
+ * @file services.h
+ * @brief Controls and observations for services called by the USB console.
+ */
 #pragma once
 
 #include <cstdint>

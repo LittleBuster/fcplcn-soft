@@ -1,4 +1,7 @@
-/** @file Open recorded Heating history for the selected controller. */
+/**
+ * @file history-button.tsx
+ * @brief Open recorded Heating history for the selected controller.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { HeatingHistory } from '../../../../shared/heating-history.js';
 import { api } from '../../api';
@@ -12,6 +15,7 @@ type Period = HeatingHistory['period'];
 type RequestState = { period: Period; history: HeatingHistory } | { period: Period; error: string };
 const periods = { day: '24 часа', week: '7 дней' } as const;
 
+/** @brief Загружает историю контуров и работы отопления за выбранный период. */
 function HeatingHistoryDialog({
   deviceId,
   name,
@@ -103,6 +107,7 @@ function HeatingHistoryDialog({
   );
 }
 
+/** @brief Открывает историю отопления для выбранного ПЛК. */
 export function HeatingHistoryButton({
   deviceId,
   name,

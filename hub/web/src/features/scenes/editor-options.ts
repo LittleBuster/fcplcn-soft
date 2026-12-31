@@ -1,5 +1,7 @@
-/** @file Дни недели и допустимые типы действий редактора. */
-
+/**
+ * @file editor-options.ts
+ * @brief Дни недели и допустимые типы действий редактора.
+ */
 import { rows } from '../../../../shared/controller-items.js';
 import { houseSecurityAction } from '../../../../shared/scene-targets.js';
 import { sceneControllerKinds, type DeviceView, type SceneId } from '../../../../shared/types.js';
@@ -10,6 +12,7 @@ export const standardKinds = sceneControllerKinds.filter(
   (kind) => kind !== 'security' && kind !== 'leaks',
 );
 
+/** @brief Подсказывает, какие охранные модули готовы выполнить действие сценария. */
 function securityHint(devices: DeviceView[], arm: boolean) {
   const guards = devices
     .map((device) => device.controllers.security?.data)
@@ -27,7 +30,7 @@ function securityHint(devices: DeviceView[], arm: boolean) {
     : 'Хаб отправит команду на ПЛК с включённым модулем охраны.';
 }
 
-/** Хаб сам выбирает ПЛК при запуске. Эти действия не входят в сохраняемый черновик. */
+/** @brief Хаб сам выбирает ПЛК при запуске. Эти действия не входят в сохраняемый черновик. */
 export function fixedSceneActions(id: SceneId, devices: DeviceView[]) {
   const security = houseSecurityAction(id);
   if (!security) return [];

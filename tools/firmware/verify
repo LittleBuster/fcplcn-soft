@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file verify
+# @brief Run the host, MQTT, web and ESP32-S3 toolchain checks.
 set -eu
 
 FIRMWARE_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

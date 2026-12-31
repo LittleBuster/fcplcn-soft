@@ -35,6 +35,12 @@ const claim = {
 };
 const temporary = () => mkdtempSync(join(tmpdir(), 'fcplcn-hub-cloud-'));
 
+/** @brief Capture the public link shown when an operator opened the confirmation. */
+function unlinkRequest(store: HubCloudStore) {
+  const { revision, hubId } = store.publicConfig();
+  return { baseRevision: revision, hubId };
+}
+
 test('Cloud pairing persists HTTPS and MQTT/TLS addresses with IPv4 and IPv6 literals', () => {
   for (const address of ['203.0.113.42', '[2001:db8::42]']) {
     const directory = temporary();
@@ -88,10 +94,113 @@ test('Cloud credentials are private, identity is durable and disabled defaults d
     await cloud.stop();
     assert.equal(calls, 0);
     assert.equal(store.privateConfig().claim?.broker.password, claim.broker.password);
-    store.disconnect();
+    store.disconnect(store.privateConfig());
     assert.equal(new HubCloudStore(directory).publicConfig().paired, false);
     assert.equal(new HubCloudStore(directory).privateConfig().installationId, identity);
   } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Unlink excludes concurrent changes and permits a new pairing after a timeout', async (t) => {
+  const directory = temporary();
+  const store = new HubCloudStore(directory);
+  const origin = 'https://cloud.example';
+  store.pair(origin, claim, 'Дом');
+  let fail!: (error: Error) => void;
+  const response = new Promise<Response>((_, reject) => {
+    fail = reject;
+  });
+  let calls = 0;
+  const cloud = new HubCloud(store, {} as HubControl, {
+    request: async () =>
+      ++calls === 1 ? response : Response.json({ ...claim, homeId: 'home-next' }),
+  });
+  t.mock.method(cloud, 'reload', () => {});
+  try {
+    const baseRevision = store.publicConfig().revision;
+    const unlink = cloud.disconnect(unlinkRequest(store));
+    const busy = { statusCode: 409 };
+    await assert.rejects(cloud.disconnect(unlinkRequest(store)), busy);
+    await assert.rejects(cloud.pair({ url: origin, code: 'ABCD-EF01' }), busy);
+    assert.throws(() => cloud.update({ baseRevision, enabled: false }), busy);
+    assert.equal(calls, 1);
+    assert.equal(store.publicConfig().revision, baseRevision);
+    fail(new Error('timeout'));
+    const result = await unlink;
+    assert.match(result.status.error || '', /Локально отключено/);
+    assert.equal(result.config.paired, false);
+    assert.equal(result.config.revision, baseRevision + 1);
+    cloud.update({ baseRevision: result.config.revision, enabled: false });
+    const paired = await cloud.pair({ url: origin, code: 'ABCD-EF01' });
+    assert.equal(paired.config.homeId, 'home-next');
+    assert.equal(new HubCloudStore(directory).publicConfig().homeId, 'home-next');
+  } finally {
+    await cloud.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('A stale confirmation never retires or revokes the replacement cloud link', async (t) => {
+  const directory = temporary();
+  const store = new HubCloudStore(directory);
+  const origin = 'https://cloud.example';
+  store.pair(origin, claim, 'Дом');
+  const stale = unlinkRequest(store);
+  const revoked: string[] = [];
+  const cloud = new HubCloud(store, {} as HubControl, {
+    request: async (_url, init) => {
+      revoked.push(JSON.parse(String(init?.body)).hubId);
+      return Response.json({});
+    },
+  });
+  const retire = t.mock.method(cloud as unknown as { retire(): Promise<void> }, 'retire');
+  try {
+    await cloud.disconnect(stale);
+    const next = {
+      ...claim,
+      hubId: 'hub-next',
+      homeId: 'home-next',
+      broker: { ...claim.broker, username: 'hub-next' },
+    };
+    store.pair(origin, next, 'Новый дом');
+    const current = unlinkRequest(store);
+    for (const body of [stale, { ...stale, hubId: next.hubId }, { ...current, hubId: claim.hubId }])
+      await assert.rejects(cloud.disconnect(body), { statusCode: 409 });
+    for (const body of [{}, { ...current, extra: true }, { baseRevision: current.baseRevision }])
+      await assert.rejects(cloud.disconnect(body), { statusCode: 400 });
+    assert.equal(retire.mock.callCount(), 1);
+    assert.deepEqual(revoked, [claim.hubId]);
+    assert.deepEqual(unlinkRequest(new HubCloudStore(directory)), current);
+    await cloud.disconnect(current);
+    assert.deepEqual(revoked, [claim.hubId, next.hubId]);
+  } finally {
+    await cloud.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('A delayed unlink cannot clear a replacement claim or a newer pending pairing', async () => {
+  const directory = temporary();
+  const store = new HubCloudStore(directory);
+  const origin = 'https://cloud.example';
+  store.pair(origin, claim, 'Дом');
+  const cloud = new HubCloud(store, {} as HubControl, {
+    request: async () => {
+      store.pair(origin, { ...claim, homeId: 'home-next' }, 'Новый дом');
+      return Response.json({});
+    },
+  });
+  try {
+    await assert.rejects(cloud.disconnect(unlinkRequest(store)), { statusCode: 409 });
+    assert.equal(new HubCloudStore(directory).publicConfig().homeId, 'home-next');
+    store.disconnect(store.privateConfig());
+    const snapshot = store.privateConfig();
+    const proof = store.stagePairing(origin, 'ABCD-EF01');
+    assert.throws(() => store.disconnect(snapshot), { statusCode: 409 });
+    assert.equal(new HubCloudStore(directory).privateConfig().pendingPair?.proof, proof);
+  } finally {
+    await cloud.stop();
     rmSync(directory, { recursive: true, force: true });
   }
 });

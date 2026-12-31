@@ -1,5 +1,7 @@
-/** @file Карточка PLC в общем списке устройств. */
-
+/**
+ * @file device-card.tsx
+ * @brief Карточка PLC в общем списке устройств.
+ */
 import type { DeviceView } from '../../../shared/types.js';
 import { DEFAULT_DEVICE_ILLUSTRATION } from '../../../shared/device-art.js';
 import { plcBoardLabel } from '../board-illustration';
@@ -16,7 +18,7 @@ import {
 } from '../model';
 import { Badge } from './common';
 
-/** Показывает PLC, его иллюстрацию и только свежую подтверждённую тревогу. */
+/** @brief Показывает PLC, его иллюстрацию и только свежую подтверждённую тревогу. */
 export function DeviceCard({ device, onOpen }: { device: DeviceView; onOpen: () => void }) {
   const alarm =
     device.controllers.security?.fresh && device.controllers.security.data.phase === 'alarm';

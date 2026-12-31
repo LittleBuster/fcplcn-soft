@@ -1,4 +1,7 @@
-/** @file Резервные копии доступны только в локальной панели после входа. */
+/**
+ * @file panel.tsx
+ * @brief Резервные копии доступны только в локальной панели после входа.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../../shared/types.js';
 import { api, ApiError, jsonBody } from '../../api';
@@ -34,7 +37,7 @@ interface Props {
   onMaintenance?: () => void;
 }
 
-/** На время операции блокируем навигацию, чтобы не потерять результат загрузки. */
+/** @brief На время операции блокируем навигацию, чтобы не потерять результат загрузки. */
 function Progress({ task }: { task: Task }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -56,6 +59,7 @@ function Progress({ task }: { task: Task }) {
   );
 }
 
+/** @brief Ведёт пользователя от выбора операции до проверки результата восстановления. */
 export function BackupPanel({
   maintenance,
   onMaintenance,
@@ -74,6 +78,7 @@ export function BackupPanel({
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
+    /** @brief Предупреждает об уходе со страницы во время операции с резервной копией. */
     const warn = (event: BeforeUnloadEvent) => {
       if (!running.current) return;
       event.preventDefault();
@@ -94,6 +99,7 @@ export function BackupPanel({
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number;
+    /** @brief Синхронизирует состояние резервного копирования с хабом. */
     async function read() {
       try {
         const next = await api<BackupStatus>(backupPath, { signal });
@@ -117,12 +123,14 @@ export function BackupPanel({
     };
   }, [refresh, task]);
 
+  /** @brief Сбрасывает сообщения и предпросмотр перед выбором следующего архива. */
   function reset() {
     setError('');
     setNotice('');
     setPreview(undefined);
   }
 
+  /** @brief Запускает выбранную операцию и исключает повторную отправку формы. */
   async function submit(event: SubmitEvent, current: Task) {
     event.preventDefault();
     if (!status || status.busy || running.current) return;
@@ -193,6 +201,7 @@ export function BackupPanel({
   }
 
   const restricted = Boolean(maintenance || status?.transfer || status?.recovery);
+  /** @brief Выбирает продолжение, откат или обычную операцию с архивом. */
   function submitArchive(event: SubmitEvent) {
     if (status?.recovery) {
       const action = (event.submitter as HTMLButtonElement)?.value;

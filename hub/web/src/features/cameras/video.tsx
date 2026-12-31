@@ -1,4 +1,7 @@
-/** @file Воспроизведение HLS только после явного запроса пользователя. */
+/**
+ * @file video.tsx
+ * @brief Воспроизведение HLS только после явного запроса пользователя.
+ */
 import type Hls from 'hls.js';
 import type { RefObject } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -18,12 +21,14 @@ const reconnectDelays = [1000, 2000, 4000, 8000, 15_000, 30_000];
 const stablePlaybackMs = 30_000;
 const monitorStallMs = 15_000;
 
+/** @brief Формирует путь к видеопотоку выбранной камеры. */
 const streamPath = (id: string) => `/camera-streams/${encodeURIComponent(id)}`;
 
 // A Home window can mix hubs. Both the JSON session and HLS URL must stay on the same hub.
 const localTransport = { request: api, base: apiBase };
 type CameraTransport = typeof localTransport;
 
+/** @brief Освобождает сеанс трансляции на хабе. */
 function stopStream(id: string, request: typeof api) {
   return request(streamPath(id), {
     method: 'DELETE',
@@ -33,17 +38,20 @@ function stopStream(id: string, request: typeof api) {
   }).catch(() => undefined);
 }
 
+/** @brief Формирует адрес скачивания выбранной записи камеры. */
 const archiveDownloadUrl = (id: string, at: number) =>
   `${apiBase}/cameras/${encodeURIComponent(id)}/archive-download?at=${at}`;
 
-/** Sample presented frames so a stalled decoder can be detected without a media error. */
+/** @brief Sample presented frames so a stalled decoder can be detected without a media error. */
 function watchMonitorFrames(video: HTMLVideoElement, stalled: () => void): () => void {
   let lastFrameAt = performance.now();
   let currentTime = video.currentTime;
   let frameCallback: number | undefined;
+  /** @brief Начинает новый отсчёт ожидания кадров проигрывателя. */
   function reset() {
     lastFrameAt = performance.now();
   }
+  /** @brief Проверяет поступление кадров только для видимой страницы. */
   function check() {
     if (document.hidden) {
       reset();
@@ -70,6 +78,7 @@ function watchMonitorFrames(video: HTMLVideoElement, stalled: () => void): () =>
   };
 }
 
+/** @brief Управляет открытием, воспроизведением и остановкой потока камеры. */
 export function useCameraPlayback({
   id,
   channel,
@@ -120,11 +129,13 @@ export function useCameraPlayback({
     setResolution('');
     setArchiveStartAt(archiveAt);
 
+    /** @brief Обновляет размеры кадра после получения данных видеопотока. */
     function updateResolution() {
       const { videoWidth, videoHeight } = video;
       if (videoWidth && videoHeight) setResolution(`${videoWidth} × ${videoHeight}`);
     }
 
+    /** @brief Отмечает готовность видео к показу. */
     function ready() {
       if (status.signal.aborted) return;
       if (archiveAt !== undefined && readyAt === undefined) {
@@ -150,6 +161,7 @@ export function useCameraPlayback({
       setState({ kind: 'ready' });
     }
 
+    /** @brief Отменяет активные запросы и освобождает ресурсы проигрывателя. */
     function release() {
       if (status.signal.aborted) return;
       status.abort();
@@ -171,6 +183,7 @@ export function useCameraPlayback({
       });
     }
 
+    /** @brief Прекращает воспроизведение и передаёт причину отказа интерфейсу. */
     function fail(message: string, transient = false) {
       if (status.signal.aborted) return;
       release();
@@ -189,7 +202,10 @@ export function useCameraPlayback({
       );
     }
 
-    // Reconnecting to the same camera profile cannot change the original codec.
+    /**
+     * @brief Сообщает о несовместимом кодеке и освобождает поток.
+     * Reconnecting to the same camera profile cannot change the original codec.
+     */
     function unsupportedCodec() {
       if (status.signal.aborted) return;
       release();
@@ -203,11 +219,13 @@ export function useCameraPlayback({
       });
     }
 
+    /** @brief Обрабатывает отказ браузерного проигрывателя для текущего потока. */
     function mediaError() {
       if (video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) return unsupportedCodec();
       fail('Браузер потерял видеопоток камеры.', true);
     }
 
+    /** @brief Подключает источник HLS к видеоплееру. */
     async function connect() {
       await previousRelease;
       if (status.signal.aborted) return;
@@ -306,6 +324,7 @@ export function useCameraPlayback({
     };
   }, [attempt, id, channel, videoRelease, archiveAt, enabled, reconnect, transport, synchronized]);
 
+  /** @brief Повторно открывает трансляцию после завершения предыдущего сеанса. */
   function restart() {
     consecutiveFailures.current = 0;
     setResolution('');
@@ -316,6 +335,7 @@ export function useCameraPlayback({
   return { media, state, resolution, restart, archiveStartAt };
 }
 
+/** @brief Показывает загрузку, состояние потока или причину ошибки. */
 export function CameraPlaybackStatus({
   state,
   loadingMessage,
@@ -347,6 +367,7 @@ export function CameraPlaybackStatus({
   return null;
 }
 
+/** @brief Воспроизводит поток в одной ячейке монитора камер. */
 export function CameraMonitorVideo({
   id,
   name,
@@ -373,6 +394,7 @@ export function CameraMonitorVideo({
   );
 }
 
+/** @brief Показывает эфир или запись камеры в отдельном окне. */
 export function CameraVideoDialog({
   id,
   name,

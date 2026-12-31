@@ -7,21 +7,26 @@
 #include "cli/settings.h"
 
 namespace fcplcn::cli {
+/** @brief Track login, command editing and configuration drafts for one USB terminal. */
 class Session {
 public:
-    /** @brief Bind a session to a longer-lived terminal sink. */
+    /** @brief Bind a session to its terminal sink.
+     * @param[out] out Borrowed output writer that must outlive the session.
+     */
     explicit Session(Output& out) : out_(out)
     {
         line_.reserve(1024);
     }
 
-    /** @brief Report whether the terminal owns the USB output. */
+    /** @brief Check whether the terminal owns the USB output.
+     * @return True during login and command processing, false while idle.
+     */
     bool active() const
     {
         return state_ != State::Idle;
     }
 
-    /** @brief Process USB input and expire stale credentials even between commands.
+    /** @brief Process USB input and cancel pending maintenance after five minutes of inactivity.
      * @param input Bytes received since the last call.
      * @param now_ms Monotonic uptime in milliseconds.
      * @param connected Whether the USB host is still attached.

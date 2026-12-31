@@ -1,3 +1,7 @@
+/**
+ * @file fram_journal_test.cpp
+ * @brief Persistent journal slots under interruption, corruption and recovery.
+ */
 #include "config/state_journal.h"
 #include "hardware/state_memory.h"
 #include "platform/checksum.h"
@@ -31,6 +35,11 @@ unsigned read_calls = 0;
 unsigned fail_read_at = 0;
 unsigned write_calls = 0;
 
+/**
+ * @brief Build a reproducible key for a journal record.
+ * @param value Byte used to construct the journal key.
+ * @return Journal key containing the requested value.
+ */
 StateJournalKey key(std::uint8_t value)
 {
     StateJournalKey result{};
@@ -38,6 +47,10 @@ StateJournalKey key(std::uint8_t value)
     return result;
 }
 
+/**
+ * @brief Restore the fixture to its initial state for an independent case.
+ * @param fill Byte used to initialize the simulated medium.
+ */
 void reset(std::uint8_t fill = 0xff)
 {
     memory.fill(fill);
@@ -48,6 +61,7 @@ void reset(std::uint8_t fill = 0xff)
     read_calls = fail_read_at = write_calls = 0;
 }
 
+/** @brief Check reading existing journal slots after a simulated reconnect. */
 void reconnect()
 {
     powered = true;
@@ -56,6 +70,11 @@ void reconnect()
     fail_read_at = 0;
 }
 
+/**
+ * @brief Read a journal record and compare the payload to the expected bytes.
+ * @param identity Key used to look up the journal record.
+ * @param expected Payload expected after reading the journal record.
+ */
 void expect_payload(const StateJournalKey& identity, const StateJournalPayload& expected)
 {
     StateJournalPayload loaded{0x73};
@@ -64,6 +83,12 @@ void expect_payload(const StateJournalKey& identity, const StateJournalPayload& 
     REQUIRE(state_journal_status().valid);
 }
 
+/**
+ * @brief Read a little-endian integer from the simulated memory image.
+ * @param offset Starting position in the selected data.
+ * @param count Number of bytes in the little-endian integer.
+ * @return Unsigned value decoded from the test memory.
+ */
 std::uint64_t number(std::size_t offset, std::size_t count)
 {
     std::uint64_t result = 0;
@@ -72,11 +97,16 @@ std::uint64_t number(std::size_t offset, std::size_t count)
     return result;
 }
 
+/**
+ * @brief Identify the most recently committed journal slot.
+ * @return Slot holding the newest journal record.
+ */
 unsigned latest_slot()
 {
     return number(8, 8) > number(256 + 8, 8) ? 0 : 1;
 }
 
+/** @brief Check detection of an uninitialized journal. */
 void blank()
 {
     for (auto fill : {0x00, 0xff}) {
@@ -93,6 +123,7 @@ void blank()
     expect_payload(key(1), {1});
 }
 
+/** @brief Check persistence and retrieval of a committed state payload. */
 void roundtrip()
 {
     reset();
@@ -111,6 +142,7 @@ void roundtrip()
     }));
 }
 
+/** @brief Check compatibility with optional record extensions. */
 void optional_extension()
 {
     reset();
@@ -131,6 +163,7 @@ void optional_extension()
     REQUIRE(loaded == payload);
 }
 
+/** @brief Check rejection of state written under a different identity. */
 void key_miss()
 {
     reset();
@@ -144,6 +177,7 @@ void key_miss()
     REQUIRE(state_journal_load(key(3), loaded) == ESP_ERR_NOT_FOUND);
 }
 
+/** @brief Check detection of damaged payloads and slot metadata. */
 void corruption()
 {
     reset();
@@ -168,6 +202,7 @@ void corruption()
     expect_payload(key(1), {3});
 }
 
+/** @brief Check recovery at intermediate points of a journal write. */
 void power_cuts()
 {
     reset();
@@ -208,6 +243,7 @@ void power_cuts()
     }
 }
 
+/** @brief Check preservation of the last good slot across write retries. */
 void protected_retries()
 {
     reset();
@@ -229,6 +265,7 @@ void protected_retries()
     expect_payload(staged, {0x61});
 }
 
+/** @brief Check behavior when scanning an unreadable journal slot. */
 void read_failures()
 {
     reset();
@@ -246,6 +283,7 @@ void read_failures()
     expect_payload(key(1), {1});
 }
 
+/** @brief Check detection of a mismatch during commit verification. */
 void write_readback()
 {
     reset();
@@ -269,6 +307,7 @@ void write_readback()
     }
 }
 
+/** @brief Check record length and slot capacity limits. */
 void bounds()
 {
     reset();
@@ -278,6 +317,7 @@ void bounds()
     REQUIRE(write_calls == 0 && read_calls == 0);
 }
 
+/** @brief Check behavior at the largest journal generation. */
 void generation_exhaustion()
 {
     reset();
@@ -293,6 +333,13 @@ void generation_exhaustion()
 }
 }  // namespace
 
+/**
+ * @brief Read a range from the test state-memory image.
+ * @param offset Starting position in the selected data.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t state_memory_read(std::uint16_t offset, std::uint8_t* data, std::size_t length)
 {
     ++read_calls;
@@ -303,6 +350,13 @@ esp_err_t state_memory_read(std::uint16_t offset, std::uint8_t* data, std::size_
     return ESP_OK;
 }
 
+/**
+ * @brief Apply a write to the test state-memory image.
+ * @param offset Starting position in the selected data.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t state_memory_write(std::uint16_t offset, const std::uint8_t* data, std::size_t length)
 {
     ++write_calls;
@@ -321,6 +375,12 @@ esp_err_t state_memory_write(std::uint16_t offset, const std::uint8_t* data, std
     return ESP_OK;
 }
 
+/**
+ * @brief Dispatch the requested journal persistence and recovery case.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> tests{

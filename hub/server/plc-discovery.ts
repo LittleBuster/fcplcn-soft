@@ -1,4 +1,7 @@
-/** @file Discover, enroll and detach FCPLCn controllers on the hub LAN. */
+/**
+ * @file plc-discovery.ts
+ * @brief Discover, enroll and detach FCPLCn controllers on the hub LAN.
+ */
 import type { HubEngine } from '../src/engine-types.js';
 import type { DiscoveredPlc, PlcNetwork, PlcScanResult } from '../shared/plc-discovery.js';
 import type { Product } from '../shared/types.js';
@@ -12,7 +15,9 @@ interface PlcProbe extends DiscoveredPlc {
 
 const demoAddress = '192.0.2.1';
 const demoPlc = { deviceId: 'fcplcn-demo-entry', name: 'Прихожая', ip: '192.0.2.40' };
+/** @brief Identify the subnet prefix used for local PLC discovery. */
 const subnetPrefix = (address: string) => address.slice(0, address.lastIndexOf('.') + 1);
+/** @brief Describe the hub’s active discovery network. */
 const network = (address: string | null): PlcNetwork => ({
   address,
   subnet: address ? subnetPrefix(address) + '0/24' : null,
@@ -20,7 +25,9 @@ const network = (address: string | null): PlcNetwork => ({
 const cacheMs = 8000;
 const expiryMs = 90000;
 
+/** @brief Report a discovery or pairing failure for the operator. */
 export class PlcDiscoveryError extends Error {
+  /** @brief Associate a PLC discovery or enrollment failure with its HTTP status. */
   constructor(
     readonly status: number,
     message: string,
@@ -29,6 +36,7 @@ export class PlcDiscoveryError extends Error {
   }
 }
 
+/** @brief Coordinate LAN discovery, commissioning and removal of PLCs. */
 export class PlcDiscovery {
   private mqttPort = 1883;
   private accounts?: PlcMqttAccounts;
@@ -41,6 +49,7 @@ export class PlcDiscovery {
   private retryingCleanup = false;
   private lastCleanupAttempt?: string;
 
+  /** @brief Bind PLC enrollment to the hub engine and device cleanup callbacks. */
   constructor(
     private readonly options: {
       engine: HubEngine;
@@ -51,6 +60,7 @@ export class PlcDiscovery {
     },
   ) {}
 
+  /** @brief Apply selected connection settings to a reachable PLC. */
   configure(settings: {
     accounts?: PlcMqttAccounts;
     mqttPort: number;
@@ -63,10 +73,12 @@ export class PlcDiscovery {
     this.clearDeviceHistory = settings.clearDeviceHistory;
   }
 
+  /** @brief Describe the LAN available for discovery. */
   async network(): Promise<PlcNetwork> {
     return network(this.options.demo ? demoAddress : localIpv4(await this.lanAddress?.()));
   }
 
+  /** @brief Search for compatible PLCs on the selected network. */
   async scan(input: Record<string, unknown>, host: string | undefined): Promise<PlcScanResult> {
     if (Object.keys(input).some((key) => key !== 'address'))
       throw new PlcDiscoveryError(400, 'Укажите локальный IPv4-адрес хаба.');
@@ -106,6 +118,7 @@ export class PlcDiscovery {
     }
   }
 
+  /** @brief Forget a PLC and retire its broker access. */
   async unlink(deviceId: string, input: Record<string, unknown>) {
     if (!this.validDeviceId(deviceId) || Object.keys(input).length)
       throw new PlcDiscoveryError(400, 'Укажите PLC для удаления.');
@@ -139,6 +152,7 @@ export class PlcDiscovery {
     }
   }
 
+  /** @brief Detach a reachable PLC before removing the local association. */
   private async detachOnline(deviceId: string): Promise<void> {
     const { control, product } = this.options;
     const result = await control.service(deviceId, 'GET', '/status', undefined, {
@@ -188,6 +202,7 @@ export class PlcDiscovery {
     );
   }
 
+  /** @brief Retry retained-topic cleanup left by prior removals. */
   async retryCleanups(): Promise<void> {
     const { engine, control } = this.options;
     if (this.retryingCleanup || !engine.snapshot().broker.connected) return;
@@ -212,6 +227,7 @@ export class PlcDiscovery {
     }
   }
 
+  /** @brief Complete cleanup for one unlinked PLC. */
   private async finishCleanup(deviceId: string): Promise<void> {
     const { engine, clearAutomation, demo } = this.options;
     try {
@@ -231,10 +247,12 @@ export class PlcDiscovery {
     }
   }
 
+  /** @brief List virtual devices available in demonstration mode. */
   private demoCandidates(): DiscoveredPlc[] {
     return this.options.engine.discoverDemoDevices?.() ?? [demoPlc];
   }
 
+  /** @brief Commission a selected PLC with this hub. */
   async add(input: Record<string, unknown>, host: string | undefined, signal?: AbortSignal) {
     const { deviceId, ip } = input;
     const { username = 'admin', password = '' } = input;
@@ -397,6 +415,7 @@ export class PlcDiscovery {
     }
   }
 
+  /** @brief Project a discovery result without private device credentials. */
   private scanView(address: string, devices: DiscoveredPlc[]): PlcScanResult {
     const seen = new Set(this.options.engine.snapshot().devices.map((device) => device.id));
     const now = Date.now();
@@ -410,6 +429,7 @@ export class PlcDiscovery {
     };
   }
 
+  /** @brief Check a candidate PLC identifier. */
   private validDeviceId(id: unknown): id is string {
     return (
       typeof id === 'string' &&
@@ -419,12 +439,14 @@ export class PlcDiscovery {
     );
   }
 
+  /** @brief Validate a reported configuration revision. */
   private validRevision(value: unknown): value is number {
     return (
       typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 0xffffffff
     );
   }
 
+  /** @brief Check one LAN address for a compatible PLC response. */
   private async probe(ip: string): Promise<PlcProbe | null> {
     try {
       const response = await plcRequest(ip, '/discovery');
@@ -456,6 +478,7 @@ export class PlcDiscovery {
     }
   }
 
+  /** @brief Inspect eligible hosts within a discovery subnet. */
   private async inspectSubnet(address: string): Promise<DiscoveredPlc[]> {
     const prefix = subnetPrefix(address);
     const hosts = Array.from({ length: 254 }, (_, index) => prefix + (index + 1)).filter(

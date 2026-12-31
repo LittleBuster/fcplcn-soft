@@ -1,4 +1,8 @@
-/** @file Validate the encoded camera image before sending or persisting it in the cloud. */
+/**
+ * @file camera-jpeg.ts
+ * @brief Validate the encoded camera image before sending or persisting it in the cloud.
+ */
+/** @brief Decode a bounded camera snapshot and verify its JPEG envelope. */
 export function decodeCameraJpeg(value: unknown, maximum: number): Buffer | undefined {
   if (typeof value !== 'string' || value.length > 4 * Math.ceil(maximum / 3)) return;
   const image = Buffer.from(value, 'base64');

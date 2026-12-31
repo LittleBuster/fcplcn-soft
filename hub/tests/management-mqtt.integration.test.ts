@@ -13,6 +13,7 @@ import { createEngine } from '../src/engine.js';
 import { ManagementError } from '../src/protocol/management.js';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** @brief Wait for a test condition within a bounded interval. */
 async function until(predicate: () => boolean, timeout = 5000): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!predicate()) {
@@ -20,6 +21,7 @@ async function until(predicate: () => boolean, timeout = 5000): Promise<void> {
     await delay(20);
   }
 }
+/** @brief Pick an unused loopback port for an isolated broker. */
 async function vacantPort(): Promise<number> {
   const server = net.createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -27,6 +29,7 @@ async function vacantPort(): Promise<number> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
+/** @brief Disconnect the MQTT client and wait for its final callback. */
 async function end(client: MqttClient): Promise<void> {
   await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
 }

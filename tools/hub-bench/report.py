@@ -1,4 +1,6 @@
+## @file report.py
 """Portable, allowlisted output. No camera URLs, raw Docker logs or credentials."""
+
 import csv
 import io
 import json
@@ -7,34 +9,50 @@ import statistics
 import zipfile
 
 
+## @brief Aggregate the allowed performance counters for each phase.
 def summary(data, monitor):
     stats = {}
     for phase in ("devices", "recording", "joint"):
         rows = [r for r in data["hub"] if r["phase"] == phase]
         if rows:
-            stats[phase] = {key: round(statistics.mean(r[key] for r in rows), 3)
-                            for key in ("cpu", "ws", "mem", "rx", "tx")}
-            stats[phase].update(peak_cpu=max(r["cpu"] for r in rows),
-                                peak_ws=max(r["ws"] for r in rows))
+            stats[phase] = {
+                key: round(statistics.mean(r[key] for r in rows), 3)
+                for key in ("cpu", "ws", "mem", "rx", "tx")
+            }
+            stats[phase].update(
+                peak_cpu=max(r["cpu"] for r in rows), peak_ws=max(r["ws"] for r in rows)
+            )
     if monitor:
         frames = sum(r["frames"] for r in monitor)
         dropped = sum(r["dropped"] for r in monitor)
         dt = sum(r["dt"] for r in monitor)
-        stats["browser"] = dict(cpu=round(statistics.mean(r["cpuPct"] for r in monitor), 3),
-                                rss=round(statistics.mean(r["rssMiB"] for r in monitor), 3),
-                                fps=round((frames-dropped)/dt/9, 3) if dt else None,
-                                frames=frames, dropped=dropped,
-                                dropped_pct=round(100*dropped/frames, 3) if frames else None)
+        stats["browser"] = dict(
+            cpu=round(statistics.mean(r["cpuPct"] for r in monitor), 3),
+            rss=round(statistics.mean(r["rssMiB"] for r in monitor), 3),
+            fps=round((frames - dropped) / dt / 9, 3) if dt else None,
+            frames=frames,
+            dropped=dropped,
+            dropped_pct=round(100 * dropped / frames, 3) if frames else None,
+        )
     full = [c for c in data["clips"] if c["full"]]
     clips = full or data["clips"]
     seconds = sum(c["duration"] for c in clips)
     if seconds:
-        stats["archive"] = dict(complete=len(full), verified=len(data["clips"]),
-                                MB_s=round(sum(c["bytes"] for c in clips) / seconds *
-                                           len({c["camera"] for c in clips}) / 1000000, 3))
+        stats["archive"] = dict(
+            complete=len(full),
+            verified=len(data["clips"]),
+            MB_s=round(
+                sum(c["bytes"] for c in clips)
+                / seconds
+                * len({c["camera"] for c in clips})
+                / 1000000,
+                3,
+            ),
+        )
     return stats
 
 
+## @brief Write the portable report without disclosing service addresses or credentials.
 def export(data, output, monitor):
     mode = "quick" if data["meta"]["quick"] else "full"
     prefix = f"fcplcn-hub-{mode}-{data['meta']['utc']}"

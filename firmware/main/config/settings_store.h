@@ -193,7 +193,9 @@ public:
     /** @brief Policy for entering while the restore gate is draining accepted writes. */
     enum class Mode { Wait, Try };
 
-    /** @brief Enter the mutation gate; inspect operator bool() before mutation. */
+    /** @brief Enter the mutation gate and inspect operator bool() before writing.
+     * @param[in] mode Wait for restore staging to finish or decline entry immediately.
+     */
     explicit SettingsWriteGuard(Mode mode = Mode::Wait);
     /** @brief Release an entered writer and wake a waiting restore when it was the last one. */
     ~SettingsWriteGuard();

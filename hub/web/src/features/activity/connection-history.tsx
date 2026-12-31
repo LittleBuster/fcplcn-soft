@@ -1,3 +1,7 @@
+/**
+ * @file connection-history.tsx
+ * @brief Выбор периода и контроллеров для просмотра истории связи.
+ */
 import { useEffect, useId, useState } from 'preact/hooks';
 import type {
   ConnectionFleetHistory,
@@ -23,6 +27,7 @@ type HistoryResult = {
   error?: string;
 };
 
+/** @brief Загружает историю выбранного ПЛК или всех устройств за заданный срок. */
 export function DeviceConnectionHistory({
   devices,
   outages,

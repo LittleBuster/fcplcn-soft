@@ -1,4 +1,7 @@
-/** @file Local MQTT identity and freshness contract for remote Meteo sensors. */
+/**
+ * @file remote-temperature.ts
+ * @brief Local MQTT identity and freshness contract for remote Meteo sensors.
+ */
 export const REMOTE_TEMPERATURE_TOPIC = 'thermostat-temperature';
 export const REMOTE_TEMPERATURE_VALID_MS = 3000;
 

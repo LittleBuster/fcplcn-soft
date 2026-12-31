@@ -1,4 +1,7 @@
-/** @file Public FCPLCn cloud contracts. Credentials and hub broker keys never enter views. */
+/**
+ * @file api.ts
+ * @brief Public FCPLCn cloud contracts. Credentials and hub broker keys never enter views.
+ */
 import type homeIllustrations from './home-illustrations.json';
 
 export type HomeIllustration = keyof typeof homeIllustrations;

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Check every named production C++ definition, including internal helpers.
+## @file check-doxygen
+# @brief Check every named production C++ definition, including internal helpers.
 set -eu
 FCPLCN_STYLE_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/code-style" && pwd)"
 FCPLCN_STYLE_PYTHON="${FCPLCN_CODE_STYLE_PYTHON:-$HOME/esp/tools/fcplcn-code-style/bin/python}"

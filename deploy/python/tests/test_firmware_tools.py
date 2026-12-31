@@ -1,4 +1,6 @@
+## @file test_firmware_tools.py
 """Verify ESP32-S3 tooling installation without modifying the host."""
+
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -17,7 +19,9 @@ from lib import firmware_tools
 from lib.common import DeploymentError
 
 
+## @brief Model package, Git and SDK commands and retain the sequence for assertions.
 class FixtureRunner:
+    ## @brief Initialize simulated dependency availability and invocation history.
     def __init__(self):
         self.calls = []
         self.packages = set(firmware_tools._APT_PACKAGES)
@@ -28,6 +32,7 @@ class FixtureRunner:
         self.build_environment = None
         self.sdk_submodules = ""
 
+    ## @brief Record a tool invocation and synthesize the configured host response.
     def run(self, arguments, **options):
         command = tuple(str(arg) for arg in arguments)
         executable = Path(command[0]).name
@@ -69,11 +74,14 @@ class FixtureRunner:
             raise DeploymentError(f"Unexpected failure: {command}")
         return subprocess.CompletedProcess(command, status, stdout=output.encode(), stderr=b"")
 
+    ## @brief Return decoded stdout from a simulated installer command.
     def output(self, arguments, **options):
         return self.run(arguments, **options).stdout.decode()
 
 
+## @brief Check reuse and repair of toolchains on supported development hosts.
 class FirmwareToolsTests(unittest.TestCase):
+    ## @brief Create an isolated project and SDK tree for the simulated host.
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -92,8 +100,13 @@ class FirmwareToolsTests(unittest.TestCase):
             patch.object(firmware_tools.os, "geteuid", return_value=1000),
             patch.object(firmware_tools.platform, "system", return_value="Linux"),
             patch.object(firmware_tools.platform, "machine", return_value="aarch64"),
-            patch.object(firmware_tools.shutil, "which", side_effect=lambda name, **_: f"/usr/bin/{name}"),
-            patch.dict(os.environ, {"ESP_IDF_SDK_DIR": str(self.sdk), "FCPLCN_OS_RELEASE_FILE": str(self.release)}),
+            patch.object(
+                firmware_tools.shutil, "which", side_effect=lambda name, **_: f"/usr/bin/{name}"
+            ),
+            patch.dict(
+                os.environ,
+                {"ESP_IDF_SDK_DIR": str(self.sdk), "FCPLCN_OS_RELEASE_FILE": str(self.release)},
+            ),
         )
         for mock in patches:
             mock.start()
@@ -103,8 +116,18 @@ class FirmwareToolsTests(unittest.TestCase):
         self.runner.packages.remove("ninja-build")
         with redirect_stdout(StringIO()):
             firmware_tools.install_tools(self.source)
-        self.assertIn(("sudo", "apt-get", "install", "-y", "--no-remove", "--no-install-recommends", "ninja-build"),
-                      self.runner.calls)
+        self.assertIn(
+            (
+                "sudo",
+                "apt-get",
+                "install",
+                "-y",
+                "--no-remove",
+                "--no-install-recommends",
+                "ninja-build",
+            ),
+            self.runner.calls,
+        )
         clone = next(call for call in self.runner.calls if call[:2] == ("git", "clone"))
         self.assertIn("v6.1", clone)
         self.assertIn("--no-recurse-submodules", clone)
@@ -130,11 +153,17 @@ class FirmwareToolsTests(unittest.TestCase):
         self.runner.formulas.remove("cmake")
         with patch.object(firmware_tools.platform, "system", return_value="Darwin"):
             for machine, prefix in (("arm64", "/opt/homebrew"), ("x86_64", "/usr/local")):
-                with self.subTest(machine=machine), patch.object(firmware_tools.platform, "machine", return_value=machine), redirect_stdout(StringIO()):
+                with (
+                    self.subTest(machine=machine),
+                    patch.object(firmware_tools.platform, "machine", return_value=machine),
+                    redirect_stdout(StringIO()),
+                ):
                     firmware_tools.install_tools(self.source)
-                    self.assertTrue(self.runner.build_environment["PATH"].startswith(
-                        f"{prefix}/opt/python@3.12/libexec/bin:{prefix}/bin:"
-                    ))
+                    self.assertTrue(
+                        self.runner.build_environment["PATH"].startswith(
+                            f"{prefix}/opt/python@3.12/libexec/bin:{prefix}/bin:"
+                        )
+                    )
         self.assertIn(("/usr/bin/brew", "install", "cmake"), self.runner.calls)
         self.assertFalse(any(call[0] == "sudo" for call in self.runner.calls))
 
@@ -143,7 +172,11 @@ class FirmwareToolsTests(unittest.TestCase):
         existing_file = self.sdk / "my-settings"
         existing_file.write_text("custom", encoding="utf-8")
         self.runner.git_head = "a" * 40
-        with redirect_stdout(StringIO()), redirect_stderr(StringIO()), self.assertRaisesRegex(DeploymentError, "ESP_IDF_SDK_DIR"):
+        with (
+            redirect_stdout(StringIO()),
+            redirect_stderr(StringIO()),
+            self.assertRaisesRegex(DeploymentError, "ESP_IDF_SDK_DIR"),
+        ):
             firmware_tools.install_tools(self.source)
         self.assertEqual(existing_file.read_text(encoding="utf-8"), "custom")
         self.assertFalse(any(call[:2] == ("git", "clone") for call in self.runner.calls))
@@ -161,18 +194,43 @@ class FirmwareToolsTests(unittest.TestCase):
         with redirect_stdout(StringIO()):
             firmware_tools.install_tools(self.source)
         updates = [call for call in self.runner.calls if call[0] == "git" and "update" in call]
-        self.assertEqual(updates, [
-            ("git", "-C", str(self.sdk), "submodule", "update", "--init", "--recursive", "--checkout", "--",
-             "components/missing"),
-            ("git", "-C", str(self.sdk / "components/vendor"), "submodule", "update", "--init", "--recursive",
-             "--checkout", "--", "nested"),
-        ])
+        self.assertEqual(
+            updates,
+            [
+                (
+                    "git",
+                    "-C",
+                    str(self.sdk),
+                    "submodule",
+                    "update",
+                    "--init",
+                    "--recursive",
+                    "--checkout",
+                    "--",
+                    "components/missing",
+                ),
+                (
+                    "git",
+                    "-C",
+                    str(self.sdk / "components/vendor"),
+                    "submodule",
+                    "update",
+                    "--init",
+                    "--recursive",
+                    "--checkout",
+                    "--",
+                    "nested",
+                ),
+            ],
+        )
 
     def test_existing_sdk_with_conflicted_submodule_is_preserved(self):
         self.sdk.mkdir(parents=True)
         for name in ("install.sh", "export.sh"):
             (self.sdk / name).touch()
-        self.runner.sdk_submodules = f"-{'a' * 40} components/missing\nU{'b' * 40} components/conflict\n"
+        self.runner.sdk_submodules = (
+            f"-{'a' * 40} components/missing\nU{'b' * 40} components/conflict\n"
+        )
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             with self.assertRaisesRegex(DeploymentError, "конфликты"):
                 firmware_tools.install_tools(self.source)
@@ -186,7 +244,11 @@ class FirmwareToolsTests(unittest.TestCase):
                     firmware_tools.install_tools(self.source)
 
     def test_refuses_root_before_running_commands(self):
-        with patch.object(firmware_tools.os, "geteuid", return_value=0), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        with (
+            patch.object(firmware_tools.os, "geteuid", return_value=0),
+            redirect_stdout(StringIO()),
+            redirect_stderr(StringIO()),
+        ):
             with self.assertRaisesRegex(DeploymentError, "обычного пользователя"):
                 firmware_tools.install_tools(self.source)
         self.assertEqual(self.runner.calls, [])

@@ -1,4 +1,7 @@
-/** Persist confirmed reports independently of notification settings or cloud connectivity. */
+/**
+ * @file power-history.ts
+ * @brief Persist confirmed reports independently of notification settings or cloud connectivity.
+ */
 import { log } from '../shared/node/service-log.js';
 import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type { EngineSnapshot, PowerAlarmStatus } from '../src/engine-types.js';
@@ -41,6 +44,7 @@ const writeIntervals = `
     phase_alarms = excluded.phase_alarms
   WHERE excluded.end_ms >= hub_power_intervals.end_ms`;
 
+/** @brief Detect unchanged power observations before extending an interval. */
 function unchanged(previous: Interval, line: Line, enabled: boolean, name: string) {
   return (
     previous.enabled === enabled &&
@@ -56,10 +60,12 @@ function unchanged(previous: Interval, line: Line, enabled: boolean, name: strin
   );
 }
 
+/** @brief Drop expired power history entries. */
 async function prune(sql: HubSql, cutoff: number) {
   await sql.query('DELETE FROM hub_power_intervals WHERE end_ms < $1', [cutoff]);
 }
 
+/** @brief Record the history of confirmed supply state. */
 export class PowerHistoryStore {
   private readonly tracks = new Map<string, Track>();
   private readonly pending = new Map<string, Interval>();
@@ -69,6 +75,7 @@ export class PowerHistoryStore {
   private retryAt = 0;
   private closed = false;
 
+  /** @brief Open the power archive and load retained observations. */
   static async open(database: HubDatabase, now = Date.now) {
     await database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(884064)');
@@ -78,6 +85,7 @@ export class PowerHistoryStore {
     return new PowerHistoryStore(database, now);
   }
 
+  /** @brief Schedule expiration of measurements outside the retained energy history window. */
   private constructor(
     private readonly database: HubDatabase,
     private readonly now: () => number,
@@ -148,6 +156,7 @@ export class PowerHistoryStore {
     void this.flush();
   }
 
+  /** @brief Serialize an update to stored supply state. */
   private queue(row: Interval, retry = false) {
     const key = row.deviceId + '/' + row.lineId + '/' + row.startMs;
     if (retry && (this.removing.has(row.deviceId) || this.pending.has(key))) return;
@@ -192,6 +201,7 @@ export class PowerHistoryStore {
     };
   }
 
+  /** @brief Drain pending power history writes. */
   private async flush() {
     if (this.writing || !this.pending.size || this.now() < this.retryAt) return;
     const rows = takeHistoryRows(this.pending, this.now() - HISTORY_WINDOW_MS, (row) => row.endMs);
@@ -212,6 +222,7 @@ export class PowerHistoryStore {
     await this.writing;
   }
 
+  /** @brief Delete supply history for an unlinked PLC. */
   async removeDevice(deviceId: string) {
     this.removing.add(deviceId);
     try {
@@ -225,6 +236,7 @@ export class PowerHistoryStore {
     }
   }
 
+  /** @brief Finalize and flush outstanding supply observations. */
   async close() {
     this.closed = true;
     await Promise.all([this.stopCleanup(), this.writing]);

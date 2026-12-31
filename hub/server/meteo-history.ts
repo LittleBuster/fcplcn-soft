@@ -1,4 +1,7 @@
-/** @file Shared meteo sampling rules and local SQLite storage for the demo. */
+/**
+ * @file meteo-history.ts
+ * @brief Shared meteo sampling rules and local SQLite storage for the demo.
+ */
 import { log } from '../shared/node/service-log.js';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +14,9 @@ import type { DeviceView } from '../shared/types.js';
 const minuteMs = 60_000;
 export const hourMs = 60 * minuteMs;
 const weekHours = HISTORY_WINDOW_MS / hourMs;
+/** @brief Align a timestamp to its UTC hour. */
 const currentHour = (time: number) => Math.floor(time / hourMs) * hourMs;
+/** @brief Check whether a weather observation falls inside the query range. */
 const inRange = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 
@@ -75,6 +80,7 @@ export function meteoSamples(data: Record<string, unknown>, receivedAt: string):
   return samples;
 }
 
+/** @brief Calculate the weather history interval for the requested period. */
 export function meteoHistoryRange(period: MeteoHistoryPeriod, now: number) {
   const count = period === 'day' ? 24 : weekHours;
   const end = currentHour(now);
@@ -97,6 +103,7 @@ export function meteoHistoryPoints(start: number, count: number, saved: readonly
   });
 }
 
+/** @brief Accumulate confirmed meteo readings into hourly buckets. */
 export class MeteoHistoryStore implements MeteoHistoryBackend {
   private readonly db: DatabaseSync;
   private readonly latest: StatementSync;
@@ -106,6 +113,7 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
   private readonly removeDevice: StatementSync;
   private readonly cleanup: ReturnType<typeof setInterval>;
 
+  /** @brief Open a dedicated SQLite history file for the selected real or simulated environment. */
   constructor(
     directory: string,
     private readonly demo = false,
@@ -171,14 +179,17 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
     }, HISTORY_PRUNE_INTERVAL_MS).unref();
   }
 
+  /** @brief Expire old weather readings from memory. */
   private prune(): void {
     this.removeOld.run(meteoHistoryRange('week', this.now()).start);
   }
 
+  /** @brief Forget the reported sensors of a removed PLC. */
   forgetDevice(deviceId: string): void {
     this.removeDevice.run(deviceId);
   }
 
+  /** @brief Stop collecting new weather observations. */
   close(): void {
     clearInterval(this.cleanup);
     this.db.close();
@@ -213,6 +224,7 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
     }
   }
 
+  /** @brief Return the selected sensor’s hourly graph observations. */
   read(deviceId: string, sensorId: string, period: MeteoHistoryPeriod): MeteoHistoryPoint[] {
     const { start, end, count } = meteoHistoryRange(period, this.now());
     const records = this.query
@@ -221,6 +233,7 @@ export class MeteoHistoryStore implements MeteoHistoryBackend {
     return meteoHistoryPoints(start, count, records);
   }
 
+  /** @brief Resolve a sensor label for a history request. */
   readSensorName(deviceId: string, sensorId: string): string | null {
     const latest = this.latest.get(deviceId, sensorId);
     const { start, end } = meteoHistoryRange('week', this.now());

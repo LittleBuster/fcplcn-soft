@@ -1,4 +1,7 @@
-/** @file Общая панель хаба; стабильный iframe сохраняет собственную навигацию и черновики PLC. */
+/**
+ * @file control-page.tsx
+ * @brief Общая панель хаба; стабильный iframe сохраняет собственную навигацию и черновики PLC.
+ */
 import type { RefObject } from 'preact';
 import type { HomeView, HubView } from '../../../shared/api.js';
 import { Icon } from '../icons';
@@ -12,6 +15,7 @@ interface ControlPageProps {
   onConnect?: () => void;
 }
 
+/** @brief Embed the hub control portal for the selected home. */
 export function ControlPage({
   home,
   activeHub,

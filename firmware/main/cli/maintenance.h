@@ -10,12 +10,15 @@ namespace fcplcn::cli {
 class Help;
 class Output;
 
+/** @brief Keep the confirmation and transfer state of one privileged USB operation. */
 class Maintenance {
 public:
     /** @brief Handle a privileged command. Return false for commands owned by another handler. */
     bool command(const std::vector<std::string>& args, Output& out);
 
-    /** @brief While active, route secret, non-echoed lines directly to consume(). */
+    /** @brief Check whether the session must route hidden input to consume().
+     * @return True until the current confirmation or upload finishes or is cancelled.
+     */
     bool active() const
     {
         return action_ != Action::None;

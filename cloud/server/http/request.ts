@@ -1,4 +1,7 @@
-/** @file HTTP request context, bounded JSON parsing and JSON responses. */
+/**
+ * @file request.ts
+ * @brief HTTP request context, bounded JSON parsing and JSON responses.
+ */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Authenticated } from '../auth.js';
 import { CloudError, object } from '../errors.js';
@@ -19,6 +22,7 @@ export interface HomeContext extends RequestContext {
   suffix: string;
 }
 
+/** @brief Send a JSON response with the selected status. */
 export const reply = (response: ServerResponse, status: number, data: unknown) => {
   response.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -26,6 +30,7 @@ export const reply = (response: ServerResponse, status: number, data: unknown) =
   });
   response.end(JSON.stringify(data));
 };
+/** @brief Read a size-limited JSON request body. */
 export async function body(
   request: IncomingMessage,
   maximum = 80 * 1024,
@@ -57,6 +62,7 @@ export async function body(
   if (!object(value)) throw new CloudError('Ожидается объект JSON');
   return value;
 }
+/** @brief Require a valid account session before dispatch. */
 export const requireSession = (session: Authenticated | null) => {
   if (!session) throw new CloudError('Войдите в FCPLCn', 401);
   return session;

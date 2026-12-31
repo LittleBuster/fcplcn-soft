@@ -1,8 +1,13 @@
-/** @file PLC-owned weekly irrigation schedules and their confirmed telemetry. */
+/**
+ * @file irrigation.ts
+ * @brief PLC-owned weekly irrigation schedules and their confirmed telemetry.
+ */
 const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+/** @brief Check a scheduled weekday index. */
 const isWeekday = (day: unknown): day is number =>
   typeof day === 'number' && Number.isInteger(day) && day >= 1 && day <= 7;
 
+/** @brief Validate the complete set of scheduled days. */
 function validDays(value: unknown): value is number[] {
   return (
     Array.isArray(value) &&
@@ -13,6 +18,7 @@ function validDays(value: unknown): value is number[] {
   );
 }
 
+/** @brief Accept known or unavailable valve feedback. */
 const isFeedback = (value: unknown) => value === null || typeof value === 'boolean';
 
 /** A remote source includes its device ID so tank IDs can repeat across PLCs. */
@@ -50,6 +56,7 @@ export function validIrrigationTelemetry(row: Record<string, unknown>): boolean 
   );
 }
 
+/** @brief Format selected watering days in weekly order. */
 export function irrigationDays(value: unknown): string {
   if (!validDays(value)) return '—';
   if (value.length === 7) return 'Ежедневно';

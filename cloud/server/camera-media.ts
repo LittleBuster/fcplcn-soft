@@ -1,4 +1,7 @@
-/** @file Short-lived, home-scoped HLS relay. Neither credentials nor recordings are stored here. */
+/**
+ * @file camera-media.ts
+ * @brief Short-lived, home-scoped HLS relay. Neither credentials nor recordings are stored here.
+ */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
@@ -67,8 +70,10 @@ interface Viewer extends ViewerScope {
   expires: number;
 }
 
+/** @brief Digest a media grant before comparing it with incoming requests. */
 const hash = (secret: string) => createHash('sha256').update(secret).digest();
 
+/** @brief Hold active HLS streams, viewer grants and bounded media buffers. */
 export class CloudCameraMedia {
   private readonly streams = new Map<string, Stream>();
   private readonly shared = new Map<string, Stream>();
@@ -76,8 +81,10 @@ export class CloudCameraMedia {
   private incomingBytes = 0;
   private sendingBytes = 0;
 
+  /** @brief Set the shared byte budget for active camera streams. */
   constructor(private readonly bufferBytes = maxBufferedBytes) {}
 
+  /** @brief Drop expired viewers and unused streams. */
   expire(): void {
     const now = performance.now();
     for (const [id, viewer] of this.viewers) {
@@ -92,12 +99,14 @@ export class CloudCameraMedia {
     }
   }
 
+  /** @brief Release all active viewer sessions and buffered media. */
   clear(): void {
     this.streams.clear();
     this.shared.clear();
     this.viewers.clear();
   }
 
+  /** @brief Attach an authorized viewer to a compatible media stream. */
   async open(
     scope: ViewerScope,
     playback: Playback,
@@ -146,6 +155,7 @@ export class CloudCameraMedia {
     }
   }
 
+  /** @brief Allocate a shared source and start hub capture. */
   private createStream(
     scope: ViewerScope,
     archive: boolean,
@@ -188,6 +198,7 @@ export class CloudCameraMedia {
     return stream;
   }
 
+  /** @brief Remove a viewer by its stream handle. */
   remove(id: string): Stream | undefined {
     const viewer = this.viewers.get(id);
     if (!viewer) return;
@@ -199,6 +210,7 @@ export class CloudCameraMedia {
     return stream;
   }
 
+  /** @brief Close a viewer after checking its home, user and hub. */
   stop(id: string, homeId: string, userId: string, hubId: string | null): string | undefined {
     this.viewer(id, homeId, userId, hubId);
     const closed = this.remove(id);
@@ -207,6 +219,7 @@ export class CloudCameraMedia {
     if (closed?.startedBy === userId) return closed.id;
   }
 
+  /** @brief Retire the source stream and its media buffers. */
   private removeStream(stream: Stream): void {
     this.streams.delete(stream.id);
     if (stream.key && this.shared.get(stream.key) === stream) this.shared.delete(stream.key);
@@ -217,6 +230,7 @@ export class CloudCameraMedia {
     stream.playlist = undefined;
   }
 
+  /** @brief Read a permitted playlist or segment for one viewer. */
   view(id: string, homeId: string, userId: string, hubId: string | null, filename?: string) {
     const viewer = this.viewer(id, homeId, userId, hubId);
     const { stream } = viewer;
@@ -231,6 +245,7 @@ export class CloudCameraMedia {
     return segment;
   }
 
+  /** @brief Report startup and playback readiness to a viewer. */
   status(id: string, homeId: string, userId: string, hubId: string | null) {
     const viewer = this.viewer(id, homeId, userId, hubId);
     const { stream } = viewer;
@@ -247,6 +262,7 @@ export class CloudCameraMedia {
     return { ready: Boolean(stream.playlist) };
   }
 
+  /** @brief Account for bytes held by an outgoing response. */
   reserveSend(length: number): () => void {
     if (this.sendingBytes + length > maxSendingBytes)
       throw new CloudError('Достигнут лимит одновременной передачи видео', 429);
@@ -256,6 +272,7 @@ export class CloudCameraMedia {
     };
   }
 
+  /** @brief Mark a ticketed source upload as failed. */
   reportFailure(id: string, ticket: string): void {
     const stream = this.claimedStream(id, ticket);
     if (stream.archive && stream.playlist) return;
@@ -266,6 +283,7 @@ export class CloudCameraMedia {
     stream.retiredSegments.clear();
   }
 
+  /** @brief Check that a viewer handle belongs to the calling scope. */
   private viewer(id: string, homeId: string, userId: string, hubId: string | null): Viewer {
     this.expire();
     const viewer = this.viewers.get(id);
@@ -274,6 +292,7 @@ export class CloudCameraMedia {
     return viewer;
   }
 
+  /** @brief Resolve a source stream by its upload ticket. */
   private claimedStream(id: string, ticket: string): Stream {
     this.expire();
     const stream = this.streams.get(id);
@@ -283,6 +302,7 @@ export class CloudCameraMedia {
     return stream;
   }
 
+  /** @brief Validate a media upload before making it available. */
   async upload(
     id: string,
     ticket: string,
@@ -318,6 +338,7 @@ export class CloudCameraMedia {
     }
   }
 
+  /** @brief Reserve temporary input capacity before reading a payload. */
   private reserveUpload(length: number, budget: number): void {
     let needed = this.incomingBytes + length;
     for (const stream of this.streams.values()) {
@@ -339,6 +360,7 @@ export class CloudCameraMedia {
     this.incomingBytes += length;
   }
 
+  /** @brief Publish a validated HLS playlist and retain referenced clips. */
   private publishPlaylist(stream: Stream, data: Buffer): void {
     let segments: string[];
     try {
@@ -357,6 +379,7 @@ export class CloudCameraMedia {
     stream.ended = stream.archive && data.toString('ascii').trimEnd().endsWith('\n#EXT-X-ENDLIST');
   }
 
+  /** @brief Insert a bounded segment in the active stream buffer. */
   private saveSegment(stream: Stream, name: string, data: Buffer): void {
     if (data.length % 188 !== 0 || data[0] !== 0x47)
       throw new CloudError('Файл видеопотока должен содержать MPEG-TS', 422);

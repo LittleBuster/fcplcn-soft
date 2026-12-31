@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+## @file usb-cli.py
 """FCPLCn USB CLI maintenance utility. Requires pyserial and a free serial port."""
 
 import argparse
@@ -35,9 +36,11 @@ class Console:
     def __init__(self, port):
         self.port = port
 
+    ## @brief Write one command line to the active serial connection.
     def send(self, line):
         self.port.write(line + b"\r")
 
+    ## @brief Collect the serial response until the expected prompt or timeout.
     def read(self, marker, timeout=15):
         deadline = time.monotonic() + timeout
         line = bytearray()
@@ -56,12 +59,19 @@ class Console:
                 line += byte
                 if len(line) > 2048:
                     raise RuntimeError("Слишком длинная строка от ПЛК")
-                if line.endswith(PROMPT) or line.endswith(b"login: ") or line.endswith(b"Password: "):
+                if (
+                    line.endswith(PROMPT)
+                    or line.endswith(b"login: ")
+                    or line.endswith(b"Password: ")
+                ):
                     if line.endswith(marker):
                         return marker
-                    raise RuntimeError("ПЛК отклонил вход или команду. Проверьте сеанс и версию прошивки.")
+                    raise RuntimeError(
+                        "ПЛК отклонил вход или команду. Проверьте сеанс и версию прошивки."
+                    )
         raise RuntimeError("ПЛК не ответил вовремя. Проверьте USB-порт и состояние ПЛК.")
 
+    ## @brief Complete the console login dialogue with the provided account.
     def login(self, username, password):
         # Clear any stale, partially typed input before sending the first Enter.
         self.send(b"\x04")
@@ -71,6 +81,7 @@ class Console:
         self.send(password)
         self.read(PROMPT)
 
+    ## @brief Handle the confirmation step for a maintenance operation.
     def confirm(self, action, command):
         self.send(command.encode("ascii"))
         word = action.upper().encode("ascii")
@@ -78,6 +89,7 @@ class Console:
             raise RuntimeError("Команда подтверждения не совпала")
         self.send(word)
 
+    ## @brief Receive a portable PLC backup and write it to the supplied path.
     def backup(self, path):
         self.confirm("backup", "backup")
         _, total, crc = self.read(b"BACKUP").split()
@@ -102,6 +114,7 @@ class Console:
             path.unlink(missing_ok=True)
             raise
 
+    ## @brief Transfer a payload in bounded chunks for the requested maintenance action.
     def upload(self, action, data):
         digest = hashlib.sha256(data).hexdigest() if action == "ota" else zlib.crc32(data)
         self.confirm(action, f"{action} {len(data)} {digest}")
@@ -122,16 +135,19 @@ class Console:
                 progress = percent
         print(file=sys.stderr)
 
+    ## @brief Wait for the restart indication following a successful maintenance operation.
     def expect_restart(self):
         if self.read(b"OK", timeout=60) != b"OK reboot":
             raise RuntimeError("ПЛК не подтвердил перезагрузку")
 
 
+## @brief Verify that the command reference describes the available USB CLI operations.
 def check_document(data):
     if not isinstance(json.loads(data.decode("utf-8")), dict):
         raise RuntimeError("Ожидается резервная копия ПЛК в формате JSON")
 
 
+## @brief Read the CLI account information without including secrets in console diagnostics.
 def credentials(args):
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -144,6 +160,7 @@ def credentials(args):
     return username, password
 
 
+## @brief FCPLCn USB CLI maintenance utility. Requires pyserial and a free serial port.
 def main():
     parser = argparse.ArgumentParser(description="Сервисные команды FCPLCn через USB")
     parser.add_argument("--port", required=True, help="например /dev/cu.usbmodem11101 или COM4")
@@ -152,7 +169,11 @@ def main():
     for action, description in WARNINGS.items():
         cmd = commands.add_parser(action, help=description)
         if action in ("restore", "backup", "ota"):
-            cmd.add_argument("file", type=Path, help="FCPLCn.bin (приложение)" if action == "ota" else "Копия JSON")
+            cmd.add_argument(
+                "file",
+                type=Path,
+                help="FCPLCn.bin (приложение)" if action == "ota" else "Копия JSON",
+            )
     commands.add_parser("sync-time", help="Установить время ПЛК по часам компьютера")
     args = parser.parse_args()
     action = args.action
@@ -167,13 +188,17 @@ def main():
         if action == "restore":
             check_document(data)
         elif args.file.name.lower().endswith("-full.bin"):
-            raise RuntimeError("Для OTA нужен бинарник приложения. Полный образ записывают флешером.")
+            raise RuntimeError(
+                "Для OTA нужен бинарник приложения. Полный образ записывают флешером."
+            )
     if action in WARNINGS:
         print(WARNINGS[action])
         if input(f"Введите {action.upper()} для подтверждения — ") != action.upper():
             raise RuntimeError("Отменено")
     username, password = credentials(args)
-    with serial.Serial(port=None, baudrate=115200, timeout=0.1, write_timeout=5, exclusive=True) as port:
+    with serial.Serial(
+        port=None, baudrate=115200, timeout=0.1, write_timeout=5, exclusive=True
+    ) as port:
         # On macOS, lowering DTR before RTS can reset the built-in ESP32-S3 USB
         # bridge on open. Leave both lines at the callout driver's initial levels.
         if sys.platform != "darwin":

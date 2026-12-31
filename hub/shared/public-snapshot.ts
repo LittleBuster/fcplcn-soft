@@ -1,4 +1,7 @@
-/** @file Public overview and versioned cloud snapshot transport. */
+/**
+ * @file public-snapshot.ts
+ * @brief Public overview and versioned cloud snapshot transport.
+ */
 import type { ActivityActor } from './activity.js';
 import type { CloudState } from './cloud.js';
 import { isRecord } from './controller-items.js';
@@ -13,6 +16,7 @@ const cloudActorNames = {
   key: 'Ключ PLC',
 } as const;
 
+/** @brief Limit actor information in shared activity. */
 function projectActor(actor: ActivityActor, cloud: boolean): ActivityActor {
   if (cloud && Object.hasOwn(cloudActorNames, actor.source))
     return {
@@ -22,6 +26,7 @@ function projectActor(actor: ActivityActor, cloud: boolean): ActivityActor {
   return publicFields(actor, ['source', 'name', 'id']);
 }
 
+/** @brief Project scene definitions and recent outcomes for remote clients. */
 export function projectPublicScenes(scenes: ScenesSnapshot, cloud = false): ScenesSnapshot {
   const projectRun = (run: ScenesSnapshot['runs'][number]) => ({
     ...publicFields(run, [
@@ -83,6 +88,7 @@ export function projectPublicScenes(scenes: ScenesSnapshot, cloud = false): Scen
   };
 }
 
+/** @brief Prepare public house security state and PLC confirmations. */
 export function projectSecurity(security: HouseSecurityView): HouseSecurityView {
   return {
     ...publicFields(security, ['desiredArmed', 'revision', 'busy', 'error']),
@@ -108,6 +114,7 @@ export function projectSecurity(security: HouseSecurityView): HouseSecurityView 
 
 const temperatureFields = ['deviceId', 'itemId', 'deviceName', 'itemName'] as const;
 
+/** @brief Produce the hub snapshot visible to an external consumer. */
 export function projectPublicSnapshot(snapshot: HubSnapshot, cloud = false): HubSnapshot {
   return {
     ...publicFields(snapshot, ['mode', 'now', 'cloudTruncated']),

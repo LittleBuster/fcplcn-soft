@@ -1,11 +1,13 @@
-/** @file Свёрнутый журнал последних запусков сценариев. */
-
+/**
+ * @file history.tsx
+ * @brief Свёрнутый журнал последних запусков сценариев.
+ */
 import type { SceneRun } from '../../../../shared/types.js';
 import { activityActorLabel, activityDateTime } from '../activity/labels';
 import { runLabel } from './labels';
 import { RunResult } from './run-result';
 
-/** Отображает историю отдельно от текущего уведомления. */
+/** @brief Отображает историю отдельно от текущего уведомления. */
 export function SceneHistory({ runs }: { runs: SceneRun[] }) {
   return (
     <details class="scene-history" data-scene-run-history data-scene-history>

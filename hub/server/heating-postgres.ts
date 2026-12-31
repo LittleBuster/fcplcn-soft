@@ -1,4 +1,7 @@
-/** @file Durable heating observations and relay intervals across hub restarts. */
+/**
+ * @file heating-postgres.ts
+ * @brief Durable heating observations and relay intervals across hub restarts.
+ */
 import type { HubDatabase } from './database.js';
 import type {
   HeatingArchive,
@@ -51,9 +54,12 @@ const upsertSamples = `
     pump_supply_c = excluded.pump_supply_c, pump_return_c = excluded.pump_return_c, floor = excluded.floor
 `;
 
+/** @brief Persist heating samples and relay intervals in PostgreSQL. */
 export class PostgresHeatingArchive implements HeatingArchive {
+  /** @brief Use the hub database for heating observations and relay intervals. */
   private constructor(private readonly database: HubDatabase) {}
 
+  /** @brief Prepare heating history tables and retention. */
   static async open(database: HubDatabase) {
     await database.transaction(async (sql) => {
       await sql.query(archiveLock);
@@ -62,6 +68,7 @@ export class PostgresHeatingArchive implements HeatingArchive {
     return new PostgresHeatingArchive(database);
   }
 
+  /** @brief Persist a batch of heating samples and intervals. */
   write(batch: HeatingHistoryBatch) {
     return this.database.transaction(async (sql) => {
       await sql.query(archiveLock);
@@ -71,6 +78,7 @@ export class PostgresHeatingArchive implements HeatingArchive {
     });
   }
 
+  /** @brief Load heating observations intersecting the requested window. */
   async read(deviceId: string, from: number, to: number): Promise<HeatingHistoryRecords> {
     return this.database.transaction(async (sql) => {
       await sql.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -104,6 +112,7 @@ export class PostgresHeatingArchive implements HeatingArchive {
     });
   }
 
+  /** @brief Remove expired heating history. */
   prune(cutoff: number) {
     return this.database.transaction(async (sql) => {
       await sql.query(archiveLock);
@@ -119,6 +128,7 @@ export class PostgresHeatingArchive implements HeatingArchive {
     });
   }
 
+  /** @brief Delete the heating archive of a forgotten device. */
   removeDevice(deviceId: string) {
     return this.database.transaction(async (sql) => {
       await sql.query(archiveLock);

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Bootstrap private Docker volumes without requiring Node.js or OpenSSL on the host.
+## @file setup.sh
+# @brief Bootstrap private Docker volumes without requiring Node.js or OpenSSL on the host.
 set -eu
 umask 077
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

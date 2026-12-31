@@ -1,4 +1,7 @@
-/** @file Durable local hub account; only salted password hashes are written to private storage. */
+/**
+ * @file credentials.ts
+ * @brief Durable local hub account; only salted password hashes are written to private storage.
+ */
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import {
   chmodSync,
@@ -42,6 +45,7 @@ export function validUsername(value: unknown): value is string {
     Buffer.byteLength(value) <= 128
   );
 }
+/** @brief Enforce the local account password policy. */
 export function validPassword(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -50,6 +54,7 @@ export function validPassword(value: unknown): value is string {
   );
 }
 
+/** @brief Create a stored verifier for a local password. */
 function hashed(username: string, password: string): Credentials {
   const salt = randomBytes(16);
   return {
@@ -60,6 +65,7 @@ function hashed(username: string, password: string): Credentials {
   };
 }
 
+/** @brief Validate persisted account metadata. */
 function valid(value: unknown): value is Credentials {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const row = value as Credentials;
@@ -91,30 +97,37 @@ function readCredentials(path: string): Credentials | undefined {
   return saved;
 }
 
+/** @brief Initialize local account credentials from bootstrap settings. */
 function bootstrap(initialPassword: string): Credentials {
   if (!validPassword(initialPassword)) throw new Error('Некорректный начальный пароль хаба');
   return hashed('admin', initialPassword);
 }
 
+/** @brief Derive the session binding for an account revision. */
 function bindingFor(account: Credentials): string {
   return createHash('sha256').update(JSON.stringify(account)).digest('hex');
 }
 
+/** @brief Manage the local administrator credentials and their revision. */
 abstract class Account implements HubCredentials {
   private generation = 0;
 
+  /** @brief Keep the loaded account and the binding used to validate saved sessions. */
   protected constructor(
     readonly path: string,
     protected current: Credentials,
     private binding = bindingFor(current),
   ) {}
 
+  /** @brief Persist the username and retain the password hash when no password is supplied. */
   abstract update(username: string, password?: string): void | Promise<void>;
 
+  /** @brief Check whether local account credentials are configured. */
   get available(): boolean {
     return true;
   }
 
+  /** @brief Read the revision binding currently active sessions. */
   get revision(): number {
     return this.generation;
   }
@@ -139,12 +152,14 @@ abstract class Account implements HubCredentials {
     );
   }
 
+  /** @brief Prepare the replacement credential record. */
   protected next(username: string, password?: string): Credentials {
     if (!validUsername(username) || (password !== undefined && !validPassword(password)))
       throw new Error('Некорректные данные учётной записи хаба');
     return password === undefined ? { ...this.current, username } : hashed(username, password);
   }
 
+  /** @brief Apply committed credentials and their session binding. */
   protected publish(value: Credentials, binding = bindingFor(value)): void {
     this.current = value;
     this.binding = binding;
@@ -154,6 +169,7 @@ abstract class Account implements HubCredentials {
 
 /** Local account storage for the standalone demo. */
 export class CredentialStore extends Account {
+  /** @brief Restore existing credentials or bootstrap a new local account on first launch. */
   constructor(
     private readonly directory: string,
     initialPassword = '',
@@ -208,6 +224,7 @@ export class PostgresCredentialStore extends Account {
   private updating = false;
   private usable = true;
 
+  /** @brief Attach the loaded database account to its persisted session binding. */
   private constructor(
     private readonly database: HubDatabase,
     path: string,
@@ -217,6 +234,7 @@ export class PostgresCredentialStore extends Account {
     super(path, account, binding);
   }
 
+  /** @brief Open database-backed credentials and import initial settings as needed. */
   static async open(
     database: HubDatabase,
     directory: string,
@@ -258,10 +276,12 @@ export class PostgresCredentialStore extends Account {
     return new PostgresCredentialStore(database, path, account, binding);
   }
 
+  /** @brief Report whether the stored local account is usable. */
   override get available(): boolean {
     return this.usable;
   }
 
+  /** @brief Commit a credential change before replacing the live account. */
   async update(username: string, password?: string): Promise<void> {
     if (!this.usable) throw Object.assign(new Error(credentialUnavailable), { statusCode: 503 });
     if (this.updating)

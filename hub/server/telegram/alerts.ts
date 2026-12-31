@@ -1,4 +1,7 @@
-/** @file Per-incident Telegram delivery contract and local demo implementation. */
+/**
+ * @file alerts.ts
+ * @brief Per-incident Telegram delivery contract and local demo implementation.
+ */
 import { createHash, randomUUID } from 'node:crypto';
 import type { CloudNotificationTarget } from '../cloud/notifications.js';
 
@@ -45,6 +48,7 @@ export interface TelegramAlarmStore extends TelegramAlarmDeliveryStore {
   forgetDevice(deviceId: string): Promise<void>;
 }
 
+/** @brief Derive a token identity for the alarm delivery audience. */
 export const alarmTokenHash = (token: string | null) =>
   token ? createHash('sha256').update(token).digest('hex') : '';
 export const alarmClaimLimit = 12;
@@ -65,6 +69,7 @@ function groupAlarmDeliveries(incidents: TelegramAlarm[]) {
   });
 }
 
+/** @brief Create pending delivery records for the authorized chats. */
 export function newAlarmDeliveries(active: TelegramAlarm[], previous?: ReadonlySet<string>) {
   return groupAlarmDeliveries(active.filter(({ key }) => !previous?.has(key)));
 }
@@ -85,6 +90,7 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
     TelegramAlarmDelivery & { source: string; due: number; tokenHash: string }
   >();
 
+  /** @brief Compare an observation with the previous alarm state. */
   async observe(
     source: string,
     active: TelegramAlarm[],
@@ -125,12 +131,14 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
     else this.active.delete(source);
   }
 
+  /** @brief Cancel deliveries whose recipients lost access. */
   async cancelRevoked({ tokenHash, chatIds }: TelegramAlarmAudience) {
     for (const [key, pending] of this.pending)
       if (pending.tokenHash !== tokenHash || !chatIds.includes(pending.chatId))
         this.pending.delete(key);
   }
 
+  /** @brief Drop queued alarms for an unlinked PLC. */
   async forgetDevice(deviceId: string) {
     const sources = deviceAlarmSources(deviceId);
     for (const source of sources) this.active.delete(source);
@@ -138,6 +146,7 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
       if (sources.includes(pending.source)) this.pending.delete(key);
   }
 
+  /** @brief Lease messages eligible for the selected bot audience. */
   async claim({ tokenHash, chatIds }: TelegramAlarmAudience, at: number) {
     const due: TelegramAlarmDelivery[] = [];
     const recipients = new Set(chatIds);
@@ -155,6 +164,7 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
     return due;
   }
 
+  /** @brief Apply a delivery result to the matching lease. */
   async finish({ eventId, chatId, lease }: TelegramAlarmDelivery, result: TelegramAlarmResult) {
     const key = `${eventId}/${chatId}`;
     const item = this.pending.get(key);
@@ -168,6 +178,7 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
   }
 }
 
+/** @brief Identify alarm sources present on a device. */
 export function deviceAlarmSources(deviceId: string): string[] {
   return ['leaks', 'security', 'heating', 'power', 'connection'].map(
     (module) => `${deviceId}/${module}`,

@@ -1,4 +1,7 @@
-/** @file Public board identity in the local hub's PLC search results. */
+/**
+ * @file plc-discovery.ts
+ * @brief Public board identity in the local hub's PLC search results.
+ */
 export interface DiscoveredPlc {
   deviceId: string;
   name: string;
@@ -17,6 +20,7 @@ export interface PlcScanResult extends PlcNetwork {
   devices: DiscoveredPlc[];
 }
 
+/** @brief Identify a supported PLC discovery endpoint. */
 export function plcDiscoveryRoute(method: string, path: string) {
   if (method === 'GET' && path === '/plc-discovery/network') return 'network';
   if (method === 'POST' && path === '/plc-discovery/scan') return 'scan';

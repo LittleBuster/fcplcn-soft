@@ -1,4 +1,7 @@
-/** @file Owner settings and authenticated one-way migration from a paired hub. */
+/**
+ * @file telegram.ts
+ * @brief Owner settings and authenticated one-way migration from a paired hub.
+ */
 import { TelegramAPIError } from '../../../hub/server/telegram/client.js';
 import { TelegramStoreError } from '../../../hub/server/telegram/store.js';
 import type { CloudAuth } from '../auth.js';
@@ -15,6 +18,7 @@ export type CloudTelegramAPI = Pick<
   'snapshot' | 'update' | 'test' | 'start' | 'stop' | 'importLegacy'
 >;
 
+/** @brief Handle transfer of existing hub bot settings to the cloud. */
 export async function telegramImportRoutes(
   { method, path, request, response, address }: RequestContext,
   auth: CloudAuth,
@@ -56,6 +60,7 @@ export async function telegramImportRoutes(
   return true;
 }
 
+/** @brief Route home-scoped bot configuration and connection tests. */
 export async function homeTelegramRoutes(
   { homeId, current, method, suffix, request, response }: HomeContext,
   homes: CloudHomes,

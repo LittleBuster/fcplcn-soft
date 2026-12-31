@@ -27,6 +27,7 @@ const actions: TelegramActions = {
   },
 };
 
+/** @brief Wait for a test condition within a bounded interval. */
 async function until(predicate: () => boolean | Promise<boolean>) {
   const end = Date.now() + 7000;
   while (!(await predicate())) {

@@ -1,4 +1,7 @@
-/** @file Virtual PLCs share the tested local web-service, I/O, persistence and controller model. */
+/**
+ * @file demo.ts
+ * @brief Virtual PLCs share the tested local web-service, I/O, persistence and controller model.
+ */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

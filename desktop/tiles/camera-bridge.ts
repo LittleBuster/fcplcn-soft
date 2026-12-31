@@ -1,4 +1,8 @@
-/** Adapter for the shared hub camera page. A scope is captured per mount by scripts/tiles.cjs. */
+/**
+ * @file camera-bridge.ts
+ * @brief Home IPC adapter for camera requests.
+ */
+/** Adapter for the shared hub camera page. A scope is captured per mount by scripts/tiles.cts. */
 import type { MonitorContext } from './cameras-model';
 
 declare const cameraSession: {
@@ -28,6 +32,7 @@ declare const cameraSession: {
 };
 export const viewer = cameraSession;
 
+/** @brief Open a separate monitor for this home. */
 export async function openMonitor() {
   try {
     await cameraSession.api.openMonitor({ homeId });
@@ -42,7 +47,9 @@ export const security = cameraSession.security;
 export const canConfigure = cameraSession.home?.canConfigure === true;
 export const apiBase = 'fcplcn-camera://' + homeId;
 
+/** @brief Represent an IPC failure in the form expected by the camera controls. */
 export class ApiError extends Error {
+  /** @brief Preserve the camera response status for playback error handling. */
   constructor(
     message: string,
     public readonly status: number,
@@ -53,6 +60,7 @@ export class ApiError extends Error {
 
 export const jsonBody = (data: unknown) => ({ body: JSON.stringify(data) });
 
+/** @brief Convert an IPC failure into a camera request error. */
 function failure(error: unknown) {
   const reason = error as { code?: string; message?: string; status?: number };
   if (reason?.code === 'SESSION_EXPIRED') cameraSession.expired();
@@ -62,10 +70,12 @@ function failure(error: unknown) {
   );
 }
 
+/** @brief Route component requests through the active Home session. */
 export async function api<T>(route: string, options: RequestInit = {}): Promise<T> {
   return requestCamera<T>(homeId, route, options);
 }
 
+/** @brief Submit an authorized camera operation and support cancellation. */
 export async function requestCamera<T>(
   homeId: string,
   route: string,
@@ -97,6 +107,7 @@ export async function requestCamera<T>(
 }
 
 // The hub link resolves the current playback position in its own click handler.
+/** @brief Delegate an archive download to the native process. */
 export async function download(event: Event) {
   if (!(event.target instanceof Element)) return;
   const link = event.target.closest<HTMLAnchorElement>('a[data-camera-download]');

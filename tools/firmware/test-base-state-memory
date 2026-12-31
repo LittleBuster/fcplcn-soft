@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-state-memory
+# @brief Build and run the PLC state memory host tests with isolated hardware substitutes.
 set -eu
 MEMORY_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 MEMORY_SOURCE_DIR="$MEMORY_TOOLS_DIR/../../firmware/tests/state_memory"

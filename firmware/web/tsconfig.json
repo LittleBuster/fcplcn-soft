@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "typeRoots": ["../../tools/firmware/web-smoke/node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["app.ts", "build.mts", "modules/**/*.ts", "../setup_web/setup.ts"]
+}

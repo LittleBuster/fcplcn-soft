@@ -1,4 +1,7 @@
-/** @file Поиск ONVIF-камер из локальной сети хаба по явному запросу владельца. */
+/**
+ * @file discovery.tsx
+ * @brief Поиск ONVIF-камер из локальной сети хаба по явному запросу владельца.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type {
   CameraDiscoveryCandidate,
@@ -8,6 +11,7 @@ import { api, jsonBody } from '../../api';
 import { Icon } from '../../icons';
 import { portal } from '../../portal';
 
+/** @brief Предлагает найденные хабом ONVIF-камеры для добавления. */
 export function CameraDiscovery({
   choose,
 }: {
@@ -21,6 +25,7 @@ export function CameraDiscovery({
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
+  /** @brief Запрашивает поиск камер в локальной сети хаба. */
   async function search() {
     if (request.current) return;
     const scan = new AbortController();

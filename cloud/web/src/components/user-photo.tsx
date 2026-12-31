@@ -1,6 +1,11 @@
+/**
+ * @file user-photo.tsx
+ * @brief Profile picture display and editing controls for the active account.
+ */
 import { AvatarEditor } from './avatar-editor';
 import type { useAvatar } from '../hooks/use-avatar';
 
+/** @brief Show the saved profile picture and offer replacement or removal. */
 export function UserPhoto({
   name,
   photo,

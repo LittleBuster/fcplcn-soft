@@ -1,3 +1,7 @@
+/**
+ * @file cameras-model.ts
+ * @brief Camera grid state and recording time conversions.
+ */
 /** An assignment is unique only within its home, even if a hub was restored from a backup. */
 import {
   monitorLayouts,
@@ -24,6 +28,7 @@ export interface Choice {
   name: string;
 }
 
+/** @brief Scope saved grid state to its account and monitor. */
 export function storageKey(context: MonitorContext) {
   const { origin, userId, homeId, screenId } = context;
   return 'fcplcn.monitor.' + JSON.stringify([origin, userId, homeId, screenId]);
@@ -31,6 +36,7 @@ export function storageKey(context: MonitorContext) {
 
 export const cameraKey = (home: string, id: string) => home + ':' + id;
 
+/** @brief Read and validate a saved monitor layout. */
 export function readGrid(raw: string | null, context: MonitorContext): MonitorSettings | null {
   if (context.cameraId) {
     return { layout: '1', cameras: [cameraKey(context.homeId, context.cameraId)] };
@@ -53,6 +59,7 @@ export function readGrid(raw: string | null, context: MonitorContext): MonitorSe
   }
 }
 
+/** @brief Assign a camera to a monitor cell. */
 export function assign(settings: MonitorSettings, slot: number, key: string): MonitorSettings {
   const cameras = [...settings.cameras];
   const duplicate = key ? cameras.indexOf(key) : -1;
@@ -61,6 +68,7 @@ export function assign(settings: MonitorSettings, slot: number, key: string): Mo
   return { ...settings, cameras };
 }
 
+/** @brief Find the local start and end of an archive day. */
 export function dayBounds(day: string) {
   const date = new Date(day + 'T00:00:00');
   const from = date.getTime();
@@ -69,16 +77,19 @@ export function dayBounds(day: string) {
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
+/** @brief Format a recording date for the day selector. */
 export function localDay(timestamp: number) {
   const date = new Date(timestamp);
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
 }
 
+/** @brief Format a recording timestamp in local time. */
 export function localTime(timestamp: number) {
   const date = new Date(timestamp);
   return [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join(':');
 }
 
+/** @brief Test whether an instant is covered by a recording. */
 export function hasRecording(intervals: CameraArchiveInterval[] | undefined, at: number) {
   return !!intervals?.some(({ startAt, endAt }) => startAt <= at && at < endAt);
 }

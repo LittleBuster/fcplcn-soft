@@ -1,3 +1,7 @@
+/**
+ * @file confirmation.ts
+ * @brief In-app confirmations and input validation.
+ */
 /** Keep confirmations in Home's top layer, even when requested by the embedded PLC editor. */
 export async function confirmAction(message: string, accept = 'Подтвердить', danger = false) {
   const frame = window.frameElement;

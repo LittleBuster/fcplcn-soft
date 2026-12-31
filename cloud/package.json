@@ -7,15 +7,16 @@
     "node": ">=24.0.0 <25"
   },
   "scripts": {
-    "format:web": "node ../tools/web/format-code.mjs --project cloud",
-    "format:web:check": "node ../tools/web/format-code.mjs --project cloud --check",
+    "format:web": "node ../tools/web/format-code.mts --project cloud",
+    "format:web:check": "node ../tools/web/format-code.mts --project cloud --check",
     "typecheck": "tsc --noEmit",
-    "build:server": "tsc -p tsconfig.server.json && node scripts/copy-server.mjs",
-    "build:web": "vite build && node scripts/package-web.mjs",
+    "build:server": "tsc -p tsconfig.server.json && node scripts/copy-server.mts",
+    "build:web": "vite build && node scripts/package-web.mts",
     "build": "npm run typecheck && npm run build:server && npm run build:web",
     "start": "node --env-file-if-exists=.env dist/cloud/server/main.js",
-    "test": "tsc -p tsconfig.test.json && node scripts/copy-server.mjs dist-test && node --test --test-concurrency=1 dist-test/cloud/tests/*.test.js",
-    "test:browser": "node tests/browser.cjs",
+    "test": "tsc -p tsconfig.test.json && node scripts/copy-server.mts dist-test && node --test --test-concurrency=1 dist-test/cloud/tests/*.test.js",
+    "typecheck:browser": "tsc -p tsconfig.browser.json",
+    "test:browser": "npm run typecheck:browser && node tests/browser.cts",
     "check": "npm run build && npm test && npm run test:browser"
   },
   "dependencies": {

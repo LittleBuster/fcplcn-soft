@@ -1,4 +1,7 @@
-/** @file Проверка службы обновления и ожидание того же задания после перезапуска. */
+/**
+ * @file use-update.ts
+ * @brief Проверка службы обновления и ожидание того же задания после перезапуска.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { WebUpdate } from '../../../../shared/web-update.js';
 
@@ -13,6 +16,7 @@ interface Job {
   started: number;
 }
 
+/** @brief Сопоставляет установленную версию и завершившееся задание обновления. */
 function released(next: WebUpdate, job: Job) {
   // Когда вкладка была скрыта, служба уже могла завершить проверку следующей версии.
   if (next.current !== job.version) return false;
@@ -20,7 +24,7 @@ function released(next: WebUpdate, job: Job) {
   return next.status === 'current' || next.status === 'available';
 }
 
-/** При потере связи повторяется только чтение статуса. Повторный запуск требует подтверждения. */
+/** @brief При потере связи повторяется только чтение статуса. Повторный запуск требует подтверждения. */
 export function useUpdate(api: UpdateApi, onUpdated?: () => void) {
   const [update, setUpdate] = useState<WebUpdate>();
   const [sending, setSending] = useState<Action>();
@@ -39,11 +43,13 @@ export function useUpdate(api: UpdateApi, onUpdated?: () => void) {
     let disconnectedAt = 0;
     let suspended = false;
 
+    /** @brief Отмечает перерыв связи во время перезапуска службы. */
     function disconnected() {
       disconnectedAt ||= Date.now();
       setReconnecting(true);
     }
 
+    /** @brief Применяет подтверждённый статус и распознаёт завершение установки. */
     function accept(next: WebUpdate) {
       if (job && released(next, job)) {
         if (!onUpdated) return window.location.reload();
@@ -70,6 +76,7 @@ export function useUpdate(api: UpdateApi, onUpdated?: () => void) {
       setWaiting(Boolean(job));
     }
 
+    /** @brief Запрашивает статус установки или выполняет явно выбранное действие. */
     async function read(action?: Action, version?: string, adminPassword?: string, code?: string) {
       if (!action && (active || suspended || document.hidden)) return;
       if (action) {
@@ -139,6 +146,7 @@ export function useUpdate(api: UpdateApi, onUpdated?: () => void) {
       }
     }
 
+    /** @brief Возобновляет опрос при возвращении на страницу. */
     const resume = () => void read();
     request.current = read;
     resume();

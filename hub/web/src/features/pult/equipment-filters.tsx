@@ -1,3 +1,7 @@
+/**
+ * @file equipment-filters.tsx
+ * @brief Выбор категории оборудования для пульта.
+ */
 import { useId, useRef, useState } from 'preact/hooks';
 import { Icon } from '../../icons';
 import { useHistoryDialog } from '../../hooks/use-history-dialog';
@@ -5,6 +9,7 @@ import { pultIcons, pultKinds, pultLabels, type PultFilter, type PultKind } from
 
 const filters: readonly PultFilter[] = ['all', ...pultKinds];
 
+/** @brief Показывает доступные категории и количество устройств каждого типа. */
 export function PultEquipmentFilters({
   entries,
   filter,
@@ -24,6 +29,7 @@ export function PultEquipmentFilters({
   const counts = new Map<PultKind, number>();
   for (const { kind } of entries) counts.set(kind, (counts.get(kind) ?? 0) + 1);
 
+  /** @brief Применяет выбранную категорию к сетке оборудования. */
   function chooseCategory(kind: PultFilter) {
     onSelect(kind);
     dialog.current?.close();
@@ -44,7 +50,7 @@ export function PultEquipmentFilters({
             data-pult-filter={kind}
             onClick={() => onSelect(kind)}
           >
-            <Icon name={pultIcons[kind]} />
+            <Icon name={kind === 'leaks' ? 'droplet' : pultIcons[kind]} />
             {pultLabels[kind]}
             {filter === kind && (
               <span aria-hidden="true">

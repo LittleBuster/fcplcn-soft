@@ -1,4 +1,7 @@
-/** @file Exact read-only graph routes and their only supported query parameter. */
+/**
+ * @file history-routes.ts
+ * @brief Exact read-only graph routes and their only supported query parameter.
+ */
 export type HistoryPeriod = 'day' | 'week';
 
 export type HistoryRoute =
@@ -8,16 +11,19 @@ export type HistoryRoute =
 
 export const HISTORY_PERIOD_ERROR = 'Выберите график за сутки или за неделю';
 
+/** @brief Accept only the supported daily and weekly chart ranges. */
 export function isHistoryPeriod(value: unknown): value is HistoryPeriod {
   return value === 'day' || value === 'week';
 }
 
+/** @brief Read a single unambiguous period parameter. */
 export function historyPeriodFromQuery(params: URLSearchParams): HistoryPeriod | undefined {
   if (params.size === 0) return 'day';
   const period = params.get('period');
   return params.size === 1 && isHistoryPeriod(period) ? period : undefined;
 }
 
+/** @brief Extract the history type and target from a supported chart URL. */
 export function historyRoute(path: string): HistoryRoute | undefined {
   if (path === '/devices/connection-history') return { kind: 'connection', deviceId: null };
   const device =
