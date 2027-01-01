@@ -158,24 +158,38 @@ void security_hub_touch()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    Json event(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json event(security_sync_take_event(), cJSON_Delete);
     REQUIRE(event);
     REQUIRE(!boolean(event.get(), "value"));
     REQUIRE(boolean(event.get(), "localApplied"));
     REQUIRE(std::string(cJSON_GetStringValue(field(event.get(), "keyId"))) == "home");
     REQUIRE(!field(event.get(), "address"));
     step();
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     ibutton_fake::release();
     step();
     REQUIRE(hub_pulse_receive(hub_pulse(true, 2, 2)));
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));
-    Json second(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json second(security_sync_take_event(), cJSON_Delete);
     REQUIRE(second && boolean(second.get(), "value"));
+    REQUIRE(security_sync_take_event() == nullptr);
     REQUIRE(field(second.get(), "eventSequence")->valuedouble
             > field(event.get(), "eventSequence")->valuedouble);
+
+    // Simulate a producer whose timestamp is one millisecond ahead of the polling task.
+    const auto touchMs = esp_timer_get_time() / 1000 + 1;
+    {
+        SecuritySyncGuard guard;
+        const auto plan = guard.plan(true, touchMs, touchMs);
+        REQUIRE(guard.record(plan, "home", "Home", touchMs, touchMs, true));
+    }
+    REQUIRE(security_sync_take_event() == nullptr);
+    socket_test::advance(1'000, true);
+    Json delayed(security_sync_take_event(), cJSON_Delete);
+    REQUIRE(delayed && field(delayed.get(), "eventAtUptimeMs")->valuedouble == touchMs);
+    REQUIRE(security_sync_take_event() == nullptr);
 }
 
 void security_hub_freshness()
@@ -195,9 +209,9 @@ void security_hub_freshness()
     step();
     REQUIRE(!security_flag("armed"));
     security_sync_connection(false, "boot-hub-test");
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     security_sync_connection(true, "boot-hub-test");
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     REQUIRE(hub_pulse_receive(hub_pulse(false, 1, 2, false, "hub-two")));
     step(4'100'000);
     ibutton_fake::release();
@@ -205,7 +219,7 @@ void security_hub_freshness()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));  // Expired authority falls back to autonomous local control.
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
 }
 
 void security_hub_fence()
@@ -254,7 +268,7 @@ void security_hub_busy()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     REQUIRE(hub_pulse_receive(hub_pulse(true, 2, 1)));
     step();  // A held tablet cannot become a deferred event after busy clears.
     REQUIRE(!security_flag("armed"));
@@ -263,14 +277,14 @@ void security_hub_busy()
     ibutton_fake::key(key_rom(2));  // Unknown keys never reach the hub.
     step();
     REQUIRE(!security_flag("armed"));
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     ibutton_fake::release();
     step();
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));
     step(1'600'000);
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
 }
 
 void security_hub_failure_event()
@@ -285,7 +299,7 @@ void security_hub_failure_event()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    Json event(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json event(security_sync_take_event(), cJSON_Delete);
     REQUIRE(event);
     REQUIRE(boolean(event.get(), "value"));
     REQUIRE(!boolean(event.get(), "localApplied"));
@@ -304,7 +318,7 @@ void security_hub_contact_before_lease()
     REQUIRE(hub_pulse_receive(hub_pulse(false)));
     step();
     REQUIRE(security_flag("armed"));  // The pre-lease contact keeps autonomous local semantics.
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     ibutton_fake::release();
     step();
     ibutton_fake::key(key_rom(1));
@@ -313,7 +327,7 @@ void security_hub_contact_before_lease()
     REQUIRE(hub_pulse_receive(hub_pulse(false, 2)));
     step();
     REQUIRE(!security_flag("armed"));
-    Json event(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json event(security_sync_take_event(), cJSON_Delete);
     REQUIRE(event && !boolean(event.get(), "value"));
     REQUIRE(hub_pulse_receive(hub_pulse(false, 3)));
     const SecurityCommandFence original{"hub-one", 1, 2};
@@ -737,6 +751,7 @@ void security_faults()
     REQUIRE(socket_test::nvs_commits() == flashWrites);
 }
 
+/** @brief Keep cached search results and contacts begun during enrollment out of live actions. */
 void security_enrollment()
 {
     security_start();
@@ -748,6 +763,20 @@ void security_enrollment()
     Json result(out, cJSON_Delete);
     REQUIRE(cJSON_GetArraySize(field(result.get(), "addresses")) == 2);
     REQUIRE(ibutton_fake::configured() == "sens-0/8");
+    // The driver can retain the previous successful ROMs while scanning and on failure.
+    for (bool busy : {true, false}) {
+        IbuttonScanSnapshot scan;
+        scan.busy = busy;
+        scan.complete = !busy;
+        scan.addresses = {key_rom(1), key_rom(2)};
+        scan.error = busy ? "" : "Read failed";
+        ibutton_fake::scan(scan);
+        REQUIRE(controller_security_scan("sens-0/7", busy, out, error) == SocketResult::Ok);
+        Json response(out, cJSON_Delete);
+        REQUIRE(cJSON_GetArraySize(field(response.get(), "addresses")) == 0);
+        REQUIRE(boolean(response.get(), "busy") == busy);
+        REQUIRE(std::string(field(response.get(), "error")->valuestring) == scan.error);
+    }
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
@@ -756,6 +785,16 @@ void security_enrollment()
     ibutton_fake::key(key_rom(1));  // Confirmed during enrollment, consumed just after expiry.
     step(250'000);
     REQUIRE(!security_flag("armed"));
+    REQUIRE(controller_security_scan("sens-0/8", true, out, error) == SocketResult::Ok);
+    result.reset(out);
+    ibutton_fake::release();
+    step(29'980'000);
+    ibutton_fake::candidate(key_rom(1));  // First read before expiry, confirmed after it.
+    step(50'000);
+    ibutton_fake::key(key_rom(1));
+    step();
+    REQUIRE(!security_flag("armed"));
+    require_security_beeps({});
     ibutton_fake::release();
     ibutton_fake::key(key_rom(1));
     step();

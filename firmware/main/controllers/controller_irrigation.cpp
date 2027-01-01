@@ -12,6 +12,28 @@ namespace fcplcn::controllers::detail {
 namespace {
 constexpr auto kind = ControllerKind::Irrigation;
 constexpr char kIrrigationLog[] = "irrigation";
+
+/**
+ * @brief Consume a real schedule edge once per local date, even after clock corrections.
+ * @param[in,out] history Sparse calendar retained across edits and permission changes.
+ * @param local Valid local time in the supported RTC range.
+ * @return False when this rule already had its opportunity on the same calendar day.
+ */
+bool consume_day(std::vector<IrrigationYear>& history, const std::tm& local)
+{
+    for (auto& year : history) {
+        if (year.year != local.tm_year)
+            continue;
+        if (year.days[local.tm_yday])
+            return false;
+        year.days.set(local.tm_yday);
+        return true;
+    }
+    history.push_back({local.tm_year, {}});
+    history.back().days.set(local.tm_yday);
+    return true;
+}
+
 #ifdef FCPLCN_SOCKET_CONTROLLER_TESTING
 std::int64_t wallSeconds = 0;
 #endif
@@ -242,7 +264,6 @@ void irrigation_step_locked(bool allow_start)
     std::tm local{};
     const bool valid = wall >= 1704067200LL && wall < 4102444800LL && localtime_r(&wall, &local);
     const auto minute = valid ? static_cast<std::int64_t>(wall) / 60 : -1;
-    const int date = local.tm_year * 366 + local.tm_yday;
     auto& runtime = runtimes[module];
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& rule = config.items[i];
@@ -251,13 +272,11 @@ void irrigation_step_locked(bool allow_start)
         // an already-started minute must never replay the watering event.
         const bool due = allow_start && valid && r.irrigationLastMinute >= 0
                          && minute == r.irrigationLastMinute + 1 && local.tm_sec < 3
-                         && date > r.irrigationLastDate
                          && local.tm_hour * 60 + local.tm_min == rule.startMinute
-                         && (rule.daysMask & (1u << ((local.tm_wday + 6) % 7)));
+                         && (rule.daysMask & (1u << ((local.tm_wday + 6) % 7)))
+                         && consume_day(r.irrigationHistory, local);
         if (allow_start)
             r.irrigationLastMinute = minute;
-        if (due)
-            r.irrigationLastDate = date;
         const bool remote = remote_item_id(rule.tankId);
         std::uint64_t water_generation = 0;
         r.irrigationWater =
@@ -521,7 +540,7 @@ ControllerResult update_irrigation_locked(const cJSON* request,
     for (std::size_t i = 0; i < replacement.items.size(); ++i)
         for (std::size_t j = 0; j < config.items.size(); ++j)
             if (replacement.items[i].id == config.items[j].id) {
-                runtime[i].irrigationLastDate = runtimes[module][j].irrigationLastDate;
+                runtime[i].irrigationHistory = std::move(runtimes[module][j].irrigationHistory);
                 runtime[i].inhibited = runtimes[module][j].inhibited;
                 runtime[i].inhibitError = runtimes[module][j].inhibitError;
             }
@@ -606,9 +625,9 @@ ControllerResult set_irrigation_enabled_locked(std::size_t i,
         return SocketResult::StorageError;
     }
     configurations = std::move(next);
-    const auto previousDate = runtime.irrigationLastDate;
+    auto history = std::move(runtime.irrigationHistory);
     runtime = Runtime{};
-    runtime.irrigationLastDate = previousDate;
+    runtime.irrigationHistory = std::move(history);
     if (permissionChanged) {
         const auto& committed = configurations[module].items[i];
         fcplcn::log::write(fcplcn::log::Level::Info,

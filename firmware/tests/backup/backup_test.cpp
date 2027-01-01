@@ -554,6 +554,104 @@ void startup_fram_fallback_states()
     REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(rows, 0), "state")));
 }
 
+/** @brief Alternate SD and NVS after overwriting both journal slots. */
+void startup_card_return()
+{
+    boot(true);
+    sockets(R"([{"id":"internal","name":"Internal","relayId":"rly-0/1","inputId":""}])");
+    std::string error;
+    REQUIRE(socket_controller_set_state("internal", true, error) == SocketResult::Ok);
+    install_card_writer();
+    sockets(R"([{"id":"card","name":"Card","relayId":"rly-0/2","inputId":""}])");
+    REQUIRE(socket_controller_set_state("card", true, error) == SocketResult::Ok);
+    const auto card = fake_card();
+    for (bool expected : {true, false, true}) {
+        boot();
+        REQUIRE(backup_test::relay(0) && !backup_test::relay(1));
+        REQUIRE(socket_controller_set_state("internal", false, error) == SocketResult::Ok);
+        const auto commits = backup_test::nvs_commits();
+        REQUIRE(socket_controller_set_state("internal", true, error) == SocketResult::Ok);
+        REQUIRE(backup_test::nvs_commits() == commits);
+        boot(false, 0x112233, nullptr, &card);
+        REQUIRE(!backup_test::relay(0) && backup_test::relay(1) == expected);
+        const auto saved = document();
+        const auto* rows = field(field(field(saved.get(), "controllers"), "sockets"), "items");
+        REQUIRE(bool(cJSON_IsTrue(field(cJSON_GetArrayItem(rows, 0), "state"))) == expected);
+        REQUIRE(socket_controller_set_state("card", !expected, error) == SocketResult::Ok);
+        REQUIRE(socket_controller_set_state("card", expected, error) == SocketResult::Ok);
+        REQUIRE(socket_controller_set_state("card", !expected, error) == SocketResult::Ok);
+    }
+}
+
+/** @brief Keep the card journal intact if the pre-eviction archive cannot be committed. */
+void startup_card_archive_failure()
+{
+    boot(true);
+    sockets(R"([{"id":"internal","name":"Internal","relayId":"rly-0/1","inputId":""}])");
+    install_card_writer();
+    sockets(R"([{"id":"card","name":"Card","relayId":"rly-0/2","inputId":""}])");
+    std::string error;
+    REQUIRE(socket_controller_set_state("card", true, error) == SocketResult::Ok);
+    const auto card = fake_card();
+    boot();
+    const auto writes = backup_test::fram_commits();
+    backup_test::fail_commit();
+    REQUIRE(socket_controller_set_state("internal", true, error) == SocketResult::StorageError);
+    REQUIRE(!backup_test::relay(0) && backup_test::fram_commits() == writes);
+    boot(false, 0x112233, nullptr, &card);
+    REQUIRE(backup_test::relay(1));
+    boot();
+    sockets(R"([{"id":"internal","name":"Updated","relayId":"rly-0/1","inputId":""}])");
+    REQUIRE(socket_controller_set_state("internal", true, error) == SocketResult::Ok);
+    boot(false, 0x112233, nullptr, &card);
+    REQUIRE(!backup_test::relay(0) && backup_test::relay(1));
+}
+
+/** @brief Retain the old SD identity if a card replacement or even its rollback fails. */
+void startup_card_replace_failure()
+{
+    boot(true);
+    sockets(R"([{"id":"internal","name":"Internal","relayId":"rly-0/1","inputId":""}])");
+    const auto expired_draft = snapshot();
+    {
+        const OperationContext expired{esp_timer_get_time()};
+        const ScopedOperationContext scope(expired);
+        const auto writer = [](const SettingsSnapshot&) {
+            return ESP_OK;
+        };
+        REQUIRE(controllers_register_card(expired_draft, writer) == ESP_ERR_INVALID_STATE);
+    }
+    for (bool fail_rollback : {false, true}) {
+        boot(true);
+        sockets(R"([{"id":"internal","name":"Internal","relayId":"rly-0/1","inputId":""}])");
+        install_card_writer();
+        sockets(R"([{"id":"card","name":"Card","relayId":"rly-0/2","inputId":""}])");
+        std::string error;
+        REQUIRE(socket_controller_set_state("card", true, error) == SocketResult::Ok);
+        const auto card = fake_card();
+        const auto revision = socket_revision();
+        auto draft = parse(R"({"enabled":true,"items":[]})");
+        REQUIRE(cJSON_AddNumberToObject(draft.get(), "baseRevision", revision));
+        static bool fail_undo;
+        fail_undo = fail_rollback;
+        settings_store_configure_card({[] {
+                                           return true;
+                                       },
+                                       [](const SettingsSnapshot&) {
+                                           if (fail_undo)
+                                               backup_test::fail_commit();
+                                           return ESP_FAIL;
+                                       }});
+        REQUIRE(socket_controller_update(draft.get(), error) == SocketResult::StorageError);
+        REQUIRE(socket_revision() == revision);
+        boot();
+        REQUIRE(socket_controller_set_state("internal", true, error) == SocketResult::Ok);
+        REQUIRE(socket_controller_set_state("internal", false, error) == SocketResult::Ok);
+        boot(false, 0x112233, nullptr, &card);
+        REQUIRE(!backup_test::relay(0) && backup_test::relay(1));
+    }
+}
+
 /** @brief Check fallback to NVS for persisted controller states. */
 void startup_nvs_fallback_states()
 {
@@ -571,12 +669,17 @@ void startup_nvs_fallback_states()
     install_card_writer();
     sockets("[]");
     save_states();
-    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_flags") != internal);
+    const auto card_flags = backup_test::raw_get(kSettingsNvsNamespace, "op_flags");
+    REQUIRE(card_flags != internal);
     REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_fallback") == internal);
     boot();
     REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_fallback") == internal);
     save_states();
     REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_flags") == internal);
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_card1") == card_flags);
+    boot(false, 0x112233, nullptr, &fake_card());
+    save_states();
+    REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_flags") == card_flags);
 }
 
 /**
@@ -2028,20 +2131,43 @@ void modbus_meteo_clone()
     REQUIRE(!backup_test::relay(4));  // The persisted thermostat must wait for a new sample.
 }
 
+/** @brief Assign a leak sensor whose dry level matches the board fixture. */
+void configure_dry_zone()
+{
+    std::string error;
+    // The fixture starts with HIGH inputs. Match that dry level on both board profiles.
+    const auto contact = board_profile_active().inputs[0].activeHigh ? "nc" : "no";
+    const auto zone = parse(
+        std::string(
+            R"({"baseRevision":1,"enabled":true,"items":[{"id":"water","name":"Water","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Floor","inputId":"in-0/1","contact":")")
+        + contact + R"("}]}]})");
+    REQUIRE(controller_update(ControllerKind::Leaks, zone.get(), error) == ControllerResult::Ok);
+}
+
 /** @brief Verify protective OFF while an actual settings transaction waits for the card. */
 void slow_card_safety()
 {
-    const std::pair<bool, bool> cases[] = {{false, true}, {true, true}, {false, false}};
-    for (const auto& [import_case, fail_case] : cases) {
-        const bool importing = import_case;
-        const bool fail = fail_case;
-        boot(true);
+    struct Scenario {
+        bool importing;
+        bool fail_card;
+        bool fail_latch;
+        const char* board = kCurrentBoardProfileId;
+    };
+
+    const Scenario cases[] = {{false, true, false},
+                              {true, true, false},
+                              {false, false, false},
+                              {false, false, true},
+                              {false, false, false, kFcplc080806BoardProfileId},
+                              {false, false, true, kFcplc080806BoardProfileId}};
+    for (const auto& scenario : cases) {
+        const bool importing = scenario.importing;
+        const bool fail = scenario.fail_card;
+        board_profile_test_reset();
+        boot(true, 0x112233, scenario.board);
         const auto old = document();
-        const auto zone = parse(
-            R"({"baseRevision":1,"enabled":true,"items":[{"id":"water","name":"Water","relayId":"rly-0/1","sensors":[{"id":"floor","name":"Floor","inputId":"in-0/1","contact":"no"}]}]})");
+        configure_dry_zone();
         std::string error;
-        REQUIRE(controller_update(ControllerKind::Leaks, zone.get(), error)
-                == ControllerResult::Ok);
         for (unsigned n = 0; n < 4; ++n)
             step();
         const auto open = parse(R"({"id":"water","open":true,"baseRevision":2})");
@@ -2073,7 +2199,9 @@ void slow_card_safety()
                 R"({"baseRevision":1,"enabled":true,"items":[{"id":"lamp","name":"Lamp","relayId":"rly-0/2","inputId":""}]})");
             std::string save_error;
             const auto outcome = controller_update(ControllerKind::Lights, draft.get(), save_error);
-            return outcome == (fail ? ControllerResult::StorageError : ControllerResult::Ok);
+            return outcome
+                   == (fail || scenario.fail_latch ? ControllerResult::StorageError
+                                                   : ControllerResult::Ok);
         });
         const auto entered_result = entered_card.wait_for(std::chrono::seconds(3));
         bool held_open = false, closed = false, original_visible = false;
@@ -2086,17 +2214,70 @@ void slow_card_safety()
             backup_test::input(0, true);
             step();
             original_visible = snapshot().generation == revision && !settings_restore_pending();
+            if (scenario.fail_latch)
+                backup_test::set_fram_present(false);
         }
         resume.set_value();
         REQUIRE(save.get());
         REQUIRE(entered_result == std::future_status::ready);
         REQUIRE(held_open && closed && original_visible);
         REQUIRE(!settings_restore_pending() && snapshot().generation == revision + (fail ? 0 : 1));
-        step();
+        // A successful settings response must already cover the leak, even if power is
+        // lost before the next worker tick. A failed import keeps the old identity.
+        if (fail)
+            step();
+        if (scenario.fail_latch) {
+            REQUIRE(!backup_test::relay(0));
+            backup_test::set_fram_present(true);
+            for (unsigned n = 0; n < 15; ++n)
+                step();
+        }
         REQUIRE(!backup_test::relay(0));
         boot(false, 0x112233, nullptr, fail ? nullptr : &fake_card());
         Json leaks(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
         REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(field(leaks.get(), "items"), 0), "latched")));
+    }
+}
+
+/** @brief An unrelated state/config write after a failed boot read must not clear a leak. */
+void leak_boot_memory_failure()
+{
+    for (const auto* board : {kCurrentBoardProfileId, kFcplc080806BoardProfileId}) {
+        board_profile_test_reset();
+        boot(true, 0x112233, board);
+        sockets(R"([{"id":"socket","name":"Socket","relayId":"rly-0/2","inputId":""}])");
+        configure_dry_zone();
+        std::string error;
+        const auto automatic =
+            parse(R"({"id":"water","open":true,"baseRevision":2,"automatic":true})");
+        const auto try_open = [&] {
+            for (unsigned n = 0; n < 6; ++n)
+                step();
+            return controller_leak_set_valve_until(
+                automatic.get(), esp_timer_get_time() / 1000 + 10000, error);
+        };
+        REQUIRE(try_open() == ControllerResult::Ok);
+        backup_test::input(0, false);
+        step();
+        REQUIRE(!backup_test::relay(0));
+        backup_test::input(0, true);
+        boot();
+        REQUIRE(try_open() == ControllerResult::Conflict);
+
+        backup_test::set_fram_present(false);
+        boot();
+        backup_test::set_fram_present(true);
+        REQUIRE(try_open() != ControllerResult::Ok);
+        REQUIRE(socket_controller_set_state("socket", true, error) == SocketResult::Ok);
+        REQUIRE(try_open() == ControllerResult::Conflict);
+        REQUIRE(!backup_test::relay(0));
+        sockets("[]");
+        boot();
+        REQUIRE(try_open() == ControllerResult::Conflict);
+        const auto manual = parse(R"({"id":"water","open":true,"baseRevision":2})");
+        REQUIRE(controller_leak_set_valve(manual.get(), error) == ControllerResult::Ok);
+        boot();
+        REQUIRE(try_open() == ControllerResult::Ok);
     }
 }
 
@@ -4167,6 +4348,9 @@ int main(int argc, char** argv)
         {"startup_account_authority", startup_account_authority},
         {"startup_legacy_card_account", startup_legacy_card_account},
         {"startup_fram_fallback_states", startup_fram_fallback_states},
+        {"startup_card_return", startup_card_return},
+        {"startup_card_archive_failure", startup_card_archive_failure},
+        {"startup_card_replace_failure", startup_card_replace_failure},
         {"startup_nvs_fallback_states", startup_nvs_fallback_states},
         {"legacy_v9_storage", legacy_v9_storage},
         {"legacy_v8_backup", legacy_v8_backup},
@@ -4174,6 +4358,7 @@ int main(int argc, char** argv)
         {"legacy_v10_tank_storage", legacy_v10_tank_storage},
         {"irrigation_clone", irrigation_clone},
         {"leaks_clone", leaks_clone},
+        {"leak_boot_memory_failure", leak_boot_memory_failure},
         {"slow_card_safety", slow_card_safety},
         {"defaults", defaults},
         {"clone", clone},

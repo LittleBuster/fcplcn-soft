@@ -514,6 +514,7 @@ exchange(const Request& request, Frame& received, std::uint32_t timeout, const E
  * @param context Callback state supplied by the caller.
  * @param listenTimeoutMs Maximum request wait in milliseconds.
  * @param coils Coil access callbacks for the server.
+ * @param generation Active server generation used to reject queued frames after role changes.
  * @return ESP_OK on success or the corresponding ESP-IDF error code.
  */
 esp_err_t serve_once(std::uint8_t address,
@@ -521,8 +522,10 @@ esp_err_t serve_once(std::uint8_t address,
                      InputRegistersReader reader,
                      void* context,
                      std::uint32_t listenTimeoutMs,
-                     const ServerCoils& coils)
+                     const ServerCoils& coils,
+                     std::uint64_t generation)
 {
+    CHECK(modbus_meteo_generation_current(generation));
     CHECK(registerCount == kModbusMeteoServerChannels && listenTimeoutMs == 100);
     servedAddress = address;
     if (beforeServerReply) {

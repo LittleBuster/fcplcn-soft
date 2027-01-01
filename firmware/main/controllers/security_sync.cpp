@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "cJSON.h"
+#include "esp_timer.h"
 
 namespace {
 constexpr std::int64_t kMaximumLeaseMs = 5'000;
@@ -102,7 +103,9 @@ void prune(std::int64_t nowMs)
 {
     while (!state.queue.empty()) {
         const auto& event = state.queue.front();
-        if (fresh(nowMs) && event.atMs <= nowMs && nowMs - event.atMs <= kTouchLifetimeMs
+        // A producer can finish after the sender sampled its clock but before it took the lock.
+        // Such contacts remain queued for the next poll.
+        if (fresh(nowMs) && nowMs - event.atMs <= kTouchLifetimeMs
             && event.plan.expiresAtUptimeMs > nowMs
             && event.plan.fence.hubEpoch == state.lease.hubEpoch)
             break;
@@ -303,15 +306,16 @@ bool security_sync_receive(std::string_view payload,
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Pop one fresh event for exactly one outgoing attempt; no backlog survives reconnect.
- * @param nowMs Current monotonic uptime.
+ * @note Read the clock after acquiring the lock so it includes time spent waiting for the producer.
  * @return Owned event JSON, or nullptr; caller deletes the object.
  * @endcond
  */
-cJSON* security_sync_take_event(std::int64_t nowMs)
+cJSON* security_sync_take_event()
 {
     std::lock_guard<std::mutex> lock(sync_mutex);
+    const auto nowMs = esp_timer_get_time() / 1000;
     prune(nowMs);
-    if (state.queue.empty())
+    if (state.queue.empty() || state.queue.front().atMs > nowMs)
         return nullptr;
     const auto event = std::move(state.queue.front());
     state.queue.pop_front();

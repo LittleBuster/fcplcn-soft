@@ -497,6 +497,23 @@ ControllerResult update_heating(const cJSON* request,
     return SocketResult::Ok;
 }
 
+/**
+ * @brief Commit alarms detected while the settings writer had released the controller lock.
+ * @param result Result after publishing or rejecting the settings change.
+ * @param[out] error Additional diagnostic when the settings were saved but a latch was not.
+ * @return Original result or a storage error if leak protection could not be confirmed.
+ * @pre Hold controller_mutex and the settings writer guard with the final configuration active.
+ */
+ControllerResult finish_settings_write(ControllerResult result, std::string& error)
+{
+    flush_security_state_locked();
+    if (leak_latch_commit_pending && !flush_leak_state_locked() && result == SocketResult::Ok) {
+        error = "Настройки сохранены, но запись блокировки протечки не подтверждена";
+        return SocketResult::StorageError;
+    }
+    return result;
+}
+
 }  // namespace
 
 /**
@@ -520,7 +537,12 @@ ControllerResult controller_heating_set_enabled(const cJSON* request, std::strin
         return expired(error);
     if (!initialized || worker_error != ESP_OK)
         return unavailable(error, "Автономные контроллеры недоступны");
-    return update_heating(request, error, lock, true);
+    const auto& config = configurations[index(ControllerKind::Heating)];
+    const auto beforeRevision = config.revision;
+    const auto result = update_heating(request, error, lock, true);
+    if (config.revision != beforeRevision || result == SocketResult::StorageError)
+        return finish_settings_write(result, error);
+    return result;
 }
 
 /**
@@ -559,7 +581,7 @@ ControllerResult controller_update(ControllerKind kind, const cJSON* request, st
     const auto beforeRevision = config.revision;
     const auto report = [&](ControllerResult result) {
         if (config.revision != beforeRevision || result == SocketResult::StorageError)
-            flush_security_state_locked();
+            result = finish_settings_write(result, error);
         if (result == SocketResult::Ok && config.revision != beforeRevision)
             fcplcn::log::write(fcplcn::log::Level::Info,
                                tag,

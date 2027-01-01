@@ -273,6 +273,9 @@ bool backup_has_heating_monitoring(const cJSON* controllers)
 
 /**
  * @brief Check the thermostat delay schema from v7 onwards before parsing individual values.
+ * @param controllers Borrowed controller settings from a backup.
+ * @param version Backup schema version.
+ * @return True when the delay fields match that version's requirements.
  * @details v24 carries both durations for every row and at least one non-default duration.
  * Legacy v6 has a separate validator and migration that discards its historical values.
  */

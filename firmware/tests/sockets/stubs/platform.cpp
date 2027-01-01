@@ -290,7 +290,10 @@ void corrupt_storage()
             value.second = {'b', 'a', 'd'};
 }
 
-/** @brief Return the repeating alarm demand independently of one-shot confirmations. */
+/**
+ * @brief Read the simulated repeating alarm independently of one-shot confirmations.
+ * @return True while the controller requests a repeating alarm.
+ */
 bool buzzer_alarm()
 {
     std::lock_guard<std::mutex> lock(mutex);

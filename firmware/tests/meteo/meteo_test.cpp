@@ -394,11 +394,16 @@ void ibutton_touch()
     key_step();
     CHECK(!ibutton_read().waitingForRelease);
     wire[40] = {{key_rom(1), 0}};
+    const auto startedMs = clockMs + 100;
+    duringSearch = [] {
+        clockMs += 10;
+    };  // A poll can cross the enrollment deadline.
     key_step();
     CHECK(ibutton_read().eventSequence == 0 && !ibutton_read().waitingForRelease);
     key_step(25);
     const auto first = ibutton_read();
     CHECK(first.available && first.present && first.waitingForRelease && first.eventSequence == 1);
+    CHECK(first.eventStartedAtMs == startedMs);
     CHECK(first.eventAddress == meteo_rom_address(key_rom(1)) && first.eventAtMs == clockMs);
     for (unsigned i = 0; i < 10; ++i)
         key_step();
@@ -416,7 +421,22 @@ void ibutton_touch()
     key_step();
     key_step();
     CHECK(ibutton_read().eventSequence == 2);
+    CHECK(ibutton_read().eventStartedAtMs == clockMs - 100);
     CHECK(ibutton_read().eventAddress == meteo_rom_address(key_rom(2)));
+
+    // A single missed poll does not move a partly read contact past the enrollment deadline.
+    wire[40].clear();
+    key_step();
+    key_step();
+    wire[40] = {{key_rom(2), 0}};
+    key_step();
+    const auto candidateMs = clockMs;
+    wire[40].clear();
+    key_step(25);
+    wire[40] = {{key_rom(2), 0}};
+    key_step();
+    key_step(25);
+    CHECK(ibutton_read().eventSequence == 3 && ibutton_read().eventStartedAtMs == candidateMs);
 }
 
 /** @brief Check key handling when a bus transaction fails. */
@@ -557,6 +577,7 @@ void ibutton_contact()
     key_step(25);
     CHECK(ibutton_read().eventSequence == 1);
     CHECK(ibutton_read().eventAddress == meteo_rom_address(key_rom(9)));
+    CHECK(ibutton_read().eventStartedAtMs == clockMs - 50);
 
     // Neither a bad check byte nor its recovery counts as removing a held key.
     wire[40] = {{key_rom(9) ^ (1ULL << 56), 0}};
@@ -580,6 +601,7 @@ void ibutton_contact()
     CHECK(ibutton_read().eventSequence == 1);
     key_step(25);
     CHECK(ibutton_read().eventSequence == 2);
+    CHECK(ibutton_read().eventStartedAtMs == clockMs - 75);
 
     // The short recovery period cannot authorize a delayed or different key.
     for (bool expired : {true, false}) {

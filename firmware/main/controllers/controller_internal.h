@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -324,6 +325,12 @@ struct Configuration {
     std::uint16_t securityLatchedZones = 0;  ///< Confirmed state-memory bits in zone order.
 };
 
+/** @brief One bit per local day with a consumed schedule edge, only for years seen since boot. */
+struct IrrigationYear {
+    int year;
+    std::bitset<366> days;
+};
+
 /**
  * @brief Non-persistent per-row debounce, observation and autonomous-control state.
  * @details A storage/I/O-failed flag command sets inhibited until explicit success.
@@ -339,7 +346,7 @@ struct Runtime {
     unsigned leakDrySamples = 0;
     std::int64_t irrigationStopUs = 0;
     std::int64_t irrigationLastMinute = -1;
-    int irrigationLastDate = -1;
+    std::vector<IrrigationYear> irrigationHistory;
     int irrigationWater = -1;
     std::uint32_t irrigationRelayGeneration = 0;
     std::int64_t irrigationWaterExpiry = 0;
@@ -554,6 +561,7 @@ cJSON* leaks_status_locked();
 ControllerResult
 update_leaks_locked(const cJSON* request, std::string& error, std::unique_lock<std::mutex>& lock);
 void leaks_step_locked(bool allow_commit = true);
+bool flush_leak_state_locked();
 void carry_leak_latches(Configurations& replacement);
 void leaks_off_locked();
 

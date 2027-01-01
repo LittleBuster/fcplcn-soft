@@ -423,7 +423,7 @@ void process_security_key(bool allowChange)
     const auto nowMs = nowUs / 1000;
     if (security_runtime.enrollmentUntilUs > nowUs
         || (security_runtime.enrollmentUntilUs > 0
-            && reader.eventAtMs < (security_runtime.enrollmentUntilUs + 999) / 1000))
+            && reader.eventStartedAtMs < (security_runtime.enrollmentUntilUs + 999) / 1000))
         return;
     const auto reject = [](const char* reason) {
         security_runtime.lastKeyName.clear();
@@ -1334,11 +1334,14 @@ controller_security_scan(std::string_view portId, bool refresh, cJSON*& result, 
     auto* addresses = cJSON_AddArrayToObject(json.get(), "addresses");
     if (!addresses)
         return unavailable(error, "Недостаточно памяти для результатов поиска");
-    for (const auto& address : scan.addresses) {
-        Json value(cJSON_CreateString(address.c_str()), cJSON_Delete);
-        if (!value || !cJSON_AddItemToArray(addresses, value.get()))
-            return unavailable(error, "Недостаточно памяти для результатов поиска");
-        value.release();
+    // The driver retains earlier ROMs for diagnostics, never offer them for enrollment.
+    if (scan.complete && !scan.busy && scan.error.empty()) {
+        for (const auto& address : scan.addresses) {
+            Json value(cJSON_CreateString(address.c_str()), cJSON_Delete);
+            if (!value || !cJSON_AddItemToArray(addresses, value.get()))
+                return unavailable(error, "Недостаточно памяти для результатов поиска");
+            value.release();
+        }
     }
     result = json.release();
     error.clear();

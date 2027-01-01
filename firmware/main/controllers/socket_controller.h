@@ -24,6 +24,16 @@ struct cJSON;
 struct SecurityCommandFence;
 
 /**
+ * @brief Register the startup card's state identity, optionally replacing its startup file.
+ * @param[in] snapshot Validated startup settings to adopt or write.
+ * @param[in] write Optional card writer. Null when adopting a verified card during startup.
+ * @return ESP_OK or an identity persistence or card write failure.
+ * @pre The settings writer serializes card operations.
+ */
+esp_err_t controllers_register_card(const SettingsSnapshot& snapshot,
+                                    esp_err_t (*write)(const SettingsSnapshot&) = nullptr);
+
+/**
  * @brief Stage replacement states in FRAM while preserving the current flash identity.
  * @param[in] replacement Validated new current-format controller record.
  * @param[in] current Current flash controller section, possibly empty or legacy.

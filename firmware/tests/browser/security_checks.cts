@@ -287,6 +287,21 @@ async function checkSecurity({
       .waitFor({ state: 'attached' });
     await page.locator('#security-key-name').fill('Семья');
     await page.locator('#security-key-address').selectOption(demoKeys[0]);
+    // Older PLCs may include addresses from the previous scan alongside a read error.
+    await page.route(
+      '**/controllers/security/scan',
+      (route) =>
+        route.fulfill({
+          json: { busy: false, complete: true, addresses: [demoKeys[0]], error: 'Ошибка чтения' },
+        }),
+      { times: 1 },
+    );
+    await page.locator('#security-key-scan').click();
+    await page.locator('#security-key-scan-status').filter({ hasText: 'Ошибка чтения' }).waitFor();
+    assert.equal(await page.locator('#security-key-address option').count(), 1);
+    assert.equal(await page.locator('#security-key-add').isDisabled(), true);
+    await page.locator('#security-key-scan').click();
+    await page.locator('#security-key-address').selectOption(demoKeys[0]);
     await page.locator('#security-key-add').click();
     assert.equal(await page.locator('[data-security-key-remove]').count(), 1);
     await save();

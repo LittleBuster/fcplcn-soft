@@ -442,6 +442,27 @@ void leaks_off_locked()
     }
 }
 
+/**
+ * @brief Persist leak alarms under the published settings identity, independent of RPC deadlines.
+ * @return True when the snapshot has been confirmed. Failed writes leave the worker a retry.
+ * @pre Hold controller_mutex and the settings writer guard.
+ */
+bool flush_leak_state_locked()
+{
+    const OperationContext localOperation{};
+    const ScopedOperationContext localScope(localOperation);
+    const auto saved = save_states(configurations);
+    if (saved == ESP_OK)
+        leak_latch_commit_pending = false;
+    for (auto& runtime : runtimes[index(ControllerKind::Leaks)]) {
+        if (saved == ESP_OK)
+            runtime.leakLatchDirty = false;
+        else if (runtime.leakLatchDirty)
+            runtime.error = "Протечка зафиксирована; сохранение в памяти не подтверждено";
+    }
+    return saved == ESP_OK;
+}
+
 /** @brief Run local leak protection, including while the settings writer is waiting on storage.
  * @param allow_commit True when the current operative journal identity is writable.
  */
@@ -542,15 +563,8 @@ void leaks_step_locked(bool allow_commit)
     if (allow_commit)
         leak_latch_commit_pending = false;
     // Safety OFF happens before the state-memory transaction, including on failure.
-    if (persist) {
-        const auto saved = save_states(configurations);
-        for (auto& runtime : runtimes[module]) {
-            if (saved == ESP_OK)
-                runtime.leakLatchDirty = false;
-            else if (runtime.leakLatchDirty)
-                runtime.error = "Протечка зафиксирована; сохранение в памяти не подтверждено";
-        }
-    }
+    if (persist)
+        flush_leak_state_locked();
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& item = config.items[i];
         auto& runtime = runtimes[module][i];
@@ -572,7 +586,7 @@ void leaks_step_locked(bool allow_commit)
 /**
  * @brief Keep leaks observed against the old settings when the new settings reuse the same input.
  * @param[in,out] replacement Configuration to publish after the settings write.
- * @pre Hold the controller mutex; the next normal worker step commits the updated latch flags.
+ * @pre Hold the controller mutex. Flush carried flags after publishing and before acknowledging.
  */
 void carry_leak_latches(Configurations& replacement)
 {

@@ -59,6 +59,12 @@ export function createSecurityUI(context: T.UI) {
     }
     return crc === 0;
   }
+  /** @brief Accept keys only from a completed, successful search, including on older PLCs. */
+  function enrollmentAddresses(scan?: T.KeyScan | null) {
+    return scan?.complete && !scan.busy && !scan.error
+      ? scan.addresses.filter(validIbuttonAddress).map((address) => address.toLowerCase())
+      : [];
+  }
   /** @brief Mark the alarm draft dirty and refresh the controller view. */
   function changed() {
     context.dirty('security');
@@ -135,7 +141,7 @@ export function createSecurityUI(context: T.UI) {
       name = byId<HTMLInputElement>('security-key-name').value.trim();
     if (
       !entry.common ||
-      !validIbuttonAddress(address) ||
+      !enrollmentAddresses(entry.scan).includes(address) ||
       !name ||
       entry.common.keys.length >= 16 ||
       entry.common.keys.some((key) => key.address.toLowerCase() === address) ||
@@ -363,25 +369,21 @@ export function createSecurityUI(context: T.UI) {
     const scan = entry.scan,
       select = byId<HTMLSelectElement>('security-key-address'),
       chosen = select.value;
-    const addresses = (scan?.addresses || []).filter(validIbuttonAddress);
+    const addresses = enrollmentAddresses(scan);
     if (select.dataset.addresses !== JSON.stringify(addresses)) {
       select.replaceChildren(
         new Option(addresses.length ? 'Выберите найденный ключ' : 'Сначала найдите ключ', ''),
       );
       for (const address of addresses) {
-        const option = new Option(address.toUpperCase(), address.toLowerCase());
-        option.disabled = common.keys.some(
-          (key) => key.address.toLowerCase() === address.toLowerCase(),
-        );
-        select.add(option);
+        select.add(new Option(address.toUpperCase(), address));
       }
       select.dataset.addresses = JSON.stringify(addresses);
-      if (addresses.some((address) => address.toLowerCase() === chosen)) select.value = chosen;
+      if (addresses.includes(chosen)) select.value = chosen;
     }
     for (const option of select.options)
       if (option.value)
         option.disabled = common.keys.some((key) => key.address.toLowerCase() === option.value);
-    select.disabled = armed || state.controllersBusy || scan?.busy === true;
+    select.disabled = armed || state.controllersBusy || !addresses.length;
     byId<HTMLInputElement>('security-key-name').disabled = armed || state.controllersBusy;
     byId<HTMLButtonElement>('security-key-scan').disabled =
       armed || state.controllersBusy || !common.readerPortId || scan?.busy === true;
@@ -391,7 +393,7 @@ export function createSecurityUI(context: T.UI) {
       state.controllersBusy ||
       common.keys.length >= 16 ||
       !byId<HTMLInputElement>('security-key-name').value.trim() ||
-      !validIbuttonAddress(select.value) ||
+      !addresses.includes(select.value) ||
       common.keys.some((key) => key.address.toLowerCase() === select.value);
     byId('security-key-scan-status').textContent = scan?.busy
       ? 'Идёт поиск iButton…'

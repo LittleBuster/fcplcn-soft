@@ -4184,6 +4184,7 @@ int main(int argc, char** argv)
         {"irrigation_remote_reboot", irrigation_remote_reboot},
         {"irrigation_rebind", irrigation_rebind},
         {"irrigation_clock", irrigation_clock},
+        {"irrigation_clock_rollback", irrigation_clock_rollback},
         {"irrigation_tank_off", irrigation_tank_off},
         {"irrigation_run", irrigation_run},
         {"irrigation_water", irrigation_water},

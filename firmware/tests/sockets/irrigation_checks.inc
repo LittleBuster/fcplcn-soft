@@ -134,6 +134,55 @@ void irrigation_clock()
     REQUIRE(!socket_test::relay(2));
 }
 
+/** @brief A corrected clock may cross earlier fresh edges without replaying consumed dates. */
+void irrigation_clock_rollback()
+{
+    setup_irrigation();
+    const auto at = [](int day, int offset, std::int64_t elapsed = 100'000) {
+        controller_irrigation_test_clock(mondayStart + day * 86'400 + offset);
+        step(elapsed);
+    };
+    at(7, -1);
+    at(7, 0);  // Jan 8, before the clock was corrected.
+    REQUIRE(socket_test::relay(2));
+    at(7, 121, 121'000'000);
+    REQUIRE(!socket_test::relay(2));
+    at(0, 0);  // Landing directly on Jan 1 at 07:00 is not a minute edge.
+    REQUIRE(!socket_test::relay(2));
+    at(1, 0);
+    at(2, -1);
+    at(2, 0);  // Jan 3 is the next scheduled day.
+    REQUIRE(socket_test::relay(2));
+    at(2, 121, 121'000'000);
+    REQUIRE(!socket_test::relay(2));
+    std::string error;
+    REQUIRE(controller_irrigation_set_enabled("morning", false, error) == ControllerResult::Ok);
+    REQUIRE(controller_irrigation_set_enabled("morning", true, error) == ControllerResult::Ok);
+    for (int day : {2, 7}) {
+        at(day, -1);
+        at(day, 0);
+        REQUIRE(!socket_test::relay(2));
+    }
+    at(9, -1);
+    at(9, 0);
+    REQUIRE(socket_test::relay(2));
+    at(9, 121, 121'000'000);
+    // Keep the morning rule, remove the overlapping rule and cross a year boundary.
+    REQUIRE(module_update(irrigation, "[" + morning + "]") == ControllerResult::Ok);
+    for (int day : {366, 0}) {  // Jan 1 of 2025 and 2024 are both scheduled days.
+        at(day, -1);
+        at(day, 0);
+        REQUIRE(socket_test::relay(2));
+        at(day, 121, 121'000'000);
+        REQUIRE(!socket_test::relay(2));
+    }
+    for (int day : {2, 7, 9, 366}) {
+        at(day, -1);
+        at(day, 0);
+        REQUIRE(!socket_test::relay(2));
+    }
+}
+
 void irrigation_tank_off()
 {
     setup_irrigation();

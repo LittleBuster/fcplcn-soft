@@ -1,7 +1,8 @@
 /**
  * @file telemetry_test.cpp
- * @brief Verify publication changes, measurement freshness and failed-enqueue recovery.
+ * @brief Verify publication changes, measurement freshness and network recovery.
  */
+#include "network/interface_retry.h"
 #include "network/mqtt_telemetry.h"
 #include "platform/checksum.h"
 
@@ -143,6 +144,31 @@ int main(int argc, char** argv)
         for (std::size_t i = 0; i < kMqttTelemetryChannelCount; ++i)
             require(cache.needs_publish(static_cast<MqttTelemetryChannel>(i), original, 1400),
                     "reconnect did not republish every status topic");
+    } else if (name == "interface_retry") {
+        InterfaceRetry wifi, ethernet;
+        wifi.request(true);
+        ethernet.request(true);
+        require(wifi.due(0) && ethernet.due(0), "initial setup skipped an interface");
+        wifi.complete(false, 500);
+        ethernet.complete(true, 600);
+        require(!wifi.due(5'000'499), "failed start retried before its delay");
+        require(wifi.due(5'000'500) && !ethernet.due(5'000'500),
+                "recovery must retry only the failed interface");
+        wifi.complete(true, 5'001'000);
+        require(!wifi.due(20'000'000), "successful retry left another restart pending");
+
+        ethernet.request(true);
+        ethernet.complete(false, 21'000'000);
+        wifi.request(false);
+        ethernet.request(false);
+        require(!wifi.due(22'000'000) && ethernet.due(22'000'000),
+                "identical saved settings must retry an unconfirmed Ethernet start");
+        ethernet.complete(false, 22'000'000);
+        require(!ethernet.due(26'999'999) && ethernet.due(27'000'000),
+                "a second failure must arm a new retry delay");
+        ethernet.complete(true, 27'000'001);
+        ethernet.request(false);
+        require(!ethernet.due(33'000'000), "unchanged healthy Ethernet was restarted");
     } else if (name == "refresh") {
         cache.accepted(kChannel, original, 1000);
         require(!cache.needs_publish(kChannel, original, 30'999), "refresh was early");

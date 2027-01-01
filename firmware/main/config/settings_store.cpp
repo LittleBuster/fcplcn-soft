@@ -9,6 +9,7 @@
  * The writer mutex covers persistence; the store mutex covers only published RAM state.
  */
 #include "config/settings_store.h"
+#include "controllers/socket_controller.h"
 #include "platform/operation_context.h"
 #include "platform/checksum.h"
 #include "platform/plc_log.h"
@@ -313,7 +314,8 @@ SaveResult persist_settings(SettingsSnapshot& snapshot,
     SettingsBytes checked;
     auto result = encode(snapshot, checked);
     if (result == ESP_OK)
-        result = operation_permitted() ? backend.write(snapshot) : ESP_ERR_INVALID_STATE;
+        result = operation_permitted() ? controllers_register_card(snapshot, backend.write)
+                                       : ESP_ERR_INVALID_STATE;
     if (result == ESP_OK && snapshot.factoryCardPending) {
         result = confirm_factory_card_sync();
         if (result == ESP_OK)
@@ -526,7 +528,9 @@ esp_err_t settings_store_load_card(SettingsSnapshot snapshot)
     SettingsBytes checked;
     snapshot.generation = std::max(snapshot.generation, current.generation);
     snapshot.factoryCardPending = false;
-    const auto result = encode(snapshot, checked);
+    auto result = encode(snapshot, checked);
+    if (result == ESP_OK)
+        result = controllers_register_card(snapshot);
     if (result == ESP_OK) {
         const std::lock_guard lock(store_mutex);
         current = std::move(snapshot);
@@ -549,7 +553,7 @@ esp_err_t settings_store_sync_factory_card(SettingsCardBackend backend)
     if (!initialized || card_backend.write || !current.factoryCardPending
         || !card_available(backend) || !backend.write)
         return ESP_ERR_INVALID_STATE;
-    auto result = backend.write(current);
+    auto result = controllers_register_card(current, backend.write);
     if (result == ESP_OK)
         result = confirm_factory_card_sync();
     if (result == ESP_OK) {

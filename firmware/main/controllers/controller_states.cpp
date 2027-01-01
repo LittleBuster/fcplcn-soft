@@ -24,6 +24,17 @@ constexpr std::uint8_t kPackedStateFlag = 0x80;
 constexpr std::size_t kStateKeyOffset = 10;
 constexpr char kNvsOperativeKey[] = "op_flags";
 constexpr char kNvsFallbackOperativeKey[] = "op_fallback";
+constexpr std::array<const char*, 2> kNvsCardArchives{"op_card0", "op_card1"};
+constexpr char kNvsCardIdentityKey[] = "op_card_key";
+using CardIdentity = std::array<std::uint8_t, StateJournalKey{}.size() + 1>;
+
+/** @brief Keep the previous key across power loss between NVS registration and SD rename. */
+struct CardIdentities {
+    std::array<CardIdentity, 2> keys{};  ///< Stable indexes select distinct operative archives.
+    std::uint8_t newest = 0;  ///< Index of the latest startup file candidate.
+};
+
+static_assert(sizeof(CardIdentities) == 2 * sizeof(CardIdentity) + 1);
 constexpr std::uint8_t kNvsOperativeVersion = 1;
 constexpr std::size_t kOperativeVersionOffset = StateJournalKey{}.size();
 constexpr std::size_t kOperativeOwnerVersionOffset = kOperativeVersionOffset + 1;
@@ -200,32 +211,111 @@ esp_err_t read_primary_states(const StateJournalKey& key,
 }
 
 /**
- * @brief Preserve the internal configuration's confirmed flags before using another identity.
- * @param[in] fallback Durable internal controller section, possibly empty or legacy.
- * @param[in] next Identity that will use the normal operative store.
+ * @brief Preserve confirmed flags before the other medium reuses the operative store.
+ * @param[in] key Identity of the inactive configuration.
+ * @param version Version of the controller record owning the flags.
+ * @param[in] archive NVS archive dedicated to that medium.
  * @return ESP_OK if protection is confirmed or there are no confirmed flags to copy, or an
  * I/O error. An absent primary record leaves a previous fallback copy untouched.
  * @pre Hold the controller mutex and write guard, or have excluded all setting writers.
  */
-esp_err_t preserve_fallback_states(const SettingsBytes& fallback, const StateJournalKey& next)
+esp_err_t preserve_states(const StateJournalKey& key, std::uint8_t version, const char* archive)
 {
-    StateJournalKey key{};
-    if (!state_record_key(fallback, key) || key == next)
-        return ESP_OK;
     StateJournalPayload payload;
     std::uint16_t latched = 0;
-    const auto result = read_primary_states(key, fallback[8], payload, latched);
+    const auto result = read_primary_states(key, version, payload, latched);
     if (result == ESP_ERR_NOT_FOUND || result == ESP_ERR_INVALID_RESPONSE)
         return ESP_OK;  // There is no confirmed primary record to replace the fallback copy.
     if (result != ESP_OK)
         return result;
     StateJournalPayload archived;
     std::uint16_t archived_latched = 0;
-    if (read_nvs_operatives(key, fallback[8], kNvsFallbackOperativeKey, archived, archived_latched)
-            == ESP_OK
+    if (read_nvs_operatives(key, version, archive, archived, archived_latched) == ESP_OK
         && archived == payload && archived_latched == latched)
         return ESP_OK;
-    return save_nvs_operatives(key, fallback[8], kNvsFallbackOperativeKey, payload, latched);
+    return save_nvs_operatives(key, version, archive, payload, latched);
+}
+
+/**
+ * @brief Read the two most recent card identities from NVS.
+ * @param[out] identities Each entry holds a controller key and its one-byte format version.
+ * @return ESP_OK, NVS_NOT_FOUND on devices without a registered card or a storage error.
+ */
+esp_err_t read_card_identities(CardIdentities& identities)
+{
+    nvs_handle_t handle;
+    auto result = nvs_open(kSettingsNvsNamespace, NVS_READONLY, &handle);
+    if (result != ESP_OK)
+        return result;
+    std::size_t length = sizeof(identities);
+    result = nvs_get_blob(handle, kNvsCardIdentityKey, &identities, &length);
+    nvs_close(handle);
+    if (result != ESP_OK)
+        return result;
+    if (length != sizeof(identities) || identities.newest >= identities.keys.size())
+        return ESP_ERR_INVALID_RESPONSE;
+    return ESP_OK;
+}
+
+/**
+ * @brief Commit the card identities before handing the journal to another configuration.
+ * @param[in] identities New or restored card registration.
+ * @return ESP_OK or an NVS error.
+ */
+esp_err_t write_card_identities(const CardIdentities& identities)
+{
+    nvs_handle_t handle;
+    auto result = nvs_open(kSettingsNvsNamespace, NVS_READWRITE, &handle);
+    if (result != ESP_OK)
+        return result;
+    result = nvs_set_blob(handle, kNvsCardIdentityKey, &identities, sizeof(identities));
+    if (result == ESP_OK)
+        result = nvs_commit(handle);
+    nvs_close(handle);
+    return result;
+}
+
+/**
+ * @brief Archive the last card's flags even when the file is no longer accessible.
+ * @param[in] active Key retained by the journal, or null before replacing a configuration.
+ * @return ESP_OK when no archive is needed or the latest confirmed state is protected.
+ */
+esp_err_t preserve_card_states(const StateJournalKey* active)
+{
+    CardIdentities identities{};
+    const auto result = read_card_identities(identities);
+    if (result != ESP_OK)
+        return result == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : result;
+    for (std::size_t index = 0; index < identities.keys.size(); ++index) {
+        const auto& identity = identities.keys[index];
+        if (identity == CardIdentity{})
+            continue;
+        StateJournalKey key{};
+        std::copy_n(identity.begin(), key.size(), key.begin());
+        if (active && key == *active)
+            continue;
+        const auto saved = preserve_states(key, identity.back(), kNvsCardArchives[index]);
+        if (saved != ESP_OK)
+            return saved;
+    }
+    return ESP_OK;
+}
+
+/**
+ * @brief Protect both durable configurations before an operative or configuration write.
+ * @param[in] fallback Durable internal controller section, possibly empty or legacy.
+ * @param[in] active Identity already protected by the journal transaction.
+ * @return ESP_OK or a storage error that must prevent the destructive write.
+ */
+esp_err_t preserve_inactive_states(const SettingsBytes& fallback, const StateJournalKey* active)
+{
+    StateJournalKey key{};
+    if (state_record_key(fallback, key) && (!active || key != *active)) {
+        const auto result = preserve_states(key, fallback[8], kNvsFallbackOperativeKey);
+        if (result != ESP_OK)
+            return result;
+    }
+    return preserve_card_states(active);
 }
 
 /**
@@ -248,6 +338,11 @@ esp_err_t restore_operatives(const StateJournalKey& key,
     if (archived)
         result =
             read_nvs_operatives(key, recordVersion, kNvsFallbackOperativeKey, payload, latched);
+    for (const auto* archive : kNvsCardArchives) {
+        if (result != ESP_ERR_NOT_FOUND)
+            break;
+        result = read_nvs_operatives(key, recordVersion, archive, payload, latched);
+    }
     if (result != ESP_OK)
         return result;
     auto& security = configs[index(ControllerKind::Security)];
@@ -471,6 +566,10 @@ void clear_states(Configurations& configs)
         for (auto& item : config.items) {
             item.state = false;
             item.enabled = false;
+            // A stale configuration seed cannot prove that the water was safe. Keep
+            // automatic opening blocked even if another module saves a fresh snapshot.
+            for (auto& sensor : item.leakSensors)
+                sensor.latched = true;
         }
     }
     // An unreadable alarm state must not silently disarm configured zones,
@@ -563,7 +662,7 @@ esp_err_t save_states(const Configurations& configs)
         SettingsBytes fallback;
         auto result = settings_store_get_fallback_controllers(fallback);
         if (result == ESP_OK)
-            result = preserve_fallback_states(fallback, active_key);
+            result = preserve_inactive_states(fallback, &active_key);
         if (result != ESP_OK) {
             storage_result = result;
             storage_error = "Не удалось сохранить рабочие состояния резервной конфигурации";
@@ -696,11 +795,9 @@ esp_err_t stage_states(const SettingsBytes& replacement,
     if (decode_record(replacement, parsed) != ESP_OK || !state_record_key(replacement, key))
         return ESP_ERR_INVALID_RESPONSE;
     const bool protect = state_record_key(current, protectedKey);
-    if (fallback != current) {
-        const auto archived = preserve_fallback_states(fallback, key);
-        if (archived != ESP_OK)
-            return archived;
-    }
+    const auto archived = preserve_inactive_states(fallback, protect ? &protectedKey : nullptr);
+    if (archived != ESP_OK)
+        return archived;
     return state_journal_save(key,
                               encode_states(parsed),
                               protect ? &protectedKey : nullptr,
@@ -712,6 +809,54 @@ esp_err_t stage_states(const SettingsBytes& replacement,
 /** @endcond */
 
 using namespace fcplcn::controllers::detail;
+
+/**
+ * @brief Remember which external journal records belong to the removable startup file.
+ * @param[in] snapshot Verified settings to load or persist.
+ * @param[in] write Null while loading the card, otherwise the startup file writer.
+ * @return ESP_OK or a storage error. Never invoke the writer if registration failed.
+ * @note The identity is only an archive lookup hint. Restoration still requires the exact
+ * controller key, version, checksum and payload schema. Ordinary switch writes never update it.
+ */
+esp_err_t controllers_register_card(const SettingsSnapshot& snapshot,
+                                    esp_err_t (*write)(const SettingsSnapshot&))
+{
+    // Registration can block in NVS. Check the original delivery window again
+    // immediately before handing an external settings change to the card writer.
+    const auto persist = [&]() -> esp_err_t {
+        if (!write)
+            return ESP_OK;
+        return operation_permitted() ? write(snapshot) : ESP_ERR_INVALID_STATE;
+    };
+    const auto& record = snapshot.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    StateJournalKey key{};
+    if (!state_record_key(record, key))
+        return persist();
+    CardIdentity identity{};
+    std::copy(key.begin(), key.end(), identity.begin());
+    identity.back() = record[8];
+    CardIdentities previous{};
+    const auto found = read_card_identities(previous);
+    if (found == ESP_OK && previous.keys[previous.newest] == identity)
+        return persist();
+    if (found != ESP_OK && found != ESP_ERR_NVS_NOT_FOUND)
+        return found;
+    if (write && !operation_permitted())
+        return ESP_ERR_INVALID_STATE;
+    auto next = previous;
+    next.newest = 1 - previous.newest;
+    next.keys[next.newest] = identity;
+    const auto registered = write_card_identities(next);
+    if (registered != ESP_OK || !write)
+        return registered;
+    const auto result = persist();
+    if (result != ESP_OK) {
+        const auto restored = write_card_identities(previous);
+        if (restored != ESP_OK)
+            return restored;
+    }
+    return result;
+}
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS

@@ -47,6 +47,7 @@ std::vector<ScanState> scans;
 std::int64_t next_poll_ms = 0;
 unsigned empty_samples = 0;
 unsigned press_samples = 0;
+std::int64_t contact_started_ms = -1;
 std::int64_t retry_until_ms = -1;
 std::string candidate;
 bool discovery_turn = false;
@@ -128,6 +129,7 @@ void wait_for_release_locked()
 {
     reading.waitingForRelease = true;
     empty_samples = press_samples = 0;
+    contact_started_ms = -1;
     retry_until_ms = -1;
     candidate.clear();
 }
@@ -135,9 +137,10 @@ void wait_for_release_locked()
 /**
  * @brief Publish one observation without synthesizing a touch from a held/startup key.
  * @param[in] observed Complete bus result for the current reader binding.
+ * @param[in] startedMs Uptime when the poll began, before the blocking ROM search.
  * @pre Hold mutex and reject observations from previous binding generations first.
  */
-void publish(const IbuttonObservation& observed)
+void publish(const IbuttonObservation& observed, std::int64_t startedMs)
 {
     reading.available = observed.available;
     reading.present = observed.available && observed.present;
@@ -146,6 +149,10 @@ void publish(const IbuttonObservation& observed)
     reading.error = observed.error;
     if (retry_until_ms >= 0 && reading.updatedAtMs > retry_until_ms)
         wait_for_release_locked();
+    // Keep the first poll across retries even if confirmation crosses the enrollment deadline.
+    if (!reading.waitingForRelease && contact_started_ms < 0
+        && (observed.present || observed.unstableContact))
+        contact_started_ms = startedMs;
     if (!observed.available) {
         // A bouncing contact can disappear between the presence pulse and ROM search.
         // Allow one recovery only after a real release. No bad sample counts as a press.
@@ -165,8 +172,10 @@ void publish(const IbuttonObservation& observed)
         candidate.clear();
         if (empty_samples < kReleaseSamples)
             ++empty_samples;
-        if (empty_samples >= kReleaseSamples)
+        if (empty_samples >= kReleaseSamples) {
+            contact_started_ms = -1;
             reading.waitingForRelease = false;
+        }
         return;
     }
     empty_samples = 0;
@@ -189,15 +198,17 @@ void publish(const IbuttonObservation& observed)
         next_poll_ms = std::min(next_poll_ms, reading.updatedAtMs + kConfirmMs);
         return;
     }
-    wait_for_release_locked();
     if (reading.eventSequence == std::numeric_limits<std::uint64_t>::max()) {
+        wait_for_release_locked();
         reading.available = false;
         reading.error = "Исчерпан счётчик событий iButton";
         return;
     }
     ++reading.eventSequence;
     reading.eventAddress = observed.addresses.front();
+    reading.eventStartedAtMs = contact_started_ms;
     reading.eventAtMs = reading.updatedAtMs;
+    wait_for_release_locked();
 }
 }  // namespace
 
@@ -237,6 +248,7 @@ esp_err_t ibutton_configure(std::string_view portId)
     reading.addresses.clear();
     reading.updatedAtMs = -1;
     reading.eventAddress.clear();
+    reading.eventStartedAtMs = -1;
     reading.eventAtMs = -1;
     reading.error =
         portId.empty() ? "Считыватель iButton выключен" : "Ожидание считывателя iButton";
@@ -332,6 +344,7 @@ bool ibutton_worker_step()
         if (!reserve(job))
             return false;
     }
+    const auto startedMs = now_ms();
     const auto observed = sensor_port_observe_ibutton(job.gpio);
     std::lock_guard<std::mutex> lock(mutex);
     if (job.discovery) {
@@ -347,7 +360,7 @@ bool ibutton_worker_step()
                 scan->snapshot.addresses = observed.addresses;
         }
     } else if (job.generation == reading.generation && job.portId == reader_port)
-        publish(observed);
+        publish(observed, startedMs);
     return true;
 }
 
@@ -375,6 +388,7 @@ void ibutton_require_release()
     ++reading.generation;
     wait_for_release_locked();
     reading.eventAddress.clear();
+    reading.eventStartedAtMs = -1;
     reading.eventAtMs = -1;
     next_poll_ms = 0;
 }
