@@ -1,4 +1,7 @@
-/** @file Cancellable private-chat polling; checkpoints precede every possible PLC operation. */
+/**
+ * @file bot.ts
+ * @brief Cancellable private-chat polling; checkpoints precede every possible PLC operation.
+ */
 import { log } from '../../shared/node/service-log.js';
 import { formatTelegramMessage } from '../../shared/telegram-format.js';
 import type { TelegramContact, TelegramRuntimeStatus } from '../../shared/telegram.js';
@@ -59,8 +62,10 @@ interface Context {
   abort: AbortController;
   transport: TelegramTransport;
 }
+/** @brief Narrow a Telegram payload to a record. */
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+/** @brief Normalize user-facing Telegram text. */
 const safeText = (value: unknown, limit: number) =>
   typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, limit) : '';
 
@@ -110,6 +115,7 @@ function delay(milliseconds: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** @brief Check whether the configured store supports durable alarm recording. */
 function canRecordAlarms(store: TelegramAlarmDeliveryStore): store is TelegramAlarmStore {
   return 'observe' in store && 'forgetDevice' in store;
 }
@@ -139,6 +145,7 @@ export class TelegramBot {
     error: null,
   };
 
+  /** @brief Configure the conversation menu, update clock and Telegram transport factory. */
   constructor(
     private readonly store: HubTelegramStore,
     actions: TelegramActions,
@@ -161,6 +168,7 @@ export class TelegramBot {
     this.rememberObservationAudience();
   }
 
+  /** @brief Start the bot polling and delivery loop. */
   start(): void {
     this.acceptingAlarms = true;
     this.recorder?.start();
@@ -218,6 +226,7 @@ export class TelegramBot {
     });
   }
 
+  /** @brief Cancel outstanding bot work and release the active context. */
   async stop(): Promise<void> {
     this.acceptingAlarms = false;
     clearInterval(this.alarmTimer);
@@ -234,37 +243,44 @@ export class TelegramBot {
     await Promise.all([pending, this.alarmWrites, this.recorder?.stop(), this.alarmTask]);
   }
 
+  /** @brief Describe public bot configuration and runtime availability. */
   snapshot(): TelegramRuntimeStatus {
     return this.store.error
       ? { ...this.status, state: 'error', error: this.store.error }
       : { ...this.status };
   }
 
+  /** @brief Accept a leak alarm for configured recipients. */
   async notifyLeaks(...args: Parameters<AlarmObservationRecorder['notifyLeaks']>) {
     await this.recorder?.notifyLeaks(...args);
     await this.flushAlarms();
   }
 
+  /** @brief Accept an intrusion event and its optional photograph. */
   async notifySecurityAlarm(...args: Parameters<AlarmObservationRecorder['notifySecurityAlarm']>) {
     await this.recorder?.notifySecurityAlarm(...args);
     await this.flushAlarms();
   }
 
+  /** @brief Accept a heating protection event. */
   async notifyHeatingAlarm(...args: Parameters<AlarmObservationRecorder['notifyHeatingAlarm']>) {
     await this.recorder?.notifyHeatingAlarm(...args);
     await this.flushAlarms();
   }
 
+  /** @brief Accept a confirmed device link transition. */
   async notifyConnection(...args: Parameters<AlarmObservationRecorder['notifyConnection']>) {
     await this.recorder?.notifyConnection(...args);
     await this.flushAlarms();
   }
 
+  /** @brief Accept a power monitoring alarm. */
   async notifyPowerAlarm(...args: Parameters<AlarmObservationRecorder['notifyPowerAlarm']>) {
     await this.recorder?.notifyPowerAlarm(...args);
     await this.flushAlarms();
   }
 
+  /** @brief Resolve the currently authorized bot and chat recipients. */
   private alarmAudience(
     token: string | null,
     tokenHash = alarmTokenHash(token),
@@ -275,6 +291,7 @@ export class TelegramBot {
     };
   }
 
+  /** @brief Retain the audience present when a transition was observed. */
   private rememberObservationAudience(): void {
     // PostgreSQL rechecks the audience before creating a delivery. Keep its last
     // known value for journaling while an unavailable store disables commands.
@@ -283,22 +300,26 @@ export class TelegramBot {
     this.observationAudience = this.alarmAudience(config.enabled ? config.token : null);
   }
 
+  /** @brief Report failure to persist pending alarms. */
   private reportAlarmStorageError() {
     if (!this.alarmStorageError)
       log.error('TELEGRAM', 'Не удалось записать или прочитать журнал тревог Telegram.');
     this.alarmStorageError = true;
   }
 
+  /** @brief Run an alarm persistence operation in order. */
   private writeAlarms(operation: () => Promise<void>): Promise<void> {
     const next = this.alarmWrites.then(operation);
     this.alarmWrites = next.catch(() => this.reportAlarmStorageError());
     return this.alarmWrites;
   }
 
+  /** @brief Drop pending alerts belonging to an unlinked device. */
   async forgetDeviceAlarms(deviceId: string): Promise<void> {
     await this.recorder?.forgetDeviceAlarms(deviceId);
   }
 
+  /** @brief Wait for outstanding alarm updates. */
   private async flushAlarms(): Promise<void> {
     if (this.alarmTask) return this.alarmTask;
     const context = this.context;
@@ -314,6 +335,7 @@ export class TelegramBot {
     await this.alarmTask;
   }
 
+  /** @brief Send leased alerts to still-authorized recipients. */
   private async deliverAlarms(context: Context): Promise<void> {
     const audience = this.alarmAudience(context.token, context.tokenHash);
     const deliveries = await this.alarms.claim(audience, this.now());
@@ -384,6 +406,7 @@ export class TelegramBot {
     return { ok: true, botUsername: identity.username, botName: identity.name };
   }
 
+  /** @brief Check that a polling context remains active. */
   private current(context: Context): boolean {
     const config = this.store.config();
     return (
@@ -397,6 +420,7 @@ export class TelegramBot {
     );
   }
 
+  /** @brief Extract the latest contact from a bot message. */
   private contact(message: Message): TelegramContact {
     return {
       chatId: message.chatId,
@@ -406,11 +430,13 @@ export class TelegramBot {
     };
   }
 
+  /** @brief Check message age before acting on user input. */
   private fresh(message: Message): boolean {
     const age = this.now() - message.date * 1000;
     return age >= 0 && age <= 30_000;
   }
 
+  /** @brief Process an update once and advance the saved checkpoint. */
   private async consume(
     context: Context,
     value: unknown,
@@ -478,11 +504,13 @@ export class TelegramBot {
     return id;
   }
 
+  /** @brief Send a menu response to the selected conversation. */
   private async sendReply(context: Context, chatId: string, reply: TelegramReply): Promise<void> {
     // The update is checkpointed. An outbound error must not discard other incoming updates.
     await context.transport.send(chatId, reply, context.abort.signal).catch(() => {});
   }
 
+  /** @brief Maintain polling, checkpointing and retry timing for the active bot. */
   private async loop(context: Context): Promise<void> {
     let failures = 0;
     let offset = this.store.cursor() + 1;

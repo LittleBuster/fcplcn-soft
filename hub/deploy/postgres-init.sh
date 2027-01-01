@@ -1,5 +1,6 @@
 #!/bin/sh
-# Give the application an ordinary login that only owns its own database.
+## @file postgres-init.sh
+# @brief Give the application an ordinary login that only owns its own database.
 set -eu
 
 psql --no-psqlrc --set=ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'

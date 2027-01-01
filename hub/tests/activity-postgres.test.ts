@@ -1,3 +1,7 @@
+/**
+ * @file activity-postgres.test.ts
+ * @brief PostgreSQL journal retention and deletion scoped to a single PLC.
+ */
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';

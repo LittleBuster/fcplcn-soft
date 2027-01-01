@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-meteo
+# @brief Build and run the PLC meteo host tests with isolated hardware substitutes.
 set -eu
 METEO_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 METEO_SOURCE_DIR="$METEO_TOOLS_DIR/../../firmware/tests/meteo"

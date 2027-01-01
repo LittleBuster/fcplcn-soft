@@ -1,4 +1,7 @@
-/** @file Shared LAN hub contracts; operative control loops remain on each PLC. */
+/**
+ * @file types.ts
+ * @brief Shared LAN hub contracts; operative control loops remain on each PLC.
+ */
 import type { DeviceIllustrationId } from './device-art.js';
 import type { PultSettingsView } from './pult.js';
 import type { ActivityActor, DeviceOutage } from './activity.js';

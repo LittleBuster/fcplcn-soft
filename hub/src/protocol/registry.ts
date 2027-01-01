@@ -1,4 +1,7 @@
-/** @file Bounded MQTT registry, freshness checks and confirmed command correlation. */
+/**
+ * @file registry.ts
+ * @brief Bounded MQTT registry, freshness checks and confirmed command correlation.
+ */
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
@@ -51,6 +54,7 @@ import {
 import {
   EngineError,
   MAX_SEQUENCE,
+  heartbeatSampleAt,
   heartbeatUptime,
   identifier,
   integer,
@@ -68,7 +72,9 @@ const MAX_DEVICES = 256;
 const MAX_ACTIVITY_ENTRIES = 100;
 const MAX_MESSAGE_BYTES = 65_536;
 const UNCONFIRMED_COMMAND = 'PLC не подтвердил команду; проверьте фактическое состояние';
+type Telemetry = Observation<{ bootId?: unknown; uptimeMs?: unknown }>;
 
+/** @brief Decode the boiler protection observation from heating telemetry. */
 function boilerProtectionReport(value: unknown): BoilerProtectionReport | undefined {
   if (!object(value)) return;
   const { targetC, thresholdC, recovered, restartEnabled, restartOutcome } = value;
@@ -91,6 +97,7 @@ function boilerProtectionReport(value: unknown): BoilerProtectionReport | undefi
   }
 }
 
+/** @brief Project power monitoring into the currently reported alarm status. */
 function powerAlarmStatus(
   data: Record<string, unknown>,
 ): data is PowerAlarmStatus & Record<string, unknown> {
@@ -224,6 +231,7 @@ export class HubRegistry {
   private readonly powerLines: RemotePowerDirectory;
   private readonly buttons: ButtonRouting;
 
+  /** @brief Configure visibility and leak protection membership for the selected transport. */
   constructor(
     private readonly options: EngineOptions,
     private readonly transport: RegistryTransport,
@@ -294,6 +302,7 @@ export class HubRegistry {
     }
   }
 
+  /** @brief Mark a PLC forgotten and stop treating its observations as live. */
   forgetDevice(id: string): void {
     if (!identifier(id, 104) || !id.startsWith(`${this.options.product.id}-`)) {
       throw new EngineError('Некорректный идентификатор PLC', 400);
@@ -322,20 +331,24 @@ export class HubRegistry {
     }
   }
 
+  /** @brief Check whether the device was explicitly unlinked. */
   isDeviceForgotten(id: string): boolean {
     const state = this.visibility.get(id);
     return state === 'cleanup-pending' || state === 'cleanup-complete';
   }
 
+  /** @brief Allow reports from a deliberately restored device. */
   permitDevice(id: string): void {
     if (this.isDeviceForgotten(id)) this.visibility.set(id, 'awaiting-heartbeat');
     this.leakRoster.remember([id]);
   }
 
+  /** @brief Identify forgotten PLCs awaiting retained-topic removal. */
   pendingDeviceCleanups(): string[] {
     return this.visibility.pendingCleanups();
   }
 
+  /** @brief Mark retained-topic cleanup complete for one PLC. */
   completeDeviceCleanup(id: string): void {
     if (this.visibility.get(id) === 'cleanup-pending') this.visibility.set(id, 'cleanup-complete');
   }
@@ -441,15 +454,22 @@ export class HubRegistry {
     else if (parts[4] === 'status') this.controller(id, kind, data, retained);
   }
 
+  /** @brief Check heartbeat freshness at the current monotonic time. */
   private liveHeartbeat(device: Device, at: number): Observation | undefined {
     const heartbeat = device.heartbeat;
     return this.connected &&
       heartbeat?.live &&
       heartbeat.epoch === this.epoch &&
-      at - heartbeat.at <= this.options.staleAfterMs &&
+      at - (heartbeat.sampleAt ?? heartbeat.at) <= this.options.staleAfterMs &&
       device.availability !== 'offline'
       ? heartbeat
       : undefined;
+  }
+
+  /** @brief Check one pending management target without building a dashboard snapshot. */
+  liveBootId(id: string): string | undefined {
+    const device = this.devices.get(id);
+    return device && (this.liveHeartbeat(device, this.now())?.data.bootId as string | undefined);
   }
 
   /** @brief Return detached display values, always recalculating freshness from monotonic time. */
@@ -486,17 +506,19 @@ export class HubRegistry {
     for (const device of this.devices.values()) this.checkHeartbeatTimeout(device, at);
   }
 
+  /** @brief Open an outage after a missed heartbeat deadline. */
   private checkHeartbeatTimeout(device: Device, at: number): void {
     const heartbeat = device.heartbeat;
     if (
       heartbeat?.live &&
       heartbeat.epoch === this.epoch &&
       device.availability !== 'offline' &&
-      at - heartbeat.at > this.options.staleAfterMs
+      at - (heartbeat.sampleAt ?? heartbeat.at) > this.options.staleAfterMs
     )
       this.openOutage(device, 'timeout');
   }
 
+  /** @brief Begin tracking a new loss of contact. */
   private openOutage(device: Device, reason: DeviceOutage['reason']): void {
     if (this.openOutages.has(device.id)) return;
     const outage: DeviceOutage = {
@@ -511,6 +533,7 @@ export class HubRegistry {
     this.recordOutage(outage);
   }
 
+  /** @brief Finalize an outage when the device reports again. */
   private recoverOutage(deviceId: string): void {
     const outage = this.openOutages.get(deviceId);
     if (!outage) return;
@@ -521,6 +544,7 @@ export class HubRegistry {
     this.recordOutage({ ...outage, onlineAt });
   }
 
+  /** @brief Store one confirmed outage for connection history. */
   private recordOutage(outage: DeviceOutage): void {
     const index = this.outages.findIndex(({ id }) => id === outage.id);
     if (index !== -1) this.outages.splice(index, 1);
@@ -532,10 +556,12 @@ export class HubRegistry {
     this.options.activity?.outageChanged?.({ ...outage });
   }
 
+  /** @brief Subscribe to reported physical security key events. */
   onSecurityTouch(handler: (event: SecurityTouchEvent) => void): () => void {
     return this.security.onTouch(handler);
   }
 
+  /** @brief Publish a session-specific lease to a security controller. */
   sendSecurityLease(deviceId: string, input: SecurityLeaseInput): Promise<SecurityCommandFence> {
     return this.security.sendLease(deviceId, input);
   }
@@ -778,6 +804,7 @@ export class HubRegistry {
     return result;
   }
 
+  /** @brief Resolve a command target against current device telemetry. */
   private commandTarget(
     device: Device,
     kind: WritableControllerKind,
@@ -819,6 +846,7 @@ export class HubRegistry {
     this.setConnection(false);
   }
 
+  /** @brief Deliver buffered activity for one PLC. */
   async flushActivity(deviceId?: string): Promise<void> {
     await Promise.all(
       [...this.activityWrites]
@@ -827,12 +855,14 @@ export class HubRegistry {
     );
   }
 
+  /** @brief Resolve the registry entry for a device identifier. */
   private device(id: string): Device | undefined {
     let device = this.devices.get(id);
     if (!device && this.devices.size < MAX_DEVICES) {
       device = {
         id,
         controllers: new Map(),
+        sampleTicks: new Map(),
         availability: 'unknown',
         retiredBoots: new Set(),
         sequences: new Map(),
@@ -843,6 +873,7 @@ export class HubRegistry {
     return device;
   }
 
+  /** @brief Accept heartbeat timing and detect a new device boot. */
   private heartbeat(id: string, data: Record<string, unknown>, retained: boolean): void {
     if (
       data.deviceId !== id ||
@@ -884,6 +915,8 @@ export class HubRegistry {
     const at = this.now();
     const hadLiveBoot = this.liveHeartbeat(device, at)?.data.bootId === data.bootId;
     if (!retained) this.checkHeartbeatTimeout(device, at);
+    const sampleAt = heartbeatSampleAt(previous, data.bootId, data.uptimeSec, at);
+    if (at - sampleAt > this.options.staleAfterMs) return;
     if (previous && previous.data.bootId !== data.bootId) {
       if (!retained) {
         device.retiredBoots.add(previous.data.bootId as string);
@@ -891,6 +924,7 @@ export class HubRegistry {
           device.retiredBoots.delete(device.retiredBoots.values().next().value!);
       }
       device.sequences.clear();
+      device.sampleTicks.clear();
       this.security.invalidate(id, true);
       for (const observation of device.controllers.values())
         if (observation.data.bootId !== data.bootId) observation.live = false;
@@ -900,6 +934,7 @@ export class HubRegistry {
     device.heartbeat = {
       data,
       at,
+      sampleAt,
       wall: this.wallNow(),
       live: !retained,
       epoch: this.epoch,
@@ -908,18 +943,46 @@ export class HubRegistry {
     if (!retained) {
       device.availability = 'online';
       this.recoverOutage(id);
-      // The first live controller packet can arrive just before the heartbeat.
-      if (!hadLiveBoot) {
-        this.reportSecurityAlarm(device, at);
-        this.reportLeakAlarm(device, at);
-        this.reportHeating(device, at);
-        this.reportPowerAlarm(device, at);
-        this.reportThermostats(device, at);
-        for (const kind of device.controllers.keys()) this.reportOutput(device, kind, at);
+      for (const [kind, observation] of device.controllers) {
+        if (!this.bindSample(device, kind, observation, at)) continue;
+        // Weather history only records measurements received while the PLC was online.
+        if (kind !== 'meteo' || hadLiveBoot) this.reportController(device, kind, observation, at);
       }
+      if (this.bindSample(device, 'heating', device.heatingAlarm, at))
+        this.reportHeating(device, at);
+      if (this.bindSample(device, 'power', device.powerAlarm, at))
+        this.reportPowerAlarm(device, at);
     }
   }
 
+  /** @brief Recalculate age on each heartbeat, notifying only on first confirmation. */
+  private bindSample(
+    device: Device,
+    kind: ControllerKind | 'heating' | 'power',
+    observation: Telemetry | undefined,
+    at: number,
+  ): boolean {
+    const heartbeat = this.liveHeartbeat(device, at);
+    if (
+      !heartbeat ||
+      !observation?.live ||
+      heartbeat.epoch !== observation.epoch ||
+      heartbeat.data.bootId !== observation.data.bootId
+    )
+      return false;
+    const first = observation.sampleAt === undefined;
+    const tick = observation.data.uptimeMs as number;
+    if (first && tick <= (device.sampleTicks.get(kind) ?? -1)) return false;
+    const age = heartbeatUptime(heartbeat, at) - tick;
+    // Keep an ahead-of-clock sample pending until a heartbeat confirms its time.
+    if (age < -1500) return false;
+    device.sampleTicks.set(kind, tick);
+    // Uptime is truncated to whole seconds. Rebinding may only shorten the lifetime.
+    observation.sampleAt = Math.min(observation.sampleAt ?? observation.at, at - age - 1000);
+    return first;
+  }
+
+  /** @brief Process telemetry for a controller kind and current PLC session. */
   private controller(
     id: string,
     kind: ControllerKind,
@@ -945,36 +1008,47 @@ export class HubRegistry {
     if (!device || device.retiredBoots.has(data.bootId)) return;
     const previous = device.controllers.get(kind);
     if (retained && previous) return;
-    if (
-      previous?.data.bootId === data.bootId &&
-      (data.uptimeMs as number) < (previous.data.uptimeMs as number)
-    )
-      return;
+    if (previous?.data.bootId === data.bootId) {
+      // Only a cached startup sample can be confirmed by a live packet at the same tick.
+      // An offline event or an MQTT reconnect must not requalify a previously live sample.
+      const last = previous.data.uptimeMs as number;
+      if (data.uptimeMs < last || (data.uptimeMs === last && !previous.retained)) return;
+    }
     const observation = {
       data: publicData(data),
       at: this.now(),
       wall: this.wallNow(),
       live: !retained,
+      retained,
       epoch: this.epoch,
     };
     device.controllers.set(kind, observation);
-    if (!retained) this.reportOutput(device, kind, observation.at);
-    if (kind === 'security') this.reportSecurityAlarm(device, observation.at);
-    if (kind === 'leaks') {
-      this.leakRoster.remember([id]);
-      this.reportLeakAlarm(device, observation.at);
-    }
-    if (kind === 'thermostats' && !retained) this.reportThermostats(device, observation.at);
+    if (kind === 'leaks') this.leakRoster.remember([id]);
+    if (this.bindSample(device, kind, observation, observation.at))
+      this.reportController(device, kind, observation, observation.at);
+  }
+
+  /** @brief Route newly confirmed telemetry through the same handlers regardless of arrival order. */
+  private reportController(
+    device: Device,
+    kind: ControllerKind,
+    observation: Observation,
+    at: number,
+  ): void {
+    this.reportOutput(device, kind, at);
+    if (kind === 'security') this.reportSecurityAlarm(device, at);
+    if (kind === 'leaks') this.reportLeakAlarm(device, at);
+    if (kind === 'thermostats') this.reportThermostats(device, at);
     if (
       this.options.onMeteo &&
       kind === 'meteo' &&
-      !retained &&
-      data.enabled &&
-      this.liveHeartbeat(device, observation.at)?.data.bootId === data.bootId
+      observation.data.enabled &&
+      this.freshTelemetry(device, observation, at)
     )
-      this.options.onMeteo(id, observation.data, observation.wall);
+      this.options.onMeteo(device.id, observation.data, observation.wall);
   }
 
+  /** @brief Report confirmed output changes. */
   private reportOutput(device: Device, kind: ControllerKind, at: number): void {
     if (!this.options.onOutput || !['lights', 'sockets', 'tanks', 'irrigation'].includes(kind))
       return;
@@ -982,6 +1056,7 @@ export class HubRegistry {
     if (report?.fresh) this.options.onOutput(device.id, device.connectionGeneration, report);
   }
 
+  /** @brief Record thermostat measurements and relay state. */
   private reportThermostats(device: Device, at: number): void {
     if (!this.options.onThermostats) return;
     const thermostats = this.controllerView(device, 'thermostats', at);
@@ -997,6 +1072,7 @@ export class HubRegistry {
     }
   }
 
+  /** @brief Evaluate leak alarms from current sensor reports. */
   private reportLeakAlarm(device: Device, at: number): void {
     const leaks = this.controllerView(device, 'leaks', at);
     if (!leaks?.fresh) return;
@@ -1012,6 +1088,7 @@ export class HubRegistry {
     this.options.onLeaks?.(device.id, this.labels[device.id]?.name || device.id, leaks.data);
   }
 
+  /** @brief Ingest heating telemetry independently of thermostat commands. */
   private receiveHeatingStatus(id: string, data: Record<string, unknown>): void {
     if (
       !identifier(data.bootId, 96) ||
@@ -1041,25 +1118,24 @@ export class HubRegistry {
       live: true,
       epoch: this.epoch,
     };
-    this.reportHeating(device, at);
+    if (this.bindSample(device, 'heating', device.heatingAlarm, at)) this.reportHeating(device, at);
   }
 
-  private isLiveMonitor(
-    device: Device,
-    observation: Observation<{ bootId: string }> | undefined,
-    at: number,
-  ): boolean {
+  /** @brief Bound telemetry by both time since receipt and age on the confirmed PLC boot. */
+  private freshTelemetry(device: Device, observation: Telemetry | undefined, at: number): boolean {
     return (
       observation?.live === true &&
       observation.epoch === this.epoch &&
-      at - observation.at <= this.options.staleAfterMs &&
+      observation.sampleAt !== undefined &&
+      at - observation.sampleAt <= this.options.staleAfterMs &&
       this.liveHeartbeat(device, at)?.data.bootId === observation.data.bootId
     );
   }
 
+  /** @brief Record the latest heating observation. */
   private reportHeating(device: Device, at: number): void {
     const alarm = device.heatingAlarm;
-    if (!alarm || !this.isLiveMonitor(device, alarm, at)) return;
+    if (!alarm || !this.freshTelemetry(device, alarm, at)) return;
     const name = this.labels[device.id]?.name || device.id;
     this.options.onHeatingAlarm?.(device.id, name, alarm.data);
     if (alarm.data.monitoring)
@@ -1077,6 +1153,7 @@ export class HubRegistry {
       );
   }
 
+  /** @brief Ingest power monitoring data from a PLC. */
   private receivePowerStatus(id: string, data: PowerAlarmStatus): void {
     const device = this.device(id);
     if (!device || device.retiredBoots.has(data.bootId)) return;
@@ -1084,12 +1161,13 @@ export class HubRegistry {
     if (previous?.data.bootId === data.bootId && data.uptimeMs <= previous.data.uptimeMs) return;
     const at = this.now();
     device.powerAlarm = { data, at, wall: this.wallNow(), live: true, epoch: this.epoch };
-    this.reportPowerAlarm(device, at);
+    if (this.bindSample(device, 'power', device.powerAlarm, at)) this.reportPowerAlarm(device, at);
   }
 
+  /** @brief Compare current power alarms with the last accepted report. */
   private reportPowerAlarm(device: Device, at: number): void {
     const alarm = device.powerAlarm;
-    if (alarm && this.isLiveMonitor(device, alarm, at))
+    if (alarm && this.freshTelemetry(device, alarm, at))
       this.options.onPowerAlarm?.(
         device.id,
         this.labels[device.id]?.name || device.id,
@@ -1099,6 +1177,7 @@ export class HubRegistry {
       );
   }
 
+  /** @brief Record confirmed changes in security alarms. */
   private reportSecurityAlarm(device: Device, at: number): void {
     if (!this.options.onSecurityAlarm) return;
     const security = this.controllerView(device, 'security', at);
@@ -1110,6 +1189,7 @@ export class HubRegistry {
       );
   }
 
+  /** @brief Match a PLC acknowledgement to its pending command. */
   private acknowledge(
     id: string,
     kind: WritableControllerKind,
@@ -1140,6 +1220,7 @@ export class HubRegistry {
     );
   }
 
+  /** @brief Describe one controller and its current freshness. */
   private controllerView(
     device: Device,
     kind: ControllerKind,
@@ -1150,15 +1231,12 @@ export class HubRegistry {
     return {
       kind,
       receivedAt: observation.wall,
-      fresh:
-        observation.live &&
-        observation.epoch === this.epoch &&
-        this.liveHeartbeat(device, at)?.data.bootId === observation.data.bootId &&
-        at - observation.at <= this.options.staleAfterMs,
+      fresh: this.freshTelemetry(device, observation, at),
       data: observation.data,
     };
   }
 
+  /** @brief Project a registry entry into the dashboard device view. */
   private deviceView(device: Device): DeviceView {
     const heartbeat = device.heartbeat;
     const at = this.now();
@@ -1181,11 +1259,11 @@ export class HubRegistry {
       {
         heating: heating && {
           ...heating,
-          fresh: this.isLiveMonitor(device, device.heatingAlarm, at),
+          fresh: this.freshTelemetry(device, device.heatingAlarm, at),
         },
         power: power && {
           ...power,
-          fresh: this.isLiveMonitor(device, device.powerAlarm, at),
+          fresh: this.freshTelemetry(device, device.powerAlarm, at),
         },
       },
       live,
@@ -1211,8 +1289,9 @@ export class HubRegistry {
       connectionGeneration: device.connectionGeneration,
       lastSeenAt: heartbeat?.live ? heartbeat.wall : null,
       uptimeSec: heartbeat
-        ? (heartbeat.data.uptimeSec as number) +
-          (live ? Math.floor((this.now() - heartbeat.at) / 1000) : 0)
+        ? live
+          ? Math.floor(heartbeatUptime(heartbeat, at) / 1000)
+          : (heartbeat.data.uptimeSec as number)
         : null,
       controllers,
       ...(monitoring && { monitoring }),
@@ -1231,10 +1310,12 @@ export class HubRegistry {
     };
   }
 
+  /** @brief Build the per-device controller key used for pending commands. */
   private key(id: string, kind: WritableControllerKind): string {
     return `${id}/${kind}`;
   }
 
+  /** @brief Resolve a command and release its timer. */
   private finish(
     key: string,
     status: 'applied' | 'rejected' | 'unknown',
@@ -1274,11 +1355,13 @@ export class HubRegistry {
     });
   }
 
+  /** @brief Settle all commands for a disconnected device. */
   private finishDevice(id: string, error: string): void {
     for (const [key, pending] of this.pending)
       if (pending.view.deviceId === id) this.finish(key, 'unknown', error);
   }
 
+  /** @brief Settle every outstanding command after transport loss. */
   private finishAll(error: string): void {
     for (const key of this.pending.keys()) this.finish(key, 'unknown', error);
   }

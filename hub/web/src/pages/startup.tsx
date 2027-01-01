@@ -1,4 +1,7 @@
-/** @file Начальное подключение к хабу и повтор чтения сессии после сетевой ошибки. */
+/**
+ * @file startup.tsx
+ * @brief Начальное подключение к хабу и повтор чтения сессии после сетевой ошибки.
+ */
 import { Icon } from '../icons';
 
 interface StartupProps {
@@ -6,7 +9,7 @@ interface StartupProps {
   loadSession: () => Promise<void>;
 }
 
-/** Показывает состояние первого запроса без доступа к оборудованию. */
+/** @brief Показывает состояние первого запроса без доступа к оборудованию. */
 export function StartupPage({ initialError, loadSession }: StartupProps) {
   return (
     <main class="startup-screen">

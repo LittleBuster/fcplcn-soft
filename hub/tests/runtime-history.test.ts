@@ -1,3 +1,7 @@
+/**
+ * @file runtime-history.test.ts
+ * @brief Runtime accounting from confirmed relay states within a rolling day.
+ */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -10,6 +14,7 @@ const url = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
 const start = Date.UTC(2026, 1, 1);
 const id = 'fcplcn-test';
 
+/** @brief Build a timestamped runtime history sample for period and gap checks. */
 function report(
   ms: number,
   actual: boolean | null,

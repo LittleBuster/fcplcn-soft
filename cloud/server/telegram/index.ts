@@ -1,4 +1,7 @@
-/** @file Run Telegram long polling only from the cloud, with independent bot state per home. */
+/**
+ * @file index.ts
+ * @brief Run Telegram long polling only from the cloud, with independent bot state per home.
+ */
 import { setTimeout as delay } from 'node:timers/promises';
 import { TelegramBot, type TelegramBotOptions } from '../../../hub/server/telegram/bot.js';
 import type { TelegramView } from '../../../hub/shared/telegram.js';
@@ -21,13 +24,16 @@ interface HomeBot {
   recovery?: AbortController;
 }
 
+/** @brief Manage one Telegram bot runtime per configured cloud home. */
 export class CloudTelegram {
   private readonly homes = new Map<string, Promise<HomeBot>>();
   private running = false;
   private stopped = false;
 
+  /** @brief Keep worker dependencies ready until Telegram polling starts. */
   constructor(private readonly options: CloudTelegramOptions) {}
 
+  /** @brief Start configured Telegram workers for cloud homes. */
   async start(): Promise<void> {
     if (this.running || this.stopped) return;
     const homes = await this.options.db.query<{ home_id: string }>(
@@ -46,6 +52,7 @@ export class CloudTelegram {
     }
   }
 
+  /** @brief Shut down all active bot instances. */
   async stop(): Promise<void> {
     this.running = false;
     this.stopped = true;
@@ -55,10 +62,12 @@ export class CloudTelegram {
     this.homes.clear();
   }
 
+  /** @brief Read a home’s public settings and runtime state. */
   async snapshot(homeId: string): Promise<TelegramView> {
     return this.view(await this.home(homeId));
   }
 
+  /** @brief Apply a Telegram configuration revision for the selected home. */
   async update(homeId: string, patch: unknown): Promise<TelegramView> {
     const home = await this.home(homeId);
     await home.store.update(patch);
@@ -66,10 +75,12 @@ export class CloudTelegram {
     return this.view(home);
   }
 
+  /** @brief Verify connectivity with the configured home bot. */
   async test(homeId: string) {
     return (await this.home(homeId)).bot.test();
   }
 
+  /** @brief Accept bot settings transferred from a linked installation. */
   async importLegacy(
     input: unknown,
     authorize: (sql: SQL) => Promise<{ homeId: string; hubId: string }>,
@@ -92,15 +103,18 @@ export class CloudTelegram {
     return imported.state;
   }
 
+  /** @brief Project the current bot state for the settings page. */
   private view({ store, bot }: HomeBot): TelegramView {
     return { ...store.snapshot(), status: bot.snapshot() };
   }
 
+  /** @brief Stop the worker associated with a home. */
   private stopHome({ bot, recovery }: HomeBot): Promise<void> {
     recovery?.abort();
     return bot.stop();
   }
 
+  /** @brief Retry opening a home whose bot configuration was unavailable. */
   private async recover(homeId: string, entry: Promise<HomeBot>): Promise<void> {
     const home = await entry;
     const current = () => !this.stopped && this.homes.get(homeId) === entry;
@@ -125,6 +139,7 @@ export class CloudTelegram {
     }
   }
 
+  /** @brief Resolve the bot instance for a specific home. */
   private home(homeId: string): Promise<HomeBot> {
     if (this.stopped) throw new CloudError('Служба Telegram остановлена', 503);
     const current = this.homes.get(homeId);

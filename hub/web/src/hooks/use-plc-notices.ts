@@ -1,11 +1,15 @@
-/** @file Accept only the selected PLC editor's action results into the hub notification. */
+/**
+ * @file use-plc-notices.ts
+ * @brief Accept only the selected PLC editor's action results into the hub notification.
+ */
 import { useEffect, useRef } from 'preact/hooks';
 import type { Notice } from '../app/types';
 
-/** Keep iframe messages scoped to their origin, window and current document sequence. */
+/** @brief Keep iframe messages scoped to their origin, window and current document sequence. */
 export function usePLCNotices(deviceId: string, onNotice: (notice: Notice | null) => void) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const sequence = useRef(0);
+  /** @brief Включает пересылку уведомлений из активного редактора ПЛК. */
   const enable = () =>
     frame.current?.contentWindow?.postMessage(
       { type: 'fcplcn:plc-notice-enable', version: 1 },
@@ -13,6 +17,7 @@ export function usePLCNotices(deviceId: string, onNotice: (notice: Notice | null
     );
 
   useEffect(() => {
+    /** @brief Принимает сообщения текущего окна по порядку и проверяет их содержимое. */
     const message = (event: MessageEvent) => {
       if (
         event.origin !== window.location.origin ||
@@ -56,6 +61,7 @@ export function usePLCNotices(deviceId: string, onNotice: (notice: Notice | null
     };
   }, [deviceId, onNotice]);
 
+  /** @brief Начинает новую последовательность уведомлений после загрузки редактора. */
   const loaded = () => {
     sequence.current = 0;
     onNotice(null);

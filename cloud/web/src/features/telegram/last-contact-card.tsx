@@ -1,4 +1,7 @@
-/** @file Последний собеседник и явное добавление доступа. */
+/**
+ * @file last-contact-card.tsx
+ * @brief Последний собеседник и явное добавление доступа.
+ */
 import { Icon } from '../../../../../hub/web/src/icons';
 import { date } from './model';
 import type { TelegramSettings } from './use-telegram-settings';

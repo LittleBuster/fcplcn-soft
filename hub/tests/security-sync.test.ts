@@ -22,6 +22,7 @@ const options = (): EngineOptions => ({
   labels: {},
   onLabelsChanged() {},
 });
+/** @brief Create an isolated security sync fixture for this test. */
 function fixture() {
   let now = 0;
   const publications: { topic: string; body: Record<string, unknown>; expiry: number }[] = [];
@@ -185,6 +186,9 @@ test('reconnect, device boot and expired event deadlines retire all previous aut
     f.registry.setConnection(true);
     await assert.rejects(f.lease(), /свежего/);
     f.live(2);
+    await assert.rejects(f.lease(), /свежего/, 'A duplicate status cannot restore lease authority');
+    f.advance(1);
+    f.live(3, 'boot-a', 100001);
     const second = await f.lease();
     assert.ok(second.leaseSequence > first.leaseSequence);
     f.receive('controllers/security/event', f.touch(first, 1));

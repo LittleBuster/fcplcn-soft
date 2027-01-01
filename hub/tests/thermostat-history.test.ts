@@ -1,3 +1,7 @@
+/**
+ * @file thermostat-history.test.ts
+ * @brief Confirmed thermostat relay transitions and recorded sensor history.
+ */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
@@ -11,6 +15,7 @@ const deviceId = 'fcplcn-thermostat-test';
 const thermostatId = 'warm-floor';
 const iso = (time: number) => new Date(time).toISOString();
 
+/** @brief Build a PLC snapshot with the fields required by this scenario. */
 function device(at: number, patch: Record<string, unknown> = {}, online = true): DeviceView {
   return {
     id: deviceId,

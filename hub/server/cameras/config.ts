@@ -1,4 +1,7 @@
-/** @file Validate hub-local camera settings and project explicit public fields. */
+/**
+ * @file config.ts
+ * @brief Validate hub-local camera settings and project explicit public fields.
+ */
 import {
   cameraArchiveFolder,
   cameraIdPattern,
@@ -19,7 +22,9 @@ import { isCameraLanHost, type CameraSource } from './capture.js';
 
 export const MAX_CAMERAS = 32;
 
+/** @brief Report a camera configuration or device error with an HTTP status. */
 export class CameraError extends Error {
+  /** @brief Associate a camera configuration error with its API status. */
   constructor(
     message: string,
     readonly statusCode: number = 400,
@@ -51,30 +56,37 @@ const configKeys = [
 const cameraIdExpression = new RegExp(`^${cameraIdPattern}$`);
 const rtspChannelPlaceholder = /\{channel(0)?\}/;
 
+/** @brief Check the expected camera identifier format. */
 export function cameraId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 36 && cameraIdExpression.test(value);
 }
 
+/** @brief Check a camera configuration revision. */
 export function cameraRevision(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 }
 
+/** @brief Normalize bounded camera configuration text. */
 const text = (value: unknown, maximum: number): value is string =>
   typeof value === 'string' &&
   Buffer.byteLength(value) <= maximum &&
   !/[\x00-\x1f\x7f]/.test(value);
 
+/** @brief Validate a network port within the supported range. */
 const port = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
 
+/** @brief Parse the selected camera channel. */
 function cameraChannelNumber(value: string): boolean {
   return /^[1-9]\d*$/.test(value) && Number(value) <= MAX_RTSP_CHANNEL;
 }
 
+/** @brief Check whether the operator can choose a channel for this camera. */
 export function cameraHasSelectableChannel(camera: CameraConfig): boolean {
   return camera.protocol === 'onvif' || rtspChannelPlaceholder.test(camera.rtspPath);
 }
 
+/** @brief Compare connection settings that determine capture reuse. */
 export function sameCameraConnection(a: CameraConfig, b: CameraConfig): boolean {
   return (
     a.host === b.host &&
@@ -88,6 +100,7 @@ export function sameCameraConnection(a: CameraConfig, b: CameraConfig): boolean 
   );
 }
 
+/** @brief Read the configured stream profiles. */
 export function readCameraProfiles(value: unknown, protocol: CameraProtocol): CameraProfile[] {
   const invalid = () => new CameraError('Некорректный список профилей ONVIF');
   if (
@@ -115,6 +128,7 @@ export function readCameraProfiles(value: unknown, protocol: CameraProtocol): Ca
   });
 }
 
+/** @brief Decode the camera recording policy. */
 export function readCameraRecording(
   value: unknown,
   protocol: CameraProtocol,
@@ -140,6 +154,7 @@ export function readCameraRecording(
   return { enabled, channel, retentionDays, folder };
 }
 
+/** @brief Validate a device-relative RTSP path. */
 function validRtspPath(value: string): boolean {
   const parts = value.split(/\{channel0?\}/);
   if (
@@ -156,6 +171,7 @@ function validRtspPath(value: string): boolean {
   }
 }
 
+/** @brief Detect embedded credentials in an RTSP address. */
 function hasRtspCredentials(path: string): boolean {
   const query = path.indexOf('?');
   if (query === -1) return false;
@@ -253,6 +269,7 @@ export function readCameraConfig(
   return config;
 }
 
+/** @brief Validate a camera entry loaded from local storage. */
 export function readStoredCamera(value: unknown): StoredCamera {
   if (!isRecord(value)) throw new Error('Invalid stored camera');
   // Quality in older files was camera-wide. Read the camera without those defaults.
@@ -269,6 +286,7 @@ export function readStoredCamera(value: unknown): StoredCamera {
   return { id, revision, ...readCameraConfig(input) };
 }
 
+/** @brief Expose camera settings without disclosing private access data. */
 export function cameraView(camera: StoredCamera, includeSettings: boolean): CameraView {
   const {
     id,

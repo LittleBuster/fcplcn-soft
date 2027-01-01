@@ -1,8 +1,13 @@
+/**
+ * @file notifications-page.tsx
+ * @brief Cloud notifications grouped by day, including alarm photo previews.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api';
 import { Icon } from '../icons';
 import type { CloudNotification, useCloudNotifications } from '../hooks/use-cloud-notifications';
 
+/** @brief Group inbox entries by local calendar day. */
 function notificationsByDay(notifications: CloudNotification[]) {
   const groups = new Map<string, CloudNotification[]>();
   for (const notification of notifications) {
@@ -14,6 +19,7 @@ function notificationsByDay(notifications: CloudNotification[]) {
   return groups;
 }
 
+/** @brief Load the protected photo for a selected alarm. */
 function AlarmPhoto({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
   const [jpeg, setJpeg] = useState('');
@@ -63,6 +69,7 @@ function AlarmPhoto({ id }: { id: string }) {
   );
 }
 
+/** @brief Render grouped notifications and user read controls. */
 export function NotificationsPage({
   inbox,
   onBack,

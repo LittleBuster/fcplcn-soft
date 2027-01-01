@@ -1,4 +1,7 @@
-/** @file Домашний пульт для планшета: плитки оборудования и сценариев дома. */
+/**
+ * @file pult.tsx
+ * @brief Домашний пульт для планшета: плитки оборудования и сценариев дома.
+ */
 import { useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../shared/types.js';
 import type { PultSettingsView } from '../../../shared/pult.js';
@@ -12,7 +15,7 @@ import { PultMonitoringTile } from '../features/pult/monitoring-tile';
 import { PultSecurityTile } from '../features/pult/security-summary';
 import { TileGrid } from '../features/pult/tile-grid';
 import { useTileLayout } from '../features/pult/use-tile-layout';
-import { moveTile, orderedTiles } from '../features/pult/layout.mjs';
+import { moveTile, orderedTiles } from '../features/pult/layout.mts';
 import type { Notice } from '../app/types';
 import { PultScenes, type PultSceneActions } from '../features/pult/scenes';
 import type { SceneGroup } from '../features/scenes/types';
@@ -37,7 +40,7 @@ interface PultPageProps extends PultSceneActions {
   onNotice: (notice: Notice) => void;
 }
 
-/** Читает тот же снимок и использует тот же подтверждаемый командный путь, что панель PLC. */
+/** @brief Читает тот же снимок и использует тот же подтверждаемый командный путь, что панель PLC. */
 export function PultPage({
   snapshot,
   pending,
@@ -85,6 +88,7 @@ export function PultPage({
         )
       : [];
 
+  /** @brief Обновляет фильтр помещений и возвращает пульт к оборудованию. */
   function selectRoom(value: string) {
     setRoom(value);
     if (!showingEquipment) onSelectSceneGroup(null);

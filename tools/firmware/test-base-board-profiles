@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-board-profiles
+# @brief Build and run the PLC board profiles host tests with isolated hardware substitutes.
 set -eu
 PROFILE_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PROFILE_SOURCE_DIR="$PROFILE_TOOLS_DIR/../../firmware/tests/board_profiles"

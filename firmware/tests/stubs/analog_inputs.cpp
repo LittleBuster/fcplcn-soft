@@ -1,3 +1,7 @@
+/**
+ * @file analog_inputs.cpp
+ * @brief Cached analog input fixture for temperature conversion.
+ */
 #include "analog_inputs_fake.h"
 #include "esp_timer.h"
 
@@ -11,12 +15,18 @@ std::map<std::string, AnalogInputReading, std::less<>> samples;
 }  // namespace
 
 namespace analog_fake {
+/**
+ * @brief Supply the next sensor sample to the controller under test.
+ * @param id Identifier of the selected device or channel.
+ * @param sample Sample supplied to the simulated device.
+ */
 void reading(std::string_view id, const AnalogInputReading& sample)
 {
     const std::lock_guard<std::mutex> lock(mutex);
     samples[std::string(id)] = sample;
 }
 
+/** @brief Discard previously injected analog samples. */
 void clear()
 {
     const std::lock_guard<std::mutex> lock(mutex);
@@ -24,6 +34,11 @@ void clear()
 }
 }  // namespace analog_fake
 
+/**
+ * @brief Look up the latest injected sample for this analog channel.
+ * @param id Identifier of the selected device or channel.
+ * @return Cached reading, or no value if the input has no sample.
+ */
 std::optional<AnalogInputReading> analog_input_cached_read(std::string_view id)
 {
     const std::lock_guard<std::mutex> lock(mutex);

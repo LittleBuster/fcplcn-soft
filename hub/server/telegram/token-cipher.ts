@@ -1,4 +1,7 @@
-/** @file Keep the PostgreSQL bot credential encrypted with a hub-local key. */
+/**
+ * @file token-cipher.ts
+ * @brief Keep the PostgreSQL bot credential encrypted with a hub-local key.
+ */
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -22,10 +25,12 @@ const TAG_BYTES = 16;
 const VERSION = 'aes-256-gcm.v1.';
 const CONTEXT = Buffer.from('fcplcn-hub/telegram-token/v1');
 
+/** @brief Recognize the requested filesystem error code. */
 function isFileError(error: unknown, code: string): boolean {
   return error instanceof Error && (error as NodeJS.ErrnoException).code === code;
 }
 
+/** @brief Load the local key used to protect bot credentials. */
 function readKey(path: string): Buffer | undefined {
   let descriptor: number;
   try {
@@ -92,10 +97,12 @@ export function telegramTokenKey(directory: string, create: boolean): Buffer {
   }
 }
 
+/** @brief Identify a supported protected bot token record. */
 export function isSealedTelegramToken(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith(VERSION);
 }
 
+/** @brief Protect a bot token before persistence. */
 export function sealTelegramToken(token: string, key: Buffer): string {
   const nonce = randomBytes(NONCE_BYTES);
   const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
@@ -104,6 +111,7 @@ export function sealTelegramToken(token: string, key: Buffer): string {
   return VERSION + Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
 
+/** @brief Recover a stored bot token for the bot runtime. */
 export function openTelegramToken(value: string, key: Buffer): string {
   try {
     const encoded = value.slice(VERSION.length);

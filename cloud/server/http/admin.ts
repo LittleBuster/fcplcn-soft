@@ -1,9 +1,13 @@
-/** @file Administrator access to cloud users and their home assignments. */
+/**
+ * @file admin.ts
+ * @brief Administrator access to cloud users and their home assignments.
+ */
 import type { Authenticated } from '../auth.js';
 import { CloudError } from '../errors.js';
 import type { CloudHomes } from '../users.js';
 import { body, reply, type RequestContext } from './request.js';
 
+/** @brief Route administrative account creation, listing and access changes. */
 export async function adminUserRoutes(
   { method, path, request, response }: RequestContext,
   homes: CloudHomes,

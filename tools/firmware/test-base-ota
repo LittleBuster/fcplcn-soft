@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-ota
+# @brief Build and run the PLC ota host tests with isolated hardware substitutes.
 set -eu
 OTA_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 OTA_SOURCE_DIR="$OTA_TOOLS_DIR/../../firmware/tests/ota"

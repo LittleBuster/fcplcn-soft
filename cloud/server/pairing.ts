@@ -1,4 +1,7 @@
-/** @file One-use, expiring home claims and individually revocable hub identities. */
+/**
+ * @file pairing.ts
+ * @brief One-use, expiring home claims and individually revocable hub identities.
+ */
 import { createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { CloudBrokerCredentials, CloudHubView } from '../../hub/shared/cloud.js';
 import type { CloudDatabase } from './db.js';
@@ -13,11 +16,13 @@ export interface HubProvisioner {
   credentials(hubId: string, password: string): CloudBrokerCredentials;
   revoke(hubId: string): Promise<unknown>;
 }
+/** @brief Coordinate database reservations with broker provisioning and rollback. */
 export class CloudPairing {
   private readonly provisioning = new Set<string>();
   private readonly cleaning = new Map<string, Promise<void>>();
   private reconciliation: Promise<void> | null = null;
 
+  /** @brief Bind pairing to hub provisioning, connection tracking and the claim key. */
   constructor(
     readonly db: CloudDatabase,
     readonly homes: CloudHomes,
@@ -27,6 +32,7 @@ export class CloudPairing {
     private readonly hubsStore = new CloudHubRepository(db),
     private readonly claimKey: Buffer,
   ) {}
+  /** @brief Issue a pairing code for an authorized home owner. */
   async create(actor: string, homeId: string) {
     const code = randomBytes(10).toString('hex').toUpperCase();
     const expiresAt = await this.db.transaction(async (sql) => {
@@ -35,6 +41,7 @@ export class CloudPairing {
     });
     return { code: code.match(/.{1,4}/g)!.join('-'), expiresAt: expiresAt.toISOString() };
   }
+  /** @brief Reserve a link and provision the hub with broker access. */
   async claim(input: Record<string, unknown>) {
     if (
       !only(input, ['code', 'installationId', 'name', 'publicKey', 'claimProof']) ||
@@ -128,9 +135,11 @@ export class CloudPairing {
       .update(`fcplcn-cloud-pair-credential-v1:${hubId}:${proof}`)
       .digest('base64url');
   }
+  /** @brief Check that the linked hub is still allowed to connect. */
   authorized(hubId: string): Promise<boolean> {
     return this.hubsStore.authorized(hubId);
   }
+  /** @brief Release a link requested by the authenticated installation. */
   async disconnect(input: Record<string, unknown>, authorization: unknown): Promise<void> {
     if (
       !only(input, ['hubId', 'installationId']) ||
@@ -157,9 +166,11 @@ export class CloudPairing {
     this.disconnectHub(hubId);
     await this.cleanBroker(hubId).catch(() => {});
   }
+  /** @brief Look up the active hub for a home. */
   active(homeId: string): Promise<string | null> {
     return this.hubsStore.active(homeId);
   }
+  /** @brief List hubs associated with the selected home. */
   async hubs(homeId: string): Promise<HubView[]> {
     return (await this.hubsStore.hubs(homeId)).map((row) => {
       const live = this.live(row.id);
@@ -173,6 +184,7 @@ export class CloudPairing {
       };
     });
   }
+  /** @brief Retire a hub link on behalf of an authorized owner. */
   async revoke(actor: string, homeId: string, hubId: string): Promise<void> {
     if (!uuid(hubId)) throw new CloudError('Хаб не найден', 404);
     await this.db.transaction(async (sql) => {
@@ -186,10 +198,12 @@ export class CloudPairing {
     // PostgreSQL has already revoked access. Retry broker cleanup if its reply is lost.
     await this.cleanBroker(hubId).catch(() => {});
   }
+  /** @brief Read the last persisted home snapshot. */
   cached(homeId: string) {
     return this.hubsStore.cached(homeId);
   }
 
+  /** @brief Resume pending broker cleanup work. */
   reconcilePending({ recoverProvisioning = false } = {}): Promise<void> {
     this.reconciliation ??= this.reconcile(recoverProvisioning).finally(() => {
       this.reconciliation = null;
@@ -197,12 +211,14 @@ export class CloudPairing {
     return this.reconciliation;
   }
 
+  /** @brief Recover unfinished pairing changes after interruption. */
   private async reconcile(recoverProvisioning: boolean): Promise<void> {
     await this.hubsStore.retireAbandonedReservations([...this.provisioning], recoverProvisioning);
     const candidates = await this.hubsStore.cleanupCandidates();
     await Promise.allSettled(candidates.map((id) => this.cleanBroker(id)));
   }
 
+  /** @brief Remove broker credentials and finalize the retired link. */
   private cleanBroker(id: string): Promise<void> {
     if (this.provisioning.has(id)) return Promise.resolve();
     const existing = this.cleaning.get(id);

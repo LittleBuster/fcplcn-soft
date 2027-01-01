@@ -1,7 +1,9 @@
 #!/bin/sh
+## @file preview-base
+# @brief Serve the PLC interface against an isolated loopback simulator.
 set -eu
 FCPLCN_PREVIEW_TOOLS="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 if [ -x /opt/homebrew/opt/node@24/bin/node ]; then
     export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 fi
-exec node "$FCPLCN_PREVIEW_TOOLS/../../firmware/simulator/server.cjs"
+exec node "$FCPLCN_PREVIEW_TOOLS/../../firmware/simulator/server.cts"

@@ -1,6 +1,10 @@
-/** @file Заголовки для Vite. В исходном HTML остаётся читаемый текст для предпросмотра ссылок. */
+/**
+ * @file product-head.ts
+ * @brief Заголовки для Vite. В исходном HTML остаётся читаемый текст для предпросмотра ссылок.
+ */
 import product from '../../config/product.json' with { type: 'json' };
 
+/** @brief Экранирует название продукта перед подстановкой в HTML. */
 function escapeHtml(text: string) {
   return text
     .replaceAll('&', '&amp;')
@@ -9,6 +13,7 @@ function escapeHtml(text: string) {
     .replaceAll('"', '&quot;');
 }
 
+/** @brief Подставляет данные продукта в заголовок сборки хаба или облака. */
 export function productHead(panel: 'hub' | 'cloud') {
   const name = escapeHtml(product.name);
   const fullName = escapeHtml(product.fullName);
@@ -20,6 +25,7 @@ export function productHead(panel: 'hub' | 'cloud') {
 
   return {
     name: 'fcplcn-product-title',
+    /** @brief Обновляет метаданные страницы по выбранному варианту панели. */
     transformIndexHtml(html: string) {
       return html
         .replace(/<title>[^<]*<\/title>/, () => `<title>${title}</title>`)

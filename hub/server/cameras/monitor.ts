@@ -1,4 +1,7 @@
-/** @file Personal monitor grids. Only the authenticated cloud actor selects a user namespace. */
+/**
+ * @file monitor.ts
+ * @brief Personal monitor grids. Only the authenticated cloud actor selects a user namespace.
+ */
 import { monitorPatch, type MonitorScreen, type MonitorView } from '../../shared/cameras.js';
 import type { CloudActor } from '../../shared/cloud.js';
 import { isRecord } from '../../shared/controller-items.js';
@@ -10,6 +13,7 @@ const ownerPattern = /^(?:local|cloud:[a-zA-Z0-9_-]{1,128})$/;
 const maxBytes = 1024 * 1024;
 const maxScreens = 1024;
 
+/** @brief Validate persisted monitor grid layouts. */
 export function readMonitorFile(value: unknown): StoredScreen[] {
   if (
     !isRecord(value) ||
@@ -45,9 +49,11 @@ export function readMonitorFile(value: unknown): StoredScreen[] {
   });
 }
 
+/** @brief Manage monitor grids separately for each viewer. */
 export class CameraMonitorStore {
   private screens: StoredScreen[] | undefined;
 
+  /** @brief Recover a usable monitor layout even if the optional layout file is damaged. */
   constructor(private readonly directory?: string) {
     try {
       const file = directory
@@ -59,6 +65,7 @@ export class CameraMonitorStore {
     }
   }
 
+  /** @brief Read the current viewer’s monitor grid settings. */
   settings(
     actor: CloudActor | undefined,
     cameras: readonly StoredCamera[],

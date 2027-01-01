@@ -52,7 +52,20 @@ get_filename_component(FCPLCN_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." REALPATH)
 target_include_directories(${COMPONENT_LIB} PRIVATE
     "${FCPLCN_GENERATED_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
-set(FCPLCN_WEB_DIR "${CMAKE_CURRENT_LIST_DIR}/../web")
+# CI precompiles the browser assets outside the ESP-IDF container. Flasher
+# packages ship JavaScript directly. Source builds run the same compiler from Python.
+set(FCPLCN_ASSET_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
+if(NOT "$ENV{FCPLCN_WEB_ROOT}" STREQUAL "")
+    set(FCPLCN_ASSET_ROOT "$ENV{FCPLCN_WEB_ROOT}")
+endif()
+set(FCPLCN_WEB_DIR "${FCPLCN_ASSET_ROOT}/web")
+set(FCPLCN_SETUP_DIR "${FCPLCN_ASSET_ROOT}/setup_web")
+set(FCPLCN_SCRIPT_EXT js)
+set(FCPLCN_WEB_TOOLS "${CMAKE_CURRENT_LIST_DIR}/../tools/web_sources.py")
+if(EXISTS "${FCPLCN_WEB_DIR}/app.ts")
+    set(FCPLCN_SCRIPT_EXT ts)
+    list(APPEND FCPLCN_WEB_TOOLS "${FCPLCN_WEB_DIR}/build.mts")
+endif()
 set(FCPLCN_WEB_MANIFEST "${FCPLCN_WEB_DIR}/assets.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCPLCN_WEB_MANIFEST}")
 file(READ "${FCPLCN_WEB_MANIFEST}" FCPLCN_WEB_MANIFEST_JSON)
@@ -64,6 +77,7 @@ math(EXPR FCPLCN_WEB_LAST_FILE "${FCPLCN_WEB_FILE_COUNT} - 1")
 set(FCPLCN_WEB_INPUTS "${FCPLCN_WEB_MANIFEST}")
 foreach(FCPLCN_WEB_INDEX RANGE 0 ${FCPLCN_WEB_LAST_FILE})
     string(JSON FCPLCN_WEB_FILE GET "${FCPLCN_WEB_MANIFEST_JSON}" ${FCPLCN_WEB_INDEX})
+    string(REGEX REPLACE "[.]js$" ".${FCPLCN_SCRIPT_EXT}" FCPLCN_WEB_FILE "${FCPLCN_WEB_FILE}")
     list(APPEND FCPLCN_WEB_INPUTS "${FCPLCN_WEB_DIR}/${FCPLCN_WEB_FILE}")
 endforeach()
 set(FCPLCN_ASSET_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/web_assets.h")
@@ -71,16 +85,15 @@ add_custom_command(
     OUTPUT "${FCPLCN_ASSET_HEADER}"
     COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_web.py"
             "${FCPLCN_WEB_DIR}" "${FCPLCN_ROOT}/config/product.json" "${FCPLCN_ASSET_HEADER}"
-    DEPENDS ${FCPLCN_WEB_INPUTS}
+    DEPENDS ${FCPLCN_WEB_INPUTS} ${FCPLCN_WEB_TOOLS}
             "${FCPLCN_ROOT}/config/product.json" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_web.py"
     VERBATIM
 )
-set(FCPLCN_SETUP_DIR "${CMAKE_CURRENT_LIST_DIR}/../setup_web")
-set(FCPLCN_BOARD_ART_DIR "${FCPLCN_WEB_DIR}/board-art")
+set(FCPLCN_BOARD_ART_DIR "${CMAKE_CURRENT_LIST_DIR}/../web/board-art")
 set(FCPLCN_FAVICON "${FCPLCN_WEB_DIR}/favicon.svg")
 set(FCPLCN_SETUP_INPUTS
     "${FCPLCN_SETUP_DIR}/login.html" "${FCPLCN_SETUP_DIR}/board.html"
-    "${FCPLCN_SETUP_DIR}/setup.css" "${FCPLCN_SETUP_DIR}/setup.js" "${FCPLCN_FAVICON}")
+    "${FCPLCN_SETUP_DIR}/setup.css" "${FCPLCN_SETUP_DIR}/setup.${FCPLCN_SCRIPT_EXT}" "${FCPLCN_FAVICON}")
 foreach(FCPLCN_PROFILE IN LISTS FCPLCN_REGISTERED_BOOT_BOARDS)
     list(APPEND FCPLCN_SETUP_INPUTS "${FCPLCN_BOARD_ART_DIR}/${FCPLCN_PROFILE}.svg")
 endforeach()
@@ -91,7 +104,7 @@ add_custom_command(
             "${FCPLCN_SETUP_DIR}" "${FCPLCN_BOARD_ART_DIR}"
             "${FCPLCN_FAVICON}" "${FCPLCN_ROOT}/config/product.json" "${FCPLCN_SETUP_HEADER}"
             ${FCPLCN_REGISTERED_BOOT_BOARDS}
-    DEPENDS ${FCPLCN_SETUP_INPUTS}
+    DEPENDS ${FCPLCN_SETUP_INPUTS} ${FCPLCN_WEB_TOOLS}
             "${FCPLCN_ROOT}/config/product.json" "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_setup.py"
     VERBATIM
 )

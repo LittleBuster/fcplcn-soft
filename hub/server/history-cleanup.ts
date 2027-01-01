@@ -1,3 +1,7 @@
+/**
+ * @file history-cleanup.ts
+ * @brief Scheduled retention of bounded device and connection histories.
+ */
 import { log } from '../shared/node/service-log.js';
 import { HISTORY_PRUNE_INTERVAL_MS } from '../shared/history-retention.js';
 

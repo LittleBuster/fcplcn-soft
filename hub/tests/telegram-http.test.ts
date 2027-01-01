@@ -15,6 +15,7 @@ import { TelegramMenu } from '../server/telegram/menu.js';
 
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 
+/** @brief Create an isolated telegram http fixture for this test. */
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-telegram-http-'));
   const config = loadConfig(

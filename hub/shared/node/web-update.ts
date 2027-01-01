@@ -1,4 +1,7 @@
-/** @file One-use signals to the host updater. The same protocol serves isolated hub and cloud installations. */
+/**
+ * @file web-update.ts
+ * @brief One-use signals to the host updater. The same protocol serves isolated hub and cloud installations.
+ */
 import { mkdirSync, readFileSync, rmdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -13,7 +16,9 @@ interface HostUpdateConfig {
   holdMaintenance?: () => () => void;
 }
 
+/** @brief Report a failure from the host update service. */
 export class WebUpdateError extends Error {
+  /** @brief Preserve the response status of a rejected host update request. */
   constructor(
     message: string,
     readonly statusCode = 409,
@@ -35,21 +40,25 @@ const number = /^\d+\.\d+\.\d+$/;
 const token = /^[a-f0-9]{32}$/;
 type Report = { view: WebUpdate; nonce?: string };
 
+/** @brief Coordinate update requests and read installer status. */
 export class HostUpdates {
   private sending = false;
   private unlock?: () => void;
   private timer?: NodeJS.Timeout;
   private lastCheck = 0;
 
+  /** @brief Retain the update lock while a replacement container is undergoing health checks. */
   constructor(private readonly config: HostUpdateConfig) {
     // A replacement container can be running while Compose is still testing its health.
     if (config.webUpdateDir && this.read().view.status === 'updating') this.lock();
   }
 
+  /** @brief Check whether an update operation is underway. */
   get busy() {
     return Boolean(this.unlock);
   }
 
+  /** @brief Reserve exclusive access to the updater. */
   private lock() {
     if (!this.config.holdMaintenance) return;
     this.unlock = this.config.holdMaintenance();
@@ -58,12 +67,14 @@ export class HostUpdates {
     }, 2000).unref();
   }
 
+  /** @brief Release resources used by the updater. */
   close() {
     clearInterval(this.timer);
     this.unlock?.();
     this.unlock = undefined;
   }
 
+  /** @brief Load the installer’s last reported state. */
   private read(): Report {
     const current = this.config.release ?? '';
     const installed = this.config.version;
@@ -129,10 +140,12 @@ export class HostUpdates {
     }
   }
 
+  /** @brief Expose update status without private installer details. */
   status() {
     return this.read().view;
   }
 
+  /** @brief Request a release check or installation of the specified version. */
   async request(action: 'install' | 'check', version: unknown): Promise<WebUpdate> {
     const { view, nonce } = this.read();
     const dir = this.config.webUpdateDir;

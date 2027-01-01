@@ -51,6 +51,7 @@ const thermostat: ThermostatHistory = {
   intervals: [{ from, to: middle, setpointC: 23, relayOn: true }],
 };
 
+/** @brief Return the current device state for assertions about the telegram history flow. */
 function snapshot(): EngineSnapshot {
   return {
     broker: { connected: false, error: null },

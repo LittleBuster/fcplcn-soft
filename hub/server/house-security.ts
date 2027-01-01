@@ -1,4 +1,7 @@
-/** @file Durable whole-house intent; recovery applies current guard state without replaying scenes. */
+/**
+ * @file house-security.ts
+ * @brief Durable whole-house intent; recovery applies current guard state without replaying scenes.
+ */
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
@@ -63,19 +66,25 @@ const MAX_DEVICES = 256,
   MAX_REVISION = 0xffff_ffff;
 // A 4 s lease covers 1 s publish admission, 2.5 s ACK and a 250 ms watchdog margin.
 const SECURITY_COMMAND_TIMEOUT_MS = 2500;
+/** @brief Reject arrays and non-object security state. */
 const object = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
+/** @brief Validate a PLC identity in saved security state. */
 const validDeviceId = (value: unknown): value is string =>
   typeof value === 'string' && /^fcplcn-[a-zA-Z0-9_-]{1,96}$/.test(value);
+/** @brief Prepare a house security operation failure. */
 const failure = (message: string, statusCode = 409) =>
   Object.assign(new Error(message), { statusCode });
+/** @brief Check whether a security report is usable. */
 const readable = (value: unknown) =>
   (value instanceof Error ? value.message : 'Неизвестная ошибка')
     .replace(/[\x00-\x1f\x7f]/g, ' ')
     .slice(0, 256);
+/** @brief Identify devices configured to participate in house security. */
 const configured = (device: DeviceView) =>
   Array.isArray(device.controllers.security?.data.items) &&
   device.controllers.security!.data.items.length > 0;
+/** @brief Capture the current device security observation. */
 const sample = (device: DeviceView) =>
   `${device.bootId}:${device.controllers.security?.receivedAt}:${device.controllers.security?.data.uptimeMs ?? ''}`;
 
@@ -107,6 +116,7 @@ export class HouseSecurity {
   }>();
   private readonly touchesStarting = new Set<string>();
 
+  /** @brief Select a monotonic clock and restore persisted house security state when available. */
   constructor(
     private readonly engine: HubEngine,
     private readonly scenes: Scenes,
@@ -125,12 +135,14 @@ export class HouseSecurity {
       singleCommand: (deviceId, value) => this.commandSingle(deviceId, value),
     });
   }
+  /** @brief Start observing security reports and lease timing. */
   start(): void {
     if (this.timer || this.stopped) return;
     this.unsubscribe = this.engine.onSecurityTouch?.((event) => this.touch(event));
     this.tick();
     this.timer = setInterval(() => this.tick(), this.options.pulseMs || 1000).unref();
   }
+  /** @brief Detach device listeners and stop lease maintenance. */
   stop(): void {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
@@ -138,9 +150,11 @@ export class HouseSecurity {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
   }
+  /** @brief Check for an outstanding security mode change. */
   get hasPendingControl(): boolean {
     return this.pending.size > 0 || this.leaseReservations.size > 0;
   }
+  /** @brief Determine whether synchronization or control is active. */
   get busy(): boolean {
     return Boolean(
       this.storageError ||
@@ -151,6 +165,7 @@ export class HouseSecurity {
     );
   }
 
+  /** @brief Remove one device’s participation in house security. */
   forgetDevice(deviceId: string): void {
     if (!validDeviceId(deviceId)) throw failure('Некорректный идентификатор PLC', 400);
     if (this.pending.has(deviceId) || this.leaseReservations.has(deviceId))
@@ -206,6 +221,7 @@ export class HouseSecurity {
       };
     });
   }
+  /** @brief Report the desired mode and individual PLC confirmations. */
   snapshot(): HouseSecurityView {
     const snapshot = this.engine.snapshot();
     this.observe(snapshot);
@@ -339,6 +355,7 @@ export class HouseSecurity {
       done();
     }
   }
+  /** @brief Incorporate the outcome of an executed security scene. */
   private accept(run: SceneRun): void {
     if (this.storageError) throw failure(this.storageError, 503);
     if (this.stopped || this.pending.size || this.options.isBusy?.())
@@ -396,6 +413,7 @@ export class HouseSecurity {
     }
     queueMicrotask(() => this.tick());
   }
+  /** @brief Prepare the current authorization data for a device lease. */
   private leaseInput() {
     const devices = this.engine
       .snapshot()
@@ -419,6 +437,7 @@ export class HouseSecurity {
       busy: this.busy,
     };
   }
+  /** @brief Advance synchronization for devices with current reports. */
   tick(): void {
     if (this.stopped) return;
     const snapshot = this.engine.snapshot();
@@ -474,6 +493,7 @@ export class HouseSecurity {
       ).catch(() => {});
     }
   }
+  /** @brief Request the desired mode from one PLC. */
   private synchronize(deviceId: string, value: boolean): Promise<CommandView> {
     const pending = this.pending.get(deviceId);
     if (pending) return pending;
@@ -577,6 +597,7 @@ export class HouseSecurity {
       .catch(() => {});
     return task;
   }
+  /** @brief Represent an unconfirmed device operation without reporting success. */
   private unknown(deviceId: string, value: boolean): CommandView {
     return {
       id: randomUUID(),
@@ -591,6 +612,7 @@ export class HouseSecurity {
       error: 'PLC не подтвердил текущий режим за отведённое время',
     };
   }
+  /** @brief Incorporate security observations from the latest engine snapshot. */
   private observe(snapshot: EngineSnapshot): void {
     let next = this.store.devices.map((row) => ({ ...row }));
     for (const device of snapshot.devices) {
@@ -663,6 +685,7 @@ export class HouseSecurity {
       }
     }
   }
+  /** @brief Persist a mode change before exposing the new state. */
   private commit(next: StoredHouse): boolean {
     if (this.storageError) return false;
     let descriptor: number | undefined,
@@ -700,6 +723,7 @@ export class HouseSecurity {
         }
     }
   }
+  /** @brief Restore previously confirmed house security settings. */
   private load(): void {
     if (!this.file || !existsSync(this.file)) return;
     try {
@@ -715,6 +739,7 @@ export class HouseSecurity {
   }
 }
 
+/** @brief Validate persistent house security settings before restoring them. */
 export function decodeStoredHouse(value: unknown): StoredHouse {
   if (
     !object(value) ||

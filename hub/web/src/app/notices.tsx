@@ -1,10 +1,13 @@
-/** @file Отдельные уведомления о связи и результате текущего действия. */
+/**
+ * @file notices.tsx
+ * @brief Отдельные уведомления о связи и результате текущего действия.
+ */
 import type { HubSnapshot } from '../../../shared/types.js';
 import type { Notice } from './types';
 import { Icon } from '../icons';
 import { usePortalViewport } from '../hooks/use-portal-viewport';
 
-/** Устаревший снимок остаётся видимым, но не считается разрешением управлять PLC. */
+/** @brief Устаревший снимок остаётся видимым, но не считается разрешением управлять PLC. */
 export function ConnectionNotice({
   snapshot,
   loadError,
@@ -28,7 +31,7 @@ export function ConnectionNotice({
   ) : null;
 }
 
-/** Новое действие заменяет прежнее уведомление; закрытие не меняет журнал команд. */
+/** @brief Новое действие заменяет прежнее уведомление; закрытие не меняет журнал команд. */
 export function ActionNotice({
   notice,
   onDismiss,

@@ -1,4 +1,7 @@
-/** @file Cloud installation updates require global administrator access, independent of home roles. */
+/**
+ * @file web-update.ts
+ * @brief Cloud installation updates require global administrator access, independent of home roles.
+ */
 import type { HostUpdates } from '../../../hub/shared/node/web-update.js';
 import type { Authenticated, CloudAuth } from '../auth.js';
 import { CloudError, only } from '../errors.js';
@@ -7,6 +10,7 @@ import { body, reply, type RequestContext } from './request.js';
 const endpoint = '/api/v1/system/update';
 const passwordRequired = 'Для обновления облака задайте пароль в разделе «Профиль и безопасность».';
 
+/** @brief Handle cloud update checks, installation requests and status reads. */
 export async function cloudUpdateRoutes(
   { method, path, request, response }: RequestContext,
   auth: CloudAuth,

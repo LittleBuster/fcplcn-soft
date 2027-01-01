@@ -1,4 +1,7 @@
-/** @file Render Telegram weather charts as PNG on the hub. */
+/**
+ * @file meteo-chart.ts
+ * @brief Render Telegram weather charts as PNG on the hub.
+ */
 import type { MeteoHistory } from '../shared/meteo-history.js';
 import { chartFontFamily, renderChartImage } from './chart-image.js';
 
@@ -15,6 +18,7 @@ const clock = new Intl.DateTimeFormat('ru-RU', {
 });
 const date = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit' });
 
+/** @brief Escape dynamic chart text for SVG. */
 const escape = (value: string) =>
   value
     .replaceAll(/[\u0000-\u001f\ufffe\uffff]/gu, ' ')
@@ -22,11 +26,13 @@ const escape = (value: string) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;');
 
+/** @brief Shorten labels for the available plot width. */
 function shorten(value: string, limit: number): string {
   const letters = Array.from(value.trim());
   return letters.length <= limit ? value.trim() : letters.slice(0, limit - 1).join('') + '…';
 }
 
+/** @brief Format a chart axis value. */
 function label(
   value: string,
   x: number,
@@ -38,6 +44,7 @@ function label(
   return `<text x="${x}" y="${y}" font-size="${size}" fill="${color}" text-anchor="${anchor}">${escape(value)}</text>`;
 }
 
+/** @brief Select tick marks for the current graph range. */
 function ticks(low: number, high: number, humidity: boolean): number[] {
   const roughStep = Math.max((high - low) / 3, humidity ? 5 : 0.5);
   const factor = 10 ** Math.floor(Math.log10(roughStep));
@@ -49,6 +56,7 @@ function ticks(low: number, high: number, humidity: boolean): number[] {
   );
 }
 
+/** @brief Draw one measurement panel within the SVG. */
 function drawPanel(history: MeteoHistory, y: number, humidity = false): string {
   const metric = humidity ? 'humidityPct' : 'temperatureC';
   const values = history.points.map((point) => point[metric]);
@@ -134,6 +142,7 @@ function drawPanel(history: MeteoHistory, y: number, humidity = false): string {
   return parts.join('');
 }
 
+/** @brief Compose the weather chart for the selected period. */
 export function meteoChartSvg(history: MeteoHistory): string {
   const panelTop = 147;
   const humidity = history.points.some((point) => point.humidityPct !== null);
@@ -162,6 +171,7 @@ export function meteoChartSvg(history: MeteoHistory): string {
   ].join('');
 }
 
+/** @brief Render the weather chart into a deliverable image. */
 export function renderMeteoChart(history: MeteoHistory): Promise<Buffer> {
   return renderChartImage(meteoChartSvg(history));
 }

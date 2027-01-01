@@ -1,4 +1,6 @@
+## @file runner.py
 """Private, foreground-owned processes for the FCPLCn simulator menu."""
+
 from __future__ import annotations
 
 import json
@@ -28,6 +30,7 @@ MODES = {
 }
 
 
+## @brief Prefer the configured loopback port and fall back to an available one.
 def local_port(preferred):
     with socket.socket() as sock:
         try:
@@ -52,6 +55,7 @@ def terminate(child, managed=False):
         child.wait()
 
 
+## @brief Own the temporary profile and child processes of a single simulator session.
 class Simulation:
     def __init__(self, mode, *, config=None, full=False):
         self.mode = mode
@@ -70,15 +74,22 @@ class Simulation:
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("FCPLCN_")}
         self.env.update(FCPLCN_SIM_DIR=self.temp.name, FCPLCN_SIM_READY=str(self.ready))
 
+    ## @brief Start a child process under the simulation's private environment.
     def spawn(self, *args):
         with self.log.open("ab") as output:
             child = subprocess.Popen(
-                args, cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL,
-                stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                args,
+                cwd=ROOT,
+                env=self.env,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
         self.children.append(child)
         return child
 
+    ## @brief Build the selected application before launching its virtual devices.
     def build(self, project, script):
         if not (ROOT / project / "node_modules").is_dir():
             raise RuntimeError(f"Установите зависимости командой npm --prefix {project} ci")
@@ -92,6 +103,7 @@ class Simulation:
                 child.wait()
             self.children.remove(child)
 
+    ## @brief Detect a simulation process that exited before its owner.
     def poll(self):
         for child in self.children:
             code = child.poll()
@@ -99,6 +111,7 @@ class Simulation:
                 return code
         return None
 
+    ## @brief Poll a readiness condition while checking for early child termination.
     def wait_for(self, check, timeout=40):
         deadline = time.monotonic() + timeout
         while self.poll() is None:
@@ -109,21 +122,28 @@ class Simulation:
             time.sleep(0.15)
         raise RuntimeError(f"Процесс завершился при запуске. См. {self.log}")
 
+    ## @brief Prepare a loopback browser session for the selected simulation.
     def web(self):
         hub = self.mode == "hub"
         port = local_port(3000 if hub else 4174)
         url = f"http://{HOST}:{port}"
         if hub:
-            self.env.update(FCPLCN_HUB_PORT=str(port), FCPLCN_HUB_HOST=HOST,
-                            FCPLCN_HUB_DATA_DIR=self.temp.name, FCPLCN_HUB_ANNOUNCE="0")
+            self.env.update(
+                FCPLCN_HUB_PORT=str(port),
+                FCPLCN_HUB_HOST=HOST,
+                FCPLCN_HUB_DATA_DIR=self.temp.name,
+                FCPLCN_HUB_ANNOUNCE="0",
+            )
             self.spawn("node", "hub/dist/server/main.js", "--demo")
         else:
-            self.env.update(FCPLCN_SIM_PORT=str(port),
-                            FCPLCN_SIM_STATE_PATH=str(self.directory / "plc.json"))
+            self.env.update(
+                FCPLCN_SIM_PORT=str(port), FCPLCN_SIM_STATE_PATH=str(self.directory / "plc.json")
+            )
             self.spawn("tools/firmware/preview-base")
 
         http = build_opener(ProxyHandler({}))
 
+        ## @brief Check whether the local web endpoint is ready to serve requests.
         def online():
             try:
                 with http.open(url, timeout=1) as response:
@@ -134,13 +154,20 @@ class Simulation:
         self.wait_for(online)
         self.info = url + "  ·  admin без пароля"
 
+    ## @brief Start the selected workload and wait for its required services.
     def start(self, progress):
         if self.mode in ("stack", "bench"):
             if not shutil.which("docker"):
                 raise RuntimeError("Для этого стенда нужен локальный Docker.")
         if self.mode == "bench":
-            self.spawn(sys.executable, "-u", "tools/hub-bench/run.py", "--output", OUTPUT,
-                       *([] if self.full else ["--quick"]))
+            self.spawn(
+                sys.executable,
+                "-u",
+                "tools/hub-bench/run.py",
+                "--output",
+                OUTPUT,
+                *([] if self.full else ["--quick"]),
+            )
             self.info = "Полный прогон" if self.full else "Короткий прогон"
             return
         if not shutil.which("node"):
@@ -165,19 +192,22 @@ class Simulation:
             self.build("desktop", "build:tiles")
         if self.mode != "home":
             stack = self.mode == "stack"
-            with progress.activity("Подключение хаба к облаку" if stack else "Подготовка двух домов"):
-                self.spawn("node", HERE / ("stack.mjs" if stack else "two-homes.cjs"))
+            with progress.activity(
+                "Подключение хаба к облаку" if stack else "Подготовка двух домов"
+            ):
+                self.spawn("node", HERE / ("stack.mts" if stack else "two-homes.cts"))
                 self.wait_for(self.ready.exists, timeout=300 if stack else 45)
                 if stack:
                     hub = json.loads(self.ready.read_text())["hub"]
                     self.info = f"Хаб {hub}  ·  admin без пароля"
         with progress.activity("Открываю Home"):
-            self.spawn("node", HERE / "home.cjs", *(["--preview"] if self.mode == "home" else []))
+            self.spawn("node", HERE / "home.cts", *(["--preview"] if self.mode == "home" else []))
             self.wait_for((self.directory / "home.ready").exists)
             self.ready.unlink(missing_ok=True)
         if not self.info:
             self.info = "Окно Home открыто"
 
+    ## @brief Stop the simulation and release only the resources created by this session.
     def stop(self):
         for child in reversed(self.children):
             terminate(child, managed=self.mode in ("stack", "bench") and child is self.children[0])

@@ -1,4 +1,7 @@
-/** @file Вход в облако, первый запуск и принятие приглашения до авторизации. */
+/**
+ * @file auth-page.tsx
+ * @brief Вход в облако, первый запуск и принятие приглашения до авторизации.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { CloudSession, CloudRole } from '../../../shared/api.js';
 import { api, sessionToken } from '../api';

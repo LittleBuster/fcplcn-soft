@@ -1,4 +1,7 @@
-/** @file Browser HLS reads and the paired hub's ticket-scoped media upload. */
+/**
+ * @file cameras.ts
+ * @brief Browser HLS reads and the paired hub's ticket-scoped media upload.
+ */
 import type { IncomingMessage } from 'node:http';
 import {
   CAMERA_STREAM_FAILURE,
@@ -18,6 +21,7 @@ import { body, reply, type HomeContext, type RequestContext } from './request.js
 
 const cameraUploadPath = new RegExp(`^/api/v1/camera-media/(${cameraIdPattern})/([^/]+)$`);
 
+/** @brief Read a media payload within the permitted byte limit. */
 async function mediaBody(
   request: IncomingMessage,
   filename: string,
@@ -43,6 +47,7 @@ async function mediaBody(
   }
 }
 
+/** @brief Accept a ticketed playlist or segment from the linked hub. */
 export async function uploadCameraMedia(
   { method, path, request, response }: RequestContext,
   cameraMedia: CloudCameraMedia,
@@ -70,6 +75,7 @@ export async function uploadCameraMedia(
   return true;
 }
 
+/** @brief Route camera requests in the selected home and viewer context. */
 export async function homeCameraRoutes(
   { method, suffix, request, response, current, membership, homeId }: HomeContext,
   cameraMedia: CloudCameraMedia,

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs once, only when PostgreSQL creates an empty database volume.
+## @file postgres-init.sh
+# @brief Runs once, only when PostgreSQL creates an empty database volume.
 set -eu
 app_password=$(cat /run/fcplcn/postgres/app-password)
 psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \

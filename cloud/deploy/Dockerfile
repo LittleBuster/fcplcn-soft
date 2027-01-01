@@ -11,7 +11,7 @@ COPY hub/shared ./hub/shared
 COPY hub/server ./hub/server
 COPY hub/src ./hub/src
 COPY hub/web ./hub/web
-COPY hub/scripts/copy-plc-web.mjs ./hub/scripts/
+COPY hub/scripts/copy-plc-web.mts ./hub/scripts/
 COPY cloud/tsconfig*.json cloud/vite.config.ts ./cloud/
 COPY cloud/server ./cloud/server
 COPY cloud/shared ./cloud/shared

@@ -1,3 +1,7 @@
+/**
+ * @file history-button.tsx
+ * @brief Просмотр истории выбранного термостата.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { ThermostatHistory } from '../../../../shared/thermostat-history.js';
 import { api } from '../../api';
@@ -19,6 +23,7 @@ type RequestState =
 
 const periods = { day: '24 часа', week: '7 дней' } as const;
 
+/** @brief Сопоставляет историю температуры и уставки выбранного термостата. */
 function ThermostatHistoryDialog({
   deviceId,
   thermostatId,
@@ -108,7 +113,7 @@ function ThermostatHistoryDialog({
   );
 }
 
-/** Open recorded thermostat history, including while the PLC is offline. */
+/** @brief Open recorded thermostat history, including while the PLC is offline. */
 export function ThermostatHistoryButton({
   iconOnly = false,
   ...thermostat

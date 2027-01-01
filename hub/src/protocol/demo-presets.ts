@@ -1,4 +1,7 @@
-/** @file Initial virtual PLC wiring; subsequent settings are owned by the shared PLC model. */
+/**
+ * @file demo-presets.ts
+ * @brief Initial virtual PLC wiring; subsequent settings are owned by the shared PLC model.
+ */
 import type { ControllerKind, Product } from '../../shared/types.js';
 
 export interface DemoPreset {
@@ -15,11 +18,13 @@ export interface DemoPreset {
   alarm?: boolean;
 }
 
+/** @brief Build the initial state for one virtual controller module. */
 const module = (items: Record<string, unknown>[] = [], enabled = false) => ({
   revision: 1,
   enabled,
   items,
 });
+/** @brief Seed security inputs and their alarm state. */
 const security = () => ({
   revision: 1,
   enabled: false,
@@ -32,6 +37,7 @@ const security = () => ({
   armed: false,
   triggered: false,
 });
+/** @brief Start with an unconfigured controller set. */
 const empty = () => ({
   sockets: module(),
   lights: module(),
@@ -42,6 +48,7 @@ const empty = () => ({
   irrigation: module(),
   leaks: module(),
 });
+/** @brief Create a demonstration socket channel. */
 const outlet = (id: string, name: string, relay: number, state: boolean) => ({
   id,
   name,
@@ -66,6 +73,7 @@ export function demoEntryPreset(product: Product): DemoPreset {
   };
 }
 
+/** @brief Construct the default KinCony demonstration layout. */
 export function demoKinconyPreset(product: Product): DemoPreset {
   return {
     id: product.id + '-demo-kincony',
@@ -79,6 +87,7 @@ export function demoKinconyPreset(product: Product): DemoPreset {
   };
 }
 
+/** @brief Construct the KinCony B16 demonstration layout. */
 export function demoKinconyB16Preset(product: Product): DemoPreset {
   return {
     id: product.id + '-demo-kincony-b16',

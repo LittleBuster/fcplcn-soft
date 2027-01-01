@@ -1,6 +1,11 @@
-/** @file Public tank telemetry validation; actuation remains exclusively on its PLC. */
+/**
+ * @file tanks.ts
+ * @brief Public tank telemetry validation; actuation remains exclusively on its PLC.
+ */
+/** @brief Narrow incoming tank data to a record. */
 const object = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
+/** @brief Accept an unassigned relay or a valid relay port identifier. */
 const relay = (value: unknown) =>
   typeof value === 'string' && (value === '' || /^rly-\d+\/\d+$/.test(value));
 

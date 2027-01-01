@@ -1,3 +1,7 @@
+/**
+ * @file rtc_test.cpp
+ * @brief Calendar conversion, RTC fault detection and verified clock writes.
+ */
 #include "time/rtc_clock.h"
 #include "time/process_timezone.h"
 #include "config/model.h"
@@ -26,16 +30,25 @@ unsigned timezone_reservations = 0;
 bool fail_timezone_reservation = false;
 }  // namespace
 
+/** @brief Track exclusive access to process time settings. */
 void rtc_test_lock_libc()
 {
     libc_mutex.lock();
 }
 
+/** @brief Release the lock protecting process time settings. */
 void rtc_test_unlock_libc()
 {
     libc_mutex.unlock();
 }
 
+/**
+ * @brief Intercept a change to the process time-zone environment.
+ * @param name Environment variable to set.
+ * @param value String assigned to the variable.
+ * @param overwrite Whether an existing value may be replaced.
+ * @return Zero when the environment update succeeds.
+ */
 int rtc_test_setenv(const char* name, const char* value, int overwrite)
 {
     std::lock_guard lock(libc_mutex);
@@ -46,6 +59,11 @@ int rtc_test_setenv(const char* name, const char* value, int overwrite)
 namespace {
 int checks = 0;
 
+/**
+ * @brief Verify the expected result of the operation.
+ * @param condition Invariant that must hold for the case to pass.
+ * @param message Failure description emitted by the assertion.
+ */
 void check(bool condition, const char* message)
 {
     ++checks;
@@ -53,6 +71,16 @@ void check(bool condition, const char* message)
         throw std::runtime_error(message);
 }
 
+/**
+ * @brief Construct an expected timestamp from UTC calendar fields.
+ * @param year UTC year.
+ * @param month UTC month.
+ * @param day UTC day of month.
+ * @param hour UTC hour.
+ * @param minute UTC minute.
+ * @param second UTC second.
+ * @return UTC timestamp in seconds for the supplied calendar fields.
+ */
 std::int64_t utc(int year, int month, int day, int hour = 0, int minute = 0, int second = 0)
 {
     std::tm date{};
@@ -68,6 +96,10 @@ std::int64_t utc(int year, int month, int day, int hour = 0, int minute = 0, int
 
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
+/**
+ * @brief Collect the current service status for assertions.
+ * @return Status fields as an owned JSON object.
+ */
 Json status()
 {
     Json result(rtc_clock_status_json(), cJSON_Delete);
@@ -78,6 +110,12 @@ Json status()
     return result;
 }
 
+/**
+ * @brief Require a named JSON field and borrow its value.
+ * @param json JSON document under test.
+ * @param name Name of the requested property.
+ * @return Borrowed pointer to the requested member.
+ */
 const cJSON* field(const Json& json, const char* name)
 {
     const auto* value = cJSON_GetObjectItemCaseSensitive(json.get(), name);
@@ -85,6 +123,10 @@ const cJSON* field(const Json& json, const char* name)
     return value;
 }
 
+/**
+ * @brief Assert that the clock does not expose a valid timestamp.
+ * @param present Whether the device should respond.
+ */
 void unavailable(bool present)
 {
     check(!rtc_clock_get_unix().has_value(), "invalid RTC cannot supply Unix time");
@@ -96,6 +138,10 @@ void unavailable(bool present)
     check(cJSON_IsString(error) && error->valuestring[0] != '\0', "invalid time has diagnostic");
 }
 
+/**
+ * @brief Verify the timestamp and valid-clock status.
+ * @param expected Expected Unix time read from the RTC.
+ */
 void available(std::int64_t expected)
 {
     check(rtc_clock_get_unix() == expected, "confirmed RTC time");
@@ -110,6 +156,7 @@ void available(std::int64_t expected)
     check(field(json, "address")->valueint == 0x68, "actual board RTC address");
 }
 
+/** @brief Check encoding and validation of wire-format values. */
 void codec()
 {
     check(utc(2000, 1, 1) == 946684800, "independent epoch2000");
@@ -198,6 +245,7 @@ void codec()
           "unrelated status bits do not invalidate calendar");
 }
 
+/** @brief Check detection of a stopped oscillator during startup. */
 void boot_osf()
 {
     rtc_test::reset_model();
@@ -219,6 +267,7 @@ void boot_osf()
     available(utc(2026, 11, 14));
 }
 
+/** @brief Check handling of failed or invalid readings. */
 void read_faults()
 {
     const auto good = utc(2026, 11, 14, 10, 20, 30);
@@ -271,6 +320,7 @@ void read_faults()
     available(good);
 }
 
+/** @brief Check sequencing of clock writes, readback and status changes. */
 void verify_confirmation_order()
 {
     bool calendar_written = false, calendar_confirmed = false, osf_cleared = false;
@@ -288,6 +338,7 @@ void verify_confirmation_order()
     check(osf_cleared, "successful write cleared OSF");
 }
 
+/** @brief Check confirmation of calendar changes against RTC readback. */
 void write_confirm()
 {
     const auto good = utc(2026, 11, 14, 10, 20, 30);
@@ -316,6 +367,7 @@ void write_confirm()
     available(utc(2099, 12, 31, 23, 59, 59));
 }
 
+/** @brief Check propagation of partial and rejected clock writes. */
 void write_faults()
 {
     const auto old = utc(2026, 11, 14, 10, 20, 30);
@@ -368,6 +420,7 @@ void write_faults()
     available(old + 3600);
 }
 
+/** @brief Check serialization of simultaneous requests to the same hardware. */
 void concurrent()
 {
     const auto good = utc(2026, 11, 14, 10, 20, 30);
@@ -403,6 +456,7 @@ void concurrent()
 
 constexpr BoardRtc pcf{"PCF85063ATL", "board-i2c", 0x51, -1, -1, BoardRtcKind::Pcf85063a};
 
+/** @brief Check calendar representation on a PCF clock. */
 void pcf_calendar()
 {
     rtc_test::reset_model();
@@ -440,6 +494,7 @@ void pcf_calendar()
           "PCF reads the verified calendar");
 }
 
+/** @brief Check handling of a partially updated PCF calendar. */
 void pcf_partial_write()
 {
     rtc_test::reset_model();
@@ -461,6 +516,7 @@ void pcf_partial_write()
     check(rtc_configure(pcf, present) == ESP_ERR_NOT_FOUND && !present, "Missing PCF diagnosed");
 }
 
+/** @brief Check isolation of UTC conversion from the process time zone. */
 void process_timezone()
 {
     using fcplcn::time::set_process_timezone;
@@ -505,6 +561,7 @@ void process_timezone()
     check(timezone_reservations == 2, "all changes after initialization avoid setenv");
 }
 
+/** @brief Check QMI8658 configuration, sample readiness and motion conversion. */
 void qmi()
 {
     constexpr BoardImu imu{"board-i2c", 0x6b};
@@ -543,6 +600,12 @@ void qmi()
 }
 }  // namespace
 
+/**
+ * @brief Run the requested RTC calendar or transport fault case.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     try {

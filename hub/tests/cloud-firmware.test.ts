@@ -14,6 +14,7 @@ import { cloudAppImage } from './cloud-fixtures.js';
 import type { DispatchResult } from '../server/control.js';
 import type { HubSnapshot } from '../shared/types.js';
 
+/** @brief Create an isolated cloud firmware fixture for this test. */
 function fixture(t: TestContext, finish: 'ok' | 'unknown' | 'reject' = 'ok') {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-cloud-ota-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -141,6 +142,7 @@ function fixture(t: TestContext, finish: 'ok' | 'unknown' | 'reject' = 'ok') {
     },
   };
 }
+/** @brief Allow pending asynchronous notifications to reach their test observers. */
 async function settled(installer: CloudFirmwareInstaller, id: string): Promise<FirmwareJob> {
   const until = Date.now() + 5000;
   while (Date.now() < until) {

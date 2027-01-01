@@ -1,11 +1,14 @@
-/** @file Подтверждения отдельных действий одного запуска сценария. */
-
+/**
+ * @file run-result.tsx
+ * @brief Подтверждения отдельных действий одного запуска сценария.
+ */
 import { missingHouseSecurity } from '../../../../shared/scene-targets.js';
 import type { SceneRun } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
 import { time } from '../../model';
 import { actionLabel, readableError, resultLabels, runLabel } from './labels';
 
+/** @brief Разворачивает результат сценария по отдельным действиям. */
 export function SceneActionResults({ results }: { results: SceneRun['results'] }) {
   return (
     <div class="scene-result-list">
@@ -33,7 +36,7 @@ export function SceneActionResults({ results }: { results: SceneRun['results'] }
   );
 }
 
-/** Сохраняет видимость результата каждого действия, даже если сценарий выполнился лишь частично. */
+/** @brief Сохраняет видимость результата каждого действия, даже если сценарий выполнился лишь частично. */
 export function RunResult({
   run,
   collapsible = false,

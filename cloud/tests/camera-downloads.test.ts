@@ -1,4 +1,7 @@
-/** @file Relay a complete camera archive file through multiple authenticated uploads. */
+/**
+ * @file camera-downloads.test.ts
+ * @brief Relay a complete camera archive file through multiple authenticated uploads.
+ */
 import assert from 'node:assert/strict';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -9,6 +12,7 @@ import { CloudCameraDownloads } from '../server/camera-downloads.js';
 import { CloudError } from '../server/errors.js';
 import { deferred } from './deferred.js';
 
+/** @brief Exercise archive transfer and cancellation using a test viewer. */
 const testArchiveDownload = (name: string, revoke: boolean) =>
   test(name, { timeout: 10000 }, async (t) => {
     const relay = new CloudCameraDownloads();

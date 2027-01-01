@@ -1,11 +1,14 @@
-/** @file Применение подтверждённых изменений сценариев к текущему снимку хаба. */
+/**
+ * @file use-hub-scenes.ts
+ * @brief Применение подтверждённых изменений сценариев к текущему снимку хаба.
+ */
 import { useRef } from 'preact/hooks';
 import { api, jsonBody } from '../api';
 import type { HubSession } from './use-hub-session';
 import type { SceneRun, SceneDefinition } from '../../../shared/types.js';
 import type { HubSnapshotState } from './use-hub-snapshot';
 
-/** Отделяет локальное подтверждение сценария от более старого ответа периодического опроса. */
+/** @brief Отделяет локальное подтверждение сценария от более старого ответа периодического опроса. */
 export function useHubScenes(
   data: HubSnapshotState,
   { sessionVersion }: HubSession,
@@ -14,7 +17,7 @@ export function useHubScenes(
   const runVersion = useRef<number | null>(null);
   const { setSnapshot, sceneVersion, refresh } = data;
 
-  /** Сразу показывает принятый запуск, не дожидаясь следующего опроса. */
+  /** @brief Сразу показывает принятый запуск, не дожидаясь следующего опроса. */
   function acceptSceneRun(run: SceneRun) {
     sceneVersion.current++;
     setSnapshot((current) =>
@@ -35,7 +38,7 @@ export function useHubScenes(
     void refresh();
   }
 
-  /** Блокировка действует до ответа хаба, в том числе после перехода на другую вкладку. */
+  /** @brief Блокировка действует до ответа хаба, в том числе после перехода на другую вкладку. */
   async function runScene(id: string) {
     const version = sessionVersion.current;
     if (runVersion.current === version) return;
@@ -53,6 +56,7 @@ export function useHubScenes(
     }
   }
 
+  /** @brief Применяет подтверждённую хабом настройку расписания к активному сеансу. */
   async function setScheduleEnabled(scene: SceneDefinition, enabled: boolean) {
     const version = sessionVersion.current;
     try {
@@ -70,7 +74,7 @@ export function useHubScenes(
     }
   }
 
-  /** Применяет подтверждённую редакцию сценария. */
+  /** @brief Применяет подтверждённую редакцию сценария. */
   function acceptSceneDefinition(definition: SceneDefinition) {
     sceneVersion.current++;
     setSnapshot((current) =>
@@ -91,7 +95,7 @@ export function useHubScenes(
     void refresh();
   }
 
-  /** Удаляет подтверждённый сценарий из текущей библиотеки. */
+  /** @brief Удаляет подтверждённый сценарий из текущей библиотеки. */
   function deleteSceneDefinition(id: string) {
     sceneVersion.current++;
     setSnapshot((current) =>

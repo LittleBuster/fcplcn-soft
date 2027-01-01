@@ -1,10 +1,13 @@
-/** @file Границы видимой части встроенной облачной панели. */
+/**
+ * @file use-portal-viewport.ts
+ * @brief Границы видимой части встроенной облачной панели.
+ */
 import { useLayoutEffect, useState } from 'preact/hooks';
 import { portal } from '../portal';
 
 const zeroInsets = { top: 0, bottom: 0 };
 
-/** Учитывает прокрутку родительского окна панели, высота которой равна высоте содержимого. */
+/** @brief Учитывает прокрутку родительского окна панели, высота которой равна высоте содержимого. */
 export function usePortalViewport(active: boolean) {
   const [insets, setInsets] = useState(zeroInsets);
 
@@ -28,6 +31,7 @@ export function usePortalViewport(active: boolean) {
     }
 
     let pending = 0;
+    /** @brief Находит видимые границы встроенной страницы в координатах окна. */
     const measure = () => {
       pending = 0;
       try {
@@ -41,6 +45,7 @@ export function usePortalViewport(active: boolean) {
         setInsets(zeroInsets);
       }
     };
+    /** @brief Объединяет изменения размеров в одно измерение за кадр. */
     const schedule = () => {
       if (!pending) pending = window.requestAnimationFrame(measure);
     };

@@ -22,14 +22,17 @@ const definition = (id = 'custom-test', config = schedule()): SceneDefinition =>
   actions: [],
   schedule: config,
 });
+/** @brief Provide deterministic scene definitions and capture requested manual executions. */
 class FakeScenes {
   definitions: SceneDefinition[] = [definition()];
   activeRun: SceneRun | null = null;
   calls: { id: string; trigger: string }[] = [];
   fail: Error | null = null;
+  /** @brief Return the current device state for assertions about the scheduler flow. */
   snapshot(): ScenesSnapshot {
     return { definitions: this.definitions, activeRun: this.activeRun, runs: [] };
   }
+  /** @brief Record the selected scenario and expose its simulated run identifier. */
   async startRun(id: string, trigger = 'manual'): Promise<SceneRun> {
     if (this.fail) throw this.fail;
     this.calls.push({ id, trigger });

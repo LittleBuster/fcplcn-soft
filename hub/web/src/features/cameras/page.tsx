@@ -1,4 +1,7 @@
-/** @file Камеры дома в локальном хабе и в облачном портале. */
+/**
+ * @file page.tsx
+ * @brief Камеры дома в локальном хабе и в облачном портале.
+ */
 import type { ComponentChildren, ComponentType, VNode } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CameraDiscoveryCandidate, CameraView } from '../../../../shared/cameras.js';
@@ -13,13 +16,14 @@ import { createSnapshotQueue } from './snapshot-queue';
 import { CameraVideoDialog } from './video';
 import './styles.css';
 
-/** Home supplies a paged grid and dialogs. All clients share capture, status and editing logic. */
+/** @brief Home supplies a paged grid and dialogs. All clients share capture, status and editing logic. */
 interface CameraLayout {
   Grid: ComponentType<{ class: string; children: VNode[] }>;
   Settings: ComponentType<CameraSettingsFormProps>;
   Discovery: ComponentType<Parameters<typeof CameraDiscovery>[0] & { onClose: () => void }>;
 }
 
+/** @brief Встраивает форму добавления камеры в текущую страницу. */
 function InlineAdd(props: CameraSettingsFormProps) {
   return (
     <article class="panel camera-card camera-add-card">
@@ -29,6 +33,7 @@ function InlineAdd(props: CameraSettingsFormProps) {
   );
 }
 
+/** @brief Показывает превью, состояние записи и действия для одной камеры. */
 function CameraCard({
   camera,
   compact,
@@ -72,6 +77,7 @@ function CameraCard({
     />
   );
 
+  /** @brief Обновляет снимок камеры по запросу пользователя. */
   function capture(signal: AbortSignal, channel?: string) {
     return captureQueue(camera.settings?.host ?? camera.id, signal, () =>
       captureCameraPhoto(camera.id, signal, channel),
@@ -125,6 +131,7 @@ function CameraCard({
   );
 }
 
+/** @brief Объединяет поиск, просмотр, настройку и запись камер дома. */
 export function CamerasPage({
   compact = false,
   homePicker,
@@ -153,6 +160,7 @@ export function CamerasPage({
   const videoReleases = useRef(new Map<string, { current: Promise<void> }>());
   const hasCameras = Boolean(cameras?.length);
 
+  /** @brief Отслеживает завершение предыдущего сеанса видео для той же камеры. */
   function videoReleaseFor(id: string) {
     let ref = videoReleases.current.get(id);
     if (!ref) {
@@ -180,6 +188,7 @@ export function CamerasPage({
     const request = new AbortController();
     let timer: number;
 
+    /** @brief Запрашивает актуальные сведения о записи камер. */
     async function refreshRecordingStatus() {
       if (!document.hidden) {
         const result = await api<{ cameras: CameraView[] }>('/cameras', {
@@ -216,6 +225,7 @@ export function CamerasPage({
     };
   }, [hasCameras]);
 
+  /** @brief Закрывает форму и возвращает фокус кнопке добавления камеры. */
   function closeAdd() {
     setAdding(null);
     addButton.current?.focus();

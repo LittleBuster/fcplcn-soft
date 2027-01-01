@@ -1,4 +1,7 @@
-/** @file Canonical device-card illustrations shared by the LAN hub and the cloud portal. */
+/**
+ * @file device-art.ts
+ * @brief Canonical device-card illustrations shared by the LAN hub and the cloud portal.
+ */
 export const deviceIllustrations = [
   { id: 'board', label: 'Контроллер PLC', group: 'Общие' },
   { id: 'house', label: 'Дом', group: 'Общие' },

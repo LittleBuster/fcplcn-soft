@@ -1,4 +1,7 @@
-/** @file Remember which PLCs must report before a scenario may open the water. */
+/**
+ * @file leak-protection-roster.ts
+ * @brief Remember which PLCs must report before a scenario may open the water.
+ */
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -15,12 +18,14 @@ import { identifier, object } from './registry-state.js';
 
 const maxPlcs = 256;
 
+/** @brief Track which PLCs must report dry sensors before a scene may open water. */
 export class LeakProtectionRoster {
   private readonly file?: string;
   private readonly plcs = new Map<string, boolean>();
   private unreadable = false;
   private dirty = false;
 
+  /** @brief Load saved controllers participating in leak protection from the hub data directory. */
   constructor(
     private readonly productId: string,
     directory?: string,
@@ -41,39 +46,47 @@ export class LeakProtectionRoster {
     }
   }
 
+  /** @brief Check whether the persisted roster is usable. */
   get available(): boolean {
     return !this.unreadable && !this.dirty && this.plcs.size <= maxPlcs;
   }
 
+  /** @brief List devices whose leak reports are mandatory. */
   get required(): string[] {
     return [...this.plcs].filter(([, required]) => required).map(([id]) => id);
   }
 
+  /** @brief Remember previously discovered protection devices. */
   remember(ids: readonly string[]): void {
     for (const id of ids) if (this.validId(id) && !this.plcs.has(id)) this.set(id, true);
     this.save();
   }
 
+  /** @brief Update protection membership from a fresh device report. */
   observe(id: string, required: boolean): void {
     this.set(id, required);
     this.save();
   }
 
+  /** @brief Remove a deliberately forgotten PLC from the roster. */
   forget(id: string): void {
     if (this.plcs.delete(id)) this.dirty = true;
     this.save();
   }
 
+  /** @brief Record one device’s participation in leak protection. */
   private set(id: string, required: boolean): void {
     if (this.plcs.get(id) === required) return;
     this.plcs.set(id, required);
     this.dirty = true;
   }
 
+  /** @brief Check a stored device ID before reuse. */
   private validId(id: string): boolean {
     return identifier(id, 104) && id.startsWith(`${this.productId}-`);
   }
 
+  /** @brief Persist the updated protection roster. */
   private save(): void {
     if (!this.dirty || this.unreadable || this.plcs.size > maxPlcs) return;
     if (!this.file) {

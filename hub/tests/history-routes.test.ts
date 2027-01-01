@@ -1,3 +1,7 @@
+/**
+ * @file history-routes.test.ts
+ * @brief Graph endpoint classification and period query validation.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readHubHistory, type HistoryReaders } from '../server/history-query.js';

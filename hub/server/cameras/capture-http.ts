@@ -1,4 +1,7 @@
-/** @file Bounded, direct HTTP requests to a camera with Basic or Digest authentication. */
+/**
+ * @file capture-http.ts
+ * @brief Bounded, direct HTTP requests to a camera with Basic or Digest authentication.
+ */
 import { createHash, randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -28,6 +31,7 @@ const digestAlgorithms = {
   'sha-512-256': 'sha512-256',
 } as const;
 
+/** @brief Quote a camera authentication header value. */
 const quote = (value: string) => `"${value.replace(/["\\]/g, '\\$&')}"`;
 
 /** Recalculate Digest auth for the exact method, path and optional SOAP body. */
@@ -88,6 +92,7 @@ function authorization(
   );
 }
 
+/** @brief Execute a single bounded HTTP exchange with the device. */
 function requestOnce(url: URL, options: CameraRequest, auth?: string): Promise<Reply> {
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
@@ -133,6 +138,7 @@ function requestOnce(url: URL, options: CameraRequest, auth?: string): Promise<R
   });
 }
 
+/** @brief Read an HTTP camera resource using the configured authentication mode. */
 export async function readCameraHttp(
   url: URL,
   credentials: CameraCredentials,

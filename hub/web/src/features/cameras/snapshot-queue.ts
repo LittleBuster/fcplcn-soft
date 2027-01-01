@@ -1,4 +1,7 @@
-/** @file Ограничение запросов снимков от одного открытого раздела камер. */
+/**
+ * @file snapshot-queue.ts
+ * @brief Ограничение запросов снимков от одного открытого раздела камер.
+ */
 import type { CameraPhoto } from './photo';
 
 interface SnapshotJob {
@@ -6,10 +9,12 @@ interface SnapshotJob {
   start: () => void;
 }
 
+/** @brief Ограничивает число одновременных запросов снимков камер. */
 export function createSnapshotQueue(limit: number) {
   const active = new Set<string>();
   const waiting: SnapshotJob[] = [];
 
+  /** @brief Запускает ожидающие запросы по мере освобождения мест в очереди. */
   function runWaiting() {
     while (active.size < limit) {
       const index = waiting.findIndex(({ host }) => !active.has(host));
@@ -30,6 +35,7 @@ export function createSnapshotQueue(limit: number) {
         return;
       }
 
+      /** @brief Исключает из очереди запросы, которые ещё не начались. */
       function cancelWaiting() {
         const index = waiting.indexOf(job);
         if (index >= 0) waiting.splice(index, 1);
@@ -38,6 +44,7 @@ export function createSnapshotQueue(limit: number) {
 
       const job = {
         host,
+        /** @brief Запускает получение снимка при наличии свободного места. */
         start() {
           signal.removeEventListener('abort', cancelWaiting);
           active.add(host);

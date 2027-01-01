@@ -1,4 +1,7 @@
-/** @file Phase and heating status, with optional control of the PLC heating automation. */
+/**
+ * @file monitoring-tile.tsx
+ * @brief Phase and heating status, with optional control of the PLC heating automation.
+ */
 import { Icon } from '../../icons';
 import { deviceName, number, temperature } from '../../model';
 import { HeatingHistoryButton } from '../heating-history/history-button';
@@ -18,6 +21,7 @@ const phaseLabels = {
   disabled: 'Мониторинг выключен',
 };
 
+/** @brief Определяет состояние каждой фазы с учётом свежести измерений. */
 function showPower(entry: Extract<PultMonitoringEntry, { kind: 'power' }>, fresh: boolean) {
   const { module, line } = entry;
   const phases = line.phasePresent.map((present): keyof typeof phaseLabels => {
@@ -72,6 +76,7 @@ function showPower(entry: Extract<PultMonitoringEntry, { kind: 'power' }>, fresh
   };
 }
 
+/** @brief Различает работу автоматики, запрос тепла и ожидание по состоянию ПЛК. */
 export function showHeating(module: HeatingMonitoring, fresh: boolean) {
   const {
     enabled,
@@ -155,6 +160,7 @@ export function showHeating(module: HeatingMonitoring, fresh: boolean) {
   };
 }
 
+/** @brief Отображает назначенные датчики температуры отопления. */
 export function HeatingTemperatures({
   equipment,
   supply,
@@ -195,6 +201,7 @@ export function HeatingTemperatures({
   );
 }
 
+/** @brief Показывает состояние линии питания или автоматики отопления на пульте. */
 export function PultMonitoringTile({
   entry,
   connected,

@@ -1,4 +1,7 @@
-/** @file Последний снимок хаба и отменяемый опрос без параллельных запросов. */
+/**
+ * @file use-hub-snapshot.ts
+ * @brief Последний снимок хаба и отменяемый опрос без параллельных запросов.
+ */
 import { useState, useRef, useEffect } from 'preact/hooks';
 import type { HubSnapshot, SessionView } from '../../../shared/types.js';
 import type { PultSettingsView } from '../../../shared/pult.js';
@@ -14,7 +17,7 @@ interface OverviewRequest {
   reason?: Cancellation;
 }
 
-/** Не позволяет старому опросу перезаписать новую сессию или принятые изменения сценариев. */
+/** @brief Не позволяет старому опросу перезаписать новую сессию или принятые изменения сценариев. */
 export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, paused = false) {
   const { session, sessionRef, sessionVersion, setSession } = auth;
   const [snapshot, setSnapshot] = useState<HubSnapshot | null>(null);
@@ -24,7 +27,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
   const activeRequest = useRef<OverviewRequest | null>(null);
   const sceneVersion = useRef(0);
 
-  /** Освобождает очередь сразу: зависший fetch не задерживает новое чтение после пробуждения. */
+  /** @brief Освобождает очередь сразу: зависший fetch не задерживает новое чтение после пробуждения. */
   function cancelActive() {
     const request = activeRequest.current;
     if (!request) return;
@@ -33,7 +36,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
     setRefreshing(false);
   }
 
-  /** Применяет только ответ текущей сессии; намеренная отмена не становится сетевой ошибкой. */
+  /** @brief Применяет только ответ текущей сессии; намеренная отмена не становится сетевой ошибкой. */
   async function refresh(signal?: AbortSignal) {
     if (
       activeRequest.current ||
@@ -64,6 +67,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
     activeRequest.current = request;
     setRefreshing(true);
     const timer = window.setTimeout(() => request.cancel('timeout'), overviewTimeoutMs);
+    /** @brief Прерывает только запрос, которому принадлежит сигнал отмены. */
     const externalAbort = () => {
       if (activeRequest.current === request) cancelActive();
       else request.cancel('cancelled');
@@ -142,18 +146,21 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
     const timer = window.setInterval(() => {
       if (!document.hidden) void refresh(abort.signal);
     }, 2000);
+    /** @brief После возвращения связи запрашивает актуальный снимок хаба. */
     const restore = () => {
       if (document.hidden) return;
       cancelActive();
       setConnectionFresh(false);
       void refresh(abort.signal);
     };
+    /** @brief Приостанавливает чтение в скрытой вкладке и обновляет данные при возврате. */
     const visible = () => {
       if (document.hidden) {
         setConnectionFresh(false);
         cancelActive();
       } else restore();
     };
+    /** @brief Отмечает снимок устаревшим при потере сетевого подключения браузера. */
     const offline = () => {
       setConnectionFresh(false);
       cancelActive();
@@ -172,7 +179,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
     };
   }, [session?.authenticated, session?.maintenance, paused]);
 
-  /** Старый опрос не заменяет уже подтверждённый выбор датчика. */
+  /** @brief Старый опрос не заменяет уже подтверждённый выбор датчика. */
   function acceptPultSettings(value: PultSettingsView) {
     setSnapshot((current) =>
       current && (!current.pult || value.revision >= current.pult.revision)
@@ -181,6 +188,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
     );
   }
 
+  /** @brief Убирает отвязанный ПЛК из текущего снимка. */
   function acceptUnlinkedDevice(deviceId: string) {
     cancelActive();
     setSnapshot((current) =>

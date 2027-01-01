@@ -9,6 +9,7 @@ import { TelegramMenu, type TelegramActions } from '../server/telegram/menu.js';
 import type { TelegramReply } from '../server/telegram/client.js';
 
 const buttons = (reply: TelegramReply) => reply.reply_markup.keyboard!.flat();
+/** @brief Create an isolated telegram menu fixture for this test. */
 function fixture() {
   const snapshot: EngineSnapshot = {
     broker: { connected: true, error: null },
@@ -132,6 +133,7 @@ function fixture() {
   };
 }
 
+/** @brief Build the device's socket entries for menu navigation tests. */
 async function sockets(menu: TelegramMenu, chat = '42') {
   const root = await menu.handle(chat, '/start', () => true);
   const device = await menu.handle(

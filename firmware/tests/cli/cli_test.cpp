@@ -1,3 +1,7 @@
+/**
+ * @file cli_test.cpp
+ * @brief USB console sessions, configuration commands and file transfers.
+ */
 // Exercise the real session with byte streams, persisted settings, controllers and web auth.
 #include "../ota/stubs/esp_app_desc.h"
 #include "../ota/stubs/esp_app_format.h"
@@ -35,11 +39,21 @@ using namespace fcplcn::cli;
                                      + ": " #c);                                                   \
     } while (false)
 
+/**
+ * @brief Require a named JSON field and borrow its value.
+ * @param node JSON node to inspect.
+ * @param name Name of the requested property.
+ * @return Borrowed pointer to the requested member.
+ */
 const cJSON* field(const cJSON* node, const char* name)
 {
     return cJSON_GetObjectItemCaseSensitive(node, name);
 }
 
+/**
+ * @brief Initialize the test system and its simulated devices.
+ * @param fcplc_080806 Whether to select the FCPLC-080806 hardware profile.
+ */
 void boot(bool fcplc_080806)
 {
     backup_test::reset();
@@ -72,17 +86,31 @@ struct Console {
     Session session{output};
     std::int64_t now = 0;
 
+    /**
+     * @brief Pass input bytes to the USB console.
+     * @param input Characters to deliver to the USB console.
+     */
     void send(std::string_view input)
     {
         text.clear();
         session.poll(input, ++now, true);
     }
 
+    /**
+     * @brief Search captured terminal output for an expected fragment.
+     * @param value Text expected in the console output.
+     * @return True if the captured text contains the requested fragment.
+     */
     bool has(std::string_view value) const
     {
         return text.find(value) != std::string::npos;
     }
 
+    /**
+     * @brief Authenticate the console by sending a username and password.
+     * @param user Username entered at the console.
+     * @param password Password supplied by the test account.
+     */
     void login(const std::string& user = "admin", const std::string& password = "")
     {
         send("\r\n");
@@ -95,6 +123,11 @@ struct Console {
     }
 };
 
+/**
+ * @brief Check the text and layout returned by a help request.
+ * @param c Console session used to exchange commands and replies.
+ * @param input Console input that should print the help table.
+ */
 void check_help(Console& c, std::string_view input)
 {
     c.send(input);
@@ -120,6 +153,11 @@ void check_help(Console& c, std::string_view input)
 }
 
 // A response has one blank line between the echo and body and one before the next prompt.
+/**
+ * @brief Verify blank lines around command output and the next prompt.
+ * @param c Console session used to exchange commands and replies.
+ * @param echo Expected echoed command.
+ */
 void check_spacing(const Console& c, std::string echo)
 {
     const auto prefix = echo + "\n\n";
@@ -130,6 +168,7 @@ void check_spacing(const Console& c, std::string echo)
     REQUIRE(c.text[prefix.size()] != '\n' && c.text[prompt - 1] != '\n');
 }
 
+/** @brief Check blank lines between responses and prompts. */
 void command_spacing()
 {
     Console c;
@@ -152,6 +191,11 @@ void command_spacing()
     REQUIRE(c.text == "end\nFCPLCn# ");
 }
 
+/**
+ * @brief Verify command visibility and alignment within a configuration submenu.
+ * @param c Console session used to exchange commands and replies.
+ * @param submenu Whether the prompt is inside a configuration section.
+ */
 void config_help(Console& c, bool submenu)
 {
     check_help(c, "?");
@@ -174,6 +218,7 @@ void config_help(Console& c, bool submenu)
     c.send("\x7f\x7f\x7f\x7f\x7f");
 }
 
+/** @brief Check deletion and completion of commands in the terminal line editor. */
 void editing()
 {
     Console c;
@@ -220,6 +265,7 @@ void editing()
     REQUIRE(c.has("FCPLCn# ") && c.text.find("FCPLCn# ") == c.text.rfind("FCPLCn# "));
 }
 
+/** @brief Check recall of commands using the arrow keys. */
 void history()
 {
     Console c;
@@ -269,6 +315,7 @@ void history()
     REQUIRE(!c.has("show "));
 }
 
+/** @brief Check exclusion of sensitive inputs from command recall. */
 void private_history()
 {
     Console c;
@@ -297,6 +344,7 @@ void private_history()
     REQUIRE(!c.has("RESTORE") && !c.has("e30="));
 }
 
+/** @brief Check console behavior during a USB link interruption. */
 void usb_link()
 {
     namespace usb = fcplcn::usb;
@@ -338,6 +386,7 @@ void usb_link()
     REQUIRE(c.has("login: ") && !c.has("admin") && !c.has("FCPLCn# "));
 }
 
+/** @brief Check console login, prompt transitions and explicit logout. */
 void session()
 {
     Console c;
@@ -429,6 +478,7 @@ void session()
     private_history();
 }
 
+/** @brief Check account changes and credential validation. */
 void user()
 {
     Console c;
@@ -457,6 +507,7 @@ void user()
     REQUIRE(!c.session.active() && config_get().wifi.sta.ssid != "stale");
 }
 
+/** @brief Check wired and wireless configuration commands. */
 void network()
 {
     Console c;
@@ -493,6 +544,7 @@ void network()
     REQUIRE(config_get().wifi.sta.password == "wifi-secret" && c.has("conf(wifi)"));
 }
 
+/** @brief Check system information and maintenance settings. */
 void test_system()
 {
     Console c;
@@ -518,11 +570,16 @@ void test_system()
     REQUIRE(c.text == "ssid?[2J??next\n");
 }
 
+/**
+ * @brief Retrieve the status of the configured weather sensors.
+ * @return Weather sensor status document.
+ */
 Json meteo()
 {
     return Json(controller_status_json(ControllerKind::Meteo, false), cJSON_Delete);
 }
 
+/** @brief Check serial configuration commands and accepted parameter ranges. */
 void rs485()
 {
     Console c;
@@ -577,6 +634,7 @@ void rs485()
     REQUIRE(field(field(concurrent.get(), "rs485"), "baudRate")->valueint == 19200);
 }
 
+/** @brief Check display and manual setting of PLC time. */
 void test_clock()
 {
     Console c;
@@ -608,6 +666,7 @@ void test_clock()
 }
 
 // Exercise confirmations through the same authenticated line editor used for passwords.
+/** @brief Check maintenance operations and explicit confirmation handling. */
 void maintenance()
 {
     Console c;
@@ -636,6 +695,7 @@ void maintenance()
     REQUIRE(c.has("OK reboot") && cli_test::restarts == 1);
 }
 
+/** @brief Check restoration of factory settings after explicit confirmation. */
 void factory_reset()
 {
     Console c;
@@ -650,6 +710,11 @@ void factory_reset()
     REQUIRE(c.has("OK reboot") && cli_test::restarts == 1 && settings_restore_pending());
 }
 
+/**
+ * @brief Encode a binary test file for USB transfer.
+ * @param bytes Binary payload for this operation.
+ * @return Base64 representation of the supplied bytes.
+ */
 std::string encode(std::string_view bytes)
 {
     std::string result((bytes.size() + 2) / 3 * 4 + 1, '\0');
@@ -660,6 +725,11 @@ std::string encode(std::string_view bytes)
 }
 
 // Follow the wire protocol, including the offset acknowledgement before each next frame.
+/**
+ * @brief Deliver a test file in chunks to the receiving session.
+ * @param c Console session used to exchange commands and replies.
+ * @param bytes Binary payload for this operation.
+ */
 void upload(Console& c, std::string_view bytes)
 {
     constexpr auto chunk = 576U;
@@ -673,11 +743,17 @@ void upload(Console& c, std::string_view bytes)
     }
 }
 
+/**
+ * @brief Calculate the checksum expected by the transfer protocol.
+ * @param bytes Binary payload for this operation.
+ * @return CRC-32 of the file bytes.
+ */
 std::uint32_t checksum(std::string_view bytes)
 {
     return fcplcn::util::crc32(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
 }
 
+/** @brief Check console backup export and import. */
 void backup_restore()
 {
     Console c;
@@ -731,6 +807,10 @@ void backup_restore()
 
 // Use the OTA fixture's SDK ABI, including the app descriptor that the production
 // image gate checks before erasing anything. The final chunk has Base64 padding.
+/**
+ * @brief Build reproducible bytes for a firmware upload.
+ * @return Synthetic firmware image for the selected transfer case.
+ */
 std::string image()
 {
     std::string bytes(1300, 'x');
@@ -749,6 +829,7 @@ std::string image()
     return bytes;
 }
 
+/** @brief Check the console firmware update workflow. */
 void ota()
 {
     Console c;
@@ -791,6 +872,7 @@ void ota()
             && std::memcmp(ota_test::flash.data(), bytes.data(), bytes.size()) == 0);
 }
 
+/** @brief Check commands supported by the FCPLC-080806 board profile. */
 void fcplc_080806()
 {
     Console c;
@@ -806,6 +888,12 @@ void fcplc_080806()
 }
 }  // namespace
 
+/**
+ * @brief Start the selected USB console conversation against simulated services.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     try {

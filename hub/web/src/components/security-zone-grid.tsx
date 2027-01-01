@@ -1,4 +1,7 @@
-/** @file Просмотр камер и настройка привязки к датчикам охраны. */
+/**
+ * @file security-zone-grid.tsx
+ * @brief Просмотр камер и настройка привязки к датчикам охраны.
+ */
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CameraSecurityBindings } from '../../../shared/cameras.js';
@@ -10,6 +13,7 @@ import { text, type Row } from '../model';
 import { canConfigure } from '../portal';
 import { SecurityZoneCard } from './equipment-card';
 
+/** @brief Раскладывает датчики охраны по плиткам с привязками камер. */
 export function SecurityZoneGrid({
   device,
   module,
@@ -72,6 +76,7 @@ export function SecurityZoneGrid({
     };
   }, [route, supplied]);
 
+  /** @brief Применяет подтверждённое назначение камеры к выбранному датчику. */
   function cameraSaved(bindings: CameraSecurityBindings) {
     // The settings dialog can finish before the initial grid request.
     initialLoad.current?.abort();
@@ -79,6 +84,7 @@ export function SecurityZoneGrid({
     setError('');
   }
 
+  /** @brief Сохраняет связь датчика с камерой, исключая параллельную запись. */
   async function save(zoneId: string, cameraId: string) {
     if (request.current) return;
     const pending = new AbortController();

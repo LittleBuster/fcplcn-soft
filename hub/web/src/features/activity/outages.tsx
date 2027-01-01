@@ -1,7 +1,12 @@
+/**
+ * @file outages.tsx
+ * @brief Список перерывов связи с устройствами дома.
+ */
 import type { DeviceOutage } from '../../../../shared/activity.js';
 import { Empty } from '../../components/common';
 import { activityDateTime, outageDuration } from './labels';
 
+/** @brief Перечисляет потери связи и время восстановления устройств. */
 export function DeviceOutages({ outages, now }: { outages: DeviceOutage[]; now: string }) {
   if (!outages.length)
     return (

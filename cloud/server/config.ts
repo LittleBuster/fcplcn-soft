@@ -1,4 +1,7 @@
-/** @file Validate cloud origins and load private credentials before opening public listeners. */
+/**
+ * @file config.ts
+ * @brief Validate cloud origins and load private credentials before opening public listeners.
+ */
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -23,14 +26,17 @@ export interface CloudConfig {
   release?: string;
   cloudVersion?: string;
 }
+/** @brief Read an environment value with its configured fallback. */
 function value(env: NodeJS.ProcessEnv, name: string): string {
   const file = env[name + '_FILE'];
   return file ? readFileSync(file, 'utf8').trim() : env[name] || '';
 }
+/** @brief Resolve certificate material for the configured broker. */
 function certificate(raw: string): string | undefined {
   if (!raw) return undefined;
   return raw.includes('-----BEGIN CERTIFICATE-----') ? raw : readFileSync(raw, 'utf8');
 }
+/** @brief Validate deployment settings before opening cloud listeners. */
 export function loadCloudConfig(env: NodeJS.ProcessEnv = process.env): CloudConfig {
   const host = env.FCPLCN_CLOUD_HOST || '127.0.0.1',
     port = Number(env.FCPLCN_CLOUD_PORT || 4100);

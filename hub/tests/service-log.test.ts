@@ -1,3 +1,7 @@
+/**
+ * @file service-log.test.ts
+ * @brief Recovery and retention of local service log files.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';

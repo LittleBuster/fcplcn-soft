@@ -31,7 +31,10 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: tools/release
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Retry jobs that GitHub could not assign to a hosted runner
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node tools/release/retry-runners.cjs
+        run: node tools/release/retry-runners.cts

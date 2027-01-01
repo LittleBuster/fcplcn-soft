@@ -1,4 +1,7 @@
-/** @file Authenticated avatar reads and replacements. Never accept filenames or remote URLs. */
+/**
+ * @file avatar.ts
+ * @brief Authenticated avatar reads and replacements. Never accept filenames or remote URLs.
+ */
 import type { Authenticated } from '../auth.js';
 import { decodeCameraJpeg } from '../camera-jpeg.js';
 import { CloudError, only } from '../errors.js';
@@ -56,6 +59,7 @@ function isThumbnail(jpeg: Buffer) {
   return scan && offset === end;
 }
 
+/** @brief Read or change the current account’s profile thumbnail. */
 export async function avatarRoutes(
   { method, path, request, response }: RequestContext,
   homes: CloudHomes,

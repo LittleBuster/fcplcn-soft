@@ -1,4 +1,7 @@
-/** @file Строка участника дома с самостоятельным черновиком роли и разрешения охраны. */
+/**
+ * @file member-row.tsx
+ * @brief Строка участника дома с самостоятельным черновиком роли и разрешения охраны.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import { useConfirmAction } from '../../../../hub/web/src/hooks/use-confirm-action';
 import type { CloudRole, MemberView } from '../../../shared/api.js';

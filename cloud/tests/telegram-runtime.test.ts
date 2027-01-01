@@ -1,4 +1,7 @@
-/** @file Cloud bot credentials, migration races and single-session control dispatch. */
+/**
+ * @file telegram-runtime.test.ts
+ * @brief Cloud bot credentials, migration races and single-session control dispatch.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';

@@ -1,3 +1,7 @@
+/**
+ * @file plc-item-state.ts
+ * @brief Presentation of live PLC controller values.
+ */
 /** Read the firmware editor's live controls, including draft names and its freshness checks. */
 const fields: Record<string, string> = {
   sockets: 'socket',
@@ -22,6 +26,7 @@ interface ItemState {
   action?: HTMLButtonElement;
 }
 
+/** @brief Resolve the status shown on a controller tile. */
 export function itemState(kind: string, card: HTMLElement): ItemState {
   const text = (selector: string) => card.querySelector(selector)?.textContent?.trim() || '';
   const value = (selector: string) =>

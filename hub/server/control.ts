@@ -1,4 +1,7 @@
-/** @file One local control authority shared by the LAN web, Telegram and authenticated cloud uplink. */
+/**
+ * @file control.ts
+ * @brief One local control authority shared by the LAN web, Telegram and authenticated cloud uplink.
+ */
 import { SystemMetrics } from '../shared/node/system-metrics.js';
 import { performance } from 'node:perf_hooks';
 import type { HubEngine } from '../src/engine-types.js';
@@ -51,6 +54,7 @@ export interface DispatchResult {
   status: number;
   data: unknown;
 }
+/** @brief Raise a hub operation error with a response status. */
 export const fail = (message: string, statusCode = 409) =>
   Object.assign(new Error(message), { statusCode });
 
@@ -71,6 +75,7 @@ export class HubControl {
   private maintenance = false;
   private readonly uploads = new Map<string, { bootId: string; until: number }>();
   private readonly timer: ReturnType<typeof setInterval>;
+  /** @brief Assemble device management, history, dashboard and discovery services for this hub. */
   constructor(private readonly options: HubControlOptions) {
     this.historyReaders = options;
     this.metrics =
@@ -107,17 +112,20 @@ export class HubControl {
         : undefined);
     this.houseSecurity?.start();
   }
+  /** @brief Stop background services owned by the control layer. */
   async close(): Promise<void> {
     clearInterval(this.timer);
     this.houseSecurity?.stop();
     await Promise.all([this.cameras.close(), this.metrics.close()]);
   }
+  /** @brief Attach the cloud firmware installation service. */
   setFirmware(value: {
     start(deviceId: string, body: Record<string, unknown>): DispatchResult;
     status(jobId: string): DispatchResult;
   }): void {
     this.firmware = value;
   }
+  /** @brief Register history readers for monitoring and graph requests. */
   setHistoryReaders(readers: HistoryReaders): void {
     this.historyReaders = {
       meteoHistory: readers.meteoHistory ?? this.historyReaders.meteoHistory,
@@ -128,9 +136,11 @@ export class HubControl {
       connectionOutages: readers.connectionOutages ?? this.historyReaders.connectionOutages,
     };
   }
+  /** @brief Resolve a period query through the appropriate history store. */
   readHistory(route: HistoryRoute, period: HistoryPeriod) {
     return readHubHistory(this.options.engine, this.historyReaders, route, period);
   }
+  /** @brief Acquire a maintenance hold before disruptive work. */
   holdMaintenance(): () => void {
     this.refresh();
     if (
@@ -153,9 +163,11 @@ export class HubControl {
       this.notify();
     };
   }
+  /** @brief Signal subscribers that control state changed. */
   private notify(): void {
     this.options.onBusy?.(this.manual + this.writing + this.uploads.size > 0);
   }
+  /** @brief Refresh the projected state from the active engine. */
   private refresh(): void {
     const devices = this.options.engine.snapshot().devices;
     let changed = false;
@@ -168,15 +180,18 @@ export class HubControl {
     }
     if (changed) this.notify();
   }
+  /** @brief Read the current hub control state. */
   snapshot() {
     return this.options.engine.snapshot();
   }
+  /** @brief Read the scene catalog and recent runs. */
   scenes() {
     return {
       ...this.options.scenes.snapshot(),
       ...(this.options.scheduler ? { scheduler: this.options.scheduler.snapshot() } : {}),
     };
   }
+  /** @brief Compose a dashboard view for the selected caller. */
   overview(cloud = false): HubSnapshot {
     const { broker, devices, commands, outages } = this.snapshot();
     return projectPublicSnapshot(
@@ -195,6 +210,7 @@ export class HubControl {
       cloud,
     );
   }
+  /** @brief Send a high-level operation through the hub engine. */
   async command(
     deviceId: string,
     kind: WritableControllerKind,
@@ -226,14 +242,17 @@ export class HubControl {
       this.notify();
     }
   }
+  /** @brief Execute a scene and wait for its result. */
   runScene(id: string, actor?: CloudActor) {
     this.requireSceneReady(id, actor);
     return this.options.scenes.run(id);
   }
+  /** @brief Start scene execution and return its initial state. */
   startScene(id: string, actor?: CloudActor, signal?: AbortSignal) {
     this.requireSceneReady(id, actor);
     return this.options.scenes.startRun(id, 'manual', signal);
   }
+  /** @brief Reject scene execution while the hub cannot accept it. */
   private requireSceneReady(id: string, actor?: CloudActor): void {
     this.refresh();
     if (this.manual || this.writing || this.uploads.size)
@@ -258,12 +277,14 @@ export class HubControl {
         throw fail('Нет разрешения управлять охраной', 403);
     }
   }
+  /** @brief Track the short-lived firmware upload reservation for the current PLC boot. */
   private lease(deviceId: string): void {
     const device = this.snapshot().devices.find((entry) => entry.id === deviceId);
     if (device?.bootId)
       this.uploads.set(deviceId, { bootId: device.bootId, until: performance.now() + 60000 });
     this.notify();
   }
+  /** @brief Forward an allowed PLC service request. */
   async service(
     deviceId: string,
     method: 'GET' | 'POST',
@@ -352,38 +373,48 @@ export class HubControl {
       }
     }
   }
+  /** @brief Read the configured dashboard preferences. */
   pultSettings() {
     return this.pult.snapshot();
   }
+  /** @brief Apply a validated dashboard settings change. */
   updatePultSettings(body: Record<string, unknown>) {
     return this.pult.update(body, this.snapshot().devices);
   }
+  /** @brief Simulate a physical key presentation on a demo PLC. */
   touchDemoKey(deviceId: string, keyId?: string) {
     if (this.options.mode !== 'demo' || !this.options.engine.demoSecurityTouch)
       throw fail('Имитация ключа доступна только в демонстрационном режиме', 404);
     if (this.houseSecurity?.busy) throw fail('Дождитесь завершения текущего действия охраны');
     return this.options.engine.demoSecurityTouch(deviceId, keyId);
   }
+  /** @brief Start an approved firmware installation. */
   installFirmware(deviceId: string, body: Record<string, unknown>) {
     if (!this.firmware) throw fail('Служба установки прошивок не запущена', 503);
     return this.firmware.start(deviceId, body);
   }
+  /** @brief Report the state of a firmware update job. */
   firmwareStatus(jobId: string) {
     if (!this.firmware) throw fail('Служба установки прошивок не запущена', 503);
     return this.firmware.status(jobId);
   }
+  /** @brief Add a scene with validated actions. */
   createScene(...args: Parameters<Scenes['create']>) {
     return this.options.scenes.create(...args);
   }
+  /** @brief Apply changes against a scene revision. */
   updateScene(...args: Parameters<Scenes['update']>) {
     return this.options.scenes.update(...args);
   }
+  /** @brief Replace one scene’s execution schedule. */
   setSceneSchedule(id: string, revision: number, enabled: boolean) {
     return this.options.scenes.setScheduleEnabled(id, revision, enabled);
   }
+  /** @brief Remove a user-defined scene. */
   deleteScene(id: string, revision: number) {
     return this.options.scenes.delete(id, revision);
   }
+  /** @brief Persist a PLC’s assigned name and room. */
   renameDevice(id: string, name: string, room: string, illustrationId?: DeviceIllustrationId) {
     return this.options.engine.rename(id, name, room, illustrationId);
   }

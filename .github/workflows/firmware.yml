@@ -15,8 +15,8 @@ on:
       - 'tools/firmware/build-base'
       - 'tools/firmware/idf'
       - 'tools/firmware/check-hardware-layer'
-      - 'tools/firmware/release*.cjs'
-      - 'tools/release/github.cjs'
+      - 'tools/firmware/release*.cts'
+      - 'tools/release/github.cts'
       - 'hub/shared/node/firmware-image.ts'
   workflow_dispatch:
 
@@ -52,13 +52,18 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Type-check PLC web interfaces and browser asset compiler
+        run: |
+          npm --prefix tools/firmware/web-smoke ci
+          tools/firmware/web-smoke/node_modules/.bin/tsc -p firmware/web
+          tools/firmware/web-smoke/node_modules/.bin/tsc -p firmware/tsconfig.simulator.json
       - name: Test release and image checks
-        run: node --test tools/firmware/release.test.cjs desktop/tests/release.test.cjs tools/release/retry-runners.test.cjs
+        run: node --test tools/firmware/release.test.cts desktop/tests/release.test.cts tools/release/retry-runners.test.cts
       - name: Plan firmware version and profiles
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node tools/firmware/release.cjs prepare
+        run: node tools/firmware/release.cts prepare
 
   build:
     name: ESP32-S3 · ${{ matrix.profile }}
@@ -80,19 +85,21 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Build PLC browser modules for ESP-IDF
+        run: node firmware/web/build.mts .build/plc-assets
       - name: Build application and full flash image with ESP-IDF 6.1
         run: |
           export FCPLCN_BOARD_PROFILE="$PROFILE"
           if [[ "$PROFILE" == universal ]]; then export FCPLCN_BOARD_PROFILE=""; fi
           docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project \
-            -e IDF_TARGET=esp32s3 -e FCPLCN_BOARD_PROFILE -e FCPLCN_FIRMWARE_VERSION \
+            -e FCPLCN_WEB_ROOT=/project/.build/plc-assets -e IDF_TARGET=esp32s3 -e FCPLCN_BOARD_PROFILE -e FCPLCN_FIRMWARE_VERSION \
             -e FCPLCN_BASE_BUILD_DIR=/tmp/fcplcn-build -e FCPLCN_BASE_DIST_DIR=/project/firmware/dist \
             espressif/idf:v6.1@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c \
             bash -ec 'export ESP_IDF_SDK_DIR="$IDF_PATH"; tools/firmware/build-base'
       - name: Verify board, embedded version, checksums and USB image
         run: |
           (cd firmware/dist && sha256sum -c SHA256SUMS)
-          node tools/firmware/release.cjs stage "$FCPLCN_FIRMWARE_VERSION" "$PROFILE" firmware/dist release-assets
+          node tools/firmware/release.cts stage "$FCPLCN_FIRMWARE_VERSION" "$PROFILE" firmware/dist release-assets
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.profile }}
@@ -121,4 +128,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: node tools/firmware/release.cjs publish "$VERSION" release-assets
+        run: node tools/firmware/release.cts publish "$VERSION" release-assets

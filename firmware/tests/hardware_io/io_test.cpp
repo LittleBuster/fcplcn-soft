@@ -1,3 +1,7 @@
+/**
+ * @file io_test.cpp
+ * @brief Relay, input, analog and storage behavior with simulated board hardware.
+ */
 #include "hardware/hardware_io.h"
 #include "hardware/analog_inputs.h"
 #include "hardware/board_gpio.h"
@@ -33,6 +37,10 @@
     } while (false)
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
+/**
+ * @brief Collect the current service status for assertions.
+ * @return Status fields as an owned JSON object.
+ */
 Json status()
 {
     Json j(hardware_io_status_json(), cJSON_Delete);
@@ -40,6 +48,12 @@ Json status()
     return j;
 }
 
+/**
+ * @brief Require a named JSON field and borrow its value.
+ * @param j JSON object containing the requested data.
+ * @param key Name of the requested entry.
+ * @return Borrowed pointer to the requested member.
+ */
 cJSON* field(cJSON* j, const char* key)
 {
     auto* value = cJSON_GetObjectItemCaseSensitive(j, key);
@@ -47,6 +61,13 @@ cJSON* field(cJSON* j, const char* key)
     return value;
 }
 
+/**
+ * @brief Locate the hardware status for a required channel.
+ * @param j JSON object containing the requested data.
+ * @param group Hardware channel group in the status object.
+ * @param id Identifier of the selected device or channel.
+ * @return Matching I/O status node or null if absent.
+ */
 cJSON* channel(cJSON* j, const char* group, const char* id)
 {
     cJSON* item = nullptr;
@@ -59,6 +80,11 @@ cJSON* channel(cJSON* j, const char* group, const char* id)
     return nullptr;
 }
 
+/**
+ * @brief Verify that the current hardware feedback confirms the requested state.
+ * @param id Identifier of the relay under test.
+ * @param expected Expected relay state reported by the hardware.
+ */
 void confirmed(const char* id, bool expected)
 {
     auto j = status();
@@ -68,6 +94,10 @@ void confirmed(const char* id, bool expected)
     CHECK(cJSON_IsTrue(field(ch, "value")) == expected);
 }
 
+/**
+ * @brief Check that invalid feedback cannot be reported as a confirmed level.
+ * @param id Identifier of the selected device or channel.
+ */
 void invalid(const char* id)
 {
     auto j = status();
@@ -77,12 +107,17 @@ void invalid(const char* id)
     CHECK(cJSON_IsNull(field(ch, "level")));
 }
 
+/**
+ * @brief Advance the firmware worker through a test cycle.
+ * @param ms Duration in milliseconds.
+ */
 void step(unsigned ms)
 {
     io_test::advance(ms);
     hardware_io_test_step();
 }
 
+/** @brief Map the active board to its simulated I/O devices. */
 void fake_map()
 {
     i2c_master_bus_config_t config{};
@@ -131,6 +166,7 @@ void fake_map()
     CHECK(io_test::register_pair(0, 0x20, 0x14) == 0);
 }
 
+/** @brief Check pin levels and directions during hardware startup. */
 void boot_gpio()
 {
     const auto& board = board_profile_active();
@@ -164,6 +200,7 @@ void boot_gpio()
     CHECK(reset_asserted == has_reset);
 }
 
+/** @brief Check sampling of the board recovery button. */
 void recovery_button()
 {
     const auto& button = board_profile_active().recoveryButton;
@@ -181,6 +218,7 @@ void recovery_button()
     CHECK(board_gpio_recovery_button_pressed(button));
 }
 
+/** @brief Check inactive outputs during peripheral initialization. */
 void safe_init()
 {
     hardware_io_init();
@@ -226,6 +264,7 @@ void safe_init()
     confirmed("rly-0/1", true);
 }
 
+/** @brief Check preservation of neighboring bits when switching a relay. */
 void relay_rmw()
 {
     hardware_io_init();
@@ -244,6 +283,7 @@ void relay_rmw()
     CHECK(hardware_io_set_relay("rly-missing", true) == ESP_ERR_NOT_FOUND);
 }
 
+/** @brief Check decoding of unprocessed input levels. */
 void raw_inputs()
 {
     hardware_io_init();
@@ -260,6 +300,7 @@ void raw_inputs()
     CHECK(cJSON_IsTrue(field(channel(j.get(), "inputs", "in-0/8"), "value")));
 }
 
+/** @brief Check bus error propagation and invalidation of stale readings. */
 void failures()
 {
     hardware_io_init();
@@ -295,6 +336,7 @@ void failures()
     CHECK(hardware_i2c_read("unknown", 0x68, 0, &data, 1) == ESP_ERR_INVALID_STATE);
 }
 
+/** @brief Check recovery after a missing peripheral returns. */
 void missing_recovery()
 {
     io_test::set_present(0, 0x20, false);
@@ -309,6 +351,7 @@ void missing_recovery()
     confirmed("rly-0/9", true);
 }
 
+/** @brief Check discovery of devices without altering assigned outputs. */
 void scans()
 {
     hardware_io_init();
@@ -345,6 +388,7 @@ void scans()
         CHECK(cJSON_IsFalse(field(cJSON_GetArrayItem(field(j.get(), "i2c"), i), "scanning")));
 }
 
+/** @brief Check serialization of simultaneous requests to the same hardware. */
 void concurrent()
 {
     hardware_io_init();
@@ -374,6 +418,10 @@ void concurrent()
 
 using Image = std::array<std::uint16_t, 2>;
 
+/**
+ * @brief Construct a relay image with only selected outputs energized.
+ * @return Board image containing the test channel assignments.
+ */
 Image sparse_image()
 {
     Image image{};
@@ -388,6 +436,10 @@ Image sparse_image()
     return image;
 }
 
+/**
+ * @brief Compare the confirmed hardware channels with a saved image.
+ * @param image Expected persisted or hardware state.
+ */
 void image_confirmed(const Image& image)
 {
     const auto& board = board_profile_active();
@@ -407,6 +459,11 @@ void image_confirmed(const Image& image)
     }
 }
 
+/**
+ * @brief Read the generation of the requested input sample.
+ * @param input Identifier of the monitored input.
+ * @return Generation attached to the sampled input.
+ */
 std::uint32_t generation(const char* input = "in-0/1")
 {
     HardwareIoChannelState state;
@@ -415,6 +472,10 @@ std::uint32_t generation(const char* input = "in-0/1")
     return state.generation;
 }
 
+/**
+ * @brief Verify that a missing input reading remains unknown.
+ * @param id Identifier of the selected device or channel.
+ */
 void input_unknown(const char* id)
 {
     HardwareIoChannelState state;
@@ -426,6 +487,11 @@ void input_unknown(const char* id)
     CHECK(cJSON_IsNull(field(input, "value")));
 }
 
+/**
+ * @brief Count transactions sent to one peripheral.
+ * @param address Address of the simulated peripheral.
+ * @return Number of transfers logged by the bus.
+ */
 std::size_t transfer_count(std::uint8_t address)
 {
     std::size_t count = 0;
@@ -435,6 +501,7 @@ std::size_t transfer_count(std::uint8_t address)
     return count;
 }
 
+/** @brief Check detection and repair of unexpected expander resets. */
 void emi_reset()
 {
     hardware_io_init();
@@ -454,6 +521,7 @@ void emi_reset()
         }
 }
 
+/** @brief Check recovery from a corrupted expander register layout. */
 void emi_layout()
 {
     hardware_io_init();
@@ -467,6 +535,7 @@ void emi_layout()
     }
 }
 
+/** @brief Check correction of individual peripheral configuration fields. */
 void emi_fields()
 {
     hardware_io_init();
@@ -488,6 +557,7 @@ void emi_fields()
     }
 }
 
+/** @brief Check detection of mismatched latch readback. */
 void emi_readback()
 {
     hardware_io_init();
@@ -508,6 +578,7 @@ void emi_readback()
     image_confirmed(image);
 }
 
+/** @brief Check fault reporting when an expander repair cannot be verified. */
 void emi_repair_faults()
 {
     hardware_io_init();
@@ -547,6 +618,7 @@ void emi_repair_faults()
     }
 }
 
+/** @brief Check revocation of a previously requested output after turning it off. */
 void off_revocation()
 {
     hardware_io_init();
@@ -570,6 +642,7 @@ void off_revocation()
     confirmed("rly-0/9", true);
 }
 
+/** @brief Check handling of an unconfirmed relay activation. */
 void failed_on()
 {
     hardware_io_init();
@@ -602,6 +675,7 @@ void failed_on()
     confirmed("rly-0/2", true);
 }
 
+/** @brief Check publication of hardware recovery status. */
 void recovery_visibility()
 {
     hardware_io_init();
@@ -625,6 +699,7 @@ void recovery_visibility()
     CHECK(io_test::max_parallel(0) == 1);
 }
 
+/** @brief Check application of the controller's relay restoration policy. */
 void controller_policy()
 {
     hardware_io_init();
@@ -689,6 +764,7 @@ void controller_policy()
     confirmed("rly-0/2", true);
 }
 
+/** @brief Check representation of stale I/O feedback in JSON. */
 void json_stale()
 {
     hardware_io_init();
@@ -711,6 +787,7 @@ void json_stale()
     confirmed("rly-0/2", true);
 }
 
+/** @brief Check FRAM read and write transfer framing. */
 void fram_transfer()
 {
     const auto& profile = board_profile_active();
@@ -743,6 +820,7 @@ void fram_transfer()
     CHECK(crossed);
 }
 
+/** @brief Check limits on FRAM addresses and transfer lengths. */
 void fram_bounds()
 {
     hardware_io_init();
@@ -765,6 +843,7 @@ void fram_bounds()
     CHECK(io_test::transfers().size() == history);
 }
 
+/** @brief Check handling of failed FRAM transfers. */
 void fram_failures()
 {
     std::array<std::uint8_t, 65> data{};
@@ -787,6 +866,7 @@ void fram_failures()
     confirmed("rly-0/1", false);
 }
 
+/** @brief Check synchronization of FRAM traffic and I/O requests. */
 void fram_concurrent()
 {
     hardware_io_init();
@@ -809,6 +889,7 @@ void fram_concurrent()
     confirmed("rly-0/1", true);
 }
 
+/** @brief Check device probing through the shared I2C interface. */
 void probe_adapter()
 {
     CHECK(hardware_i2c_probe("io-expanders", 0x20) == ESP_ERR_INVALID_STATE);
@@ -830,6 +911,7 @@ void probe_adapter()
     CHECK(io_test::max_parallel(0) == 1);
 }
 
+/** @brief Check register-free transactions through the I2C interface. */
 void raw_adapter()
 {
     const std::array<std::uint8_t, 2> tx{0x78, 0x12};
@@ -857,6 +939,7 @@ void raw_adapter()
     CHECK(hardware_i2c_receive("isolated-sensors", 0x20, rx.data(), rx.size()) == ESP_ERR_TIMEOUT);
 }
 
+/** @brief Check relay and input mapping for the B8 profile. */
 void b8_relay_inputs()
 {
     constexpr std::uint8_t address = 0x22;
@@ -905,6 +988,7 @@ void b8_relay_inputs()
     }
 }
 
+/** @brief Check relay and input mapping for the B16 profile. */
 void b16_relay_inputs()
 {
     constexpr std::uint8_t relays = 0x22, inputs = 0x24;
@@ -956,6 +1040,7 @@ void b16_relay_inputs()
     confirmed("rly-0/16", false);
 }
 
+/** @brief Check restoration of B8 hardware after a peripheral fault. */
 void b8_recovery()
 {
     constexpr std::uint8_t address = 0x22;
@@ -1007,6 +1092,7 @@ void b8_recovery()
     confirmed("rly-0/8", false);
 }
 
+/** @brief Check when B8 input levels become trustworthy after a fault. */
 void b8_input_recovery()
 {
     constexpr std::uint8_t address = 0x22;
@@ -1079,6 +1165,7 @@ void b8_input_recovery()
     confirmed("rly-0/3", true);
 }
 
+/** @brief Check failure during recovery of the B8 input interface. */
 void b8_input_recovery_faults()
 {
     constexpr std::uint8_t address = 0x22;
@@ -1123,6 +1210,7 @@ void b8_input_recovery_faults()
     confirmed("rly-0/2", true);
 }
 
+/** @brief Check B8 startup with temporary bus initialization failures. */
 void b8_initial_bus_recovery()
 {
     constexpr std::uint8_t address = 0x22;
@@ -1157,6 +1245,7 @@ void b8_initial_bus_recovery()
     CHECK(io_test::bus_reset_attempts(0) == 3);
 }
 
+/** @brief Check MCP startup after an initial bus failure. */
 void mcp_initial_bus_recovery()
 {
     io_test::set_bus_create_failures(0, 1);
@@ -1177,6 +1266,7 @@ void mcp_initial_bus_recovery()
     confirmed("rly-0/1", false);
 }
 
+/** @brief Check ADC input mapping on KinCony hardware. */
 void kincony_analog_inputs()
 {
     constexpr std::array<std::uint16_t, 4> counts{0, 10000, 8000, 20000};
@@ -1240,6 +1330,7 @@ void kincony_analog_inputs()
     CHECK(std::abs(cJSON_GetNumberValue(field(reading, "value")) - *expected) < 0.001);
 }
 
+/** @brief Check conversion of ADC samples from a 10 kΩ thermistor. */
 void ntc10k_conversion()
 {
     constexpr int beta = kNtc10kDefaultBeta;
@@ -1268,6 +1359,7 @@ void ntc10k_conversion()
     CHECK(!ntc10k_temperature_c(1.24, beta, 1651));
 }
 
+/** @brief Check safe initial output levels on legacy boards. */
 void legacy_safe_init()
 {
     CHECK(board_profile_active().expanderResetGpio == -1);
@@ -1307,6 +1399,7 @@ void legacy_safe_init()
     CHECK(gpio_get_level(static_cast<gpio_num_t>(39)) == 0);
 }
 
+/** @brief Check direct input readings on legacy boards. */
 void legacy_raw_inputs()
 {
     hardware_io_init();
@@ -1328,6 +1421,7 @@ void legacy_raw_inputs()
     CHECK(io_test::register_pair(0, 0x20, 0x0c) == 0x7f01);
 }
 
+/** @brief Check repair of a legacy expander configuration. */
 void legacy_repair()
 {
     hardware_io_init();
@@ -1363,6 +1457,7 @@ void legacy_repair()
     CHECK(io_test::register_pair(0, 0x20, 0x14) == 0x0080);
 }
 
+/** @brief Check reappearance of a legacy peripheral after startup. */
 void legacy_missing_recovery()
 {
     io_test::set_present(0, 0x20, false);
@@ -1377,6 +1472,7 @@ void legacy_missing_recovery()
     CHECK(io_test::register_pair(0, 0x20, 0x14) == 0);
 }
 
+/** @brief Check behavior when the I2C bus cannot be reset. */
 void reset_failure()
 {
     CHECK(board_profile_active().expanderResetGpio == 6);
@@ -1390,6 +1486,7 @@ void reset_failure()
         CHECK(t.address != 0x20 && t.address != 0x21);
 }
 
+/** @brief Check Waveshare startup through a transient bus failure. */
 void waveshare_initial_bus_recovery()
 {
     namespace helper = fcplcn::ch32v003;
@@ -1406,6 +1503,7 @@ void waveshare_initial_bus_recovery()
     CHECK(helper::init() == ESP_OK && helper::set_lcd_reset(false) == ESP_OK);
 }
 
+/** @brief Check communication with the Waveshare CH32V003 peripheral. */
 void waveshare_ch32v003()
 {
     namespace helper = fcplcn::ch32v003;
@@ -1457,6 +1555,7 @@ void waveshare_ch32v003()
     CHECK(helper::read_battery(battery) == ESP_ERR_INVALID_RESPONSE && battery.raw == 336);
 }
 
+/** @brief Check resumption of CH32V003 I/O after a bus error. */
 void waveshare_ch32v003_recovery()
 {
     namespace helper = fcplcn::ch32v003;
@@ -1524,6 +1623,10 @@ void waveshare_ch32v003_recovery()
     CHECK(helper::health().error == ESP_OK && helper::health().recoveries == 3);
 }
 
+/**
+ * @brief Exercise card insertion, removal and mount recovery.
+ * @param has_detect Whether the board provides a card-detect input.
+ */
 void microsd_lifecycle(bool has_detect)
 {
     const auto poll = [](unsigned elapsed_ms) {
@@ -1586,6 +1689,12 @@ void microsd_lifecycle(bool has_detect)
     expect("mounted", true);
 }
 
+/**
+ * @brief Run the requested board I/O case against modeled peripherals.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     CHECK(argc == 2);

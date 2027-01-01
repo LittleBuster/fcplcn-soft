@@ -1,3 +1,7 @@
+/**
+ * @file telegram-controller-settings.test.ts
+ * @brief Preservation of controller-specific settings during Telegram edits.
+ */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,6 +50,7 @@ const irrigation = {
 };
 const remote = 'fcplcn-garage/tank';
 
+/** @brief Create an isolated telegram controller settings fixture for this test. */
 function fixture() {
   const settings = new Map<string, Record<string, unknown>>([
     [

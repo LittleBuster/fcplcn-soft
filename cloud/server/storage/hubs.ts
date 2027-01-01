@@ -1,3 +1,7 @@
+/**
+ * @file hubs.ts
+ * @brief PostgreSQL transactions for hub pairing, retirement, access and the latest reported state.
+ */
 import { CLOUD_MAX_PACKET, type CloudHubView } from '../../../hub/shared/cloud.js';
 import { cloudAccessLock, type CloudDatabase, type SQL } from '../db.js';
 import { CloudError, uuid } from '../errors.js';
@@ -18,13 +22,16 @@ interface HubRecord {
 
 /** PostgreSQL owns the hub's admission, pairing reservation and public snapshot. */
 export class CloudHubRepository {
+  /** @brief Use the cloud database for hub reservations and snapshots. */
   constructor(private readonly db: CloudDatabase) {}
 
+  /** @brief Lock the home while changing its hub assignment. */
   async lockHome(sql: SQL, homeId: string): Promise<void> {
     if (!uuid(homeId)) throw new CloudError('Дом не найден', 404);
     await sql.query('SELECT id FROM cloud_homes WHERE id=$1 FOR UPDATE', [homeId]);
   }
 
+  /** @brief Persist a scoped pairing code digest. */
   async createCode(sql: SQL, hash: string, homeId: string, actor: string): Promise<Date> {
     const { rows } = await sql.query<{ expires_at: Date }>(
       "INSERT INTO cloud_pair_codes(code_hash,home_id,created_by,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes') RETURNING expires_at",
@@ -33,6 +40,7 @@ export class CloudHubRepository {
     return rows[0].expires_at;
   }
 
+  /** @brief Locate an unused pairing code within its lifetime. */
   private async validPairCode(sql: SQL, hash: string): Promise<PairCode> {
     const { rows } = await sql.query<PairCode>(
       'SELECT home_id,created_by FROM cloud_pair_codes WHERE code_hash=$1 AND used_at IS NULL AND expires_at>clock_timestamp()',
@@ -43,6 +51,7 @@ export class CloudHubRepository {
   }
 
   // Home membership changes and pair-code consumption serialize on the same home row.
+  /** @brief Lock the selected home’s current pairing code. */
   async lockValidPairCode(sql: SQL, hash: string, homeId?: string): Promise<PairCode> {
     await sql.query('SELECT pg_advisory_xact_lock_shared($1)', [cloudAccessLock]);
     await this.lockHome(sql, homeId ?? (await this.validPairCode(sql, hash)).home_id);
@@ -57,6 +66,7 @@ export class CloudHubRepository {
     return pair;
   }
 
+  /** @brief Reserve an installation before broker provisioning. */
   async reserve(
     sql: SQL,
     hub: {
@@ -79,6 +89,7 @@ export class CloudHubRepository {
       );
   }
 
+  /** @brief Commit the new hub and retire its pairing code. */
   async activate(sql: SQL, hubId: string, codeHash: string, secretHash: string): Promise<void> {
     const result = await sql.query(
       "UPDATE cloud_hubs SET broker_state='active',broker_secret_hash=$2 WHERE id=$1 AND broker_state='provisioning' RETURNING id",
@@ -88,6 +99,7 @@ export class CloudHubRepository {
     await sql.query('UPDATE cloud_pair_codes SET used_at=now() WHERE code_hash=$1', [codeHash]);
   }
 
+  /** @brief Confirm activation after an uncertain transaction result. */
   async activationCommitted(id: string, secretHash: string): Promise<boolean> {
     const { rowCount } = await this.db.query(
       "SELECT 1 FROM cloud_hubs WHERE id=$1 AND broker_secret_hash=$2 AND broker_state='active' AND revoked_at IS NULL",
@@ -96,6 +108,7 @@ export class CloudHubRepository {
     return Boolean(rowCount);
   }
 
+  /** @brief Find an interrupted claim belonging to the same installation. */
   async recoverableClaim(installationId: string, codeHash: string) {
     const { rows } = await this.db.query<{
       id: string;
@@ -108,6 +121,7 @@ export class CloudHubRepository {
     return rows[0];
   }
 
+  /** @brief Lock the matching installation before disconnecting it. */
   async hubForDisconnect(sql: SQL, id: string, installationId: string) {
     return (
       await sql.query<{ broker_secret_hash: string | null; home_id: string }>(
@@ -117,6 +131,7 @@ export class CloudHubRepository {
     ).rows[0];
   }
 
+  /** @brief Check that a specific link belongs to the home. */
   async homeHubExists(sql: SQL, id: string, homeId: string): Promise<boolean> {
     const result = await sql.query(
       'SELECT 1 FROM cloud_hubs WHERE id=$1 AND home_id=$2 FOR UPDATE',
@@ -125,6 +140,7 @@ export class CloudHubRepository {
     return Boolean(result.rowCount);
   }
 
+  /** @brief Mark a hub retired before broker cleanup. */
   async retire(sql: SQL, id: string): Promise<boolean> {
     const result = await sql.query(
       "UPDATE cloud_hubs SET broker_state='revoking',revoked_at=now(),snapshot=NULL,snapshot_at=NULL WHERE id=$1 AND broker_state IN ('active','provisioning') RETURNING id",
@@ -133,6 +149,7 @@ export class CloudHubRepository {
     return Boolean(result.rowCount);
   }
 
+  /** @brief Release a failed pairing reservation. */
   async abandonReservation(id: string): Promise<void> {
     await this.db.query(
       "UPDATE cloud_hubs SET broker_state='revoking',revoked_at=now() WHERE id=$1 AND broker_state='provisioning'",
@@ -140,6 +157,7 @@ export class CloudHubRepository {
     );
   }
 
+  /** @brief Retire interrupted reservations no longer owned by live work. */
   async retireAbandonedReservations(live: string[], startup: boolean): Promise<void> {
     await this.db.query(
       "UPDATE cloud_hubs SET broker_state='revoking',revoked_at=now() WHERE broker_state='provisioning' AND id<>ALL($1::uuid[]) AND ($2 OR created_at<now()-interval '1 minute')",
@@ -147,6 +165,7 @@ export class CloudHubRepository {
     );
   }
 
+  /** @brief List retired identities awaiting broker cleanup. */
   async cleanupCandidates(): Promise<string[]> {
     const { rows } = await this.db.query<{ id: string }>(
       "SELECT id FROM cloud_hubs WHERE broker_state='revoking' ORDER BY broker_cleanup_attempt_at NULLS FIRST,revoked_at LIMIT 16",
@@ -154,6 +173,7 @@ export class CloudHubRepository {
     return rows.map((row) => row.id);
   }
 
+  /** @brief Claim a retired identity for broker cleanup. */
   async beginCleanup(id: string): Promise<boolean> {
     const result = await this.db.query(
       "UPDATE cloud_hubs SET broker_cleanup_attempt_at=now() WHERE id=$1 AND broker_state='revoking' RETURNING id",
@@ -162,6 +182,7 @@ export class CloudHubRepository {
     return Boolean(result.rowCount);
   }
 
+  /** @brief Finalize cleanup after the broker identity is removed. */
   async finishCleanup(id: string): Promise<void> {
     await this.db.query(
       "UPDATE cloud_hubs SET broker_state='revoked' WHERE id=$1 AND broker_state='revoking'",
@@ -169,6 +190,7 @@ export class CloudHubRepository {
     );
   }
 
+  /** @brief Check whether a hub still has an active grant. */
   async authorized(id: string): Promise<boolean> {
     if (!uuid(id)) return false;
     const result = await this.db.query(
@@ -178,6 +200,7 @@ export class CloudHubRepository {
     return Boolean(result.rowCount);
   }
 
+  /** @brief Read the active installation for a home. */
   async active(homeId: string): Promise<string | null> {
     const { rows } = await this.db.query<{ id: string }>(
       "SELECT id FROM cloud_hubs WHERE home_id=$1 AND revoked_at IS NULL AND broker_state='active'",
@@ -186,6 +209,7 @@ export class CloudHubRepository {
     return rows[0]?.id ?? null;
   }
 
+  /** @brief List hub identities and public link status. */
   async hubs(homeId: string): Promise<HubRecord[]> {
     const { rows } = await this.db.query<HubRecord>(
       "SELECT id,home_id,name,revoked_at,last_seen_at FROM cloud_hubs WHERE home_id=$1 AND broker_state<>'provisioning' ORDER BY created_at DESC",
@@ -194,6 +218,7 @@ export class CloudHubRepository {
     return rows;
   }
 
+  /** @brief Save a current snapshot for an authorized hub. */
   async saveSnapshot(id: string, view: CloudHubView): Promise<void> {
     if (!view.snapshot || !view.lastSeenAt) return;
     const data = JSON.stringify(recentSnapshot(view.snapshot));
@@ -204,6 +229,7 @@ export class CloudHubRepository {
     );
   }
 
+  /** @brief Read cached state for the home’s linked hub. */
   async cached(homeId: string) {
     const { rows } = await this.db.query<{ snapshot: unknown; last_seen_at: Date | null }>(
       "SELECT snapshot,last_seen_at FROM cloud_hubs WHERE home_id=$1 AND revoked_at IS NULL AND broker_state='active'",

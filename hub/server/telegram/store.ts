@@ -1,4 +1,7 @@
-/** @file Atomic, hub-private bot credentials, access grants and before-action update checkpoints. */
+/**
+ * @file store.ts
+ * @brief Atomic, hub-private bot credentials, access grants and before-action update checkpoints.
+ */
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -63,6 +66,7 @@ export interface HubTelegramStore {
 
 /** A bounded public validation/concurrency/storage refusal without secret-bearing exception text. */
 export class TelegramStoreError extends Error {
+  /** @brief Attach an HTTP response status to a Telegram settings failure. */
   constructor(
     message: string,
     readonly statusCode = 400,
@@ -72,12 +76,15 @@ export class TelegramStoreError extends Error {
   }
 }
 
+/** @brief Validate a bot settings object. */
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+/** @brief Restrict a bot request to supported keys. */
 function only(value: Record<string, unknown>, keys: string[]): boolean {
   return Object.keys(value).every((key) => keys.includes(key));
 }
+/** @brief Normalize a stored Telegram label. */
 function text(value: unknown, maximum = 96): value is string {
   return (
     typeof value === 'string' &&
@@ -85,14 +92,17 @@ function text(value: unknown, maximum = 96): value is string {
     !/[\x00-\x1f\x7f]/.test(value)
   );
 }
+/** @brief Check an expected bot configuration revision. */
 function revision(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= MAX_REVISION;
 }
+/** @brief Validate a stored interaction time. */
 function timestamp(value: unknown): value is string {
   if (typeof value !== 'string' || value.length !== 24) return false;
   const parsed = new Date(value);
   return Number.isFinite(parsed.valueOf()) && parsed.toISOString() === value;
 }
+/** @brief Derive the bot identity associated with a delivery. */
 function tokenHash(token: string | null): string {
   return token ? createHash('sha256').update(token).digest('hex') : '';
 }
@@ -104,6 +114,7 @@ export function telegramChatId(value: unknown): value is string {
 export function validTelegramToken(value: unknown): value is string {
   return typeof value === 'string' && /^[1-9]\d{0,19}:[A-Za-z0-9_-]{20,256}$/.test(value);
 }
+/** @brief Initialize empty local bot settings. */
 export function defaultTelegramState(): StoredTelegram {
   return {
     version: 1,
@@ -112,6 +123,7 @@ export function defaultTelegramState(): StoredTelegram {
     cursor: { tokenHash: '', updateId: 0 },
   };
 }
+/** @brief Project one authorized chat for the settings page. */
 function chatView(chat: StoredChat): TelegramAllowedChat {
   return {
     chatId: chat.chatId,
@@ -120,6 +132,7 @@ function chatView(chat: StoredChat): TelegramAllowedChat {
     lastSeenAt: chat.lastSeenAt,
   };
 }
+/** @brief Read the latest Telegram contact details. */
 function contact(value: unknown): value is TelegramContact {
   return (
     object(value) &&
@@ -199,8 +212,10 @@ export function readTelegramFile(path: string): StoredTelegram | undefined {
 export abstract class TelegramState {
   protected storageError: string | null = null;
 
+  /** @brief Start with the saved bot settings or a fresh default configuration. */
   protected constructor(protected state = defaultTelegramState()) {}
 
+  /** @brief Report the last error opening local bot state. */
   get error(): string | null {
     return this.storageError;
   }
@@ -212,6 +227,7 @@ export abstract class TelegramState {
     return structuredClone(this.state);
   }
 
+  /** @brief Check whether local state was cleared after migration. */
   protected clearedCloudTransfer(source: StoredTelegram): StoredTelegram | undefined {
     if (this.storageError || JSON.stringify(this.state) !== JSON.stringify(source)) return;
     const next = defaultTelegramState();
@@ -242,6 +258,7 @@ export abstract class TelegramState {
     };
   }
 
+  /** @brief Check a chat against the current access list. */
   allowed(chatId: string): boolean {
     return (
       !this.storageError &&
@@ -330,6 +347,7 @@ export abstract class TelegramState {
     return next;
   }
 
+  /** @brief Read the last committed polling checkpoint. */
   cursor(): number {
     return this.storageError ? 0 : this.state.cursor.updateId;
   }
@@ -360,10 +378,12 @@ export abstract class TelegramState {
     return next;
   }
 
+  /** @brief Reject writes if existing bot settings could not be loaded. */
   private requireHealthy(): void {
     if (this.storageError) throw new TelegramStoreError(this.storageError, 503);
   }
 
+  /** @brief Serialize settings updates and polling checkpoint changes. */
   protected serialized(next: StoredTelegram): string {
     const bytes = JSON.stringify(next, null, 2) + '\n';
     if (Buffer.byteLength(bytes) > MAX_BYTES)
@@ -376,6 +396,7 @@ export abstract class TelegramState {
 export class TelegramStore extends TelegramState implements HubTelegramStore {
   readonly path: string;
 
+  /** @brief Restore saved Telegram settings and the polling checkpoint from private storage. */
   constructor(private readonly directory: string) {
     super();
     this.path = join(directory, 'telegram.json');
@@ -392,26 +413,31 @@ export class TelegramStore extends TelegramState implements HubTelegramStore {
     }
   }
 
+  /** @brief Apply a validated user configuration patch. */
   update(input: unknown): TelegramStoreView {
     this.commit(this.nextUpdate(input));
     return this.snapshot();
   }
 
+  /** @brief Clear local bot settings after acknowledged migration. */
   finishCloudTransfer(source: StoredTelegram): void {
     const next = this.clearedCloudTransfer(source);
     if (next) this.commit(next);
   }
 
+  /** @brief Save contact details observed from the current bot. */
   observeContact(value: TelegramContact, current?: () => boolean): void {
     if (current?.() !== false) this.commit(this.nextContact(value));
   }
 
+  /** @brief Establish a safe initial update checkpoint. */
   bootstrapCheckpoint(updateId: number, current?: () => boolean): void {
     if (current?.() === false) return;
     const next = this.nextBootstrapCheckpoint(updateId);
     if (next) this.commit(next);
   }
 
+  /** @brief Record the highest update processed by this bot. */
   checkpoint(updateId: number, current?: () => boolean): boolean {
     if (current?.() === false) return false;
     const next = this.nextCheckpoint(updateId);

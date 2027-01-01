@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-telemetry
+# @brief Build and run the PLC telemetry host tests with isolated hardware substitutes.
 set -eu
 FCPLCN_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FCPLCN_TEST_DIR="$FCPLCN_TOOLS_DIR/../../firmware/tests/mqtt_telemetry"

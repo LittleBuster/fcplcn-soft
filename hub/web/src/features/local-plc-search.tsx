@@ -1,9 +1,13 @@
-/** @file Поиск в сети подключённого хаба для облака и FCPLCn Home. */
+/**
+ * @file local-plc-search.tsx
+ * @brief Поиск в сети подключённого хаба для облака и FCPLCn Home.
+ */
 import type { ComponentChildren } from 'preact';
 import { useId, useLayoutEffect, useRef } from 'preact/hooks';
 import { useHistoryDialog } from '../hooks/use-history-dialog';
 import { Icon } from '../icons';
 
+/** @brief Запускает поиск ПЛК в локальной сети со стороны хаба. */
 export function LocalPlcSearch({
   homeName,
   onClose,

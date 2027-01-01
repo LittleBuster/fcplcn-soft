@@ -38,20 +38,32 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 unsigned reservations = 0;
 bool reserve_allowed = true;
 
-/** @brief Reserve the fake reboot worker without issuing a reset. */
+/**
+ * @brief Reserve the fake reboot worker without issuing a reset.
+ * @return True if the test permits a reboot reservation.
+ */
 bool reserve_reboot()
 {
     ++reservations;
     return reserve_allowed;
 }
 
-/** @brief Obtain a borrowed field in an owned JSON test tree. */
+/**
+ * @brief Obtain a borrowed field in an owned JSON test tree.
+ * @param root Root JSON object.
+ * @param key Name of the requested entry.
+ * @return Borrowed pointer to the requested member.
+ */
 const cJSON* field(const cJSON* root, const char* key)
 {
     return cJSON_GetObjectItemCaseSensitive(root, key);
 }
 
-/** @brief Parse complete owned test JSON. */
+/**
+ * @brief Parse complete owned test JSON.
+ * @param value Sample or setting supplied to the fixture.
+ * @return Owned JSON tree for the supplied document.
+ */
 Json parse(const std::string& value)
 {
     Json json(cJSON_Parse(value.c_str()), cJSON_Delete);
@@ -59,7 +71,11 @@ Json parse(const std::string& value)
     return json;
 }
 
-/** @brief Serialize one borrowed JSON value for private protocol tests. */
+/**
+ * @brief Serialize one borrowed JSON value for private protocol tests.
+ * @param value Sample or setting supplied to the fixture.
+ * @return Serialized JSON document.
+ */
 std::string print(const cJSON* value)
 {
     char* raw = cJSON_PrintUnformatted(value);
@@ -69,7 +85,11 @@ std::string print(const cJSON* value)
     return result;
 }
 
-/** @brief Read the numeric status of a private response. */
+/**
+ * @brief Read the numeric status of a private response.
+ * @param outcome Recorded management dispatch result.
+ * @return Numeric status of the management response.
+ */
 int status(const ManagementOutcome& outcome)
 {
     auto value = parse(outcome.payload);
@@ -106,7 +126,13 @@ struct Fixture {
     ManagementProtocol protocol;
     unsigned next = 1;
 
-    /** @brief Build a bounded request for the current fake boot and monotonic time. */
+    /**
+     * @brief Build a bounded request for the current fake boot and monotonic time.
+     * @param method HTTP method to simulate.
+     * @param path Service path under test.
+     * @param body Request body used by the test.
+     * @return Serialized management request.
+     */
     std::string
     request(const std::string& method, const std::string& path, const std::string& body = "")
     {
@@ -127,7 +153,12 @@ struct Fixture {
         return print(root.get());
     }
 
-    /** @brief Process a complete request through the real service dispatcher. */
+    /**
+     * @brief Process a complete request through the real service dispatcher.
+     * @param payload Data associated with the simulated request.
+     * @param retained Whether the broker marked the MQTT message retained.
+     * @return Outcome produced by the management protocol.
+     */
     ManagementOutcome process(const std::string& payload, bool retained = false)
     {
         return protocol.process(payload,
@@ -139,14 +170,24 @@ struct Fixture {
                                 });
     }
 
-    /** @brief Build and execute one explicit service request. */
+    /**
+     * @brief Build and execute one explicit service request.
+     * @param method HTTP method to simulate.
+     * @param path Service path under test.
+     * @param body Request body used by the test.
+     * @return Reply to the requested operation.
+     */
     ManagementOutcome
     call(const std::string& method, const std::string& path, const std::string& body = "")
     {
         return process(request(method, path, body));
     }
 
-    /** @brief Read the module's current configuration revision. */
+    /**
+     * @brief Read the module's current configuration revision.
+     * @param module Controller module being configured.
+     * @return Revision used by the next configuration update.
+     */
     unsigned revision(const std::string& module)
     {
         const auto result = call("GET", "/controllers/" + module);
@@ -155,7 +196,12 @@ struct Fixture {
         return static_cast<unsigned>(field(field(value.get(), "data"), "revision")->valuedouble);
     }
 
-    /** @brief Configure a static or Meteo module using its real current revision. */
+    /**
+     * @brief Configure a static or Meteo module using its real current revision.
+     * @param module Controller module being configured.
+     * @param items Channel entries submitted to the controller.
+     * @return Reply to the module configuration request.
+     */
     ManagementOutcome configure(const std::string& module, const std::string& items)
     {
         return call("POST",
@@ -838,7 +884,11 @@ std::size_t allocation_calls = 0;
 std::size_t fail_allocation = 0;
 std::size_t live_json_allocations = 0;
 
-/** @brief Count cJSON allocations and simulate a single failed allocation per status request. */
+/**
+ * @brief Count cJSON allocations and simulate a single failed allocation per status request.
+ * @param bytes Number of bytes requested for the status document.
+ * @return Allocated memory, or null on allocation failure.
+ */
 void* status_allocate(std::size_t bytes)
 {
     if (++allocation_calls == fail_allocation)
@@ -849,7 +899,10 @@ void* status_allocate(std::size_t bytes)
     return pointer;
 }
 
-/** @brief Account for release of cJSON allocations from the isolated status test. */
+/**
+ * @brief Account for release of cJSON allocations from the isolated status test.
+ * @param pointer Allocation to release.
+ */
 void status_free(void* pointer)
 {
     if (pointer)
@@ -881,7 +934,12 @@ void status_allocation_failures()
 
 }  // namespace
 
-/** @brief Select one isolated native regression case for CTest. */
+/**
+ * @brief Select one isolated native regression case for CTest.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {

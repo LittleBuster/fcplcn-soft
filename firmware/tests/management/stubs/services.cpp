@@ -15,13 +15,19 @@ unsigned scans = 0;
 std::int64_t unix_time = 0;
 }  // namespace management_test
 
-/** @brief Return fake LAN observations without broker credentials. */
+/**
+ * @brief Return fake LAN observations without broker credentials.
+ * @return Simulated network status document.
+ */
 cJSON* network_status_json()
 {
     return cJSON_CreateObject();
 }
 
-/** @brief Return a fake hardware envelope; actual state mutations use the shared driver fixture. */
+/**
+ * @brief Return a fake hardware envelope; actual state mutations use the shared driver fixture.
+ * @return Simulated I/O status document.
+ */
 cJSON* hardware_io_status_json()
 {
     return cJSON_CreateObject();
@@ -33,19 +39,30 @@ void hardware_io_request_scan()
     ++management_test::scans;
 }
 
-/** @brief Return a fake optional RTC observation. */
+/**
+ * @brief Return a fake optional RTC observation.
+ * @return Simulated RTC status document.
+ */
 cJSON* rtc_clock_status_json()
 {
     return cJSON_CreateObject();
 }
 
-/** @brief Return a fake ESP wall-clock observation. */
+/**
+ * @brief Return a fake ESP wall-clock observation.
+ * @return Simulated time service status document.
+ */
 cJSON* time_service_status_json()
 {
     return cJSON_CreateObject();
 }
 
-/** @brief Apply a fake clock value only while the same remote context remains valid. */
+/**
+ * @brief Apply a fake clock value only while the same remote context remains valid.
+ * @param value Requested Unix time in seconds.
+ * @param expected_timezone Expected time zone used to detect conflicting changes.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t time_service_set_unix(std::int64_t value,
                                 std::optional<std::string_view> expected_timezone)
 {
@@ -57,32 +74,47 @@ esp_err_t time_service_set_unix(std::int64_t value,
     return ESP_OK;
 }
 
-/** @brief Return fake CPU/heap metrics without replacing business storage or controllers. */
+/**
+ * @brief Return fake CPU/heap metrics without replacing business storage or controllers.
+ * @return Simulated system metrics document.
+ */
 cJSON* system_metrics_json(bool)
 {
     return cJSON_CreateObject();
 }
 
-/** @brief Skip ESP-only flash measurements in host tests. */
+/**
+ * @brief Skip ESP-only flash measurements in host tests.
+ * @return True if the simulated flash fields were added.
+ */
 bool system_metrics_add_flash(cJSON*)
 {
     return true;
 }
 
-/** @brief Return the host test firmware version. */
+/**
+ * @brief Return the host test firmware version.
+ * @return Application descriptor used by the test.
+ */
 const esp_app_desc_t* esp_app_get_description()
 {
     static const esp_app_desc_t description{"host-test"};
     return &description;
 }
 
-/** @brief Return a fixed host heap diagnostic. */
+/**
+ * @brief Return a fixed host heap diagnostic.
+ * @return Simulated free heap size in bytes.
+ */
 std::uint32_t esp_get_free_heap_size()
 {
     return 100'000;
 }
 
-/** @brief Isolate flash SDK from service-route tests; production OTA has dedicated native tests. */
+/**
+ * @brief Isolate flash SDK from service-route tests; production OTA has dedicated native tests.
+ * @return Result of the simulated firmware operation.
+ */
 FirmwareUpdateResult
 firmware_update_request(std::string_view, std::string_view, const cJSON*, bool (*)())
 {
@@ -91,13 +123,19 @@ firmware_update_request(std::string_view, std::string_view, const cJSON*, bool (
     return {503, data, false};
 }
 
-/** @brief Keep unrelated route regressions outside a simulated upload. */
+/**
+ * @brief Keep unrelated route regressions outside a simulated upload.
+ * @return True while an update transaction is in progress.
+ */
 bool firmware_update_busy()
 {
     return false;
 }
 
-/** @brief Permit reboot reservation in unrelated storage/controller route regressions. */
+/**
+ * @brief Permit reboot reservation in unrelated storage/controller route regressions.
+ * @return True if the simulated restart reservation was granted.
+ */
 bool firmware_update_prepare_restart(bool)
 {
     return true;

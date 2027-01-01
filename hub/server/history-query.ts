@@ -1,4 +1,7 @@
-/** @file Read graph data from the same local archives for LAN and cloud clients. */
+/**
+ * @file history-query.ts
+ * @brief Read graph data from the same local archives for LAN and cloud clients.
+ */
 import type { HistoryPeriod, HistoryRoute } from '../shared/history-routes.js';
 import type { HeatingHistory } from '../shared/heating-history.js';
 import type { ThermostatHistory } from '../shared/thermostat-history.js';
@@ -54,6 +57,7 @@ const messages = {
 
 type HistoryEngine = Pick<HubEngine, 'snapshot' | 'isDeviceForgotten'>;
 
+/** @brief Read device or fleet connection history for the selected period. */
 async function readConnection(
   engine: HistoryEngine,
   readOutages: ReadConnectionOutages | undefined,
@@ -80,6 +84,7 @@ async function readConnection(
   return history;
 }
 
+/** @brief Route graph queries to the appropriate local history reader. */
 export async function readHubHistory(
   engine: HistoryEngine,
   readers: HistoryReaders,

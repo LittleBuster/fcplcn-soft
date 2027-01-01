@@ -1,3 +1,7 @@
+/**
+ * @file admin.tsx
+ * @brief Administrative, account and notification panels.
+ */
 /** Cloud account and administration pages mounted locally inside FCPLCn Home. */
 import { styleValidation } from './confirmation';
 import { render } from 'preact';
@@ -50,6 +54,7 @@ interface Session {
   back: () => void;
 }
 
+/** @brief Display the account notification history. */
 function Inbox({ session }: { session: Session }) {
   const inbox = useCloudNotifications(session.user.id);
   useEffect(() => {
@@ -62,6 +67,7 @@ function Inbox({ session }: { session: Session }) {
   return <NotificationsPage inbox={inbox} onBack={session.back} />;
 }
 
+/** @brief Display profile settings and avatar controls. */
 function Profile({ session }: { session: Session }) {
   // Updating the desktop header must preserve the one-time TOTP secret and recovery codes.
   const [user, setUser] = useState(session.user);
@@ -85,12 +91,14 @@ function Profile({ session }: { session: Session }) {
 
 const updateApi: UpdateApi = (path, body, signal) => api(path, body, undefined, signal);
 
+/** @brief Request recent resource usage for the selected server. */
 function getMetrics(path: string, signal: AbortSignal) {
   // The monitoring selector can target a different home from the dashboard.
   const homeId = path.startsWith('/homes/') ? path.split('/')[2] : undefined;
   return request<SystemMetricsView>('cloud', path, 'GET', undefined, signal, homeId);
 }
 
+/** @brief Display the selected service log. */
 function Logs({ session }: { session: Session }) {
   return (
     <SystemLogs
@@ -251,6 +259,7 @@ function HomeSettings({
   );
 }
 
+/** @brief Select an administration page for the current role. */
 function Administration({ session }: { session: Session }) {
   const requested = session.adminSection;
   const [section, setSection] = useState<Section>(
@@ -322,6 +331,7 @@ function Administration({ session }: { session: Session }) {
   );
 }
 
+/** @brief Attach the requested view to its host and return a cleanup function. */
 export function mount(container: HTMLElement, session: Session) {
   const shadow = container.attachShadow({ mode: 'open' });
   styleValidation(shadow);

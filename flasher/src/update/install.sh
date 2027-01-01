@@ -1,5 +1,6 @@
 #!/bin/sh
-# Detached updater for the installed macOS bundle or Linux AppImage.
+## @file install.sh
+# @brief Detached updater for the installed macOS bundle or Linux AppImage.
 set -u
 platform=$1
 app_pid=$2

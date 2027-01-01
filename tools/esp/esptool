@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file esptool
+# @brief Invoke the project-local esptool with the supplied device arguments.
 set -eu
 
 ESP_TOOL_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

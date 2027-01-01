@@ -1,4 +1,6 @@
+## @file test_app_version.py
 """Version numbers shared by the hub and cloud images and their updater."""
+
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +12,7 @@ sys.path.insert(0, str(PYTHON_ROOT))
 from lib.app_version import app_version
 
 
+## @brief Exercise invalid version inputs and the release count across a Git merge.
 class AppVersionTests(unittest.TestCase):
     def test_invalid_inputs_cannot_produce_a_release(self):
         for version, count in (("1.0", 5), ("1.0.0-rc", 5), ("1.0.0", 0)):
@@ -20,11 +23,25 @@ class AppVersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
+            ## @brief Run a local Git command with a test identity and signing disabled.
             def git(*args):
-                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.org",
-                                "-c", "commit.gpgsign=false", *args], cwd=root, check=True,
-                               capture_output=True)
+                subprocess.run(
+                    [
+                        "git",
+                        "-c",
+                        "user.name=CI",
+                        "-c",
+                        "user.email=ci@example.org",
+                        "-c",
+                        "commit.gpgsign=false",
+                        *args,
+                    ],
+                    cwd=root,
+                    check=True,
+                    capture_output=True,
+                )
 
+            ## @brief Read the role's release number through the same CLI used by CI.
             def version(role):
                 return subprocess.check_output(
                     [sys.executable, PYTHON_ROOT / "lib/app_version.py", role], cwd=root, text=True

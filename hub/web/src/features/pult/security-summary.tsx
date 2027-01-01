@@ -1,3 +1,7 @@
+/**
+ * @file security-summary.tsx
+ * @brief Сводка охраны дома и группировка датчиков по ПЛК.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { CameraSecurityDeviceBindings } from '../../../../shared/cameras.js';
 import { securityPhase } from '../../../../shared/controller-items.js';
@@ -10,6 +14,7 @@ import { deviceName, rows } from '../../model';
 import { type PultSecurityEntry, pultFresh } from './model';
 import { SecurityTile } from './security-tile';
 
+/** @brief Собирает охранные модули и датчики всех контроллеров дома. */
 function securityModules(snapshot: HubSnapshot) {
   return snapshot.devices.flatMap((device) => {
     const module = device.controllers.security;
@@ -19,7 +24,7 @@ function securityModules(snapshot: HubSnapshot) {
 
 type SecurityModules = ReturnType<typeof securityModules>;
 
-/** Приоритет тревоги выше отсутствующей связи; неподтверждённые модули не выглядят снятыми. */
+/** @brief Приоритет тревоги выше отсутствующей связи; неподтверждённые модули не выглядят снятыми. */
 function securitySummary(modules: SecurityModules, connected: boolean) {
   const enabled = modules.filter(({ module }) => module.data.enabled === true);
   const fresh = enabled.filter(
@@ -54,6 +59,7 @@ function securitySummary(modules: SecurityModules, connected: boolean) {
   return { label, detail, alarm: alarms.length > 0 };
 }
 
+/** @brief Группирует охранные зоны по ПЛК и позволяет выбрать контроллер. */
 function SecurityZonesDialog({
   modules,
   connected,
@@ -166,6 +172,7 @@ function SecurityZonesDialog({
   );
 }
 
+/** @brief Открывает состояние охраны из сетки устройств пульта. */
 export function PultSecurityTile({
   entry,
   connected,
@@ -204,6 +211,7 @@ export function PultSecurityTile({
   );
 }
 
+/** @brief Сводит режимы охранных модулей дома в один индикатор. */
 export function PultSecuritySummary({
   snapshot,
   connected,

@@ -1,6 +1,10 @@
+/**
+ * @file tank-diagram.tsx
+ * @brief Схема бака с уровнем воды и отдельными отметками датчиков.
+ */
 import './tank-diagram.css';
 
-/** Draw a cylindrical vessel; missing measurements never become an empty/full reading. */
+/** @brief Draw a cylindrical vessel; missing measurements never become an empty/full reading. */
 export function TankDiagram({
   id,
   level,

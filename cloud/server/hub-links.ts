@@ -1,4 +1,7 @@
-/** Alarm timing uses accepted MQTT frames, independently of the shorter command deadline. */
+/**
+ * @file hub-links.ts
+ * @brief Alarm timing uses accepted MQTT frames, independently of the shorter command deadline.
+ */
 export const HUB_LOSS_MS = 45_000;
 const HUB_RECOVERY_MS = 10_000;
 
@@ -14,6 +17,7 @@ export interface HubLinkEvidence {
   stable: string[];
 }
 
+/** @brief Distinguish recent MQTT sightings from confirmed recovery across multiple frames. */
 export function hubLinkEvidence(
   observations: ReadonlyMap<string, HubLinkTiming>,
   now: number,

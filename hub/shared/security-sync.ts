@@ -1,4 +1,7 @@
-/** @file Ephemeral LAN security authority and authorized iButton source events; never retained. */
+/**
+ * @file security-sync.ts
+ * @brief Ephemeral LAN security authority and authorized iButton source events; never retained.
+ */
 export const SECURITY_LEASE_MS = 4000;
 export interface SecurityLeaseInput {
   hubEpoch: string;
@@ -31,22 +34,29 @@ export interface SecurityTouchEvent extends SecurityTouchPacket {
   deviceId: string;
 }
 
+/** @brief Validate a 32-bit unsigned counter. */
 const uint32 = (value: unknown, minimum = 0): value is number =>
   Number.isInteger(value) && (value as number) >= minimum && (value as number) <= 0xffff_ffff;
+/** @brief Validate a time value within the safe integer range. */
 const safeTime = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0;
+/** @brief Check a bounded protocol string. */
 const text = (value: unknown, maximum: number): value is string =>
   typeof value === 'string' &&
   value.length > 0 &&
   new TextEncoder().encode(value).length <= maximum &&
   !/[\u0000-\u001f\u007f]/.test(value);
+/** @brief Require a protocol object rather than an array. */
 const object = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
+/** @brief Check the permitted packet keys. */
 const keys = (value: Record<string, unknown>, expected: string[]): boolean =>
   Object.keys(value).length === expected.length &&
   Object.keys(value).every((key) => expected.includes(key));
+/** @brief Validate the fields fencing a security command. */
 const fenceFields = (value: Record<string, unknown>) =>
   text(value.hubEpoch, 96) && uint32(value.modeRevision) && uint32(value.leaseSequence, 1);
+/** @brief Validate the inputs used to issue a security lease. */
 const inputFields = (value: Record<string, unknown>) =>
   text(value.hubEpoch, 96) &&
   uint32(value.modeRevision) &&
@@ -61,6 +71,7 @@ export function isSecurityCommandFence(value: unknown): value is SecurityCommand
     fenceFields(value)
   );
 }
+/** @brief Check a proposed security lease before publication. */
 export function isSecurityLeaseInput(value: unknown): value is SecurityLeaseInput {
   return (
     object(value) &&
@@ -68,6 +79,7 @@ export function isSecurityLeaseInput(value: unknown): value is SecurityLeaseInpu
     inputFields(value)
   );
 }
+/** @brief Recognize a complete lease packet from the broker. */
 export function isSecurityLeasePacket(value: unknown): value is SecurityLeasePacket {
   return (
     object(value) &&
@@ -88,6 +100,7 @@ export function isSecurityLeasePacket(value: unknown): value is SecurityLeasePac
     safeTime(value.expiresAtUptimeMs)
   );
 }
+/** @brief Recognize a physical key event and its device context. */
 export function isSecurityTouchPacket(value: unknown): value is SecurityTouchPacket {
   return (
     object(value) &&

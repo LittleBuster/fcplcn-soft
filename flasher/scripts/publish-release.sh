@@ -1,4 +1,6 @@
 #!/bin/bash
+## @file publish-release.sh
+# @brief Publish platform-specific Flasher assets for the requested version.
 set -euo pipefail
 
 version=${1:?Missing release version}
@@ -41,9 +43,7 @@ fi
 
 assets=(
     "FCPLCn-Flasher-$version-mac-arm64.dmg"
-    "FCPLCn-Flasher-$version-mac-arm64.zip"
     "FCPLCn-Flasher-$version-mac-x64.dmg"
-    "FCPLCn-Flasher-$version-mac-x64.zip"
     "FCPLCn-Flasher-$version-linux-arm64.AppImage"
     "FCPLCn-Flasher-$version-linux-x86_64.AppImage"
     'FCPLCn-Flasher-Portable.exe'
@@ -69,7 +69,15 @@ for asset in "${assets[@]}"; do
     paths+=("$assets_dir/$asset")
 done
 
-notes=$(printf 'FCPLCn Flasher %s for macOS (Intel and Apple Silicon), Linux (x64 and ARM64), and Windows (x64).\n\nSource commit: %s\n\nSHA256SUMS contains the checksums of all seven application packages.\n' "$version" "$commit")
+notes=$(printf 'FCPLCn Flasher %s for macOS (Intel and Apple Silicon), Linux (x64 and ARM64), and Windows (x64).
+
+- **macOS** — Open the DMG for Apple Silicon (arm64) or Intel (x64) and drag FCPLCn Flasher to Applications. If your updater expects a ZIP file, install the DMG manually once.
+- **Linux** — Make the AppImage executable and run it.
+- **Windows** — Run the portable EXE.
+
+Source commit: %s
+
+SHA256SUMS contains the checksums of all application packages.\n' "$version" "$commit")
 if [[ "$release" != null ]]; then
     # Only resume a draft created for this exact source revision.
     if [[ "$(jq -r '.body // ""' <<< "$release")" != "$notes" ]]; then

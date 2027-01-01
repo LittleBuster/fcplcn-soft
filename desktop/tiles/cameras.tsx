@@ -1,3 +1,7 @@
+/**
+ * @file cameras.tsx
+ * @brief Camera configuration and monitor entry points.
+ */
 import { styleValidation } from './confirmation';
 import { render } from 'preact';
 import { useState } from 'preact/hooks';
@@ -14,6 +18,7 @@ import { SecurityDetails, type SecuritySnapshot } from './security';
 import { download, openMonitor, viewer } from './camera-bridge';
 import { DetachedMonitor } from './cameras-monitor';
 
+/** @brief Edit a camera and its recording preferences. */
 function CameraEditor(props: CameraSettingsFormProps) {
   const { camera, onCancel, onSaved } = props;
   const [editing, setEditing] = useState(false);

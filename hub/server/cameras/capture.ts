@@ -1,4 +1,7 @@
-/** @file Retrieve ONVIF profiles and individual camera frames from the hub LAN. */
+/**
+ * @file capture.ts
+ * @brief Retrieve ONVIF profiles and individual camera frames from the hub LAN.
+ */
 import { createHash, randomBytes } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import {
@@ -66,10 +69,12 @@ export function isCameraLanHost(host: string): boolean {
   );
 }
 
+/** @brief Require a local camera host before creating a connection. */
 function assertLanHost(host: string) {
   if (!isCameraLanHost(host)) throw new Error('Укажите локальный IPv4-адрес камеры.');
 }
 
+/** @brief Run a bounded request at the selected camera endpoint. */
 function atCamera(uri: string, base: URL, host: string, protocols: readonly string[]): URL {
   const target = new URL(uri, base);
   if (
@@ -84,11 +89,13 @@ function atCamera(uri: string, base: URL, host: string, protocols: readonly stri
   return target;
 }
 
+/** @brief Combine request cancellation with the camera deadline. */
 function boundedSignal(signal: AbortSignal | undefined, milliseconds: number): AbortSignal {
   const timeout = AbortSignal.timeout(milliseconds);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+/** @brief Escape text embedded in an ONVIF request. */
 function escapeXml(value: string) {
   return value
     .replaceAll('&', '&amp;')
@@ -98,6 +105,7 @@ function escapeXml(value: string) {
     .replaceAll("'", '&apos;');
 }
 
+/** @brief Build the ONVIF security header for this camera. */
 function securityHeader({ username, password }: CameraCredentials) {
   if (!username) return '';
   const nonce = randomBytes(16);
@@ -111,6 +119,7 @@ function securityHeader({ username, password }: CameraCredentials) {
   </wsse:UsernameToken></wsse:Security></s:Header>`;
 }
 
+/** @brief Read and validate a bounded camera SOAP response. */
 async function readSoapReply(bytes: Buffer, operation: string): Promise<XmlNode> {
   const { SaxesParser } = await import('saxes');
   const parser = new SaxesParser();
@@ -141,9 +150,11 @@ async function readSoapReply(bytes: Buffer, operation: string): Promise<XmlNode>
   return result;
 }
 
+/** @brief Select a child element from the parsed ONVIF response. */
 const child = (node: XmlNode | undefined, name: string) =>
   node?.children.find((element) => element.name === name);
 
+/** @brief Send an ONVIF operation to the selected service. */
 async function soap(
   url: URL,
   camera: CameraSource,
@@ -186,6 +197,7 @@ export async function probeOnvifCamera(
   return Boolean(child(child(child(reply, 'Capabilities'), 'Media'), 'XAddr')?.text.trim());
 }
 
+/** @brief Resolve the camera’s advertised media service. */
 async function mediaService(camera: CameraSource, signal: AbortSignal): Promise<URL> {
   const protocol = camera.onvifPort === 443 ? 'https:' : 'http:';
   const base = new URL(`${protocol}//${camera.host}:${camera.onvifPort}`);
@@ -207,6 +219,7 @@ async function mediaService(camera: CameraSource, signal: AbortSignal): Promise<
   return new URL('/onvif/media_service', base);
 }
 
+/** @brief Enumerate the recording and playback profiles available on the camera. */
 export async function listCameraChannels(
   camera: CameraSource,
   signal?: AbortSignal,
@@ -232,21 +245,25 @@ export async function listCameraChannels(
   return profiles;
 }
 
+/** @brief Extract a media URI from the camera response. */
 function replyUri(reply: XmlNode): string {
   const uri = child(child(reply, 'MediaUri'), 'Uri')?.text.trim();
   if (!uri) throw new Error('Камера не вернула адрес изображения ONVIF.');
   return uri;
 }
 
+/** @brief Construct the RTSP URL for the selected camera endpoint. */
 function cameraRtspUrl(camera: CameraSource, uri: string): URL {
   const base = new URL(`rtsp://${camera.host}:${camera.rtspPort ?? 554}/`);
   return atCamera(uri, base, camera.host, ['rtsp:']);
 }
 
+/** @brief Resolve the camera token for the selected profile. */
 function profileToken(camera: CameraSource): string {
   return `<trt:ProfileToken>${escapeXml(camera.channel)}</trt:ProfileToken>`;
 }
 
+/** @brief Request a stream URI for an ONVIF profile. */
 async function mediaStream(camera: CameraSource, endpoint: URL, signal: AbortSignal): Promise<URL> {
   const reply = await soap(
     endpoint,
@@ -308,6 +325,7 @@ export async function captureCamera(camera: CameraSource, signal?: AbortSignal):
   }
 }
 
+/** @brief Resolve the configured RTSP or ONVIF stream. */
 async function resolveRtspStream(camera: CameraSource, signal: AbortSignal): Promise<URL> {
   assertLanHost(camera.host);
   const setup = boundedSignal(signal, 6500);

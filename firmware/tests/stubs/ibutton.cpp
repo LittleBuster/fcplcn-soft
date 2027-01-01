@@ -1,3 +1,7 @@
+/**
+ * @file ibutton.cpp
+ * @brief Simulated iButton presence, release and enrollment scans.
+ */
 // Cached iButton boundary only. Production CRC/RMT/touch timing has its own sensor suite.
 #include "ibutton_fake.h"
 
@@ -18,11 +22,20 @@ bool auto_fresh = true;
 bool ready = true;
 unsigned scans = 0;
 
+/**
+ * @brief Read elapsed time from the simulated monotonic clock.
+ * @return Current fixture time in milliseconds.
+ */
 std::int64_t now_ms()
 {
     return esp_timer_get_time() / 1000;
 }
 
+/**
+ * @brief Check whether the board exposes the requested key reader.
+ * @param id Identifier of the selected device or channel.
+ * @return True if the selected port exists on the fixture board.
+ */
 bool known_port(std::string_view id)
 {
     const auto& board = board_profile_active();
@@ -34,6 +47,7 @@ bool known_port(std::string_view id)
 }  // namespace
 
 namespace ibutton_fake {
+/** @brief Restore the fixture to its initial state for an independent case. */
 void reset()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -47,6 +61,10 @@ void reset()
     scans = 0;
 }
 
+/**
+ * @brief Present a known key to the simulated reader.
+ * @param address ROM identifier of the presented iButton.
+ */
 void key(std::string_view address)
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -76,6 +94,10 @@ void key(std::string_view address)
     auto_fresh = true;
 }
 
+/**
+ * @brief Present an unconfirmed key before debounce completes.
+ * @param address ROM address to present during iButton enrollment.
+ */
 void candidate(std::string_view address)
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -91,6 +113,7 @@ void candidate(std::string_view address)
     ready = auto_fresh = true;
 }
 
+/** @brief Simulate removing a key from the reader. */
 void release()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -103,6 +126,10 @@ void release()
     ready = auto_fresh = true;
 }
 
+/**
+ * @brief Inject a failure into the simulated device.
+ * @param error Failure code returned or injected by the fixture.
+ */
 void fail(std::string_view error)
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -113,6 +140,10 @@ void fail(std::string_view error)
     auto_fresh = true;
 }
 
+/**
+ * @brief Supply the next sensor sample to the controller under test.
+ * @param value Sample to make available to the controller.
+ */
 void reading(const IbuttonReading& value)
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -122,6 +153,10 @@ void reading(const IbuttonReading& value)
     auto_fresh = false;
 }
 
+/**
+ * @brief Supply a discovery response for the test bus.
+ * @param addresses Simulated device addresses returned by discovery.
+ */
 void scan(const std::vector<std::string>& addresses)
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -131,18 +166,30 @@ void scan(const std::vector<std::string>& addresses)
     discovery.updatedAtMs = now_ms();
 }
 
+/**
+ * @brief Supply a discovery response for the test bus.
+ * @param value Discovery result returned by the fake driver.
+ */
 void scan(const IbuttonScanSnapshot& value)
 {
     std::lock_guard<std::mutex> lock(mutex);
     discovery = value;
 }
 
+/**
+ * @brief Inspect the iButton port assigned by the controller.
+ * @return Configured reader port.
+ */
 std::string configured()
 {
     std::lock_guard<std::mutex> lock(mutex);
     return port;
 }
 
+/**
+ * @brief Count explicit discovery requests since reset.
+ * @return Number of scans requested from the simulated driver.
+ */
 unsigned scan_calls()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -150,11 +197,20 @@ unsigned scan_calls()
 }
 }  // namespace ibutton_fake
 
+/**
+ * @brief Initialize the host reader state.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t ibutton_init()
 {
     return ESP_OK;
 }
 
+/**
+ * @brief Capture the selected reader port for test assertions.
+ * @param requested Requested sensor or port selection.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t ibutton_configure(std::string_view requested)
 {
     if (!requested.empty() && !known_port(requested))
@@ -174,6 +230,10 @@ esp_err_t ibutton_configure(std::string_view requested)
     return ESP_OK;
 }
 
+/**
+ * @brief Return the latest simulated touch state.
+ * @return Reader state and the last observed key.
+ */
 IbuttonReading ibutton_read()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -191,6 +251,12 @@ IbuttonReading ibutton_read()
     return result;
 }
 
+/**
+ * @brief Record a key enrollment scan request.
+ * @param requested Requested sensor or port selection.
+ * @param snapshot Snapshot receiving the requested data.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t ibutton_request_scan(std::string_view requested, bool, IbuttonScanSnapshot& snapshot)
 {
     if (!known_port(requested))
@@ -205,6 +271,12 @@ esp_err_t ibutton_request_scan(std::string_view requested, bool, IbuttonScanSnap
     return ESP_OK;
 }
 
+/**
+ * @brief Convert a textual key ROM into its binary representation.
+ * @param text Textual iButton ROM identifier.
+ * @param bytes Buffer for the eight decoded ROM bytes.
+ * @return True if the address has been decoded successfully.
+ */
 bool ibutton_parse_address(std::string_view text, std::array<std::uint8_t, 8>& bytes)
 {
     if (text.size() != 16)
@@ -226,17 +298,23 @@ bool ibutton_parse_address(std::string_view text, std::array<std::uint8_t, 8>& b
     return true;
 }
 
+/**
+ * @brief Keep the host reader idle until the fixture supplies a sample.
+ * @return False because the fixture has no background worker.
+ */
 bool ibutton_worker_step()
 {
     return false;
 }
 
+/** @brief Cancel outstanding enrollment requests. */
 void ibutton_cancel_scans()
 {
     std::lock_guard<std::mutex> lock(mutex);
     discovery = {};
 }
 
+/** @brief Block repeated acceptance of the same continuous touch. */
 void ibutton_require_release()
 {
     std::lock_guard<std::mutex> lock(mutex);

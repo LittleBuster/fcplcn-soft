@@ -1,3 +1,7 @@
+/**
+ * @file system-metrics.test.ts
+ * @brief Host counter deltas, sampling gaps and resets.
+ */
 /** System monitor sampling, gaps, aggregation, retention and remote access boundaries. */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';

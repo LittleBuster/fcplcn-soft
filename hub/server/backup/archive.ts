@@ -1,4 +1,7 @@
-/** @file Portable encrypted ZIP. Entry names are opaque, paths come only from the local allowlist. */
+/**
+ * @file archive.ts
+ * @brief Portable encrypted ZIP. Entry names are opaque, paths come only from the local allowlist.
+ */
 import { createHash } from 'node:crypto';
 import { createReadStream, openAsBlob } from 'node:fs';
 import { mkdir, open, stat, statfs, utimes } from 'node:fs/promises';
@@ -30,7 +33,9 @@ type Manifest = ArchiveInfo & {
   mode: HubConfig['mode'];
   files: Item[];
 };
+/** @brief Report a backup failure with operator-facing context. */
 export class BackupError extends Error {
+  /** @brief Pair a backup or restore failure with its HTTP response status. */
   constructor(
     message: string,
     readonly status = 400,
@@ -38,29 +43,35 @@ export class BackupError extends Error {
     super(message);
   }
 }
+/** @brief Reject an invalid archive precondition. */
 function check(condition: unknown): asserts condition {
   if (!condition) throw new BackupError('Формат, состав или целостность ZIP не прошли проверку.');
 }
+/** @brief Validate the supplied archive password. */
 export function archivePassword(value: unknown): string {
   if (typeof value !== 'string' || value.length < 12 || Buffer.byteLength(value) > 256)
     throw new BackupError('Пароль архива должен содержать от 12 символов до 256 байт.');
   return value;
 }
+/** @brief Check free space before writing or expanding a backup. */
 export async function checkSpace(directory: string, bytes: number) {
   const { bavail, bsize } = await statfs(directory);
   if (bavail * bsize < bytes + 32 * MiB)
     throw new BackupError('Недостаточно места для копии и безопасного отката.', 507);
 }
 
+/** @brief Compute the digest used by the archive manifest. */
 async function digest(path: string) {
   const hash = createHash('sha256');
   for await (const part of createReadStream(path)) hash.update(part);
   return hash.digest('hex');
 }
+/** @brief Generate the numbered ZIP entry name for a manifest index. */
 function entryName(index: number) {
   return 'data-' + String(index).padStart(5, '0');
 }
 
+/** @brief Write a backup archive from the prepared snapshot. */
 export async function pack(
   path: string,
   directory: string,
@@ -112,9 +123,11 @@ export async function pack(
   }
 }
 
+/** @brief Check a stored backup timestamp. */
 function validDate(value: unknown) {
   return typeof value === 'string' && value.length < 40 && Number.isFinite(Date.parse(value));
 }
+/** @brief Verify manifest metadata and declared archive entries. */
 function validate(m: Manifest, product: Product, mode: HubConfig['mode']) {
   check(
     m &&
@@ -139,6 +152,7 @@ function validate(m: Manifest, product: Product, mode: HubConfig['mode']) {
   if (m.mode !== mode)
     throw new BackupError('Копии демонстрационного и рабочего хаба несовместимы.');
 }
+/** @brief Extract validated backup entries into the staging directory. */
 async function extract(entry: FileEntry, write: (chunk: Uint8Array) => Promise<void>) {
   let left = entry.uncompressedSize;
   const hash = createHash('sha256');

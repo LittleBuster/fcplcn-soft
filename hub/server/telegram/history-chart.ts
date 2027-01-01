@@ -1,4 +1,7 @@
-/** @file Render Telegram history charts on the real time axis, with gaps for missing samples. */
+/**
+ * @file history-chart.ts
+ * @brief Render Telegram history charts on the real time axis, with gaps for missing samples.
+ */
 import type { ConnectionFleetHistory, ConnectionHistory } from '../../shared/activity.js';
 import type { HeatingHistory } from '../../shared/heating-history.js';
 import type { HistoryPeriod } from '../../shared/history-routes.js';
@@ -35,6 +38,7 @@ const clock = new Intl.DateTimeFormat('ru-RU', {
 });
 const date = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit' });
 
+/** @brief Format a plot label for a chat image. */
 const label = (value: string, x: number, y: number, size: number, color = text, end = false) =>
   `<text x="${x}" y="${y}" font-size="${size}" fill="${color}"${end ? ' text-anchor="end"' : ''}>${value
     .replaceAll(/[\u0000-\u001f\ufffe\uffff]/gu, ' ')
@@ -42,11 +46,13 @@ const label = (value: string, x: number, y: number, size: number, color = text, 
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')}</text>`;
 
+/** @brief Fit a caption into the chart’s available width. */
 function shorten(value: string, limit: number): string {
   const letters = Array.from(value);
   return letters.length <= limit ? value : letters.slice(0, limit - 1).join('') + '…';
 }
 
+/** @brief Map history timestamps to horizontal chart coordinates. */
 function timeline(history: HistoryWindow): Plot {
   const start = Date.parse(history.from);
   const duration = Math.max(1, Date.parse(history.to) - start);
@@ -64,6 +70,7 @@ function timeline(history: HistoryWindow): Plot {
   };
 }
 
+/** @brief Render time and value guides for a plot. */
 function axis(plot: Plot, top: number, bottom: number): string {
   return plot.tick
     .map(
@@ -74,10 +81,12 @@ function axis(plot: Plot, top: number, bottom: number): string {
     .join('');
 }
 
+/** @brief Compose a single chart panel. */
 function card(y: number, height: number, title: string): string {
   return `<rect x="39" y="${y}" width="882" height="${height}" rx="14" fill="${surface}"/>${label(title, 60, y + 34, 24)}`;
 }
 
+/** @brief Wrap the graph panels in a complete SVG image. */
 function document(
   history: HistoryWindow,
   title: string,
@@ -104,6 +113,7 @@ function document(
   ].join('');
 }
 
+/** @brief Draw measured temperature series. */
 function temperatures(title: string, plot: Plot, all: Series[]): Panel | null {
   const series = all.filter(({ readings }) => readings.some(({ value }) => value !== null));
   if (!series.length) return null;
@@ -156,6 +166,7 @@ function temperatures(title: string, plot: Plot, all: Series[]): Panel | null {
   };
 }
 
+/** @brief Draw confirmed equipment state intervals. */
 function stateTracks(title: string, plot: Plot, tracks: Track[], description: string): Panel {
   const height = 100 + tracks.length * 36;
   return {
@@ -186,6 +197,7 @@ function stateTracks(title: string, plot: Plot, tracks: Track[], description: st
   };
 }
 
+/** @brief Build a thermostat chart image for Telegram. */
 export function thermostatChartSvg(history: ThermostatHistory): string | null {
   const plot = timeline(history);
   const setpoint: Reading[] = history.intervals.flatMap(({ from, to, setpointC }, index) => {
@@ -222,6 +234,7 @@ export function thermostatChartSvg(history: ThermostatHistory): string | null {
     : null;
 }
 
+/** @brief Build a heating chart image for Telegram. */
 export function heatingChartSvg(history: HeatingHistory): string | null {
   const plot = timeline(history);
   const pipe = (
@@ -300,6 +313,7 @@ export function heatingChartSvg(history: HeatingHistory): string | null {
   return panels.length ? document(history, 'Отопление', history.deviceName, panels) : null;
 }
 
+/** @brief Build a device connection chart image for Telegram. */
 export function connectionChartSvg(
   history: ConnectionHistory | ConnectionFleetHistory,
   deviceName?: string,

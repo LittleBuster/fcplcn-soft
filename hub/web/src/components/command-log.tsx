@@ -1,12 +1,14 @@
-/** @file Список отправленных команд с результатами, подтверждёнными PLC. */
-
+/**
+ * @file command-log.tsx
+ * @brief Список отправленных команд с результатами, подтверждёнными PLC.
+ */
 import type { CommandView, DeviceView } from '../../../shared/types.js';
 import { activityActorLabel, activityDateTime } from '../features/activity/labels';
 import { Icon } from '../icons';
 import { commandText, moduleIcons, time, titles } from '../model';
 import { Empty } from './common';
 
-/** Показывает результат каждой команды отдельно от факта её отправки на сервер. */
+/** @brief Показывает результат каждой команды отдельно от факта её отправки на сервер. */
 export function CommandLog({
   commands,
   devices,

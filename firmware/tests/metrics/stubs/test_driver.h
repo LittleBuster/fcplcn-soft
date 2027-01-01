@@ -1,3 +1,8 @@
+/**
+ * @file test_driver.h
+ * @brief Host test controls for processor temperature driver with injected installation and read
+ * errors.
+ */
 #pragma once
 
 #include <atomic>

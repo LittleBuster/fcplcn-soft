@@ -1,5 +1,7 @@
-/** @file Редактор упорядоченных действий над оборудованием PLC. */
-
+/**
+ * @file editor-actions.tsx
+ * @brief Редактор упорядоченных действий над оборудованием PLC.
+ */
 import { houseSecurityAction } from '../../../../shared/scene-targets.js';
 import type { SceneAction } from '../../../../shared/types.js';
 import { Icon } from '../../icons';
@@ -22,7 +24,7 @@ type EditorActionsProps = Pick<SceneEditorProps, 'definition' | 'devices' | 'dis
     | 'reorder'
   >;
 
-/** Строки действий используют стабильные id и меняют только локальный черновик. */
+/** @brief Строки действий используют стабильные id и меняют только локальный черновик. */
 export function EditorActions({
   definition,
   devices,

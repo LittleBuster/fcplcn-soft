@@ -1,4 +1,7 @@
-/** @file Durable local administrator sessions without a server expiry, plus login throttling. */
+/**
+ * @file auth.ts
+ * @brief Durable local administrator sessions without a server expiry, plus login throttling.
+ */
 import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname } from 'node:path';
@@ -9,21 +12,25 @@ const cookieName = 'fcplcn_hub_session';
 // Browsers cap cookie lifetimes; active panels renew daily without expiring the server session.
 const cookieLifetimeSeconds = 400 * 24 * 60 * 60;
 const cookieRenewalMs = 24 * 60 * 60 * 1000;
+/** @brief Manage login requirements and signed-in sessions for the local web interface. */
 export class Sessions {
   private sessions: Set<string>;
   private readonly store: SessionStore;
   private binding: string;
   private readonly renewAfter = new Map<string, number>();
   private readonly failures = new Map<string, { until: number; attempts: number }>();
+  /** @brief Restore sessions bound to the current account credentials. */
   constructor(private readonly credentials: HubCredentials) {
     this.store = new SessionStore(dirname(credentials.path));
     this.binding = credentials.sessionBinding();
     this.sessions = this.store.load(this.binding);
   }
+  /** @brief Check whether local authentication is configured. */
   get required(): boolean {
     return true;
   }
 
+  /** @brief Read the session token from the request. */
   private token(request: IncomingMessage): string {
     const raw = request.headers.cookie
       ?.split(';')
@@ -31,10 +38,12 @@ export class Sessions {
     const token = raw ? raw.trim().slice(cookieName.length + 1) : '';
     return /^[a-f0-9]{64}$/.test(token) ? token : '';
   }
+  /** @brief Resolve the stored identity of a session. */
   private key(token: string): string {
     return createHash('sha256').update(token).digest('hex');
   }
 
+  /** @brief Check the session against current account state. */
   authenticated(request: IncomingMessage, response?: ServerResponse): boolean {
     if (!this.credentials.available) return false;
     this.syncCredentials();
@@ -56,6 +65,7 @@ export class Sessions {
     this.store.save(binding, this.sessions, () => {});
   }
 
+  /** @brief Set a session cookie after login. */
   private cookie(response: ServerResponse, token: string): void {
     response.setHeader(
       'Set-Cookie',
@@ -186,6 +196,7 @@ export class Sessions {
     return 200;
   }
 
+  /** @brief End the current local session. */
   logout(request: IncomingMessage, response: ServerResponse): void {
     const key = this.key(this.token(request));
     const next = new Set(this.sessions);
@@ -197,6 +208,7 @@ export class Sessions {
     this.clearCookie(response);
   }
 
+  /** @brief Expire the browser session cookie. */
   private clearCookie(response: ServerResponse): void {
     response.setHeader(
       'Set-Cookie',

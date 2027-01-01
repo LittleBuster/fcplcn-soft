@@ -1,3 +1,7 @@
+/**
+ * @file security.tsx
+ * @brief House security status and sensor details.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { CameraSecurityDeviceBindings } from '../../hub/shared/cameras';
 import type { HouseSecurityView } from '../../hub/shared/types';
@@ -39,6 +43,7 @@ export interface SecuritySnapshot {
   online: boolean;
 }
 
+/** @brief Format the current alarm state. */
 function status(channel: Channel, online: boolean) {
   const data = channel.tile.module?.data;
   if (data?.enabled === false) return 'Модуль выключен';
@@ -51,6 +56,7 @@ function status(channel: Channel, online: boolean) {
   return data?.readyToArm === false ? 'Охрана снята · Постановка недоступна' : 'Охрана снята';
 }
 
+/** @brief Display security status and sensor tiles by controller. */
 export function SecurityDetails({
   channels,
   online,

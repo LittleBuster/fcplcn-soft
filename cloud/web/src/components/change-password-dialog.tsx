@@ -1,9 +1,14 @@
+/**
+ * @file change-password-dialog.tsx
+ * @brief Password change form and feedback for an administrator account.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CloudUser } from '../../../shared/api.js';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
 
+/** @brief Confirm and submit an administrator password change. */
 export function ChangePasswordDialog({
   user,
   onClose,

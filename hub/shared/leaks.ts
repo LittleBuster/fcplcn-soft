@@ -1,18 +1,26 @@
-/** @file PLC-owned water protection telemetry and display state. */
+/**
+ * @file leaks.ts
+ * @brief PLC-owned water protection telemetry and display state.
+ */
 import { isRecord, rows } from './controller-items.js';
 
+/** @brief Recognize a leak protection channel ID. */
 const id = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(value);
+/** @brief Check a sensor or zone display label. */
 const name = (value: unknown) =>
   typeof value === 'string' &&
   value.trim().length > 0 &&
   value.length <= 64 &&
   !/[\x00-\x1f\x7f]/.test(value);
+/** @brief Validate optional valve feedback. */
 const feedback = (value: unknown) => value === null || typeof value === 'boolean';
 
+/** @brief Check a leak configuration revision. */
 export function validLeakRevision(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
 }
 
+/** @brief Check zone, sensor and valve telemetry before display. */
 export function validLeakTelemetry(item: Record<string, unknown>): boolean {
   if (
     typeof item.relayId !== 'string' ||
@@ -49,6 +57,7 @@ export function validLeakTelemetry(item: Record<string, unknown>): boolean {
   return true;
 }
 
+/** @brief Summarize confirmed leak and valve state for the user. */
 export function leakStatus(item: Record<string, unknown>, fresh: boolean, enabled: boolean) {
   const sensors = rows(item.sensors);
   const wet = fresh && sensors.some((sensor) => sensor.wet === true);

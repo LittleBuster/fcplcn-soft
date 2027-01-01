@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleDetection": "legacy",
+    "strict": true,
+    "types": ["node", "electron"],
+    "noEmitOnError": true,
+    "rootDir": ".",
+    "outDir": ".build"
+  },
+  "include": ["src/**/*.cts", "renderer/**/*.ts"]
+}

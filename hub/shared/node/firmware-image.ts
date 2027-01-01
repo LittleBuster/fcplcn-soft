@@ -1,4 +1,7 @@
-/** @file Host-side ESP32-S3 application validation; the PLC repeats validation before boot selection. */
+/**
+ * @file firmware-image.ts
+ * @brief Host-side ESP32-S3 application validation; the PLC repeats validation before boot selection.
+ */
 import { createHash } from 'node:crypto';
 
 export interface FirmwareImage {

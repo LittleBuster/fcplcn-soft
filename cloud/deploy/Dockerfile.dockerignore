@@ -9,7 +9,7 @@
 !hub/server/**
 !hub/src/**
 !hub/web/**
-!hub/scripts/copy-plc-web.mjs
+!hub/scripts/copy-plc-web.mts
 !cloud/
 !cloud/package.json
 !cloud/package-lock.json

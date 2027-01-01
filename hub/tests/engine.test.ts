@@ -46,6 +46,7 @@ const sockets = (bootId = boot) => ({
   items: [{ id: 'socket-1', name: 'Розетка', state: false, actual: false, available: true }],
 });
 
+/** @brief Create an isolated engine fixture for this test. */
 function fixture(overrides: Partial<EngineOptions> = {}) {
   let time = 1000;
   const publications: { topic: string; payload: Record<string, unknown>; expirySeconds: number }[] =
@@ -80,6 +81,7 @@ function fixture(overrides: Partial<EngineOptions> = {}) {
   };
 }
 
+/** @brief Expose a controlled promise so the test can choose when a pending operation completes. */
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => {
@@ -103,6 +105,224 @@ test('retained snapshots display state without authorizing operative commands', 
     assert.equal(f.registry.snapshot().devices[0].controllers.sockets!.fresh, true);
   } finally {
     f.registry.close();
+  }
+});
+
+test('a late status cannot authorize a command or regain a full lifetime on delivery', async () => {
+  const outputs: string[] = [];
+  const f = fixture({ onOutput: (_id, _generation, report) => outputs.push(report.receivedAt) });
+  const topic = 'controllers/sockets/status';
+  const status = () => f.registry.snapshot().devices[0].controllers.sockets!;
+  try {
+    f.live();
+    f.registry.setConnection(false);
+    assert.equal(f.registry.liveBootId(id), undefined);
+    f.advance(120_000);
+    f.registry.setConnection(true);
+    f.receive('system/status', { ...heartbeat(2), uptimeSec: 220 });
+    assert.equal(f.registry.liveBootId(id), boot);
+    f.receive(topic, sockets());
+    f.receive(topic, { ...sockets(), uptimeMs: 110_000 });
+    assert.equal(status().fresh, false);
+    await assert.rejects(f.registry.command(id, 'sockets', 'socket-1', true), /свежих/);
+    assert.equal(outputs.length, 1);
+
+    f.receive(topic, { ...sockets(), uptimeMs: 190_000 });
+    assert.equal(status().fresh, true);
+    const received = status().receivedAt;
+    f.advance(3000);
+    f.receive(topic, { ...sockets(), uptimeMs: 190_000 });
+    assert.equal(status().receivedAt, received);
+    assert.equal(outputs.length, 2);
+    f.advance(2000);
+    f.receive('system/status', { ...heartbeat(3), uptimeSec: 221 });
+    assert.equal(status().fresh, false);
+    await assert.rejects(f.registry.command(id, 'sockets', 'socket-1', true), /свежих/);
+    assert.equal(f.publications.length, 0);
+    f.advance(f.options.staleAfterMs + 1);
+    assert.equal(f.registry.liveBootId(id), undefined);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('equal uptime cannot revive a live status across broker or PLC disconnects', () => {
+  const f = fixture();
+  const topic = 'controllers/sockets/status';
+  const fresh = () => f.registry.snapshot().devices[0].controllers.sockets!.fresh;
+  try {
+    f.live();
+    f.registry.setConnection(false);
+    f.registry.setConnection(true);
+    f.receive(topic, sockets());
+    f.receive('system/status', heartbeat(2));
+    assert.equal(fresh(), false);
+    f.receive(topic, { ...sockets(), uptimeMs: 100_001 });
+    assert.equal(fresh(), true);
+    f.registry.receive(`fcplcn/${id}/availability`, 'offline');
+    assert.equal(f.registry.liveBootId(id), undefined);
+    f.receive('system/status', heartbeat(3));
+    f.receive(topic, { ...sockets(), uptimeMs: 100_001 });
+    assert.equal(fresh(), false);
+    f.receive(topic, { ...sockets('new-boot'), uptimeMs: 450 });
+    assert.equal(fresh(), false);
+    f.receive('system/status', { ...heartbeat(1, 'new-boot'), uptimeSec: 0 });
+    assert.equal(f.registry.liveBootId(id), 'new-boot');
+    assert.equal(fresh(), true);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('delayed telemetry before and after the first heartbeat stays out of alarms and history', () => {
+  const seen: string[] = [];
+  const f = fixture({
+    onHeatingAlarm: () => seen.push('heating'),
+    onPowerAlarm: () => seen.push('power'),
+    onMeteo: () => seen.push('meteo'),
+    onThermostats: () => seen.push('thermostats'),
+  });
+  const report = (uptimeMs: number) => {
+    const base = { bootId: boot, uptimeMs, enabled: true, items: [] };
+    f.receive('controllers/heating/status', { ...base, alarm: true, notify: true });
+    f.receive('controllers/power/status', base);
+    f.receive('controllers/meteo/status', base);
+    f.receive('controllers/thermostats/status', { ...base, commandSequence: 0 });
+  };
+  try {
+    report(40_000);
+    f.receive('system/status', heartbeat());
+    report(50_000);
+    const view = f.registry.snapshot().devices[0];
+    assert.equal(view.monitoring?.power?.fresh, false);
+    assert.equal(view.controllers.thermostats?.fresh, false);
+    assert.equal(view.controllers.meteo?.fresh, false);
+    assert.deepEqual(seen, []);
+    report(100_999);
+    assert.deepEqual(seen, ['heating', 'power', 'meteo', 'thermostats']);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('a later heartbeat delivers deferred alarms and controller reports once on an active boot', () => {
+  const power: (boolean | null)[] = [];
+  const heating: boolean[] = [];
+  const reports: string[] = [];
+  const f = fixture({
+    onPowerAlarm: (_id, _name, data) => power.push(data.items[0].phaseAlarms[0]),
+    onHeatingAlarm: (_id, _name, data) => heating.push(data.alarm),
+    onOutput: () => reports.push('output'),
+    onSecurityAlarm: () => reports.push('security'),
+    onLeaks: () => reports.push('leaks'),
+    onMeteo: () => reports.push('meteo'),
+    onThermostats: () => reports.push('thermostats'),
+  });
+  const alarm = (uptimeMs: number, active: boolean) => {
+    f.receive('controllers/power/status', {
+      bootId: boot,
+      uptimeMs,
+      enabled: true,
+      items: [
+        {
+          id: 'line',
+          name: 'Ввод',
+          notify: true,
+          phaseCount: 1,
+          inputIds: ['in-0/1'],
+          phasePresent: [!active],
+          phaseAlarms: [active],
+        },
+      ],
+    });
+    f.receive('controllers/heating/status', {
+      bootId: boot,
+      uptimeMs,
+      alarm: active,
+      notify: true,
+    });
+  };
+  try {
+    f.receive('system/status', heartbeat());
+    f.advance(1000);
+    alarm(103_100, true);
+    for (const kind of ['sockets', 'security', 'leaks', 'meteo', 'thermostats']) {
+      f.receive(`controllers/${kind}/status`, { ...sockets(), uptimeMs: 103_100, items: [] });
+    }
+    assert.equal(f.registry.snapshot().devices[0].monitoring?.power?.fresh, false);
+    assert.deepEqual([...power, ...heating, ...reports], []);
+    f.advance(6900);
+    f.receive('system/status', { ...heartbeat(2), uptimeSec: 110 });
+    assert.equal(f.registry.snapshot().devices[0].monitoring?.power?.fresh, true);
+    f.advance(1000);
+    f.receive('system/status', { ...heartbeat(3), uptimeSec: 111 });
+    f.advance(1500);
+    alarm(112_500, false);
+    assert.deepEqual(power, [true, false]);
+    assert.deepEqual(heating, [true, false]);
+    assert.deepEqual(reports.sort(), ['leaks', 'meteo', 'output', 'security', 'thermostats']);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('delayed heartbeats cannot revive stale reports or release old button presses', () => {
+  for (const elapsed of [14_000, 61_000]) {
+    const alarms: boolean[] = [];
+    const f = fixture({ onHeatingAlarm: (_id, _name, data) => alarms.push(data.alarm) });
+    const target = 'fcplcn-test-outlet';
+    const press = (sequence: number, uptimeMs: number) =>
+      f.receive('controllers/buttons/press', {
+        bootId: boot,
+        sequence,
+        uptimeMs,
+        id: 'button-a',
+        targetDeviceId: target,
+        targetKind: 'sockets',
+        targetItemId: 'socket-1',
+      });
+    try {
+      f.receive('system/status', heartbeat());
+      if (elapsed > f.options.staleAfterMs) f.registry.setConnection(false);
+      f.advance(elapsed);
+      f.registry.setConnection(true);
+      f.registry.receive(
+        `fcplcn/${target}/system/status`,
+        JSON.stringify({
+          ...heartbeat(1, 'target'),
+          deviceId: target,
+          uptimeSec: 300,
+          buttonCommandVersion: 1,
+        }),
+      );
+      f.registry.receive(
+        `fcplcn/${target}/controllers/sockets/status`,
+        JSON.stringify({
+          ...sockets('target'),
+          uptimeMs: 300_100,
+        }),
+      );
+      f.receive('system/status', { ...heartbeat(2), uptimeSec: 110 });
+      press(1, 110_100);
+      assert.equal(f.publications.length, 0, `delayed by ${elapsed - 10_100} ms`);
+      if (elapsed > f.options.staleAfterMs) {
+        f.receive('controllers/heating/status', {
+          bootId: boot,
+          uptimeMs: 110_100,
+          alarm: true,
+          notify: true,
+        });
+        assert.deepEqual(alarms, []);
+        assert.equal(f.registry.liveBootId(id), undefined);
+      }
+      f.receive('system/status', { ...heartbeat(3), uptimeSec: 100 + elapsed / 1000 });
+      assert.deepEqual(alarms, []);
+      press(2, 100_000 + elapsed);
+      assert.equal(f.publications.length, 1);
+      assert.equal(f.publications[0].topic, `fcplcn/${target}/controllers/sockets/set`);
+    } finally {
+      f.registry.close();
+    }
   }
 });
 
@@ -216,7 +436,7 @@ test('hourly history observes only live meteo packets from the current online PL
     f.receive('controllers/meteo/status', { ...meteo, bootId: 'other-boot' });
     f.receive('controllers/meteo/status', { ...meteo, enabled: false });
     assert.deepEqual(collected, []);
-    f.receive('controllers/meteo/status', meteo);
+    f.receive('controllers/meteo/status', { ...meteo, uptimeMs: 100_001 });
     assert.deepEqual(collected, [id]);
   } finally {
     f.registry.close();
@@ -241,6 +461,8 @@ test('runtime observes live outputs only after matching the heartbeat, never ret
     f.registry.setConnection(true);
     f.receive('system/status', heartbeat(3));
     f.receive(topic, sockets());
+    assert.equal(observed.length, 1, 'An unconfirmed boot cannot remove the duplicate barrier');
+    f.receive(topic, { ...sockets(), uptimeMs: 100_001 });
     assert.equal(observed.length, 2);
     assert.notEqual(observed[0], observed[1]);
   } finally {
@@ -344,7 +566,7 @@ test('the leak protection roster survives a hub restart without retained broker 
   assert.deepEqual(restarted.registry.snapshot().unconfirmedLeakPlcs, [id]);
   restarted.receive(topic, { ...report, enabled: false, items: [], error: 'Ошибка настроек' });
   assert.deepEqual(restarted.registry.snapshot().unconfirmedLeakPlcs, [id]);
-  restarted.receive(topic, { ...report, enabled: false, items: [] });
+  restarted.receive(topic, { ...report, uptimeMs: 100_001, enabled: false, items: [] });
   assert.deepEqual(restarted.registry.snapshot().unconfirmedLeakPlcs, []);
   restarted.registry.close();
 
@@ -661,6 +883,8 @@ test('outages record heartbeat expiry and reconnect only on a fresh validated PL
     f.receive('system/status', heartbeat());
     assert.equal(updates.length, 1);
     f.receive('system/status', heartbeat(2));
+    assert.equal(updates.length, 1, 'a newer sequence with a stale uptime cannot end an outage');
+    f.receive('system/status', { ...heartbeat(3), uptimeSec: 137 });
     assert.deepEqual(updates[1], { ...timeout, onlineAt: new Date(38_001).toISOString() });
     presence('offline');
     presence('offline');
@@ -669,7 +893,7 @@ test('outages record heartbeat expiry and reconnect only on a fresh validated PL
     assert.equal(updates[2].onlineAt, null);
     assert.notEqual(updates[2].id, timeout.id);
     f.advance(1000);
-    f.receive('system/status', heartbeat(3));
+    f.receive('system/status', { ...heartbeat(4), uptimeSec: 138 });
     assert.deepEqual(updates[3], { ...updates[2], onlineAt: new Date(39_001).toISOString() });
 
     f.registry.setConnection(false);
@@ -956,7 +1180,7 @@ test('thermostat scene commands require PLC revision support and send the planne
       );
     await assert.rejects(command(), /не поддерживает проверку ревизии/);
     assert.equal(f.publications.length, 0);
-    f.receive(topic, { ...sockets(), commandRevisionVersion: 1 });
+    f.receive(topic, { ...sockets(), uptimeMs: 100_001, commandRevisionVersion: 1 });
     const result = command();
     const { payload } = f.publications[0];
     assert.equal(payload.baseRevision, 3);

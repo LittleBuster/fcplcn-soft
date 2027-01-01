@@ -1,3 +1,7 @@
+/**
+ * @file app.test.tsx
+ * @brief Validate the server-rendered Preact smoke page.
+ */
 import { renderToString } from 'preact-render-to-string';
 import { expect, test } from 'vitest';
 import { App } from './app';

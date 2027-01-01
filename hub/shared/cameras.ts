@@ -1,4 +1,7 @@
-/** @file Camera settings, individual images and live viewer routes shared by hub and cloud. */
+/**
+ * @file cameras.ts
+ * @brief Camera settings, individual images and live viewer routes shared by hub and cloud.
+ */
 
 // Leave space for the Base64 JSON envelope inside the 2 MiB MQTT packet limit.
 export const MAX_CAMERA_JPEG_BYTES = 1520 * 1024;
@@ -87,6 +90,7 @@ export interface CameraInput {
 
 export type CameraSettings = Omit<CameraInput, 'name' | 'password'> & { hasPassword: boolean };
 
+/** @brief Validate a requested snapshot quality. */
 export function cameraQuality(value: unknown): value is CameraQuality {
   return value === 'low' || value === 'medium' || value === 'high';
 }
@@ -114,6 +118,7 @@ export interface CameraPlaybackProfiles {
   profiles: CameraProfile[];
 }
 
+/** @brief Validate a stream profile identifier. */
 export function cameraProfileId(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -175,6 +180,7 @@ export type MonitorSettings = {
 export type MonitorScreen = MonitorSettings & { screen: number; revision: number };
 export type MonitorView = { owner: string; screens: MonitorScreen[] };
 
+/** @brief Accept a supported camera grid layout. */
 export function monitorLayout(value: unknown): value is MonitorSettings['layout'] {
   return typeof value === 'string' && Object.hasOwn(monitorLayouts, value);
 }
@@ -226,6 +232,7 @@ type CameraPlaybackOptions = CameraSnapshotOptions & {
   archiveAt?: number;
 };
 
+/** @brief Check a nonnegative millisecond timestamp within the archive range. */
 export function cameraArchiveTime(value: unknown): value is number {
   return (
     typeof value === 'number' &&
@@ -235,6 +242,7 @@ export function cameraArchiveTime(value: unknown): value is number {
   );
 }
 
+/** @brief Allow playback to start at most one segment before the requested instant. */
 export function validArchiveStart(value: unknown, requested?: number): value is number {
   return (
     cameraArchiveTime(value) &&
@@ -244,6 +252,7 @@ export function validArchiveStart(value: unknown, requested?: number): value is 
   );
 }
 
+/** @brief Validate archive playback parameters. */
 export function cameraArchiveOptions(
   value: Record<string, unknown>,
 ): value is { from: number; to: number } {
@@ -257,6 +266,7 @@ export function cameraArchiveOptions(
   );
 }
 
+/** @brief Decode archive parameters from the query string. */
 export function cameraArchiveQuery(query: URLSearchParams): { from: number; to: number } | null {
   const from = query.get('from');
   const to = query.get('to');
@@ -266,6 +276,7 @@ export function cameraArchiveQuery(query: URLSearchParams): { from: number; to: 
   return cameraArchiveOptions(value) ? value : null;
 }
 
+/** @brief Read the timestamp of a requested archive download. */
 export function cameraArchiveDownloadQuery(query: URLSearchParams): { at: number } | null {
   const raw = query.get('at');
   if (query.size !== 1 || !/^\d{1,15}$/.test(raw ?? '')) return null;
@@ -273,6 +284,7 @@ export function cameraArchiveDownloadQuery(query: URLSearchParams): { at: number
   return cameraArchiveTime(at) ? { at } : null;
 }
 
+/** @brief Verify the shape of an archive upload grant. */
 export function cameraArchiveDownloadGrant(
   value?: Record<string, unknown>,
 ): value is { id: string; ticket: string; at: number } {
@@ -289,6 +301,7 @@ export function cameraArchiveDownloadGrant(
   );
 }
 
+/** @brief Construct the suggested download name for a recording. */
 export function cameraArchiveDownloadFilename(value: unknown): value is string {
   return (
     typeof value === 'string' && /^FCPLCn-[a-zA-Z0-9_-]{1,100}\.ts$/.exec(value)?.[0] === value
@@ -302,6 +315,7 @@ export type CameraArchiveDownloadUpload = (
   signal: AbortSignal,
 ) => Promise<void>;
 
+/** @brief Check snapshot channel and quality options. */
 export function cameraSnapshotOptions(
   value: Record<string, unknown>,
 ): value is CameraSnapshotOptions {
@@ -312,6 +326,7 @@ export function cameraSnapshotOptions(
   );
 }
 
+/** @brief Parse snapshot options from the query string. */
 export function cameraSnapshotQuery(query: URLSearchParams): CameraSnapshotOptions | null {
   const options = Object.fromEntries(query);
   return query.size === Object.keys(options).length && cameraSnapshotOptions(options)
@@ -319,6 +334,7 @@ export function cameraSnapshotQuery(query: URLSearchParams): CameraSnapshotOptio
     : null;
 }
 
+/** @brief Validate the issued camera stream grant. */
 export function cameraStreamGrant(
   value?: Record<string, unknown>,
 ): value is CameraPlaybackOptions & { id: string; ticket: string } {
@@ -356,18 +372,22 @@ export type CameraMediaUpload = (
   signal: AbortSignal,
 ) => Promise<void>;
 
+/** @brief Recognize a numbered HLS segment filename. */
 export function cameraSegmentName(value: string): boolean {
   return value.length === 19 && segmentName.test(value);
 }
 
+/** @brief Allow only the playlist or a valid segment name. */
 export function cameraMediaName(value: string): boolean {
   return value === 'index.m3u8' || cameraSegmentName(value);
 }
 
+/** @brief Select the MIME type for an HLS resource. */
 export function cameraMediaType(filename: string): string {
   return filename === 'index.m3u8' ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
 }
 
+/** @brief Return the upload byte limit for this media kind. */
 export function cameraMediaLimit(filename: string): number {
   return filename === 'index.m3u8' ? MAX_CAMERA_PLAYLIST_BYTES : MAX_CAMERA_SEGMENT_BYTES;
 }
@@ -402,6 +422,7 @@ export function cameraPlaylistSegments(bytes: Uint8Array): string[] {
   return segments;
 }
 
+/** @brief Parse the stream operation and its scope from the route. */
 export function cameraStreamRoute(method: string, path: string) {
   const match = liveCameraRoute.exec(path);
   if (!match || match[0] !== path) return null;
@@ -413,6 +434,7 @@ export function cameraStreamRoute(method: string, path: string) {
   return null;
 }
 
+/** @brief Identify the security camera binding requested by a route. */
 export function cameraSecurityRoute(method: string, path: string) {
   if (method === 'GET' && path === '/security/cameras') return { kind: 'list' } as const;
   const match = securityBindingRoute.exec(path);

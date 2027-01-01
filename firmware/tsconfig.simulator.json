@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "erasableSyntaxOnly": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "typeRoots": ["../tools/firmware/web-smoke/node_modules/@types"],
+    "paths": { "playwright-core": ["../tools/firmware/web-smoke/node_modules/playwright-core"] }
+  },
+  "include": ["simulator/**/*ts", "tests/browser/*.cts"]
+}

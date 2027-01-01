@@ -1,4 +1,7 @@
-/** @file Предпросмотр обычной клавиатуры Telegram и операций на виртуальных кнопках. */
+/**
+ * @file menu-preview.tsx
+ * @brief Предпросмотр обычной клавиатуры Telegram и операций на виртуальных кнопках.
+ */
 import { useState } from 'preact/hooks';
 import { irrigationDays } from '../../../../../hub/shared/irrigation.js';
 import {
@@ -67,6 +70,7 @@ interface PreviewKey {
   select?: () => void;
 }
 
+/** @brief Preview the bot keyboard against home data without issuing equipment commands. */
 export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
   const [page, setPage] = useState<PreviewPage>({ view: 'home' });
   const [pageIndex, setPageIndex] = useState(0);

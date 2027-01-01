@@ -1,3 +1,7 @@
+/**
+ * @file cameras-monitor.tsx
+ * @brief Monitor layout and multi-home camera selection.
+ */
 /** Independent windows retain local mixed-home grids. Never write these assignments to a hub. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Icon } from '../../hub/web/src/icons';
@@ -20,6 +24,7 @@ import {
 } from './cameras-model';
 import { useArchive, ArchiveControls, ArchiveVideo } from './cameras-archive';
 
+/** @brief Scope camera requests to the selected home. */
 export function transportFor(home: string) {
   return {
     base: 'fcplcn-camera://' + home,
@@ -27,6 +32,7 @@ export function transportFor(home: string) {
   };
 }
 
+/** @brief Build the initial layout of a camera monitor. */
 function initialGrid(context: MonitorContext) {
   let raw = null;
   try {
@@ -58,6 +64,7 @@ async function homeGrid(
   };
 }
 
+/** @brief Follow changes in the available camera list. */
 function useCatalog(initial: MonitorContext) {
   const [context, setContext] = useState(initial);
   const [grid, setGrid] = useState(() => initialGrid(initial));
@@ -171,6 +178,7 @@ function useCatalog(initial: MonitorContext) {
   };
 }
 
+/** @brief Render a standalone multi-camera monitor. */
 export function DetachedMonitor({
   initial,
   releases,

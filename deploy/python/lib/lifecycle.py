@@ -1,4 +1,6 @@
+## @file lifecycle.py
 """Installation, updates, removal, rollback and operator commands."""
+
 from __future__ import annotations
 
 import copy
@@ -9,17 +11,36 @@ import sys
 
 from .backups import make_backup, restore_backup, restore_cloud_address
 from .cloud_endpoint import (
-    choose_endpoint, endpoint_ip, https_origin, normalize_endpoint, resolve_cloud_addresses, url_host,
+    choose_endpoint,
+    endpoint_ip,
+    https_origin,
+    normalize_endpoint,
+    resolve_cloud_addresses,
+    url_host,
 )
-from .common import DeploymentError, atomic_json, docker_prefix, host_platform, point_release, read_json
+from .common import (
+    DeploymentError,
+    atomic_json,
+    docker_prefix,
+    host_platform,
+    point_release,
+    read_json,
+)
 from .docker import HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME, Stack, installed_stack
 from .hub_restore import restore_hub_zip
 from .progress import DeploymentProgress
-from .recovery import finish_recovery, pending_recovery, recovery_command, require_recovered, save_recovery
+from .recovery import (
+    finish_recovery,
+    pending_recovery,
+    recovery_command,
+    require_recovered,
+    save_recovery,
+)
 from .retention import prune_releases
 from .sources import git_origin, prepare_source
 
 
+## @brief Require explicit approval in a terminal or through the noninteractive flag.
 def confirm(question, yes=False):
     if yes:
         return
@@ -29,21 +50,31 @@ def confirm(question, yes=False):
         raise DeploymentError("Операция отменена.")
 
 
+## @brief Validate the platform and assign a persistent project identity.
 def initial_metadata(args, architecture):
     if architecture not in ("linux/amd64", "linux/arm64"):
         raise DeploymentError("Для FCPLCn нужна 64-битная система amd64 или arm64.")
     project = args.project or ("fcplcn" if args.role == "hub" else "fcplcn-cloud")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", project):
-        raise DeploymentError("Имя Docker проекта: 1–40 строчных латинских букв, цифр, '_' или '-'.")
+        raise DeploymentError(
+            "Имя Docker проекта: 1–40 строчных латинских букв, цифр, '_' или '-'."
+        )
     domain = args.domain
     if args.role == "cloud" and not domain and sys.stdin.isatty() and not args.yes:
         domain = choose_endpoint()
     if args.role == "cloud" and not domain:
         raise DeploymentError("Для облака укажите --domain NAME или --ip ADDRESS.")
-    return {"version": 1, "role": args.role, "project": project, "platform": architecture,
-            "domain": normalize_endpoint(domain) if domain else "", "ports": selected_ports(args)}
+    return {
+        "version": 1,
+        "role": args.role,
+        "project": project,
+        "platform": architecture,
+        "domain": normalize_endpoint(domain) if domain else "",
+        "ports": selected_ports(args),
+    }
 
 
+## @brief Merge port overrides with saved values and role-specific defaults.
 def selected_ports(args, previous=None):
     ports = dict(previous or {})
     # Old hub installations without a recorded HTTP port were published on 3000.
@@ -59,18 +90,23 @@ def selected_ports(args, previous=None):
     return ports
 
 
+## @brief Check that the request targets the existing installation's identity.
 def validate_identity(args, metadata):
     if metadata["role"] != args.role:
         raise DeploymentError("Каталог принадлежит другому типу установки FCPLCn.")
     if args.project and args.project != metadata["project"]:
         raise DeploymentError("Имя проекта существующей установки менять нельзя.")
-    if (args.domain and args.action != "change-address"
-            and normalize_endpoint(args.domain) != metadata.get("domain", "")):
+    if (
+        args.domain
+        and args.action != "change-address"
+        and normalize_endpoint(args.domain) != metadata.get("domain", "")
+    ):
         raise DeploymentError("Адрес существующего облака менять этой командой нельзя.")
     if metadata["platform"] != host_platform():
         raise DeploymentError("Архитектура установки отличается от текущей машины.")
 
 
+## @brief Persist the release record and advance the active and rollback links.
 def publish(stack, previous=None):
     atomic_json(stack.release / "release.json", stack.record)
     if previous and previous.release != stack.release:
@@ -92,32 +128,50 @@ def prepare_service_update(old, candidate, progress):
     proposed_mounts = candidate.persistent_mounts(proposed)
     introducing_hub_database = candidate.uses_hub_database and not old.uses_hub_database
     if introducing_hub_database:
-        if candidate.hub_database_volume in previous_volumes or "db" in previous.get("services", {}):
-            raise DeploymentError("В прежнем хабе уже есть служба или том PostgreSQL. Нужен отдельный перенос.")
+        if candidate.hub_database_volume in previous_volumes or "db" in previous.get(
+            "services", {}
+        ):
+            raise DeploymentError(
+                "В прежнем хабе уже есть служба или том PostgreSQL. Нужен отдельный перенос."
+            )
         previous_volumes.add(candidate.hub_database_volume)
-    if (previous_volumes != proposed_volumes
-            or not old.persistent_mounts(previous) <= proposed_mounts
-            or (introducing_hub_database
-                and ("db", candidate.hub_database_volume, "/var/lib/postgresql") not in proposed_mounts)):
-        raise DeploymentError("Обновление меняет подключения постоянных данных. Нужен отдельный перенос.")
+    if (
+        previous_volumes != proposed_volumes
+        or not old.persistent_mounts(previous) <= proposed_mounts
+        or (
+            introducing_hub_database
+            and ("db", candidate.hub_database_volume, "/var/lib/postgresql") not in proposed_mounts
+        )
+    ):
+        raise DeploymentError(
+            "Обновление меняет подключения постоянных данных. Нужен отдельный перенос."
+        )
     old_ids = old.current_service_ids(previous)
     if old.record.get("serviceImages") != old_ids:
         old.record["serviceImages"] = old_ids
         old.write_override()
         atomic_json(old.release / "release.json", old.record)
     old_refs = old.service_images(old.resolved_config(override=False))
-    fallback_images = {service: old_ids[service]
-                       for service, image in candidate.service_images(proposed).items()
-                       if service in old_ids and old_refs.get(service) == image}
+    fallback_images = {
+        service: old_ids[service]
+        for service, image in candidate.service_images(proposed).items()
+        if service in old_ids and old_refs.get(service) == image
+    }
     new_ids = candidate.pull_services(proposed, fallback_images=fallback_images, progress=progress)
     if old.role == "cloud" or old.uses_hub_database:
-        if ("db" not in old_ids or "db" not in new_ids
-                or old.postgres_identity(previous, old_ids["db"])
-                != candidate.postgres_identity(proposed, new_ids["db"])):
-            raise DeploymentError("Меняется основная версия или каталог данных PostgreSQL. Нужен отдельный перенос базы.")
+        if (
+            "db" not in old_ids
+            or "db" not in new_ids
+            or old.postgres_identity(previous, old_ids["db"])
+            != candidate.postgres_identity(proposed, new_ids["db"])
+        ):
+            raise DeploymentError(
+                "Меняется основная версия или каталог данных PostgreSQL. Нужен отдельный перенос базы."
+            )
     return old_ids, new_ids
 
 
+## @brief Resolve a Git revision or preserve a requested local installation.
 def selected_ref(args):
     if args.ref is not None:
         return args.ref
@@ -127,6 +181,7 @@ def selected_ref(args):
     return "main"
 
 
+## @brief Prepare a release, protect existing data and publish after readiness checks.
 def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
     progress = DeploymentProgress(6, on_stage=on_stage)
     with progress.stage("Проверка параметров и текущей установки"):
@@ -146,20 +201,29 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
             metadata["ports"] = selected_ports(args, metadata.get("ports", {}))
             if not existing_metadata:
                 prefix = docker_prefix()
-                suffixes = (["hub-data", "broker-data", HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME] if args.role == "hub" else
-                            ["private", "broker", "cloud", "database", "caddy-data", "caddy-config"])
+                suffixes = (
+                    ["hub-data", "broker-data", HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME]
+                    if args.role == "hub"
+                    else ["private", "broker", "cloud", "database", "caddy-data", "caddy-config"]
+                )
                 for suffix in suffixes:
-                    result = runner.run(prefix + ["volume", "inspect", metadata["project"] + "_" + suffix],
-                                        check=False)
+                    result = runner.run(
+                        prefix + ["volume", "inspect", metadata["project"] + "_" + suffix],
+                        check=False,
+                    )
                     if result.returncode == 0:
-                        raise DeploymentError("Найдены данные прежней неуправляемой установки. Сохраните их и выберите другой --project; автоматическая замена отменена.")
+                        raise DeploymentError(
+                            "Найдены данные прежней неуправляемой установки. Сохраните их и выберите другой --project; автоматическая замена отменена."
+                        )
     readiness = "Запуск контейнеров и проверка готовности"
     if restart:
         with progress.stage(readiness):
             old.start()
         branch = f" --branch {args.ref}" if args.ref in ("main", "develop") else ""
-        print(f"FCPLCn {args.role} запущен с сохранёнными настройками. "
-              f"Для обновления или смены ветки используйте ./install.sh update {args.role}{branch}.")
+        print(
+            f"FCPLCn {args.role} запущен с сохранёнными настройками. "
+            f"Для обновления или смены ветки используйте ./install.sh update {args.role}{branch}."
+        )
         return
 
     with progress.stage("Подготовка исходников FCPLCn"):
@@ -170,15 +234,20 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
         if ref is not None and not remote:
             remote = old.record.get("repo") if old else git_origin(runner, checkout)
             if not remote:
-                raise DeploymentError("Для выбора версии укажите --repo https://github.com/owner/repository.git.")
+                raise DeploymentError(
+                    "Для выбора версии укажите --repo https://github.com/owner/repository.git."
+                )
         fetch = ref is not None
-        source_activity = "Получаю выбранную версию из GitHub" if fetch else "Копирую локальные исходники"
+        source_activity = (
+            "Получаю выбранную версию из GitHub" if fetch else "Копирую локальные исходники"
+        )
         if ref in ("main", "develop"):
             source_activity = f"Получаю ветку {ref} из GitHub"
         # Git may ask for credentials directly in the terminal.
         with progress.activity(source_activity, animate=not fetch):
-            record = prepare_source(runner, state, checkout, role=args.role, repo=remote,
-                                    ref=ref, fetch=fetch)
+            record = prepare_source(
+                runner, state, checkout, role=args.role, repo=remote, ref=ref, fetch=fetch
+            )
         if web_commit:
             if not old or old.role != args.role or record.get("commit") != web_commit:
                 raise DeploymentError("Версия исходников не совпадает с выбранным обновлением.")
@@ -201,10 +270,13 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
         if old:
             progress.note("Проверяю постоянные хранилища и получаю образы служебных контейнеров.")
             old_ids, new_ids = prepare_service_update(old, candidate, progress)
-            up_to_date = (record.get("commit") == old.record.get("commit")
-                          and record["content"] == old.record["content"]
-                          and record["imageId"] == old.record["imageId"] and old_ids == new_ids
-                          and metadata.get("ports") == old.metadata.get("ports"))
+            up_to_date = (
+                record.get("commit") == old.record.get("commit")
+                and record["content"] == old.record["content"]
+                and record["imageId"] == old.record["imageId"]
+                and old_ids == new_ids
+                and metadata.get("ports") == old.metadata.get("ports")
+            )
         elif candidate.uses_hub_database:
             progress.note("Получаю образы PostgreSQL и MQTT-брокера.")
             candidate.prepare_hub_environment()
@@ -228,8 +300,10 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
     if old:
         with progress.stage("Резервная копия перед обновлением"):
             backup = make_backup(old, restart=False, automatic=True, activity=progress.activity)
-            if (record["schema"] != old.record["schema"]
-                    or candidate.uses_hub_database != old.uses_hub_database):
+            if (
+                record["schema"] != old.record["schema"]
+                or candidate.uses_hub_database != old.uses_hub_database
+            ):
                 checkpoint = save_recovery(candidate, "update", backup)
     else:
         with progress.stage("Подготовка настроек и хранилищ новой установки"):
@@ -252,7 +326,9 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
                 old.start()
                 print("Новая версия не запустилась; прежняя версия кода снова работает.")
             else:
-                print("Миграция могла изменить БД. Службы остановлены; автоматического отката БД нет.")
+                print(
+                    "Миграция могла изменить БД. Службы остановлены; автоматического отката БД нет."
+                )
                 print("Для восстановления запустите команду ниже.")
                 print("  " + recovery_command(state, checkpoint))
         raise
@@ -270,6 +346,7 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
         print("Первый вход: admin, пароль пустой. Изменить учётную запись можно в веб-интерфейсе.")
 
 
+## @brief Return to a compatible previous release while preserving current data.
 def rollback(args, runner, state):
     require_recovered(state)
     old = installed_stack(runner, state)
@@ -278,9 +355,14 @@ def rollback(args, runner, state):
         raise DeploymentError("Предыдущего успешно установленного релиза пока нет.")
     record = read_json(previous)
     target = Stack(runner, state, old.metadata, record)
-    if record["schema"] != old.record["schema"] or target.uses_hub_database != old.uses_hub_database:
-        raise DeploymentError(f"Изменилась схема БД. Используйте ./deploy/manage.sh {args.role} restore "
-                              "--backup с согласованной копией.")
+    if (
+        record["schema"] != old.record["schema"]
+        or target.uses_hub_database != old.uses_hub_database
+    ):
+        raise DeploymentError(
+            f"Изменилась схема БД. Используйте ./deploy/manage.sh {args.role} restore "
+            "--backup с согласованной копией."
+        )
     confirm("Вернуть предыдущую версию кода, сохранив текущие данные?", args.yes)
     backup = make_backup(old, restart=False, automatic=True)
     try:
@@ -292,6 +374,7 @@ def rollback(args, runner, state):
     print(f"Возвращена предыдущая версия кода. Данные сохранены; копия: {backup}")
 
 
+## @brief Create a named PLC account on the local hub broker.
 def provision_plc(args, stack):
     if args.role != "hub":
         raise DeploymentError("Учётные записи PLC добавляются только на локальном хабе.")
@@ -299,12 +382,17 @@ def provision_plc(args, stack):
     if not identifier and sys.stdin.isatty() and not args.yes:
         identifier = input("deviceId контроллера: ").strip()
     if not identifier or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", identifier):
-        raise DeploymentError("Укажите --plc-id с deviceId контроллера (латиница, цифры, '_' или '-').")
+        raise DeploymentError(
+            "Укажите --plc-id с deviceId контроллера (латиница, цифры, '_' или '-')."
+        )
     import secrets
+
     password = secrets.token_urlsafe(24)
-    stack.compose(["run", "--rm", "--no-deps", "broker-setup", "plc"],
-                  extra={"FCPLCN_PLC_ID": identifier, "FCPLCN_PLC_PASSWORD": password},
-                  label="Добавление отдельной учётной записи PLC")
+    stack.compose(
+        ["run", "--rm", "--no-deps", "broker-setup", "plc"],
+        extra={"FCPLCN_PLC_ID": identifier, "FCPLCN_PLC_PASSWORD": password},
+        label="Добавление отдельной учётной записи PLC",
+    )
     stack.compose(["restart", "broker"], label="Применение MQTT учётной записи")
     print(f"MQTT логин PLC: {identifier}\nMQTT пароль PLC: {password}")
     print("Пароль показан только по явной команде plc; сохраните его в настройках контроллера.")
@@ -320,7 +408,9 @@ def renew_certificates(stack):
         try:
             stack.start()
         except DeploymentError:
-            print("Не удалось запустить все службы; проверьте status и сохранённую резервную копию.")
+            print(
+                "Не удалось запустить все службы; проверьте status и сохранённую резервную копию."
+            )
         raise
     print("Сертификаты облачного MQTT проверены; при приближении срока выполнено продление.")
     print(f"Резервная копия перед проверкой: {backup}")
@@ -349,21 +439,34 @@ def change_cloud_address(args, old, checkout):
     with progress.stage("Проверка нового адреса и конфигурации облака"):
         addresses = resolve_cloud_addresses(endpoint)
         if endpoint_ip(endpoint) is None:
-            progress.note(f"DNS для {endpoint} → {', '.join(addresses)}. Проверьте, что адреса ведут на этот VPS.")
+            progress.note(
+                f"DNS для {endpoint} → {', '.join(addresses)}. Проверьте, что адреса ведут на этот VPS."
+            )
         config = candidate.resolved_config()
         services = config.get("services", {})
         cloud = services.get("cloud", {}).get("environment", {})
         caddy = services.get("caddy", {}).get("environment", {})
-        if (cloud.get("FCPLCN_CLOUD_PUBLIC_ORIGIN") != origin
-                or cloud.get("FCPLCN_CLOUD_PUBLIC_MQTT_URL") != mqtt
-                or caddy.get("FCPLCN_DOMAIN") != endpoint
-                or (endpoint_ip(endpoint) is not None and caddy.get("FCPLCN_CADDY_TLS_POLICY") != "ip_tls")):
-            raise DeploymentError("Текущая конфигурация не поддерживает новый адрес. Сначала обновите облако.")
+        if (
+            cloud.get("FCPLCN_CLOUD_PUBLIC_ORIGIN") != origin
+            or cloud.get("FCPLCN_CLOUD_PUBLIC_MQTT_URL") != mqtt
+            or caddy.get("FCPLCN_DOMAIN") != endpoint
+            or (
+                endpoint_ip(endpoint) is not None
+                and caddy.get("FCPLCN_CADDY_TLS_POLICY") != "ip_tls"
+            )
+        ):
+            raise DeploymentError(
+                "Текущая конфигурация не поддерживает новый адрес. Сначала обновите облако."
+            )
         volumes = old.expected_volumes()
         if set(candidate.volume_names(config).values()) != volumes:
-            raise DeploymentError("Постоянные тома не совпадают с проектом облака. Смена адреса отменена.")
-        old.runner.run(old.prefix + ["volume", "inspect", *sorted(volumes)],
-                       label="Проверка наличия томов облака перед остановкой служб")
+            raise DeploymentError(
+                "Постоянные тома не совпадают с проектом облака. Смена адреса отменена."
+            )
+        old.runner.run(
+            old.prefix + ["volume", "inspect", *sorted(volumes)],
+            label="Проверка наличия томов облака перед остановкой служб",
+        )
     progress.note(f"Новые адреса: {origin} и {mqtt}")
     progress.note("На время копирования и проверки сертификатов облако будет недоступно.")
     progress.note("После смены адреса потребуется заново привязать хабы к своим домам.")
@@ -376,9 +479,17 @@ def change_cloud_address(args, old, checkout):
         with progress.stage("Изменение адреса и перевыпуск сертификата MQTT"):
             checkpoint = save_recovery(old, "change-address", backup)
             # Use this installer's migration helper even on releases predating the command.
-            old.runner.run(["sh", checkout / "cloud/deploy/setup.sh", endpoint,
-                            "--previous-address", previous], env=candidate.environment(),
-                           label="Проверка прежнего адреса, проекта и обновление настроек облака")
+            old.runner.run(
+                [
+                    "sh",
+                    checkout / "cloud/deploy/setup.sh",
+                    endpoint,
+                    "--previous-address",
+                    previous,
+                ],
+                env=candidate.environment(),
+                label="Проверка прежнего адреса, проекта и обновление настроек облака",
+            )
         with progress.stage("Запуск служб и проверка HTTPS по новому адресу"):
             candidate.start(verify_https=True)
             atomic_json(old.state / "metadata.json", candidate.metadata)
@@ -394,7 +505,9 @@ def change_cloud_address(args, old, checkout):
             finish_recovery(old)
         except BaseException:
             progress.note("Не удалось завершить откат. Команда для восстановления из копии:")
-            progress.note(recovery_command(old.state, checkpoint or {"role": "cloud", "safety": str(backup)}))
+            progress.note(
+                recovery_command(old.state, checkpoint or {"role": "cloud", "safety": str(backup)})
+            )
             raise
         progress.note("Восстановлены прежние настройки облака. Службы запущены.")
         raise
@@ -404,6 +517,7 @@ def change_cloud_address(args, old, checkout):
     print("На хабе в разделе «Облако» удалите прежнюю привязку и введите новый адрес и код.")
 
 
+## @brief Route an operator command after checking its role and recovery requirements.
 def operate(args, runner, state, checkout):
     if args.action == "change-address" and args.role != "cloud":
         raise DeploymentError("Смена адреса поддерживается только для облака.")
@@ -421,7 +535,9 @@ def operate(args, runner, state, checkout):
     if args.action == "restore":
         if not args.backup:
             raise DeploymentError("Укажите каталог полной копии: restore --backup /path/to/backup.")
-        current = installed_stack(runner, state) if (state / "current/release.json").is_file() else None
+        current = (
+            installed_stack(runner, state) if (state / "current/release.json").is_file() else None
+        )
         if current:
             metadata = current.metadata
         else:
@@ -429,19 +545,38 @@ def operate(args, runner, state, checkout):
             metadata = saved.get("metadata", {})
             expected = args.project or ("fcplcn" if args.role == "hub" else "fcplcn-cloud")
             if metadata.get("project") != expected:
-                raise DeploymentError("Имя проекта копии отличается; укажите соответствующий --project.")
+                raise DeploymentError(
+                    "Имя проекта копии отличается; укажите соответствующий --project."
+                )
         validate_identity(args, metadata)
-        target = restore_backup(runner, state, metadata, args.backup, current=current,
-                                confirm=lambda question: confirm(question, args.yes))
+        target = restore_backup(
+            runner,
+            state,
+            metadata,
+            args.backup,
+            current=current,
+            confirm=lambda question: confirm(question, args.yes),
+        )
         publish(target, current)
         print("FCPLCn восстановлен из полной резервной копии.")
         return
     if args.action == "status" and (checkpoint := pending_recovery(state)):
         validate_identity(args, checkpoint)
-        print("Установка ожидает восстановления данных. Выполните " + recovery_command(state, checkpoint))
-        runner.run(docker_prefix() + ["ps", "--all", "--filter",
-                                     f"label=com.docker.compose.project={checkpoint['project']}"],
-                   capture=False, label="Состояние служб FCPLCn")
+        print(
+            "Установка ожидает восстановления данных. Выполните "
+            + recovery_command(state, checkpoint)
+        )
+        runner.run(
+            docker_prefix()
+            + [
+                "ps",
+                "--all",
+                "--filter",
+                f"label=com.docker.compose.project={checkpoint['project']}",
+            ],
+            capture=False,
+            label="Состояние служб FCPLCn",
+        )
         return
     if args.action not in ("status", "logs"):
         require_recovered(state)
@@ -452,13 +587,21 @@ def operate(args, runner, state, checkout):
         print(f"FCPLCn {args.role}; проект {stack.project}; версия {version}")
         stack.compose(["ps"], capture=False, label="Состояние служб")
     elif args.action == "logs":
-        stack.compose(["logs", "--tail", "100"] + (["--follow"] if args.follow else []),
-                      capture=False, label="Журнал служб")
+        stack.compose(
+            ["logs", "--tail", "100"] + (["--follow"] if args.follow else []),
+            capture=False,
+            label="Журнал служб",
+        )
     elif args.action == "remove":
-        confirm(f"Удалить контейнеры и сети FCPLCn {stack.role} (проект {stack.project})? "
-                "Базы, настройки и резервные копии сохранятся.", args.yes)
+        confirm(
+            f"Удалить контейнеры и сети FCPLCn {stack.role} (проект {stack.project})? "
+            "Базы, настройки и резервные копии сохранятся.",
+            args.yes,
+        )
         stack.remove()
-        print(f"Контейнеры FCPLCn {stack.role} удалены. Постоянные данные сохранены в {state} и томах Docker.")
+        print(
+            f"Контейнеры FCPLCn {stack.role} удалены. Постоянные данные сохранены в {state} и томах Docker."
+        )
     elif args.action == "backup":
         make_backup(stack)
     elif args.action == "restore-zip":

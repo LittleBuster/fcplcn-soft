@@ -1,4 +1,7 @@
-/** @file Read and retire the original pending Telegram deliveries after cloud acknowledgement. */
+/**
+ * @file telegram-deliveries.ts
+ * @brief Read and retire the original pending Telegram deliveries after cloud acknowledgement.
+ */
 import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 import type { HubDatabase } from '../database.js';
 import { plainMessage } from './notifications.js';
@@ -10,6 +13,7 @@ export interface LegacyTelegramDelivery {
   message: string;
 }
 
+/** @brief Read unacknowledged alarm deliveries from the legacy bot store. */
 export async function readLegacyTelegramDeliveries(
   database: HubDatabase,
   tokenHash: string,
@@ -40,6 +44,7 @@ export async function readLegacyTelegramDeliveries(
   return deliveries;
 }
 
+/** @brief Mark migrated legacy alarm deliveries as transferred. */
 export async function acknowledgeLegacyTelegramDeliveries(
   database: HubDatabase,
   tokenHash: string,

@@ -1,4 +1,7 @@
-/** @file Observe confirmed thermostat state and produce temperature and relay timelines. */
+/**
+ * @file thermostat-history.ts
+ * @brief Observe confirmed thermostat state and produce temperature and relay timelines.
+ */
 import { log } from '../shared/node/service-log.js';
 import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type {
@@ -19,6 +22,7 @@ const checkpointPeriod = 30_000;
 const nameCheckpointPeriod = 60 * minute;
 const maxReportGap = 45_000;
 const maxPending = 16_384;
+/** @brief Format a persisted sample timestamp. */
 const iso = (value: number) => new Date(value).toISOString();
 
 type HistoryDevice = Pick<DeviceView, 'id' | 'name' | 'online' | 'controllers'> &
@@ -64,21 +68,27 @@ export interface ThermostatArchive {
   removeDevice(deviceId: string): Promise<void>;
 }
 
+/** @brief Identify a thermostat history series. */
 const seriesKey = ({ deviceId, thermostatId }: Address) => JSON.stringify([deviceId, thermostatId]);
+/** @brief Identify a confirmed thermostat relay interval. */
 const spanKey = (span: Span) => `${seriesKey(span)}:${span.startMs}`;
+/** @brief Identify a thermostat temperature measurement. */
 const sampleKey = (sample: Sample) => `${seriesKey(sample)}:${sample.atMs}`;
 
+/** @brief Keep thermostat history in memory for demonstration mode. */
 class MemoryArchive implements ThermostatArchive {
   private readonly series = new Map<string, Series>();
   private readonly spans = new Map<string, Span>();
   private readonly samples = new Map<string, Sample>();
 
+  /** @brief Retain new temperature measurements and relay intervals in memory. */
   async write(batch: HistoryBatch) {
     for (const row of batch.series) this.series.set(seriesKey(row), row);
     for (const row of batch.spans) this.spans.set(spanKey(row), row);
     for (const row of batch.samples) this.samples.set(sampleKey(row), row);
   }
 
+  /** @brief Read thermostat observations within the selected range. */
   async read(address: Address, from: number, to: number): Promise<HistoryRecords> {
     const key = seriesKey(address);
     return {
@@ -92,6 +102,7 @@ class MemoryArchive implements ThermostatArchive {
     };
   }
 
+  /** @brief Expire old thermostat samples and intervals. */
   async prune(cutoff: number) {
     for (const [key, span] of this.spans) if (span.endMs < cutoff) this.spans.delete(key);
     for (const [key, sample] of this.samples) if (sample.atMs < cutoff) this.samples.delete(key);
@@ -100,6 +111,7 @@ class MemoryArchive implements ThermostatArchive {
       if (series.seenMs < cutoff && !active.has(key)) this.series.delete(key);
   }
 
+  /** @brief Clear one device’s in-memory thermostat archive. */
   async removeDevice(deviceId: string) {
     for (const records of [this.series, this.spans, this.samples])
       for (const [key, row] of records) if (row.deviceId === deviceId) records.delete(key);
@@ -115,12 +127,14 @@ interface Tracked {
   temperatureBucket: number | null;
 }
 
+/** @brief Accept only finite temperature readings. */
 function finiteTemperature(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 300
     ? value
     : null;
 }
 
+/** @brief Determine whether adjacent relay observations describe the same state. */
 function sameState(a: ReadingState, b: ReadingState) {
   return (
     a.setpointC === b.setpointC &&
@@ -129,6 +143,7 @@ function sameState(a: ReadingState, b: ReadingState) {
   );
 }
 
+/** @brief Build a graph from temperature samples and relay state intervals. */
 function renderHistory(
   records: HistoryRecords,
   series: Series,
@@ -201,6 +216,7 @@ function renderHistory(
   };
 }
 
+/** @brief Collect thermostat observations and serve graph queries. */
 export class ThermostatHistoryStore {
   private readonly tracks = new Map<string, Map<string, Tracked>>();
   private readonly pendingSeries = new Map<string, Series>();
@@ -213,6 +229,7 @@ export class ThermostatHistoryStore {
   private nextRetry = 0;
   private closed = false;
 
+  /** @brief Schedule periodic sample writes and expiration of old thermostat observations. */
   private constructor(
     private readonly archive: ThermostatArchive,
     private readonly now: () => number,
@@ -231,6 +248,7 @@ export class ThermostatHistoryStore {
     });
   }
 
+  /** @brief Select persistent or demonstration thermostat storage. */
   static async open(database?: HubDatabase, { demo = false, now = Date.now } = {}) {
     const archive = database ? await PostgresThermostatArchive.open(database) : new MemoryArchive();
     await archive.prune(now() - HISTORY_WINDOW_MS);
@@ -352,6 +370,7 @@ export class ThermostatHistoryStore {
     void this.flush();
   }
 
+  /** @brief Build a graph for the requested thermostat and period. */
   async query(deviceId: string, thermostatId: string, period: ThermostatHistoryPeriod) {
     await this.writing;
     await this.flush();
@@ -370,6 +389,7 @@ export class ThermostatHistoryStore {
     return renderHistory(records, series, period, from, to);
   }
 
+  /** @brief Remove stored readings and intervals for an unlinked PLC. */
   async removeDevice(deviceId: string) {
     if (this.removing.has(deviceId)) return;
     this.removing.add(deviceId);
@@ -384,6 +404,7 @@ export class ThermostatHistoryStore {
     }
   }
 
+  /** @brief Complete active intervals and drain pending writes. */
   async close() {
     this.closed = true;
     clearInterval(this.timer);
@@ -395,6 +416,7 @@ export class ThermostatHistoryStore {
     await this.flush();
   }
 
+  /** @brief Close a relay interval when state or freshness changes. */
   private endSpan(track: Tracked) {
     // Keep the last confirmed report time. A lost connection cannot extend the prior state.
     if (track.span) this.saveSpan(track.span);
@@ -402,14 +424,17 @@ export class ThermostatHistoryStore {
     track.temperatureBucket = null;
   }
 
+  /** @brief Queue a confirmed thermostat interval for persistence. */
   private saveSpan(span: Span) {
     this.pendingSpans.set(spanKey(span), { ...span });
   }
 
+  /** @brief Queue a temperature observation for persistence. */
   private saveSample(sample: Sample) {
     this.pendingSamples.set(sampleKey(sample), sample);
   }
 
+  /** @brief Flush queued samples and relay intervals. */
   private flush(): Promise<void> {
     for (const rows of [this.pendingSeries, this.pendingSpans, this.pendingSamples])
       while (rows.size > maxPending) rows.delete(rows.keys().next().value!);
@@ -451,6 +476,7 @@ export class ThermostatHistoryStore {
     return this.writing;
   }
 
+  /** @brief Generate a demonstration thermostat history. */
   private seed(series: Series, row: Record<string, unknown>, now: number) {
     const setpointC = finiteTemperature(row.setpointC);
     const baseline = finiteTemperature(row.temperatureC) ?? setpointC ?? 21;

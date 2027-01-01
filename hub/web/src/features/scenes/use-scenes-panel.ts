@@ -1,19 +1,21 @@
-/** @file Запуск, права доступа и открытие черновика редактора сценария. */
-
+/**
+ * @file use-scenes-panel.ts
+ * @brief Запуск, права доступа и открытие черновика редактора сценария.
+ */
 import { useState } from 'preact/hooks';
 import type { SceneDefinition } from '../../../../shared/types.js';
 import { canConfigure } from '../../portal';
 import type { ScenesPanelProps } from './types';
 import { useSceneRun } from './use-scene-run';
 
-/** Хранит состояние панели; сетевые ответы не применяются после её закрытия. */
+/** @brief Хранит состояние панели; сетевые ответы не применяются после её закрытия. */
 export function useScenesPanel(props: ScenesPanelProps) {
   const { snapshot } = props;
   const runner = useSceneRun(props);
   const [editing, setEditing] = useState<SceneDefinition | null>(null);
   const [group, setGroup] = useState<'instant' | 'scheduled'>('instant');
 
-  /** Открывает редактор с отдельными копиями действий и дней расписания текущего сценария. */
+  /** @brief Открывает редактор с отдельными копиями действий и дней расписания текущего сценария. */
   function edit(definition: SceneDefinition) {
     if (!canConfigure) return;
     setEditing({
@@ -25,7 +27,7 @@ export function useScenesPanel(props: ScenesPanelProps) {
     });
   }
 
-  /** Открывает пустой пользовательский сценарий с расписанием, соответствующим выбранной группе. */
+  /** @brief Открывает пустой пользовательский сценарий с расписанием, соответствующим выбранной группе. */
   function create() {
     if (!canConfigure) return;
     setEditing({
@@ -58,5 +60,5 @@ export function useScenesPanel(props: ScenesPanelProps) {
   };
 }
 
-/** Данные и действия панели для компонентов представления. */
+/** @brief Данные и действия панели для компонентов представления. */
 export type ScenesPanelModel = ReturnType<typeof useScenesPanel>;

@@ -1,3 +1,7 @@
+/**
+ * @file connection-history-chart.tsx
+ * @brief История связи с отдельным ПЛК за выбранный период.
+ */
 import { useId } from 'preact/hooks';
 import type { ConnectionHistory } from '../../../../shared/activity.js';
 import { activityDateTime, formatOutageDuration } from './labels';
@@ -11,11 +15,13 @@ import {
 const normal = 25;
 const offline = 77;
 
+/** @brief Показывает периоды недоступности одного ПЛК на шкале времени. */
 export function ConnectionHistoryChart({ history }: { history: ConnectionHistory }) {
   const description = useId();
   const from = Date.parse(history.from);
   const to = Date.parse(history.to);
   const span = to - from;
+  /** @brief Переводит время события в горизонтальную координату графика. */
   const x = (time: number) => ((time - from) / span) * width;
   const intervals = plottedOutages(history.outages, from, to);
   const duration = intervals.reduce((total, interval) => total + interval.to - interval.from, 0);

@@ -1,3 +1,7 @@
+/**
+ * @file history-chart.tsx
+ * @brief Шкалы и графики температуры и влажности за выбранный период.
+ */
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { MeteoHistoryPeriod, MeteoHistoryPoint } from '../../../../shared/meteo-history.js';
 
@@ -20,9 +24,10 @@ const hourFormat = new Intl.DateTimeFormat('ru-RU', {
   minute: '2-digit',
 });
 
+/** @brief Форматирует значение метеодатчика в единицах выбранного ряда. */
 const formatValue = (value: number) => value.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
 
-/** Mark each saved value and join neighboring hours that both have readings. */
+/** @brief Mark each saved value and join neighboring hours that both have readings. */
 export function MeteoHistoryChart({
   points,
   metric,
@@ -39,7 +44,10 @@ export function MeteoHistoryChart({
   useLayoutEffect(() => {
     const svg = plot.current;
     if (!svg) return;
-    // Measure in CSS pixels so a wider plot keeps the axis labels and markers proportional.
+    /**
+     * @brief Подстраивает область построения графика под размер контейнера.
+     * Measure in CSS pixels so a wider plot keeps the axis labels and markers proportional.
+     */
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = svg;
       if (!width || !height) return;
@@ -65,7 +73,9 @@ export function MeteoHistoryChart({
   const right = width - 24;
   const top = 12;
   const bottom = height - 26;
+  /** @brief Переводит время события в горизонтальную координату графика. */
   const x = (index: number) => left + (index / Math.max(points.length - 1, 1)) * (right - left);
+  /** @brief Преобразует показание в вертикальную координату графика. */
   const y = (value: number) => bottom - ((value - floor) / (ceiling - floor)) * (bottom - top);
   const verticalTicks = [ceiling, middle, floor];
   const horizontalTicks = [0, 1, 2, 3, 4].map((step) =>

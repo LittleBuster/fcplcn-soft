@@ -1,4 +1,7 @@
-/** Rolling retention for cloud logs, including activity embedded in the last hub snapshot. */
+/**
+ * @file history.ts
+ * @brief Rolling retention for cloud logs, including activity embedded in the last hub snapshot.
+ */
 import { pruneActivity } from '../../../hub/shared/activity.js';
 import { HISTORY_WINDOW_MS, MAX_ALARM_PHOTOS } from '../../../hub/shared/history-retention.js';
 import type { HubSnapshot } from '../../../hub/shared/types.js';
@@ -37,6 +40,7 @@ export async function limitAlarmPhotos(sql: SQL): Promise<void> {
   );
 }
 
+/** @brief Apply the cloud retention window to stored history and cached activity. */
 export async function pruneCloudHistory(sql: SQL): Promise<void> {
   await sql.query('DELETE FROM cloud_sessions WHERE expires_at <= now()');
   await sql.query('DELETE FROM cloud_pair_codes WHERE expires_at <= now()');

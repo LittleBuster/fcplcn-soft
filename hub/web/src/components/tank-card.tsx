@@ -1,4 +1,7 @@
-/** @file Confirmed tank monitoring and local automatic outputs, shared by hub and cloud. */
+/**
+ * @file tank-card.tsx
+ * @brief Confirmed tank monitoring and local automatic outputs, shared by hub and cloud.
+ */
 import { useId } from 'preact/hooks';
 import type { ControllerView, DeviceView } from '../../../shared/types.js';
 import { Icon } from '../icons';
@@ -7,7 +10,7 @@ import type { CommandAction } from './types';
 import { TankDiagram } from './tank-diagram';
 import './tank-card.css';
 
-/** Monitoring permission is explicit; draining and filling themselves are always PLC-local. */
+/** @brief Monitoring permission is explicit; draining and filling themselves are always PLC-local. */
 export function TankCard({
   device,
   module,
@@ -76,6 +79,7 @@ export function TankCard({
                 : level === 100
                   ? 'Бак заполнен'
                   : 'Мониторинг включён';
+  /** @brief Различает неназначенный выход, отсутствие показаний и состояние реле. */
   const output = (relayId: unknown, value: unknown, on: string, off: string) =>
     !text(relayId)
       ? 'Не назначен'

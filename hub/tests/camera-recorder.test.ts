@@ -46,6 +46,7 @@ const exists = (path: string) =>
     () => false,
   );
 
+/** @brief Build a recording segment with the time and size values used by the test. */
 async function clip(
   storage: CameraArchiveStorage,
   camera: StoredCamera,
@@ -474,6 +475,7 @@ test(
   },
 );
 
+/** @brief Poll the observable state up to the test deadline. */
 async function waitFor<T>(check: () => T | Promise<T>): Promise<NonNullable<T>> {
   for (let attempt = 0; attempt < 75; attempt++) {
     const result = await check();

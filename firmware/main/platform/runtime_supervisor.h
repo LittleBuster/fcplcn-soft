@@ -85,15 +85,20 @@ cJSON* runtime_supervisor_json();
 
 #ifndef ESP_PLATFORM
 /** @cond FCPLCN_HOST_TEST_ADAPTERS */
+/** @brief Allow task startup in host tests without a FreeRTOS scheduler.
+ * @return ESP_OK without registering a watchdog.
+ */
 inline esp_err_t runtime_task_start(RuntimeTask)
 {
     return ESP_OK;
 }
 
+/** @brief Ignore task progress reports on the host. */
 inline void runtime_task_heartbeat()
 {
 }
 
+/** @brief Skip task observation when the host runs without the ESP scheduler. */
 inline void runtime_task_observe(RuntimeTask)
 {
 }

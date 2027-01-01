@@ -1,4 +1,7 @@
-/** @file The portable state boundary. No blind recursive copies of mounts, caches or sessions. */
+/**
+ * @file files.ts
+ * @brief The portable state boundary. No blind recursive copies of mounts, caches or sessions.
+ */
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
@@ -66,9 +69,12 @@ const legacy = [
   'meteo-history.sqlite-shm',
 ];
 const MiB = 1024 ** 2;
+/** @brief Resolve the filesystem roots included in hub backups. */
 const roots = (config: HubConfig) => [...common, ...(config.mode === 'demo' ? demo : [])];
+/** @brief Reject an unsafe or unsupported backup entry. */
 const bad = () =>
   new BackupError('В копии отсутствуют обязательные данные или повреждены настройки хаба.');
+/** @brief Check whether a path belongs to the backup allowlist. */
 export function allowedFile(config: HubConfig, path: string, size: number) {
   if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes || /[\r\n\x00\\]/.test(path))
     return false;
@@ -94,11 +100,13 @@ export function allowedFile(config: HubConfig, path: string, size: number) {
       ))
   );
 }
+/** @brief Prepare a private working directory. */
 export async function dir(path: string) {
   await mkdir(path, { recursive: true, mode: 0o700 });
   if (!(await lstat(path)).isDirectory()) throw bad();
   return path;
 }
+/** @brief Check for a path without following an unexpected entry. */
 export async function exists(file: string) {
   try {
     await lstat(file);
@@ -108,6 +116,7 @@ export async function exists(file: string) {
     throw error;
   }
 }
+/** @brief Sync directory metadata before completing a replacement. */
 export async function syncDir(path: string) {
   const parent = await open(path, 'r');
   try {
@@ -116,6 +125,7 @@ export async function syncDir(path: string) {
     await parent.close();
   }
 }
+/** @brief Write a replacement file through a temporary path. */
 export async function atomic(path: string, value: string, mode = 0o600) {
   const temporary = path + '.' + randomUUID();
   const file = await open(temporary, 'wx', mode);
@@ -133,6 +143,7 @@ export async function atomic(path: string, value: string, mode = 0o600) {
     await rm(temporary, { force: true });
   }
 }
+/** @brief Read a JSON file from the backup workspace. */
 export const json = async (file: string) => JSON.parse(await readFile(file, 'utf8'));
 /** Flush file contents and directory entries before publishing a recovery milestone. */
 export async function syncTree(path: string): Promise<void> {
@@ -150,6 +161,7 @@ export async function syncTree(path: string): Promise<void> {
     }
   }
 }
+/** @brief Copy a validated regular file into the snapshot. */
 async function copy(source: string, target: string) {
   const info = await lstat(source);
   if (!info.isFile() || info.nlink !== 1) throw bad();
@@ -164,6 +176,7 @@ async function copy(source: string, target: string) {
     await handle.close();
   }
 }
+/** @brief Walk the selected roots and collect permitted files. */
 async function collect(
   config: HubConfig,
   target: string | undefined,
@@ -190,6 +203,7 @@ async function collect(
   paths.push(key);
 }
 
+/** @brief Estimate the size of the file portion of a backup. */
 export async function currentFileBytes(config: HubConfig) {
   const paths: string[] = [];
   for (const name of roots(config)) await collect(config, undefined, name, paths);
@@ -198,11 +212,13 @@ export async function currentFileBytes(config: HubConfig) {
   return total;
 }
 
+/** @brief Locate broker state associated with the local installation. */
 function broker(config: HubConfig) {
   if (!config.mqttAuthDirectory || !config.mqttUsername)
     throw new BackupError('Для переноса нужен локальный каталог учётных записей MQTT.');
   return { directory: config.mqttAuthDirectory, hubUser: config.mqttUsername };
 }
+/** @brief Serialize backup work with broker credential changes. */
 export function lockAccounts<T>(config: HubConfig, work: () => Promise<T>): Promise<T> {
   if (config.mode === 'demo') return work();
   return new PlcMqttAccounts({
@@ -212,6 +228,7 @@ export function lockAccounts<T>(config: HubConfig, work: () => Promise<T>): Prom
     port: config.mqttPublishedPort || 1883,
   }).withWriteLock(work);
 }
+/** @brief Capture current configuration and broker files. */
 export async function snapshotFiles(config: HubConfig, root: string) {
   const paths: string[] = [];
   await dir(join(root, 'app'));
@@ -284,6 +301,7 @@ async function brokerFiles(config: HubConfig, root: string) {
     ),
   };
 }
+/** @brief Validate restored files against the target installation. */
 export async function validateFiles(config: HubConfig, product: Product, root: string) {
   const app = join(root, 'app');
   const path = (name: string) => join(app, name);
@@ -353,6 +371,7 @@ export async function validateFiles(config: HubConfig, product: Product, root: s
   }
 }
 
+/** @brief Resolve the configured camera recordings directory. */
 export function recordingsPath(config: HubConfig) {
   return (
     process.env.FCPLCN_HUB_RECORDINGS_STORAGE ||
@@ -360,6 +379,7 @@ export function recordingsPath(config: HubConfig) {
     join(config.dataDir, 'recordings')
   );
 }
+/** @brief Check recording storage availability before restoring configuration. */
 export async function recordingsReady(config: HubConfig) {
   const folder = config.recordingsDir || join(config.dataDir, 'recordings');
   try {

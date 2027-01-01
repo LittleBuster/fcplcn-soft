@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": [],
+    "erasableSyntaxOnly": false,
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+    "paths": {
+      "preact": ["./node_modules/preact"],
+      "preact/*": ["./node_modules/preact/*"],
+      "hls.js": ["./node_modules/hls.js"]
+    }
+  },
+  "include": ["tiles/**/*.ts", "tiles/**/*.tsx"]
+}

@@ -1,4 +1,7 @@
-/** @file Persistent sessions, editable account names and one-time default administrator creation. */
+/**
+ * @file auth.ts
+ * @brief Persistent sessions, editable account names and one-time default administrator creation.
+ */
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CloudUser } from '../shared/api.js';
@@ -33,6 +36,7 @@ export interface Authenticated {
 const sessionLifetimeSeconds = 365 * 24 * 60 * 60;
 const sessionRenewalThresholdSeconds = sessionLifetimeSeconds - 24 * 60 * 60;
 
+/** @brief Project an account row without exposing password or second-factor data. */
 export const userView = (
   row: Pick<
     UserRow,
@@ -56,11 +60,13 @@ export const userView = (
   totpEnabled: Boolean(row.totp_secret),
 });
 let deriving = 0;
+/** @brief Compare authentication values only when their lengths agree. */
 function equal(left: string, right: string): boolean {
   const a = Buffer.from(left),
     b = Buffer.from(right);
   return a.length === b.length && timingSafeEqual(a, b);
 }
+/** @brief Check the password constraints enforced by account creation and updates. */
 export function passwordValid(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -74,6 +80,7 @@ export function username(value: unknown): string {
     throw new CloudError('Логин: 1–254 латинских букв, цифр или символов . _ @ + -');
   return value.trim().toLowerCase();
 }
+/** @brief Derive a password verifier using the stored salt. */
 async function derive(password: string, salt: string): Promise<Buffer> {
   if (deriving >= 4) throw new CloudError('Слишком много попыток. Повторите позже.', 429);
   deriving++;
@@ -91,10 +98,12 @@ async function derive(password: string, salt: string): Promise<Buffer> {
     deriving--;
   }
 }
+/** @brief Encode a new password verifier with a fresh salt. */
 export async function passwordHash(password: string): Promise<string> {
   const salt = randomBytes(16).toString('hex');
   return `scrypt$32768$${salt}$${(await derive(password, salt)).toString('hex')}`;
 }
+/** @brief Validate a supplied password against the account verifier. */
 export async function passwordMatches(password: string, encoded: string | null): Promise<boolean> {
   const parts = encoded?.split('$');
   const valid =
@@ -106,8 +115,10 @@ export async function passwordMatches(password: string, encoded: string | null):
   const result = await derive(password, valid ? parts[2] : '0'.repeat(32));
   return Boolean(valid && timingSafeEqual(result, Buffer.from(parts![3], 'hex')));
 }
+/** @brief Limit repeated login failures between successful sign-ins. */
 export class LoginLimiter {
   private readonly attempts = new Map<string, { count: number; expires: number }>();
+  /** @brief Count attempts against the selected login limit. */
   take(key: string, maximum = 10, onLimited?: (seconds: number) => void) {
     const now = Date.now();
     for (const [id, item] of this.attempts) if (item.expires <= now) this.attempts.delete(id);
@@ -128,11 +139,13 @@ export class LoginLimiter {
     };
   }
 }
+/** @brief Manage cloud credentials, browser sessions and second-factor enrollment. */
 export class CloudAuth {
   private readonly verified = new WeakMap<CloudUser, number>();
   private readonly updatePasswordFlags = new Map<string, boolean>();
   readonly limiter = new LoginLimiter();
   readonly cookieName: string;
+  /** @brief Choose the host-scoped cookie name only for secure deployments. */
   constructor(
     readonly db: CloudDatabase,
     readonly secure: boolean,
@@ -141,6 +154,7 @@ export class CloudAuth {
   ) {
     this.cookieName = secure ? '__Host-fcplcn_cloud' : 'fcplcn_cloud';
   }
+  /** @brief Read setup state and the notification cursor. */
   async sessionInfo() {
     // Sample the same clock as cloud_notifications.received_at, even on a remote database.
     const { rows } = await this.db.query<{ setupRequired: boolean; notificationSinceUs: number }>(
@@ -160,6 +174,7 @@ export class CloudAuth {
       );
     });
   }
+  /** @brief Create a regular or administrative account in this transaction. */
   async createUser(sql: SQL, input: Record<string, unknown>, isAdmin = false): Promise<CloudUser> {
     const address = email(input.email);
     const account = input.username === undefined ? address : username(input.username);
@@ -174,6 +189,7 @@ export class CloudAuth {
       notificationsEnabled: true,
     });
   }
+  /** @brief Create an administrator-managed user from submitted settings. */
   async createManagedUser(
     sql: SQL,
     input: {
@@ -199,6 +215,7 @@ export class CloudAuth {
       notificationsEnabled: input.notificationsEnabled,
     });
   }
+  /** @brief Persist a validated account with its password verifier. */
   private async insertUser(
     sql: SQL,
     { password, ...details }: Omit<CloudUser, 'id' | 'totpEnabled'> & { password: string },
@@ -228,6 +245,7 @@ export class CloudAuth {
     this.verified.set(user, 1);
     return user;
   }
+  /** @brief Handle the initial account setup request. */
   async setup(input: Record<string, unknown>, address: string): Promise<CloudUser> {
     this.limiter.take('setup:' + address, 5);
     const value = typeof input.setupKey === 'string' ? input.setupKey : '';
@@ -260,6 +278,7 @@ export class CloudAuth {
       return this.createUser(sql, input, true);
     });
   }
+  /** @brief Verify sign-in credentials and the required second factor. */
   async login(input: Record<string, unknown>, address: string): Promise<CloudUser> {
     this.limiter.take('login-ip:' + address, 30);
     const byUsername = input.username !== undefined;
@@ -282,6 +301,7 @@ export class CloudAuth {
     this.verified.set(user, row.auth_version);
     return user;
   }
+  /** @brief Check the current account’s authenticator code when enabled. */
   private async secondFactor(row: UserRow, code: unknown): Promise<boolean> {
     if (verifyTOTP(decryptSecret(row.totp_secret!, this.masterKey), code)) return true;
     if (typeof code !== 'string' || !/^[A-Fa-f0-9-]{20,40}$/.test(code)) return false;
@@ -292,6 +312,7 @@ export class CloudAuth {
     );
     return Boolean(result.rowCount);
   }
+  /** @brief Persist a new session and issue its cookie. */
   async issue(user: CloudUser, response: ServerResponse): Promise<Authenticated> {
     const token = randomBytes(32).toString('base64url'),
       csrfToken = randomBytes(32).toString('base64url');
@@ -319,12 +340,14 @@ export class CloudAuth {
     this.writeSessionCookie(response, token, sessionLifetimeSeconds);
     return { user: currentUser, csrfToken, tokenHash };
   }
+  /** @brief Set the session cookie with the requested lifetime. */
   private writeSessionCookie(response: ServerResponse, token: string, maxAge: number): void {
     response.setHeader(
       'Set-Cookie',
       `${this.cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${this.secure ? '; Secure' : ''}`,
     );
   }
+  /** @brief Look up an active session by its token digest. */
   private async lookupSession(tokenHash: string) {
     return (
       await this.db.query<UserRow & { csrf_token: string; remaining_seconds: number }>(
@@ -369,6 +392,7 @@ export class CloudAuth {
       );
     return { user: userView(row), csrfToken: row.csrf_token, tokenHash };
   }
+  /** @brief Validate request intent against the authenticated session. */
   csrf(request: IncomingMessage, session: Authenticated): void {
     const token = request.headers['x-fcplcn-csrf'];
     if (typeof token !== 'string' || !equal(token, session.csrfToken))
@@ -409,10 +433,12 @@ export class CloudAuth {
       throw new CloudError('Доступ к обновлениям изменился. Войдите заново.', 403);
     return true;
   }
+  /** @brief Invalidate the session and expire its cookie. */
   async logout(session: Authenticated, response: ServerResponse): Promise<void> {
     await this.db.query('DELETE FROM cloud_sessions WHERE token_hash=$1', [session.tokenHash]);
     this.writeSessionCookie(response, '', 0);
   }
+  /** @brief Begin authenticator enrollment after password confirmation. */
   async setupTOTP(
     session: Authenticated,
     password: unknown,
@@ -443,6 +469,7 @@ export class CloudAuth {
       uri: `otpauth://totp/FCPLCn:${encodeURIComponent(session.user.username)}?secret=${value}&issuer=FCPLCn&algorithm=SHA1&digits=6&period=30`,
     };
   }
+  /** @brief Enable the pending authenticator after checking a code. */
   async confirmTOTP(session: Authenticated, code: unknown): Promise<string[]> {
     return this.db.transaction(async (sql) => {
       const row = (
@@ -475,6 +502,7 @@ export class CloudAuth {
       return codes;
     });
   }
+  /** @brief Remove the second factor after account confirmation. */
   async disableTOTP(session: Authenticated, password: unknown, code: unknown): Promise<void> {
     const row = (await this.db.query<UserRow>(userQuery + ' WHERE id=$1', [session.user.id]))
       .rows[0];
@@ -499,6 +527,7 @@ export class CloudAuth {
       ]);
     });
   }
+  /** @brief Validate the current credentials before replacing the password. */
   async changePassword(
     session: Authenticated,
     currentPassword: unknown,

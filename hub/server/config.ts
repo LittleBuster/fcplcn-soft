@@ -1,4 +1,7 @@
-/** @file Validate server and broker settings before opening a LAN listener. */
+/**
+ * @file config.ts
+ * @brief Validate server and broker settings before opening a LAN listener.
+ */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { hostname } from 'node:os';
@@ -27,10 +30,12 @@ export interface HubConfig {
   clientId: string;
 }
 
+/** @brief Recognize a loopback listener address. */
 export function isLoopback(host: string): boolean {
   return ['127.0.0.1', 'localhost', '::1'].includes(host);
 }
 
+/** @brief Resolve the configured PostgreSQL connection URL. */
 function databaseUrl(env: NodeJS.ProcessEnv): string | undefined {
   const explicit = env.FCPLCN_HUB_DATABASE_URL;
   const file = env.FCPLCN_HUB_DATABASE_PASSWORD_FILE;
@@ -116,6 +121,7 @@ export function loadConfig(
   };
 }
 
+/** @brief Map deployment settings to hub engine options. */
 export function engineOptions(
   config: HubConfig,
   product: Product,

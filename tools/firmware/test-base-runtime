@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-runtime
+# @brief Build and run the PLC runtime host tests with isolated hardware substitutes.
 set -eu
 FCPLCN_RUNTIME_TOOLS="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FCPLCN_RUNTIME_SOURCE="$FCPLCN_RUNTIME_TOOLS/../../firmware/tests/runtime"

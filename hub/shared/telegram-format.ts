@@ -1,4 +1,7 @@
-/** @file Render bounded Telegram HTML using only built-in tags and escaped text. */
+/**
+ * @file telegram-format.ts
+ * @brief Render bounded Telegram HTML using only built-in tags and escaped text.
+ */
 import { telegramSettingLabels } from './telegram-controller-status.js';
 
 const headingLines = new Set([
@@ -39,9 +42,11 @@ const emphasisFields = new Set([
   'Реле',
   'Датчик',
 ]);
+/** @brief Escape user-provided text for Telegram HTML. */
 const htmlEscape = (text: string): string =>
   text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
+/** @brief Render a single formatted message line. */
 function formatLine(line: string, heading: boolean): string {
   if (heading || headingLines.has(line) || line.startsWith('⚙️ ')) {
     return `<b>${htmlEscape(line)}</b>`;

@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p ../../../firmware/web && tsc -p ../../../firmware/tsconfig.simulator.json",
     "test:unit": "vitest run",
     "build": "vite build",
     "preview": "vite preview",

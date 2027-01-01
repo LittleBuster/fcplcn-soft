@@ -1,4 +1,7 @@
-/** @file Durable alarm journal and leased Telegram deliveries on the Linux hub. */
+/**
+ * @file postgres-alerts.ts
+ * @brief Durable alarm journal and leased Telegram deliveries on the Linux hub.
+ */
 import { randomUUID } from 'node:crypto';
 import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 import { alarmMetadata } from '../../shared/notification.js';
@@ -43,6 +46,7 @@ export async function cancelRevokedTelegramAlerts(
   await cancelRevoked(sql, { tokenHash: alarmTokenHash(token), chatIds });
 }
 
+/** @brief Cancel deliveries for chats that no longer have permission. */
 async function cancelRevoked(sql: HubSql, { tokenHash, chatIds }: TelegramAlarmAudience) {
   await sql.query(
     `UPDATE hub_telegram_alarm_deliveries
@@ -52,13 +56,16 @@ async function cancelRevoked(sql: HubSql, { tokenHash, chatIds }: TelegramAlarmA
   );
 }
 
+/** @brief Persist the bot’s pending alarm delivery queue in PostgreSQL. */
 export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
+  /** @brief Select local or cloud delivery and notify the worker when an alarm is queued. */
   constructor(
     private readonly database: HubDatabase,
     private readonly deliverLocally = true,
     private readonly onQueued?: () => void,
   ) {}
 
+  /** @brief Save an alarm transition and its eligible deliveries. */
   async observe(
     source: string,
     active: TelegramAlarm[],
@@ -164,6 +171,7 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     if (queued) this.onQueued?.();
   }
 
+  /** @brief Lease pending deliveries for the current audience. */
   async claim({ tokenHash, chatIds }: TelegramAlarmAudience, at: number) {
     if (!chatIds.length) return [];
     const lease = randomUUID();
@@ -197,12 +205,14 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     return result.rows;
   }
 
+  /** @brief Retire stored alarm state for one device. */
   async forgetDevice(deviceId: string) {
     await this.database.query('DELETE FROM hub_telegram_alarms WHERE source = ANY($1::text[])', [
       deviceAlarmSources(deviceId),
     ]);
   }
 
+  /** @brief Commit the result of a leased delivery. */
   async finish(
     { eventId, chatId, lease }: TelegramAlarmDelivery,
     result: TelegramAlarmResult,

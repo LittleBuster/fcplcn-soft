@@ -1,9 +1,14 @@
+/**
+ * @file scene-runs.tsx
+ * @brief Журнал выполнения сценариев и их отдельных команд.
+ */
 import type { SceneRun } from '../../../../shared/types.js';
 import { Empty } from '../../components/common';
 import { readableError, runLabel } from '../scenes/labels';
 import { SceneActionResults } from '../scenes/run-result';
 import { activityActorLabel, activityDateTime } from './labels';
 
+/** @brief Показывает запуски сценариев в истории действий дома. */
 export function SceneRuns({ runs }: { runs: SceneRun[] }) {
   if (!runs.length)
     return (

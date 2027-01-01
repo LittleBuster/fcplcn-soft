@@ -2,7 +2,10 @@
 #include "web/static_cache.h"
 #include <cassert>
 
-/** @brief Exercise coding exclusions, weak validators and release-bound module cache keys. */
+/**
+ * @brief Exercise coding exclusions, weak validators and release-bound module cache keys.
+ * @return Zero when all selected checks pass.
+ */
 int main()
 {
     assert(asset_encoding("") == AssetEncoding::Identity);

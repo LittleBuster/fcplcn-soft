@@ -1,4 +1,7 @@
-/** @file Цвета и SVG-значки сценариев для редактора и всех карточек. */
+/**
+ * @file appearance.ts
+ * @brief Цвета и SVG-значки сценариев для редактора и всех карточек.
+ */
 import type {
   SceneAppearance,
   SceneColor,
@@ -47,6 +50,7 @@ const builtinAppearance = new Map<string, Required<SceneAppearance>>([
   ['prepare', { color: 'amber', icon: 'car' }],
 ]);
 
+/** @brief Подбирает оформление сценария с учётом сохранённых параметров. */
 export function resolveSceneAppearance({
   id,
   appearance,

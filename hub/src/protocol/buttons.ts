@@ -1,4 +1,7 @@
-/** @file Route short-lived physical button presses between PLCs on the local broker. */
+/**
+ * @file buttons.ts
+ * @brief Route short-lived physical button presses between PLCs on the local broker.
+ */
 import type { ControllerView } from '../../shared/types.js';
 import {
   heartbeatUptime,
@@ -39,6 +42,7 @@ interface ButtonRegistry {
   ): Promise<unknown>;
 }
 
+/** @brief Determine the requested target value for a physical button action. */
 export function buttonTargetValue(
   kind: ButtonTargetKind,
   module: ControllerView | undefined,
@@ -53,17 +57,21 @@ export function buttonTargetValue(
   if (typeof value === 'boolean') return value;
 }
 
+/** @brief Route live button presses to currently available channels. */
 export class ButtonRouting {
   private readonly presses = new Map<string, { bootId: string; sequence: number }>();
   private readonly requests = new Map<string, { bootId: string; sequence: number; at: number }>();
 
+  /** @brief Use the device registry to resolve live targets for remote button events. */
   constructor(private readonly registry: ButtonRegistry) {}
 
+  /** @brief Discard routing state for an unlinked PLC. */
   forget(id: string): void {
     this.presses.delete(id);
     this.requests.delete(id);
   }
 
+  /** @brief Handle an incoming physical button packet. */
   receive(id: string, route: string, data: Record<string, unknown>): void {
     const { bootId, sequence } = data;
     const at = this.registry.now();
@@ -114,6 +122,7 @@ export class ButtonRouting {
       .catch(() => {});
   }
 
+  /** @brief Return a response correlated with the originating boot and sequence. */
   private reply(id: string, bootId: string, sequence: number): void {
     const targets: {
       deviceId: string;

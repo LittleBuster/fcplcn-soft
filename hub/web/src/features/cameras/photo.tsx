@@ -1,4 +1,7 @@
-/** @file Получение и просмотр отдельного снимка камеры. */
+/**
+ * @file photo.tsx
+ * @brief Получение и просмотр отдельного снимка камеры.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { MAX_CAMERA_JPEG_BYTES, type CameraSnapshot } from '../../../../shared/cameras.js';
 import { api } from '../../api';
@@ -15,6 +18,7 @@ export interface CameraPhoto {
 
 type Capture = (signal: AbortSignal, channel?: string) => Promise<CameraPhoto>;
 
+/** @brief Запрашивает отдельный кадр через хаб. */
 export async function captureCameraPhoto(
   id: string,
   signal: AbortSignal,
@@ -49,6 +53,7 @@ interface CameraPreviewProps {
   showArchive: (trigger: HTMLButtonElement) => void;
 }
 
+/** @brief Показывает увеличенный снимок и время его получения. */
 export function PhotoDialog({
   id,
   name,
@@ -150,6 +155,7 @@ export function PhotoDialog({
   );
 }
 
+/** @brief Форматирует время получения кадра для подписи снимка. */
 function PhotoTime({ capturedAt }: Pick<CameraPhoto, 'capturedAt'>) {
   const date = new Date(capturedAt);
   if (!Number.isFinite(date.getTime())) return null;
@@ -160,6 +166,7 @@ function PhotoTime({ capturedAt }: Pick<CameraPhoto, 'capturedAt'>) {
   );
 }
 
+/** @brief Управляет запросом снимка и временем жизни его локального URL. */
 function useCameraPhoto(capture: Capture) {
   const [photo, setPhoto] = useState<CameraPhoto>();
   const [busy, setBusy] = useState(false);
@@ -167,6 +174,7 @@ function useCameraPhoto(capture: Capture) {
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
+  /** @brief Запрашивает новый кадр для текущей камеры. */
   async function refresh(channel?: string) {
     if (pending.current) return;
     const request = new AbortController();
@@ -187,6 +195,7 @@ function useCameraPhoto(capture: Capture) {
   return { photo, busy, error, refresh };
 }
 
+/** @brief Показывает доступный снимок или состояние его загрузки. */
 export function CameraPreview({
   id,
   name,

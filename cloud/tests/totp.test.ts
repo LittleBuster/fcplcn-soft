@@ -1,4 +1,7 @@
-/** @file Independent RFC vectors and encryption integrity checks for cloud MFA. */
+/**
+ * @file totp.test.ts
+ * @brief Independent RFC vectors and encryption integrity checks for cloud MFA.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';

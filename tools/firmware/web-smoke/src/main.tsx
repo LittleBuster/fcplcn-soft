@@ -1,3 +1,7 @@
+/**
+ * @file main.tsx
+ * @brief Mount the Preact toolchain fixture into its test document.
+ */
 import { render } from 'preact';
 import { App } from './app';
 import './style.css';

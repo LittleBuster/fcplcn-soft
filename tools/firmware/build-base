@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file build-base
+# @brief Build and package the selected PLC profile in the configured ASCII build root.
 set -eu
 FCPLCN_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FCPLCN_ROOT="$(CDPATH= cd -- "$FCPLCN_TOOLS_DIR/../.." && pwd)"

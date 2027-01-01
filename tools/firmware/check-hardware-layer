@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+## @file check-hardware-layer
 """Check that PLC drivers stay below services and controller logic."""
 
 import re

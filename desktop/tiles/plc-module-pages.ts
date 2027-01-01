@@ -1,9 +1,14 @@
+/**
+ * @file plc-module-pages.ts
+ * @brief Module tabs and port assignment hints.
+ */
 /** Keep the PLC's complete editable list mounted so saving always includes every page. */
 import { h, render } from 'preact';
-import { pageWindow } from '../../hub/web/src/features/pult/layout.mjs';
+import { pageWindow } from '../../hub/web/src/features/pult/layout.mts';
 import { Pager } from './pager';
 import './plc-module-pages.css';
 
+/** @brief Display port details for the selected module. */
 function setupPortHelp() {
   const hint = document.querySelector<HTMLElement>('.controllers-port-hint')!;
   hint.popover = 'auto';
@@ -16,6 +21,7 @@ function setupPortHelp() {
   document.getElementById('reload-config')!.before(help);
 }
 
+/** @brief Connect module pages and the shared navigation controls. */
 export function setupModulePages() {
   const panel = document.getElementById('panel-controllers')!;
   const lifetime = new AbortController();

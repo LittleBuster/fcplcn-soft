@@ -558,9 +558,11 @@ esp_err_t info(FileSystemInfo& result)
 }
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Maintain the current volume without waiting for other card operations.
  * @param[in] uptimeMs Current monotonic time in milliseconds.
  * @return ESP_OK after maintenance, ESP_ERR_INVALID_STATE while unavailable, or a file error.
+ * @endcond
  */
 esp_err_t maintain_logs(std::int64_t uptimeMs)
 {

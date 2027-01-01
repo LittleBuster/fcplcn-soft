@@ -1,4 +1,7 @@
-/** @file Per-camera recording workers and time-based playback over the hub's media relay. */
+/**
+ * @file recorder.ts
+ * @brief Per-camera recording workers and time-based playback over the hub's media relay.
+ */
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -46,6 +49,7 @@ class RecorderPacketFeed {
   private readonly subscribers = new Set<PassThrough>();
   private closed = false;
 
+  /** @brief Subscribe a consumer to the current recorder stream. */
   subscribe(): PassThrough {
     if (this.closed) throw new CameraError('Видеопоток записи завершён', 503);
     const stream = new PassThrough({ highWaterMark: liveBufferBytes });
@@ -55,6 +59,7 @@ class RecorderPacketFeed {
     return stream;
   }
 
+  /** @brief Distribute the next packet to subscribers. */
   packet(data: Buffer): void {
     for (const stream of this.subscribers) {
       if (!stream.write(data)) {
@@ -64,6 +69,7 @@ class RecorderPacketFeed {
     }
   }
 
+  /** @brief Close the current stream and detach consumers. */
   close(): void {
     this.closed = true;
     for (const stream of this.subscribers) stream.destroy(new Error('Видеопоток записи завершён'));
@@ -71,16 +77,19 @@ class RecorderPacketFeed {
   }
 }
 
+/** @brief Resolve recorder options for the configured camera. */
 function options(camera: StoredCamera): CameraSource {
   return cameraSource({ ...camera, channel: camera.recording!.channel });
 }
 
+/** @brief Find the recorded fragment covering a playback time. */
 function fragmentAt(clips: ArchiveClip[], at: number): ArchiveClip {
   const clip = clips.findLast(({ startAt, endAt }) => startAt <= at && at < endAt);
   if (!clip) throw new CameraError('В выбранное время записи нет', 404);
   return clip;
 }
 
+/** @brief Coordinate recording workers and archive access. */
 export class CameraRecorder {
   private readonly storage?: CameraArchiveStorage;
   private readonly workers = new Map<string, RecordingWorker>();
@@ -95,6 +104,7 @@ export class CameraRecorder {
   private readonly timer?: ReturnType<typeof setInterval>;
   private closed = false;
 
+  /** @brief Enable archive maintenance only when a recordings directory is configured. */
   constructor(
     directory?: string,
     private readonly demo = false,
@@ -108,6 +118,7 @@ export class CameraRecorder {
     }
   }
 
+  /** @brief Align active recording workers with configured cameras. */
   reconcile(cameras: readonly StoredCamera[]): void {
     if (this.closed) return;
     this.cameras = new Map(cameras.map((camera) => [camera.id, camera]));
@@ -120,6 +131,7 @@ export class CameraRecorder {
     if (this.storage) void this.maintain().catch(() => {});
   }
 
+  /** @brief Stop workers and release recorder resources. */
   async close(): Promise<void> {
     this.closed = true;
     for (const search of this.searches.keys()) search.abort();
@@ -137,6 +149,7 @@ export class CameraRecorder {
     this.workers.clear();
   }
 
+  /** @brief Summarize recording activity for a camera. */
   status(camera: StoredCamera): CameraRecordingStatus {
     if (!camera.recording?.enabled) return { state: 'disabled' };
     return (
@@ -147,11 +160,13 @@ export class CameraRecorder {
     );
   }
 
+  /** @brief Resolve the currently configured archive storage. */
   get archiveStorage(): CameraArchiveStorage {
     if (this.closed || !this.storage) throw new CameraError('Хранилище записей недоступно', 503);
     return this.storage;
   }
 
+  /** @brief Retire a camera and clean its archive. */
   async removeCamera(cameraId: string): Promise<void> {
     if (this.closed) throw new CameraError('Хранилище записей недоступно', 503);
     const pending = this.removals.get(cameraId);
@@ -180,6 +195,7 @@ export class CameraRecorder {
     }
   }
 
+  /** @brief Return available recording intervals. */
   async archive(camera: StoredCamera, from: number, to: number): Promise<CameraArchive> {
     const clips = (await this.storage?.clips(camera.id, from, to)) ?? [];
     const intervals = clips.map(({ startAt, endAt }) => ({
@@ -236,6 +252,7 @@ export class CameraRecorder {
     }
   }
 
+  /** @brief Begin an authorized recording download. */
   async startDownload(
     camera: StoredCamera,
     grant: { id: string; ticket: string; at: number },
@@ -353,6 +370,7 @@ export class CameraRecorder {
     return fallback(source, directory, signal);
   }
 
+  /** @brief Start playback from a selected archive offset. */
   private async play(
     clips: ArchiveClip[],
     archiveStartAt: number,
@@ -382,6 +400,7 @@ export class CameraRecorder {
     }
   }
 
+  /** @brief Select and hold the clips required by playback. */
   private async playbackClips(id: string, at: number): Promise<ArchiveClip[]> {
     const clips = (await this.storage?.clips(id, at, at + maxPlaybackMs)) ?? [];
     const first = fragmentAt(clips, at);
@@ -395,6 +414,7 @@ export class CameraRecorder {
     return selected;
   }
 
+  /** @brief Bring one camera worker in line with its settings. */
   private reconcileCamera(camera: StoredCamera): void {
     const storage = this.storage;
     const previous = this.workers.get(camera.id);
@@ -417,6 +437,7 @@ export class CameraRecorder {
     })().catch(() => {});
   }
 
+  /** @brief Stop a superseded camera worker. */
   private retireWorker(id: string, worker: RecordingWorker): void {
     if (worker.abort.signal.aborted) return;
     worker.abort.abort();
@@ -426,6 +447,7 @@ export class CameraRecorder {
     });
   }
 
+  /** @brief Drive the recording loop while its worker is active. */
   private async run(storage: CameraArchiveStorage, camera: StoredCamera, worker: RecordingWorker) {
     const { signal } = worker.abort;
     while (!signal.aborted) {
@@ -451,6 +473,7 @@ export class CameraRecorder {
     }
   }
 
+  /** @brief Write the next recording segment. */
   private async record(
     storage: CameraArchiveStorage,
     camera: StoredCamera,
@@ -513,6 +536,7 @@ export class CameraRecorder {
     }
   }
 
+  /** @brief Check available recording space before capture. */
   private async checkSpace(storage: CameraArchiveStorage) {
     if (await storage.reserveAvailable()) return;
     await this.maintain(false);
@@ -520,6 +544,7 @@ export class CameraRecorder {
       throw new CameraError('В папке архива недостаточно свободного места', 507);
   }
 
+  /** @brief Apply retention and clean unfinished recordings. */
   private maintain(expired = true): Promise<void> {
     if (!this.storage || this.closed) return Promise.resolve();
     if (this.removals.size) return this.cleanup ?? Promise.resolve();

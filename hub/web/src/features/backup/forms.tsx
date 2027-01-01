@@ -1,9 +1,13 @@
-/** @file Формы архива, подключения диска, отмены переноса и восстановления после сбоя. */
+/**
+ * @file forms.tsx
+ * @brief Формы архива, подключения диска, отмены переноса и восстановления после сбоя.
+ */
 import { useState } from 'preact/hooks';
 import { Icon } from '../../icons';
 import type { BackupStatus } from './archive';
 import { size, VideoPath } from './details';
 
+/** @brief Запрашивает пароль администратора для подтверждения операции с архивом. */
 function AdminPassword() {
   return (
     <label class="backup-field">
@@ -14,6 +18,7 @@ function AdminPassword() {
   );
 }
 
+/** @brief Показывает параметры возобновления записи камер после восстановления. */
 export function ResumeRecordings({
   status,
   onSubmit,
@@ -54,6 +59,7 @@ export function ResumeRecordings({
   );
 }
 
+/** @brief Предлагает действия для текущего состояния обслуживания хаба. */
 export function MaintenanceControls({ recovery }: { recovery: boolean }) {
   const [confirm, setConfirm] = useState(false);
   return (
@@ -111,6 +117,7 @@ export function MaintenanceControls({ recovery }: { recovery: boolean }) {
   );
 }
 
+/** @brief Собирает параметры создания или выбора архива для восстановления. */
 export function ArchiveControls({ restore }: { restore: boolean }) {
   const [transfer, setTransfer] = useState(false);
   const [file, setFile] = useState<File>();
@@ -191,6 +198,7 @@ export function ArchiveControls({ restore }: { restore: boolean }) {
   );
 }
 
+/** @brief Выводит подтверждение восстановления с возможностью вернуться к выбору. */
 export function RestoreControls({ status, onBack }: { status: BackupStatus; onBack: () => void }) {
   const [confirm, setConfirm] = useState(false);
   return (

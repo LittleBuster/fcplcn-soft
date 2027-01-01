@@ -1,3 +1,7 @@
+/**
+ * @file backup_test.cpp
+ * @brief Configuration backup, legacy migration and atomic restore behavior.
+ */
 #include "config/backup.h"
 #include "config/config.h"
 #include "security/auth.h"
@@ -36,16 +40,34 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
                                      + ": " #c);                                                   \
     } while (false)
 
+/**
+ * @brief Require a named JSON field and borrow its value.
+ * @param j JSON object containing the requested data.
+ * @param key Name of the requested entry.
+ * @return Borrowed pointer to the requested member.
+ */
 const cJSON* field(const cJSON* j, const char* key)
 {
     return cJSON_GetObjectItemCaseSensitive(j, key);
 }
 
+/**
+ * @brief Borrow a required JSON field for an intentional test mutation.
+ * @param j JSON object containing the requested data.
+ * @param key Name of the requested entry.
+ * @return Borrowed pointer to the member to be changed.
+ */
 cJSON* mutable_field(cJSON* j, const char* key)
 {
     return cJSON_GetObjectItemCaseSensitive(j, key);
 }
 
+/**
+ * @brief Read a required JSON string from a backup document.
+ * @param j JSON object containing the requested data.
+ * @param key Name of the requested entry.
+ * @return Text representation used in the test.
+ */
 std::string text(const cJSON* j, const char* key)
 {
     const auto* p = cJSON_GetStringValue(field(j, key));
@@ -53,6 +75,11 @@ std::string text(const cJSON* j, const char* key)
     return p;
 }
 
+/**
+ * @brief Serialize a JSON fixture for a service request or comparison.
+ * @param j JSON object containing the requested data.
+ * @return Serialized JSON document.
+ */
 std::string print(const cJSON* j)
 {
     char* s = cJSON_PrintUnformatted(j);
@@ -62,6 +89,11 @@ std::string print(const cJSON* j)
     return out;
 }
 
+/**
+ * @brief Read a test JSON document and require successful parsing.
+ * @param s Serialized JSON document.
+ * @return Owned JSON tree for the supplied document.
+ */
 Json parse(const std::string& s)
 {
     Json j(cJSON_Parse(s.c_str()), cJSON_Delete);
@@ -69,6 +101,11 @@ Json parse(const std::string& s)
     return j;
 }
 
+/**
+ * @brief Duplicate a JSON document before applying test mutations.
+ * @param j JSON object containing the requested data.
+ * @return Independent copy of the JSON value.
+ */
 Json copy(const cJSON* j)
 {
     Json out(cJSON_Duplicate(j, true), cJSON_Delete);
@@ -76,6 +113,10 @@ Json copy(const cJSON* j)
     return out;
 }
 
+/**
+ * @brief Export the currently active settings as a backup document.
+ * @return Complete backup document.
+ */
 Json document()
 {
     std::string error;
@@ -85,6 +126,10 @@ Json document()
     return j;
 }
 
+/**
+ * @brief Collect the current state exposed by the test subject.
+ * @return Collected settings from the test store.
+ */
 SettingsSnapshot snapshot()
 {
     SettingsSnapshot s;
@@ -92,12 +137,20 @@ SettingsSnapshot snapshot()
     return s;
 }
 
+/** @brief Advance the firmware worker through a test cycle. */
 void step()
 {
     backup_test::advance(100'000);
     socket_controller_test_step();
 }
 
+/**
+ * @brief Initialize the test system and its simulated devices.
+ * @param fresh Whether to initialize an empty test store.
+ * @param suffix Suffix identifying the simulated board.
+ * @param board Board profile for this boot.
+ * @param card Removable storage fixture available at boot.
+ */
 void boot(bool fresh = false,
           unsigned suffix = 0x112233,
           const char* board = nullptr,
@@ -132,6 +185,10 @@ void boot(bool fresh = false,
     step();
 }
 
+/**
+ * @brief Apply the fixture configuration for the upcoming cases.
+ * @param body Request body used by the test.
+ */
 void configure(const std::string& body)
 {
     auto j = parse(body);
@@ -141,12 +198,17 @@ void configure(const std::string& body)
     REQUIRE(config_update(j.get(), error, network) == ESP_OK);
 }
 
+/**
+ * @brief Inspect the stored socket controller revision.
+ * @return Stored revision of the socket configuration.
+ */
 unsigned socket_revision()
 {
     Json j(socket_controller_status_json(), cJSON_Delete);
     return static_cast<unsigned>(field(j.get(), "revision")->valuedouble);
 }
 
+/** @brief Check selection of the persistent settings source on boot. */
 void startup_storage_policy()
 {
     settings_store_test_reset();
@@ -220,6 +282,10 @@ void startup_storage_policy()
     REQUIRE(settings_store_storage_status().source == SettingsSaveTarget::Sd);
 }
 
+/**
+ * @brief Configure the socket entries used by a restore case.
+ * @param items Channel entries submitted to the controller.
+ */
 void sockets(const std::string& items)
 {
     auto j = parse("{\"enabled\":true,\"items\":" + items
@@ -229,6 +295,7 @@ void sockets(const std::string& items)
     step();
 }
 
+/** @brief Populate the source device before exporting its configuration. */
 void source()
 {
     boot(true);
@@ -241,6 +308,7 @@ void source()
     REQUIRE(socket_controller_set_state("kitchen", true, error) == SocketResult::Ok);
 }
 
+/** @brief Check startup decoding of persisted settings. */
 void startup_codec()
 {
     source();
@@ -283,6 +351,12 @@ void startup_codec()
     REQUIRE(backup_test::nvs_commits() == commits);
 }
 
+/**
+ * @brief Apply the backup document and observe the resulting configuration.
+ * @param doc Backup document supplied for import.
+ * @param revision Expected configuration revision.
+ * @return Result of staging the supplied backup for restoration.
+ */
 BackupResult restore(const cJSON* doc, unsigned revision = 0)
 {
     Json req(cJSON_CreateObject(), cJSON_Delete);
@@ -292,6 +366,12 @@ BackupResult restore(const cJSON* doc, unsigned revision = 0)
     return backup_stage_restore(req.get(), error);
 }
 
+/**
+ * @brief Submit credentials to the test login endpoint.
+ * @param username Login name of the test account.
+ * @param password Password supplied by the test account.
+ * @return Authentication result for the supplied credentials.
+ */
 AuthResult login(const std::string& username, const std::string& password)
 {
     httpd_req_t req;
@@ -299,12 +379,17 @@ AuthResult login(const std::string& username, const std::string& password)
     return auth_login(&req, username, password, cookie);
 }
 
+/**
+ * @brief Capture a settings snapshot for emulated removable storage.
+ * @return Emulated card contents for the startup test.
+ */
 SettingsSnapshot& fake_card()
 {
     static SettingsSnapshot card;
     return card;
 }
 
+/** @brief Route settings snapshots to the simulated removable card. */
 void install_card_writer()
 {
     settings_store_configure_card({[] {
@@ -316,6 +401,7 @@ void install_card_writer()
                                    }});
 }
 
+/** @brief Check cleanup of persistent settings during factory reset. */
 void factory_reset_storage()
 {
     source();
@@ -373,6 +459,7 @@ void factory_reset_storage()
     REQUIRE(!snapshot().factoryCardPending && !backup_test::relay(0));
 }
 
+/** @brief Check selection of the authoritative account at startup. */
 void startup_account_authority()
 {
     source();
@@ -413,6 +500,7 @@ void startup_account_authority()
     REQUIRE(login(u8"оператор", "web-backup-secret") == AuthResult::Ok);
 }
 
+/** @brief Check handling of credentials on an older removable card. */
 void startup_legacy_card_account()
 {
     source();
@@ -442,6 +530,7 @@ void startup_legacy_card_account()
     REQUIRE(login("admin", "") == AuthResult::InvalidCredentials);
 }
 
+/** @brief Check fallback to FRAM for persisted controller states. */
 void startup_fram_fallback_states()
 {
     boot(true);
@@ -465,6 +554,7 @@ void startup_fram_fallback_states()
     REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(rows, 0), "state")));
 }
 
+/** @brief Check fallback to NVS for persisted controller states. */
 void startup_nvs_fallback_states()
 {
     boot(true, 0x112233, kWaveshareLcd4BoardProfileId);
@@ -489,6 +579,11 @@ void startup_nvs_fallback_states()
     REQUIRE(backup_test::raw_get(kSettingsNvsNamespace, "op_flags") == internal);
 }
 
+/**
+ * @brief Mark a document with a historical backup version.
+ * @param doc Backup document supplied for import.
+ * @param version Historical format version to emulate.
+ */
 void set_legacy_version(cJSON* doc, unsigned version)
 {
     REQUIRE(version >= 1 && version <= 9);
@@ -500,6 +595,7 @@ void set_legacy_version(cJSON* doc, unsigned version)
         cJSON_DeleteItemFromObject(mutable_field(doc, "controllers"), "security");
 }
 
+/** @brief Check initialization from defaults without persisted settings. */
 void defaults()
 {
     boot(true);
@@ -517,6 +613,7 @@ void defaults()
     REQUIRE(snapshot().generation == before.generation);
 }
 
+/** @brief Check restoration of an exported configuration on another test device. */
 void clone()
 {
     source();
@@ -553,6 +650,11 @@ void clone()
     REQUIRE(login("admin", "") == AuthResult::InvalidCredentials);
 }
 
+/**
+ * @brief Verify that a rejected restore leaves all active settings intact.
+ * @param invalid Deliberately malformed backup.
+ * @param expected Expected result of the operation.
+ */
 void unchanged_after(const cJSON* invalid, BackupResult expected)
 {
     const auto before = snapshot();
@@ -567,6 +669,7 @@ void unchanged_after(const cJSON* invalid, BackupResult expected)
             && backup_test::relay(0) == relay);
 }
 
+/** @brief Check preservation of current settings after an invalid backup. */
 void rejection()
 {
     source();
@@ -607,6 +710,7 @@ void rejection()
     unchanged_after(bad.get(), BackupResult::InvalidInput);
 }
 
+/** @brief Check atomicity of restore when persistence fails. */
 void failed_commit()
 {
     source();
@@ -619,6 +723,7 @@ void failed_commit()
     REQUIRE(backup_test::relay(0));
 }
 
+/** @brief Check rejection of a restore using an obsolete revision. */
 void cas()
 {
     source();
@@ -633,6 +738,7 @@ void cas()
     REQUIRE(!settings_restore_pending());
 }
 
+/** @brief Check treatment of an unfinished restore. */
 void pending()
 {
     source();
@@ -659,6 +765,10 @@ void pending()
 
 SettingsBytes legacy_socket_record(const SettingsBytes& combined, bool duplicateInput);
 
+/**
+ * @brief Populate the historical storage layout from a known settings snapshot.
+ * @param source_snapshot Original settings before migration.
+ */
 void seed_legacy(const SettingsSnapshot& source_snapshot)
 {
     SettingsBytes config = source_snapshot.sections[0];
@@ -668,6 +778,7 @@ void seed_legacy(const SettingsSnapshot& source_snapshot)
     backup_test::raw_put("fcplcn_sockets", "runtime", source_snapshot.sections[2]);
 }
 
+/** @brief Check transfer from legacy settings into the current store. */
 void migration()
 {
     source();
@@ -688,6 +799,7 @@ void migration()
     REQUIRE(backup_test::relay(0));
 }
 
+/** @brief Check preservation of older settings when migration fails. */
 void migration_failure()
 {
     source();
@@ -707,6 +819,7 @@ void migration_failure()
     REQUIRE(snapshot().sections == original.sections);
 }
 
+/** @brief Check detection and recovery of a damaged configuration store. */
 void corrupt_store()
 {
     source();
@@ -721,6 +834,7 @@ void corrupt_store()
     REQUIRE(backup_test::raw_has("fcplcn_cfg", "config"));
 }
 
+/** @brief Check export and import at the configured capacity limits. */
 void maximum()
 {
     boot(true);
@@ -759,6 +873,7 @@ void maximum()
     REQUIRE(snapshot().sections == before.sections);
 }
 
+/** @brief Check blocking of concurrent writes during a restore. */
 void gate()
 {
     source();
@@ -791,6 +906,11 @@ void gate()
 
 std::size_t allocation_count = 0, failed_allocation = 0;
 
+/**
+ * @brief Allocate memory with a selectable failure point.
+ * @param size Number of bytes.
+ * @return Allocated buffer, or null when the failure is triggered.
+ */
 void* injected_malloc(std::size_t size)
 {
     ++allocation_count;
@@ -799,12 +919,20 @@ void* injected_malloc(std::size_t size)
     return std::malloc(size);
 }
 
+/**
+ * @brief Release memory obtained through the test allocation hook.
+ * @param data Allocation to release.
+ */
 void injected_free(void* data)
 {
     std::free(data);
 }
 
 struct AllocationInjection {
+    /**
+     * @brief Temporarily install JSON allocation fault injection.
+     * @param fail Allocation number selected for failure.
+     */
     explicit AllocationInjection(std::size_t fail)
     {
         allocation_count = 0;
@@ -813,12 +941,14 @@ struct AllocationInjection {
         cJSON_InitHooks(&h);
     }
 
+    /** @brief Restore normal JSON allocation after the test scope. */
     ~AllocationInjection()
     {
         cJSON_InitHooks(nullptr);
     }
 };
 
+/** @brief Check fallback display settings when stored assignments cannot be used. */
 void startup_display_fallback()
 {
     constexpr auto config_index = static_cast<std::size_t>(SettingsSection::Config);
@@ -878,6 +1008,7 @@ void startup_display_fallback()
     REQUIRE(loaded.generation == no_display.generation && loaded.sections == no_display.sections);
 }
 
+/** @brief Check handling of temporary allocation failure during restore. */
 void allocation_failure()
 {
     source();
@@ -920,6 +1051,11 @@ void allocation_failure()
               << " cJSON allocation failure positions without partial configuration\n";
 }
 
+/**
+ * @brief Extract the controller document from a historical storage record.
+ * @param record Stored controller record to inspect.
+ * @return Controller configuration in the earlier schema.
+ */
 Json legacy_controller_json(const SettingsBytes& record)
 {
     std::string error;
@@ -932,6 +1068,11 @@ Json legacy_controller_json(const SettingsBytes& record)
     return modules;
 }
 
+/**
+ * @brief Check the migrated record and the number of flash writes.
+ * @param before Settings observed before migration.
+ * @param flash_writes Expected number of writes during migration.
+ */
 void require_controller_migration(const SettingsSnapshot& before, unsigned flash_writes)
 {
     const auto migrated = snapshot();
@@ -946,6 +1087,12 @@ void require_controller_migration(const SettingsSnapshot& before, unsigned flash
     REQUIRE(backup_test::nvs_commits() == flash_writes + 1);
 }
 
+/**
+ * @brief Encode sockets in the original persisted controller format.
+ * @param combined Whether to include combined controller settings.
+ * @param duplicateInput Whether to encode competing input assignments.
+ * @return Serialized legacy socket settings.
+ */
 SettingsBytes legacy_socket_record(const SettingsBytes& combined, bool duplicateInput = false)
 {
     // Independently encode the historical FCSOCK01/v1 layout. New production
@@ -990,6 +1137,7 @@ SettingsBytes legacy_socket_record(const SettingsBytes& combined, bool duplicate
     return bytes;
 }
 
+/** @brief Check selection of a board profile for older backups. */
 void legacy_profile()
 {
     source();
@@ -1022,6 +1170,7 @@ void legacy_profile()
     REQUIRE(text(field(field(out.get(), "config"), "hardware"), "boardId") == "fcplcn-161608-1v0");
 }
 
+/** @brief Check compatibility with the earlier backup format. */
 void legacy_backup()
 {
     source();
@@ -1045,6 +1194,11 @@ void legacy_backup()
     unchanged_after(other.get(), BackupResult::Conflict);
 }
 
+/**
+ * @brief Attach a lighting circuit to a simulated relay and switch.
+ * @param relay Relay selected for this controller.
+ * @param input Button input assigned to the light.
+ */
 void configure_lights(const std::string& relay = "rly-0/3", const std::string& input = "in-0/3")
 {
     Json current(controller_status_json(ControllerKind::Lights), cJSON_Delete);
@@ -1059,6 +1213,7 @@ void configure_lights(const std::string& relay = "rly-0/3", const std::string& i
             == SocketResult::Ok);
 }
 
+/** @brief Check lighting configuration after export and restore. */
 void lights_clone()
 {
     source();
@@ -1082,6 +1237,7 @@ void lights_clone()
     REQUIRE(!backup_test::relay(2) && backup_test::relay(0));
 }
 
+/** @brief Check rejection of conflicting hardware claims during import. */
 void resource_rejection()
 {
     source();
@@ -1104,6 +1260,7 @@ void resource_rejection()
     unchanged_after(bad.get(), BackupResult::InvalidInput);
 }
 
+/** @brief Check conversion of original controller records. */
 void legacy_v1()
 {
     source();
@@ -1124,6 +1281,7 @@ void legacy_v1()
     REQUIRE(cJSON_GetArraySize(field(lights, "items")) == 0);
 }
 
+/** @brief Check rejection of legacy assignments that target the same resource. */
 void legacy_conflict()
 {
     source();
@@ -1156,6 +1314,11 @@ void legacy_conflict()
     REQUIRE(restore(clean.get()) == BackupResult::Ok);
 }
 
+/**
+ * @brief Build a reproducible ROM for a weather sensor.
+ * @param serial Serial number used to construct the ROM.
+ * @return ROM address assigned to the test weather sensor.
+ */
 std::string meteo_rom(unsigned serial)
 {
     unsigned char bytes[8] = {0x28,
@@ -1187,6 +1350,10 @@ std::string meteo_rom(unsigned serial)
     return result;
 }
 
+/**
+ * @brief Build the weather sensor list used by backup tests.
+ * @return Serialized list of weather sensors.
+ */
 std::string meteo_items()
 {
     return "[{\"id\":\"outside\",\"name\":\"Улица\",\"portId\":\"sens-0/1\",\"sensorType\":\"onewire\",\"address\":\""
@@ -1196,6 +1363,11 @@ std::string meteo_items()
            + "\"},{\"id\":\"room\",\"name\":\"Комната\",\"portId\":\"sens-0/2\",\"sensorType\":\"dht22\",\"address\":\"\"}]";
 }
 
+/**
+ * @brief Apply a weather sensor list and module state.
+ * @param rows Serialized configuration entries.
+ * @param enabled Whether to enable the requested feature.
+ */
 void configure_meteo(const std::string& rows = meteo_items(), bool enabled = true)
 {
     Json current(controller_status_json(ControllerKind::Meteo), cJSON_Delete);
@@ -1207,6 +1379,7 @@ void configure_meteo(const std::string& rows = meteo_items(), bool enabled = tru
     REQUIRE(controller_update(ControllerKind::Meteo, body.get(), error) == ControllerResult::Ok);
 }
 
+/** @brief Check transfer of weather sensor settings. */
 void meteo_clone()
 {
     source();
@@ -1246,6 +1419,7 @@ void meteo_clone()
             && snapshot().sections == before.sections);
 }
 
+/** @brief Check rejection of invalid sensor settings in imported data. */
 void meteo_rejection()
 {
     source();
@@ -1277,6 +1451,11 @@ void meteo_rejection()
     unchanged_after(bad.get(), BackupResult::Conflict);
 }
 
+/**
+ * @brief Encode controller state as a version 2 storage record.
+ * @param current Record in the current storage format.
+ * @return Version 2 settings bytes for migration.
+ */
 SettingsBytes legacy_v2_record(const SettingsBytes& current)
 {
     std::string error;
@@ -1318,6 +1497,7 @@ SettingsBytes legacy_v2_record(const SettingsBytes& current)
     return bytes;
 }
 
+/** @brief Check migration of version 2 controller records at startup. */
 void legacy_v2_storage()
 {
     source();
@@ -1341,6 +1521,7 @@ void legacy_v2_storage()
     REQUIRE(backup_test::relay(0) && backup_test::relay(2) && meteo_fake::enabled());
 }
 
+/** @brief Check import of a version 2 backup into the current format. */
 void legacy_v2_backup()
 {
     source();
@@ -1362,6 +1543,7 @@ void legacy_v2_backup()
             && cJSON_GetArraySize(field(meteo, "items")) == 0);
 }
 
+/** @brief Check round-trip behavior at the weather sensor limit. */
 void maximum_meteo()
 {
     boot(true);
@@ -1434,12 +1616,23 @@ void maximum_meteo()
             == 16);
 }
 
+/**
+ * @brief Select the runtime enable state of a single thermostat.
+ * @param id Identifier of the selected device or channel.
+ * @param enabled Whether to enable the requested feature.
+ */
 void set_thermostat_enabled(const std::string& id, bool enabled)
 {
     std::string error;
     REQUIRE(controller_thermostat_set_enabled(id, enabled, error) == ControllerResult::Ok);
 }
 
+/**
+ * @brief Apply the thermostat list and optional runtime state.
+ * @param rows Serialized configuration entries.
+ * @param enabled Whether to enable the requested feature.
+ * @param arm Whether to activate the configured fixture.
+ */
 void configure_thermostats(const std::string& rows, bool enabled = true, bool arm = true)
 {
     Json current(controller_status_json(ControllerKind::Thermostats), cJSON_Delete);
@@ -1460,6 +1653,7 @@ void configure_thermostats(const std::string& rows, bool enabled = true, bool ar
             set_thermostat_enabled(text(row, "id"), true);
 }
 
+/** @brief Check transfer of settings backed by NVS on Waveshare. */
 void waveshare_nvs_clone()
 {
     boot(true, 0x112233, kWaveshareLcd4BoardProfileId);
@@ -1537,6 +1731,7 @@ void waveshare_nvs_clone()
     REQUIRE(backup_test::fram_commits() == 0);
 }
 
+/** @brief Check preservation of analog thermistor bindings. */
 void ntc_meteo_clone()
 {
     boot(true, 0x112233, kKinconyB8BoardProfileId);
@@ -1571,6 +1766,7 @@ void ntc_meteo_clone()
     REQUIRE(print(field(field(restored.get(), "controllers"), "meteo")) == print(meteo));
 }
 
+/** @brief Check preservation of the Modbus server configuration. */
 void modbus_server_clone()
 {
     boot(true, 0x112233, kKinconyB8BoardProfileId);
@@ -1675,6 +1871,7 @@ void modbus_server_clone()
             == print(sensorOnlyMeteo));
 }
 
+/** @brief Check restored Modbus sources for controller channels. */
 void modbus_controller_sources_clone()
 {
     boot(true, 0x112233, kKinconyB8BoardProfileId);
@@ -1760,6 +1957,7 @@ void modbus_controller_sources_clone()
     REQUIRE(reading == kModbusMeteoUnavailable);
 }
 
+/** @brief Check restoration of Modbus weather sensors. */
 void modbus_meteo_clone()
 {
     source();
@@ -1962,6 +2160,7 @@ void leaks_clone()
     REQUIRE(!backup_test::relay(0));
 }
 
+/** @brief Check preservation of independent input button assignments. */
 void standalone_buttons_clone()
 {
     source();
@@ -2011,6 +2210,7 @@ void standalone_buttons_clone()
     REQUIRE(!field(field(fallback.get(), "controllers"), "buttons"));
 }
 
+/** @brief Check restoration of Modbus control mappings. */
 void modbus_control_clone()
 {
     source();
@@ -2070,11 +2270,19 @@ void modbus_control_clone()
     REQUIRE(!controller_buttons_take_press("boot-clone"));
 }
 
+/**
+ * @brief Build the thermostat definitions used in backup tests.
+ * @return Serialized list of thermostats.
+ */
 std::string thermostat_items()
 {
     return R"([{"id":"heat-1","name":"Тёплый пол","meteoId":"room","relayId":"rly-0/4","inputId":"in-0/4","mode":"heating","setpointC":22.5,"hysteresisC":1},{"id":"heat-2","name":"Радиатор","meteoId":"room","relayId":"rly-0/5","inputId":"in-0/5","mode":"heating","setpointC":23,"hysteresisC":2}])";
 }
 
+/**
+ * @brief Inject the raw room reading into the sensor fixture.
+ * @param value Injected room temperature in degrees Celsius.
+ */
 void raw_room_temperature(double value)
 {
     backup_test::advance(1'000);
@@ -2087,6 +2295,10 @@ void raw_room_temperature(double value)
     step();
 }
 
+/**
+ * @brief Supply a room temperature and let the controller process it.
+ * @param value Room temperature in degrees Celsius.
+ */
 void room_temperature(double value)
 {
     raw_room_temperature(value);
@@ -2104,6 +2316,7 @@ void room_temperature(double value)
     REQUIRE(false);
 }
 
+/** @brief Check preservation of thermostat sources and setpoints. */
 void thermostat_clone()
 {
     source();
@@ -2139,6 +2352,7 @@ void thermostat_clone()
             == ControllerResult::Conflict);
 }
 
+/** @brief Check restoration of boiler and heating-zone settings. */
 void heating_clone()
 {
     source();
@@ -2351,6 +2565,7 @@ void heating_clone()
     REQUIRE(cJSON_Compare(field(full_restored.get(), "controllers"), full_controllers, true));
 }
 
+/** @brief Check restoration of phase monitoring configuration. */
 void power_clone()
 {
     source();
@@ -2477,6 +2692,7 @@ void power_clone()
     REQUIRE(field(heating_status.get(), "pumpOffDelaySeconds")->valueint == 0);
 }
 
+/** @brief Check rejection of invalid imported thermostats. */
 void thermostat_rejection()
 {
     source();
@@ -2511,6 +2727,7 @@ void thermostat_rejection()
     unchanged_after(bad.get(), BackupResult::InvalidInput);
 }
 
+/** @brief Check rejection of a thermostat with an absent sensor binding. */
 void thermostat_missing_source()
 {
     source();
@@ -2537,6 +2754,11 @@ void thermostat_missing_source()
     REQUIRE(backup_test::relay(3) && backup_test::relay(4));
 }
 
+/**
+ * @brief Encode controller state as a version 3 storage record.
+ * @param current Record in the current storage format.
+ * @return Version 3 settings bytes for migration.
+ */
 SettingsBytes legacy_v3_record(const SettingsBytes& current)
 {
     std::string error;
@@ -2585,6 +2807,7 @@ SettingsBytes legacy_v3_record(const SettingsBytes& current)
     return bytes;
 }
 
+/** @brief Check migration of version 3 controller records at startup. */
 void legacy_v3_storage()
 {
     source();
@@ -2607,6 +2830,7 @@ void legacy_v3_storage()
             == 3);
 }
 
+/** @brief Check import of a version 3 backup into the current format. */
 void legacy_v3_backup()
 {
     source();
@@ -2637,6 +2861,7 @@ void legacy_v3_backup()
             && cJSON_GetArraySize(field(thermostats, "items")) == 0);
 }
 
+/** @brief Check restoration at the maximum thermostat count. */
 void maximum_thermostats()
 {
     maximum_meteo();
@@ -2673,6 +2898,7 @@ void maximum_thermostats()
         REQUIRE(!backup_test::relay(i));
 }
 
+/** @brief Check preservation of heating and cooling modes. */
 void thermostat_modes_clone()
 {
     source();
@@ -2712,6 +2938,13 @@ void thermostat_modes_clone()
     REQUIRE(print(field(out.get(), "controllers")) == print(field(d.get(), "controllers")));
 }
 
+/**
+ * @brief Encode a version 4 record or its selected historical extension.
+ * @param current Record in the current storage format.
+ * @param version5 Include the version 5 record extension.
+ * @param version6 Include the version 6 record extension.
+ * @return Version 4 settings bytes for migration.
+ */
 SettingsBytes
 legacy_v4_record(const SettingsBytes& current, bool version5 = false, bool version6 = false)
 {
@@ -2766,6 +2999,7 @@ legacy_v4_record(const SettingsBytes& current, bool version5 = false, bool versi
     return bytes;
 }
 
+/** @brief Check migration of version 4 controller records at startup. */
 void legacy_v4_storage()
 {
     source();
@@ -2790,6 +3024,7 @@ void legacy_v4_storage()
     REQUIRE(backup_test::relay(3) && backup_test::relay(4));
 }
 
+/** @brief Check import of a version 4 backup into the current format. */
 void legacy_v4_backup()
 {
     source();
@@ -2828,6 +3063,7 @@ void legacy_v4_backup()
     }
 }
 
+/** @brief Check migration of version 5 controller records at startup. */
 void legacy_v5_storage()
 {
     source();
@@ -2853,6 +3089,7 @@ void legacy_v5_storage()
     REQUIRE(backup_test::relay(3));
 }
 
+/** @brief Check import of a version 5 backup into the current format. */
 void legacy_v5_backup()
 {
     source();
@@ -2882,6 +3119,7 @@ void legacy_v5_backup()
                     BackupResult::InvalidInput);  // Current format has no configurable durations.
 }
 
+/** @brief Check migration of version 6 controller records at startup. */
 void legacy_v6_storage()
 {
     source();
@@ -2917,6 +3155,7 @@ void legacy_v6_storage()
     REQUIRE(!backup_test::relay(3));  // The obsolete 86400 second minimum ON is ignored.
 }
 
+/** @brief Check import of a version 6 backup into the current format. */
 void legacy_v6_backup()
 {
     source();
@@ -2956,6 +3195,7 @@ void legacy_v6_backup()
     REQUIRE(backup_test::relay(3));
 }
 
+/** @brief Check application of thermostat runtime policy during import. */
 void thermostat_policy_import()
 {
     source();
@@ -2984,6 +3224,10 @@ void thermostat_policy_import()
     REQUIRE(backup_test::relay(0) && !backup_test::relay(3) && !backup_test::relay(4));
 }
 
+/**
+ * @brief Append the record checksum expected by the legacy loader.
+ * @param bytes Serialized record to extend with its checksum.
+ */
 void append_record_crc(SettingsBytes& bytes)
 {
     std::uint32_t crc = 0xffffffff;
@@ -2997,6 +3241,13 @@ void append_record_crc(SettingsBytes& bytes)
         bytes.push_back(static_cast<std::uint8_t>(crc >> (i * 8)));
 }
 
+/**
+ * @brief Serialize the selected historical four-controller layout.
+ * @param current Record in the current storage format.
+ * @param version Historical format version to emulate.
+ * @param live Runtime state to include in the historical record.
+ * @return Serialized configuration for the four-module schema.
+ */
 SettingsBytes
 legacy_four_module_record(const SettingsBytes& current, unsigned version, bool live = true)
 {
@@ -3068,6 +3319,11 @@ legacy_four_module_record(const SettingsBytes& current, unsigned version, bool l
     return bytes;
 }
 
+/**
+ * @brief Build the runtime state payload for a four-controller record.
+ * @param controllers Controller record whose state is being converted.
+ * @return Stored state matching the legacy four-module record.
+ */
 StateJournalPayload legacy_four_module_states(const cJSON* controllers)
 {
     StateJournalPayload bytes{1};
@@ -3083,6 +3339,7 @@ StateJournalPayload legacy_four_module_states(const cJSON* controllers)
     return bytes;
 }
 
+/** @brief Check migration of version 7 controller records at startup. */
 void legacy_v7_storage()
 {
     source();
@@ -3105,6 +3362,7 @@ void legacy_v7_storage()
     REQUIRE(backup_test::nvs_commits() == flash_writes + 1);
 }
 
+/** @brief Check migration of version 8 controller records at startup. */
 void legacy_v8_storage()
 {
     source();
@@ -3139,6 +3397,7 @@ void legacy_v8_storage()
     REQUIRE(state_journal_load(new_key, migrated) == ESP_OK && migrated[0] == 0x84);
 }
 
+/** @brief Check migration of version 8 state when external memory is absent. */
 void legacy_v8_missing_fram()
 {
     source();
@@ -3153,6 +3412,7 @@ void legacy_v8_missing_fram()
     REQUIRE(snapshot().sections[2][8] == kControllerStorageVersion);
 }
 
+/** @brief Check recovery after an interrupted version 8 migration. */
 void legacy_v8_migration_failure()
 {
     source();
@@ -3185,6 +3445,7 @@ void legacy_v8_migration_failure()
     }
 }
 
+/** @brief Check import of a version 7 backup into the current format. */
 void legacy_v7_backup()
 {
     source();
@@ -3202,6 +3463,11 @@ void legacy_v7_backup()
             && cJSON_GetArraySize(field(security, "items")) == 0);
 }
 
+/**
+ * @brief Generate a reproducible key identifier for alarm tests.
+ * @param serial Serial number used to construct the ROM.
+ * @return Address of the simulated access key.
+ */
 std::string security_key_rom(unsigned serial)
 {
     std::uint8_t bytes[8] = {1, static_cast<std::uint8_t>(serial), 0x12, 0x34, 0x56, 0x78, 0x9a, 0};
@@ -3226,6 +3492,10 @@ std::string security_key_rom(unsigned serial)
     return result;
 }
 
+/**
+ * @brief Collect the alarm module status after restoration.
+ * @return Current security controller status document.
+ */
 Json security_status()
 {
     Json result(controller_status_json(ControllerKind::Security), cJSON_Delete);
@@ -3233,6 +3503,11 @@ Json security_status()
     return result;
 }
 
+/**
+ * @brief Set up the alarm zones and optional entry delay.
+ * @param entryDelay Configured delay before raising the alarm.
+ * @param delayed Whether to use delayed entry for the selected zone.
+ */
 void configure_security(unsigned entryDelay = 0, bool delayed = false)
 {
     const auto current = security_status();
@@ -3257,6 +3532,10 @@ void configure_security(unsigned entryDelay = 0, bool delayed = false)
     step();
 }
 
+/**
+ * @brief Select the alarm state before the next backup operation.
+ * @param armed Requested security state.
+ */
 void arm_security(bool armed)
 {
     std::string error;
@@ -3266,6 +3545,7 @@ void arm_security(bool armed)
     step();
 }
 
+/** @brief Activate the test security input. */
 void trigger_security()
 {
     backup_test::input(15, true);
@@ -3278,6 +3558,7 @@ void trigger_security()
     REQUIRE(backup_test::relay(15));
 }
 
+/** @brief Check handling of a short alarm input while saving to the card. */
 void security_pulse_during_card_save()
 {
     const std::pair<bool, bool> cases[] = {
@@ -3366,6 +3647,7 @@ void security_pulse_during_card_save()
     }
 }
 
+/** @brief Check restoration of zones and security key assignments. */
 void security_clone()
 {
     source();
@@ -3401,6 +3683,7 @@ void security_clone()
     REQUIRE(text(status.get(), "phase") == "armed");
 }
 
+/** @brief Check rejection of invalid security settings on import. */
 void security_rejection()
 {
     source();
@@ -3450,6 +3733,7 @@ void security_rejection()
     REQUIRE(backup_test::commits() == before);
 }
 
+/** @brief Check preservation of entry delay in a backup. */
 void security_entry_backup()
 {
     source();
@@ -3473,6 +3757,7 @@ void security_entry_backup()
     REQUIRE(backup_test::relay(15));  // Portable restore cannot create a fresh quiet entry delay.
 }
 
+/** @brief Check preservation of alarm configuration after a failed restore. */
 void security_atomic_failure()
 {
     source();
@@ -3502,6 +3787,7 @@ void security_atomic_failure()
     REQUIRE(!backup_test::relay(15));
 }
 
+/** @brief Check transfer of settings and runtime state through FRAM. */
 void fram_export_restore()
 {
     source();
@@ -3531,6 +3817,7 @@ void fram_export_restore()
     REQUIRE(backup_test::relay(0));
 }
 
+/** @brief Check retry after a memory fault while exporting state. */
 void fram_export_fault_recovery()
 {
     source();
@@ -3553,6 +3840,7 @@ void fram_export_fault_recovery()
     REQUIRE(backup_test::relay(0));
 }
 
+/** @brief Check rollback after external-memory failure during restore. */
 void fram_restore_failure()
 {
     source();
@@ -3575,6 +3863,7 @@ void fram_restore_failure()
     REQUIRE(backup_test::relay(0));
 }
 
+/** @brief Check migration of version 9 controller records at startup. */
 void legacy_v9_storage()
 {
     source();
@@ -3625,6 +3914,7 @@ void legacy_v9_storage()
     REQUIRE(state_journal_load(migrated_key, payload) == ESP_OK && payload[0] == 0x84);
 }
 
+/** @brief Check import of a version 8 backup into the current format. */
 void legacy_v8_backup()
 {
     source();
@@ -3643,6 +3933,7 @@ void legacy_v8_backup()
     REQUIRE(cJSON_GetArraySize(field(field(modules, "tanks"), "items")) == 0);
 }
 
+/** @brief Prepare a water tank with sensor assignments for export. */
 void configure_tank()
 {
     Json current(controller_status_json(ControllerKind::Tanks), cJSON_Delete);
@@ -3659,6 +3950,7 @@ void configure_tank()
     REQUIRE(backup_test::relay(5) && backup_test::relay(6));
 }
 
+/** @brief Check restoration of tank levels, pump and valve assignments. */
 void tank_clone()
 {
     source();
@@ -3690,6 +3982,7 @@ void tank_clone()
     unchanged_after(invalid.get(), BackupResult::Conflict);
 }
 
+/** @brief Check conversion of tank records stored by version 10. */
 void legacy_v10_tank_storage()
 {
     source();
@@ -3727,6 +4020,7 @@ void legacy_v10_tank_storage()
             == print(field(restored.get(), "controllers")));
 }
 
+/** @brief Check preservation of irrigation schedules and tank bindings. */
 void irrigation_clone()
 {
     source();
@@ -3770,6 +4064,12 @@ void irrigation_clone()
 
 }  // namespace
 
+/**
+ * @brief Run the requested backup, restore or migration case with a test storage fixture.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> cases = {

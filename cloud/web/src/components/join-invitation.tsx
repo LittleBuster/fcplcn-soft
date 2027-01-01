@@ -1,4 +1,7 @@
-/** @file Явное принятие приглашения авторизованным пользователем. */
+/**
+ * @file join-invitation.tsx
+ * @brief Явное принятие приглашения авторизованным пользователем.
+ */
 import type { CloudRole } from '../../../shared/api.js';
 import type { CloudAction } from '../app/types';
 import { Icon } from '../icons';
@@ -12,6 +15,7 @@ interface JoinInvitationProps {
   onAccepted: () => void;
 }
 
+/** @brief Accept an invitation using an existing or newly created account. */
 export function JoinInvitation({ joinInfo, invite, busy, act, onAccepted }: JoinInvitationProps) {
   return (
     <article class="panel join-invite">

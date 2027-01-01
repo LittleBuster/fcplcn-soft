@@ -1,4 +1,7 @@
-/** @file Reclaim incomplete atomic writes after a power loss, before starting hub writers. */
+/**
+ * @file interrupted-writes.ts
+ * @brief Reclaim incomplete atomic writes after a power loss, before starting hub writers.
+ */
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { HubConfig } from './config.js';
@@ -14,6 +17,7 @@ const next = /^(credentials|sessions|pult|tile-layout)\.json\.next-[a-f0-9]{12}$
 const broker = /^\.passwords\.[0-9a-f]{24}$/;
 const marker = new RegExp('^state\\.json\\.' + uuid + '$');
 
+/** @brief Remove abandoned temporary files from one managed directory. */
 async function clean(directory: string, matches: (name: string) => boolean) {
   try {
     if (!(await lstat(directory)).isDirectory()) return;
@@ -30,6 +34,7 @@ async function clean(directory: string, matches: (name: string) => boolean) {
   }
 }
 
+/** @brief Clean up interrupted writes during hub startup. */
 export async function cleanInterruptedWrites({
   dataDir,
   mqttAuthDirectory,

@@ -1,3 +1,7 @@
+/**
+ * @file history-chart.tsx
+ * @brief Совместное отображение измерений термостата и уставки.
+ */
 import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { ThermostatHistory } from '../../../../shared/thermostat-history.js';
 
@@ -15,7 +19,7 @@ const dateTime = new Intl.DateTimeFormat('ru-RU', {
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const relayLabels = { on: 'Включено', off: 'Выключено', unknown: 'Нет данных' } as const;
 
-/** Plot temperature and confirmed relay intervals on one shared time axis. */
+/** @brief Plot temperature and confirmed relay intervals on one shared time axis. */
 export function ThermostatHistoryChart({ history }: { history: ThermostatHistory }) {
   const plot = useRef<SVGSVGElement>(null);
   const description = useId();
@@ -24,6 +28,7 @@ export function ThermostatHistoryChart({ history }: { history: ThermostatHistory
   useLayoutEffect(() => {
     const svg = plot.current;
     if (!svg) return;
+    /** @brief Подстраивает область построения графика под размер контейнера. */
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = svg;
       if (!width || !height) return;
@@ -65,7 +70,9 @@ export function ThermostatHistoryChart({ history }: { history: ThermostatHistory
   const bottom = height - 79;
   const relayTop = height - 47;
   const relayHeight = 16;
+  /** @brief Переводит время события в горизонтальную координату графика. */
   const x = (time: number) => left + ((time - from) / span) * (right - left);
+  /** @brief Преобразует показание в вертикальную координату графика. */
   const y = (value: number) => top + ((middle + padding - value) / (padding * 2)) * (bottom - top);
   const ticks = width < 360 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
 

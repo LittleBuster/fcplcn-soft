@@ -5,12 +5,20 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, renameSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HubEngine, EngineSnapshot } from '../src/engine-types.js';
-import type { DeviceView, CommandView, WritableControllerKind, SecurityCommandFence, SecurityLeaseInput, SecurityTouchEvent } from '../shared/types.js';
+import type {
+  DeviceView,
+  CommandView,
+  WritableControllerKind,
+  SecurityCommandFence,
+  SecurityLeaseInput,
+  SecurityTouchEvent,
+} from '../shared/types.js';
 import { Scenes } from '../server/scenes.js';
 import { HouseSecurity } from '../server/house-security.js';
 import { HubControl } from '../server/control.js';
 
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
+/** @brief Build a PLC snapshot with the fields required by this scenario. */
 function device(id: string, armed = true): DeviceView {
   return {
     id,
@@ -49,6 +57,7 @@ function device(id: string, armed = true): DeviceView {
     },
   };
 }
+/** @brief Model the guard-capable PLCs used to verify house-wide state transitions. */
 class Engine implements HubEngine {
   readonly state: EngineSnapshot = {
     broker: { connected: true, error: null },
@@ -71,18 +80,24 @@ class Engine implements HubEngine {
     kind: WritableControllerKind,
     value: boolean,
   ) => Promise<'applied' | 'unknown' | 'rejected'>;
+  /** @brief Initialize the simulated engine for the current test. */
   async start() {}
+  /** @brief Stop the simulated service and discard pending test notifications. */
   async stop() {}
+  /** @brief Update the test registry's display name for the selected PLC. */
   rename() {}
+  /** @brief Return the current device state for assertions about the house security flow. */
   snapshot() {
     return structuredClone(this.state);
   }
+  /** @brief Register the test callback for a physical key contact. */
   onSecurityTouch(handler: (event: SecurityTouchEvent) => void) {
     this.handlers.add(handler);
     return () => {
       this.handlers.delete(handler);
     };
   }
+  /** @brief Record delivery of the house security lease to the simulated PLC. */
   async sendSecurityLease(id: string, input: SecurityLeaseInput): Promise<SecurityCommandFence> {
     const lease = { ...input, leaseSequence: ++this.sequence };
     this.leases.set(id, lease);
@@ -92,6 +107,7 @@ class Engine implements HubEngine {
       leaseSequence: lease.leaseSequence,
     };
   }
+  /** @brief Record the operation that the scenario sends to a virtual PLC. */
   async command(
     deviceId: string,
     controller: WritableControllerKind,
@@ -127,6 +143,7 @@ class Engine implements HubEngine {
     this.state.commands.push(command);
     return command;
   }
+  /** @brief Simulate one physical key presentation. */
   tap(id: string): SecurityTouchEvent {
     const lease = this.leases.get(id)!;
     const event: SecurityTouchEvent = {
@@ -148,10 +165,12 @@ class Engine implements HubEngine {
     this.emit(event);
     return event;
   }
+  /** @brief Deliver the event to listeners registered by the test. */
   emit(event: SecurityTouchEvent) {
     for (const handler of this.handlers) handler(event);
   }
 }
+/** @brief Create an isolated house security fixture for this test. */
 function fixture(
   t: TestContext,
   engine = new Engine(),
@@ -185,6 +204,7 @@ function fixture(
     },
   };
 }
+/** @brief Allow pending asynchronous notifications to reach their test observers. */
 async function settled(scenes: Scenes) {
   const deadline = Date.now() + 2000;
   while (scenes.snapshot().activeRun) {
@@ -192,6 +212,7 @@ async function settled(scenes: Scenes) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+/** @brief Inspect pending operations without advancing the simulated clock. */
 async function pending(check: () => boolean) {
   const deadline = Date.now() + 2000;
   while (!check()) {
@@ -424,7 +445,10 @@ test('a re-enrolled PLC skips old house modes until a fresh manual mode targets 
   await settled(f.scenes);
   f.engine.state.devices.shift();
   f.house.forgetDevice('fcplcn-a');
-  assert.deepEqual(f.house.snapshot().devices.map((row) => row.deviceId), ['fcplcn-b']);
+  assert.deepEqual(
+    f.house.snapshot().devices.map((row) => row.deviceId),
+    ['fcplcn-b'],
+  );
   f.control.close();
   await f.scenes.stop();
 
@@ -438,21 +462,39 @@ test('a re-enrolled PLC skips old house modes until a fresh manual mode targets 
   });
   house.start();
   await pending(() => !house.busy);
-  assert.deepEqual(engine.calls.map((call) => [call.deviceId, call.value]), [['fcplcn-b', true]]);
-  assert.equal(house.snapshot().devices.find((row) => row.deviceId === 'fcplcn-a')?.status, 'unknown');
+  assert.deepEqual(
+    engine.calls.map((call) => [call.deviceId, call.value]),
+    [['fcplcn-b', true]],
+  );
+  assert.equal(
+    house.snapshot().devices.find((row) => row.deviceId === 'fcplcn-a')?.status,
+    'unknown',
+  );
 
   scenes.run('home', 'schedule');
   await settled(scenes);
-  assert.deepEqual(scenes.snapshot().runs[0].results.map((result) => result.deviceId), ['fcplcn-b']);
-  assert.deepEqual(engine.calls.map((call) => [call.deviceId, call.value]), [
-    ['fcplcn-b', true],
-    ['fcplcn-b', false],
-  ]);
+  assert.deepEqual(
+    scenes.snapshot().runs[0].results.map((result) => result.deviceId),
+    ['fcplcn-b'],
+  );
+  assert.deepEqual(
+    engine.calls.map((call) => [call.deviceId, call.value]),
+    [
+      ['fcplcn-b', true],
+      ['fcplcn-b', false],
+    ],
+  );
 
   scenes.run('away');
   await settled(scenes);
-  assert.deepEqual(engine.calls.filter((call) => call.deviceId === 'fcplcn-a').map((call) => call.value), [true]);
-  assert.equal(house.snapshot().devices.find((row) => row.deviceId === 'fcplcn-a')?.status, 'confirmed');
+  assert.deepEqual(
+    engine.calls.filter((call) => call.deviceId === 'fcplcn-a').map((call) => call.value),
+    [true],
+  );
+  assert.equal(
+    house.snapshot().devices.find((row) => row.deviceId === 'fcplcn-a')?.status,
+    'confirmed',
+  );
 });
 
 test('unknown outcomes wait for a new fresh observation and confirm readback without blind resend', async (t) => {

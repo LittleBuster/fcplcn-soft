@@ -1,11 +1,16 @@
-/** SSE only signals that an authenticated inbox should be refreshed. Never stream the payload. */
+/**
+ * @file notification-streams.ts
+ * @brief SSE only signals that an authenticated inbox should be refreshed. Never stream the payload.
+ */
 import type { ServerResponse } from 'node:http';
 import { CloudError } from '../errors.js';
 
+/** @brief Maintain bounded inbox refresh subscriptions without sending notification payloads. */
 export class NotificationStreams {
   private readonly subscribers = new Map<string, Set<() => void>>();
   private total = 0;
 
+  /** @brief Attach a bounded SSE listener and periodically recheck access. */
   open(userId: string, response: ServerResponse, authorized: () => Promise<boolean>) {
     const listeners = this.subscribers.get(userId) ?? new Set<() => void>();
     // Reserve capacity for other users, uploads and normal requests.
@@ -53,6 +58,7 @@ export class NotificationStreams {
     response.write(': ready\n\n');
   }
 
+  /** @brief Wake connected recipients so they can reload their inboxes. */
   notify(recipients: Set<string>) {
     for (const id of recipients) for (const wake of this.subscribers.get(id) ?? []) wake();
   }

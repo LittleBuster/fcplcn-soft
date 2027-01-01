@@ -1,4 +1,7 @@
-/** @file Крупная touch-карточка канала: подтверждённое состояние, явная команда и переход к PLC. */
+/**
+ * @file control-tile.tsx
+ * @brief Крупная touch-карточка канала: подтверждённое состояние, явная команда и переход к PLC.
+ */
 import { isNtcSensor } from '../../../../shared/controller-items.js';
 import { IrrigationCard } from '../../components/irrigation-card';
 import { LeakCard } from '../../components/leak-card';
@@ -30,7 +33,7 @@ const thermostatCaptions = {
   unknown: 'Состояние неизвестно',
 };
 
-/** Показывает переключение только после ответа PLC; устаревшие данные блокируют команду. */
+/** @brief Показывает переключение только после ответа PLC; устаревшие данные блокируют команду. */
 export function PultControlTile({
   entry,
   pending,

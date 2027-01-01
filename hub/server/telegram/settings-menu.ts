@@ -1,4 +1,7 @@
-/** @file Input and labels for one confirmed change in the Telegram PLC settings menu. */
+/**
+ * @file settings-menu.ts
+ * @brief Input and labels for one confirmed change in the Telegram PLC settings menu.
+ */
 import { randomUUID } from 'node:crypto';
 import { irrigationDays } from '../../shared/irrigation.js';
 import type { ControllerKind } from '../../shared/types.js';
@@ -53,6 +56,7 @@ const fields: Partial<Record<ControllerKind, readonly SettingField[]>> = {
   irrigation: ['days', 'startTime', 'durationMinutes', 'tankId'],
 };
 
+/** @brief Choose the editable fields for a controller item. */
 export function controllerSettingFields(kind: ControllerKind): readonly SettingField[] {
   return fields[kind] || [];
 }
@@ -65,12 +69,14 @@ export const settingPrompts: Partial<Record<SettingField, string>> = {
   durationMinutes: 'Отправьте длительность в минутах от 1 до 1440.',
 };
 
+/** @brief Parse an integer input from a Telegram message. */
 function whole(input: string, min: number, max: number): number | null {
   if (!/^\d{1,4}$/.test(input)) return null;
   const value = Number(input);
   return value >= min && value <= max ? value : null;
 }
 
+/** @brief Convert a typed bot reply into a controller field value. */
 export function parseTelegramSetting(
   field: SettingField,
   input: string,
@@ -106,6 +112,7 @@ export function parseTelegramSetting(
   }
 }
 
+/** @brief Show the current value of a controller setting. */
 export function settingValueLabel(setting: TelegramControllerSetting): string {
   switch (setting.field) {
     case 'mode':
@@ -124,6 +131,7 @@ export function settingValueLabel(setting: TelegramControllerSetting): string {
   }
 }
 
+/** @brief Apply keyboard actions and typed edits to the selected setting. */
 export async function handleTelegramSettings(
   session: { editor?: SettingEditor },
   action: SettingsAction,
@@ -181,6 +189,7 @@ export async function handleTelegramSettings(
   return notice;
 }
 
+/** @brief Render the keyboard and prompt for the active settings view. */
 export function renderTelegramSettings(
   editor: SettingEditor,
   item: Row,

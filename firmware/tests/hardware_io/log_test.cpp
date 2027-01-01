@@ -1,4 +1,5 @@
-/** @file Exercise the SD writer against a disposable directory with a controlled local clock. */
+/** @file log_test.cpp @brief Exercise the SD writer against a disposable directory with a
+ * controlled local clock. */
 #include "hardware/microsd_logs.h"
 
 #include <cstdio>
@@ -19,6 +20,10 @@ using namespace fcplcn::microsd;
         }                                                                                          \
     } while (false)
 
+/**
+ * @brief Verify the SD log writer using temporary storage and a controlled clock.
+ * @return Zero when all selected checks pass.
+ */
 int main()
 {
     char root[] = "fcplcn-logs-XXXXXX";

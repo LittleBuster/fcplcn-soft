@@ -1,3 +1,7 @@
+/**
+ * @file memory_test.cpp
+ * @brief FRAM and EEPROM transfer boundaries, faults and journal durability.
+ */
 #include "hardware/board_profile.h"
 #include "hardware/eeprom.h"
 #include "hardware/eeprom_24c02.h"
@@ -49,17 +53,30 @@ esp_err_t probe_error = ESP_OK;
 bool ignore_write = false, is_eeprom = true, probe_stuck = false, concurrent_delays = false;
 bool transaction_active = false;
 
+/**
+ * @brief Check the bus and address of the modeled state memory.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @return True for the state memory device of the active board.
+ */
 bool target(std::string_view bus, std::uint8_t address)
 {
     const auto& memory = *board_profile_active().stateMemory;
     return bus == memory.i2cBusId && address == memory.address;
 }
 
+/**
+ * @brief Match the alternate memory device on the simulated bus.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @return True for the emulated external memory.
+ */
 bool external_target(std::string_view bus, std::uint8_t address)
 {
     return bus == "peripherals" && address == 0x50;
 }
 
+/** @brief Check 24C02 writes across eight-byte page boundaries. */
 void eeprom24c02_pages()
 {
     const std::array<std::uint8_t, 12> payload{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
@@ -78,6 +95,7 @@ void eeprom24c02_pages()
     CHECK(external_bytes.back() == payload.front());
 }
 
+/** @brief Check 24C02 failures and address range checks. */
 void eeprom24c02_errors()
 {
     std::uint8_t value = 0x35;
@@ -99,6 +117,11 @@ void eeprom24c02_errors()
     CHECK(writes == 2);
 }
 
+/**
+ * @brief Count recorded memory operations of one type.
+ * @param operation Kind of bus operation to count.
+ * @return Number of hardware operations attempted.
+ */
 unsigned operation_count(char operation)
 {
     return static_cast<unsigned>(
@@ -107,6 +130,11 @@ unsigned operation_count(char operation)
         }));
 }
 
+/**
+ * @brief Write a byte range and verify the same bytes can be read back.
+ * @param offset Starting position in the selected data.
+ * @param length Number of bytes in the transfer.
+ */
 void round_trip(std::uint16_t offset, std::size_t length)
 {
     std::vector<std::uint8_t> source(length), destination(length);
@@ -117,6 +145,7 @@ void round_trip(std::uint16_t offset, std::size_t length)
     CHECK(source == destination);
 }
 
+/** @brief Check routing of FRAM transfers to the configured bus. */
 void fram_dispatch()
 {
     is_eeprom = false;
@@ -129,6 +158,7 @@ void fram_dispatch()
     CHECK(operation_count('w') == 1);
 }
 
+/** @brief Check selection of the EEPROM transfer protocol. */
 void eeprom_dispatch()
 {
     CHECK(fram_read(0, bytes.data(), 1) == ESP_ERR_NOT_SUPPORTED);
@@ -138,6 +168,7 @@ void eeprom_dispatch()
     CHECK(bytes.front() == 0xff);
 }
 
+/** @brief Check rejection of requests outside EEPROM capacity. */
 void eeprom_bounds()
 {
     const auto history = transfers.size();
@@ -153,6 +184,7 @@ void eeprom_bounds()
     round_trip(65535, 1);
 }
 
+/** @brief Check splitting writes before the device page counter wraps. */
 void eeprom_page_wrap()
 {
     // A realistic fake wraps bytes inside a physical page if the driver crosses it.
@@ -173,6 +205,7 @@ void eeprom_page_wrap()
     CHECK(ended_page && started_page);
 }
 
+/** @brief Check polling while an EEPROM write cycle completes. */
 void eeprom_busy()
 {
     round_trip(120, 48);
@@ -183,6 +216,7 @@ void eeprom_busy()
     CHECK(reads > writes);
 }
 
+/** @brief Check timeout handling for an EEPROM that never becomes ready. */
 void eeprom_timeout()
 {
     const auto deadline_us = board_profile_active().stateMemory->writeCycleTimeoutMs * 1000;
@@ -196,6 +230,7 @@ void eeprom_timeout()
     CHECK(operation_count('w') == 1);
 }
 
+/** @brief Check propagation of EEPROM bus faults to the caller. */
 void eeprom_errors()
 {
     const std::array<std::uint8_t, 40> source{};
@@ -212,6 +247,7 @@ void eeprom_errors()
     CHECK(waits == 0);
 }
 
+/** @brief Check enforcement of a single deadline across EEPROM transfers. */
 void eeprom_transport_deadline()
 {
     probe_elapsed_us = 20000;
@@ -229,6 +265,7 @@ void eeprom_transport_deadline()
     CHECK(probes == 2 && reads == 0 && writes == 0 && waits == 0);
 }
 
+/** @brief Check readback verification after EEPROM programming. */
 void eeprom_verify()
 {
     const std::uint8_t source = 0x55;
@@ -242,6 +279,7 @@ void eeprom_verify()
     CHECK(writes == 2 && bytes[0] == source);
 }
 
+/** @brief Check avoidance of unnecessary writes to identical EEPROM bytes. */
 void eeprom_unchanged()
 {
     round_trip(13, 200);
@@ -255,6 +293,7 @@ void eeprom_unchanged()
     CHECK(writes == programmed + 1);
 }
 
+/** @brief Check serialization of overlapping EEPROM requests. */
 void eeprom_concurrent()
 {
     concurrent_delays = true;
@@ -281,6 +320,11 @@ void eeprom_concurrent()
     CHECK(std::equal(second.begin(), second.end(), bytes.begin() + 256));
 }
 
+/**
+ * @brief Derive a reproducible state journal identity.
+ * @param seed Seed for reproducible record bytes.
+ * @return Key used to identify the test journal entry.
+ */
 StateJournalKey journal_key(std::uint8_t seed = 0x41)
 {
     StateJournalKey key{};
@@ -289,6 +333,11 @@ StateJournalKey journal_key(std::uint8_t seed = 0x41)
     return key;
 }
 
+/**
+ * @brief Build reproducible bytes for a journal record.
+ * @param seed Seed for reproducible record bytes.
+ * @return Payload expected to survive journal recovery.
+ */
 StateJournalPayload journal_payload(std::uint8_t seed)
 {
     StateJournalPayload payload(kStateJournalMaxPayloadBytes);
@@ -297,6 +346,7 @@ StateJournalPayload journal_payload(std::uint8_t seed)
     return payload;
 }
 
+/** @brief Simulate a fresh memory connection with persisted contents. */
 void reconnect_memory()
 {
     now_us += 10000;
@@ -305,6 +355,10 @@ void reconnect_memory()
     cut_write = stuck_after_write = -1;
 }
 
+/**
+ * @brief Check that the last committed slot survives an interrupted update.
+ * @param image Expected persisted or hardware state.
+ */
 void assert_previous_slot(const std::array<std::uint8_t, 65536>& image)
 {
     CHECK(std::equal(image.begin(), image.begin() + 256, bytes.begin()));
@@ -313,6 +367,7 @@ void assert_previous_slot(const std::array<std::uint8_t, 65536>& image)
                      bytes.begin() + kStateJournalReservedBytes));
 }
 
+/** @brief Check recovery of a persisted payload after memory reconnection. */
 void journal_roundtrip()
 {
     const auto key = journal_key();
@@ -336,6 +391,7 @@ void journal_roundtrip()
         }
 }
 
+/** @brief Check journal scans during competing bus operations. */
 void journal_scan_contention()
 {
     const auto key = journal_key();
@@ -351,6 +407,7 @@ void journal_scan_contention()
     }
 }
 
+/** @brief Check the compact journal format on a small 24C02. */
 void compact_journal_24c02()
 {
     constexpr auto capacity = kStateJournalCompactReservedBytes;
@@ -389,6 +446,7 @@ void compact_journal_24c02()
     CHECK(operation_count('r') == 0 && operation_count('w') == 0);  // No 16-bit addressing.
 }
 
+/** @brief Check preservation of the previous slot after interrupted writes. */
 void journal_power_cut()
 {
     const auto key = journal_key();
@@ -419,6 +477,7 @@ void journal_power_cut()
     }
 }
 
+/** @brief Check loss of the device while a commit is waiting for readiness. */
 void journal_busy_disconnect()
 {
     const auto key = journal_key();
@@ -439,6 +498,7 @@ void journal_busy_disconnect()
     CHECK(state_journal_status().generation == 1);
 }
 
+/** @brief Check rejection of damaged journal records. */
 void journal_integrity()
 {
     const auto key = journal_key();
@@ -461,6 +521,7 @@ void journal_integrity()
     CHECK(!state_journal_status().valid && writes == programmed);
 }
 
+/** @brief Check recovery when the final write acknowledgment is lost. */
 void journal_commit_ack_loss()
 {
     const auto key = journal_key();
@@ -487,11 +548,19 @@ void journal_commit_ack_loss()
 }
 }  // namespace
 
+/**
+ * @brief Read the simulated monotonic clock in microseconds.
+ * @return Simulated monotonic time in microseconds.
+ */
 std::int64_t esp_timer_get_time()
 {
     return now_us.load();
 }
 
+/**
+ * @brief Model a ROM delay using the host fixture clock.
+ * @param delay Simulated delay in microseconds.
+ */
 void esp_rom_delay_us(std::uint32_t delay)
 {
     CHECK(!transaction_active);
@@ -503,6 +572,13 @@ void esp_rom_delay_us(std::uint32_t delay)
     now_us += delay;
 }
 
+/**
+ * @brief Check whether the addressed fake peripheral acknowledges a probe.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param timeout Maximum wait permitted by the caller.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_probe(std::string_view bus, std::uint8_t address, std::uint32_t timeout)
 {
     CHECK(timeout > 0 && timeout <= 20);
@@ -516,6 +592,15 @@ esp_err_t hardware_i2c_probe(std::string_view bus, std::uint8_t address, std::ui
     return probe_stuck || now_us < busy_until ? ESP_ERR_NOT_FOUND : ESP_OK;
 }
 
+/**
+ * @brief Read registers from an addressed peripheral in the bus model.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param reg Peripheral register address.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_read(std::string_view bus,
                             std::uint8_t address,
                             std::uint8_t reg,
@@ -530,6 +615,15 @@ esp_err_t hardware_i2c_read(std::string_view bus,
     return ESP_OK;
 }
 
+/**
+ * @brief Apply a register write to the addressed peripheral model.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param reg Peripheral register address.
+ * @param data Buffer used for the test transfer.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_write(std::string_view bus,
                              std::uint8_t address,
                              std::uint8_t reg,
@@ -551,6 +645,15 @@ esp_err_t hardware_i2c_write(std::string_view bus,
     return interrupted ? ESP_FAIL : ESP_OK;
 }
 
+/**
+ * @brief Copy data from a modeled memory offset.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param offset Starting position in the selected data.
+ * @param output Destination for the requested result.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_memory_read(std::string_view bus,
                                    std::uint8_t address,
                                    std::uint16_t offset,
@@ -574,6 +677,15 @@ esp_err_t hardware_i2c_memory_read(std::string_view bus,
     return ESP_OK;
 }
 
+/**
+ * @brief Apply a page write to the simulated state memory.
+ * @param bus Identifier or handle of the simulated bus.
+ * @param address Address of the simulated peripheral.
+ * @param offset Starting position in the selected data.
+ * @param input Data supplied to the operation.
+ * @param length Number of bytes in the transfer.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t hardware_i2c_memory_write(std::string_view bus,
                                     std::uint8_t address,
                                     std::uint16_t offset,
@@ -608,6 +720,12 @@ esp_err_t hardware_i2c_memory_write(std::string_view bus,
     return ESP_OK;
 }
 
+/**
+ * @brief Select the requested state memory transport or journal recovery case.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     CHECK(argc == 2);

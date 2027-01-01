@@ -1,3 +1,7 @@
+/**
+ * @file connection-history.ts
+ * @brief Outage timelines for a single PLC or an entire hub.
+ */
 import type {
   ConnectionFleetHistory,
   ConnectionHistory,
@@ -14,6 +18,7 @@ export type ReadConnectionOutages = (
   to: string,
 ) => Promise<DeviceOutage[]>;
 
+/** @brief Select the time range used by the connection graph. */
 export function connectionHistoryRange(
   period: ConnectionHistoryPeriod,
   now = Date.now(),
@@ -26,6 +31,7 @@ export function connectionHistoryRange(
   };
 }
 
+/** @brief Clip device outages to the requested graph period. */
 export function connectionHistory(
   deviceId: string | null,
   range: ConnectionHistoryRange,
@@ -50,6 +56,7 @@ export function connectionHistory(
   };
 }
 
+/** @brief Assemble per-device outage timelines for the hub. */
 export function connectionFleetHistory(
   history: ConnectionHistory,
   discovered: readonly Pick<DeviceView, 'id' | 'name' | 'online'>[],

@@ -1,3 +1,7 @@
+/**
+ * @file gpio.h
+ * @brief GPIO types and functions provided by the simulated driver.
+ */
 #pragma once
 #include <cstdint>
 #include "esp_err.h"
@@ -29,8 +33,36 @@ struct gpio_config_t {
     gpio_int_type_t intr_type;
 };
 
+/**
+ * @brief Accept a pin configuration in the host GPIO model.
+ * @param config Configuration supplied by the code under test.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_config(const gpio_config_t* config);
+/**
+ * @brief Model a digital output level change.
+ * @param gpio GPIO number in the board profile.
+ * @param level Requested pin level.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_level(gpio_num_t gpio, std::uint32_t level);
+/**
+ * @brief Sample a simulated GPIO level.
+ * @param gpio GPIO number in the board profile.
+ * @return Zero for low or one for high.
+ */
 int gpio_get_level(gpio_num_t gpio);
+/**
+ * @brief Record the direction selected for a modeled GPIO pin.
+ * @param gpio GPIO number in the board profile.
+ * @param mode Requested operating mode.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_direction(gpio_num_t gpio, gpio_mode_t mode);
+/**
+ * @brief Model a GPIO pull resistor selection.
+ * @param gpio GPIO number in the board profile.
+ * @param mode Requested operating mode.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t gpio_set_pull_mode(gpio_num_t gpio, gpio_pull_mode_t mode);

@@ -16,6 +16,7 @@ const heat = 'fcplcn-s3/heating/automation';
 const empty = { order: [], revision: 0 };
 const password = 'local-test-only';
 
+/** @brief Create an isolated tile layout fixture for this test. */
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'fcplcn-local-layout-'));
   const config = loadConfig({ FCPLCN_HUB_DATA_DIR: dir, FCPLCN_HUB_PASSWORD: password }, [

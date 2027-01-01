@@ -31,7 +31,9 @@ public:
     /** @brief Handle a nonempty edit command, possibly requesting hidden password input. */
     bool set(const Args& args, Output& out);
 
-    /** @brief Return whether the next input line must be read without echo. */
+    /** @brief Check whether a setting is waiting for secret input.
+     * @return True when the next line must be passed to password() without echo.
+     */
     bool awaiting_password() const
     {
         return password_target_ != nullptr;

@@ -1,4 +1,7 @@
-/** @file Реальные каналы домашнего пульта и правила отображения подтверждённых состояний. */
+/**
+ * @file model.ts
+ * @brief Реальные каналы домашнего пульта и правила отображения подтверждённых состояний.
+ */
 import type { ControllerView, DeviceView, HubSnapshot } from '../../../../shared/types.js';
 import type { PultTemperatureSource } from '../../../../shared/pult.js';
 import type { IconName } from '../../icons';
@@ -71,7 +74,7 @@ export type PultMonitoringEntry = PultTileLocation &
     | { kind: 'heating'; module: HeatingMonitoring }
   );
 
-/** Преобразует снимок в устойчивый порядок каналов, сохраняя их исходный PLC и модуль. */
+/** @brief Преобразует снимок в устойчивый порядок каналов, сохраняя их исходный PLC и модуль. */
 export function pultEntries(snapshot: HubSnapshot): PultEntry[] {
   return controlKinds.flatMap((kind) =>
     snapshot.devices.flatMap((device) => {
@@ -91,6 +94,7 @@ export function pultEntries(snapshot: HubSnapshot): PultEntry[] {
   );
 }
 
+/** @brief Собирает элементы мониторинга питания и отопления из снимков ПЛК. */
 export function pultMonitoringEntries(snapshot: HubSnapshot): PultMonitoringEntry[] {
   const entries: PultMonitoringEntry[] = [];
   for (const device of snapshot.devices) {
@@ -135,6 +139,7 @@ const discovery = [
   'power',
   'heating',
 ];
+/** @brief Объединяет управляемые каналы и показания оборудования для сетки пульта. */
 export function dashboardTiles(snapshot: HubSnapshot, controls: PultEntry[]): DashboardTile[] {
   const entries: Equipment[] = [...controls, ...pultMonitoringEntries(snapshot)];
   const ranks = new Map(snapshot.devices.map((device, i) => [device.id, i]));
@@ -164,12 +169,12 @@ export function dashboardTiles(snapshot: HubSnapshot, controls: PultEntry[]): Da
   }));
 }
 
-/** Проверяет свежесть устройства и модуля; потеря соединения отменяет знание состояния. */
+/** @brief Проверяет свежесть устройства и модуля; потеря соединения отменяет знание состояния. */
 export function pultFresh(entry: Equipment, connected: boolean): boolean {
   return connected && entry.device.online && entry.device.status === 'online' && entry.module.fresh;
 }
 
-/** Читает только закреплённый датчик; потеря его связи не подменяет источник температуры. */
+/** @brief Читает только закреплённый датчик; потеря его связи не подменяет источник температуры. */
 export function pultAirReading(
   entries: PultEntry[],
   connected: boolean,

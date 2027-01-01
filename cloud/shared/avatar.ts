@@ -1,3 +1,7 @@
+/**
+ * @file avatar.ts
+ * @brief Проверка формата и размера миниатюры профиля перед показом.
+ */
 /** Фото передаётся отдельно от сессии, только как миниатюра JPEG до 48 КиБ. */
 export function readAvatar(response: unknown): string | null {
   const value =

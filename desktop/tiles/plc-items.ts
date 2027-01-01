@@ -1,3 +1,7 @@
+/**
+ * @file plc-items.ts
+ * @brief Controller item lists and editor actions.
+ */
 /** Item tiles and single-item dialogs for the bundled PLC editor. Keep the firmware's
  * cards under their original grid: its renderer reconciles direct children by ID. */
 import { h, render } from 'preact';
@@ -38,6 +42,7 @@ interface Editor {
 const byId = (id: string) => document.getElementById(id)!;
 const gear =
   '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-settings"/></svg>';
+/** @brief Build an accessible control for one module action. */
 function button(label: string, className: string, click: () => void) {
   const b = document.createElement('button');
   b.type = 'button';
@@ -47,6 +52,7 @@ function button(label: string, className: string, click: () => void) {
   return b;
 }
 
+/** @brief Bind the item list and controller editor. */
 export function setupItems(service: object, layout: (card: HTMLElement) => void) {
   const ui = service as Editor;
   ui.renderTankArt = (art, level, levels) => {

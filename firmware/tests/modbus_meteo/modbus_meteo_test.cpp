@@ -1,3 +1,7 @@
+/**
+ * @file modbus_meteo_test.cpp
+ * @brief Modbus sensor scheduling, server operation and queued controls.
+ */
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "hardware/board_profile.h"
@@ -44,6 +48,13 @@ std::int64_t uptimeMs = 0;
 unsigned tasksCreated = 0;
 bool equipped = true;
 
+/**
+ * @brief Build a Modbus sensor configuration for one slave.
+ * @param id Identifier of the selected device or channel.
+ * @param slave Modbus slave address.
+ * @param temperature Temperature reading used by the sensor model.
+ * @return Sensor configuration with the requested slave settings.
+ */
 ModbusMeteoConfig sensor(const char* id, std::uint8_t slave, std::uint16_t temperature)
 {
     ModbusMeteoConfig config;
@@ -53,6 +64,7 @@ ModbusMeteoConfig sensor(const char* id, std::uint8_t slave, std::uint16_t tempe
     return config;
 }
 
+/** @brief Check measurement scaling and interpretation of Modbus replies. */
 void measurements()
 {
     CHECK(modbus_meteo_init() == ESP_OK && tasksCreated == 1);
@@ -108,6 +120,7 @@ void measurements()
           && reading.error == "Температура на сервере Modbus недоступна");
 }
 
+/** @brief Check the current generation used to reject superseded readings. */
 void generation()
 {
     CHECK(modbus_meteo_init() == ESP_OK);
@@ -144,6 +157,7 @@ void generation()
     CHECK(modbus_meteo_diagnostics().server);
 }
 
+/** @brief Check distribution of polling opportunities among sensors. */
 void fairness()
 {
     CHECK(modbus_meteo_init() == ESP_OK);
@@ -164,6 +178,7 @@ void fairness()
     CHECK(!reading.available && reading.lastSuccessMs == 5000);
 }
 
+/** @brief Check handling of unsupported Modbus configurations. */
 void unsupported()
 {
     equipped = false;
@@ -174,6 +189,7 @@ void unsupported()
     CHECK(requests.empty());
 }
 
+/** @brief Check the configured Modbus client and server roles. */
 void roles()
 {
     CHECK(modbus_meteo_init() == ESP_OK && tasksCreated == 1);
@@ -200,6 +216,7 @@ void roles()
     CHECK(modbus_meteo_read(client.id).available);
 }
 
+/** @brief Check communication counters and reported bus status. */
 void diagnostics()
 {
     CHECK(modbus_meteo_init() == ESP_OK);
@@ -285,6 +302,7 @@ void diagnostics()
     CHECK(snapshot.server && snapshot.probe && !snapshot.probe->pending && !snapshot.probe->value);
 }
 
+/** @brief Check completion and invalidation of queued Modbus commands. */
 void controls()
 {
     using Action = ModbusMeteoControlAction;
@@ -358,6 +376,10 @@ void controls()
 }
 }  // namespace
 
+/**
+ * @brief Supply the board capabilities used by the test driver.
+ * @return Board profile selected for the test.
+ */
 const BoardProfile& board_profile_active()
 {
     static BoardProfile board{};
@@ -368,16 +390,28 @@ const BoardProfile& board_profile_active()
     return board;
 }
 
+/**
+ * @brief Read the simulated monotonic clock in microseconds.
+ * @return Simulated monotonic time in microseconds.
+ */
 std::int64_t esp_timer_get_time()
 {
     return uptimeMs * 1000;
 }
 
+/**
+ * @brief Format an ESP error code for host diagnostics.
+ * @return Printable name associated with the status code.
+ */
 const char* esp_err_to_name(esp_err_t)
 {
     return "mock error";
 }
 
+/**
+ * @brief Model worker creation without starting an ESP scheduler.
+ * @return FreeRTOS status for creation of a simulated task.
+ */
 BaseType_t
 xTaskCreate(TaskFunction_t, const char*, std::uint32_t, void*, UBaseType_t, TaskHandle_t*)
 {
@@ -385,21 +419,38 @@ xTaskCreate(TaskFunction_t, const char*, std::uint32_t, void*, UBaseType_t, Task
     return pdPASS;
 }
 
+/**
+ * @brief Simulate a worker waiting for a notification.
+ * @return Simulated task notification count.
+ */
 std::uint32_t ulTaskNotifyTake(BaseType_t, TickType_t)
 {
     return 0;
 }
 
+/** @brief Record a notification to the simulated worker. */
 void xTaskNotifyGive(TaskHandle_t)
 {
 }
 
 namespace fcplcn::modbus_rtu {
+/**
+ * @brief Accept the simulated bus configuration without accessing UART hardware.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t configure(const SerialConfig&)
 {
     return ESP_OK;
 }
 
+/**
+ * @brief Simulate a Modbus request and its optional response.
+ * @param request Incoming request under test.
+ * @param received Buffer for the simulated reply.
+ * @param timeout Maximum wait permitted by the caller.
+ * @param guard Validity callback and deadline for this Modbus exchange.
+ * @return Scripted transaction result and Modbus response, if available.
+ */
 ExchangeResult
 exchange(const Request& request, Frame& received, std::uint32_t timeout, const ExchangeGuard& guard)
 {
@@ -455,6 +506,16 @@ exchange(const Request& request, Frame& received, std::uint32_t timeout, const E
     return {ESP_OK, Response{ResponseStatus::Ok, 0, received.bytes.data(), 2}};
 }
 
+/**
+ * @brief Process one pending request in the simulated Modbus server.
+ * @param address Address of the simulated peripheral.
+ * @param registerCount Number of exposed server registers.
+ * @param reader Callback providing the holding registers.
+ * @param context Callback state supplied by the caller.
+ * @param listenTimeoutMs Maximum request wait in milliseconds.
+ * @param coils Coil access callbacks for the server.
+ * @return ESP_OK on success or the corresponding ESP-IDF error code.
+ */
 esp_err_t serve_once(std::uint8_t address,
                      std::uint16_t registerCount,
                      InputRegistersReader reader,
@@ -480,6 +541,13 @@ esp_err_t serve_once(std::uint8_t address,
 }
 }  // namespace fcplcn::modbus_rtu
 
+/**
+ * @brief Supply the server register values for a requested range.
+ * @param server Server configuration for this operation.
+ * @param first First address in the requested range.
+ * @param values Register values transferred by the server.
+ * @param count Number of entries to process.
+ */
 void modbus_meteo_server_read_channels(const ModbusMeteoServerConfig& server,
                                        std::uint16_t first,
                                        std::uint16_t* values,
@@ -492,6 +560,14 @@ void modbus_meteo_server_read_channels(const ModbusMeteoServerConfig& server,
     std::fill(values + 2, values + count, kModbusMeteoUnavailable);
 }
 
+/**
+ * @brief Pack the requested simulated coil states for a server reply.
+ * @param server Server configuration for this operation.
+ * @param first First address in the requested range.
+ * @param packed Destination for bit-packed coil values.
+ * @param count Number of entries to process.
+ * @return Modbus exception code or zero for a successful read.
+ */
 std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& server,
                                             std::uint16_t first,
                                             std::uint8_t* packed,
@@ -502,6 +578,15 @@ std::uint8_t modbus_meteo_server_read_coils(const ModbusMeteoServerConfig& serve
     return 0;
 }
 
+/**
+ * @brief Validate and apply a simulated coil request.
+ * @param server Server configuration for this operation.
+ * @param offset Address of the coil to update.
+ * @param value Requested state of the simulated coil.
+ * @param deadlineUs Absolute deadline in microseconds.
+ * @param generation Configuration generation to validate.
+ * @return Modbus exception code or zero for a successful write.
+ */
 std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& server,
                                             std::uint16_t offset,
                                             bool value,
@@ -522,16 +607,32 @@ std::uint8_t modbus_meteo_server_write_coil(const ModbusMeteoServerConfig& serve
     return 0;
 }
 
+/**
+ * @brief Check whether a pending control ticket is still current.
+ * @param ticket Identifier of the queued control request.
+ * @return True if the queued command is still current.
+ */
 bool modbus_meteo_control_current(std::uint32_t ticket)
 {
     return authorizeControl && ticket != 0;
 }
 
+/**
+ * @brief Record the result reported for a control ticket.
+ * @param ticket Identifier of the queued control request.
+ * @param error Failure code returned or injected by the fixture.
+ */
 void modbus_meteo_control_completed(std::uint32_t ticket, std::string_view error)
 {
     CHECK(completedControls.emplace(ticket, error).second);
 }
 
+/**
+ * @brief Select the requested Modbus weather bus, server or control scenario.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     const std::map<std::string_view, void (*)()> tests{{"measurements", measurements},

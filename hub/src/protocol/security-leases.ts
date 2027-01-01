@@ -1,4 +1,7 @@
-/** @file Issue short-lived local security authority and validate iButton source events. */
+/**
+ * @file security-leases.ts
+ * @brief Issue short-lived local security authority and validate iButton source events.
+ */
 import type { DeviceView, WritableControllerKind } from '../../shared/types.js';
 import {
   SECURITY_LEASE_MS,
@@ -36,18 +39,22 @@ interface LeaseRegistry {
   view(device: Device): DeviceView;
 }
 
+/** @brief Manage session-bound security leases using live PLC uptime. */
 export class SecurityLeases {
   private readonly leases = new Map<string, IssuedSecurityLease[]>();
   private readonly sequences = new Map<string, number>();
   private readonly events = new Map<string, { bootId: string; sequence: number }>();
   private readonly listeners = new Set<(event: SecurityTouchEvent) => void>();
 
+  /** @brief Bind security authority to the registry's active transport epoch and clock. */
   constructor(private readonly registry: LeaseRegistry) {}
 
+  /** @brief Invalidate outstanding leases on transport loss. */
   invalidateAll(): void {
     this.leases.clear();
   }
 
+  /** @brief Discard a device lease after a disconnect or reboot. */
   invalidate(deviceId: string, newBoot = false): void {
     this.leases.delete(deviceId);
     if (newBoot) this.events.delete(deviceId);
@@ -127,6 +134,7 @@ export class SecurityLeases {
     };
   }
 
+  /** @brief Estimate device uptime from the last accepted heartbeat. */
   uptime(device: Device, at = this.registry.now()): number {
     const heartbeat = device.heartbeat!;
     const controller = device.controllers.get('security');
@@ -191,6 +199,7 @@ export class SecurityLeases {
     }
   }
 
+  /** @brief Limit command validity to the current security fence. */
   commandDeadline(
     device: Device,
     kind: WritableControllerKind,

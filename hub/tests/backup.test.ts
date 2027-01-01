@@ -25,6 +25,7 @@ const product = { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next'
 const password = 'Пароль архива 1934!';
 const cameraId = '4a4872cc-9372-4c0a-b011-be2585c934f8';
 
+/** @brief Create an isolated backup fixture for this test. */
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'fcplcn-backup-'));
   t.after(() => rm(root, { recursive: true, force: true }));

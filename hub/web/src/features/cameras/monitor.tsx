@@ -1,4 +1,7 @@
-/** @file Монитор камер с раскладкой, сохранённой для выбранного дома. */
+/**
+ * @file monitor.tsx
+ * @brief Монитор камер с раскладкой, сохранённой для выбранного дома.
+ */
 import type { RefObject } from 'preact';
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import {
@@ -17,6 +20,7 @@ import './monitor.css';
 
 const empty: MonitorSettings = { layout: '4', cameras: [] };
 
+/** @brief Показывает сетку видеопотоков и редактор назначений камер. */
 export function CameraMonitor({
   cameras,
   videoReleaseFor,
@@ -38,6 +42,7 @@ export function CameraMonitor({
   const title = useId();
   useHistoryDialog(dialog);
 
+  /** @brief Применяет новую конфигурацию монитора к выбранному экрану. */
   function show(next: MonitorView, number: number) {
     setView(next);
     setScreen(number);
@@ -63,6 +68,7 @@ export function CameraMonitor({
     return () => controller.abort();
   }, []);
 
+  /** @brief Сохраняет изменённую раскладку текущего экрана на хабе. */
   async function save(next: MonitorSettings) {
     setSettings(next);
     if (!view) return;
@@ -77,6 +83,7 @@ export function CameraMonitor({
     }
   }
 
+  /** @brief Изменяет назначение камеры в выбранной ячейке монитора. */
   function assign(slot: number, camera: string) {
     const cameras = slots.map((index) => {
       if (index === slot) return camera;
@@ -86,6 +93,7 @@ export function CameraMonitor({
     void save({ ...settings, cameras });
   }
 
+  /** @brief Переключает полноэкранный режим монитора. */
   async function changeFullscreen(enter: boolean) {
     const element = frame.current;
     if (!element) return;
@@ -98,6 +106,7 @@ export function CameraMonitor({
     }
   }
 
+  /** @brief Закрывает монитор и уведомляет страницу камер. */
   function dismiss() {
     dialog.current?.close();
     close();

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Run only inside the disposable hub image. Bash's wait -n detects any dead publisher.
+## @file publish.sh
+# @brief Run only inside the disposable hub image. Bash's wait -n detects any dead publisher.
 if [ -z "${BASH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
 set -eu
 cd "$(mktemp -d /tmp/cameras.XXXXXXXX)"

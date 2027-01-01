@@ -1,5 +1,6 @@
 #!/bin/sh
-# Derive the live broker configuration on both Linux and Docker Desktop.
+## @file run-broker.sh
+# @brief Derive the live broker configuration on both Linux and Docker Desktop.
 set -eu
 umask 077
 

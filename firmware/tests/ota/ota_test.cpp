@@ -26,20 +26,33 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 bool reboot_allowed = true;
 unsigned reservations = 0;
 
-/** @brief Count nonactuating reboot-worker reservations. */
+/**
+ * @brief Count nonactuating reboot-worker reservations.
+ * @return True if the test permits a reboot reservation.
+ */
 bool reserve_reboot()
 {
     ++reservations;
     return reboot_allowed;
 }
 
-/** @brief Return one borrowed JSON member. */
+/**
+ * @brief Return one borrowed JSON member.
+ * @param value JSON object to inspect.
+ * @param key Name of the requested entry.
+ * @return Borrowed pointer to the requested member.
+ */
 const cJSON* field(const cJSON* value, const char* key)
 {
     return cJSON_GetObjectItemCaseSensitive(value, key);
 }
 
-/** @brief Read a required response string. */
+/**
+ * @brief Read a required response string.
+ * @param value Sample or setting supplied to the fixture.
+ * @param key Name of the requested entry.
+ * @return String value of the requested field.
+ */
 std::string string(const cJSON* value, const char* key)
 {
     const auto* item = field(value, key);
@@ -56,7 +69,11 @@ void reset()
     reservations = 0;
 }
 
-/** @brief Make a fake target app whose descriptor follows the actual ESP-IDF prefix ABI. */
+/**
+ * @brief Make a fake target app whose descriptor follows the actual ESP-IDF prefix ABI.
+ * @param size Number of bytes.
+ * @return Synthetic firmware image for the selected transfer case.
+ */
 std::vector<unsigned char> image(std::size_t size = 16000)
 {
     std::vector<unsigned char> bytes(size, 0x5a);
@@ -76,7 +93,11 @@ std::vector<unsigned char> image(std::size_t size = 16000)
     return bytes;
 }
 
-/** @brief Compute the user's declared whole-file hash independently from production streaming. */
+/**
+ * @brief Compute the user's declared whole-file hash independently from production streaming.
+ * @param bytes Binary payload for this operation.
+ * @return Expected SHA-256 digest in hexadecimal.
+ */
 std::string sha(const std::vector<unsigned char>& bytes)
 {
     std::array<unsigned char, 32> digest{};
@@ -92,7 +113,12 @@ std::string sha(const std::vector<unsigned char>& bytes)
     return result;
 }
 
-/** @brief Encode one request chunk using a separate standard Base64 implementation. */
+/**
+ * @brief Encode one request chunk using a separate standard Base64 implementation.
+ * @param data Buffer used for the test transfer.
+ * @param size Number of bytes.
+ * @return Encoded Base64 string.
+ */
 std::string base64(const unsigned char* data, std::size_t size)
 {
     std::string result((size + 2) / 3 * 4 + 1, '\0');
@@ -101,7 +127,15 @@ std::string base64(const unsigned char* data, std::size_t size)
     return result;
 }
 
-/** @brief Own the result data while checking an exact expected service status. */
+/**
+ * @brief Own the result data while checking an exact expected service status.
+ * @param method HTTP method to simulate.
+ * @param path Service path under test.
+ * @param body Request body used by the test.
+ * @param expected Expected HTTP status of the response.
+ * @param reboot Whether the request should reserve a reboot.
+ * @return Reply to the requested operation.
+ */
 Json call(const char* method,
           const char* path,
           const cJSON* body = nullptr,
@@ -121,7 +155,13 @@ Json call(const char* method,
     return data;
 }
 
-/** @brief Declare one upload without writing any flash. */
+/**
+ * @brief Declare one upload without writing any flash.
+ * @param bytes Binary payload for this operation.
+ * @param expected Expected HTTP status of the initial upload request.
+ * @param digest Expected digest of the complete firmware image.
+ * @return Upload identifier, or an empty string after an expected failure.
+ */
 std::string
 begin_upload(const std::vector<unsigned char>& bytes, int expected = 200, std::string digest = "")
 {
@@ -132,7 +172,15 @@ begin_upload(const std::vector<unsigned char>& bytes, int expected = 200, std::s
     return expected == 200 ? string(result.get(), "uploadId") : "";
 }
 
-/** @brief Send a selected byte range with an explicitly controlled offset. */
+/**
+ * @brief Send a selected byte range with an explicitly controlled offset.
+ * @param id Identifier of the active upload.
+ * @param bytes Source image containing the requested fragment.
+ * @param offset Starting position in the selected data.
+ * @param size Number of bytes.
+ * @param expected Expected HTTP status for this fragment.
+ * @return Server response to the fragment upload.
+ */
 Json chunk(const std::string& id,
            const std::vector<unsigned char>& bytes,
            std::size_t offset,
@@ -146,7 +194,11 @@ Json chunk(const std::string& id,
     return call("POST", "/firmware/chunk", body.get(), expected);
 }
 
-/** @brief Make a session-only body for finish/abort. */
+/**
+ * @brief Make a session-only body for finish/abort.
+ * @param id Identifier of the active upload.
+ * @return Request body containing the upload session identifier.
+ */
 Json session(const std::string& id)
 {
     Json body(cJSON_CreateObject(), cJSON_Delete);
@@ -154,7 +206,11 @@ Json session(const std::string& id)
     return body;
 }
 
-/** @brief Upload all bytes in bounded, strictly sequential production-sized chunks. */
+/**
+ * @brief Upload all bytes in bounded, strictly sequential production-sized chunks.
+ * @param id Identifier of the active upload.
+ * @param bytes Binary payload for this operation.
+ */
 void upload(const std::string& id, const std::vector<unsigned char>& bytes)
 {
     for (std::size_t offset = 0; offset < bytes.size();) {
@@ -374,7 +430,12 @@ void incomplete()
 }
 }  // namespace
 
-/** @brief Run one isolated named production-service regression under ASan/UBSan. */
+/**
+ * @brief Run one isolated named production-service regression under ASan/UBSan.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     try {

@@ -24,6 +24,7 @@ import { SceneStore } from '../server/scenes/store.js';
 
 const connection = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
 
+/** @brief Open an isolated hub instance for the database backup scenario. */
 async function hub(t: TestContext, username: string) {
   const schema = 'backup_test_' + randomBytes(8).toString('hex');
   const directory = await mkdtemp(join(tmpdir(), 'fcplcn-pg-backup-'));

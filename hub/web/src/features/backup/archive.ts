@@ -1,4 +1,7 @@
-/** @file Работа с архивом локального хаба. Пароли передаются только в текущем запросе. */
+/**
+ * @file archive.ts
+ * @brief Работа с архивом локального хаба. Пароли передаются только в текущем запросе.
+ */
 import { api, ApiError, jsonBody } from '../../api';
 import { apiBase } from '../../portal';
 
@@ -32,6 +35,7 @@ export interface ArchivePreview {
   cloud: boolean;
 }
 
+/** @brief Запрашивает выгрузку резервной копии хаба в ZIP. */
 export async function exportZip(password: string, adminPassword: string, transfer: boolean) {
   const response = await fetch(apiBase + backupPath + '/export', {
     method: 'POST',
@@ -62,6 +66,7 @@ export async function exportZip(password: string, adminPassword: string, transfe
   window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
+/** @brief Проверяет выбранный архив перед подтверждением восстановления. */
 export function previewZip(file: File, password: string, adminPassword: string) {
   return api<ArchivePreview>(backupPath + '/preview', {
     method: 'POST',

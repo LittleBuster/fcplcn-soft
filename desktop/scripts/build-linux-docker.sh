@@ -1,5 +1,6 @@
 #!/bin/bash
-# Keep the Linux compiler and AppImage toolchain separate from the host.
+## @file build-linux-docker.sh
+# @brief Keep the Linux compiler and AppImage toolchain separate from the host.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -25,7 +26,7 @@ docker run --rm --platform linux/amd64 \
         mkdir -p /build/home/desktop /build/home/config /build/home/cloud/shared
         cp /config/product.json /build/home/config/
         cd /build/home/desktop
-        cp -R /source/{package.json,package-lock.json,scripts,assets,renderer,tiles,updates} /source/*.cjs .
+        cp -R /source/{package.json,package-lock.json,scripts,assets,renderer,tiles,updates} /source/*.cts .
         rm -rf renderer/generated
         npm ci --prefer-offline --no-fund --no-audit
         npm run dist:linux

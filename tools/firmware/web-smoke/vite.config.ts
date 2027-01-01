@@ -1,3 +1,7 @@
+/**
+ * @file vite.config.ts
+ * @brief Build the isolated firmware web toolchain fixture.
+ */
 import preact from '@preact/preset-vite';
 import { defineConfig } from 'vitest/config';
 import product from '../../../config/product.json' with { type: 'json' };

@@ -1,4 +1,7 @@
-/** @file Типы навигации и единственного уведомления панели хаба. */
+/**
+ * @file types.ts
+ * @brief Типы навигации и единственного уведомления панели хаба.
+ */
 export const systemPages = {
   backup: '#system/backup',
   restore: '#system/backup/restore',
@@ -17,6 +20,7 @@ export type View =
   | keyof typeof systemPages
   | 'account';
 
+/** @brief Проверяет, относится ли текущий экран к системным настройкам. */
 export function isSystemPage(view: View): view is keyof typeof systemPages {
   return Object.hasOwn(systemPages, view);
 }

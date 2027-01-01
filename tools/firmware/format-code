@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+## @file format-code
 """Format owned FCPLCn sources, or check them without changing files."""
 
 import argparse
@@ -8,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 
+## @brief Format owned FCPLCn sources, or check them without changing files.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Report formatting differences only")
@@ -28,8 +30,11 @@ def main():
         root / "tools/firmware/esp32s3-smoke/main",
     ]
     cpp_files = sorted(
-        p for directory in cpp_roots for p in directory.rglob("*")
-        if p.is_file() and p.suffix in {".cpp", ".cc", ".h", ".hpp"}
+        p
+        for directory in cpp_roots
+        for p in directory.rglob("*")
+        if p.is_file()
+        and p.suffix in {".cpp", ".cc", ".h", ".hpp"}
         and not {".build", "build", "managed_components", "node_modules"}.intersection(p.parts)
     )
     cpp_args = ["--dry-run", "--Werror"] if args.check else ["-i"]
@@ -40,7 +45,9 @@ def main():
     node = str(node24) if node24.exists() else shutil.which("node")
     if not node:
         parser.error("Node.js 24 is required for the pinned Prettier installation")
-    cpp_result = subprocess.run([formatter, "--style=file", *cpp_args, *map(str, cpp_files)], cwd=root)
+    cpp_result = subprocess.run(
+        [formatter, "--style=file", *cpp_args, *map(str, cpp_files)], cwd=root
+    )
     web_roots = [
         root / "firmware/web",
         root / "firmware/setup_web",
@@ -50,11 +57,20 @@ def main():
         root / "config",
     ]
     web_files = sorted(
-        p for directory in web_roots for p in directory.rglob("*")
-        if p.is_file() and p.suffix in {".js", ".cjs", ".mjs", ".ts", ".tsx", ".css", ".html", ".json"}
+        p
+        for directory in web_roots
+        for p in directory.rglob("*")
+        if p.is_file()
+        and p.suffix
+        in {".js", ".cjs", ".mjs", ".cts", ".mts", ".ts", ".tsx", ".css", ".html", ".json"}
         and not {
-            ".artifacts", ".build", "build", "node_modules", "dist",
-            "playwright-report", "test-results",
+            ".artifacts",
+            ".build",
+            "build",
+            "node_modules",
+            "dist",
+            "playwright-report",
+            "test-results",
         }.intersection(p.parts)
         and p.name != "package-lock.json"
     )
@@ -63,7 +79,9 @@ def main():
         [node, str(prettier), "--check" if args.check else "--write", *map(str, web_files)],
         cwd=root,
     )
-    print(f"FCPLCn: {'checked' if args.check else 'formatted'} {len(cpp_files)} C++ and {len(web_files)} web/config files")
+    print(
+        f"FCPLCn: {'checked' if args.check else 'formatted'} {len(cpp_files)} C++ and {len(web_files)} web/config files"
+    )
     return cpp_result.returncode or web_result.returncode
 
 

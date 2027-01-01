@@ -1,4 +1,7 @@
-/** @file Durable HTTPS delivery of confirmed alarm notifications to the paired cloud. */
+/**
+ * @file notifications.ts
+ * @brief Durable HTTPS delivery of confirmed alarm notifications to the paired cloud.
+ */
 import { log } from '../../shared/node/service-log.js';
 import type { HubDatabase, HubSql } from '../database.js';
 import { MAX_ALARM_PHOTOS } from '../../shared/history-retention.js';
@@ -28,6 +31,7 @@ const maximumRequestBytes = 80 * 1024;
 const maximumPhotoRequestBytes = 2 * 1024 * 1024;
 const maximumReplyBytes = 1024;
 
+/** @brief Resolve the cloud endpoint for the current linked hub. */
 export function cloudNotificationTarget(
   config: CloudSettings,
 ): CloudNotificationTarget | undefined {
@@ -35,6 +39,7 @@ export function cloudNotificationTarget(
   return { hubId: config.claim.hubId, installationId: config.installationId, origin: config.url };
 }
 
+/** @brief Identify a queued notification for delivery tracking. */
 function identity(target: CloudNotificationTarget) {
   return [target.hubId, target.installationId, target.origin];
 }
@@ -52,6 +57,7 @@ export function plainMessage(message: string): string {
     .trim();
 }
 
+/** @brief Bound alarm image data attached to notification batches. */
 async function limitAlarmPhotos(sql: HubSql) {
   await sql.query(
     `UPDATE hub_cloud_notification_outbox SET jpeg=NULL WHERE event_id IN (
@@ -90,6 +96,7 @@ export async function enqueueCloudNotifications(
   if (rows.some(({ jpeg }) => jpeg)) await limitAlarmPhotos(sql);
 }
 
+/** @brief Check that the cloud accepted the delivered events. */
 async function acknowledged(response: Response): Promise<boolean> {
   if (response.status !== 200 || !response.body) {
     await response.body?.cancel();
@@ -116,6 +123,7 @@ async function acknowledged(response: Response): Promise<boolean> {
   }
 }
 
+/** @brief Persist and deliver hub notifications to the linked cloud. */
 export class HubCloudNotifications {
   private readonly request: typeof fetch;
   private interval?: ReturnType<typeof setInterval>;
@@ -125,6 +133,7 @@ export class HubCloudNotifications {
   private reportedFailure = false;
   private cooldown = { pairing: '', connections: 0, alarms: 0 };
 
+  /** @brief Bind queued deliveries to the current cloud settings and permission check. */
   private constructor(
     private readonly database: HubDatabase,
     private readonly store: Pick<HubCloudStore, 'privateConfig'>,
@@ -134,6 +143,7 @@ export class HubCloudNotifications {
     this.request = request;
   }
 
+  /** @brief Recover persisted notifications awaiting cloud delivery. */
   static async open(
     database: HubDatabase,
     store: Pick<HubCloudStore, 'privateConfig'>,
@@ -148,6 +158,7 @@ export class HubCloudNotifications {
     return new HubCloudNotifications(database, store, request, mayDeliver);
   }
 
+  /** @brief Start the background delivery worker. */
   start(): void {
     if (this.lifecycle) return;
     this.lifecycle = new AbortController();
@@ -155,6 +166,7 @@ export class HubCloudNotifications {
     this.tick();
   }
 
+  /** @brief Stop delivery and release the retry timer. */
   async stop(): Promise<void> {
     clearInterval(this.interval);
     this.interval = undefined;
@@ -169,6 +181,7 @@ export class HubCloudNotifications {
     else this.tick();
   }
 
+  /** @brief Check the current link and outstanding delivery queue. */
   private tick(): void {
     const signal = this.lifecycle?.signal;
     if (this.task || !signal || signal.aborted) return;
@@ -191,6 +204,7 @@ export class HubCloudNotifications {
       });
   }
 
+  /** @brief Send a batch and remove only acknowledged events. */
   private async deliver(signal: AbortSignal): Promise<void> {
     await this.database.query(
       "DELETE FROM hub_cloud_notification_outbox WHERE observed_at <= now() - interval '168 hours'",

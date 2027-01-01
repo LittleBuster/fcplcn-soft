@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# FCPLCn maintenance commands for configured installations.
+## @file manage.sh
+# @brief FCPLCn maintenance commands for configured installations.
 set -euo pipefail
 umask 077
 

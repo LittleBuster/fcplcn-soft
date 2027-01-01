@@ -1,3 +1,7 @@
+/**
+ * @file temperature.tsx
+ * @brief Indoor and outdoor sensor selection.
+ */
 import { useRef } from 'preact/hooks';
 import type { PultSettingsView } from '../../hub/shared/pult';
 import type { PultEntry } from '../../hub/web/src/features/pult/model';
@@ -16,6 +20,7 @@ export interface TemperatureSession extends Pick<PanelSession, 'home' | 'user'> 
   onClose: () => void;
 }
 
+/** @brief Configure both dashboard temperature sources. */
 export function TemperaturePanel({ session }: { session: TemperatureSession }) {
   const { entries, settings, onSaved, onClose } = session;
   const dialog = useRef<HTMLDialogElement>(null);

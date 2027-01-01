@@ -1,11 +1,13 @@
-/** @file Общий режим охраны и отдельные подтверждения PLC, включая недоступные устройства. */
-
+/**
+ * @file house-security.tsx
+ * @brief Общий режим охраны и отдельные подтверждения PLC, включая недоступные устройства.
+ */
 import type { HouseSecurityView } from '../../shared/types.js';
 import { Icon } from './icons';
 import { time } from './model';
 import './house-security.css';
 
-/** Разделяет заданный режим дома, подтверждения PLC и фактические тревоги и задержки. */
+/** @brief Разделяет заданный режим дома, подтверждения PLC и фактические тревоги и задержки. */
 export function HouseSecurityStatus({
   view,
   unavailable = false,
@@ -88,7 +90,7 @@ export function HouseSecurityStatus({
   const last = view.lastEvent;
   const source = last && view.devices.find((device) => device.deviceId === last.deviceId);
 
-  /** Возвращает актуальную фазу конкретного PLC; устаревшие данные не выглядят подтверждением. */
+  /** @brief Возвращает актуальную фазу конкретного PLC; устаревшие данные не выглядят подтверждением. */
   const phaseLabel = (device: HouseSecurityView['devices'][number]) => {
     if (unavailable || !device.online) return '';
     const seconds =

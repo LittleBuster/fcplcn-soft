@@ -1,3 +1,7 @@
+/**
+ * @file use-avatar.ts
+ * @brief Loading, updating and clearing the signed-in user’s profile picture.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CloudUser } from '../../../shared/api';
 import { readAvatar } from '../../../shared/avatar';

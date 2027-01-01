@@ -1,5 +1,6 @@
 /**
- * @file Композиция облачной панели FCPLCn.
+ * @file app.tsx
+ * @brief Композиция облачной панели FCPLCn.
  * Формы, страницы и фоновые процессы разделены; черновики остаются смонтированными при навигации.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -33,7 +34,9 @@ import { HomeWorkspace } from './home-workspace';
 import { Icon } from '../icons';
 import { failure } from '../lib/presentation';
 
+/** @brief Connect the shared update dialog to cloud HTTP endpoints. */
 const updateApi: UpdateApi = (path, body, signal) => api(path, body, undefined, signal);
+/** @brief Fetch system metrics for the selected graph period. */
 const getMetrics = (path: string, signal: AbortSignal) =>
   api<SystemMetricsView>(path, undefined, 'GET', signal);
 
@@ -46,11 +49,13 @@ const administrativeViews = new Set<CloudView>([
   'telegram',
 ]);
 
+/** @brief Resolve the initial panel from the browser location. */
 function locationView(): CloudView {
   const hash = window.location.hash.slice(1);
   return cloudViews.find((view) => view === hash) ?? 'control';
 }
 
+/** @brief Coordinate authentication, home selection and cloud navigation. */
 export function App() {
   const [error, setError] = useState('');
   const [requestedView, setRequestedView] = useState(locationView);

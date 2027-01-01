@@ -1,4 +1,6 @@
 #!/bin/bash
+## @file idf
+# @brief Run the selected ESP-IDF toolchain with the project environment.
 set -e
 
 ESP_SDK_DIR="${ESP_IDF_SDK_DIR:-$HOME/esp/esp-idf-v6.1}"

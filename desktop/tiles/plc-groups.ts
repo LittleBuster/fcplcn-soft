@@ -1,3 +1,7 @@
+/**
+ * @file plc-groups.ts
+ * @brief Grouping controls for PLC configuration pages.
+ */
 /** Move intact controls into subpages so their listeners, drafts and polling stay attached. */
 export function addGroups(
   root: HTMLElement,

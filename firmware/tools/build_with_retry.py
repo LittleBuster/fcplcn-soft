@@ -1,11 +1,17 @@
+## @file build_with_retry.py
 """Run an ESP-IDF build in parallel, with one sequential retry if it fails."""
+
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+from web_sources import prepare_web_build
 
 
+## @brief Determine how much build parallelism the host can supply.
 def available_jobs():
     if hasattr(os, "sched_getaffinity"):
         try:
@@ -21,6 +27,7 @@ def available_jobs():
     return os.cpu_count() or 1
 
 
+## @brief Resolve the requested parallel build limit for ESP-IDF.
 def build_jobs(environment):
     override = environment.get("IDF_PY_BUILD_JOBS")
     try:
@@ -30,20 +37,29 @@ def build_jobs(environment):
     return jobs if 0 < jobs <= 2147483647 else available_jobs()
 
 
+## @brief Run one build attempt with the requested concurrency and return its exit status.
 def attempt(command, environment, jobs):
-    build_environment = dict(environment, IDF_PY_BUILD_JOBS=str(jobs), CMAKE_BUILD_PARALLEL_LEVEL=str(jobs))
+    build_environment = dict(
+        environment, IDF_PY_BUILD_JOBS=str(jobs), CMAKE_BUILD_PARALLEL_LEVEL=str(jobs)
+    )
     print(f"FCPLCn build jobs: {jobs}", flush=True)
     # Ninja and the compiler use both output streams. Forward them in order so
     # the flasher can reset diagnostics at the exact retry boundary.
-    return subprocess.run(command, env=build_environment, stderr=subprocess.STDOUT, check=False).returncode
+    return subprocess.run(
+        command, env=build_environment, stderr=subprocess.STDOUT, check=False
+    ).returncode
 
 
+## @brief Run an ESP-IDF build in parallel, with one sequential retry if it fails.
 def main(argv=None):
     command = sys.argv[1:] if argv is None else argv
     if not command:
         print("FCPLCn: Missing ESP-IDF build command.", file=sys.stderr, flush=True)
         return 2
     environment = os.environ.copy()
+    # Both Unix build-base and the Windows installer pass the project directory with -C.
+    if "-C" in command[:-1]:
+        prepare_web_build(Path(command[command.index("-C") + 1]), environment)
     jobs = build_jobs(environment)
     try:
         result = attempt(command, environment, jobs)

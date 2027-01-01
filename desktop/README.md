@@ -10,8 +10,8 @@
 
 | Система | Как запустить |
 | --- | --- |
-| macOS, Apple Silicon | Распакуйте `FCPLCn-Home-*-mac-arm64.app.zip` и перенесите FCPLCn Home в «Программы». |
-| macOS, Intel | Распакуйте `FCPLCn-Home-*-mac-x64.app.zip` и перенесите FCPLCn Home в «Программы». |
+| macOS, Apple Silicon | Откройте `FCPLCn-Home-*-mac-arm64.dmg` и перенесите FCPLCn Home в «Программы». |
+| macOS, Intel | Откройте `FCPLCn-Home-*-mac-x64.dmg` и перенесите FCPLCn Home в «Программы». |
 | Linux x64 | Скачайте AppImage, разрешите выполнение в свойствах файла или командой `chmod +x FCPLCn-Home-*-linux-x86_64.AppImage`. Запустите файл. |
 | Windows x64 | Сохраните `FCPLCn-Home-Portable.exe` в папке пользователя и запустите. |
 
@@ -51,7 +51,7 @@
 
 Выберите **Обновить** или **Позже**. При установке виден прогресс загрузки, её можно отменить. Приложение проверяет размер и SHA-256 по данным GitHub и файлу `SHA256SUMS`, затем запускает замену с перезапуском. Для замены нужен доступ на запись в папку приложения. Если новая версия не подтверждает запуск, помощник пытается восстановить предыдущую копию.
 
-Первую версию с обновлениями нужно установить вручную. Тестовые сборки 0.1.0 сами её не загрузят.
+Если Home на Mac ищет ZIP при обновлении, один раз [скачайте DMG](https://github.com/LittleBuster/fcplcn-soft/releases?q=home), завершите работу Home и замените приложение в «Программах». Следующие обновления Home установит из DMG. Тестовые сборки 0.1.0 на всех платформах также требуют ручного обновления.
 
 ## Вкладки и права
 
@@ -115,9 +115,12 @@
 
 ```sh
 npm --prefix desktop ci
+npm --prefix desktop run typecheck
 npm --prefix desktop test
 npm --prefix desktop start
 ```
+
+Команда `npm --prefix desktop run typecheck` отдельно проверяет код Electron и компоненты Preact в `desktop/tiles`. Общие компоненты хаба и облака используют зависимости из `desktop/node_modules`, поэтому для этой проверки достаточно установить пакеты Home.
 
 Команда `npm --prefix desktop run preview` проверяет интерфейс на тестовых данных и сохраняет снимки окна в `desktop/.artifacts/`. Для неё нужен графический сеанс. Выбор тестовых ролей включается только в режиме разработки с флагом `--preview`. Тестовые данные исключены из пакетов релиза.
 
@@ -131,8 +134,8 @@ npm --prefix desktop start
 
 | Платформа | Команда | Формат |
 | --- | --- | --- |
-| macOS на Apple Silicon | `npm --prefix desktop run dist:mac -- --arm64` | `mac-arm64.app.zip` |
-| macOS на Intel | `npm --prefix desktop run dist:mac -- --x64` | `mac-x64.app.zip` |
+| macOS на Apple Silicon | `npm --prefix desktop run dist:mac -- --arm64` | `mac-arm64.dmg` |
+| macOS на Intel | `npm --prefix desktop run dist:mac -- --x64` | `mac-x64.dmg` |
 | Ubuntu x86-64 | `npm --prefix desktop run dist:linux` | AppImage |
 | Windows x64 | `npm --prefix desktop run dist:win` | Portable EXE |
 

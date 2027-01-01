@@ -1,3 +1,7 @@
+/**
+ * @file client-address.test.ts
+ * @brief Client IP selection with trusted local proxies and direct connections.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { clientAddress } from '../server/http.js';

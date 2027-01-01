@@ -1,4 +1,7 @@
-/** @file Мониторинг сервера облака и локальных или удалённых хабов. */
+/**
+ * @file index.tsx
+ * @brief Мониторинг сервера облака и локальных или удалённых хабов.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import {
   liveIntervalMs,
@@ -52,6 +55,7 @@ const rates = [
   { key: 'writeBps', label: 'Запись' },
 ] as const;
 
+/** @brief Показывает название ресурса и последнее доступное измерение. */
 function ChartTitle({ title, icon }: { title: string; icon: string }) {
   return (
     <h2>
@@ -71,7 +75,7 @@ function ChartTitle({ title, icon }: { title: string; icon: string }) {
   );
 }
 
-/** Запросы для разных источников и периодов никогда не используют общий снимок. */
+/** @brief Запросы для разных источников и периодов никогда не используют общий снимок. */
 function useMetrics(path: string, period: SystemPeriod, get: MonitorProps['get']) {
   const [result, setResult] = useState<{
     path: string;
@@ -87,16 +91,19 @@ function useMetrics(path: string, period: SystemPeriod, get: MonitorProps['get']
     let timer: number | undefined;
     let timeout: number | undefined;
     let expiry: number | undefined;
+    /** @brief Останавливает ожидание следующего замера и текущую загрузку. */
     function cancel() {
       clearTimeout(timeout);
       pending?.abort();
       pending = undefined;
     }
+    /** @brief Обрабатывает потерю свежих данных мониторинга. */
     function fail() {
       cancel();
       clearTimeout(expiry);
       setResult({ path, failed: true });
     }
+    /** @brief Обновляет измерения ресурсов без перекрывающихся запросов. */
     async function read() {
       if (pending || document.hidden) return;
       const request = new AbortController();
@@ -125,6 +132,7 @@ function useMetrics(path: string, period: SystemPeriod, get: MonitorProps['get']
         }
       }
     }
+    /** @brief Приостанавливает опрос скрытой вкладки и возобновляет его при возврате. */
     function visibility() {
       clearInterval(timer);
       if (document.hidden) {
@@ -146,6 +154,7 @@ function useMetrics(path: string, period: SystemPeriod, get: MonitorProps['get']
     };
   }, [path, period, get, revision]);
 
+  /** @brief Запускает повторное чтение показателей после ошибки. */
   function retry() {
     setResult(undefined);
     setRevision((value) => value + 1);
@@ -153,6 +162,7 @@ function useMetrics(path: string, period: SystemPeriod, get: MonitorProps['get']
   return { ...(result?.path === path ? result : {}), retry };
 }
 
+/** @brief Объединяет графики доступных ресурсов системы. */
 function ResourceCharts({
   view,
   current,
@@ -203,6 +213,7 @@ function ResourceCharts({
   );
 }
 
+/** @brief Управляет выбором периода и обновлением системных показателей. */
 export function SystemMonitor({ service, get, homes }: MonitorProps) {
   const [period, setPeriod] = useState<SystemPeriod>('live');
   const [source, setSource] = useState('');

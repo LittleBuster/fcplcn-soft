@@ -1,4 +1,7 @@
-/** @file Route bounded fresh Meteo readings between PLCs on the local MQTT broker. */
+/**
+ * @file remote-temperature.ts
+ * @brief Route bounded fresh Meteo readings between PLCs on the local MQTT broker.
+ */
 import {
   REMOTE_TEMPERATURE_TOPIC,
   REMOTE_TEMPERATURE_VALID_MS,
@@ -47,6 +50,7 @@ interface TemperatureRegistry {
   label(deviceId: string): string | undefined;
 }
 
+/** @brief Check the wire format of a remote temperature source. */
 function temperatureSource(value: unknown): value is TemperatureSource {
   return (
     object(value) &&
@@ -62,17 +66,21 @@ function temperatureSource(value: unknown): value is TemperatureSource {
   );
 }
 
+/** @brief Resolve current remote temperature readings for autonomous PLC consumers. */
 export class RemoteTemperatureDirectory {
   private readonly reports = new Map<string, TemperatureReport>();
   private readonly requests = new Map<string, { bootId: string; sequence: number; at: number }>();
 
+  /** @brief Bind temperature reports to the registry's device and freshness checks. */
   constructor(private readonly registry: TemperatureRegistry) {}
 
+  /** @brief Forget measurements for a removed PLC. */
   forget(id: string): void {
     this.reports.delete(id);
     this.requests.delete(id);
   }
 
+  /** @brief Refresh the available remote thermometer readings. */
   report(id: string, data: Record<string, unknown>): void {
     const device = this.registry.devices.get(id);
     const at = this.registry.now();
@@ -139,6 +147,7 @@ export class RemoteTemperatureDirectory {
       : [];
   }
 
+  /** @brief Respond with the selected reading only while it is fresh. */
   reply(id: string, data: Record<string, unknown>): void {
     const target = this.registry.devices.get(id);
     const at = this.registry.now();

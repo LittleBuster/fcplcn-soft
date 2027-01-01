@@ -1,4 +1,7 @@
-/** @file Поиск ещё не подключённых PLC и подтверждение доступа к ним. */
+/**
+ * @file new-devices.tsx
+ * @brief Поиск ещё не подключённых PLC и подтверждение доступа к ним.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { DiscoveredPlc, PlcNetwork, PlcScanResult } from '../../../shared/plc-discovery.js';
 import type { DeviceView } from '../../../shared/types.js';
@@ -16,6 +19,7 @@ interface PairingDialogProps {
   onAccepted: (deviceId: string) => void;
 }
 
+/** @brief Показывает модель обнаруженного контроллера. */
 function BoardModel({ device }: { device: DiscoveredPlc }) {
   const model = device.boardName || plcBoardLabel(device.boardId);
   return (
@@ -25,6 +29,7 @@ function BoardModel({ device }: { device: DiscoveredPlc }) {
   );
 }
 
+/** @brief Запрашивает привязку найденного ПЛК по его адресу и идентификатору. */
 function requestPairing(
   { ip, deviceId }: DiscoveredPlc,
   signal: AbortSignal,
@@ -37,6 +42,7 @@ function requestPairing(
   });
 }
 
+/** @brief Запрашивает данные локального входа для привязки выбранного ПЛК. */
 function PairingDialog({ device, onCancel, onAccepted }: PairingDialogProps) {
   const title = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -49,6 +55,7 @@ function PairingDialog({ device, onCancel, onAccepted }: PairingDialogProps) {
   useHistoryDialog(dialog);
   useEffect(() => () => submission.current?.abort(), []);
 
+  /** @brief Подтверждает подключение найденного ПЛК и блокирует повторную отправку. */
   async function add() {
     if (submission.current || !username.trim()) return;
     const request = new AbortController();
@@ -148,6 +155,7 @@ function PairingDialog({ device, onCancel, onAccepted }: PairingDialogProps) {
   );
 }
 
+/** @brief Координирует поиск, привязку и ожидание первого подключения ПЛК. */
 export function NewDevicesPage({
   devices,
   scanOnOpen,
@@ -172,6 +180,7 @@ export function NewDevicesPage({
   const [pending, setPending] = useState<DiscoveredPlc | null>(null);
   const [waitExpired, setWaitExpired] = useState(false);
 
+  /** @brief Обновляет результаты поиска ПЛК в локальной сети. */
   async function search(target: string) {
     if (activeScan.current || activeAdd.current) return;
     const request = new AbortController();
@@ -215,6 +224,7 @@ export function NewDevicesPage({
     }
   }
 
+  /** @brief Ожидает подтверждения связи с новым ПЛК после привязки. */
   function waitForConnection(device: DiscoveredPlc, deviceId: string) {
     setWaitExpired(false);
     setPending({ ...device, deviceId });
@@ -222,6 +232,7 @@ export function NewDevicesPage({
     void refreshOverview();
   }
 
+  /** @brief Запрашивает привязку и при необходимости открывает форму локального входа. */
   async function add(device: DiscoveredPlc) {
     if (activeAdd.current || activeScan.current) return;
     const request = new AbortController();

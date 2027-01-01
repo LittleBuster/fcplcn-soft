@@ -1,4 +1,7 @@
-/** @file Same-origin web and API server for local PLC supervision. */
+/**
+ * @file http.ts
+ * @brief Same-origin web and API server for local PLC supervision.
+ */
 import { dispatchHubRoute } from './control-routes.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -50,6 +53,7 @@ const mime: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+/** @brief Write a structured response to a local web request. */
 function reply(response: ServerResponse, status: number, data: unknown): void {
   response.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -58,6 +62,7 @@ function reply(response: ServerResponse, status: number, data: unknown): void {
   response.end(JSON.stringify(data));
 }
 
+/** @brief Read a bounded JSON request body. */
 async function body(
   request: IncomingMessage,
   maximumBytes = 8192,
@@ -110,7 +115,7 @@ export interface HubCloudAPI {
   snapshot(): HubCloudView;
   pair(body: unknown): Promise<HubCloudView>;
   update(body: unknown): HubCloudView;
-  disconnect(): Promise<HubCloudView>;
+  disconnect(body: unknown): Promise<HubCloudView>;
 }
 
 export interface ServerOptions extends HistoryReaders {
@@ -130,6 +135,7 @@ export interface ServerOptions extends HistoryReaders {
   clearDeviceHistory?: (deviceId: string) => Promise<void>;
 }
 
+/** @brief Create the LAN HTTP interface and its authenticated routes. */
 export function createHubServer({
   backup,
   config,
@@ -210,6 +216,7 @@ export function createHubServer({
   );
 }
 
+/** @brief Prepare the browser panel served by the hub. */
 export function createPanel(
   {
     config,
@@ -540,11 +547,7 @@ export function createPanel(
             return;
           }
           if (method === 'POST' && path === '/api/v1/cloud/disconnect') {
-            if (Object.keys(await body(request)).length) {
-              reply(response, 400, { error: 'Отключение не принимает параметры' });
-              return;
-            }
-            reply(response, 200, await cloud.disconnect());
+            reply(response, 200, await cloud.disconnect(await body(request)));
             return;
           }
           reply(response, 404, { error: 'Метод облака не найден' });

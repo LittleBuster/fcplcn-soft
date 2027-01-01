@@ -1,9 +1,13 @@
-/** @file Keep graph dialogs inside the visible portion of the cloud portal. */
+/**
+ * @file use-history-dialog.ts
+ * @brief Keep graph dialogs inside the visible portion of the cloud portal.
+ */
 import type { RefObject } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { portal } from '../portal';
 import '../styles/history-dialog.css';
 
+/** @brief Размещает окно истории в доступной части локальной панели или портала. */
 export function useHistoryDialog(dialog: RefObject<HTMLDialogElement | null>, open = true) {
   useEffect(() => {
     const element = dialog.current;
@@ -11,6 +15,7 @@ export function useHistoryDialog(dialog: RefObject<HTMLDialogElement | null>, op
     const frame = portal ? window.frameElement : null;
     const outer = window.parent;
     const viewport = frame ? outer.visualViewport : null;
+    /** @brief Вычисляет пересечение окна портала с видимой частью родительской страницы. */
     const position = () => {
       if (!frame) return;
       const bounds = frame.getBoundingClientRect();

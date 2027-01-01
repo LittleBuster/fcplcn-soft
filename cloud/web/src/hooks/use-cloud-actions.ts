@@ -1,4 +1,7 @@
-/** @file Единственное изменяющее действие дома и последующее чтение подтверждённых данных. */
+/**
+ * @file use-cloud-actions.ts
+ * @brief Единственное изменяющее действие дома и последующее чтение подтверждённых данных.
+ */
 import { useRef, useState } from 'preact/hooks';
 import type { CloudAction, CloudLifetime, Notice } from '../app/types';
 import { api } from '../api';

@@ -13,4 +13,8 @@ struct esp_app_desc_t {
 };
 
 static_assert(sizeof(esp_app_desc_t) == 256);
+/**
+ * @brief Provide the application metadata used by identity checks.
+ * @return Application descriptor used by the test.
+ */
 const esp_app_desc_t* esp_app_get_description();

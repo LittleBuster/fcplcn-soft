@@ -1,4 +1,7 @@
-/** @file Компактная шапка домашнего пульта: часы, дата и возврат к полной панели. */
+/**
+ * @file pult-heading.tsx
+ * @brief Компактная шапка домашнего пульта: часы, дата и возврат к полной панели.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../shared/types.js';
 import { Icon } from '../icons';
@@ -11,10 +14,11 @@ interface PultHeadingProps {
   onBack: () => void;
 }
 
-/** Показывает время самого планшета, в том числе после возвращения приложения из фона. */
+/** @brief Показывает время самого планшета, в том числе после возвращения приложения из фона. */
 export function PultHeading({ snapshot, refreshing, refresh, onBack }: PultHeadingProps) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
+    /** @brief Сверяет часы пульта с местным временем браузера. */
     const update = () => setNow(new Date());
     const timer = window.setInterval(update, 15_000);
     document.addEventListener('visibilitychange', update);

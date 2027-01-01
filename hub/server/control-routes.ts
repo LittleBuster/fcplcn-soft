@@ -1,4 +1,7 @@
-/** @file Shared route adapter for the LAN API and the correlated cloud protocol. */
+/**
+ * @file control-routes.ts
+ * @brief Shared route adapter for the LAN API and the correlated cloud protocol.
+ */
 import {
   invalidSystemPeriod,
   isSystemPeriod,
@@ -17,9 +20,11 @@ import { projectPublicScenes } from '../shared/public-snapshot.js';
 import { type DispatchOptions, type DispatchResult, type HubControl, fail } from './control.js';
 import { validLabel } from './storage.js';
 
+/** @brief Reject unsupported fields before dispatching a controller operation. */
 const only = (body: Record<string, unknown>, keys: string[]) =>
   Object.keys(body).every((key) => keys.includes(key));
 
+/** @brief Resolve a hub API route and invoke the corresponding control service. */
 export async function dispatchHubRoute(
   control: HubControl,
   method: CloudMethod,

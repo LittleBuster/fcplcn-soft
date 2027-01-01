@@ -18,9 +18,11 @@ import { Sessions } from '../server/auth.js';
 import { CredentialStore } from '../server/credentials.js';
 import { maximumSessions, SessionStore } from '../server/session-store.js';
 
+/** @brief Construct the incoming session request for the test. */
 function request(cookie = '', address = '127.0.0.1'): IncomingMessage {
   return { headers: { cookie }, socket: { remoteAddress: address } } as unknown as IncomingMessage;
 }
+/** @brief Build the HTTP response recorder used by the session test. */
 function response() {
   const headers = new Map<string, string>();
   const message = {
@@ -30,6 +32,7 @@ function response() {
   } as unknown as ServerResponse;
   return { message, headers, cookie: () => headers.get('set-cookie')?.split(';')[0] || '' };
 }
+/** @brief Create an isolated sessions fixture for this test. */
 function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-durable-sessions-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

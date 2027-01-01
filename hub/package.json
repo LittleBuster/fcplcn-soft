@@ -7,16 +7,17 @@
     "node": ">=24.0.0 <25"
   },
   "scripts": {
-    "format:web": "node ../tools/web/format-code.mjs --project hub",
-    "format:web:check": "node ../tools/web/format-code.mjs --project hub --check",
+    "format:web": "node ../tools/web/format-code.mts --project hub",
+    "format:web:check": "node ../tools/web/format-code.mts --project hub --check",
     "typecheck": "tsc --noEmit",
-    "build:server": "tsc -p tsconfig.server.json && node scripts/copy-product.mjs && node scripts/copy-demo.mjs",
-    "build:web": "vite build && node scripts/copy-plc-web.mjs",
+    "build:server": "tsc -p tsconfig.server.json && node scripts/copy-product.mts && node scripts/copy-demo.mts",
+    "build:web": "vite build && node scripts/copy-plc-web.mts",
     "build": "npm run typecheck && npm run build:server && npm run build:web",
     "start": "node --env-file-if-exists=.env dist/server/main.js",
     "demo": "npm run build && node --env-file-if-exists=.env dist/server/main.js --demo",
     "test": "npm run build:server && node --test dist/tests/*.test.js",
-    "test:browser": "node tests/browser.cjs",
+    "typecheck:browser": "tsc -p tsconfig.browser.json",
+    "test:browser": "npm run typecheck:browser && node tests/browser.cts",
     "check": "npm run build && npm test && npm run test:browser"
   },
   "dependencies": {

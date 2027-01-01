@@ -21,6 +21,7 @@ import { PlcMqttAccounts } from '../server/plc-mqtt.js';
 import { hubLanAddress } from '../server/plc-network.js';
 
 const product: Product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
+/** @brief Construct the controller engine used by the HTTP route tests. */
 function fixtureEngine(): HubEngine {
   return {
     async start() {},

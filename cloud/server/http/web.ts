@@ -1,4 +1,7 @@
-/** @file Static cloud, hub and PLC pages, including same-origin embedded access. */
+/**
+ * @file web.ts
+ * @brief Static cloud, hub and PLC pages, including same-origin embedded access.
+ */
 import type { ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
@@ -17,6 +20,7 @@ const types: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
+/** @brief Prepare the HTML shell for the selected application. */
 function html(value: string): string {
   return value
     .replaceAll('&', '&amp;')
@@ -24,6 +28,7 @@ function html(value: string): string {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;');
 }
+/** @brief Serve an allowed static resource with its content type. */
 async function serve(response: ServerResponse, directory: string, path: string, head = false) {
   const file = resolve(directory, '.' + path);
   if (
@@ -48,6 +53,7 @@ async function serve(response: ServerResponse, directory: string, path: string, 
   response.end(head ? undefined : content);
 }
 
+/** @brief Resolve cloud, embedded hub and PLC web assets. */
 export async function serveCloudWeb(
   { method, path, response }: RequestContext,
   homes: CloudHomes,

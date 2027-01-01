@@ -1,4 +1,7 @@
-/** @file Administrator-only routes. Deliberately absent from the cloud command registry. */
+/**
+ * @file http.ts
+ * @brief Administrator-only routes. Deliberately absent from the cloud command registry.
+ */
 import { createReadStream } from 'node:fs';
 import { rm, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
@@ -11,6 +14,7 @@ export interface BackupEndpoint {
   service: HubBackups;
   offline: <T>(work: () => Promise<T>) => Promise<T>;
 }
+/** @brief Read the requested backup header from the incoming request. */
 function header(request: IncomingMessage, name: string) {
   const value = request.headers[name];
   if (typeof value === 'string')
@@ -19,6 +23,7 @@ function header(request: IncomingMessage, name: string) {
     } catch {}
   throw new BackupError('Проверьте пароли хаба и архива.');
 }
+/** @brief Route authorized backup, preview and restore requests. */
 export async function backupRoute(
   { service, offline }: BackupEndpoint,
   sessions: Sessions,

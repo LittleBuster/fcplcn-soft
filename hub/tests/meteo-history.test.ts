@@ -1,3 +1,7 @@
+/**
+ * @file meteo-history.test.ts
+ * @brief Hourly weather history, source identity and gaps across the rolling week.
+ */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -21,6 +21,10 @@
         }                                                                                          \
     } while (false)
 
+/**
+ * @brief Check the default board profile and verify the declared hardware capabilities.
+ * @return Zero when all selected checks pass.
+ */
 int main()
 {
     const auto* current = board_profile_find(kCurrentBoardProfileId);

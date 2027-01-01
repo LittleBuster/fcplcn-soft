@@ -1,3 +1,7 @@
+/**
+ * @file thermostat-history.ts
+ * @brief Thermostat temperatures and relay-state intervals returned by history queries.
+ */
 export type ThermostatHistoryPeriod = 'day' | 'week';
 
 export interface ThermostatHistoryPoint {

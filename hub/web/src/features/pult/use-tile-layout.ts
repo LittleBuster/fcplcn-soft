@@ -1,9 +1,16 @@
+/**
+ * @file use-tile-layout.ts
+ * @brief Загрузка и сохранение порядка плиток с контролем ревизии.
+ */
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError } from '../../api';
 import type { Notice } from '../../app/types';
 import { getTileLayout, saveTileLayout, type TileLayout } from './layout-api';
 
-// One revision belongs to the whole dashboard, including channels outside the current filter.
+/**
+ * @brief Синхронизирует порядок всех плиток дома с ревизией серверной раскладки.
+ * One revision belongs to the whole dashboard, including channels outside the current filter.
+ */
 export function useTileLayout(onNotice: (notice: Notice) => void) {
   const [layout, setLayout] = useState<TileLayout | null>(null);
   const [saving, setSaving] = useState(false);
@@ -45,6 +52,7 @@ export function useTileLayout(onNotice: (notice: Notice) => void) {
     };
   }, [refresh]);
 
+  /** @brief Отправляет перестановку и проверяет результат при потере подтверждения. */
   function save(order: string[]) {
     if (pending.current) return false;
     if (!layout || error) {

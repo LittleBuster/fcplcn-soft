@@ -1,9 +1,13 @@
-/** @file Session, account and second-factor endpoints. */
+/**
+ * @file auth.ts
+ * @brief Session, account and second-factor endpoints.
+ */
 import type { Product } from '../../../hub/shared/types.js';
 import type { Authenticated, CloudAuth } from '../auth.js';
 import { CloudError, only } from '../errors.js';
 import { body, reply, type RequestContext } from './request.js';
 
+/** @brief Build the browser session view with setup and notification state. */
 export async function sessionView(
   auth: CloudAuth,
   product: Product,
@@ -20,6 +24,7 @@ export async function sessionView(
   };
 }
 
+/** @brief Handle login and setup requests before a session exists. */
 export async function publicAuthRoutes(
   { method, path, request, response, address }: RequestContext,
   auth: CloudAuth,
@@ -52,6 +57,7 @@ export async function publicAuthRoutes(
   return false;
 }
 
+/** @brief Handle account, password and second-factor operations for a signed-in user. */
 export async function privateAuthRoutes(
   { method, path, request, response }: RequestContext,
   auth: CloudAuth,

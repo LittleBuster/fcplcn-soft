@@ -1,4 +1,7 @@
-/** Runtime is measured between consecutive live PLC reports, never from commands or polling. */
+/**
+ * @file runtime-history.ts
+ * @brief Runtime is measured between consecutive live PLC reports, never from commands or polling.
+ */
 import { itemName, rows } from '../shared/controller-items.js';
 import { HISTORY_WINDOW_MS } from '../shared/history-retention.js';
 import type { HistoryPeriod } from '../shared/history-routes.js';
@@ -66,6 +69,7 @@ const totals = `
     ORDER BY kind, item_id, end_ms DESC, start_ms DESC
   ) AS summary ORDER BY end_ms DESC, kind, id LIMIT $4`;
 
+/** @brief Discard runtime intervals outside the retention window. */
 async function prune(db: HubSql, cutoff: number) {
   await db.query('DELETE FROM hub_runtime_intervals WHERE end_ms <= $1', [cutoff]);
   // Only the winning interval can cover the cutoff. Discard contained rows
@@ -84,6 +88,7 @@ async function prune(db: HubSql, cutoff: number) {
   );
 }
 
+/** @brief Measure equipment runtime from consecutive confirmed device reports. */
 export class RuntimeHistoryStore {
   private readonly tracks = new Map<string, Track>();
   private readonly pending = new Map<string, Interval>();
@@ -93,6 +98,7 @@ export class RuntimeHistoryStore {
   private retryAt = 0;
   private closed = false;
 
+  /** @brief Recover retained equipment usage intervals. */
   static async open(db?: HubDatabase, now = Date.now) {
     await db?.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(884065)');
@@ -102,6 +108,7 @@ export class RuntimeHistoryStore {
     return new RuntimeHistoryStore(db, now);
   }
 
+  /** @brief Prune pending and stored operating intervals using the same clock. */
   private constructor(
     private readonly db: HubDatabase | undefined,
     private readonly now: () => number,
@@ -113,6 +120,7 @@ export class RuntimeHistoryStore {
     });
   }
 
+  /** @brief Accept current controller observations for runtime tracking. */
   record(device: string, generation: number, report: ControllerView) {
     if (this.closed || this.removing.has(device)) return;
     const { kind, data } = report;
@@ -185,6 +193,7 @@ export class RuntimeHistoryStore {
     this.tracks.set(key, { boot, generation, uptime, at, items });
   }
 
+  /** @brief Serialize persistence of updated intervals. */
   private queue(row: Interval) {
     const key = [row.device, row.kind, row.id, row.start].join('/');
     if ((this.pending.get(key)?.end ?? -Infinity) > row.end) return;
@@ -193,6 +202,7 @@ export class RuntimeHistoryStore {
     this.pending.set(key, row);
   }
 
+  /** @brief Advance runtime only across valid consecutive reports. */
   observe(snapshot: Pick<EngineSnapshot, 'broker' | 'devices'>) {
     if (this.closed) return;
     const fresh = new Set<string>();
@@ -206,6 +216,7 @@ export class RuntimeHistoryStore {
     void this.flush();
   }
 
+  /** @brief Wait for pending runtime writes. */
   private async flush() {
     if (this.writing) return this.writing;
     if (!this.db || !this.pending.size || this.now() < this.retryAt) return;
@@ -229,6 +240,7 @@ export class RuntimeHistoryStore {
   }
 
   // The simulator has no PostgreSQL. Retain the same bounded interval buffer in memory.
+  /** @brief Prepare synthetic runtime history for a demonstration. */
   private demo(device: string, from: number, to: number) {
     const totals = new Map<string, Total>();
     const coveredFrom = new Map<string, number>();
@@ -251,6 +263,7 @@ export class RuntimeHistoryStore {
     return [...totals.values()].slice(0, maxOutputs);
   }
 
+  /** @brief Return measured activity within the selected period. */
   async query(device: string, period: HistoryPeriod) {
     await this.writing;
     await this.flush();
@@ -264,6 +277,7 @@ export class RuntimeHistoryStore {
       : null;
   }
 
+  /** @brief Clear runtime history for a forgotten PLC. */
   async removeDevice(device: string) {
     this.removing.add(device);
     try {
@@ -277,6 +291,7 @@ export class RuntimeHistoryStore {
     }
   }
 
+  /** @brief Stop tracking and drain pending writes. */
   async close() {
     this.closed = true;
     await Promise.all([this.stopCleanup(), this.writing]);

@@ -1,4 +1,7 @@
-/** Rate-limited connection diagnostics for the existing technical journal. */
+/**
+ * @file link-diagnostics.ts
+ * @brief Rate-limited connection diagnostics for the existing technical journal.
+ */
 import { constants } from 'node:os';
 import { log } from './service-log.js';
 
@@ -43,6 +46,7 @@ type Source = 'CLOUD' | 'MQTT' | 'DATABASE' | 'HTTP';
 const interval = 1000;
 const cooldown = 30_000;
 
+/** @brief Record link transitions with timing and rate-limited warnings. */
 export class LinkDiagnostics {
   private readonly warnings = new Map<string, { at: number; skipped: number }>();
   private timer?: NodeJS.Timeout;
@@ -51,9 +55,11 @@ export class LinkDiagnostics {
   private cpu?: number;
   private readonly delays: number[] = [];
 
+  /** @brief Attribute connection events to the originating service in the journal. */
   constructor(private readonly source: Source) {}
 
   // One sampler per active MQTT client, with no writes during normal operation.
+  /** @brief Start tracking connection timing. */
   start() {
     if (this.timer) return;
     this.lastTick = performance.now();
@@ -73,6 +79,7 @@ export class LinkDiagnostics {
     }, interval).unref();
   }
 
+  /** @brief Stop collecting link diagnostics. */
   stop() {
     clearInterval(this.timer);
     this.timer = undefined;
@@ -81,6 +88,7 @@ export class LinkDiagnostics {
     this.warnings.clear();
   }
 
+  /** @brief Build timing context for the current connection. */
   private context() {
     if (!this.timer) return '';
     const lag = Math.max(
@@ -92,6 +100,7 @@ export class LinkDiagnostics {
     return ` · CPU процесса ${cpu} · RSS ${Math.round(process.memoryUsage.rss() / 1048576)} МиБ · макс. задержка цикла ${lag} мс`;
   }
 
+  /** @brief Suppress repeated warnings for the same fault key. */
   warn(key: string, message: string, source = this.source) {
     const now = performance.now();
     const last = this.warnings.get(key);
@@ -107,6 +116,7 @@ export class LinkDiagnostics {
     log.warn(source, message + repeats + this.context());
   }
 
+  /** @brief Record an informational link transition. */
   info(message: string) {
     log.info(this.source, message + this.context());
   }

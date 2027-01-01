@@ -6,7 +6,8 @@ on:
     tags: ['flasher-v*']
     paths:
       - '.github/workflows/flasher.yml'
-      - 'tools/release/github.cjs'
+      - 'tools/release/github.cts'
+      - 'tools/release/dmg/**'
       - 'flasher/**'
       - 'config/product.json'
       - 'config/firmware-profiles.json'
@@ -27,7 +28,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/flasher.yml'
-      - 'tools/release/github.cjs'
+      - 'tools/release/github.cts'
+      - 'tools/release/dmg/**'
       - 'flasher/**'
       - 'config/product.json'
       - 'config/firmware-profiles.json'
@@ -69,12 +71,12 @@ jobs:
         with:
           node-version: '24'
       - name: Test release planning and package stamping
-        run: node --test flasher/tests/release.test.cjs
+        run: node --test flasher/tests/release.test.cts
       - name: Choose Flasher version
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node flasher/scripts/release.cjs prepare
+        run: node flasher/scripts/release.cts prepare
       - name: Test firmware build and flash commands
         run: |
           python3 -m unittest discover -s deploy/python/tests -p 'test_firmware_operations.py'
@@ -92,29 +94,24 @@ jobs:
           - platform: mac
             node_platform: darwin
             arch: arm64
-            asset_arch: arm64
             runner: macos-15
           - platform: mac
             node_platform: darwin
             arch: x64
-            asset_arch: x64
             runner: macos-15-intel
           - platform: linux
             node_platform: linux
             arch: x64
-            asset_arch: x86_64
             docker_arch: amd64
             runner: ubuntu-24.04
           - platform: linux
             node_platform: linux
             arch: arm64
-            asset_arch: arm64
             docker_arch: arm64
             runner: ubuntu-24.04-arm
           - platform: windows
             node_platform: win32
             arch: x64
-            asset_arch: x64
             runner: windows-2025
     defaults:
       run:
@@ -137,7 +134,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: node scripts/release.cjs stamp "$VERSION"
+        run: node scripts/release.cts stamp "$VERSION"
       - name: Verify native runner
         env:
           EXPECTED_PLATFORM: ${{ matrix.node_platform }}
@@ -160,40 +157,17 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run dist:win
-      - name: Verify and collect release assets
+      - name: Check native package
+        id: asset
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          PLATFORM: ${{ matrix.platform }}
-          ASSET_ARCH: ${{ matrix.asset_arch }}
           DOCKER_ARCH: ${{ matrix.docker_arch }}
-        run: |
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const { VERSION, PLATFORM, ASSET_ARCH, DOCKER_ARCH } = process.env;
-          const base = `FCPLCn-Flasher-${VERSION}-${PLATFORM}-${ASSET_ARCH}`;
-          const expected = PLATFORM === 'mac' ? [`${base}.dmg`, `${base}.zip`]
-            : PLATFORM === 'linux' ? [`${base}.AppImage`]
-              : ['FCPLCn-Flasher-Portable.exe'];
-          const dist = PLATFORM === 'linux' ? path.join('dist', `linux-${DOCKER_ARCH}`) : 'dist';
-          const actual = fs.readdirSync(dist, { withFileTypes: true })
-            .filter(entry => entry.isFile() && /\.(dmg|zip|AppImage|exe)$/.test(entry.name))
-            .map(entry => entry.name);
-          assert.deepEqual(actual.sort(), expected.sort(), 'Unexpected release assets');
-          fs.mkdirSync('release-assets');
-          for (const asset of expected) {
-            const source = path.join(dist, asset);
-            assert.ok(fs.statSync(source).size > 0, `Empty release asset: ${asset}`);
-            fs.copyFileSync(source, path.join('release-assets', asset));
-            console.log(asset);
-          }
-          NODE
+        run: node scripts/release.cts asset "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
           name: flasher-${{ matrix.platform }}-${{ matrix.arch }}
-          path: flasher/release-assets/*
+          path: flasher/${{ steps.asset.outputs.path }}
           if-no-files-found: error
           overwrite: true
           compression-level: 0
@@ -217,7 +191,7 @@ jobs:
         with:
           node-version: '24'
       - name: Recheck version against remote tags
-        run: node flasher/scripts/release.cjs verify-publish "$VERSION"
+        run: node flasher/scripts/release.cts verify-publish "$VERSION"
       - uses: actions/download-artifact@v8
         with:
           pattern: flasher-*

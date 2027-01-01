@@ -240,10 +240,12 @@ esp_err_t program_panel(const BoardRgbLcd& wiring)
 }  // namespace
 
 /**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Program panel commands once and release the serial lines for SDMMC.
  * @param wiring Activated board descriptor with the RGB and serial GPIOs.
  * @return ESP_OK after the serial pins are released, or a panel-control error.
  * @pre Call initially before SDMMC owns any shared serial GPIOs.
+ * @endcond
  */
 esp_err_t prepare(const BoardRgbLcd& wiring)
 {

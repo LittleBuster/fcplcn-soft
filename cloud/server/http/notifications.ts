@@ -1,9 +1,13 @@
-/** @file Paired-hub alarm ingestion and authenticated inbox endpoints. */
+/**
+ * @file notifications.ts
+ * @brief Paired-hub alarm ingestion and authenticated inbox endpoints.
+ */
 import type { Authenticated, CloudAuth } from '../auth.js';
 import type { CloudNotifications } from '../storage/notifications.js';
 import type { NotificationStreams } from './notification-streams.js';
 import { body, reply, type RequestContext } from './request.js';
 
+/** @brief Accept notification events from a linked hub. */
 export async function notificationIngestRoute(
   { method, path, request, response, address }: RequestContext,
   auth: CloudAuth,
@@ -29,6 +33,7 @@ export async function notificationIngestRoute(
   return true;
 }
 
+/** @brief Read or acknowledge the signed-in user’s inbox. */
 export async function inboxRoutes(
   { method, path, request, response }: RequestContext,
   current: Authenticated,

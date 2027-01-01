@@ -1,4 +1,7 @@
-/** @file Public cloud HTTP → PostgreSQL auth → TLS MQTT → hub → virtual PLC, including OTA. */
+/**
+ * @file full-stack.test.ts
+ * @brief Public cloud HTTP → PostgreSQL auth → TLS MQTT → hub → virtual PLC, including OTA.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -54,7 +57,9 @@ type Data = Record<string, unknown>;
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 const living = 'fcplcn-demo-living';
 const monitorSegment = 'segment-00000001.ts';
+/** @brief Delay the next end-to-end status sample. */
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** @brief Wait for a cross-service state transition within the test deadline. */
 async function until(check: () => boolean | Promise<boolean>, message: string, timeout = 10000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {

@@ -1,11 +1,13 @@
-/** @file Редактор локальной учётной записи хаба с повторным входом после сохранения. */
-
+/**
+ * @file account.tsx
+ * @brief Редактор локальной учётной записи хаба с повторным входом после сохранения.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, jsonBody } from './api';
 import { Icon } from './icons';
 import './account.css';
 
-/** Редактирует логин и пароль; после подтверждённого сохранения запрашивает повторный вход. */
+/** @brief Редактирует логин и пароль; после подтверждённого сохранения запрашивает повторный вход. */
 export function AccountPanel({
   onChanged,
   onLater,

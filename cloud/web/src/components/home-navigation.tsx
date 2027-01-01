@@ -1,4 +1,7 @@
-/** @file Заголовок выбранного дома и вкладки с учётом роли пользователя. */
+/**
+ * @file home-navigation.tsx
+ * @brief Заголовок выбранного дома и вкладки с учётом роли пользователя.
+ */
 import type { HomeView, HubView } from '../../../shared/api.js';
 import type { CloudView } from '../app/types';
 import { Icon } from '../icons';
@@ -14,6 +17,7 @@ interface HomeNavigationProps {
   setView: (view: CloudView) => void;
 }
 
+/** @brief Show the home sections available to the current role. */
 export function HomeNavigation({
   home,
   activeHub,

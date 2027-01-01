@@ -1,4 +1,7 @@
-/** @file Camera administration and bounded, on-demand JPEG capture on the local hub. */
+/**
+ * @file service.ts
+ * @brief Camera administration and bounded, on-demand JPEG capture on the local hub.
+ */
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -78,6 +81,7 @@ function requireEmpty(body: Record<string, unknown> = {}) {
   if (Object.keys(body).length) throw new CameraError('Запрос не принимает параметры');
 }
 
+/** @brief Enumerate usable RTSP profiles for the camera. */
 function rtspProfiles(): CameraProfile[] {
   return Array.from({ length: MAX_RTSP_CHANNEL }, (_, index) => ({
     id: String(index + 1),
@@ -85,6 +89,7 @@ function rtspProfiles(): CameraProfile[] {
   }));
 }
 
+/** @brief Identify security zones available for a camera binding. */
 function securityZoneIds(device: DeviceView): Set<string> {
   return new Set(
     rows(device.controllers.security?.data.items).flatMap(({ id }) =>
@@ -93,6 +98,7 @@ function securityZoneIds(device: DeviceView): Set<string> {
   );
 }
 
+/** @brief Manage camera settings, snapshots, streams and alarm bindings. */
 export class CameraService {
   readonly streams: CameraStreams;
   private readonly discovery: CameraDiscovery;
@@ -106,6 +112,7 @@ export class CameraService {
   private cleanupTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
 
+  /** @brief Select the camera backend and attach monitor settings and recording storage. */
   constructor(
     directory?: string,
     demo = false,
@@ -142,6 +149,7 @@ export class CameraService {
     }
   }
 
+  /** @brief Stop camera sessions, recording and discovery. */
   async close(): Promise<void> {
     this.closed = true;
     clearTimeout(this.cleanupTimer);
@@ -151,10 +159,12 @@ export class CameraService {
     await Promise.all([this.streams.close(), this.recorder.close()]);
   }
 
+  /** @brief Resolve an authorized archive range for download. */
   openArchiveDownload(id: string, at: number) {
     return this.recorder.openDownload(this.find(id), at);
   }
 
+  /** @brief Read saved security camera bindings. */
   securityBindings(deviceId: string, includeCatalog: boolean): CameraSecurityBindings {
     const zones = this.securityZones(deviceId);
     if (!zones) throw new CameraError('Контроллер не найден', 404);
@@ -164,6 +174,7 @@ export class CameraService {
     return this.securityBindingsView(bindings, includeCatalog);
   }
 
+  /** @brief Select bindings for the supplied set of PLCs. */
   securityBindingsForDevices(): CameraSecurityDeviceBindings {
     const stored = this.store.bindings;
     if (!stored.length) return { devices: {} };
@@ -184,11 +195,13 @@ export class CameraService {
     return { devices };
   }
 
+  /** @brief List the security zones eligible for camera assignment. */
   private securityZones(deviceId: string): Set<string> | undefined {
     const device = this.devices().find(({ id }) => id === deviceId);
     return device && securityZoneIds(device);
   }
 
+  /** @brief Prepare the binding editor’s public view. */
   private securityBindingsView(
     bindings: readonly StoredCameraBinding[],
     includeCatalog: boolean,
@@ -202,6 +215,7 @@ export class CameraService {
     };
   }
 
+  /** @brief Persist a camera selection for one security zone. */
   updateSecurityBinding(deviceId: string, input: Record<string, unknown>): CameraSecurityBindings {
     const { zoneId, cameraId: id } = input;
     if (
@@ -227,12 +241,14 @@ export class CameraService {
     return this.securityBindings(deviceId, true);
   }
 
+  /** @brief Remove bindings for an unlinked PLC. */
   forgetSecurityDevice(deviceId: string): void {
     const current = this.store.bindings;
     const bindings = current.filter((entry) => entry.deviceId !== deviceId);
     if (current.length !== bindings.length) this.store.save(this.store.cameras, bindings);
   }
 
+  /** @brief Find the camera associated with a given sensor. */
   private securityBinding(deviceId: string, zoneId: string) {
     if (!this.securityZones(deviceId)?.has(zoneId)) return;
     return this.store.bindings.find(
@@ -240,6 +256,7 @@ export class CameraService {
     );
   }
 
+  /** @brief Resolve the configured security camera ID. */
   securityCameraId(deviceId: string, zoneId: string) {
     return this.securityBinding(deviceId, zoneId)?.cameraId;
   }
@@ -258,6 +275,7 @@ export class CameraService {
       return image;
   }
 
+  /** @brief Dispatch a camera management or playback operation. */
   async dispatch(
     route: CameraRoute,
     body: Record<string, unknown>,
@@ -447,12 +465,14 @@ export class CameraService {
     return { status: 200, data: { folder, camera: this.view(updated, true) } };
   }
 
+  /** @brief Prepare the camera list and public runtime state. */
   private view(camera: StoredCamera, owner: boolean): CameraView {
     const view = cameraView(camera, owner);
     if (camera.recording) view.recordingStatus = this.recorder.status(camera);
     return view;
   }
 
+  /** @brief Resolve a configured camera by ID. */
   private find(id: string, revision?: unknown, editing = false): StoredCamera {
     const camera = this.store.cameras.find((camera) => camera.id === id);
     if (!camera) throw new CameraError('Камера не найдена', 404);
@@ -464,10 +484,12 @@ export class CameraService {
     return camera;
   }
 
+  /** @brief Reconcile capture workers after a settings change. */
   private reconcileRecorder(): void {
     this.recorder.reconcile(this.store.cameras);
   }
 
+  /** @brief Remove archive data belonging to retired cameras. */
   private cleanupArchive(id: string): Promise<boolean> {
     const active = this.removals.get(id);
     if (active) return active;
@@ -483,6 +505,7 @@ export class CameraService {
     return cleanup;
   }
 
+  /** @brief Retry previously interrupted archive removal. */
   private retryArchiveCleanup(): void {
     if (this.closed) return;
     let pending: readonly string[];
@@ -497,6 +520,7 @@ export class CameraService {
     });
   }
 
+  /** @brief Schedule deferred cleanup of managed recording files. */
   private scheduleArchiveCleanup(): void {
     if (this.closed || this.cleanupTimer) return;
     this.cleanupTimer = setTimeout(() => {
@@ -505,11 +529,13 @@ export class CameraService {
     }, ARCHIVE_CLEANUP_RETRY_MS).unref();
   }
 
+  /** @brief Cancel ongoing work for the selected camera. */
   private cancel(cameraId: string): Promise<void> {
     for (const { id, abort } of this.active.values()) if (id === cameraId) abort.abort();
     return this.streams.cancel(cameraId);
   }
 
+  /** @brief Return the available playback profiles. */
   private async profiles(
     body: Record<string, unknown>,
     options: DispatchOptions,
@@ -523,6 +549,7 @@ export class CameraService {
     return this.discoverProfiles(config, options, current);
   }
 
+  /** @brief Request supported profiles from the camera. */
   private async discoverProfiles(
     config: CameraConfig,
     options: DispatchOptions,
@@ -548,6 +575,7 @@ export class CameraService {
     return { profiles, saved: true };
   }
 
+  /** @brief Return a still image for the selected camera and channel. */
   private async snapshot(
     camera: StoredCamera,
     options: DispatchOptions,
@@ -557,6 +585,7 @@ export class CameraService {
     return { jpeg: jpeg.toString('base64'), capturedAt: new Date().toISOString() };
   }
 
+  /** @brief Capture a single frame using the configured backend. */
   private async captureFrame(
     camera: StoredCamera,
     options: DispatchOptions,

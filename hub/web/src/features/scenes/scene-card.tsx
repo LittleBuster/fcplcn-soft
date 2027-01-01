@@ -1,4 +1,7 @@
-/** @file Карточка запуска сценария или переключения его расписания. */
+/**
+ * @file scene-card.tsx
+ * @brief Карточка запуска сценария или переключения его расписания.
+ */
 import type { SceneAppearance } from '../../../../shared/scene-appearance.js';
 import { Icon } from '../../icons';
 
@@ -17,6 +20,7 @@ interface SceneCardProps {
   editDisabled?: boolean;
 }
 
+/** @brief Показывает параметры сценария и доступные команды запуска. */
 export function SceneCard({
   id,
   name,

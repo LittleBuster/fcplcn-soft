@@ -1,4 +1,7 @@
-/** @file Private bounded firmware staging and one-use hub downloads, separate from MQTT telemetry. */
+/**
+ * @file artifacts.ts
+ * @brief Private bounded firmware staging and one-use hub downloads, separate from MQTT telemetry.
+ */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   createReadStream,
@@ -40,6 +43,7 @@ interface Ticket {
 const MAX_IMAGE = 6 * 1024 * 1024;
 const MAX_TOTAL = 256 * 1024 * 1024;
 const MAX_FILES = 512;
+/** @brief Digest a one-use firmware download ticket for lookup. */
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** Only authenticated home owners upload; download tickets expose an app binary and no settings. */
@@ -49,6 +53,7 @@ export class CloudArtifacts {
   private readonly tickets = new Map<string, Ticket>();
   private readonly uploading = new Map<string, { size: number; homeId: string }>();
   private readonly pendingRemoval = new Set<string>();
+  /** @brief Inspect existing manifests before deleting orphaned firmware images. */
   constructor(
     directory: string,
     private readonly productName = 'FCPLCn',
@@ -98,6 +103,7 @@ export class CloudArtifacts {
     }
     this.expire();
   }
+  /** @brief Remove files left by unfinished uploads. */
   private removePending(): void {
     for (const name of this.pendingRemoval) {
       try {
@@ -108,6 +114,7 @@ export class CloudArtifacts {
       this.pendingRemoval.delete(name);
     }
   }
+  /** @brief Discard artifacts and grants past their retention deadline. */
   expire(): void {
     for (const [id, row] of this.records)
       if (Date.parse(row.expiresAt) <= this.now()) {
@@ -118,6 +125,7 @@ export class CloudArtifacts {
     for (const [id, ticket] of this.tickets)
       if (ticket.until <= this.now()) this.tickets.delete(id);
   }
+  /** @brief Expose artifact metadata without private storage paths. */
   private public(row: Artifact): ArtifactView {
     return {
       id: row.id,
@@ -128,6 +136,7 @@ export class CloudArtifacts {
       expiresAt: row.expiresAt,
     };
   }
+  /** @brief Stage and inspect an application image for the selected home. */
   async upload(request: IncomingMessage, homeId: string): Promise<ArtifactView> {
     this.expire();
     if (!uuid(homeId)) throw new CloudError('Дом не найден', 404);
@@ -217,6 +226,7 @@ export class CloudArtifacts {
       this.uploading.delete(id);
     }
   }
+  /** @brief Create a short-lived ticket bound to the selected hub. */
   issue(id: string, homeId: string, hubId: string): { artifact: ArtifactView; ticket: string } {
     this.expire();
     const row = this.records.get(id);
@@ -226,6 +236,7 @@ export class CloudArtifacts {
     this.tickets.set(hash(ticket), { artifactId: id, hubId, until: this.now() + 120000 });
     return { artifact: this.public(row), ticket };
   }
+  /** @brief Redeem a download ticket for the matching artifact and hub. */
   download(id: string, token: string, hubId: string) {
     this.expire();
     if (!uuid(id) || !/^[A-Za-z0-9_-]{43}$/.test(token))

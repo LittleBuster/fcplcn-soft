@@ -1,4 +1,7 @@
-/** @file Список домов и свежие данные выбранного дома с защитой от запоздавших ответов. */
+/**
+ * @file use-home-data.ts
+ * @brief Список домов и свежие данные выбранного дома с защитой от запоздавших ответов.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { HomeDetail, HomeView } from '../../../shared/api.js';
 import type { CloudLifetime, HomeDataModel } from '../app/types';

@@ -20,6 +20,7 @@ import type { HubSnapshot } from '../shared/types.js';
 import { createEngine } from '../src/engine.js';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** @brief Wait for a test condition within a bounded interval. */
 async function until(predicate: () => boolean, timeout = 5000): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!predicate()) {
@@ -27,6 +28,7 @@ async function until(predicate: () => boolean, timeout = 5000): Promise<void> {
     await delay(20);
   }
 }
+/** @brief Pick an unused loopback port for an isolated broker. */
 async function vacantPort(): Promise<number> {
   const server = net.createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -34,10 +36,12 @@ async function vacantPort(): Promise<number> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
+/** @brief Disconnect the MQTT client and wait for its final callback. */
 async function end(client: MqttClient): Promise<void> {
   await new Promise<void>((resolve) => client.end(true, {}, () => resolve()));
 }
 
+/** @brief Start a private broker with test accounts and release it on teardown. */
 async function brokerFixture(t: TestContext) {
   const executable =
     ['/opt/homebrew/sbin/mosquitto', '/usr/sbin/mosquitto', '/usr/bin/mosquitto'].find(
@@ -86,6 +90,7 @@ async function brokerFixture(t: TestContext) {
   return { url: `mqtt://127.0.0.1:${port}`, directory, startBroker, stopBroker };
 }
 
+/** @brief Compose the PLC status report consumed by the broker integration test. */
 function plcTelemetry(deviceId: string) {
   const heartbeat = (sequence: number) =>
     JSON.stringify({
@@ -102,12 +107,13 @@ function plcTelemetry(deviceId: string) {
       thermostatCommandSequence: 0,
       securityCommandSequence: 0,
     });
+  let uptimeMs = 100_000;
   const status = (actual = false, sequence = 3) =>
     JSON.stringify({
       enabled: true,
       commandSequence: sequence,
       bootId: 'boot-integration',
-      uptimeMs: 100_000,
+      uptimeMs: uptimeMs++,
       items: [{ id: 'socket-1', name: 'Тестовая розетка', state: actual, actual, available: true }],
     });
   return { heartbeat, status };

@@ -1,4 +1,7 @@
-/** @file Durable run snapshots with ordered commits for parallel scene actions. */
+/**
+ * @file journal.ts
+ * @brief Durable run snapshots with ordered commits for parallel scene actions.
+ */
 import type { CommandView, SceneRun } from '../../shared/types.js';
 import type { HubDatabase, HubSql } from '../database.js';
 import { applyHubMigrations } from '../migrations.js';
@@ -10,6 +13,7 @@ export type RecordedSceneCommand = CommandView & {
   status: 'applied' | 'rejected';
 };
 
+/** @brief Insert one scene execution into the history table. */
 async function insert(sql: HubSql, run: SceneRun): Promise<void> {
   await sql.query(
     'INSERT INTO hub_scene_runs (id, started_at, data) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING',
@@ -17,11 +21,14 @@ async function insert(sql: HubSql, run: SceneRun): Promise<void> {
   );
 }
 
+/** @brief Persist and prune scene execution history in PostgreSQL. */
 export class PostgresSceneJournal {
   private tail = Promise.resolve();
 
+  /** @brief Attach the scene execution journal to the hub database. */
   constructor(private readonly database: HubDatabase) {}
 
+  /** @brief Prepare the persistent scene execution journal. */
   async open(legacy: readonly SceneRun[], limit: number): Promise<unknown[]> {
     return this.database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646333)');
@@ -45,6 +52,7 @@ export class PostgresSceneJournal {
     });
   }
 
+  /** @brief Expire scene runs outside the retention window. */
   async prune(sql: HubSql = this.database): Promise<void> {
     await sql.query('DELETE FROM hub_scene_runs WHERE started_at <= $1', [
       new Date(Date.now() - HISTORY_WINDOW_MS),
@@ -97,6 +105,7 @@ export class PostgresSceneJournal {
     return write;
   }
 
+  /** @brief Write pending scene outcomes to PostgreSQL. */
   flush(): Promise<void> {
     return this.tail;
   }

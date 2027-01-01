@@ -1,4 +1,7 @@
-/** @file Durable video fragments, time index and disk retention for a dedicated archive root. */
+/**
+ * @file recorder-store.ts
+ * @brief Durable video fragments, time index and disk retention for a dedicated archive root.
+ */
 import { randomUUID } from 'node:crypto';
 import { constants, type Dirent } from 'node:fs';
 import {
@@ -58,17 +61,21 @@ interface ArchiveDirectory {
 
 type DiskSpace = (path: string) => Promise<{ available: bigint; capacity: bigint }>;
 
+/** @brief Query available space on the recording volume. */
 async function diskSpace(path: string) {
   const stat = await statfs(path, { bigint: true });
   return { available: stat.bavail * stat.bsize, capacity: stat.blocks * stat.bsize };
 }
 
+/** @brief Resolve the calendar day associated with a clip. */
 const dayOf = (time: number) => new Date(time).toISOString().slice(0, 10);
 
+/** @brief Recognize a missing recording entry. */
 function missing(error: unknown) {
   return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
+/** @brief Allow cleanup to tolerate files already removed. */
 function ignoreMissing(error: unknown): void {
   if (!missing(error)) throw error;
 }
@@ -92,6 +99,7 @@ async function directory(path: string, create = false, recursive = false): Promi
   }
 }
 
+/** @brief List a recording directory while handling absent paths. */
 async function* entries(path: string) {
   if (!(await directory(path))) return;
   let handle;
@@ -104,6 +112,7 @@ async function* entries(path: string) {
   for await (const entry of handle) yield entry;
 }
 
+/** @brief Decode the timestamp and identity of a stored clip. */
 function parseClip(path: string, entry: Dirent): ArchiveClip | undefined {
   const match = entry.isFile() && clipName.exec(entry.name);
   if (!match) return;
@@ -113,10 +122,12 @@ function parseClip(path: string, entry: Dirent): ArchiveClip | undefined {
   return { path: join(path, entry.name), startAt, endAt, session: match[3] };
 }
 
+/** @brief Manage recording retention and leases on archived video fragments. */
 export class CameraArchiveStorage {
   private readonly pins = new Map<string, number>();
   private readonly writing = new Set<string>();
 
+  /** @brief Set the archive root, disk space provider and volume marker policy. */
   constructor(
     readonly root: string,
     private readonly space: DiskSpace = diskSpace,
@@ -143,6 +154,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Resolve managed recording folders for this volume. */
   async folders(): Promise<string[]> {
     const folders: string[] = [];
     for await (const entry of this.archiveTree()) {
@@ -153,6 +165,7 @@ export class CameraArchiveStorage {
     return folders.sort((a, b) => a.localeCompare(b, 'ru'));
   }
 
+  /** @brief Verify a managed directory before creating or reusing it. */
   async ensureFolder(folder: string): Promise<void> {
     if (!cameraArchiveFolder(folder)) throw new CameraError('Некорректная папка записи');
     try {
@@ -176,6 +189,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Prepare a camera-specific recording directory. */
   async createCameraDirectory(camera: StoredCamera): Promise<string> {
     const { recording, id } = camera;
     if (!cameraDirectory.test(id) || !recording) throw new CameraError('Некорректная папка записи');
@@ -187,6 +201,7 @@ export class CameraArchiveStorage {
     return path;
   }
 
+  /** @brief Publish a completed clip for archive readers. */
   async publish(workingFile: string, cameraPath: string, clip: Omit<ArchiveClip, 'path'>) {
     await this.verifyDirectory(dirname(workingFile));
     if (
@@ -221,6 +236,7 @@ export class CameraArchiveStorage {
     await this.syncDirectory(cameraPath);
   }
 
+  /** @brief Mark a camera fragment as actively recording. */
   async beginWriting(path: string, session: string): Promise<string> {
     await this.verifyDirectory(path);
     const destination = join(path, `.recording-${session}`);
@@ -234,6 +250,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Release the active writer reservation. */
   async finishWriting(path: string): Promise<void> {
     try {
       await this.verifyDirectory(path);
@@ -253,6 +270,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Remove managed data for one camera without crossing storage roots. */
   private async removeCameraDirectory(path: string, device: number): Promise<void> {
     for await (const entry of entries(path)) {
       const child = join(path, entry.name);
@@ -270,6 +288,7 @@ export class CameraArchiveStorage {
     await this.removeOrSyncDirectory(path);
   }
 
+  /** @brief List eligible archive fragments for the requested interval. */
   async clips(cameraId: string, from: number, to: number): Promise<ArchiveClip[]> {
     if (!cameraDirectory.test(cameraId)) return [];
     const clips: ArchiveClip[] = [];
@@ -297,6 +316,7 @@ export class CameraArchiveStorage {
     return clips.sort((a, b) => a.startAt - b.startAt || a.endAt - b.endAt);
   }
 
+  /** @brief Hold selected clips against concurrent retention cleanup. */
   async acquire(
     clip: ArchiveClip,
   ): Promise<{ handle: FileHandle; size: number; close: () => Promise<void> }> {
@@ -333,6 +353,7 @@ export class CameraArchiveStorage {
     };
   }
 
+  /** @brief Reserve recording capacity while accounting for other writers. */
   async reserveAvailable(): Promise<boolean> {
     await this.verifyRoot();
     const { available, capacity } = await this.space(this.root);
@@ -346,6 +367,7 @@ export class CameraArchiveStorage {
     return available >= reserve;
   }
 
+  /** @brief Expire old clips subject to current playback leases. */
   async prune(cameras: ReadonlyMap<string, StoredCamera>, expired = true): Promise<void> {
     await this.verifyRoot();
     const locations = await this.locations();
@@ -411,6 +433,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Enumerate valid managed recording locations. */
   private async locations(): Promise<ArchiveLocation[]> {
     const result: ArchiveLocation[] = [];
     for await (const { path, cameraId } of this.archiveTree()) {
@@ -420,6 +443,7 @@ export class CameraArchiveStorage {
     return result;
   }
 
+  /** @brief Read the ordered fragments for one recording day. */
   private async *dayClips(path: string) {
     if (!(await this.sameDisk(path))) return;
     let seen = 0;
@@ -430,6 +454,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Verify that a path remains on the intended recording volume. */
   private async sameDisk(path: string, expected?: number): Promise<boolean> {
     try {
       const stat = await lstat(path);
@@ -455,6 +480,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Check the storage root and required volume marker. */
   private async verifyRoot(): Promise<void> {
     if (!this.requireMarker) return;
     const root = await lstat(this.root).catch(ignoreMissing);
@@ -467,6 +493,7 @@ export class CameraArchiveStorage {
       );
   }
 
+  /** @brief Identify unfinished files eligible for cleanup. */
   private async prunePending(path: string, now: number): Promise<void> {
     for await (const entry of entries(path)) {
       const target = join(path, entry.name);
@@ -486,11 +513,13 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Remove an abandoned recording fragment. */
   private async deletePending(path: string): Promise<void> {
     await this.deleteManagedFiles(path, pendingClip);
     await rmdir(path).catch(() => {});
   }
 
+  /** @brief Delete only recognized recorder-managed files. */
   private async deleteManagedFiles(path: string, pattern: RegExp): Promise<void> {
     for await (const entry of entries(path)) {
       if (!entry.isFile() || !pattern.test(entry.name)) continue;
@@ -500,6 +529,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Remove an empty directory or sync its contents. */
   private async removeOrSyncDirectory(path: string): Promise<void> {
     try {
       await rmdir(path);
@@ -511,6 +541,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Flush recording directory changes to the volume. */
   private async syncDirectory(path: string): Promise<void> {
     const handle = await open(
       path,
@@ -525,6 +556,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Remove one eligible clip from storage. */
   private async deleteClip(clip: ArchiveClip): Promise<boolean> {
     if (this.pins.has(clip.path)) return false;
     try {
@@ -536,6 +568,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Read the persisted camera retention policy. */
   private async readRetention(path: string): Promise<number | undefined> {
     let file;
     try {
@@ -554,6 +587,7 @@ export class CameraArchiveStorage {
     }
   }
 
+  /** @brief Save the new retention period for future cleanup. */
   private async updateRetention(path: string, retentionDays: number): Promise<void> {
     if ((await this.readRetention(path)) === retentionDays) return;
     const temporary = join(path, `.retention-${randomUUID()}.tmp`);

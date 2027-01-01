@@ -1,3 +1,7 @@
+/**
+ * @file fleet-connection-history-chart.tsx
+ * @brief Сравнение доступности нескольких ПЛК на одной шкале времени.
+ */
 import { useMemo, useState } from 'preact/hooks';
 import type { ConnectionFleetHistory, DeviceOutage } from '../../../../shared/activity.js';
 import {
@@ -25,11 +29,12 @@ interface DrawnOutage {
   right: number;
 }
 
-/** Enlarge short dips for touch without overlapping the next dip's touch target. */
+/** @brief Enlarge short dips for touch without overlapping the next dip's touch target. */
 function touchTarget(outages: DrawnOutage[], index: number) {
   const { left, right } = outages[index];
   const previous = outages[index - 1];
   const next = outages[index + 1];
+  /** @brief Переводит координату границы интервала в долю ширины графика. */
   const percent = (x: number) => (100 * x) / width;
   const lowerBound = previous ? percent((previous.right + left) / 2) : 0;
   const upperBound = next ? percent((right + next.left) / 2) : 100;
@@ -44,6 +49,7 @@ function touchTarget(outages: DrawnOutage[], index: number) {
   };
 }
 
+/** @brief Отмечает перерывы связи одного ПЛК на общей шкале. */
 function FleetTrack({
   row,
   x,
@@ -148,11 +154,13 @@ function FleetTrack({
   );
 }
 
+/** @brief Выравнивает интервалы связи всех ПЛК по одной временной оси. */
 export function FleetConnectionHistoryChart({ history }: { history: ConnectionFleetHistory }) {
   const [selectedId, setSelectedId] = useState<string>();
   const from = Date.parse(history.from);
   const to = Date.parse(history.to);
   const span = to - from;
+  /** @brief Переводит время события в горизонтальную координату графика. */
   const x = (timestamp: number) => (width * (timestamp - from)) / span;
   const rows = useMemo(() => {
     const byDevice = new Map<string, DeviceOutage[]>();

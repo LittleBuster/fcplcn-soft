@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="22" viewBox="0 0 132 22" role="img" aria-labelledby="title">
+  <title id="title">Windows · EXE</title>
+  <path fill="#243446" d="M5 0H87v22H5a5 5 0 0 1-5-5V5a5 5 0 0 1 5-5Z"/>
+  <path fill="#78cfff" d="M87 0H127a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5H87Z"/>
+  <path fill="none" stroke="#78cfff" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" d="M7.5 6.5 12 6v4H7.5zM14 5.7l5.5-.7v5H14zM7.5 12H12v4l-4.5-.5zM14 12h5.5v5l-5.5-.7z"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="12" font-weight="700" text-anchor="middle">
+    <text x="54" y="15" fill="#eff7ff">Windows</text>
+    <text x="109.5" y="15" fill="#092131">EXE</text>
+  </g>
+</svg>

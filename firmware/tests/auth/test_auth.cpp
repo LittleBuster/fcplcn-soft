@@ -1,3 +1,7 @@
+/**
+ * @file test_auth.cpp
+ * @brief Web and console authentication against the same account.
+ */
 #include "security/auth.h"
 #include "platform.h"
 
@@ -8,6 +12,11 @@
 #include <vector>
 
 namespace {
+/**
+ * @brief Abort the test if its invariant is false.
+ * @param value Condition that must hold.
+ * @param description Explanation displayed when the check fails.
+ */
 void require(bool value, const char* description)
 {
     if (!value) {
@@ -16,6 +25,13 @@ void require(bool value, const char* description)
     }
 }
 
+/**
+ * @brief Authenticate a simulated web request and extract its session cookie.
+ * @param username Login name of the test account.
+ * @param password Password supplied by the test account.
+ * @param secure Whether to simulate an HTTPS request.
+ * @return Session cookie without its HTTP attributes.
+ */
 std::string login(const std::string& username, const std::string& password, bool secure = false)
 {
     httpd_req_t request;
@@ -31,6 +47,11 @@ std::string login(const std::string& username, const std::string& password, bool
     return header.substr(0, header.find(';'));
 }
 
+/**
+ * @brief Validate a session cookie using the web request handler.
+ * @param cookie Session cookie supplied by the test client.
+ * @return True if the supplied cookie is accepted.
+ */
 bool check(const std::string& cookie)
 {
     httpd_req_t request;
@@ -38,6 +59,7 @@ bool check(const std::string& cookie)
     return auth_check_request(&request);
 }
 
+/** @brief Exercise the same credentials through the console login. */
 void console_login()
 {
     using namespace auth_test;
@@ -114,6 +136,12 @@ void console_login()
 }
 }  // namespace
 
+/**
+ * @brief Run the selected account or session check with an isolated settings store.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     using namespace auth_test;

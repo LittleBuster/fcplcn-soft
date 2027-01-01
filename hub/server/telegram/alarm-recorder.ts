@@ -1,4 +1,7 @@
-/** @file Decode PLC alarms and spool observations independently of Telegram transport. */
+/**
+ * @file alarm-recorder.ts
+ * @brief Decode PLC alarms and spool observations independently of Telegram transport.
+ */
 import { log } from '../../shared/node/service-log.js';
 import { join } from 'node:path';
 import { DurableQueue } from '../../shared/durable-queue.js';
@@ -44,8 +47,10 @@ interface AlarmObservation {
   photoId?: string;
   cameraId?: string;
 }
+/** @brief Clean external values before including them in an alarm. */
 const safeText = (value: unknown, limit: number) =>
   typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, limit) : '';
+/** @brief Format the reported alarm temperature. */
 const temperature = (value: number) =>
   `${value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} °C`;
 
@@ -61,6 +66,7 @@ export class AlarmObservationRecorder {
   private acceptingAlarms = true;
   private alarmStorageError = false;
 
+  /** @brief Open the pending alarm queue and select the timestamp source for observations. */
   constructor(
     private readonly alarms: Pick<TelegramAlarmStore, 'observe' | 'forgetDevice'>,
     private readonly options: AlarmRecorderOptions = {},
@@ -77,12 +83,14 @@ export class AlarmObservationRecorder {
     );
   }
 
+  /** @brief Start recording confirmed alarm transitions. */
   start(): void {
     this.acceptingAlarms = true;
     this.alarmTimer ??= setInterval(() => void this.retryAlarms(), 2000).unref();
     void this.retryAlarms();
   }
 
+  /** @brief Stop observations and release retry timers. */
   async stop(): Promise<void> {
     this.acceptingAlarms = false;
     this.photos.abort();
@@ -92,12 +100,14 @@ export class AlarmObservationRecorder {
     await this.retryAlarms();
   }
 
+  /** @brief Report failed persistence through the technical journal. */
   private reportAlarmStorageError() {
     if (!this.alarmStorageError)
       log.error('DATABASE', 'Не удалось записать или прочитать журнал тревог ПЛК.');
     this.alarmStorageError = true;
   }
 
+  /** @brief Record a confirmed leak state change. */
   notifyLeaks(deviceId: string, deviceName: string, data: Record<string, unknown>) {
     const active = rows(data.items)
       .filter((item) => item.latched === true)
@@ -115,6 +125,7 @@ export class AlarmObservationRecorder {
     return this.notifyAlarms(`${deviceId}/leaks`, deviceName, '🚨 Обнаружена протечка', active);
   }
 
+  /** @brief Capture a security alarm and its optional camera image. */
   async notifySecurityAlarm(deviceId: string, deviceName: string, data: Record<string, unknown>) {
     const source = `${deviceId}/security`;
     const phase = data.phase;
@@ -180,6 +191,7 @@ export class AlarmObservationRecorder {
     );
   }
 
+  /** @brief Record a heating protection transition. */
   notifyHeatingAlarm(deviceId: string, deviceName: string, data: HeatingAlarmStatus) {
     const source = `${deviceId}/heating`;
     const heading = '⚠️ Температура подачи котла ниже порога';
@@ -242,6 +254,7 @@ export class AlarmObservationRecorder {
     );
   }
 
+  /** @brief Record a confirmed device connectivity change. */
   notifyConnection(outage: DeviceOutage) {
     const offline = '⚠️ Потеряна связь с ПЛК';
     const source = `${outage.deviceId}/connection`;
@@ -289,6 +302,7 @@ export class AlarmObservationRecorder {
     );
   }
 
+  /** @brief Record a supply alarm transition. */
   notifyPowerAlarm(deviceId: string, deviceName: string, { enabled, items }: PowerAlarmStatus) {
     const active: Alarm[] = [];
     const held: string[] = [];
@@ -335,12 +349,14 @@ export class AlarmObservationRecorder {
     );
   }
 
+  /** @brief Serialize changes to durable alarm state. */
   private writeAlarms(operation: () => Promise<void>): Promise<void> {
     const next = this.alarmWrites.then(operation);
     this.alarmWrites = next.catch(() => this.reportAlarmStorageError());
     return this.alarmWrites;
   }
 
+  /** @brief Discard alarm history for an unlinked PLC. */
   async forgetDeviceAlarms(deviceId: string): Promise<void> {
     const pending = this.alarmWrites.then(async () => {
       await this.flushAlarmObservations();
@@ -418,6 +434,7 @@ export class AlarmObservationRecorder {
     await this.retryAlarms();
   }
 
+  /** @brief Store an observation with its intended recipients. */
   private async recordObservation({
     source,
     events,
@@ -450,6 +467,7 @@ export class AlarmObservationRecorder {
     if (photoId) await this.photos.remove(photoId);
   }
 
+  /** @brief Flush outstanding observations before delivery. */
   private flushAlarmObservations(): Promise<void> {
     this.alarmObservationTask ??= this.alarmObservations
       .drain((observation) => this.recordObservation(observation))
@@ -459,6 +477,7 @@ export class AlarmObservationRecorder {
     return this.alarmObservationTask;
   }
 
+  /** @brief Retry alarm writes retained after a storage error. */
   private async retryAlarms(): Promise<void> {
     try {
       await Promise.all([this.flushAlarmObservations(), this.photos.prune()]);

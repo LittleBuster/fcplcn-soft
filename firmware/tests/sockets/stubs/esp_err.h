@@ -1,3 +1,7 @@
+/**
+ * @file esp_err.h
+ * @brief ESP-IDF status codes used by the host fixture.
+ */
 #pragma once
 #include <cstdint>
 using esp_err_t = std::int32_t;
@@ -15,4 +19,8 @@ constexpr esp_err_t ESP_ERR_NOT_FINISHED = 0x10c;
 constexpr esp_err_t ESP_ERR_NVS_NOT_FOUND = 0x1102;
 constexpr esp_err_t ESP_ERR_NVS_INVALID_LENGTH = 0x110c;
 constexpr esp_err_t ESP_ERR_NVS_READ_ONLY = 0x1104;
+/**
+ * @brief Format an ESP error code for host diagnostics.
+ * @return Printable name associated with the status code.
+ */
 const char* esp_err_to_name(esp_err_t);

@@ -1,8 +1,12 @@
-/** @file Atomically record paired hub incidents and the home recipients at first receipt. */
+/**
+ * @file notification-insert.ts
+ * @brief Atomically record paired hub incidents and the home recipients at first receipt.
+ */
 import type { SQL } from '../db.js';
 import type { AlarmMetadata } from '../../../hub/shared/notification.js';
 import { historyCutoff, limitAlarmPhotos } from './history.js';
 
+/** @brief Insert notification events and their recipient inbox entries together. */
 export async function insertCloudNotifications(
   sql: SQL,
   { hubId, homeId }: { hubId: string; homeId: string },

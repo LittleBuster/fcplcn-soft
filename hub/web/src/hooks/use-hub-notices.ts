@@ -1,13 +1,16 @@
-/** @file Одно текущее уведомление без накопления строк при периодическом опросе. */
+/**
+ * @file use-hub-notices.ts
+ * @brief Одно текущее уведомление без накопления строк при периодическом опросе.
+ */
 import { useState, useEffect } from 'preact/hooks';
 import type { Notice } from '../app/types';
 
-/** Гасит успешные уведомления по таймеру и очищает их при новом запуске сценария. */
+/** @brief Гасит успешные уведомления по таймеру и очищает их при новом запуске сценария. */
 export function useHubNotices(latestRunId?: string) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [clearSceneNoticeToken, setClearSceneNoticeToken] = useState(0);
 
-  /** Успешное уведомление исчезает по таймеру; обновления телеметрии не продлевают его жизнь. */
+  /** @brief Успешное уведомление исчезает по таймеру; обновления телеметрии не продлевают его жизнь. */
   useEffect(() => {
     if (notice?.tone !== 'success') return;
     const timer = window.setTimeout(

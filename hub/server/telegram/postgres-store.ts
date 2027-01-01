@@ -1,4 +1,7 @@
-/** @file PostgreSQL-backed Telegram access and before-action checkpoints. */
+/**
+ * @file postgres-store.ts
+ * @brief PostgreSQL-backed Telegram access and before-action checkpoints.
+ */
 import { randomUUID } from 'node:crypto';
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,6 +37,7 @@ interface SettingsRow {
   change_id: string;
 }
 
+/** @brief Prepare private bot configuration for database storage. */
 function settingsValues(
   state: StoredTelegram,
   changeId: string,
@@ -50,6 +54,7 @@ function settingsValues(
   ];
 }
 
+/** @brief Persist the authorized chat list in the current transaction. */
 async function writeUsers(sql: HubSql, chats: StoredChat[]): Promise<void> {
   await sql.query('DELETE FROM hub_telegram_users WHERE NOT (chat_id = ANY($1::text[]))', [
     chats.map(({ chatId }) => chatId),
@@ -75,9 +80,11 @@ async function writeUsers(sql: HubSql, chats: StoredChat[]): Promise<void> {
   );
 }
 
+/** @brief Maintain Telegram settings and checkpoints in PostgreSQL. */
 export class PostgresTelegramStore extends TelegramState implements HubTelegramStore {
   private pending: Promise<unknown> = Promise.resolve();
 
+  /** @brief Associate the loaded bot state with its database revision and sealed token. */
   private constructor(
     private readonly database: HubDatabase,
     private readonly directory: string,
@@ -88,6 +95,7 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     super(state);
   }
 
+  /** @brief Initialize persistent bot configuration and polling state. */
   static async open(database: HubDatabase, directory: string): Promise<PostgresTelegramStore> {
     try {
       return await this.load(database, directory);
@@ -107,6 +115,7 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     }
   }
 
+  /** @brief Read bot settings, authorized chats and checkpoint. */
   private static load(database: HubDatabase, directory: string): Promise<PostgresTelegramStore> {
     return database.transaction(async (sql) => {
       await sql.query('SELECT pg_advisory_xact_lock(646332)');
@@ -167,6 +176,7 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     });
   }
 
+  /** @brief Commit a validated configuration patch. */
   update(input: unknown): Promise<TelegramStoreView> {
     return this.enqueue(async () => {
       await this.commit(this.nextUpdate(input));
@@ -174,6 +184,7 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     });
   }
 
+  /** @brief Retire local bot state after confirmed cloud migration. */
   finishCloudTransfer(source: StoredTelegram): Promise<void> {
     return this.enqueue(async () => {
       const next = this.clearedCloudTransfer(source);
@@ -189,12 +200,14 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     });
   }
 
+  /** @brief Record the most recent Telegram contact. */
   observeContact(value: TelegramContact, current?: () => boolean): Promise<void> {
     return this.enqueue(async () => {
       if (current?.() !== false) await this.commit(this.nextContact(value));
     });
   }
 
+  /** @brief Initialize the polling cursor without dispatching old messages. */
   bootstrapCheckpoint(updateId: number, current?: () => boolean): Promise<void> {
     return this.enqueue(async () => {
       if (current?.() === false) return;
@@ -203,6 +216,7 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     });
   }
 
+  /** @brief Persist the last consumed update ID. */
   checkpoint(updateId: number, current?: () => boolean): Promise<boolean> {
     return this.enqueue(async () => {
       if (current?.() === false) return false;
@@ -213,12 +227,14 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     });
   }
 
+  /** @brief Serialize pending bot store operations. */
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pending.then(operation);
     this.pending = result.catch(() => {});
     return result;
   }
 
+  /** @brief Save bot state and grants together. */
   private async commit(next: StoredTelegram): Promise<void> {
     this.serialized(next);
     const changeId = randomUUID();
@@ -252,6 +268,7 @@ export class PostgresTelegramStore extends TelegramState implements HubTelegramS
     }
   }
 
+  /** @brief Resolve whether to retain, replace or remove the protected token. */
   private nextSealedToken(token: string | null): string | null {
     if (token === this.state.config.token) return this.sealedToken;
     if (token === null) return null;

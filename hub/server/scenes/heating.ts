@@ -1,4 +1,7 @@
-/** @file Apply Heating permission without writing assigned relays or protection settings. */
+/**
+ * @file heating.ts
+ * @brief Apply Heating permission without writing assigned relays or protection settings.
+ */
 import type { DeviceView } from '../../shared/types.js';
 import type { EngineSnapshot, HubEngine } from '../../src/engine-types.js';
 import {
@@ -9,6 +12,7 @@ import {
 } from './service-action.js';
 import { revision } from './validation.js';
 
+/** @brief Verify that a heating scene target is available on the PLC. */
 export function checkHeatingTarget(
   snapshot: EngineSnapshot,
   device: DeviceView | undefined,
@@ -29,6 +33,7 @@ export function checkHeatingTarget(
     return { status: 'rejected', error: 'Настройки отопления изменились после запуска сценария' };
 }
 
+/** @brief Send the requested high-level heating state to the PLC. */
 export function operateHeating(engine: HubEngine, target: PlannedTarget, live: () => boolean) {
   const { result, revision: baseRevision } = target;
   let pumpAssigned = false;

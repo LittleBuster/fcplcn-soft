@@ -1,4 +1,7 @@
-/** @file Bound one scenario service command to the observed PLC connection and confirmation. */
+/**
+ * @file service-action.ts
+ * @brief Bound one scenario service command to the observed PLC connection and confirmation.
+ */
 import type { DeviceView, SceneActionResult } from '../../shared/types.js';
 import type { EngineSnapshot, HubEngine } from '../../src/engine-types.js';
 import { SceneError, object, readable } from './validation.js';
@@ -12,6 +15,7 @@ export interface PlannedTarget {
 
 export type TargetBlock = { status: 'rejected' | 'unavailable' | 'skipped'; error: string };
 
+/** @brief Check whether the target still belongs to the expected PLC session. */
 export function sameConnection(
   snapshot: EngineSnapshot,
   device: DeviceView | undefined,
@@ -26,6 +30,7 @@ export function sameConnection(
   );
 }
 
+/** @brief Execute a service action against the confirmed current target. */
 export async function performServiceAction(
   engine: HubEngine,
   target: PlannedTarget,

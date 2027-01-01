@@ -1,3 +1,7 @@
+/**
+ * @file socket_test.cpp
+ * @brief Controller behavior across hardware faults, MQTT commands and restarts.
+ */
 #include "controllers/socket_controller.h"
 #include "controllers/meteo_readings.h"
 #include "controllers/irrigation_water.h"
@@ -38,6 +42,11 @@ using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
                                      + ": " #c);                                                   \
     } while (false)
 
+/**
+ * @brief Read a test JSON document and require successful parsing.
+ * @param text Text to parse or send.
+ * @return Owned JSON tree for the supplied document.
+ */
 Json parse(const std::string& text)
 {
     Json j(cJSON_Parse(text.c_str()), cJSON_Delete);
@@ -45,6 +54,10 @@ Json parse(const std::string& text)
     return j;
 }
 
+/**
+ * @brief Collect the current service status for assertions.
+ * @return Status fields as an owned JSON object.
+ */
 Json status()
 {
     Json j(socket_controller_status_json(), cJSON_Delete);
@@ -52,40 +65,76 @@ Json status()
     return j;
 }
 
+/**
+ * @brief Require a named JSON field and borrow its value.
+ * @param j JSON object containing the requested data.
+ * @param key Name of the requested entry.
+ * @return Borrowed pointer to the requested member.
+ */
 const cJSON* field(const cJSON* j, const char* key)
 {
     return cJSON_GetObjectItemCaseSensitive(j, key);
 }
 
+/**
+ * @brief Look up an item in the response under test.
+ * @param j JSON object containing the requested data.
+ * @param i Zero-based channel index.
+ * @return Borrowed pointer to the requested array element.
+ */
 const cJSON* item(const cJSON* j, unsigned i = 0)
 {
     return cJSON_GetArrayItem(field(j, "items"), i);
 }
 
+/**
+ * @brief Read a required JSON Boolean property.
+ * @param j JSON object containing the requested data.
+ * @param key Name of the requested entry.
+ * @return True if the requested JSON member is true.
+ */
 bool boolean(const cJSON* j, const char* key)
 {
     REQUIRE(cJSON_IsBool(field(j, key)));
     return cJSON_IsTrue(field(j, key));
 }
 
+/**
+ * @brief Read the current saved configuration revision.
+ * @return Revision used by the next configuration update.
+ */
 unsigned revision()
 {
     auto s = status();
     return static_cast<unsigned>(field(s.get(), "revision")->valuedouble);
 }
 
+/**
+ * @brief Read the controller state of one socket.
+ * @param i Zero-based channel index.
+ * @return True if the socket is switched on.
+ */
 bool state(unsigned i = 0)
 {
     auto s = status();
     return boolean(item(s.get(), i), "state");
 }
 
+/**
+ * @brief Advance the firmware worker through a test cycle.
+ * @param us Duration in microseconds.
+ * @param sample Sample supplied to the simulated device.
+ */
 void step(std::int64_t us = 100'000, bool sample = true)
 {
     socket_test::advance(us, sample);
     socket_controller_test_step();
 }
 
+/**
+ * @brief Initialize the socket controller on a selected board profile.
+ * @param boardId Hardware profile identifier.
+ */
 void start(const char* boardId = kDefaultBoardProfileId)
 {
     REQUIRE(board_profile_activate(boardId));
@@ -96,6 +145,13 @@ void start(const char* boardId = kDefaultBoardProfileId)
     REQUIRE(socket_controller_init() == ESP_OK);
 }
 
+/**
+ * @brief Submit a configuration change and inspect its outcome.
+ * @param items Channel entries submitted to the controller.
+ * @param enabled Whether to enable the requested feature.
+ * @param base Configuration revision on which the request is based.
+ * @return Result produced by the configuration handler.
+ */
 SocketResult update(const std::string& items, bool enabled = true, unsigned base = 0)
 {
     auto j = parse("{\"baseRevision\":" + std::to_string(base ? base : revision())
@@ -108,18 +164,32 @@ const std::string one = R"([{"id":"socket-1","name":"Кухня","relayId":"rly-
 const std::string with_input =
     R"([{"id":"socket-1","name":"Кухня","relayId":"rly-0/1","inputId":"in-0/1"}])";
 
+/**
+ * @brief Apply the fixture configuration for the upcoming cases.
+ * @param list Channel list used for the test.
+ */
 void configure(const std::string& list = one)
 {
     REQUIRE(update(list) == SocketResult::Ok);
     step();
 }
 
+/**
+ * @brief Request the desired state of a configured socket.
+ * @param on Requested output state.
+ * @param id Identifier of the selected device or channel.
+ * @return Result of the socket command.
+ */
 SocketResult command(bool on, const std::string& id = "socket-1")
 {
     std::string error;
     return socket_controller_set_state(id, on, error);
 }
 
+/**
+ * @brief Simulate a controller restart with stored settings retained.
+ * @param heldLow Whether the test input is already asserted during boot.
+ */
 void reboot(bool heldLow = false)
 {
     socket_controller_test_reset();
@@ -130,6 +200,11 @@ void reboot(bool heldLow = false)
     step();
 }
 
+/**
+ * @brief Retrieve the selected module status as an owned JSON object.
+ * @param kind Controller or module identifier.
+ * @return Status document for the requested controller module.
+ */
 Json module(ControllerKind kind)
 {
     Json result(controller_status_json(kind), cJSON_Delete);
@@ -137,18 +212,36 @@ Json module(ControllerKind kind)
     return result;
 }
 
+/**
+ * @brief Inspect a module configuration revision.
+ * @param kind Controller or module identifier.
+ * @return Configuration revision of the requested module.
+ */
 unsigned module_revision(ControllerKind kind)
 {
     auto result = module(kind);
     return static_cast<unsigned>(field(result.get(), "revision")->valuedouble);
 }
 
+/**
+ * @brief Inspect a single channel of the selected module.
+ * @param kind Controller or module identifier.
+ * @param index Index of the selected channel.
+ * @return State flag of the selected module item.
+ */
 bool module_state(ControllerKind kind, unsigned index = 0)
 {
     auto result = module(kind);
     return boolean(item(result.get(), index), "state");
 }
 
+/**
+ * @brief Submit a new module configuration with its enable flag.
+ * @param kind Controller or module identifier.
+ * @param items Channel entries submitted to the controller.
+ * @param enabled Whether to enable the requested feature.
+ * @return Controller result for the configuration change.
+ */
 SocketResult module_update(ControllerKind kind, const std::string& items, bool enabled = true)
 {
     auto body = parse("{\"baseRevision\":" + std::to_string(module_revision(kind)) + ",\"enabled\":"
@@ -157,12 +250,20 @@ SocketResult module_update(ControllerKind kind, const std::string& items, bool e
     return controller_update(kind, body.get(), error);
 }
 
+/**
+ * @brief Issue a state change to a selected module channel.
+ * @param kind Controller or module identifier.
+ * @param on Requested output state.
+ * @param id Identifier of the selected device or channel.
+ * @return Controller result for the requested operation.
+ */
 SocketResult module_command(ControllerKind kind, bool on, const std::string& id = "light-1")
 {
     std::string error;
     return controller_set_state(kind, id, on, error);
 }
 
+/** @brief Check initialization from defaults without persisted settings. */
 void defaults()
 {
     start();
@@ -174,6 +275,7 @@ void defaults()
     REQUIRE(cJSON_GetArraySize(field(ports, "inputs")) == 16);
 }
 
+/** @brief Check timing of switch handling on an FCPLC board. */
 void fcplc_switch_timeout()
 {
     start(kFcplc080806BoardProfileId);
@@ -194,6 +296,7 @@ void fcplc_switch_timeout()
     REQUIRE(state() && socket_test::relay(0));
 }
 
+/** @brief Check restoration of channel states after an FCPLC cold start. */
 void fcplc_cold_boot()
 {
     // The first boot saves defaults and stages a journal record before starting the worker.
@@ -226,6 +329,7 @@ void fcplc_cold_boot()
     REQUIRE(socket_test::commits() == commits);
 }
 
+/** @brief Check preservation of configured outputs across a reboot. */
 void persistence()
 {
     start();
@@ -253,6 +357,7 @@ void persistence()
     REQUIRE(socket_test::relay(15));
 }
 
+/** @brief Check which input edges change the associated socket. */
 void edges()
 {
     start();
@@ -303,6 +408,7 @@ void edges()
     REQUIRE(state());
 }
 
+/** @brief Check rejection of competing claims on the same input. */
 void exclusive_inputs()
 {
     start();
@@ -317,6 +423,7 @@ void exclusive_inputs()
     REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
 }
 
+/** @brief Check invalid socket settings and conflicting assignments. */
 void validation()
 {
     start();
@@ -346,6 +453,7 @@ void validation()
     REQUIRE(command(true, "missing") == SocketResult::NotFound);
 }
 
+/** @brief Check transition between active and replacement configurations. */
 void reconfigure()
 {
     start();
@@ -370,6 +478,7 @@ void reconfigure()
     REQUIRE(cJSON_GetArraySize(field(s.get(), "items")) == 0);
 }
 
+/** @brief Check controller behavior when a module is disabled. */
 void disable()
 {
     start();
@@ -385,6 +494,7 @@ void disable()
     REQUIRE(!state() && !socket_test::relay(0));
 }
 
+/** @brief Check propagation of state persistence failures. */
 void storage_failure()
 {
     start();
@@ -405,6 +515,7 @@ void storage_failure()
     REQUIRE(state() && socket_test::relay(0));
 }
 
+/** @brief Check reporting of unconfirmed relay changes. */
 void hardware_failure()
 {
     start();
@@ -424,6 +535,7 @@ void hardware_failure()
     REQUIRE(state() && socket_test::relay(0));
 }
 
+/** @brief Check behavior after restoring communication with a relay. */
 void recovery()
 {
     start();
@@ -470,6 +582,7 @@ void recovery()
     REQUIRE(!state());
 }
 
+/** @brief Check serialization of simultaneous requests to the same hardware. */
 void concurrent()
 {
     start();
@@ -497,6 +610,7 @@ void concurrent()
     REQUIRE(state() == final && socket_test::relay(0) == final);
 }
 
+/** @brief Damage persisted state to exercise recovery at startup. */
 void corrupt_storage()
 {
     start();
@@ -516,6 +630,7 @@ void corrupt_storage()
     REQUIRE(!socket_test::relay(0));
 }
 
+/** @brief Check behavior when an input is already low at startup. */
 void startup_low()
 {
     start();
@@ -549,6 +664,7 @@ void startup_low()
     REQUIRE(!state());
 }
 
+/** @brief Check handling of invalid switch feedback. */
 void input_failure()
 {
     start();
@@ -586,6 +702,13 @@ void input_failure()
     REQUIRE(state());
 }
 
+/**
+ * @brief Submit an MQTT command and decode the controller response.
+ * @param text Text to parse or send.
+ * @param retained Whether the broker marked the MQTT message retained.
+ * @param uptime Test clock used to evaluate the command deadline.
+ * @return Parsed response to the MQTT command.
+ */
 Json mqtt(const std::string& text, bool retained = false, std::int64_t uptime = 1000)
 {
     Json j(socket_mqtt_command(text, retained, "test-boot", uptime), cJSON_Delete);
@@ -593,6 +716,14 @@ Json mqtt(const std::string& text, bool retained = false, std::int64_t uptime = 
     return j;
 }
 
+/**
+ * @brief Construct a sequenced MQTT command with an explicit boot ID and deadline.
+ * @param seq MQTT sequence number.
+ * @param on Requested output state.
+ * @param boot Boot identifier targeted by the request.
+ * @param deadline Expiry time of the simulated command.
+ * @return Serialized MQTT message body.
+ */
 std::string mqtt_payload(unsigned seq,
                          bool on,
                          const std::string& boot = "test-boot",
@@ -603,6 +734,7 @@ std::string mqtt_payload(unsigned seq,
            + ",\"expiresAtUptimeMs\":" + std::to_string(deadline) + "}";
 }
 
+/** @brief Check MQTT state changes and their confirmations. */
 void mqtt_set()
 {
     start();
@@ -637,6 +769,7 @@ void mqtt_set()
     REQUIRE(!boolean(ack.get(), "ok"));
 }
 
+/** @brief Check rejection of repeated or obsolete MQTT requests. */
 void mqtt_replay()
 {
     start();
@@ -678,6 +811,7 @@ void mqtt_replay()
     REQUIRE(!state() && !socket_test::relay(0));
 }
 
+/** @brief Check the controller state published after an MQTT operation. */
 void mqtt_snapshot()
 {
     start();
@@ -707,6 +841,7 @@ void mqtt_snapshot()
 const std::string light =
     R"([{"id":"light-1","name":"Потолок","relayId":"rly-0/2","inputId":"in-0/2"}])";
 
+/** @brief Check independent operation and persistence of lighting channels. */
 void lights_basic()
 {
     start();
@@ -758,6 +893,12 @@ void lights_basic()
     REQUIRE(state());
 }
 
+/**
+ * @brief Find a hardware resource in the combined ownership report.
+ * @param aggregate Complete resource ownership report.
+ * @param id Identifier of the selected device or channel.
+ * @return Matching entry in the shared resource listing.
+ */
 const cJSON* resource(const cJSON* aggregate, const char* id)
 {
     for (const auto* r = field(aggregate, "resources")->child; r; r = r->next)
@@ -766,6 +907,7 @@ const cJSON* resource(const cJSON* aggregate, const char* id)
     throw std::runtime_error("Resource missing");
 }
 
+/** @brief Check assignment of analog channels to sensors. */
 void analog_resources()
 {
     start(kKinconyB8BoardProfileId);
@@ -784,6 +926,7 @@ void analog_resources()
         == SocketResult::InvalidInput);
 }
 
+/** @brief Check prevention of overlapping channel assignments. */
 void resource_exclusivity()
 {
     start();
@@ -817,6 +960,7 @@ void resource_exclusivity()
     REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
 }
 
+/** @brief Check simultaneous attempts to reserve the same resource. */
 void concurrent_claims()
 {
     start();
@@ -852,6 +996,7 @@ void concurrent_claims()
             == 1);
 }
 
+/** @brief Check control of lighting channels over MQTT. */
 void lights_mqtt()
 {
     start();
@@ -878,6 +1023,7 @@ void lights_mqtt()
     REQUIRE(controller_mqtt_sequence(ControllerKind::Lights) == 1);
 }
 
+/** @brief Check rejection of commands targeting obsolete module revisions. */
 void mqtt_revision_fence()
 {
     start();
@@ -925,6 +1071,11 @@ void mqtt_revision_fence()
     REQUIRE(boolean(ack.get(), "ok") && socket_test::relay(3));
 }
 
+/**
+ * @brief Create a deterministic sensor address for configuration tests.
+ * @param serial Serial number used to construct the ROM.
+ * @return Reproducible ROM address for the test sensor.
+ */
 std::string sensor_rom(unsigned serial)
 {
     unsigned char bytes[8] = {0x28,
@@ -956,6 +1107,14 @@ std::string sensor_rom(unsigned serial)
     return result;
 }
 
+/**
+ * @brief Build one weather sensor configuration entry.
+ * @param id Identifier of the selected device or channel.
+ * @param port Port assigned to the test device.
+ * @param type Selected device or operation type.
+ * @param address Optional 1-Wire address for this sensor.
+ * @return JSON row describing a weather sensor.
+ */
 std::string meteo_row(const std::string& id,
                       const std::string& port = "sens-0/1",
                       const std::string& type = "dht22",
@@ -965,6 +1124,7 @@ std::string meteo_row(const std::string& id,
            + "\",\"sensorType\":\"" + type + "\",\"address\":\"" + address + "\"}";
 }
 
+/** @brief Check setup and activation of local weather sensors. */
 void meteo_basic()
 {
     start();
@@ -1005,6 +1165,7 @@ void meteo_basic()
         == "meteo");
 }
 
+/** @brief Check sensor port ownership and conflicting assignments. */
 void meteo_resources()
 {
     start();
@@ -1050,6 +1211,7 @@ void meteo_resources()
     REQUIRE(std::string(cJSON_GetStringValue(field(item(m.get()), "address"))) == b);
 }
 
+/** @brief Check conversion of weather samples into controller status. */
 void meteo_readings()
 {
     start();
@@ -1110,6 +1272,7 @@ void meteo_readings()
     REQUIRE(!boolean(item(m.get(), 0), "available"));
 }
 
+/** @brief Check discovery of sensors on configured ports. */
 void meteo_scan()
 {
     start();
@@ -1156,6 +1319,7 @@ void meteo_scan()
     REQUIRE(scan("sens-0/1") == SocketResult::Ok);
 }
 
+/** @brief Check external weather sensors on the B8 board. */
 void meteo_external_b8()
 {
     start(kKinconyB8BoardProfileId);
@@ -1203,6 +1367,17 @@ void meteo_external_b8()
     }
 }
 
+/**
+ * @brief Build a thermostat entry with relay and sensor assignments.
+ * @param id Identifier of the selected device or channel.
+ * @param relay Relay selected for this controller.
+ * @param source Identifier of the assigned measurement source.
+ * @param mode Requested operating mode.
+ * @param setpoint Requested regulation temperature.
+ * @param hysteresis Width of the temperature switching band.
+ * @param input Optional input used to toggle the thermostat.
+ * @return JSON row describing a thermostat.
+ */
 std::string thermostat_row(const std::string& id = "heat",
                            const std::string& relay = "rly-0/1",
                            const std::string& source = "room",
@@ -1217,6 +1392,7 @@ std::string thermostat_row(const std::string& id = "heat",
            + ",\"hysteresisC\":" + std::to_string(hysteresis) + "}";
 }
 
+/** @brief Initialize the thermostat test configuration. */
 void thermostat_start()
 {
     start();
@@ -1224,6 +1400,12 @@ void thermostat_start()
             == SocketResult::Ok);
 }
 
+/**
+ * @brief Submit a thermostat configuration and return the service result.
+ * @param rows Serialized configuration entries.
+ * @param enabled Whether to enable the requested feature.
+ * @return Result of applying the thermostat configuration.
+ */
 SocketResult thermostat_config(const std::string& rows = "[" + thermostat_row() + "]",
                                bool enabled = true)
 {
@@ -1232,6 +1414,12 @@ SocketResult thermostat_config(const std::string& rows = "[" + thermostat_row() 
 
 // Existing regulation scenarios explicitly enable each row. New flag scenarios
 // use thermostat_config directly to verify the default OFF contract.
+/**
+ * @brief Apply a thermostat patch to the active configuration.
+ * @param rows Serialized configuration entries.
+ * @param enabled Whether to enable the requested feature.
+ * @return Result of the thermostat update.
+ */
 SocketResult thermostat_update(const std::string& rows = "[" + thermostat_row() + "]",
                                bool enabled = true)
 {
@@ -1248,11 +1436,17 @@ SocketResult thermostat_update(const std::string& rows = "[" + thermostat_row() 
     return result;
 }
 
+/**
+ * @brief Read the current demand for a thermostat zone.
+ * @param i Zero-based channel index.
+ * @return True while the controller requests heat.
+ */
 bool demand(unsigned i = 0)
 {
     return module_state(ControllerKind::Thermostats, i);
 }
 
+/** @brief Check analog thermistor readings in the weather controller. */
 void ntc_meteo()
 {
     start(kKinconyB8BoardProfileId);
@@ -1304,6 +1498,7 @@ void ntc_meteo()
     REQUIRE(!demand() && !socket_test::relay(0));
 }
 
+/** @brief Check exposure of weather measurements to Modbus clients. */
 void modbus_meteo_server()
 {
     start(kKinconyB8BoardProfileId);
@@ -1407,6 +1602,7 @@ void modbus_meteo_server()
     REQUIRE(server.channels[1].source == ModbusMeteoSource::Cpu);
 }
 
+/** @brief Check use of Modbus sensor values by a local thermostat. */
 void modbus_meteo_thermostat()
 {
     start();
@@ -1518,6 +1714,13 @@ void modbus_meteo_thermostat()
             == MeteoReadingStatus::Missing);
 }
 
+/**
+ * @brief Inject an unfiltered reading and optionally advance the worker.
+ * @param value Injected sensor temperature in degrees Celsius.
+ * @param valid Whether the simulated reading is trustworthy.
+ * @param port Port assigned to the test device.
+ * @param run Whether to advance the controller after injecting a sample.
+ */
 void raw_temperature(double value,
                      bool valid = true,
                      const std::string& port = "sens-0/1",
@@ -1538,6 +1741,13 @@ void raw_temperature(double value,
 
 // Legacy threshold/resource scenarios settle the real fixed protection time with
 // regular successful measurements. Exact timing/fault scenarios use raw_temperature.
+/**
+ * @brief Supply a sample and optionally run a thermostat update.
+ * @param value Temperature in degrees Celsius.
+ * @param valid Whether the simulated reading is trustworthy.
+ * @param port Port assigned to the test device.
+ * @param run Whether to advance controller logic after injecting the reading.
+ */
 void temperature(double value,
                  bool valid = true,
                  const std::string& port = "sens-0/1",
@@ -1559,6 +1769,12 @@ void temperature(double value,
     REQUIRE(false);  // A protection interval must expire without NVS or network involvement.
 }
 
+/**
+ * @brief Hold a fixed reading through a simulated timing interval.
+ * @param value Temperature in degrees Celsius during the hold interval.
+ * @param us Duration in microseconds.
+ * @param port Port assigned to the test device.
+ */
 void hold_temperature(double value, std::int64_t us, const std::string& port = "sens-0/1")
 {
     while (us > 0) {
@@ -1570,6 +1786,7 @@ void hold_temperature(double value, std::int64_t us, const std::string& port = "
     }
 }
 
+/** @brief Check relay transitions across the heating hysteresis band. */
 void thermostat_heating()
 {
     thermostat_start();
@@ -1611,6 +1828,7 @@ void thermostat_heating()
     REQUIRE(demand());
 }
 
+/** @brief Check cooling control with a shared temperature source. */
 void thermostat_cooling_shared()
 {
     thermostat_start();
@@ -1643,6 +1861,7 @@ void thermostat_cooling_shared()
     REQUIRE(!boolean(resource(all.get(), "sens-0/1"), "conflict"));
 }
 
+/** @brief Check thermostat handling of missing and invalid samples. */
 void thermostat_faults()
 {
     thermostat_start();
@@ -1695,6 +1914,7 @@ void thermostat_faults()
     REQUIRE(!demand() && !socket_test::relay(0));
 }
 
+/** @brief Check selection of the correct sensor after configuration changes. */
 void thermostat_source_binding()
 {
     thermostat_start();
@@ -1745,6 +1965,7 @@ void thermostat_source_binding()
     REQUIRE(demand());
 }
 
+/** @brief Check invalid setpoints, bindings and output assignments. */
 void thermostat_validation()
 {
     thermostat_start();
@@ -1785,6 +2006,7 @@ void thermostat_validation()
         == SocketResult::Ok);
 }
 
+/** @brief Check relay state during a thermostat configuration change. */
 void thermostat_safe_config()
 {
     thermostat_start();
@@ -1814,6 +2036,7 @@ void thermostat_safe_config()
     REQUIRE(!socket_test::relay(1));
 }
 
+/** @brief Check return to regulation after a hardware fault. */
 void thermostat_hardware_recovery()
 {
     thermostat_start();
@@ -1844,6 +2067,7 @@ void thermostat_hardware_recovery()
     REQUIRE(!demand() && !socket_test::relay(0));
 }
 
+/** @brief Check removal of heat demand after stale sensor data. */
 void thermostat_expiry()
 {
     thermostat_start();
@@ -1865,6 +2089,7 @@ void thermostat_expiry()
         REQUIRE(event != "relay:rly-0/1:on");
 }
 
+/** @brief Check sample expiration after a rejected configuration update. */
 void thermostat_failed_update_expiry()
 {
     thermostat_start();
@@ -1897,18 +2122,38 @@ void thermostat_failed_update_expiry()
     REQUIRE(!demand() && !socket_test::relay(0));
 }
 
+/**
+ * @brief Inspect a Boolean state property of a thermostat.
+ * @param key Name of the requested entry.
+ * @param i Zero-based channel index.
+ * @return Value of the selected thermostat status flag.
+ */
 bool thermostat_flag(const char* key = "enabled", unsigned i = 0)
 {
     auto s = module(ControllerKind::Thermostats);
     return boolean(item(s.get(), i), key);
 }
 
+/**
+ * @brief Request an enable-state change for one thermostat.
+ * @param enabled Whether to enable the requested feature.
+ * @param id Identifier of the selected device or channel.
+ * @return Result of toggling thermostat operation.
+ */
 SocketResult thermostat_switch(bool enabled, const std::string& id = "heat")
 {
     std::string error;
     return controller_thermostat_set_enabled(id, enabled, error);
 }
 
+/**
+ * @brief Build a thermostat configuration with its local switch.
+ * @param relay Relay selected for this controller.
+ * @param source Identifier of the assigned measurement source.
+ * @param mode Requested operating mode.
+ * @param input Input used to toggle the thermostat.
+ * @return Thermostat configuration with a physical button assignment.
+ */
 std::string thermostat_button_row(const std::string& relay = "rly-0/1",
                                   const std::string& source = "room",
                                   const std::string& mode = "heating",
@@ -1917,6 +2162,7 @@ std::string thermostat_button_row(const std::string& relay = "rly-0/1",
     return thermostat_row("heat", relay, source, mode, 22, 2, input);
 }
 
+/** @brief Check individual thermostat enable and disable operations. */
 void thermostat_item_switch()
 {
     thermostat_start();
@@ -1954,6 +2200,7 @@ void thermostat_item_switch()
     REQUIRE(module_revision(ControllerKind::Thermostats) == rev);
 }
 
+/** @brief Check input-driven thermostat state changes. */
 void thermostat_item_buttons()
 {
     thermostat_start();
@@ -2017,6 +2264,7 @@ void thermostat_item_buttons()
     REQUIRE(!thermostat_flag());
 }
 
+/** @brief Check behavior when the thermostat switch input becomes invalid. */
 void thermostat_item_input_fault()
 {
     thermostat_start();
@@ -2064,6 +2312,7 @@ void thermostat_item_input_fault()
     REQUIRE(thermostat_flag() && !demand());  // Permission stays enabled after the sample expires.
 }
 
+/** @brief Check thermostat switch ownership across configuration changes. */
 void thermostat_item_claims_config()
 {
     thermostat_start();
@@ -2100,6 +2349,7 @@ void thermostat_item_claims_config()
     REQUIRE(!thermostat_flag());
 }
 
+/** @brief Check prevention of unsafe activation after a persistence fault. */
 void thermostat_item_storage_inhibit()
 {
     thermostat_start();
@@ -2152,6 +2402,7 @@ void thermostat_item_storage_inhibit()
     REQUIRE(socket_test::commits() == count && !thermostat_flag());
 }
 
+/** @brief Check stale readings after changing a thermostat enable flag. */
 void thermostat_item_expiry()
 {
     thermostat_start();
@@ -2189,6 +2440,7 @@ void thermostat_item_expiry()
     REQUIRE(demand());  // Deadline is not a regulation lease.
 }
 
+/** @brief Check remote changes to one thermostat through MQTT. */
 void thermostat_item_mqtt()
 {
     thermostat_start();
@@ -2224,6 +2476,7 @@ void thermostat_item_mqtt()
     REQUIRE(!boolean(c.get(), "ok") && !thermostat_flag());
 }
 
+/** @brief Check application of per-zone relay recovery settings. */
 void thermostat_recovery_policy()
 {
     thermostat_start();
@@ -2294,6 +2547,13 @@ void thermostat_recovery_policy()
     REQUIRE(!socket_test::relay(2) && !thermostat_flag());
 }
 
+/**
+ * @brief Build a thermostat entry with minimum relay dwell periods.
+ * @param on Minimum active interval in seconds.
+ * @param off Minimum inactive interval in seconds.
+ * @param mode Requested operating mode.
+ * @return Thermostat configuration with minimum switching intervals.
+ */
 std::string dwell_row(unsigned on, unsigned off, const std::string& mode = "heating")
 {
     auto row = parse(thermostat_row("heat", "rly-0/1", "room", mode));
@@ -2306,6 +2566,7 @@ std::string dwell_row(unsigned on, unsigned off, const std::string& mode = "heat
     return result;
 }
 
+/** @brief Check minimum relay on and off times. */
 void thermostat_dwell()
 {
     REQUIRE(kThermostatMinimumCycleSeconds == 60);
@@ -2350,6 +2611,7 @@ void thermostat_dwell()
     REQUIRE(!demand());  // Hardware fault bypasses minimum ON.
 }
 
+/** @brief Check default relay dwell times on existing configurations. */
 void thermostat_dwell_defaults()
 {
     for (const std::string mode : {"heating", "cooling"}) {
@@ -2378,6 +2640,7 @@ void thermostat_dwell_defaults()
     REQUIRE(thermostat_config("[" + dwell_row(86401, 0) + "]") == SocketResult::InvalidInput);
 }
 
+/** @brief Check use of cached readings only within the validity interval. */
 void thermostat_cached_sample()
 {
     thermostat_start();
@@ -2411,6 +2674,7 @@ void thermostat_cached_sample()
     REQUIRE(!demand());  // Cache may not cross a physical binding change.
 }
 
+/** @brief Check boiler demand from independent heating zones. */
 void heating_branches()
 {
     start();
@@ -2570,6 +2834,7 @@ void heating_branches()
     REQUIRE(cJSON_IsNull(field(stale.get(), "boilerActual")));
 }
 
+/** @brief Check circulation pump sequencing and delays. */
 void heating_pump_delays()
 {
     start();
@@ -2650,6 +2915,7 @@ void heating_pump_delays()
     REQUIRE(!socket_test::relay(2) && !socket_test::relay(3));
 }
 
+/** @brief Check supply and return sensor assignments for monitoring. */
 void heating_monitoring_bindings()
 {
     start(kKinconyB8BoardProfileId);
@@ -2821,6 +3087,7 @@ void heating_monitoring_bindings()
     REQUIRE(socket_test::recovery_policy(4) == HardwareRelayRecovery::Buffered);
 }
 
+/** @brief Check the boiler interlock under simulated fault conditions. */
 void heating_boiler_protection()
 {
     start();
@@ -3052,6 +3319,7 @@ void heating_boiler_protection()
     REQUIRE(alarm() && status_is("boilerProtectionState", "power-unavailable"));
 }
 
+/** @brief Check reporting of phase presence and loss. */
 void power_monitoring()
 {
     start(kFcplc080806BoardProfileId);  // Closed contacts are explicitly active HIGH on this board.
@@ -3161,6 +3429,7 @@ void power_monitoring()
     REQUIRE(cJSON_GetArraySize(field(item(status.get()), "inputIds")) == 3);
 }
 
+/** @brief Check confirmation of a local button operation. */
 void button_confirmation()
 {
     start();
@@ -3186,6 +3455,7 @@ void button_confirmation()
     REQUIRE(state());  // Held LOW triggers once.
 }
 
+/** @brief Check restoration of controller state from FRAM. */
 void fram_states()
 {
     start();
@@ -3212,6 +3482,7 @@ void fram_states()
     REQUIRE(socket_test::nvs_commits() == flash_writes);
 }
 
+/** @brief Check output initialization when persistent state is unavailable. */
 void fram_safe_boot()
 {
     for (unsigned fault = 0; fault < 3; ++fault) {
@@ -3247,6 +3518,7 @@ void fram_safe_boot()
     }
 }
 
+/** @brief Check consistency between configuration and saved FRAM state. */
 void fram_config_transaction()
 {
     start();
@@ -3268,6 +3540,7 @@ void fram_config_transaction()
     REQUIRE(state() && socket_test::relay(0));
 }
 
+/** @brief Check restoration of individual thermostat enable flags. */
 void fram_thermostat_flags()
 {
     thermostat_start();
@@ -3285,6 +3558,10 @@ void fram_thermostat_flags()
     REQUIRE(socket_test::nvs_commits() == flash_writes);
 }
 
+/**
+ * @brief Check encoding of compact runtime state records.
+ * @param boardId Hardware profile identifier.
+ */
 void packed_states(const char* boardId)
 {
     start(boardId);
@@ -3313,6 +3590,7 @@ void packed_states(const char* boardId)
             == (capacity < 512 ? capacity : 512));
 }
 
+/** @brief Check diagnostics exposed for state-memory faults. */
 void fram_diagnostics()
 {
     start();
@@ -3394,12 +3672,17 @@ const std::string tank_two =
 const std::string tank_three =
     R"([{"id":"tank","name":"Бак","pumpRelayId":"rly-0/1","valveRelayId":"rly-0/2","levelInputs":["in-0/1","in-0/2","in-0/3"],"fillLevel":3}])";
 
+/** @brief Advance the simulated level inputs through their debounce period. */
 void tank_settle()
 {
     for (unsigned n = 0; n < 4; ++n)
         step(25'000);
 }
 
+/**
+ * @brief Inspect the discrete fill estimate published by the controller.
+ * @param value Expected percentage of water in the tank.
+ */
 void tank_percent(unsigned value)
 {
     auto s = module(ControllerKind::Tanks);
@@ -3407,6 +3690,7 @@ void tank_percent(unsigned value)
     REQUIRE(field(item(s.get()), "levelPct")->valuedouble == value);
 }
 
+/** @brief Request a change in tank monitoring. */
 void tank_enable()
 {
     std::string error;
@@ -3414,6 +3698,7 @@ void tank_enable()
     tank_settle();
 }
 
+/** @brief Check events emitted when controller states change. */
 void controller_event_logs()
 {
     start();
@@ -3467,6 +3752,7 @@ void controller_event_logs()
     fcplcn::log::install_sink(nullptr);
 }
 
+/** @brief Check fill estimates and control behavior with two level switches. */
 void tank_levels()
 {
     start();
@@ -3502,6 +3788,7 @@ void tank_levels()
             == ControllerResult::InvalidInput);
 }
 
+/** @brief Check intermediate readings with a third tank sensor. */
 void tank_three_levels()
 {
     start();
@@ -3540,6 +3827,7 @@ void tank_three_levels()
     REQUIRE(socket_test::relay(0) && !socket_test::relay(1));
 }
 
+/** @brief Check tank enable state and contradictory level feedback. */
 void tank_flags_faults()
 {
     start();
@@ -3615,6 +3903,7 @@ void tank_flags_faults()
     tank_percent(50);
 }
 
+/** @brief Check validation of tank inputs and actuator bindings. */
 void tank_validation()
 {
     start();
@@ -3647,6 +3936,7 @@ void tank_validation()
     REQUIRE(cJSON_IsNull(field(item(state.get()), "pumpActual")));
 }
 
+/** @brief Check tank hardware assignments on older board profiles. */
 void tank_legacy_profile()
 {
     start("fcplc-080806-3v1");
@@ -3666,6 +3956,7 @@ void tank_legacy_profile()
 #include "buttons_checks.inc"
 #include "leaks_checks.inc"
 
+/** @brief Check Modbus access to controller channel states. */
 void modbus_controller_server()
 {
     setup_irrigation();
@@ -3771,6 +4062,7 @@ void modbus_controller_server()
     REQUIRE(modbus_meteo_fake::server() == server);
 }
 
+/** @brief Check tank monitoring commands and feedback through MQTT. */
 void tank_mqtt()
 {
     start();
@@ -3790,6 +4082,7 @@ void tank_mqtt()
     REQUIRE(!boolean(item(module(ControllerKind::Tanks).get()), "enabled"));
 }
 
+/** @brief Check stale revision handling for automation commands. */
 void automation_mqtt_revision_fence()
 {
     thermostat_start();
@@ -3833,6 +4126,12 @@ void automation_mqtt_revision_fence()
 
 }  // namespace
 
+/**
+ * @brief Dispatch the requested controller scenario against simulated hardware.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     const std::vector<std::pair<std::string, std::function<void()>>> tests = {

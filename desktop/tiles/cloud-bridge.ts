@@ -1,3 +1,7 @@
+/**
+ * @file cloud-bridge.ts
+ * @brief Account request adapter for shared cloud panels.
+ */
 /** Each bundled page closes over one signed-in user and one selected home. */
 declare const panelSession: {
   api: {
@@ -19,7 +23,9 @@ declare const panelSession: {
 };
 export const session = panelSession;
 
+/** @brief Carry a hub or cloud request failure to a shared settings panel. */
 export class APIError extends Error {
+  /** @brief Keep the response status alongside the message shown by the panel. */
   constructor(
     message: string,
     readonly status: number,
@@ -28,6 +34,7 @@ export class APIError extends Error {
   }
 }
 
+/** @brief Forward a scoped account request through the desktop bridge. */
 export async function request<T>(
   scope: 'hub' | 'cloud',
   route: string,
@@ -62,6 +69,7 @@ export async function request<T>(
   }
 }
 
+/** @brief Route component requests through the active Home session. */
 export function api<T>(
   path: string,
   body?: unknown,

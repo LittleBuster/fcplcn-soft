@@ -1,9 +1,11 @@
-/** @file Одно уведомление о запуске, таймер успеха и защита от повторного показа истории. */
-
+/**
+ * @file use-run-notice.ts
+ * @brief Одно уведомление о запуске, таймер успеха и защита от повторного показа истории.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ScenesSnapshot } from '../../../../shared/types.js';
 
-/** Сохраняет прежний жизненный цикл уведомления при периодическом обновлении снимка. */
+/** @brief Сохраняет прежний жизненный цикл уведомления при периодическом обновлении снимка. */
 export function useRunNotice(
   snapshot: ScenesSnapshot,
   clearNoticeToken: number,
@@ -22,7 +24,7 @@ export function useRunNotice(
   const lastClearToken = useRef(clearNoticeToken);
   const mounted = useRef(true);
 
-  /** Новый запуск заменяет уведомление; ранее загруженная история не создаёт новых сообщений. */
+  /** @brief Новый запуск заменяет уведомление; ранее загруженная история не создаёт новых сообщений. */
   useEffect(() => {
     if (current && (current.id !== lastSeenRun.current || current.status === 'running')) {
       lastSeenRun.current = current.id;
@@ -31,7 +33,7 @@ export function useRunNotice(
     }
   }, [current?.id, current?.status]);
 
-  /** Опрос создаёт новые объекты; таймер зависит только от идентификатора и статуса запуска. */
+  /** @brief Опрос создаёт новые объекты; таймер зависит только от идентификатора и статуса запуска. */
   useEffect(() => {
     if (
       !current ||

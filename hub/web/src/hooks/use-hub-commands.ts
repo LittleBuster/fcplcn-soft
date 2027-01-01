@@ -1,4 +1,7 @@
-/** @file Явные команды каналам, демо-касание и метаданные карточки PLC. */
+/**
+ * @file use-hub-commands.ts
+ * @brief Явные команды каналам, демо-касание и метаданные карточки PLC.
+ */
 import { useState } from 'preact/hooks';
 import type { CommandView, WritableControllerKind } from '../../../shared/types.js';
 import type { DeviceIllustrationId } from '../../../shared/device-art.js';
@@ -8,7 +11,7 @@ import type { HubSession } from './use-hub-session';
 import type { HubSnapshotState } from './use-hub-snapshot';
 import type { HubNotices } from './use-hub-notices';
 
-/** Обрабатывает подтверждения без оптимистичного изменения оборудования и без повторной отправки. */
+/** @brief Обрабатывает подтверждения без оптимистичного изменения оборудования и без повторной отправки. */
 export function useHubCommands(auth: HubSession, data: HubSnapshotState, notices: HubNotices) {
   const { sessionVersion } = auth;
   const { snapshot, refresh } = data;
@@ -16,7 +19,7 @@ export function useHubCommands(auth: HubSession, data: HubSnapshotState, notices
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [sceneStarting, setSceneStarting] = useState(false);
 
-  /** Отправляет ON/OFF и различает подтверждение PLC, отказ и неизвестный результат. */
+  /** @brief Отправляет ON/OFF и различает подтверждение PLC, отказ и неизвестный результат. */
   async function command(
     deviceId: string,
     controller: WritableControllerKind,
@@ -80,7 +83,7 @@ export function useHubCommands(auth: HubSession, data: HubSnapshotState, notices
     }
   }
 
-  /** Имитирует отдельное авторизованное касание только в демонстрационном доме. */
+  /** @brief Имитирует отдельное авторизованное касание только в демонстрационном доме. */
   async function securityTouch(deviceId: string) {
     if (!canControl || !canManageSecurity || snapshot?.mode !== 'demo')
       throw new Error('Нет разрешения управлять охраной.');
@@ -107,7 +110,7 @@ export function useHubCommands(auth: HubSession, data: HubSnapshotState, notices
     }
   }
 
-  /** Сохраняет имя, помещение и необязательную иллюстрацию без изменения конфигурации PLC. */
+  /** @brief Сохраняет имя, помещение и необязательную иллюстрацию без изменения конфигурации PLC. */
   async function rename(
     deviceId: string,
     name: string,

@@ -13,6 +13,7 @@ import { PultSettings, PultSettingsStore } from '../server/pult-settings.js';
 import { HubControl } from '../server/control.js';
 import { Scenes } from '../server/scenes.js';
 
+/** @brief Build a PLC snapshot with the fields required by this scenario. */
 function device(id = 'fcplcn-living'): DeviceView {
   return {
     id,
@@ -41,6 +42,7 @@ function device(id = 'fcplcn-living'): DeviceView {
     },
   };
 }
+/** @brief Create an isolated pult settings fixture for this test. */
 function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-pult-settings-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

@@ -1,4 +1,7 @@
-/** @file Ordered local spool for database writes that must survive a process restart. */
+/**
+ * @file durable-queue.ts
+ * @brief Ordered local spool for database writes that must survive a process restart.
+ */
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -9,6 +12,7 @@ const temporaryName = /^\.new-[a-f0-9-]{36}$/;
 const maxRecords = 4096;
 const maxBytes = 32 * 1024 * 1024;
 
+/** @brief Flush directory metadata after a queue file is replaced. */
 async function syncDirectory(path: string) {
   const directory = await open(path, 'r');
   try {
@@ -42,6 +46,7 @@ export class DurableQueue<T> {
     }));
   }
 
+  /** @brief Recover pending queue entries from disk. */
   private async load(directory: string) {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     if (!(await lstat(directory)).isDirectory()) throw Error('Каталог очереди недоступен');
@@ -63,6 +68,7 @@ export class DurableQueue<T> {
     }
   }
 
+  /** @brief Persist an entry before allowing delivery. */
   append(value: T): Promise<void> {
     const directory = this.directory;
     if (!directory) {
@@ -99,6 +105,7 @@ export class DurableQueue<T> {
     return write;
   }
 
+  /** @brief Schedule ordered consumption of pending entries. */
   drain(consume: (entry: T) => Promise<void>): Promise<void> {
     if (this.draining) return this.draining.then(() => this.drain(consume));
     this.draining = this.consume(consume).finally(() => {
@@ -107,6 +114,7 @@ export class DurableQueue<T> {
     return this.draining;
   }
 
+  /** @brief Remove an entry only after the consumer succeeds. */
   private async consume(apply: (entry: T) => Promise<void>): Promise<void> {
     const directory = this.directory;
     if (!directory) {

@@ -1,4 +1,7 @@
-/** @file Per-home Telegram grants and a replay cursor committed before every action. */
+/**
+ * @file store.ts
+ * @brief Per-home Telegram grants and a replay cursor committed before every action.
+ */
 import { createHmac, randomUUID } from 'node:crypto';
 import type { TelegramContact, TelegramStoreView } from '../../../hub/shared/telegram.js';
 import {
@@ -21,10 +24,12 @@ interface SettingsRow {
 
 type LegacyImport = { homeId: string; state: 'imported' | 'existing'; changed: boolean };
 
+/** @brief Derive the home-specific key for private bot settings. */
 function homeKey(masterKey: Buffer, homeId: string) {
   return createHmac('sha256', masterKey).update(`fcplcn-cloud/telegram/v1/${homeId}`).digest();
 }
 
+/** @brief Prepare protected configuration fields for database storage. */
 function storageValues(
   homeId: string,
   state: StoredTelegram,
@@ -39,12 +44,14 @@ function storageValues(
   ];
 }
 
+/** @brief Identify conflicting assignments of the same bot. */
 function duplicateBot(error: unknown): boolean {
   return (
     (error as { constraint?: string } | null)?.constraint === 'cloud_telegram_settings_bot_id_key'
   );
 }
 
+/** @brief Read saved bot settings for the selected home. */
 async function loadSettings(
   database: CloudDatabase,
   homeId: string,
@@ -56,6 +63,7 @@ async function loadSettings(
   return rows[0];
 }
 
+/** @brief Recover the private bot configuration for its runtime. */
 function unsealSettings(saved: SettingsRow | undefined, key: Buffer) {
   if (!saved) return { state: defaultTelegramState(), changeId: null, sealedToken: null };
   const sealedToken = saved.state.config.token;
@@ -109,9 +117,11 @@ export async function importLegacyTelegram(
   }
 }
 
+/** @brief Persist Telegram grants, polling checkpoints and delivery state per home. */
 export class CloudTelegramStore extends TelegramState implements HubTelegramStore {
   private pending: Promise<unknown> = Promise.resolve();
 
+  /** @brief Restore a home’s persisted bot state and token revision. */
   private constructor(
     private readonly database: CloudDatabase,
     readonly homeId: string,
@@ -124,6 +134,7 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
     super(state);
   }
 
+  /** @brief Open the selected home’s private settings store. */
   static async open(
     database: CloudDatabase,
     masterKey: Buffer,
@@ -150,6 +161,7 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
     }
   }
 
+  /** @brief Reload settings after a persistence failure. */
   recover(): Promise<void> {
     return this.enqueue(async () => {
       if (!this.storageError) return;
@@ -163,6 +175,7 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
     });
   }
 
+  /** @brief Commit a validated configuration patch. */
   update(input: unknown): Promise<TelegramStoreView> {
     return this.enqueue(async () => {
       await this.commit(this.nextUpdate(input));
@@ -170,12 +183,14 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
     });
   }
 
+  /** @brief Save the latest contact while retaining its account identity. */
   observeContact(value: TelegramContact, current?: () => boolean): Promise<void> {
     return this.enqueue(async () => {
       if (current?.() !== false) await this.commit(this.nextContact(value));
     });
   }
 
+  /** @brief Establish an initial polling cursor. */
   bootstrapCheckpoint(updateId: number, current?: () => boolean): Promise<void> {
     return this.enqueue(async () => {
       if (current?.() === false) return;
@@ -184,6 +199,7 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
     });
   }
 
+  /** @brief Advance the durable bot update cursor. */
   checkpoint(updateId: number, current?: () => boolean): Promise<boolean> {
     return this.enqueue(async () => {
       if (current?.() === false) return false;
@@ -194,12 +210,14 @@ export class CloudTelegramStore extends TelegramState implements HubTelegramStor
     });
   }
 
+  /** @brief Serialize configuration and cursor mutations. */
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pending.then(operation);
     this.pending = result.catch(() => {});
     return result;
   }
 
+  /** @brief Save the next configuration before publishing it to readers. */
   private async commit(next: StoredTelegram): Promise<void> {
     this.serialized(next);
     const changeId = randomUUID();

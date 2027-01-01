@@ -1,3 +1,7 @@
+/**
+ * @file modbus_rtu_codec_test.cpp
+ * @brief Modbus RTU request encoding and reply validation.
+ */
 #include "hardware/modbus_rtu_codec.h"
 
 #include <algorithm>
@@ -18,6 +22,11 @@ using namespace fcplcn::modbus_rtu;
                                      + ": " #condition);                                           \
     } while (false)
 
+/**
+ * @brief Construct a Modbus test frame from bytes.
+ * @param bytes Binary payload for this operation.
+ * @return RTU frame assembled for the transaction.
+ */
 Frame frame(std::initializer_list<std::uint8_t> bytes)
 {
     Frame result;
@@ -27,6 +36,10 @@ Frame frame(std::initializer_list<std::uint8_t> bytes)
     return result;
 }
 
+/**
+ * @brief Append a Modbus CRC in wire order.
+ * @param frame RTU frame receiving the checksum.
+ */
 void append_crc(Frame& frame)
 {
     CHECK(frame.size + 2 <= frame.bytes.size());
@@ -35,6 +48,13 @@ void append_crc(Frame& frame)
     frame.bytes[frame.size++] = static_cast<std::uint8_t>(crc >> 8);
 }
 
+/**
+ * @brief Verify encoded request bytes and the decoded reply.
+ * @param request Incoming request under test.
+ * @param expectedRequest Expected transmitted request bytes.
+ * @param reply Scripted reply returned by the device.
+ * @param payload Data associated with the simulated request.
+ */
 void expect_exchange(const Request& request,
                      const Frame& expectedRequest,
                      const Frame& reply,
@@ -53,6 +73,7 @@ void expect_exchange(const Request& request,
     CHECK(std::equal(payload.begin(), payload.end(), decoded.data));
 }
 
+/** @brief Check Modbus CRC calculation against expected wire bytes. */
 void crc()
 {
     constexpr std::array<std::uint8_t, 9> reference{'1', '2', '3', '4', '5', '6', '7', '8', '9'};
@@ -61,6 +82,7 @@ void crc()
     CHECK(crc16(holding.data(), holding.size()) == 0xcdc5);
 }
 
+/** @brief Check encoding of supported Modbus function requests. */
 void operations()
 {
     expect_exchange({0x01, Function::ReadCoils, 0x0013, 10},
@@ -106,6 +128,7 @@ void operations()
         {0x00, 0x01, 0x00, 0x02});
 }
 
+/** @brief Check matching of RTU responses to outstanding transactions. */
 void replies()
 {
     const Request request{0x11, Function::ReadHoldingRegisters, 0x006b, 3};
@@ -129,6 +152,7 @@ void replies()
     CHECK(decode_response(request, reply).status == ResponseStatus::CrcMismatch);
 }
 
+/** @brief Check rejection of malformed Modbus frames. */
 void malformed()
 {
     const Request read{0x11, Function::ReadInputRegisters, 8, 2};
@@ -166,6 +190,10 @@ void malformed()
     CHECK(decode_response(read, Frame{}).status == ResponseStatus::WrongSize);
 }
 
+/**
+ * @brief Require the codec to reject a malformed request.
+ * @param request Incoming request under test.
+ */
 void expect_invalid(const Request& request)
 {
     auto output = frame({0xaa});
@@ -175,6 +203,7 @@ void expect_invalid(const Request& request)
     CHECK(decode_response(request, reply).status == ResponseStatus::InvalidRequest);
 }
 
+/** @brief Check maximum register counts and frame length bounds. */
 void limits()
 {
     constexpr std::uint16_t lastRegister = 0xffff;
@@ -234,6 +263,14 @@ void limits()
     expect_invalid({1, Function::WriteMultipleRegisters, lastRegister, 2, values.data(), 4});
 }
 
+/**
+ * @brief Populate a requested range of simulated holding registers.
+ * @param first First address in the requested range.
+ * @param values Register values transferred by the server.
+ * @param count Number of entries to process.
+ * @param context Callback state supplied by the caller.
+ * @return True if the requested range was supplied.
+ */
 bool read_server_registers(std::uint16_t first,
                            std::uint16_t* values,
                            std::size_t count,
@@ -248,6 +285,7 @@ bool read_server_registers(std::uint16_t first,
     return true;
 }
 
+/** @brief Verify RTU server replies and exception handling. */
 void server()
 {
     constexpr Request expected{17, Function::ReadInputRegisters, 1, 2};
@@ -298,6 +336,7 @@ void server()
     CHECK(calls == 1);
 }
 
+/** @brief Check server handling of Modbus coil reads and writes. */
 void server_coils()
 {
     struct Outputs {
@@ -364,6 +403,12 @@ void server_coils()
 }
 }  // namespace
 
+/**
+ * @brief Run the selected RTU encoding or reply validation case.
+ * @param argc Number of command-line arguments.
+ * @param argv Program name and selected test case.
+ * @return Zero when all selected checks pass.
+ */
 int main(int argc, char** argv)
 {
     try {

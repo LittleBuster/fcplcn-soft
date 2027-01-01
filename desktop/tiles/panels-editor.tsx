@@ -1,3 +1,7 @@
+/**
+ * @file panels-editor.tsx
+ * @brief Embedded PLC editor and its session bridge.
+ */
 /** Embed the local firmware UI in its own document without navigating to a remote site. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { name, fullName } from '../../config/product.json';
@@ -122,6 +126,7 @@ function connect(
   return () => lifetime.abort();
 }
 
+/** @brief Host the PLC interface in a dedicated frame. */
 export function PLCEditor({
   deviceId,
   supported,

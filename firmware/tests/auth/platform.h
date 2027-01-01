@@ -1,3 +1,8 @@
+/**
+ * @file platform.h
+ * @brief Host test controls for HTTP headers, time, credentials and persistent authentication
+ * state.
+ */
 #pragma once
 
 #include <cstdint>

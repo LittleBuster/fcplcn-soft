@@ -1,4 +1,7 @@
-/** @file In-process hub engine contract and runtime options. */
+/**
+ * @file engine-types.ts
+ * @brief In-process hub engine contract and runtime options.
+ */
 import type { ActivityContext, DeviceOutage } from '../shared/activity.js';
 import type { DeviceIllustrationId } from '../shared/device-art.js';
 import type { HeatingMonitorState } from '../shared/monitoring.js';

@@ -1,3 +1,7 @@
+/**
+ * @file smoke.spec.ts
+ * @brief Exercise the production web toolchain using a real browser.
+ */
 import { expect, test } from '@playwright/test';
 import product from '../../../../config/product.json' with { type: 'json' };
 

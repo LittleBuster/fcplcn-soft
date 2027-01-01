@@ -1,3 +1,7 @@
+/**
+ * @file history-button.tsx
+ * @brief Открытие истории измерений метеодатчика.
+ */
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { MeteoHistory, MeteoHistoryPeriod } from '../../../../shared/meteo-history.js';
 import { api } from '../../api';
@@ -18,6 +22,7 @@ type RequestState =
 
 const periods: Record<MeteoHistoryPeriod, string> = { day: '24 часа', week: '7 дней' };
 
+/** @brief Показывает историю температуры и влажности выбранного датчика. */
 export function MeteoHistoryDialog({
   deviceId,
   sensorId,
@@ -106,7 +111,7 @@ export function MeteoHistoryDialog({
   );
 }
 
-/** Open recorded readings even when the PLC is currently offline. */
+/** @brief Open recorded readings even when the PLC is currently offline. */
 export function MeteoHistoryButton({
   iconOnly = false,
   ...sensor

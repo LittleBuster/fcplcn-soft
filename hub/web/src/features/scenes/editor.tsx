@@ -1,5 +1,7 @@
-/** @file Диалог редактирования сценария: поля, действия, расписание и подтверждение сохранения. */
-
+/**
+ * @file editor.tsx
+ * @brief Диалог редактирования сценария: поля, действия, расписание и подтверждение сохранения.
+ */
 import type { SceneEditorProps } from './types';
 import { useHistoryDialog } from '../../hooks/use-history-dialog';
 import { useSceneEditor } from './use-scene-editor';
@@ -7,7 +9,7 @@ import { EditorOverview } from './editor-overview';
 import { EditorActions } from './editor-actions';
 import { EditorSchedule } from './editor-schedule';
 
-/** Собирает представления вокруг одного черновика; закрытие не пересоздаёт форму при опросе. */
+/** @brief Собирает представления вокруг одного черновика; закрытие не пересоздаёт форму при опросе. */
 export function SceneEditor(props: SceneEditorProps) {
   const { definition, devices, latestRevision, disabled, onClose } = props;
   const {

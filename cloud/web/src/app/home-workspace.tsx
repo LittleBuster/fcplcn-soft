@@ -1,4 +1,7 @@
-/** @file Компоновка разделов выбранного дома; формы и фоновые процессы живут в своих модулях. */
+/**
+ * @file home-workspace.tsx
+ * @brief Компоновка разделов выбранного дома; формы и фоновые процессы живут в своих модулях.
+ */
 import { lazy, Suspense } from 'preact/compat';
 import type { HomeDataModel, CloudView, CloudAction } from './types';
 import type { CloudSession, HomeView } from '../../../shared/api.js';
@@ -35,6 +38,7 @@ interface HomeWorkspaceProps {
   history: ReturnType<typeof useCloudHistory>;
 }
 
+/** @brief Render the selected home’s navigation and active workspace. */
 export function HomeWorkspace({
   home,
   session,

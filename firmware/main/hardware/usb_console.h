@@ -7,10 +7,10 @@
 namespace fcplcn::usb {
 /** @brief Transport counters since boot. Only the USB console worker accesses them. */
 struct Diagnostics {
-    unsigned recovered = 0;
-    unsigned disconnects = 0;
-    unsigned retries = 0;
-    unsigned failures = 0;
+    unsigned recovered = 0;  ///< Brief link drops resolved within the confirmation interval.
+    unsigned disconnects = 0;  ///< Confirmed transitions from attached to disconnected.
+    unsigned retries = 0;  ///< Transmit retries after the driver queued zero bytes.
+    unsigned failures = 0;  ///< Blocks the driver failed to accept in full.
 };
 
 /** @brief Snapshot the link and write counters without recording terminal input. */

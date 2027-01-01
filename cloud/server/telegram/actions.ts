@@ -1,4 +1,7 @@
-/** @file Route Telegram menu operations only to the same paired home and live hub session. */
+/**
+ * @file actions.ts
+ * @brief Route Telegram menu operations only to the same paired home and live hub session.
+ */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { cameraRoute, MAX_CAMERA_JPEG_BYTES } from '../../../hub/shared/cameras.js';
 import type { CloudActor, CloudMethod } from '../../../hub/shared/cloud.js';
@@ -34,6 +37,7 @@ const disconnected: EngineSnapshot = {
   commands: [],
 };
 
+/** @brief Require a successful hub response before formatting a bot reply. */
 function requireReply<T>(result: { status: number; data: unknown }): T {
   if (result.status >= 400)
     throw new CloudError(
@@ -45,12 +49,14 @@ function requireReply<T>(result: { status: number; data: unknown }): T {
   return result.data as T;
 }
 
+/** @brief Build the snapshot route for the selected camera profile. */
 function cameraSnapshotPath(id: unknown): string | undefined {
   if (typeof id !== 'string') return;
   const path = `/cameras/${id}/snapshot`;
   if (cameraRoute('GET', path)?.kind === 'snapshot') return path;
 }
 
+/** @brief Select the hub history endpoint for a graph request. */
 function historyPath(route: HistoryRoute): string {
   if (route.kind === 'connection')
     return route.deviceId
@@ -60,6 +66,7 @@ function historyPath(route: HistoryRoute): string {
   return `/devices/${route.deviceId}/${route.kind}/${route.itemId}/history`;
 }
 
+/** @brief Translate a dispatched bot action into a cloud audit outcome. */
 function auditOutcome({ status, data }: { status: number; data: unknown }): AuditOutcome {
   const state = object(data) ? data.status : null;
   if (state === 'unknown' || (object(data) && data.unknown === true)) return 'unknown';
@@ -69,10 +76,12 @@ function auditOutcome({ status, data }: { status: number; data: unknown }): Audi
   return 'confirmed';
 }
 
+/** @brief Forward permitted Telegram actions to the home’s active hub. */
 export class CloudTelegramActions {
   private readonly chat = new AsyncLocalStorage<ChatSession>();
   private lastConnection?: string;
 
+  /** @brief Scope bot commands and connection state to a single home. */
   constructor(
     private readonly homeId: string,
     private readonly options: TelegramHubOptions,
@@ -90,6 +99,7 @@ export class CloudTelegramActions {
     return this.chat.run({ ...chat, hubId, sessionId }, operation);
   };
 
+  /** @brief Check freshness of the selected home’s hub session. */
   private live(session = this.chat.getStore()): HubSnapshot | undefined {
     if (!session?.hubId || !session.sessionId || !session.permitted() || session.signal.aborted)
       return;
@@ -99,6 +109,7 @@ export class CloudTelegramActions {
       : undefined;
   }
 
+  /** @brief Send the requested operation using the bot actor’s permissions. */
   private async request(
     method: CloudMethod,
     path: string,

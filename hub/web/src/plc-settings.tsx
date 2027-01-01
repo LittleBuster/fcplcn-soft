@@ -1,5 +1,7 @@
-/** @file Встроенная сервисная панель PLC с сохранением черновика при обновлении статусов. */
-
+/**
+ * @file plc-settings.tsx
+ * @brief Встроенная сервисная панель PLC с сохранением черновика при обновлении статусов.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { DeviceView } from '../../shared/types.js';
 import { Badge } from './components';
@@ -9,7 +11,7 @@ import { homeId, portal } from './portal';
 import type { Notice } from './app/types';
 import { usePLCNotices } from './hooks/use-plc-notices';
 
-/** Сохраняет уже открытый iframe при потере статуса PLC, чтобы не потерять черновик настроек. */
+/** @brief Сохраняет уже открытый iframe при потере статуса PLC, чтобы не потерять черновик настроек. */
 export function PLCSettings({
   deviceId,
   irrigationRule,

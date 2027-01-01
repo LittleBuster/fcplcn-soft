@@ -1,4 +1,7 @@
-/** @file The cloud HLS relay only serves a viewer's own short-lived media session. */
+/**
+ * @file camera-media.test.ts
+ * @brief The cloud HLS relay only serves a viewer's own short-lived media session.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +20,7 @@ const playlist = Buffer.from(
 
 const scope = { homeId: 'home', hubId: 'hub', userId: 'user' };
 
+/** @brief Open an isolated camera media stream for a test viewer. */
 async function open(media: CloudCameraMedia, archive = false) {
   let ticket = '';
   const { id } = await media.open(

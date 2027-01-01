@@ -1,4 +1,7 @@
-/** @file Жизненный цикл облачной сессии и очистка доступа после выхода или истечения cookie. */
+/**
+ * @file use-cloud-session.ts
+ * @brief Жизненный цикл облачной сессии и очистка доступа после выхода или истечения cookie.
+ */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CloudSession } from '../../../shared/api.js';
 import type { CloudLifetime, SessionModel } from '../app/types';

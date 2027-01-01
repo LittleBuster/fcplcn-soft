@@ -1,4 +1,7 @@
-/** @file Capture and execute one-time valve actions without resetting a leak alarm. */
+/**
+ * @file water.ts
+ * @brief Capture and execute one-time valve actions without resetting a leak alarm.
+ */
 import { rows } from '../../shared/controller-items.js';
 import { leakStatus, validLeakRevision } from '../../shared/leaks.js';
 import type { DeviceView, SceneActionResult } from '../../shared/types.js';
@@ -56,6 +59,7 @@ function openingBlock(snapshot: EngineSnapshot): TargetBlock | undefined {
   return unavailable;
 }
 
+/** @brief Resolve the leak protection block for a water action. */
 function targetBlock(
   snapshot: EngineSnapshot,
   device: DeviceView | undefined,
@@ -78,6 +82,7 @@ function targetBlock(
   return houseBlock;
 }
 
+/** @brief Validate the selected water target and its current protection state. */
 export function checkWaterTarget(
   snapshot: EngineSnapshot,
   device: DeviceView | undefined,
@@ -91,6 +96,7 @@ export function checkWaterTarget(
   );
 }
 
+/** @brief Plan water actions using the required leak protection reports. */
 export function planWater(snapshot: EngineSnapshot, open: boolean): PlannedTarget[] {
   const houseBlock = open ? openingBlock(snapshot) : undefined;
   return snapshot.devices.flatMap((device) => {

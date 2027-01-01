@@ -1,4 +1,7 @@
-/** @file Страница Telegram: подключение, доступ, состояние и пример меню. */
+/**
+ * @file telegram-panel.tsx
+ * @brief Страница Telegram: подключение, доступ, состояние и пример меню.
+ */
 import { useEffect, useState } from 'preact/hooks';
 import type { HubSnapshot } from '../../../../../hub/shared/types.js';
 import { Icon } from '../../../../../hub/web/src/icons';

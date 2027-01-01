@@ -1,4 +1,7 @@
-/** @file Allowlisted colors and icons for scene cards shared by the LAN and cloud interfaces. */
+/**
+ * @file scene-appearance.ts
+ * @brief Allowlisted colors and icons for scene cards shared by the LAN and cloud interfaces.
+ */
 import { isRecord } from './controller-items.js';
 
 export const sceneColors = [
@@ -43,8 +46,10 @@ export interface SceneAppearance {
   icon?: SceneIcon;
 }
 
+/** @brief Recognize a supported scene accent. */
 export const isSceneColor = (value: unknown): value is SceneColor =>
   sceneColors.includes(value as SceneColor);
+/** @brief Recognize an icon in the scene palette. */
 export const isSceneIcon = (value: unknown): value is SceneIcon =>
   sceneIcons.includes(value as SceneIcon);
 

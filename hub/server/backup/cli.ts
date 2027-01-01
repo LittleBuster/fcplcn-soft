@@ -1,4 +1,7 @@
-/** @file Installer bridge. The caller has stopped the hub, keeping the database and broker up. */
+/**
+ * @file cli.ts
+ * @brief Installer bridge. The caller has stopped the hub, keeping the database and broker up.
+ */
 import { readFile } from 'node:fs/promises';
 import { loadConfig } from '../config.js';
 import { PostgresCredentialStore } from '../credentials.js';
@@ -6,6 +9,7 @@ import { HubDatabase } from '../database.js';
 import { BackupError, archivePassword } from './archive.js';
 import { HubBackups } from './service.js';
 
+/** @brief Dispatch a local backup command and report its result. */
 async function main() {
   const product = JSON.parse(
     await readFile(new URL('../../config/product.json', import.meta.url), 'utf8'),

@@ -23,6 +23,7 @@ import { ActivityJournal } from '../server/activity-journal.js';
 import { HubDatabase } from '../server/database.js';
 import { ManagementClient } from '../src/protocol/management.js';
 
+/** @brief Build a PLC snapshot with the fields required by this scenario. */
 function device(id: string, enabled = true): DeviceView {
   const module = (kind: 'security' | 'sockets' | 'lights' | 'thermostats', itemId: string) => ({
     kind,
@@ -61,6 +62,7 @@ interface Call {
   itemId: string;
   value: boolean;
 }
+/** @brief Record simulated controller commands and provide deterministic device snapshots. */
 class FakeEngine implements HubEngine {
   readonly calls: Call[] = [];
   readonly state: EngineSnapshot = {
@@ -69,12 +71,17 @@ class FakeEngine implements HubEngine {
     commands: [],
   };
   hook?: (call: Call) => Promise<'applied' | 'rejected' | 'unknown'>;
+  /** @brief Initialize the simulated engine for the current test. */
   async start() {}
+  /** @brief Stop the simulated service and discard pending test notifications. */
   async stop() {}
+  /** @brief Return the current device state for assertions about the scenes flow. */
   snapshot(): EngineSnapshot {
     return structuredClone(this.state);
   }
+  /** @brief Update the test registry's display name for the selected PLC. */
   rename() {}
+  /** @brief Record the operation that the scenario sends to a virtual PLC. */
   async command(
     deviceId: string,
     controller: WritableControllerKind,
@@ -101,6 +108,7 @@ class FakeEngine implements HubEngine {
   }
 }
 
+/** @brief Insert a test water zone into the current device snapshot. */
 function addWaterZone(device: DeviceView, valveOpen: boolean | null = false) {
   const sensor = {
     id: 'floor',
@@ -133,6 +141,7 @@ function addWaterZone(device: DeviceView, valveOpen: boolean | null = false) {
   return { sensor, zone, data, module };
 }
 
+/** @brief Simulate water controls and report their command results for scenario checks. */
 class WaterEngine extends FakeEngine {
   readonly zones = this.state.devices.map((device) => addWaterZone(device));
   readonly valveRequests: { deviceId: string; body: ManagementRequest['body'] }[] = [];
@@ -194,11 +203,13 @@ class WaterEngine extends FakeEngine {
     return this.management.request(deviceId, method, path, ...options);
   };
 
+  /** @brief Return the scripted controller result to the scenario. */
   reply(deviceId: string, request: ManagementRequest, data: ManagementReply['data'], status = 200) {
     this.management.receive(deviceId, JSON.stringify({ ...request, status, data }));
   }
 }
 
+/** @brief Attach the heating controller state used by the scene under test. */
 function addHeating(device: DeviceView) {
   const heating = {
     sceneControl: true as const,
@@ -222,9 +233,11 @@ const action = (
   value = true,
 ): SceneAction => ({ id, deviceId, controller, itemId, value });
 const schedule = { enabled: true, days: [1, 3, 5], time: '18:30', timeZone: 'Asia/Novosibirsk' };
+/** @brief Create a temporary directory for the test's persistent files. */
 function directory() {
   return mkdtempSync(join(tmpdir(), 'fcplcn-scene-unit-'));
 }
+/** @brief Expose a controlled promise so the test can choose when a pending operation completes. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -232,6 +245,7 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+/** @brief Wait until scheduled work has drained before inspecting recorded commands. */
 async function idle(scenes: Scenes): Promise<SceneRun> {
   for (let attempt = 0; attempt < 200; ++attempt) {
     const snapshot = scenes.snapshot();

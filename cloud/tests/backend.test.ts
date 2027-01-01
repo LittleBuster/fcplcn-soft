@@ -1,4 +1,7 @@
-/** @file PostgreSQL-backed cloud auth, home isolation and private operation authorization. */
+/**
+ * @file backend.test.ts
+ * @brief PostgreSQL-backed cloud auth, home isolation and private operation authorization.
+ */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -270,6 +273,7 @@ test(
     );
   },
 );
+/** @brief Construct a hub observation for cloud API integration tests. */
 function snapshot(): HubSnapshot {
   return {
     product,
@@ -326,6 +330,7 @@ function snapshot(): HubSnapshot {
     },
   };
 }
+/** @brief Start disposable cloud services for a test case. */
 async function fixture(t: TestContext, defaultAdmin = false) {
   const schema = 'cloud_test_' + randomBytes(8).toString('hex');
   const admin = new CloudDatabase(databaseUrl!);
@@ -972,6 +977,7 @@ test(
 );
 
 const updatePath = '/api/v1/system/update';
+/** @brief Prepare a controlled web update state for the API. */
 async function updateFixture(t: TestContext, defaultAdmin = false) {
   const f = await fixture(t, defaultAdmin);
   const root = f.config.dataDir;
@@ -1557,6 +1563,7 @@ test(
   },
 );
 
+/** @brief Extract the declared session lifetime from a response cookie. */
 function sessionCookieLifetime(response: Response, expectedCookie?: string) {
   const header = response.headers.get('set-cookie');
   assert.ok(header, 'Authenticated response sets the session cookie');

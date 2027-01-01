@@ -33,6 +33,7 @@ const options = (directory: string): EngineOptions => ({
   labels: {},
   onLabelsChanged() {},
 });
+/** @brief Create the simulated service used to exercise management requests. */
 async function service(
   engine: HubEngine,
   path: string,
@@ -42,6 +43,7 @@ async function service(
   assert.ok(engine.service);
   return engine.service(living, method, path, body);
 }
+/** @brief Wait for a test condition within a bounded interval. */
 async function until(check: () => boolean | Promise<boolean>, timeout = 4000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -50,6 +52,7 @@ async function until(check: () => boolean | Promise<boolean>, timeout = 4000) {
   }
   assert.fail('Virtual PLC did not settle');
 }
+/** @brief Create an isolated demo management fixture for this test. */
 async function fixture(t: TestContext, presets?: EngineOptions['demoPresets']) {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-management-demo-'));
   const engine = createEngine({ ...options(directory), demoPresets: presets });
@@ -588,7 +591,7 @@ test('demo management rejects wrong boot, expired envelopes and stale sequences 
 test('ordinary firmware fixtures keep authentication required when private demo transport is absent', async (t) => {
   const require = createRequire(import.meta.url);
   const { createMock } = require(
-    fileURLToPath(new URL('../firmware/simulator/service.cjs', import.meta.url)),
+    fileURLToPath(new URL('../firmware/simulator/service.cts', import.meta.url)),
   ) as { createMock(): { server: import('node:http').Server } };
   const mock = createMock();
   await new Promise<void>((resolve) => mock.server.listen(0, '127.0.0.1', resolve));

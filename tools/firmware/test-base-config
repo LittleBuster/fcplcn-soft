@@ -1,4 +1,6 @@
 #!/bin/sh
+## @file test-base-config
+# @brief Build and run the PLC config host tests with isolated hardware substitutes.
 set -eu
 
 BASE_TOOLS_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

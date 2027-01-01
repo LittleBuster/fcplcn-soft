@@ -221,8 +221,11 @@ void flash_usage(Output& out, const cJSON* flash)
 
 }  // namespace
 
-/** @brief Print hardware commands from the same list used for dispatch.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Print hardware commands from the same list used for dispatch.
  * @param out Authenticated console receiving the command list.
+ * @endcond
  */
 void hardware_help(Help& out)
 {
@@ -230,10 +233,13 @@ void hardware_help(Help& out)
         out.help(entry.syntax, entry.description);
 }
 
-/** @brief Select the narrowest status source available, sharing a snapshot across sections.
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Select the narrowest status source available, sharing a snapshot across sections.
  * @param section Lowercase show command argument.
  * @param out Console receiving complete or selected diagnostics.
  * @return False when another show handler should process the argument.
+ * @endcond
  */
 bool show_hardware(std::string_view section, Output& out)
 {

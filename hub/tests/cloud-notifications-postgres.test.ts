@@ -28,6 +28,7 @@ const origin = 'https://cloud.example.test';
 const password = 'test-cloud-notification-bearer-0000';
 const noTelegram = { tokenHash: '', chatIds: [] };
 
+/** @brief Wait for a test condition within a bounded interval. */
 async function until(predicate: () => boolean | Promise<boolean>) {
   const end = Date.now() + 3000;
   while (!(await predicate())) {
@@ -36,6 +37,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   }
 }
 
+/** @brief Create an isolated notification outbox for delivery and retry checks. */
 async function outboxFixture(t: TestContext, request: typeof fetch) {
   const schema = 'outbox_test_' + randomBytes(8).toString('hex');
   const admin = new HubDatabase(databaseUrl!);

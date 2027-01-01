@@ -1,4 +1,7 @@
-/** LAN-only Home discovery for a standalone hub. Docker uses its host's published port. */
+/**
+ * @file announcement.ts
+ * @brief LAN-only Home discovery for a standalone hub. Docker uses its host's published port.
+ */
 import { createSocket } from 'node:dgram';
 import type { Server } from 'node:http';
 import { networkInterfaces } from 'node:os';
@@ -10,6 +13,7 @@ const announcementPort = 40737;
 
 // Advertising is optional. Losing a network interface while sending a packet
 // must never interrupt the local web server or PLC commands.
+/** @brief Publish the local hub identity to the discovery socket. */
 function publish(message: Buffer, address: string, loopback: boolean) {
   const socket = createSocket('udp4');
   socket.unref();
@@ -34,6 +38,7 @@ function publish(message: Buffer, address: string, loopback: boolean) {
   });
 }
 
+/** @brief Announce a standalone hub on the local network. */
 export function announceHub(server: Server, config: HubConfig, product: Product) {
   if (process.env.FCPLCN_HUB_ANNOUNCE === '0') return;
   const message = Buffer.from(product.id + '-hub/1 ' + config.port);

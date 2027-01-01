@@ -1,4 +1,7 @@
-/** @file Collect verified Heating telemetry and preserve measurement and relay gaps. */
+/**
+ * @file heating-history.ts
+ * @brief Collect verified Heating telemetry and preserve measurement and relay gaps.
+ */
 import { log } from '../shared/node/service-log.js';
 import type {
   HeatingHistory,
@@ -21,6 +24,7 @@ const checkpointPeriod = 30_000;
 const metadataPeriod = 60 * minute;
 const maxReportGap = 45_000;
 const maxPending = 16_384;
+/** @brief Normalize a timestamp for history records. */
 const iso = (time: number) => new Date(time).toISOString();
 
 type HistoryDevice = Pick<DeviceView, 'id' | 'name' | 'online' | 'monitoring'> &
@@ -72,15 +76,18 @@ interface DeviceRows {
   samples: Map<number, HeatingSample>;
 }
 
+/** @brief Keep transient heating history for demonstration mode. */
 class MemoryArchive implements HeatingArchive {
   private readonly devices = new Map<string, DeviceRows>();
 
+  /** @brief Retain new heating samples and relay intervals in memory. */
   async write(batch: HeatingHistoryBatch) {
     for (const row of batch.series) this.rows(row.deviceId).series = row;
     for (const row of batch.spans) this.rows(row.deviceId).spans.set(row.startMs, row);
     for (const row of batch.samples) this.rows(row.deviceId).samples.set(row.atMs, row);
   }
 
+  /** @brief Read heating observations within the requested range. */
   async read(deviceId: string, from: number, to: number) {
     const data = this.devices.get(deviceId);
     return {
@@ -92,6 +99,7 @@ class MemoryArchive implements HeatingArchive {
     };
   }
 
+  /** @brief Discard samples and intervals older than the cutoff. */
   async prune(cutoff: number) {
     for (const [deviceId, data] of this.devices) {
       for (const [start, span] of data.spans) if (span.endMs < cutoff) data.spans.delete(start);
@@ -101,10 +109,12 @@ class MemoryArchive implements HeatingArchive {
     }
   }
 
+  /** @brief Forget one device’s demonstration heating history. */
   async removeDevice(deviceId: string) {
     this.devices.delete(deviceId);
   }
 
+  /** @brief Locate the in-memory history for one heating device. */
   private rows(deviceId: string) {
     const existing = this.devices.get(deviceId);
     if (existing) return existing;
@@ -121,17 +131,22 @@ const noTemperatures: PipeReadings = {
   pumpSupplyC: null,
   pumpReturnC: null,
 };
+/** @brief Identify a heating relay interval. */
 const spanKey = ({ deviceId, startMs }: HeatingSpan) => `${deviceId}:${startMs}`;
+/** @brief Identify a temperature measurement in a heating series. */
 const sampleKey = ({ deviceId, atMs }: HeatingSample) => `${deviceId}:${atMs}`;
+/** @brief Determine the session associated with a heating observation. */
 const sessionOf = (device: HistoryDevice) =>
   JSON.stringify([device.bootId, device.connectionGeneration]);
 
+/** @brief Check that a measured temperature is finite. */
 function finiteTemperature(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 300
     ? value
     : null;
 }
 
+/** @brief Build a heating temperature sample from the reported probes. */
 function temperatureSample(
   deviceId: string,
   atMs: number,
@@ -152,6 +167,7 @@ function temperatureSample(
   };
 }
 
+/** @brief Enumerate the available heating temperature series. */
 function temperatureKeys(sample: HeatingSample) {
   const keys = sample.floor
     .filter((row) => row.temperatureC !== null)
@@ -163,10 +179,12 @@ function temperatureKeys(sample: HeatingSample) {
   return keys.sort();
 }
 
+/** @brief Compare confirmed relay states when extending an interval. */
 function sameRelays(a: RelayState, b: RelayState) {
   return a.boilerOn === b.boilerOn && a.pumpOn === b.pumpOn && a.alarmOn === b.alarmOn;
 }
 
+/** @brief Project a sample into a chart reading. */
 function readingPoint({
   atMs,
   boilerSupplyC,
@@ -185,6 +203,7 @@ function readingPoint({
   };
 }
 
+/** @brief Assemble temperature curves and relay intervals for a graph. */
 function renderHistory(
   records: HeatingHistoryRecords,
   series: HeatingSeries,
@@ -269,6 +288,7 @@ interface Track {
   demoSeed?: { firstAt: number; sample: HeatingSample; heating: HeatingMonitorState };
 }
 
+/** @brief Record heating observations and serve bounded history. */
 export class HeatingHistoryStore {
   private readonly tracks = new Map<string, Track>();
   private readonly pendingSeries = new Map<string, HeatingSeries>();
@@ -281,6 +301,7 @@ export class HeatingHistoryStore {
   private nextRetry = 0;
   private closed = false;
 
+  /** @brief Schedule periodic heating history writes and retention cleanup. */
   private constructor(
     private readonly archive: HeatingArchive,
     private readonly now: () => number,
@@ -295,6 +316,7 @@ export class HeatingHistoryStore {
     });
   }
 
+  /** @brief Select a durable or in-memory heating archive. */
   static async open(database?: HubDatabase, { demo = false, now = Date.now } = {}) {
     const archive = database ? await PostgresHeatingArchive.open(database) : new MemoryArchive();
     await archive.prune(now() - HISTORY_WINDOW_MS);
@@ -423,6 +445,7 @@ export class HeatingHistoryStore {
     track.lastBucket = keys.length ? bucket : null;
   }
 
+  /** @brief Read and render heating data for a device and period. */
   async query(deviceId: string, period: HeatingHistoryPeriod): Promise<HeatingHistory | null> {
     if (this.removing.has(deviceId)) return null;
     const seedTrack = this.tracks.get(deviceId);
@@ -448,6 +471,7 @@ export class HeatingHistoryStore {
     return renderHistory(records, series, period, from, to, this.demo);
   }
 
+  /** @brief Remove cached and archived history for an unlinked PLC. */
   async removeDevice(deviceId: string) {
     if (this.removing.has(deviceId)) return;
     this.removing.add(deviceId);
@@ -462,6 +486,7 @@ export class HeatingHistoryStore {
     }
   }
 
+  /** @brief Finalize active intervals and flush outstanding writes. */
   async close() {
     this.closed = true;
     clearInterval(this.timer);
@@ -472,20 +497,24 @@ export class HeatingHistoryStore {
     await this.flush();
   }
 
+  /** @brief Close an interval when relay state or freshness changes. */
   private endSpan(track: Track) {
     if (track.span) this.saveSpan(track.span);
     track.span = undefined;
     track.lastBucket = null;
   }
 
+  /** @brief Queue a confirmed heating interval for storage. */
   private saveSpan(span: HeatingSpan) {
     this.pendingSpans.set(spanKey(span), { ...span });
   }
 
+  /** @brief Queue a temperature observation for storage. */
   private saveSample(sample: HeatingSample) {
     this.pendingSamples.set(sampleKey(sample), sample);
   }
 
+  /** @brief Drain pending heating history writes. */
   private flush(): Promise<void> {
     for (const rows of [this.pendingSeries, this.pendingSpans, this.pendingSamples])
       while (rows.size > maxPending) rows.delete(rows.keys().next().value!);
@@ -529,6 +558,7 @@ export class HeatingHistoryStore {
     return this.writing;
   }
 
+  /** @brief Populate a demo heating timeline. */
   private seed(baseline: HeatingSample, heating: HeatingMonitorState, now: number) {
     const hour = 60 * minute;
     const start = Math.max(0, now - HISTORY_WINDOW_MS);

@@ -1,3 +1,7 @@
+/**
+ * @file main.cpp
+ * @brief Host C++17 toolchain check for threads and standard-library support.
+ */
 #include <chrono>
 #include <climits>
 #include <cstdlib>
@@ -9,6 +13,10 @@
 
 static_assert(__cplusplus >= 201703L, "A C++17 compiler is required");
 
+/**
+ * @brief Verify C++17 threading and library support by summing a vector in a worker.
+ * @return Zero when all selected checks pass.
+ */
 int main()
 {
     const auto started_at = std::chrono::steady_clock::now();

@@ -1,5 +1,10 @@
+/**
+ * @file esp_log.h
+ * @brief Host substitute for ESP-IDF logging.
+ */
 #pragma once
 
+/** @brief Capture ESP driver log output in the host fixture. */
 template <typename... Args> inline void fcplcn_test_log(Args&&...)
 {
 }

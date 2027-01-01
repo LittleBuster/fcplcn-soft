@@ -8,6 +8,7 @@ import { serviceRoute } from '../src/protocol/management.js';
 import { HubRegistry } from '../src/protocol/registry.js';
 import type { EngineOptions } from '../src/engine-types.js';
 
+/** @brief Construct a virtual tank with independently controllable level inputs. */
 function tank(wet: (boolean | null)[], level: number | null, available = level !== null) {
   return {
     id: 'tank-water',

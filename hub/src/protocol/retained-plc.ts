@@ -1,4 +1,7 @@
-/** @file Remove retained MQTT messages on the known topics for a single PLC. */
+/**
+ * @file retained-plc.ts
+ * @brief Remove retained MQTT messages on the known topics for a single PLC.
+ */
 import { randomUUID } from 'node:crypto';
 import mqtt from 'mqtt';
 import { controllerKinds } from '../../shared/types.js';
@@ -9,6 +12,7 @@ import { EngineError } from './registry-state.js';
 
 const CLEANUP_TIMEOUT_MS = 5000;
 
+/** @brief Clear retained telemetry on the known topics for one forgotten PLC. */
 export function clearRetainedPlc(options: EngineOptions, deviceId: string): Promise<void> {
   const prefix = `${options.product.id}/${deviceId}`;
   const topics = [
