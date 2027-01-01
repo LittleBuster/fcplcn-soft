@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -120,6 +121,8 @@ std::vector<BusState> buses;
 std::vector<ExpanderState> expanders;
 std::vector<GpioState> leds;
 std::vector<GpioState> sensors;
+std::atomic<HardwareBuzzerPattern> requested_pattern{HardwareBuzzerPattern::None};
+std::atomic<bool> buzzer_alarm{false};
 std::size_t scan_bus = 0;
 
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
@@ -736,6 +739,63 @@ void confirm_expired_pulses_off(ExpanderState& expander)
 }
 
 /**
+ * @brief Advance one buzzer edge without delaying relay or sensor work.
+ * @pre Only the I/O worker drives the buzzer after safe GPIO startup.
+ */
+void buzzer_step()
+{
+    const int gpio = board_profile_active().buzzerGpio;
+    if (gpio < 0)
+        return;
+    constexpr std::int64_t kShortUs = 100'000;
+    constexpr std::int64_t kLongUs = 500'000;
+    constexpr std::int64_t kAlarmGapUs = 500'000;
+    constexpr std::int64_t kGroupGapUs = 250'000;
+    static std::int64_t nextEdgeUs = 0;
+    static std::int64_t pulseUs = 0;
+    static unsigned remaining = 0;
+    static bool on = false;
+    static bool fault = false;
+    static bool alarm = false;
+    const auto now = esp_timer_get_time();
+    const bool requested = buzzer_alarm.load();
+    if (alarm != requested) {
+        alarm = requested;
+        remaining = 0;
+        // Extend an active confirmation into the first alarm tone. Stop immediately on disarm.
+        nextEdgeUs = alarm && on && !fault ? now + kLongUs : 0;
+    }
+    if (now < nextEdgeUs)
+        return;
+    if (!on && !remaining) {
+        const auto pattern = alarm ? HardwareBuzzerPattern::OneLong
+                                   : requested_pattern.exchange(HardwareBuzzerPattern::None);
+        if (pattern == HardwareBuzzerPattern::None)
+            return;
+        const bool twoShort = pattern == HardwareBuzzerPattern::TwoShort;
+        remaining = twoShort ? 2 : 1;
+        pulseUs = twoShort ? kShortUs : kLongUs;
+    }
+    const auto error = gpio_set_level(static_cast<gpio_num_t>(gpio), !on);
+    if (error != ESP_OK) {
+        if (!fault)
+            write(Level::Warning, "io", "Ошибка зуммера: %s", esp_err_to_name(error));
+        fault = true;
+        remaining = 0;
+        on = true;  // Uncertain output. Retry only OFF on the next worker tick.
+        return;
+    }
+    fault = false;
+    on = !on;
+    if (on) {
+        --remaining;
+        nextEdgeUs = now + pulseUs;
+    } else {
+        nextEdgeUs = now + (alarm ? kAlarmGapUs : remaining ? kShortUs : kGroupGapUs);
+    }
+}
+
+/**
  * @brief Recover unavailable buses, sample expanders and interleave an asynchronous scan.
  * @details Responsive readback drift gets one immediate repair attempt; failed
  * repairs fall back to one-second retries. Locks are released between expanders
@@ -743,6 +803,7 @@ void confirm_expired_pulses_off(ExpanderState& expander)
  */
 void worker_step()
 {
+    buzzer_step();
     for (auto& bus : buses) {
         std::lock_guard lock(state_mutex);
         const auto now = esp_timer_get_time();
@@ -1475,6 +1536,34 @@ esp_err_t hardware_io_set_relay_recovery(std::string_view id, HardwareRelayRecov
         return ESP_OK;
     }
     return ESP_ERR_NOT_FOUND;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Hand one confirmation pattern to the I/O worker without waiting for playback.
+ * @param pattern Tone sequence to play once the current pattern finishes.
+ * @endcond
+ */
+void hardware_io_beep(HardwareBuzzerPattern pattern)
+{
+    if (board_profile_active().buzzerGpio >= 0 && pattern != HardwareBuzzerPattern::None
+        && !buzzer_alarm.load())
+        requested_pattern.store(pattern);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Override confirmations while the local security alarm is sounding.
+ * @param active Sustained demand from the security controller, independent of the siren relay.
+ * @endcond
+ */
+void hardware_io_set_buzzer_alarm(bool active)
+{
+    if (board_profile_active().buzzerGpio < 0 || buzzer_alarm.load() == active)
+        return;
+    if (active)
+        requested_pattern.store(HardwareBuzzerPattern::None);
+    buzzer_alarm.store(active);
 }
 
 /**

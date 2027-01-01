@@ -213,6 +213,18 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
   const currentSession = (version: number) =>
     state.authenticated && version === state.sessionVersion;
 
+  /** @brief Keep the standalone PLC URL reloadable without adding entries to browser history. */
+  function syncPageLocation() {
+    if (hubEmbedded || !state.authenticated) return;
+    const view = (state.activeTab === 'controllers' && state.controllersView) || state.activeTab;
+    const rule = view === 'irrigation' && state.initialIrrigationRule;
+    const hash = view === 'network' ? '' : `#${view}${rule ? '/' + rule : ''}`;
+    if (window.location.hash === hash) return;
+    const url = new URL(window.location.href);
+    url.hash = hash;
+    window.history.replaceState(window.history.state, '', url);
+  }
+
   /** @brief Present the current page-level status or error. */
   function notice(message: string, kind = '', key = '') {
     const el = byId('notice');
@@ -460,7 +472,7 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
       'motion',
     ];
     const iconName = icons.includes(icon) ? icon : 'plug';
-    visual.dataset.state = ['on', 'off', 'unknown', 'error'].includes(visualState)
+    visual.dataset.state = ['on', 'off', 'standby', 'unknown', 'error'].includes(visualState)
       ? visualState
       : 'unknown';
     visual.dataset.tone = ['power', 'light', 'sensor', 'heating', 'cooling', 'security'].includes(
@@ -525,6 +537,7 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
     controllers,
     ApiError,
     currentSession,
+    syncPageLocation,
     notice,
     api,
     post,

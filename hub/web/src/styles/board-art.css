@@ -110,6 +110,7 @@
 }
 
 .device-modules .icon {
+  --water: currentColor;
   width: 16px;
   height: 16px;
   color: var(--muted);

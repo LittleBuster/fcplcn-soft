@@ -289,7 +289,7 @@ password
 | Источник и объект | Допустимые значения `<метрика>` |
 | --- | --- |
 | `sockets <ID>`, `lights <ID>` | `actual`, `state`, `available`, `inputLevel`, `fault` |
-| `thermostats <ID>` | `enabled`, `available`, `state`, `actual`, `sensorAvailable`, `temperatureC`, `setpointC`, `hysteresisC`, `mode`, `inhibited`, `usingCachedTemperature`, `inputAvailable`, `inputLevel`, `holdRemainingSeconds`, `holdReason`, `fault` |
+| `thermostats <ID>` | `enabled`, `available`, `state`, `actual`, `sensorAvailable`, `temperatureC`, `setpointC`, `hysteresisC`, `mode`, `inhibited`, `usingCachedTemperature`, `inputAvailable`, `inputLevel`, `holdRemainingSeconds`, `holdRemainingMinutes`, `holdReason`, `fault` |
 | `security -` | `enabled`, `armed`, `triggered`, `pendingEntry`, `inhibited`, `phase`, `remainingSeconds`, `readyToArm`, `sirenActual`, `sirenAvailable`, `entryDelaySeconds`, `exitDelaySeconds`, `readerAvailable`, `readerPresent`, `fault` |
 | `security <ID>` | `available`, `inputLevel`, `closed`, `active`, `latched`, `entryDelay`, `fault` |
 | `tanks <ID>` | `enabled`, `available`, `levelPct`, `pumpActual`, `valveActual`, `fillLevel`, `level1Wet`, `level2Wet`, `level3Wet`, `fault` |

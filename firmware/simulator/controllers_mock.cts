@@ -57,8 +57,10 @@ const {
   validateSecurity,
 } = require('./security_mock.cts');
 const {
-  validLegacyThermostatDurations,
-  withoutLegacyThermostatDurations,
+  validThermostatDurations,
+  thermostatDurations,
+  hasCustomThermostatDurations,
+  withoutThermostatDurations,
 } = require('./thermostat_policy.cts');
 
 const buttonTargets = ['lights', 'sockets', 'thermostats', 'tanks', 'irrigation'];
@@ -283,7 +285,7 @@ function createControllersMock({
             !Number.isInteger(item.hysteresisC) ||
             item.hysteresisC < 1 ||
             item.hysteresisC > 20 ||
-            !validLegacyThermostatDurations(item)
+            !validThermostatDurations(item)
           : kind === 'buttons'
             ? !hardware.snapshot().inputs.some(({ id }: SimRecord) => id === item.inputId) ||
               ('rs485' in item
@@ -326,6 +328,8 @@ function createControllersMock({
                     'mode',
                     'setpointC',
                     'hysteresisC',
+                    'minOnSeconds',
+                    'minOffSeconds',
                   ]
                 : kind === 'meteo'
                   ? ['id', 'name', 'portId', 'sensorType', 'address', 'modbus', 'ntc']
@@ -522,12 +526,10 @@ function createControllersMock({
     } else throw new Error('Файл состояния симулятора имеет неверный формат');
     if (record.version === 6) {
       if (
-        settings.thermostats.items.some(
-          (item: SimRecord) => !validLegacyThermostatDurations(item, true),
-        )
+        settings.thermostats.items.some((item: SimRecord) => !validThermostatDurations(item, true))
       )
         throw new Error('Invalid legacy thermostat durations');
-      settings.thermostats.items = settings.thermostats.items.map(withoutLegacyThermostatDurations);
+      settings.thermostats.items = settings.thermostats.items.map(withoutThermostatDurations);
     }
     settings.security ||= emptySecurity();
     settings.tanks ||= empty();
@@ -599,6 +601,9 @@ function createControllersMock({
         throw new Error('Файл состояния протечек симулятора имеет неверный формат');
       leakLatchedSensors = latches;
     }
+    settings.thermostats.items = settings.thermostats.items.map((row: SimRecord) =>
+      hasCustomThermostatDurations(row) ? row : withoutThermostatDurations(row),
+    );
     for (const item of settings.irrigation.items) item.tankId ??= '';
     for (const item of settings.meteo.items) item.address = item.address.toLowerCase();
     const clashes = resources().filter((resource) => resource.conflict);
@@ -1718,20 +1723,24 @@ function createControllersMock({
                     settings.tanks.items.find((old: SimRecord) => old.id === item.id)?.enabled ||
                     false,
                 };
-              if (id === 'thermostats')
+              if (id === 'thermostats') {
+                const previous = settings.thermostats.items.find(
+                  (old: SimRecord) => old.id === item.id,
+                );
+                const durations = thermostatDurations(item, previous);
                 return {
                   id: item.id,
                   name: item.name.trim(),
                   meteoId: item.meteoId,
                   relayId: item.relayId,
                   inputId: item.inputId || '',
-                  enabled:
-                    settings.thermostats.items.find((old: SimRecord) => old.id === item.id)
-                      ?.enabled || false,
+                  enabled: previous?.enabled || false,
                   mode: item.mode,
                   setpointC: item.setpointC,
                   hysteresisC: item.hysteresisC,
+                  ...(hasCustomThermostatDurations(durations) && durations),
                 };
+              }
               const old = settings[id].items.find(
                 (old: SimRecord) =>
                   old.id === item.id &&

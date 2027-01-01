@@ -315,7 +315,7 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
  * the final hardware mutex; OFF is never prevented by that delivery deadline.
  * @param allow_start Allow new ON transitions and button commands with stable bindings.
  * @pre Hold controller_mutex and, for button writes, an outer settings write guard.
- * @note Fixed 60-second minimum ON/OFF dwell starts at confirmed physical transitions. Disabled
+ * @note Each ON/OFF minimum starts at the confirmed physical transition. Disabled
  * permissions, stale/missing sources, output faults and restore staging bypass minimum ON for
  * safety OFF.
  * @note Optional button faults affect only toggling permission. Regulation depends on the
@@ -463,10 +463,10 @@ void thermostats_step_locked(bool allow_start)
                 desired = true;
         }
         if (relay.value != desired) {
-            const auto seconds = kThermostatMinimumCycleSeconds;
+            const auto seconds = relay.value ? item.minOnSeconds : item.minOffSeconds;
             const auto hold_until =
                 runtime.transitionAtUs + static_cast<std::int64_t>(seconds) * 1'000'000;
-            if (now < hold_until) {
+            if (seconds && now < hold_until) {
                 desired = relay.value;
                 runtime.holdUntilUs = hold_until;
                 runtime.holdReason = relay.value ? "minimum_on" : "minimum_off";
@@ -607,6 +607,8 @@ cJSON* thermostats_status_locked()
             || !cJSON_AddStringToObject(json.get(), "mode", mode_id(item.mode))
             || !cJSON_AddNumberToObject(json.get(), "setpointC", item.setpointC)
             || !cJSON_AddNumberToObject(json.get(), "hysteresisC", item.hysteresisC)
+            || !cJSON_AddNumberToObject(json.get(), "minOnSeconds", item.minOnSeconds)
+            || !cJSON_AddNumberToObject(json.get(), "minOffSeconds", item.minOffSeconds)
             || !cJSON_AddStringToObject(json.get(), "holdReason", runtime.holdReason.c_str())
             || !cJSON_AddNumberToObject(
                 json.get(), "holdRemainingSeconds", status.holdRemainingSeconds)
@@ -644,8 +646,8 @@ cJSON* thermostats_status_locked()
  * @brief Decode the strict thermostat row schema used by configuration or full backup.
  * @param[in] json Borrowed row object.
  * @param[in,out] item Destination row populated field by field; may be partial on failure.
- * @param[in] backup True requires portable enabled/inputId and rejects obsolete duration fields.
- * Ordinary older editors may supply validated legacy durations, which are ignored.
+ * @param[in] backup True requires portable enabled/inputId. Backup version checks determine
+ * whether both dwell fields are required.
  * @return True for the correct schema and finite numeric fields; ranges/claims are validated
  * afterward.
  */
@@ -656,11 +658,18 @@ bool parse_thermostat_item(const cJSON* json, Item& item, bool backup)
     const bool schema = settings_json_fields(
         json,
         {"id", "name", "meteoId", "relayId", "mode", "setpointC", "hysteresisC"},
-        backup ? std::initializer_list<const char*>{"inputId", "enabled"}
+        backup ? std::initializer_list<const char*>{"inputId",
+                                                    "enabled",
+                                                    "minOnSeconds",
+                                                    "minOffSeconds"}
                : std::initializer_list<const char*>{"inputId", "minOnSeconds", "minOffSeconds"});
     const auto* enabled = cJSON_GetObjectItemCaseSensitive(json, "enabled");
     std::string mode;
-    if (!schema || (backup && (!cJSON_IsBool(enabled) || !cJSON_HasObjectItem(json, "inputId")))
+    if (!schema
+        || (backup
+            && (!cJSON_IsBool(enabled) || !cJSON_HasObjectItem(json, "inputId")
+                || cJSON_HasObjectItem(json, "minOnSeconds")
+                       != cJSON_HasObjectItem(json, "minOffSeconds")))
         || !text_field(json, "id", item.id, kSocketMaxIdBytes)
         || !text_field(json, "name", item.name, kSocketMaxNameBytes)
         || !text_field(json, "meteoId", item.meteoId, kRemoteItemIdBytes)
@@ -671,15 +680,20 @@ bool parse_thermostat_item(const cJSON* json, Item& item, bool backup)
         || !cJSON_IsNumber(hysteresis) || !std::isfinite(hysteresis->valuedouble))
         return false;
     item.mode = mode == "heating" ? ThermostatMode::Heating : ThermostatMode::Cooling;
-    // Accept the former editor's fields for compatibility, without changing the fixed policy.
-    for (const char* field : {"minOnSeconds", "minOffSeconds"}) {
+    const auto read_dwell = [&](const char* field, std::uint32_t& seconds) {
         const auto* value = cJSON_GetObjectItemCaseSensitive(json, field);
-        if (value
-            && (!cJSON_IsNumber(value) || !std::isfinite(value->valuedouble)
-                || value->valuedouble < 0 || value->valuedouble > kLegacyMaxDwellSeconds
-                || std::floor(value->valuedouble) != value->valuedouble))
+        if (!value)
+            return true;
+        if (!cJSON_IsNumber(value) || !std::isfinite(value->valuedouble) || value->valuedouble < 0
+            || value->valuedouble > kThermostatMaxDwellSeconds
+            || std::floor(value->valuedouble) != value->valuedouble)
             return false;
-    }
+        seconds = static_cast<std::uint32_t>(value->valuedouble);
+        return true;
+    };
+    if (!read_dwell("minOnSeconds", item.minOnSeconds)
+        || !read_dwell("minOffSeconds", item.minOffSeconds))
+        return false;
     item.setpointC = setpoint->valuedouble;
     item.hysteresisC = hysteresis->valuedouble;
     if (backup)
@@ -749,6 +763,11 @@ ControllerResult update_thermostats_locked(const cJSON* request,
         for (const auto& previous : config.items)
             if (previous.id == item.id) {
                 item.enabled = previous.enabled;
+                // Older editors omit durations when changing unrelated fields.
+                if (!cJSON_HasObjectItem(json, "minOnSeconds"))
+                    item.minOnSeconds = previous.minOnSeconds;
+                if (!cJSON_HasObjectItem(json, "minOffSeconds"))
+                    item.minOffSeconds = previous.minOffSeconds;
                 break;
             }
         replacement.items.push_back(std::move(item));

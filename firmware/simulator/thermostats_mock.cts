@@ -5,7 +5,7 @@
 'use strict';
 import type { SimRecord, SimModule, SimHardware } from './model.ts';
 const { performance }: typeof import('node:perf_hooks') = require('node:perf_hooks');
-const { thermostatMinimumCycleSeconds } = require('./thermostat_policy.cts');
+const { thermostatDurations } = require('./thermostat_policy.cts');
 
 const localFreshMs = 15000;
 const remoteValidMs = 3000;
@@ -226,7 +226,8 @@ function createThermostatsMock({
           else if (temperature <= item.setpointC) desired = false;
         }
         if (desired !== state.confirmed) {
-          const duration = thermostatMinimumCycleSeconds * 1000;
+          const { minOnSeconds, minOffSeconds } = thermostatDurations(item);
+          const duration = (state.confirmed ? minOnSeconds : minOffSeconds) * 1000;
           const remaining = Math.max(0, duration - (time - state.transitionAt));
           if (remaining > 0) {
             desired = state.confirmed;
@@ -280,6 +281,7 @@ function createThermostatsMock({
           const inputAvailable = Boolean(input?.valid && typeof input.value === 'boolean');
           return {
             ...item,
+            ...thermostatDurations(item),
             inhibited: inhibited(item.id),
             inputLevel: inputAvailable ? input!.value : null,
             inputAvailable,

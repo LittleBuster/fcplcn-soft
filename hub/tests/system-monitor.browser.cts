@@ -144,6 +144,15 @@ async function checkSystemMonitor(
     const status = monitor.locator('.monitor-status');
     await expect(status).toHaveAttribute('data-live', 'true');
     await expect(cpu.locator('text').first()).toHaveText(/^\d\d:\d\d:\d\d$/);
+    for (const key of ['readBps', 'writeBps']) {
+      const series = monitor.locator(`.monitor-io [data-resource="${key}"] .monitor-line`);
+      await expect(series).toHaveCSS('stroke-dasharray', 'none');
+      const sample = monitor.locator(`.monitor-speeds [data-resource="${key}"]`);
+      assert.equal(
+        await sample.evaluate((el) => getComputedStyle(el, '::before').borderTopStyle),
+        'solid',
+      );
+    }
     await page.screenshot({ path: path.join(artifacts, service + '-monitoring-live.png') });
 
     // Slow replies must not cause parallel polls. Hiding the page stops the live feed.

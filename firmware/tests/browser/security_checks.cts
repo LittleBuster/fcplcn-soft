@@ -22,6 +22,7 @@ async function checkSecurity({
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-security-'));
   const statePath = path.join(directory, 'state.json');
   const mock = createMock({ interactive: true, statePath });
+  const emptySecurity = mock.security.exportSettings();
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
@@ -511,6 +512,46 @@ async function checkSecurity({
         `No overflow at ${width}`,
       );
     }
+    // Hold each transient reader state across a browser poll without relying on contact timing.
+    const endpoint = /\/api\/v1\/controllers(?:\/security)?$/;
+    const status = page.locator('#security-reader-status');
+    const lastError = page.locator('#security-key-error');
+    const reader = {
+      available: true,
+      present: true,
+      error: '',
+      waitingForRelease: false as boolean | undefined,
+    };
+    let lastKeyError = '';
+    let enrollmentRemainingSeconds = 0;
+    await page.route(endpoint, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.security ?? json, {
+        reader,
+        lastKeyError,
+        enrollmentRemainingSeconds,
+        hubSync: { version: 1, connected: false, busy: false },
+      });
+      await route.fulfill({ response, json });
+    });
+    await status.filter({ hasText: 'Считывается ключ' }).waitFor();
+    assert.match((await status.textContent())!, /автономно/);
+    reader.waitingForRelease = true;
+    lastKeyError = 'Неизвестный ключ iButton';
+    await status.filter({ hasText: 'Уберите ключ' }).waitFor();
+    await lastError.filter({ hasText: lastKeyError }).waitFor();
+    reader.error = 'Приложите только один iButton';
+    await status.filter({ hasText: reader.error }).waitFor();
+    assert.equal(await status.getAttribute('class'), 'field-error');
+    reader.error = lastKeyError = '';
+    enrollmentRemainingSeconds = 15;
+    await status.filter({ hasText: 'Добавление ключа' }).waitFor();
+    assert.equal(await lastError.isVisible(), false);
+    reader.waitingForRelease = undefined;
+    enrollmentRemainingSeconds = 0;
+    await status.filter({ hasText: 'Ключ приложен' }).waitFor();
+    await page.unroute(endpoint);
     const exported = await (await context.request.get(url + '/api/v1/config/backup')).json();
     assert.equal(exported.version, 10);
     const invalidRestore = JSON.parse(JSON.stringify(exported.controllers));
@@ -546,6 +587,31 @@ async function checkSecurity({
     });
     await page.locator('#config-backup-preview').waitFor();
     assert.match((await page.locator('#config-backup-security').textContent())!, /4 датчиков/);
+
+    // The confirmed master switch also disarms a live alarm before releasing the siren relay.
+    await page.locator('#tab-controllers').click();
+    if (!(await page.locator('#security-view').isVisible()))
+      await page.locator('#security-open').click();
+    await arm(true);
+    mock.controllers.advanceSecurityTime(2500);
+    await post('/__simulator/security-zone', { id: motion, active: true });
+    await settled(() => alarm().triggered && alarm().sirenActual);
+    const [confirmation] = await Promise.all([
+      page.waitForEvent('dialog'),
+      toggleModule('#security-enabled'),
+    ]);
+    assert.equal(confirmation.type(), 'confirm');
+    assert.match(confirmation.message(), /iButton/);
+    assert.deepEqual(mock.security.exportSettings(), emptySecurity);
+    const resources = mock.controllers.resources();
+    for (const id of ['rly-0/16', 'sens-0/8', 'in-0/16', 'in-0/15', 'in-0/14', 'in-0/13'])
+      assert.equal(resources.find((port: Fixture) => port.id === id).ownerController, null);
+    const outputs = mock.hardware.snapshot().relays;
+    assert.equal(outputs.find((relay: Fixture) => relay.id === 'rly-0/16')?.value, false);
+    await page.locator('#security-empty').waitFor();
+    assert.equal(await page.locator('#security-siren').inputValue(), '');
+    assert.equal(await page.locator('#security-reader').inputValue(), '');
+    assert.equal(await page.locator('[data-security-key-remove]').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -555,7 +621,7 @@ async function checkSecurity({
     fs.rmSync(directory, { recursive: true, force: true });
   }
   console.log(
-    'FCPLCn security checks passed: independent module enable/arming, key discovery/allowlist/one-touch, distinct door/window/hatch/motion visuals, NC/NO zone polarity, entry/exit timing, latched alarm/reboot, resource exclusivity, backup and responsive layout.',
+    'FCPLCn security checks passed: independent module enable/arming, key discovery/allowlist/one-touch, distinct door/window/hatch/motion visuals, NC/NO zone polarity, entry/exit timing, latched alarm/reboot, resource exclusivity, backup, responsive layout and confirmed reset during an alarm.',
   );
 }
 module.exports = { checkSecurity };

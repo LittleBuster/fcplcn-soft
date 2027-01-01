@@ -1102,13 +1102,15 @@ test('only an administrator can save the fresh thermostat configuration without 
   const config = {
     ...plc.controllers.thermostats.data,
     items: [
-      temperature,
+      { ...temperature, minOnSeconds: 0, minOffSeconds: 180 },
       {
         ...temperature,
         id: 'air',
         name: 'Воздух',
         inputId: 'in-0/5',
         setpointC: 24,
+        minOnSeconds: 86400,
+        minOffSeconds: 12,
         relayId: 'rly-0/7',
       },
     ],
@@ -1134,6 +1136,15 @@ test('only an administrator can save the fresh thermostat configuration without 
   assert.equal(saved.items[0].temperatureC, undefined);
   assert.equal(saved.items[1].setpointC, 24);
   assert.equal(saved.items[1].inputId, 'in-0/5');
+  assert.deepEqual(
+    saved.items.map((row: WireObject) => [row.minOnSeconds, row.minOffSeconds]),
+    [
+      [0, 180],
+      [86400, 12],
+    ],
+  );
+  config.items[1] = { ...config.items[1], minOffSeconds: 0.5 };
+  await assert.rejects(api.command(homeId, action), { code: 'STALE' });
   config.items.pop();
   await assert.rejects(api.command(homeId, action), { code: 'STALE' });
   config.items = [...plc.controllers.thermostats.data.items];

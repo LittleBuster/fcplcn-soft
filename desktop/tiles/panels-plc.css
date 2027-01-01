@@ -311,6 +311,10 @@ select {
   grid-column: span 2;
 }
 
+.module-fields .thermostat-parameters-row:has([data-thermostat-field='minOnSeconds']) {
+  grid-column: 1 / -1;
+}
+
 .module-fields .thermostat-thresholds {
   padding: 8px;
 }

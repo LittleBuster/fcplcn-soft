@@ -409,6 +409,7 @@ function controlItem(kind: string, item: WireObject, fresh: boolean) {
     reading.humidityPct = reading.available ? percentage(item.humidityPct) : null;
   } else if (kind === 'thermostats') {
     reading.mode = item.mode === 'cooling' ? 'cooling' : 'heating';
+    reading.state = fresh ? flag(item.state) : null;
     reading.inhibited = fresh && item.inhibited === true;
     // The sensor can still measure while regulation is switched off or the relay is unavailable.
     reading.sensorAvailable = fresh && (item.sensorAvailable ?? item.available) === true;
@@ -799,6 +800,14 @@ function thermostatPayload(
       stale();
     ids.add(item.id);
     if (item.id === target.itemId && item.setpointC !== target.setpointC) stale();
+    // Keep the PLC's exact timings, including zero. Older firmware omits these fields.
+    const timings: Record<string, number> = {};
+    for (const field of ['minOnSeconds', 'minOffSeconds']) {
+      const seconds = item[field];
+      if (seconds === undefined) continue;
+      if (!Number.isInteger(seconds) || seconds < 0 || seconds > 86400) stale();
+      timings[field] = seconds;
+    }
     return {
       id: item.id,
       name: item.name,
@@ -807,6 +816,7 @@ function thermostatPayload(
       inputId: item.inputId ?? '',
       mode: item.mode,
       hysteresisC: item.hysteresisC,
+      ...timings,
       setpointC: item.id === target.itemId ? setpointC : item.setpointC,
     };
   });

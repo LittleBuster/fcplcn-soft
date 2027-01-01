@@ -10,10 +10,26 @@ import { pathToFileURL } from 'node:url';
 /** @brief Keep public URLs and the firmware cache manifest independent of the source language. */
 export function readAsset(directory: string, filename: string): Buffer {
   const file = join(directory, filename);
+  // Both pages serve one stylesheet. Home imports its own picker theme directly.
+  if (filename === 'style.css' || filename === 'setup.css') {
+    const entry = filename === 'style.css' ? 'app.ts' : 'setup.ts';
+    if (existsSync(join(directory, entry)))
+      return Buffer.concat([
+        readFileSync(file),
+        Buffer.from('\n'),
+        readFileSync(join(directory, '../web/modules/select.css')),
+      ]);
+  }
   if (!file.endsWith('.js')) return readFileSync(file);
   const source = file.slice(0, -3) + '.ts';
   if (!existsSync(source)) return readFileSync(file);
-  const script = stripTypeScriptTypes(readFileSync(source, 'utf8'));
+  let script = stripTypeScriptTypes(readFileSync(source, 'utf8'));
+  // First boot serves only /setup.js. Inline the dependency-free menu in that module.
+  if (filename === 'setup.js')
+    script = script.replace(
+      /import\s*\{\s*installSelectMenus\s*\}\s*from\s*['"]\.\.\/web\/modules\/select\.ts['"];?/,
+      () => readAsset(join(directory, '../web'), 'modules/select.js').toString('utf8'),
+    );
   return Buffer.from(script.replace(/(from\s*['"]\.[^'"]+)\.ts(['"])/g, '$1.js$2'));
 }
 

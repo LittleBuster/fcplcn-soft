@@ -47,6 +47,10 @@
   background: #ffffff0a;
   border-radius: 11px;
 }
+.climate-icon .icon {
+  width: 23px;
+  height: 23px;
+}
 .climate-zone-name {
   display: grid;
   gap: 4px;

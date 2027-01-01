@@ -1739,7 +1739,7 @@ void raw_temperature(double value,
         socket_controller_test_step();
 }
 
-// Legacy threshold/resource scenarios settle the real fixed protection time with
+// Legacy threshold/resource scenarios settle the default protection time with
 // regular successful measurements. Exact timing/fault scenarios use raw_temperature.
 /**
  * @brief Supply a sample and optionally run a thermostat update.
@@ -2571,11 +2571,12 @@ void thermostat_dwell()
 {
     REQUIRE(kThermostatMinimumCycleSeconds == 60);
     thermostat_start();
-    // Legacy zero values must not disable either fixed interval.
-    REQUIRE(thermostat_update("[" + dwell_row(0, 0) + "]") == SocketResult::Ok);
+    REQUIRE(thermostat_update() == SocketResult::Ok);
     raw_temperature(20);
     REQUIRE(!demand());
     auto snapshot = module(ControllerKind::Thermostats);
+    REQUIRE(field(item(snapshot.get()), "minOnSeconds")->valuedouble == 60);
+    REQUIRE(field(item(snapshot.get()), "minOffSeconds")->valuedouble == 60);
     REQUIRE(std::string(cJSON_GetStringValue(field(item(snapshot.get()), "holdReason")))
             == "minimum_off");
     hold_temperature(20, 59'000'000);
@@ -2611,26 +2612,66 @@ void thermostat_dwell()
     REQUIRE(!demand());  // Hardware fault bypasses minimum ON.
 }
 
-/** @brief Check default relay dwell times on existing configurations. */
-void thermostat_dwell_defaults()
+/** @brief Check independent dwell periods, persisted settings and edits during a hold. */
+void thermostat_dwell_settings()
 {
     for (const std::string mode : {"heating", "cooling"}) {
         thermostat_start();
-        REQUIRE(thermostat_update("[" + dwell_row(86400, 0, mode) + "]") == SocketResult::Ok);
-        auto snapshot = module(ControllerKind::Thermostats);
-        REQUIRE(!field(item(snapshot.get()), "minOnSeconds"));
-        REQUIRE(!field(item(snapshot.get()), "minOffSeconds"));
+        REQUIRE(thermostat_update("[" + dwell_row(2, 3, mode) + "]") == SocketResult::Ok);
+        reboot();
         const double active = mode == "heating" ? 20 : 24;
         raw_temperature(active);
-        hold_temperature(active, 59'000'000);
+        auto snapshot = module(ControllerKind::Thermostats);
+        REQUIRE(field(item(snapshot.get()), "minOnSeconds")->valuedouble == 2);
+        REQUIRE(field(item(snapshot.get()), "minOffSeconds")->valuedouble == 3);
+        REQUIRE(field(item(snapshot.get()), "holdRemainingSeconds")->valuedouble == 3);
+        hold_temperature(active, 2'900'000);
         REQUIRE(!demand());
-        hold_temperature(active, 1'100'000);
+        hold_temperature(active, 200'000);
         REQUIRE(demand());
-        reboot();
-        raw_temperature(active);
+        raw_temperature(22);
+        snapshot = module(ControllerKind::Thermostats);
+        REQUIRE(std::string(cJSON_GetStringValue(field(item(snapshot.get()), "holdReason")))
+                == "minimum_on");
+        REQUIRE(field(item(snapshot.get()), "holdRemainingSeconds")->valuedouble == 2);
+        hold_temperature(22, 1'800'000);
+        REQUIRE(demand());
+        hold_temperature(22, 200'000);
         REQUIRE(!demand());
+        hold_temperature(active, 1'200'000);
+        REQUIRE(!demand());
+        // Shortening a hold must take time already spent OFF into account.
+        REQUIRE(thermostat_config("[" + dwell_row(2, 1, mode) + "]") == SocketResult::Ok);
+        raw_temperature(active);
+        REQUIRE(demand());
+        REQUIRE(thermostat_config("[" + dwell_row(0, 0, mode) + "]") == SocketResult::Ok);
+        raw_temperature(22);
+        REQUIRE(!demand());
+        raw_temperature(active);
+        REQUIRE(demand());
     }
     thermostat_start();
+    REQUIRE(thermostat_update("[" + dwell_row(86400, 0) + "]") == SocketResult::Ok);
+    REQUIRE(thermostat_config() == SocketResult::Ok);  // Older editor omits both fields.
+    raw_temperature(20);
+    REQUIRE(demand());
+    raw_temperature(23);
+    auto snapshot = module(ControllerKind::Thermostats);
+    REQUIRE(field(item(snapshot.get()), "holdRemainingSeconds")->valuedouble == 86400);
+    // The full-day countdown fits the minutes register but would overflow signed seconds.
+    const auto request =
+        parse("{\"baseRevision\":" + std::to_string(module_revision(ControllerKind::Meteo))
+              + ",\"enabled\":true,\"items\":[" + meteo_row("room") +
+              R"(],"rs485Server":{"enabled":true,"address":1,"channels":[
+           {"channel":1,"source":"thermostats","itemId":"heat","metric":"holdRemainingSeconds"},
+           {"channel":2,"source":"thermostats","itemId":"heat","metric":"holdRemainingMinutes"}]}})");
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Meteo, request.get(), error) == ControllerResult::Ok);
+    std::uint16_t registers[2]{};
+    modbus_meteo_server_read_channels(modbus_meteo_fake::server(), 0, registers, 2);
+    REQUIRE(registers[0] == kModbusMeteoUnavailable && registers[1] == 1440);
+    REQUIRE(thermostat_switch(false) == SocketResult::Ok);
+    REQUIRE(!socket_test::relay(0));
     auto bad = parse(dwell_row(2, 3));
     cJSON_ReplaceItemInObject(bad.get(), "minOffSeconds", cJSON_CreateNumber(0.5));
     char* text = cJSON_PrintUnformatted(bad.get());
@@ -4224,7 +4265,7 @@ int main(int argc, char** argv)
         {"thermostat_item_mqtt", thermostat_item_mqtt},
         {"thermostat_recovery_policy", thermostat_recovery_policy},
         {"thermostat_dwell", thermostat_dwell},
-        {"thermostat_dwell_defaults", thermostat_dwell_defaults},
+        {"thermostat_dwell_settings", thermostat_dwell_settings},
         {"thermostat_cached_sample", thermostat_cached_sample},
         {"heating_branches", heating_branches},
         {"heating_pump_delays", heating_pump_delays},
@@ -4254,6 +4295,7 @@ int main(int argc, char** argv)
         {"security_zones", security_zones},
         {"security_reed_card_types", security_reed_card_types},
         {"security_keys", security_keys},
+        {"security_key_read_timing", security_key_read_timing},
         {"security_delays", security_delays},
         {"security_persistence", security_persistence},
         {"security_faults", security_faults},

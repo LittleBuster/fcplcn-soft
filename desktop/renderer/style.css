@@ -72,8 +72,16 @@ small {
 .icon.water-drop {
   color: var(--water);
 }
+.off .water-drop,
 .fault .water-drop {
   color: inherit;
+}
+.big-symbol.off {
+  --water: currentColor;
+}
+.big-symbol .icon {
+  width: 42px;
+  height: 42px;
 }
 .icon {
   fill: none;

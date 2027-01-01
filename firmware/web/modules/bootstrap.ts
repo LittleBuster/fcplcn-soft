@@ -4,6 +4,7 @@
  */
 import type * as T from './types.ts';
 import { serviceError } from './errors.ts';
+import { defaultThermostatDwell } from './thermostats.ts';
 /** @brief Coordinate form submissions, session transitions and page startup. */
 export function createBootstrapUI(context: T.UI) {
   const { controllers, state } = context;
@@ -412,7 +413,7 @@ export function createBootstrapUI(context: T.UI) {
 
     for (const model of controllers) {
       byId(`${model.id}-open`).addEventListener('click', () => {
-        state.controllersView = model.id;
+        context.selectControllerView(model.id);
         context.renderControllers();
         byId(`${model.id}-page-title`).focus();
         if (model.isButtons || model.isHeating) context.scheduleControllersPoll(0);
@@ -427,16 +428,14 @@ export function createBootstrapUI(context: T.UI) {
           }
       });
       byId<HTMLButtonElement>(`${model.id}-back`).addEventListener('click', () => {
-        state.controllersView = '';
+        context.selectControllerView('');
         context.renderControllers();
         byId(`${model.id}-open`).focus();
       });
-      byId<HTMLButtonElement>(`${model.id}-tile-enabled`).addEventListener('click', () =>
-        context.setControllerEnabled(model),
-      );
-      byId<HTMLButtonElement>(`${model.id}-enabled`).addEventListener('click', () =>
-        context.setControllerEnabled(model),
-      );
+      for (const id of [`${model.id}-tile-enabled`, `${model.id}-enabled`] as const) {
+        const button = byId<HTMLButtonElement>(id);
+        button.addEventListener('click', () => context.setControllerEnabled(model, button));
+      }
       byId<HTMLButtonElement>(`${model.id}-reload`).addEventListener('click', () =>
         context.reloadController(model),
       );
@@ -482,6 +481,8 @@ export function createBootstrapUI(context: T.UI) {
                                 mode: 'heating',
                                 setpointC: 22,
                                 hysteresisC: 1,
+                                minOnSeconds: defaultThermostatDwell,
+                                minOffSeconds: defaultThermostatDwell,
                               }
                             : { inputId: '' }),
                         };
@@ -673,6 +674,9 @@ export function createBootstrapUI(context: T.UI) {
     context.updateControls();
 
     const initialSessionVersion = state.sessionVersion;
+
+    // Keep the login form out of a restored editor until the PLC answers the session check.
+    if (!window.location.hash) byId('login-view').hidden = false;
 
     api('/config', {}, false)
       .then((config) => {

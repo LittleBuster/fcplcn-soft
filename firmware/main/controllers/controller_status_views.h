@@ -158,10 +158,9 @@ SecurityZoneStatus security_zone_status_locked(std::size_t row);
 /**
  * @brief Apply the guard module's freshness limit to an iButton observation.
  * @param[in] reading Reader sample to inspect.
- * @param[in] nowUs Current monotonic uptime in microseconds.
  * @return True when the reader's presence observation is still valid.
  */
-bool security_reader_status_fresh(const IbuttonReading& reading, std::int64_t nowUs);
+bool security_reader_status_fresh(const IbuttonReading& reading);
 
 /**
  * @brief Serialize an optional logical value without losing a confirmed false state.

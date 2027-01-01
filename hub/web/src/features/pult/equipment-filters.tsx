@@ -50,7 +50,7 @@ export function PultEquipmentFilters({
             data-pult-filter={kind}
             onClick={() => onSelect(kind)}
           >
-            <Icon name={kind === 'leaks' ? 'droplet' : pultIcons[kind]} />
+            <Icon name={pultIcons[kind]} />
             {pultLabels[kind]}
             {filter === kind && (
               <span aria-hidden="true">

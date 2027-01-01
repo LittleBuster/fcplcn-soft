@@ -16,6 +16,8 @@
 
 namespace {
 constexpr std::int64_t kPollMs = 100;
+constexpr std::int64_t kConfirmMs = 25;
+constexpr std::int64_t kContactRetryWindowMs = 500;
 constexpr std::int64_t kFreshMs = 1500;
 constexpr std::int64_t kScanRefreshMs = 2000;
 constexpr unsigned kReleaseSamples = 2;
@@ -45,7 +47,7 @@ std::vector<ScanState> scans;
 std::int64_t next_poll_ms = 0;
 unsigned empty_samples = 0;
 unsigned press_samples = 0;
-bool ready_for_touch = false;
+std::int64_t retry_until_ms = -1;
 std::string candidate;
 bool discovery_turn = false;
 
@@ -121,6 +123,15 @@ bool reserve(Job& job)
     return false;
 }
 
+/** @brief Discard partial confirmation and require two healthy empty polls before a new touch. */
+void wait_for_release_locked()
+{
+    reading.waitingForRelease = true;
+    empty_samples = press_samples = 0;
+    retry_until_ms = -1;
+    candidate.clear();
+}
+
 /**
  * @brief Publish one observation without synthesizing a touch from a held/startup key.
  * @param[in] observed Complete bus result for the current reader binding.
@@ -133,50 +144,60 @@ void publish(const IbuttonObservation& observed)
     reading.addresses = observed.addresses;
     reading.updatedAtMs = now_ms();
     reading.error = observed.error;
+    if (retry_until_ms >= 0 && reading.updatedAtMs > retry_until_ms)
+        wait_for_release_locked();
     if (!observed.available) {
-        // Transport/CRC faults never count as removal and require a new healthy release.
-        ready_for_touch = false;
-        empty_samples = press_samples = 0;
-        candidate.clear();
+        // A bouncing contact can disappear between the presence pulse and ROM search.
+        // Allow one recovery only after a real release. No bad sample counts as a press.
+        if (observed.unstableContact && !reading.waitingForRelease && retry_until_ms < 0) {
+            empty_samples = press_samples = 0;
+            retry_until_ms = reading.updatedAtMs + kContactRetryWindowMs;
+            next_poll_ms = std::min(next_poll_ms, reading.updatedAtMs + kConfirmMs);
+        } else {
+            wait_for_release_locked();
+        }
         return;
     }
     if (!observed.present) {
+        if (retry_until_ms >= 0)
+            wait_for_release_locked();
         press_samples = 0;
         candidate.clear();
         if (empty_samples < kReleaseSamples)
             ++empty_samples;
         if (empty_samples >= kReleaseSamples)
-            ready_for_touch = true;
+            reading.waitingForRelease = false;
         return;
     }
     empty_samples = 0;
-    if (!ready_for_touch)
-        return;
     if (observed.addresses.size() != 1) {
         // One physical probe must identify exactly one supported key, never pick an arbitrary ROM.
-        ready_for_touch = false;
-        press_samples = 0;
-        candidate.clear();
+        wait_for_release_locked();
         reading.error = observed.addresses.empty() ? "Поднесён неподдерживаемый iButton"
                                                    : "Приложите только один iButton";
         return;
     }
-    if (candidate != observed.addresses.front()) {
-        candidate = observed.addresses.front();
-        press_samples = 1;
+    if (reading.waitingForRelease)
+        return;
+    if (!candidate.empty() && candidate != observed.addresses.front()) {
+        wait_for_release_locked();
+        reading.error = "Ключ iButton сменился во время чтения";
         return;
     }
-    if (++press_samples < kPressSamples)
+    candidate = observed.addresses.front();
+    if (++press_samples < kPressSamples) {
+        next_poll_ms = std::min(next_poll_ms, reading.updatedAtMs + kConfirmMs);
         return;
-    ready_for_touch = false;
+    }
+    wait_for_release_locked();
     if (reading.eventSequence == std::numeric_limits<std::uint64_t>::max()) {
         reading.available = false;
         reading.error = "Исчерпан счётчик событий iButton";
         return;
     }
     ++reading.eventSequence;
-    reading.eventAddress = candidate;
-    reading.eventAtMs = now_ms();
+    reading.eventAddress = observed.addresses.front();
+    reading.eventAtMs = reading.updatedAtMs;
 }
 }  // namespace
 
@@ -220,9 +241,7 @@ esp_err_t ibutton_configure(std::string_view portId)
     reading.error =
         portId.empty() ? "Считыватель iButton выключен" : "Ожидание считывателя iButton";
     next_poll_ms = 0;
-    empty_samples = press_samples = 0;
-    ready_for_touch = false;
-    candidate.clear();
+    wait_for_release_locked();
     return ESP_OK;
 }
 
@@ -354,9 +373,7 @@ void ibutton_require_release()
 {
     std::lock_guard<std::mutex> lock(mutex);
     ++reading.generation;
-    ready_for_touch = false;
-    empty_samples = press_samples = 0;
-    candidate.clear();
+    wait_for_release_locked();
     reading.eventAddress.clear();
     reading.eventAtMs = -1;
     next_poll_ms = 0;

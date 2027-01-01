@@ -6,6 +6,7 @@
 #include "ibutton_fake.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "esp_timer.h"
@@ -14,6 +15,7 @@
 
 namespace {
 std::mutex mutex;
+std::atomic<void (*)()> next_read_hook{nullptr};
 std::string port;
 IbuttonReading current;
 IbuttonScanSnapshot discovery;
@@ -51,6 +53,7 @@ namespace ibutton_fake {
 void reset()
 {
     std::lock_guard<std::mutex> lock(mutex);
+    next_read_hook = nullptr;
     port.clear();
     current = {};
     current.available = true;
@@ -59,6 +62,12 @@ void reset()
     physical_present = false;
     auto_fresh = ready = true;
     scans = 0;
+}
+
+/** @brief Run a fixture callback before the next simulated reader snapshot. */
+void on_next_read(void (*hook)())
+{
+    next_read_hook = hook;
 }
 
 /**
@@ -236,8 +245,11 @@ esp_err_t ibutton_configure(std::string_view requested)
  */
 IbuttonReading ibutton_read()
 {
+    if (auto hook = next_read_hook.exchange(nullptr))
+        hook();
     std::lock_guard<std::mutex> lock(mutex);
     auto result = current;
+    result.waitingForRelease = !ready;
     if (auto_fresh)
         result.updatedAtMs = now_ms();
     if (port.empty()) {

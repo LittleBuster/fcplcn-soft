@@ -9,6 +9,11 @@ namespace ibutton_fake {
 /** @brief Restore the fixture to its initial state for an independent case. */
 void reset();
 /**
+ * @brief Simulate a worker update just before the next reader snapshot.
+ * @param hook One-shot callback that can advance the clock and publish a sample.
+ */
+void on_next_read(void (*hook)());
+/**
  * @brief Present a known key to the simulated reader.
  * @param address ROM identifier of the presented iButton.
  */

@@ -29,6 +29,7 @@ export interface UI extends ReturnType<typeof import('./core.ts').createCoreUI> 
   bindHeating: ControllersUI['bindHeating'];
   newPowerBinding: ControllersUI['newPowerBinding'];
   controllersActive: ControllersUI['controllersActive'];
+  selectControllerView: ControllersUI['selectControllerView'];
   controllerNotice: ControllersUI['controllerNotice'];
   controllerSettings: ControllersUI['controllerSettings'];
   validateControllerSnapshot: ControllersUI['validateControllerSnapshot'];
@@ -310,6 +311,8 @@ export interface Item extends Named {
   mode: string;
   setpointC: number | string;
   hysteresisC: number | string;
+  minOnSeconds: number | string;
+  minOffSeconds: number | string;
   tankId: string;
   days: number[];
   startTime: string;
@@ -383,7 +386,8 @@ export interface Snapshot extends Heating, Security {
   phase: string;
   remainingSeconds: number;
   enrollmentRemainingSeconds: number;
-  reader: { available: boolean; error: string; present: boolean };
+  reader: { available: boolean; error: string; present: boolean; waitingForRelease?: boolean };
+  lastKeyError?: string;
   inhibited: boolean;
   hubSync: { version: number; connected: boolean; busy: boolean };
   thermostats: Reading[];

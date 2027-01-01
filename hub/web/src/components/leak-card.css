@@ -60,6 +60,7 @@
   height: 60px;
   stroke-width: 1.45;
 }
+.leak-card:is(.state-unknown, .state-off) .leak-heading > svg,
 .pult-kind-leaks:is(.pult-state-unknown, .pult-state-off) .leak-heading > svg {
   color: var(--muted);
 }

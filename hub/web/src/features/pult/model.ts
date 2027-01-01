@@ -41,7 +41,7 @@ export const pultIcons: Record<PultFilter, IconName> = {
   meteo: 'weather',
   tanks: 'tank',
   irrigation: 'irrigation',
-  leaks: 'leak',
+  leaks: 'droplet',
   power: 'electricity',
   heating: 'boiler',
   security: 'shield',

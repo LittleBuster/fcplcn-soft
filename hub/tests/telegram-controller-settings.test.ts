@@ -155,7 +155,9 @@ test('Telegram preserves NTC calibration when toggling Meteo', async () => {
 });
 
 test('Telegram writes only editable module fields and preserves the neighboring thermostat settings', async () => {
-  const { actions, calls } = fixture();
+  const { actions, calls, settings } = fixture();
+  const items = settings.get('thermostats')!.items as Record<string, unknown>[];
+  Object.assign(items[0], { minOnSeconds: 0, minOffSeconds: 180 });
   await updateTelegramControllerSetting(
     actions,
     target,
@@ -170,7 +172,7 @@ test('Telegram writes only editable module fields and preserves the neighboring 
       baseRevision: 10,
       enabled: true,
       items: [
-        { ...thermostat, setpointC: 23.5 },
+        { ...thermostat, setpointC: 23.5, minOnSeconds: 0, minOffSeconds: 180 },
         { ...thermostat, id: 'spare', name: 'Другой контур', relayId: 'rly-0/8' },
       ],
     },

@@ -69,6 +69,8 @@ const controllerFields: Record<ControllerKind, readonly string[]> = {
     'sensorName',
     'sensorAvailable',
     'temperatureC',
+    'minOnSeconds',
+    'minOffSeconds',
     'minimumOnSeconds',
     'minimumOffSeconds',
   ],

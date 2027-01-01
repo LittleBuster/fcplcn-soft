@@ -476,7 +476,13 @@ test('thermostat history observes current live relay reports without coalescing 
     onThermostats: (device) => observed.push(device.controllers.thermostats?.data.items),
   });
   const topic = 'controllers/thermostats/status';
-  const heating = { id: 'floor', name: 'Тёплый пол', actual: true };
+  const heating = {
+    id: 'floor',
+    name: 'Тёплый пол',
+    actual: true,
+    minOnSeconds: 0,
+    minOffSeconds: 180,
+  };
   const idle = { ...heating, actual: false };
   const report = { enabled: true, bootId: boot, uptimeMs: 100_000, commandSequence: 0 };
   try {
@@ -491,6 +497,8 @@ test('thermostat history observes current live relay reports without coalescing 
     f.receive(topic, { ...report, uptimeMs: 100_100, items: [idle] });
     f.receive(topic, { ...report, uptimeMs: 100_200, items: [heating] }, true);
     assert.deepEqual(observed, [[heating], [idle]]);
+    const snapshot = projectPublicDevice(f.registry.snapshot().devices[0]);
+    assert.deepEqual(snapshot.controllers.thermostats?.data.items, [idle]);
   } finally {
     f.registry.close();
   }

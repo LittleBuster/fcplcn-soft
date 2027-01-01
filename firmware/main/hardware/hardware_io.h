@@ -122,6 +122,26 @@ esp_err_t hardware_io_set_relay_recovery(std::string_view id, HardwareRelayRecov
  */
 esp_err_t hardware_io_set_led(std::string_view id, bool on);
 
+/** @brief Non-blocking confirmation patterns for the board's GPIO buzzer. */
+enum class HardwareBuzzerPattern {
+    None,  ///< No pending confirmation.
+    TwoShort,  ///< Two 100 ms tones separated by 100 ms of silence.
+    OneLong,  ///< One continuous 500 ms tone.
+};
+
+/**
+ * @brief Request a confirmation from the profile's GPIO buzzer.
+ * @param pattern Tone sequence. None and boards without this output are ignored.
+ * @note Returns immediately. Only the latest pending pattern is retained. Alarms take priority.
+ */
+void hardware_io_beep(HardwareBuzzerPattern pattern);
+
+/**
+ * @brief Start or stop repeating long tones on the optional board buzzer without blocking.
+ * @param active Latched alarm demand. Repeated requests leave the cadence unchanged.
+ */
+void hardware_io_set_buzzer_alarm(bool active);
+
 /**
  * @brief Queue a bounded asynchronous scan of addresses 0x08..0x77 on all profile buses.
  * @details A running scan is not restarted. Work is interleaved with ordinary I/O,

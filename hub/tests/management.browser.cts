@@ -326,13 +326,30 @@ async function checkManagement({
   assert.deepEqual(Object.fromEntries(buttonFields), expectedBinding);
   await expect(targetPicker).toHaveValue(remoteTarget);
 
-  await row('buttons', bindingId!).locator('[data-button-remove]').click();
-  await save('buttons');
-  if (!previousButtons.enabled) {
+  if (previousButtons.enabled) {
+    await row('buttons', bindingId!).locator('[data-button-remove]').click();
+    await save('buttons');
+  } else {
+    // Disable the configured module itself so the PLC must release its reserved input.
+    const enabled = frame.locator('#buttons-enabled');
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await enabled.click();
+    await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+    await expect(targetPicker).toHaveValue(remoteTarget);
+    const owner = async () =>
+      (await read('/controllers')).resources.find((port: Fixture) => port.id === buttonInput)
+        ?.ownerController;
+    assert.equal(await owner(), 'buttons');
+
     const pendingDisable = response(buttonsRoute);
-    await frame.locator('#buttons-enabled').click();
-    assert.equal((await pendingDisable).status(), 200);
-    await expect(frame.locator('#buttons-enabled')).toHaveAttribute('aria-pressed', 'false');
+    page.once('dialog', (dialog) => dialog.accept());
+    await enabled.click();
+    const disabled = await pendingDisable;
+    assert.equal(disabled.status(), 200, await disabled.text());
+    assert.deepEqual(disabled.request().postDataJSON().items, []);
+    await expect(enabled).toHaveAttribute('aria-pressed', 'false');
+    await expect(row('buttons', bindingId!)).toHaveCount(0);
+    assert.equal(await owner(), null);
   }
   const resetButtons = await read(buttonsRoute);
   assert.equal(resetButtons.enabled, previousButtons.enabled);
@@ -350,6 +367,12 @@ async function checkManagement({
   await field('thermostats', thermostat!, 'mode').selectOption('cooling');
   await field('thermostats', thermostat!, 'setpointC').fill('24');
   await field('thermostats', thermostat!, 'hysteresisC').selectOption('2');
+  const minOn = field('thermostats', thermostat!, 'minOnSeconds');
+  const minOff = field('thermostats', thermostat!, 'minOffSeconds');
+  await expect(minOn).toHaveValue('60');
+  await expect(minOff).toHaveValue('60');
+  await minOn.fill('0');
+  await minOff.fill('180');
   await save('thermostats');
   const thermo = (await read('/controllers/thermostats')).items.find(
     (item: Fixture) => item.id === thermostat,
@@ -357,6 +380,8 @@ async function checkManagement({
   assert.equal(thermo.mode, 'cooling');
   assert.equal(thermo.setpointC, 24);
   assert.equal(thermo.hysteresisC, 2);
+  assert.equal(thermo.minOnSeconds, 0);
+  assert.equal(thermo.minOffSeconds, 180);
   assert.equal(thermo.meteoId, sensor);
 
   await open('tanks');
@@ -449,7 +474,12 @@ async function checkManagement({
   const backupFile = path.join(artifacts, 'hub-plc-backup.json');
   await download.saveAs(backupFile);
   const backup = JSON.parse(await fs.readFile(backupFile, 'utf8'));
-  assert.equal(backup.version, 10);
+  assert.equal(backup.version, 24);
+  const savedThermostat = backup.controllers.thermostats.items.find(
+    (item: Fixture) => item.id === thermostat,
+  );
+  assert.equal(savedThermostat.minOnSeconds, 0);
+  assert.equal(savedThermostat.minOffSeconds, 180);
   assert.equal(backup.config.device.name, 'PLC · настроен через хаб');
   assert.ok(backup.controllers.sockets.items.some((item: Fixture) => item.id === socket));
   assert.ok(backup.controllers.tanks.items.some((item: Fixture) => item.id === tank));

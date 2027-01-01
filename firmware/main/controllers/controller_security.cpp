@@ -356,13 +356,14 @@ void log_siren_feedback(bool on)
 }
 
 /**
- * @brief Request the autonomous siren target with bounded retries and honest readback errors.
+ * @brief Drive the onboard alarm and request the optional siren relay with bounded retries.
  * @param[in] on Latched-alarm demand, never a remotely queued raw relay ON.
  * @param[in] nowUs Current monotonic uptime for retry pacing.
  * @pre Hold controller_mutex.
  */
 void drive_security_siren(bool on, std::int64_t nowUs)
 {
+    hardware_io_set_buzzer_alarm(on);
     const auto& id = security_configuration().security.sirenRelayId;
     if (id.empty())
         return;
@@ -400,11 +401,10 @@ void drive_security_siren(bool on, std::int64_t nowUs)
 
 /**
  * @brief Consume one driver-confirmed physical iButton touch, including ignored/enrollment events.
- * @param[in] nowUs Current monotonic uptime.
  * @param[in] allowChange True when a physical key may change the committed arming permission.
  * @pre Hold controller_mutex. Permission changes additionally require the settings writer guard.
  */
-void process_security_key(std::int64_t nowUs, bool allowChange)
+void process_security_key(bool allowChange)
 {
     const auto reader = ibutton_read();
     if (!security_runtime.readerBaseline
@@ -417,26 +417,33 @@ void process_security_key(std::int64_t nowUs, bool allowChange)
     if (reader.eventSequence <= security_runtime.consumedEvent)
         return;
     security_runtime.consumedEvent = reader.eventSequence;
-    if (!allowChange)
-        return;
+    // The sensor task may have published the touch while the zones were being sampled.
+    // Compare against a clock sampled after the snapshot, never the start of the step.
+    const auto nowUs = esp_timer_get_time();
     const auto nowMs = nowUs / 1000;
-    if (security_runtime.enrollmentUntilUs > nowUs || !security_reader_fresh(reader, nowMs)
-        || reader.eventAtMs < 0 || reader.eventAtMs > nowMs
-        || nowMs - reader.eventAtMs > kKeyEventFreshMs)
+    if (security_runtime.enrollmentUntilUs > nowUs
+        || (security_runtime.enrollmentUntilUs > 0
+            && reader.eventAtMs < (security_runtime.enrollmentUntilUs + 999) / 1000))
         return;
+    const auto reject = [](const char* reason) {
+        security_runtime.lastKeyName.clear();
+        security_runtime.lastKeyError = reason;
+        fcplcn::log::write(fcplcn::log::Level::Warning, "security", "%s", reason);
+    };
+    if (!allowChange)
+        return reject("Настройки заняты. Уберите ключ iButton и приложите снова");
+    if (!security_reader_fresh(reader, nowMs) || reader.eventAtMs < 0 || reader.eventAtMs > nowMs
+        || nowMs - reader.eventAtMs > kKeyEventFreshMs)
+        return reject("Нет свежего подтверждения iButton. Уберите ключ и приложите снова");
     const auto& config = security_configuration();
     if (!config.enabled || config.boardId != board_profile_active().id)
-        return;
+        return reject("Управление охраной по iButton отключено");
     const auto key = std::find_if(
         config.security.keys.begin(), config.security.keys.end(), [&](const auto& item) {
             return item.address == reader.eventAddress;
         });
-    if (key == config.security.keys.end()) {
-        security_runtime.lastKeyName.clear();
-        security_runtime.lastKeyError = "Неизвестный ключ iButton";
-        fcplcn::log::write(fcplcn::log::Level::Warning, "security", "Неизвестный ключ iButton");
-        return;
-    }
+    if (key == config.security.keys.end())
+        return reject("Неизвестный ключ iButton");
     security_runtime.lastKeyName = key->name;
     SecuritySyncGuard sync;
     const auto plan = sync.plan(config.armed, nowMs, reader.eventAtMs);
@@ -621,6 +628,7 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
     }
     if (!armed) {
         security_runtime.disarmInhibited = true;
+        hardware_io_set_buzzer_alarm(false);
         if (!config.security.sirenRelayId.empty()
             && hardware_io_set_relay(config.security.sirenRelayId, false) != ESP_OK) {
             security_runtime.outputError = "Снятие запрошено, но выключение сирены не подтверждено";
@@ -671,6 +679,9 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
                     : 0;
             security_runtime.enrollmentUntilUs = 0;
         }
+        if (changedMode)
+            hardware_io_beep(armed ? HardwareBuzzerPattern::TwoShort
+                                   : HardwareBuzzerPattern::OneLong);
         if (changedMode || clearedAlarm)
             fcplcn::log::write(fcplcn::log::Level::Info,
                                "security",
@@ -723,7 +734,7 @@ void security_step_locked(bool allowCommit)
 {
     const auto nowUs = esp_timer_get_time();
     sample_security_zones(nowUs);
-    process_security_key(nowUs, allowCommit);
+    process_security_key(allowCommit);
     auto& config = security_configuration();
     if (!config.enabled || config.boardId != board_profile_active().id || !config.armed
         || security_runtime.disarmInhibited) {
@@ -913,6 +924,7 @@ update_security_locked(const cJSON* request, std::string& error, std::unique_loc
         error = "Настройки охраны изменились. Обновите страницу";
         return SocketResult::Conflict;
     }
+    const bool disarming = config.armed && !replacement.enabled;
     replacement.armed = replacement.enabled && config.armed;
     replacement.triggered = replacement.enabled && config.triggered;
     if (!valid_configuration(replacement, true, ControllerKind::Security)) {
@@ -938,6 +950,7 @@ update_security_locked(const cJSON* request, std::string& error, std::unique_loc
     ++replacement.revision;
     if (!replacement.enabled || config.security.sirenRelayId != replacement.security.sirenRelayId) {
         security_runtime.disarmInhibited = config.armed || config.triggered;
+        hardware_io_set_buzzer_alarm(false);
         for (const auto* relayId :
              {&config.security.sirenRelayId, &replacement.security.sirenRelayId}) {
             if (!relayId->empty() && hardware_io_set_relay(*relayId, false) != ESP_OK)
@@ -961,6 +974,8 @@ update_security_locked(const cJSON* request, std::string& error, std::unique_loc
         return unavailable(error, service_error.c_str());
     }
     apply_security_config();
+    if (disarming)
+        hardware_io_beep(HardwareBuzzerPattern::OneLong);
     service_error.clear();
     error.clear();
     return SocketResult::Ok;
@@ -1041,12 +1056,11 @@ SecurityZoneStatus security_zone_status_locked(std::size_t row)
 /**
  * @brief Apply the guard controller's reader freshness limit to a current sample.
  * @param reading Borrowed iButton observation.
- * @param nowUs Current monotonic uptime in microseconds.
  * @return True when the reader's presence observation is still valid.
  */
-bool security_reader_status_fresh(const IbuttonReading& reading, std::int64_t nowUs)
+bool security_reader_status_fresh(const IbuttonReading& reading)
 {
-    return security_reader_fresh(reading, nowUs / 1000);
+    return security_reader_fresh(reading, esp_timer_get_time() / 1000);
 }
 
 /**
@@ -1114,9 +1128,10 @@ cJSON* security_status_locked(bool withKeys)
     auto* inputs = ports ? cJSON_AddArrayToObject(ports, "inputs") : nullptr;
     auto* sensors = ports ? cJSON_AddArrayToObject(ports, "sensors") : nullptr;
     if (!readerJson || (withKeys && !keys) || !items || !relays || !inputs || !sensors
-        || !cJSON_AddBoolToObject(
-            readerJson, "available", security_reader_status_fresh(reader, nowUs))
+        || !cJSON_AddBoolToObject(readerJson, "available", security_reader_status_fresh(reader))
         || !cJSON_AddBoolToObject(readerJson, "present", reader.present)
+        || (withKeys
+            && !cJSON_AddBoolToObject(readerJson, "waitingForRelease", reader.waitingForRelease))
         || !cJSON_AddStringToObject(readerJson, "error", reader.error.c_str())
         || !cJSON_AddNumberToObject(
             readerJson, "updatedAtUptimeMs", static_cast<double>(reader.updatedAtMs)))

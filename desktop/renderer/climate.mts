@@ -4,7 +4,8 @@
  */
 import type { Channel, State, ThermostatPoint } from '../model.js';
 import { icon } from './icons.mjs';
-import { empty, esc, fmt, stateLabel, time } from './views.mjs';
+import { thermostatDisplay } from './tiles.js';
+import { empty, esc, fmt, fmtSetpoint, stateLabel, time } from './views.mjs';
 
 const periods = [
   [6, '6 часов'],
@@ -18,13 +19,10 @@ const reading = (n: unknown) => (valid(n) ? fmt(n) + ' °C' : '—');
 
 /** @brief Render one selectable thermostat zone. */
 function zone(d: Channel, selected: Channel) {
-  const floor = /(?:^|\s)пол(?:$|\s)|floor/iu.test(d.name);
-  const radiator = 'M4 5v14m4-14v14m4-14v14m4-14v14M2 8h2m12 0h5V5m-5 11h5v3M4 7h12M4 17h12';
-  const underfloor = 'M2 20h20M6 16c3-4-3-7 0-11m6 11c3-4-3-7 0-11m6 11c3-4-3-7 0-11';
   const name = d.room || d.name;
   const detail = d.room ? d.name : d.deviceName;
   return `<button type="button" class="climate-zone" data-zone="${esc(d.id)}" aria-pressed="${d === selected}">
-   <span class="climate-icon"><svg class="icon" width="23" height="23" viewBox="0 0 24 24" aria-hidden="true"><path d="${floor ? underfloor : radiator}"/></svg></span>
+   <span class="climate-icon">${thermostatDisplay(d).svg}</span>
    <span class="climate-zone-name"><strong>${esc(name)}</strong><small>${esc(d.online ? detail : 'Нет связи')}</small></span>
    <b>${d.online ? reading(d.temperatureC) : '—'}</b>
  </button>`;
@@ -41,15 +39,15 @@ function controls(s: State, d: Channel) {
   return `<div class="climate-readings row">
   <div class="climate-current">
    <div><h2>${esc(d.room || d.name)}</h2>
-   <span class="climate-status ${d.online && d.actual === true ? 'climate-warm' : ''}">${stateLabel(d)}</span></div>
+   <span class="climate-status ${thermostatDisplay(d).state === 'heating' ? 'climate-warm' : ''}">${stateLabel(d)}</span></div>
    <strong>${d.online && valid(d.temperatureC) ? fmt(d.temperatureC) + '<small> °C</small>' : '—'}</strong>
   </div>
   <div class="climate-target">
    <span>${writable ? '' : icon('lock', 14)} Заданная температура</span>
    <div class="climate-adjust">
-    ${writable ? `<button type="button" data-adjust="-0.5" aria-label="Уменьшить заданную температуру">${icon('minus')}</button>` : ''}
-    <strong>${d.online ? reading(d.setpointC) : '—'}</strong>
-    ${writable ? `<button type="button" data-adjust="0.5" aria-label="Увеличить заданную температуру">${icon('plus')}</button>` : ''}
+    ${writable ? `<button type="button" data-adjust="-1" aria-label="Уменьшить заданную температуру">${icon('minus')}</button>` : ''}
+    <strong>${d.online && valid(d.setpointC) ? fmtSetpoint(d.setpointC) + ' °C' : '—'}</strong>
+    ${writable ? `<button type="button" data-adjust="1" aria-label="Увеличить заданную температуру">${icon('plus')}</button>` : ''}
    </div>
   </div>
  </div>`;

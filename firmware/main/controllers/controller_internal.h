@@ -66,7 +66,7 @@ inline constexpr std::size_t kMaxBlobBytes = kSettingsMaxBlobBytes;
 inline constexpr std::int64_t kDebounceUs = 50'000;
 inline constexpr std::int64_t kPressLockoutUs = 300'000;
 inline constexpr unsigned kPressConfirmSamples = 3;
-inline constexpr std::uint32_t kLegacyMaxDwellSeconds = 86'400;
+inline constexpr std::uint32_t kThermostatMaxDwellSeconds = 86'400;
 inline constexpr std::int64_t kRetryUs = 1'000'000;
 inline constexpr std::size_t kOperativeControllerCount = 7;
 inline constexpr std::size_t kControllerCount = 11;
@@ -101,6 +101,9 @@ inline constexpr std::uint8_t kHeatingPumpDelayStorageVersion = 23;
 inline constexpr std::array<std::uint8_t, 8> kHeatingFloorProbesMagic{
     {'F', 'C', 'C', 'T', 'R', 'L', '2', '4'}};
 inline constexpr std::uint8_t kHeatingFloorProbesStorageVersion = 24;
+inline constexpr std::array<std::uint8_t, 8> kThermostatDwellMagic{
+    {'F', 'C', 'C', 'T', 'R', 'L', '2', '5'}};
+inline constexpr std::uint8_t kThermostatDwellStorageVersion = 25;
 inline constexpr std::size_t kModbusControllerIdBytes = 16;
 inline constexpr std::size_t kModbusControllerItemIdBytes = 2 * kSocketMaxIdBytes + 1;
 inline constexpr std::size_t kModbusControllerMetricBytes = 32;
@@ -287,6 +290,8 @@ struct Item {
     std::string meteoId;  ///< Local Meteo item ID or a qualified device/item reference.
     ThermostatMode mode = ThermostatMode::Heating;
     double setpointC = 22, hysteresisC = 1;
+    std::uint32_t minOnSeconds = kThermostatMinimumCycleSeconds;  ///< Hold before regular OFF.
+    std::uint32_t minOffSeconds = kThermostatMinimumCycleSeconds;  ///< Hold before regular ON.
     bool state = false;
     bool enabled = false;
     SecuritySensorType securityType = SecuritySensorType::Reed;
@@ -849,6 +854,8 @@ cJSON* device_reading_json(const MeteoDeviceReading& device, bool enabled, std::
 cJSON* meteo_status_locked(bool includeOneWireInventory = true);
 
 bool parse_thermostat_item(const cJSON* json, Item& item, bool backup = false);
+
+bool has_custom_thermostat_dwell(const Configuration& thermostats);
 
 ControllerResult update_thermostats_locked(const cJSON* request,
                                            std::string& error,

@@ -1,0 +1,11 @@
+/* Значки категорий без состояния наследуют цвет интерфейса. */
+.icon[data-heater] {
+  color: var(--muted);
+}
+.icon[data-heater='holding'],
+.icon[data-heater='heating'] {
+  color: var(--amber, var(--gold));
+}
+.icon[data-heater]:not([data-heater='heating']) .heat-waves {
+  stroke: var(--muted);
+}

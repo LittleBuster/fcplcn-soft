@@ -5,8 +5,9 @@
 'use strict';
 import type { SimRecord } from './model.ts';
 const {
-  validLegacyThermostatDurations,
-  withoutLegacyThermostatDurations,
+  validThermostatDurations,
+  hasCustomThermostatDurations,
+  withoutThermostatDurations,
 } = require('./thermostat_policy.cts');
 const crypto: typeof import('node:crypto') = require('node:crypto');
 const {
@@ -214,6 +215,47 @@ function validSettings(config: SimRecord, profiles: SimRecord[]) {
   );
 }
 
+/** @brief Select the oldest portable format able to represent every saved controller setting. */
+function backupVersion({ thermostats, heating, power, meteo, buttons, leaks }: SimRecord) {
+  if (thermostats.items.some(hasCustomThermostatDurations)) return 24;
+  if (usesHeatingV23(heating)) return 23;
+  if (usesHeatingV22(heating)) return 22;
+  if (usesHeatingV21(heating)) return 21;
+  if (power) return 20;
+  if (usesHeatingV19(heating)) return 19;
+  if (usesHeatingExtension(heating)) return 18;
+  if (heating) return 17;
+  if (usesRs485Controls(meteo, buttons)) return 16;
+  if (meteo.rs485Server || usesModbusSensorModel(meteo)) return 15;
+  if (usesNtc(meteo)) return 14;
+  if (leaks) return 13;
+  if (buttons) return 12;
+  return meteo.rs485 ? 11 : 10;
+}
+
+/** @brief Keep the v6 migration separate from the identical field names introduced in v24. */
+function validBackupThermostats(module: SimRecord, version: number) {
+  if (!object(module, ['enabled', 'items']) || !Array.isArray(module.items)) return false;
+  const timed = version === 6 || version === 24;
+  const fields = [
+    'id',
+    'name',
+    'meteoId',
+    'relayId',
+    'mode',
+    'setpointC',
+    'hysteresisC',
+    ...(version >= 5 ? ['inputId', 'enabled'] : []),
+    ...(timed ? ['minOnSeconds', 'minOffSeconds'] : []),
+  ];
+  return (
+    module.items.every(
+      (item: SimRecord) => object(item, fields) && (!timed || validThermostatDurations(item, true)),
+    ) &&
+    (version !== 24 || module.items.some(hasCustomThermostatDurations))
+  );
+}
+
 /** @brief Expand older backup versions with the same default module/mode migration as firmware. */
 function backupControllers(document: SimRecord) {
   return {
@@ -240,7 +282,10 @@ function backupControllers(document: SimRecord) {
         ? {
             ...document.controllers.thermostats,
             items: document.controllers.thermostats.items.map((item: SimRecord) => ({
-              ...(document.version === 6 ? withoutLegacyThermostatDurations(item) : item),
+              ...(document.version === 6 ||
+              (document.version === 24 && !hasCustomThermostatDurations(item))
+                ? withoutThermostatDurations(item)
+                : item),
               ...(document.version === 4 ? { inputId: '', enabled: true } : {}),
             })),
           }
@@ -267,7 +312,7 @@ function validateBackup(
     document.format !== 'fcplcn-config' ||
     !Number.isInteger(document.version) ||
     document.version < 1 ||
-    document.version > 23 ||
+    document.version > 24 ||
     document.product !== 'FCPLCn'
   ) {
     return { status: 400, error: 'Неподдерживаемый формат резервной копии' };
@@ -314,7 +359,9 @@ function validateBackup(
                   'irrigation',
                   ...(document.version === 12 ? ['buttons'] : []),
                   ...(document.version === 13 ? ['leaks'] : []),
-                  ...(document.version >= 17 && document.version !== 20 ? ['heating'] : []),
+                  ...(document.version >= 17 && document.version !== 20 && document.version < 24
+                    ? ['heating']
+                    : []),
                   ...(document.version === 20 ? ['power'] : []),
                 ]
               : document.version >= 9
@@ -322,15 +369,17 @@ function validateBackup(
                 : document.version >= 8
                   ? ['sockets', 'lights', 'meteo', 'thermostats', 'security']
                   : ['sockets', 'lights', 'meteo', 'thermostats'],
-      document.version === 20
-        ? ['buttons', 'leaks', 'heating']
-        : document.version >= 21
-          ? ['buttons', 'leaks', 'power']
-          : document.version >= 14
-            ? ['buttons', 'leaks']
-            : document.version === 13
-              ? ['buttons']
-              : [],
+      document.version === 24
+        ? ['buttons', 'leaks', 'heating', 'power']
+        : document.version === 20
+          ? ['buttons', 'leaks', 'heating']
+          : document.version >= 21
+            ? ['buttons', 'leaks', 'power']
+            : document.version >= 14
+              ? ['buttons', 'leaks']
+              : document.version === 13
+                ? ['buttons']
+                : [],
     ) ||
     (document.version === 17 && !heatingFieldsMatch(document.controllers.heating, [], [])) ||
     (document.version === 18 &&
@@ -349,14 +398,15 @@ function validateBackup(
       (!heatingFieldsMatch(heating, [...heatingFields, ...heatingTimingFields], []) ||
         !usesHeatingV22(heating) ||
         (guard && Object.hasOwn(guard, 'powerLineId') && !usesHeatingV21(heating)))) ||
-    (document.version === 23 &&
-      (!usesHeatingV23(heating) ||
+    ((document.version === 23 ||
+      (document.version === 24 && Object.hasOwn(document.controllers, 'heating'))) &&
+      ((document.version === 23 && !usesHeatingV23(heating)) ||
         !heatingFieldsMatch(
           heating,
           [
             ...heatingFields,
             ...(usesHeatingV22(heating) ? heatingTimingFields : []),
-            'floorProbes',
+            ...(usesHeatingV23(heating) ? ['floorProbes'] : []),
           ],
           [],
         ) ||
@@ -371,49 +421,8 @@ function validateBackup(
           ) ||
           (hasModbus && !meteo.rs485)
         : meteo?.rs485 !== undefined || hasModbus) ||
-    (document.version === 4 &&
-      (!object(document.controllers.thermostats, ['enabled', 'items']) ||
-        !Array.isArray(document.controllers.thermostats.items) ||
-        document.controllers.thermostats.items.some(
-          (item: SimRecord) =>
-            !object(item, ['id', 'name', 'meteoId', 'relayId', 'mode', 'setpointC', 'hysteresisC']),
-        ))) ||
-    (document.version === 5 &&
-      (!object(document.controllers.thermostats, ['enabled', 'items']) ||
-        !Array.isArray(document.controllers.thermostats.items) ||
-        document.controllers.thermostats.items.some(
-          (item: SimRecord) =>
-            !object(item, [
-              'id',
-              'name',
-              'meteoId',
-              'relayId',
-              'inputId',
-              'enabled',
-              'mode',
-              'setpointC',
-              'hysteresisC',
-            ]),
-        ))) ||
-    (document.version === 6 &&
-      (!object(document.controllers.thermostats, ['enabled', 'items']) ||
-        !Array.isArray(document.controllers.thermostats.items) ||
-        document.controllers.thermostats.items.some(
-          (item: SimRecord) =>
-            !object(item, [
-              'id',
-              'name',
-              'meteoId',
-              'relayId',
-              'inputId',
-              'enabled',
-              'mode',
-              'setpointC',
-              'hysteresisC',
-              'minOnSeconds',
-              'minOffSeconds',
-            ]) || !validLegacyThermostatDurations(item, true),
-        ))) ||
+    (document.version >= 4 &&
+      !validBackupThermostats(document.controllers.thermostats, document.version)) ||
     controllers.validateRestore(backupControllers(document))
   ) {
     return { status: 400, error: 'Резервная копия содержит неполные или некорректные настройки' };
@@ -439,6 +448,7 @@ module.exports = {
   verifier,
   verifyPassword,
   validateBackup,
+  backupVersion,
   backupControllers,
   mergeDisplaySettings,
   text,

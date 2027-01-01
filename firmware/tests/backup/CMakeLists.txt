@@ -43,6 +43,8 @@ add_test(NAME fcplcn_backup_modbus_control_clone
     COMMAND fcplcn_backup_tests modbus_control_clone)
 add_test(NAME fcplcn_backup_heating_clone COMMAND fcplcn_backup_tests heating_clone)
 set_tests_properties(fcplcn_backup_heating_clone PROPERTIES TIMEOUT 20)
+add_test(NAME fcplcn_backup_thermostat_dwell_clone COMMAND fcplcn_backup_tests thermostat_dwell_clone)
+set_tests_properties(fcplcn_backup_thermostat_dwell_clone PROPERTIES TIMEOUT 20)
 add_test(NAME fcplcn_backup_power_clone COMMAND fcplcn_backup_tests power_clone)
 set_tests_properties(fcplcn_backup_power_clone PROPERTIES TIMEOUT 20)
 set_tests_properties(fcplcn_backup_modbus_control_clone PROPERTIES TIMEOUT 15)

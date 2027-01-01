@@ -77,7 +77,7 @@ inline constexpr std::uint16_t kSocketStorageVersion = 1;
  * identity. */
 inline constexpr std::uint16_t kControllerStorageVersion = 11;
 
-/** @brief Fixed minimum regular ON and OFF durations for all thermostats, in seconds. */
+/** @brief Default ON and OFF dwell for new thermostats and configurations without durations. */
 inline constexpr std::uint32_t kThermostatMinimumCycleSeconds = 60;
 
 /** @brief Maximum total relay-owning rows across Sockets, Lights and Thermostats. */

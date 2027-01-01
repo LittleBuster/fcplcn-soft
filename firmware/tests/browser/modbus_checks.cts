@@ -145,6 +145,7 @@ async function checkControllerReadings({
       ['sockets', 'relay', 'actual', 1],
       ['lights', 'lamp', 'state', 0],
       ['thermostats', 'heat', 'setpointC', 215],
+      ['thermostats', 'heat', 'holdRemainingMinutes', 0],
       ['security', '', 'phase', 0],
       ['security', 'door', 'entryDelay', 0],
       ['tanks', 'tank', 'fillLevel', 2],

@@ -37,9 +37,15 @@ async function checkIrrigation({
   await expect(sprinkler).toHaveCSS('height', '60px');
   await expect(garden.locator('.irrigation-schedule')).toHaveText('Пн, Ср, Пт · 07:00 · 15 мин');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  const spray = sprinkler.locator('path[stroke]');
+  await expect(spray).toHaveCSS(
+    'stroke',
+    await sprinkler.evaluate((el) => getComputedStyle(el).color),
+  );
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(state).toHaveText('Ожидает старта');
+  await expect(spray).toHaveCSS('stroke', 'rgb(119, 197, 250)');
 
   const overview = base + '/api/v1/overview';
   let dry = true,

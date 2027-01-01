@@ -38,6 +38,8 @@ void fail_commit();
 void fail_write();
 /** @brief Damage persisted state to exercise recovery at startup. */
 void corrupt_storage();
+/** @brief Return whether the controller requests repeating buzzer pulses. */
+bool buzzer_alarm();
 /**
  * @brief Inspect the physical level of one simulated relay.
  * @param index Index of the selected channel.

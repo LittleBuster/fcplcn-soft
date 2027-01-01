@@ -45,6 +45,7 @@ bool fram_present = true, fram_commit_error = false;
 constexpr std::array<std::uint8_t, 8> fram_commit_marker = {
     0x46, 0x43, 0x43, 0x4d, 0x54, 0x30, 0x31, 0xa5};
 std::vector<std::string> event_log;
+bool buzzer_alarm_requested = false;
 
 /**
  * @brief Resolve a hardware channel identifier to the corresponding array index.
@@ -66,6 +67,7 @@ int index(std::string_view id, bool relay)
 /** @brief Populate simulated input and relay state for the selected board. */
 void initialize_channels()
 {
+    buzzer_alarm_requested = false;
     pulse_ends.fill(0);
     for (auto* group : {&relays, &inputs})
         for (auto& c : *group) {
@@ -288,6 +290,13 @@ void corrupt_storage()
             value.second = {'b', 'a', 'd'};
 }
 
+/** @brief Return the repeating alarm demand independently of one-shot confirmations. */
+bool buzzer_alarm()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return buzzer_alarm_requested;
+}
+
 /**
  * @brief Inspect the physical level of one simulated relay.
  * @param i Zero-based channel index.
@@ -468,6 +477,26 @@ esp_err_t hardware_io_read_relay(std::string_view id, HardwareIoChannelState& c)
 esp_err_t hardware_io_read_input(std::string_view id, HardwareIoChannelState& c)
 {
     return read_channel(id, c, false);
+}
+
+/**
+ * @brief Record each buzzer request alongside persistence and relay operations.
+ * @param pattern Confirmation pattern requested by the controller.
+ */
+void hardware_io_beep(HardwareBuzzerPattern pattern)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    event_log.push_back("beep:" + std::to_string(static_cast<unsigned>(pattern)));
+}
+
+/**
+ * @brief Track the alarm requested by the security controller.
+ * @param active Whether the local buzzer should repeat until disarmed.
+ */
+void hardware_io_set_buzzer_alarm(bool active)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    buzzer_alarm_requested = active;
 }
 
 /**

@@ -305,6 +305,9 @@ bool state_record_key(const SettingsBytes& record, StateJournalKey& key)
                             kHeatingFloorProbesMagic.end(),
                             record.begin())
                  && record[8] == kHeatingFloorProbesStorageVersion)
+             || (std::equal(
+                     kThermostatDwellMagic.begin(), kThermostatDwellMagic.end(), record.begin())
+                 && record[8] == kThermostatDwellStorageVersion)
              || (std::equal(kLeaksMagic.begin(), kLeaksMagic.end(), record.begin())
                  && record[8] == kLeaksStorageVersion)
              || (std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), record.begin())
@@ -340,6 +343,7 @@ StateJournalPayload encode_states(const Configurations& configs)
     const auto& meteo = configs[index(ControllerKind::Meteo)];
     const bool leaks = has_ntc_settings(meteo) || has_modbus_server_settings(meteo)
                        || has_modbus_sensor_models(meteo) || has_rs485_control_settings(configs)
+                       || has_custom_thermostat_dwell(configs[index(ControllerKind::Thermostats)])
                        || has_leaks_settings(configs[index(ControllerKind::Leaks)])
                        || has_heating_settings(configs[index(ControllerKind::Heating)])
                        || has_power_settings(configs[index(ControllerKind::Power)]);
@@ -394,7 +398,8 @@ esp_err_t apply_states(const StateJournalPayload& payload,
         || recordVersion == kBoilerProtectionStorageVersion || recordVersion == kPowerStorageVersion
         || recordVersion == kBoilerPowerInterlockStorageVersion
         || recordVersion == kHeatingPumpDelayStorageVersion
-        || recordVersion == kHeatingFloorProbesStorageVersion;
+        || recordVersion == kHeatingFloorProbesStorageVersion
+        || recordVersion == kThermostatDwellStorageVersion;
     // FCCTRL12/13 retain v11 state layout. FCCTRL14 and later append the leak section.
     if (leaks || recordVersion == kRs485StorageVersion || recordVersion == kButtonsStorageVersion)
         recordVersion = kControllerStorageVersion;

@@ -295,6 +295,7 @@ struct BoardProfile {
     const BoardLed* leds;  ///< Borrowed local LED table.
     std::size_t ledCount;  ///< Number of LED channels.
     bool ledDriverImplemented;  ///< Whether local LED control is implemented.
+    int buzzerGpio = -1;  ///< Active-high sounder output, or -1 without a direct GPIO buzzer.
     const BoardSensorPort* sensorPorts;  ///< Borrowed local sensor-port table.
     std::size_t sensorPortCount;  ///< Number of sensor ports.
     std::optional<BoardRs485> rs485;  ///< Optional transceiver wiring.

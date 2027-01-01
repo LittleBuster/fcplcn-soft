@@ -24,6 +24,7 @@ import {
   TilePages,
   moveTile,
   mountAvatarEditor,
+  thermostatDisplay,
   readAvatar,
 } from './tiles.js';
 import {
@@ -46,6 +47,7 @@ import {
   empty,
   esc,
   fmt,
+  fmtSetpoint,
   roleName,
   symbol,
   tone,
@@ -1156,7 +1158,7 @@ function toggle(item: Channel) {
   );
 }
 /** @brief Change the requested thermostat setpoint. */
-function adjust(item: Channel, by = 0) {
+function adjust(item: Channel, by: number) {
   if (
     !item?.online ||
     !item.setpointWritable ||
@@ -1165,17 +1167,20 @@ function adjust(item: Channel, by = 0) {
     state.home.role === 'viewer'
   )
     return;
-  let n = Math.min(125, Math.max(-55, item.setpointC! + by));
+  // The first step from a legacy fraction goes to the adjacent integer in that direction.
+  const step = (value: number, direction: number) =>
+    direction > 0 ? Math.min(125, Math.floor(value) + 1) : Math.max(-55, Math.ceil(value) - 1);
+  let n = step(item.setpointC!, by);
   modal(
     'Заданная температура',
     `<p>${esc(item.name)} · ${esc(item.room)}</p>
- <div class="stepper"><button data-step="-0.5" aria-label="Уменьшить">${icon('minus')}</button><strong>${fmt(n)} °C</strong><button data-step="0.5" aria-label="Увеличить">${icon('plus')}</button></div>${buttonRow('Применить')}`,
+ <div class="stepper"><button data-step="-1" aria-label="Уменьшить">${icon('minus')}</button><strong>${n} °C</strong><button data-step="1" aria-label="Увеличить">${icon('plus')}</button></div>${buttonRow('Применить')}`,
     () => execute({ id: item.id, setpointC: n }, 'Температура изменена'),
   );
   for (const b of dialog.querySelectorAll<HTMLElement>('[data-step]'))
     b.onclick = () => {
-      n = Math.min(125, Math.max(-55, n + Number(b.dataset.step)));
-      dialog.querySelector<HTMLElement>('.stepper strong')!.textContent = fmt(n) + ' °C';
+      n = step(n, Number(b.dataset.step));
+      dialog.querySelector<HTMLElement>('.stepper strong')!.textContent = n + ' °C';
     };
 }
 /** @brief Show the supported valve controls. */
@@ -1214,7 +1219,10 @@ function inspect(item: Channel) {
   ] as const;
   if (item.online)
     for (const [key, name, unit] of fields)
-      if (Number.isFinite(item[key])) add(name, fmt(item[key]) + ' ' + unit, key);
+      if (Number.isFinite(item[key])) {
+        const value = key === 'setpointC' ? fmtSetpoint(item[key]) : fmt(item[key]);
+        add(name, value + ' ' + unit, key);
+      }
   if (item.online && item.controller === 'leaks' && typeof item.valveOpen === 'boolean')
     add('Кран', item.valveOpen ? 'Открыт' : 'Закрыт');
   const thermostat = item.controller === 'thermostats';
@@ -1227,9 +1235,10 @@ function inspect(item: Channel) {
         ? 'Выключить'
         : 'Включить'
       : '';
+  const artwork = thermostat ? thermostatDisplay(item).svg : icon(symbol(item), 42);
   modal(
     item.name,
-    `<div class="big-symbol ${tone(item)}">${icon(symbol(item), 42)}</div>${rows.join('')}${item.controller === 'leaks' ? valveActions(item) : ''}${button ? `<div class="actions"><button data-action="confirm" class="primary">${button}</button></div>` : ''}`,
+    `<div class="big-symbol ${tone(item)}">${artwork}</div>${rows.join('')}${item.controller === 'leaks' ? valveActions(item) : ''}${button ? `<div class="actions"><button data-action="confirm" class="primary">${button}</button></div>` : ''}`,
     () => {
       if (thermostat) {
         if (!state) return;

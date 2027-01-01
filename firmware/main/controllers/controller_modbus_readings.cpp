@@ -102,6 +102,7 @@ constexpr Signal kThermostatSignals[] = {
     {"inputAvailable", Metric::InputAvailable},
     {"inputLevel", Metric::InputLevel},
     {"holdRemainingSeconds", Metric::HoldRemainingSeconds},
+    {"holdRemainingMinutes", Metric::RemainingMinutes},
     {"holdReason", Metric::HoldReason},
     {"fault", Metric::Fault},
 };
@@ -321,6 +322,8 @@ std::uint16_t thermostat_word(Metric metric,
             return bool_word(status.inputLevel);
         case Metric::HoldRemainingSeconds:
             return number_word(status.holdRemainingSeconds);
+        case Metric::RemainingMinutes:
+            return number_word((status.holdRemainingSeconds + 59) / 60);
         case Metric::HoldReason: {
             constexpr std::array<std::string_view, 3> reasons{"", "minimum_on", "minimum_off"};
             const auto code = std::find(reasons.begin(), reasons.end(), runtime.holdReason);
@@ -563,14 +566,16 @@ void project_security_summary(const Configuration& config,
 {
     std::optional<SecurityStatus> status;
     std::optional<IbuttonReading> reader;
+    bool readerAvailable = false;
     project(first, last, [&](const RegisterRead& read) -> std::uint16_t {
         if (read.metric == Metric::ReaderPresent || read.metric == Metric::ReaderAvailable) {
-            if (!reader)
+            if (!reader) {
                 reader = ibutton_read();
-            const bool available = security_reader_status_fresh(*reader, nowUs);
+                readerAvailable = security_reader_status_fresh(*reader);
+            }
             if (read.metric == Metric::ReaderAvailable)
-                return available;
-            return available ? bool_word(reader->present) : kModbusMeteoUnavailable;
+                return readerAvailable;
+            return readerAvailable ? bool_word(reader->present) : kModbusMeteoUnavailable;
         }
         if (!status)
             status = security_summary_locked(nowUs);

@@ -4,6 +4,7 @@
   "style.css",
   "app.js",
   "modules/core.js",
+  "modules/select.js",
   "modules/errors.js",
   "modules/notices.js",
   "modules/hardware.js",

@@ -47,7 +47,7 @@ export function icon(name: string, size = 20) {
   const path = Object.hasOwn(paths, name) ? paths[name] : paths.home;
   const water =
     name === 'tanks'
-      ? '<path fill="#77c5fa" fill-opacity=".72" stroke="none" d="M5 13q3-2 7 0t7 0v5a7 3 0 0 1-14 0z"/>'
+      ? '<path fill="var(--water)" fill-opacity=".72" stroke="none" d="M5 13q3-2 7 0t7 0v5a7 3 0 0 1-14 0z"/>'
       : '';
   const drop = name === 'drop' || name === 'leaks' ? ' water-drop' : '';
   return `<svg class="icon${drop}" width="${size}" height="${size}" aria-hidden="true" viewBox="0 0 24 24">${water}<path d="${path}"/></svg>`;

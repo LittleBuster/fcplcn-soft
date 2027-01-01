@@ -11,6 +11,7 @@ import { remotePowerCatalogue } from './heating-protection.ts';
 import { leakSensorOwner, leakSettings, validLeakItem } from './leaks.ts';
 import { createPowerUI, powerSettings, validatePowerSnapshot } from './power.ts';
 import { validSecuritySensorType } from './security.ts';
+import { validThermostatDwell, defaultThermostatDwell } from './thermostats.ts';
 
 /** @brief Coordinate controller drafts, revision checks and hardware reservations. */
 export function createControllersUI(context: T.UI) {
@@ -32,6 +33,13 @@ export function createControllersUI(context: T.UI) {
   /** @brief Check whether the visible session should poll controller state. */
   function controllersActive() {
     return state.authenticated && state.activeTab === 'controllers' && !document.hidden;
+  }
+
+  /** @brief Change the selected module, discarding any pending focus from a rule link. */
+  function selectControllerView(id: string) {
+    state.controllersView = id;
+    state.initialIrrigationRule = '';
+    context.syncPageLocation();
   }
 
   /** @brief Keep one current controller notification; successful confirmations expire. */
@@ -101,6 +109,10 @@ export function createControllersUI(context: T.UI) {
         mode: item.mode,
         setpointC: context.thermostatNumber(item.setpointC),
         hysteresisC: context.thermostatNumber(item.hysteresisC),
+        ...(item.minOnSeconds !== undefined && {
+          minOnSeconds: context.thermostatNumber(item.minOnSeconds),
+          minOffSeconds: context.thermostatNumber(item.minOffSeconds),
+        }),
       }));
     return items.map((item) => ({
       id: item.id,
@@ -206,7 +218,9 @@ export function createControllersUI(context: T.UI) {
                         typeof item.enabled === 'boolean' &&
                         ['heating', 'cooling'].includes(item.mode) &&
                         Number.isFinite(item.setpointC) &&
-                        Number.isFinite(item.hysteresisC)
+                        Number.isFinite(item.hysteresisC) &&
+                        ((item.minOnSeconds === undefined && item.minOffSeconds === undefined) ||
+                          validThermostatDwell(item))
                       : typeof item.relayId === 'string' && typeof item.inputId === 'string'),
       ) ||
       new Set(snapshot.items.map((item) => item.id)).size !== snapshot.items.length ||
@@ -277,7 +291,7 @@ export function createControllersUI(context: T.UI) {
         if (model.isIrrigation) model.remoteTanks = [];
         if (model.isButtons) model.buttonTargets = [];
         if (model.isHeating) model.remotePowerLines = [];
-        if (state.controllersView === model.id) state.controllersView = '';
+        if (state.controllersView === model.id) selectControllerView('');
       }
     }
     for (const model of supported) validateControllerSnapshot(snapshot?.[model.id], model);
@@ -1064,27 +1078,55 @@ export function createControllersUI(context: T.UI) {
     }
   }
 
-  /** @brief Toggle module operation while preserving any unsaved settings. */
-  function setControllerEnabled(model: T.Model) {
+  /** @brief Reset only the confirmed module, using the revision visible before the prompt. */
+  async function setControllerEnabled(model: T.Model, button: HTMLButtonElement) {
+    const snapshot = model.snapshot;
+    if (!model.loaded || !snapshot) return;
+    const target = !snapshot.enabled;
+    if (!target) {
+      const warning = model.isSecurity
+        ? 'Охрана будет снята, тревога остановлена. Все зоны и ключи iButton будут удалены.'
+        : model.isLeaks
+          ? 'Защита от протечек и реле кранов отключатся.'
+          : 'Связанные с этим модулем устройства и сценарии могут перестать работать.';
+      const approved = await context.confirmAction(
+        button,
+        `Выключить модуль «${model.title}»? Все его настройки и несохранённые изменения будут удалены, порты освободятся. ${warning}`,
+        'Выключить и сбросить',
+        true,
+      );
+      if (!approved) return;
+      if (model.snapshot?.revision !== snapshot.revision || !model.snapshot.enabled) {
+        controllerNotice(model, 'Настройки изменились. Проверьте их перед выключением.', 'error');
+        return;
+      }
+    }
     if (model.isHeating) return heating.writeHeating(model, true);
-    if (!model.loaded) return;
-    const target = !model.snapshot!.enabled;
     controllerCommand(model, 'enabled', '', async (sessionVersion) => {
       const response = await post(`/controllers/${model.id}`, {
-        ...(model.isSecurity ? context.securityCommonSettings(model.snapshot) : {}),
-        baseRevision: model.snapshot!.revision,
+        ...(model.isSecurity ? context.securityCommonSettings(target ? snapshot : null) : {}),
+        baseRevision: snapshot.revision,
         enabled: target,
-        items: controllerSettings(model.snapshot!.items, model),
+        items: target ? controllerSettings(snapshot.items, model) : [],
       });
       if (!state.authenticated || sessionVersion !== state.sessionVersion) return;
-      if (response.ok !== true) throw new Error('Контроллер не подтвердил настройку модуля.');
-      acceptControllerSnapshot(model, response);
+      if (response.ok !== true || response.enabled !== target)
+        throw new Error('Контроллер не подтвердил настройку модуля.');
+      acceptControllerSnapshot(model, response, !target);
+      if (!target) {
+        model.errors.clear();
+        if (model.isMeteo) {
+          state.meteoScans.clear();
+          state.meteoScanQueue.clear();
+        }
+      }
       await refreshControllerResources(sessionVersion);
+      if (!context.currentSession(sessionVersion)) return;
       controllerNotice(
         model,
         target
           ? `Модуль «${model.title}» включён.`
-          : `Модуль «${model.title}» выключен.${model.isMeteo || model.isButtons || model.isPower ? '' : ' Все его выходы выключаются.'}`,
+          : `Модуль «${model.title}» выключен. Настройки сброшены.`,
         'success',
       );
     });
@@ -1162,6 +1204,18 @@ export function createControllersUI(context: T.UI) {
       if (!state.authenticated || sessionVersion !== state.sessionVersion) return;
       if (response.ok !== true) throw new Error('Контроллер не подтвердил сохранение настроек.');
       acceptControllerSnapshot(model, response, true);
+      if (
+        model.isThermostat &&
+        items.some((item) => {
+          const saved = response.items.find((row: T.Reading) => row.id === item.id);
+          return (
+            item.minOnSeconds !== undefined &&
+            (item.minOnSeconds !== (saved?.minOnSeconds ?? defaultThermostatDwell) ||
+              item.minOffSeconds !== (saved?.minOffSeconds ?? defaultThermostatDwell))
+          );
+        })
+      )
+        throw new Error('ПЛК не подтвердил интервалы переключения. Проверьте версию прошивки.');
       await refreshControllerResources(sessionVersion);
       controllerNotice(model, `Настройки «${model.title}» сохранены.`, 'success');
     });
@@ -1208,6 +1262,7 @@ export function createControllersUI(context: T.UI) {
     bindHeating: heating.bindHeating,
     newPowerBinding: power.newPowerBinding,
     controllersActive,
+    selectControllerView,
     controllerNotice,
     controllerSettings,
     controllerItemsKey,

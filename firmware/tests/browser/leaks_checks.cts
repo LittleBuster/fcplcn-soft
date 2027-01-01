@@ -51,11 +51,18 @@ async function checkLeaks({
     });
     assert.equal(socket.status(), 200, await socket.text());
     await page.locator('#tab-controllers').click();
+    const waterColor = (selector: string) =>
+      page.locator(selector).evaluate((icon) => getComputedStyle(icon).getPropertyValue('--water'));
+    await page.locator('.module-off #leaks-open').waitFor();
+    for (const module of ['leaks', 'tanks'])
+      assert.equal(await waterColor(`#${module}-open .tile-icon use`), 'currentColor');
     await page.locator('#leaks-open').click();
     const enabled = response(route);
     await page.locator('#leaks-enabled').click();
     assert.equal((await enabled).status(), 200);
     await page.locator('#leaks-add').click();
+    const drop = '[data-leak-visual] .controller-visual-icon use';
+    assert.equal(await waterColor(drop), 'currentColor');
     const card = page.locator('[data-leak-id]').first();
     const id = await card.getAttribute('data-leak-id');
     const valve = card.locator('[data-leak-valve]');
@@ -127,6 +134,7 @@ async function checkLeaks({
     await reading(0, 'Сухо');
     await reading(1, 'Сухо');
     await valveText('Реле крана выключено');
+    assert.equal(await waterColor(drop), '#77c5fa');
 
     await confirmOpen(false);
     assert.deepEqual(requests, [], 'Declining confirmation sends no valve command');

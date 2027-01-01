@@ -2352,6 +2352,75 @@ void thermostat_clone()
             == ControllerResult::Conflict);
 }
 
+/** @brief Verify thermostat timing, backup versions and journal identity on restore. */
+void thermostat_dwell_clone()
+{
+    source();
+    configure_meteo();
+    auto rows = parse(thermostat_items());
+    auto* custom = cJSON_GetArrayItem(rows.get(), 1);
+    REQUIRE(cJSON_AddNumberToObject(custom, "minOnSeconds", 86400));
+    REQUIRE(cJSON_AddNumberToObject(custom, "minOffSeconds", 0));
+    configure_thermostats(print(rows.get()));
+    const auto startup = snapshot();
+    const auto& record = startup.sections[static_cast<std::size_t>(SettingsSection::Controllers)];
+    REQUIRE(record.size() > 10 && std::string(record.begin(), record.begin() + 8) == "FCCTRL25");
+    std::string file;
+    SettingsSnapshot loaded;
+    REQUIRE(startup_config_encode(startup, file) == ESP_OK);
+    REQUIRE(startup_config_decode(file, startup, loaded) == ESP_OK);
+    REQUIRE(loaded.sections == startup.sections);
+
+    const auto portable = document();
+    REQUIRE(field(portable.get(), "version")->valueint == 24);
+    const auto* controllers = field(portable.get(), "controllers");
+    REQUIRE(!field(controllers, "heating"));
+    const auto* items = field(field(controllers, "thermostats"), "items");
+    const auto* first = cJSON_GetArrayItem(items, 0);
+    const auto* second = cJSON_GetArrayItem(items, 1);
+    REQUIRE(field(first, "minOnSeconds")->valueint == 60);
+    REQUIRE(field(first, "minOffSeconds")->valueint == 60);
+    REQUIRE(field(second, "minOnSeconds")->valueint == 86400);
+    REQUIRE(field(second, "minOffSeconds")->valueint == 0);
+
+    auto invalid = copy(portable.get());
+    cJSON_SetNumberValue(mutable_field(invalid.get(), "version"), 10);
+    unchanged_after(invalid.get(), BackupResult::InvalidInput);
+    const auto invalid_items = [&]() {
+        invalid = copy(portable.get());
+        return mutable_field(
+            mutable_field(mutable_field(invalid.get(), "controllers"), "thermostats"), "items");
+    };
+    for (const char* name : {"minOnSeconds", "minOffSeconds"}) {
+        cJSON_DeleteItemFromObjectCaseSensitive(cJSON_GetArrayItem(invalid_items(), 0), name);
+        unchanged_after(invalid.get(), BackupResult::InvalidInput);
+        for (const auto value : {-1.0, 0.5, 86401.0}) {
+            auto* row = cJSON_GetArrayItem(invalid_items(), 1);
+            cJSON_SetNumberValue(mutable_field(row, name), value);
+            unchanged_after(invalid.get(), BackupResult::InvalidInput);
+        }
+    }
+    cJSON_DeleteItemFromArray(invalid_items(), 1);  // Only default durations remain.
+    unchanged_after(invalid.get(), BackupResult::InvalidInput);
+
+    boot(true, 0x445566);
+    REQUIRE(restore(portable.get()) == BackupResult::Ok);
+    boot(false, 0x445566);
+    const auto restored = document();
+    REQUIRE(cJSON_Compare(field(restored.get(), "controllers"), controllers, true));
+    raw_room_temperature(20);
+    REQUIRE(!backup_test::relay(3) && backup_test::relay(4));
+
+    cJSON_SetNumberValue(mutable_field(custom, "minOnSeconds"), 60);
+    cJSON_SetNumberValue(mutable_field(custom, "minOffSeconds"), 60);
+    configure_thermostats(print(rows.get()), true, false);
+    const auto defaults = document();
+    REQUIRE(field(defaults.get(), "version")->valueint == 10);
+    const auto* module = field(field(defaults.get(), "controllers"), "thermostats");
+    for (const auto* row = field(module, "items")->child; row; row = row->next)
+        REQUIRE(!field(row, "minOnSeconds") && !field(row, "minOffSeconds"));
+}
+
 /** @brief Check restoration of boiler and heating-zone settings. */
 void heating_clone()
 {
@@ -2539,7 +2608,7 @@ void heating_clone()
     REQUIRE(startup_config_decode(file, floor_snapshot, loaded) == ESP_OK);
     REQUIRE(loaded.sections == floor_snapshot.sections);
 
-    // The highest portable version can also carry pump delays and a power interlock.
+    // Floor probes can coexist with pump delays and a power interlock.
     auto full_floor = copy(protected_backup.get());
     auto* full_controllers = mutable_field(full_floor.get(), "controllers");
     auto* full_heating = mutable_field(full_controllers, "heating");
@@ -2563,6 +2632,19 @@ void heating_clone()
     const auto full_restored = document();
     REQUIRE(field(full_restored.get(), "version")->valueint == 23);
     REQUIRE(cJSON_Compare(field(full_restored.get(), "controllers"), full_controllers, true));
+
+    auto* rows = mutable_field(mutable_field(full_controllers, "thermostats"), "items");
+    for (auto* row = rows->child; row; row = row->next) {
+        REQUIRE(cJSON_AddNumberToObject(row, "minOnSeconds", 0));
+        REQUIRE(cJSON_AddNumberToObject(row, "minOffSeconds", 90));
+    }
+    unchanged_after(full_floor.get(), BackupResult::InvalidInput);
+    cJSON_SetNumberValue(mutable_field(full_floor.get(), "version"), 24);
+    REQUIRE(restore(full_floor.get()) == BackupResult::Ok);
+    boot(false, 0x445589);
+    const auto with_dwell = document();
+    REQUIRE(field(with_dwell.get(), "version")->valueint == 24);
+    REQUIRE(cJSON_Compare(field(with_dwell.get(), "controllers"), full_controllers, true));
 }
 
 /** @brief Check restoration of phase monitoring configuration. */
@@ -2879,6 +2961,8 @@ void maximum_thermostats()
         cJSON_AddStringToObject(row, "mode", i % 2 ? "heating" : "cooling");
         cJSON_AddNumberToObject(row, "setpointC", i % 2 ? -55 : 125);
         cJSON_AddNumberToObject(row, "hysteresisC", 20);
+        cJSON_AddNumberToObject(row, "minOnSeconds", 86400);
+        cJSON_AddNumberToObject(row, "minOffSeconds", 86400);
         cJSON_AddItemToArray(rows.get(), row);
     }
     configure_thermostats(print(rows.get()));
@@ -3115,8 +3199,7 @@ void legacy_v5_backup()
     auto* badRows = mutable_field(
         mutable_field(mutable_field(bad.get(), "controllers"), "thermostats"), "items");
     cJSON_AddNumberToObject(cJSON_GetArrayItem(badRows, 0), "minOnSeconds", 0);
-    unchanged_after(bad.get(),
-                    BackupResult::InvalidInput);  // Current format has no configurable durations.
+    unchanged_after(bad.get(), BackupResult::InvalidInput);  // v10 has no configurable durations.
 }
 
 /** @brief Check migration of version 6 controller records at startup. */
@@ -3189,8 +3272,7 @@ void legacy_v6_backup()
     REQUIRE(!field(cJSON_GetArrayItem(restored, 0), "minOnSeconds"));
     REQUIRE(!field(cJSON_GetArrayItem(restored, 0), "minOffSeconds"));
     raw_room_temperature(20);
-    REQUIRE(
-        !backup_test::relay(3));  // The obsolete zero minimum OFF cannot bypass fixed protection.
+    REQUIRE(!backup_test::relay(3));  // Legacy v6 rows keep the default OFF interval.
     room_temperature(20);
     REQUIRE(backup_test::relay(3));
 }
@@ -3669,18 +3751,23 @@ void security_clone()
     REQUIRE(print(field(staged_export.get(), "controllers")) == print(expected.get()));
     boot(false, 0x445566);
     REQUIRE(backup_test::relay(15));
+    REQUIRE(backup_test::buzzer_alarm());
+    for (const auto& event : backup_test::events())
+        REQUIRE(event.rfind("beep:", 0) != 0);  // Restoring an armed alarm is not a new command.
     REQUIRE(backup_test::recovery_policy(15) == HardwareRelayRecovery::Controller);
     auto actual = document();
     REQUIRE(print(field(actual.get(), "controllers")) == print(expected.get()));
     REQUIRE(snapshot().sections == staged.sections);
     arm_security(false);
     REQUIRE(!backup_test::relay(15));
+    REQUIRE(!backup_test::buzzer_alarm());
     REQUIRE(restore(armed.get()) == BackupResult::Ok);
     boot(false, 0x445566);
     const auto status = security_status();
     REQUIRE(cJSON_IsTrue(field(status.get(), "armed"))
             && cJSON_IsFalse(field(status.get(), "triggered")));
     REQUIRE(text(status.get(), "phase") == "armed");
+    REQUIRE(!backup_test::buzzer_alarm());
 }
 
 /** @brief Check rejection of invalid security settings on import. */
@@ -4119,6 +4206,7 @@ int main(int argc, char** argv)
         {"legacy_v2_backup", legacy_v2_backup},
         {"maximum_meteo", maximum_meteo},
         {"thermostat_clone", thermostat_clone},
+        {"thermostat_dwell_clone", thermostat_dwell_clone},
         {"heating_clone", heating_clone},
         {"power_clone", power_clone},
         {"thermostat_rejection", thermostat_rejection},

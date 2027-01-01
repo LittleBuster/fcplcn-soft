@@ -234,10 +234,6 @@
   border-top: 2px solid var(--trace);
 }
 
-.monitor-speeds [data-resource='writeBps']::before {
-  border-top-style: dashed;
-}
-
 .monitor-speeds strong {
   font-size: 15px;
   color: var(--trace);
@@ -293,10 +289,6 @@
   stroke-width: 2;
   stroke-linejoin: round;
   stroke-linecap: round;
-}
-
-[data-resource='writeBps'] .monitor-line {
-  stroke-dasharray: 6 4;
 }
 
 .monitor-chart circle {

@@ -217,6 +217,40 @@ export function createSecurityUI(context: T.UI) {
       }
     });
   }
+  /** @brief Distinguish reader contact and release from the outcome of the last key command. */
+  function renderReader(entry: T.ItemModel) {
+    const saved = entry.fresh ? entry.snapshot : null;
+    const reader = saved?.reader;
+    const readerError =
+      reader?.available || saved?.readerPortId ? context.errorMessage(reader?.error) : '';
+    const enrolling = saved && (entry.scan?.busy || saved.enrollmentRemainingSeconds > 0);
+    let status = 'Считыватель: нет данных';
+    if (readerError) status = `Считыватель: ${readerError}`;
+    else if (enrolling) status = 'Добавление ключа · управление охраной ключом приостановлено';
+    else if (reader?.available) {
+      if (reader.waitingForRelease)
+        status = reader.present
+          ? 'Уберите ключ. Для следующей команды дождитесь готовности и приложите его снова.'
+          : 'Считыватель проверяет снятие ключа…';
+      else if (reader.present)
+        status = reader.waitingForRelease === false ? 'Считывается ключ…' : 'Ключ приложен';
+      else status = 'Считыватель готов';
+    } else if (saved && !saved.readerPortId) status = 'Считыватель: порт не настроен';
+    if (saved?.hubSync?.version === 1)
+      status += saved.hubSync.connected
+        ? saved.hubSync.busy
+          ? ' · хаб занят'
+          : ' · таблетка управляет охраной всего дома'
+        : ' · автономно: таблетка управляет только этим PLC';
+    const line = byId('security-reader-status');
+    line.className = readerError ? 'field-error' : 'hint';
+    line.textContent = status;
+    const error = byId('security-key-error');
+    const reason = context.errorMessage(saved?.lastKeyError);
+    const message = reason ? `Последняя попытка с ключом: ${reason}` : '';
+    if (error.textContent !== message) error.textContent = message;
+    error.hidden = !message;
+  }
   /** @brief Render common controls and one confirmed alarm-level action before the sensor cards. */
   function renderSecurity(entry: T.ItemModel, claims: T.Claim[]) {
     const common = entry.common || securityCommonSettings(),
@@ -325,17 +359,7 @@ export function createSecurityUI(context: T.UI) {
     }
     byId<HTMLButtonElement>('security-save').disabled ||= armed;
     byId<HTMLButtonElement>('security-add').disabled ||= armed;
-    byId('security-reader-status').textContent = !entry.fresh
-      ? 'Считыватель: нет данных'
-      : saved?.reader?.available === true
-        ? `Считыватель готов${saved.reader.present ? ' · ключ приложен' : ''}`
-        : `Считыватель: ${saved?.reader?.error || 'порт не настроен'}`;
-    if (entry.fresh && saved?.hubSync?.version === 1)
-      byId('security-reader-status').textContent += saved.hubSync.connected
-        ? saved.hubSync.busy
-          ? ' · хаб занят'
-          : ' · таблетка управляет охраной всего дома'
-        : ' · автономно: таблетка управляет только этим PLC';
+    renderReader(entry);
     const scan = entry.scan,
       select = byId<HTMLSelectElement>('security-key-address'),
       chosen = select.value;

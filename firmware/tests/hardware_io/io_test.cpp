@@ -1399,6 +1399,151 @@ void legacy_safe_init()
     CHECK(gpio_get_level(static_cast<gpio_num_t>(39)) == 0);
 }
 
+/** @brief Check both 3v1 tones, concurrent relay and input work, and a failed OFF write. */
+void legacy_buzzer()
+{
+    const auto& board = board_profile_active();
+    CHECK(board.buzzerGpio == 38);
+    const auto pin = static_cast<gpio_num_t>(board.buzzerGpio);
+    bool reset = false;
+    CHECK(board_gpio_prepare_safe_outputs(board, reset) == ESP_OK);
+    hardware_io_init();
+    CHECK(gpio_get_level(pin) == 0);
+    const auto started = esp_timer_get_time();
+    hardware_io_beep(HardwareBuzzerPattern::OneLong);
+    CHECK(esp_timer_get_time() == started && gpio_get_level(pin) == 0);
+    step(0);
+    CHECK(esp_timer_get_time() == started && gpio_get_level(pin) == 1);
+
+    // Both a relay deadline and a new input level must be handled during the long tone.
+    CHECK(hardware_io_set_relay_recovery("rly-0/2", HardwareRelayRecovery::Controller) == ESP_OK);
+    CHECK(hardware_io_pulse_relay("rly-0/2", started + 100'000, 50'000) == ESP_OK);
+    confirmed("rly-0/2", true);
+    io_test::input_levels(0, 0x20, 1u << board.inputs[0].pin);
+    step(50);
+    confirmed("rly-0/2", false);
+    HardwareIoChannelState input;
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid && input.level);
+    CHECK(esp_timer_get_time() == started + 50'000 && gpio_get_level(pin) == 1);
+    io_test::input_levels(0, 0x20, 0);
+    step(50);
+    CHECK(hardware_io_read_input("in-0/1", input) == ESP_OK && input.valid && !input.level);
+    CHECK(gpio_get_level(pin) == 1);
+
+    // A queued arm confirmation must not shorten the disarm tone.
+    hardware_io_beep(HardwareBuzzerPattern::TwoShort);
+    step(200);
+    CHECK(gpio_get_level(pin) == 1);
+    step(199);
+    CHECK(gpio_get_level(pin) == 1);
+    step(1);
+    CHECK(gpio_get_level(pin) == 0);
+    step(249);
+    CHECK(gpio_get_level(pin) == 0);
+    step(1);
+    CHECK(gpio_get_level(pin) == 1);
+    step(99);
+    CHECK(gpio_get_level(pin) == 1);
+    step(1);
+    CHECK(gpio_get_level(pin) == 0);
+    step(99);
+    CHECK(gpio_get_level(pin) == 0);
+    step(1);
+    CHECK(gpio_get_level(pin) == 1);
+    step(99);
+    CHECK(gpio_get_level(pin) == 1);
+    io_test::fail_next_gpio_write(pin);
+    step(1);
+    CHECK(gpio_get_level(pin) == 1);
+    step(10);
+    CHECK(gpio_get_level(pin) == 0);
+    step(300);
+    CHECK(gpio_get_level(pin) == 0);
+    CHECK(io_test::register_pair(0, 0x20, 0x14) == 0);  // No siren/relay side effects.
+}
+
+/** @brief Check alarm priority, repeating GPIO cadence, and release during a tone or pause. */
+void legacy_buzzer_alarm()
+{
+    const auto& board = board_profile_active();
+    const auto pin = static_cast<gpio_num_t>(board.buzzerGpio);
+    bool reset = false;
+    CHECK(board_gpio_prepare_safe_outputs(board, reset) == ESP_OK);
+    hardware_io_init();
+    hardware_io_beep(HardwareBuzzerPattern::TwoShort);
+    step(0);
+    step(50);
+    CHECK(gpio_get_level(pin) == 1);
+    hardware_io_beep(HardwareBuzzerPattern::TwoShort);
+    const auto started = esp_timer_get_time();
+    hardware_io_set_buzzer_alarm(true);
+    step(0);
+    CHECK(esp_timer_get_time() == started && gpio_get_level(pin) == 1);
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        step(499);
+        CHECK(gpio_get_level(pin) == 1);
+        hardware_io_set_buzzer_alarm(true);
+        step(1);
+        CHECK(gpio_get_level(pin) == 0);
+        step(499);
+        CHECK(gpio_get_level(pin) == 0);
+        hardware_io_set_buzzer_alarm(true);
+        step(1);
+        CHECK(gpio_get_level(pin) == 1);
+    }
+
+    // Disarm cuts the current tone short, then plays just the confirmed disarm tone.
+    step(30);
+    hardware_io_set_buzzer_alarm(false);
+    hardware_io_beep(HardwareBuzzerPattern::OneLong);
+    step(0);
+    CHECK(gpio_get_level(pin) == 0);
+    step(250);
+    CHECK(gpio_get_level(pin) == 1);
+    step(499);
+    CHECK(gpio_get_level(pin) == 1);
+    step(1);
+    CHECK(gpio_get_level(pin) == 0);
+    step(500);
+    CHECK(gpio_get_level(pin) == 0);
+
+    // An uncertain edge must recover via OFF before the next alarm tone.
+    hardware_io_set_buzzer_alarm(true);
+    step(0);
+    CHECK(gpio_get_level(pin) == 1);
+    io_test::fail_next_gpio_write(pin);
+    step(500);
+    CHECK(gpio_get_level(pin) == 1);
+    step(10);
+    CHECK(gpio_get_level(pin) == 0);
+    step(500);
+    CHECK(gpio_get_level(pin) == 1);
+    step(500);
+    CHECK(gpio_get_level(pin) == 0);
+    hardware_io_beep(HardwareBuzzerPattern::TwoShort);
+    hardware_io_set_buzzer_alarm(false);
+    step(500);
+    CHECK(gpio_get_level(pin) == 0);
+    CHECK(io_test::register_pair(0, 0x20, 0x14) == 0);
+}
+
+/** @brief Other profiles can use GPIO38 for inputs and must never drive it for sound. */
+void buzzer_absent()
+{
+    CHECK(board_profile_active().buzzerGpio < 0);
+    hardware_io_init();
+    const auto writes = io_test::gpio_calls().size();
+    hardware_io_beep(HardwareBuzzerPattern::TwoShort);
+    step(10);
+    hardware_io_beep(HardwareBuzzerPattern::OneLong);
+    step(100);
+    hardware_io_set_buzzer_alarm(true);
+    step(500);
+    hardware_io_set_buzzer_alarm(false);
+    step(10);
+    CHECK(io_test::gpio_calls().size() == writes);
+}
+
 /** @brief Check direct input readings on legacy boards. */
 void legacy_raw_inputs()
 {
@@ -1793,6 +1938,12 @@ int main(int argc, char** argv)
         ntc10k_conversion();
     else if (name == "legacy_safe_init")
         legacy_safe_init();
+    else if (name == "legacy_buzzer")
+        legacy_buzzer();
+    else if (name == "legacy_buzzer_alarm")
+        legacy_buzzer_alarm();
+    else if (name == "buzzer_absent")
+        buzzer_absent();
     else if (name == "legacy_raw_inputs")
         legacy_raw_inputs();
     else if (name == "legacy_repair")

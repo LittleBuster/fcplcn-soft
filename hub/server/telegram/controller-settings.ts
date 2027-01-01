@@ -159,6 +159,15 @@ async function writeModule(
     enabled,
     items: items.map((item) => {
       const fields = ['id', 'name', ...settingsFields[kind]];
+      if (kind === 'thermostats') {
+        // Older firmware does not expose per-channel relay timing.
+        for (const field of ['minOnSeconds', 'minOffSeconds']) {
+          if (item[field] === undefined) continue;
+          if (!integer(item[field], 0, 86400))
+            throw new Error('PLC вернул некорректное время переключения термостата.');
+          fields.push(field);
+        }
+      }
       if (kind === 'meteo' && item.sensorType === 'modbus_rtu') fields.push('modbus');
       if (kind === 'meteo' && item.sensorType === 'ntc10k') fields.push('ntc');
       const settings = settingsRow(item, fields);

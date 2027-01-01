@@ -702,6 +702,10 @@ async function run() {
     assert.equal(metrics.at(-1), hubMetrics + 'live');
     hubCpu = 57;
     await expect(cpu).toContainText('57', { timeout: 4500 });
+    await expect(p.locator('.monitor-io [data-resource=writeBps] .monitor-line')).toHaveCSS(
+      'stroke-dasharray',
+      'none',
+    );
     await shot('monitoring');
     await p.getByRole('button', { name: 'Неделя', exact: true }).click();
     await expect.poll(() => metrics.at(-1)).toBe(hubMetrics + 'week');
@@ -749,6 +753,19 @@ async function run() {
     await submit();
     await p.getByText('Принять приглашение', { exact: true }).last().click();
     await expect(p.locator('.overview')).toBeVisible();
+    const radiator = p.locator('.pult-kind-thermostats [data-icon="heating"]');
+    const amber = 'rgb(242, 204, 132)';
+    const muted = 'rgb(161, 172, 185)';
+    await expect(radiator.locator('rect')).toHaveCSS('stroke', amber);
+    await expect(radiator.locator('.heat-waves')).toHaveCSS('stroke', amber);
+    // The PLC requested OFF, but the relay still reports ON.
+    controllers.thermostats.data.items[0].state = false;
+    await action('refresh');
+    await expect(p.locator('.pult-kind-thermostats .pult-tile-state')).toHaveText(
+      'Ошибка термостата',
+    );
+    await expect(radiator.locator('rect')).toHaveCSS('stroke', muted);
+    await expect(radiator.locator('.heat-waves')).toHaveCSS('stroke', muted);
     assert.ok(joined);
     await logout();
     await action('setup');
@@ -791,6 +808,7 @@ async function run() {
       levelPct: 67,
       levelsWet: [true, true, false],
     });
+    Object.assign(controllers.irrigation.data.items[0], { tankId: '', waterAvailable: null });
     // Regulation stays enabled while the heating relay is idle.
     controllers.thermostats.data.items[0].actual = false;
     await lake.click();
@@ -827,10 +845,19 @@ async function run() {
         const power = toggle.locator('.pult-tile-power');
         await expect(power).toHaveCSS('background-color', 'rgb(131, 229, 193)');
         await expect(toggle.locator('.pult-tile-state')).toContainText('Поддержание');
+        await expect(radiator.locator('rect')).toHaveCSS('stroke', amber);
+        await expect(radiator.locator('.heat-waves')).toHaveCSS('stroke', muted);
+        await p.locator('.pult-kind-thermostats .pult-tile-source').click();
+        const detail = p.locator('#dialog .big-symbol [data-icon="underfloor"]');
+        await expect(detail.locator('path').first()).toHaveCSS('stroke', 'rgb(255, 204, 128)');
+        await expect(detail.locator('.heat-waves')).toHaveCSS('stroke', muted);
+        await p.keyboard.press('Escape');
         await expect(toggle.locator('[data-pult-reading]')).toContainText('24');
         await expect(toggle.locator('[data-pult-setpoint]')).toContainText('25');
         await power.click();
         await expect(power).not.toHaveCSS('background-color', 'rgb(131, 229, 193)');
+        await expect(radiator.locator('rect')).toHaveCSS('stroke', muted);
+        await expect(radiator.locator('.heat-waves')).toHaveCSS('stroke', muted);
       } else await toggle.click();
       if (kind === 'sockets') {
         // Hold the response so even a single frame of dashboard dimming is detectable.
@@ -843,6 +870,11 @@ async function run() {
       }
       await expect(p.locator('#dialog')).toBeHidden();
       await expect(toggle).toHaveAttribute('aria-pressed', String(value));
+      if (kind === 'irrigation') {
+        const sprinkler = toggle.locator('.irrigation-symbol');
+        const color = await sprinkler.evaluate((el) => getComputedStyle(el).color);
+        await expect(sprinkler.locator('path[stroke]')).toHaveCSS('stroke', color);
+      }
       if (kind === 'tanks')
         await expect(toggle.locator('[data-tank-sensor][data-state="unknown"]')).toHaveCount(3);
       assert.ok(await dashboard.evaluate((nodes) => nodes.every((node) => node.isConnected)), kind);
@@ -858,27 +890,34 @@ async function run() {
     Object.assign(device, { management: { supported: true, busy: false } });
     await p.locator('nav [data-tab=thermo]').click();
     await expect(p.locator('[data-zone$="/floor"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(p.locator('.climate-status')).toHaveText('Выключен');
+    await expect(p.locator('.climate-icon path').first()).toHaveCSS('stroke', muted);
+    await expect(p.locator('.climate-icon .heat-waves')).toHaveCSS('stroke', muted);
     await expect(p.locator('.climate-plot')).toBeVisible();
-    await expect(p.locator('.climate-adjust strong')).toHaveText('25,0 °C');
+    await expect(p.locator('.climate-adjust strong')).toHaveText('25 °C');
     assert.equal(thermostatHistory.at(-1), 'floor');
-    const air = { ...floor, id: 'air', name: 'Воздух', setpointC: 20 };
+    const air = { ...floor, id: 'air', name: 'Воздух', setpointC: 20, enabled: true };
     zones.items = [air];
     await resume();
     // The displayed setpoint and its controls must switch together before history arrives.
     try {
       await expect.poll(() => thermostatHistory.at(-1)).toBe('air');
       await expect(p.locator('[data-zone$="/air"]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(p.locator('.climate-icon rect')).toHaveCSS('stroke', 'rgb(255, 204, 128)');
+      await expect(p.locator('.climate-icon .heat-waves')).toHaveCSS('stroke', muted);
       await expect(p.locator('.climate-plot')).toHaveCount(0);
-      await expect(p.locator('.climate-adjust strong')).toHaveText('20,0 °C');
-      await p.locator('[data-adjust="0.5"]').click();
+      await expect(p.locator('.climate-adjust strong')).toHaveText('20 °C');
+      await p.locator('[data-adjust="1"]').click();
       await expect(p.locator('#dialog p')).toContainText('Воздух');
-      await expect(p.locator('#dialog .stepper strong')).toHaveText('20,5 °C');
+      await expect(p.locator('#dialog .stepper strong')).toHaveText('21 °C');
+      await p.locator('#dialog [data-step="-1"]').click();
+      await expect(p.locator('#dialog .stepper strong')).toHaveText('20 °C');
       await p.keyboard.press('Escape');
     } finally {
       airHistoryReply.resolve();
     }
     await expect(p.getByText('История недоступна')).toBeVisible();
-    await expect(p.locator('.climate-adjust strong')).toHaveText('20,0 °C');
+    await expect(p.locator('.climate-adjust strong')).toHaveText('20 °C');
     zones.items = [];
     await resume();
     await expect(p.getByText('В этом доме нет термостатов')).toBeVisible();

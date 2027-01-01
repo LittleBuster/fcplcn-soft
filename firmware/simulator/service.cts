@@ -10,21 +10,15 @@ const crypto: typeof import('node:crypto') = require('node:crypto');
 const { createHardwareMock } = require('./hardware_mock.cts');
 const { fixedUtcOffsetMinutes } = require('./irrigation_mock.cts');
 const { createControllersMock } = require('./controllers_mock.cts');
+const { thermostatDurations } = require('./thermostat_policy.cts');
 const { createStaticAssets } = require('./static_assets.cts');
 const { createFirmwareMock } = require('./firmware_mock.cts');
-const {
-  usesHeatingExtension,
-  usesHeatingV19,
-  usesHeatingV21,
-  usesHeatingV22,
-  usesHeatingV23,
-} = require('./heating_mock.cts');
 const { createRs485DiagnosticsMock } = require('./rs485_diagnostics_mock.cts');
-const { usesModbusSensorModel, usesNtc, usesRs485Controls } = require('./meteo_mock.cts');
 const {
   verifier,
   verifyPassword,
   validateBackup,
+  backupVersion,
   backupControllers,
   mergeDisplaySettings,
   text: validText,
@@ -319,36 +313,16 @@ function createMock({
   function backupDocument() {
     const settings = portableConfig(config, passwords);
     const savedControllers = controllers.exportSettings();
+    const version = backupVersion(savedControllers);
+    const thermostats = savedControllers.thermostats;
+    if (version === 24)
+      thermostats.items = thermostats.items.map((row: SimRecord) => ({
+        ...row,
+        ...thermostatDurations(row),
+      }));
     return {
       format: 'fcplcn-config',
-      version: usesHeatingV23(savedControllers.heating)
-        ? 23
-        : usesHeatingV22(savedControllers.heating)
-          ? 22
-          : usesHeatingV21(savedControllers.heating)
-            ? 21
-            : savedControllers.power
-              ? 20
-              : savedControllers.heating
-                ? usesHeatingV19(savedControllers.heating)
-                  ? 19
-                  : usesHeatingExtension(savedControllers.heating)
-                    ? 18
-                    : 17
-                : usesRs485Controls(savedControllers.meteo, savedControllers.buttons)
-                  ? 16
-                  : savedControllers.meteo.rs485Server ||
-                      usesModbusSensorModel(savedControllers.meteo)
-                    ? 15
-                    : usesNtc(savedControllers.meteo)
-                      ? 14
-                      : savedControllers.leaks
-                        ? 13
-                        : savedControllers.buttons
-                          ? 12
-                          : savedControllers.meteo.rs485
-                            ? 11
-                            : 10,
+      version,
       product: product.name,
       boardId: config.hardware.boardId,
       sourceDeviceId: identity,

@@ -68,6 +68,7 @@ export const controllerSources: Record<string, Source> = {
       inputAvailable: flag('Вход кнопки доступен'),
       inputLevel,
       holdRemainingSeconds: number('До конца паузы, с'),
+      holdRemainingMinutes: { label: 'До конца паузы, мин', type: 'remainingMinutes' },
       holdReason: { label: 'Тип паузы', type: 'holdReason' },
       fault,
     },
@@ -221,10 +222,11 @@ function controllerValue(row: MetricRow, metric: string, { type, index }: Metric
         : null;
     case 'wetAvailable':
       return Number(typeof row.wet === 'boolean');
-    case 'remainingMinutes':
-      return row.remainingSeconds !== undefined && Number.isFinite(row.remainingSeconds)
-        ? Math.ceil(row.remainingSeconds / 60)
-        : null;
+    case 'remainingMinutes': {
+      const seconds =
+        metric === 'holdRemainingMinutes' ? row.holdRemainingSeconds : row.remainingSeconds;
+      return seconds !== undefined && Number.isFinite(seconds) ? Math.ceil(seconds / 60) : null;
+    }
     case 'startMinute': {
       const clock = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(row.startTime || '');
       return clock ? 60 * Number(clock[1]) + Number(clock[2]) : null;

@@ -2,7 +2,7 @@
  * @file setup.ts
  * @brief Preview the board selected during first boot.
  */
-'use strict';
+import { installSelectMenus } from '../web/modules/select.ts';
 
 const model = document.querySelector<HTMLSelectElement>('#board-model')!;
 const placeholder = document.getElementById('board-preview-placeholder')!;
@@ -35,4 +35,5 @@ image.addEventListener('load', () => showImage(image.naturalWidth > 0));
 image.addEventListener('error', () => showImage(false));
 model.addEventListener('change', updatePreview);
 window.addEventListener('pageshow', updatePreview);
+installSelectMenus();
 updatePreview();

@@ -8,6 +8,10 @@ export function createTanksUI(context: T.UI) {
   const { state } = context;
   const element = context.hardwareElement;
   let visualSequence = 0;
+  const relayLabels = {
+    pumpRelayId: 'Реле насоса откачки',
+    valveRelayId: 'Реле крана наполнения',
+  };
   const labelFor = (index: number, count: number) =>
     count === 1
       ? 'Датчик уровня'
@@ -85,8 +89,8 @@ export function createTanksUI(context: T.UI) {
     card.append(visual, heading);
     for (const [field, label, tag] of [
       ['name', 'Название', 'input'],
-      ['pumpRelayId', 'Реле насоса откачки', 'select'],
-      ['valveRelayId', 'Реле крана наполнения', 'select'],
+      ['pumpRelayId', relayLabels.pumpRelayId, 'select'],
+      ['valveRelayId', relayLabels.valveRelayId, 'select'],
       ['levelCount', 'Число датчиков уровня', 'select'],
     ] as const) {
       const input = document.createElement(tag);
@@ -146,6 +150,26 @@ export function createTanksUI(context: T.UI) {
     return card;
   }
 
+  /**
+   * @brief Give each draft field its own port reservation within this tank.
+   * @note Other tanks and controllers retain their saved and draft reservations.
+   */
+  function tankPortClaims(model: T.ItemModel, item: T.Item, claims: T.Claim[]) {
+    const ports = claims.filter(
+      (claim) => claim.controllerId !== model.id || claim.ownerId !== item.id,
+    );
+    const reserve = (field: string, portId: string, name: string) => {
+      if (portId)
+        ports.push({ portId, controllerId: model.id, ownerId: `${item.id}/${field}`, name });
+    };
+    for (const field of ['pumpRelayId', 'valveRelayId'] as const)
+      reserve(field, item[field], relayLabels[field]);
+    item.levelInputs.forEach((portId, index) =>
+      reserve(String(index), portId, labelFor(index, item.levelInputs.length)),
+    );
+    return ports;
+  }
+
   /** @brief Display confirmed level contacts, estimated fill and actuator state. */
   function renderTankCard(card: HTMLElement, model: T.ItemModel, item: T.Item, claims: T.Claim[]) {
     const saved = model.snapshot?.items.find((entry) => entry.id === item.id);
@@ -187,6 +211,7 @@ export function createTanksUI(context: T.UI) {
       active && typeof saved.levelsWet?.[index] === 'boolean' ? saved.levelsWet[index] : null,
     );
     context.renderTankArt(visual.querySelector<HTMLElement>('.tank-art')!, pct, contacts);
+    const ports = tankPortClaims(model, item, claims);
     for (const field of ['pumpRelayId', 'valveRelayId'] as const) {
       const select = card.querySelector<HTMLSelectElement>(`[data-tank-field="${field}"]`)!;
       context.controllerOptions(
@@ -194,11 +219,11 @@ export function createTanksUI(context: T.UI) {
         model.snapshot!.ports.relays,
         item[field],
         model,
-        item.id,
-        claims,
+        `${item.id}/${field}`,
+        ports,
         true,
+        'Не используется',
       );
-      select.options[0].textContent = 'Не используется';
     }
     card.querySelector<HTMLSelectElement>('[data-tank-field="levelCount"]')!.value = String(
       item.levelInputs.length,
@@ -233,10 +258,11 @@ export function createTanksUI(context: T.UI) {
         model.snapshot!.ports.inputs,
         inputId,
         model,
-        item.id,
-        claims,
+        `${item.id}/${index}`,
+        ports,
+        false,
+        'Выберите вход',
       );
-      select.options[0].textContent = 'Выберите вход';
       const wet = contacts[index];
       const stateLabel = levels.querySelector<HTMLElement>(`[data-tank-level-state="${index}"]`)!;
       stateLabel.dataset.wet = String(wet);

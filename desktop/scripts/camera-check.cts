@@ -1109,6 +1109,11 @@ async function checkHistoryTiles(sheet: Locator) {
     if (kind === 'thermostats') {
       const visual = tile.locator('button.equipment-visual');
       await expect(visual).toBeEnabled();
+      await expect(visual.locator('.equipment-icon rect')).toHaveCSS(
+        'stroke',
+        'rgb(255, 204, 128)',
+      );
+      await expect(visual.locator('.heat-waves')).toHaveCSS('stroke', 'rgb(255, 204, 128)');
       const reading = await visual.locator('.reading').boundingBox();
       const power = await visual.locator('.visual-action').boundingBox();
       assert.ok(
@@ -1253,12 +1258,15 @@ async function checkHeatingBindings(plc: FrameLocator) {
   const enabled = plc.locator('#heating-enabled');
   const air = plc.locator('[data-heating-group=air]');
   const boiler = plc.locator('[data-heating-group=boiler]');
-  await air.click();
-  await plc.locator('#heating-air-add').click();
-  const editor = plc.locator('dialog.plc-item-editor[open]');
-  await editor.locator('#heating-air-thermostat-1').selectOption('idle');
-  await editor.locator('[data-item-save]').click();
-  await expect(editor).toHaveCount(0);
+  const assignAir = async () => {
+    await air.click();
+    await plc.locator('#heating-air-add').click();
+    const editor = plc.locator('dialog.plc-item-editor[open]');
+    await editor.locator('#heating-air-thermostat-1').selectOption('idle');
+    await editor.locator('[data-item-save]').click();
+    await expect(editor).toHaveCount(0);
+  };
+  await assignAir();
   await enabled.click();
   await expect(boiler).toHaveAttribute('aria-pressed', 'true');
   await expect(enabled).toHaveAttribute('aria-pressed', 'false');
@@ -1270,14 +1278,34 @@ async function checkHeatingBindings(plc: FrameLocator) {
   await expect(plc.locator('#heating-notice')).toContainText('Сохраните изменения');
   await expect(enabled).toHaveAttribute('aria-pressed', 'false');
   await expect(relay).toHaveValue('rly-0/15');
-  await plc.locator('#heating-save').click();
-  await expect(plc.locator('[data-save-state="heating"]')).toHaveText('Все изменения сохранены');
+  const saveAndEnable = async () => {
+    await plc.locator('#heating-save').click();
+    await expect(plc.locator('[data-save-state="heating"]')).toHaveText('Все изменения сохранены');
+    await enabled.click();
+    await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+  };
+  await saveAndEnable();
+
+  // Home must confirm destructive changes above its embedded PLC frame.
+  const prompt = enabled.page().locator('dialog.home-confirm[open]');
   await enabled.click();
+  await expect(prompt).toHaveClass(/danger/);
+  await expect(prompt).toContainText(/отопление/i);
+  await prompt.locator('.cancel').click();
+  await expect(prompt).toHaveCount(0);
   await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+  await expect(relay).toHaveValue('rly-0/15');
   await enabled.click();
+  await prompt.locator('[data-accept]').click();
   await expect(enabled).toHaveAttribute('aria-pressed', 'false');
-  await enabled.click();
-  await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+  await expect(relay).toHaveValue('');
+  await expect(plc.locator('#heating-air-items [data-item-settings]')).toHaveCount(0);
+
+  // The thermostat still belongs to its own module and can be assigned again.
+  await assignAir();
+  await boiler.click();
+  await relay.selectOption('rly-0/15');
+  await saveAndEnable();
 }
 
 /** @brief Check the heating module tile and its power control. */
@@ -1360,6 +1388,22 @@ async function checkModuleGallery(plc: FrameLocator, sockets: WireObject) {
         const current = face.locator('[data-item-temperature]');
         await expect(current).toBeVisible();
         await expect(current).toHaveText(/18[.,]6\s*°C/);
+        const settings = plc.locator('#thermostats-items [data-item-settings=idle]');
+        await settings.click();
+        const editor = plc.locator('dialog.plc-item-editor[open]');
+        const minOn = editor.locator('[data-thermostat-field=minOnSeconds]');
+        const minOff = editor.locator('[data-thermostat-field=minOffSeconds]');
+        await expect(minOn).toHaveValue('60');
+        await expect(minOff).toHaveValue('60');
+        await minOn.fill('15');
+        await minOff.fill('0');
+        await editor.locator('[data-item-save]').click();
+        await expect(editor).toHaveCount(0);
+        await settings.click();
+        await expect(minOn).toHaveValue('15');
+        await expect(minOff).toHaveValue('0');
+        await editor.locator('[data-item-cancel]').click();
+        await expect(editor).toHaveCount(0);
       }
       if (kind === 'heating') await checkHeatingBindings(plc);
       if (kind === 'sockets') await checkSocketTiles(plc, sockets);
@@ -1415,6 +1459,10 @@ async function checkPlc(page: Page, dir: string, demo: WireObject) {
     )
     .toBeGreaterThan(0);
   const config = JSON.parse(await fs.readFile(backup, 'utf8'));
+  assert.equal(config.version, 24);
+  const idle = config.controllers.thermostats.items.find((item: WireObject) => item.id === 'idle');
+  assert.equal(idle.minOnSeconds, 15);
+  assert.equal(idle.minOffSeconds, 0);
   assert.deepEqual(
     config.controllers.sockets.items.map((item: WireObject) => item.name),
     socketNames,

@@ -5,6 +5,17 @@
 import type * as T from './types.ts';
 import { meteoSensorLabel } from './meteo.ts';
 
+export const defaultThermostatDwell = 60;
+const maxDwell = 86400;
+
+/** @brief Check both relay dwell times in an API response, draft projection or portable backup. */
+export function validThermostatDwell(item: T.Item) {
+  return [item.minOnSeconds, item.minOffSeconds].every(
+    (value) =>
+      typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= maxDwell,
+  );
+}
+
 /** @brief Build a reusable temperature and setpoint display. */
 export function createThermostatVisual(context: T.UI, options?: T.VisualOptions) {
   const { hardwareElement: element } = context;
@@ -40,7 +51,8 @@ export function renderThermostatReadings(
   ] as const) {
     const reading = visual.querySelector<HTMLElement>(`[data-thermostat-${field}]`)!;
     const known = value != null && Number.isFinite(value);
-    reading.textContent = known ? `${value.toFixed(1)} °C` : unknown;
+    const digits = field === 'target' && Number.isInteger(value) ? 0 : 1;
+    reading.textContent = known ? `${value.toFixed(digits)} °C` : unknown;
     reading.classList.toggle('has-value', known);
   }
 }
@@ -100,15 +112,22 @@ export function createThermostatsUI(context: T.UI) {
       return 'Укажите уставку от −55 до 125 °C и выберите гистерезис от 1 до 20 °C.';
     const { setpointC: target, hysteresisC: gap } = parameters;
     return item.mode === 'heating'
-      ? `Включение при T ≤ ${(target - gap).toFixed(1)} °C; выключение при T ≥ ${target.toFixed(1)} °C.`
-      : `Включение при T ≥ ${(target + gap).toFixed(1)} °C; выключение при T ≤ ${target.toFixed(1)} °C.`;
+      ? `Включение при T ≤ ${target - gap} °C, выключение при T ≥ ${target} °C.`
+      : `Включение при T ≥ ${target + gap} °C, выключение при T ≤ ${target} °C.`;
   }
 
-  /** @brief Compare an editable thermostat with the last acknowledged settings. */
-  function thermostatRowSaved(model: T.ItemModel, item: T.Item, saved: T.Reading | undefined) {
+  /** @brief A pending rename alone leaves the live regulation status applicable. */
+  function thermostatRowSaved(
+    model: T.ItemModel,
+    item: T.Item,
+    saved: T.Reading | undefined,
+    ignoreName = false,
+  ) {
     if (!saved) return false;
     const draft = context.controllerSettings([item], model)[0];
-    return (Object.keys(draft) as (keyof T.Item)[]).every((key) => draft[key] === saved[key]);
+    return (Object.keys(draft) as (keyof T.Item)[]).every(
+      (key) => (ignoreName && key === 'name') || draft[key] === saved[key],
+    );
   }
 
   /** @brief Build source, output and temperature controls for one thermostat. */
@@ -140,6 +159,7 @@ export function createThermostatsUI(context: T.UI) {
     toggle.setAttribute('aria-describedby', enabledHint.id);
     card.append(enabledHint);
     const parametersRow = hardwareElement('div', 'thermostat-parameters-row');
+    const dwellRow = hardwareElement('div', 'thermostat-parameters-row');
     for (const [field, label, tag] of [
       ['name', 'Название', 'input'],
       ['meteoId', 'Источник температуры «Метео»', 'select'],
@@ -148,6 +168,8 @@ export function createThermostatsUI(context: T.UI) {
       ['mode', 'Режим', 'select'],
       ['setpointC', 'Уставка, °C', 'input'],
       ['hysteresisC', 'Гистерезис', 'select'],
+      ['minOnSeconds', 'Мин. время работы, с', 'input'],
+      ['minOffSeconds', 'Мин. пауза, с', 'input'],
     ] as const) {
       const input = document.createElement(tag);
       input.id = `thermostat-${item.id}-${field}`;
@@ -161,12 +183,13 @@ export function createThermostatsUI(context: T.UI) {
         input.add(new Option('Нагрев', 'heating'));
         input.add(new Option('Охлаждение', 'cooling'));
       }
-      if (field === 'setpointC' && input instanceof HTMLInputElement) {
+      const dwell = field === 'minOnSeconds' || field === 'minOffSeconds';
+      if ((field === 'setpointC' || dwell) && input instanceof HTMLInputElement) {
         input.type = 'number';
-        input.min = '-55';
-        input.max = '125';
-        input.step = '0.1';
-        input.inputMode = 'decimal';
+        input.min = dwell ? '0' : '-55';
+        input.max = dwell ? String(maxDwell) : '125';
+        input.step = '1';
+        input.inputMode = 'numeric';
       }
       if (field === 'hysteresisC' && input instanceof HTMLSelectElement)
         for (let degrees = 1; degrees <= 20; degrees++)
@@ -180,11 +203,10 @@ export function createThermostatsUI(context: T.UI) {
         context.dirty(model.dirtyKey);
         context.renderControllers();
       });
-      if (field === 'setpointC' || field === 'hysteresisC') {
+      if (field === 'setpointC' || field === 'hysteresisC' || dwell) {
         const parameter = hardwareElement('div', 'thermostat-parameter-field');
         parameter.append(caption, input);
-        parametersRow.append(parameter);
-        if (field === 'setpointC') card.append(parametersRow);
+        (dwell ? dwellRow : parametersRow).append(parameter);
       } else {
         card.append(caption, input);
       }
@@ -207,7 +229,9 @@ export function createThermostatsUI(context: T.UI) {
     output.dataset.thermostatOutput = '';
     const error = hardwareElement('p', 'field-error');
     error.setAttribute('role', 'status');
-    card.append(thresholds, status, output, error);
+    const dwellHint = hardwareElement('p', 'hint');
+    dwellHint.dataset.thermostatDwellHint = '';
+    card.append(parametersRow, thresholds, dwellRow, dwellHint, status, output, error);
     return card;
   }
 
@@ -281,25 +305,33 @@ export function createThermostatsUI(context: T.UI) {
       claims,
       true,
     );
-    for (const field of ['mode', 'setpointC', 'hysteresisC'] as const) {
+    const supportsDwell = item.minOnSeconds !== undefined;
+    const dwellHint = card.querySelector<HTMLElement>('[data-thermostat-dwell-hint]')!;
+    const hint = supportsDwell
+      ? 'От 0 до 86 400 с. Укажите 0 в любом поле, чтобы отключить эту задержку.'
+      : 'Для настройки времени работы и паузы обновите прошивку ПЛК.';
+    if (dwellHint.textContent !== hint) dwellHint.textContent = hint;
+    for (const field of [
+      'mode',
+      'setpointC',
+      'hysteresisC',
+      'minOnSeconds',
+      'minOffSeconds',
+    ] as const) {
       const input = card.querySelector<HTMLInputElement>(`[data-thermostat-field="${field}"]`)!;
-      if (input.value !== String(item[field])) input.value = String(item[field]);
+      const value = String(item[field] ?? defaultThermostatDwell);
+      if (input.value !== value) input.value = value;
     }
     const action = state.controllersAction;
     for (const input of card.querySelectorAll<HTMLInputElement>('input, select'))
-      input.disabled = state.controllersBusy && ['save', 'reload'].includes(action?.kind ?? '');
+      input.disabled =
+        (state.controllersBusy && ['save', 'reload'].includes(action?.kind ?? '')) ||
+        (!supportsDwell &&
+          (input.dataset.thermostatField === 'minOnSeconds' ||
+            input.dataset.thermostatField === 'minOffSeconds'));
     const saved = model.snapshot?.items.find((entry) => entry.id === item.id);
-    const parameters = {
-      ...item,
-      setpointC: thermostatNumber(item.setpointC),
-      hysteresisC: thermostatNumber(item.hysteresisC),
-    };
-    const bound =
-      saved &&
-      (['meteoId', 'relayId', 'inputId', 'mode', 'setpointC', 'hysteresisC'] as const).every(
-        (field) => saved[field] === parameters[field],
-      );
-    const rowSaved = thermostatRowSaved(model, item, saved);
+    const bound = saved && thermostatRowSaved(model, item, saved, true);
+    const rowSaved = bound && saved.name === item.name;
     const flagKnown =
       model.fresh && saved && typeof saved.enabled === 'boolean' && !model.uncertain.has(item.id);
     const pending =
@@ -345,7 +377,7 @@ export function createThermostatsUI(context: T.UI) {
             (Number.isFinite(source.ageMs) && source.ageMs >= 0 && source.ageMs <= 15000)) &&
           Number.isFinite(source.temperatureC));
     const temperature = sensorKnown ? saved.temperatureC : sourceKnown ? source.temperatureC : null;
-    renderThermostatReadings(toggle, temperature, parameters.setpointC);
+    renderThermostatReadings(toggle, temperature, thermostatNumber(item.setpointC));
     card.querySelector<HTMLElement>('[data-thermostat-thresholds]')!.textContent =
       `${bound ? '' : 'После сохранения: '}${thermostatThresholds(item)} Между порогами сохраняется предыдущее состояние.`;
     const status = card.querySelector<HTMLElement>('[data-thermostat-status]')!;
@@ -377,7 +409,7 @@ export function createThermostatsUI(context: T.UI) {
       kind = 'off';
     }
     if (bound && model.fresh && saved?.holdRemainingSeconds > 0)
-      label += ` · минимум ${saved.holdReason === 'minimum_on' ? 'ON' : 'OFF'}: ${saved.holdRemainingSeconds} с`;
+      label += ` · до ${saved.holdReason === 'minimum_on' ? 'выключения' : 'включения'} ${saved.holdRemainingSeconds} с`;
     if (bound && saved?.usingCachedTemperature) label += ' · последнее свежее измерение';
     status.textContent = label;
     status.className = `badge thermostat-status state-${kind}`;
@@ -385,7 +417,8 @@ export function createThermostatsUI(context: T.UI) {
     renderControllerVisual(toggle, {
       icon: visualMode,
       tone: visualMode,
-      state: kind,
+      state:
+        visualMode === 'heating' && kind === 'off' && flagKnown && saved.enabled ? 'standby' : kind,
       pending,
       disabled: !rowSaved || !flagKnown || state.controllersBusy || !context.controllersActive(),
       pressed: flagKnown ? saved.enabled : 'mixed',
@@ -434,11 +467,18 @@ export function createThermostatsUI(context: T.UI) {
     for (const item of items) {
       if (!thermostatParametersValid(item))
         throw new Error('Проверьте режим, уставку −55…125 °C и гистерезис 1…20 °C.');
+      if (item.minOnSeconds !== undefined && !validThermostatDwell(item))
+        throw new Error(
+          'Укажите минимальное время работы и паузу в целых секундах от 0 до 86 400.',
+        );
       if (!model.snapshot!.ports.relays.includes(item.relayId))
         throw new Error('Выберите доступное реле для каждого термостата.');
       if (item.inputId && !model.snapshot!.ports.inputs.includes(item.inputId))
         throw new Error('Выберите доступный вход кнопки или «Без входа».');
       const previous = model.snapshot!.items.find((entry) => entry.id === item.id);
+      // Editing another field must not round a fractional setting from an older configuration.
+      if (item.setpointC !== previous?.setpointC && !Number.isInteger(item.setpointC))
+        throw new Error(`Укажите уставку «${item.name}» в целых градусах от −55 до 125 °C.`);
       if (!item.meteoId || (!sources.has(item.meteoId) && previous?.meteoId !== item.meteoId))
         throw new Error('Выберите сохранённый источник температуры из «Метео».');
       for (const portId of [item.relayId, item.inputId].filter(Boolean))

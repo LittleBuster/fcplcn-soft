@@ -1396,6 +1396,11 @@ input[type='file']:enabled::file-selector-button {
   color: #78899e;
   stroke-width: 1.35;
 }
+/* Inactive SVG details follow the outline, including the drop and the tank fill. */
+.controller-tile:not(.module-on) .tile-icon,
+.controller-visual:is([data-state='off'], [data-state='unknown']) .controller-visual-icon {
+  --water: currentColor;
+}
 .controller-tile.module-on .tile-icon {
   color: var(--accent);
   --spray-color: var(--water);
@@ -1630,16 +1635,24 @@ button.controller-visual:disabled {
   line-height: 1.4;
 }
 .controller-visual-art {
+  --visual-muted: #7b8a9e;
   display: flex;
   justify-content: center;
   align-items: center;
   flex-shrink: 0;
   width: 144px;
   height: 144px;
-  color: #7b8a9e;
+  color: var(--visual-muted);
   transition:
     color 180ms ease,
     filter 180ms ease;
+}
+.thermostat-visual[data-state='standby'] .controller-visual-art {
+  color: var(--visual-color);
+  --wave-color: var(--visual-muted);
+}
+.visual-waves {
+  stroke: var(--wave-color, currentColor);
 }
 .controller-visual[data-state='on'] .controller-visual-art {
   color: var(--visual-color);
@@ -1872,6 +1885,7 @@ button.controller-visual:disabled {
 }
 .thermostat-status {
   max-width: 100%;
+  margin-top: 12px;
   overflow-wrap: anywhere;
 }
 .thermostat-card .socket-card-header {

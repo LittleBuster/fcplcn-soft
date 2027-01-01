@@ -4,3 +4,4 @@
  */
 #pragma once
 #include "../../rtc/stubs/esp_err.h"
+constexpr esp_err_t ESP_ERR_INVALID_CRC = 0x109;

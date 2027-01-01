@@ -225,6 +225,19 @@ void append_text(std::vector<std::uint8_t>& bytes, std::string_view text)
     bytes.insert(bytes.end(), text.begin(), text.end());
 }
 
+/**
+ * @brief Select the matching settings record, state journal layout and portable backup schema.
+ * @param[in] thermostats Thermostat module with its configured rows.
+ * @return True when any row overrides a default minimum ON or OFF duration.
+ */
+bool has_custom_thermostat_dwell(const Configuration& thermostats)
+{
+    return std::any_of(thermostats.items.begin(), thermostats.items.end(), [](const Item& item) {
+        return item.minOnSeconds != kThermostatMinimumCycleSeconds
+               || item.minOffSeconds != kThermostatMinimumCycleSeconds;
+    });
+}
+
 // Version 8 assigns a new state-memory identity to every durable configuration replacement.
 // The encoded switch values are migration/import seeds, never the live state store.
 /**
@@ -249,7 +262,8 @@ SettingsBytes encode_record(const Configurations& configs)
     bytes.reserve(kMaxBlobBytes);
     const auto& meteo = configs[index(ControllerKind::Meteo)];
     const auto& heating_config = configs[index(ControllerKind::Heating)];
-    const bool with_v24 = !heating_config.heating.floorProbes.empty();
+    const bool with_v25 = has_custom_thermostat_dwell(configs[index(ControllerKind::Thermostats)]);
+    const bool with_v24 = with_v25 || !heating_config.heating.floorProbes.empty();
     const bool with_v23 = with_v24 || heating_config.heating.has_pump_delays();
     const bool with_v22 = with_v23 || !heating_config.heating.boilerProtection.powerLineId.empty();
     const bool with_v21 = with_v22 || has_power_settings(configs[index(ControllerKind::Power)]);
@@ -264,7 +278,8 @@ SettingsBytes encode_record(const Configurations& configs)
     const bool with_buttons =
         with_leaks || has_buttons_settings(configs[index(ControllerKind::Buttons)]);
     const bool extended = with_buttons || has_modbus_settings(meteo);
-    const auto& magic = with_v24       ? kHeatingFloorProbesMagic
+    const auto& magic = with_v25       ? kThermostatDwellMagic
+                        : with_v24     ? kHeatingFloorProbesMagic
                         : with_v23     ? kHeatingPumpDelayMagic
                         : with_v22     ? kBoilerPowerInterlockMagic
                         : with_v21     ? kPowerMagic
@@ -279,7 +294,8 @@ SettingsBytes encode_record(const Configurations& configs)
                         : extended     ? kRs485Magic
                                        : kControllerMagic;
     bytes.insert(bytes.end(), magic.begin(), magic.end());
-    bytes.push_back(with_v24       ? kHeatingFloorProbesStorageVersion
+    bytes.push_back(with_v25       ? kThermostatDwellStorageVersion
+                    : with_v24     ? kHeatingFloorProbesStorageVersion
                     : with_v23     ? kHeatingPumpDelayStorageVersion
                     : with_v22     ? kBoilerPowerInterlockStorageVersion
                     : with_v21     ? kPowerStorageVersion
@@ -402,6 +418,10 @@ SettingsBytes encode_record(const Configurations& configs)
                            static_cast<std::uint16_t>(
                                static_cast<std::int16_t>(std::lround(item.setpointC * 10))));
                 bytes.push_back(static_cast<std::uint8_t>(item.hysteresisC));
+                if (with_v25) {
+                    append_u32(bytes, item.minOnSeconds);
+                    append_u32(bytes, item.minOffSeconds);
+                }
             } else if (module == index(ControllerKind::Irrigation)) {
                 append_text(bytes, item.relayId);
                 append_text(bytes, item.tankId);
@@ -643,8 +663,12 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     const bool version8 = std::equal(kV8Magic.begin(), kV8Magic.end(), bytes.begin());
     const bool version9 = std::equal(kV9Magic.begin(), kV9Magic.end(), bytes.begin());
     const bool version10 = std::equal(kV10Magic.begin(), kV10Magic.end(), bytes.begin());
-    const bool with_v24 =
-        std::equal(kHeatingFloorProbesMagic.begin(), kHeatingFloorProbesMagic.end(), bytes.begin());
+    const bool with_v25 =
+        std::equal(kThermostatDwellMagic.begin(), kThermostatDwellMagic.end(), bytes.begin());
+    const bool with_v24 = with_v25
+                          || std::equal(kHeatingFloorProbesMagic.begin(),
+                                        kHeatingFloorProbesMagic.end(),
+                                        bytes.begin());
     const bool with_v23 =
         with_v24
         || std::equal(kHeatingPumpDelayMagic.begin(), kHeatingPumpDelayMagic.end(), bytes.begin());
@@ -675,7 +699,8 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
         with_leaks || std::equal(kButtonsMagic.begin(), kButtonsMagic.end(), bytes.begin());
     const bool extended =
         with_buttons || std::equal(kRs485Magic.begin(), kRs485Magic.end(), bytes.begin());
-    const auto& magic = with_v24       ? kHeatingFloorProbesMagic
+    const auto& magic = with_v25       ? kThermostatDwellMagic
+                        : with_v24     ? kHeatingFloorProbesMagic
                         : with_v23     ? kHeatingPumpDelayMagic
                         : with_v22     ? kBoilerPowerInterlockMagic
                         : with_v21     ? kPowerMagic
@@ -717,6 +742,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                    : version8     ? 8U
                    : version9     ? 9U
                    : version10    ? 10U
+                   : with_v25     ? kThermostatDwellStorageVersion
                    : with_v24     ? kHeatingFloorProbesStorageVersion
                    : with_v23     ? kHeatingPumpDelayStorageVersion
                    : with_v22     ? kBoilerPowerInterlockStorageVersion
@@ -821,7 +847,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
             }
             if (with_v24) {
                 std::uint8_t probe_count;
-                if (!reader.byte(probe_count) || probe_count == 0
+                if (!reader.byte(probe_count) || (!with_v25 && probe_count == 0)
                     || probe_count > heating.floorThermostatIds.size())
                     return ESP_ERR_INVALID_RESPONSE;
                 heating.floorProbes.reserve(probe_count);
@@ -910,13 +936,17 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
                                                  : static_cast<int>(setpoint);
                 item.setpointC = signed_setpoint / 10.0;
                 item.hysteresisC = hysteresis;
-                if (version6) {
-                    // Read and validate the historical settings without retaining them.
-                    std::uint32_t legacy_on, legacy_off;
-                    if (!reader.number(legacy_on) || !reader.number(legacy_off)
-                        || legacy_on > kLegacyMaxDwellSeconds
-                        || legacy_off > kLegacyMaxDwellSeconds)
+                if (version6 || with_v25) {
+                    std::uint32_t min_on, min_off;
+                    if (!reader.number(min_on) || !reader.number(min_off)
+                        || min_on > kThermostatMaxDwellSeconds
+                        || min_off > kThermostatMaxDwellSeconds)
                         return ESP_ERR_INVALID_RESPONSE;
+                    // Version 6 durations have always been discarded during migration.
+                    if (with_v25) {
+                        item.minOnSeconds = min_on;
+                        item.minOffSeconds = min_off;
+                    }
                 }
             } else if (module == index(ControllerKind::Irrigation)) {
                 std::uint8_t flag;
@@ -1061,6 +1091,7 @@ esp_err_t decode_record(const SettingsBytes& bytes, Configurations& result)
     // Existing duplicate inputs are not discarded even after a manual state
     // save migrated a legacy record to the current format. Relay conflicts are never executed.
     if (!reader.finished() || item_count(parsed) > kSocketMaxItems
+        || (with_v25 && !has_custom_thermostat_dwell(parsed[index(ControllerKind::Thermostats)]))
         || resource_conflict(parsed, with_leaks))
         return ESP_ERR_INVALID_RESPONSE;
     result = std::move(parsed);
@@ -1274,6 +1305,8 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
             object.release();
         }
     }
+    const bool with_dwell =
+        kind == ControllerKind::Thermostats && has_custom_thermostat_dwell(config);
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
     if (!items)
         return nullptr;
@@ -1304,7 +1337,11 @@ cJSON* backup_module_json(const Configuration& config, ControllerKind kind)
                 || !cJSON_AddBoolToObject(object.get(), "enabled", item.enabled)
                 || !cJSON_AddStringToObject(object.get(), "mode", mode_id(item.mode))
                 || !cJSON_AddNumberToObject(object.get(), "setpointC", item.setpointC)
-                || !cJSON_AddNumberToObject(object.get(), "hysteresisC", item.hysteresisC))
+                || !cJSON_AddNumberToObject(object.get(), "hysteresisC", item.hysteresisC)
+                || (with_dwell
+                    && (!cJSON_AddNumberToObject(object.get(), "minOnSeconds", item.minOnSeconds)
+                        || !cJSON_AddNumberToObject(
+                            object.get(), "minOffSeconds", item.minOffSeconds))))
                 return nullptr;
         } else if (kind == ControllerKind::Security) {
             if (!cJSON_AddStringToObject(object.get(), "inputId", item.inputId.c_str())

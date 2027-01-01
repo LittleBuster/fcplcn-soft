@@ -49,6 +49,30 @@ bool security_flag(const char* name)
     return boolean(value.get(), name);
 }
 
+constexpr auto kArmBeep = HardwareBuzzerPattern::TwoShort;
+constexpr auto kDisarmBeep = HardwareBuzzerPattern::OneLong;
+
+/**
+ * @brief Verify the entire buzzer history and that each confirmation followed a commit.
+ * @param expected Ordered confirmation patterns for successful mode changes.
+ */
+void require_security_beeps(const std::vector<HardwareBuzzerPattern>& expected)
+{
+    std::size_t next = 0;
+    bool committed = false;
+    for (const auto& event : socket_test::events()) {
+        if (event == "commit")
+            committed = true;
+        if (event.rfind("beep:", 0) != 0)
+            continue;
+        REQUIRE(committed && next < expected.size());
+        REQUIRE(event == "beep:" + std::to_string(static_cast<unsigned>(expected[next])));
+        committed = false;
+        ++next;
+    }
+    REQUIRE(next == expected.size());
+}
+
 std::string security_phase()
 {
     auto value = security_status();
@@ -448,37 +472,86 @@ void security_zones()
     REQUIRE(boolean(item(view.get(), 1), "active") && boolean(item(view.get(), 1), "closed"));
     REQUIRE(socket_test::nvs_commits() == flashWrites);
     auto replacement = security_request(0, 0, false);
+    REQUIRE(socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep});
     REQUIRE(security_update(replacement.get()) == SocketResult::Ok);
+    REQUIRE(!socket_test::buzzer_alarm());
     view = security_status();
     REQUIRE(!boolean(view.get(), "armed") && !boolean(item(view.get(), 1), "latched"));
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep, kDisarmBeep});
 }
 
 void security_keys()
 {
     security_start();
     const auto flashWrites = socket_test::nvs_commits();
+    ibutton_fake::release();  // Clear the post-configuration barrier before the unknown key.
     ibutton_fake::key(key_rom(99));
     step();
     REQUIRE(!security_flag("armed"));
+    require_security_beeps({});
+    auto view = security_status();
+    REQUIRE(boolean(field(view.get(), "reader"), "waitingForRelease"));
+    REQUIRE(std::string(field(view.get(), "lastKeyError")->valuestring)
+            == "Неизвестный ключ iButton");
     ibutton_fake::release();
+    REQUIRE(!boolean(field(security_status().get(), "reader"), "waitingForRelease"));
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));
+    REQUIRE(std::string(field(security_status().get(), "lastKeyError")->valuestring).empty());
     const auto framWrites = socket_test::fram_commits();
     for (unsigned i = 0; i < 10; ++i) {
         ibutton_fake::key(key_rom(1));
         step();
     }
     REQUIRE(security_flag("armed") && socket_test::fram_commits() == framWrites);
+    require_security_beeps({kArmBeep});
     ibutton_fake::release();
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
+    require_security_beeps({kArmBeep, kDisarmBeep});
     ibutton_fake::release();
     ibutton_fake::key(key_rom(1));
     security_reboot();
     REQUIRE(!security_flag("armed"));  // A held pre-reboot key is only a baseline.
+    require_security_beeps({kArmBeep, kDisarmBeep});
     REQUIRE(socket_test::nvs_commits() == flashWrites);
+}
+
+/** @brief Accept a touch confirmed during a controller step exactly once. */
+void security_key_read_timing()
+{
+    security_start();
+    ibutton_fake::on_next_read([] {
+        socket_test::advance(1'000, false);
+    });
+    REQUIRE(boolean(field(security_status().get(), "reader"), "available"));
+    for (const bool expected : {true, false}) {
+        ibutton_fake::release();
+        ibutton_fake::on_next_read([] {
+            // The sensor task publishes a new event after the controller sampled its zones.
+            socket_test::advance(1'000, false);
+            ibutton_fake::key(key_rom(1));
+        });
+        step();
+        REQUIRE(security_flag("armed") == expected);
+        step();
+        REQUIRE(security_flag("armed") == expected);
+    }
+
+    // A genuinely future event must still be rejected and never replayed.
+    ibutton_fake::release();
+    ibutton_fake::key(key_rom(1));
+    auto future = ibutton_read();
+    ++future.eventAtMs;
+    ibutton_fake::reading(future);
+    step(0);
+    REQUIRE(!security_flag("armed"));
+    REQUIRE(!std::string(field(security_status().get(), "lastKeyError")->valuestring).empty());
+    step();
+    REQUIRE(!security_flag("armed"));
 }
 
 void security_delays()
@@ -488,6 +561,8 @@ void security_delays()
     security_samples();
     REQUIRE(security_arm(true) == SocketResult::Ok);
     REQUIRE(security_phase() == "exit_delay" && !socket_test::relay(15));
+    REQUIRE(!socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep});
     socket_test::input(0, false);
     security_samples();
     step(3'000'000);
@@ -496,12 +571,18 @@ void security_delays()
     socket_test::input(0, true);
     security_samples();
     REQUIRE(security_phase() == "entry_delay" && !socket_test::relay(15));
+    REQUIRE(!socket_test::buzzer_alarm());
     REQUIRE(boolean(item(security_status().get()), "latched"));
     socket_test::input(0, false);
     security_samples();
-    step(2'000'000);
+    step(1'800'000);
+    REQUIRE(security_phase() == "entry_delay" && !socket_test::buzzer_alarm());
+    step(200'000);
     REQUIRE(security_phase() == "alarm" && socket_test::relay(15));
+    REQUIRE(socket_test::buzzer_alarm());
     REQUIRE(security_arm(false) == SocketResult::Ok);
+    REQUIRE(!socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep, kDisarmBeep});
     REQUIRE(security_arm(true) == SocketResult::Ok);
     step(3'000'000);
     socket_test::input(0, true);
@@ -510,6 +591,7 @@ void security_delays()
     socket_test::input(1, false);
     security_samples();
     REQUIRE(security_phase() == "alarm");  // Immediate zone bypasses another zone's countdown.
+    REQUIRE(socket_test::buzzer_alarm());
     REQUIRE(security_arm(false) == SocketResult::Ok);
     socket_test::input(1, true);
     security_samples();
@@ -618,16 +700,21 @@ void security_faults()
     socket_test::input(0, true);
     security_samples();
     REQUIRE(security_arm(true) == SocketResult::Unavailable);
+    require_security_beeps({});
     socket_test::input(0, false);
     security_samples();
     ibutton_fake::fail("RMT unavailable");
     REQUIRE(security_arm(true) == SocketResult::Ok);
     REQUIRE(security_flag("armed") && !security_flag("triggered"));
+    REQUIRE(security_arm(true) == SocketResult::Ok);  // Repeat without changing mode.
     REQUIRE(security_arm(false) == SocketResult::Ok);
+    REQUIRE(security_arm(false) == SocketResult::Ok);
+    require_security_beeps({kArmBeep, kDisarmBeep});
     ibutton_fake::release();
     socket_test::set_fram_present(false);
     REQUIRE(security_arm(true) == SocketResult::StorageError);
     REQUIRE(!security_flag("armed") && !socket_test::relay(15));
+    require_security_beeps({kArmBeep, kDisarmBeep});
     socket_test::set_fram_present(true);
     REQUIRE(security_arm(true) == SocketResult::Ok);
     step(400'000);
@@ -635,14 +722,18 @@ void security_faults()
     step();
     REQUIRE(security_flag("triggered") && socket_test::relay(15));
     REQUIRE(!boolean(item(security_status().get()), "latched"));
+    REQUIRE(socket_test::buzzer_alarm());
     socket_test::set_fram_present(false);
     REQUIRE(security_arm(false) == SocketResult::StorageError);
     REQUIRE(security_flag("inhibited") && security_flag("armed") && !socket_test::relay(15));
+    REQUIRE(!socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep});
     step(2'000'000);
-    REQUIRE(!socket_test::relay(15));
+    REQUIRE(!socket_test::relay(15) && !socket_test::buzzer_alarm());
     socket_test::set_fram_present(true);
     REQUIRE(security_arm(false) == SocketResult::Ok);
     REQUIRE(!security_flag("armed") && !security_flag("triggered"));
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep, kDisarmBeep});
     REQUIRE(socket_test::nvs_commits() == flashWrites);
 }
 
@@ -660,7 +751,10 @@ void security_enrollment()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    step(31'000'000);
+    step(29'800'000);
+    ibutton_fake::release();
+    ibutton_fake::key(key_rom(1));  // Confirmed during enrollment, consumed just after expiry.
+    step(250'000);
     REQUIRE(!security_flag("armed"));
     ibutton_fake::release();
     ibutton_fake::key(key_rom(1));
@@ -818,6 +912,7 @@ void security_mqtt()
     REQUIRE(!boolean(reply.get(), "ok") && security_flag("armed"));
     reply = execute(security_mqtt_payload(3, false));
     REQUIRE(boolean(reply.get(), "ok") && !security_flag("armed"));
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep, kDisarmBeep});
     REQUIRE(socket_test::nvs_commits() == flashWrites);
 }
 
@@ -876,19 +971,29 @@ void security_optional_hardware()
         REQUIRE(controllers_backup_record(backup.get(), 1, 1, 1, 1, record, error, 1));
         security_reboot();
         REQUIRE(security_flag("armed") && !security_flag("triggered"));
+        REQUIRE(!socket_test::buzzer_alarm());
         socket_test::input(0, true);
         security_samples();
-        REQUIRE(security_flag("triggered"));
+        REQUIRE(security_flag("triggered") && socket_test::buzzer_alarm());
+        socket_test::input(0, false);
+        security_samples();
+        step(5'000'000);
+        REQUIRE(!boolean(item(security_status().get()), "active"));
+        REQUIRE(socket_test::buzzer_alarm());  // The latched alarm outlives the door contact.
         for (unsigned relay = 0; relay < 16; ++relay)
             REQUIRE(socket_test::relay(relay) == (hasSiren && relay == 15));
         REQUIRE(security_arm(false) == SocketResult::Ok);
         REQUIRE(!security_flag("armed") && !security_flag("triggered"));
+        REQUIRE(!socket_test::buzzer_alarm());
+        require_security_beeps({kArmBeep, kDisarmBeep});
         socket_test::erase_fram();
         security_reboot();
         REQUIRE(security_flag("armed") && security_flag("triggered"));
+        REQUIRE(socket_test::buzzer_alarm());
         for (unsigned relay = 0; relay < 16; ++relay)
             REQUIRE(socket_test::relay(relay) == (hasSiren && relay == 15));
         REQUIRE(security_arm(false) == SocketResult::Ok);
+        REQUIRE(!socket_test::buzzer_alarm());
         REQUIRE(socket_test::nvs_commits() == flashWrites);
     }
 

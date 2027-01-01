@@ -35,6 +35,7 @@ async function checkTanks({
   let id: string | null;
   const card = () => page.locator(`[data-tank-id="${id}"]`);
   const field = (name: string) => card().locator(`[data-tank-field="${name}"]`);
+  const contact = (index: number) => card().locator(`[data-tank-level-index="${index}"]`);
   const runtime = () => module.snapshot().items.find((item: Fixture) => item.id === id);
   /** @brief Wait for a test condition within a bounded interval. */
   async function until(check: () => unknown) {
@@ -137,8 +138,47 @@ async function checkTanks({
     assert.equal(await field('levelCount').inputValue(), '2');
     assert.equal(await card().locator('[data-tank-level-index]').count(), 2);
     await field('name').fill('Бак водоснабжения');
-    await field('pumpRelayId').selectOption('rly-0/1');
-    await field('valveRelayId').selectOption('rly-0/2');
+    // Reserve each level independently, including while editing a brand-new tank.
+    await field('levelCount').selectOption('3');
+    await contact(1).selectOption('in-0/3');
+    await contact(0).selectOption('in-0/2');
+    const upper = contact(2);
+    const upperIn2 = upper.locator('option[value="in-0/2"]');
+    const upperIn3 = upper.locator('option[value="in-0/3"]');
+    assert.ok(await upperIn2.isDisabled());
+    assert.ok(await upperIn3.isDisabled());
+    assert.match(await upperIn2.innerText(), /Нижний уровень/);
+    assert.match(await upperIn3.innerText(), /Средний уровень/);
+    assert.ok(await contact(0).locator('option[value="in-0/2"]:checked').isEnabled());
+    assert.ok(await contact(1).locator('option[value="in-0/3"]:checked').isEnabled());
+    await upper.click();
+    assert.deepEqual(
+      await upper.evaluate((select) => ({
+        open: select.matches(':open'),
+        background: getComputedStyle(select, '::picker(select)').backgroundColor,
+        selected: getComputedStyle(select.querySelector('option:checked')!).color,
+      })),
+      { open: true, background: 'rgb(25, 30, 36)', selected: 'rgb(131, 229, 193)' },
+    );
+    await page.keyboard.press('Escape');
+    await contact(0).selectOption('in-0/1');
+    assert.ok(await upperIn2.isEnabled());
+    await contact(1).selectOption('in-0/2');
+    await upper.selectOption('in-0/3');
+    assert.ok(await contact(0).locator('option[value="in-0/3"]').isDisabled());
+    await field('levelCount').selectOption('2');
+    assert.ok(await contact(0).locator('option[value="in-0/3"]').isEnabled());
+
+    const pump = field('pumpRelayId');
+    const valve = field('valveRelayId');
+    await pump.selectOption('rly-0/3');
+    assert.ok(await valve.locator('option[value="rly-0/3"]').isDisabled());
+    await pump.selectOption('rly-0/1');
+    assert.ok(await valve.locator('option[value="rly-0/3"]').isEnabled());
+    await valve.selectOption('rly-0/2');
+    assert.ok(await pump.locator('option[value="rly-0/2"]').isDisabled());
+    assert.ok(await pump.locator('option[value="rly-0/1"]:checked').isEnabled());
+    assert.ok(await valve.locator('option[value="rly-0/2"]:checked').isEnabled());
     await saveWithBusyCheck();
     await field('name').fill('Бак водоснабжения — резерв');
     assert.equal(await page.locator('#tanks-save').isDisabled(), false);
@@ -201,7 +241,11 @@ async function checkTanks({
 
     // Exercise handlers after reload/reconciliation has replaced draft objects.
     await field('levelCount').selectOption('3');
-    await card().locator('[data-tank-level-index="2"]').selectOption('in-0/3');
+    assert.ok(await upperIn2.isDisabled());
+    await contact(1).selectOption('in-0/3');
+    assert.ok(await upperIn2.isEnabled(), 'Reassigning a saved input frees it in this tank');
+    await contact(1).selectOption('in-0/2');
+    await upper.selectOption('in-0/3');
     await field('fillLevel').selectOption('3');
     await save();
     assert.equal(
@@ -302,9 +346,7 @@ async function checkTanks({
     });
     await page.reload();
     await page.locator('#login-form button').click();
-    await page.locator('#app-view').waitFor({ state: 'visible' });
-    await page.locator('#tab-controllers').click();
-    await page.locator('#tanks-open').click();
+    await page.locator('#tanks-view').waitFor();
     await page.locator(`[data-tank-id="${secondId}"]`).waitFor({ state: 'visible' });
     assert.equal(await page.locator('[data-tank-id]').count(), 2);
     assert.equal(

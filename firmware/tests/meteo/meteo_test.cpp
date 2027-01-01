@@ -387,15 +387,18 @@ void ibutton_touch()
     for (unsigned i = 0; i < 5; ++i)
         key_step();
     CHECK(ibutton_read().eventSequence == 0);  // A key held over startup is never a press.
+    CHECK(ibutton_read().waitingForRelease);
     wire[40].clear();
     key_step();
+    CHECK(ibutton_read().waitingForRelease);
     key_step();
+    CHECK(!ibutton_read().waitingForRelease);
     wire[40] = {{key_rom(1), 0}};
     key_step();
-    CHECK(ibutton_read().eventSequence == 0);
-    key_step();
+    CHECK(ibutton_read().eventSequence == 0 && !ibutton_read().waitingForRelease);
+    key_step(25);
     const auto first = ibutton_read();
-    CHECK(first.available && first.present && first.eventSequence == 1);
+    CHECK(first.available && first.present && first.waitingForRelease && first.eventSequence == 1);
     CHECK(first.eventAddress == meteo_rom_address(key_rom(1)) && first.eventAtMs == clockMs);
     for (unsigned i = 0; i < 10; ++i)
         key_step();
@@ -538,6 +541,64 @@ void ibutton_during_conversion()
     duringDelay = {};
 }
 
+/** @brief A bouncing first contact still needs two complete matching ROMs, once per release. */
+void ibutton_contact()
+{
+    key_ready();
+    wire[40] = {{key_rom(9), 0}};
+    duringSearch = [] {
+        wire[40].clear();
+    };  // Presence pulse, then no ROM.
+    key_step();
+    CHECK(!ibutton_read().available && ibutton_read().eventSequence == 0);
+    wire[40] = {{key_rom(9), 0}};
+    key_step(25);
+    CHECK(ibutton_read().present && ibutton_read().eventSequence == 0);
+    key_step(25);
+    CHECK(ibutton_read().eventSequence == 1);
+    CHECK(ibutton_read().eventAddress == meteo_rom_address(key_rom(9)));
+
+    // Neither a bad check byte nor its recovery counts as removing a held key.
+    wire[40] = {{key_rom(9) ^ (1ULL << 56), 0}};
+    key_step();
+    wire[40] = {{key_rom(9), 0}};
+    key_step();
+    key_step();
+    CHECK(ibutton_read().eventSequence == 1);
+
+    // ESP-IDF may reject a CRC before returning a ROM. Two new good reads are required.
+    wire[40].clear();
+    key_step();
+    key_step();
+    wire[40] = {{key_rom(9), 0}};
+    key_step();
+    wire[40] = {{key_rom(9), 0, true, true}};
+    key_step(25);
+    CHECK(!ibutton_read().available && !ibutton_read().waitingForRelease);
+    wire[40] = {{key_rom(9), 0}};
+    key_step(25);
+    CHECK(ibutton_read().eventSequence == 1);
+    key_step(25);
+    CHECK(ibutton_read().eventSequence == 2);
+
+    // The short recovery period cannot authorize a delayed or different key.
+    for (bool expired : {true, false}) {
+        wire[40].clear();
+        key_step();
+        key_step();
+        wire[40] = {{key_rom(9), 0}};
+        key_step();
+        duringSearch = [] {
+            wire[40].clear();
+        };
+        key_step();
+        wire[40] = {{key_rom(expired ? 9 : 10), 0}};
+        key_step(expired ? 501 : 25);
+        key_step();
+        CHECK(ibutton_read().eventSequence == 2 && ibutton_read().waitingForRelease);
+    }
+}
+
 /** @brief Check rejection of a key with an invalid check byte. */
 void ibutton_crc()
 {
@@ -567,6 +628,7 @@ void ibutton_multiple()
     key_step();
     key_step();
     CHECK(ibutton_read().available && ibutton_read().addresses.size() == 2);
+    CHECK(!ibutton_read().error.empty() && ibutton_read().waitingForRelease);
     CHECK(ibutton_read().eventSequence == 0);
     wire[40] = {{key_rom(10), 0}};
     key_step();
@@ -894,7 +956,10 @@ esp_err_t onewire_device_iter_get_next(onewire_device_iter_handle_t iter, onewir
     if (iter->index == devices.size())
         return ESP_ERR_NOT_FOUND;
     result->bus = iter->bus;
-    result->address = devices[iter->index++].address;
+    const auto& device = devices[iter->index++];
+    if ((device.address & 0xff) == 0x01 && device.badCrc)
+        return ESP_ERR_INVALID_CRC;
+    result->address = device.address;
     return ESP_OK;
 }
 
@@ -972,6 +1037,7 @@ int main(int argc, char** argv)
             {"ibutton_stale", ibutton_stale},
             {"ibutton_rebind", ibutton_rebind},
             {"ibutton_during_conversion", ibutton_during_conversion},
+            {"ibutton_contact", ibutton_contact},
             {"ibutton_crc", ibutton_crc},
             {"ibutton_multiple", ibutton_multiple},
             {"ibutton_scan_cancel", ibutton_scan_cancel},

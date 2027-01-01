@@ -131,6 +131,33 @@ async function checkControllers({
       assert.equal(tileIcon, headingIcon, `Shared tile and heading artwork for ${id}`);
     }
     assert.equal(new Set(pictures.map(({ tileIcon }) => tileIcon)).size, pictures.length);
+    // Reload each editor exactly as a browser refresh would, without re-opening its tile.
+    let loginDuringReload = false;
+    await page.route(
+      '**/api/v1/config',
+      async (route) => {
+        loginDuringReload = await page.locator('#login-view').isVisible();
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    for (const { id } of pictures) {
+      await page.locator(`#${id}-open`).click();
+      await page.reload();
+      await page.locator('#app-view').waitFor();
+      assert.equal(await page.locator(`#${id}-view`).isVisible(), true, `Reload ${id}`);
+      await page.locator(`#${id}-revision`).filter({ hasText: 'Конфигурация' }).waitFor();
+      assert.equal(await page.locator('#controllers-list-view').isVisible(), false);
+      await page.locator(`#${id}-back`).click();
+    }
+    assert.equal(loginDuringReload, false, 'An active session does not flash the login form');
+    await page.reload();
+    await page.locator('#controllers-list-view').waitFor();
+    await page.locator('#tab-hub').click();
+    await page.reload();
+    await page.locator('#panel-hub').waitFor();
+    await page.locator('#tab-controllers').click();
+    await page.locator('.module-off #lights-open').waitFor();
     const lamp = page.locator('#lights-open .tile-icon');
     const lampOff = await lamp.evaluate((icon) => getComputedStyle(icon).color);
     const initial = await (await context.request.get(`${url}/api/v1/controllers`)).json();
@@ -329,20 +356,25 @@ async function checkControllers({
     assert.equal(mock.hardware.snapshot().relays[4].value, false);
     assert.equal(mock.hardware.snapshot().relays[6].value, false, 'Retarget starts OFF');
     await state('lights', light, true);
+    assert.equal(mock.hardware.snapshot().relays[6].value, true);
     await page.locator('#lights-back').click();
     const disable = waitPost('lights');
     await page.locator('#lights-tile-enabled').click();
     assert.equal((await disable).status(), 200);
-    assert.equal(mock.lights.snapshot().items[0].state, false);
+    assert.deepEqual(mock.lights.exportSettings(), { enabled: false, items: [] });
+    assert.equal(mock.hardware.snapshot().relays[6].value, false, 'Reset turns the old light OFF');
     await open('sockets');
-    await blocked('sockets', draft, 'relayId', 'rly-0/7', true, 'Основной свет');
-    await blocked('sockets', draft, 'inputId', 'in-0/7', true, 'Основной свет');
+    await blocked('sockets', draft, 'relayId', 'rly-0/7', false);
+    await blocked('sockets', draft, 'inputId', 'in-0/7', false);
     await open('lights');
     const reenable = waitPost('lights');
     await page.locator('#lights-enabled').click();
     assert.equal((await reenable).status(), 200);
+    assert.deepEqual(mock.lights.exportSettings(), { enabled: true, items: [] });
+    const newLight = await add('lights', 'Основной свет', 'rly-0/7', 'in-0/7');
+    await save('lights');
     assert.equal(mock.lights.snapshot().items[0].state, false);
-    await state('lights', light, true);
+    await state('lights', newLight, true);
     await page.waitForTimeout(300); // Capture the confirmed switch after its CSS transition.
     fs.mkdirSync(artifacts, { recursive: true });
     await page.screenshot({ path: path.join(artifacts, 'lights-desktop.png'), fullPage: true });
@@ -398,7 +430,7 @@ async function checkControllers({
     await context.request.post(`${url}/api/v1/reboot`, { data: {} });
     await page.waitForTimeout(1150);
     assert.equal(
-      mock.lights.snapshot().items.find((item: Fixture) => item.id === light).state,
+      mock.lights.snapshot().items.find((item: Fixture) => item.id === newLight).state,
       true,
     );
     assert.equal(mock.hardware.snapshot().relays[6].value, true, 'Light ON restores across reboot');
