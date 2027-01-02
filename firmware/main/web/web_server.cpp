@@ -48,6 +48,7 @@ namespace {
 using fcplcn::log::Level;
 using fcplcn::log::write;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
+constexpr char kBootHeader[] = "X-FCPLCn-Boot";
 constexpr std::size_t kMaxBody = 8192;
 // Serial settings can carry a full list of Meteo sensors and their export channels.
 constexpr std::size_t kMaxMeteoBody = 12 * 1024;
@@ -209,6 +210,11 @@ bool require(httpd_req_t* req, bool session = true)
     }
     if (req->method == HTTP_POST && !same_origin(req)) {
         error(req, "403 Forbidden", "Запрос с другого сайта запрещён");
+        return false;
+    }
+    if (session && httpd_req_get_hdr_value_len(req, kBootHeader)
+        && header(req, kBootHeader, 16) != network_boot_id()) {
+        error(req, "409 Conflict", "ПЛК перезапущен. Обновите страницу и проверьте настройки.");
         return false;
     }
     if (req->method == HTTP_POST && settings_restore_pending()
@@ -406,6 +412,7 @@ esp_err_t get_config(httpd_req_t* req)
 {
     if (!require(req))
         return ESP_OK;
+    httpd_resp_set_hdr(req, kBootHeader, network_boot_id());
     auto* json = config_public_json();
     auto* user = cJSON_AddObjectToObject(json, "user");
     cJSON_AddStringToObject(user, "username", auth_get_username().c_str());
@@ -620,15 +627,19 @@ esp_err_t set_item_enabled(httpd_req_t* req)
         return ESP_OK;
     std::string id;
     const auto* desired = cJSON_GetObjectItemCaseSensitive(body.get(), "value");
-    if (!get_string(body.get(), "id", id, kSocketMaxIdBytes) || !cJSON_IsBool(desired))
-        return error(req, "400 Bad Request", "Укажите ID элемента и режим true/false");
+    std::uint32_t base_revision;
+    if (!settings_json_fields(body.get(), {"id", "value"}, {"baseRevision"})
+        || !get_string(body.get(), "id", id, kSocketMaxIdBytes) || !cJSON_IsBool(desired)
+        || !settings_json_optional_revision(body.get(), base_revision))
+        return error(req, "400 Bad Request", "Проверьте ID, состояние и ревизию канала");
     std::string message;
     const auto kind = request_controller(req);
-    const auto result = kind == ControllerKind::Irrigation
-                            ? controller_irrigation_set_enabled(id, cJSON_IsTrue(desired), message)
-                        : kind == ControllerKind::Tanks
-                            ? controller_tank_set_enabled(id, cJSON_IsTrue(desired), message)
-                            : controller_thermostat_set_enabled(id, cJSON_IsTrue(desired), message);
+    const auto result =
+        kind == ControllerKind::Irrigation
+            ? controller_irrigation_set_enabled(id, cJSON_IsTrue(desired), message, base_revision)
+        : kind == ControllerKind::Tanks
+            ? controller_tank_set_enabled(id, cJSON_IsTrue(desired), message, base_revision)
+            : controller_thermostat_set_enabled(id, cJSON_IsTrue(desired), message, base_revision);
     if (result != ControllerResult::Ok)
         return socket_error(req, result, message);
     return controller_response(req, kind);
@@ -636,7 +647,7 @@ esp_err_t set_item_enabled(httpd_req_t* req)
 
 /**
  * @brief Explicitly arm or disarm the local security controller after session/origin validation.
- * @param[in] req Borrowed HTTP request containing only the desired armed value.
+ * @param[in] req Borrowed HTTP request with desired armed value and optional local revision.
  * @return SDK response result; operational failures use the common controller error mapping.
  */
 esp_err_t set_security_armed(httpd_req_t* req)
@@ -647,10 +658,12 @@ esp_err_t set_security_armed(httpd_req_t* req)
     if (!body)
         return ESP_OK;
     const auto* value = cJSON_GetObjectItemCaseSensitive(body.get(), "value");
-    if (!settings_json_fields(body.get(), {"value"}) || !cJSON_IsBool(value))
+    std::uint32_t base_revision;
+    if (!settings_json_fields(body.get(), {"value"}, {"baseRevision"}) || !cJSON_IsBool(value)
+        || !settings_json_optional_revision(body.get(), base_revision))
         return error(req, "400 Bad Request", "Укажите режим охраны true/false");
     std::string message;
-    const auto result = controller_security_set_armed(cJSON_IsTrue(value), message);
+    const auto result = controller_security_set_armed(cJSON_IsTrue(value), message, base_revision);
     if (result != ControllerResult::Ok)
         return socket_error(req, result, message);
     return controller_response(req, ControllerKind::Security);
@@ -765,10 +778,14 @@ esp_err_t set_relay(httpd_req_t* req)
         return ESP_OK;
     std::string id;
     const auto* desired = cJSON_GetObjectItemCaseSensitive(body.get(), "value");
-    if (!get_string(body.get(), "id", id, 64) || !cJSON_IsBool(desired))
+    if (!settings_json_fields(body.get(), {"id", "value"}, {"relayConfig"})
+        || !get_string(body.get(), "id", id, 64) || !cJSON_IsBool(desired))
         return error(req, "400 Bad Request", "Укажите имя реле и состояние true/false");
+    std::string_view relay_config;
+    if (!fcplcn::read_relay_config(body.get(), relay_config))
+        return error(req, "400 Bad Request", "Некорректная версия назначений реле");
     std::string message;
-    const auto result = controllers_set_relay(id, cJSON_IsTrue(desired), message);
+    const auto result = controllers_set_relay(id, cJSON_IsTrue(desired), message, relay_config);
     if (result != SocketResult::Ok)
         return socket_error(req, result, message);
     Json snapshot(fcplcn::hardware_snapshot(fcplcn::StorageCheck::Probe), cJSON_Delete);

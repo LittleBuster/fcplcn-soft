@@ -3,6 +3,7 @@
  * @brief Compose explicitly connected service UI modules and start the application.
  */
 import { createCoreUI } from './modules/core.ts';
+import { installSelectMenus } from './modules/select.ts';
 import { startStandaloneActionToast } from './modules/notices.ts';
 import { createHardwareUI } from './modules/hardware.ts';
 import { createControllersUI } from './modules/controllers.ts';
@@ -38,5 +39,6 @@ Object.assign(context, createRs485SettingsUI(context));
 Object.assign(context, createBackupUI(context));
 Object.assign(context, createFirmwareUI(context));
 Object.assign(context, createBootstrapUI(context));
+installSelectMenus();
 startStandaloneActionToast();
 context.start();

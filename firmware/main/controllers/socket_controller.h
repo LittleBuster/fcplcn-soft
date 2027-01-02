@@ -24,6 +24,16 @@ struct cJSON;
 struct SecurityCommandFence;
 
 /**
+ * @brief Register the startup card's state identity, optionally replacing its startup file.
+ * @param[in] snapshot Validated startup settings to adopt or write.
+ * @param[in] write Optional card writer. Null when adopting a verified card during startup.
+ * @return ESP_OK or an identity persistence or card write failure.
+ * @pre The settings writer serializes card operations.
+ */
+esp_err_t controllers_register_card(const SettingsSnapshot& snapshot,
+                                    esp_err_t (*write)(const SettingsSnapshot&) = nullptr);
+
+/**
  * @brief Stage replacement states in FRAM while preserving the current flash identity.
  * @param[in] replacement Validated new current-format controller record.
  * @param[in] current Current flash controller section, possibly empty or legacy.
@@ -34,6 +44,12 @@ struct SecurityCommandFence;
 esp_err_t controllers_prepare_restore_states(const SettingsBytes& replacement,
                                              const SettingsBytes& current,
                                              const SettingsBytes& fallback);
+
+/**
+ * @brief Persist guard and leak alarms observed while a failed restore excluded state writers.
+ * @pre Call after the restore gate is released, without holding module locks or a writer guard.
+ */
+void controllers_flush_after_failed_restore();
 
 /** @brief Encode disabled, unassigned controller modules for the active board.
  * @param[out] record Owned controller settings section on success.
@@ -77,7 +93,7 @@ inline constexpr std::uint16_t kSocketStorageVersion = 1;
  * identity. */
 inline constexpr std::uint16_t kControllerStorageVersion = 11;
 
-/** @brief Fixed minimum regular ON and OFF durations for all thermostats, in seconds. */
+/** @brief Default ON and OFF dwell for new thermostats and configurations without durations. */
 inline constexpr std::uint32_t kThermostatMinimumCycleSeconds = 60;
 
 /** @brief Maximum total relay-owning rows across Sockets, Lights and Thermostats. */
@@ -129,8 +145,8 @@ SocketResult controller_leak_set_valve(const cJSON* request, std::string& error)
 
 /**
  * @brief Execute an explicit valve command within its management delivery deadline.
- * @param[in] request Exact id/open object with baseRevision and optional automatic flag for
- * opening.
+ * @param[in] request Require baseRevision for opening or targeted automatic closing.
+ * For opening, pass the zone's closeSequence as observed at confirmation or scene start.
  * @param[in] expiresAtUptimeMs Absolute monotonic command deadline in milliseconds.
  * @param[out] error Failure diagnostic, cleared on success.
  * @return Confirmed operation or a validation, configuration, hardware or storage error.
@@ -167,19 +183,24 @@ ControllerResult controller_button_set_target_until(ControllerKind kind,
  * @brief Explicitly arm or disarm the local security controller.
  * @param armed Requested durable armed state; disarming also clears its latched alarm.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmed result, invalid configuration, unavailable I/O or persistence failure.
  */
-ControllerResult controller_security_set_armed(bool armed, std::string& error);
+ControllerResult
+controller_security_set_armed(bool armed, std::string& error, std::uint32_t baseRevision = 0);
 
 /**
  * @brief Arm or disarm within a boot-relative delivery deadline.
  * @param armed Requested durable armed state.
  * @param expiresAtUptimeMs Absolute uptime deadline in milliseconds.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmed result or command/configuration/I/O/storage error.
  */
-ControllerResult
-controller_security_set_armed_until(bool armed, std::int64_t expiresAtUptimeMs, std::string& error);
+ControllerResult controller_security_set_armed_until(bool armed,
+                                                     std::int64_t expiresAtUptimeMs,
+                                                     std::string& error,
+                                                     std::uint32_t baseRevision = 0);
 
 /**
  * @brief Apply an explicit hub permission using the exact current coordination lease.
@@ -187,12 +208,14 @@ controller_security_set_armed_until(bool armed, std::int64_t expiresAtUptimeMs, 
  * @param expiresAtUptimeMs Local monotonic delivery deadline in milliseconds.
  * @param fence Expected hub epoch, house revision and lease sequence.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmation or stale-authority/configuration/I/O/storage refusal.
  */
 ControllerResult controller_security_set_hub_armed_until(bool armed,
                                                          std::int64_t expiresAtUptimeMs,
                                                          const SecurityCommandFence& fence,
-                                                         std::string& error);
+                                                         std::string& error,
+                                                         std::uint32_t baseRevision = 0);
 
 /**
  * @brief Queue or inspect iButton discovery on an unclaimed profile sensor port.
@@ -291,21 +314,35 @@ ControllerResult controller_set_state_until(ControllerKind kind,
                                             std::string& error,
                                             std::uint32_t baseRevision = 0);
 
+/** @brief Maximum byte length of the opaque relay assignment token in a hardware request. */
+inline constexpr std::size_t kRelayConfigMaxBytes = 160;
+
+/**
+ * @brief Capture the current controller revisions before sampling relay levels.
+ * @return Opaque token to return unchanged with a manual relay request.
+ */
+std::string controllers_relay_config();
+
 /**
  * @brief Route a raw relay request through its owner while holding the ownership lock.
  * @param relayId Profile relay name.
  * @param on Logical target state.
  * @param[out] error Failure diagnostic.
- * @return Switch persistence result, Conflict for thermostat ownership, or driver result.
+ * @param relayConfig Token from the displayed hardware snapshot, empty for legacy callers.
+ * @return Conflict on changed assignments or protected ownership, otherwise the write result.
  * @details Thermostat-owned relays reject manual writes even when disabled.
  * Unowned manual outputs have RAM recovery intent but no durable controller state.
  */
-ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::string& error);
+ControllerResult controllers_set_relay(std::string_view relayId,
+                                       bool on,
+                                       std::string& error,
+                                       std::string_view relayConfig = {});
 
 /**
  * @brief Confirm a thermostat's durable operative flag without writing its heat/cool demand.
  * @param id Configured thermostat ID.
  * @param enabled Permission for autonomous regulation; master OFF still prevents output ON.
+ * @param baseRevision Expected configuration revision, or zero for a legacy request.
  * @param[out] error Failure diagnostic.
  * @return Confirmation or I/O/storage failure; config revision is unchanged.
  * @details I/O/storage failure inhibits output OFF in RAM, retaining the last
@@ -313,8 +350,10 @@ ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::s
  * config editing and a held button cannot clear it. Input/sensor faults do not
  * constitute a manual relay override or an enabled-flag lease.
  */
-ControllerResult
-controller_thermostat_set_enabled(std::string_view id, bool enabled, std::string& error);
+ControllerResult controller_thermostat_set_enabled(std::string_view id,
+                                                   bool enabled,
+                                                   std::string& error,
+                                                   std::uint32_t baseRevision = 0);
 
 /**
  * @brief Change an operative flag only if accepted before a monotonic deadline.
@@ -699,10 +738,14 @@ void socket_controller_test_reset();
  * @brief Persist the monitoring permission of one local tank.
  * @param id Tank identifier.
  * @param enabled Monitoring permission; OFF confirms both outputs OFF.
+ * @param baseRevision Expected configuration revision, or zero for a legacy request.
  * @param[out] error Failure diagnostic.
  * @return Confirmed permission or a validation, I/O or storage failure.
  */
-ControllerResult controller_tank_set_enabled(std::string_view id, bool enabled, std::string& error);
+ControllerResult controller_tank_set_enabled(std::string_view id,
+                                             bool enabled,
+                                             std::string& error,
+                                             std::uint32_t baseRevision = 0);
 
 /**
  * @brief Apply a tank permission within the current monotonic command deadline.
@@ -722,11 +765,14 @@ ControllerResult controller_tank_set_enabled_until(std::string_view id,
 /** @brief Persist permission to run a weekly irrigation rule.
  * @param id Local rule identifier.
  * @param enabled Requested schedule permission.
+ * @param baseRevision Expected configuration revision, or zero for a legacy request.
  * @param[out] error Failure diagnostic.
  * @return Confirmed permission or a configuration, valve or storage failure.
  */
-ControllerResult
-controller_irrigation_set_enabled(std::string_view id, bool enabled, std::string& error);
+ControllerResult controller_irrigation_set_enabled(std::string_view id,
+                                                   bool enabled,
+                                                   std::string& error,
+                                                   std::uint32_t baseRevision = 0);
 /** @brief Persist a rule permission within a monotonic delivery deadline.
  * @param id Local rule identifier.
  * @param enabled Requested schedule permission.

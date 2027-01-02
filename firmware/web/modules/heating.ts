@@ -7,6 +7,7 @@ import {
   bindBoilerProtection,
   boilerProtectionSettings,
   boilerProtectionSettingsError,
+  defaults as protectionDefaults,
   renderBoilerProtection,
   usesBoilerProtectionSettings,
   validBoilerProtectionStatus,
@@ -155,11 +156,13 @@ export function validHeatingSettings(
     (backupVersion && Object.keys(source).some((field) => !backupFields.includes(field))) ||
     (backupVersion && backupVersion < 23 && Object.hasOwn(source, 'floorProbes')) ||
     (backupVersion === 23 && !source.floorProbes?.length) ||
+    (backupVersion === 24 && Object.hasOwn(source, 'floorProbes') && !source.floorProbes?.length) ||
     (backupVersion &&
       backupVersion < 22 &&
       pumpDelayFields.some((field) => Object.hasOwn(source, field))) ||
     (backupVersion === 22 && !supportsPumpDelays(source)) ||
-    ((backupVersion === 22 || backupVersion === 23) &&
+    (backupVersion &&
+      backupVersion >= 22 &&
       source.pumpOnDelaySeconds === null &&
       source.pumpOffDelaySeconds === 0) ||
     !validPumpDelays(source) ||
@@ -275,10 +278,11 @@ export function createHeatingUI(context: T.UI) {
     if (replaceDraft || !state.dirty.has(model.dirtyKey)) {
       model.draft = config;
       model.baseItems = key;
+      model.baseBootId = snapshot.expectedBootId;
       model.baseRevision = snapshot.revision;
       model.conflict = false;
       context.dirty(model.dirtyKey, false);
-    } else if (model.baseItems === key) {
+    } else if (model.baseItems === key && model.baseBootId === snapshot.expectedBootId) {
       model.baseRevision = snapshot.revision;
       model.conflict = false;
     } else {
@@ -393,21 +397,55 @@ export function createHeatingUI(context: T.UI) {
     }
   }
 
-  /** @brief Submit a revisioned configuration or toggle the saved automation. */
+  /** @brief Clear every binding supported by this PLC, including optional settings inherited on omission. */
+  function resetHeatingSettings(source: T.Heating): T.Heating {
+    return {
+      boilerRelayId: '',
+      pumpRelayId: '',
+      valveOpenDelaySeconds: 180,
+      floorThermostatIds: [],
+      airThermostatIds: [],
+      ...(source.floorProbes && { floorProbes: [] }),
+      ...(supportsPumpDelays(source) && { pumpOnDelaySeconds: null, pumpOffDelaySeconds: 0 }),
+      ...Object.fromEntries(
+        optionalSettings
+          .filter((field) => Object.hasOwn(source, field))
+          .map((field) => [field, '']),
+      ),
+      ...(source.boilerProtection && {
+        boilerProtection: {
+          ...protectionDefaults,
+          ...(Object.hasOwn(source.boilerProtection, 'powerLineId') && { powerLineId: '' }),
+        },
+      }),
+    };
+  }
+
+  /** @brief Keep edits made while disabled, but clear all bindings on confirmed module shutdown. */
   function writeHeating(model: T.HeatingModel, toggle = false) {
     if (!model.snapshot || !model.loaded || !model.fresh || (!toggle && model.conflict)) return;
     const enabled = toggle ? !model.snapshot!.enabled : model.snapshot!.enabled;
-    const config = { ...heatingSettings(toggle ? model.snapshot : model.draft), enabled };
+    const reset = toggle && !enabled;
+    const settings = reset
+      ? resetHeatingSettings(model.snapshot)
+      : heatingSettings(toggle ? model.snapshot : model.draft);
+    const config = { ...settings, enabled };
     const baseRevision = toggle ? model.snapshot!.revision : model.baseRevision;
+    const expectedBootId = toggle ? model.snapshot.expectedBootId : model.baseBootId;
     context.controllerCommand(model, toggle ? 'enabled' : 'save', '', async (sessionVersion) => {
       // Stopping the module must remain possible when another controller invalidated a binding.
       if (toggle && enabled && state.dirty.has(model.dirtyKey))
         throw new Error('Сохраните изменения в отоплении перед включением модуля.');
-      if (!toggle || enabled) validateBindings(model, config, context.controllerClaims());
-      const result = await context.post('/controllers/heating', { ...config, baseRevision });
+      if (!reset) validateBindings(model, config, context.controllerClaims());
+      const result = await context.post('/controllers/heating', {
+        ...config,
+        baseRevision,
+        expectedBootId,
+      });
       if (!context.currentSession(sessionVersion)) return;
-      if (result.ok !== true) throw new Error('ПЛК не подтвердил сохранение настроек отопления.');
-      acceptHeatingSnapshot(model, result, !toggle);
+      if (result.ok !== true || result.enabled !== enabled)
+        throw new Error('ПЛК не подтвердил сохранение настроек отопления.');
+      acceptHeatingSnapshot(model, result, !toggle || reset);
       await context.refreshControllerResources(sessionVersion);
       if (!context.currentSession(sessionVersion)) return;
       context.controllerNotice(
@@ -415,7 +453,7 @@ export function createHeatingUI(context: T.UI) {
         toggle
           ? enabled
             ? 'Отопление включено.'
-            : 'Отопление выключено.'
+            : 'Отопление выключено. Настройки сброшены.'
           : 'Настройки отопления сохранены.',
         'success',
       );
@@ -574,6 +612,7 @@ export function createHeatingUI(context: T.UI) {
   ) {
     const field = groups[group];
     const rows = model.loaded ? model.draft[field] : [];
+    const thermostats = controllers.find((entry) => entry.isThermostat);
     const list = byId(`heating-${group}-items`);
     const meteo = group === 'floor' ? meteoCatalog() : [];
     while (list.children.length > rows.length) list.lastElementChild!.remove();
@@ -610,6 +649,18 @@ export function createHeatingUI(context: T.UI) {
       remove.setAttribute('aria-label', `Удалить термостат «${title}»`);
       const visual = card.querySelector<HTMLElement>('.thermostat-visual')!;
       const valve = live?.valveActual;
+      // The heating catalogue reports the valve position, not the thermostat's permission.
+      const regulator = thermostats?.snapshot?.items.find((item) => item.id === id);
+      const monitoring =
+        thermostats?.fresh &&
+        thermostats.snapshot?.enabled &&
+        !thermostats.uncertain.has(id) &&
+        regulator?.enabled &&
+        !regulator.inhibited &&
+        regulator.sensorAvailable &&
+        regulator.available &&
+        regulator.actual === false &&
+        !regulator.state;
       const progress = !model.snapshot!.enabled
         ? 'Отопление выключено'
         : live?.ready
@@ -633,7 +684,8 @@ export function createHeatingUI(context: T.UI) {
       context.renderControllerVisual(visual, {
         icon: 'heating',
         tone: 'heating',
-        state: valve === true ? 'on' : valve === false ? 'off' : 'unknown',
+        state:
+          valve === true ? 'on' : valve === false ? (monitoring ? 'standby' : 'off') : 'unknown',
         label: title,
         caption,
         detail: live ? progress : '',

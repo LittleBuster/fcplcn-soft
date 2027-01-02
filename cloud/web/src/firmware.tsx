@@ -44,6 +44,9 @@ interface CloudFirmwarePanelProps {
 /** Завершённые задания больше не блокируют запуск следующего обновления. */
 const terminal = (job: Job) => ['completed', 'failed', 'unknown'].includes(job.state);
 
+/** В одном доме у разных контроллеров могут совпадать имена. */
+const deviceLabel = (id: string, name?: string) => (name && name !== id ? `${name} (${id})` : id);
+
 /** Подписи этапов: приём файла и подтверждённый запуск PLC показываются раздельно. */
 const phases: Record<string, string> = {
   downloading: 'Хаб загружает файл из облака',
@@ -65,46 +68,79 @@ export function CloudFirmwarePanel({
   const [snapshot, setSnapshot] = useState<HubSnapshot | null>(null);
   const [deviceId, setDevice] = useState(initialDeviceId);
   const [file, setFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [submission, setSubmission] = useState<'upload' | 'install' | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState('');
+  const [statusError, setStatusError] = useState('');
+  const [lostJob, setLostJob] = useState(false);
+  const [checkingActive, setCheckingActive] = useState(false);
   const [loading, setLoading] = useState(false);
 
   // Refs сохраняют текущую операцию между рендерами и защищают от ответа после ухода.
   const alive = useRef(true);
   const transfer = useRef<{ abort(): void } | null>(null);
   const jobId = useRef('');
-  const polling = useRef(false);
-  const uploadingRef = useRef(false);
-  uploadingRef.current = uploading;
+  const polling = useRef<AbortController | null>(null);
+  const submitting = submission !== null;
+  const submittingRef = useRef(false);
+  submittingRef.current = submitting;
 
   const key = 'fcplcn-cloud-firmware:' + homeId;
 
+  /** @brief Persist only jobs that still need to be followed after a reload. */
+  const track = (current: Job | null) => {
+    setJob(current);
+    jobId.current = current && !terminal(current) ? current.id : '';
+    if (jobId.current) sessionStorage.setItem(key, jobId.current);
+    else sessionStorage.removeItem(key);
+  };
+
   /** Читает состояния PLC и задания без параллельных опросов и повторной отправки файла. */
   const refresh = async () => {
-    if (polling.current || uploadingRef.current) return;
-    polling.current = true;
+    if (polling.current || submittingRef.current) return;
+    const request = new AbortController();
+    polling.current = request;
+    const { signal } = request;
     setLoading(true);
     try {
-      const state = await api<HubSnapshot>('/homes/' + homeId + '/hub/overview');
-      if (!alive.current) return;
-      setSnapshot(state);
-      const response = await api<{ job: Job | null }>(
-        '/homes/' + homeId + '/firmware/jobs/' + (jobId.current || 'active'),
+      const state = await api<HubSnapshot>(
+        '/homes/' + homeId + '/hub/overview',
+        undefined,
+        'GET',
+        signal,
       );
-      if (!alive.current) return;
-      if (response.job) {
-        setJob(response.job);
-        jobId.current = response.job.id;
-        sessionStorage.setItem(key, response.job.id);
-        if (response.job.state === 'completed') setError('');
-      }
+      if (signal.aborted) return;
+      setSnapshot(state);
+      const status = (id: string) =>
+        api<{ job: Job | null }>(
+          '/homes/' + homeId + '/firmware/jobs/' + id,
+          undefined,
+          'GET',
+          signal,
+        );
+      const id = jobId.current;
+      const response = await status(id || 'active').catch((failure) => {
+        if (signal.aborted || !id || !(failure instanceof APIError) || failure.status !== 404)
+          throw failure;
+        // The hub keeps jobs in RAM. A restart loses the outcome, not necessarily the update.
+        track(null);
+        setLostJob(true);
+        setCheckingActive(true);
+        return status('active');
+      });
+      if (signal.aborted) return;
+      setStatusError('');
+      setCheckingActive(false);
+      if (response.job) track(response.job);
     } catch (failure) {
-      if (alive.current) setError(failure instanceof Error ? failure.message : 'Нет связи с хабом');
+      if (!signal.aborted)
+        setStatusError(failure instanceof Error ? failure.message : 'Нет связи с хабом');
     } finally {
-      polling.current = false;
-      if (alive.current) setLoading(false);
+      if (polling.current === request) {
+        polling.current = null;
+        if (alive.current) setLoading(false);
+      }
     }
   };
 
@@ -119,17 +155,23 @@ export function CloudFirmwarePanel({
     return () => {
       alive.current = false;
       clearInterval(timer);
+      polling.current?.abort();
+      polling.current = null;
       transfer.current?.abort();
     };
   }, [homeId]);
 
-  const active = uploading || Boolean(job && !terminal(job));
+  const active = submitting || checkingActive || Boolean(job && !terminal(job));
   const devices = snapshot?.devices || [];
   const selected = devices.find((device) => device.id === deviceId);
-  const ready = selected?.online && selected.management?.supported;
+  // The hub reports one active installation for the entire home, even on another PLC.
+  const jobDevice = job && devices.find((device) => device.id === job.deviceId);
+  const jobLabel = job && deviceLabel(job.deviceId, jobDevice?.name);
+  const ready = selected?.online && selected.bootId && selected.management?.supported;
   const confirmInstall = useConfirmAction(
     homeId,
     deviceId,
+    selected?.name,
     selected?.bootId,
     selected?.connectionGeneration,
     file,
@@ -203,32 +245,41 @@ export function CloudFirmwarePanel({
           }
           if (
             !(await confirmInstall(
-              'Обновить выбранный PLC? После проверки файла он перезагрузится. Сохранённые настройки останутся.',
+              `Обновить PLC «${deviceLabel(deviceId, selected.name)}»? После проверки файла он перезагрузится. Сохранённые настройки останутся.`,
               'Обновить PLC',
               true,
             ))
           )
             return;
-          setUploading(true);
+          polling.current?.abort();
+          submittingRef.current = true;
+          setSubmission('upload');
           setUploadProgress(0);
           setError('');
-          setJob(null);
+          setStatusError('');
+          setLostJob(false);
+          track(null);
           try {
             const artifact = await stage(file);
             if (!alive.current) return;
-            const result = await api<{ jobId: string; job: Job }>(
+            // После передачи файла отмена загрузки уже не может остановить установку.
+            transfer.current = null;
+            setSubmission('install');
+            const result = await api<{ job: Job }>(
               '/homes/' + homeId + '/firmware/' + artifact.id + '/install',
-              { deviceId },
+              {
+                deviceId,
+                expectedBootId: selected.bootId,
+                expectedConnectionGeneration: selected.connectionGeneration,
+              },
             );
             if (!alive.current) return;
-            jobId.current = result.jobId;
-            sessionStorage.setItem(key, result.jobId);
-            setJob(result.job);
+            track(result.job);
           } catch (failure) {
             if (alive.current)
               setError(failure instanceof Error ? failure.message : 'Обновление не принято');
           } finally {
-            if (alive.current) setUploading(false);
+            if (alive.current) setSubmission(null);
             transfer.current = null;
           }
         }}
@@ -240,7 +291,12 @@ export function CloudFirmwarePanel({
               value={deviceId}
               disabled={active}
               required
-              onChange={(event) => setDevice(event.currentTarget.value)}
+              onChange={(event) => {
+                setDevice(event.currentTarget.value);
+                if (job && terminal(job)) setJob(null);
+                setError('');
+                setLostJob(false);
+              }}
             >
               <option value="">Выберите PLC</option>
               {devices.map((device) => (
@@ -249,7 +305,7 @@ export function CloudFirmwarePanel({
                   value={device.id}
                   disabled={!device.online || !device.management?.supported}
                 >
-                  {device.name || device.id}
+                  {deviceLabel(device.id, device.name)}
                   {device.online ? '' : ' · нет связи'}
                 </option>
               ))}
@@ -269,30 +325,50 @@ export function CloudFirmwarePanel({
           Используйте FCPLCn.bin для ESP32-S3. На время перезапуска управление этим PLC прервётся;
           конфигурация и состояния сохранятся.
         </p>
-        {uploading || job ? (
+        {submitting || job ? (
           <div class="cloud-firmware-progress" role="status">
-            <progress max="100" value={uploading ? uploadProgress : job?.progress || 0} />
+            {jobLabel ? <strong>{jobLabel}</strong> : null}
+            <progress
+              max="100"
+              value={
+                submission === 'install'
+                  ? undefined
+                  : submitting
+                    ? uploadProgress
+                    : job?.progress || 0
+              }
+            />
             <strong>
-              {uploading
+              {submission === 'upload'
                 ? `Загрузка в облако: ${uploadProgress}%`
-                : phases[job?.state || ''] || 'Проверка задания'}
+                : submission === 'install'
+                  ? 'Команда установки отправлена. Ждём ответа хаба.'
+                  : phases[job?.state || ''] || 'Проверка задания'}
             </strong>
             {job?.version ? <span>Версия {job.version}</span> : null}
           </div>
         ) : null}
-        {error || job?.error ? (
+        {lostJob ? (
           <div class="notice error" role="alert">
-            {error || job?.error}
+            Результат обновления неизвестен. Хаб потерял предыдущее задание. Проверьте версию
+            прошивки на PLC.
+          </div>
+        ) : null}
+        {error || statusError || job?.error ? (
+          <div class="notice error" role="alert">
+            {error || statusError || job?.error}
           </div>
         ) : null}
         {job?.state === 'completed' ? (
-          <div class="notice success">PLC подтвердил новый образ и загрузочный раздел.</div>
+          <div class="notice success">
+            ПЛК «{jobLabel}» подтвердил новый образ и загрузочный раздел.
+          </div>
         ) : null}
         <div class="cloud-firmware-actions">
           <button class="button" disabled={active || !file || !ready}>
             Загрузить и обновить
           </button>
-          {uploading ? (
+          {submission === 'upload' ? (
             <button
               type="button"
               class="button secondary"
@@ -304,7 +380,7 @@ export function CloudFirmwarePanel({
           <button
             type="button"
             class="button secondary"
-            disabled={loading || uploading}
+            disabled={loading || submitting}
             onClick={() => void refresh()}
           >
             Проверить статус

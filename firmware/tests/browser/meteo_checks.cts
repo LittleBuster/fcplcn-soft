@@ -337,9 +337,26 @@ async function checkMeteo({
           .state === 'on',
       firstDs,
     );
+    const savedSensors = editItems();
     const disable = response();
     await page.locator('#meteo-enabled').click();
     assert.equal((await disable).status(), 200);
+    await page.locator('#meteo-empty').waitFor();
+    assert.deepEqual(mock.meteo.exportSettings(), { enabled: false, items: [] });
+    const resources = mock.controllers.resources();
+    for (const id of ['sens-0/1', 'sens-0/2'])
+      assert.equal(resources.find((port: Fixture) => port.id === id).ownerController, null);
+
+    // Reconfigure while disabled to exercise shared OneWire reservations and discovery.
+    const configured = await post('meteo', {
+      baseRevision: mock.meteo.snapshot().revision,
+      enabled: false,
+      items: savedSensors,
+    });
+    assert.equal(configured.status(), 200, await configured.text());
+    await page.locator('#meteo-reload').click();
+    await row(firstDs).waitFor();
+    assert.deepEqual(editItems(), savedSensors);
     assert.equal(
       mock.meteo
         .snapshot()

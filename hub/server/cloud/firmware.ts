@@ -68,7 +68,17 @@ export class CloudFirmwareInstaller {
     if (!this.options.isActive() || !this.options.connection())
       throw failure('Нет свежего соединения с облаком', 503);
     if (
-      Object.keys(body).some((key) => !['artifactId', 'ticket', 'size', 'sha256'].includes(key)) ||
+      Object.keys(body).some(
+        (key) =>
+          ![
+            'artifactId',
+            'ticket',
+            'size',
+            'sha256',
+            'expectedBootId',
+            'expectedConnectionGeneration',
+          ].includes(key),
+      ) ||
       typeof body.artifactId !== 'string' ||
       !/^[a-f0-9-]{36}$/.test(body.artifactId) ||
       typeof body.ticket !== 'string' ||
@@ -83,6 +93,14 @@ export class CloudFirmwareInstaller {
     const device = this.options.control.snapshot().devices.find((row) => row.id === deviceId);
     if (!device?.online || !device.bootId || !device.management?.supported)
       throw failure('PLC недоступен или не поддерживает обновление', 503);
+    if (
+      (body.expectedBootId !== undefined && body.expectedBootId !== device.bootId) ||
+      (body.expectedConnectionGeneration !== undefined &&
+        body.expectedConnectionGeneration !== device.connectionGeneration)
+    )
+      throw failure(
+        'Связь с ПЛК изменилась во время загрузки. Проверьте устройство перед повтором.',
+      );
     const release = this.options.control.holdMaintenance();
     const job: FirmwareJob = {
       id: randomUUID(),
@@ -101,7 +119,7 @@ export class CloudFirmwareInstaller {
     const abort = new AbortController();
     const active: Active = { job, abort, task: Promise.resolve() };
     this.active = active;
-    active.task = this.run(active, body, device.bootId).finally(() => {
+    active.task = this.run(active, body, device.bootId, device.connectionGeneration).finally(() => {
       release();
       if (this.active === active) this.active = null;
     });
@@ -131,6 +149,7 @@ export class CloudFirmwareInstaller {
     active: Active,
     body: Record<string, unknown>,
     originalBoot: string,
+    originalGeneration?: number,
   ): Promise<void> {
     const { job, abort } = active;
     const origin = this.options.origin(),
@@ -162,6 +181,19 @@ export class CloudFirmwareInstaller {
       payload?: Record<string, unknown>,
     ) => {
       guard();
+      // Check the same local link on every write, including the final activation.
+      // Read-only boot confirmation must be able to observe the new connection.
+      if (method === 'POST') {
+        const device = this.options.control
+          .snapshot()
+          .devices.find((row) => row.id === job.deviceId);
+        if (
+          !device?.online ||
+          device.bootId !== originalBoot ||
+          device.connectionGeneration !== originalGeneration
+        )
+          throw failure('Связь с ПЛК изменилась. Проверьте устройство перед повтором.');
+      }
       const reply = await this.options.control.service(job.deviceId, method, route, payload, {
         signal: abort.signal,
         maintenance: true,
@@ -241,12 +273,6 @@ export class CloudFirmwareInstaller {
         this.options.control.overview().product.name,
       );
       update({ version: image.version });
-      guard();
-      if (
-        this.options.control.snapshot().devices.find((row) => row.id === job.deviceId)?.bootId !==
-        originalBoot
-      )
-        throw failure('PLC перезапущен во время загрузки файла; повторите установку явно');
       const begun = await rpc('POST', '/firmware/begin', { size: job.size, sha256: body.sha256 });
       if (begun.ok !== true || typeof begun.uploadId !== 'string')
         throw failure('PLC не подтвердил начало обновления');

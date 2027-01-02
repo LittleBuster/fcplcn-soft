@@ -26,6 +26,7 @@ async function checkControllerNotices({
   page.setDefaultTimeout(10000);
   const errors: (string | Error)[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  page.on('dialog', (dialog) => dialog.accept());
   await page.clock.install();
   await new Promise<void>((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(mock.server.address() as import('node:net').AddressInfo).port}`;

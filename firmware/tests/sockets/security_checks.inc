@@ -49,6 +49,30 @@ bool security_flag(const char* name)
     return boolean(value.get(), name);
 }
 
+constexpr auto kArmBeep = HardwareBuzzerPattern::TwoShort;
+constexpr auto kDisarmBeep = HardwareBuzzerPattern::OneLong;
+
+/**
+ * @brief Verify the entire buzzer history and that each confirmation followed a commit.
+ * @param expected Ordered confirmation patterns for successful mode changes.
+ */
+void require_security_beeps(const std::vector<HardwareBuzzerPattern>& expected)
+{
+    std::size_t next = 0;
+    bool committed = false;
+    for (const auto& event : socket_test::events()) {
+        if (event == "commit")
+            committed = true;
+        if (event.rfind("beep:", 0) != 0)
+            continue;
+        REQUIRE(committed && next < expected.size());
+        REQUIRE(event == "beep:" + std::to_string(static_cast<unsigned>(expected[next])));
+        committed = false;
+        ++next;
+    }
+    REQUIRE(next == expected.size());
+}
+
 std::string security_phase()
 {
     auto value = security_status();
@@ -134,24 +158,38 @@ void security_hub_touch()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    Json event(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json event(security_sync_take_event(), cJSON_Delete);
     REQUIRE(event);
     REQUIRE(!boolean(event.get(), "value"));
     REQUIRE(boolean(event.get(), "localApplied"));
     REQUIRE(std::string(cJSON_GetStringValue(field(event.get(), "keyId"))) == "home");
     REQUIRE(!field(event.get(), "address"));
     step();
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     ibutton_fake::release();
     step();
     REQUIRE(hub_pulse_receive(hub_pulse(true, 2, 2)));
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));
-    Json second(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json second(security_sync_take_event(), cJSON_Delete);
     REQUIRE(second && boolean(second.get(), "value"));
+    REQUIRE(security_sync_take_event() == nullptr);
     REQUIRE(field(second.get(), "eventSequence")->valuedouble
             > field(event.get(), "eventSequence")->valuedouble);
+
+    // Simulate a producer whose timestamp is one millisecond ahead of the polling task.
+    const auto touchMs = esp_timer_get_time() / 1000 + 1;
+    {
+        SecuritySyncGuard guard;
+        const auto plan = guard.plan(true, touchMs, touchMs);
+        REQUIRE(guard.record(plan, "home", "Home", touchMs, touchMs, true));
+    }
+    REQUIRE(security_sync_take_event() == nullptr);
+    socket_test::advance(1'000, true);
+    Json delayed(security_sync_take_event(), cJSON_Delete);
+    REQUIRE(delayed && field(delayed.get(), "eventAtUptimeMs")->valuedouble == touchMs);
+    REQUIRE(security_sync_take_event() == nullptr);
 }
 
 void security_hub_freshness()
@@ -171,9 +209,9 @@ void security_hub_freshness()
     step();
     REQUIRE(!security_flag("armed"));
     security_sync_connection(false, "boot-hub-test");
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     security_sync_connection(true, "boot-hub-test");
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     REQUIRE(hub_pulse_receive(hub_pulse(false, 1, 2, false, "hub-two")));
     step(4'100'000);
     ibutton_fake::release();
@@ -181,7 +219,7 @@ void security_hub_freshness()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));  // Expired authority falls back to autonomous local control.
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
 }
 
 void security_hub_fence()
@@ -194,12 +232,13 @@ void security_hub_fence()
                        unsigned lease,
                        unsigned revision,
                        bool value,
-                       const std::string& epoch = "hub-one") {
+                       unsigned baseRevision = 0) {
         const auto payload =
             "{\"bootId\":\"boot-hub-test\",\"sequence\":" + std::to_string(sequence)
             + ",\"expiresAtUptimeMs\":" + std::to_string(esp_timer_get_time() / 1000 + 3000)
             + ",\"id\":\"alarm\",\"value\":" + (value ? "true" : "false") + ",\"hubEpoch\":\""
-            + epoch + "\",\"modeRevision\":" + std::to_string(revision)
+            + "hub-one\",\"modeRevision\":" + std::to_string(revision)
+            + (baseRevision ? ",\"baseRevision\":" + std::to_string(baseRevision) : "")
             + ",\"leaseSequence\":" + std::to_string(lease) + "}";
         return Json(controller_mqtt_command(ControllerKind::Security,
                                             payload,
@@ -208,15 +247,18 @@ void security_hub_fence()
                                             esp_timer_get_time() / 1000),
                     cJSON_Delete);
     };
-    auto initial = command(1, 1, 0, true);
+    const auto localRevision = module_revision(ControllerKind::Security);
+    auto initial = command(1, 1, 0, true, localRevision);
     REQUIRE(initial && boolean(initial.get(), "ok") && security_flag("armed"));
     REQUIRE(hub_pulse_receive(hub_pulse(false, 2, 1)));
     auto old = command(2, 1, 0, false);
     REQUIRE(old && !boolean(old.get(), "ok") && security_flag("armed"));
-    auto next = command(3, 2, 1, false);
+    auto stale = command(3, 2, 1, false, localRevision + 1);
+    REQUIRE(stale && !boolean(stale.get(), "ok") && security_flag("armed"));
+    auto next = command(4, 2, 1, false);
     REQUIRE(next && boolean(next.get(), "ok") && !security_flag("armed"));
     step(4'100'000);
-    auto expired = command(4, 2, 1, true);
+    auto expired = command(5, 2, 1, true);
     REQUIRE(expired && !boolean(expired.get(), "ok") && !security_flag("armed"));
 }
 
@@ -230,7 +272,7 @@ void security_hub_busy()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     REQUIRE(hub_pulse_receive(hub_pulse(true, 2, 1)));
     step();  // A held tablet cannot become a deferred event after busy clears.
     REQUIRE(!security_flag("armed"));
@@ -239,14 +281,14 @@ void security_hub_busy()
     ibutton_fake::key(key_rom(2));  // Unknown keys never reach the hub.
     step();
     REQUIRE(!security_flag("armed"));
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     ibutton_fake::release();
     step();
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));
     step(1'600'000);
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
 }
 
 void security_hub_failure_event()
@@ -261,7 +303,7 @@ void security_hub_failure_event()
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    Json event(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json event(security_sync_take_event(), cJSON_Delete);
     REQUIRE(event);
     REQUIRE(boolean(event.get(), "value"));
     REQUIRE(!boolean(event.get(), "localApplied"));
@@ -280,7 +322,7 @@ void security_hub_contact_before_lease()
     REQUIRE(hub_pulse_receive(hub_pulse(false)));
     step();
     REQUIRE(security_flag("armed"));  // The pre-lease contact keeps autonomous local semantics.
-    REQUIRE(security_sync_take_event(esp_timer_get_time() / 1000) == nullptr);
+    REQUIRE(security_sync_take_event() == nullptr);
     ibutton_fake::release();
     step();
     ibutton_fake::key(key_rom(1));
@@ -289,7 +331,7 @@ void security_hub_contact_before_lease()
     REQUIRE(hub_pulse_receive(hub_pulse(false, 2)));
     step();
     REQUIRE(!security_flag("armed"));
-    Json event(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+    Json event(security_sync_take_event(), cJSON_Delete);
     REQUIRE(event && !boolean(event.get(), "value"));
     REQUIRE(hub_pulse_receive(hub_pulse(false, 3)));
     const SecurityCommandFence original{"hub-one", 1, 2};
@@ -448,37 +490,86 @@ void security_zones()
     REQUIRE(boolean(item(view.get(), 1), "active") && boolean(item(view.get(), 1), "closed"));
     REQUIRE(socket_test::nvs_commits() == flashWrites);
     auto replacement = security_request(0, 0, false);
+    REQUIRE(socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep});
     REQUIRE(security_update(replacement.get()) == SocketResult::Ok);
+    REQUIRE(!socket_test::buzzer_alarm());
     view = security_status();
     REQUIRE(!boolean(view.get(), "armed") && !boolean(item(view.get(), 1), "latched"));
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep, kDisarmBeep});
 }
 
 void security_keys()
 {
     security_start();
     const auto flashWrites = socket_test::nvs_commits();
+    ibutton_fake::release();  // Clear the post-configuration barrier before the unknown key.
     ibutton_fake::key(key_rom(99));
     step();
     REQUIRE(!security_flag("armed"));
+    require_security_beeps({});
+    auto view = security_status();
+    REQUIRE(boolean(field(view.get(), "reader"), "waitingForRelease"));
+    REQUIRE(std::string(field(view.get(), "lastKeyError")->valuestring)
+            == "Неизвестный ключ iButton");
     ibutton_fake::release();
+    REQUIRE(!boolean(field(security_status().get(), "reader"), "waitingForRelease"));
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(security_flag("armed"));
+    REQUIRE(std::string(field(security_status().get(), "lastKeyError")->valuestring).empty());
     const auto framWrites = socket_test::fram_commits();
     for (unsigned i = 0; i < 10; ++i) {
         ibutton_fake::key(key_rom(1));
         step();
     }
     REQUIRE(security_flag("armed") && socket_test::fram_commits() == framWrites);
+    require_security_beeps({kArmBeep});
     ibutton_fake::release();
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
+    require_security_beeps({kArmBeep, kDisarmBeep});
     ibutton_fake::release();
     ibutton_fake::key(key_rom(1));
     security_reboot();
     REQUIRE(!security_flag("armed"));  // A held pre-reboot key is only a baseline.
+    require_security_beeps({kArmBeep, kDisarmBeep});
     REQUIRE(socket_test::nvs_commits() == flashWrites);
+}
+
+/** @brief Accept a touch confirmed during a controller step exactly once. */
+void security_key_read_timing()
+{
+    security_start();
+    ibutton_fake::on_next_read([] {
+        socket_test::advance(1'000, false);
+    });
+    REQUIRE(boolean(field(security_status().get(), "reader"), "available"));
+    for (const bool expected : {true, false}) {
+        ibutton_fake::release();
+        ibutton_fake::on_next_read([] {
+            // The sensor task publishes a new event after the controller sampled its zones.
+            socket_test::advance(1'000, false);
+            ibutton_fake::key(key_rom(1));
+        });
+        step();
+        REQUIRE(security_flag("armed") == expected);
+        step();
+        REQUIRE(security_flag("armed") == expected);
+    }
+
+    // A genuinely future event must still be rejected and never replayed.
+    ibutton_fake::release();
+    ibutton_fake::key(key_rom(1));
+    auto future = ibutton_read();
+    ++future.eventAtMs;
+    ibutton_fake::reading(future);
+    step(0);
+    REQUIRE(!security_flag("armed"));
+    REQUIRE(!std::string(field(security_status().get(), "lastKeyError")->valuestring).empty());
+    step();
+    REQUIRE(!security_flag("armed"));
 }
 
 void security_delays()
@@ -488,6 +579,8 @@ void security_delays()
     security_samples();
     REQUIRE(security_arm(true) == SocketResult::Ok);
     REQUIRE(security_phase() == "exit_delay" && !socket_test::relay(15));
+    REQUIRE(!socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep});
     socket_test::input(0, false);
     security_samples();
     step(3'000'000);
@@ -496,12 +589,18 @@ void security_delays()
     socket_test::input(0, true);
     security_samples();
     REQUIRE(security_phase() == "entry_delay" && !socket_test::relay(15));
+    REQUIRE(!socket_test::buzzer_alarm());
     REQUIRE(boolean(item(security_status().get()), "latched"));
     socket_test::input(0, false);
     security_samples();
-    step(2'000'000);
+    step(1'800'000);
+    REQUIRE(security_phase() == "entry_delay" && !socket_test::buzzer_alarm());
+    step(200'000);
     REQUIRE(security_phase() == "alarm" && socket_test::relay(15));
+    REQUIRE(socket_test::buzzer_alarm());
     REQUIRE(security_arm(false) == SocketResult::Ok);
+    REQUIRE(!socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep, kDisarmBeep});
     REQUIRE(security_arm(true) == SocketResult::Ok);
     step(3'000'000);
     socket_test::input(0, true);
@@ -510,6 +609,7 @@ void security_delays()
     socket_test::input(1, false);
     security_samples();
     REQUIRE(security_phase() == "alarm");  // Immediate zone bypasses another zone's countdown.
+    REQUIRE(socket_test::buzzer_alarm());
     REQUIRE(security_arm(false) == SocketResult::Ok);
     socket_test::input(1, true);
     security_samples();
@@ -618,16 +718,21 @@ void security_faults()
     socket_test::input(0, true);
     security_samples();
     REQUIRE(security_arm(true) == SocketResult::Unavailable);
+    require_security_beeps({});
     socket_test::input(0, false);
     security_samples();
     ibutton_fake::fail("RMT unavailable");
     REQUIRE(security_arm(true) == SocketResult::Ok);
     REQUIRE(security_flag("armed") && !security_flag("triggered"));
+    REQUIRE(security_arm(true) == SocketResult::Ok);  // Repeat without changing mode.
     REQUIRE(security_arm(false) == SocketResult::Ok);
+    REQUIRE(security_arm(false) == SocketResult::Ok);
+    require_security_beeps({kArmBeep, kDisarmBeep});
     ibutton_fake::release();
     socket_test::set_fram_present(false);
     REQUIRE(security_arm(true) == SocketResult::StorageError);
     REQUIRE(!security_flag("armed") && !socket_test::relay(15));
+    require_security_beeps({kArmBeep, kDisarmBeep});
     socket_test::set_fram_present(true);
     REQUIRE(security_arm(true) == SocketResult::Ok);
     step(400'000);
@@ -635,17 +740,22 @@ void security_faults()
     step();
     REQUIRE(security_flag("triggered") && socket_test::relay(15));
     REQUIRE(!boolean(item(security_status().get()), "latched"));
+    REQUIRE(socket_test::buzzer_alarm());
     socket_test::set_fram_present(false);
     REQUIRE(security_arm(false) == SocketResult::StorageError);
     REQUIRE(security_flag("inhibited") && security_flag("armed") && !socket_test::relay(15));
+    REQUIRE(!socket_test::buzzer_alarm());
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep});
     step(2'000'000);
-    REQUIRE(!socket_test::relay(15));
+    REQUIRE(!socket_test::relay(15) && !socket_test::buzzer_alarm());
     socket_test::set_fram_present(true);
     REQUIRE(security_arm(false) == SocketResult::Ok);
     REQUIRE(!security_flag("armed") && !security_flag("triggered"));
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep, kDisarmBeep});
     REQUIRE(socket_test::nvs_commits() == flashWrites);
 }
 
+/** @brief Keep cached search results and contacts begun during enrollment out of live actions. */
 void security_enrollment()
 {
     security_start();
@@ -657,11 +767,38 @@ void security_enrollment()
     Json result(out, cJSON_Delete);
     REQUIRE(cJSON_GetArraySize(field(result.get(), "addresses")) == 2);
     REQUIRE(ibutton_fake::configured() == "sens-0/8");
+    // The driver can retain the previous successful ROMs while scanning and on failure.
+    for (bool busy : {true, false}) {
+        IbuttonScanSnapshot scan;
+        scan.busy = busy;
+        scan.complete = !busy;
+        scan.addresses = {key_rom(1), key_rom(2)};
+        scan.error = busy ? "" : "Read failed";
+        ibutton_fake::scan(scan);
+        REQUIRE(controller_security_scan("sens-0/7", busy, out, error) == SocketResult::Ok);
+        Json response(out, cJSON_Delete);
+        REQUIRE(cJSON_GetArraySize(field(response.get(), "addresses")) == 0);
+        REQUIRE(boolean(response.get(), "busy") == busy);
+        REQUIRE(std::string(field(response.get(), "error")->valuestring) == scan.error);
+    }
     ibutton_fake::key(key_rom(1));
     step();
     REQUIRE(!security_flag("armed"));
-    step(31'000'000);
+    step(29'800'000);
+    ibutton_fake::release();
+    ibutton_fake::key(key_rom(1));  // Confirmed during enrollment, consumed just after expiry.
+    step(250'000);
     REQUIRE(!security_flag("armed"));
+    REQUIRE(controller_security_scan("sens-0/8", true, out, error) == SocketResult::Ok);
+    result.reset(out);
+    ibutton_fake::release();
+    step(29'980'000);
+    ibutton_fake::candidate(key_rom(1));  // First read before expiry, confirmed after it.
+    step(50'000);
+    ibutton_fake::key(key_rom(1));
+    step();
+    REQUIRE(!security_flag("armed"));
+    require_security_beeps({});
     ibutton_fake::release();
     ibutton_fake::key(key_rom(1));
     step();
@@ -818,6 +955,7 @@ void security_mqtt()
     REQUIRE(!boolean(reply.get(), "ok") && security_flag("armed"));
     reply = execute(security_mqtt_payload(3, false));
     REQUIRE(boolean(reply.get(), "ok") && !security_flag("armed"));
+    require_security_beeps({kArmBeep, kDisarmBeep, kArmBeep, kDisarmBeep});
     REQUIRE(socket_test::nvs_commits() == flashWrites);
 }
 
@@ -876,19 +1014,29 @@ void security_optional_hardware()
         REQUIRE(controllers_backup_record(backup.get(), 1, 1, 1, 1, record, error, 1));
         security_reboot();
         REQUIRE(security_flag("armed") && !security_flag("triggered"));
+        REQUIRE(!socket_test::buzzer_alarm());
         socket_test::input(0, true);
         security_samples();
-        REQUIRE(security_flag("triggered"));
+        REQUIRE(security_flag("triggered") && socket_test::buzzer_alarm());
+        socket_test::input(0, false);
+        security_samples();
+        step(5'000'000);
+        REQUIRE(!boolean(item(security_status().get()), "active"));
+        REQUIRE(socket_test::buzzer_alarm());  // The latched alarm outlives the door contact.
         for (unsigned relay = 0; relay < 16; ++relay)
             REQUIRE(socket_test::relay(relay) == (hasSiren && relay == 15));
         REQUIRE(security_arm(false) == SocketResult::Ok);
         REQUIRE(!security_flag("armed") && !security_flag("triggered"));
+        REQUIRE(!socket_test::buzzer_alarm());
+        require_security_beeps({kArmBeep, kDisarmBeep});
         socket_test::erase_fram();
         security_reboot();
         REQUIRE(security_flag("armed") && security_flag("triggered"));
+        REQUIRE(socket_test::buzzer_alarm());
         for (unsigned relay = 0; relay < 16; ++relay)
             REQUIRE(socket_test::relay(relay) == (hasSiren && relay == 15));
         REQUIRE(security_arm(false) == SocketResult::Ok);
+        REQUIRE(!socket_test::buzzer_alarm());
         REQUIRE(socket_test::nvs_commits() == flashWrites);
     }
 

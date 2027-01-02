@@ -221,8 +221,8 @@
 .plc-item-editor .module-preview .controller-visual {
   max-height: 266px;
 }
-[data-irrigation-enabled] .controller-visual-art {
-  --spray-color: #77c5fa;
+[data-irrigation-enabled][data-state='on'] .controller-visual-art {
+  --spray-color: var(--water);
 }
 .plc-item-editor [data-irrigation-enabled] .controller-visual-art {
   width: min(154px, 90%);

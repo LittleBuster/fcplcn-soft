@@ -45,11 +45,17 @@ export function useHubScenes(
     runVersion.current = version;
     onStarting(true);
     try {
+      const scenes = data.snapshot?.scenes;
+      const selected = scenes?.definitions.find((scene) => scene.id === id);
+      if (!selected) throw new Error('Сценарий удалён. Обновите список сценариев.');
       const run = await api<SceneRun>(`/scenes/${encodeURIComponent(id)}/run`, {
         method: 'POST',
-        ...jsonBody({}),
+        ...jsonBody(scenes?.runRevisionVersion === 1 ? { baseRevision: selected.revision } : {}),
       });
       if (sessionVersion.current === version) acceptSceneRun(run);
+    } catch (error) {
+      if (sessionVersion.current === version) void refresh();
+      throw error;
     } finally {
       if (runVersion.current === version) runVersion.current = null;
       if (sessionVersion.current === version) onStarting(false);

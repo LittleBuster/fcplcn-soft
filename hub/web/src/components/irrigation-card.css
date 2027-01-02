@@ -19,7 +19,6 @@
   margin-bottom: 8px;
 }
 .irrigation-top .irrigation-symbol {
-  --spray-color: var(--water, #77c5fa);
   width: 45px;
   height: 45px;
   stroke-width: 1.5;
@@ -103,6 +102,7 @@
 :is(.irrigation-card.state-on, .pult-kind-irrigation.pult-state-on)
   .irrigation-top
   .irrigation-symbol {
+  --spray-color: var(--water, #77c5fa);
   color: var(--accent);
 }
 .irrigation-card.state-error,

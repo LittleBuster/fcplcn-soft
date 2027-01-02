@@ -6,7 +6,7 @@ import type { State, Channel, User, Home, Scene, TemperatureReading } from '../m
 import { icon } from './icons.mjs';
 import { homeTemperature } from './temperature.mjs';
 import { securitySummary } from './security.mjs';
-import { orderedTiles, sceneArtwork, sceneIds } from './tiles.js';
+import { orderedTiles, sceneArtwork, sceneIds, thermostatDisplay } from './tiles.js';
 const { name, fullName } = window.homeCloud.product;
 const { illustrations } = window.homeCloud;
 const chars: Record<string, string> = {
@@ -19,6 +19,8 @@ const chars: Record<string, string> = {
 export const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (c) => chars[c]);
 export const fmt = (n: number | null | undefined, d = 1) =>
   Number.isFinite(n) ? n!.toFixed(d).replace('.', ',') : '—';
+/** @brief Keep fractional settings visible until the user actually changes them. */
+export const fmtSetpoint = (n: number | null | undefined) => fmt(n, Number.isInteger(n) ? 0 : 1);
 const label = (v: unknown, on: string, off: string) =>
   v === true ? on : v === false ? off : 'Нет данных';
 const brand = `<div class="brand"><img src="../assets/icon.svg" width="46" height="46" alt="">${esc(name)} <b>Home</b></div>`;
@@ -273,7 +275,7 @@ export function hero(s: State) {
 /** @brief Render the action for a quick scenario. */
 function sceneCard(scene: Scene, i: number, compact = false) {
   const art = sceneArtwork(scene);
-  return `<button data-scene="${i}" data-scene-color="${art.color}" data-scene-icon="${art.icon}" class="scene${compact ? ' quick' : ''}" ${!scene.writable ? 'disabled' : ''}>
+  return `<button data-scene="${i}" data-command-base="${esc(scene.commandBase || '')}" data-scene-color="${art.color}" data-scene-icon="${art.icon}" class="scene${compact ? ' quick' : ''}" ${!scene.writable ? 'disabled' : ''}>
  ${art.svg}<strong>${esc(scene.name)}</strong>
  ${compact ? '' : `<span class="desc">${esc(scene.description)}</span>`}
  <span class="run">${compact ? '' : 'Запустить сценарий'}${icon(scene.writable ? 'play' : 'lock', 16)}</span></button>`;
@@ -301,7 +303,7 @@ export function stateLabel(d: Channel) {
       if (d.value === false) return 'Автоматика выключена';
       return label(d.actual, 'Идёт нагрев', 'Ожидание');
     case 'thermostats':
-      return label(d.actual, d.mode === 'cooling' ? 'Идёт охлаждение' : 'Идёт нагрев', 'Ожидание');
+      return thermostatDisplay(d).caption;
     case 'tanks':
       return label(d.pumpActual, 'Насос включён', 'Насос выключен');
     default:
@@ -319,12 +321,30 @@ export function tone(d: Channel) {
     return 'fault';
   if (d.controller === 'lights') return d.value ? 'hot' : 'off';
   if (d.controller === 'heating') return d.actual ? 'hot' : 'off';
-  if (d.controller === 'thermostats') return d.actual ? 'hot' : 'ok';
+  if (d.controller === 'thermostats') {
+    const { state } = thermostatDisplay(d);
+    if (state === 'unknown' || state === 'off' || state === 'waiting') return 'off';
+    if (state === 'error') return 'fault';
+    return d.mode === 'cooling' ? 'ok' : 'hot';
+  }
   if (d.controller === 'sockets') return d.value ? 'ok' : 'off';
   return 'ok';
 }
 export const symbol = (d: Channel) =>
   d.icon || (d.controller === 'security' ? 'shield' : d.controller);
+/** @brief Drop filters whose options disappeared after a room rename or device removal. */
+export function reconcileFilters(s: State) {
+  if (!s.data?.online) return;
+  const { devices } = s.data;
+  if (s.room && !devices.some((device) => device.room === s.room)) {
+    s.room = '';
+    s.filteredPosition = 0;
+  }
+  if (s.filter !== 'Все' && !devices.some((device) => family[device.controller] === s.filter)) {
+    s.filter = 'Все';
+    s.filteredPosition = 0;
+  }
+}
 /** @brief Apply the active room and category filters. */
 export function visibleDevices(s: State) {
   return orderedTiles(

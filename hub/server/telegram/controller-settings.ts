@@ -116,6 +116,14 @@ async function readModule(
     !data.items.every(record)
   )
     throw new Error('PLC вернул неполные настройки. Обновите меню.');
+  if (data.expectedBootId !== undefined && data.expectedBootId !== target.bootId)
+    throw new Error('ПЛК перезапущен. Обновите меню перед сохранением.');
+  if (
+    kind === 'security' &&
+    data.expectedConnectionGeneration !== undefined &&
+    data.expectedConnectionGeneration !== connection.connectionGeneration
+  )
+    throw new Error('Связь с ПЛК изменилась. Обновите меню перед сохранением.');
   if (target.revision !== undefined && target.revision !== data.revision)
     throw new Error('Настройки изменились. Обновите меню перед сохранением.');
   return { revision: data.revision, enabled: data.enabled, items: data.items, data, connection };
@@ -155,10 +163,26 @@ async function writeModule(
 ): Promise<void> {
   const body = {
     ...commonSettings(kind, module.data),
+    // Older hubs omit this field. Pin writes on current hubs even if the PLC restarts after GET.
+    ...(module.data.expectedBootId !== undefined && { expectedBootId: module.connection.bootId }),
+    // Resetting the security module also disarms it. Keep the original selection until dispatch.
+    ...(kind === 'security' &&
+      module.data.expectedConnectionGeneration !== undefined && {
+        expectedConnectionGeneration: module.connection.connectionGeneration,
+      }),
     baseRevision: module.revision,
     enabled,
     items: items.map((item) => {
       const fields = ['id', 'name', ...settingsFields[kind]];
+      if (kind === 'thermostats') {
+        // Older firmware does not expose per-channel relay timing.
+        for (const field of ['minOnSeconds', 'minOffSeconds']) {
+          if (item[field] === undefined) continue;
+          if (!integer(item[field], 0, 86400))
+            throw new Error('PLC вернул некорректное время переключения термостата.');
+          fields.push(field);
+        }
+      }
       if (kind === 'meteo' && item.sensorType === 'modbus_rtu') fields.push('modbus');
       if (kind === 'meteo' && item.sensorType === 'ntc10k') fields.push('ntc');
       const settings = settingsRow(item, fields);

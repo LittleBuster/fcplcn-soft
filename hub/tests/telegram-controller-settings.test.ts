@@ -155,7 +155,9 @@ test('Telegram preserves NTC calibration when toggling Meteo', async () => {
 });
 
 test('Telegram writes only editable module fields and preserves the neighboring thermostat settings', async () => {
-  const { actions, calls } = fixture();
+  const { actions, calls, settings } = fixture();
+  const items = settings.get('thermostats')!.items as Record<string, unknown>[];
+  Object.assign(items[0], { minOnSeconds: 0, minOffSeconds: 180 });
   await updateTelegramControllerSetting(
     actions,
     target,
@@ -170,7 +172,7 @@ test('Telegram writes only editable module fields and preserves the neighboring 
       baseRevision: 10,
       enabled: true,
       items: [
-        { ...thermostat, setpointC: 23.5 },
+        { ...thermostat, setpointC: 23.5, minOnSeconds: 0, minOffSeconds: 180 },
         { ...thermostat, id: 'spare', name: 'Другой контур', relayId: 'rly-0/8' },
       ],
     },
@@ -182,6 +184,59 @@ test('Telegram writes only editable module fields and preserves the neighboring 
     permit,
   );
   assert.equal((calls.at(-1)!.body!.items as Record<string, unknown>[])[0].mode, 'cooling');
+});
+
+test('Telegram binds service writes to the displayed boot even with an older cloud snapshot', async () => {
+  const { actions, calls, settings } = fixture();
+  const module = settings.get('thermostats')!;
+  module.expectedBootId = 'boot-after-restart';
+  await assert.rejects(
+    updateTelegramModuleEnabled(actions, target, 'thermostats', false, permit),
+    /перезапущен/,
+  );
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ['GET'],
+  );
+  module.expectedBootId = target.bootId;
+  await updateTelegramControllerSetting(
+    actions,
+    target,
+    { kind: 'thermostats', field: 'setpointC', value: 23 },
+    permit,
+  );
+  assert.equal(calls.at(-1)?.body?.expectedBootId, target.bootId);
+  assert.equal(calls.at(-1)?.body?.baseRevision, target.revision);
+});
+
+test('Telegram checks the security connection on read and pins it through module reset', async () => {
+  const { actions, calls, device, settings } = fixture();
+  const guard = {
+    revision: target.revision,
+    enabled: true,
+    items: [],
+    keys: [],
+    sirenRelayId: '',
+    readerPortId: '',
+    entryDelaySeconds: 0,
+    exitDelaySeconds: 0,
+    expectedBootId: target.bootId,
+    expectedConnectionGeneration: 2,
+  };
+  settings.set('security', guard);
+  device.controllers.security = { kind: 'security', fresh: true, receivedAt: '', data: guard };
+  const selected = { ...target, connectionGeneration: 1 };
+  const disable = () => updateTelegramModuleEnabled(actions, selected, 'security', false, permit);
+  await assert.rejects(disable(), /Связь с ПЛК изменилась/);
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ['GET'],
+  );
+  guard.expectedConnectionGeneration = 1;
+  await disable();
+  assert.equal(calls.at(-1)?.method, 'POST');
+  assert.equal(calls.at(-1)?.body?.expectedConnectionGeneration, 1);
+  assert.equal(calls.at(-1)?.body?.expectedBootId, selected.bootId);
 });
 
 test('Invalid input, lost access, a refreshed connection and stale revisions prevent writes', async () => {

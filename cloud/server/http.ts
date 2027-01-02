@@ -272,7 +272,8 @@ export function createCloudServer(options: CloudServerOptions) {
         }
         if (await cloudUpdateRoutes(context, auth, current, updates)) return;
         if (await adminUserRoutes(context, homes, current)) return;
-        if (await inboxRoutes(context, current, notifications, auth, streams)) return;
+        if (await inboxRoutes(context, current, notifications, auth, streams, url.searchParams))
+          return;
         if (await homesListRoutes(context, homes, current)) return;
         const home = /^\/api\/v1\/homes\/([a-f0-9-]{36})(.*)$/.exec(path);
         if (home) {

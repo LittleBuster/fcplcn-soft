@@ -36,6 +36,7 @@ struct Ds18b20Poll {
 struct IbuttonObservation {
     bool available = false;  ///< The observation distinguishes presence from an empty port.
     bool present = false;  ///< The bus reported an attached device.
+    bool unstableContact = false;  ///< Presence followed by a lost or CRC-invalid first ROM.
     std::vector<std::string> addresses;  ///< Valid iButton ROMs found during the search.
     std::string error;  ///< Diagnostic for a failed or incomplete observation.
 };

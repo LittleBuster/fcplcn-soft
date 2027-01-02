@@ -22,6 +22,7 @@ const userAvatar = new RegExp('^(GET|POST) /admin/users/' + uuid + '/avatar$');
 const member = new RegExp('^(?:PATCH|DELETE) /members/' + uuid + '$');
 const revoke = new RegExp('^DELETE /hubs/' + uuid + '$');
 const alarmPhoto = new RegExp('^GET /notifications/' + uuid + '/photo$');
+const inboxPage = new RegExp('^GET /notifications\\?before=' + uuid + '$');
 const install = new RegExp('^POST /firmware/' + uuid + '/install$');
 const journal = /^GET \/system\/logs\/(\d{4}-\d{2}-\d{2})(\?download=1)?$/;
 const metrics = /^GET \/system\/metrics\?period=(live|hour|day|week)$/;
@@ -142,7 +143,8 @@ function portalRoute(
   if (scope !== 'cloud') return;
   const operation = method + ' ' + route;
   if (account.has(operation)) return { path: route };
-  if (user.notificationsEnabled && alarmPhoto.test(operation)) return { path: route };
+  if (user.notificationsEnabled && (alarmPhoto.test(operation) || inboxPage.test(operation)))
+    return { path: route };
   if (user.isAdmin) {
     if (
       administration.has(operation) ||

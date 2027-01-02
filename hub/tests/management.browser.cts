@@ -1,6 +1,13 @@
 /** @file Verify the complete canonical PLC editor through the authenticated hub management path. */
 'use strict';
-import type { BrowserContext, FrameLocator, Page, Response } from 'playwright-core';
+import type {
+  BrowserContext,
+  FrameLocator,
+  Locator,
+  Page,
+  Request,
+  Response,
+} from 'playwright-core';
 import type { SimRecord as Fixture } from '../../firmware/simulator/model.ts';
 
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
@@ -61,6 +68,7 @@ async function checkEmbeddedRs485(
     assert.equal(reply.status(), 200, await reply.text());
     assert.deepEqual(reply.request().postDataJSON(), {
       baseRevision: previous.revision,
+      expectedBootId: previous.expectedBootId,
       enabled: before.enabled,
       items: originalBindings,
       rs485: serial,
@@ -141,11 +149,13 @@ async function checkManagement({
   context,
   base,
   artifacts,
+  expectHttpError,
 }: {
   page: Page;
   context: BrowserContext;
   base: string;
   artifacts: string;
+  expectHttpError: (url: string, status: number) => () => void;
 }) {
   const deviceId = 'fcplcn-demo-living';
   const service = `${base}/api/v1/devices/${deviceId}/service`;
@@ -158,6 +168,17 @@ async function checkManagement({
     'PLC settings do not repeat overview quick scenes',
   );
   const frame = page.frameLocator('[data-plc-settings-frame]');
+  async function holdConfirmation(control: Locator) {
+    await control.evaluate((button) => {
+      const host = window as Window & { fcplcnConfirm?: () => Promise<boolean> };
+      host.fcplcnConfirm = () =>
+        new Promise((resolve) => {
+          delete host.fcplcnConfirm;
+          button.addEventListener('approve', () => resolve(true), { once: true });
+        });
+    });
+    await control.click();
+  }
   await frame.locator('#app-view').waitFor({ state: 'visible' });
   assert.equal(
     await frame.locator('#logout').isVisible(),
@@ -173,6 +194,14 @@ async function checkManagement({
     page.waitForResponse(
       (reply) => reply.url() === service + route && reply.request().method() === method,
     );
+  const { expectedBootId } = await read('/controllers/sockets');
+  assert.ok(typeof expectedBootId === 'string' && expectedBootId);
+  async function checkControllerWrite(reply: Response) {
+    assert.equal(reply.status(), 200, await reply.text());
+    assert.equal(reply.request().postDataJSON().expectedBootId, expectedBootId, reply.url());
+    assert.equal((await reply.json()).expectedBootId, expectedBootId, reply.url());
+    return reply;
+  }
   const kinds = ['sockets', 'lights', 'meteo', 'thermostats', 'security', 'tanks', 'buttons'];
   async function open(kind: string) {
     await frame.locator('#tab-controllers').click();
@@ -189,16 +218,14 @@ async function checkManagement({
     if ((await button.getAttribute('aria-pressed')) === 'false') {
       const pending = response(`/controllers/${kind}`);
       await button.click();
-      assert.equal((await pending).status(), 200);
+      await checkControllerWrite(await pending);
       await expect(button).toHaveAttribute('aria-pressed', 'true');
     }
   }
   async function save(kind: string) {
     const pending = response(`/controllers/${kind}`);
     await frame.locator(`#${kind}-save`).click();
-    const reply = await pending;
-    assert.equal(reply.status(), 200, await reply.text());
-    return reply;
+    return checkControllerWrite(await pending);
   }
   const prefix = (kind: string) =>
     ({
@@ -230,12 +257,43 @@ async function checkManagement({
   const toggle = row('sockets', socket!).locator('[data-socket-toggle]');
   const set = response('/controllers/sockets/state');
   await toggle.click();
-  assert.equal((await set).status(), 200);
+  await checkControllerWrite(await set);
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   assert.equal(
     (await read('/controllers/sockets')).items.find((item: Fixture) => item.id === socket).state,
     true,
   );
+
+  // Home uses an asynchronous prompt. Let a poll observe a new boot at the same
+  // revision while the prompt is open and use the relay state as a render barrier.
+  const afterBoot = await read('/controllers');
+  for (const [kind, snapshot] of Object.entries<Fixture>(afterBoot)) {
+    if (!Number.isInteger(snapshot?.revision)) continue;
+    assert.equal(snapshot.expectedBootId, expectedBootId, kind);
+    snapshot.expectedBootId = 'demo-restarted';
+  }
+  afterBoot.sockets.items.find((item: Fixture) => item.id === socket).actual = false;
+  const enabled = frame.locator('#sockets-enabled');
+  await holdConfirmation(enabled);
+  const aggregate = service + '/controllers';
+  const writes: string[] = [];
+  const observe = (request: Request) => {
+    if (request.method() === 'POST' && request.url() === aggregate + '/sockets')
+      writes.push(request.postData()!);
+  };
+  page.on('request', observe);
+  await page.route(aggregate, (route) => route.fulfill({ json: afterBoot }));
+  try {
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await enabled.dispatchEvent('approve');
+    await expect(frame.locator('#sockets-notice')).toContainText('Настройки изменились');
+    assert.deepEqual(writes, []);
+    await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+  } finally {
+    await page.unroute(aggregate);
+    page.off('request', observe);
+  }
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await field('sockets', socket!, 'name').fill('Контактор · изменён');
   await save('sockets');
   assert.equal(
@@ -326,13 +384,29 @@ async function checkManagement({
   assert.deepEqual(Object.fromEntries(buttonFields), expectedBinding);
   await expect(targetPicker).toHaveValue(remoteTarget);
 
-  await row('buttons', bindingId!).locator('[data-button-remove]').click();
-  await save('buttons');
-  if (!previousButtons.enabled) {
+  if (previousButtons.enabled) {
+    await row('buttons', bindingId!).locator('[data-button-remove]').click();
+    await save('buttons');
+  } else {
+    // Disable the configured module itself so the PLC must release its reserved input.
+    const enabled = frame.locator('#buttons-enabled');
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await enabled.click();
+    await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+    await expect(targetPicker).toHaveValue(remoteTarget);
+    const owner = async () =>
+      (await read('/controllers')).resources.find((port: Fixture) => port.id === buttonInput)
+        ?.ownerController;
+    assert.equal(await owner(), 'buttons');
+
     const pendingDisable = response(buttonsRoute);
-    await frame.locator('#buttons-enabled').click();
-    assert.equal((await pendingDisable).status(), 200);
-    await expect(frame.locator('#buttons-enabled')).toHaveAttribute('aria-pressed', 'false');
+    page.once('dialog', (dialog) => dialog.accept());
+    await enabled.click();
+    const disabled = await checkControllerWrite(await pendingDisable);
+    assert.deepEqual(disabled.request().postDataJSON().items, []);
+    await expect(enabled).toHaveAttribute('aria-pressed', 'false');
+    await expect(row('buttons', bindingId!)).toHaveCount(0);
+    assert.equal(await owner(), null);
   }
   const resetButtons = await read(buttonsRoute);
   assert.equal(resetButtons.enabled, previousButtons.enabled);
@@ -350,6 +424,12 @@ async function checkManagement({
   await field('thermostats', thermostat!, 'mode').selectOption('cooling');
   await field('thermostats', thermostat!, 'setpointC').fill('24');
   await field('thermostats', thermostat!, 'hysteresisC').selectOption('2');
+  const minOn = field('thermostats', thermostat!, 'minOnSeconds');
+  const minOff = field('thermostats', thermostat!, 'minOffSeconds');
+  await expect(minOn).toHaveValue('60');
+  await expect(minOff).toHaveValue('60');
+  await minOn.fill('0');
+  await minOff.fill('180');
   await save('thermostats');
   const thermo = (await read('/controllers/thermostats')).items.find(
     (item: Fixture) => item.id === thermostat,
@@ -357,6 +437,8 @@ async function checkManagement({
   assert.equal(thermo.mode, 'cooling');
   assert.equal(thermo.setpointC, 24);
   assert.equal(thermo.hysteresisC, 2);
+  assert.equal(thermo.minOnSeconds, 0);
+  assert.equal(thermo.minOffSeconds, 180);
   assert.equal(thermo.meteoId, sensor);
 
   await open('tanks');
@@ -376,7 +458,7 @@ async function checkManagement({
   const tankToggle = row('tanks', tank!).locator('[data-tank-enabled]');
   const tankEnabled = response('/controllers/tanks/enabled');
   await tankToggle.click();
-  assert.equal((await tankEnabled).status(), 200);
+  await checkControllerWrite(await tankEnabled);
   await expect
     .poll(async () => {
       const item = (await read('/controllers/tanks')).items.find(
@@ -398,7 +480,7 @@ async function checkManagement({
   if ((await shield.getAttribute('aria-pressed')) === 'true') {
     const pending = response('/controllers/security/armed');
     await shield.click();
-    assert.equal((await pending).status(), 200);
+    await checkControllerWrite(await pending);
     await expect(shield).toHaveAttribute('aria-pressed', 'false');
   }
   await enable('security');
@@ -430,6 +512,70 @@ async function checkManagement({
   assert.equal(guard.entryDelaySeconds, 7);
   assert.ok(guard.keys.some((entry: Fixture) => entry.address === key));
 
+  // Show the editor an armed snapshot from a different MQTT connection on the same boot.
+  const stale = await read('/controllers');
+  assert.ok(Number.isSafeInteger(guard.expectedConnectionGeneration));
+  assert.equal(stale.security.expectedConnectionGeneration, guard.expectedConnectionGeneration);
+  stale.security.expectedConnectionGeneration++;
+  Object.assign(stale.security, { armed: true, phase: 'alarm', triggered: true });
+  // The tile's reset prompt predates this reconnect. A refreshed editor must cancel it locally.
+  await frame.locator('#security-back').click();
+  const tile = frame.locator('#security-tile-enabled');
+  await holdConfirmation(tile);
+  await page.route(aggregate, (route) => route.fulfill({ json: stale }));
+  const resets: Request[] = [];
+  const observeReset = (request: Request) => {
+    if (request.method() === 'POST' && request.url() === aggregate + '/security')
+      resets.push(request);
+  };
+  page.on('request', observeReset);
+  try {
+    await expect(frame.locator('#security-tile-status')).toHaveText('Тревога');
+    await tile.dispatchEvent('approve');
+    await expect(frame.locator('#security-notice')).toContainText('Связь с ПЛК изменилась');
+    assert.equal(resets.length, 0);
+  } finally {
+    page.off('request', observeReset);
+  }
+  // The detail pane still sees the wrong generation. The hub must refuse the delayed reset.
+  await frame.locator('#security-open').click();
+  const clearResetError = expectHttpError(service + '/controllers/security', 409);
+  try {
+    const reset = frame.locator('#security-enabled');
+    await holdConfirmation(reset);
+    const pending = response('/controllers/security');
+    await reset.dispatchEvent('approve');
+    const rejected = await pending;
+    const body = rejected.request().postDataJSON();
+    assert.equal(body.expectedConnectionGeneration, stale.security.expectedConnectionGeneration);
+    assert.equal(body.enabled, false);
+    assert.deepEqual(body.items, []);
+    assert.equal(rejected.status(), 409);
+    await expect(frame.locator('#security-notice')).toContainText('Связь с ПЛК изменилась');
+    assert.deepEqual((await read('/controllers/security')).keys, guard.keys);
+  } finally {
+    clearResetError();
+  }
+  const clearExpected = expectHttpError(service + '/controllers/security/armed', 409);
+  try {
+    await expect(shield).toHaveAttribute('data-phase', 'alarm');
+    const pending = response('/controllers/security/armed');
+    await shield.click();
+    const rejected = await pending;
+    assert.deepEqual(rejected.request().postDataJSON(), {
+      value: false,
+      baseRevision: stale.security.revision,
+      expectedBootId,
+      expectedConnectionGeneration: stale.security.expectedConnectionGeneration,
+    });
+    assert.equal(rejected.status(), 409);
+    await expect(frame.locator('#security-notice')).toContainText('Связь с ПЛК изменилась');
+  } finally {
+    clearExpected();
+    await page.unroute(aggregate);
+  }
+  await expect(shield).toHaveAttribute('aria-pressed', 'false');
+
   await frame.locator('#tab-system').click();
   await expect(frame.locator('#hardware-board-id')).toBeEnabled();
   assert.equal(await frame.locator('#hardware-board-id').inputValue(), 'fcplcn-161608-1v0');
@@ -440,7 +586,9 @@ async function checkManagement({
   const systemSaved = response('/config');
   await frame.locator('#system-form button[type="submit"]').click();
   assert.equal((await systemSaved).status(), 200);
+  assert.equal((await systemSaved).request().postDataJSON().expectedBootId, expectedBootId);
   const configuration = await read('/config');
+  assert.equal(configuration.expectedBootId, expectedBootId);
   assert.equal(configuration.device.name, 'PLC · настроен через хаб');
   assert.equal(configuration.time.ntpServer, 'time.local');
   const downloadPromise = page.waitForEvent('download');
@@ -449,7 +597,12 @@ async function checkManagement({
   const backupFile = path.join(artifacts, 'hub-plc-backup.json');
   await download.saveAs(backupFile);
   const backup = JSON.parse(await fs.readFile(backupFile, 'utf8'));
-  assert.equal(backup.version, 10);
+  assert.equal(backup.version, 24);
+  const savedThermostat = backup.controllers.thermostats.items.find(
+    (item: Fixture) => item.id === thermostat,
+  );
+  assert.equal(savedThermostat.minOnSeconds, 0);
+  assert.equal(savedThermostat.minOffSeconds, 180);
   assert.equal(backup.config.device.name, 'PLC · настроен через хаб');
   assert.ok(backup.controllers.sockets.items.some((item: Fixture) => item.id === socket));
   assert.ok(backup.controllers.tanks.items.some((item: Fixture) => item.id === tank));
@@ -498,7 +651,7 @@ async function checkManagement({
       if ((await toggle.getAttribute('aria-pressed')) === 'true') {
         const pending = response('/controllers/tanks/enabled');
         await toggle.click();
-        assert.equal((await pending).status(), 200);
+        await checkControllerWrite(await pending);
       }
     }
     if (kind === 'security') {

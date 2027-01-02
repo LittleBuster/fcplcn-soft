@@ -1201,9 +1201,24 @@ test(
     assert.equal(upload.status, 201);
     const artifact = (await upload.json()) as ArtifactView;
     assert.equal(artifact.size, image.length);
-    const install = await owner.call(root + '/firmware/' + artifact.id + '/install', {
+    const installation = root + '/firmware/' + artifact.id + '/install';
+    const beforeInstall = (await (await owner.call(hub + '/overview')).json()) as HubSnapshot;
+    const target = beforeInstall.devices.find((device) => device.id === living)!;
+    const approved = {
       deviceId: living,
-    });
+      expectedBootId: target.bootId,
+      expectedConnectionGeneration: target.connectionGeneration,
+    };
+    assert.ok(approved.expectedBootId && approved.expectedConnectionGeneration);
+    assert.equal(
+      (await owner.call(installation, { ...approved, expectedBootId: 'stale' })).status,
+      409,
+    );
+    assert.equal(
+      (await owner.call(installation, { ...approved, expectedConnectionGeneration: 0 })).status,
+      409,
+    );
+    const install = await owner.call(installation, approved);
     assert.equal(install.status, 202);
     const { jobId } = (await install.json()) as { jobId: string };
     let completed: FirmwareJob | undefined;

@@ -5,7 +5,7 @@
 'use strict';
 import type { SimRecord, SimModule, SimHardware } from './model.ts';
 const { performance }: typeof import('node:perf_hooks') = require('node:perf_hooks');
-const { thermostatMinimumCycleSeconds } = require('./thermostat_policy.cts');
+const { thermostatDurations } = require('./thermostat_policy.cts');
 
 const localFreshMs = 15000;
 const remoteValidMs = 3000;
@@ -38,15 +38,13 @@ function createThermostatsMock({
   hardware,
   configuration,
   observation,
-  inhibited,
-  persistenceError,
+  inhibitReason,
 }: {
   deviceId: string;
   hardware: SimHardware;
   configuration: () => SimModule;
   observation: (id: string) => SimRecord;
-  inhibited: (id: string) => boolean;
-  persistenceError: (id: string) => string;
+  inhibitReason: (id: string) => string | null;
 }) {
   const runtime = new Map();
   let remoteMeteo = new Map();
@@ -145,19 +143,22 @@ function createThermostatsMock({
         runtime.set(item.id, state);
         hardware.driveRelay(item.relayId, false);
       }
-      // A binding reset above has already confirmed OFF; never reuse its pre-reset readback
-      // as an ON epoch and accidentally apply minimum ON to the required safety transition.
+      // Re-read after the binding reset. The requested OFF may have failed.
       const relay = hardware
         .snapshot()
         .relays.find((entry: SimRecord) => entry.id === item.relayId);
       const relayKnown = relay?.valid === true && typeof relay.value === 'boolean';
       if (relayKnown && state.confirmed !== relay.value) {
+        state.state = false;
         state.confirmed = relay.value;
         state.transitionAt = time;
       }
       const source = sourceObservation(item.meteoId, time);
       const sourceChanged = source && state.generation !== source.generation;
       if (sourceChanged) {
+        // A new remote grant after an outage starts a fresh OFF interval, even if the
+        // relay was already OFF. Timely renewals keep the same generation and timer.
+        if (source.remote) state.transitionAt = time;
         state.state = false;
         state.waiting = false;
         state.blockedSequence = -1;
@@ -185,21 +186,17 @@ function createThermostatsMock({
       // After a gap a new grant is a different source generation. Even if the next tick
       // did not observe the gap, a relay that was ON must restart from confirmed OFF.
       const recoveryOff = sourceChanged && source.remote && relay?.value === true;
+      const inhibit = inhibitReason(item.id);
       const forceOff =
-        !module.enabled ||
-        !item.enabled ||
-        inhibited(item.id) ||
-        !sample ||
-        !relayKnown ||
-        recoveryOff;
+        !module.enabled || !item.enabled || inhibit || !sample || !relayKnown || recoveryOff;
       if (forceOff) {
         state.state = false;
         state.waiting = true;
         state.blockedSequence = source?.sequence ?? -1;
         if (!relayKnown) state.confirmed = null;
-        state.error = inhibited(item.id)
-          ? persistenceError(item.id) || 'Режим не сохранён; выход заблокирован'
-          : !module.enabled
+        state.error =
+          inhibit ??
+          (!module.enabled
             ? 'Модуль выключен'
             : !item.enabled
               ? null
@@ -209,11 +206,23 @@ function createThermostatsMock({
                   ? 'Ожидается новое измерение после восстановления'
                   : !source
                     ? 'Метеоточка удалена или недоступна'
-                    : 'Датчик недоступен или данные устарели';
+                    : 'Датчик недоступен или данные устарели');
       } else if (state.waiting && sample.sequence <= state.blockedSequence) {
         state.state = false;
         state.error = 'Ожидается новое измерение после восстановления';
       } else {
+        // A failed OFF, an output drift or a new binding must return to confirmed OFF
+        // before ordinary hysteresis and minimum ON can take effect again.
+        if (relay.value && !state.state) {
+          const error = hardware.driveRelay(item.relayId, false);
+          if (error) {
+            state.confirmed = null;
+            state.error = error;
+            continue;
+          }
+          state.confirmed = false;
+          state.transitionAt = time;
+        }
         state.waiting = false;
         state.error = null;
         let desired = state.state;
@@ -226,7 +235,8 @@ function createThermostatsMock({
           else if (temperature <= item.setpointC) desired = false;
         }
         if (desired !== state.confirmed) {
-          const duration = thermostatMinimumCycleSeconds * 1000;
+          const { minOnSeconds, minOffSeconds } = thermostatDurations(item);
+          const duration = (state.confirmed ? minOnSeconds : minOffSeconds) * 1000;
           const remaining = Math.max(0, duration - (time - state.transitionAt));
           if (remaining > 0) {
             desired = state.confirmed;
@@ -247,9 +257,23 @@ function createThermostatsMock({
       }
     }
   }
+  /** @brief Require a confirmed OFF before replacing an operative permission or configuration. */
+  function resetItem(id: string) {
+    const item = configuration().items.find((item: SimRecord) => item.id === id);
+    runtime.delete(id);
+    if (!item) return false;
+    const relay = hardware.snapshot().relays.find((channel) => channel.id === item.relayId);
+    return (
+      Boolean(relay?.valid && relay.value === false) || !hardware.driveRelay(item.relayId, false)
+    );
+  }
   return {
     step,
     setRemoteMeteo,
+    /** @brief Discard old remote grants without evaluating local inputs during boot. */
+    clearRemote() {
+      remoteMeteo.clear();
+    },
     /** @brief Advance only monotonic cycle protection for deterministic simulator checks. */
     advanceTime(milliseconds: number) {
       if (!Number.isFinite(milliseconds) || milliseconds < 0)
@@ -274,13 +298,15 @@ function createThermostatsMock({
             state = runtime.get(item.id),
             relay = io.relays.find((channel: SimRecord) => channel.id === item.relayId);
           const sensorAvailable = Boolean(state && state.temperatureC !== null && !state.waiting);
+          const inhibit = inhibitReason(item.id);
           const input = item.inputId
             ? io.inputs.find((channel: SimRecord) => channel.id === item.inputId)
             : null;
           const inputAvailable = Boolean(input?.valid && typeof input.value === 'boolean');
           return {
             ...item,
-            inhibited: inhibited(item.id),
+            ...thermostatDurations(item),
+            inhibited: Boolean(inhibit),
             inputLevel: inputAvailable ? input!.value : null,
             inputAvailable,
             inputError: item.inputId && !inputAvailable ? input?.error || 'Вход недоступен' : null,
@@ -293,13 +319,12 @@ function createThermostatsMock({
             holdRemainingSeconds: state?.holdRemainingSeconds || 0,
             usingCachedTemperature: state?.usingCachedTemperature || false,
             available: Boolean(
-              module.enabled &&
-              item.enabled &&
-              !inhibited(item.id) &&
-              sensorAvailable &&
-              relay?.valid,
+              module.enabled && item.enabled && !inhibit && sensorAvailable && relay?.valid,
             ),
-            error: state?.error || (!sensorAvailable && item.enabled ? 'Датчик недоступен' : null),
+            error:
+              inhibit ||
+              state?.error ||
+              (!sensorAvailable && item.enabled ? 'Датчик недоступен' : null),
           };
         }),
         ...(includeRemote && {
@@ -316,15 +341,12 @@ function createThermostatsMock({
     },
     /** @brief Clear transient thermostat state after a reboot or configuration change. */
     reset() {
-      for (const item of configuration().items) hardware.driveRelay(item.relayId, false);
+      let stopped = true;
+      for (const item of configuration().items) if (!resetItem(item.id)) stopped = false;
       runtime.clear();
+      return stopped;
     },
-    /** @brief Discard cached readings and timing state for the selected thermostat. */
-    resetItem(id: string) {
-      const item = configuration().items.find((item: SimRecord) => item.id === id);
-      if (item) hardware.driveRelay(item.relayId, false);
-      runtime.delete(id);
-    },
+    resetItem,
   };
 }
 

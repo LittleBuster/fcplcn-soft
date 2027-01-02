@@ -9,10 +9,12 @@
 #include "platform/operation_context.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
+#include <functional>
 
 namespace management_test {
 unsigned scans = 0;
 std::int64_t unix_time = 0;
+std::function<void()> during_hardware_read;
 }  // namespace management_test
 
 /**
@@ -30,6 +32,8 @@ cJSON* network_status_json()
  */
 cJSON* hardware_io_status_json()
 {
+    if (management_test::during_hardware_read)
+        management_test::during_hardware_read();
     return cJSON_CreateObject();
 }
 

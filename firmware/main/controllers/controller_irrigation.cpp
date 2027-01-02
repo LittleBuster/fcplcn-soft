@@ -12,6 +12,28 @@ namespace fcplcn::controllers::detail {
 namespace {
 constexpr auto kind = ControllerKind::Irrigation;
 constexpr char kIrrigationLog[] = "irrigation";
+
+/**
+ * @brief Consume a real schedule edge once per local date, even after clock corrections.
+ * @param[in,out] history Sparse calendar retained across edits and permission changes.
+ * @param local Valid local time in the supported RTC range.
+ * @return False when this rule already had its opportunity on the same calendar day.
+ */
+bool consume_day(std::vector<IrrigationYear>& history, const std::tm& local)
+{
+    for (auto& year : history) {
+        if (year.year != local.tm_year)
+            continue;
+        if (year.days[local.tm_yday])
+            return false;
+        year.days.set(local.tm_yday);
+        return true;
+    }
+    history.push_back({local.tm_year, {}});
+    history.back().days.set(local.tm_yday);
+    return true;
+}
+
 #ifdef FCPLCN_SOCKET_CONTROLLER_TESTING
 std::int64_t wallSeconds = 0;
 #endif
@@ -216,6 +238,7 @@ void irrigation_off_locked()
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         auto& runtime = rows[i];
         runtime.irrigationStopUs = 0;
+        runtime.irrigationStartPending = false;
         runtime.irrigationWater = -1;
         runtime.irrigationWaterExpiry = 0;
         log_irrigation_activity(config.items[i], runtime, false, "безопасный режим");
@@ -242,22 +265,14 @@ void irrigation_step_locked(bool allow_start)
     std::tm local{};
     const bool valid = wall >= 1704067200LL && wall < 4102444800LL && localtime_r(&wall, &local);
     const auto minute = valid ? static_cast<std::int64_t>(wall) / 60 : -1;
-    const int date = local.tm_year * 366 + local.tm_yday;
     auto& runtime = runtimes[module];
     for (std::size_t i = 0; i < config.items.size(); ++i) {
         const auto& rule = config.items[i];
         auto& r = runtime[i];
-        // Require an observed minute edge; booting, enabling or recovering within
-        // an already-started minute must never replay the watering event.
-        const bool due = allow_start && valid && r.irrigationLastMinute >= 0
-                         && minute == r.irrigationLastMinute + 1 && local.tm_sec < 3
-                         && date > r.irrigationLastDate
-                         && local.tm_hour * 60 + local.tm_min == rule.startMinute
-                         && (rule.daysMask & (1u << ((local.tm_wday + 6) % 7)));
-        if (allow_start)
-            r.irrigationLastMinute = minute;
-        if (due)
-            r.irrigationLastDate = date;
+        const bool scheduled = valid && r.irrigationLastMinute >= 0
+                               && minute == r.irrigationLastMinute + 1
+                               && local.tm_hour * 60 + local.tm_min == rule.startMinute
+                               && (rule.daysMask & (1u << ((local.tm_wday + 6) % 7)));
         const bool remote = remote_item_id(rule.tankId);
         std::uint64_t water_generation = 0;
         r.irrigationWater =
@@ -265,6 +280,7 @@ void irrigation_step_locked(bool allow_start)
                    : irrigation_tank_water(rule.tankId, r.irrigationWaterExpiry);
         const bool continuous_water = !remote || water_generation == r.irrigationWaterGeneration;
         r.irrigationWaterGeneration = water_generation;
+        const bool pending = r.irrigationStartPending && valid && minute == r.irrigationLastMinute;
         HardwareIoChannelState valve{};
         const bool fresh =
             hardware_io_read_relay(rule.relayId, valve) == ESP_OK && valve.valid && valve.fresh;
@@ -272,7 +288,7 @@ void irrigation_step_locked(bool allow_start)
             r.error.clear();
         else if (r.inhibited)
             r.error = r.inhibitError;
-        else if (!fresh)
+        else if (!fresh || (pending && valve.generation != r.irrigationRelayGeneration))
             r.error = "Нет подтверждения реле крана";
         else if (!valid)
             r.error = "Не установлено время PLC";
@@ -280,8 +296,19 @@ void irrigation_step_locked(bool allow_start)
             r.error = "Нет подтверждённых данных бака";
         else if (!rule.tankId.empty() && !r.irrigationWater)
             r.error = "В баке нет воды";
+        else if (pending && !continuous_water)
+            r.error = "Прервано подтверждение уровня воды";
         else
             r.error.clear();
+        // A settings write can delay a healthy start within its original window.
+        // A failed interlock or a missed window consumes this date even during the write.
+        const bool ready = config.enabled && rule.enabled && r.error.empty();
+        const bool in_window = local.tm_sec < 3;
+        // Consume once at the minute edge. Only this specific pending run may
+        // proceed after a save, even if the wall clock rolls back in between.
+        const bool due = pending || (scheduled && consume_day(r.irrigationHistory, local));
+        r.irrigationStartPending = due && !allow_start && ready && in_window;
+        r.irrigationLastMinute = minute;
         if (due && config.enabled && rule.enabled && !r.error.empty())
             fcplcn::log::write(fcplcn::log::Level::Warning,
                                kIrrigationLog,
@@ -289,9 +316,9 @@ void irrigation_step_locked(bool allow_start)
                                rule.name.c_str(),
                                rule.id.c_str(),
                                r.error.c_str());
-        if (!config.enabled || !rule.enabled || !r.error.empty())
+        if (!ready)
             r.irrigationStopUs = 0;
-        else if (due)
+        else if (due && allow_start && in_window)
             r.irrigationStopUs = now + 60'000'000LL * rule.durationMinutes;
         else if (now >= r.irrigationStopUs || !continuous_water || !valve.value
                  || valve.generation != r.irrigationRelayGeneration)
@@ -308,6 +335,7 @@ void irrigation_step_locked(bool allow_start)
             continue;
         std::int64_t until = 0;
         std::uint64_t water_generation = 0;
+        std::uint32_t relay_generation = 0;
         for (std::size_t j = i; j < config.items.size(); ++j) {
             if (config.items[j].relayId != id)
                 continue;
@@ -315,22 +343,27 @@ void irrigation_step_locked(bool allow_start)
             if (deadline > until) {
                 until = deadline;
                 water_generation = runtime[j].irrigationWaterGeneration;
+                relay_generation = runtime[j].irrigationRelayGeneration;
             }
         }
         HardwareIoChannelState valve{};
         const bool fresh =
             hardware_io_read_relay(id, valve) == ESP_OK && valve.valid && valve.fresh;
         const bool desired = until > esp_timer_get_time();
-        if (fresh && valve.value == desired && (desired || !until)) {
+        const bool same_relay = fresh && valve.generation == relay_generation;
+        if (fresh && valve.value == desired && (desired ? same_relay : !until)) {
             log_controller_output(
                 kIrrigationLog, config.items[i], runtime[i], 0, desired, "реле крана", id);
             continue;
         }
-        if (allow_start && desired && fresh) {
-            const auto& tankId = config.items[i].tankId;
-            const auto result = remote_item_id(tankId)
-                                    ? open_remote_water_valve(tankId, water_generation, id, until)
-                                    : hardware_io_set_relay_until(id, true, until);
+        const auto& tankId = config.items[i].tankId;
+        bool lost_local_water = false;
+        if (allow_start && desired && same_relay) {
+            const auto result =
+                tankId.empty() ? hardware_io_set_relay_guarded(id, until, relay_generation)
+                : remote_item_id(tankId)
+                    ? open_remote_water_valve(tankId, water_generation, id, relay_generation, until)
+                    : open_local_water_valve(tankId, id, relay_generation, until);
             if (result == ESP_OK) {
                 log_controller_output(kIrrigationLog,
                                       config.items[i],
@@ -343,14 +376,30 @@ void irrigation_step_locked(bool allow_start)
                                       "полив по расписанию");
                 continue;
             }
+            // Only loss of the shared water source cancels independent valves.
+            lost_local_water =
+                !tankId.empty() && !remote_item_id(tankId) && result == ESP_ERR_INVALID_STATE;
         }
         const bool closed = close_valve(config.items[i], &runtime[i], "остановка полива");
         if (!closed || until) {
-            for (std::size_t j = i; j < config.items.size(); ++j)
-                if (config.items[j].relayId == id) {
-                    runtime[j].irrigationStopUs = 0;
-                    runtime[j].error = closed ? "Полив прерван" : "Закрытие крана не подтверждено";
+            for (std::size_t j = 0; j < config.items.size(); ++j) {
+                const auto& rule = config.items[j];
+                auto& row = runtime[j];
+                const bool affected = lost_local_water && rule.tankId == tankId;
+                if (affected) {
+                    row.irrigationWater = -1;
+                    row.irrigationWaterExpiry = 0;
+                    row.irrigationStartPending = false;
                 }
+                // Other valves may already have been processed before this water check.
+                const bool same_valve = rule.relayId == id;
+                if (!same_valve && !(affected && row.irrigationStopUs))
+                    continue;
+                const bool stopped =
+                    same_valve ? closed : close_valve(rule, &row, "потеря подтверждения воды");
+                row.irrigationStopUs = 0;
+                row.error = stopped ? "Полив прерван" : "Закрытие крана не подтверждено";
+            }
         }
     }
     for (std::size_t i = 0; i < config.items.size(); ++i) {
@@ -408,6 +457,7 @@ cJSON* irrigation_status_locked()
     const auto& config = configurations[module];
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
+        || !cJSON_AddNumberToObject(root.get(), "commandRevisionVersion", 1)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
@@ -521,7 +571,7 @@ ControllerResult update_irrigation_locked(const cJSON* request,
     for (std::size_t i = 0; i < replacement.items.size(); ++i)
         for (std::size_t j = 0; j < config.items.size(); ++j)
             if (replacement.items[i].id == config.items[j].id) {
-                runtime[i].irrigationLastDate = runtimes[module][j].irrigationLastDate;
+                runtime[i].irrigationHistory = std::move(runtimes[module][j].irrigationHistory);
                 runtime[i].inhibited = runtimes[module][j].inhibited;
                 runtime[i].inhibitError = runtimes[module][j].inhibitError;
             }
@@ -606,9 +656,9 @@ ControllerResult set_irrigation_enabled_locked(std::size_t i,
         return SocketResult::StorageError;
     }
     configurations = std::move(next);
-    const auto previousDate = runtime.irrigationLastDate;
+    auto history = std::move(runtime.irrigationHistory);
     runtime = Runtime{};
-    runtime.irrigationLastDate = previousDate;
+    runtime.irrigationHistory = std::move(history);
     if (permissionChanged) {
         const auto& committed = configurations[module].items[i];
         fcplcn::log::write(fcplcn::log::Level::Info,
@@ -671,14 +721,18 @@ ControllerResult irrigation_enabled_command(std::string_view id,
  * @brief Set a rule's durable schedule permission.
  * @param id Irrigation rule identifier.
  * @param enabled Schedule permission.
+ * @param baseRevision Expected configuration revision, or zero for a legacy request.
  * @param[out] error Failure diagnostic.
  * @return Confirmed permission or a typed failure.
  * @endcond
  */
-ControllerResult
-controller_irrigation_set_enabled(std::string_view id, bool enabled, std::string& error)
+ControllerResult controller_irrigation_set_enabled(std::string_view id,
+                                                   bool enabled,
+                                                   std::string& error,
+                                                   std::uint32_t baseRevision)
 {
-    return fcplcn::controllers::detail::irrigation_enabled_command(id, enabled, error, false, 0);
+    return fcplcn::controllers::detail::irrigation_enabled_command(
+        id, enabled, error, false, 0, baseRevision);
 }
 
 /**

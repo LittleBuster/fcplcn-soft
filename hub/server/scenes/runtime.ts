@@ -3,6 +3,7 @@
  * @brief Plan, dispatch and track one explicit multi-PLC scene at a time.
  */
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { ActivityActor } from '../../shared/activity.js';
 import { rows } from '../../shared/controller-items.js';
 import {
@@ -10,7 +11,7 @@ import {
   missingHouseSecurity,
   sceneTargetChannels,
 } from '../../shared/scene-targets.js';
-import type { HubEngine, EngineSnapshot } from '../../src/engine-types.js';
+import type { CommandGuard, HubEngine, EngineSnapshot } from '../../src/engine-types.js';
 import type {
   DeviceView,
   SceneAction,
@@ -18,29 +19,48 @@ import type {
   SceneId,
   SceneRun,
   CommandView,
+  SwitchCommandTarget,
 } from '../../shared/types.js';
 import { currentActivity, withActivity } from '../activity-context.js';
+import { isUncertainReplacement } from '../durable-replace.js';
 import { findDefinition } from './definition.js';
 import { SceneError, readable, revision } from './validation.js';
 import { resultStatus } from './run.js';
 import { MAX_RUNS, type SceneStore } from './store.js';
 import { checkHeatingTarget, operateHeating } from './heating.js';
 import { sameConnection, type PlannedTarget } from './service-action.js';
-import { checkWaterTarget, operateWater, planWater } from './water.js';
+import { missingWaterReport, operateWater, planWater, planWaterTarget } from './water.js';
 /** The house coordinator owns current guard intent; scenes own each explicit run and its extras. */
 export interface HouseSceneHooks {
   inventory(snapshot: EngineSnapshot, trigger: 'manual' | 'schedule'): DeviceView[];
   accept(run: SceneRun): void;
   command(deviceId: string, value: boolean): Promise<CommandView>;
-  singleCommand(deviceId: string, value: boolean): Promise<CommandView>;
+  singleCommand(
+    deviceId: string,
+    value: boolean,
+    target: SwitchCommandTarget,
+    signal: AbortSignal,
+  ): Promise<CommandView>;
+}
+
+/** @brief Bound admission to both the request lifetime and the scheduled calendar slot. */
+type SceneGuard = CommandGuard & { scheduleCurrent?: () => boolean };
+
+/** A journal commit can finish after the deadline but before the timer callback runs. */
+function requireLiveRequest({ signal, deadline, scheduleCurrent }: SceneGuard) {
+  if (scheduleCurrent && !scheduleCurrent())
+    throw new SceneError('Запуск по расписанию отменён до отправки действий', 408);
+  if (signal?.aborted || (deadline !== undefined && performance.now() >= deadline))
+    throw new SceneError('Срок запроса истёк до отправки', 408);
 }
 
 /** @brief Plan scene actions and collect individual target confirmations. */
 export class SceneRuntime {
   private active: SceneRun | null = null;
   private stopped = false;
-  private generation = 0;
+  private dispatch?: AbortController;
   private readonly inFlight = new Set<string>();
+  private readonly cancelledOpenings = new WeakSet<SceneActionResult>();
   private houseSecurity?: HouseSceneHooks;
 
   /** @brief Bind scene execution to live devices and the configured scene store. */
@@ -54,22 +74,41 @@ export class SceneRuntime {
     return this.active;
   }
 
+  /** @brief Revoke unsent openings by run-specific result identity, including queued requests. */
+  cancelOpening(deviceId: string, itemId: string): void {
+    for (const result of this.active?.results ?? []) {
+      if (
+        result.status === 'pending' &&
+        result.controller === 'leaks' &&
+        result.value &&
+        result.deviceId === deviceId &&
+        result.itemId === itemId
+      )
+        this.cancelledOpenings.add(result);
+    }
+  }
+
   /** @brief Attach the shared security controller. */
   setHouseSecurity(hooks: HouseSceneHooks): void {
     this.houseSecurity = hooks;
   }
 
   /** @brief Save a complete plan first, then start one bounded background run without retries. */
-  run(id: SceneId, trigger: 'manual' | 'schedule' = 'manual'): SceneRun {
+  run(id: SceneId, trigger: 'manual' | 'schedule' = 'manual', guard: SceneGuard = {}): SceneRun {
     if (this.store.hasJournal)
       throw new SceneError('Для журнала PostgreSQL используйте startRun', 503);
     const { run, planned, water } = this.plan(id, trigger);
     const next = [run, ...this.store.runs].slice(0, MAX_RUNS);
     this.store.savePlan(next);
     try {
-      this.activate(run, planned, water, next);
+      this.activate(run, planned, water, next, guard);
     } catch (error) {
-      this.store.savePlan(this.store.runs);
+      try {
+        this.store.savePlan(this.store.runs);
+      } catch (journalError) {
+        // A second storage failure must not hide a possible change of security mode.
+        throw isUncertainReplacement(error) ? error : journalError;
+      }
       throw error;
     }
     return structuredClone(run);
@@ -79,10 +118,10 @@ export class SceneRuntime {
   async startRun(
     id: SceneId,
     trigger: 'manual' | 'schedule' = 'manual',
-    signal?: AbortSignal,
+    guard: SceneGuard = {},
   ): Promise<SceneRun> {
-    if (signal?.aborted) throw new SceneError('Срок запроса истёк до отправки', 408);
-    if (!this.store.hasJournal) return this.run(id, trigger);
+    requireLiveRequest(guard);
+    if (!this.store.hasJournal) return this.run(id, trigger, guard);
     const { run, planned, water } = this.plan(id, trigger);
     const next = [run, ...this.store.runs].slice(0, MAX_RUNS);
     this.active = run;
@@ -90,17 +129,14 @@ export class SceneRuntime {
       await this.store.persistRun(run, true);
       if (this.stopped || this.active !== run)
         throw new SceneError('Сервис сценариев остановлен до отправки действий', 503);
-      if (signal?.aborted) {
-        const error = new SceneError('Срок запроса истёк до отправки', 408);
-        this.store.runs = next;
-        this.interruptBeforeDispatch(run, error);
-        await this.store.persistRun(run);
-        throw error;
-      }
       try {
-        this.activate(run, planned, water, next);
+        this.activate(run, planned, water, next, guard);
       } catch (error) {
-        await this.store.persistRun(run);
+        try {
+          await this.store.persistRun(run);
+        } catch (journalError) {
+          throw isUncertainReplacement(error) ? error : journalError;
+        }
         throw error;
       }
       return structuredClone(run);
@@ -113,6 +149,7 @@ export class SceneRuntime {
   /** @brief Resolve a scene definition into concrete target operations. */
   private plan(id: SceneId, trigger: 'manual' | 'schedule') {
     this.assertIdle();
+    this.store.requireConfirmedDefinitions();
     if (trigger !== 'manual' && trigger !== 'schedule')
       throw new SceneError('Неизвестный источник запуска', 400);
     const definition = findDefinition(this.store.definitions, id);
@@ -167,7 +204,9 @@ export class SceneRuntime {
       startedAt: new Date().toISOString(),
       completedAt: null,
       results,
-      error: missingHouseSecurity(id, results),
+      // The persisted roster can contain PLCs with no zone rows yet. Record the
+      // omission on the run, without inventing a target or blocking other closes.
+      error: missingHouseSecurity(id, results) ?? (security ? missingWaterReport(snapshot) : null),
     };
     if (run.status !== 'running') {
       run.status = resultStatus(run);
@@ -182,21 +221,23 @@ export class SceneRuntime {
     planned: PlannedTarget[],
     water: PlannedTarget[],
     next: SceneRun[],
+    guard: SceneGuard,
   ): void {
     this.store.runs = next;
-    if ((run.sceneId === 'home' || run.sceneId === 'away') && this.houseSecurity) {
-      try {
-        this.houseSecurity.accept(run);
-      } catch (error) {
-        this.interruptBeforeDispatch(run, error);
-        throw error;
-      }
+    try {
+      // The request bounds acceptance only. An accepted run owns its own cancellation.
+      requireLiveRequest(guard);
+      if (run.sceneId === 'home' || run.sceneId === 'away') this.houseSecurity?.accept(run);
+    } catch (error) {
+      this.interruptBeforeDispatch(run, error);
+      throw error;
     }
     if (run.status === 'running') {
       this.active = run;
-      const generation = ++this.generation;
+      const dispatch = new AbortController();
+      this.dispatch = dispatch;
       const execute = () =>
-        Promise.resolve().then(() => this.execute(run, planned, water, generation));
+        Promise.resolve().then(() => this.execute(run, planned, water, dispatch));
       void (run.actor
         ? withActivity({ actor: run.actor, sceneRunId: run.id }, execute)
         : execute());
@@ -220,7 +261,7 @@ export class SceneRuntime {
   /** @brief Stop future dispatches; an in-flight physical result remains explicitly unknown. */
   async stop(): Promise<void> {
     this.stopped = true;
-    ++this.generation;
+    this.dispatch?.abort();
     const run = this.active;
     if (!run || run.status !== 'running') {
       this.active = null;
@@ -274,6 +315,7 @@ export class SceneRuntime {
       status: 'pending',
       error: null,
     };
+    if (controller === 'leaks' && channel) return planWaterTarget(snapshot, device, result);
     const target: PlannedTarget = {
       result,
       bootId: device?.bootId ?? null,
@@ -284,11 +326,8 @@ export class SceneRuntime {
     if (!channel) {
       result.status = 'unavailable';
       result.error = 'Устройство или канал больше не найден';
-    } else if (controller === 'heating' || controller === 'leaks') {
-      const blocked =
-        controller === 'heating'
-          ? checkHeatingTarget(snapshot, device, target)
-          : checkWaterTarget(snapshot, device, target);
+    } else if (controller === 'heating') {
+      const blocked = checkHeatingTarget(snapshot, device, target);
       if (blocked) Object.assign(result, blocked);
     } else if (controller === 'security' && module?.data.enabled !== true) {
       result.status = 'skipped';
@@ -318,6 +357,7 @@ export class SceneRuntime {
     run: SceneRun,
     target: PlannedTarget,
     live: () => boolean,
+    signal: AbortSignal,
     coordinatedSecurity = false,
   ): Promise<SceneActionResult['status']> {
     const { result } = target;
@@ -325,14 +365,22 @@ export class SceneRuntime {
     const current = snapshot.devices.find(({ id }) => id === result.deviceId);
     const module =
       result.controller === 'heating' ? undefined : current?.controllers[result.controller];
+    // Only whole-house security follows the current mode independently of PLC configuration.
     const binding =
-      result.controller !== 'security' && target.bootId && revision(target.revision)
-        ? { bootId: target.bootId, baseRevision: target.revision }
+      result.source === 'configured' && target.bootId && revision(target.revision)
+        ? {
+            bootId: target.bootId,
+            baseRevision: target.revision,
+            ...(result.controller === 'security' && {
+              connectionGeneration: target.connectionGeneration,
+            }),
+          }
         : undefined;
     this.inFlight.add(result.id);
     try {
       if (result.controller === 'heating') await operateHeating(this.engine, target, live);
-      else if (result.controller === 'leaks') await operateWater(this.engine, target, live);
+      else if (result.controller === 'leaks')
+        await operateWater(this.engine, target, live, this.cancelledOpenings);
       else if (!module?.fresh || !sameConnection(snapshot, current, target)) {
         result.status = 'unavailable';
         result.error =
@@ -343,17 +391,18 @@ export class SceneRuntime {
         result.status = 'skipped';
         result.error = 'Модуль охраны выключен; сценарий не включает его автоматически';
       } else if (
-        result.controller !== 'security' &&
+        result.source === 'configured' &&
         (!binding || binding.baseRevision !== module.data.revision)
       ) {
         result.status = 'rejected';
         result.error = 'Привязка канала изменилась или ревизия недоступна';
       } else {
+        // The accepted house mode survives a journal failure. Unsent one-time actions do not.
         const command =
           result.controller === 'security' && this.houseSecurity
             ? await (coordinatedSecurity
                 ? this.houseSecurity.command(result.deviceId, result.value)
-                : this.houseSecurity.singleCommand(result.deviceId, result.value))
+                : this.houseSecurity.singleCommand(result.deviceId, result.value, binding!, signal))
             : await this.engine.command(
                 result.deviceId,
                 result.controller,
@@ -362,6 +411,7 @@ export class SceneRuntime {
                 undefined,
                 undefined,
                 binding,
+                { signal },
               );
         if (!live()) return result.status;
         result.commandId = command.id;
@@ -384,9 +434,10 @@ export class SceneRuntime {
     run: SceneRun,
     planned: PlannedTarget[],
     water: PlannedTarget[],
-    generation: number,
+    dispatch: AbortController,
   ): Promise<void> {
-    const current = () => !this.stopped && this.generation === generation && this.active === run;
+    const { signal } = dispatch;
+    const current = () => !signal.aborted && this.active === run;
     const live = () => current() && run.status === 'running';
     const executeSequentially = async (targets: PlannedTarget[]) => {
       let safe = true;
@@ -404,7 +455,7 @@ export class SceneRuntime {
           await this.store.persistRun(run);
           continue;
         }
-        const status = await this.dispatchTarget(run, target, live);
+        const status = await this.dispatchTarget(run, target, live, signal);
         safe = safe && status !== 'unknown' && this.engine.snapshot().broker.connected;
         if (valve && result.value && status !== 'applied') canOpenWater = false;
       }
@@ -412,16 +463,16 @@ export class SceneRuntime {
     try {
       if (this.houseSecurity && (run.sceneId === 'home' || run.sceneId === 'away')) {
         await Promise.all([
-          this.executeWater(run, water, generation),
+          this.executeWater(run, water, live),
           Promise.all(
             planned
               .filter(({ result }) => result.source === 'security' && result.status === 'pending')
-              .map((target) => this.dispatchTarget(run, target, live, true)),
+              .map((target) => this.dispatchTarget(run, target, live, signal, true)),
           ),
           executeSequentially(planned.filter(({ result }) => result.source === 'configured')),
         ]);
       } else {
-        if (water.length) await this.executeWater(run, water, generation);
+        if (water.length) await this.executeWater(run, water, live);
         await executeSequentially(planned);
       }
       if (!live()) return;
@@ -431,6 +482,7 @@ export class SceneRuntime {
       if (current()) this.active = null;
     } catch (error) {
       if (!current()) return;
+      dispatch.abort();
       this.store.storageError = readable(
         (error as Error).message,
         'Не удалось сохранить результат',
@@ -445,23 +497,17 @@ export class SceneRuntime {
         }
       this.active = null;
       this.inFlight.clear();
-      ++this.generation;
       await this.store.archiveInterruption(run);
     }
   }
 
   /** Require successful confirmation before another opening; try every independent close. */
-  private async executeWater(run: SceneRun, targets: PlannedTarget[], generation: number) {
-    const live = () =>
-      !this.stopped &&
-      this.generation === generation &&
-      this.active === run &&
-      run.status === 'running';
+  private async executeWater(run: SceneRun, targets: PlannedTarget[], live: () => boolean) {
     const execute = async (target: PlannedTarget) => {
       const { result } = target;
       this.inFlight.add(result.id);
       try {
-        await operateWater(this.engine, target, live);
+        await operateWater(this.engine, target, live, this.cancelledOpenings);
       } finally {
         if (live()) this.inFlight.delete(result.id);
       }

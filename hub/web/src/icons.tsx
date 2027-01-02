@@ -4,6 +4,8 @@
  */
 import type { ComponentChildren } from 'preact';
 import { homeIcons } from './home-icons';
+import type { ThermostatState } from './thermostat';
+import './styles/thermostat.css';
 
 export type IconName =
   | 'tank'
@@ -46,6 +48,7 @@ export type IconName =
   | 'thermometer'
   | 'thermistor'
   | 'heating'
+  | 'underfloor'
   | 'boiler'
   | 'electricity'
   | 'cooling'
@@ -262,7 +265,14 @@ const drawings: Record<IconName, ComponentChildren> = {
   heating: (
     <>
       <rect x="3" y="9" width="18" height="11" rx="2" />
-      <path d="M7 11v7m5-7v7m5-7v7M7 20v2m10-2v2M7 6c-3-2 3-3 0-5m5 5c-3-2 3-3 0-5m5 5c-3-2 3-3 0-5" />
+      <path d="M7 11v7m5-7v7m5-7v7M7 20v2m10-2v2" />
+      <path class="heat-waves" d="M7 6c-3-2 3-3 0-5m5 5c-3-2 3-3 0-5m5 5c-3-2 3-3 0-5" />
+    </>
+  ),
+  underfloor: (
+    <>
+      <path d="M2 20h20" />
+      <path class="heat-waves" d="M6 16c3-4-3-7 0-11m6 11c3-4-3-7 0-11m6 11c3-4-3-7 0-11" />
     </>
   ),
   cooling: (
@@ -358,12 +368,21 @@ const drawings: Record<IconName, ComponentChildren> = {
 };
 
 /** @brief Рисует именованную иконку из общего набора с необязательным дополнительным классом. */
-export function Icon({ name, className = '' }: { name: IconName; className?: string }) {
+export function Icon({
+  name,
+  className = '',
+  thermostat,
+}: {
+  name: IconName;
+  className?: string;
+  thermostat?: ThermostatState;
+}) {
   return (
     <svg
       viewBox="0 0 24 24"
       class={`icon ${className}`}
       data-icon={name}
+      data-heater={name === 'heating' || name === 'underfloor' ? thermostat : undefined}
       fill="none"
       stroke="currentColor"
       stroke-width="1.6"

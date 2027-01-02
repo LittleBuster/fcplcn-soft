@@ -31,9 +31,12 @@ export interface SimulatorOptions {
   deviceId?: string;
   mac?: string;
   managementToken?: string;
+  managementCurrent?: (boot: string, deadline: number) => boolean;
   initialBackup?: SimRecord;
   initialFirmware?: SimRecord;
+  onReboot?: () => void;
   onFactoryReset?: () => void;
   sessionNow?: () => number;
+  waterUptimeMs?: () => number;
   exchangeRs485Coil?: (request: SimRecord) => SimRecord;
 }

@@ -3,7 +3,7 @@
  * @brief Boiler protection settings and confirmed PLC status.
  */
 import type * as T from './types.ts';
-const defaults = {
+export const defaults = {
   targetC: 0,
   deltaC: 10,
   delaySeconds: 300,

@@ -453,11 +453,13 @@ IbuttonObservation sensor_port_observe_ibutton(int gpio)
             // A presence pulse followed by an empty search is not a confirmed release.
             complete = visited > 0;
             if (!complete) {
+                result.unstableContact = true;
                 result.error = "iButton исчез во время чтения";
             }
             break;
         }
         if (error != ESP_OK) {
+            result.unstableContact = visited == 0 && error == ESP_ERR_INVALID_CRC;
             result.error = failure("Чтение ROM iButton", error);
             break;
         }
@@ -466,6 +468,7 @@ IbuttonObservation sensor_port_observe_ibutton(int gpio)
             bytes[i] = static_cast<std::uint8_t>(device.address >> (i * 8));
         }
         if (meteo_crc8(bytes.data(), bytes.size() - 1) != bytes.back()) {
+            result.unstableContact = visited == 0;
             result.error = "Неверная CRC серийного номера iButton";
             break;
         }

@@ -50,7 +50,7 @@ interface State {
   stopRequested: boolean;
   choosing: boolean;
   serial: SerialState;
-  serialPending: boolean;
+  serialPending: { closing: boolean } | null;
   activeTab: string;
   diagnostics: Diagnostic[];
 }
@@ -70,7 +70,7 @@ const state: State = {
   stopRequested: false,
   choosing: false,
   serial: { connected: false, connecting: false, baud: null, port: null },
-  serialPending: false,
+  serialPending: null,
   activeTab: 'firmware',
   diagnostics: [],
 };
@@ -911,7 +911,7 @@ function updateControls() {
   const portAvailable = state.portsKnown && Boolean(selectedPort());
   const connected = state.serial.connected === true;
   const connecting = state.serial.connecting === true;
-  const serialLocked = state.serialPending || connecting;
+  const serialLocked = !!state.serialPending || connecting;
   const flashing = state.pendingRun === 'flash' || state.operation === 'flash';
   const binary = state.mode === 'binary';
   const flashReady =
@@ -982,7 +982,10 @@ function updateControls() {
       ? 'Отключить'
       : 'Подключить';
   connect.disabled =
-    !api || state.serialPending || (connected ? active : !connecting && (active || !portAvailable));
+    !api ||
+    (connecting
+      ? !!state.serialPending?.closing
+      : !!state.serialPending || active || (!connected && !portAvailable));
   fields.ending.disabled = !api || !connected || serialLocked || flashing || updater.active;
   serialLog.setWritable(!fields.ending.disabled, state.activeTab === 'monitor');
   $('#monitor-dot').hidden = !connected;
@@ -1283,11 +1286,13 @@ function serialState(next: SerialState) {
 
 /** @brief Connect or close the monitor using the selected USB port. */
 async function toggleConnection() {
-  if (!api || state.serialPending) return;
-  state.serialPending = true;
+  if (!api || (state.serialPending && (!state.serial.connecting || state.serialPending.closing)))
+    return;
+  const request = { closing: state.serial.connected || state.serial.connecting };
+  state.serialPending = request;
   updateControls();
   try {
-    if (state.serial.connected || state.serial.connecting) await api.serialClose();
+    if (request.closing) await api.serialClose();
     else {
       setStatus('#serial-status', 'busy', 'Подключение…');
       const port = selectedPort();
@@ -1295,14 +1300,18 @@ async function toggleConnection() {
       await api.serialOpen(port.path, Number(fields.monitorBaud.value), port.identity);
     }
   } catch (error) {
+    // A cancelled open can reject after the close or even after the next connection.
+    if (state.serialPending !== request) return;
     const message = errorText(error);
     setStatus('#serial-status', 'error', 'Ошибка подключения');
     $('#serial-status').title = message;
     serialLog.append(`\n${message}\n`);
     await refreshPorts();
   } finally {
-    state.serialPending = false;
-    updateControls();
+    if (state.serialPending === request) {
+      state.serialPending = null;
+      updateControls();
+    }
   }
 }
 

@@ -29,6 +29,7 @@ export interface UI extends ReturnType<typeof import('./core.ts').createCoreUI> 
   bindHeating: ControllersUI['bindHeating'];
   newPowerBinding: ControllersUI['newPowerBinding'];
   controllersActive: ControllersUI['controllersActive'];
+  selectControllerView: ControllersUI['selectControllerView'];
   controllerNotice: ControllersUI['controllerNotice'];
   controllerSettings: ControllersUI['controllerSettings'];
   validateControllerSnapshot: ControllersUI['validateControllerSnapshot'];
@@ -310,6 +311,8 @@ export interface Item extends Named {
   mode: string;
   setpointC: number | string;
   hysteresisC: number | string;
+  minOnSeconds: number | string;
+  minOffSeconds: number | string;
   tankId: string;
   days: number[];
   startTime: string;
@@ -362,6 +365,7 @@ export interface Reading extends Item {
   levelsWet: boolean[];
   pumpActual: boolean;
   valveOpen: boolean;
+  closeSequence?: number;
   waterAvailable: boolean;
   wet: boolean;
   minOnSeconds: number;
@@ -371,6 +375,8 @@ export interface Reading extends Item {
 }
 export interface Snapshot extends Heating, Security {
   revision: number;
+  expectedBootId?: string;
+  expectedConnectionGeneration?: number;
   commandRevisionVersion: number;
   enabled: boolean;
   supported: boolean;
@@ -383,7 +389,8 @@ export interface Snapshot extends Heating, Security {
   phase: string;
   remainingSeconds: number;
   enrollmentRemainingSeconds: number;
-  reader: { available: boolean; error: string; present: boolean };
+  reader: { available: boolean; error: string; present: boolean; waitingForRelease?: boolean };
+  lastKeyError?: string;
   inhibited: boolean;
   hubSync: { version: number; connected: boolean; busy: boolean };
   thermostats: Reading[];
@@ -438,6 +445,7 @@ export interface Controller {
   remotePowerLines?: Pick<Remote, 'name' | 'id' | 'deviceName'>[];
   buttonTargets?: Target[];
   snapshot: Snapshot | null;
+  baseBootId?: string;
   baseRevision: number | null;
   baseItems: string;
   loaded: boolean;
@@ -536,6 +544,7 @@ export interface HardwareStatus extends Profile {
   peripherals: Peripherals;
 }
 export interface Config {
+  expectedBootId?: string;
   revision: number;
   device: Named & { mac: string };
   wifi: Wifi;
@@ -576,6 +585,8 @@ export interface ConfigStorage {
   sdAvailable: boolean;
 }
 export interface Firmware {
+  expectedBootId?: string;
+  expectedConnectionGeneration?: number;
   supported: boolean;
   maxSize: number;
   state: string;
@@ -686,6 +697,8 @@ export interface Peripherals {
   can: { model: string; txGpio: number; rxGpio: number };
 }
 export interface Hardware {
+  expectedBootId?: string;
+  relayConfig?: string;
   sensors: { id: string; gpio: number; error: string }[];
   leds: (Channel & { gpio: number })[];
   pinMap: { name: string; direction: string; gpio: number }[];

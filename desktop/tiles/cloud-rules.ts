@@ -12,4 +12,9 @@ export {
   missingHouseSecurity,
   sceneRequiresOwner,
 } from '../../hub/shared/scene-targets';
-export { validLeakRevision, validLeakTelemetry, leakStatus } from '../../hub/shared/leaks';
+export {
+  validLeakRevision,
+  validLeakTelemetry,
+  leakStatus,
+  valveCommand,
+} from '../../hub/shared/leaks';

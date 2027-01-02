@@ -623,7 +623,11 @@ async function checkHardware(browser: Browser) {
     );
     assert.equal(await relay('rly-0/1').getAttribute('aria-busy'), 'true');
     assert.equal(await relay('rly-0/1').isDisabled(), true);
-    assert.equal((await write).status(), 200);
+    const relayResponse = await write;
+    assert.equal(relayResponse.status(), 200);
+    const sentConfig = relayResponse.request().postDataJSON().relayConfig;
+    assert.equal(typeof sentConfig, 'string');
+    assert.equal(sentConfig, mock.hardware.snapshot().relayConfig);
     await waitText(badge('rly-0/1'), 'Включено');
     assert.equal(await relay('rly-0/1').getAttribute('aria-pressed'), 'true');
     assert.notEqual(await relay('rly-0/1').getAttribute('aria-busy'), 'true');
@@ -1273,6 +1277,23 @@ async function run() {
       .waitFor();
     assert.equal(mock.rebootCount, 1);
     const revisionBeforeProfileSave = mock.config.revision;
+    // This non-interactive fixture keeps the browser connected across a virtual reboot.
+    // The old page must still fail closed, even though its revision matches.
+    const staleSave = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/config') && response.request().method() === 'POST',
+    );
+    await page.locator('#hardware-save').click();
+    const previous = await staleSave;
+    assert.equal(previous.status(), 409);
+    assert.equal(mock.rebootCount, 1);
+    assert.equal(mock.config.revision, revisionBeforeProfileSave);
+    await page.reload();
+    await page.locator('#tab-system').click();
+    await page.waitForFunction(
+      (id) => document.querySelector<HTMLSelectElement>('#hardware-board-id')!.value === id,
+      canonicalBoardId,
+    );
     const sameProfileSave = page.waitForResponse(
       (response) =>
         response.url().endsWith('/api/v1/config') && response.request().method() === 'POST',
@@ -1281,7 +1302,12 @@ async function run() {
       response.url().endsWith('/api/v1/reboot'),
     );
     await page.locator('#hardware-save').click();
-    assert.equal((await sameProfileSave).status(), 200);
+    const refreshed = await sameProfileSave;
+    assert.equal(refreshed.status(), 200);
+    assert.notEqual(
+      refreshed.request().headers()['x-fcplcn-boot'],
+      previous.request().headers()['x-fcplcn-boot'],
+    );
     assert.equal((await sameProfileReboot).status(), 200);
     assert.equal(mock.config.revision, revisionBeforeProfileSave);
     assert.equal(mock.lastConfigResponse.networkRestart, false);

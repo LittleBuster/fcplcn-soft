@@ -115,6 +115,7 @@ export function createDemo(
         securityCommandSequence: device.sequences.security,
         tankCommandSequence: device.sequences.tanks,
         irrigationCommandSequence: device.sequences.irrigation,
+        buttonCommandVersion: 1,
         managementVersion: 1,
         managementSequence: device.managementSequence,
       }),
@@ -182,12 +183,14 @@ export function createDemo(
     // Emit the actual local safety observation, independently from the public tank dashboard.
     for (const device of devices) {
       const { bootId, preset } = device;
+      // Sampling can itself confirm the bottom contact. Stamp the report afterwards.
+      const items = device.fixture.controllers.irrigationWaterSource();
       registry.receive(
         `${product.id}/${preset.id}/irrigation-water/source`,
         JSON.stringify({
           bootId,
           uptimeMs: device.uptimeMs(),
-          items: device.fixture.controllers.irrigationWaterSource(),
+          items,
         }),
       );
     }
@@ -478,9 +481,12 @@ export function createDemo(
         return;
       }
       const packet = JSON.parse(payload) as CommandPacket;
+      // A reboot can reuse the same sequence while the SET or its reply is still in flight.
+      const currentBoot = () =>
+        !stopped && devices.includes(device) && packet.bootId === device.bootId;
       const timer = setTimeout(() => {
         timers.delete(timer);
-        if (stopped || !devices.includes(device)) return;
+        if (!currentBoot()) return;
         void (async () => {
           let result: Pick<ManagementReply, 'status' | 'data'>;
           try {
@@ -493,13 +499,13 @@ export function createDemo(
               },
             };
           }
-          if (stopped || !devices.includes(device)) return;
+          if (!currentBoot()) return;
           device.sequences[kind as keyof typeof device.sequences] = packet.sequence;
           registry.receive(
             topic.replace(/\/set$/, '/ack'),
             JSON.stringify({
               ok: result.status === 200,
-              bootId: device.bootId,
+              bootId: packet.bootId,
               sequence: packet.sequence,
               id: packet.id,
               value: packet.value,

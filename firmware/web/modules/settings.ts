@@ -69,7 +69,11 @@ export function createSettingsUI(context: T.UI) {
     }
     try {
       const result = saving
-        ? await post('/config-storage', saveCurrent ? { target, saveCurrent: true } : { target })
+        ? await post('/config-storage', {
+            target,
+            ...(saveCurrent && { saveCurrent: true }),
+            expectedBootId: state.config?.expectedBootId,
+          })
         : await api('/config-storage');
       if (!current()) return;
       if (
@@ -806,16 +810,8 @@ export function createSettingsUI(context: T.UI) {
     byId('header-actions').hidden = false;
     byId('login-error').hidden = true;
     activateNetworkView('list');
-    const hash = window.location.hash;
-    const irrigationLink = /^#irrigation(?:\/([a-zA-Z0-9_-]{1,32}))?$/.exec(hash);
-    const heatingLink = hash === '#heating';
-    const powerLink = hash === '#power';
-    state.initialIrrigationRule = irrigationLink?.[1] || '';
-    if (heatingLink) state.controllersView = 'heating';
-    else if (powerLink) state.controllersView = 'power';
-    else if (irrigationLink) state.controllersView = 'irrigation';
-    activateTab(heatingLink || powerLink || irrigationLink ? 'controllers' : 'network');
     fillConfig(config);
+    restorePage();
     renderHubConnection();
     renderWifiStatus();
     notice('');
@@ -824,13 +820,24 @@ export function createSettingsUI(context: T.UI) {
     pollStatus();
     if (state.timer) window.clearInterval(state.timer);
     state.timer = window.setInterval(pollStatus, 5000);
-    context.updateHardwarePolling();
-    context.updateControllersPolling();
+  }
+
+  /** @brief Restore only known tabs and controllers before starting the first status poll. */
+  function restorePage() {
+    const fragment = window.location.hash.slice(1);
+    const rule = /^irrigation\/([a-zA-Z0-9_-]{1,32})$/.exec(fragment);
+    const target = rule ? 'irrigation' : fragment;
+    const controller = context.controllers.find((model) => model.id === target);
+    const tab = document.getElementById(`tab-${target}`)?.dataset.tab;
+    state.initialIrrigationRule = rule?.[1] || '';
+    state.controllersView = controller?.id || '';
+    activateTab(controller ? 'controllers' : tab || 'network');
   }
 
   /** @brief Change the visible service panel and its polling state. */
   function activateTab(tabName: string, focus = false) {
     state.activeTab = tabName;
+    context.syncPageLocation();
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
       const active = button.dataset.tab === tabName;
       button.classList.toggle('active', active);

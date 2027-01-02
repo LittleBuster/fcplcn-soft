@@ -208,6 +208,21 @@ async function checkCameraPage({
     assert.equal(snapshots.length, 4);
     if (process.env.FCPLCN_TEST_HLS_PLAYBACK === '1')
       await expect(indicator.filter({ hasText: /^REC$/ })).toBeVisible({ timeout: 15000 });
+    // Keep an old status poll in flight across the save. Afterward a replacement
+    // hub can confirm recording for the same ID at a lower revision.
+    const listUrl = new URL(prefix, page.url()).href;
+    const old = Promise.withResolvers<import('playwright-core').Route>();
+    const restored = Promise.withResolvers<import('playwright-core').Route>();
+    let first = true;
+    const holdPoll = (route: import('playwright-core').Route) => {
+      (first ? old : restored).resolve(route);
+      first = false;
+    };
+    const recording = (revision: number) => ({
+      json: { cameras: [{ ...saved, revision, recordingStatus: { state: 'recording' } }] },
+    });
+    await page.route(listUrl, holdPoll);
+    await page.waitForRequest(listUrl);
     await recordingEnabled.uncheck();
     const [updated] = await Promise.all([
       page.waitForResponse(
@@ -225,6 +240,14 @@ async function checkCameraPage({
     await expect(indicator).toHaveCount(0);
     await expect.poll(() => snapshots.length).toBe(5);
     await expect(photo).toBeVisible();
+    await (await old.promise).fulfill(recording(saved.revision));
+    await page.waitForRequest(listUrl);
+    await expect(indicator).toHaveCount(0);
+    await (await restored.promise).fulfill(recording(camera.revision));
+    await page.unroute(listUrl, holdPoll);
+    await expect(indicator).toBeVisible();
+    await expect(recordingEnabled).not.toBeChecked();
+    await expect(indicator).toHaveCount(0, { timeout: 10000 });
 
     await field('protocol').selectOption('rtsp');
     await field('rtspAuthentication').selectOption('query');

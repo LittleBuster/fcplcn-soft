@@ -62,6 +62,19 @@ async function checkThermostats({
     );
     await modeButton(id).click();
     assert.equal((await response).status(), 200);
+    const revision = mock.thermostats.snapshot().revision;
+    assert.equal((await response).request().postDataJSON().baseRevision, revision);
+    assert.equal(
+      (
+        await post('/controllers/thermostats/enabled', {
+          id,
+          value: !value,
+          baseRevision: revision + 1,
+        })
+      ).status(),
+      409,
+    );
+    assert.equal(state(id).enabled, value);
     await page.waitForFunction(
       ({ id, value }) =>
         document
@@ -126,8 +139,13 @@ async function checkThermostats({
     await field(id!, 'mode').selectOption(mode);
     await field(id!, 'setpointC').fill(String(target));
     await field(id!, 'hysteresisC').selectOption(String(gap));
-    assert.equal(await field(id!, 'minOnSeconds').count(), 0);
-    assert.equal(await field(id!, 'minOffSeconds').count(), 0);
+    for (const key of ['minOnSeconds', 'minOffSeconds']) {
+      const input = field(id!, key);
+      assert.equal(await input.inputValue(), '60');
+      assert.equal(await input.getAttribute('min'), '0');
+      assert.equal(await input.getAttribute('max'), '86400');
+      assert.equal(await input.getAttribute('step'), '1');
+    }
     assert.equal(
       await row(id!).evaluate((card) =>
         card.firstElementChild!.matches('button.controller-visual'),
@@ -157,6 +175,10 @@ async function checkThermostats({
     assert.ok(setpoint && hysteresis);
     assert.ok(Math.abs(setpoint.y - hysteresis.y) < 2, 'Setpoint and hysteresis share one row');
     assert.ok(setpoint.x + setpoint.width <= hysteresis.x + 1, 'Parameter controls do not overlap');
+    const on = await field(id, 'minOnSeconds').boundingBox();
+    const off = await field(id, 'minOffSeconds').boundingBox();
+    assert.ok(on && off && on.y > setpoint.y);
+    assert.ok(Math.abs(on.y - off.y) < 2 && on.x + on.width <= off.x + 1);
   }
   /** @brief Apply sensor settings used by the thermostat test. */
   async function configureMeteo(items: Fixture[], enabled = true) {
@@ -211,6 +233,11 @@ async function checkThermostats({
     );
     await page.locator('#thermostats-open').click();
     const heat = await add('Отопление', 'rly-0/2', 'heating', 22, 2);
+    assert.equal(await field(heat!, 'setpointC').getAttribute('step'), '1');
+    assert.equal(
+      await modeButton(heat!).locator('[data-thermostat-target]').textContent(),
+      '22 °C',
+    );
     assert.equal(await field(heat!, 'hysteresisC').evaluate((node) => node.tagName), 'SELECT');
     assert.deepEqual(
       await field(heat!, 'hysteresisC')
@@ -309,6 +336,7 @@ async function checkThermostats({
     mock.thermostats.setFaults({ enabledDelayMs: 0 });
     await uiEnabled(cool!, true);
     await keyboardEnabled(heat!, 'Space', false);
+    assert.equal(await modeButton(heat!).getAttribute('data-state'), 'off');
     await keyboardEnabled(heat!, 'Enter', true);
     assert.equal(
       mock.thermostats.snapshot().revision,
@@ -317,11 +345,11 @@ async function checkThermostats({
     );
     assert.match(
       (await row(heat!).locator('[data-thermostat-thresholds]').textContent())!,
-      /T ≤ 20\.0.*T ≥ 22\.0/,
+      /T ≤ 20 °C.*T ≥ 22 °C/,
     );
     assert.match(
       (await row(cool!).locator('[data-thermostat-thresholds]').textContent())!,
-      /T ≥ 26\.0.*T ≤ 24\.0/,
+      /T ≥ 26 °C.*T ≤ 24 °C/,
     );
     assert.equal(
       (
@@ -335,6 +363,17 @@ async function checkThermostats({
       'Config endpoint rejects runtime enabled flags',
     );
     const diskBefore = fs.readFileSync(statePath, 'utf8');
+    // Both countdowns follow confirmed relay transitions, even across a rapid temperature swing.
+    temperature(22);
+    mock.setMeteoTemperature('room', 20);
+    await modeButton(heat!)
+      .filter({ hasText: /до включения \d+ с/ })
+      .waitFor();
+    mock.controllers.advanceThermostatTime(60001);
+    mock.setMeteoTemperature('room', 22);
+    await modeButton(heat!)
+      .filter({ hasText: /до выключения \d+ с/ })
+      .waitFor();
     for (const [value, heatOn, coolOn] of [
       [20, true, false],
       [21, true, false],
@@ -346,6 +385,24 @@ async function checkThermostats({
       temperature(value);
       assert.equal(state(heat!).state, heatOn, `Heating at ${value}`);
       assert.equal(state(cool!).state, coolOn, `Cooling at ${value}`);
+      if (value === 20 || value === 22) {
+        const visual = row(heat!).locator(
+          `[data-thermostat-enabled][data-state="${heatOn ? 'on' : 'standby'}"]`,
+        );
+        await visual.waitFor();
+        const colors = await visual.locator('.controller-visual-icon').evaluate((icon) => {
+          const css = getComputedStyle(icon);
+          return ['--visual-color', '--amber', '--wave-color', '--visual-muted'].map((key) =>
+            css.getPropertyValue(key).trim(),
+          );
+        });
+        assert.equal(colors[0], colors[1], 'The radiator remains amber while monitoring');
+        assert.equal(
+          colors[2],
+          heatOn ? '' : colors[3],
+          'Only a confirmed demand lights the waves',
+        );
+      }
     }
     assert.equal(
       fs.readFileSync(statePath, 'utf8'),
@@ -407,6 +464,9 @@ async function checkThermostats({
     temperature(21.5);
     assert.equal(state(heat!).state, true, 'Setpoint-only edit retains demand inside the new band');
     await field(heat!, 'setpointC').fill('24.5');
+    await page.locator('#thermostats-save').click();
+    await page.locator('#action-toast-text').filter({ hasText: 'в целых градусах' }).waitFor();
+    assert.equal(state(heat!).setpointC, 23);
     assert.equal(
       await modeButton(heat!).isDisabled(),
       true,
@@ -640,7 +700,8 @@ async function checkThermostats({
     mock.setMeteoTemperature('outside', 20);
     mock.controllers.advanceThermostatTime(60001);
     assert.equal(state(heat!).state, true, 'Choosing an existing saved source restores regulation');
-    const perFlags = mock.thermostats.snapshot().items.map((item: Fixture) => item.enabled);
+    const savedThermostats = editItems();
+    assert.equal(mock.hardware.snapshot().relays[1].value, true);
     const masterOff = page.waitForResponse(
       (response) =>
         response.url().endsWith('/controllers/thermostats') &&
@@ -648,11 +709,31 @@ async function checkThermostats({
     );
     await page.locator('#thermostats-enabled').click();
     assert.equal((await masterOff).status(), 200);
+    await page.locator('#thermostats-empty').waitFor();
+    assert.deepEqual(settings(), { enabled: false, items: [] });
+    assert.equal(mock.hardware.snapshot().relays[1].value, false);
+    assert.equal(mock.hardware.snapshot().relays[2].value, false);
+    const resources = mock.controllers.resources();
+    for (const id of ['rly-0/2', 'rly-0/3', 'in-0/3'])
+      assert.equal(resources.find((port: Fixture) => port.id === id).ownerController, null);
+
+    // A new cooling row requires the previously removed room sensor to exist again.
+    await configureMeteo(sources);
+    mock.setMeteoTemperature('outside', 20);
+    const configured = await post('/controllers/thermostats', {
+      baseRevision: mock.thermostats.snapshot().revision,
+      enabled: false,
+      items: savedThermostats,
+    });
+    assert.equal(configured.status(), 200, await configured.text());
+    await page.locator('#thermostats-reload').click();
+    await row(heat!).waitFor();
     assert.deepEqual(
       mock.thermostats.snapshot().items.map((item: Fixture) => item.enabled),
-      perFlags,
-      'Master OFF preserves per-thermostat modes',
+      [false, false],
+      'Recreating the same IDs must not restore old permissions',
     );
+    await uiEnabled(heat!, true);
     assert.equal(state(heat!).actual, false);
     await uiEnabled(heat!, false);
     assert.equal(
@@ -790,8 +871,8 @@ async function checkThermostats({
       assert.equal(
         oldV6.thermostats
           .snapshot()
-          .items.some((item: Fixture) => 'minOnSeconds' in item || 'minOffSeconds' in item),
-        false,
+          .items.every((item: Fixture) => item.minOnSeconds === 60 && item.minOffSeconds === 60),
+        true,
       );
       assert.equal(
         fs.readFileSync(v6Path, 'utf8'),
@@ -867,6 +948,13 @@ async function checkThermostats({
     assert.equal(settings().items.find(({ id }: Fixture) => id === heat).meteoId, remoteId);
     mock.controllers.advanceThermostatTime(60001);
     mock.controllers.setRemoteMeteo([remote]);
+    assert.equal(state(heat!).actual, false);
+    assert.equal(state(heat!).holdReason, 'minimum_off');
+    // Keep every reply inside the preceding grant while the recovered source is monitored.
+    for (let second = 0; second < 60; second += 2) {
+      mock.controllers.advanceThermostatTime(2000);
+      mock.controllers.setRemoteMeteo([remote]);
+    }
     await page.waitForFunction(
       (id) =>
         document
@@ -885,6 +973,39 @@ async function checkThermostats({
     );
     assert.equal(state(heat!).actual, false);
     assert.equal(await field(heat!, 'meteoId').inputValue(), remoteId);
+    // Older configurations remain readable and editing the name preserves the exact setting.
+    const legacySetpoint = await post('/controllers/thermostats', {
+      baseRevision: mock.thermostats.snapshot().revision,
+      enabled: true,
+      items: editItems().map((item: Fixture) =>
+        item.id === heat ? { ...item, setpointC: 22.5 } : item,
+      ),
+    });
+    assert.equal(legacySetpoint.status(), 200);
+    await modeButton(heat!)
+      .locator('[data-thermostat-target]')
+      .filter({ hasText: '22.5 °C' })
+      .waitFor();
+    await field(heat!, 'name').fill('Отопление комнаты');
+    await save();
+    assert.equal(state(heat!).setpointC, 22.5);
+    for (const invalid of ['', '-1', '0.5', '86401']) {
+      await field(heat!, 'minOffSeconds').fill(invalid);
+      assert.equal(
+        await field(heat!, 'minOffSeconds').evaluate((node) => node.matches(':invalid')),
+        true,
+      );
+    }
+    await field(heat!, 'minOnSeconds').fill('30');
+    await field(heat!, 'minOffSeconds').fill('0');
+    await save();
+    assert.equal(state(heat!).minOnSeconds, 30);
+    assert.equal(state(heat!).minOffSeconds, 0);
+    assert.equal(state(heat!).setpointC, 22.5);
+    await page.locator('#thermostats-reload').click();
+    await modeButton(heat!).filter({ hasText: '22.5 °C' }).waitFor();
+    assert.equal(await field(heat!, 'minOnSeconds').inputValue(), '30');
+    assert.equal(await field(heat!, 'minOffSeconds').inputValue(), '0');
     assert.deepEqual(errors, []);
     console.log(
       'FCPLCn thermostat browser checks passed: large SVG controls before settings, keyboard and confirmed pending state, heating/cooling illustrations and readings, shared saved sources/exclusive outputs, integer H1..20, heating/cooling boundaries and band hold, fresh/fault/source-change OFF, drafts, dangling repair, demand without writes, v5 flags/input persistence, v4/v3 migration and mobile.',

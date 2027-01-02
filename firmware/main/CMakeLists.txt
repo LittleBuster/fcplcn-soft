@@ -64,7 +64,10 @@ set(FCPLCN_SCRIPT_EXT js)
 set(FCPLCN_WEB_TOOLS "${CMAKE_CURRENT_LIST_DIR}/../tools/web_sources.py")
 if(EXISTS "${FCPLCN_WEB_DIR}/app.ts")
     set(FCPLCN_SCRIPT_EXT ts)
-    list(APPEND FCPLCN_WEB_TOOLS "${FCPLCN_WEB_DIR}/build.mts")
+    list(APPEND FCPLCN_WEB_TOOLS
+         "${FCPLCN_WEB_DIR}/build.mts"
+         "${FCPLCN_WEB_DIR}/modules/select.ts"
+         "${FCPLCN_WEB_DIR}/modules/select.css")
 endif()
 set(FCPLCN_WEB_MANIFEST "${FCPLCN_WEB_DIR}/assets.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCPLCN_WEB_MANIFEST}")

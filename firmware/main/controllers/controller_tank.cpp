@@ -164,6 +164,42 @@ void tanks_off_locked(std::string_view reason)
     }
 }
 
+/**
+ * @brief Bind an ON transition to every sampled level and its hardware epoch.
+ * @param item Tank whose ordered contacts authorized the transition.
+ * @param inputs Validated raw input observations.
+ * @param relayId Local output to energize.
+ * @param relayGeneration Relay epoch observed before deciding to start.
+ * @param expires Earliest expiry of the observations or request, in uptime microseconds.
+ * @param irrigation Permit consistent changes above the continuously wet bottom contact.
+ * @return True only for a confirmed ON with no conflicting contact through readback.
+ * @note A readback mismatch can follow an applied ON. The caller must force OFF on failure.
+ */
+static bool tank_guarded_on(const Item& item,
+                            const std::array<HardwareIoChannelState, 3>& inputs,
+                            std::string_view relayId,
+                            std::uint32_t relayGeneration,
+                            std::int64_t expires,
+                            bool irrigation = false)
+{
+    std::array<HardwareInputGuard, 3> guards{};
+    const auto count = item.levelInputs.size();
+    for (std::size_t n = 0; n < count; ++n) {
+        guards[n] = {
+            item.levelInputs[n], inputs[n].generation, inputs[n].level, inputs[n].transitions};
+        if (irrigation && n > 0)
+            guards[n].orderedActiveLevel = input_contact_closed(item.levelInputs[n], true);
+    }
+    return hardware_io_set_relay_guarded(relayId, expires, relayGeneration, guards.data(), count)
+               == ESP_OK
+           && std::none_of(guards.begin(),
+                           guards.begin() + count,
+                           [](const auto& guard) {
+                               return guard.mismatch;
+                           })
+           && esp_timer_get_time() < expires;
+}
+
 /** @brief Advance independent drain-pump and fill-valve decisions from local debounced inputs.
  * @param allow_start Allow a new ON transition with stable bindings.
  * @note A wet lowest contact permits draining. Filling depends only on the selected contact.
@@ -232,9 +268,14 @@ void tanks_step_locked(bool allow_start)
         bool epoch_changed = !runtime.tankRelaySeen;
         bool changed = runtime.tankStableSinceUs < 0 || !runtime.tankRelaySeen;
         bool new_sample = true;
+        std::array<bool, 3> contact_changed{};
         for (std::size_t n = 0; n < item.levelInputs.size(); ++n) {
-            changed |= wet[n] != runtime.tankCandidate[n]
-                       || inputs[n].generation != runtime.tankGeneration[n];
+            // A contact may return to its old level before the next controller tick.
+            // Track each input independently, even when another bank has not sampled yet.
+            contact_changed[n] = wet[n] != runtime.tankCandidate[n]
+                                 || inputs[n].transitions != runtime.tankTransitions[n];
+            runtime.tankTransitions[n] = inputs[n].transitions;
+            changed |= contact_changed[n] || inputs[n].generation != runtime.tankGeneration[n];
             epoch_changed |= inputs[n].generation != runtime.tankGeneration[n];
             new_sample &= inputs[n].updatedAtUs > runtime.tankSampleAt[n];
         }
@@ -249,7 +290,7 @@ void tanks_step_locked(bool allow_start)
         runtime.tankRelaySeen = true;
         // Revoke a wet bottom contact immediately. If it bounces wet, dependent
         // irrigation rules still require a new confirmed sample before starting.
-        if (!wet[0])
+        if (!wet[0] || contact_changed[0])
             runtime.tankWet[0] = false;
         if (changed) {
             runtime.tankCandidate = wet;
@@ -274,6 +315,7 @@ void tanks_step_locked(bool allow_start)
             const std::array<bool, 2> keep{accepted && runtime.tankWet[0] && wet[0]
                                                && outputs[0].value,
                                            accepted && !runtime.tankWet[item.fillLevel - 1]
+                                               && !contact_changed[item.fillLevel - 1]
                                                && !wet[item.fillLevel - 1] && outputs[1].value};
             bool stopped = true;
             for (unsigned n = 0; n < kTankOutputs.size(); ++n)
@@ -315,12 +357,11 @@ void tanks_step_locked(bool allow_start)
                     kTankLog, item, runtime, n, target, kTankOutputs[n], relay_ids[n]);
                 continue;
             }
-            const auto result = target ? hardware_io_set_relay_until(relay_ids[n], true, expires)
-                                       : hardware_io_set_relay(relay_ids[n], false);
-            if (result != ESP_OK) {
-                ok = false;
+            ok = target
+                     ? tank_guarded_on(item, inputs, relay_ids[n], outputs[n].generation, expires)
+                     : hardware_io_set_relay(relay_ids[n], false) == ESP_OK;
+            if (!ok)
                 break;
-            }
             log_controller_output(kTankLog,
                                   item,
                                   runtime,
@@ -332,14 +373,17 @@ void tanks_step_locked(bool allow_start)
                                   "автоматика по уровню воды");
         }
         if (!ok) {
-            runtime.error = "Реле не подтвердило автоматику бака; задан OFF";
+            runtime.error = "Не подтверждены уровни или состояние реле бака; задан OFF";
             runtime.tankStableSinceUs = -1;
+            runtime.tankSamples = 0;
             runtime.tankWet = {};
             runtime.tankAccepted = false;
             tank_off(item, runtime);
             log_controller_fault(kTankLog, item, runtime, runtime.error, fcplcn::log::Level::Error);
             continue;
         }
+        if (wet[0] && (!runtime.tankAccepted || !runtime.tankWet[0]))
+            runtime.tankWaterSinceMs = now / 1'000;
         runtime.tankWet = wet;
         runtime.tankHealthy = true;
         runtime.tankAccepted = true;
@@ -349,12 +393,36 @@ void tanks_step_locked(bool allow_start)
     }
 }
 
+/**
+ * @brief Verify continuous water at the bottom and consistent readings above it.
+ * @param tank Ordered local level inputs.
+ * @param state Previously accepted tank observation.
+ * @param[out] inputs Raw contacts for a guarded write or a remote report.
+ * @param[out] error Diagnostic for invalid level readings.
+ * @return True only in the same input epochs without a bottom transition.
+ */
+static bool continuous_water(const Item& tank,
+                             const Runtime& state,
+                             std::array<HardwareIoChannelState, 3>& inputs,
+                             std::string& error)
+{
+    std::array<bool, 3> wet{};
+    if (!tank_inputs(tank, wet, inputs, error) || !wet[0]
+        || inputs[0].transitions != state.tankTransitions[0])
+        return false;
+    for (std::size_t i = 0; i < tank.levelInputs.size(); ++i)
+        if (inputs[i].generation != state.tankGeneration[i])
+            return false;
+    return true;
+}
+
 /** @brief Read the debounced bottom water contact with the original hardware freshness deadline.
  * @param id Linked local tank ID.
  * @param[out] expiry Monotonic sample expiry in microseconds, or zero for unavailable data.
+ * @param[out] waterSinceMs Recheck inputs for a source report and return its wet interval.
  * @return One when wet, zero when dry, or minus one when monitoring is unavailable.
  */
-int irrigation_tank_water(const std::string& id, std::int64_t& expiry)
+int irrigation_tank_water(const std::string& id, std::int64_t& expiry, std::int64_t* waterSinceMs)
 {
     const auto module = index(ControllerKind::Tanks);
     const auto& tanks = configurations[module];
@@ -373,9 +441,76 @@ int irrigation_tank_water(const std::string& id, std::int64_t& expiry)
                  + 300'000;
         if (expiry <= esp_timer_get_time())
             return -1;
-        return state.tankCandidate[0] && state.tankWet[0] ? 1 : 0;
+        if (!state.tankCandidate[0] || !state.tankWet[0])
+            return 0;
+        if (waterSinceMs) {
+            std::array<HardwareIoChannelState, 3> inputs{};
+            std::string error;
+            if (!continuous_water(tanks.items[n], state, inputs, error)
+                || esp_timer_get_time() >= expiry)
+                return -1;
+            *waterSinceMs = state.tankWaterSinceMs;
+        }
+        return 1;
     }
     return -1;
+}
+
+/**
+ * @brief Revalidate local water at the irrigation valve's physical ON transition.
+ * @param tankId Local source of the accepted water observation.
+ * @param relayId Irrigation output which the caller closes on any failure.
+ * @param relayGeneration Valve epoch observed when the rule became due.
+ * @param deadlineUs Earliest of the watering stop and accepted tank sample expiry.
+ * @return ESP_OK on opening, ESP_FAIL for an isolated valve failure, or
+ * ESP_ERR_INVALID_STATE when the tank can no longer authorize irrigation.
+ * @pre Hold controller_mutex across the tank and irrigation steps.
+ */
+esp_err_t open_local_water_valve(std::string_view tankId,
+                                 std::string_view relayId,
+                                 std::uint32_t relayGeneration,
+                                 std::int64_t deadlineUs)
+{
+    const auto module = index(ControllerKind::Tanks);
+    const auto& tanks = configurations[module];
+    for (std::size_t n = 0; n < tanks.items.size(); ++n) {
+        const auto& tank = tanks.items[n];
+        if (tank.id != tankId)
+            continue;
+        auto& state = runtimes[module][n];
+        if (!state.tankAccepted || !state.tankWet[0] || !state.tankCandidate[0])
+            return ESP_ERR_INVALID_STATE;
+        std::array<HardwareIoChannelState, 3> inputs{};
+        // Only the bottom contact must stay continuously wet. Recheck the ordering and
+        // hardware epoch of every contact and guard the write with their current levels.
+        const auto water_confirmed = [&] {
+            return continuous_water(tank, state, inputs, state.error)
+                   && esp_timer_get_time() < deadlineUs;
+        };
+        if (water_confirmed()) {
+            if (tank_guarded_on(tank, inputs, relayId, relayGeneration, deadlineUs, true))
+                return ESP_OK;
+            // The caller forces this valve OFF. Preserve peers only with fresh evidence.
+            if (water_confirmed())
+                return ESP_FAIL;
+        }
+
+        // A later rule in the same cycle cannot reuse a revoked observation.
+        state.tankAccepted = false;
+        state.tankWet = {};
+        state.tankSamples = 0;
+        state.tankStableSinceUs = -1;
+        if (state.error.empty())
+            state.error = "Не удалось подтвердить уровень воды при запуске полива";
+        const bool stopped = tank_off(tank, state);
+        log_controller_fault(kTankLog,
+                             tank,
+                             state,
+                             state.error,
+                             stopped ? fcplcn::log::Level::Warning : fcplcn::log::Level::Error);
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_ERR_INVALID_STATE;
 }
 
 /** @brief Decode strict tank settings; runtime output demand is never accepted from JSON.
@@ -463,7 +598,8 @@ TankStatus tank_status_locked(const Configuration& config, std::size_t row)
     bool accepted_epoch = true;
     auto fresh_until = std::numeric_limits<std::int64_t>::max();
     for (std::size_t n = 0; n < item.levelInputs.size(); ++n) {
-        accepted_epoch &= inputs[n].generation == runtime.tankGeneration[n];
+        accepted_epoch &= inputs[n].generation == runtime.tankGeneration[n]
+                          && inputs[n].transitions == runtime.tankTransitions[n];
         fresh_until = std::min(fresh_until, inputs[n].updatedAtUs + 300'000);
     }
     if (!item.pumpRelayId.empty())
@@ -502,6 +638,7 @@ cJSON* tanks_status_locked()
     const auto& config = configurations[module];
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
+        || !cJSON_AddNumberToObject(root.get(), "commandRevisionVersion", 1)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
@@ -780,13 +917,18 @@ ControllerResult tank_enabled_command(std::string_view id,
  * @brief Set a tank's durable monitoring permission.
  * @param id Tank identifier.
  * @param enabled Monitoring permission.
+ * @param baseRevision Expected configuration revision, or zero for a legacy request.
  * @param[out] error Failure diagnostic.
  * @return Confirmed permission or a typed failure.
  * @endcond
  */
-ControllerResult controller_tank_set_enabled(std::string_view id, bool enabled, std::string& error)
+ControllerResult controller_tank_set_enabled(std::string_view id,
+                                             bool enabled,
+                                             std::string& error,
+                                             std::uint32_t baseRevision)
 {
-    return fcplcn::controllers::detail::tank_enabled_command(id, enabled, error, false, 0);
+    return fcplcn::controllers::detail::tank_enabled_command(
+        id, enabled, error, false, 0, baseRevision);
 }
 
 /**

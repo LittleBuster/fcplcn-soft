@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { pack } from '../server/backup/archive.js';
 import {
@@ -64,7 +65,7 @@ async function hub(t: TestContext, username: string) {
 }
 
 test(
-  'COPY transfers UTF-8 data, credentials, history, binary notifications, foreign keys and sequence state',
+  'COPY transfers UTF-8 data, credentials, history, binary notifications, receipts, foreign keys and sequence state',
   { skip: !connection },
   async (t) => {
     const source = await hub(t, 'Владелец');
@@ -84,6 +85,7 @@ test(
       INSERT INTO hub_system_metrics VALUES (1735891260000,25.5,50,47.5,1024,2048);
       INSERT INTO hub_telegram_alarms VALUES ('00000000-0000-0000-0000-000000000001','plc','door',
         '2025-01-03T11:00:00+03',NULL,'дверь');
+      INSERT INTO hub_alarm_receipts VALUES ('queue/42','2025-01-03T11:00:00.123+03');
       SELECT setval('hub_telegram_alarm_queue_position',9007199254740993,false);
       INSERT INTO hub_telegram_alarm_deliveries (event_id,chat_id,token_hash,next_attempt_at)
         SELECT id,'1234','token-hash',now() FROM hub_telegram_alarms;
@@ -97,7 +99,7 @@ test(
     const original = await source.account();
     const summary = await exportDatabase(source.url, source.directory);
     assert.deepEqual(summary, {
-      schema: 17,
+      schema: 19,
       historyFrom: '1970-01-01T00:00:00.001Z',
       historyTo: '2025-01-03T08:01:00.000Z',
     });
@@ -117,6 +119,10 @@ test(
     const rows = (await target.db.query('SELECT message, jpeg FROM hub_cloud_notification_outbox'))
       .rows;
     assert.deepEqual(rows, [{ message, jpeg }]);
+    const position = await target.db.query(
+      "SELECT nextval('hub_cloud_notification_position') AS value",
+    );
+    assert.equal(position.rows[0].value, '2');
     for (const table of [
       'hub_meteo_hourly',
       'hub_meteo_migrations',
@@ -128,6 +134,7 @@ test(
       'hub_runtime_intervals',
       'hub_system_metrics',
       'hub_telegram_alarm_deliveries',
+      'hub_alarm_receipts',
     ])
       assert.deepEqual(
         (await target.db.query(`SELECT * FROM ${table}`)).rows,
@@ -141,6 +148,7 @@ test(
     await rollbackDatabase(target.url);
     assert.equal((await target.account()).snapshot().username, 'old');
     assert.equal(await next(), '1');
+    assert.equal((await target.db.query('SELECT * FROM hub_alarm_receipts')).rowCount, 0);
     assert.equal(
       (await target.db.query('SELECT * FROM hub_cloud_notification_outbox')).rowCount,
       0,
@@ -153,6 +161,91 @@ test(
     assert.equal((await target.account()).snapshot().username, 'Владелец');
     assert.equal(await next(), '9007199254741000');
     await exportDatabase(target.url, target.directory);
+  },
+);
+
+/** @brief Keep the previous account table in use so only post-commit cleanup fails. */
+async function blockedCleanup(t: TestContext) {
+  const { directory, db, url, account } = await hub(t, 'original');
+  const broker = join(directory, 'broker');
+  await mkdir(broker);
+  await writeFile(join(broker, 'acl'), 'user hub\n');
+  await writeFile(
+    join(broker, 'passwords'),
+    'hub:$7$20000$' + 'a'.repeat(16) + '$' + 'b'.repeat(86) + '==\n',
+  );
+  t.mock.method(PlcMqttAccounts.prototype, 'withWriteLock', (work: () => Promise<void>) => work());
+  new SceneStore({ directory });
+  const config = loadConfig(
+    {
+      FCPLCN_HUB_DATA_DIR: directory,
+      FCPLCN_HUB_DATABASE_URL: url,
+      FCPLCN_HUB_MQTT_USERNAME: 'hub',
+      FCPLCN_HUB_MQTT_AUTH_DIR: broker,
+    },
+    [],
+  );
+  const product = JSON.parse(
+    await readFile(new URL('../config/product.json', import.meta.url), 'utf8'),
+  );
+  const restart = () => new HubBackups(config, product).open();
+  const service = await restart();
+  const password = 'backup-test-pass';
+  const archive = await service.export(password, false, 'localhost');
+  // Keep the user's archive outside the service's temporary export folder across restarts.
+  const zip = await readFile(archive.file);
+  const inspect = (service: HubBackups) => service.inspect(Readable.from([zip]), password);
+  const preview = await inspect(service);
+  await (await account()).update('destination', 'backup-password');
+  await db.query('CREATE VIEW previous_account AS SELECT username FROM hub_accounts');
+  const restore = () => service.restore(preview.id, false);
+  const release = () => db.query('DROP VIEW previous_account');
+  return { service, restore, release, account, db, restart, password, inspect };
+}
+
+test(
+  'a committed restore survives a cleanup failure, transfer cancellation and restart',
+  { skip: !connection },
+  async (t) => {
+    const { service, restore, release, account, db, restart, password, inspect } =
+      await blockedCleanup(t);
+    await restore();
+    assert.equal((await account()).snapshot().username, 'original');
+    assert.deepEqual((await db.query('SELECT * FROM previous_account')).rows, [
+      { username: 'destination' },
+    ]);
+    assert.equal(service.maintenance, false);
+    await release();
+    await service.export(password, true, 'localhost');
+    assert(service.transfer);
+    assert.equal((await service.status()).error, undefined);
+    await service.resume('cancel');
+    const rebooted = await restart();
+    const preview = await inspect(rebooted);
+    await rebooted.restore(preview.id, false);
+  },
+);
+
+test(
+  'a committed restore keeps control available while database cleanup is blocked',
+  { skip: !connection },
+  async (t) => {
+    const { service, restore, release, account, restart, password, inspect } =
+      await blockedCleanup(t);
+    await restore();
+    assert.equal((await account()).snapshot().username, 'original');
+    const rebooted = await restart();
+    assert.equal(rebooted.maintenance, false);
+    assert.equal((await rebooted.status()).restoredAt, (await service.status()).restoredAt);
+    assert.match((await rebooted.status()).error ?? '', /Хаб восстановлен/);
+    await rebooted.export(password, false, 'localhost');
+    await assert.rejects(rebooted.export(password, true, 'localhost'), { status: 503 });
+    await assert.rejects(inspect(rebooted), { status: 503 });
+    assert.equal(rebooted.transfer, false);
+    await release();
+    await inspect(rebooted);
+    assert.equal((await rebooted.status()).error, undefined);
+    await rebooted.discard();
   },
 );
 
@@ -169,9 +262,35 @@ test(
       "INSERT INTO hub_heating_points VALUES ('device',1,21,NULL,NULL,NULL,'[]')",
     );
     await exportDatabase(source.url, folder);
-    // Recreate earlier file sets without host metrics, runtime, metadata and then power.
+    // Recreate each earlier file set by removing only the next migration's additions.
     const manifest = join(folder, 'database.json');
     const saved = JSON.parse(await readFile(manifest, 'utf8'));
+    saved.schema = 18;
+    saved.layout = saved.layout.filter(
+      ({ name }: { name: string }) => name !== 'hub_alarm_receipts',
+    );
+    delete saved.rows.hub_alarm_receipts;
+    await rm(join(folder, 'hub_alarm_receipts.copy'));
+    await writeFile(manifest, JSON.stringify(saved));
+    await target.db.query("INSERT INTO hub_alarm_receipts VALUES ('destination',now())");
+    await stageDatabase(target.url, folder, 18);
+    await activateDatabase(target.url);
+    assert.equal((await target.db.query('SELECT * FROM hub_alarm_receipts')).rowCount, 0);
+    await rollbackDatabase(target.url);
+    assert.deepEqual((await target.db.query('SELECT id FROM hub_alarm_receipts')).rows, [
+      { id: 'destination' },
+    ]);
+    saved.schema = 17;
+    saved.layout = saved.layout.filter(
+      ({ name }: { name: string }) => name !== 'hub_cloud_notification_position',
+    );
+    const outbox = saved.layout.find(
+      ({ name }: { name: string }) => name === 'hub_cloud_notification_outbox',
+    );
+    assert.equal(outbox.columns.pop(), 'queue_position:bigint');
+    await writeFile(manifest, JSON.stringify(saved));
+    await stageDatabase(target.url, folder, 17);
+    await rollbackDatabase(target.url);
     saved.schema = 16;
     saved.layout = saved.layout.filter(
       ({ name }: { name: string }) => name !== 'hub_system_metrics',
@@ -195,9 +314,6 @@ test(
     await stageDatabase(target.url, folder, 15);
     await rollbackDatabase(target.url);
     saved.schema = 14;
-    const outbox = saved.layout.find(
-      ({ name }: { name: string }) => name === 'hub_cloud_notification_outbox',
-    );
     assert.equal(outbox.columns.pop(), 'metadata:jsonb');
     await writeFile(manifest, JSON.stringify(saved));
     await stageDatabase(target.url, folder, 14);
@@ -272,11 +388,12 @@ test(
     assert.equal((await target.db.query('SELECT * FROM hub_power_intervals')).rowCount, 0);
     assert.equal((await target.db.query('SELECT * FROM hub_system_metrics')).rowCount, 0);
     assert.equal((await target.db.query('SELECT * FROM hub_heating_points')).rowCount, 1);
+    assert.equal((await target.db.query('SELECT * FROM hub_alarm_receipts')).rowCount, 0);
   },
 );
 
 test(
-  'an interrupted schema 13 swap rolls back and schema 13 or 16 trials can still activate',
+  'an interrupted schema 13 swap rolls back and schema 13, 16 or 18 trials can still activate',
   { skip: !connection },
   async (t) => {
     const source = await hub(t, 'original');
@@ -302,6 +419,9 @@ test(
     // Reproduce a v13 swap that committed before the hub could finish recovery.
     await db.query(`
       COMMENT ON SCHEMA ${previous} IS 'FCPLCn hub database transfer';
+      DROP TABLE ${previous}.hub_alarm_receipts, hub_alarm_receipts;
+      ALTER TABLE ${previous}.hub_cloud_notification_outbox DROP COLUMN queue_position;
+      ALTER TABLE hub_cloud_notification_outbox DROP COLUMN queue_position;
       DROP TABLE ${previous}.hub_system_metrics;
       DROP TABLE hub_system_metrics;
       DROP TABLE ${previous}.hub_runtime_intervals;
@@ -318,12 +438,17 @@ test(
     assert.equal((await db.query('SELECT * FROM hub_power_intervals')).rowCount, 0);
 
     // A trial left before the swap may instead be continued after a live migration.
-    for (const suffix of ['', ' v16']) {
+    for (const suffix of ['', ' v16', ' v18']) {
       await stageDatabase(url, source.directory);
       await db.query(`
         COMMENT ON SCHEMA ${staging} IS 'FCPLCn hub database transfer${suffix}';
-        DROP TABLE ${staging}.hub_system_metrics;
+        DROP TABLE ${staging}.hub_alarm_receipts;
       `);
+      if (suffix !== ' v18')
+        await db.query(`
+          ALTER TABLE ${staging}.hub_cloud_notification_outbox DROP COLUMN queue_position;
+          DROP TABLE ${staging}.hub_system_metrics;
+        `);
       if (!suffix)
         await db.query(
           `DROP TABLE ${staging}.hub_runtime_intervals, ${staging}.hub_power_intervals`,
@@ -344,9 +469,22 @@ test(
     const { url, db, account, directory } = await hub(t, 'owner');
     const admin = join(directory, 'hub_accounts.copy');
     const manifest = join(directory, 'database.json');
-    assert.deepEqual(await exportDatabase(url, directory), { schema: 17 });
+    const receipts = join(directory, 'hub_alarm_receipts.copy');
+    await db.query("INSERT INTO hub_alarm_receipts VALUES ('pending',now())");
+    assert.deepEqual(await exportDatabase(url, directory), { schema: 19 });
     const saved = JSON.parse(await readFile(manifest, 'utf8'));
     const credentials = await readFile(admin, 'utf8');
+    const confirmed = await readFile(receipts, 'utf8');
+    await writeFile(receipts, '');
+    await assert.rejects(
+      stageDatabase(url, directory),
+      /Неполные данные таблицы hub_alarm_receipts/,
+    );
+    await assert.rejects(activateDatabase(url));
+    assert.deepEqual((await db.query('SELECT id FROM hub_alarm_receipts')).rows, [
+      { id: 'pending' },
+    ]);
+    await writeFile(receipts, confirmed);
     await stageDatabase(url, directory);
     await writeFile(manifest, JSON.stringify({ ...saved, schema: 9999 }));
     await assert.rejects(stageDatabase(url, directory));

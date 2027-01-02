@@ -29,6 +29,8 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
     document.querySelector<HTMLMetaElement>('meta[name="fcplcn-hub-embedded"]')?.content === 'true';
 
   const backupSizeLimit = 32 * 1024;
+  // The initial configuration pins the local page to a single PLC boot, even across tabs.
+  let localBootId = '';
 
   /** @brief Session-scoped UI state; runtime freshness and unsaved settings are independent. */
   const state: T.State = {
@@ -213,6 +215,18 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
   const currentSession = (version: number) =>
     state.authenticated && version === state.sessionVersion;
 
+  /** @brief Keep the standalone PLC URL reloadable without adding entries to browser history. */
+  function syncPageLocation() {
+    if (hubEmbedded || !state.authenticated) return;
+    const view = (state.activeTab === 'controllers' && state.controllersView) || state.activeTab;
+    const rule = view === 'irrigation' && state.initialIrrigationRule;
+    const hash = view === 'network' ? '' : `#${view}${rule ? '/' + rule : ''}`;
+    if (window.location.hash === hash) return;
+    const url = new URL(window.location.href);
+    url.hash = hash;
+    window.history.replaceState(window.history.state, '', url);
+  }
+
   /** @brief Present the current page-level status or error. */
   function notice(message: string, kind = '', key = '') {
     const el = byId('notice');
@@ -241,6 +255,7 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
         ...options,
         headers: {
           Accept: 'application/json',
+          ...(authRequired && localBootId && { 'X-FCPLCn-Boot': localBootId }),
           ...(options.body ? { 'Content-Type': 'application/json' } : {}),
           ...(options.method &&
           options.method !== 'GET' &&
@@ -272,6 +287,13 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
         }
         throw new ApiError(data.error || `Ошибка HTTP ${response.status}`, response.status);
       }
+      if (
+        !hubEmbedded &&
+        !authRequired &&
+        path === '/config' &&
+        sessionVersion === state.sessionVersion
+      )
+        localBootId = response.headers.get('X-FCPLCn-Boot') || '';
       if (hubEmbedded && path === '/user' && options.method === 'POST') {
         // A PLC account change ends its service session; hub authorization remains independent.
         window.setTimeout(() => window.location.reload(), 0);
@@ -460,7 +482,7 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
       'motion',
     ];
     const iconName = icons.includes(icon) ? icon : 'plug';
-    visual.dataset.state = ['on', 'off', 'unknown', 'error'].includes(visualState)
+    visual.dataset.state = ['on', 'off', 'standby', 'unknown', 'error'].includes(visualState)
       ? visualState
       : 'unknown';
     visual.dataset.tone = ['power', 'light', 'sensor', 'heating', 'cooling', 'security'].includes(
@@ -525,6 +547,7 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
     controllers,
     ApiError,
     currentSession,
+    syncPageLocation,
     notice,
     api,
     post,

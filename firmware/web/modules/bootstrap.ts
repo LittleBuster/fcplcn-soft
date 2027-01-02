@@ -4,6 +4,7 @@
  */
 import type * as T from './types.ts';
 import { serviceError } from './errors.ts';
+import { defaultThermostatDwell } from './thermostats.ts';
 /** @brief Coordinate form submissions, session transitions and page startup. */
 export function createBootstrapUI(context: T.UI) {
   const { controllers, state } = context;
@@ -109,7 +110,11 @@ export function createBootstrapUI(context: T.UI) {
         proposed.wifi.enabled && (proposed.wifi.ap.enabled || proposed.wifi.sta.enabled);
       if (ethernetAvailable && !proposed.ethernet.enabled && !wifiUsable)
         throw new Error('Оставьте включённым хотя бы один сетевой интерфейс.');
-      const response = await post('/config', { baseRevision: state.config!.revision, ...patch });
+      const response = await post('/config', {
+        baseRevision: state.config!.revision,
+        expectedBootId: state.config!.expectedBootId,
+        ...patch,
+      });
       if (!currentSession(sessionVersion)) return;
       if (response.ok !== true || !Number.isSafeInteger(response.revision))
         throw new Error('Контроллер не подтвердил сохранение настроек.');
@@ -142,7 +147,7 @@ export function createBootstrapUI(context: T.UI) {
   /** @brief Request a controller restart and report the expected loss of connectivity. */
   async function requestReboot(message: string) {
     const sessionVersion = state.sessionVersion;
-    await post('/reboot', {});
+    await post('/reboot', { expectedBootId: state.config?.expectedBootId });
     if (currentSession(sessionVersion)) notice(message, 'warning', 'reboot');
   }
 
@@ -173,7 +178,11 @@ export function createBootstrapUI(context: T.UI) {
       if (!state.profilesLoaded || !state.profiles.some((profile) => profile.boardId === boardId))
         throw new Error('Выберите доступную модель платы.');
       const patch = { hardware: { boardId } };
-      const response = await post('/config', { baseRevision: state.config!.revision, ...patch });
+      const response = await post('/config', {
+        baseRevision: state.config!.revision,
+        expectedBootId: state.config!.expectedBootId,
+        ...patch,
+      });
       if (!currentSession(sessionVersion)) return;
       if (response.ok !== true || !Number.isSafeInteger(response.revision))
         throw new Error('Контроллер не подтвердил сохранение модели платы.');
@@ -412,7 +421,7 @@ export function createBootstrapUI(context: T.UI) {
 
     for (const model of controllers) {
       byId(`${model.id}-open`).addEventListener('click', () => {
-        state.controllersView = model.id;
+        context.selectControllerView(model.id);
         context.renderControllers();
         byId(`${model.id}-page-title`).focus();
         if (model.isButtons || model.isHeating) context.scheduleControllersPoll(0);
@@ -427,16 +436,14 @@ export function createBootstrapUI(context: T.UI) {
           }
       });
       byId<HTMLButtonElement>(`${model.id}-back`).addEventListener('click', () => {
-        state.controllersView = '';
+        context.selectControllerView('');
         context.renderControllers();
         byId(`${model.id}-open`).focus();
       });
-      byId<HTMLButtonElement>(`${model.id}-tile-enabled`).addEventListener('click', () =>
-        context.setControllerEnabled(model),
-      );
-      byId<HTMLButtonElement>(`${model.id}-enabled`).addEventListener('click', () =>
-        context.setControllerEnabled(model),
-      );
+      for (const id of [`${model.id}-tile-enabled`, `${model.id}-enabled`] as const) {
+        const button = byId<HTMLButtonElement>(id);
+        button.addEventListener('click', () => context.setControllerEnabled(model, button));
+      }
       byId<HTMLButtonElement>(`${model.id}-reload`).addEventListener('click', () =>
         context.reloadController(model),
       );
@@ -482,6 +489,8 @@ export function createBootstrapUI(context: T.UI) {
                                 mode: 'heating',
                                 setpointC: 22,
                                 hysteresisC: 1,
+                                minOnSeconds: defaultThermostatDwell,
+                                minOffSeconds: defaultThermostatDwell,
                               }
                             : { inputId: '' }),
                         };
@@ -554,7 +563,7 @@ export function createBootstrapUI(context: T.UI) {
           payload.newPassword = byId<HTMLInputElement>('user-new-password').value;
         } else if (username === state.config!.user.username)
           throw new Error('Измените логин или выберите смену пароля.');
-        await post('/user', payload);
+        await post('/user', { ...payload, expectedBootId: state.config?.expectedBootId });
         if (!currentSession(sessionVersion)) return;
         context.showLogin('Учётные данные сохранены. Войдите с новым логином и паролем.', username);
       });
@@ -570,7 +579,11 @@ export function createBootstrapUI(context: T.UI) {
           new Date(byId<HTMLInputElement>('manual-time').value).getTime() / 1000,
         );
         if (!Number.isFinite(unixTime)) throw new Error('Укажите корректную дату и время.');
-        await post('/time', { unixTime, timezone: state.config!.time.timezone });
+        await post('/time', {
+          unixTime,
+          timezone: state.config!.time.timezone,
+          expectedBootId: state.config!.expectedBootId,
+        });
         if (!currentSession(sessionVersion)) return;
         notice(
           'Время контроллера установлено. При включённом NTP оно будет уточнено сервером времени.',
@@ -607,6 +620,7 @@ export function createBootstrapUI(context: T.UI) {
     byId<HTMLButtonElement>('factory-reset').addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
       const sessionVersion = state.sessionVersion;
+      const expectedBootId = state.config?.expectedBootId;
       if (
         !(await confirmAction(
           button,
@@ -620,7 +634,8 @@ export function createBootstrapUI(context: T.UI) {
       button.disabled = true;
       button.setAttribute('aria-busy', 'true');
       try {
-        const response = await post('/config/factory-reset', { confirm: true });
+        if (!currentSession(sessionVersion)) return;
+        const response = await post('/config/factory-reset', { confirm: true, expectedBootId });
         if (!currentSession(sessionVersion)) return;
         if (response.ok !== true || response.rebootRequired !== true)
           throw new Error('ПЛК не подтвердил сброс и перезагрузку.');
@@ -673,6 +688,9 @@ export function createBootstrapUI(context: T.UI) {
     context.updateControls();
 
     const initialSessionVersion = state.sessionVersion;
+
+    // Keep the login form out of a restored editor until the PLC answers the session check.
+    if (!window.location.hash) byId('login-view').hidden = false;
 
     api('/config', {}, false)
       .then((config) => {

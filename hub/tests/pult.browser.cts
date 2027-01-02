@@ -252,6 +252,7 @@ async function checkThermostat({
         mode: 'heating',
         sensorAvailable: true,
         available: true,
+        state: current.values.actual ?? true,
         actual: true,
         temperatureC: 19.4,
         setpointC: 21,
@@ -271,6 +272,16 @@ async function checkThermostat({
       await page.getByRole('button', { name: 'Обновить состояния', exact: true }).click();
       await expect(dot).toHaveAttribute('data-thermostat-state', entry.state);
       await expect(caption).toHaveText(entry.caption);
+      if (entry.state !== 'cooling') {
+        const radiator = tile.locator('svg[data-icon="heating"]');
+        const enabled = ['heating', 'holding'].includes(entry.state);
+        const muted = 'rgb(161, 172, 185)';
+        await expect(radiator.locator('rect')).toHaveCSS('stroke', enabled ? amberIcon : muted);
+        await expect(radiator.locator('.heat-waves')).toHaveCSS(
+          'stroke',
+          entry.state === 'heating' ? amberIcon : muted,
+        );
+      }
       colors.set(
         entry.state,
         await dot.evaluate((element) => getComputedStyle(element).backgroundColor),

@@ -14,17 +14,19 @@ const maxBytes = 1024 * 1024;
 const maxScreens = 1024;
 
 /** @brief Validate persisted monitor grid layouts. */
-export function readMonitorFile(value: unknown): StoredScreen[] {
+export function readMonitorFile(value: unknown) {
   if (
     !isRecord(value) ||
-    Object.keys(value).length !== 2 ||
+    Object.keys(value).length !== (value.revisionFloor === undefined ? 2 : 3) ||
+    (value.revisionFloor !== undefined && !cameraRevision(value.revisionFloor)) ||
     value.version !== 1 ||
     !Array.isArray(value.screens) ||
     value.screens.length > maxScreens
   )
     throw new Error('Invalid camera monitor file');
+  const revisionFloor = value.revisionFloor ?? 0;
   const keys = new Set<string>();
-  return value.screens.map((entry: unknown) => {
+  const screens = value.screens.map((entry: unknown) => {
     if (!isRecord(entry) || Object.hasOwn(entry, 'baseRevision')) throw new Error('Invalid screen');
     const { owner, revision, ...settings } = entry;
     const patch = { ...settings, baseRevision: revision };
@@ -32,6 +34,7 @@ export function readMonitorFile(value: unknown): StoredScreen[] {
       typeof owner !== 'string' ||
       !ownerPattern.test(owner) ||
       !cameraRevision(revision) ||
+      revision <= revisionFloor ||
       !monitorPatch(patch)
     )
       throw new Error('Invalid camera monitor screen');
@@ -47,11 +50,13 @@ export function readMonitorFile(value: unknown): StoredScreen[] {
       ...(patch.name && { name: patch.name }),
     };
   });
+  return { screens, revisionFloor };
 }
 
 /** @brief Manage monitor grids separately for each viewer. */
 export class CameraMonitorStore {
   private screens: StoredScreen[] | undefined;
+  private readonly revisionFloor: number = 0;
 
   /** @brief Recover a usable monitor layout even if the optional layout file is damaged. */
   constructor(private readonly directory?: string) {
@@ -59,7 +64,12 @@ export class CameraMonitorStore {
       const file = directory
         ? readCameraFile(directory, 'camera-monitor.json', maxBytes)
         : undefined;
-      this.screens = file === undefined ? [] : readMonitorFile(file);
+      if (file === undefined) this.screens = [];
+      else {
+        const saved = readMonitorFile(file);
+        this.screens = saved.screens;
+        this.revisionFloor = saved.revisionFloor;
+      }
     } catch {
       // A damaged optional preference file must not disable live video or be overwritten.
     }
@@ -84,7 +94,10 @@ export class CameraMonitorStore {
       const previous = this.screens.find(
         (entry) => entry.owner === owner && entry.screen === screen,
       );
-      if (baseRevision !== (previous?.revision ?? 0) || baseRevision === Number.MAX_SAFE_INTEGER)
+      // Zero still means an empty slot to the client. A recreated screen must
+      // start above every revision a tab could have seen before the restore.
+      const revision = (previous?.revision ?? this.revisionFloor) + 1;
+      if (baseRevision !== (previous?.revision ?? 0) || !Number.isSafeInteger(revision))
         throw new CameraError(
           'Раскладка изменилась на другом устройстве. Откройте монитор заново.',
           409,
@@ -99,7 +112,7 @@ export class CameraMonitorStore {
       next.push({
         owner,
         screen,
-        revision: baseRevision + 1,
+        revision,
         layout,
         cameras: [...body.cameras],
         ...(name && { name }),
@@ -113,7 +126,7 @@ export class CameraMonitorStore {
             this.directory,
             'camera-monitor.json',
             maxBytes,
-            { version: 1, screens: next },
+            { version: 1, screens: next, revisionFloor: this.revisionFloor || undefined },
             commit,
           );
         else commit();

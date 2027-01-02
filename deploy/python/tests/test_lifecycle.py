@@ -5,10 +5,12 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
 from pathlib import Path
+import shlex
 import socket
 import ssl
 import subprocess
@@ -72,6 +74,7 @@ class FakeRunner:
         self.proposed_config = None
         self.installed_compose = None
         self.image_ids = {"mosquitto:test": "sha256:previous-mosquitto"}
+        self.container_images = {}
         self.per_pull = {}
         self.pull_errors = {}
         self.image_platforms = {}
@@ -103,8 +106,12 @@ class FakeRunner:
             output = b""
         elif "--status" in arguments:
             output = b"hub\nbroker\n"
+        elif "ps" in arguments and "--quiet" in arguments and arguments[-1] in self.container_images:
+            output = arguments[-1].encode()
+        elif arguments[-3:] == ["volume", "ls", "--quiet"]:
+            output = "\n".join(v["name"] for v in self.config["volumes"].values()).encode()
         elif "container" in arguments and "inspect" in arguments:
-            output = b"sha256:previous-mosquitto\n"
+            output = self.container_images.get(arguments[-1], "sha256:previous-mosquitto").encode()
         elif "image" in arguments and "inspect" in arguments:
             if "--format" not in arguments:
                 return subprocess.CompletedProcess(arguments, 0, b"[]", b"")
@@ -628,6 +635,30 @@ class LifecycleTests(unittest.TestCase):
             self.stack.prepare_hub_database()
         self.assertFalse(self.stack.hub_database_env.exists())
 
+    def test_failed_volume_query_cannot_reactivate_a_dormant_database(self):
+        self.enable_hub_database(self.stack)
+        self.stack.prepare_hub_database()
+        self.stack.hub_database_fence.touch()
+        self.runner.fail = lambda command: command[-3:] == ["volume", "ls", "--quiet"]
+        with self.assertRaises(DeploymentError):
+            self.stack.prepare_hub_database()
+        self.runner.fail = None
+        self.runner.config = self.hub_database_compose()
+        with self.assertRaisesRegex(DeploymentError, "до PostgreSQL"):
+            self.stack.prepare_hub_database()
+        del self.runner.config["volumes"]["hub-db-data"]
+        self.stack.prepare_hub_database()
+
+    def test_interrupted_hub_environment_creation_can_be_retried(self):
+        target = self.state / "runtime/hub.env"
+        with patch("lib.docker.secrets.token_hex", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.stack.prepare_hub_environment()
+        self.assertFalse(target.exists())
+        self.stack.prepare_hub_environment()
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertRegex(target.read_text(), r"FCPLCN_HUB_MQTT_PASSWORD=[a-f0-9]{64}\n$")
+
     def test_hub_password_is_generated_once_and_never_printed(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.stack.initialize()
@@ -809,6 +840,101 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue(lock.exists())
         self.assertFalse(lock.exists())
 
+    def test_restore_can_retry_after_interrupted_legacy_lock_creation(self):
+        lock = self.state / ".deployment-lock"
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+        for partial in (False, True):
+            with self.subTest(partial=partial):
+                save_recovery(self.stack, "restoring", backup, source=backup, digest="previous")
+                lock.mkdir()
+                if partial:
+                    (lock / "owner.json.new").write_text('{"pid":')
+                args = [
+                    "hub",
+                    "restore",
+                    "--dir",
+                    str(self.state),
+                    "--project",
+                    "test",
+                    "--backup",
+                    str(backup),
+                    "--yes",
+                ]
+                with (
+                    patch.object(cli.os, "umask"),
+                    patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]),
+                    patch("lib.web_service.configure_web_service"),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(cli.main(args, self.runner), 0)
+                self.assertIsNone(pending_recovery(self.state))
+                self.assertFalse(lock.exists())
+
+    def test_live_legacy_owner_and_unknown_lock_entries_are_preserved(self):
+        lock = self.state / ".deployment-lock"
+        lock.mkdir()
+        owner = lock / "owner.json"
+        atomic_json(owner, {"pid": os.getpid()})
+        with self.assertRaises(DeploymentError):
+            with deployment_lock(self.state):
+                self.fail("stole a live legacy lock")
+        self.assertEqual(read_json(owner)["pid"], os.getpid())
+        owner.unlink()
+        (lock / "other").write_text("keep")
+        with self.assertRaises(DeploymentError):
+            with deployment_lock(self.state):
+                self.fail("overwrote unknown state")
+        self.assertEqual((lock / "other").read_text(), "keep")
+
+    def test_concurrent_legacy_lock_replacement_keeps_the_new_owner(self):
+        lock = self.state / ".deployment-lock"
+        lock.mkdir()
+        owner = lock / "owner.json"
+        atomic_json(owner, {"pid": 999999})
+
+        def legacy_takeover(pid, signal):
+            owner.unlink()
+            lock.rmdir()
+            lock.mkdir()
+            atomic_json(owner, {"pid": os.getpid()})
+            raise ProcessLookupError
+
+        with patch("lib.common.os.kill", side_effect=legacy_takeover):
+            with self.assertRaises(DeploymentError):
+                with deployment_lock(self.state):
+                    self.fail("overwrote a concurrent legacy owner")
+        self.assertEqual(read_json(owner)["pid"], os.getpid())
+
+    def test_process_death_releases_lock_without_an_owner_write(self):
+        child = """
+import os, sys
+from lib.common import deployment_lock
+with deployment_lock(sys.argv[1]):
+    print("locked", flush=True)
+    sys.stdin.readline()
+    os._exit(17)
+"""
+        with subprocess.Popen(
+            [sys.executable, "-B", "-c", child, str(self.state)],
+            cwd=PYTHON_SCRIPTS,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as process:
+            try:
+                self.assertEqual(process.stdout.readline().strip(), "locked")
+                with self.assertRaises(DeploymentError):
+                    with deployment_lock(self.state):
+                        self.fail("concurrent process acquired lock")
+            finally:
+                process.communicate("exit\n", timeout=10)
+        self.assertEqual(process.returncode, 17)
+        with patch("lib.common.atomic_json", side_effect=OSError("ENOSPC")):
+            with deployment_lock(self.state):
+                self.assertTrue((self.state / ".deployment-lock").exists())
+        self.assertFalse((self.state / ".deployment-lock").exists())
+
     def test_atomic_pointer_preserves_unicode_paths(self):
         point_release(self.state, "current", self.stack.release)
         self.assertEqual((self.state / "current").resolve(), self.stack.release)
@@ -843,17 +969,22 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((self.state / "current").resolve(), self.stack.release)
         self.assertFalse(any("stop" in arguments for arguments, _ in self.runner.calls))
 
+    ## @brief Model the images in the cloud Compose file before installer overrides.
+    @staticmethod
+    def cloud_services():
+        return {
+            "cloud": {"image": "cloud:test"},
+            "broker": {"image": "mosquitto:test"},
+            "db": {"image": "postgres:18-alpine"},
+            "caddy": {"image": "caddy:test"},
+        }
+
     ## @brief Establish the installed release and an update target for the selected role.
     def update_fixture(self, role="hub"):
         self.metadata["ports"]["https"] = 443
         if role == "cloud":
             self.metadata.update(role=role, domain="cloud.example.com")
-            self.runner.config["services"] = {
-                "cloud": {"image": "cloud:test"},
-                "broker": {"image": "mosquitto:test"},
-                "db": {"image": "postgres:18-alpine"},
-                "caddy": {"image": "caddy:test"},
-            }
+            self.runner.config["services"] = self.cloud_services()
         self.record["repo"] = "https://github.com/test/repository"
         self.stack = Stack(self.runner, self.state, self.metadata, self.record)
         self.stack.write_override()
@@ -976,6 +1107,82 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(DeploymentError, "до PostgreSQL"):
             current.prepare_hub_database()
 
+    def test_resume_legacy_sqlite_without_marker_protects_later_database(self):
+        self.update_fixture()
+        candidate = Stack(
+            self.runner, self.state, self.metadata, dict(self.record, revision="d" * 40)
+        )
+        self.enable_hub_database(candidate)
+        candidate.prepare_hub_database()
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+            self.runner.config = self.hub_database_compose()
+            restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
+            # A previous installer could reach restored after a transient inspect error.
+            candidate.hub_database_fence.unlink()
+            marker = pending_recovery(self.state)
+            self.assertEqual(marker["phase"], "restored")
+            del marker["candidate"]
+            atomic_json(self.state / ".deployment-recovery.json", marker)
+            with patch.object(Stack, "restore_archive") as replace:
+                restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
+            replace.assert_not_called()
+        self.assertTrue(candidate.hub_database_fence.is_file())
+        with self.assertRaisesRegex(DeploymentError, "до PostgreSQL"):
+            candidate.prepare_hub_database()
+
+    def test_update_from_sqlite_without_marker_refuses_a_later_volume(self):
+        args = self.update_fixture()
+        record = dict(self.record, revision="d" * 40, content="e" * 64)
+        candidate = Stack(self.runner, self.state, self.metadata, record)
+        self.enable_hub_database(candidate)
+        candidate.prepare_hub_database()
+        self.runner.proposed_config = self.hub_database_compose()
+        query = self.runner.output
+
+        def with_volume(command, **options):
+            output = query(command, **options)
+            if command[-3:] == ["volume", "ls", "--quiet"]:
+                return output + "\n" + candidate.hub_database_volume
+            return output
+
+        with patch.object(self.runner, "output", side_effect=with_volume):
+            with self.assertRaisesRegex(DeploymentError, "до PostgreSQL"):
+                self.run_update(args, record)
+        self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
+
+    def test_interrupted_first_migration_keeps_database_dormant_after_inspect_error(self):
+        self.update_fixture()
+        record = dict(self.record, revision="d" * 40)
+        candidate = Stack(self.runner, self.state, self.metadata, record)
+        self.enable_hub_database(candidate)
+        # The old release's backup already contains the new database environment.
+        candidate.prepare_hub_database()
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+        self.runner.config = self.hub_database_compose()
+        save_recovery(candidate, "update", backup)
+        run = self.runner.run
+        inspect = ["volume", "inspect", candidate.hub_database_volume]
+
+        def transient_error(command, **options):
+            if command[-3:] == inspect and not options.get("check", True):
+                return subprocess.CompletedProcess(command, 1, b"", b"Daemon unavailable")
+            return run(command, **options)
+
+        with (
+            patch.object(self.runner, "run", side_effect=transient_error),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            target = restore_backup(
+                self.runner, self.state, self.metadata, backup, current=self.stack
+            )
+        safety = Path(pending_recovery(self.state)["safety"])
+        self.assertIn(candidate.hub_database_volume, read_json(safety / "manifest.json")["volumes"])
+        self.assertTrue(target.hub_database_fence.is_file())
+        with self.assertRaisesRegex(DeploymentError, "до PostgreSQL"):
+            candidate.prepare_hub_database()
+
     def test_same_commit_can_update_broker_without_overwriting_hub_runtime(self):
         args = self.update_fixture()
         runtime = self.state / "runtime/hub.env"
@@ -1071,6 +1278,74 @@ class LifecycleTests(unittest.TestCase):
                     self.run_update(args, next_record)
                 self.assertEqual((self.state / "current").resolve(), self.stack.release)
         self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
+
+    def test_new_cloud_pins_every_service_before_first_start(self):
+        source = self.source_fixture()
+        args = self.args("cloud", "install", "--domain", "cloud.example.com", "--source-build")
+        self.runner.config["services"] = self.cloud_services()
+        self.runner.per_pull = {
+            "mosquitto:test": "sha256:broker",
+            "postgres:18-alpine": "sha256:postgres",
+            "caddy:test": "sha256:caddy",
+        }
+        with (
+            patch("lib.lifecycle.host_platform", return_value="linux/arm64"),
+            patch("lib.docker.wait_for_cloud_https"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            deploy(args, self.runner, self.state, source)
+        active = read_json(self.state / "current/release.json")
+        expected = {"db": "sha256:postgres", "broker": "sha256:broker", "caddy": "sha256:caddy"}
+        self.assertEqual(active.get("serviceImages"), expected)
+        services = read_json(self.state / "current/installer.compose.json")["services"]
+        for name, image in expected.items():
+            self.assertEqual(services[name]["image"], image)
+        commands = [command for command, _ in self.runner.calls]
+        setup = next(i for i, cmd in enumerate(commands) if cmd[0] == "sh")
+        model = next(i for i, cmd in enumerate(commands) if "compose" in cmd and "config" in cmd)
+        self.assertLess(setup, model)
+        start = next(command for command in commands if "up" in command)
+        self.assertEqual(start[start.index("--pull") + 1], "never")
+
+    def test_legacy_cloud_backup_preserves_actual_service_images_before_stop(self):
+        self.address_fixture()
+        self.runner.container_images = {
+            "db": "sha256:running-db",
+            "broker": "sha256:running-broker",
+            "caddy": "sha256:running-caddy",
+        }
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+        release = load_backup(backup, role="cloud", project="test")[1]["release"]
+        self.assertEqual(release.get("serviceImages"), self.runner.container_images)
+        commands = [command for command, _ in self.runner.calls]
+        save = next(command for command in commands if "save" in command)
+        self.assertEqual(
+            set(save[save.index("save") + 1 :]),
+            {self.record["imageId"], *self.runner.container_images.values()},
+        )
+        stop = next(i for i, cmd in enumerate(commands) if "stop" in cmd)
+        self.assertLess(commands.index(save), stop)
+        self.assertNotIn("serviceImages", read_json(self.state / "current/release.json"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            restored = restore_backup(
+                self.runner, self.state, self.metadata, backup, current=self.stack
+            )
+        self.assertEqual(restored.record["serviceImages"], self.runner.container_images)
+        self.assertIn("never", self.runner.calls[-1][0])
+
+    def test_legacy_cloud_missing_service_image_does_not_stop_stack(self):
+        self.address_fixture()
+        for operation, image in (
+            ("inspect", "postgres:18-alpine"),
+            ("save", "sha256:previous-mosquitto"),
+        ):
+            with self.subTest(operation=operation):
+                self.runner.fail = lambda command: operation in command and image in command
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(DeploymentError):
+                    make_backup(self.stack, restart=False)
+                self.assertFalse(any("stop" in command for command, _ in self.runner.calls))
+                self.assertFalse(list((self.state / "backups").iterdir()))
 
     def test_cloud_update_pulls_postgres_broker_and_caddy(self):
         args = self.update_fixture("cloud")
@@ -1354,7 +1629,10 @@ class LifecycleTests(unittest.TestCase):
         manifest = load_backup(backup, role="hub", project="test")[1]
         self.assertIn("application-image.tar", manifest["archives"])
         save = next(arguments for arguments, _ in self.runner.calls if "save" in arguments)
-        self.assertEqual(save[-1], self.record["imageId"])
+        self.assertEqual(
+            set(save[save.index("save") + 1 :]),
+            {self.record["imageId"], "sha256:previous-mosquitto"},
+        )
 
     def test_restore_rejects_wrong_image_before_stopping(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1456,6 +1734,10 @@ class LifecycleTests(unittest.TestCase):
     def test_interrupted_restore_to_empty_host_recognizes_its_own_volumes(self):
         with contextlib.redirect_stdout(io.StringIO()):
             backup = make_backup(self.stack)
+        # Backups made by early installers recorded only the application image.
+        manifest = read_json(backup / "manifest.json")
+        del manifest["release"]["serviceImages"]
+        atomic_json(backup / "manifest.json", manifest)
         state = self.root / "fresh"
         state.mkdir()
         self.runner.config["volumes"] = {}
@@ -1477,12 +1759,171 @@ class LifecycleTests(unittest.TestCase):
                     operate(args, self.runner, state, self.root)
             self.assertFalse((state / "current").exists())
             self.assertIsNone(pending_recovery(state)["safety"])
+            # A fresh host cannot infer the custom project from an active release.
+            with contextlib.redirect_stdout(io.StringIO()) as status:
+                operate(self.args("hub", "status"), self.runner, state, self.root)
+            command = status.getvalue().split("./deploy/manage.sh ", 1)[1]
+            resume = self.args(*shlex.split(command), "--yes")
+            self.assertEqual(resume.project, "test")
             with patch.object(Stack, "restore_archive") as retry:
-                operate(args, self.runner, state, self.root)
+                operate(resume, self.runner, resume.dir, self.root)
             self.assertEqual(retry.call_count, 3)
         safety.assert_not_called()
         self.assertIsNone(pending_recovery(state))
         self.assertEqual(read_json(state / "current/release.json"), self.record)
+
+    def test_closed_output_after_backup_does_not_leave_hub_stopped(self):
+        args = self.update_fixture()
+        self.runner.per_pull["mosquitto:test"] = "sha256:new-mosquitto"
+        with (
+            patch("builtins.print", side_effect=BrokenPipeError()),
+            contextlib.suppress(BrokenPipeError),
+        ):
+            self.run_update(args)
+        self.assertTrue(any("up" in command for command, _ in self.runner.calls))
+        self.assertIsNone(pending_recovery(self.state))
+
+    def test_interrupted_compatible_update_resumes_without_replacing_live_data(self):
+        args = self.update_fixture()
+        args.http_port = 3210
+        self.runner.per_pull["mosquitto:test"] = "sha256:new-mosquitto"
+        with patch("lib.lifecycle.point_release", side_effect=OSError("ENOSPC")):
+            with self.assertRaisesRegex(OSError, "ENOSPC"):
+                self.run_update(args)
+        self.assertIsNotNone(pending_recovery(self.state))
+        with self.assertRaises(DeploymentError):
+            self.run_update(args)
+        self.resume_switch("sha256:new-mosquitto", 3210)
+
+    def test_interrupted_rollback_keeps_target_after_previous_link_changed(self):
+        args = self.update_fixture()
+        self.runner.per_pull["mosquitto:test"] = "sha256:new-mosquitto"
+        self.run_update(args)
+        new_release = (self.state / "current").resolve()
+
+        def interrupt(state, name, release):
+            if name == "current":
+                raise KeyboardInterrupt
+            point_release(state, name, release)
+
+        with (
+            patch("lib.lifecycle.point_release", side_effect=interrupt),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            rollback(self.args("hub", "rollback", "--yes"), self.runner, self.state)
+        self.assertIsNotNone(pending_recovery(self.state))
+        self.resume_switch("sha256:previous-mosquitto", 3100)
+        self.assertEqual((self.state / "previous").resolve(), new_release)
+
+    def test_interrupted_cloud_switch_preserves_original_readiness_checks(self):
+        self.update_fixture("cloud")
+        for verify in (False, True):
+            with (
+                self.subTest(verify=verify),
+                patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]),
+                patch.object(Stack, "start", autospec=True) as start,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                save_recovery(self.stack, "switch", self.state / "backup", verify_https=verify)
+                operate(self.args("cloud", "install"), self.runner, self.state, self.root)
+                self.assertEqual(start.call_args.kwargs.get("verify_https", False), verify)
+                self.assertIsNone(pending_recovery(self.state))
+
+    def test_failed_compatible_start_resumes_old_version_and_clears_checkpoint(self):
+        args = self.update_fixture()
+        self.runner.per_pull["mosquitto:test"] = "sha256:new-mosquitto"
+        with (
+            patch.object(
+                Stack, "start", autospec=True, side_effect=[DeploymentError("down"), None]
+            ) as start,
+            self.assertRaisesRegex(DeploymentError, "down"),
+        ):
+            self.run_update(args)
+        self.assertEqual(start.call_count, 2)
+        self.assertEqual(start.call_args.args[0].release, self.stack.release)
+        self.assertIsNone(pending_recovery(self.state))
+
+    ## @brief Follow the operator command printed by status after an interrupted switch.
+    def resume_switch(self, broker, port):
+        with (
+            patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]),
+            contextlib.redirect_stdout(io.StringIO()) as status,
+            patch.object(Stack, "restore_archive") as restore,
+        ):
+            operate(self.args("hub", "status"), self.runner, self.state, self.root)
+            command = status.getvalue().split("./install.sh ", 1)[1]
+            action, role, *options = shlex.split(command)
+            self.assertEqual((action, role), ("install", "hub"))
+            resume = self.args(role, action, *options)
+            self.assertEqual((resume.project, resume.dir), ("test", self.state))
+            with patch.object(Stack, "start", side_effect=DeploymentError("not ready")):
+                with self.assertRaisesRegex(DeploymentError, "not ready"):
+                    operate(resume, self.runner, self.state, self.root)
+            self.assertIsNotNone(pending_recovery(self.state))
+            operate(resume, self.runner, self.state, self.root)
+        restore.assert_not_called()
+        self.assertIsNone(pending_recovery(self.state))
+        self.assertEqual(read_json(self.state / "metadata.json")["ports"]["http"], port)
+        active = read_json(self.state / "current/release.json")
+        self.assertEqual(active["serviceImages"]["broker"], broker)
+
+    def test_update_checkpoint_failure_resumes_only_previously_running_services(self):
+        args = self.update_fixture()
+        candidate = dict(self.record, revision="c" * 40, content="d" * 64, schema="next")
+        for running in (True, False):
+            with (
+                self.subTest(running=running),
+                patch.object(Stack, "prepare_image"),
+                patch.object(Stack, "pin_release"),
+                patch.object(Stack, "running", return_value=running),
+                patch.object(Stack, "start", autospec=True) as start,
+                patch("lib.recovery.atomic_json", side_effect=OSError("ENOSPC")),
+                self.assertRaisesRegex(OSError, "ENOSPC"),
+            ):
+                self.run_update(args, candidate)
+            self.assertEqual(start.call_count, int(running))
+            if running:
+                self.assertEqual(start.call_args.args[0].release, self.stack.release)
+            self.assertIsNone(pending_recovery(self.state))
+
+    def test_cloud_checkpoint_sync_failure_after_rename_does_not_leave_a_false_migration(self):
+        args = self.update_fixture("cloud")
+        candidate = dict(self.record, revision="c" * 40, content="d" * 64, schema="next")
+        with (
+            patch.object(Stack, "prepare_image"),
+            patch.object(Stack, "pin_release"),
+            patch.object(Stack, "start", autospec=True) as start,
+            patch("lib.recovery.sync_directory", side_effect=[OSError("sync failed"), None]),
+            self.assertRaisesRegex(OSError, "sync failed"),
+        ):
+            self.run_update(args, candidate)
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[0].release, self.stack.release)
+        self.assertIsNone(pending_recovery(self.state))
+
+    def test_new_restore_checkpoint_failure_restarts_current_but_interrupted_restore_does_not(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+        for interrupted in (False, True):
+            if interrupted:
+                save_recovery(self.stack, "restoring", backup, source=backup, digest="previous")
+            with (
+                self.subTest(interrupted=interrupted),
+                contextlib.redirect_stdout(io.StringIO()),
+                patch.object(Stack, "start", autospec=True) as start,
+                patch("lib.recovery.atomic_json", side_effect=OSError("ENOSPC")),
+                patch.object(Stack, "restore_archive") as restore,
+                self.assertRaisesRegex(OSError, "ENOSPC"),
+            ):
+                restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
+            restore.assert_not_called()
+            if interrupted:
+                start.assert_not_called()
+                self.assertEqual(pending_recovery(self.state)["digest"], "previous")
+            else:
+                start.assert_called_once_with(self.stack)
+                self.assertIsNone(pending_recovery(self.state))
 
     def test_cloud_changed_migration_never_automatically_reverts_database(self):
         metadata = dict(self.metadata, role="cloud", domain="cloud.example.com")
@@ -1533,6 +1974,384 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertEqual(pending_recovery(self.state)["safety"], str(safety))
 
+    def test_interrupted_publication_protects_new_writes_before_restoring_old_release(self):
+        args = self.update_fixture()
+        args.http_port = 3200
+        record = dict(self.record, revision="d" * 40, content="e" * 64, schema="next")
+        self.enable_hub_database(Stack(self.runner, self.state, self.metadata, record))
+        self.runner.proposed_config = self.hub_database_compose()
+        with (
+            patch("lib.lifecycle.publish", side_effect=OSError("ENOSPC")) as publish,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(OSError, "ENOSPC"),
+        ):
+            self.run_update(args, record)
+        candidate = publish.call_args.args[0]
+        self.assertEqual((self.state / "current").resolve(), self.stack.release)
+        checkpoint = pending_recovery(self.state)
+        original = Path(checkpoint["safety"])
+        self.runner.config = self.runner.proposed_config
+        restore = self.args("hub", "restore", "--yes", "--backup", str(original))
+
+        # A failed second snapshot must leave all live volumes and the retry marker intact.
+        with (
+            patch("lib.lifecycle.host_platform", return_value=self.metadata["platform"]),
+            patch.object(Stack, "restore_archive") as replace,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with patch.object(Stack, "archive", side_effect=OSError("ENOSPC")):
+                with self.assertRaisesRegex(OSError, "ENOSPC"):
+                    operate(restore, self.runner, self.state, self.root)
+            replace.assert_not_called()
+            self.assertEqual(pending_recovery(self.state), checkpoint)
+
+            ## @brief Model a confirmed database write after the candidate became available.
+            def archive(stack, mount, path):
+                with tarfile.open(path, "w:gz") as bundle:
+                    changed = mount == stack.hub_database_volume
+                    data = b"confirmed after migration" if changed else b""
+                    entry = tarfile.TarInfo("state")
+                    entry.size = len(data)
+                    bundle.addfile(entry, io.BytesIO(data))
+
+            with patch.object(Stack, "archive", archive):
+                replace.side_effect = DeploymentError("interrupted restore")
+                with self.assertRaisesRegex(DeploymentError, "interrupted restore"):
+                    operate(restore, self.runner, self.state, self.root)
+            safety = Path(pending_recovery(self.state)["safety"])
+            self.assertNotEqual(safety, original)
+            _, manifest = load_backup(safety, role="hub", project="test")
+            self.assertEqual(manifest["release"], candidate.record)
+            self.assertEqual(manifest["metadata"]["ports"]["http"], 3200)
+            self.assertFalse(manifest.get("automatic"))
+            with tarfile.open(safety / manifest["volumes"]["test_hub-db-data"]) as bundle:
+                self.assertEqual(bundle.extractfile("state").read(), b"confirmed after migration")
+            replace.side_effect = None
+            with patch("lib.backups.make_backup") as repeated:
+                operate(restore, self.runner, self.state, self.root)
+            repeated.assert_not_called()
+            self.assertIsNone(pending_recovery(self.state))
+            self.assertTrue(original.is_dir())
+            self.assertTrue(safety.is_dir())
+
+    ## @brief Verify a stopped project's last acknowledged write survives a second restore.
+    def assert_cloud_writes_preserved(self, backup, expected, *, current):
+        checkpoint = pending_recovery(self.state)
+        original = checkpoint["safety"]
+
+        def archive(stack, mount, path):
+            with tarfile.open(path, "w:gz") as bundle:
+                data = b"confirmed after start" if mount == "test_database" else b""
+                entry = tarfile.TarInfo("state")
+                entry.size = len(data)
+                bundle.addfile(entry, io.BytesIO(data))
+
+        def restore():
+            return restore_backup(self.runner, self.state, self.metadata, backup, current=current)
+
+        for legacy in (False, True):
+            marker = dict(checkpoint)
+            if legacy:
+                del marker["candidate"]
+                marker.pop("addressFilesPending", None)
+                atomic_json(self.state / ".deployment-recovery.json", marker)
+            normalize = marker["phase"] == "change-address" and "addressFilesPending" not in marker
+            with (
+                self.subTest(legacy=legacy),
+                contextlib.redirect_stdout(io.StringIO()),
+                patch.object(Stack, "restore_archive") as replace,
+                patch.object(Stack, "stop_project") as stop,
+            ):
+                with patch.object(Stack, "archive", side_effect=OSError("ENOSPC")):
+                    with self.assertRaisesRegex(OSError, "ENOSPC"):
+                        restore()
+                stop.assert_called_once()
+                if normalize:
+                    self.assertEqual(
+                        [call.kwargs.get("members") for call in replace.call_args_list],
+                        [
+                            ["./deployment.json"],
+                            ["./tls/server.key", "./tls/server.crt"],
+                            ["./cloud/.env"],
+                        ],
+                    )
+                else:
+                    replace.assert_not_called()
+                self.assertEqual(pending_recovery(self.state), marker)
+
+                replace.reset_mock()
+                with patch.object(Stack, "archive", archive):
+                    restore()
+                self.assertTrue(replace.called)
+                self.assertTrue(
+                    any(not call.kwargs.get("members") for call in replace.call_args_list)
+                )
+                safety = Path(pending_recovery(self.state)["safety"])
+                self.assertNotEqual(str(safety), original)
+                _, manifest = load_backup(safety, role="cloud", project="test")
+                self.assertEqual(
+                    manifest["metadata"], self.metadata if normalize else expected.metadata
+                )
+                pins = {
+                    "broker": "sha256:previous-mosquitto",
+                    "db": "sha256:verified-image",
+                    "caddy": "sha256:verified-image",
+                }
+                self.assertEqual(manifest["release"], {**expected.record, "serviceImages": pins})
+                self.assertFalse(manifest.get("automatic"))
+                with tarfile.open(safety / manifest["volumes"]["test_database"]) as bundle:
+                    self.assertEqual(bundle.extractfile("state").read(), b"confirmed after start")
+
+    def test_switching_restore_source_preserves_unpublished_writes_on_a_fresh_host(self):
+        self.address_fixture()
+        candidate = Stack(
+            self.runner,
+            self.state,
+            dict(self.metadata, domain="restored.example.com"),
+            dict(self.record, revision="d" * 40),
+        )
+        candidate.source.mkdir(parents=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            selected = make_backup(candidate)
+            other = make_backup(self.stack)
+            self.state = self.root / "fresh"
+            self.state.mkdir()
+            self.runner.config["volumes"] = {}
+            restore_backup(self.runner, self.state, self.metadata, selected)
+            self.runner.config["volumes"] = {
+                name: {"name": name} for name in candidate.expected_volumes()
+            }
+            with (
+                patch("lib.backups.make_backup") as extra,
+                patch.object(Stack, "restore_archive") as replace,
+            ):
+                restore_backup(self.runner, self.state, self.metadata, selected)
+            extra.assert_not_called()
+            replace.assert_not_called()
+        self.assert_cloud_writes_preserved(other, candidate, current=None)
+
+    def test_interrupted_address_change_preserves_writes_at_the_new_address(self):
+        args = self.address_fixture()
+        with (
+            patch("lib.docker.wait_for_cloud_https", side_effect=DeploymentError("TLS")),
+            patch.object(Stack, "stop_project", side_effect=DeploymentError("stop failed")),
+            self.assertRaisesRegex(DeploymentError, "stop failed"),
+        ):
+            self.run_address_change(args)
+        checkpoint = pending_recovery(self.state)
+        self.assertEqual(checkpoint["phase"], "change-address")
+        candidate = Stack(
+            self.runner, self.state, dict(self.metadata, domain=args.domain), self.record
+        )
+        env = self.state / "runtime/cloud/.env"
+        env.parent.mkdir(parents=True, exist_ok=True)
+        env.write_text(f"FCPLCN_DOMAIN={args.domain}\n")
+        self.assert_cloud_writes_preserved(Path(checkpoint["safety"]), candidate, current=self.stack)
+
+    def test_interrupted_address_rollback_protects_writes_at_the_original_address(self):
+        args = self.address_fixture()
+        with (
+            patch("lib.docker.wait_for_cloud_https", side_effect=DeploymentError("TLS")),
+            patch("lib.lifecycle.finish_recovery", side_effect=OSError("interrupted")),
+            self.assertRaisesRegex(OSError, "interrupted"),
+        ):
+            self.run_address_change(args)
+        checkpoint = pending_recovery(self.state)
+        self.assert_cloud_writes_preserved(Path(checkpoint["safety"]), self.stack, current=self.stack)
+
+    def test_completed_legacy_address_rollback_with_a_stale_candidate(self):
+        args = self.address_fixture()
+        env = self.state / "runtime/cloud/.env"
+        env.parent.mkdir()
+        env.write_text(f"FCPLCN_DOMAIN={self.metadata['domain']}\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+        candidate = Stack(
+            self.runner, self.state, dict(self.metadata, domain=args.domain), self.record
+        )
+        checkpoint = save_recovery(candidate, "change-address", backup)
+        del checkpoint["addressFilesPending"]
+        atomic_json(self.state / ".deployment-recovery.json", checkpoint)
+        self.assert_cloud_writes_preserved(backup, self.stack, current=self.stack)
+
+    def test_interrupted_address_rollback_saves_consistent_files_and_latest_writes(self):
+        args = self.address_fixture()
+        original = self.metadata["domain"]
+        runtime = str(self.state / "runtime")
+        env = self.state / "runtime/cloud/.env"
+        env.parent.mkdir()
+        mounts = ("test_private", "test_broker", runtime)
+
+        for interrupted_at, legacy in itertools.product(mounts, (False, True)):
+            with self.subTest(interrupted_at=interrupted_at, legacy=legacy):
+                (self.state / ".deployment-recovery.json").unlink(missing_ok=True)
+                files = dict.fromkeys(mounts, original)
+                env.write_text(f"FCPLCN_DOMAIN={original}\n")
+
+                def archive(stack, mount, path):
+                    with tarfile.open(path, "w:gz") as bundle:
+                        data = files.get(mount, "").encode()
+                        entry = tarfile.TarInfo("state")
+                        entry.size = len(data)
+                        bundle.addfile(entry, io.BytesIO(data))
+
+                def failed_https(*_):
+                    files.update(dict.fromkeys(mounts, args.domain))
+                    env.write_text(f"FCPLCN_DOMAIN={args.domain}\n")
+                    files["test_database"] = "confirmed at the new address"
+                    raise DeploymentError("TLS")
+
+                def restore(stack, mount, path, *, members=None):
+                    if not members:
+                        return
+                    with tarfile.open(path) as bundle:
+                        files[mount] = bundle.extractfile("state").read().decode()
+                    if mount == runtime:
+                        env.write_text(f"FCPLCN_DOMAIN={files[mount]}\n")
+                    if mount == interrupted_at and not resumed:
+                        raise KeyboardInterrupt
+
+                resumed = False
+                with (
+                    patch.object(Stack, "archive", archive),
+                    patch.object(Stack, "restore_archive", restore),
+                    patch("lib.docker.wait_for_cloud_https", side_effect=failed_https),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_address_change(args)
+                    resumed = True
+                    checkpoint = pending_recovery(self.state)
+                    if legacy:
+                        # The released installer kept the original marker through rollback.
+                        del checkpoint["candidate"]
+                        del checkpoint["addressFilesPending"]
+                        atomic_json(self.state / ".deployment-recovery.json", checkpoint)
+                    backup = Path(checkpoint["safety"])
+                    restore_backup(
+                        self.runner, self.state, self.metadata, backup, current=self.stack
+                    )
+                    safety = Path(pending_recovery(self.state)["safety"])
+                    _, manifest = load_backup(safety, role="cloud", project="test")
+                    self.assertEqual(manifest["metadata"], self.metadata)
+                    for mount in (*mounts, "test_database"):
+                        name = "runtime.tar.gz" if mount == runtime else manifest["volumes"][mount]
+                        with tarfile.open(safety / name) as bundle:
+                            data = bundle.extractfile("state").read().decode()
+                        expected = original if mount in mounts else "confirmed at the new address"
+                        self.assertEqual(data, expected)
+
+    def test_restore_before_first_database_volume_exists_and_with_legacy_checkpoint(self):
+        self.update_fixture()
+        with contextlib.redirect_stdout(io.StringIO()):
+            backup = make_backup(self.stack)
+        record = dict(self.record, revision="d" * 40)
+        candidate = Stack(self.runner, self.state, self.metadata, record)
+        self.enable_hub_database(candidate)
+        for legacy in (False, True):
+            checkpoint = save_recovery(candidate, "update", backup)
+            if legacy:
+                del checkpoint["candidate"]
+                atomic_json(self.state / ".deployment-recovery.json", checkpoint)
+            with (
+                self.subTest(legacy=legacy),
+                contextlib.redirect_stdout(io.StringIO()),
+                patch("lib.backups.make_backup") as extra,
+                patch.object(Stack, "restore_archive") as replace,
+            ):
+                if not legacy:
+                    self.runner.fail = lambda command: command[-3:] == ["volume", "ls", "--quiet"]
+                    with self.assertRaises(DeploymentError):
+                        restore_backup(
+                            self.runner, self.state, self.metadata, backup, current=self.stack
+                        )
+                    replace.assert_not_called()
+                    self.assertEqual(pending_recovery(self.state), checkpoint)
+                    self.runner.fail = None
+                restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
+                extra.assert_not_called()
+                self.assertEqual(replace.call_count, 3)
+                self.assertEqual(pending_recovery(self.state)["safety"], str(backup))
+
+    def test_legacy_update_preserves_writes_before_unpublished_release_is_replaced(self):
+        self.update_fixture()
+        self.enable_hub_database(self.stack)
+        self.runner.config = self.hub_database_compose()
+        record = dict(
+            self.record,
+            revision="git-" + "d" * 40,
+            imageId="sha256:" + "1" * 64,
+            serviceImages={"db": "sha256:" + "2" * 64, "broker": "sha256:" + "3" * 64},
+        )
+        candidate = Stack(self.runner, self.state, self.metadata, record)
+        self.enable_hub_database(candidate)
+        candidate.pin_release()
+        self.assertFalse((candidate.release / "release.json").exists())
+
+        def restore():
+            return restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
+
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.object(Stack, "restore_archive") as replace,
+        ):
+            backup = make_backup(self.stack)
+            checkpoint = save_recovery(candidate, "update", backup)
+            del checkpoint["candidate"]
+            atomic_json(self.state / ".deployment-recovery.json", checkpoint)
+            override = candidate.release / "installer.compose.json"
+            incomplete = read_json(override)
+            del incomplete["services"]["broker"]["image"]
+            atomic_json(override, incomplete)
+            with self.assertRaisesRegex(DeploymentError, "Образы не совпадают"):
+                restore()
+            replace.assert_not_called()
+            self.assertEqual(pending_recovery(self.state), checkpoint)
+            candidate.write_override()
+            with patch.object(Stack, "archive", side_effect=OSError("ENOSPC")):
+                with self.assertRaisesRegex(OSError, "ENOSPC"):
+                    restore()
+            replace.assert_not_called()
+            self.assertEqual(pending_recovery(self.state), checkpoint)
+            restore()
+            self.assertTrue(replace.called)
+        safety = Path(pending_recovery(self.state)["safety"])
+        self.assertNotEqual(safety, backup)
+        _, manifest = load_backup(safety, role="hub", project="test")
+        self.assertFalse(manifest.get("automatic"))
+        self.assertEqual(set(manifest["volumes"]), candidate.expected_volumes())
+        self.assertEqual(manifest["release"]["revision"], record["revision"])
+        self.assertEqual(manifest["release"]["imageId"], record["imageId"])
+        self.assertEqual(manifest["release"]["serviceImages"], record["serviceImages"])
+        self.assertEqual(manifest["release"]["schema"], schema_digest(candidate.source, "hub"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            recovered = restore_backup(
+                self.runner, self.state, self.metadata, safety, current=self.stack
+            )
+        self.assertEqual(recovered.image_ids(), candidate.image_ids())
+        self.assertTrue(recovered.uses_hub_database)
+
+    def test_existing_database_is_saved_even_if_unpublished_candidate_has_stopped(self):
+        self.update_fixture()
+        self.enable_hub_database(self.stack)
+        self.runner.config = self.hub_database_compose()
+        record = dict(self.record, revision="d" * 40, schema="next")
+        candidate = Stack(self.runner, self.state, self.metadata, record)
+        self.enable_hub_database(candidate)
+        with (
+            patch.object(Stack, "running", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            original = make_backup(self.stack)
+            save_recovery(candidate, "update", original)
+            restore_backup(self.runner, self.state, self.metadata, original, current=self.stack)
+        safety = Path(pending_recovery(self.state)["safety"])
+        self.assertNotEqual(safety, original)
+        _, manifest = load_backup(safety, role="hub", project="test")
+        pins = {"broker": "sha256:previous-mosquitto", "db": "sha256:verified-image"}
+        self.assertEqual(manifest["release"], {**candidate.record, "serviceImages": pins})
+        self.assertIn(candidate.hub_database_volume, manifest["volumes"])
+
     def test_published_upgrade_ignores_checkpoint_left_before_cleanup(self):
         self.update_fixture()
         record = dict(self.record, revision="c" * 40, schema="new-schema")
@@ -1556,6 +2375,18 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(DeploymentError, "неуправляемой"):
                 deploy(args, self.runner, self.state, self.root)
         self.assertFalse(any("build" in arguments for arguments, _ in self.runner.calls))
+
+    def test_first_install_requires_a_successful_inventory_without_marker(self):
+        args = self.args(
+            "hub", "install", "--project", "fresh", "--repo", "https://github.com/test/repo"
+        )
+        self.runner.fail = lambda command: command[-3:] == ["volume", "ls", "--quiet"]
+        with (
+            patch("lib.lifecycle.host_platform", return_value="linux/arm64"),
+            patch("lib.lifecycle.prepare_source", side_effect=AssertionError("unexpected build")),
+            self.assertRaisesRegex(DeploymentError, "Имитированная ошибка команды"),
+        ):
+            deploy(args, self.runner, self.state, self.root)
 
     def test_new_install_publishes_only_a_healthy_pinned_release(self):
         source = self.source_fixture()
@@ -1755,6 +2586,23 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue((Path(entry["safety"]) / "manifest.json").is_file())
         with self.assertRaisesRegex(DeploymentError, "restore"):
             self.run_address_change(args)
+        backup = Path(entry["safety"])
+        with patch("lib.backups.make_backup") as snapshot, self.assertRaises(DeploymentError):
+            restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
+        snapshot.assert_not_called()
+        self.assertEqual(pending_recovery(self.state), entry)
+        self.runner.fail = None
+        with (
+            patch.object(Stack, "restore_archive") as replace,
+            patch.object(Stack, "archive", side_effect=OSError("ENOSPC")),
+            self.assertRaisesRegex(OSError, "ENOSPC"),
+        ):
+            restore_backup(self.runner, self.state, self.metadata, backup, current=self.stack)
+        self.assertEqual(
+            [call.kwargs.get("members") for call in replace.call_args_list],
+            [["./deployment.json"], ["./tls/server.key", "./tls/server.crt"], ["./cloud/.env"]],
+        )
+        self.assertEqual(pending_recovery(self.state), entry)
 
     def test_certificate_setup_failure_restarts_old_cloud(self):
         with (

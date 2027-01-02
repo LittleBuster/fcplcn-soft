@@ -29,7 +29,12 @@ async function checkSockets({
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
-  page.on('dialog', (dialog) => dialog.accept());
+  let cancelNext = false;
+  page.on('dialog', (dialog) => {
+    if (!cancelNext) return dialog.accept();
+    cancelNext = false;
+    return dialog.dismiss();
+  });
   const errors: (string | Error)[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   let url!: string;
@@ -115,7 +120,7 @@ async function checkSockets({
     await page.locator('#sockets-open').click();
     await page.locator('#sockets-view').waitFor({ state: 'visible' });
 
-    const first = await add('Рабочий стол', 'rly-0/1');
+    let first = await add('Рабочий стол', 'rly-0/1');
     await save();
     assert.equal(await toggle(first!).evaluate((node) => node.tagName), 'BUTTON');
     assert.equal(
@@ -187,7 +192,7 @@ async function checkSockets({
     await waitState(first!, true);
 
     const second = await add('Торшер', 'rly-0/2', 'in-0/1');
-    const third = await add('Вентилятор', 'rly-0/3', 'in-0/2');
+    let third = await add('Вентилятор', 'rly-0/3', 'in-0/2');
     await save();
     assert.equal(mock.sockets.snapshot().items[0].state, true, 'Unchanged binding keeps its state');
     assert.equal(mock.sockets.snapshot().items[1].state, false);
@@ -218,12 +223,19 @@ async function checkSockets({
     mock.sockets.tick(now + 10051);
     rawInput(false);
     mock.sockets.tick(now + 10052);
+    mock.sockets.tick(now + 10072);
+    assert.equal(
+      mock.sockets.snapshot().items[1].state,
+      true,
+      'A second press needs three samples',
+    );
+    mock.sockets.tick(now + 10092);
     await waitState(second!, false);
     await waitState(third!, false);
     rawInput(true);
-    mock.sockets.tick(now + 10053);
-    mock.sockets.tick(now + 10352);
-    mock.sockets.tick(now + 10402);
+    mock.sockets.tick(now + 10093);
+    mock.sockets.tick(now + 10392);
+    mock.sockets.tick(now + 10442);
     assert.deepEqual(
       mock.sockets.snapshot().items.map((item: Fixture) => item.state),
       [true, false, false],
@@ -363,35 +375,59 @@ async function checkSockets({
     mock.sockets.tick(Date.now() + 250);
 
     await command(first!, true);
+    const beforeReset = mock.sockets.exportSettings();
+    const writes = mock.sockets.counts.save;
     await row(first!).locator('[data-socket-name]').fill('Черновик при выключении');
     await page.locator('#sockets-back').click();
-    const disable = apiResponse();
+    cancelNext = true;
     await page.locator('#sockets-tile-enabled').click();
-    assert.equal((await disable).status(), 200);
-    assert.equal(await page.locator('#controllers-list-view').isVisible(), true);
-    assert.equal(
-      mock.sockets.snapshot().items.every((item: Fixture) => item.state === false),
-      true,
-    );
-    assert.notEqual(
-      mock.sockets.snapshot().items[0].name,
-      'Черновик при выключении',
-      'Tile switch submits saved items',
-    );
+    assert.equal(cancelNext, false, 'The master switch asks before resetting the module');
+    assert.equal(mock.sockets.counts.save, writes, 'Cancellation sends no configuration');
+    assert.deepEqual(mock.sockets.exportSettings(), beforeReset);
+    assert.equal(mock.hardware.snapshot().relays[3].value, true);
     await page.locator('#sockets-open').click();
     assert.equal(
       await row(first!).locator('[data-socket-name]').inputValue(),
       'Черновик при выключении',
     );
-    await page.locator('#sockets-reload').click();
+    mock.setSocketsFaults({ save: 'Test reset failure' });
+    const rejectedReset = apiResponse();
+    await page.locator('#sockets-enabled').click();
+    assert.equal((await rejectedReset).status(), 503);
+    await page
+      .locator('#action-toast')
+      .getByText(/Test reset failure/)
+      .waitFor();
+    mock.setSocketsFaults({ save: '' });
+    assert.deepEqual(mock.sockets.exportSettings(), beforeReset);
+    assert.equal(
+      await row(first!).locator('[data-socket-name]').inputValue(),
+      'Черновик при выключении',
+    );
+    await page.locator('#sockets-back').click();
+    const disable = apiResponse();
+    await page.locator('#sockets-tile-enabled').click();
+    assert.equal((await disable).status(), 200);
+    assert.equal(await page.locator('#controllers-list-view').isVisible(), true);
+    assert.deepEqual(mock.sockets.exportSettings(), { enabled: false, items: [] });
+    assert.equal(mock.hardware.snapshot().relays[3].value, false);
+    assert.equal(mock.hardware.snapshot().relays[2].value, false);
+    const resources = mock.controllers.resources();
+    for (const id of ['rly-0/4', 'rly-0/3', 'in-0/2'])
+      assert.equal(resources.find((port: Fixture) => port.id === id).ownerController, null);
+    await page.locator('#sockets-open').click();
+    await page.locator('#sockets-empty').waitFor();
+    assert.equal(await row(first!).count(), 0, 'Confirmed reset also discards the old draft');
     const reenable = apiResponse();
     await page.locator('#sockets-enabled').click();
     assert.equal((await reenable).status(), 200);
-    assert.equal(
-      mock.sockets.snapshot().items.every((item: Fixture) => item.state === false),
-      true,
-      'Re-enabling never resumes old ON states',
-    );
+    assert.deepEqual(mock.sockets.exportSettings(), { enabled: true, items: [] });
+    assert.equal(mock.hardware.snapshot().relays[3].value, false);
+    first = await add('Рабочий стол', 'rly-0/4');
+    third = await add('Вентилятор', 'rly-0/3', 'in-0/2');
+    await save();
+    await waitState(first!, false);
+    await waitState(third!, false);
     await command(first!, true);
 
     fs.mkdirSync(artifacts, { recursive: true });

@@ -98,6 +98,12 @@ async function checkPower({
       true,
     );
     await main.locator('[data-power-input="2"]').selectOption('in-0/3');
+    const third = main.locator('[data-power-input="3"]');
+    for (const id of ['in-0/1', 'in-0/2', 'in-0/3'])
+      assert.equal(await third.locator(`option[value="${id}"]`).isDisabled(), true);
+    await main.locator('[data-power-input="2"]').selectOption('in-0/5');
+    assert.equal(await third.locator('option[value="in-0/3"]').isDisabled(), false);
+    await main.locator('[data-power-input="2"]').selectOption('in-0/3');
     await main.locator('[data-power-input="3"]').selectOption('in-0/4');
     assert.equal(await main.locator('svg use[href="#visual-power-three"]').count(), 1);
     const three = await clickPost(page.locator('#power-save'));
@@ -162,13 +168,22 @@ async function checkPower({
     await main.locator('.power-status[data-state="online"]').waitFor();
     assert.deepEqual(relays(), initialRelays);
 
+    page.once('dialog', (dialog) => dialog.accept());
     await clickPost(page.locator('#power-enabled'));
-    await main.locator('.power-status[data-state="disabled"]').waitFor();
+    await page.locator('#power-empty').waitFor();
+    assert.equal(await rows.count(), 0);
+    const resources = mock.controllers.resources();
+    for (const id of ['in-0/1', 'in-0/2', 'in-0/3', 'in-0/4'])
+      assert.equal(resources.find((port: Fixture) => port.id === id).ownerController, null);
+    assert.equal(
+      resources.find((port: Fixture) => port.id === 'in-0/8').ownerController,
+      'sockets',
+    );
+    assert.deepEqual(relays(), initialRelays);
     const reopened = createMock({ statePath });
     try {
       const saved = reopened.controllers.modules.power.exportSettings();
-      assert.equal(saved.enabled, false);
-      assert.deepEqual(saved.items, backup.controllers.power.items);
+      assert.deepEqual(saved, { enabled: false, items: [] });
     } finally {
       reopened.controllers.close();
     }

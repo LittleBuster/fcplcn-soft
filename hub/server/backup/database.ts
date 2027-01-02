@@ -34,18 +34,22 @@ const tables13 = [
 ];
 const tables14 = [...tables13, 'hub_power_intervals'];
 const tables16 = [...tables14, 'hub_runtime_intervals'];
-const tables = [...tables16, 'hub_system_metrics'];
-export const databaseSchema = 17;
+const tables17 = [...tables16, 'hub_system_metrics'];
+const tables = [...tables17, 'hub_alarm_receipts'];
+export const databaseSchema = 19;
 const snapshotTables = new Map([
   [13, tables13],
   [14, tables14],
   [15, tables14],
   [16, tables16],
+  [17, tables17],
+  [18, tables17],
   [databaseSchema, tables],
 ]);
 /** @brief Check whether this backup schema has a known table layout. */
 export const supportsDatabaseSchema = (schema: number) => snapshotTables.has(schema);
 const sequence = 'hub_telegram_alarm_queue_position';
+const outboxSequence = 'hub_cloud_notification_position';
 const metadata = 'database.json';
 /** @brief Map the selected snapshot tables to export filenames. */
 const filesFor = (names: string[]) => [metadata, ...names.map((table) => table + '.copy')];
@@ -112,7 +116,10 @@ async function transfer<T>(
 }
 
 /** @brief Validate the tables in a snapshot schema. */
-async function layout(db: Client, schema: string, expected = tables) {
+async function layout(db: Client, schema: string, version = databaseSchema) {
+  const expected = snapshotTables.get(version);
+  if (!expected) throw new Error('Неизвестная версия базы данных хаба');
+  const sequences = version >= 18 ? [sequence, outboxSequence] : [sequence];
   const { rows } = await db.query<{ name: string; kind: string; columns: string[] }>(
     `SELECT c.relname AS name, c.relkind AS kind,
             array_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum) AS columns
@@ -124,9 +131,9 @@ async function layout(db: Client, schema: string, expected = tables) {
     [schema],
   );
   if (
-    rows.length !== expected.length + 1 ||
+    rows.length !== expected.length + sequences.length ||
     rows.some(({ name, kind }) =>
-      name === sequence ? kind !== 'S' : kind !== 'r' || !expected.includes(name),
+      sequences.includes(name) ? kind !== 'S' : kind !== 'r' || !expected.includes(name),
     )
   )
     throw new Error('Состав таблиц PostgreSQL хаба не соответствует текущей версии');
@@ -287,7 +294,7 @@ export async function stageDatabase(url: string, directory: string, schema = dat
     // Validate and load COPY data against its original schema before upgrading the trial.
     for (const file of files.slice(0, schema))
       await db.query(await readFile(new URL(file, migrationDir), 'utf8'));
-    if (!isDeepStrictEqual(saved.layout, await layout(db, staging, names)))
+    if (!isDeepStrictEqual(saved.layout, await layout(db, staging, schema)))
       throw new Error('Структура таблиц из копии несовместима с этим хабом');
     for (const table of names) {
       const target = db.query(from(`COPY ${table} FROM STDIN WITH (FORMAT text, ENCODING 'UTF8')`));
@@ -302,6 +309,11 @@ export async function stageDatabase(url: string, directory: string, schema = dat
       saved.sequence.last_value,
       saved.sequence.is_called,
     ]);
+    // Positions are private to the pending queue. COPY does not advance defaults.
+    await db.query(`SELECT setval('${outboxSequence}', COALESCE(last_position, 1),
+                                 last_position IS NOT NULL)
+                      FROM (SELECT max(queue_position) AS last_position
+                              FROM hub_cloud_notification_outbox) AS pending`);
     await db.query('COMMIT');
   });
 }
@@ -318,7 +330,7 @@ async function move(db: Client, source: string, destination: string) {
 async function verifyPair(db: Client, live: string, peer: string, version: number) {
   if (version < databaseSchema) {
     // Only a known older service marker permits upgrades during the swap.
-    await layout(db, peer, snapshotTables.get(version));
+    await layout(db, peer, version);
     const files = (await migrations()).slice(version);
     for (const schema of [peer, live]) {
       await db.query(`SET LOCAL search_path TO ${quote(schema)}`);

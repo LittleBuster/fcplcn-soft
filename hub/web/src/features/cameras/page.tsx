@@ -158,6 +158,7 @@ export function CamerasPage({
   const addButton = useRef<HTMLButtonElement>(null);
   const monitorButton = useRef<HTMLButtonElement>(null);
   const videoReleases = useRef(new Map<string, { current: Promise<void> }>());
+  const cameraEdits = useRef(0);
   const hasCameras = Boolean(cameras?.length);
 
   /** @brief Отслеживает завершение предыдущего сеанса видео для той же камеры. */
@@ -191,16 +192,19 @@ export function CamerasPage({
     /** @brief Запрашивает актуальные сведения о записи камер. */
     async function refreshRecordingStatus() {
       if (!document.hidden) {
+        const before = cameraEdits.current;
         const result = await api<{ cameras: CameraView[] }>('/cameras', {
           signal: request.signal,
         }).catch(() => undefined);
         if (request.signal.aborted) return;
         const latest = new Map(result?.cameras.map((camera) => [camera.id, camera]));
         setCameras((current) => {
+          // После переноса на другой хаб ревизии могут уменьшиться. Отбрасываем
+          // только опрос, начатый до локального сохранения.
+          if (before !== cameraEdits.current) return current;
           let changed = false;
           const next = current?.map((camera) => {
             const updated = latest.get(camera.id);
-            if (updated && updated.revision < camera.revision) return camera;
             const status = updated?.recordingStatus;
             const previous = camera.recordingStatus;
             if (
@@ -344,6 +348,7 @@ export function CamerasPage({
               prefill={adding.prefill}
               onCancel={closeAdd}
               onSaved={(camera) => {
+                cameraEdits.current++;
                 setCameras((current) => [...(current ?? []), camera]);
                 closeAdd();
               }}
@@ -361,12 +366,14 @@ export function CamerasPage({
                   captureQueue={captureQueue}
                   showVideo={(trigger) => setVideo({ camera, trigger })}
                   showArchive={(trigger) => setVideo({ camera, trigger, archive: true })}
-                  onSaved={(saved) =>
+                  onSaved={(saved) => {
+                    cameraEdits.current++;
                     setCameras(
                       (current) => current?.map((row) => (row.id === saved.id ? saved : row)) ?? [],
-                    )
-                  }
+                    );
+                  }}
                   onDeleted={(cleanupPending) => {
+                    cameraEdits.current++;
                     if (cleanupPending)
                       setNotice('Камера удалена. Хаб повторит очистку её архива.');
                     setCameras((current) => current?.filter((row) => row.id !== camera.id) ?? []);

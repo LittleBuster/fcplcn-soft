@@ -187,10 +187,12 @@ async function checkTelegram({
     const message = preview.locator('[data-telegram-preview-message]');
     const house = await page.request.get(overviewUrl).then((reply) => reply.json());
     const keyboardRows = preview.locator('.telegram-keyboard > div');
+    const revision = (id: string) =>
+      house.scenes.definitions.find((scene: { id: string }) => scene.id === id).revision;
     await expect(keyboardRows.first().getByRole('button')).toHaveText([
-      '🏠 Я дома',
-      '🚪 Ушел',
-      '🚗 Готовлюсь',
+      `🏠 Я дома · ${revision('home')}`,
+      `🚪 Ушел · ${revision('away')}`,
+      `🚗 Готовлюсь · ${revision('prepare')}`,
     ]);
     for (const [index, device] of house.devices.entries()) {
       await expect(keyboardRows.nth(index + 1).getByRole('button')).toHaveText([

@@ -210,10 +210,11 @@ const std::vector<GpioCall>& gpio_calls();
  */
 void advance(std::uint32_t ms);
 /**
- * @brief Advance the clock during the next simulated register read.
+ * @brief Advance the clock during the next matching simulated read.
  * @param ms Duration in milliseconds.
+ * @param address Peripheral to delay, or -1 for any address.
  */
-void elapse_next_read_ms(std::uint32_t ms);
+void elapse_next_read_ms(std::uint32_t ms, int address = -1);
 /**
  * @brief Count background worker registrations.
  * @return Number of background workers requested.

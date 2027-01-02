@@ -98,15 +98,11 @@ export function PultSummary({
   snapshot: HubSnapshot;
   entries: PultEntry[];
   connected: boolean;
-  onPultSettingsSaved?: (value: PultSettingsView) => void;
+  onPultSettingsSaved: (value: PultSettingsView) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [accepted, setAccepted] = useState<PultSettingsView | null>(null);
   const configureButton = useRef<HTMLButtonElement>(null);
-  const settings =
-    snapshot.pult && (!accepted || snapshot.pult.revision >= accepted.revision)
-      ? snapshot.pult
-      : accepted;
+  const settings = snapshot.pult ?? null;
   const readings = [settings?.temperatureSource, settings?.secondaryTemperatureSource].flatMap(
     (source) => (source ? [temperatureReading(entries, connected, source)] : []),
   );
@@ -189,10 +185,7 @@ export function PultSummary({
         <TemperatureSettings
           entries={entries}
           settings={settings}
-          onSaved={(value) => {
-            setAccepted(value);
-            onPultSettingsSaved?.(value);
-          }}
+          onSaved={onPultSettingsSaved}
           onClose={closeSettings}
         />
       ) : null}

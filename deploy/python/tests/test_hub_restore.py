@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,6 +31,7 @@ class Hub:
         self.state = state
         self.commands = []
         self.requests = []
+        self.transfer_mounts = []
 
     ## @brief Emulate the Compose query for running and restarting services.
     def output(self, command):
@@ -43,12 +45,16 @@ class Hub:
 
     ## @brief Capture the restore sequence and check temporary override files.
     def compose(self, command, **options):
+        trial = None
         if command[0] == "-f":
             assert Path(command[1]).is_file()
+            trial = json.loads(Path(command[1]).read_text())
             command = command[2:]
         self.commands.append(command)
-        if command[0] == "up" and command[-1] == "hub" and self.failure == "start":
-            self.failure = None
+        if command[0] == "up" and command[-1] == "hub" and self.failure in ("start", "interrupt"):
+            failure, self.failure = self.failure, None
+            if failure == "interrupt":
+                raise KeyboardInterrupt
             raise DeploymentError("Ошибка запуска")
         if command[0] != "run":
             return
@@ -62,6 +68,8 @@ class Hub:
             "dist/server/backup/cli.js",
         ]
         action = command[-1]
+        live = self.state / HUB_RECORDINGS_OVERRIDE
+        self.transfer_mounts.append((trial, json.loads(live.read_text()) if live.exists() else None))
         if action == self.failure:
             return subprocess.CompletedProcess(
                 command, 1, b"", "secret-log\nFCPLCn: Неверный пароль".encode()
@@ -161,10 +169,10 @@ class HubRestoreTests(unittest.TestCase):
         self.assertIn("--force-recreate", self.stack.commands[-1])
         self.assertEqual(list(self.storage.iterdir()), [self.marker])
 
-    def test_storage_changes_rolled_back_on_cancel_restore_or_start_failure(self):
+    def test_storage_changes_rolled_back_on_cancel_or_rejected_restore(self):
         previous = {"services": {"hub": {"volumes": []}}}
         self.override.write_text(json.dumps(previous))
-        for failure in ("cancel", "restore", "start"):
+        for failure in ("cancel", "restore"):
             with self.subTest(failure=failure):
                 self.stack.failure = failure
                 if failure == "cancel":
@@ -175,6 +183,71 @@ class HubRestoreTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.override.read_text()), previous)
                 self.assertEqual(self.stack.commands[-1][-1], "hub")
                 self.assertEqual(list(self.storage.iterdir()), [self.marker])
+
+    def test_live_mount_stays_unchanged_until_restore_confirmation(self):
+        previous = {"services": {"hub": {"volumes": []}}}
+        self.override.write_text(json.dumps(previous))
+        self.restore((str(self.storage), "нет", "ВОССТАНОВИТЬ"), "disk")
+        selected = json.loads(self.override.read_text())
+        self.assertNotEqual(selected, previous)
+        # A process killed during either CLI call cannot run a finally block.
+        self.assertEqual(self.stack.transfer_mounts, [(selected, previous)] * 2)
+
+    def test_confirmed_transfer_keeps_selected_storage_if_first_start_fails(self):
+        for failure, error in (("start", DeploymentError), ("interrupt", KeyboardInterrupt)):
+            with self.subTest(failure=failure):
+                self.override.unlink(missing_ok=True)
+                self.stack.commands.clear()
+                self.stack.failure = failure
+                with self.assertRaises(error):
+                    self.restore((str(self.storage), "да", "ВОССТАНОВИТЬ"), "disk")
+                starts = [c for c in self.stack.commands if c[0] == "up" and c[-1] == "hub"]
+                self.assertEqual(len(starts), 1)
+                self.assertIn("--force-recreate", starts[0])
+                service = json.loads(self.override.read_text())["services"]["hub"]
+                self.assertEqual(service["volumes"][0]["source"], str(self.storage.resolve()))
+
+    def test_confirmed_transfer_waits_for_durable_storage_before_starting_hub(self):
+        previous = {"services": {"hub": {"volumes": []}}}
+        replace = os.replace
+
+        def fail_publication(source, target):
+            if target == self.override:
+                raise OSError("replace failed")
+            replace(source, target)
+
+        for failure, fault in (
+            ("replace", patch("lib.common.os.replace", side_effect=fail_publication)),
+            ("sync", patch("lib.hub_restore.sync_directory", side_effect=OSError("sync failed"))),
+        ):
+            with self.subTest(failure=failure):
+                self.override.write_text(json.dumps(previous))
+                self.stack.commands.clear()
+                with fault, self.assertRaises((OSError, DeploymentError)) as caught:
+                    self.restore((str(self.storage), "да", "ВОССТАНОВИТЬ"), "disk")
+                self.assertTrue(self.stack.requests[-1][0]["confirm"])
+                self.assertFalse(any(c[0] == "up" and c[-1] == "hub" for c in self.stack.commands))
+                selected = self.stack.transfer_mounts[-1][0]
+                expected = previous if failure == "replace" else selected
+                self.assertEqual(json.loads(self.override.read_text()), expected)
+                self.assertIsInstance(caught.exception, DeploymentError)
+                self.assertIn("Хаб остановлен", str(caught.exception))
+                self.assertIn("повторите восстановление", str(caught.exception))
+
+    def test_retry_keeps_published_disk_even_if_stopped_container_uses_old_mount(self):
+        self.stack.running = "broker\ndb"
+        with (
+            patch("lib.hub_restore.sync_directory", side_effect=OSError("sync failed")),
+            self.assertRaises((OSError, DeploymentError)),
+        ):
+            self.restore((str(self.storage), "да", "ВОССТАНОВИТЬ"), "disk")
+        selected = json.loads(self.override.read_text())
+        self.stack.commands.clear()
+        with patch.object(self.stack, "resolved_config", return_value=selected):
+            self.restore(storage="keep")
+        self.assertIn("--force-recreate", self.stack.commands[-1])
+        self.assertEqual(self.stack.commands[-1][-1], "hub")
+        self.assertEqual(json.loads(self.override.read_text()), selected)
 
     def test_no_service_directories_sockets_missing_disks_or_symlink_markers(self):
         for path in (

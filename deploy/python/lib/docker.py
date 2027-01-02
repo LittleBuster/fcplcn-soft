@@ -14,10 +14,10 @@ import shutil
 import stat
 import tempfile
 
-from .common import DeploymentError, atomic_json, docker_prefix, read_json
+from .common import DeploymentError, atomic_json, docker_prefix, read_json, sync_directory
 from .cloud_endpoint import endpoint_ip, https_origin, url_host, wait_for_cloud_https
 from .retention import new_image_tag, remember_image, staging_prefix
-from .sources import default_image, github_repository
+from .sources import default_image, github_repository, schema_digest, tree_digest
 from .web_mailbox import prepare_mailbox
 
 HELPER_IMAGE = "alpine:3.23"
@@ -41,6 +41,15 @@ PULL_PERMANENT_ERROR = re.compile(
     rb"manifest not found|name unknown|no matching manifest|not found|toomanyrequests)\b",
     re.IGNORECASE,
 )
+
+
+## @brief Return exact volume names, propagating Docker errors instead of assuming absence.
+def list_docker_volumes(runner, prefix):
+    return set(
+        runner.output(
+            prefix + ["volume", "ls", "--quiet"], label="Проверка наличия томов Docker"
+        ).splitlines()
+    )
 
 
 class Stack:
@@ -268,19 +277,30 @@ class Stack:
         runtime.mkdir(mode=0o700, exist_ok=True)
         environment_file = runtime / "hub.env"
         if not environment_file.exists():
-            descriptor = os.open(environment_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                stream.write("FCPLCN_HUB_MQTT_USERNAME=fcplcn-hub\n")
-                stream.write("FCPLCN_HUB_MQTT_PASSWORD=" + secrets.token_hex(32) + "\n")
+            # A partial hub.env would be mistaken for an existing installation on retry.
+            with tempfile.TemporaryDirectory(prefix=".hub-", dir=runtime) as staged:
+                temporary = Path(staged) / "hub.env"
+                descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                    stream.write("FCPLCN_HUB_MQTT_USERNAME=fcplcn-hub\n")
+                    stream.write("FCPLCN_HUB_MQTT_PASSWORD=" + secrets.token_hex(32) + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                # Retain exclusive creation if an operator supplied their own file meanwhile.
+                os.link(temporary, environment_file)
+                sync_directory(runtime)
         self.prepare_hub_database()
 
-    def prepare_hub_database(self):
+    def prepare_hub_database(self, *, migrating=False):
         """Bootstrap a separate credential file once. Never edit the existing hub config."""
         if not self.uses_hub_database:
             return
-        if self.hub_database_fence.exists() and self.volume_exists(self.hub_database_volume):
+        # A legacy restore may include the password file but predate the dormant marker.
+        if (migrating or self.hub_database_fence.exists()) and self.volume_exists(
+            self.hub_database_volume
+        ):
             raise DeploymentError(
-                "Хаб восстановлен из копии до PostgreSQL, а более поздняя база сохранена отдельно. "
+                "У хаба версии до PostgreSQL обнаружен том более поздней базы. "
                 "Восстановите копию с PostgreSQL или установите хаб в другой --project и --dir."
             )
         path = self.hub_database_env
@@ -321,9 +341,7 @@ class Stack:
 
     ## @brief Check whether the Docker daemon recognizes a named volume.
     def volume_exists(self, name):
-        return (
-            self.runner.run(self.prefix + ["volume", "inspect", name], check=False).returncode == 0
-        )
+        return name in list_docker_volumes(self.runner, self.prefix)
 
     ## @brief Build, pull or reuse the application image and record its local ID.
     def prepare_image(self, *, image=None, source_build=False):
@@ -547,15 +565,48 @@ class Stack:
                     mounts.add((service, source, mount["target"]))
         return mounts
 
-    ## @brief Materialize a release identified by both source revision and image IDs.
-    def pin_release(self):
+    ## @brief Identify the exact set of images attached to a source snapshot.
+    def pinned_revision(self, source_revision):
         # Source revisions and runnable releases are separate: mutable image tags
         # can never rewrite a previous deployment's rollback record.
         pins = self.record["imageId"]
         if self.record.get("serviceImages"):
             pins = json.dumps(self.image_ids(), sort_keys=True)
         fingerprint = hashlib.sha256(pins.encode()).hexdigest()[:16]
-        revision = self.record["revision"] + "-img-" + fingerprint
+        return source_revision + "-img-" + fingerprint
+
+    ## @brief Recover image pins written before older installers published release.json.
+    def recover_legacy_release(self):
+        revision = self.record["revision"]
+        source_revision = revision.partition("-img-")[0]
+        override = read_json(self.release / "installer.compose.json")
+        try:
+            images = {
+                name: service["image"]
+                for name, service in override["services"].items()
+                if "image" in service
+            }
+            image = images.pop(self.role)
+            if "db" not in images or not all(
+                re.fullmatch(r"sha256:[0-9a-f]{64}", pin) for pin in [image, *images.values()]
+            ):
+                raise ValueError
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise DeploymentError("Нет полного списка образов прерванного обновления.") from error
+        self.record.update(image=image, imageId=image, serviceImages=images)
+        if self.pinned_revision(source_revision) != revision:
+            raise DeploymentError("Образы не совпадают с версией прерванного обновления.")
+        self.record.update(
+            sourceRevision=source_revision,
+            content=tree_digest(self.source),
+            schema=schema_digest(self.source, self.role),
+        )
+        if re.fullmatch("git-[0-9a-f]{40}", source_revision):
+            self.record["commit"] = source_revision[4:]
+
+    ## @brief Materialize a release identified by both source revision and image IDs.
+    def pin_release(self):
+        revision = self.pinned_revision(self.record["revision"])
         release = self.state / "releases" / revision
         if not (release / "source").exists():
             prefix = staging_prefix(release.parent, "release")
@@ -617,9 +668,9 @@ class Stack:
         }
 
     ## @brief Return a stable list of unique volume names to archive.
-    def volumes(self):
+    def volumes(self, config):
         try:
-            return sorted(set(self.volume_names(self.resolved_config()).values()))
+            return sorted(set(self.volume_names(config).values()))
         except AttributeError as error:
             raise DeploymentError("Не удалось определить постоянные Docker volumes.") from error
 
@@ -704,17 +755,19 @@ class Stack:
             )
             os.fsync(stream.fileno())
 
-    ## @brief Save one copy of each pinned Docker image for offline restoration.
-    def archive_image(self, target):
+    ## @brief Save the application and all service images, including unpinned legacy services.
+    def archive_image(self, target, config):
+        services = self.current_service_ids(config)
+        images = list(dict.fromkeys([self.record["imageId"], *services.values()]))
         with Path(target).open("wb") as stream:
             os.chmod(target, 0o600)
-            images = list(dict.fromkeys(self.image_ids().values()))
             self.runner.run(
                 self.prefix + ["image", "save", *images],
                 stdout=stream,
                 label="Сохранение точных образов",
             )
             os.fsync(stream.fileno())
+        return services
 
     ## @brief Replace a mount's contents or restore only the explicitly selected members.
     def restore_archive(self, mount, archive, *, members=None):

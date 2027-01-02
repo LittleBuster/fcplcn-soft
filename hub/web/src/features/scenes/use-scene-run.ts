@@ -31,7 +31,8 @@ export function useSceneRun({
 
   const busy = Boolean(starting || snapshot.activeRun);
 
-  const blocked = !canControl || busy || unavailable || manualBusy || Boolean(storageError);
+  // Ошибка относится к прошлой записи. Новый запуск хаб отправит только после записи плана.
+  const blocked = !canControl || busy || unavailable || manualBusy;
 
   /** @brief Указывает необходимое право запуска для сценариев с защищёнными действиями. */
   function restriction(id: string): string {

@@ -10,7 +10,10 @@ const fs: typeof import('node:fs') = require('node:fs');
 const { join }: typeof import('node:path') = require('node:path');
 const { tmpdir }: typeof import('node:os') = require('node:os');
 const { test }: typeof import('node:test') = require('node:test');
-const { execFileSync }: typeof import('node:child_process') = require('node:child_process');
+const {
+  execFileSync,
+  spawnSync,
+}: typeof import('node:child_process') = require('node:child_process');
 const {
   plan,
   stamp,
@@ -71,6 +74,83 @@ test('Flasher publishes one standalone package per runner and rejects leftover a
     fs.writeFileSync(join(dir, 'old.zip'), 'archive');
     assert.throws(asset, /Unexpected release assets/);
   }
+});
+
+test('Flasher creates a draft once even when it is visible only after a retry', (t) => {
+  if (
+    process.platform === 'win32' ||
+    spawnSync('bash', ['-c', 'command -v jq && command -v sha256sum']).status !== 0
+  )
+    return t.skip('Publication requires Bash, jq and sha256sum');
+  const dir = workspace(t);
+  fs.mkdirSync(join(dir, 'flasher'));
+  fs.writeFileSync(join(dir, 'flasher/package.json'), '{"version":"0.2.4"}');
+  fs.mkdirSync(join(dir, 'assets'));
+  for (const suffix of [
+    'mac-arm64.dmg',
+    'mac-x64.dmg',
+    'linux-arm64.AppImage',
+    'linux-x86_64.AppImage',
+  ])
+    fs.writeFileSync(join(dir, 'assets', 'FCPLCn-Flasher-0.2.4-' + suffix), 'app');
+  fs.writeFileSync(join(dir, 'assets', 'FCPLCn-Flasher-Portable.exe'), 'app');
+  // Both Bash and the Node release CLI resolve these local stubs through PATH.
+  fs.writeFileSync(
+    join(dir, 'git'),
+    `#!/bin/bash
+case "$1" in
+  rev-parse) echo ${sha} ;;
+  ls-remote) echo '${ref('flasher-v0.2.4', sha).trim()}' ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/bash
+set -eu
+case "$1 $2" in
+  "release create") echo create >>events; touch created ;;
+  "release edit") echo publish >>events ;;
+  "api --paginate")
+    if [[ "$4" == */assets?* ]]; then
+      for asset in assets/*; do
+        jq -n --arg name "$(basename "$asset")" --arg digest "sha256:$(sha256sum "$asset" | cut -d ' ' -f1)" --argjson size "$(wc -c <"$asset")" \\
+          '{name:$name, state:"uploaded", digest:$digest, size:$size}'
+      done | jq -s '[.]'
+    elif [[ ! -e created ]]; then echo '[[]]'
+    elif [[ ! -e delayed ]]; then
+      touch delayed
+      echo delayed >>events
+      if [[ "$3" == --slurp ]]; then echo '[[]]'; fi
+    elif [[ "$3" == --slurp ]]; then
+      echo '[[{"id":123,"tag_name":"flasher-v0.2.4","draft":true}]]'
+    else
+      echo '{"id":123,"draft":true}'
+    fi ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const options = {
+    cwd: dir,
+    env: { ...process.env, PATH: dir + ':' + process.env.PATH, GITHUB_REPOSITORY: 'owner/repo' },
+  };
+  execFileSync(
+    'bash',
+    [join(__dirname, '../scripts/publish-release.sh'), '0.2.4', 'flasher-v0.2.4', 'assets'],
+    options,
+  );
+  assert.equal(fs.readFileSync(join(dir, 'events'), 'utf8'), 'create\ndelayed\npublish\n');
+  // Explicit prerelease versions also pass through this CLI after their draft is created.
+  const response = execFileSync(
+    process.execPath,
+    [join(__dirname, '../scripts/release.cts'), 'wait-for-draft', '0.2.4-rc.1'],
+    options,
+  );
+  assert.equal(JSON.parse(response.toString()).draft, true);
 });
 
 test('each runner stamps both manifests consistently before npm ci', (t) => {

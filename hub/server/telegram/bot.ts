@@ -349,10 +349,13 @@ export class TelegramBot {
               parse_mode: 'HTML',
               reply_markup: {},
             };
-            const picture = delivery.jpeg && {
-              photo: delivery.jpeg,
-              caption: plainMessage(delivery.message),
-            };
+            // After an uncertain photo upload, use the next scheduled attempt for the text.
+            // Another photo failure would keep every later alarm for this chat waiting.
+            const picture = delivery.attempts === 1 &&
+              delivery.jpeg && {
+                photo: delivery.jpeg,
+                caption: plainMessage(delivery.message),
+              };
             const send = (reply: TelegramReply) =>
               context.transport.send(delivery.chatId, reply, context.abort.signal);
             try {

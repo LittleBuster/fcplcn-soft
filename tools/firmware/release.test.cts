@@ -11,6 +11,11 @@ const { tmpdir }: typeof import('node:os') = require('node:os');
 const { join }: typeof import('node:path') = require('node:path');
 const { profiles, names, stage, plan, publish } = require('./release.cts');
 const { manifest } = require('../release/github.cts');
+const {
+  image,
+  partitionTable,
+  fullImage,
+}: import('../../flasher/tests/binary-fixture.cts').BinaryFixture = require('../../flasher/tests/binary-fixture.cts');
 const { name: product } = require('../../config/product.json');
 
 test('firmware numbering is independent, numeric and stable on retry', () => {
@@ -49,26 +54,27 @@ test('PRs, develop and manual builds cannot publish', (t) => {
 function bundle(t: import('node:test').TestContext) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'plc-release-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const app = Buffer.alloc(304);
-  app[0] = 0xe9;
-  app[1] = 1;
-  app[12] = 9;
-  app.writeUInt32LE(256, 28);
-  app.writeUInt32LE(0xabcd5432, 32);
-  app.write('1.0.0', 48);
-  app.write(product, 80);
-  app[303] = app.subarray(32, 288).reduce((sum, byte) => sum ^ byte, 0xef);
-  const boot = Buffer.alloc(512, 0xff);
+  const app = image({ version: '1.0.0' });
+  const boot = image({ boot: true });
+  const table = partitionTable();
+  fs.mkdirSync(join(dir, 'partition_table'));
+  fs.writeFileSync(join(dir, 'partition_table/partition-table.bin'), table);
+  fs.writeFileSync(join(dir, 'ota_data_initial.bin'), Buffer.alloc(0x2000, 0xff));
   const bin = product + '.bin';
   fs.mkdirSync(join(dir, 'bootloader'));
   fs.writeFileSync(join(dir, 'bootloader/bootloader.bin'), boot);
   fs.writeFileSync(join(dir, bin), app);
-  fs.writeFileSync(join(dir, product + '-full.bin'), Buffer.concat([boot, app]));
+  fs.writeFileSync(join(dir, product + '-full.bin'), fullImage(boot, table, app));
   fs.writeFileSync(
     join(dir, 'flasher_args.json'),
     JSON.stringify({
-      flash_files: { '0x0': 'bootloader/bootloader.bin', '0x200': bin },
-      app: { file: bin, offset: '0x200' },
+      flash_files: {
+        '0x0': 'bootloader/bootloader.bin',
+        '0x8000': 'partition_table/partition-table.bin',
+        '0xf000': 'ota_data_initial.bin',
+        '0x20000': bin,
+      },
+      app: { file: bin, offset: '0x20000' },
     }),
   );
   /** @brief Select the expected test artifact for the requested board. */
@@ -106,5 +112,24 @@ test('a wrong board, stale version or damaged USB image stops the build', (t) =>
   assert.throws(() => stage('1.0.1', 'kincony-b8', dir, output), /version/);
   fs.truncateSync(join(dir, product + '-full.bin'), 512);
   assert.throws(() => stage('1.0.0', 'kincony-b8', dir, output), /USB/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test('rejects non-erased USB image gaps before staging either file', (t) => {
+  const { dir, output, select } = bundle(t);
+  select('kincony-b8');
+  const file = join(dir, product + '-full.bin');
+  const damaged = fs.readFileSync(file);
+  damaged[0x9000] ^= 1;
+  fs.writeFileSync(file, damaged);
+  assert.throws(() => stage('1.0.0', 'kincony-b8', dir, output), /промежутках/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test('rejects trailing data after the USB application before staging either file', (t) => {
+  const { dir, output, select } = bundle(t);
+  select('kincony-b8');
+  fs.appendFileSync(join(dir, product + '-full.bin'), Buffer.from([0xff]));
+  assert.throws(() => stage('1.0.0', 'kincony-b8', dir, output), /лишние данные/);
   assert.equal(fs.existsSync(output), false);
 });

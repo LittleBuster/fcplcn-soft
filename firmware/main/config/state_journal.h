@@ -36,7 +36,8 @@ struct StateJournalStatus {
  * @brief Load the newest complete state memory snapshot belonging to one configuration.
  * @param[in] key Identity of the durable configuration whose states are requested.
  * @param[out] payload Replaced on success; unchanged for missing, corrupt or unreadable records.
- * @param[out] extension Optional confirmed auxiliary flags, zero when absent or unreadable.
+ * @param[out] extension Optional auxiliary flags, zero for absent or checksum-invalid extensions.
+ * Unchanged on read failure.
  * @param[in] reservedBytes Standard 512-byte or compact 256-byte journal layout.
  * @return ESP_OK, NOT_FOUND for blank/unrelated valid slots, INVALID_RESPONSE for corruption,
  * INVALID_ARG for an unsupported layout, or a state memory transport error.

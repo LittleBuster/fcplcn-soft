@@ -420,6 +420,8 @@ bool valid_configuration(const Configuration& config, bool check_ports, Controll
                 || std::abs(item.setpointC * 10 - tenth) > 1e-7 || !std::isfinite(item.hysteresisC)
                 || item.hysteresisC < 1 || item.hysteresisC > 20
                 || std::floor(item.hysteresisC) != item.hysteresisC
+                || item.minOnSeconds > kThermostatMaxDwellSeconds
+                || item.minOffSeconds > kThermostatMaxDwellSeconds
                 || (check_ports
                     && (!known_port(item.relayId, true)
                         || (!item.inputId.empty() && !known_port(item.inputId, false)))))
@@ -810,6 +812,8 @@ bool same_configuration(const Configuration& a, const Configuration& b)
         if (!same_binding(a.items[i], b.items[i]) || a.items[i].name != b.items[i].name
             || a.items[i].mode != b.items[i].mode || a.items[i].setpointC != b.items[i].setpointC
             || a.items[i].hysteresisC != b.items[i].hysteresisC
+            || a.items[i].minOnSeconds != b.items[i].minOnSeconds
+            || a.items[i].minOffSeconds != b.items[i].minOffSeconds
             || a.items[i].state != b.items[i].state || a.items[i].enabled != b.items[i].enabled
             || a.items[i].powerNotify != b.items[i].powerNotify)
             return false;

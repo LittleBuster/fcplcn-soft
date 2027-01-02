@@ -59,6 +59,12 @@ export function createSecurityUI(context: T.UI) {
     }
     return crc === 0;
   }
+  /** @brief Accept keys only from a completed, successful search, including on older PLCs. */
+  function enrollmentAddresses(scan?: T.KeyScan | null) {
+    return scan?.complete && !scan.busy && !scan.error
+      ? scan.addresses.filter(validIbuttonAddress).map((address) => address.toLowerCase())
+      : [];
+  }
   /** @brief Mark the alarm draft dirty and refresh the controller view. */
   function changed() {
     context.dirty('security');
@@ -135,7 +141,7 @@ export function createSecurityUI(context: T.UI) {
       name = byId<HTMLInputElement>('security-key-name').value.trim();
     if (
       !entry.common ||
-      !validIbuttonAddress(address) ||
+      !enrollmentAddresses(entry.scan).includes(address) ||
       !name ||
       entry.common.keys.length >= 16 ||
       entry.common.keys.some((key) => key.address.toLowerCase() === address) ||
@@ -205,7 +211,14 @@ export function createSecurityUI(context: T.UI) {
     const target = !saved.armed;
     context.controllerCommand(entry, 'armed', 'armed', async (sessionVersion) => {
       try {
-        const response = await context.post('/controllers/security/armed', { value: target });
+        if (saved.expectedConnectionGeneration !== entry.snapshot?.expectedConnectionGeneration)
+          throw new Error('Связь с ПЛК изменилась. Обновите состояние охраны.');
+        const response = await context.post('/controllers/security/armed', {
+          value: target,
+          ...(saved.commandRevisionVersion === 1 && { baseRevision: saved.revision }),
+          expectedBootId: saved.expectedBootId,
+          expectedConnectionGeneration: saved.expectedConnectionGeneration,
+        });
         if (!state.authenticated || sessionVersion !== state.sessionVersion) return;
         if (response.ok !== true) throw new Error('PLC не подтвердил изменение охраны.');
         context.acceptControllerSnapshot(entry, response);
@@ -216,6 +229,40 @@ export function createSecurityUI(context: T.UI) {
         throw error;
       }
     });
+  }
+  /** @brief Distinguish reader contact and release from the outcome of the last key command. */
+  function renderReader(entry: T.ItemModel) {
+    const saved = entry.fresh ? entry.snapshot : null;
+    const reader = saved?.reader;
+    const readerError =
+      reader?.available || saved?.readerPortId ? context.errorMessage(reader?.error) : '';
+    const enrolling = saved && (entry.scan?.busy || saved.enrollmentRemainingSeconds > 0);
+    let status = 'Считыватель: нет данных';
+    if (readerError) status = `Считыватель: ${readerError}`;
+    else if (enrolling) status = 'Добавление ключа · управление охраной ключом приостановлено';
+    else if (reader?.available) {
+      if (reader.waitingForRelease)
+        status = reader.present
+          ? 'Уберите ключ. Для следующей команды дождитесь готовности и приложите его снова.'
+          : 'Считыватель проверяет снятие ключа…';
+      else if (reader.present)
+        status = reader.waitingForRelease === false ? 'Считывается ключ…' : 'Ключ приложен';
+      else status = 'Считыватель готов';
+    } else if (saved && !saved.readerPortId) status = 'Считыватель: порт не настроен';
+    if (saved?.hubSync?.version === 1)
+      status += saved.hubSync.connected
+        ? saved.hubSync.busy
+          ? ' · хаб занят'
+          : ' · таблетка управляет охраной всего дома'
+        : ' · автономно: таблетка управляет только этим PLC';
+    const line = byId('security-reader-status');
+    line.className = readerError ? 'field-error' : 'hint';
+    line.textContent = status;
+    const error = byId('security-key-error');
+    const reason = context.errorMessage(saved?.lastKeyError);
+    const message = reason ? `Последняя попытка с ключом: ${reason}` : '';
+    if (error.textContent !== message) error.textContent = message;
+    error.hidden = !message;
   }
   /** @brief Render common controls and one confirmed alarm-level action before the sensor cards. */
   function renderSecurity(entry: T.ItemModel, claims: T.Claim[]) {
@@ -325,39 +372,25 @@ export function createSecurityUI(context: T.UI) {
     }
     byId<HTMLButtonElement>('security-save').disabled ||= armed;
     byId<HTMLButtonElement>('security-add').disabled ||= armed;
-    byId('security-reader-status').textContent = !entry.fresh
-      ? 'Считыватель: нет данных'
-      : saved?.reader?.available === true
-        ? `Считыватель готов${saved.reader.present ? ' · ключ приложен' : ''}`
-        : `Считыватель: ${saved?.reader?.error || 'порт не настроен'}`;
-    if (entry.fresh && saved?.hubSync?.version === 1)
-      byId('security-reader-status').textContent += saved.hubSync.connected
-        ? saved.hubSync.busy
-          ? ' · хаб занят'
-          : ' · таблетка управляет охраной всего дома'
-        : ' · автономно: таблетка управляет только этим PLC';
+    renderReader(entry);
     const scan = entry.scan,
       select = byId<HTMLSelectElement>('security-key-address'),
       chosen = select.value;
-    const addresses = (scan?.addresses || []).filter(validIbuttonAddress);
+    const addresses = enrollmentAddresses(scan);
     if (select.dataset.addresses !== JSON.stringify(addresses)) {
       select.replaceChildren(
         new Option(addresses.length ? 'Выберите найденный ключ' : 'Сначала найдите ключ', ''),
       );
       for (const address of addresses) {
-        const option = new Option(address.toUpperCase(), address.toLowerCase());
-        option.disabled = common.keys.some(
-          (key) => key.address.toLowerCase() === address.toLowerCase(),
-        );
-        select.add(option);
+        select.add(new Option(address.toUpperCase(), address));
       }
       select.dataset.addresses = JSON.stringify(addresses);
-      if (addresses.some((address) => address.toLowerCase() === chosen)) select.value = chosen;
+      if (addresses.includes(chosen)) select.value = chosen;
     }
     for (const option of select.options)
       if (option.value)
         option.disabled = common.keys.some((key) => key.address.toLowerCase() === option.value);
-    select.disabled = armed || state.controllersBusy || scan?.busy === true;
+    select.disabled = armed || state.controllersBusy || !addresses.length;
     byId<HTMLInputElement>('security-key-name').disabled = armed || state.controllersBusy;
     byId<HTMLButtonElement>('security-key-scan').disabled =
       armed || state.controllersBusy || !common.readerPortId || scan?.busy === true;
@@ -367,7 +400,7 @@ export function createSecurityUI(context: T.UI) {
       state.controllersBusy ||
       common.keys.length >= 16 ||
       !byId<HTMLInputElement>('security-key-name').value.trim() ||
-      !validIbuttonAddress(select.value) ||
+      !addresses.includes(select.value) ||
       common.keys.some((key) => key.address.toLowerCase() === select.value);
     byId('security-key-scan-status').textContent = scan?.busy
       ? 'Идёт поиск iButton…'

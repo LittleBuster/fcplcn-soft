@@ -11,6 +11,7 @@ import { validLeakItem } from './leaks.ts';
 import { validPowerItem } from './power.ts';
 import { validRs485Server } from './rs485-settings.ts';
 import { validSecuritySensorType } from './security.ts';
+import { defaultThermostatDwell, validThermostatDwell } from './thermostats.ts';
 
 /** @brief Bind the backup file picker, validation preview and restore controls. */
 export function createBackupUI(context: T.UI) {
@@ -93,7 +94,7 @@ export function createBackupUI(context: T.UI) {
       backupMessage(
         'config-backup-thermostat-legacy',
         document.version <= 6 && thermostats?.items.length
-          ? `${document.version === 4 ? 'В файле версии 4 нет индивидуальных выключателей: термостаты будут включены без входов кнопок. Общий выключатель модуля сохранится. ' : ''}Минимальные интервалы ON/OFF термостатов фиксированы: 60 секунд. Прежние настройки времени из файла не применяются.`
+          ? `${document.version === 4 ? 'В файле версии 4 нет индивидуальных выключателей. Термостаты будут включены без входов кнопок. Общий выключатель модуля сохранится. ' : ''}Минимальное время работы и пауза термостатов будут установлены по ${defaultThermostatDwell} с. Прежние настройки времени из файла не применяются.`
           : '',
       );
       const heating = document.controllers.heating;
@@ -201,10 +202,10 @@ export function createBackupUI(context: T.UI) {
       document.format !== 'fcplcn-config' ||
       !Number.isInteger(document.version) ||
       document.version < 1 ||
-      document.version > 23 ||
+      document.version > 24 ||
       document.product !== productName
     ) {
-      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–23.`);
+      throw new Error(`Нужен файл конфигурации ${productName} формата fcplcn-config версии 1–24.`);
     }
     const config = document.config;
     if (
@@ -256,7 +257,8 @@ export function createBackupUI(context: T.UI) {
         ? heating !== undefined &&
           ![17, 18, 19].some((backupVersion) => validHeatingSettings(heating, { backupVersion }))
         : document.version >= 17
-          ? !validHeatingSettings(heating, { backupVersion: document.version })
+          ? (document.version !== 24 || heating !== undefined) &&
+            !validHeatingSettings(heating, { backupVersion: document.version })
           : heating !== undefined
     )
       throw new Error('В файле отсутствуют корректные настройки контроллера «Отопление».');
@@ -300,6 +302,14 @@ export function createBackupUI(context: T.UI) {
         typeof module.enabled !== 'boolean' ||
         !Array.isArray(module.items) ||
         module.items.length > 16 ||
+        (model.isThermostat &&
+          document.version === 24 &&
+          !module.items.some(
+            (item) =>
+              item &&
+              (item.minOnSeconds !== defaultThermostatDwell ||
+                item.minOffSeconds !== defaultThermostatDwell),
+          )) ||
         (model.isMeteo &&
           (('rs485' in module && (document.version < 11 || !object(module.rs485))) ||
             (!('rs485' in module) &&
@@ -374,13 +384,9 @@ export function createBackupUI(context: T.UI) {
                               (key) => typeof item[key] === 'string',
                             ) ||
                             !context.thermostatParametersValid(item) ||
-                            (document.version === 6 &&
-                              !(['minOnSeconds', 'minOffSeconds'] as const).every(
-                                (key) =>
-                                  Number.isInteger(item[key]) &&
-                                  item[key] >= 0 &&
-                                  item[key] <= 86400,
-                              )) ||
+                            (document.version === 6 || document.version === 24
+                              ? !validThermostatDwell(item)
+                              : 'minOnSeconds' in item || 'minOffSeconds' in item) ||
                             (document.version >= 5 &&
                               (typeof item.inputId !== 'string' ||
                                 typeof item.enabled !== 'boolean'))
@@ -515,6 +521,7 @@ export function createBackupUI(context: T.UI) {
     );
     try {
       const response = await post('/config/restore', {
+        expectedBootId: state.config!.expectedBootId,
         baseRevision: state.config!.revision,
         document,
       });

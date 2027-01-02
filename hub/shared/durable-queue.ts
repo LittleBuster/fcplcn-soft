@@ -12,6 +12,15 @@ const temporaryName = /^\.new-[a-f0-9-]{36}$/;
 const maxRecords = 4096;
 const maxBytes = 32 * 1024 * 1024;
 
+/** @brief Only an absent path or a regular file rules out earlier spool entries. */
+async function spoolAbsent(directory: string): Promise<boolean> {
+  try {
+    return (await lstat(directory)).isFile();
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
 /** @brief Flush directory metadata after a queue file is replaced. */
 async function syncDirectory(path: string) {
   const directory = await open(path, 'r');
@@ -29,13 +38,18 @@ export class DurableQueue<T> {
   private draining?: Promise<void>;
   private sequence = 0;
   private loaded?: Promise<void>;
-  private readonly pending = new Map<string, { size: number; written: number }>();
+  private readonly pending = new Map<
+    string,
+    { size: number; written: number; committed?: boolean }
+  >();
   private bytes = 0;
 
   /** An omitted directory is for an ephemeral simulation. */
   constructor(
     private readonly directory?: string,
     private readonly onExpired?: () => void,
+    // Only consumers with durable duplicate detection may advance past a failed unlink.
+    private readonly durableReceipts = false,
   ) {}
 
   /** Rebuild the budget once per boot, before any append or drain can proceed. */
@@ -59,7 +73,16 @@ export class DurableQueue<T> {
       const info = await lstat(file);
       if (!info.isFile() || info.nlink !== 1) throw Error('Повреждён файл очереди');
       if (temporaryName.test(name) || info.mtimeMs <= Date.now() - HISTORY_WINDOW_MS) {
-        await unlink(file);
+        try {
+          await unlink(file);
+        } catch (error) {
+          if (!this.durableReceipts) throw error;
+          if (recordName.test(name)) {
+            this.sequence = Number(name.slice(0, 16));
+            this.pending.set(name, { size: info.size, written: info.mtimeMs, committed: true });
+            this.bytes += info.size;
+          }
+        }
         continue;
       }
       this.pending.set(name, { size: info.size, written: info.mtimeMs });
@@ -114,10 +137,19 @@ export class DurableQueue<T> {
     return this.draining;
   }
 
+  /** @brief Read the spool at startup, before any producer or delivery worker starts. */
+  async visitPending(visit: (entry: T) => void): Promise<void> {
+    await this.consume(async (entry) => visit(entry), false);
+  }
+
   /** @brief Remove an entry only after the consumer succeeds. */
-  private async consume(apply: (entry: T) => Promise<void>): Promise<void> {
+  private async consume(apply: (entry: T) => Promise<void>, remove = true): Promise<void> {
     const directory = this.directory;
     if (!directory) {
+      if (!remove) {
+        for (const entry of this.memory) await apply(entry);
+        return;
+      }
       while (this.memory.length) {
         await apply(this.memory[0]);
         this.memory.shift();
@@ -125,13 +157,30 @@ export class DurableQueue<T> {
       return;
     }
     await this.writing;
-    await this.initialize(directory);
+    try {
+      await this.initialize(directory);
+    } catch (error) {
+      // Permit the alarm writer to fall back to PostgreSQL only when the spool
+      // cannot contain an older edge. Retry initialization on the next append.
+      if (!remove || !this.durableReceipts || this.pending.size || !(await spoolAbsent(directory)))
+        throw error;
+      return;
+    }
     for (const [name, record] of [...this.pending]) {
       const path = join(directory, name);
-      if (record.written > Date.now() - HISTORY_WINDOW_MS)
-        await apply(JSON.parse(await readFile(path, 'utf8')) as T);
-      else this.onExpired?.();
-      await unlink(path);
+      if (!record.committed) {
+        if (record.written > Date.now() - HISTORY_WINDOW_MS)
+          await apply(JSON.parse(await readFile(path, 'utf8')) as T);
+        else this.onExpired?.();
+      }
+      if (!remove) continue;
+      if (this.durableReceipts) record.committed = true;
+      try {
+        await unlink(path);
+      } catch (error) {
+        if (!this.durableReceipts) throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+      }
       this.pending.delete(name);
       this.bytes -= record.size;
       await syncDirectory(directory);

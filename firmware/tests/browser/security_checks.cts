@@ -9,6 +9,86 @@ const os: typeof import('node:os') = require('node:os');
 const path: typeof import('node:path') = require('node:path');
 const { demoKeys } = require('../../simulator/security_mock.cts');
 
+/** @brief Recover an alarm after storage returns, even if no contact was active. */
+async function checkAlarmRetry(createMock: import('../../simulator/service.cts').CreateMock) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-alarm-retry-'));
+  try {
+    for (const cause of ['input-fault', 'motion', 'delayed-entry', 'additional-zone']) {
+      const statePath = path.join(directory, cause + '.json');
+      const mock = createMock({ statePath });
+      const { security, controllers } = mock;
+      const settle = () => {
+        for (let i = 0; i < 4; ++i) controllers.advanceSecurityTime(30);
+      };
+      const pulse = async (id: string) => {
+        for (const active of [true, false]) {
+          assert.equal((await controllers.simulateSecurityZone({ id, active })).status, 200);
+          settle();
+        }
+      };
+      try {
+        const saved = await security.save({
+          baseRevision: 1,
+          enabled: true,
+          sirenRelayId: 'rly-0/2',
+          readerPortId: '',
+          entryDelaySeconds: 15,
+          exitDelaySeconds: 0,
+          keys: [],
+          items: ['hall', 'room'].map((id, index) => ({
+            id,
+            name: id,
+            inputId: 'in-0/' + (index + 1),
+            sensorType: 'motion',
+            entryDelay: cause === 'delayed-entry',
+          })),
+        });
+        assert.equal(saved.status, 200);
+        settle();
+        controllers.advanceSecurityTime(350);
+        assert.equal((await security.armed({ value: true })).status, 200);
+        if (cause === 'additional-zone') await pulse('room');
+        security.setFaults({ state: 'write failed' });
+        if (cause === 'input-fault') {
+          mock.setHardwareFaults({ inputs: 'offline' });
+          settle();
+          mock.setHardwareFaults({ inputs: '' });
+          settle();
+        } else await pulse('hall');
+        const pending = security.snapshot();
+        assert.equal(pending.triggered, true);
+        assert.equal(pending.sirenActual, true);
+        assert.equal(pending.items[0].latched, cause !== 'input-fault');
+        assert.equal(pending.error, 'write failed');
+        assert.equal(security.exportSettings().triggered, cause === 'additional-zone');
+        security.setFaults({ state: '' });
+        controllers.advanceSecurityTime(1100);
+        assert.equal(security.snapshot().alarmId, pending.alarmId);
+        assert.equal(security.snapshot().error, '');
+      } finally {
+        controllers.close();
+      }
+      const restarted = createMock({ statePath });
+      try {
+        const alarm = restarted.security.snapshot();
+        assert.equal(
+          alarm.triggered,
+          true,
+          cause + ' alarm lost on restart after storage recovery',
+        );
+        assert.equal(alarm.alarmRestored, true);
+        assert.equal(alarm.sirenActual, true);
+        assert.equal(alarm.items[0].latched, cause !== 'input-fault');
+        assert.equal(alarm.items[1].latched, cause === 'additional-zone');
+      } finally {
+        restarted.controllers.close();
+      }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 /** @brief Drive the shipped alarm UI and verify outputs through an isolated virtual PLC. */
 async function checkSecurity({
   browser,
@@ -19,9 +99,11 @@ async function checkSecurity({
   createMock: import('../../simulator/service.cts').CreateMock;
   artifacts: string;
 }) {
+  await checkAlarmRetry(createMock);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-security-'));
   const statePath = path.join(directory, 'state.json');
   const mock = createMock({ interactive: true, statePath });
+  const emptySecurity = mock.security.exportSettings();
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
@@ -66,6 +148,7 @@ async function checkSecurity({
         response.url().endsWith('/security/armed') && response.request().method() === 'POST',
     );
     await visual().click();
+    assert.equal((await response).request().postDataJSON().baseRevision, alarm().revision);
     assert.equal((await response).status(), 200);
     await settled(() => alarm().armed === value);
   }
@@ -137,6 +220,12 @@ async function checkSecurity({
     await save();
     await toggleModule('#security-enabled');
     await settled(() => alarm().readyToArm);
+    const stale = await post('/controllers/security/armed', {
+      value: true,
+      baseRevision: alarm().revision + 1,
+    });
+    assert.equal(stale.status(), 409);
+    assert.equal(alarm().armed, false);
     const zoneState = () => alarm().items.find((item: Fixture) => item.id === webOnlyZone);
     assert.equal(
       (await post('/__simulator/security-zone', { id: webOnlyZone, active: true })).status(),
@@ -285,6 +374,21 @@ async function checkSecurity({
       .locator(`#security-key-address option[value="${demoKeys[0]}"]`)
       .waitFor({ state: 'attached' });
     await page.locator('#security-key-name').fill('Семья');
+    await page.locator('#security-key-address').selectOption(demoKeys[0]);
+    // Older PLCs may include addresses from the previous scan alongside a read error.
+    await page.route(
+      '**/controllers/security/scan',
+      (route) =>
+        route.fulfill({
+          json: { busy: false, complete: true, addresses: [demoKeys[0]], error: 'Ошибка чтения' },
+        }),
+      { times: 1 },
+    );
+    await page.locator('#security-key-scan').click();
+    await page.locator('#security-key-scan-status').filter({ hasText: 'Ошибка чтения' }).waitFor();
+    assert.equal(await page.locator('#security-key-address option').count(), 1);
+    assert.equal(await page.locator('#security-key-add').isDisabled(), true);
+    await page.locator('#security-key-scan').click();
     await page.locator('#security-key-address').selectOption(demoKeys[0]);
     await page.locator('#security-key-add').click();
     assert.equal(await page.locator('[data-security-key-remove]').count(), 1);
@@ -511,6 +615,46 @@ async function checkSecurity({
         `No overflow at ${width}`,
       );
     }
+    // Hold each transient reader state across a browser poll without relying on contact timing.
+    const endpoint = /\/api\/v1\/controllers(?:\/security)?$/;
+    const status = page.locator('#security-reader-status');
+    const lastError = page.locator('#security-key-error');
+    const reader = {
+      available: true,
+      present: true,
+      error: '',
+      waitingForRelease: false as boolean | undefined,
+    };
+    let lastKeyError = '';
+    let enrollmentRemainingSeconds = 0;
+    await page.route(endpoint, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.security ?? json, {
+        reader,
+        lastKeyError,
+        enrollmentRemainingSeconds,
+        hubSync: { version: 1, connected: false, busy: false },
+      });
+      await route.fulfill({ response, json });
+    });
+    await status.filter({ hasText: 'Считывается ключ' }).waitFor();
+    assert.match((await status.textContent())!, /автономно/);
+    reader.waitingForRelease = true;
+    lastKeyError = 'Неизвестный ключ iButton';
+    await status.filter({ hasText: 'Уберите ключ' }).waitFor();
+    await lastError.filter({ hasText: lastKeyError }).waitFor();
+    reader.error = 'Приложите только один iButton';
+    await status.filter({ hasText: reader.error }).waitFor();
+    assert.equal(await status.getAttribute('class'), 'field-error');
+    reader.error = lastKeyError = '';
+    enrollmentRemainingSeconds = 15;
+    await status.filter({ hasText: 'Добавление ключа' }).waitFor();
+    assert.equal(await lastError.isVisible(), false);
+    reader.waitingForRelease = undefined;
+    enrollmentRemainingSeconds = 0;
+    await status.filter({ hasText: 'Ключ приложен' }).waitFor();
+    await page.unroute(endpoint);
     const exported = await (await context.request.get(url + '/api/v1/config/backup')).json();
     assert.equal(exported.version, 10);
     const invalidRestore = JSON.parse(JSON.stringify(exported.controllers));
@@ -546,6 +690,31 @@ async function checkSecurity({
     });
     await page.locator('#config-backup-preview').waitFor();
     assert.match((await page.locator('#config-backup-security').textContent())!, /4 датчиков/);
+
+    // The confirmed master switch also disarms a live alarm before releasing the siren relay.
+    await page.locator('#tab-controllers').click();
+    if (!(await page.locator('#security-view').isVisible()))
+      await page.locator('#security-open').click();
+    await arm(true);
+    mock.controllers.advanceSecurityTime(2500);
+    await post('/__simulator/security-zone', { id: motion, active: true });
+    await settled(() => alarm().triggered && alarm().sirenActual);
+    const [confirmation] = await Promise.all([
+      page.waitForEvent('dialog'),
+      toggleModule('#security-enabled'),
+    ]);
+    assert.equal(confirmation.type(), 'confirm');
+    assert.match(confirmation.message(), /iButton/);
+    assert.deepEqual(mock.security.exportSettings(), emptySecurity);
+    const resources = mock.controllers.resources();
+    for (const id of ['rly-0/16', 'sens-0/8', 'in-0/16', 'in-0/15', 'in-0/14', 'in-0/13'])
+      assert.equal(resources.find((port: Fixture) => port.id === id).ownerController, null);
+    const outputs = mock.hardware.snapshot().relays;
+    assert.equal(outputs.find((relay: Fixture) => relay.id === 'rly-0/16')?.value, false);
+    await page.locator('#security-empty').waitFor();
+    assert.equal(await page.locator('#security-siren').inputValue(), '');
+    assert.equal(await page.locator('#security-reader').inputValue(), '');
+    assert.equal(await page.locator('[data-security-key-remove]').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -555,7 +724,7 @@ async function checkSecurity({
     fs.rmSync(directory, { recursive: true, force: true });
   }
   console.log(
-    'FCPLCn security checks passed: independent module enable/arming, key discovery/allowlist/one-touch, distinct door/window/hatch/motion visuals, NC/NO zone polarity, entry/exit timing, latched alarm/reboot, resource exclusivity, backup and responsive layout.',
+    'FCPLCn security checks passed: independent module enable/arming, key discovery/allowlist/one-touch, distinct door/window/hatch/motion visuals, NC/NO zone polarity, entry/exit timing, latched alarm/reboot, resource exclusivity, backup, responsive layout and confirmed reset during an alarm.',
   );
 }
-module.exports = { checkSecurity };
+module.exports = { checkAlarmRetry, checkSecurity };

@@ -2,9 +2,9 @@
  * @file storage.ts
  * @brief Atomic hub-owned names, room labels and card illustrations; PLC settings stay on the device.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { durableReplace, recoverReplacement } from './durable-replace.js';
 import type { DeviceLabel } from '../shared/types.js';
 import { isDeviceIllustrationId } from '../shared/device-art.js';
 
@@ -52,6 +52,7 @@ export class LabelStore {
 
   /** @brief Load persisted PLC names and room assignments. */
   load(): Record<string, DeviceLabel> {
+    recoverReplacement(this.path);
     let text: string;
     try {
       text = readFileSync(this.path, 'utf8');
@@ -77,17 +78,8 @@ export class LabelStore {
     const document = JSON.stringify({ version: 1, devices: deviceLabels(labels) }, null, 2) + '\n';
     if (Buffer.byteLength(document) > 128 * 1024)
       throw new Error('Файл имён устройств слишком большой');
-    const temporary = `${this.path}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, document, { mode: 0o600, flag: 'wx' });
-      renameSync(temporary, this.path);
-    } catch (error) {
-      try {
-        unlinkSync(temporary);
-      } catch {
-        /* The last confirmed document remains intact. */
-      }
-      throw error;
-    }
+    durableReplace(this.path, document, {
+      document: JSON.stringify({ version: 1, devices: this.load() }, null, 2) + '\n',
+    });
   }
 }

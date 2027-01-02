@@ -40,6 +40,7 @@ export async function inboxRoutes(
   notifications: CloudNotifications,
   auth: CloudAuth,
   streams: NotificationStreams,
+  query: URLSearchParams,
 ): Promise<boolean> {
   if (method === 'GET' && path === '/api/v1/notifications/stream') {
     if (!current.user.notificationsEnabled) response.writeHead(204).end();
@@ -56,7 +57,7 @@ export async function inboxRoutes(
     return true;
   }
   if (path === '/api/v1/notifications' && method === 'GET') {
-    reply(response, 200, await notifications.list(current.user.id));
+    reply(response, 200, await notifications.list(current.user.id, query.get('before')));
     return true;
   }
   if (path === '/api/v1/notifications/read' && method === 'PATCH') {

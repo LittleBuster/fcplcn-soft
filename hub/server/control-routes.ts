@@ -17,8 +17,10 @@ import { isRecord } from '../shared/controller-items.js';
 import { isDeviceIllustrationId } from '../shared/device-art.js';
 import { HISTORY_PERIOD_ERROR, historyRoute, isHistoryPeriod } from '../shared/history-routes.js';
 import { projectPublicScenes } from '../shared/public-snapshot.js';
+import { validSceneRunBody } from '../shared/scene-targets.js';
 import { type DispatchOptions, type DispatchResult, type HubControl, fail } from './control.js';
 import { validLabel } from './storage.js';
+import { isUncertainReplacement } from './durable-replace.js';
 
 /** @brief Reject unsupported fields before dispatching a controller operation. */
 const only = (body: Record<string, unknown>, keys: string[]) =>
@@ -31,6 +33,23 @@ export async function dispatchHubRoute(
   path: string,
   body: Record<string, unknown> = {},
   options: DispatchOptions = {},
+): Promise<DispatchResult> {
+  try {
+    return await dispatch(control, method, path, body, options);
+  } catch (error) {
+    // Both LAN and cloud must distinguish an indeterminate commit from a rejection.
+    if (!isUncertainReplacement(error)) throw error;
+    return { status: error.statusCode, data: { unknown: true, error: error.message } };
+  }
+}
+
+/** @brief Check permissions and request freshness before invoking the requested operation. */
+async function dispatch(
+  control: HubControl,
+  method: CloudMethod,
+  path: string,
+  body: Record<string, unknown>,
+  options: DispatchOptions,
 ): Promise<DispatchResult> {
   if (options.actor && !cloudPermitted(options.actor, method, path, body))
     throw fail('Нет разрешения на эту операцию', 403);
@@ -156,9 +175,17 @@ export async function dispatchHubRoute(
     };
   }
   if (scene && method === 'POST' && scene[2] === '/run') {
-    if (Object.keys(body).length)
-      throw fail('Запуск сценария не принимает дополнительные параметры', 400);
-    return { status: 202, data: await control.startScene(scene[1], options.actor, options.signal) };
+    if (!validSceneRunBody(body)) throw fail('Укажите только корректную версию сценария', 400);
+    return {
+      status: 202,
+      data: await control.startScene(
+        scene[1],
+        options.actor,
+        options.signal,
+        body.baseRevision,
+        options.deadline,
+      ),
+    };
   }
   if (scene && method === 'PUT' && !scene[2]) {
     if (!only(body, ['baseRevision', 'actions', 'name', 'description', 'schedule', 'appearance']))
@@ -209,9 +236,12 @@ export async function dispatchHubRoute(
     const target = body.target;
     if (
       target !== undefined &&
-      ((body.controller !== 'sockets' && body.controller !== 'lights') ||
-        !isRecord(target) ||
-        !only(target, ['bootId', 'baseRevision']) ||
+      (!isRecord(target) ||
+        !only(target, ['bootId', 'baseRevision', 'connectionGeneration']) ||
+        (body.controller === 'security'
+          ? !Number.isSafeInteger(target.connectionGeneration) ||
+            (target.connectionGeneration as number) < 0
+          : target.connectionGeneration !== undefined) ||
         typeof target.bootId !== 'string' ||
         !/^[a-zA-Z0-9_-]{1,96}$/.test(target.bootId) ||
         typeof target.baseRevision !== 'number' ||
@@ -229,6 +259,7 @@ export async function dispatchHubRoute(
         body.value,
         options.remainingMs,
         target as SwitchCommandTarget | undefined,
+        { deadline: options.deadline, signal: options.signal },
       ),
     };
   }

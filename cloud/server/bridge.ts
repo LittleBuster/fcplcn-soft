@@ -38,6 +38,11 @@ export interface CloudBridgeOptions {
   staleAfterMs?: number;
   requestTimeoutMs?: number;
 }
+/** @brief Bind authorization, audit and queueing to one live session and monotonic budget. */
+export interface HubIntent {
+  sessionId: string | null;
+  startedAt: number;
+}
 /** @brief Report an uplink failure with its HTTP status. */
 export class CloudBridgeError extends Error {
   /** @brief Record the HTTP status and whether the operation outcome is unknown. */
@@ -107,6 +112,7 @@ function validState(hubId: string, value: unknown): value is CloudState {
 interface Entry {
   hubId: string;
   sessionId: string;
+  onlineSince: number;
   id: string;
   method: CloudMethod;
   path: string;
@@ -552,14 +558,34 @@ export class CloudBridge {
     actor: CloudActor,
     signal?: AbortSignal,
     authorizeAtSend?: () => Promise<CloudActor>,
+    intent?: HubIntent,
   ): Promise<{ status: number; data: unknown }> {
+    const startedAt = intent?.startedAt ?? performance.now();
+    const expires = startedAt + (this.options.requestTimeoutMs ?? 10000);
     if (!cloudHubId(hubId) || !cloudPermitted(actor, method, path, body))
       throw new CloudBridgeError('Нет разрешения на эту операцию', 403);
+    const initial = this.liveObservation(hubId);
+    const onlineSince = initial?.onlineSince;
+    // onlineSince changes on reconnect even if the hub retains its MQTT session ID.
+    if (
+      !initial ||
+      onlineSince == null ||
+      onlineSince > startedAt ||
+      (intent && initial.state.sessionId !== intent.sessionId) ||
+      signal?.aborted
+    )
+      throw new CloudBridgeError('Нет свежей связи с хабом. Команда не отправлена');
     if (this.options.authorizeHub && !(await this.options.authorizeHub(hubId)))
       throw new CloudBridgeError('Подключение хаба отозвано', 403);
     const row = this.liveObservation(hubId);
-    if (!row || signal?.aborted)
+    if (
+      !row ||
+      row.onlineSince !== onlineSince ||
+      row.state.sessionId !== initial.state.sessionId ||
+      signal?.aborted
+    )
       throw new CloudBridgeError('Нет свежей связи с хабом. Команда не отправлена');
+    if (expires <= performance.now()) throw new CloudBridgeError('Запрос истёк до отправки');
     const camera = cameraRoute(method, path);
     const background = cloudBackgroundRead(method, path);
     const queues = this.requestQueues(background);
@@ -578,6 +604,7 @@ export class CloudBridge {
       const entry: Entry = {
         hubId,
         sessionId: row.state.sessionId,
+        onlineSince,
         id: randomUUID(),
         method,
         path,
@@ -587,7 +614,7 @@ export class CloudBridge {
         actor: structuredClone(actor),
         authorizeAtSend,
         sequence: 0,
-        expires: performance.now() + (this.options.requestTimeoutMs ?? 10000),
+        expires,
         dispatching: false,
         sent: false,
         resolve,
@@ -605,7 +632,7 @@ export class CloudBridge {
                 entry.sent && entry.method !== 'GET',
               ),
             ),
-          this.options.requestTimeoutMs ?? 10000,
+          expires - performance.now(),
         ),
         cancel: () =>
           this.fail(
@@ -662,6 +689,7 @@ export class CloudBridge {
       !this.ready ||
       !row ||
       row.state.sessionId !== entry.sessionId ||
+      row.onlineSince !== entry.onlineSince ||
       remaining < 250
     ) {
       this.fail(entry, new CloudBridgeError('Хаб недоступен или срок запроса истёк до отправки'));

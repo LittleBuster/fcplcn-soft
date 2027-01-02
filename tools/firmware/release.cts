@@ -13,6 +13,9 @@ const {
   run,
 }: import('../release/github.cts').GitHub = require('../release/github.cts');
 const { inspectFirmwareImage } = require('../../hub/shared/node/firmware-image.ts');
+const {
+  inspectBinary,
+}: import('../../flasher/src/binary-image.cts').BinaryImage = require('../../flasher/src/binary-image.cts');
 const { name: product } = require('../../config/product.json');
 const labels: Record<string, string> = require('../../config/firmware-profiles.json');
 const profiles = Object.keys(labels);
@@ -83,6 +86,16 @@ function stage(version: string, profile: string, source: string, output: string)
       'USB image mismatch at ' + address,
     );
   }
+  // The IDF segment list leaves gaps and trailing bytes unchecked. Require the exact
+  // layout the USB writer accepts, including its bootloader and partition table.
+  const image = inspectBinary(full, product);
+  assert.equal(image.kind, 'full', 'Expected a full USB image');
+  assert.ok(
+    image.segments.some(
+      ({ offset, data }) => Number(offset) === Number(flash.app.offset) && data.equals(app),
+    ),
+    'USB image application does not match the OTA image',
+  );
   fs.mkdirSync(output, { recursive: true });
   fs.writeFileSync(join(output, otaName), app, { flag: 'wx' });
   fs.writeFileSync(join(output, fullName), full, { flag: 'wx' });

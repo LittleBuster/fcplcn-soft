@@ -145,6 +145,7 @@ async function checkControllerReadings({
       ['sockets', 'relay', 'actual', 1],
       ['lights', 'lamp', 'state', 0],
       ['thermostats', 'heat', 'setpointC', 215],
+      ['thermostats', 'heat', 'holdRemainingMinutes', 0],
       ['security', '', 'phase', 0],
       ['security', 'door', 'entryDelay', 0],
       ['tanks', 'tank', 'fillLevel', 2],
@@ -711,7 +712,8 @@ async function checkModbus({
     const status = await (await context.request.get(base + '/api/v1/status')).json();
     const [word] = mock.controllers.modbusServerRegisters({ address: 1, register: 0, count: 1 });
     const temperature = (word - 0x10000) / 10;
-    assert.ok(word > 0x8000 && Math.abs(temperature - status.system.chipTemperatureC) <= 0.101);
+    assert.equal(temperature, -12.4);
+    assert.equal(status.system.chipTemperatureC, temperature);
     await diagnosticsMode.getByText('Активный режим SERVER', { exact: true }).waitFor();
     const channelValues = page.locator('#rs485-diagnostics-channels tbody');
     await channelValues.getByText(`${word} · 0x${word.toString(16).toUpperCase()}`).waitFor();
@@ -724,7 +726,7 @@ async function checkModbus({
       [0x8000],
     );
     await channelValues.getByText('Нет данных (0x8000)', { exact: true }).waitFor();
-    mock.setChipTemperature(43.5);
+    mock.setChipTemperature();
     const cpuRevision = mock.meteo.snapshot().revision;
     const coldCpuSettings = {
       baseRevision: cpuRevision,

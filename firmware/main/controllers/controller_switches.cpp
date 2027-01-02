@@ -31,6 +31,19 @@
 namespace fcplcn::controllers::detail {
 
 /**
+ * @brief Restore the pre-command level even if the request expired during persistence.
+ * @param[in] id Relay still owned by the switch transaction.
+ * @param[in] previous Level to restore under the existing controller lock.
+ * @return Driver confirmation or the rollback error.
+ */
+static esp_err_t restore_switch_relay(std::string_view id, bool previous)
+{
+    const OperationContext local{};
+    const ScopedOperationContext rollback_scope(local);
+    return hardware_io_set_relay(id, previous);
+}
+
+/**
  * @brief Read fresh physical snapshots for a switch row on the active board.
  * @param[in] config Owning module configuration.
  * @param[in] item Relay binding and optional button input.
@@ -155,7 +168,7 @@ SocketResult set_state_locked(ControllerKind kind,
     if (save_states(next) != ESP_OK) {
         // Physical readback precedes persistence; RAM/ACK follows persistence.
         // Failed persistence rolls hardware back to the last durable state.
-        const auto restored = hardware_io_set_relay(item.relayId, previous);
+        const auto restored = restore_switch_relay(item.relayId, previous);
         transient.error = "Не удалось сохранить состояние в памяти состояний";
         log_controller_fault(tag,
                              item,
@@ -189,6 +202,7 @@ void baseline(Runtime& transient, const HardwareIoChannelState& input)
     // A held contact at boot/recovery is never interpreted as a new press.
     transient.armed = input.value;
     transient.lowSamples = 0;
+    transient.inputTransitions = input.transitions;
     transient.highSinceUs = input.value ? input.updatedAtUs : -1;
     transient.lockoutUntilUs = 0;
     transient.lastInputUs = input.updatedAtUs;
@@ -223,6 +237,13 @@ bool button_press(Runtime& transient,
     if (input.updatedAtUs <= transient.lastInputUs)
         return false;
     transient.lastInputUs = input.updatedAtUs;
+    // The driver can observe a complete bounce between worker steps. Count the
+    // current sample as the first of a new interval, even if its level is unchanged.
+    if (transient.inputTransitions != input.transitions) {
+        transient.inputTransitions = input.transitions;
+        transient.lowSamples = 0;
+        transient.highSinceUs = -1;
+    }
     const auto now = esp_timer_get_time();
     if (input.value) {
         transient.lowSamples = 0;
@@ -292,6 +313,7 @@ void worker_step()
     std::lock_guard lock(controller_mutex);
     if (!initialized)
         return;
+    consume_staging_error_locked();
     power_step_locked();
     if (settings_restore_pending()) {
         if (worker_error == ESP_OK)
@@ -312,6 +334,8 @@ void worker_step()
         irrigation_step_locked(false);
         thermostats_step_locked(false);
         heating_step_locked(false);
+        // Never wait on the settings writer before driving safety outputs.
+        preserve_pending_alarms();
         return;
     }
     if (!transaction)
@@ -376,9 +400,12 @@ void worker_step()
             }
             log_controller_output(
                 tag, item, transient, 0, observation.relay.value, "реле", item.relayId);
-            if (state_storage_healthy())
+            if (state_storage_healthy()) {
+                // Fresh feedback now matches the durable state, including after an automatic retry.
+                transient.error.clear();
                 log_controller_fault(
                     tag, item, transient, observation.inputReady ? "" : "Нет свежих данных кнопки");
+            }
             // Conflicting legacy inputs retain config/state but must not toggle
             // multiple consumers. Relay/manual restoration remains available.
             if (!config.enabled || item.inputId.empty() || !observation.inputReady
@@ -400,6 +427,8 @@ void worker_step()
     heating_step_locked();
     security_step_locked();
     buttons_step_locked();
+    // Let safety shutdowns run first. The next cycle must collect fresh control inputs.
+    recheck_state_storage_locked();
 }
 
 /**
@@ -432,7 +461,7 @@ void rollback(std::vector<RelayChange>& changes)
 {
     for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
         if (it->changed)
-            hardware_io_set_relay(it->id, it->previous);
+            restore_switch_relay(it->id, it->previous);
     }
 }
 

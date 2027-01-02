@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import platform
 import subprocess
-import time
 
 
 class DeploymentError(RuntimeError):
@@ -167,43 +166,80 @@ def host_platform():
     raise DeploymentError(f"Архитектура {machine} пока не поддерживается.")
 
 
+_LOCK_BUSY = "Другая операция FCPLCn уже выполняется. Проверьте каталог блокировки."
+
+
+def _release_legacy_owner(lock):
+    """Only remove a dead owner's record from the directory we inspected."""
+    directory = os.open(lock, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        owner = lock / "owner.json"
+        if not owner.exists():
+            return
+        record = read_json(owner)
+        pid = record.get("pid") if isinstance(record, dict) else None
+        if type(pid) is not int or pid <= 0:
+            raise DeploymentError(_LOCK_BUSY)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            # An old installer may have replaced the directory while we checked the PID.
+            os.unlink("owner.json", dir_fd=directory)
+        else:
+            raise DeploymentError(_LOCK_BUSY)
+    except (OSError, OverflowError) as error:
+        raise DeploymentError(_LOCK_BUSY) from error
+    finally:
+        os.close(directory)
+
+
+def _reserve_legacy_lock(lock):
+    """Keep earlier installers out while holding the kernel lock on the state directory."""
+    if lock.is_symlink():
+        raise DeploymentError(_LOCK_BUSY)
+    if lock.is_file():
+        # A previous holder of the kernel lock may have died before unlinking its marker.
+        if lock.stat().st_size:
+            raise DeploymentError(_LOCK_BUSY)
+        return
+    if lock.is_dir():
+        _release_legacy_owner(lock)
+        # A legacy writer only starts work after renaming owner.json.new. If it
+        # won that race, rmdir fails and its published owner remains untouched.
+        (lock / "owner.json.new").unlink(missing_ok=True)
+        try:
+            lock.rmdir()
+        except OSError as error:
+            raise DeploymentError(_LOCK_BUSY) from error
+    try:
+        # A file also blocks a legacy owner still between mkdir and atomic_json.
+        lock.touch(mode=0o600, exist_ok=False)
+    except FileExistsError as error:
+        raise DeploymentError(_LOCK_BUSY) from error
+
+
 @contextlib.contextmanager
 def deployment_lock(state):
-    """Use an atomic directory lock and remove an abandoned local PID lock."""
+    """Serialize writers on a stable inode, released by the OS even after a crash."""
+    # The Windows USB utility imports this module but never runs the POSIX installer.
+    import fcntl
+
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = state / ".deployment-lock"
-    for attempt in range(2):
-        try:
-            lock.mkdir(mode=0o700)
-            atomic_json(lock / "owner.json", {"pid": os.getpid(), "created": time.time()})
-            break
-        except FileExistsError:
-            try:
-                owner = read_json(lock / "owner.json")
-                pid = int(owner["pid"])
-                if pid <= 0:
-                    raise ValueError("invalid pid")
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                (lock / "owner.json").unlink(missing_ok=True)
-                try:
-                    lock.rmdir()
-                except OSError:
-                    pass
-                continue
-            except (DeploymentError, KeyError, ValueError, PermissionError):
-                pass
-            raise DeploymentError(
-                "Другая операция FCPLCn уже выполняется. Проверьте каталог блокировки."
-            )
-    else:
-        raise DeploymentError("Не удалось получить блокировку установки.")
+    descriptor = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        yield
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise DeploymentError(_LOCK_BUSY) from error
+        lock = state / ".deployment-lock"
+        _reserve_legacy_lock(lock)
+        try:
+            yield
+        finally:
+            lock.unlink()
     finally:
-        (lock / "owner.json").unlink(missing_ok=True)
-        lock.rmdir()
+        os.close(descriptor)
 
 
 def point_release(state, name, release):

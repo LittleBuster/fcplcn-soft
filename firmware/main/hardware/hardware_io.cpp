@@ -12,8 +12,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <type_traits>
 #include <vector>
 
 #include "analog_inputs.h"
@@ -91,6 +94,7 @@ struct ExpanderState {
     std::uint16_t safeOff = 0;
     std::uint16_t controllerMask = 0;
     std::array<std::int64_t, 16> pulseEndsUs{};
+    std::array<std::uint32_t, 16> transitions{};
     std::uint16_t gpio = 0;
     std::int64_t updatedUs = -1;
     std::int64_t lastAttemptUs = -1;
@@ -120,6 +124,8 @@ std::vector<BusState> buses;
 std::vector<ExpanderState> expanders;
 std::vector<GpioState> leds;
 std::vector<GpioState> sensors;
+std::atomic<HardwareBuzzerPattern> requested_pattern{HardwareBuzzerPattern::None};
+std::atomic<bool> buzzer_alarm{false};
 std::size_t scan_bus = 0;
 
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
@@ -506,6 +512,13 @@ esp_err_t read_expander(ExpanderState& expander, std::uint16_t expected_latch, E
     }
     if (!expander.valid)
         ++expander.generation;
+    // A read made for a relay on the same bank may replace the cached sample
+    // before the controller task runs. Count only verified digital input edges.
+    const auto changed = (expander.gpio ^ gpio) & profile.inputMask;
+    if (changed)
+        for (std::size_t pin = 0; pin < expander.transitions.size(); ++pin)
+            if (changed & (1u << pin))
+                ++expander.transitions[pin];
     expander.gpio = gpio;
     expander.latch = expected_latch;
     expander.valid = true;
@@ -736,6 +749,63 @@ void confirm_expired_pulses_off(ExpanderState& expander)
 }
 
 /**
+ * @brief Advance one buzzer edge without delaying relay or sensor work.
+ * @pre Only the I/O worker drives the buzzer after safe GPIO startup.
+ */
+void buzzer_step()
+{
+    const int gpio = board_profile_active().buzzerGpio;
+    if (gpio < 0)
+        return;
+    constexpr std::int64_t kShortUs = 100'000;
+    constexpr std::int64_t kLongUs = 500'000;
+    constexpr std::int64_t kAlarmGapUs = 500'000;
+    constexpr std::int64_t kGroupGapUs = 250'000;
+    static std::int64_t nextEdgeUs = 0;
+    static std::int64_t pulseUs = 0;
+    static unsigned remaining = 0;
+    static bool on = false;
+    static bool fault = false;
+    static bool alarm = false;
+    const auto now = esp_timer_get_time();
+    const bool requested = buzzer_alarm.load();
+    if (alarm != requested) {
+        alarm = requested;
+        remaining = 0;
+        // Extend an active confirmation into the first alarm tone. Stop immediately on disarm.
+        nextEdgeUs = alarm && on && !fault ? now + kLongUs : 0;
+    }
+    if (now < nextEdgeUs)
+        return;
+    if (!on && !remaining) {
+        const auto pattern = alarm ? HardwareBuzzerPattern::OneLong
+                                   : requested_pattern.exchange(HardwareBuzzerPattern::None);
+        if (pattern == HardwareBuzzerPattern::None)
+            return;
+        const bool twoShort = pattern == HardwareBuzzerPattern::TwoShort;
+        remaining = twoShort ? 2 : 1;
+        pulseUs = twoShort ? kShortUs : kLongUs;
+    }
+    const auto error = gpio_set_level(static_cast<gpio_num_t>(gpio), !on);
+    if (error != ESP_OK) {
+        if (!fault)
+            write(Level::Warning, "io", "Ошибка зуммера: %s", esp_err_to_name(error));
+        fault = true;
+        remaining = 0;
+        on = true;  // Uncertain output. Retry only OFF on the next worker tick.
+        return;
+    }
+    fault = false;
+    on = !on;
+    if (on) {
+        --remaining;
+        nextEdgeUs = now + pulseUs;
+    } else {
+        nextEdgeUs = now + (alarm ? kAlarmGapUs : remaining ? kShortUs : kGroupGapUs);
+    }
+}
+
+/**
  * @brief Recover unavailable buses, sample expanders and interleave an asynchronous scan.
  * @details Responsive readback drift gets one immediate repair attempt; failed
  * repairs fall back to one-second retries. Locks are released between expanders
@@ -743,6 +813,7 @@ void confirm_expired_pulses_off(ExpanderState& expander)
  */
 void worker_step()
 {
+    buzzer_step();
     for (auto& bus : buses) {
         std::lock_guard lock(state_mutex);
         const auto now = esp_timer_get_time();
@@ -900,12 +971,11 @@ bool add_channels(cJSON* root,
  * @param[in] relay Select relay descriptors rather than input descriptors.
  * @param[out] result Reset and populated observation with validity, freshness and generation.
  * @return ESP_OK for a known channel even if unavailable, or ESP_ERR_NOT_FOUND.
- * @note Acquires state_mutex; no I2C transaction or flash write is performed.
+ * @pre Hold state_mutex. No I2C transaction or flash write is performed.
  */
-esp_err_t read_channel(std::string_view id, bool relay, HardwareIoChannelState& result)
+esp_err_t read_channel_locked(std::string_view id, bool relay, HardwareIoChannelState& result)
 {
     result = HardwareIoChannelState{};
-    std::lock_guard<std::mutex> lock(state_mutex);
     const auto& board = board_profile_active();
     const auto* channels = relay ? board.relays : board.inputs;
     const auto count = relay ? board.relayCount : board.inputCount;
@@ -921,6 +991,7 @@ esp_err_t read_channel(std::string_view id, bool relay, HardwareIoChannelState& 
         result.valid = expander.valid && worker_error == ESP_OK;
         result.updatedAtUs = expander.updatedUs;
         result.generation = expander.generation;
+        result.transitions = expander.transitions[channel.pin];
         result.fresh = result.valid && result.updatedAtUs >= 0 && now >= result.updatedAtUs
                        && now - result.updatedAtUs <= kFreshnessUs;
         result.level = (expander.gpio & (1U << channel.pin)) != 0;
@@ -933,6 +1004,19 @@ esp_err_t read_channel(std::string_view id, bool relay, HardwareIoChannelState& 
     }
     result.error = ESP_ERR_NOT_FOUND;
     return ESP_ERR_NOT_FOUND;
+}
+
+/**
+ * @brief Take a serialized snapshot of one hardware channel.
+ * @param id Profile channel name.
+ * @param relay True for a relay, false for an input.
+ * @param[out] result Current channel observation.
+ * @return ESP_OK for a known channel, otherwise ESP_ERR_NOT_FOUND.
+ */
+esp_err_t read_channel(std::string_view id, bool relay, HardwareIoChannelState& result)
+{
+    std::lock_guard<std::mutex> lock(state_mutex);
+    return read_channel_locked(id, relay, result);
 }
 }  // namespace
 
@@ -1294,11 +1378,106 @@ esp_err_t hardware_i2c_memory_write(std::string_view busId,
 
 namespace {
 /**
+ * @brief Check every guarded contact, retaining even a transient observed mismatch.
+ * @param[in,out] guards Caller-owned required input levels and mismatch flags.
+ * @param count Number of entries.
+ * @return True only if every contact is fresh, satisfies its guard and retains its epoch.
+ * @pre Hold state_mutex throughout the relay transaction.
+ */
+bool inputs_match_locked(HardwareInputGuard* guards, std::size_t count)
+{
+    bool matched = true;
+    bool inactive_seen = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& guard = guards[i];
+        HardwareIoChannelState input;
+        if (read_channel_locked(guard.id, false, input) != ESP_OK || !input.fresh) {
+            matched = false;
+            continue;
+        }
+        matched &= guard.matches(input, inactive_seen);
+    }
+    return matched;
+}
+
+/**
+ * @brief Check the uninterrupted ON observations required by a dependent relay.
+ * @param requiredOn Prerequisite relay identifiers and generations.
+ * @param count Number of prerequisites.
+ * @return True only for fresh, matching ON feedback from every required relay.
+ * @pre Hold state_mutex throughout the relay transaction.
+ */
+bool relays_match_locked(const HardwareRelayGuard* requiredOn, std::size_t count)
+{
+    for (std::size_t i = 0; i < count; ++i) {
+        HardwareIoChannelState state;
+        if (read_channel_locked(requiredOn[i].id, true, state) != ESP_OK || !state.fresh
+            || !state.value || state.generation != requiredOn[i].generation)
+            return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Poll each additional expander used by a guarded ON once before the latch write.
+ * @tparam Guard Contact or relay observation required by the command.
+ * @param relayBank Index of the expander already sampled by the relay pre-read.
+ * @param guards Validated channel bindings for this request.
+ * @param count Number of guarded channels.
+ * @param deadlineUs Original command and observation deadline in microseconds.
+ * @return ESP_OK after fresh observations or a delivery, readback or transport error.
+ * @pre Hold state_mutex. Validate the observed levels even if a later bank fails.
+ */
+template <typename Guard>
+esp_err_t refresh_guard_banks_locked(std::size_t relayBank,
+                                     const Guard* guards,
+                                     std::size_t count,
+                                     std::int64_t deadlineUs)
+{
+    const auto& board = board_profile_active();
+    constexpr bool relays = std::is_same_v<Guard, HardwareRelayGuard>;
+    const auto* channels = relays ? board.relays : board.inputs;
+    const auto channelCount = relays ? board.relayCount : board.inputCount;
+    for (std::size_t bank = 0; bank < expanders.size(); ++bank) {
+        if (bank == relayBank)
+            continue;
+        const auto required = [&](const BoardExpanderChannel& channel) {
+            return channel.expanderIndex == bank
+                   && std::any_of(guards, guards + count, [&](const auto& guard) {
+                          return guard.id == channel.name;
+                      });
+        };
+        if (!std::any_of(channels, channels + channelCount, required))
+            continue;
+        const auto now = esp_timer_get_time();
+        if (!operation_permitted() || now >= deadlineUs)
+            return ESP_ERR_TIMEOUT;
+        auto& source = expanders[bank];
+        expire_cached(source, now);
+        if (!source.valid)
+            return ESP_ERR_INVALID_STATE;
+        // A sensor bank may also drive unrelated relays. Verify their confirmed
+        // latch and use the normal PCF8575 LOW validation before trusting the pins.
+        const auto error = read_expander(source, source.latch, ExpanderRead::Poll);
+        if (error != ESP_OK) {
+            invalidate(source, error);
+            source.repairNow |= error == ESP_ERR_INVALID_RESPONSE;
+            return error;
+        }
+    }
+    return ESP_OK;
+}
+
+/**
  * @brief Apply one relay command while preserving intent/confirmation separation.
  * @param[in] id Borrowed semantic relay identifier from the active profile.
  * @param[in] on Requested logical relay state, independent of electrical polarity.
  * @param[in] deadlineUs Monotonic acceptance deadline in microseconds; zero disables expiry.
  * @param[in] pulseUs Optional independent OFF deadline interval in microseconds.
+ * @param[in] relayGeneration Required output epoch for guarded ON.
+ * @param[in,out] guards Optional guard observations for guarded ON.
+ * @param[in] count Number of entries in guards or requiredOn.
+ * @param[in] requiredOn Optional prerequisite relay observations instead of input guards.
  * @return ESP_OK only for confirmed write/readback, or a name/state/expiry/I2C error.
  * @note Acquires state_mutex across validation and the bounded prerequisite/write/readback
  * sequence.
@@ -1308,8 +1487,14 @@ namespace {
  * This deadline applies to acceptance and does not limit Buffered recovery.
  * No failed ON is deferred.
  */
-esp_err_t
-set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs, std::int64_t pulseUs = 0)
+esp_err_t set_relay_impl(std::string_view id,
+                         bool on,
+                         std::int64_t deadlineUs,
+                         std::int64_t pulseUs = 0,
+                         std::optional<std::uint32_t> relayGeneration = std::nullopt,
+                         HardwareInputGuard* guards = nullptr,
+                         std::size_t count = 0,
+                         const HardwareRelayGuard* requiredOn = nullptr)
 {
     std::lock_guard<std::mutex> lock(state_mutex);
     if (!operation_permitted() || (deadlineUs != 0 && esp_timer_get_time() >= deadlineUs))
@@ -1343,7 +1528,14 @@ set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs, std::int64
             return ESP_ERR_INVALID_STATE;
         // Read actual device state before RMW, so a hardware reset cannot turn an
         // old RAM latch into a command that re-enables unrelated relay outputs.
-        esp_err_t error = read_expander(expander, expander.latch, ExpanderRead::BeforeWrite);
+        if ((relayGeneration && expander.generation != *relayGeneration)
+            || (guards && !inputs_match_locked(guards, count))
+            || (requiredOn && !relays_match_locked(requiredOn, count)))
+            return ESP_ERR_INVALID_STATE;
+        // Guarded ON must validate inputs sharing the relay expander. Poll also
+        // verifies a PCF8575 LOW after releasing its quasi-bidirectional input.
+        esp_err_t error = read_expander(
+            expander, expander.latch, guards ? ExpanderRead::Poll : ExpanderRead::BeforeWrite);
         if (error != ESP_OK) {
             invalidate(expander, error);
             expander.repairNow |= error == ESP_ERR_INVALID_RESPONSE;
@@ -1353,6 +1545,20 @@ set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs, std::int64
         if (bus == nullptr) {
             invalidate(expander, ESP_ERR_INVALID_STATE);
             return ESP_ERR_INVALID_STATE;
+        }
+        if (guards) {
+            error = refresh_guard_banks_locked(relay.expanderIndex, guards, count, deadlineUs);
+            const bool matched = inputs_match_locked(guards, count);
+            if (error != ESP_OK)
+                return error;
+            if (!matched)
+                return ESP_ERR_INVALID_STATE;
+        } else if (requiredOn) {
+            error = refresh_guard_banks_locked(relay.expanderIndex, requiredOn, count, deadlineUs);
+            if (error != ESP_OK)
+                return error;
+            if (!relays_match_locked(requiredOn, count))
+                return ESP_ERR_INVALID_STATE;
         }
         // Waiting for the mutex or the prerequisite I2C read may have consumed
         // the entire delivery window. Do not emit a late latch write.
@@ -1375,8 +1581,11 @@ set_relay_impl(std::string_view id, bool on, std::int64_t deadlineUs, std::int64
         if (error != ESP_OK) {
             invalidate(expander, error);
             expander.repairNow |= expired_pulse;
-        } else
+        } else {
             expander.desired = next;
+            if (guards)
+                inputs_match_locked(guards, count);
+        }
         return error;
     }
     return ESP_ERR_NOT_FOUND;
@@ -1415,6 +1624,65 @@ esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t
     if (expiresAtUs <= 0)
         return ESP_ERR_TIMEOUT;
     return set_relay_impl(id, on, expiresAtUs);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Authorize ON only while every specified contact still matches.
+ * @param id Profile relay name.
+ * @param expiresAtUs Earliest observation or command deadline.
+ * @param relayGeneration Expected relay epoch.
+ * @param[in,out] guards Input epochs, levels and observed mismatch flags.
+ * @param count Number of required contacts.
+ * @return ESP_OK for confirmed ON or a guard, expiry or hardware error.
+ * @endcond
+ */
+esp_err_t hardware_io_set_relay_guarded(std::string_view id,
+                                        std::int64_t expiresAtUs,
+                                        std::uint32_t relayGeneration,
+                                        HardwareInputGuard* guards,
+                                        std::size_t count)
+{
+    if (!guards || !count || expiresAtUs <= 0)
+        return ESP_ERR_INVALID_ARG;
+    for (std::size_t i = 0; i < count; ++i)
+        guards[i].mismatch = false;
+    return set_relay_impl(id, true, expiresAtUs, 0, relayGeneration, guards, count);
+}
+
+/** @brief Check the relay epoch under the I/O lock for an ON without local input guards.
+ * @param id Logical relay identifier.
+ * @param expiresAtUs Absolute monotonic write deadline in microseconds.
+ * @param relayGeneration Output epoch observed before deciding to start.
+ * @return ESP_OK on confirmed ON, otherwise a deadline, epoch or I/O error.
+ */
+esp_err_t hardware_io_set_relay_guarded(std::string_view id,
+                                        std::int64_t expiresAtUs,
+                                        std::uint32_t relayGeneration)
+{
+    if (expiresAtUs <= 0)
+        return ESP_ERR_INVALID_ARG;
+    return set_relay_impl(id, true, expiresAtUs, 0, relayGeneration);
+}
+
+/**
+ * @brief Revalidate prerequisite ON feedback immediately before a dependent ON write.
+ * @param id Logical relay identifier.
+ * @param expiresAtUs Earliest monotonic expiry of the observations in microseconds.
+ * @param relayGeneration Required target epoch.
+ * @param requiredOn Relays that must still be ON in their observed epochs.
+ * @param count Number of prerequisites.
+ * @return ESP_OK for confirmed ON, otherwise an interlock, deadline or hardware error.
+ */
+esp_err_t hardware_io_set_relay_interlocked(std::string_view id,
+                                            std::int64_t expiresAtUs,
+                                            std::uint32_t relayGeneration,
+                                            const HardwareRelayGuard* requiredOn,
+                                            std::size_t count)
+{
+    if (!requiredOn || !count || expiresAtUs <= 0)
+        return ESP_ERR_INVALID_ARG;
+    return set_relay_impl(id, true, expiresAtUs, 0, relayGeneration, nullptr, count, requiredOn);
 }
 
 /**
@@ -1475,6 +1743,34 @@ esp_err_t hardware_io_set_relay_recovery(std::string_view id, HardwareRelayRecov
         return ESP_OK;
     }
     return ESP_ERR_NOT_FOUND;
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Hand one confirmation pattern to the I/O worker without waiting for playback.
+ * @param pattern Tone sequence to play once the current pattern finishes.
+ * @endcond
+ */
+void hardware_io_beep(HardwareBuzzerPattern pattern)
+{
+    if (board_profile_active().buzzerGpio >= 0 && pattern != HardwareBuzzerPattern::None
+        && !buzzer_alarm.load())
+        requested_pattern.store(pattern);
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Override confirmations while the local security alarm is sounding.
+ * @param active Sustained demand from the security controller, independent of the siren relay.
+ * @endcond
+ */
+void hardware_io_set_buzzer_alarm(bool active)
+{
+    if (board_profile_active().buzzerGpio < 0 || buzzer_alarm.load() == active)
+        return;
+    if (active)
+        requested_pattern.store(HardwareBuzzerPattern::None);
+    buzzer_alarm.store(active);
 }
 
 /**

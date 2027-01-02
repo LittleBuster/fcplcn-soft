@@ -7,6 +7,8 @@ import { render } from 'preact';
 import { AvatarEditor } from '../../cloud/web/src/components/avatar-editor';
 import { projectSceneAppearance, type SceneIcon } from '../../hub/shared/scene-appearance';
 import { Icon } from '../../hub/web/src/icons';
+import { thermostatCaptions, thermostatState } from '../../hub/web/src/thermostat';
+import type { Channel as HomeChannel } from '../model';
 import { resolveSceneAppearance } from '../../hub/web/src/features/scenes/appearance';
 import { SecurityTile } from '../../hub/web/src/features/pult/security-tile';
 import { PultControlTile } from '../../hub/web/src/features/pult/control-tile';
@@ -65,6 +67,32 @@ export function sceneArtwork(scene: {
     sceneDrawings.set(icon, svg);
   }
   return { color, icon, svg };
+}
+
+const thermostatDrawings = new Map<string, string>();
+/** @brief Keep the zone list and channel details in sync with the dashboard's relay indication. */
+export function thermostatDisplay(channel: HomeChannel) {
+  const { item, module } = channel.tile ?? {};
+  const state = thermostatState(
+    item ?? {},
+    channel.online && module?.fresh === true,
+    module?.data?.enabled === true,
+  );
+  const name =
+    channel.mode === 'cooling'
+      ? 'cooling'
+      : /(?:^|\s)пол(?:$|\s)|floor/iu.test(channel.name)
+        ? 'underfloor'
+        : 'heating';
+  const key = name + '/' + state;
+  let svg = thermostatDrawings.get(key);
+  if (!svg) {
+    const holder = document.createElement('span');
+    render(<Icon name={name} thermostat={state} />, holder);
+    svg = holder.innerHTML;
+    thermostatDrawings.set(key, svg);
+  }
+  return { state, svg, caption: thermostatCaptions[state] };
 }
 
 type Channel = {

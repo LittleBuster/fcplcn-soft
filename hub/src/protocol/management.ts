@@ -4,7 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import type { EngineSnapshot } from '../engine-types.js';
+import type { EngineSnapshot, ServiceReply } from '../engine-types.js';
 import type { ManagementReply, ManagementRequest } from '../../shared/types.js';
 
 const MAX_REQUEST = 40 * 1024;
@@ -82,6 +82,7 @@ export class ManagementError extends Error {
 interface Entry {
   deviceId: string;
   bootId: string;
+  generation?: number;
   requestId: string;
   method: 'GET' | 'POST';
   path: string;
@@ -89,7 +90,7 @@ interface Entry {
   expires: number;
   sequence: number;
   sent: boolean;
-  resolve(reply: ManagementReply): void;
+  resolve(reply: ServiceReply): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
   signal?: AbortSignal;
@@ -127,11 +128,12 @@ export class ManagementClient {
     signal?: AbortSignal,
     budgetMs?: number,
     admit?: (snapshot: EngineSnapshot) => void,
-  ): Promise<ManagementReply> {
+  ): Promise<ServiceReply> {
     const timeoutMs =
       budgetMs === undefined ? this.timeoutMs : Math.min(this.timeoutMs, Math.floor(budgetMs));
     if (!Number.isFinite(timeoutMs) || timeoutMs < 250)
       return Promise.reject(new ManagementError('Срок запроса истёк до отправки', 408));
+    const expires = this.now() + timeoutMs;
     if (!serviceRoute(method, path))
       return Promise.reject(new ManagementError('Метод настройки PLC не поддерживается', 404));
     const snapshot = this.snapshot(),
@@ -176,15 +178,19 @@ export class ManagementClient {
         new ManagementError('Настройки слишком велики или имеют неверный формат', 413),
       );
     }
-    return new Promise<ManagementReply>((resolve, reject) => {
+    const delay = Math.ceil(expires - this.now());
+    if (delay < 250 || signal?.aborted)
+      return Promise.reject(new ManagementError('Срок запроса истёк до отправки', 408));
+    return new Promise<ServiceReply>((resolve, reject) => {
       const entry: Entry = {
         deviceId,
         bootId: device.bootId!,
+        generation: device.connectionGeneration,
         requestId: randomUUID(),
         method,
         path,
         body: copied,
-        expires: this.now() + timeoutMs,
+        expires,
         sequence: 0,
         sent: false,
         resolve,
@@ -201,7 +207,7 @@ export class ManagementClient {
                 entry.sent && entry.method === 'POST',
               ),
             ),
-          timeoutMs,
+          delay,
         ),
         signal,
         admit,
@@ -262,13 +268,13 @@ export class ManagementClient {
       return;
     }
     this.remove(entry);
-    entry.resolve(reply);
+    entry.resolve({ ...reply, connectionGeneration: entry.generation });
   }
 
   /** Reboots/offline observations cancel queued work instead of moving it onto a new boot. */
-  observe(liveBootId: (deviceId: string) => string | undefined): void {
+  observe(liveBootId: (deviceId: string, generation?: number) => string | undefined): void {
     for (const [id, entries] of this.queues) {
-      const bootId = liveBootId(id);
+      const bootId = liveBootId(id, entries[0].generation);
       for (const entry of [...entries])
         if (bootId !== entry.bootId)
           this.fail(
@@ -300,13 +306,13 @@ export class ManagementClient {
   private dispatch(entry: Entry): void {
     const snapshot = this.snapshot(),
       device = snapshot.devices.find((device) => device.id === entry.deviceId);
-    const remaining = Math.floor(entry.expires - this.now());
     if (
       !snapshot.broker.connected ||
       !device?.online ||
       device.bootId !== entry.bootId ||
+      device.connectionGeneration !== entry.generation ||
       device.uptimeSec === null ||
-      remaining < 250
+      entry.expires - this.now() < 250
     ) {
       this.fail(
         entry,
@@ -329,6 +335,12 @@ export class ManagementClient {
       ) + 1;
     if (sequence > 0xffff_ffff) {
       this.fail(entry, new ManagementError('Исчерпан счётчик настройки; перезапустите PLC', 409));
+      return;
+    }
+    // An admission callback may do synchronous work while the timeout is pending.
+    const remaining = Math.floor(entry.expires - this.now());
+    if (remaining < 250 || entry.signal?.aborted) {
+      this.fail(entry, new ManagementError('Срок запроса истёк до отправки', 408));
       return;
     }
     const packet: ManagementRequest = {

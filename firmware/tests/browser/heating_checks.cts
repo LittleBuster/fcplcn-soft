@@ -22,6 +22,7 @@ async function checkHeating({
   const stateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-heating-'));
   const statePath = path.join(stateDirectory, 'controllers.json');
   const mock = createMock({ interactive: true, statePath });
+  const emptyHeating = mock.controllers.modules.heating.exportSettings();
   await new Promise<void>((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${(mock.server.address() as import('node:net').AddressInfo).port}`;
   const controller = '/api/v1/controllers/';
@@ -55,8 +56,11 @@ async function checkHeating({
     await page.locator('#app-view').waitFor();
   };
   const showHeating = async () => {
-    await page.locator('#tab-controllers').click();
-    await page.locator('#heating-open').click();
+    if (!(await page.locator('#heating-view').isVisible())) {
+      await page.locator('#tab-controllers').click();
+      await page.locator('#heating-open').click();
+    }
+    await page.locator('#heating-valve-delay:enabled').waitFor();
   };
   const expectOutput = (output: string, state: string) =>
     page.locator(`#heating-${output}-visual [data-state="${state}"]`).waitFor();
@@ -240,6 +244,28 @@ async function checkHeating({
     await expectOutput('boiler', 'on');
     await expectOutput('pump', 'on');
     assert.equal(contactorValue(), false);
+    // Losing the journal must withdraw the existing heat request and all valve timing.
+    mock.setHardwareFaults({ fram: 'missing' });
+    mock.controllers.tick();
+    const blocked = await get(`${controller}heating`);
+    assert.equal(blocked.boilerActual, false);
+    assert.equal(blocked.pumpActual, false);
+    assert.match(blocked.error, /отопления временно заблокирована/);
+    await expectOutput('boiler', 'off');
+    await expectOutput('pump', 'off');
+    mock.setHardwareFaults({ fram: 'corrupt' });
+    mock.controllers.advanceHeatingTime(2000);
+    assert.equal((await get(`${controller}heating`)).boilerActual, false);
+    mock.setHardwareFaults({ fram: '' });
+    mock.controllers.tick();
+    const recovered = await get(`${controller}heating`);
+    assert.equal(recovered.error, null);
+    assert.equal(recovered.boilerActual, false);
+    assert.equal(recovered.pumpActual, false);
+    assert.equal(recovered.pumpDelayState, 'waiting-on');
+    mock.controllers.advanceHeatingTime(1001);
+    await expectOutput('boiler', 'on');
+    await expectOutput('pump', 'on');
     const nativeSvg = page.locator(
       '#thermostats-items [data-thermostat-id="floor"] .thermostat-visual .controller-visual-icon use',
     );
@@ -366,8 +392,7 @@ async function checkHeating({
       baseRevision: cleared.revision,
     });
     await page.reload();
-    await page.locator('#app-view').waitFor();
-    await showHeating();
+    await page.locator('#heating-valve-delay:enabled').waitFor();
     const protectionBackup = await checkBoilerProtection({
       page,
       mock,
@@ -442,9 +467,40 @@ async function checkHeating({
     await showHeating();
     await floorProbe.waitFor();
     assert.equal(await floorProbe.inputValue(), 'return');
+
+    // Reset a fully configured module, including settings inherited when omitted from a POST.
+    await page.locator('#heating-pump-on-delay').fill('37');
+    await page.locator('#heating-pump-off-delay').fill('18');
+    const configured = await command('#heating-save');
+    assert.equal(configured.enabled, true);
+    assert.equal(configured.pumpOnDelaySeconds, 37);
+    assert.equal(configured.pumpOffDelaySeconds, 18);
+    assert.equal(configured.boilerProtection.powerLineId, 'boiler-line');
+    assert.deepEqual(configured.floorProbes, floorProbes);
+    const relays = ['rly-0/1', 'rly-0/2', contactor];
+    const owner = (id: string) =>
+      mock.controllers.resources().find((port: Fixture) => port.id === id).ownerController;
+    for (const id of relays) assert.equal(owner(id), 'heating');
+    page.once('dialog', (dialog) => dialog.accept());
+    const [confirmation] = await Promise.all([
+      page.waitForEvent('dialog'),
+      command('#heating-enabled'),
+    ]);
+    assert.equal(confirmation.type(), 'confirm');
+    await page.locator('#heating-enabled[aria-pressed="false"]').waitFor();
+    assert.deepEqual(mock.controllers.modules.heating.exportSettings(), emptyHeating);
+    const outputs = mock.hardware.snapshot().relays;
+    for (const id of relays) {
+      assert.equal(owner(id), null);
+      assert.equal(outputs.find((relay: Fixture) => relay.id === id)?.value, false);
+    }
+    assert.equal(owner('rly-0/3'), 'thermostats');
+    for (const field of [boilerRelay, pumpRelay, restartRelay, supply, returnProbe])
+      assert.equal(await field.inputValue(), '');
+    assert.equal(await floorProbe.count(), 0);
     assert.deepEqual(errors, []);
     console.log(
-      'FCPLCn heating UI checks passed: probes, restart, power interlock, pump delays, floor sensors and v17–v23 backups.',
+      'FCPLCn heating UI checks passed: probes, restart, power interlock, pump delays, floor sensors, v17–v23 backups and confirmed module reset.',
     );
   } finally {
     await context.close();
@@ -506,7 +562,8 @@ async function checkPumpDelays({
   assert.equal((await get(backupPath)).version, 21);
 
   const heatingFields = ['pumpOnDelaySeconds', 'pumpOffDelaySeconds', 'pumpDelayState'];
-  await page.route(/\/api\/v1\/controllers(?:\/heating)?$/, async (route) => {
+  const legacyEndpoint = /\/api\/v1\/controllers(?:\/heating)?$/;
+  await page.route(legacyEndpoint, async (route) => {
     const response = await route.fetch();
     const json = await response.json();
     const heating = json.heating ?? json;
@@ -514,9 +571,7 @@ async function checkPumpDelays({
     await route.fulfill({ response, json });
   });
   await page.reload();
-  await page.locator('#app-view').waitFor();
-  await showHeating();
-  await delay.waitFor();
+  await page.locator('#heating-valve-delay:enabled').waitFor();
   assert.equal(await pumpOn.isVisible(), false);
   assert.equal(await pumpOff.isVisible(), false);
   await delay.fill('43');
@@ -528,6 +583,7 @@ async function checkPumpDelays({
   const payload = (await request).postDataJSON();
   assert.equal(payload.valveOpenDelaySeconds, 43);
   for (const field of heatingFields) assert.equal(Object.hasOwn(payload, field), false);
+  await page.unroute(legacyEndpoint);
 }
 
 /** @brief Check the guard alarm and restart sequence across a simulated reboot. */
@@ -645,6 +701,12 @@ async function checkBoilerProtection({
   assert.equal(contactorValue(), true);
   assert.equal((await getHeating()).boilerActual, false);
   assert.equal((await getHeating()).boilerProtectionRestartOutcome, 'pulsing');
+  // An existing bounded contactor pulse completes independently of the heat request.
+  mock.setHardwareFaults({ fram: 'missing' });
+  mock.controllers.tick();
+  assert.equal(contactorValue(), true);
+  assert.equal((await getHeating()).boilerActual, false);
+  mock.setHardwareFaults({ fram: '' });
 
   const reopened = createMock({ statePath });
   try {

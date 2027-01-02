@@ -2,7 +2,7 @@
  * @file notifications-page.tsx
  * @brief Cloud notifications grouped by day, including alarm photo previews.
  */
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api';
 import { Icon } from '../icons';
 import type { CloudNotification, useCloudNotifications } from '../hooks/use-cloud-notifications';
@@ -77,12 +77,41 @@ export function NotificationsPage({
   inbox: ReturnType<typeof useCloudNotifications>;
   onBack: () => void;
 }) {
+  const heading = useRef<HTMLElement>(null);
+  const move = async (older: boolean) => {
+    await inbox.navigate(older);
+    heading.current?.scrollIntoView({ block: 'start' });
+  };
+  const pagination = () =>
+    inbox.hasOlder || inbox.page > 1 ? (
+      <div class="notification-pages">
+        <button
+          type="button"
+          class="button secondary"
+          disabled={inbox.busy || inbox.page === 1}
+          onClick={() => void move(false)}
+        >
+          Новее
+        </button>
+        <span>
+          Страница {inbox.page} · Непрочитанных {inbox.unread}
+        </span>
+        <button
+          type="button"
+          class="button secondary"
+          disabled={inbox.busy || !inbox.hasOlder}
+          onClick={() => void move(true)}
+        >
+          Ранее
+        </button>
+      </div>
+    ) : null;
   return (
     <>
-      <section class="section-heading notifications-heading">
+      <section class="section-heading notifications-heading" ref={heading}>
         <h1>Уведомления</h1>
         <div>
-          {inbox.unread > 0 ? (
+          {inbox.pageUnread > 0 ? (
             <button
               type="button"
               class="button"
@@ -90,7 +119,9 @@ export function NotificationsPage({
               onClick={() => void inbox.markRead()}
             >
               <Icon name="check" />
-              Отметить все прочитанными
+              {inbox.hasOlder || inbox.page > 1
+                ? 'Отметить страницу прочитанной'
+                : 'Отметить все прочитанными'}
             </button>
           ) : null}
           <button type="button" class="button secondary" onClick={onBack}>
@@ -98,6 +129,7 @@ export function NotificationsPage({
           </button>
         </div>
       </section>
+      {pagination()}
       {inbox.error ? (
         <div class="notice error" role="status">
           {inbox.error}
@@ -151,6 +183,7 @@ export function NotificationsPage({
             </ul>
           </section>
         ))}
+      {(inbox.notifications?.length ?? 0) > 8 && pagination()}
     </>
   );
 }

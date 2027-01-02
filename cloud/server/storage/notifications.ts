@@ -15,6 +15,8 @@ import { isAlarmMetadata, type AlarmMetadata } from '../../../hub/shared/notific
 import { decodeCameraJpeg } from '../camera-jpeg.js';
 import { currentNotification, historyCutoff } from './history.js';
 
+const PAGE_SIZE = 80;
+
 /** @brief Validate an optional alarm image before storing it. */
 function alarmJpeg(value: unknown): string | undefined {
   if (value === undefined) return;
@@ -133,8 +135,9 @@ export class CloudNotifications {
     return result.recipients;
   }
 
-  /** @brief Load the current user’s notification inbox. */
-  async list(userId: string) {
+  /** @brief A batch shares one receipt time. Its order survives hub clock changes and pagination. */
+  async list(userId: string, before: string | null = null) {
+    if (before !== null && !uuid(before)) throw new CloudError('Некорректная страница уведомлений');
     const { rows } = await this.db.query<{
       id: string;
       homeId: string;
@@ -147,21 +150,34 @@ export class CloudNotifications {
       read: boolean;
       unread: number;
     }>(
-      `SELECT n.id,n.home_id AS "homeId",h.name AS "homeName",n.observed_at AS at,n.message,
+      `WITH inbox AS (
+         SELECT n.id,n.received_at,n.batch_position,n.observed_at,(r.read_at IS NOT NULL) AS read,
+                (count(*) FILTER (WHERE r.read_at IS NULL) OVER ())::integer AS unread
+           FROM cloud_notification_receipts r JOIN cloud_notifications n ON n.id=r.notification_id
+           JOIN cloud_users u ON u.id=r.user_id AND u.notifications_enabled
+          WHERE r.user_id=$1 AND ${currentNotification}
+       ), page AS (
+         SELECT i.* FROM inbox i LEFT JOIN inbox boundary ON boundary.id=$2::uuid
+          WHERE $2 IS NULL
+             OR (i.received_at,i.batch_position,i.observed_at)
+                < (boundary.received_at,boundary.batch_position,boundary.observed_at)
+             OR (i.received_at,i.batch_position,i.observed_at)
+                = (boundary.received_at,boundary.batch_position,boundary.observed_at)
+                AND i.id > boundary.id
+          ORDER BY i.received_at DESC,i.batch_position DESC,i.observed_at DESC,i.id LIMIT $3
+       )
+       SELECT n.id,n.home_id AS "homeId",h.name AS "homeName",n.observed_at AS at,n.message,
               (extract(epoch FROM n.received_at) * 1000000)::float8 AS "receivedUs",
-              n.metadata,(n.jpeg IS NOT NULL) AS "hasPhoto",
-              (r.read_at IS NOT NULL) AS read,
-              (count(*) FILTER (WHERE r.read_at IS NULL) OVER ())::integer AS unread
-         FROM cloud_notification_receipts r JOIN cloud_notifications n ON n.id=r.notification_id
-         JOIN cloud_users u ON u.id=r.user_id AND u.notifications_enabled
-         JOIN cloud_homes h ON h.id=r.home_id
-        WHERE r.user_id=$1 AND ${currentNotification}
-        ORDER BY n.received_at DESC,n.observed_at DESC,n.id LIMIT 80`,
-      [userId],
+              n.metadata,(n.jpeg IS NOT NULL) AS "hasPhoto",p.read,p.unread
+         FROM page p JOIN cloud_notifications n ON n.id=p.id
+         JOIN cloud_homes h ON h.id=n.home_id
+        ORDER BY p.received_at DESC,p.batch_position DESC,p.observed_at DESC,p.id`,
+      [userId, before, PAGE_SIZE + 1],
     );
     return {
       unread: rows[0]?.unread ?? 0,
-      notifications: rows.map(({ unread: _, metadata, ...row }) => ({
+      ...(rows.length > PAGE_SIZE && { nextBefore: rows[PAGE_SIZE - 1].id }),
+      notifications: rows.slice(0, PAGE_SIZE).map(({ unread: _, metadata, ...row }) => ({
         ...row,
         ...metadata,
         at: row.at.toISOString(),
@@ -184,15 +200,21 @@ export class CloudNotifications {
 
   /** @brief Acknowledge selected inbox entries for one account. */
   async markRead(userId: string, input: Record<string, unknown>): Promise<void> {
-    if (!only(input, ['id']) || (input.id !== undefined && !uuid(input.id)))
+    if (!only(input, ['id', 'ids']) || (input.id !== undefined && input.ids !== undefined))
       throw new CloudError('Некорректный идентификатор уведомления');
+    let ids = input.id === undefined ? input.ids : [input.id];
+    // Older clients send {} after displaying just the first page.
+    if (ids === undefined) ids = (await this.list(userId)).notifications.map(({ id }) => id);
+    if (!Array.isArray(ids) || ids.length > PAGE_SIZE || !ids.every(uuid))
+      throw new CloudError('Некорректный список уведомлений');
+    if (!ids.length) return;
     await this.db.query(
       `UPDATE cloud_notification_receipts r SET read_at=now()
          FROM cloud_notifications n,cloud_users u
         WHERE r.user_id=$1 AND u.id=r.user_id AND u.notifications_enabled
           AND r.notification_id=n.id AND r.read_at IS NULL
-          AND ($2::uuid IS NULL OR r.notification_id=$2) AND ${currentNotification}`,
-      [userId, input.id ?? null],
+          AND r.notification_id=ANY($2::uuid[]) AND ${currentNotification}`,
+      [userId, ids],
     );
   }
 }

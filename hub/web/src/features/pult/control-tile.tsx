@@ -7,6 +7,7 @@ import { IrrigationCard } from '../../components/irrigation-card';
 import { LeakCard } from '../../components/leak-card';
 import { TankCard } from '../../components/tank-card';
 import { Icon, type IconName } from '../../icons';
+import { thermostatCaptions, thermostatState } from '../../thermostat';
 import { deviceName, number, temperature, text, thermostatTemperature } from '../../model';
 import type { CommandAction, ConfigureIrrigation } from '../../components/types';
 import { MeteoHistoryButton } from '../meteo/history-button';
@@ -22,16 +23,6 @@ interface PultControlTileProps {
   configureIrrigation?: ConfigureIrrigation;
   openDevice: (id: string) => void;
 }
-
-const thermostatCaptions = {
-  heating: 'Нагрев',
-  cooling: 'Охлаждение',
-  holding: 'Поддержание',
-  waiting: 'Ожидаем датчик',
-  off: 'Выключен',
-  error: 'Ошибка термостата',
-  unknown: 'Состояние неизвестно',
-};
 
 /** @brief Показывает переключение только после ответа PLC; устаревшие данные блокируют команду. */
 export function PultControlTile({
@@ -106,18 +97,8 @@ export function PultControlTile({
               ? 'weather'
               : 'thermometer';
   const diagnostic = fresh ? text(item.error) : '';
-  let thermostatState: keyof typeof thermostatCaptions | undefined;
-  if (thermostat) {
-    if (!known) thermostatState = 'unknown';
-    else if (item.inhibited === true) thermostatState = 'error';
-    else if (!active) thermostatState = 'off';
-    else if (diagnostic && (item.sensorAvailable === true || item.actual === null))
-      thermostatState = 'error';
-    else if (!available || typeof item.actual !== 'boolean') thermostatState = 'waiting';
-    else if (!item.actual) thermostatState = 'holding';
-    else thermostatState = item.mode === 'cooling' ? 'cooling' : 'heating';
-  }
-  const error = thermostatState === 'off' ? '' : diagnostic;
+  const regulation = thermostat ? thermostatState(item, fresh, moduleEnabled) : undefined;
+  const error = regulation === 'off' ? '' : diagnostic;
   const caption = !fresh
     ? 'Нет свежих данных'
     : !moduleEnabled
@@ -130,15 +111,15 @@ export function PultControlTile({
             : 'Датчик недоступен'
           : !known
             ? 'Состояние неизвестно'
-            : thermostatState
-              ? thermostatCaptions[thermostatState]
+            : regulation
+              ? thermostatCaptions[regulation]
               : value
                 ? 'Включено'
                 : 'Выключено';
   const tone =
     !fresh || !known
       ? 'unknown'
-      : thermostatState === 'error' || (!thermostat && error)
+      : regulation === 'error' || (!thermostat && error)
         ? 'error'
         : active || (sensor && moduleEnabled && measurementKnown)
           ? 'on'
@@ -148,7 +129,7 @@ export function PultControlTile({
     <>
       <span class="pult-tile-top">
         <span class="pult-tile-icon">
-          <Icon name={icon} />
+          <Icon name={icon} thermostat={regulation} />
         </span>
         {(sensor || thermostat) && (
           <span class="pult-tile-readings">
@@ -192,7 +173,7 @@ export function PultControlTile({
       <span class="pult-tile-state">
         <span
           class="pult-state-dot"
-          data-thermostat-state={thermostatState && pending && active ? 'waiting' : thermostatState}
+          data-thermostat-state={regulation && pending && active ? 'waiting' : regulation}
           aria-hidden="true"
         />
         {caption}

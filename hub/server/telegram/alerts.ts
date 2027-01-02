@@ -3,6 +3,7 @@
  * @brief Per-incident Telegram delivery contract and local demo implementation.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import type { DeviceOutage } from '../../shared/activity.js';
 import type { CloudNotificationTarget } from '../cloud/notifications.js';
 
 export interface TelegramAlarm {
@@ -44,6 +45,7 @@ export interface TelegramAlarmStore extends TelegramAlarmDeliveryStore {
     recovered?: TelegramAlarm[],
     cloudTarget?: CloudNotificationTarget,
     cameraId?: string,
+    receipt?: { id: string; outage?: DeviceOutage },
   ): Promise<void>;
   forgetDevice(deviceId: string): Promise<void>;
 }
@@ -53,6 +55,24 @@ export const alarmTokenHash = (token: string | null) =>
   token ? createHash('sha256').update(token).digest('hex') : '';
 export const alarmClaimLimit = 12;
 export const alarmLeaseMs = 60_000;
+
+/** @brief Legacy PLCs and latches restored after boot can lack the current incident ID. */
+export function needsLatchLookup(source: string, active: TelegramAlarm[]) {
+  return (
+    (source.endsWith('/leaks') || source.endsWith('/security')) &&
+    active.some(({ key }) => !key.includes('/'))
+  );
+}
+
+/** @brief Preserve an open zone/incident key until a confirmed reset or a new ID arrives. */
+export function matchRestoredLatches(active: TelegramAlarm[], previous: ReadonlySet<string>) {
+  const byZone = new Map<string, string>();
+  for (const key of previous) byZone.set(key.split('/')[0], key);
+  return active.map((event) => {
+    const key = byZone.get(event.key);
+    return key ? { ...event, key } : event;
+  });
+}
 
 /** Deliver one message for a complete group without losing the individual phase keys. */
 function groupAlarmDeliveries(incidents: TelegramAlarm[]) {
@@ -100,6 +120,8 @@ export class DemoTelegramAlarmStore implements TelegramAlarmStore {
     recovered: TelegramAlarm[] = [],
   ) {
     const previous = this.active.get(source);
+    if (previous && needsLatchLookup(source, active))
+      active = matchRestoredLatches(active, previous);
     const stillActive = new Set([
       ...active.map(({ key }) => key),
       ...held.filter((key) => previous?.has(key)),

@@ -71,6 +71,8 @@ ExchangeResult exchange(const Request& request,
  * @param listenTimeoutMs Wait for bus activity, 1–5000 ms. An active frame has
  * a separate bounded receive budget based on the configured baud rate.
  * @param coils Optional addressed output state and SET handlers.
+ * @param generation Server configuration generation. Change this on every role or mapping
+ * change to discard frames queued for a previous configuration, even at unchanged baud.
  * @return ESP_OK after replying or ignoring a frame, ESP_ERR_TIMEOUT with no
  * complete frame, or a UART/configuration error.
  * @note Runs on a background task without holding an application lock. The
@@ -81,6 +83,7 @@ esp_err_t serve_once(std::uint8_t address,
                      InputRegistersReader reader,
                      void* context,
                      std::uint32_t listenTimeoutMs = 100,
-                     const ServerCoils& coils = {});
+                     const ServerCoils& coils = {},
+                     std::uint64_t generation = 0);
 
 }  // namespace fcplcn::modbus_rtu

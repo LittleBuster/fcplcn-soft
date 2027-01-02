@@ -167,12 +167,17 @@ test('a restored hub keeps the camera and its archive until the disk is confirme
   const root = await mkdtemp(join(tmpdir(), 'fcplcn-test-restored-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const archive = join(root, 'archive');
-  const video = await clip(new CameraArchiveStorage(archive), first, Date.now(), 'a');
+  const from = Date.now() - 10_000;
+  const to = from + 4000;
+  const video = await clip(new CameraArchiveStorage(archive), first, from, 'a');
   new CameraStore(root).save([{ ...first, recording: { ...first.recording!, enabled: false } }]);
+  const timeline = (service: CameraService) =>
+    service.dispatch({ kind: 'archive', id: first.id }, { from, to }, {});
   const remove = (service: CameraService) =>
     service.dispatch({ kind: 'remove', id: first.id }, { baseRevision: first.revision }, {});
   const paused = new CameraService(root, false, undefined, undefined, null);
   try {
+    await assert.rejects(timeline(paused), { statusCode: 503 });
     await assert.rejects(remove(paused), { statusCode: 409 });
     assert.equal(new CameraStore(root).cameras[0].id, first.id);
     assert.equal(await exists(video), true);
@@ -181,6 +186,11 @@ test('a restored hub keeps the camera and its archive until the disk is confirme
   }
   const confirmed = new CameraService(root, false, undefined, undefined, archive);
   try {
+    assert.deepEqual((await timeline(confirmed)).data, {
+      from,
+      to,
+      intervals: [{ startAt: from, endAt: to }],
+    });
     assert.equal((await remove(confirmed)).status, 200);
     assert.equal(await exists(video), false);
   } finally {

@@ -151,7 +151,18 @@ void optional_extension()
     expect_payload(key(1), payload);
     StateJournalPayload loaded;
     std::uint16_t extension = 0;
+    const auto before = read_calls;
     REQUIRE(state_journal_load(key(1), loaded, &extension) == ESP_OK && extension == 0x8045);
+    // Fail the final transfer only. No part of the snapshot may be published on I/O failure.
+    fail_read_at = read_calls + (read_calls - before);
+    loaded = {0x73};
+    extension = 0x1234;
+    REQUIRE(state_journal_load(key(1), loaded, &extension) == ESP_FAIL);
+    REQUIRE(loaded == StateJournalPayload{0x73} && extension == 0x1234);
+    REQUIRE(!state_journal_status().valid && state_journal_status().lastError == ESP_FAIL);
+    reconnect();
+    REQUIRE(state_journal_load(key(1), loaded, &extension) == ESP_OK && extension == 0x8045);
+    REQUIRE(loaded == payload);
     const auto intact = memory;
     memory[40 + payload.size() + 4] ^= 0x01;
     REQUIRE(state_journal_load(key(1), loaded, &extension) == ESP_OK && extension == 0);

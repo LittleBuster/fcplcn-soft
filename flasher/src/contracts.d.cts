@@ -2,17 +2,17 @@
  * @file contracts.d.cts
  * @brief Shared serial, firmware, update and IPC contracts for FCPLCn Flasher.
  */
+import type { FirmwareImage } from './binary-image.cjs';
+
+export type { FirmwareImage };
 export type Action = 'tools' | 'build' | 'flash' | 'clean';
 export type Operation = { action: Action; running: boolean };
 export type BinaryInfo = {
   name: string;
   size: number;
-  kind: 'full' | 'app';
+  kind: FirmwareImage['kind'];
   version: string;
   sha256: string;
-};
-export type FirmwareImage = Pick<BinaryInfo, 'kind'> & {
-  segments: { offset: string; data: Buffer }[];
 };
 export type RunOptions = {
   profile?: string;

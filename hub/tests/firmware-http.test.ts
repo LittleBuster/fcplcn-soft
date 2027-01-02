@@ -71,10 +71,29 @@ test('firmware upload requires hub login and pauses scenarios/control across chu
     (await call(service + '/firmware/begin', upload, 'https://external.invalid')).status,
     403,
   );
-  const started = await call(service + '/firmware/begin', upload);
+  const status = (await (await call(service + '/firmware')).json()) as {
+    expectedBootId: string;
+    expectedConnectionGeneration: number;
+  };
+  const device = engine.snapshot().devices.find((entry) => entry.id === id)!;
+  assert.equal(status.expectedBootId, device.bootId);
+  assert.equal(status.expectedConnectionGeneration, device.connectionGeneration);
+  const target = {
+    expectedBootId: status.expectedBootId,
+    expectedConnectionGeneration: status.expectedConnectionGeneration,
+  };
+  const stale = {
+    ...target,
+    expectedConnectionGeneration: target.expectedConnectionGeneration - 1,
+  };
+  assert.equal((await call(service + '/firmware/begin', { ...upload, ...stale })).status, 409);
+  assert.equal(busy, false);
+  const started = await call(service + '/firmware/begin', { ...upload, ...target });
   assert.equal(started.status, 200);
   assert.equal(started.headers.get('cache-control'), 'no-store');
   const { uploadId } = (await started.json()) as { uploadId: string };
+  for (const action of ['chunk', 'finish'])
+    assert.equal((await call(service + '/firmware/' + action, { uploadId, ...stale })).status, 409);
   assert.equal(busy, true, 'Scheduler lock survives after the begin HTTP request completes');
   assert.equal((await call('/api/v1/scenes/home/run', {})).status, 409);
   assert.equal(

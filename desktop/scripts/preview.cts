@@ -279,7 +279,7 @@ const { _electron }: typeof import('@playwright/test') = require('@playwright/te
     await tab('thermo');
     await p.locator('[data-adjust]').last().click();
     await click('dialog [data-action=confirm]');
-    await p.locator('.climate-adjust strong').filter({ hasText: '27,5' }).waitFor();
+    await p.locator('.climate-adjust strong').filter({ hasText: '28 °C' }).waitFor();
     await click('[data-action=profile]');
     await click('dialog [data-action=demo]');
     await click('[data-demo=operator]');

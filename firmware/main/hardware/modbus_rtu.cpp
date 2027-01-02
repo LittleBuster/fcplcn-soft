@@ -45,6 +45,7 @@ struct Port {
     std::size_t emptyTxSpace;
     SerialConfig config;
     Timing timing;
+    std::uint64_t serverGeneration = 0;
 };
 
 std::mutex exchangeMutex;
@@ -504,6 +505,7 @@ ExchangeResult exchange(const Request& request,
  * @param[in,out] context Borrowed opaque callback context.
  * @param[in] listenTimeoutMs Idle receive budget before a candidate starts.
  * @param[in] coils Optional addressed output state and SET handlers.
+ * @param[in] generation Server role and mapping generation, independent of the UART format.
  * @return ESP_OK after handling or discarding a frame, or a timeout or port error.
  * @endcond
  */
@@ -512,7 +514,8 @@ esp_err_t serve_once(std::uint8_t address,
                      InputRegistersReader reader,
                      void* context,
                      std::uint32_t listenTimeoutMs,
-                     const ServerCoils& coils)
+                     const ServerCoils& coils,
+                     std::uint64_t generation)
 {
     if (address < 1 || address > 247 || registerCount == 0 || reader == nullptr
         || listenTimeoutMs == 0 || listenTimeoutMs > 5000)
@@ -524,8 +527,15 @@ esp_err_t serve_once(std::uint8_t address,
     std::unique_lock lock(exchangeMutex, std::try_to_lock);
     if (!lock.owns_lock() || !port)
         return ESP_ERR_INVALID_STATE;
-    const auto& line = *port;
+    auto& line = *port;
     const auto deadline = esp_timer_get_time() + 1000LL * listenTimeoutMs;
+    if (line.serverGeneration != generation) {
+        // A dormant client leaves RX running. Never apply an old FC05 to a new coil map.
+        // Keep the idle requirement across timeouts until both RX queues have been drained.
+        line.serverGeneration = generation;
+        lastServerReply.size = 0;
+        serverNeedsIdle = true;
+    }
     if (serverNeedsIdle) {
         const auto error = wait_for_idle(line, deadline);
         if (error != ESP_OK)

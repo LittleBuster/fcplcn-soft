@@ -401,11 +401,21 @@ void coil_echo()
                                 ++*static_cast<int*>(context);
                                 return std::uint8_t{0};
                             }};
+    std::uint64_t generation = 1;
     const auto serve = [&] {
-        return serve_once(17, 3, register_reader, &calls, 70, coils);
+        return serve_once(17, 3, register_reader, &calls, 70, coils, generation);
     };
+    CHECK(serve() == ESP_ERR_TIMEOUT);
+    // The disabled server has no client transactions to flush its receive queue.
+    uart.scheduled.push_back({uart.timeUs + 8000, true, request});
+    uart.timeUs += 10'000'000;
+    ++generation;
+    CHECK(configure({}) == ESP_OK && uart.installs == 1);
+    CHECK(serve() == ESP_ERR_TIMEOUT && calls == 0 && uart.sends == 0);
+    // Queued requests from the current configuration must still reach the handler.
     for (unsigned i = 0; i < 2; ++i) {
         uart.scheduled.push_back({uart.timeUs + 8000, true, request});
+        uart.timeUs += 8000;
         CHECK(serve() == ESP_OK);
     }
     CHECK(calls == 2 && uart.sends == 2);  // An identical later SET is a real request.

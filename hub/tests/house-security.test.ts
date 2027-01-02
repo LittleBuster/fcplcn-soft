@@ -1,21 +1,34 @@
 /** @file Whole-house key intents, immediate extras and current-state recovery without scene replay. */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, renameSync } from 'node:fs';
+import fs, {
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  mkdirSync,
+  renameSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HubEngine, EngineSnapshot } from '../src/engine-types.js';
 import type {
   DeviceView,
   CommandView,
+  SceneRun,
   WritableControllerKind,
   SecurityCommandFence,
   SecurityLeaseInput,
   SecurityTouchEvent,
 } from '../shared/types.js';
 import { Scenes } from '../server/scenes.js';
+import { SceneStore } from '../server/scenes/store.js';
+import { isUncertainReplacement } from '../server/durable-replace.js';
 import { HouseSecurity } from '../server/house-security.js';
 import { HubControl } from '../server/control.js';
+import { dispatchHubRoute } from '../server/control-routes.js';
+import { withLookupFailure, withReadOnlyCommit } from './storage-fault.js';
 
 const product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 /** @brief Build a PLC snapshot with the fields required by this scenario. */
@@ -59,6 +72,7 @@ function device(id: string, armed = true): DeviceView {
 }
 /** @brief Model the guard-capable PLCs used to verify house-wide state transitions. */
 class Engine implements HubEngine {
+  service?: HubEngine['service'];
   readonly state: EngineSnapshot = {
     broker: { connected: true, error: null },
     devices: [device('fcplcn-a'), device('fcplcn-b')],
@@ -590,6 +604,59 @@ test('enabling an online module is not arming it; a real reconnect applies the c
   );
 });
 
+test('first guard configuration on a continuously online PLC does not apply an earlier house mode', async (t) => {
+  const engine = new Engine();
+  const plc = engine.state.devices[1];
+  const guard = plc.controllers.security!;
+  guard.data.armed = false;
+  delete plc.controllers.security;
+  const f = fixture(t, engine);
+  f.control.runScene('away');
+  await settled(f.scenes);
+  // The coordinator can miss the empty module between enabling it and saving its first zone.
+  plc.controllers.security = guard;
+  f.house.tick();
+  await pending(() => !f.house.busy);
+  assert.equal(
+    engine.calls.some((call) => call.deviceId === plc.id),
+    false,
+  );
+  assert.equal(guard.data.armed, false);
+
+  // A real reconnect may report the new heartbeat before it reports its guard state.
+  plc.connectionGeneration = 1;
+  guard.fresh = false;
+  f.house.tick();
+  assert.equal(
+    engine.calls.some((call) => call.deviceId === plc.id),
+    false,
+  );
+  guard.fresh = true;
+  f.house.tick();
+  await pending(() => !f.house.busy);
+  assert.equal(guard.data.armed, true);
+});
+
+test('a stale guard report alone cannot undo a manual override while PLC heartbeats continue', async (t) => {
+  const f = fixture(t);
+  f.control.runScene('home');
+  await settled(f.scenes);
+  const plc = f.engine.state.devices[0];
+  const guard = plc.controllers.security!;
+  await f.control.command(plc.id, 'security', 'alarm', true);
+  const count = f.engine.calls.length;
+  guard.fresh = false;
+  f.house.tick();
+  guard.data.triggered = true;
+  guard.fresh = true;
+  guard.receivedAt = 'next-status';
+  f.house.tick();
+  await pending(() => !f.house.busy);
+  assert.equal(f.engine.calls.length, count);
+  assert.equal(guard.data.armed, true);
+  assert.equal(guard.data.triggered, true);
+});
+
 test('a reconnect generation reconciles the latest mode even when polling missed the entire offline interval', async (t) => {
   const f = fixture(t);
   f.control.runScene('away');
@@ -605,6 +672,176 @@ test('a reconnect generation reconciles the latest mode even when polling missed
   assert.equal(f.engine.calls.at(-1)!.value, true);
   assert.equal(f.house.snapshot().devices[0].status, 'confirmed');
   assert.equal(f.scenes.snapshot().runs.length, runs);
+});
+
+test('a scene arming one PLC after reconnect survives the next coordinator poll', async (t) => {
+  const { control, scenes, engine, house } = fixture(t);
+  const plc = engine.state.devices[0];
+  plc.controllers.security!.data.revision = 7;
+  const scene = scenes.create('Ночная охрана', '', [
+    { id: 'arm', deviceId: plc.id, controller: 'security', itemId: 'alarm', value: true },
+  ]);
+  control.runScene('home');
+  await settled(scenes);
+  engine.calls.length = 0;
+  // The scene sees the new connection before the coordinator's next poll.
+  plc.connectionGeneration = 1;
+  control.runScene(scene.id);
+  await settled(scenes);
+  assert.equal(scenes.snapshot().runs[0].results[0].status, 'applied');
+  house.tick();
+  await pending(() => !house.busy);
+  assert.deepEqual(
+    engine.calls.map((call) => call.value),
+    [true],
+  );
+  assert.equal(plc.controllers.security!.data.armed, true);
+  assert.equal(house.snapshot().desiredArmed, false);
+});
+
+test('a confirmed editor override after reconnect survives the next poll and returns the PLC snapshot', async (t) => {
+  const { control, scenes, engine, house } = fixture(t);
+  control.runScene('home');
+  await settled(scenes);
+  engine.calls.length = 0;
+  const plc = engine.state.devices[0];
+  plc.connectionGeneration = 1;
+  const binding = { expectedBootId: plc.bootId!, expectedConnectionGeneration: 1 };
+  const data = { ok: true, revision: 3, armed: true, items: [{ id: 'door' }] };
+  engine.service = async (id, method, path, body) => {
+    assert.equal(id, plc.id);
+    assert.equal(method, 'POST');
+    assert.equal(path, '/controllers/security/armed');
+    assert.deepEqual(body, { value: true, baseRevision: 3 });
+    plc.controllers.security!.data.armed = true;
+    return {
+      schemaVersion: 1,
+      requestId: 'reply',
+      bootId: plc.bootId!,
+      connectionGeneration: 1,
+      sequence: 1,
+      status: 200,
+      data,
+    };
+  };
+  const reply = await dispatchHubRoute(
+    control,
+    'POST',
+    '/devices/' + plc.id + '/service/controllers/security/armed',
+    { ...binding, value: true, baseRevision: 3 },
+    { actor: { role: 'owner', userId: 'owner' } },
+  );
+  assert.deepEqual(reply, { status: 200, data: { ...data, ...binding } });
+  house.tick();
+  await pending(() => !house.busy);
+  assert.deepEqual(engine.calls, []);
+  assert.equal(plc.controllers.security!.data.armed, true);
+  assert.equal(house.snapshot().desiredArmed, false);
+});
+
+test('only successful editor readback for the selected PLC can supersede recovery', async (t) => {
+  const { control, scenes, engine, house } = fixture(t);
+  control.runScene('away');
+  await settled(scenes);
+  const plc = engine.state.devices[0];
+  for (const [index, response] of [
+    { status: 409, data: { error: 'Ошибка записи' } },
+    { status: 200, data: { ok: true, armed: true } },
+    { status: 200, data: { ok: true, armed: false }, connectionGeneration: 0 },
+    { status: 200, data: { ok: true, armed: false }, bootId: 'previous' },
+  ].entries()) {
+    engine.calls.length = 0;
+    plc.connectionGeneration = index + 1;
+    engine.service = async () => ({
+      schemaVersion: 1,
+      requestId: 'reply',
+      bootId: plc.bootId!,
+      connectionGeneration: plc.connectionGeneration,
+      sequence: 1,
+      ...response,
+    });
+    const reply = await control.service(plc.id, 'POST', '/controllers/security/armed', {
+      value: false,
+    });
+    assert.equal(reply.status, response.status);
+    assert.equal(house.hasPendingControl, false);
+    house.tick();
+    await pending(() => !house.busy);
+    assert.deepEqual(
+      engine.calls.map((call) => call.value),
+      [true],
+    );
+  }
+});
+
+test('an editor write and house recovery exclude each other and an old reply cannot block a new connection', async (t) => {
+  const { control, scenes, engine, house } = fixture(t);
+  control.runScene('away');
+  await settled(scenes);
+  engine.calls.length = 0;
+  const plc = engine.state.devices[0];
+  plc.connectionGeneration = 1;
+  const path = '/controllers/security/armed';
+  const write = () => control.service(plc.id, 'POST', path, { value: false });
+  let release!: () => void;
+  let writes = 0;
+  engine.service = async () => {
+    writes++;
+    if (writes === 1)
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    return {
+      schemaVersion: 1,
+      requestId: 'reply',
+      bootId: plc.bootId!,
+      connectionGeneration: 1,
+      sequence: 1,
+      status: 200,
+      data: { ok: true, armed: false, revision: 3 },
+    };
+  };
+  const request = write();
+  house.tick();
+  await Promise.resolve();
+  assert.equal(engine.calls.length, 0);
+  assert.equal(house.hasPendingControl, true);
+  plc.connectionGeneration = 2;
+  house.snapshot();
+  release();
+  assert.equal((await request).status, 200);
+  assert.equal(house.hasPendingControl, false);
+  house.tick();
+  assert.equal((await write()).status, 409);
+  assert.equal(writes, 1);
+  await pending(() => !house.busy);
+  assert.deepEqual(
+    engine.calls.map((call) => call.value),
+    [true],
+  );
+});
+
+test('an individual ACK from a previous connection cannot cancel house recovery', async (t) => {
+  const { control, scenes, engine, house } = fixture(t);
+  control.runScene('away');
+  await settled(scenes);
+  engine.calls.length = 0;
+  const plc = engine.state.devices[0];
+  engine.hook = async () => {
+    engine.hook = undefined;
+    plc.connectionGeneration = 1;
+    house.snapshot();
+    return 'applied';
+  };
+  await control.command(plc.id, 'security', 'alarm', false);
+  house.tick();
+  await pending(() => !house.busy);
+  assert.deepEqual(
+    engine.calls.map((call) => call.value),
+    [false, true],
+  );
+  assert.equal(plc.controllers.security!.data.armed, true);
+  assert.equal(house.snapshot().devices[0].status, 'confirmed');
 });
 
 test('a background recovery lease blocks another physical touch before its pending SET is registered', async (t) => {
@@ -639,6 +876,103 @@ test('a background recovery lease blocks another physical touch before its pendi
   assert.equal(f.scenes.snapshot().runs.length, 1, 'Background recovery is not another scene run');
 });
 
+test('a manual disarm cannot obtain a lease for a different PLC boot or connection', async (t) => {
+  const f = fixture(t);
+  const plc = f.engine.state.devices[0];
+  const alarm = plc.controllers.security!.data;
+  Object.assign(alarm, { revision: 7, triggered: true });
+  plc.connectionGeneration = 3;
+  const target = { bootId: plc.bootId!, baseRevision: 7, connectionGeneration: 3 };
+  const disarm = () =>
+    dispatchHubRoute(f.control, 'POST', '/devices/fcplcn-a/commands', {
+      controller: 'security',
+      itemId: 'alarm',
+      value: false,
+      target,
+    });
+  const lease = f.engine.leases.get(plc.id);
+  plc.bootId = 'boot-b';
+  await assert.rejects(disarm(), { statusCode: 409 });
+  target.bootId = plc.bootId;
+  plc.connectionGeneration++;
+  await assert.rejects(disarm(), { statusCode: 409 });
+  target.connectionGeneration = plc.connectionGeneration;
+  alarm.revision = 8;
+  await assert.rejects(disarm(), { statusCode: 409 });
+  assert.equal(f.engine.calls.length, 0);
+  assert.equal(f.engine.leases.get(plc.id), lease);
+  assert.equal(alarm.triggered, true);
+  target.baseRevision = 8;
+  assert.equal((await disarm()).status, 200);
+  assert.equal(f.engine.calls.length, 1);
+  assert.equal(alarm.triggered, false);
+  assert.equal(f.house.snapshot().desiredArmed, null);
+});
+
+test('stopping a scene during a security lease prevents the individual SET', async (t) => {
+  const { engine, scenes, house } = fixture(t);
+  const plc = engine.state.devices[0];
+  plc.controllers.security!.data.revision = 7;
+  const scene = scenes.create('Снять охрану', '', [
+    { id: 'disarm', deviceId: plc.id, controller: 'security', itemId: 'alarm', value: false },
+  ]);
+  const lease = engine.sendSecurityLease.bind(engine);
+  let release!: () => void;
+  engine.sendSecurityLease = async (...args) => {
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return lease(...args);
+  };
+  scenes.run(scene.id);
+  await pending(() => Boolean(release));
+  await scenes.stop();
+  release();
+  await pending(() => !house.hasPendingControl);
+  assert.equal(scenes.snapshot().runs[0].status, 'interrupted');
+  assert.equal(engine.calls.length, 0);
+  assert.equal(plc.controllers.security!.data.armed, true);
+});
+
+test('security SET uses only the request time left after issuing the lease', async (t) => {
+  const f = fixture(t);
+  const lease = f.engine.sendSecurityLease.bind(f.engine);
+  let delay = 500;
+  f.engine.sendSecurityLease = async (...args) => {
+    f.advance(delay);
+    return lease(...args);
+  };
+  await assert.rejects(f.control.command('fcplcn-a', 'security', 'alarm', false, 300), {
+    statusCode: 408,
+  });
+  assert.equal(f.engine.calls.length, 0);
+  delay = 150;
+  await f.control.command('fcplcn-a', 'security', 'alarm', false, 600);
+  assert.equal(f.engine.calls[0].timeout, 450);
+});
+
+test('a cloud session cancelled while publishing a lease never sends a security SET', async (t) => {
+  const f = fixture(t);
+  const abort = new AbortController();
+  const lease = f.engine.sendSecurityLease.bind(f.engine);
+  f.engine.sendSecurityLease = async (...args) => {
+    abort.abort();
+    return lease(...args);
+  };
+  await assert.rejects(
+    dispatchHubRoute(
+      f.control,
+      'POST',
+      '/devices/fcplcn-a/commands',
+      { controller: 'security', itemId: 'alarm', value: false },
+      { remainingMs: 8000, signal: abort.signal },
+    ),
+    { statusCode: 408 },
+  );
+  assert.equal(f.engine.calls.length, 0);
+  assert.equal(f.house.hasPendingControl, false);
+});
+
 test('security ACK budgets stay inside the four-second lease while other outputs keep their original budget', async (t) => {
   const f = fixture(t);
   await f.control.command('fcplcn-a', 'security', 'alarm', false, 8000);
@@ -653,6 +987,153 @@ test('security ACK budgets stay inside the four-second lease while other outputs
   security.fresh = false;
   assert.equal(f.house.snapshot().devices[0].phase, null);
 });
+
+test('a failed security file lookup blocks synchronization and preserves confirmed intent', async (t) => {
+  const f = fixture(t);
+  f.control.runScene('away');
+  await settled(f.scenes);
+  await f.control.close();
+  const file = join(f.directory, 'house-security.json');
+  const original = readFileSync(file);
+  const engine = new Engine();
+  const scenes = new Scenes(engine);
+  const open = () => new HouseSecurity(engine, scenes, { directory: f.directory });
+  const failed = withLookupFailure(t, file, open);
+  failed.tick();
+  assert.ok(failed.snapshot().error);
+  assert.equal(engine.leases.size, 0);
+  assert.equal(engine.calls.length, 0);
+  assert.deepEqual(readFileSync(file), original);
+  failed.stop();
+  const restarted = open();
+  assert.equal(restarted.snapshot().desiredArmed, true);
+  restarted.stop();
+  await scenes.stop();
+});
+
+for (const journal of ['file', 'database'] as const) {
+  test(
+    `a failed ${journal} interruption record preserves the warning about uncertain disarming`,
+    { skip: process.platform === 'win32' },
+    async (t) => {
+      const { control, scenes, engine, house, directory } = fixture(t);
+      control.runScene('away');
+      await settled(scenes);
+      engine.calls.length = 0;
+      engine.leases.clear();
+      const writes: boolean[] = [];
+      if (journal === 'database') {
+        // The plan was committed, then the database also lost its write access.
+        t.mock.getter(SceneStore.prototype, 'hasJournal', () => true);
+        t.mock.method(
+          SceneStore.prototype,
+          'persistRun',
+          async (_run: SceneRun, starting = false) => {
+            writes.push(starting);
+            if (!starting) throw new Error('Journal failed');
+          },
+        );
+      }
+      await withReadOnlyCommit(t, async () => {
+        await assert.rejects(control.startScene('home'), (error) => {
+          assert.ok(isUncertainReplacement(error));
+          assert.equal(error.statusCode, 503);
+          assert.equal(error.unknown, true);
+          assert.equal(error.message, house.snapshot().error);
+          assert.match(error.message, /До перезапуска/);
+          return true;
+        });
+      });
+      if (journal === 'database') assert.deepEqual(writes, [true, false]);
+      else assert.ok(scenes.snapshot().storageError);
+      const run = scenes.snapshot().runs[0];
+      assert.equal(run.status, 'interrupted');
+      assert.match(run.error ?? '', /неизвестен/);
+      assert.ok(run.results.every(({ status }) => status === 'unavailable'));
+      assert.equal(scenes.snapshot().activeRun, null);
+      assert.equal(house.snapshot().desiredArmed, true);
+      const disk = JSON.parse(readFileSync(join(directory, 'house-security.json'), 'utf8'));
+      assert.equal(disk.desiredArmed, false);
+      house.tick();
+      await Promise.resolve();
+      assert.equal(engine.leases.size, 0);
+      assert.deepEqual(engine.calls, []);
+      assert.ok(engine.state.devices.every((device) => device.controllers.security!.data.armed));
+    },
+  );
+}
+
+for (const stage of ['publish', 'commit'] as const) {
+  test(
+    `a failed ${stage} sync of the house mode cannot disarm on restart`,
+    { skip: process.platform === 'win32' },
+    async (t) => {
+      const f = fixture(t);
+      f.control.runScene('away');
+      await settled(f.scenes);
+      const file = join(f.directory, 'house-security.json');
+      const confirmed = readFileSync(file, 'utf8');
+      const { fsyncSync, renameSync } = fs;
+      let failed = false;
+      let rollbackFailed = false;
+      let publishedSyncs = 0;
+      const sync = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+        if (
+          !failed &&
+          fs.fstatSync(fd).isDirectory() &&
+          readFileSync(file, 'utf8') !== confirmed &&
+          ++publishedSyncs === (stage === 'publish' ? 1 : 2)
+        ) {
+          failed = true;
+          throw Object.assign(new Error('Directory sync failed'), { code: 'EIO' });
+        }
+        fsyncSync(fd);
+      });
+      // At commit, keep the disk unavailable for the immediate rollback too.
+      const rename = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+        if (failed && stage === 'commit' && String(from).startsWith(file + '.')) {
+          rollbackFailed = true;
+          throw Object.assign(new Error('Read-only disk'), { code: 'EROFS' });
+        }
+        renameSync(from, to);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(f.control.startScene('home'), (error) => {
+          assert.ok(!isUncertainReplacement(error));
+          assert.equal((error as { statusCode: number }).statusCode, 503);
+          return true;
+        });
+        assert.ok(failed);
+        assert.equal(rollbackFailed, stage === 'commit');
+        assert.equal(f.house.snapshot().desiredArmed, true);
+        assert.ok(f.house.snapshot().error);
+        assert.ok(f.engine.calls.every((call) => call.value));
+      } finally {
+        rename.mock.restore();
+        sync.mock.restore();
+        syncBuiltinESMExports();
+      }
+      await f.control.close();
+      await f.scenes.stop();
+      const engine = new Engine();
+      const scenes = new Scenes(engine, { directory: f.directory });
+      const house = new HouseSecurity(engine, scenes, { directory: f.directory });
+      t.after(async () => {
+        house.stop();
+        await scenes.stop();
+      });
+      house.start();
+      await pending(() => !house.busy);
+      assert.equal(house.snapshot().desiredArmed, true);
+      assert.deepEqual(
+        engine.calls.map((call) => call.value),
+        [true, true],
+      );
+      assert.equal(readFileSync(file, 'utf8'), confirmed);
+    },
+  );
+}
 
 test('storage failure refuses the mode and all extras; a corrupt journal is kept and grants no hub leases', async (t) => {
   const f = fixture(t);

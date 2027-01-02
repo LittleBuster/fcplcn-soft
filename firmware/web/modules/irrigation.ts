@@ -146,14 +146,19 @@ export function createIrrigationUI(context: T.UI) {
     if (!model.fresh || !draft || !settingsEqual(model, draft, saved) || model.uncertain.has(id))
       return;
     const value = !saved.enabled;
+    const baseRevision = model.snapshot!.revision;
     context.controllerCommand(model, 'item-enabled', id, async (version) => {
       const current = model.snapshot?.items.find((row) => row.id === id);
       if (!model.fresh || !settingsEqual(model, draft, current))
         throw new Error('Настройки правила изменились. Загрузите их ещё раз.');
-      const reply = await context.post('/controllers/irrigation/enabled', { id, value });
+      const reply = await context.post('/controllers/irrigation/enabled', {
+        expectedBootId: model.snapshot!.expectedBootId,
+        id,
+        value,
+        ...(model.snapshot!.commandRevisionVersion === 1 && { baseRevision }),
+      });
       if (!state.authenticated || state.sessionVersion !== version) return;
       if (!reply.ok) throw new Error('PLC не подтвердил изменение правила.');
-      model.errors.delete(id);
       context.acceptControllerSnapshot(model, reply);
       context.controllerNotice(
         model,

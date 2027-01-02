@@ -119,8 +119,7 @@ export function PultScenes({
     current.results.some(({ controller }) => controller === 'leaks' || controller === 'heating')
       ? current
       : null;
-  const configBlocked =
-    !canConfigure || !hubAvailable || runner.busy || manualBusy || Boolean(runner.storageError);
+  const configBlocked = !canConfigure || !hubAvailable || runner.busy || manualBusy;
   return (
     <>
       <div class="pult-section-heading">

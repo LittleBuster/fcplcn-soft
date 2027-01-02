@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-from .backups import make_backup, restore_backup, restore_cloud_address
+from .backups import make_backup, recovery_candidate, restore_backup, restore_cloud_address
 from .cloud_endpoint import (
     choose_endpoint,
     endpoint_ip,
@@ -26,10 +26,17 @@ from .common import (
     point_release,
     read_json,
 )
-from .docker import HUB_DATABASE_VOLUME, HUB_RECORDINGS_VOLUME, Stack, installed_stack
+from .docker import (
+    HUB_DATABASE_VOLUME,
+    HUB_RECORDINGS_VOLUME,
+    Stack,
+    installed_stack,
+    list_docker_volumes,
+)
 from .hub_restore import restore_hub_zip
 from .progress import DeploymentProgress
 from .recovery import (
+    begin_recovery,
     finish_recovery,
     pending_recovery,
     recovery_command,
@@ -181,8 +188,28 @@ def selected_ref(args):
     return "main"
 
 
+def resume_switch(args, runner, state, checkpoint):
+    """Recheck the pinned target and finish publication without overwriting live data."""
+    current = installed_stack(runner, state)
+    validate_identity(args, current.metadata)
+    target = recovery_candidate(runner, state, checkpoint, current)
+    if (
+        any(target.metadata[key] != current.metadata[key] for key in ("role", "project", "platform"))
+        or target.record["schema"] != current.record["schema"]
+        or target.uses_hub_database != current.uses_hub_database
+    ):
+        raise DeploymentError("Не совпадают параметры установки для продолжения запуска.")
+    target.start(verify_https=checkpoint.get("verifyHttps") is True)
+    publish(target, current)
+    DeploymentProgress.note("Переключение версии завершено. Текущие данные сохранены.")
+
+
 ## @brief Prepare a release, protect existing data and publish after readiness checks.
 def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
+    if args.action == "install":
+        checkpoint = pending_recovery(state)
+        if checkpoint and checkpoint["phase"] == "switch":
+            return resume_switch(args, runner, state, checkpoint)
     progress = DeploymentProgress(6, on_stage=on_stage)
     with progress.stage("Проверка параметров и текущей установки"):
         require_recovered(state)
@@ -206,15 +233,12 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
                     if args.role == "hub"
                     else ["private", "broker", "cloud", "database", "caddy-data", "caddy-config"]
                 )
-                for suffix in suffixes:
-                    result = runner.run(
-                        prefix + ["volume", "inspect", metadata["project"] + "_" + suffix],
-                        check=False,
+                existing = list_docker_volumes(runner, prefix)
+                if any(metadata["project"] + "_" + suffix in existing for suffix in suffixes):
+                    raise DeploymentError(
+                        "Найдены данные прежней неуправляемой установки. "
+                        "Сохраните их и выберите другой --project."
                     )
-                    if result.returncode == 0:
-                        raise DeploymentError(
-                            "Найдены данные прежней неуправляемой установки. Сохраните их и выберите другой --project; автоматическая замена отменена."
-                        )
     readiness = "Запуск контейнеров и проверка готовности"
     if restart:
         with progress.stage(readiness):
@@ -259,7 +283,7 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
     with progress.stage("Подготовка Docker-образов и проверка совместимости"):
         candidate = Stack(runner, state, metadata, record)
         if old:
-            candidate.prepare_hub_database()
+            candidate.prepare_hub_database(migrating=not old.uses_hub_database)
         # All downloads/builds finish before interrupting a running installation.
         progress.note("Подготавливаю образ приложения.")
         candidate.prepare_image(image=args.image, source_build=args.source_build)
@@ -288,7 +312,8 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
                 atomic_json(old.release / "release.json", {**old.record, **origin})
             progress.total = 3
         else:
-            candidate.pin_release()
+            if old or args.role != "cloud":
+                candidate.pin_release()
             if not existing_metadata:
                 # A failed first start can be retried without mistaking our volumes for foreign data.
                 atomic_json(state / "metadata.json", metadata)
@@ -296,22 +321,32 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
         print("Выбранная версия FCPLCn уже установлена. Данные и службы не изменены.")
         return
 
+    verify_https = args.role == "cloud" and (not old or bool(web_commit))
     checkpoint = None
     if old:
         with progress.stage("Резервная копия перед обновлением"):
-            backup = make_backup(old, restart=False, automatic=True, activity=progress.activity)
-            if (
+            migrating = (
                 record["schema"] != old.record["schema"]
                 or candidate.uses_hub_database != old.uses_hub_database
-            ):
-                checkpoint = save_recovery(candidate, "update", backup)
+            )
+            resume = old if old.running() else None
+            backup = make_backup(old, restart=False, automatic=True, activity=progress.activity)
+            checkpoint = begin_recovery(
+                candidate, "update" if migrating else "switch", backup,
+                resume=resume, verify_https=verify_https,
+            )
     else:
         with progress.stage("Подготовка настроек и хранилищ новой установки"):
             with progress.activity("Подготавливаю конфигурацию служб"):
                 candidate.initialize()
+            if args.role == "cloud":
+                # setup.sh creates the .env file required to resolve the cloud Compose model.
+                progress.note("Получаю образы PostgreSQL, MQTT-брокера и Caddy.")
+                candidate.pull_services(candidate.resolved_config(override=False))
+                candidate.pin_release()
     try:
         with progress.stage(readiness):
-            if args.role == "cloud" and (not old or web_commit):
+            if verify_https:
                 candidate.start(verify_https=True)
             else:
                 candidate.start()
@@ -320,10 +355,11 @@ def deploy(args, runner, state, checkout, *, web_commit=None, on_stage=None):
         try:
             candidate.stop()
         except DeploymentError:
-            print("Не все службы удалось остановить; проверьте status перед повторным запуском.")
+            progress.note("Не все службы удалось остановить. Проверьте status перед повтором.")
         if old:
-            if checkpoint is None:
+            if checkpoint["phase"] == "switch":
                 old.start()
+                finish_recovery(old)
                 print("Новая версия не запустилась; прежняя версия кода снова работает.")
             else:
                 print(
@@ -364,11 +400,14 @@ def rollback(args, runner, state):
             "--backup с согласованной копией."
         )
     confirm("Вернуть предыдущую версию кода, сохранив текущие данные?", args.yes)
+    resume = old if old.running() else None
     backup = make_backup(old, restart=False, automatic=True)
+    begin_recovery(target, "switch", backup, resume=resume)
     try:
         target.start()
     except BaseException:
         old.start()
+        finish_recovery(old)
         raise
     publish(target, old)
     print(f"Возвращена предыдущая версия кода. Данные сохранены; копия: {backup}")
@@ -477,7 +516,7 @@ def change_cloud_address(args, old, checkout):
     checkpoint = None
     try:
         with progress.stage("Изменение адреса и перевыпуск сертификата MQTT"):
-            checkpoint = save_recovery(old, "change-address", backup)
+            checkpoint = save_recovery(old, "change-address", backup, address_files_pending=True)
             # Use this installer's migration helper even on releases predating the command.
             old.runner.run(
                 [
@@ -491,6 +530,7 @@ def change_cloud_address(args, old, checkout):
                 label="Проверка прежнего адреса, проекта и обновление настроек облака",
             )
         with progress.stage("Запуск служб и проверка HTTPS по новому адресу"):
+            checkpoint = save_recovery(candidate, "change-address", backup)
             candidate.start(verify_https=True)
             atomic_json(old.state / "metadata.json", candidate.metadata)
             finish_recovery(candidate)
@@ -499,8 +539,10 @@ def change_cloud_address(args, old, checkout):
         try:
             if checkpoint:
                 old.stop_project()
+                save_recovery(old, "change-address", backup, address_files_pending=True)
                 restore_cloud_address(old, backup)
                 atomic_json(old.state / "metadata.json", old.metadata)
+                save_recovery(old, "change-address", backup)
             old.start()
             finish_recovery(old)
         except BaseException:
@@ -563,7 +605,7 @@ def operate(args, runner, state, checkout):
     if args.action == "status" and (checkpoint := pending_recovery(state)):
         validate_identity(args, checkpoint)
         print(
-            "Установка ожидает восстановления данных. Выполните "
+            "Установка ожидает восстановления. Выполните "
             + recovery_command(state, checkpoint)
         )
         runner.run(

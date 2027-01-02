@@ -14,6 +14,7 @@ const os: typeof import('node:os') = require('node:os');
 const path: typeof import('node:path') = require('node:path');
 const { canonicalBoardId, legacyBoardId } = require('../../simulator/board_profiles_mock.cts');
 const { demoRoms } = require('../../simulator/meteo_mock.cts');
+const { defaultBoilerProtection } = require('../../simulator/boiler_protection_mock.cts');
 
 /** @brief Round-trip a portable configuration between isolated PLCs and reject invalid restores atomically. */
 async function checkBackup({
@@ -325,6 +326,25 @@ async function checkBackup({
     );
     assert.equal(document.controllers.thermostats.items[0].inputId, 'in-0/3');
 
+    const rows = document.controllers.thermostats.items.map(
+      ({ enabled, ...item }: Fixture) => item,
+    );
+    Object.assign(rows[0], { minOnSeconds: 86400, minOffSeconds: 0 });
+    const timedResponse = await post(sourceContext, sourceUrl, '/controllers/thermostats', {
+      baseRevision: source.thermostats.snapshot().revision,
+      enabled: true,
+      items: rows,
+    });
+    assert.equal(timedResponse.status(), 200);
+    const timed = await (
+      await sourceContext.request.get(`${sourceUrl}/api/v1/config/backup`)
+    ).json();
+    assert.equal(timed.version, 24);
+    assert.deepEqual(timed.controllers.thermostats.items, [
+      { ...document.controllers.thermostats.items[0], minOnSeconds: 86400, minOffSeconds: 0 },
+      { ...document.controllers.thermostats.items[1], minOnSeconds: 60, minOffSeconds: 60 },
+    ]);
+
     await page.goto(targetUrl);
     await page.locator('#login-form button').click();
     await page.locator('#app-view').waitFor({ state: 'visible' });
@@ -413,8 +433,12 @@ async function checkBackup({
       assert.equal(target.rebootCount, 0);
     }
     /** @brief Apply one deliberate backup mutation and assert the expected rejection. */
-    async function reject(change: (document: Fixture) => void, status: number) {
-      const invalid = clone(document);
+    async function reject(
+      change: (document: Fixture) => void,
+      status: number,
+      original = document,
+    ) {
+      const invalid = clone(original);
       change(invalid);
       assert.equal(
         (
@@ -442,6 +466,32 @@ async function checkBackup({
     await reject((doc: Fixture) => {
       doc.controllers.thermostats.items[0].minOffSeconds = 86401;
     }, 400);
+    for (const field of ['minOnSeconds', 'minOffSeconds']) {
+      await reject(
+        (doc) => {
+          delete doc.controllers.thermostats.items[1][field];
+        },
+        400,
+        timed,
+      );
+      await reject(
+        (doc) => {
+          doc.controllers.thermostats.items[0][field] = 86401;
+        },
+        400,
+        timed,
+      );
+    }
+    await reject(
+      (doc) => {
+        Object.assign(doc.controllers.thermostats.items[0], {
+          minOnSeconds: 60,
+          minOffSeconds: 60,
+        });
+      },
+      400,
+      timed,
+    );
     for (const invalid of ['missing', 'range'])
       await reject((doc: Fixture) => {
         doc.version = 6;
@@ -682,6 +732,29 @@ async function checkBackup({
       ).status(),
       400,
     );
+    /** @brief Restore through browser preview, then re-export persisted settings after reboot. */
+    async function restoreAndRead(backup: Fixture) {
+      await page.locator('#tab-system').click();
+      await upload(`restore-v${backup.version}.json`, backup);
+      await page.locator('#config-backup-preview').waitFor({ state: 'visible' });
+      const response = page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/config/restore'),
+      );
+      await page.locator('#config-backup-restore').click();
+      assert.equal((await response).status(), 200);
+      await page.waitForTimeout(1150);
+      await page.locator('#login-password').fill(accountPassword);
+      await page.locator('#login-form button').click();
+      await page.locator('#app-view').waitFor({ state: 'visible' });
+      return (await targetContext.request.get(`${targetUrl}/api/v1/config/backup`)).json();
+    }
+    const restoredTimed = await restoreAndRead(timed);
+    assert.equal(restoredTimed.version, 24);
+    assert.deepEqual(restoredTimed.controllers, timed.controllers);
+    assert.equal(target.thermostats.snapshot().items[0].minOffSeconds, 0);
+    assert.equal(target.thermostats.snapshot().items[0].minOnSeconds, 86400);
+    assert.equal(target.thermostats.snapshot().items[1].minOnSeconds, 60);
+
     // A true v1 file contains sockets only and deliberately resets the newer
     // module to empty/OFF, preserving the legacy socket states and aliases.
     for (const version of [7, 6, 5, 4, 3, 2, 1]) {
@@ -709,22 +782,12 @@ async function checkBackup({
         }
       if (version < 3) delete legacy.controllers.meteo;
       if (version === 1) delete legacy.controllers.lights;
-      await page.locator('#tab-system').click();
-      await upload(`legacy-v${version}.json`, legacy);
-      await page.locator('#config-backup-preview').waitFor({ state: 'visible' });
-      const response = page.waitForResponse((response) =>
-        response.url().endsWith('/api/v1/config/restore'),
-      );
-      await page.locator('#config-backup-restore').click();
-      assert.equal((await response).status(), 200);
-      await page.waitForTimeout(1150);
-      await page.locator('#login-password').fill(accountPassword);
-      await page.locator('#login-form button').click();
-      await page.locator('#app-view').waitFor({ state: 'visible' });
-      const migrated = await (
-        await targetContext.request.get(`${targetUrl}/api/v1/config/backup`)
-      ).json();
+      const migrated = await restoreAndRead(legacy);
       assert.equal(migrated.version, 10);
+      for (const row of target.thermostats.snapshot().items) {
+        assert.equal(row.minOnSeconds, 60);
+        assert.equal(row.minOffSeconds, 60);
+      }
       assert.deepEqual(migrated.controllers.sockets, document.controllers.sockets);
       assert.deepEqual(
         migrated.controllers.meteo,
@@ -749,6 +812,33 @@ async function checkBackup({
       );
     }
     assert.equal(target.hardware.snapshot().relays[2].value, false);
+    // Restoring power leaves a durable module revision. Run this case after legacy exports.
+    const combined = clone(timed);
+    combined.controllers.power = {
+      enabled: true,
+      items: [{ id: 'mains', name: 'Сеть', phaseCount: 1, inputIds: ['in-0/4'], notify: false }],
+    };
+    combined.controllers.heating = {
+      enabled: true,
+      boilerRelayId: 'rly-0/6',
+      pumpRelayId: 'rly-0/7',
+      floorThermostatIds: ['backup-heat'],
+      airThermostatIds: [],
+      valveOpenDelaySeconds: 180,
+      supplyMeteoId: 'backup-ds',
+      returnMeteoId: '',
+      restartRelayId: '',
+      pumpSupplyMeteoId: '',
+      pumpReturnMeteoId: '',
+      boilerProtection: { ...defaultBoilerProtection, powerLineId: 'mains' },
+      pumpOnDelaySeconds: 7,
+      pumpOffDelaySeconds: 23,
+      floorProbes: [{ thermostatId: 'backup-heat', meteoId: 'backup-ds' }],
+    };
+    const restoredCombined = await restoreAndRead(combined);
+    assert.equal(restoredCombined.version, 24);
+    assert.deepEqual(restoredCombined.controllers, combined.controllers);
+
     assert.deepEqual(errors, []);
     console.log(
       'FCPLCn backup browser checks passed: saved-only download, private secrets/verifier, legacy-alias to canonical roundtrip, full second-device restore, target identity, atomic rejection/profile/CAS/storage errors, own reboot, redacted normal API, mobile.',

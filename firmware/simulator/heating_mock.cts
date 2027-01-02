@@ -355,10 +355,13 @@ function createHeatingMock({
     const time = now();
     const supply = temperature(current.supplyMeteoId);
     const holdBoiler = protection.holdBoiler(current, time, supply);
-    if (inhibit) {
+    // Let an existing restart pulse finish. Normal operation needs a healthy journal
+    // and a full valve-opening delay after recovery.
+    const storageFault = current.enabled && !holdBoiler && !hardware.stateStorageSnapshot().valid;
+    if (inhibit || storageFault) {
       error = '';
       stop();
-      error ||= inhibit;
+      error ||= inhibit || 'Автоматика отопления временно заблокирована';
       protection.observe(current, time, supply, false);
       return;
     }

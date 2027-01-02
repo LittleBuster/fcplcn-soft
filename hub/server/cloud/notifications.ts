@@ -62,7 +62,7 @@ async function limitAlarmPhotos(sql: HubSql) {
   await sql.query(
     `UPDATE hub_cloud_notification_outbox SET jpeg=NULL WHERE event_id IN (
        SELECT event_id FROM hub_cloud_notification_outbox WHERE jpeg IS NOT NULL
-       ORDER BY observed_at DESC, event_id DESC OFFSET $1
+       ORDER BY queue_position DESC NULLS LAST, observed_at DESC, event_id DESC OFFSET $1
      )`,
     [MAX_ALARM_PHOTOS],
   );
@@ -98,10 +98,7 @@ export async function enqueueCloudNotifications(
 
 /** @brief Check that the cloud accepted the delivered events. */
 async function acknowledged(response: Response): Promise<boolean> {
-  if (response.status !== 200 || !response.body) {
-    await response.body?.cancel();
-    return false;
-  }
+  if (!response.body) return false;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -234,7 +231,8 @@ export class HubCloudNotifications {
             AND observed_at > now() - interval '168 hours'
             AND ($5 OR (metadata->>'kind') IS DISTINCT FROM 'offline')
             AND ($6 OR metadata->>'kind' = 'offline')
-          ORDER BY (metadata->>'kind' IS NOT DISTINCT FROM 'offline'), observed_at, event_id LIMIT $4`,
+          ORDER BY (metadata->>'kind' IS NOT DISTINCT FROM 'offline'),
+                   queue_position NULLS FIRST, observed_at, event_id LIMIT $4`,
         [...identity(target), batchSize, connections, alarms],
       );
       const current = this.store.privateConfig();
@@ -281,43 +279,47 @@ export class HubCloudNotifications {
           events.pop();
           body = JSON.stringify(payload);
         }
+        let response: Response;
         try {
           const timeout = hasPhoto ? 9000 : requestTimeoutMs;
-          const response = await send(body, timeout);
+          response = await send(body, timeout);
           // A photo failure can precede the first schema rejection on the text fallback.
-          if (response.status !== 400 || !events.some(({ metadata }) => metadata)) return response;
-          await response.body?.cancel();
-          for (const event of events) delete event.metadata;
-          return await send(JSON.stringify(payload), timeout);
+          if (response.status === 400 && events.some(({ metadata }) => metadata)) {
+            await response.body?.cancel();
+            signal.throwIfAborted();
+            for (const event of events) delete event.metadata;
+            response = await send(JSON.stringify(payload), timeout);
+          }
+          // A reset may also interrupt the receipt after the cloud committed the events.
+          if (response.status === 200) return await acknowledged(response);
         } catch (error) {
-          if (
-            hasPhoto &&
-            !signal.aborted &&
-            error instanceof Error &&
-            error.name === 'TimeoutError'
-          )
-            return undefined;
+          // Transport and receipt failures (including truncated JSON) can differ by proxy.
+          if (hasPhoto && !signal.aborted) return false;
           throw error;
         }
+        if (response.status === 429) {
+          // Link rate limits must not hold up the first leak, security or power alarm.
+          const seconds = Number(response.headers.get('retry-after'));
+          const wait =
+            Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 900) * 1000 : pollMs;
+          this.cooldown[channel] = performance.now() + wait;
+          this.pending = true;
+        }
+        // A broken error body must not change the decision made from the HTTP status.
+        await response.body?.cancel().catch(() => {});
+        if (hasPhoto && ([400, 408, 413].includes(response.status) || response.status >= 500))
+          return false;
+        throw new Error('Cloud notifications not acknowledged');
       };
       const hasPhoto = events.some(({ jpeg }) => jpeg);
-      let response = await upload(hasPhoto);
-      // Older cloud versions reject the attachment field. A slow upload must not hide the alarm.
-      if (hasPhoto && (!response || response.status === 400 || response.status === 413)) {
-        await response?.body?.cancel();
+      let accepted = await upload(hasPhoto);
+      if (hasPhoto && !accepted) {
+        // Keep the original event IDs so a lost receipt cannot create duplicate deliveries.
+        signal.throwIfAborted();
         for (const event of events) delete event.jpeg;
-        response = await upload(false);
+        accepted = await upload(false);
       }
-      if (!response) throw new Error('Cloud notifications not acknowledged');
-      if (response.status === 429) {
-        // Link rate limits must not hold up the first leak, security or power alarm.
-        const seconds = Number(response.headers.get('retry-after'));
-        const wait =
-          Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 900) * 1000 : pollMs;
-        this.cooldown[channel] = performance.now() + wait;
-        this.pending = true;
-      }
-      if (!(await acknowledged(response))) throw new Error('Cloud notifications not acknowledged');
+      if (!accepted) throw new Error('Cloud notifications not acknowledged');
       if (channel === 'connections')
         this.cooldown.connections = performance.now() + connectionBatchMs;
       await sql.query(

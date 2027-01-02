@@ -31,6 +31,7 @@ struct RelayReading {
 /** @brief Temperature and valve evidence from a thermostat in the current controller cycle. */
 struct ValveReading {
     RelayReading relay;
+    TemperatureGuard temperature{};
     std::optional<double> temperatureC;
     bool demand = false;
     bool healthy = false;
@@ -46,10 +47,17 @@ struct ValveWait {
     std::uint32_t generation = 0;
 };
 
+/** @brief One ready valve and, for a boiler fed by the floor, its running pump. */
+struct HeatPermit {
+    std::int64_t expiresAtUs = 0;
+    TemperatureGuard temperature{};
+    HardwareRelayGuard valve{};
+    HardwareRelayGuard pump{};
+};
+
 /** @brief Latest ready paths and full evidence needed to authorize normal pump run-on. */
 struct ReadyPaths {
-    std::int64_t floor = 0;
-    std::int64_t air = 0;
+    HeatPermit floor, air;
     std::int64_t floorHealthyUntilUs = 0;
     std::int64_t floorOpeningUntilUs = 0;
     std::array<std::uint32_t, kSocketMaxItems> floorGenerations{};
@@ -270,6 +278,7 @@ ValveReading read_valve(const Configuration& thermostats, std::size_t row)
     const auto now = esp_timer_get_time();
     if (!sample.available || sample.cached || now >= sample.expiresAtUs)
         return result;
+    result.temperature = {item.meteoId, sample.remoteSequence};
     result.temperatureC = sample.value;
     result.expiresAtUs = std::min(result.relay.expiresAtUs, sample.expiresAtUs);
 
@@ -386,8 +395,11 @@ ReadyPaths ready_paths(const Configuration& config, const Configuration& thermos
         else
             wait.expiresAtUs = valve.expiresAtUs;
         if (valve_ready(valve_delay(settings, slot), valve, runtime, wait, now)) {
-            auto& expiry = floor ? paths.floor : paths.air;
-            expiry = std::max(expiry, valve.expiresAtUs);
+            auto& path = floor ? paths.floor : paths.air;
+            if (valve.expiresAtUs > path.expiresAtUs)
+                path = {valve.expiresAtUs,
+                        valve.temperature,
+                        {thermostats.items[row].relayId, valve.relay.generation}};
         } else if (floor)
             paths.floorOpeningUntilUs = std::max(paths.floorOpeningUntilUs, valve.expiresAtUs);
     }
@@ -421,14 +433,14 @@ void report_error(std::string_view error)
  * @param[in] name Human-readable output role for event logging.
  * @param[in,out] last Last confirmed observation, updated on success.
  * @param[in] desired Requested logical output value.
- * @param[in] expiresAtUs Absolute monotonic expiry in microseconds, used for ON only.
+ * @param[in] permit Supporting relays and absolute monotonic expiry, used for ON only.
  * @return True on confirmed desired feedback or when an unassigned output can stay OFF.
  */
 bool apply_output(std::string_view id,
                   const char* name,
                   RelayReading& last,
                   bool desired,
-                  std::int64_t expiresAtUs = 0)
+                  const HeatPermit& permit = {})
 {
     if (id.empty()) {
         last = {};
@@ -438,12 +450,21 @@ bool apply_output(std::string_view id,
     auto current = read_relay(id);
     if (desired
         && (!current.actual.has_value() || current.generation != last.generation
-            || current.actual != last.actual || esp_timer_get_time() >= expiresAtUs))
+            || current.actual != last.actual || esp_timer_get_time() >= permit.expiresAtUs))
         return false;
     if (current.actual != desired) {
         esp_err_t result;
         if (desired) {
-            result = hardware_io_set_relay_until(id, true, expiresAtUs);
+            // A pump run-on without an open valve can only keep an existing ON.
+            if (permit.valve.id.empty())
+                return false;
+            const std::array requiredOn{permit.valve, permit.pump};
+            result = set_temperature_relay(id,
+                                           permit.expiresAtUs,
+                                           last.generation,
+                                           permit.temperature,
+                                           requiredOn.data(),
+                                           permit.pump.id.empty() ? 1 : 2);
         } else {
             // An expired request must never prevent safety OFF.
             const OperationContext safetyContext{};
@@ -533,12 +554,20 @@ bool matches_output(std::string_view id, const RelayReading& observed, const Rel
 /**
  * @brief Radiators can request the boiler independently of the floor pump.
  * @param[in] paths Deadline for each branch's best ready valve.
+ * @param[in] pumpId Profile relay assigned to the floor pump.
  * @param[in] pump Confirmed pump feedback and its expiry.
- * @return The latest active branch deadline in monotonic microseconds, or zero.
+ * @return The longest-lived active branch, preferring the independent radiator on ties.
  */
-std::int64_t boiler_permit(const ReadyPaths& paths, const RelayReading& pump)
+HeatPermit boiler_permit(const ReadyPaths& paths, std::string_view pumpId, const RelayReading& pump)
 {
-    return std::max(paths.air, pump.actual == true ? std::min(paths.floor, pump.expiresAtUs) : 0);
+    const auto floorExpiry = std::min(paths.floor.expiresAtUs, pump.expiresAtUs);
+    if (pump.actual == true && floorExpiry > paths.air.expiresAtUs) {
+        auto permit = paths.floor;
+        permit.expiresAtUs = floorExpiry;
+        permit.pump = {pumpId, pump.generation};
+        return permit;
+    }
+    return paths.air;
 }
 
 /**
@@ -549,20 +578,20 @@ std::int64_t boiler_permit(const ReadyPaths& paths, const RelayReading& pump)
  * @param thermostat_revision Current thermostat configuration epoch.
  * @param now Current monotonic time.
  * @param allow_start Whether the module can energize previously OFF outputs.
- * @return Deadline for pump ON, or zero. Run-on never creates any boiler authorization.
+ * @return Permission to start or continue pump operation. Run-on never authorizes a start.
  * @pre Hold controller_mutex and confirm the pump's current feedback first.
  */
-std::int64_t pump_permit(const HeatingSettings& settings,
-                         const ReadyPaths& paths,
-                         const RelayReading& pump,
-                         std::uint32_t thermostat_revision,
-                         std::int64_t now,
-                         bool allow_start)
+HeatPermit pump_permit(const HeatingSettings& settings,
+                       const ReadyPaths& paths,
+                       const RelayReading& pump,
+                       std::uint32_t thermostat_revision,
+                       std::int64_t now,
+                       bool allow_start)
 {
     auto& timing = heating.floorPump;
-    const bool ready = now < paths.floor;
+    const bool ready = now < paths.floor.expiresAtUs;
     const bool regular = ready && (allow_start || pump.actual == true);
-    auto permit = regular ? paths.floor : 0;
+    auto permit = regular ? paths.floor : HeatPermit{};
     if (!ready && !paths.floorDemand && settings.pumpOffDelaySeconds && pump.actual == true
         && now < timing.evidenceUntilUs && now < paths.floorHealthyUntilUs
         && timing.thermostatRevision == thermostat_revision
@@ -571,12 +600,13 @@ std::int64_t pump_permit(const HeatingSettings& settings,
             timing.offAtUs =
                 now + static_cast<std::int64_t>(settings.pumpOffDelaySeconds) * 1'000'000;
         if (now < timing.offAtUs)
-            permit = std::min({timing.offAtUs, paths.floorHealthyUntilUs, pump.expiresAtUs});
+            permit.expiresAtUs =
+                std::min({timing.offAtUs, paths.floorHealthyUntilUs, pump.expiresAtUs});
     }
-    if (regular || now >= permit)
+    if (regular || now >= permit.expiresAtUs)
         timing.offAtUs = 0;
     timing.wasFloorDriven = regular;
-    timing.evidenceUntilUs = now < permit ? paths.floorHealthyUntilUs : 0;
+    timing.evidenceUntilUs = now < permit.expiresAtUs ? paths.floorHealthyUntilUs : 0;
     timing.openingUntilUs = !ready ? paths.floorOpeningUntilUs : 0;
     timing.thermostatRevision = thermostat_revision;
     timing.generations = paths.floorGenerations;
@@ -828,8 +858,7 @@ static void run_heating_cycle(bool allow_start)
         safe_off(config, {});
         return;
     }
-    if (!initialized || worker_error != ESP_OK || settings_restore_pending()
-        || !state_storage_healthy()) {
+    if (!initialized || worker_error != ESP_OK || settings_restore_pending()) {
         safe_off(config, "Автоматика отопления временно заблокирована");
         return;
     }
@@ -863,17 +892,17 @@ static void run_heating_cycle(bool allow_start)
     auto paths = ready_paths(config, thermostats);
     auto now = esp_timer_get_time();
     // Withdraw an existing boiler request before changing a pump that no longer serves it.
-    if (boiler.actual == true && now >= boiler_permit(paths, pump)
+    if (boiler.actual == true && now >= boiler_permit(paths, settings.pumpRelayId, pump).expiresAtUs
         && !apply_output(settings.boilerRelayId, "Запрос котла", heating.boiler, false)) {
         safe_off(config, "Реле запроса котла не подтвердило выключение");
         return;
     }
 
     now = esp_timer_get_time();
-    const auto pump_deadline =
+    const auto pumpPermit =
         pump_permit(settings, paths, pump, thermostats.revision, now, allow_start);
-    const bool pumpDemand = now < pump_deadline;
-    if (!apply_output(settings.pumpRelayId, "Насос", heating.pump, pumpDemand, pump_deadline)) {
+    const bool pumpDemand = now < pumpPermit.expiresAtUs;
+    if (!apply_output(settings.pumpRelayId, "Насос", heating.pump, pumpDemand, pumpPermit)) {
         safe_off(config, "Реле насоса не подтвердило переключение");
         return;
     }
@@ -882,7 +911,7 @@ static void run_heating_cycle(bool allow_start)
     if (startingPump) {
         paths = ready_paths(config, thermostats);
         now = esp_timer_get_time();
-        if (now >= paths.floor) {
+        if (now >= paths.floor.expiresAtUs) {
             safe_off(config, "Готовность клапана пола потеряна при запуске насоса");
             return;
         }
@@ -893,11 +922,12 @@ static void run_heating_cycle(bool allow_start)
         return;
     }
 
-    const auto boilerDeadline = boiler_permit(paths, pumpFeedback);
+    const auto boilerPermit = boiler_permit(paths, settings.pumpRelayId, pumpFeedback);
     const bool boilerWasOn = heating.boiler.actual == true;
-    const bool boilerDemand = esp_timer_get_time() < boilerDeadline && (allow_start || boilerWasOn);
+    const bool boilerDemand =
+        esp_timer_get_time() < boilerPermit.expiresAtUs && (allow_start || boilerWasOn);
     if (!apply_output(
-            settings.boilerRelayId, "Запрос котла", heating.boiler, boilerDemand, boilerDeadline)) {
+            settings.boilerRelayId, "Запрос котла", heating.boiler, boilerDemand, boilerPermit)) {
         safe_off(config, "Реле запроса котла не подтвердило переключение");
         return;
     }
@@ -905,7 +935,8 @@ static void run_heating_cycle(bool allow_start)
         const auto currentPaths = ready_paths(config, thermostats);
         const auto currentPump = read_relay(settings.pumpRelayId);
         if (!matches_output(settings.pumpRelayId, currentPump, heating.pump)
-            || esp_timer_get_time() >= boiler_permit(currentPaths, currentPump)) {
+            || esp_timer_get_time()
+                   >= boiler_permit(currentPaths, settings.pumpRelayId, currentPump).expiresAtUs) {
             safe_off(config, "Готовый контур отопления потерян при запуске котла");
             return;
         }
@@ -969,7 +1000,10 @@ void heating_step_locked(bool allow_start)
                             ? probe_temperature(settings.supplyMeteoId)
                             : TemperatureSample{};
     const auto cutUntil = heating.protection.cutUntilUs;
-    if (cutUntil == 0)
+    const bool outage = std::exchange(heating_storage_shutdown_pending, false);
+    if (config.enabled && (outage || !state_storage_healthy()))
+        safe_off(config, "Автоматика отопления временно заблокирована");
+    else if (cutUntil == 0)
         run_heating_cycle(allow_start);
     else {
         const auto now = esp_timer_get_time();

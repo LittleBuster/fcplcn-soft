@@ -127,6 +127,20 @@ async function fixture(dir: string) {
     sensors: [{ id: 'leak', name: 'Кухня', wet: false, inputId: 'in-0/3', contact: 'no' }],
   };
   const home = { id: randomUUID(), name: 'Загородный дом', role: 'owner', canConfigure: true };
+  const pending = {
+    scene: Promise.withResolvers<'completed' | 'failed'>(),
+    close: Promise.withResolvers<void>(),
+    starts: 0,
+    closes: 0,
+    water,
+  };
+  const leakModule = {
+    expectedBootId: 'start-1',
+    revision: 7,
+    enabled: true,
+    ports: { relays: [water.relayId], inputs: [water.sensors[0].inputId] },
+    items: [water],
+  };
   const guard = { active: false, online: true, lastTouch: new Date().toISOString() };
   const zones = [
     { id: 'door', name: 'Дверь', sensorType: 'reed', inputId: 'in-0/15', entryDelay: false },
@@ -204,7 +218,12 @@ async function fixture(dir: string) {
   const managementToken = randomUUID();
   const extraBoards = ['kincony-b16', 'kincony-b8', 'fcplc-080806-3v1', 'waveshare-lcd-4'];
   const plcs = new Map();
-  const demo: WireObject = { showEquipment: false, cameraWrites: [] };
+  const demo: WireObject = {
+    showEquipment: false,
+    cameraWrites: [],
+    socketBoot: 'boot-a',
+    socketReads: 0,
+  };
   const reading = { enabled: true, available: true, temperatureC: 21 };
   const climateModule = (item: WireObject) => ({
     fresh: true,
@@ -360,6 +379,12 @@ async function fixture(dir: string) {
     if (service && path !== '/devices/fcplcn-demo/service/controllers/leaks/valve') {
       const plc = plcs.get(service[1]);
       assert.ok(plc);
+      const sockets = '/devices/fcplcn-demo/service/controllers/sockets';
+      if (path.startsWith(sockets) && body?.expectedBootId !== undefined) {
+        if (body.expectedBootId !== demo.socketBoot) return json({ error: 'ПЛК перезапущен' }, 409);
+        delete body.expectedBootId;
+        bytes = JSON.stringify(body);
+      }
       const response = await fetch(
         'http://127.0.0.1:' + plc.address().port + '/api/v1/' + path.slice(service[0].length),
         {
@@ -371,7 +396,13 @@ async function fixture(dir: string) {
           body: bytes || undefined,
         },
       );
-      return json(await response.json(), response.status);
+      const result = await response.json();
+      if (response.ok && path === '/devices/fcplcn-demo/service/controllers') {
+        if (pending.starts) result.leaks = leakModule;
+        result.sockets.expectedBootId = demo.socketBoot;
+        demo.socketReads++;
+      } else if (response.ok && path.startsWith(sockets)) result.expectedBootId = demo.socketBoot;
+      return json(result, response.status);
     }
     if (path.startsWith('/plc-discovery/')) {
       assert.equal(target, base);
@@ -395,12 +426,30 @@ async function fixture(dir: string) {
       paired = true;
       return json({ deviceId }, 202);
     }
+    if (path === '/scenes/prepare/run') {
+      pending.starts++;
+      const status = await pending.scene.promise;
+      return json({ id: randomUUID(), sceneId: 'prepare', status });
+    }
     if (path === '/scenes/home/run') {
       assert.equal(req.method, 'POST');
       return json({ id: randomUUID(), sceneId: 'home', status: 'empty', results: [] });
     }
     if (path === '/devices/fcplcn-demo/service/controllers/leaks/valve') {
-      assert.deepEqual(body, { id: 'water', open: true, baseRevision: 7 });
+      if (body.open === false) {
+        assert.deepEqual(body, { id: 'water', open: false, expectedBootId: 'start-1' });
+        pending.closes++;
+        await pending.close.promise;
+        assert.ok(!res.destroyed, 'The dashboard scene cancelled the valve request');
+        water.valveOpen = false;
+        return json({ ok: true, ...leakModule });
+      }
+      assert.deepEqual(body, {
+        id: 'water',
+        open: true,
+        baseRevision: 7,
+        expectedBootId: 'start-1',
+      });
       water.valveOpen = true;
       return json({ ok: true, revision: 7, items: [water] });
     }
@@ -695,6 +744,7 @@ async function fixture(dir: string) {
     server,
     cert,
     demo,
+    pending,
     origin: 'https://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port,
     home,
     user,
@@ -840,7 +890,8 @@ const socketNames = [
 ];
 
 /** @brief Check socket creation, editing and failure recovery. */
-async function checkSocketTiles(plc: FrameLocator, sockets: WireObject) {
+async function checkSocketTiles(plc: FrameLocator, demo: WireObject) {
+  const { sockets } = demo;
   const add = plc.locator('#sockets-add');
   const grid = plc.locator('#sockets-items');
   const editor = plc.locator('dialog.plc-item-editor[open]');
@@ -916,11 +967,53 @@ async function checkSocketTiles(plc: FrameLocator, sockets: WireObject) {
   await prompt.locator('.cancel').click();
   await expect(editor).toBeVisible();
   assert.equal(sockets.counts.save, writes);
+
+  // An identical configuration on another boot must not inherit the previous confirmation.
+  await editor.locator('.socket-remove').click();
+  await expect(prompt).toContainText(first.name);
+  demo.socketBoot = 'boot-b';
+  demo.socketReads = 0;
+  // Polls run sequentially, so the first reply has reached the editor when the next one starts.
+  await expect.poll(() => demo.socketReads).toBeGreaterThanOrEqual(2);
+  await prompt.locator('[data-accept]').click();
+  const message = editor.locator('.item-message');
+  await expect
+    .poll(
+      async () => sockets.counts.save > writes || (await message.allTextContents()).some(Boolean),
+    )
+    .toBe(true);
+  assert.equal(sockets.snapshot().items.length, socketNames.length);
+  assert.equal(sockets.counts.save, writes);
+  await expect(message).toContainText('ПЛК перезапущен');
+
+  // Another operator can advance the revision without changing any saved assignments.
+  await editor.locator('.socket-remove').click();
+  await expect(prompt).toContainText(first.name);
+  const { revision, enabled: wasEnabled, items } = sockets.snapshot();
+  for (const enabled of [!wasEnabled, wasEnabled]) {
+    const saved = await sockets.save({
+      enabled,
+      baseRevision: sockets.snapshot().revision,
+      items: items.map(({ id, name, inputId, relayId }: WireObject) => ({
+        id,
+        name,
+        inputId,
+        relayId,
+      })),
+    });
+    assert.equal(saved.status, 200);
+  }
+  await expect(plc.locator('#sockets-revision')).toHaveText(new RegExp(` ${revision + 2}$`));
+  await prompt.locator('[data-accept]').click();
+  await expect(message).toContainText('Настройки изменились');
+  const updatedWrites = sockets.counts.save;
+  assert.equal(updatedWrites, writes + 2);
+
   sockets.setFaults({ save: 'Ошибка удаления розетки' });
   try {
     await editor.locator('.socket-remove').click();
     await prompt.locator('[data-accept]').click();
-    await expect.poll(() => sockets.counts.save).toBe(writes + 1);
+    await expect.poll(() => sockets.counts.save).toBe(updatedWrites + 1);
     await expect(grid.locator('[data-item-settings]').first()).toHaveAttribute(
       'data-item-settings',
       first.id,
@@ -1109,6 +1202,11 @@ async function checkHistoryTiles(sheet: Locator) {
     if (kind === 'thermostats') {
       const visual = tile.locator('button.equipment-visual');
       await expect(visual).toBeEnabled();
+      await expect(visual.locator('.equipment-icon rect')).toHaveCSS(
+        'stroke',
+        'rgb(255, 204, 128)',
+      );
+      await expect(visual.locator('.heat-waves')).toHaveCSS('stroke', 'rgb(255, 204, 128)');
       const reading = await visual.locator('.reading').boundingBox();
       const power = await visual.locator('.visual-action').boundingBox();
       assert.ok(
@@ -1253,12 +1351,15 @@ async function checkHeatingBindings(plc: FrameLocator) {
   const enabled = plc.locator('#heating-enabled');
   const air = plc.locator('[data-heating-group=air]');
   const boiler = plc.locator('[data-heating-group=boiler]');
-  await air.click();
-  await plc.locator('#heating-air-add').click();
-  const editor = plc.locator('dialog.plc-item-editor[open]');
-  await editor.locator('#heating-air-thermostat-1').selectOption('idle');
-  await editor.locator('[data-item-save]').click();
-  await expect(editor).toHaveCount(0);
+  const assignAir = async () => {
+    await air.click();
+    await plc.locator('#heating-air-add').click();
+    const editor = plc.locator('dialog.plc-item-editor[open]');
+    await editor.locator('#heating-air-thermostat-1').selectOption('idle');
+    await editor.locator('[data-item-save]').click();
+    await expect(editor).toHaveCount(0);
+  };
+  await assignAir();
   await enabled.click();
   await expect(boiler).toHaveAttribute('aria-pressed', 'true');
   await expect(enabled).toHaveAttribute('aria-pressed', 'false');
@@ -1270,14 +1371,34 @@ async function checkHeatingBindings(plc: FrameLocator) {
   await expect(plc.locator('#heating-notice')).toContainText('Сохраните изменения');
   await expect(enabled).toHaveAttribute('aria-pressed', 'false');
   await expect(relay).toHaveValue('rly-0/15');
-  await plc.locator('#heating-save').click();
-  await expect(plc.locator('[data-save-state="heating"]')).toHaveText('Все изменения сохранены');
+  const saveAndEnable = async () => {
+    await plc.locator('#heating-save').click();
+    await expect(plc.locator('[data-save-state="heating"]')).toHaveText('Все изменения сохранены');
+    await enabled.click();
+    await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+  };
+  await saveAndEnable();
+
+  // Home must confirm destructive changes above its embedded PLC frame.
+  const prompt = enabled.page().locator('dialog.home-confirm[open]');
   await enabled.click();
+  await expect(prompt).toHaveClass(/danger/);
+  await expect(prompt).toContainText(/отопление/i);
+  await prompt.locator('.cancel').click();
+  await expect(prompt).toHaveCount(0);
   await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+  await expect(relay).toHaveValue('rly-0/15');
   await enabled.click();
+  await prompt.locator('[data-accept]').click();
   await expect(enabled).toHaveAttribute('aria-pressed', 'false');
-  await enabled.click();
-  await expect(enabled).toHaveAttribute('aria-pressed', 'true');
+  await expect(relay).toHaveValue('');
+  await expect(plc.locator('#heating-air-items [data-item-settings]')).toHaveCount(0);
+
+  // The thermostat still belongs to its own module and can be assigned again.
+  await assignAir();
+  await boiler.click();
+  await relay.selectOption('rly-0/15');
+  await saveAndEnable();
 }
 
 /** @brief Check the heating module tile and its power control. */
@@ -1305,7 +1426,7 @@ async function checkHeatingTile(sheet: Locator, plc: FrameLocator) {
 }
 
 /** @brief Exercise the controller module selector and editors. */
-async function checkModuleGallery(plc: FrameLocator, sockets: WireObject) {
+async function checkModuleGallery(plc: FrameLocator, demo: WireObject) {
   const gallery = plc.locator('#controllers-list-view');
   const dots = gallery.locator('.page-dot');
   await expect(dots).toHaveCount(2);
@@ -1360,9 +1481,25 @@ async function checkModuleGallery(plc: FrameLocator, sockets: WireObject) {
         const current = face.locator('[data-item-temperature]');
         await expect(current).toBeVisible();
         await expect(current).toHaveText(/18[.,]6\s*°C/);
+        const settings = plc.locator('#thermostats-items [data-item-settings=idle]');
+        await settings.click();
+        const editor = plc.locator('dialog.plc-item-editor[open]');
+        const minOn = editor.locator('[data-thermostat-field=minOnSeconds]');
+        const minOff = editor.locator('[data-thermostat-field=minOffSeconds]');
+        await expect(minOn).toHaveValue('60');
+        await expect(minOff).toHaveValue('60');
+        await minOn.fill('15');
+        await minOff.fill('0');
+        await editor.locator('[data-item-save]').click();
+        await expect(editor).toHaveCount(0);
+        await settings.click();
+        await expect(minOn).toHaveValue('15');
+        await expect(minOff).toHaveValue('0');
+        await editor.locator('[data-item-cancel]').click();
+        await expect(editor).toHaveCount(0);
       }
       if (kind === 'heating') await checkHeatingBindings(plc);
-      if (kind === 'sockets') await checkSocketTiles(plc, sockets);
+      if (kind === 'sockets') await checkSocketTiles(plc, demo);
       await plc.locator('#' + kind + '-back').click();
       await expect(dot).toHaveAttribute('aria-current', 'page');
       await expect(gallery.locator('#' + kind + '-open')).toBeVisible();
@@ -1382,7 +1519,7 @@ async function checkPlc(page: Page, dir: string, demo: WireObject) {
   await expect(sheet).toHaveCount(0);
   await page.locator('[data-controller-settings=fcplcn-demo]').click();
   const plc = page.frameLocator('iframe.home-plc-editor');
-  await checkModuleGallery(plc, demo.sockets);
+  await checkModuleGallery(plc, demo);
   await plc.locator('#tab-hardware').click();
   const relays = plc.locator('#hardware-relays [data-channel-id]');
   await expect(relays).toHaveCount(16);
@@ -1400,6 +1537,22 @@ async function checkPlc(page: Page, dir: string, demo: WireObject) {
   await expect(plc.locator('#reboot')).toBeVisible();
   await plc.locator('#desktop-firmware').click();
   await expect(page.locator('.firmware-sheet select')).toHaveValue('fcplcn-demo');
+  await expect(page.locator('.firmware-sheet option:checked')).toHaveText(
+    'Контроллер (fcplcn-demo)',
+  );
+  await page.locator('.firmware-sheet input[type=file]').setInputFiles({
+    name: 'FCPLCn.bin',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.alloc(300),
+  });
+  await page
+    .locator('.firmware-sheet')
+    .getByRole('button', { name: 'Загрузить и обновить' })
+    .click();
+  const confirmation = page.locator('dialog.home-confirm[open]');
+  await expect(confirmation).toContainText('Контроллер (fcplcn-demo)');
+  await confirmation.getByRole('button', { name: 'Отмена' }).click();
+  await expect(confirmation).toHaveCount(0);
   await page.keyboard.press('Escape');
   await plc.locator('[data-system-group=time]').click();
   await expect(plc.locator('#time-from-browser')).toBeVisible();
@@ -1415,6 +1568,10 @@ async function checkPlc(page: Page, dir: string, demo: WireObject) {
     )
     .toBeGreaterThan(0);
   const config = JSON.parse(await fs.readFile(backup, 'utf8'));
+  assert.equal(config.version, 24);
+  const idle = config.controllers.thermostats.items.find((item: WireObject) => item.id === 'idle');
+  assert.equal(idle.minOnSeconds, 15);
+  assert.equal(idle.minOffSeconds, 0);
   assert.deepEqual(
     config.controllers.sockets.items.map((item: WireObject) => item.name),
     socketNames,
@@ -1635,6 +1792,65 @@ async function checkMonitors(app: ElectronApplication, page: Page, mock: Mock) {
   await closeWindow(restored);
 }
 
+/** @brief Preserve the PLC draft and valve acknowledgement across dashboard scene completion. */
+async function checkSceneClose(page: Page, { pending }: Mock) {
+  const start = async () => {
+    pending.scene = Promise.withResolvers();
+    const count = pending.starts;
+    await page.locator('.quick-panel [data-scene="2"]').click();
+    await expect.poll(() => pending.starts).toBe(count + 1);
+  };
+  const plc = page.frameLocator('iframe.home-plc-editor');
+  for (const sceneFirst of [true, false]) {
+    pending.water.valveOpen = true;
+    pending.close = Promise.withResolvers();
+    await start();
+    await page.locator('nav [data-tab=controllers]').click();
+    await page.locator('[data-controller-settings=fcplcn-demo]').click();
+    await plc.locator('#controllers-list-view .page-dot').nth(1).click();
+    await plc.locator('#leaks-open').click();
+    await plc.locator('[data-item-settings=water]').click();
+    const name = plc.locator('dialog[open] [data-leak-field="name"]');
+    const draft = pending.water.name + ' (черновик)';
+    await expect(name).toHaveValue(pending.water.name);
+    await name.fill(draft);
+    const close = plc.locator('[data-leak-close]');
+    const count = pending.closes;
+    await close.click();
+    await expect.poll(() => pending.closes).toBe(count + 1);
+    async function finishScene() {
+      pending.scene.resolve(sceneFirst ? 'completed' : 'failed');
+      await expect(page.locator('#toast')).toContainText(
+        sceneFirst ? 'Сценарий выполнен' : 'Не удалось выполнить сценарий',
+      );
+      await expect(page.locator('[data-action=refresh]')).not.toHaveClass(/spin/);
+      await expect(close).toBeVisible();
+    }
+    async function finishClose() {
+      pending.close.resolve();
+      await expect(plc.locator('[data-leak-valve]')).toHaveText('Реле крана выключено');
+    }
+    for (const finish of sceneFirst ? [finishScene, finishClose] : [finishClose, finishScene]) {
+      await finish();
+      await expect(name).toHaveValue(draft);
+    }
+    await expect(plc.locator('[data-leak-valve]')).toHaveText('Реле крана выключено');
+    await plc.locator('dialog[open] [data-item-cancel]').click();
+    await page.locator('dialog.controller-sheet .collection-close').click();
+    await page.locator('nav [data-tab=dashboard]').click();
+  }
+  await start();
+  pending.water.valveOpen = true;
+  pending.scene.resolve('completed');
+  await expect(page.locator('[data-leak-valve-status]')).toHaveAttribute(
+    'data-leak-valve-status',
+    'open',
+  );
+  pending.water.valveOpen = false;
+  pending.starts = 0;
+  await page.locator('[data-action=refresh]').click();
+}
+
 /** @brief Run the Home interface checks against the local fixture. */
 async function check(app: ElectronApplication, dir: string, mock: Mock) {
   const page = await app.firstWindow({ timeout: 15000 });
@@ -1672,6 +1888,7 @@ async function check(app: ElectronApplication, dir: string, mock: Mock) {
       scale: 'css',
     });
   await expect(page.locator('.pult-kind-heating')).toHaveCount(0);
+  await checkSceneClose(page, mock);
   await page.locator('.quick-panel [data-scene="0"]').click();
   await expect(page.locator('#toast')).toContainText('Хаб не видит ПЛК с охраной.');
   await expect(page.locator('.bell b')).toHaveText('1');

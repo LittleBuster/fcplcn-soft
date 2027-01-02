@@ -560,7 +560,8 @@ bool work_once(std::int64_t& waitMs, std::optional<ServerJob>& server, bool& pre
                                 read_server_registers,
                                 &*server,
                                 100,
-                                coils);
+                                coils,
+                                server->generation);
     }
     record_bus_error(server->generation, error == ESP_ERR_TIMEOUT ? ESP_OK : error);
     if (error == ESP_OK || error == ESP_ERR_TIMEOUT)

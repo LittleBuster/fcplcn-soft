@@ -175,6 +175,11 @@ bool valid_controller_fields(const cJSON* controllers, std::uint32_t version)
                                          "irrigation",
                                          "heating"},
                                         {"buttons", "leaks", "power"});
+        case 24:
+            return settings_json_fields(
+                controllers,
+                {"sockets", "lights", "meteo", "thermostats", "security", "tanks", "irrigation"},
+                {"buttons", "leaks", "heating", "power"});
         case 13:
             return settings_json_fields(controllers,
                                         {"sockets",
@@ -267,14 +272,47 @@ bool backup_has_heating_monitoring(const cJSON* controllers)
 }
 
 /**
+ * @brief Check the thermostat delay schema from v7 onwards before parsing individual values.
+ * @param controllers Borrowed controller settings from a backup.
+ * @param version Backup schema version.
+ * @return True when the delay fields match that version's requirements.
+ * @details v24 carries both durations for every row and at least one non-default duration.
+ * Legacy v6 has a separate validator and migration that discards its historical values.
+ */
+bool valid_thermostat_dwell(const cJSON* controllers, std::uint32_t version)
+{
+    const auto* rows = get(get(controllers, "thermostats"), "items");
+    if (!cJSON_IsArray(rows))
+        return false;
+    bool custom = false;
+    const cJSON* row;
+    cJSON_ArrayForEach(row, rows)
+    {
+        const auto* on = get(row, "minOnSeconds");
+        const auto* off = get(row, "minOffSeconds");
+        if (version < 24) {
+            if (on || off)
+                return false;
+            continue;
+        }
+        if (!cJSON_IsNumber(on) || !cJSON_IsNumber(off))
+            return false;
+        if (on->valuedouble != kThermostatMinimumCycleSeconds
+            || off->valuedouble != kThermostatMinimumCycleSeconds)
+            custom = true;
+    }
+    return version < 24 || custom;
+}
+
+/**
  * @brief Copy an older controller document into the current module layout.
  * @param[in] controllers Borrowed controller object already checked against its legacy version.
  * @param[in] version Supported older backup version, 1 through 6.
  * @return Caller-owned JSON for cJSON_Delete(), or nullptr on allocation failure.
  * @details Missing newer modules become empty and disabled. Version 4 thermostat rows
  * receive an empty button binding and enabled=true to preserve their former behavior.
- * Version 6 duration settings are validated by the importer and removed here: fixed cycle
- * timing belongs to firmware policy, never to portable controller configuration.
+ * Version 6 durations are validated and discarded to preserve the established migration.
+ * Only v24 and later carry active relay dwell settings.
  * The original JSON and all persistent settings remain unchanged.
  */
 cJSON* upgrade_legacy_controllers(const cJSON* controllers, std::uint32_t version)
@@ -353,12 +391,15 @@ cJSON* backup_export_json(std::string& error)
     const auto* meteo = get(controllers.get(), "meteo");
     const auto* heating = get(controllers.get(), "heating");
     const auto* guard = get(heating, "boilerProtection");
+    const auto* thermostats = get(get(controllers.get(), "thermostats"), "items");
+    const bool dwell = get(cJSON_GetArrayItem(thermostats, 0), "minOnSeconds") != nullptr;
     const bool rs485 = get(meteo, "rs485") != nullptr;
     const bool buttons = get(controllers.get(), "buttons") != nullptr;
     if (!root || !cJSON_AddStringToObject(root.get(), "format", "fcplcn-config")
         || !cJSON_AddNumberToObject(root.get(),
                                     "version",
-                                    get(heating, "floorProbes")                        ? 23
+                                    dwell                                              ? 24
+                                    : get(heating, "floorProbes")                      ? 23
                                     : get(heating, "pumpOnDelaySeconds")               ? 22
                                     : get(guard, "powerLineId")                        ? 21
                                     : get(controllers.get(), "power")                  ? 20
@@ -417,7 +458,7 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
             {"sourceDeviceId"})
         || !text(get(document, "format"), "fcplcn-config")
         || !text(get(document, "product"), FCPLCN_PRODUCT_NAME)
-        || !integer(get(document, "version"), version) || (version < 1 || version > 23))
+        || !integer(get(document, "version"), version) || (version < 1 || version > 24))
         return invalid(error, "Неизвестный формат, продукт или версия резервной копии");
     if (get(document, "sourceDeviceId") != nullptr
         && (!cJSON_IsString(get(document, "sourceDeviceId"))
@@ -436,14 +477,16 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
     const auto* incoming_controllers = get(document, "controllers");
     if (!valid_controller_fields(incoming_controllers, version))
         return invalid(error, "Неизвестный или отсутствующий контроллер в резервной копии");
+    if (version >= 7 && !valid_thermostat_dwell(incoming_controllers, version))
+        return invalid(error, "Проверьте паузы термостатов и версию резервной копии");
     const auto* heating = get(incoming_controllers, "heating");
     const auto* floor_probes = get(heating, "floorProbes");
-    if (version == 23 ? !cJSON_IsArray(floor_probes) || !floor_probes->child
-                      : floor_probes != nullptr)
+    if ((version == 23 && !floor_probes)
+        || (floor_probes && (version < 23 || !cJSON_IsArray(floor_probes) || !floor_probes->child)))
         return invalid(error, "Проверьте датчики температуры пола и версию резервной копии");
     const auto* pump_on = get(heating, "pumpOnDelaySeconds");
     const auto* pump_off = get(heating, "pumpOffDelaySeconds");
-    const bool expect_delays = version == 22 || (version == 23 && (pump_on || pump_off));
+    const bool expect_delays = version == 22 || (version >= 23 && (pump_on || pump_off));
     if (expect_delays
             ? (!cJSON_IsNull(pump_on) && !cJSON_IsNumber(pump_on)) || !cJSON_IsNumber(pump_off)
                   || (cJSON_IsNull(pump_on) && pump_off->valuedouble == 0)
@@ -634,6 +677,8 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
         return BackupResult::InvalidInput;
     const auto result =
         settings_store_stage(replacement, current.generation, prepare_restore_states);
+    if (result != ESP_OK)
+        controllers_flush_after_failed_restore();
     if (result == ESP_ERR_INVALID_STATE)
         return conflict(error, "Настройки изменились или импорт уже ожидает перезагрузки");
     if (result == ESP_ERR_INVALID_SIZE)
@@ -691,6 +736,8 @@ BackupResult backup_stage_factory_reset(const cJSON* request, std::string& error
     }
     const auto result = settings_store_stage(
         replacement, current.generation, prepare_restore_states, SettingsStageMode::FactoryReset);
+    if (result != ESP_OK)
+        controllers_flush_after_failed_restore();
     if (result == ESP_ERR_INVALID_STATE)
         return conflict(error, "Настройки изменились или уже ожидается перезагрузка");
     if (result != ESP_OK) {

@@ -224,6 +224,7 @@ void abandon(std::uint16_t commitAddress)
  * @param[in] key Configuration identity requested by the caller.
  * @param[out] payload Replaced only after complete matching-record verification.
  * @param[out] extension Optional auxiliary flags, zero for a legacy record or damaged extension.
+ * @note A transport error reading the extension leaves both output arguments unchanged.
  * @param[in] reservedBytes Total journal allocation, selecting standard or compact slots.
  * @return ESP_OK, NOT_FOUND, INVALID_RESPONSE, INVALID_ARG or a state memory read error.
  * @endcond
@@ -249,8 +250,6 @@ esp_err_t state_journal_load(const StateJournalKey& key,
         return finish(ESP_ERR_NOT_FOUND);
     }
     const auto& record = slots[selected];
-    payload.assign(record.bytes.begin() + kHeaderBytes,
-                   record.bytes.begin() + kHeaderBytes + record.payloadBytes);
     if (extension != nullptr) {
         std::array<std::uint8_t, kChecksumBytes + kExtensionBytes> suffix{};
         const auto crcOffset = kHeaderBytes + record.payloadBytes;
@@ -259,13 +258,18 @@ esp_err_t state_journal_load(const StateJournalKey& key,
             static_cast<std::uint16_t>(selected * slotBytes + crcOffset + kChecksumBytes);
         const auto found =
             state_memory_read(extensionAddress, suffix.data() + kChecksumBytes, kExtensionBytes);
-        const bool verified = found == ESP_OK
-                              && read_number(suffix.data() + kExtensionCheckedBytes, kChecksumBytes)
-                                     == fcplcn::util::crc32(suffix.data(), kExtensionCheckedBytes);
+        // A failed transfer cannot establish that the guard mask was absent.
+        // Keep the entire snapshot unpublished so the caller can retry the same record.
+        if (found != ESP_OK)
+            return finish(found);
+        const bool verified = read_number(suffix.data() + kExtensionCheckedBytes, kChecksumBytes)
+                              == fcplcn::util::crc32(suffix.data(), kExtensionCheckedBytes);
         *extension = verified ? static_cast<std::uint16_t>(read_number(
                                     suffix.data() + kChecksumBytes, kExtensionFlagsBytes))
                               : 0;
     }
+    payload.assign(record.bytes.begin() + kHeaderBytes,
+                   record.bytes.begin() + kHeaderBytes + record.payloadBytes);
     return finish(ESP_OK, record.generation, record.payloadBytes);
 }
 

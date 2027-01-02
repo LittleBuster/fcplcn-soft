@@ -95,6 +95,7 @@ function settingsFromSnapshot(snapshot: T.Snapshot) {
   if (!valid(bus) || (server !== undefined && !validRs485Server(server, snapshot.items)))
     throw new Error('Контроллер вернул неверные параметры RS-485.');
   return {
+    expectedBootId: snapshot.expectedBootId,
     rs485: busFields(bus),
     ...(server && {
       rs485Server: {
@@ -607,6 +608,7 @@ export function createRs485SettingsUI(context: T.UI) {
       const rs485Server = keepSavedServer ? { ...current.rs485Server, enabled: false } : draft;
       const serverChanged = JSON.stringify(rs485Server) !== JSON.stringify(current.rs485Server);
       const response = await post('/controllers/meteo', {
+        expectedBootId: snapshot.expectedBootId,
         baseRevision: snapshot.revision,
         enabled: snapshot.enabled,
         items: meteoSettings(snapshot.items),

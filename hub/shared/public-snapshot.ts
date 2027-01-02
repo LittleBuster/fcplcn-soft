@@ -58,6 +58,7 @@ export function projectPublicScenes(scenes: ScenesSnapshot, cloud = false): Scen
   });
   return {
     ...publicFields(scenes, ['storageError']),
+    ...(scenes.runRevisionVersion === 1 && { runRevisionVersion: 1 }),
     definitions: publicRows(scenes.definitions, (definition) => {
       const appearance = projectSceneAppearance(definition.appearance);
       return {

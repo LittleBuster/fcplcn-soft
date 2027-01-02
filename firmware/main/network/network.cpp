@@ -17,6 +17,7 @@
 #include "controllers/boiler_power.h"
 #include "controllers/irrigation_water.h"
 #include "controllers/thermostat_temperature.h"
+#include "network/interface_retry.h"
 #include "network/mqtt_telemetry.h"
 #include "network/management_mqtt.h"
 #include "network/management_routes.h"
@@ -357,6 +358,7 @@ bool dhcp_stopped(esp_err_t result)
  * @return ESP_OK or the first SDK/addressing error; observations are reset before applying.
  * @pre Only the network manager calls this; AP and STA netifs already exist.
  * @note May block in SDK calls. wifi_applying suppresses reconnect work during an intentional stop.
+ * The manager connects STA separately so a connection failure does not restart the access point.
  */
 esp_err_t apply_wifi(const WifiConfig& cfg)
 {
@@ -372,7 +374,6 @@ esp_err_t apply_wifi(const WifiConfig& cfg)
     {
         StateLock lock;
         status.sta_connected = false;
-        status.wifi_error.clear();
     }
     const bool ap_enabled = cfg.enabled && cfg.ap.enabled;
     const bool sta_enabled = cfg.enabled && cfg.sta.enabled && !cfg.sta.ssid.empty();
@@ -423,10 +424,11 @@ esp_err_t apply_wifi(const WifiConfig& cfg)
         error = esp_wifi_start();
         wifi_started = error == ESP_OK;
     }
-    wifi_applying.store(false);
-    if (error == ESP_OK && sta_enabled) {
-        error = esp_wifi_connect();
+    if (error == ESP_OK) {
+        StateLock lock;
+        status.wifi_error.clear();
     }
+    wifi_applying.store(false);
     return error;
 }
 
@@ -494,7 +496,8 @@ esp_err_t apply_ethernet(const EthernetConfig& cfg)
     {
         StateLock lock;
         status.eth_link = false;
-        status.eth_error.clear();
+        if (!cfg.enabled)
+            status.eth_error.clear();
     }
     if (!cfg.enabled)
         return ESP_OK;
@@ -527,7 +530,10 @@ esp_err_t apply_ethernet(const EthernetConfig& cfg)
         return error;
     error = esp_eth_start(eth_driver.handle());
     eth_started = error == ESP_OK;
-    if (!eth_started) {
+    if (eth_started) {
+        StateLock lock;
+        status.eth_error.clear();
+    } else {
         // START can be published before negotiation or timer startup fails.
         // Stop that partial session even though no successful start was recorded.
         const auto stopped = esp_eth_stop(eth_driver.handle());
@@ -1269,7 +1275,7 @@ void security_event_worker(void*)
         }
         if (!ready)
             continue;
-        Json event(security_sync_take_event(esp_timer_get_time() / 1000), cJSON_Delete);
+        Json event(security_sync_take_event(), cJSON_Delete);
         if (!event)
             continue;
         char* raw = cJSON_PrintUnformatted(event.get());
@@ -1515,8 +1521,9 @@ void check_subnets(const WifiConfig& cfg)
 void network_manager(void*)
 {
     runtime_task_observe(RuntimeTask::Network);
-    DeviceConfig applied;
-    bool have_applied = false;
+    DeviceConfig desired;
+    bool have_config = false;
+    InterfaceRetry wifi_retry, eth_retry;
     int64_t apply_at = 0;
     int64_t retry_sta_at = 0;
     int64_t heartbeat_at = 0;
@@ -1538,46 +1545,66 @@ void network_manager(void*)
             apply_at = now + 1'000'000;
         if (notifications & kRetrySta)
             retry_sta_at = now + 5'000'000;
-        if (!have_applied || (apply_at != 0 && now >= apply_at)) {
-            const auto cfg = config_get();
+        bool mqtt_changed = false;
+        if (!have_config || (apply_at != 0 && now >= apply_at)) {
+            auto cfg = config_get();
             // An earlier queued apply must not activate settings saved for a
             // different board. Keep the applied configuration until reboot.
             if (cfg.hardware.boardId == board_profile_active().id) {
-                const bool wifi_changed = !have_applied || !same_wifi(cfg.wifi, applied.wifi);
-                const bool eth_changed = !have_applied || !same_eth(cfg.ethernet, applied.ethernet);
-                if (wifi_changed) {
-                    const esp_err_t error = apply_wifi(cfg.wifi);
-                    if (error != ESP_OK)
-                        set_error(&Status::wifi_error, "Wi-Fi apply", error);
-                    retry_sta_at = 0;
-                }
-                if (eth_changed || (cfg.ethernet.enabled && eth_netif == nullptr)) {
-                    const esp_err_t error = apply_ethernet(cfg.ethernet);
-                    if (error != ESP_OK)
-                        set_error(&Status::eth_error, "W5500 apply", error);
-                }
-                if (!have_applied || wifi_changed || eth_changed
-                    || !same_linux(cfg.linux, applied.linux)) {
-                    apply_mqtt(cfg.linux);
-                    mqtt_retry_at = 0;
-                }
-                applied = cfg;
-                have_applied = true;
-                check_subnets(applied.wifi);
+                const bool wifi_changed = !have_config || !same_wifi(cfg.wifi, desired.wifi);
+                const bool eth_changed = !have_config || !same_eth(cfg.ethernet, desired.ethernet);
+                wifi_retry.request(wifi_changed);
+                eth_retry.request(eth_changed);
+                mqtt_changed = wifi_changed || eth_changed || !same_linux(cfg.linux, desired.linux);
+                desired = std::move(cfg);
+                have_config = true;
             }
             apply_at = 0;
+        }
+        // A pending save supersedes the old settings. Retry only the failed interface,
+        // without interrupting an established MQTT session on the other one.
+        const bool wifi_due = apply_at == 0 && wifi_retry.due(now);
+        const bool eth_due = apply_at == 0 && eth_retry.due(now);
+        if (wifi_due) {
+            const auto error = apply_wifi(desired.wifi);
+            wifi_retry.complete(error == ESP_OK, esp_timer_get_time());
+            retry_sta_at = 0;
+            if (error != ESP_OK)
+                set_error(&Status::wifi_error, "Wi-Fi apply", error);
+            else if (wifi_started && desired.wifi.sta.enabled && !desired.wifi.sta.ssid.empty())
+                retry_sta_at = esp_timer_get_time();
+        }
+        if (eth_due) {
+            const auto error = apply_ethernet(desired.ethernet);
+            // A profile without a W5500 cannot gain one until the next boot.
+            eth_retry.complete(error == ESP_OK || !board_profile_active().w5500.present,
+                               esp_timer_get_time());
+            if (error != ESP_OK)
+                set_error(&Status::eth_error, "W5500 apply", error);
         }
         now = esp_timer_get_time();
         if (retry_sta_at != 0 && now >= retry_sta_at) {
             retry_sta_at = 0;
-            if (wifi_started && applied.wifi.enabled && applied.wifi.sta.enabled) {
+            bool connected;
+            {
+                StateLock lock;
+                connected = status.sta_connected;
+            }
+            if (!connected && wifi_started && desired.wifi.enabled && desired.wifi.sta.enabled) {
                 const esp_err_t error = esp_wifi_connect();
-                if (error != ESP_OK && error != ESP_ERR_WIFI_CONN) {
+                if (error != ESP_OK) {
                     set_error(&Status::wifi_error, "Wi-Fi reconnect", error);
                     retry_sta_at = now + 5'000'000;
                 }
             }
         }
+        if (mqtt_changed) {
+            apply_mqtt(desired.linux);
+            mqtt_retry_at = 0;
+        }
+        if (wifi_due || eth_due)
+            check_subnets(desired.wifi);
+        now = esp_timer_get_time();
         bool online_event = false;
         if (notifications & kMqttOnline) {
             StateLock lock;
@@ -1621,8 +1648,8 @@ void network_manager(void*)
                 connected = status.mqtt_connected;
             }
             mqtt_retry_at = 0;
-            if (have_applied && !connected && !applied.linux.host.empty())
-                apply_mqtt(applied.linux);
+            if (have_config && !connected && !desired.linux.host.empty())
+                apply_mqtt(desired.linux);
         }
         if (availability_pending) {
             bool ready;
@@ -1690,7 +1717,7 @@ void network_manager(void*)
             }
         }
         if (notifications & kCheckSubnets)
-            check_subnets(applied.wifi);
+            check_subnets(desired.wifi);
         now = esp_timer_get_time();
         bool refresh = false;
         if (now >= telemetry_refresh_at) {
@@ -1761,6 +1788,14 @@ esp_err_t create_wifi_netif(esp_netif_t*& netif, bool access_point)
 }
 }  // namespace
 
+/** @brief Share the boot identity with HTTP without exposing the MQTT connection state.
+ * @return Identifier generated before any communication task starts.
+ */
+const char* network_boot_id()
+{
+    return boot_id.c_str();
+}
+
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Initialize network objects once and start the configuration manager.
@@ -1774,6 +1809,15 @@ esp_err_t network_init()
 {
     if (manager_task.load() != nullptr)
         return ESP_OK;
+    if (boot_id.empty()) {
+        char boot[24];
+        std::snprintf(boot,
+                      sizeof(boot),
+                      "%08lx%08lx",
+                      static_cast<unsigned long>(esp_random()),
+                      static_cast<unsigned long>(esp_random()));
+        boot_id = boot;
+    }
     state_mutex = xSemaphoreCreateMutex();
     if (state_mutex == nullptr)
         return ESP_ERR_NO_MEM;
@@ -1865,13 +1909,6 @@ esp_err_t network_init()
     button_press_topic = button_topic + "press";
     button_catalogue_topic = button_topic + "catalogue";
     button_catalogue_request_topic = button_catalogue_topic + "/request";
-    char boot[24];
-    std::snprintf(boot,
-                  sizeof(boot),
-                  "%08lx%08lx",
-                  static_cast<unsigned long>(esp_random()),
-                  static_cast<unsigned long>(esp_random()));
-    boot_id = boot;
     security_sync_connection(false, boot_id);
     if (xTaskCreate(management_worker, "fcplcn_management", 16 * 1024, nullptr, 3, &management_task)
         != pdPASS)

@@ -12,9 +12,10 @@ import tarfile
 import tempfile
 
 from .common import DeploymentError, atomic_json, read_json, sha256_file, sync_directory
-from .docker import Stack
+from .docker import Stack, list_docker_volumes
+from .progress import DeploymentProgress
 from .retention import prune_backups, staging_prefix
-from .recovery import pending_recovery, save_recovery
+from .recovery import begin_recovery, pending_recovery, save_recovery
 
 
 def validate_archive(path):
@@ -42,7 +43,8 @@ def make_backup(stack, *, restart=True, activity=nullcontext, automatic=False, r
     root = stack.state / "backups"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    volumes = stack.volumes()
+    config = stack.resolved_config()
+    volumes = stack.volumes(config)
     if not volumes:
         raise DeploymentError("Не найдены постоянные volumes; создание пустой копии отменено.")
     stack.prepare_archive_helper()
@@ -54,7 +56,7 @@ def make_backup(stack, *, restart=True, activity=nullcontext, automatic=False, r
     try:
         # Preserve the exact pinned images, including local builds without a registry.
         with activity("Архивирую Docker-образы текущей версии"):
-            stack.archive_image(temporary / "application-image.tar")
+            service_images = stack.archive_image(temporary / "application-image.tar", config)
         # Stop even when Compose reports a partially started stack.
         stopped = True
         with activity("Останавливаю службы для согласованной копии данных"):
@@ -65,7 +67,7 @@ def make_backup(stack, *, restart=True, activity=nullcontext, automatic=False, r
             "role": stack.role,
             "project": stack.project,
             "metadata": stack.metadata,
-            "release": stack.record,
+            "release": {**stack.record, "serviceImages": service_images},
             "archives": {},
             "volumes": {},
         }
@@ -97,9 +99,9 @@ def make_backup(stack, *, restart=True, activity=nullcontext, automatic=False, r
             try:
                 prune_backups(stack, destination, restore_source)
             except (DeploymentError, OSError):
-                print("Не удалось очистить старые автоматические копии FCPLCn.", flush=True)
+                DeploymentProgress.note("Не удалось очистить старые автоматические копии FCPLCn.")
+        DeploymentProgress.note(f"Резервная копия сохранена: {destination}")
         completed = True
-        print(f"Резервная копия сохранена: {destination}", flush=True)
         return destination
     finally:
         # On ENOSPC free the unfinished archive before PostgreSQL needs space to restart.
@@ -181,6 +183,55 @@ def extract_source(archive, destination):
                 raise DeploymentError("Архив исходников содержит недопустимую ссылку.")
 
 
+## @brief Older address checkpoints cannot distinguish a complete change from partial rollback.
+def _address_files_pending(checkpoint):
+    return checkpoint["phase"] == "change-address" and (
+        checkpoint.get("addressFilesPending") is not False or "candidate" not in checkpoint
+    )
+
+
+## @brief Identify the last stack allowed to serve requests before an interrupted operation.
+def recovery_candidate(runner, state, checkpoint, current):
+    phase = checkpoint["phase"]
+    if phase == "restoring":
+        # The volumes are only partially restored and no service was allowed to start.
+        return None
+    if _address_files_pending(checkpoint):
+        # A partial rollback can leave .env on the new host while the broker
+        # certificate already names the original host. Use one archive for all four files.
+        data = read_json(Path(checkpoint["safety"]) / "manifest.json")
+    elif "candidate" in checkpoint:
+        data = checkpoint["candidate"]
+    elif phase == "restored":
+        # A legacy restore may have started an unpublished release on a fresh host.
+        source = Path(checkpoint["source"]) / "manifest.json"
+        if sha256_file(source) != checkpoint["digest"]:
+            raise DeploymentError("Изменился manifest ранее восстановленной копии.")
+        data = read_json(source)
+    elif phase == "update" and current:
+        # Older installers stored only the pinned revision. Recover its image IDs
+        # below if the candidate could have started and accepted writes.
+        data = {"metadata": current.metadata, "release": {"revision": checkpoint["revision"]}}
+    else:
+        raise DeploymentError("Не удалось определить установку для страховочной копии.")
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("metadata"), dict)
+        or not isinstance(data.get("release"), dict)
+        or any(
+            data["metadata"].get(key) != checkpoint[key] for key in ("role", "project", "platform")
+        )
+        or data["release"].get("revision") != checkpoint["revision"]
+        or Path(checkpoint["revision"]).name != checkpoint["revision"]
+        or checkpoint["revision"] in (".", "..")
+    ):
+        raise DeploymentError("Повреждена запись о новой версии FCPLCn.")
+    candidate = Stack(runner, state, dict(data["metadata"]), data["release"])
+    if not candidate.source.is_dir():
+        raise DeploymentError("Не найдены исходники новой версии для резервной копии.")
+    return candidate
+
+
 def restore_backup(runner, state, metadata, backup, *, current=None, confirm=None):
     """Restore a matching installation without deleting Docker volumes."""
     checkpoint = pending_recovery(state)
@@ -249,10 +300,33 @@ def restore_backup(runner, state, metadata, backup, *, current=None, confirm=Non
     )
     if not applied:
         target.prepare_archive_helper()
+    resume = None
     if checkpoint:
         safety = checkpoint["safety"]
+        candidate = None if applied else recovery_candidate(runner, state, checkpoint, current)
         target.stop_project()
+        if candidate:
+            if _address_files_pending(checkpoint):
+                # Complete the interrupted address rollback before archiving new writes.
+                # This touches only the four address files, never the database or messages.
+                restore_cloud_address(candidate, Path(safety))
+            # A first PostgreSQL migration can fail before Compose even creates its
+            # volume. No writes by that candidate are possible in that case.
+            migrating = (
+                checkpoint["phase"] == "update"
+                and current
+                and not current.uses_hub_database
+                and candidate.uses_hub_database
+            )
+            # A failed Docker query must not look like a missing volume.
+            if not migrating or candidate.volume_exists(candidate.hub_database_volume):
+                if checkpoint["phase"] == "update" and "candidate" not in checkpoint:
+                    candidate.recover_legacy_release()
+                # Preserve confirmed writes even if the containers have since
+                # stopped. Never prune this copy as part of automatic retention.
+                safety = make_backup(candidate, restart=False, restore_source=directory)
     elif current:
+        resume = current if current.running() else None
         safety = make_backup(current, restart=False, automatic=True, restore_source=directory)
     else:
         safety = None
@@ -261,23 +335,25 @@ def restore_backup(runner, state, metadata, backup, *, current=None, confirm=Non
             raise DeploymentError(
                 "Найден существующий PostgreSQL без управляемой установки. Автозамена отменена."
             )
-        for volume in expected:
-            found = runner.run(target.prefix + ["volume", "inspect", volume], check=False)
-            if found.returncode == 0:
-                raise DeploymentError(
-                    "Найден существующий volume без управляемой установки. Автозамена отменена."
-                )
+        if expected & list_docker_volumes(runner, target.prefix):
+            raise DeploymentError(
+                "Найден существующий том без управляемой установки. Автозамена отменена."
+            )
     if safety is not None:
-        print(f"Исходные данные сохранены в резервной копии {safety}")
-    save_recovery(
-        target, "restored" if applied else "restoring", safety, source=directory, digest=digest
-    )
+        DeploymentProgress.note(f"Исходные данные сохранены в резервной копии {safety}")
+    if checkpoint:
+        save_recovery(
+            target, "restored" if applied else "restoring", safety, source=directory, digest=digest
+        )
+    else:
+        begin_recovery(target, "restoring", safety, resume=resume, source=directory, digest=digest)
     try:
         target.write_override()
+        if dormant_database:
+            # A previous installer may have recorded "restored" without marking the later
+            # database dormant. Recreate this marker even when no archive needs replay.
+            atomic_json(target.hub_database_fence, {"version": 1})
         if not applied:
-            if dormant_database:
-                # Do not let a future migration adopt a later database for the restored legacy files.
-                atomic_json(target.hub_database_fence, {"version": 1})
             runtime = Path(state) / "runtime"
             runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
             target.restore_archive(str(runtime), directory / "runtime.tar.gz")

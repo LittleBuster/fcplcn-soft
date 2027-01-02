@@ -25,6 +25,7 @@ import { CloudDatabase } from '../server/db.js';
 import { createCloudServer } from '../server/http.js';
 import { CloudBridgeError } from '../server/bridge.js';
 import { CloudHubRepository } from '../server/storage/hubs.js';
+import { insertCloudNotifications } from '../server/storage/notification-insert.js';
 import { loadCloudConfig, type CloudConfig } from '../server/config.js';
 import { totp } from '../server/totp.js';
 import type {
@@ -273,6 +274,27 @@ test(
     );
   },
 );
+test(
+  'a scene with an indeterminate disk commit stays unknown in the cloud journal',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    await f.claim(home.id);
+    const data = { unknown: true, error: 'Результат сохранения режима охраны неизвестен.' };
+    t.mock.method(f.bridge, 'request', async () => ({ status: 503, data }));
+    const route = '/scenes/home/run';
+    const result = await f.owner.call(`/api/v1/homes/${home.id}/hub${route}`, { baseRevision: 1 });
+    assert.equal(result.status, 503);
+    assert.deepEqual(await result.json(), data);
+    const audit = await f.db.query(
+      'SELECT status FROM cloud_audit WHERE home_id=$1 AND operation=$2',
+      [home.id, 'POST ' + route],
+    );
+    assert.deepEqual(audit.rows, [{ status: 'unknown' }]);
+  },
+);
+
 /** @brief Construct a hub observation for cloud API integration tests. */
 function snapshot(): HubSnapshot {
   return {
@@ -547,6 +569,7 @@ async function fixture(t: TestContext, defaultAdmin = false) {
   return {
     db,
     schema,
+    bridge,
     get server() {
       return server;
     },
@@ -2329,6 +2352,64 @@ test(
     // Invalid credentials still consume the original shared IP allowance.
     for (let i = 0; i < 160; i++) assert.equal((await office('offline', 'bad')).status, 401);
     assert.equal((await office('offline', 'bad')).status, 429);
+  },
+);
+
+test(
+  'inbox pagination keeps tied alerts reachable and acknowledges only displayed IDs',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const home = await f.home();
+    const { hubId } = await f.claim(home.id);
+    const at = new Date().toISOString();
+    const insert = (messages: string[]) =>
+      insertCloudNotifications(
+        f.db,
+        { hubId, homeId: home.id },
+        messages.map((message) => ({ id: randomUUID(), at, message })),
+      );
+    const [leak] = await insert(['Протечка']);
+    const batch = await insert(Array.from({ length: 81 }, (_, i) => 'Событие ' + i));
+    // Deliberately tie both timestamps at the page boundary.
+    await f.db.query('UPDATE cloud_notifications SET received_at=now() WHERE id=ANY($1::uuid[])', [
+      batch.map(({ id }) => id),
+    ]);
+    const path = '/api/v1/notifications';
+    const list = async (before?: string) => {
+      const response = await f.owner.call(path + (before ? '?before=' + before : ''));
+      assert.equal(response.status, 200);
+      return (await response.json()) as {
+        notifications: { id: string; read: boolean }[];
+        nextBefore?: string;
+        unread: number;
+      };
+    };
+    const first = await list();
+    assert.equal(first.notifications.length, 80);
+    assert.equal(first.unread, 82);
+    assert.equal(first.nextBefore, first.notifications.at(-1)!.id);
+    const [later] = await insert(['Новое событие']);
+    const ids = first.notifications.map(({ id }) => id);
+    const mark = (input: Record<string, unknown>) => f.owner.call(path + '/read', input, 'PATCH');
+    assert.equal((await mark({ ids })).status, 200);
+    const second = await list(first.nextBefore);
+    assert.equal(second.unread, 3);
+    assert.equal(second.notifications.length, 2);
+    assert.equal(second.nextBefore, undefined);
+    assert.equal(second.notifications[1].id, leak.id);
+    assert.equal(
+      second.notifications.every(({ read }) => !read),
+      true,
+    );
+    assert.equal(new Set([...ids, ...second.notifications.map(({ id }) => id)]).size, 82);
+    const newest = await list();
+    assert.equal(newest.notifications[0].id, later.id);
+    assert.equal(newest.notifications[0].read, false);
+    assert.equal((await mark({})).status, 200);
+    assert.equal((await list()).unread, 2, 'Legacy mark-all applies only to the first page');
+    assert.equal((await mark({ ids: [...ids, leak.id] })).status, 400);
+    assert.equal((await f.owner.call(path + '?before=invalid')).status, 400);
   },
 );
 

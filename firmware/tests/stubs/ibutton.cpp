@@ -6,6 +6,7 @@
 #include "ibutton_fake.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "esp_timer.h"
@@ -14,6 +15,7 @@
 
 namespace {
 std::mutex mutex;
+std::atomic<void (*)()> next_read_hook{nullptr};
 std::string port;
 IbuttonReading current;
 IbuttonScanSnapshot discovery;
@@ -51,6 +53,7 @@ namespace ibutton_fake {
 void reset()
 {
     std::lock_guard<std::mutex> lock(mutex);
+    next_read_hook = nullptr;
     port.clear();
     current = {};
     current.available = true;
@@ -59,6 +62,15 @@ void reset()
     physical_present = false;
     auto_fresh = ready = true;
     scans = 0;
+}
+
+/**
+ * @brief Run a fixture callback before the next simulated reader snapshot.
+ * @param hook One-shot callback, or nullptr to cancel a pending callback.
+ */
+void on_next_read(void (*hook)())
+{
+    next_read_hook = hook;
 }
 
 /**
@@ -79,6 +91,7 @@ void key(std::string_view address)
     std::transform(canonical.begin(), canonical.end(), canonical.begin(), [](char c) {
         return c >= 'A' && c <= 'F' ? static_cast<char>(c - 'A' + 'a') : c;
     });
+    const auto startedMs = current.present && !physical_present ? current.updatedAtMs : now_ms();
     current.available = true;
     current.error.clear();
     current.present = true;
@@ -87,6 +100,7 @@ void key(std::string_view address)
     if (!physical_present && ready) {
         ++current.eventSequence;
         current.eventAddress = canonical;
+        current.eventStartedAtMs = startedMs;
         current.eventAtMs = now_ms();
     }
     physical_present = true;
@@ -224,6 +238,7 @@ esp_err_t ibutton_configure(std::string_view requested)
     current.present = physical_present;
     current.updatedAtMs = now_ms();
     current.eventAddress.clear();
+    current.eventStartedAtMs = -1;
     current.eventAtMs = -1;
     current.error.clear();
     ready = !physical_present;
@@ -236,8 +251,11 @@ esp_err_t ibutton_configure(std::string_view requested)
  */
 IbuttonReading ibutton_read()
 {
+    if (auto hook = next_read_hook.exchange(nullptr))
+        hook();
     std::lock_guard<std::mutex> lock(mutex);
     auto result = current;
+    result.waitingForRelease = !ready;
     if (auto_fresh)
         result.updatedAtMs = now_ms();
     if (port.empty()) {
@@ -320,6 +338,7 @@ void ibutton_require_release()
     std::lock_guard<std::mutex> lock(mutex);
     ++current.generation;
     current.eventAddress.clear();
+    current.eventStartedAtMs = -1;
     current.eventAtMs = -1;
     ready = false;
 }

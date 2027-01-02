@@ -130,6 +130,19 @@ class WebUpdaterTests(unittest.TestCase):
         self.assertFalse(restarted.tick())
         self.deploy.assert_called_once()
 
+    def test_resume_does_not_report_success_while_publication_is_pending(self):
+        self.worker.publish("updating", version=self.version)
+        atomic_json(self.state / "current/release.json", dict(self.record, commit=self.version))
+        atomic_json(
+            self.state / ".deployment-recovery.json",
+            dict(self.metadata, version=1, phase="switch", revision=self.version, safety="/backup"),
+        )
+        restarted = HubUpdater(self.state, self.runner)
+        restarted.resume()
+        self.assertEqual(restarted.view["status"], "error")
+        self.assertIn("./install.sh install hub", restarted.view["message"])
+        self.deploy.assert_not_called()
+
     def test_cloud_role_controls_discovery_installation_progress_and_restart(self):
         cloud = self.cloud()
 

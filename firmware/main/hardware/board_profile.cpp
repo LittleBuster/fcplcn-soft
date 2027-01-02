@@ -165,10 +165,11 @@ const BoardProfile kCurrentBoard = [] {
 
 // Previous-generation hardware: Schematic_FCPLC-3v1_2026-11-21.pdf, sheets 1..5.
 // MCP RESET# is tied HIGH. Preload auxiliary outputs OFF and deselect the shared SPI SD card.
+constexpr int kFcplc080806BuzzerGpio = 38;
 constexpr BoardSafeBootGpio kFcplc080806SafeBootGpios[] = {
     {14, true, "SD_SS"},
     {39, false, "STATUS"},
-    {38, false, "BUZZER"},
+    {kFcplc080806BuzzerGpio, false, "BUZZER"},
     {5, true, "UART1_TX"},
 };
 constexpr BoardI2cBus kFcplc080806I2cBuses[] = {
@@ -229,7 +230,7 @@ constexpr BoardNamedGpio kFcplc080806NamedGpios[] = {
     {"spi-miso", 12, "spi"},
     {"spi-sck", 13, "spi"},
     {"led-status", 39, "output"},
-    {"buzzer", 38, "output"},
+    {"buzzer", kFcplc080806BuzzerGpio, "output"},
     {"sens-0/1", 15, "open-drain"},
     {"sens-0/2", 16, "open-drain"},
     {"sens-0/3", 17, "open-drain"},
@@ -269,6 +270,7 @@ const BoardProfile kFcplc080806Board = [] {
     board.leds = kFcplc080806Leds;
     board.ledCount = count(kFcplc080806Leds);
     board.ledDriverImplemented = true;
+    board.buzzerGpio = kFcplc080806BuzzerGpio;
     board.sensorPorts = kFcplc080806SensorPorts;
     board.sensorPortCount = count(kFcplc080806SensorPorts);
     board.rs485 = std::nullopt;

@@ -12,7 +12,7 @@ import type { ScenesPanelModel } from './use-scenes-panel';
 
 interface QuickScenesProps extends Pick<
   ScenesPanelModel,
-  'starting' | 'blocked' | 'restriction' | 'run' | 'edit' | 'busy' | 'storageError'
+  'starting' | 'blocked' | 'restriction' | 'run' | 'edit' | 'busy'
 > {
   snapshot: ScenesSnapshot;
 }
@@ -26,7 +26,6 @@ export function QuickScenes({
   run,
   edit,
   busy,
-  storageError,
 }: QuickScenesProps) {
   return (
     <>
@@ -54,7 +53,7 @@ export function QuickScenes({
               disabled={blocked || !definition || Boolean(permission)}
               busy={running}
               onEdit={canConfigure && definition ? () => edit(definition) : undefined}
-              editDisabled={busy || Boolean(storageError)}
+              editDisabled={busy}
             />
           );
         })}

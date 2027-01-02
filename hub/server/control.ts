@@ -4,7 +4,7 @@
  */
 import { SystemMetrics } from '../shared/node/system-metrics.js';
 import { performance } from 'node:perf_hooks';
-import type { HubEngine } from '../src/engine-types.js';
+import type { CommandGuard, HubEngine } from '../src/engine-types.js';
 import type {
   HubSnapshot,
   Product,
@@ -15,6 +15,7 @@ import type { CloudActor } from '../shared/cloud.js';
 import type { CameraArchiveDownloadUpload, CameraMediaUpload } from '../shared/cameras.js';
 import type { HistoryPeriod, HistoryRoute } from '../shared/history-routes.js';
 import { projectPublicSnapshot } from '../shared/public-snapshot.js';
+import { isRecord } from '../shared/controller-items.js';
 import { sceneRequiresOwner } from '../shared/scene-targets.js';
 import { serviceRoute } from '../src/protocol/management.js';
 import { Scenes } from './scenes.js';
@@ -41,8 +42,7 @@ export interface HubControlOptions extends HistoryReaders {
   cameraBackend?: CameraBackend;
   demoLanCameras?: boolean;
 }
-export interface DispatchOptions {
-  signal?: AbortSignal;
+export interface DispatchOptions extends CommandGuard {
   remainingMs?: number;
   actor?: CloudActor;
   maintenance?: boolean;
@@ -57,6 +57,35 @@ export interface DispatchResult {
 /** @brief Raise a hub operation error with a response status. */
 export const fail = (message: string, statusCode = 409) =>
   Object.assign(new Error(message), { statusCode });
+
+/** @brief Bind editable readings to the boot and security connection of the correlated reply. */
+function bindServiceReadings(
+  path: string,
+  data: Record<string, unknown>,
+  expectedBootId: string,
+  expectedConnectionGeneration?: number,
+) {
+  const bindModule = (key: string, value: unknown) =>
+    isRecord(value) && Number.isInteger(value.revision)
+      ? {
+          ...value,
+          expectedBootId,
+          ...(key === 'security' &&
+            expectedConnectionGeneration !== undefined && {
+              expectedConnectionGeneration,
+            }),
+        }
+      : value;
+  if (path === '/controllers')
+    return Object.fromEntries(
+      Object.entries(data).map(([key, value]) => [key, bindModule(key, value)]),
+    );
+  if (path.startsWith('/controllers/')) return bindModule(path.split('/')[2], data);
+  if (path === '/hardware' || path === '/config') return { ...data, expectedBootId };
+  if (path === '/hardware/relay' && isRecord(data.hardware))
+    return { ...data, hardware: { ...data.hardware, expectedBootId } };
+  return data;
+}
 
 /** Authority never queues offline actions or bypasses the PLC's own ownership and deadline checks. */
 export class HubControl {
@@ -188,6 +217,7 @@ export class HubControl {
   scenes() {
     return {
       ...this.options.scenes.snapshot(),
+      runRevisionVersion: 1 as const,
       ...(this.options.scheduler ? { scheduler: this.options.scheduler.snapshot() } : {}),
     };
   }
@@ -218,6 +248,7 @@ export class HubControl {
     value: boolean,
     remainingMs?: number,
     target?: SwitchCommandTarget,
+    guard?: CommandGuard,
   ) {
     this.refresh();
     if (this.writing || this.uploads.size)
@@ -227,7 +258,7 @@ export class HubControl {
     this.notify();
     try {
       return kind === 'security' && this.houseSecurity
-        ? await this.houseSecurity.commandSingle(deviceId, value, remainingMs)
+        ? await this.houseSecurity.commandSingle(deviceId, value, remainingMs, guard, target)
         : await this.options.engine.command(
             deviceId,
             kind,
@@ -236,6 +267,7 @@ export class HubControl {
             remainingMs,
             undefined,
             target,
+            guard,
           );
     } finally {
       this.manual--;
@@ -248,21 +280,28 @@ export class HubControl {
     return this.options.scenes.run(id);
   }
   /** @brief Start scene execution and return its initial state. */
-  startScene(id: string, actor?: CloudActor, signal?: AbortSignal) {
-    this.requireSceneReady(id, actor);
-    return this.options.scenes.startRun(id, 'manual', signal);
+  startScene(
+    id: string,
+    actor?: CloudActor,
+    signal?: AbortSignal,
+    baseRevision?: number,
+    deadline?: number,
+  ) {
+    this.requireSceneReady(id, actor, baseRevision);
+    // startRun reserves the plan synchronously, before the first journal await can allow an edit.
+    return this.options.scenes.startRun(id, 'manual', signal, deadline);
   }
   /** @brief Reject scene execution while the hub cannot accept it. */
-  private requireSceneReady(id: string, actor?: CloudActor): void {
+  private requireSceneReady(id: string, actor?: CloudActor, baseRevision?: number): void {
     this.refresh();
     if (this.manual || this.writing || this.uploads.size)
       throw fail('Дождитесь подтверждения текущей команды PLC');
     if ((id === 'home' || id === 'away') && this.houseSecurity?.busy)
       throw fail('Дождитесь завершения текущего действия охраны');
+    const definition = this.options.scenes.snapshot().definitions.find((entry) => entry.id === id);
+    if (baseRevision !== undefined && definition?.revision !== baseRevision)
+      throw fail('Сценарий изменён или удалён. Обновите список сценариев.');
     if (actor && actor.role !== 'owner') {
-      const definition = this.options.scenes
-        .snapshot()
-        .definitions.find((entry) => entry.id === id);
       if (definition && sceneRequiresOwner(definition.actions))
         throw fail(
           'Для управления отоплением или открытия выбранных кранов нужны права владельца',
@@ -292,6 +331,20 @@ export class HubControl {
     payload?: Record<string, unknown>,
     options: DispatchOptions = {},
   ): Promise<DispatchResult> {
+    // Busy notifications and single-PLC security bookkeeping may block the abort timer.
+    const deadline =
+      options.remainingMs === undefined
+        ? options.deadline
+        : Math.min(options.deadline ?? Infinity, performance.now() + options.remainingMs);
+    const remaining = () => {
+      const budget = deadline === undefined ? undefined : Math.floor(deadline - performance.now());
+      if (
+        options.signal?.aborted ||
+        (budget !== undefined && (!Number.isFinite(budget) || budget < 250))
+      )
+        throw fail('Срок запроса истёк до отправки', 408);
+      return budget;
+    };
     this.refresh();
     if (!this.options.engine.service)
       throw fail('Эта версия хаба не поддерживает настройку PLC', 426);
@@ -306,21 +359,76 @@ export class HubControl {
       throw fail('Дождитесь завершения обновления прошивки PLC');
     if (mutating && !closingWater && (this.options.scenes.snapshot().activeRun || this.manual))
       throw fail('Дождитесь завершения сценария или текущей команды PLC');
-    if (options.signal?.aborted) throw fail('Срок запроса истёк до отправки', 408);
+    // Independent SD and NVS configurations may have identical revisions. Before the
+    // queue binds its wire envelope, check the boot the operator actually observed.
+    if (
+      mutating &&
+      payload &&
+      (payload.expectedBootId !== undefined || payload.expectedConnectionGeneration !== undefined)
+    ) {
+      const { expectedBootId, expectedConnectionGeneration, ...command } = payload;
+      const device = this.snapshot().devices.find((entry) => entry.id === deviceId);
+      if (
+        typeof expectedBootId !== 'string' ||
+        !expectedBootId ||
+        expectedBootId !== device?.bootId
+      )
+        throw fail('ПЛК перезапущен. Обновите настройки и проверьте назначения перед повтором.');
+      if (expectedConnectionGeneration !== undefined) {
+        const security = path === '/controllers/security/armed' || path === '/controllers/security';
+        if (
+          (!security && !path.startsWith('/firmware/')) ||
+          expectedConnectionGeneration !== device.connectionGeneration
+        )
+          throw fail(
+            security
+              ? 'Связь с ПЛК изменилась. Обновите состояние охраны.'
+              : 'Связь с ПЛК изменилась. Обновите статус прошивки.',
+          );
+      }
+      payload = command;
+    }
+    remaining();
+    if (closingWater && typeof payload?.id === 'string')
+      this.options.scenes.cancelOpening(deviceId, payload.id);
     if (mutating) {
       this.writing++;
       this.notify();
     }
     try {
-      const result = await this.options.engine.service(
-        deviceId,
-        login ? 'GET' : method,
-        login ? '/config' : path,
-        login ? undefined : payload,
-        options.signal,
-        options.remainingMs,
-      );
+      const send = () =>
+        this.options.engine.service!(
+          deviceId,
+          login ? 'GET' : method,
+          login ? '/config' : path,
+          login ? undefined : payload,
+          options.signal,
+          remaining(),
+        );
+      const result =
+        this.houseSecurity &&
+        mutating &&
+        path === '/controllers/security/armed' &&
+        typeof payload?.value === 'boolean'
+          ? await this.houseSecurity.serviceSingle(deviceId, payload.value, send)
+          : await send();
       if (!Array.isArray(result.data)) {
+        if (
+          result.status === 200 &&
+          result.bootId &&
+          (path.startsWith('/controllers') ||
+            path.startsWith('/hardware') ||
+            (path === '/config' && method === 'GET'))
+        )
+          return {
+            status: result.status,
+            data: bindServiceReadings(
+              path,
+              result.data,
+              result.bootId,
+              result.connectionGeneration,
+            ),
+          };
         if (
           result.status === 200 &&
           method === 'POST' &&
@@ -335,6 +443,15 @@ export class HubControl {
           this.uploads.delete(deviceId);
           this.notify();
         }
+        if (result.status === 200 && result.bootId && path === '/firmware' && method === 'GET')
+          return {
+            status: result.status,
+            data: {
+              ...result.data,
+              expectedBootId: result.bootId,
+              expectedConnectionGeneration: result.connectionGeneration,
+            },
+          };
       }
       return {
         status: result.status,

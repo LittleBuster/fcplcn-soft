@@ -10,11 +10,42 @@
 
 #include <utility>
 
+#include "esp_random.h"
 #include "sensors/ibutton.h"
 #include "controllers/security_sync.h"
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
+/**
+ * @brief Distinguish new guard and water alarms even when status polls miss a manual reset.
+ * @param restored Whether the latch was already active at startup.
+ * @return A nonzero event number from a random starting point for this boot.
+ * @pre Hold controller_mutex.
+ */
+AlarmIdentity AlarmIdentity::create(bool restored)
+{
+    static std::uint64_t sequence = [] {
+        std::uint64_t seed;
+        esp_fill_random(&seed, sizeof(seed));
+        return seed;
+    }();
+    if (++sequence == 0)
+        ++sequence;
+    return {sequence, restored};
+}
+
+/**
+ * @brief Add a stable event identifier and mark only latches restored at startup.
+ * @param target Guard status or leak zone status.
+ * @return True on success, including when there is no active alarm.
+ */
+bool AlarmIdentity::add_to(cJSON* target) const
+{
+    return !id
+           || (cJSON_AddStringToObject(target, "alarmId", std::to_string(id).c_str())
+               && (!restored || cJSON_AddTrueToObject(target, "alarmRestored")));
+}
+
 namespace {
 constexpr std::size_t kMaxSecurityZones = 16;
 constexpr std::size_t kMaxSecurityKeys = 16;
@@ -49,6 +80,7 @@ struct SecurityZoneRuntime {
 struct SecurityRuntime {
     std::vector<SecurityZoneRuntime> zones;
     std::uint16_t latchedZones = 0;
+    AlarmIdentity alarm;
     std::int64_t bootGraceUntilUs = 0;
     std::int64_t exitUntilUs = 0;
     std::int64_t entryUntilUs = 0;
@@ -244,24 +276,24 @@ std::string security_arm_block(bool allowActive)
 void persist_security_state(std::int64_t nowUs)
 {
     auto& config = security_configuration();
-    const bool alarm = security_runtime.pendingAlarm && !config.triggered;
+    const bool alarm = security_runtime.pendingAlarm;
     const auto latched = security_runtime.latchedZones;
-    if ((!alarm && latched == config.securityLatchedZones)
-        || nowUs < security_runtime.persistenceRetryAtUs)
+    if (latched == config.securityLatchedZones
+        && (!alarm || nowUs < security_runtime.persistenceRetryAtUs))
         return;
-    Configurations next = configurations;
-    auto& replacement = next[index(ControllerKind::Security)];
-    replacement.triggered = config.triggered || alarm;
-    replacement.securityLatchedZones = latched;
-    if (save_states(next) == ESP_OK) {
-        config.triggered = replacement.triggered;
-        config.securityLatchedZones = latched;
+    // An intrusion cannot be rolled back. Later writes by any module must include it,
+    // even while the journal is unavailable. A failed write still denies entry grace.
+    config.triggered |= alarm;
+    config.securityLatchedZones = latched;
+    if (save_protection_states(ControllerKind::Security) == ESP_OK) {
         security_runtime.pendingAlarm = false;
+        security_runtime.persistenceRetryAtUs = 0;
         if (!security_runtime.storageError.empty())
             fcplcn::log::write(
                 fcplcn::log::Level::Info, "security", "Сохранение состояния охраны подтверждено");
         security_runtime.storageError.clear();
     } else {
+        security_runtime.pendingAlarm = true;
         const bool firstFailure = security_runtime.storageError.empty();
         security_runtime.storageError =
             alarm ? "Тревога активна, но её сохранение в памяти состояний не подтверждено"
@@ -288,6 +320,7 @@ void begin_security_entry(const std::string& reason,
                           std::int64_t nowUs,
                           bool allowCommit)
 {
+    security_runtime.alarm = AlarmIdentity::create();
     security_runtime.alarmReason = reason;
     security_runtime.alarmZoneId = zoneId;
     security_runtime.pendingAlarm = true;
@@ -330,9 +363,10 @@ void trigger_security_alarm(const std::string& reason,
         security_runtime.alarmZoneId = zoneId;
     }
     if (newAlarm) {
+        security_runtime.alarm = AlarmIdentity::create();
         security_runtime.persistenceRetryAtUs = 0;
     }
-    security_runtime.pendingAlarm = !security_configuration().triggered;
+    security_runtime.pendingAlarm |= !security_configuration().triggered;
     security_runtime.entryUntilUs = 0;
     security_runtime.exitUntilUs = 0;
     if (allowCommit)
@@ -356,13 +390,14 @@ void log_siren_feedback(bool on)
 }
 
 /**
- * @brief Request the autonomous siren target with bounded retries and honest readback errors.
+ * @brief Drive the onboard alarm and request the optional siren relay with bounded retries.
  * @param[in] on Latched-alarm demand, never a remotely queued raw relay ON.
  * @param[in] nowUs Current monotonic uptime for retry pacing.
  * @pre Hold controller_mutex.
  */
 void drive_security_siren(bool on, std::int64_t nowUs)
 {
+    hardware_io_set_buzzer_alarm(on);
     const auto& id = security_configuration().security.sirenRelayId;
     if (id.empty())
         return;
@@ -400,11 +435,10 @@ void drive_security_siren(bool on, std::int64_t nowUs)
 
 /**
  * @brief Consume one driver-confirmed physical iButton touch, including ignored/enrollment events.
- * @param[in] nowUs Current monotonic uptime.
  * @param[in] allowChange True when a physical key may change the committed arming permission.
  * @pre Hold controller_mutex. Permission changes additionally require the settings writer guard.
  */
-void process_security_key(std::int64_t nowUs, bool allowChange)
+void process_security_key(bool allowChange)
 {
     const auto reader = ibutton_read();
     if (!security_runtime.readerBaseline
@@ -417,26 +451,33 @@ void process_security_key(std::int64_t nowUs, bool allowChange)
     if (reader.eventSequence <= security_runtime.consumedEvent)
         return;
     security_runtime.consumedEvent = reader.eventSequence;
-    if (!allowChange)
-        return;
+    // The sensor task may have published the touch while the zones were being sampled.
+    // Compare against a clock sampled after the snapshot, never the start of the step.
+    const auto nowUs = esp_timer_get_time();
     const auto nowMs = nowUs / 1000;
-    if (security_runtime.enrollmentUntilUs > nowUs || !security_reader_fresh(reader, nowMs)
-        || reader.eventAtMs < 0 || reader.eventAtMs > nowMs
-        || nowMs - reader.eventAtMs > kKeyEventFreshMs)
+    if (security_runtime.enrollmentUntilUs > nowUs
+        || (security_runtime.enrollmentUntilUs > 0
+            && reader.eventStartedAtMs < (security_runtime.enrollmentUntilUs + 999) / 1000))
         return;
+    const auto reject = [](const char* reason) {
+        security_runtime.lastKeyName.clear();
+        security_runtime.lastKeyError = reason;
+        fcplcn::log::write(fcplcn::log::Level::Warning, "security", "%s", reason);
+    };
+    if (!allowChange)
+        return reject("Настройки заняты. Уберите ключ iButton и приложите снова");
+    if (!security_reader_fresh(reader, nowMs) || reader.eventAtMs < 0 || reader.eventAtMs > nowMs
+        || nowMs - reader.eventAtMs > kKeyEventFreshMs)
+        return reject("Нет свежего подтверждения iButton. Уберите ключ и приложите снова");
     const auto& config = security_configuration();
     if (!config.enabled || config.boardId != board_profile_active().id)
-        return;
+        return reject("Управление охраной по iButton отключено");
     const auto key = std::find_if(
         config.security.keys.begin(), config.security.keys.end(), [&](const auto& item) {
             return item.address == reader.eventAddress;
         });
-    if (key == config.security.keys.end()) {
-        security_runtime.lastKeyName.clear();
-        security_runtime.lastKeyError = "Неизвестный ключ iButton";
-        fcplcn::log::write(fcplcn::log::Level::Warning, "security", "Неизвестный ключ iButton");
-        return;
-    }
+    if (key == config.security.keys.end())
+        return reject("Неизвестный ключ iButton");
     security_runtime.lastKeyName = key->name;
     SecuritySyncGuard sync;
     const auto plan = sync.plan(config.armed, nowMs, reader.eventAtMs);
@@ -554,9 +595,25 @@ bool normalize_security_address(std::string& address)
 void reset_security_runtime()
 {
     security_runtime = SecurityRuntime{};
+    if (security_configuration().triggered)
+        security_runtime.alarm = AlarmIdentity::create(true);
     security_runtime.latchedZones = security_configuration().securityLatchedZones;
     security_runtime.bootGraceUntilUs = esp_timer_get_time() + kSecuritySettleUs;
     security_runtime.zones.assign(security_configuration().items.size(), SecurityZoneRuntime{});
+}
+
+/**
+ * @brief Retain the zones responsible for an existing alarm after temporary journal loss.
+ * @param recovered Same-identity guard record validated from the recovered memory.
+ * @pre Hold the controller mutex. Never restore a previous arm request or relay demand.
+ */
+void merge_security_evidence_locked(const Configuration& recovered)
+{
+    auto& config = security_configuration();
+    if (config.armed && recovered.armed) {
+        config.securityLatchedZones |= recovered.securityLatchedZones;
+        security_runtime.latchedZones |= recovered.securityLatchedZones;
+    }
 }
 
 /**
@@ -621,6 +678,7 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
     }
     if (!armed) {
         security_runtime.disarmInhibited = true;
+        hardware_io_set_buzzer_alarm(false);
         if (!config.security.sirenRelayId.empty()
             && hardware_io_set_relay(config.security.sirenRelayId, false) != ESP_OK) {
             security_runtime.outputError = "Снятие запрошено, но выключение сирены не подтверждено";
@@ -644,6 +702,14 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
         replacement.triggered = armed && (config.triggered || security_runtime.pendingAlarm);
         replacement.securityLatchedZones =
             armed && config.armed ? security_runtime.latchedZones : 0;
+        if (deadline_expired(deadlineUs))
+            return expired(error);
+        // A previous alarm marker remains authoritative up to a confirmed disarm.
+        // Retire it only while disarmed so a failed disarm cannot erase evidence.
+        if (armed && !config.armed && clear_guard_fallback() != ESP_OK) {
+            error = "Не удалось подготовить память для нового цикла охраны";
+            return SocketResult::StorageError;
+        }
         if (deadline_expired(deadlineUs))
             return expired(error);
         if (save_states(next) != ESP_OK) {
@@ -671,6 +737,9 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
                     : 0;
             security_runtime.enrollmentUntilUs = 0;
         }
+        if (changedMode)
+            hardware_io_beep(armed ? HardwareBuzzerPattern::TwoShort
+                                   : HardwareBuzzerPattern::OneLong);
         if (changedMode || clearedAlarm)
             fcplcn::log::write(fcplcn::log::Level::Info,
                                "security",
@@ -682,6 +751,7 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
     if (!armed) {
         security_runtime.entryUntilUs = 0;
         security_runtime.exitUntilUs = 0;
+        security_runtime.alarm = {};
         security_runtime.alarmReason.clear();
         security_runtime.alarmZoneId.clear();
     }
@@ -697,19 +767,39 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
 }
 
 /**
+ * @brief Read evidence the guard could not journal during a settings write.
+ * @return The current zone mask (possibly zero for a fault), or no outstanding alarm.
+ * @pre Hold controller_mutex.
+ */
+std::optional<std::uint16_t> pending_security_evidence()
+{
+    const auto& config = security_configuration();
+    if (!config.enabled || !config.armed || security_runtime.disarmInhibited
+        || (!security_runtime.pendingAlarm
+            && (!config.triggered || security_runtime.latchedZones == config.securityLatchedZones)))
+        return std::nullopt;
+    return security_runtime.latchedZones;
+}
+
+/**
  * @brief Commit alarm evidence acquired while the configuration snapshot was being written.
+ * @return True if no alarm evidence remains pending in RAM.
  * @pre Hold controller_mutex and the settings writer guard after publishing a save result.
  * @note A local safety record must not inherit the deadline of an unrelated remote settings edit.
  */
-void flush_security_state_locked()
+bool flush_security_state_locked()
 {
     const auto& config = security_configuration();
     if (!config.enabled || !config.armed || config.boardId != board_profile_active().id
         || security_runtime.disarmInhibited)
-        return;
+        return true;
     const OperationContext localOperation{};
     const ScopedOperationContext localScope(localOperation);
+    // A new configuration identity cannot reuse an earlier retry window or fallback marker.
+    security_runtime.persistenceRetryAtUs = 0;
     persist_security_state(esp_timer_get_time());
+    return !security_runtime.pendingAlarm
+           && security_runtime.latchedZones == config.securityLatchedZones;
 }
 
 /**
@@ -723,7 +813,7 @@ void security_step_locked(bool allowCommit)
 {
     const auto nowUs = esp_timer_get_time();
     sample_security_zones(nowUs);
-    process_security_key(nowUs, allowCommit);
+    process_security_key(allowCommit);
     auto& config = security_configuration();
     if (!config.enabled || config.boardId != board_profile_active().id || !config.armed
         || security_runtime.disarmInhibited) {
@@ -913,6 +1003,7 @@ update_security_locked(const cJSON* request, std::string& error, std::unique_loc
         error = "Настройки охраны изменились. Обновите страницу";
         return SocketResult::Conflict;
     }
+    const bool disarming = config.armed && !replacement.enabled;
     replacement.armed = replacement.enabled && config.armed;
     replacement.triggered = replacement.enabled && config.triggered;
     if (!valid_configuration(replacement, true, ControllerKind::Security)) {
@@ -938,6 +1029,7 @@ update_security_locked(const cJSON* request, std::string& error, std::unique_loc
     ++replacement.revision;
     if (!replacement.enabled || config.security.sirenRelayId != replacement.security.sirenRelayId) {
         security_runtime.disarmInhibited = config.armed || config.triggered;
+        hardware_io_set_buzzer_alarm(false);
         for (const auto* relayId :
              {&config.security.sirenRelayId, &replacement.security.sirenRelayId}) {
             if (!relayId->empty() && hardware_io_set_relay(*relayId, false) != ESP_OK)
@@ -961,6 +1053,8 @@ update_security_locked(const cJSON* request, std::string& error, std::unique_loc
         return unavailable(error, service_error.c_str());
     }
     apply_security_config();
+    if (disarming)
+        hardware_io_beep(HardwareBuzzerPattern::OneLong);
     service_error.clear();
     error.clear();
     return SocketResult::Ok;
@@ -1041,12 +1135,11 @@ SecurityZoneStatus security_zone_status_locked(std::size_t row)
 /**
  * @brief Apply the guard controller's reader freshness limit to a current sample.
  * @param reading Borrowed iButton observation.
- * @param nowUs Current monotonic uptime in microseconds.
  * @return True when the reader's presence observation is still valid.
  */
-bool security_reader_status_fresh(const IbuttonReading& reading, std::int64_t nowUs)
+bool security_reader_status_fresh(const IbuttonReading& reading)
 {
-    return security_reader_fresh(reading, nowUs / 1000);
+    return security_reader_fresh(reading, esp_timer_get_time() / 1000);
 }
 
 /**
@@ -1071,6 +1164,7 @@ cJSON* security_status_locked(bool withKeys)
             : 0;
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
+        || !cJSON_AddNumberToObject(root.get(), "commandRevisionVersion", 1)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled)
         || !cJSON_AddStringToObject(
             root.get(), "sirenRelayId", config.security.sirenRelayId.c_str())
@@ -1082,6 +1176,7 @@ cJSON* security_status_locked(bool withKeys)
             root.get(), "entryDelaySeconds", config.security.entryDelaySeconds)
         || !cJSON_AddBoolToObject(root.get(), "armed", config.armed)
         || !cJSON_AddBoolToObject(root.get(), "triggered", status.triggered)
+        || (status.triggered && !security_runtime.alarm.add_to(root.get()))
         || !cJSON_AddBoolToObject(root.get(), "pendingEntry", status.entering)
         || !cJSON_AddBoolToObject(root.get(), "inhibited", status.inhibited)
         || !cJSON_AddStringToObject(
@@ -1114,9 +1209,10 @@ cJSON* security_status_locked(bool withKeys)
     auto* inputs = ports ? cJSON_AddArrayToObject(ports, "inputs") : nullptr;
     auto* sensors = ports ? cJSON_AddArrayToObject(ports, "sensors") : nullptr;
     if (!readerJson || (withKeys && !keys) || !items || !relays || !inputs || !sensors
-        || !cJSON_AddBoolToObject(
-            readerJson, "available", security_reader_status_fresh(reader, nowUs))
+        || !cJSON_AddBoolToObject(readerJson, "available", security_reader_status_fresh(reader))
         || !cJSON_AddBoolToObject(readerJson, "present", reader.present)
+        || (withKeys
+            && !cJSON_AddBoolToObject(readerJson, "waitingForRelease", reader.waitingForRelease))
         || !cJSON_AddStringToObject(readerJson, "error", reader.error.c_str())
         || !cJSON_AddNumberToObject(
             readerJson, "updatedAtUptimeMs", static_cast<double>(reader.updatedAtMs)))
@@ -1180,6 +1276,7 @@ namespace {
  * @param[in] timed True when uptimeMs is a bounded command-delivery deadline.
  * @param[in] uptimeMs Delivery deadline in milliseconds; ignored for untimed web/key operations.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Local guard configuration observed by the caller, zero when omitted.
  * @param fence Optional exact short hub authority for a coordinated SET.
  * @return The serialized security permission result.
  */
@@ -1187,6 +1284,7 @@ ControllerResult security_armed_command(bool armed,
                                         bool timed,
                                         std::int64_t uptimeMs,
                                         std::string& error,
+                                        std::uint32_t baseRevision,
                                         const SecurityCommandFence* fence = nullptr)
 {
     SettingsWriteGuard mutation;
@@ -1198,6 +1296,10 @@ ControllerResult security_armed_command(bool armed,
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (timed && (uptimeMs < 0 || uptimeMs > std::numeric_limits<std::int64_t>::max() / 1000))
         return expired(error);
+    if (baseRevision != 0 && baseRevision != security_configuration().revision) {
+        error = "Настройки охраны изменились. Обновите данные ПЛК.";
+        return SocketResult::Conflict;
+    }
     SecuritySyncGuard sync;
     if (fence != nullptr) {
         std::int64_t leaseDeadline = 0;
@@ -1216,12 +1318,14 @@ ControllerResult security_armed_command(bool armed,
  * @brief Set the independent guard permission without commanding raw siren demand.
  * @param[in] armed True arms the guard; false clears entry/exit timing and the latched alarm.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmed state memory state or a typed readiness/storage failure.
  * @endcond
  */
-ControllerResult controller_security_set_armed(bool armed, std::string& error)
+ControllerResult
+controller_security_set_armed(bool armed, std::string& error, std::uint32_t baseRevision)
 {
-    return security_armed_command(armed, false, 0, error);
+    return security_armed_command(armed, false, 0, error, baseRevision);
 }
 
 /**
@@ -1230,13 +1334,16 @@ ControllerResult controller_security_set_armed(bool armed, std::string& error)
  * @param[in] armed Requested confirmed permission.
  * @param[in] expiresAtUptimeMs Deadline in uptime milliseconds, not a permission lease.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmation or a typed expiry/readiness/storage failure.
  * @endcond
  */
-ControllerResult
-controller_security_set_armed_until(bool armed, std::int64_t expiresAtUptimeMs, std::string& error)
+ControllerResult controller_security_set_armed_until(bool armed,
+                                                     std::int64_t expiresAtUptimeMs,
+                                                     std::string& error,
+                                                     std::uint32_t baseRevision)
 {
-    return security_armed_command(armed, true, expiresAtUptimeMs, error);
+    return security_armed_command(armed, true, expiresAtUptimeMs, error, baseRevision);
 }
 
 /**
@@ -1246,15 +1353,17 @@ controller_security_set_armed_until(bool armed, std::int64_t expiresAtUptimeMs, 
  * @param expiresAtUptimeMs Delivery deadline in local monotonic milliseconds.
  * @param fence Exact hub epoch, house revision and lease sequence.
  * @param[out] error Typed failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmation or freshness/readiness/storage refusal.
  * @endcond
  */
 ControllerResult controller_security_set_hub_armed_until(bool armed,
                                                          std::int64_t expiresAtUptimeMs,
                                                          const SecurityCommandFence& fence,
-                                                         std::string& error)
+                                                         std::string& error,
+                                                         std::uint32_t baseRevision)
 {
-    return security_armed_command(armed, true, expiresAtUptimeMs, error, &fence);
+    return security_armed_command(armed, true, expiresAtUptimeMs, error, baseRevision, &fence);
 }
 
 /**
@@ -1319,11 +1428,14 @@ controller_security_scan(std::string_view portId, bool refresh, cJSON*& result, 
     auto* addresses = cJSON_AddArrayToObject(json.get(), "addresses");
     if (!addresses)
         return unavailable(error, "Недостаточно памяти для результатов поиска");
-    for (const auto& address : scan.addresses) {
-        Json value(cJSON_CreateString(address.c_str()), cJSON_Delete);
-        if (!value || !cJSON_AddItemToArray(addresses, value.get()))
-            return unavailable(error, "Недостаточно памяти для результатов поиска");
-        value.release();
+    // The driver retains earlier ROMs for diagnostics, never offer them for enrollment.
+    if (scan.complete && !scan.busy && scan.error.empty()) {
+        for (const auto& address : scan.addresses) {
+            Json value(cJSON_CreateString(address.c_str()), cJSON_Delete);
+            if (!value || !cJSON_AddItemToArray(addresses, value.get()))
+                return unavailable(error, "Недостаточно памяти для результатов поиска");
+            value.release();
+        }
     }
     result = json.release();
     error.clear();

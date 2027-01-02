@@ -53,7 +53,8 @@ export function createEngine(options: EngineOptions): HubEngine {
   let enrollDemo: HubEngine['enrollDemoDevice'];
   let discoverDemo: HubEngine['discoverDemoDevices'];
   let forgetDemo: HubEngine['forgetDevice'];
-  const liveBootId = (deviceId: string) => registry.liveBootId(deviceId);
+  const liveBootId = (deviceId: string, generation?: number) =>
+    registry.liveBootId(deviceId, generation);
   const management = new ManagementClient(
     () => registry.snapshot(),
     async (deviceId, request, expiry) => {
@@ -87,6 +88,10 @@ export function createEngine(options: EngineOptions): HubEngine {
     },
     options.commandTimeoutMs,
   );
+  const checkOutages = () => {
+    registry.checkOutages();
+    management.observe(liveBootId);
+  };
   return {
     async start() {
       if (started) return;
@@ -111,7 +116,7 @@ export function createEngine(options: EngineOptions): HubEngine {
           forgetDemo = demo.forget;
           managementReady = true;
           securityReady = true;
-          outageTimer = setInterval(() => registry.checkOutages(), 1000).unref();
+          outageTimer = setInterval(checkOutages, 1000).unref();
         } catch (error) {
           if (generation === startGeneration) {
             started = false;
@@ -121,7 +126,7 @@ export function createEngine(options: EngineOptions): HubEngine {
         }
         return;
       }
-      outageTimer = setInterval(() => registry.checkOutages(), 1000).unref();
+      outageTimer = setInterval(checkOutages, 1000).unref();
       const active = mqtt.connect(options.brokerUrl, {
         protocolVersion: 5,
         clientId: options.clientId,
@@ -208,9 +213,10 @@ export function createEngine(options: EngineOptions): HubEngine {
           parts[0] === options.product.id &&
           parts[2] === 'management' &&
           parts[3] === 'reply'
-        )
+        ) {
+          management.observe(liveBootId);
           management.receive(parts[1], payload, packet.retain);
-        else {
+        } else {
           registry.receive(topic, payload, packet.retain);
           if (
             parts[2] !== 'irrigation-water' &&
@@ -277,8 +283,8 @@ export function createEngine(options: EngineOptions): HubEngine {
         if (device.management) device.management.busy = management.busy(device.id);
       return snapshot;
     },
-    command: (deviceId, kind, itemId, value, timeoutMs, fence, target) =>
-      registry.command(deviceId, kind, itemId, value, timeoutMs, fence, undefined, target),
+    command: (deviceId, kind, itemId, value, timeoutMs, fence, target, guard) =>
+      registry.command(deviceId, kind, itemId, value, timeoutMs, fence, undefined, target, guard),
     sendSecurityLease: (deviceId, input) =>
       securityReady
         ? registry.sendSecurityLease(deviceId, input)

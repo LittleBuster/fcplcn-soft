@@ -3,7 +3,7 @@
  * @brief Capture and execute one-time valve actions without resetting a leak alarm.
  */
 import { rows } from '../../shared/controller-items.js';
-import { leakStatus, validLeakRevision } from '../../shared/leaks.js';
+import { leakStatus, validCloseSequence, validLeakRevision } from '../../shared/leaks.js';
 import type { DeviceView, SceneActionResult } from '../../shared/types.js';
 import type { EngineSnapshot, HubEngine } from '../../src/engine-types.js';
 import {
@@ -14,23 +14,22 @@ import {
 } from './service-action.js';
 import { readable } from './validation.js';
 
-/** An active or latched alarm in any known zone blocks every automatic opening. */
-function openingBlock(snapshot: EngineSnapshot): TargetBlock | undefined {
-  let unavailable: TargetBlock | undefined;
+/** @brief Keep missing PLCs visible in the outcome even before any zones have been reported. */
+export function missingWaterReport(snapshot: EngineSnapshot): string | null {
   const { unconfirmedLeakPlcs } = snapshot;
-  if (unconfirmedLeakPlcs === null) {
-    unavailable = {
-      status: 'unavailable',
-      error: 'Открытие воды заблокировано. Список ПЛК защиты от протечек недоступен',
-    };
-  } else if (unconfirmedLeakPlcs?.length) {
-    const [id] = unconfirmedLeakPlcs;
-    const name = readable(snapshot.devices.find((device) => device.id === id)?.name, id, 128);
-    unavailable = {
-      status: 'unavailable',
-      error: `Открытие воды заблокировано. ${name}: нет свежего состояния защиты от протечек`,
-    };
-  }
+  if (unconfirmedLeakPlcs === null) return 'Список ПЛК защиты от протечек недоступен';
+  if (!unconfirmedLeakPlcs?.length) return null;
+  const [id] = unconfirmedLeakPlcs;
+  const name = readable(snapshot.devices.find((device) => device.id === id)?.name, id, 128);
+  return `${name}: нет свежего состояния защиты от протечек`;
+}
+
+/** An active or latched alarm in any known zone blocks every automatic opening. */
+function openingBlock(snapshot: EngineSnapshot): TargetBlock | null {
+  const missing = missingWaterReport(snapshot);
+  let unavailable: TargetBlock | null = missing
+    ? { status: 'unavailable', error: `Открытие воды заблокировано. ${missing}` }
+    : null;
   for (const device of snapshot.devices) {
     const module = device.controllers.leaks;
     const zones = rows(module?.data.items);
@@ -59,46 +58,74 @@ function openingBlock(snapshot: EngineSnapshot): TargetBlock | undefined {
   return unavailable;
 }
 
+/** Only the whole-house "away" action closes every known valve regardless of its wiring. */
+function requiresValveRevision(result: SceneActionResult) {
+  return result.value || result.source === 'configured';
+}
+
 /** @brief Resolve the leak protection block for a water action. */
 function targetBlock(
   snapshot: EngineSnapshot,
   device: DeviceView | undefined,
   target: PlannedTarget,
-  houseBlock?: TargetBlock,
+  houseBlock: TargetBlock | null,
 ): TargetBlock | undefined {
   const { result } = target;
   const module = device?.controllers.leaks;
   if (!module?.fresh || !sameConnection(snapshot, device, target))
     return { status: 'unavailable', error: 'Связь с ПЛК отсутствует или изменилась после запуска' };
-  if (!rows(module.data.items).some(({ id }) => id === result.itemId))
-    return { status: 'unavailable', error: 'Зона защиты от протечек больше не найдена' };
+  const zone = rows(module.data.items).find(({ id }) => id === result.itemId);
+  if (!zone) return { status: 'unavailable', error: 'Зона защиты от протечек больше не найдена' };
   if (!device?.management?.supported)
     return { status: 'unavailable', error: 'ПЛК не поддерживает управление краном через хаб' };
-  if (!result.value) return;
-  if (module.data.enabled !== true)
+  if (result.value && module.data.enabled !== true)
     return { status: 'skipped', error: 'Открытие пропущено. Защита от протечек выключена' };
-  if (!validLeakRevision(target.revision) || module.data.revision !== target.revision)
+  if (
+    requiresValveRevision(result) &&
+    (!validLeakRevision(target.revision) || module.data.revision !== target.revision)
+  )
     return { status: 'rejected', error: 'Настройки зоны изменились или ревизия недоступна' };
-  return houseBlock;
+  if (!result.value) return;
+  const sequence = zone.closeSequence;
+  if (sequence !== undefined && !validCloseSequence(sequence))
+    return { status: 'unavailable', error: 'Счётчик перекрытий крана недоступен или исчерпан' };
+  // Legacy PLCs only report relay state. Never reopen a valve observed closing during this run.
+  if (
+    !target.valve ||
+    target.valve.closeSequence !== sequence ||
+    (target.valve.wasOpen && zone.valveOpen === false)
+  )
+    return {
+      status: 'unavailable',
+      error: 'Кран перекрыт после запуска сценария. Открытие отменено',
+    };
+  return houseBlock ?? undefined;
 }
 
-/** @brief Validate the selected water target and its current protection state. */
-export function checkWaterTarget(
+/** @brief Capture the zone and its wiring at the start of the run. */
+export function planWaterTarget(
   snapshot: EngineSnapshot,
   device: DeviceView | undefined,
-  target: PlannedTarget,
-) {
-  return targetBlock(
-    snapshot,
-    device,
-    target,
-    target.result.value ? openingBlock(snapshot) : undefined,
-  );
+  result: SceneActionResult,
+  houseBlock = result.value ? openingBlock(snapshot) : null,
+): PlannedTarget {
+  const data = device?.controllers.leaks?.data;
+  const zone = rows(data?.items).find(({ id }) => id === result.itemId);
+  const target: PlannedTarget = {
+    result,
+    bootId: device?.bootId ?? null,
+    connectionGeneration: device?.connectionGeneration,
+    revision: data?.revision,
+    valve: { wasOpen: zone?.valveOpen === true, closeSequence: zone?.closeSequence },
+  };
+  const blocked = targetBlock(snapshot, device, target, houseBlock);
+  if (blocked) Object.assign(result, blocked);
+  return target;
 }
 
 /** @brief Plan water actions using the required leak protection reports. */
 export function planWater(snapshot: EngineSnapshot, open: boolean): PlannedTarget[] {
-  const houseBlock = open ? openingBlock(snapshot) : undefined;
+  const houseBlock = open ? openingBlock(snapshot) : null;
   return snapshot.devices.flatMap((device) => {
     const module = device.controllers.leaks;
     return rows(module?.data.items).map((zone) => {
@@ -115,22 +142,21 @@ export function planWater(snapshot: EngineSnapshot, open: boolean): PlannedTarge
         status: 'pending',
         error: null,
       };
-      const target: PlannedTarget = {
-        result,
-        bootId: device.bootId,
-        connectionGeneration: device.connectionGeneration,
-        revision: module?.data.revision,
-      };
-      const blocked = targetBlock(snapshot, device, target, houseBlock);
-      if (blocked) Object.assign(result, blocked);
-      return target;
+      return planWaterTarget(snapshot, device, result, houseBlock);
     });
   });
 }
 
 /** Recheck the captured connection and the house interlock at actual dispatch. */
-export function operateWater(engine: HubEngine, target: PlannedTarget, live: () => boolean) {
+export function operateWater(
+  engine: HubEngine,
+  target: PlannedTarget,
+  live: () => boolean,
+  cancelled: WeakSet<SceneActionResult>,
+) {
   const { result, revision } = target;
+  const checkRevision = requiresValveRevision(result);
+  const closeSequence = target.valve?.closeSequence;
   return performServiceAction(
     engine,
     target,
@@ -139,14 +165,19 @@ export function operateWater(engine: HubEngine, target: PlannedTarget, live: () 
     {
       id: result.itemId,
       open: result.value,
-      ...(result.value && { baseRevision: revision, automatic: true }),
+      ...(checkRevision && { baseRevision: revision, automatic: true }),
+      ...(result.value && closeSequence !== undefined && { closeSequence }),
     },
-    (snapshot, device) => checkWaterTarget(snapshot, device, target),
+    (snapshot, device) =>
+      cancelled.has(result)
+        ? { status: 'unavailable', error: 'Открытие отменено по команде ручного перекрытия воды' }
+        : targetBlock(snapshot, device, target, result.value ? openingBlock(snapshot) : null),
     (data) => {
       const item = rows(data.items).find(({ id }) => id === result.itemId);
       return (
         item?.valveOpen === result.value &&
-        (!result.value || (data.revision === revision && item.latched === false))
+        (!checkRevision || data.revision === revision) &&
+        (!result.value || (item.latched === false && item.closeSequence === closeSequence))
       );
     },
     'ПЛК не подтвердил состояние реле крана',

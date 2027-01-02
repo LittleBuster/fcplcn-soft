@@ -2,10 +2,26 @@
  * @file scene-targets.ts
  * @brief Selectable channels and access rules for scene actions on the hub and in the portal.
  */
-import { rows } from './controller-items.js';
+import { isRecord, rows } from './controller-items.js';
 import type { DeviceView, SceneAction, SceneActionResult, SceneControllerKind } from './types.js';
 
 export const heatingSceneItemId = 'automation';
+
+/** @brief Older clients submit an empty body. New ones can pin the displayed scene revision. */
+export function validSceneRunBody(body: unknown): body is { baseRevision?: number } {
+  if (!isRecord(body)) return false;
+  const keys = Object.keys(body);
+  if (!keys.length) return true;
+  const { baseRevision } = body;
+  return (
+    keys.length === 1 &&
+    keys[0] === 'baseRevision' &&
+    typeof baseRevision === 'number' &&
+    Number.isInteger(baseRevision) &&
+    baseRevision >= 1 &&
+    baseRevision <= 0xffff_ffff
+  );
+}
 
 /** One built-in action per mode, resolved against the current PLC inventory at launch. */
 export function houseSecurityAction(sceneId: string) {

@@ -37,13 +37,16 @@ std::map<std::string, Values> storage;
 std::map<nvs_handle_t, Handle> handles;
 nvs_handle_t next_handle = 1;
 bool commit_error = false, write_error = false;
-unsigned commit_count = 0, fram_commit_count = 0;
+unsigned commit_count = 0, fram_commit_count = 0, memory_access_count = 0;
+bool power_lost = false;
 std::array<std::uint8_t, 8192> fram_bytes{};
 bool fram_present = true, fram_commit_error = false;
+bool guard_extension_timeout = false;
 constexpr std::array<std::uint8_t, 8> fram_commit_marker = {
     0x46, 0x43, 0x43, 0x4d, 0x54, 0x30, 0x31, 0xa5};
 unsigned mac_suffix = 0x112233;
 std::vector<std::string> event_log;
+bool buzzer_alarm_requested = false;
 
 /**
  * @brief Resolve a hardware channel identifier to the corresponding array index.
@@ -65,6 +68,7 @@ int index(std::string_view id, bool relay)
 /** @brief Populate simulated input and relay state for the selected board. */
 void initialize_channels()
 {
+    buzzer_alarm_requested = false;
     pulse_ends.fill(0);
     for (auto* group : {&relays, &inputs})
         for (auto& c : *group) {
@@ -108,10 +112,12 @@ void reset()
     handles.clear();
     next_handle = 1;
     commit_error = write_error = false;
-    commit_count = fram_commit_count = 0;
+    commit_count = fram_commit_count = memory_access_count = 0;
+    power_lost = false;
     fram_bytes.fill(0xff);
     fram_present = true;
     fram_commit_error = false;
+    guard_extension_timeout = false;
     recovery_policy_call_count = 0;
     recovery_policies.fill(HardwareRelayRecovery::Buffered);
     event_log.clear();
@@ -119,10 +125,38 @@ void reset()
     initialize_channels();
 }
 
+/** @brief Let the blocked writer unwind without changing either durable image after the cut. */
+void cut_power()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    power_lost = true;
+}
+
+/**
+ * @brief Count all external-memory operations, including attempts while disconnected.
+ * @return Number of attempted memory operations since the test reset.
+ */
+unsigned memory_accesses()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return memory_access_count;
+}
+
+/**
+ * @brief Count successful NVS opens, including read-only access.
+ * @return Number of handles allocated by the fake NVS backend.
+ */
+unsigned nvs_opens()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return next_handle - 1;
+}
+
 /** @brief Reset volatile I/O state without erasing persisted configuration. */
 void reboot_hardware()
 {
     std::lock_guard<std::mutex> lock(mutex);
+    power_lost = false;
     initialize_channels();
 }
 
@@ -208,6 +242,16 @@ void corrupt_storage()
 }
 
 /**
+ * @brief Read the simulated repeating alarm independently of one-shot confirmations.
+ * @return True while the controller requests a repeating alarm.
+ */
+bool buzzer_alarm()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return buzzer_alarm_requested;
+}
+
+/**
  * @brief Inspect the physical level of one simulated relay.
  * @param i Zero-based channel index.
  * @return Current level of the modeled relay.
@@ -274,6 +318,13 @@ void fail_fram_commit()
 {
     std::lock_guard<std::mutex> lock(mutex);
     fram_commit_error = true;
+}
+
+/** @brief Time out the next read of the journal's guard-zone extension. */
+void timeout_guard_extension()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    guard_extension_timeout = true;
 }
 
 /**
@@ -440,6 +491,26 @@ esp_err_t hardware_io_read_input(std::string_view id, HardwareIoChannelState& c)
 }
 
 /**
+ * @brief Record each buzzer request alongside persistence and relay operations.
+ * @param pattern Confirmation pattern requested by the controller.
+ */
+void hardware_io_beep(HardwareBuzzerPattern pattern)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    event_log.push_back("beep:" + std::to_string(static_cast<unsigned>(pattern)));
+}
+
+/**
+ * @brief Track the alarm requested by the security controller.
+ * @param active Whether the local buzzer should repeat until disarmed.
+ */
+void hardware_io_set_buzzer_alarm(bool active)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    buzzer_alarm_requested = active;
+}
+
+/**
  * @brief Record the requested relay policy for hardware recovery.
  * @param id Identifier of the selected device or channel.
  * @param policy Relay state to apply after hardware recovery.
@@ -501,6 +572,8 @@ esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t
         return ESP_ERR_TIMEOUT;
     return hardware_io_set_relay(id, on);
 }
+
+#include "../../stubs/guarded_relay.inc"
 
 /**
  * @brief Simulate a bounded relay pulse.
@@ -648,6 +721,8 @@ esp_err_t nvs_erase_key(nvs_handle_t id, const char* key)
 esp_err_t nvs_commit(nvs_handle_t id)
 {
     std::lock_guard<std::mutex> lock(mutex);
+    if (power_lost)
+        return ESP_FAIL;
     if (commit_error) {
         commit_error = false;
         return ESP_FAIL;
@@ -684,10 +759,16 @@ void nvs_close(nvs_handle_t id)
 esp_err_t state_memory_read(std::uint16_t offset, std::uint8_t* data, std::size_t length)
 {
     std::lock_guard<std::mutex> lock(mutex);
-    if (!fram_present)
+    ++memory_access_count;
+    if (power_lost || !fram_present)
         return ESP_ERR_NOT_FOUND;
     if (!data || offset > fram_bytes.size() || length > fram_bytes.size() - offset)
         return ESP_ERR_INVALID_ARG;
+    // The guard-zone mask and its CRC are read independently of the payload.
+    if (guard_extension_timeout && length == sizeof(std::uint16_t) + sizeof(std::uint32_t)) {
+        guard_extension_timeout = false;
+        return ESP_ERR_TIMEOUT;
+    }
     std::memcpy(data, fram_bytes.data() + offset, length);
     return ESP_OK;
 }
@@ -702,7 +783,8 @@ esp_err_t state_memory_read(std::uint16_t offset, std::uint8_t* data, std::size_
 esp_err_t state_memory_write(std::uint16_t offset, const std::uint8_t* data, std::size_t length)
 {
     std::lock_guard<std::mutex> lock(mutex);
-    if (!fram_present)
+    ++memory_access_count;
+    if (power_lost || !fram_present)
         return ESP_ERR_NOT_FOUND;
     if (!data || offset > fram_bytes.size() || length > fram_bytes.size() - offset)
         return ESP_ERR_INVALID_ARG;

@@ -28,6 +28,12 @@ void advance(std::int64_t us, bool sample = true);
  */
 void input(unsigned index, bool value, bool valid = true);
 /**
+ * @brief Publish a fresh sample while the next discrete input read waits for the I/O lock.
+ * @param us Simulated wait in microseconds.
+ * @param level Electrical level returned by the read.
+ */
+void sample_on_input_read(std::int64_t us, bool level);
+/**
  * @brief Set whether the hardware can confirm a relay state.
  * @param index Index of the selected channel.
  * @param valid Whether the simulated reading is trustworthy.
@@ -70,6 +76,8 @@ void advance_on_relay_write(std::int64_t us);
 void advance_on_commit(std::int64_t us);
 /** @brief Damage persisted state to exercise recovery at startup. */
 void corrupt_storage();
+/** @brief Return whether the controller requests repeating buzzer pulses. */
+bool buzzer_alarm();
 /**
  * @brief Inspect the physical level of one simulated relay.
  * @param index Index of the selected channel.

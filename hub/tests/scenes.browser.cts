@@ -11,6 +11,7 @@ interface SceneEngine {
   snapshot(): Fixture;
 }
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const fs: typeof import('node:fs/promises') = require('node:fs/promises');
 const path: typeof import('node:path') = require('node:path');
 
 /** @brief Check the same built-in colors and actual SVGs in local and cloud views. */
@@ -73,12 +74,14 @@ async function checkScenes({
   base,
   engine,
   artifacts,
+  directory,
 }: {
   page: import('playwright-core').Page;
   context: import('playwright-core').BrowserContext;
   base: string;
   engine: SceneEngine;
   artifacts: string;
+  directory: string;
 }) {
   const overview = () => context.request.get(base + '/api/v1/overview').then((r) => r.json());
   const data = (snapshot: Fixture, device: string, kind: string) =>
@@ -154,6 +157,10 @@ async function checkScenes({
     await page.locator(`[data-scene-run="${id}"]`).click();
     const started = await response;
     assert.ok([200, 202].includes(started.status()), await started.text());
+    const definition = (await overview()).scenes.definitions.find(
+      (scene: Fixture) => scene.id === id,
+    );
+    assert.deepEqual(started.request().postDataJSON(), { baseRevision: definition.revision });
     const body = await started.json();
     const result = await completedRun(context, base, (body.run || body).id);
     assert.equal(result.run.status, status);
@@ -247,7 +254,25 @@ async function checkScenes({
     assert.equal(response.status(), 200);
     assert.equal((await response.json()).status, 'applied');
   }
+  // A transient journal failure must not lock all scene controls after storage recovers.
+  const journal = path.join(directory, 'scenes.json');
+  const saved = journal + '.saved';
+  await fs.rename(journal, saved);
+  try {
+    await fs.mkdir(journal);
+    const failed = await context.request.post(base + '/api/v1/scenes/prepare/run', { data: {} });
+    assert.equal(failed.status(), 503, await failed.text());
+  } finally {
+    await fs.rmdir(journal);
+    await fs.rename(saved, journal);
+  }
+  const storageNotice = page.locator('.scenes-panel > .notice.error');
+  await storageNotice.waitFor();
+  assert.equal((await overview()).scenes.runs[0].id, away.run.id, 'No automatic retry');
+  assert.ok(await page.locator('[data-scene-settings="prepare"]').isEnabled());
+  assert.ok(await page.locator('[data-scene-run="prepare"]').isEnabled());
   const prepared = await run('prepare');
+  await storageNotice.waitFor({ state: 'hidden' });
   for (const action of prepareActions) {
     const item = data(prepared.overview, living, action.controller).items.find(
       (entry: Fixture) => entry.id === action.itemId,

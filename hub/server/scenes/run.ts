@@ -33,7 +33,11 @@ export function resultStatus(run: SceneRun): SceneRun['status'] {
   const applied = run.results.filter((result) => result.status === 'applied').length;
   const failed =
     !!run.error ||
-    run.results.some((result) => ['rejected', 'unknown', 'unavailable'].includes(result.status));
+    run.results.some(
+      (result) =>
+        ['rejected', 'unknown', 'unavailable'].includes(result.status) ||
+        (result.source === 'configured' && result.status === 'skipped'),
+    );
   return failed ? (applied ? 'partial' : 'failed') : applied ? 'completed' : 'empty';
 }
 

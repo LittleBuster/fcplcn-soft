@@ -60,6 +60,11 @@ export class Scenes {
     this.runtime.setHouseSecurity(hooks);
   }
 
+  /** @brief Give a manual valve close precedence over this run's pending opening. */
+  cancelOpening(deviceId: string, itemId: string): void {
+    this.runtime.cancelOpening(deviceId, itemId);
+  }
+
   /** @brief Create a user-named scene; this operation stores settings without running commands. */
   create(
     name: string,
@@ -141,7 +146,10 @@ export class Scenes {
     const current = findDefinition(this.store.definitions, id);
     checkRevision(current, baseRevision);
     if (!current.schedule?.enabled) throw new SceneError('У сценария нет расписания', 400);
-    if (enabled === !current.schedule.paused) return structuredClone(current);
+    if (enabled === !current.schedule.paused) {
+      this.store.retryDefinitionSave();
+      return structuredClone(current);
+    }
     return this.replaceDefinition({
       ...current,
       revision: current.revision + 1,
@@ -186,6 +194,7 @@ export class Scenes {
     });
     if (next.some((definition, index) => definition !== this.store.definitions[index]))
       this.store.saveDefinitions(next);
+    else this.store.retryDefinitionSave();
   }
 
   /** @brief List currently recognized scene targets. */
@@ -208,8 +217,10 @@ export class Scenes {
     id: SceneId,
     trigger: 'manual' | 'schedule' = 'manual',
     signal?: AbortSignal,
+    deadline?: number,
+    scheduleCurrent?: () => boolean,
   ): Promise<SceneRun> {
-    return this.runtime.startRun(id, trigger, signal);
+    return this.runtime.startRun(id, trigger, { signal, deadline, scheduleCurrent });
   }
 
   /** @brief Stop scene execution and flush its journal. */

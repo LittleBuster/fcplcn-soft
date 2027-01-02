@@ -497,6 +497,7 @@ export class HubCloud {
             actor: request.actor,
             signal,
             remainingMs: remaining,
+            deadline: this.began + request.expiresAtUptimeMs,
             ...(camera === 'stream' && {
               cameraUpload: this.cameraUploader(origin, connectionSignal),
             }),

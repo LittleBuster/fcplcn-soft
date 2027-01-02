@@ -89,6 +89,7 @@ int remote_tank_water(std::string_view id,
  * @param[in] tankId Qualified remote tank bound to the irrigation rule.
  * @param[in] generation Water observation generation captured before opening.
  * @param[in] relayId Logical valve relay to energize.
+ * @param[in] relayGeneration Relay epoch recorded by the scheduling worker.
  * @param[in] deadlineUs Absolute monotonic command deadline in microseconds.
  * @return ESP_OK after a successful relay write, ESP_ERR_INVALID_STATE if the grant is no
  * longer current, or a hardware deadline or I/O error.
@@ -97,6 +98,7 @@ int remote_tank_water(std::string_view id,
 esp_err_t open_remote_water_valve(std::string_view tankId,
                                   std::uint64_t generation,
                                   std::string_view relayId,
+                                  std::uint32_t relayGeneration,
                                   std::int64_t deadlineUs)
 {
     std::lock_guard<std::mutex> lock(water_mutex);
@@ -106,7 +108,8 @@ esp_err_t open_remote_water_valve(std::string_view tankId,
     for (const auto& row : catalogue)
         if (row.id == tankId && row.water == 1 && row.generation == generation
             && now < row.expiresUs)
-            return hardware_io_set_relay_until(relayId, true, std::min(deadlineUs, row.expiresUs));
+            return hardware_io_set_relay_guarded(
+                relayId, std::min(deadlineUs, row.expiresUs), relayGeneration);
     return ESP_ERR_INVALID_STATE;
 }
 
@@ -227,11 +230,13 @@ cJSON* irrigation_water_source(std::string_view bootId)
         return nullptr;
     const auto& config = configurations[index(ControllerKind::Tanks)];
     for (const auto& tank : config.items) {
-        std::int64_t expiry = 0;
-        const auto water = worker_error == ESP_OK ? irrigation_tank_water(tank.id, expiry) : -1;
+        std::int64_t expiry = 0, waterSinceMs = 0;
+        const auto water =
+            worker_error == ESP_OK ? irrigation_tank_water(tank.id, expiry, &waterSinceMs) : -1;
         Json row(cJSON_CreateObject(), cJSON_Delete);
         if (!row || !cJSON_AddStringToObject(row.get(), "id", tank.id.c_str())
             || !cJSON_AddStringToObject(row.get(), "name", tank.name.c_str())
+            || (water == 1 && !cJSON_AddNumberToObject(row.get(), "waterSinceMs", waterSinceMs))
             || !(water >= 0 ? cJSON_AddBoolToObject(row.get(), "water", water == 1)
                             : cJSON_AddNullToObject(row.get(), "water"))
             || !cJSON_AddItemToArray(items, row.get()))

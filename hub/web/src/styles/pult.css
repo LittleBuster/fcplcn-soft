@@ -832,10 +832,7 @@
 .pult-page .pult-state-on .pult-tile-state {
   color: var(--accent);
 }
-.pult-page
-  .pult-state-on
-  .pult-tile-icon
-  > :is([data-icon='light'], [data-icon='heating'], [data-icon='boiler']) {
+.pult-page .pult-state-on .pult-tile-icon > :is([data-icon='light'], [data-icon='boiler']) {
   color: var(--amber);
 }
 .pult-page [data-tank-output] > .pult-state-dot {

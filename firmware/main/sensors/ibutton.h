@@ -18,12 +18,14 @@
 struct IbuttonReading {
     bool available = false;  ///< The latest poll succeeded and is at most 1500 ms old.
     bool present = false;  ///< At least one OneWire device answered, even an unsupported family.
+    bool waitingForRelease = true;  ///< Another touch requires two healthy empty polls first.
     std::vector<std::string> addresses;  ///< Sorted family-01, CRC-valid wire-order ROMs.
     std::int64_t updatedAtMs = -1;  ///< Monotonic time of the last completed poll.
     std::uint64_t generation = 0;  ///< Reader-binding epoch; changes cancel in-flight jobs.
     std::uint64_t eventSequence = 0;  ///< Monotonic physical-touch sequence; zero before any event.
     std::string eventAddress;  ///< Exactly one CRC-valid key producing the latest touch event.
-    std::int64_t eventAtMs = -1;  ///< Monotonic acquisition time of that event.
+    std::int64_t eventStartedAtMs = -1;  ///< First poll of this contact, including bounce.
+    std::int64_t eventAtMs = -1;  ///< Monotonic confirmation time of that event.
     std::string error;  ///< Reader/port/freshness diagnostic.
 };
 

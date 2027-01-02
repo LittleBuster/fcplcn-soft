@@ -26,6 +26,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
   const [connectionFresh, setConnectionFresh] = useState(false);
   const activeRequest = useRef<OverviewRequest | null>(null);
   const sceneVersion = useRef(0);
+  const pultSave = useRef<PultSettingsView | null>(null);
 
   /** @brief Освобождает очередь сразу: зависший fetch не задерживает новое чтение после пробуждения. */
   function cancelActive() {
@@ -54,6 +55,7 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
     if (signal?.aborted) return;
     const version = sessionVersion.current;
     const sceneGeneration = sceneVersion.current;
+    const saved = pultSave.current;
     const request: OverviewRequest = { controller: new AbortController(), cancel: () => {} };
     // The race also settles when a suspended browser/network stack ignores AbortSignal.
     const cancellation = new Promise<never>((_resolve, reject) => {
@@ -78,6 +80,23 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
         api<HubSnapshot>('/overview', { signal: request.controller.signal }),
         cancellation,
       ]);
+      // Облако может ещё показывать снимок до PUT. У нового хаба после
+      // восстановления тоже бывает меньшая ревизия. Различаем их прямым
+      // чтением настроек, только пока сводка не подтвердила нашу запись.
+      const observed = result.pult;
+      if (
+        portal &&
+        saved &&
+        saved === pultSave.current &&
+        observed &&
+        observed.revision !== saved.revision &&
+        result.cloud?.online
+      ) {
+        result.pult = await Promise.race([
+          api<PultSettingsView>('/pult/settings', { signal: request.controller.signal }),
+          cancellation,
+        ]);
+      }
       if (
         activeRequest.current !== request ||
         version !== sessionVersion.current ||
@@ -85,16 +104,17 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
         document.hidden
       )
         return;
+      const keepPult =
+        saved !== pultSave.current || Boolean(saved && portal && !result.cloud?.online);
+      if (!keepPult && result.pult)
+        pultSave.current = result.pult.revision === observed?.revision ? null : result.pult;
       setSnapshot((current) => ({
         ...result,
         scenes:
           sceneGeneration === sceneVersion.current
             ? result.scenes
             : current?.scenes || result.scenes,
-        pult:
-          current?.pult && (!result.pult || current.pult.revision > result.pult.revision)
-            ? current.pult
-            : result.pult,
+        pult: keepPult || !result.pult ? (current?.pult ?? result.pult) : result.pult,
       }));
       setLoadError('');
       setConnectionFresh(true);
@@ -181,8 +201,13 @@ export function useHubSnapshot(auth: HubSession, onUnauthorized: () => void, pau
 
   /** @brief Старый опрос не заменяет уже подтверждённый выбор датчика. */
   function acceptPultSettings(value: PultSettingsView) {
+    pultSave.current = value;
+    // Обработчик PUT замкнул показанную при отправке сводку. Если во время
+    // записи пришла другая правка, сохраняем её до следующего опроса.
+    const displayed = snapshot?.pult?.revision;
     setSnapshot((current) =>
-      current && (!current.pult || value.revision >= current.pult.revision)
+      current &&
+      (current.pult?.revision === displayed || current.pult?.revision === value.revision - 1)
         ? { ...current, pult: value }
         : current,
     );

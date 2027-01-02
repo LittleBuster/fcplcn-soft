@@ -6,6 +6,8 @@
 import { errorMessage } from './errors.cjs';
 
 import { once } from 'node:events';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -40,6 +42,10 @@ type Request = { kind: 'manual' | 'reconnect'; controller: AbortController; sign
 interface Session {
   id: number;
   writeTail: Promise<void> | null;
+  lineLength: number | null;
+  inputCancelled?: boolean;
+  device: PortInfo;
+  reconnectSignal?: AbortSignal;
   port: Handle;
   path: string;
   baud: number;
@@ -50,6 +56,20 @@ interface Session {
   failure: Error | null;
 }
 const endings = Object.freeze({ none: '', lf: '\n', cr: '\r', crlf: '\r\n' });
+
+/** @brief Track unfinished input without storing commands or passwords. */
+function trackInput(session: Session, text: string) {
+  for (const key of text) {
+    if (key === '\r' || key === '\n' || key === '\x03' || key === '\x04') session.lineLength = 0;
+    // Completion and history can insert text known only to the PLC. Backspace
+    // cannot prove that the line is empty again until a submit or cancellation.
+    else if (key === '\t' || key === '\x1b') session.lineLength = null;
+    else if (session.lineLength !== null) {
+      if (key === '\b' || key === '\x7f') session.lineLength = Math.max(0, session.lineLength - 1);
+      else session.lineLength++;
+    }
+  }
+}
 
 /** @brief Adapt a serial driver callback to a promise, preserving native errors. */
 function invoke(run: (done: PortCallback) => void) {
@@ -110,27 +130,34 @@ function sameDevice(previous: PortInfo, port: PortInfo) {
   );
 }
 
+/** @brief Match an unfinished console line across USB renumbering and macOS aliases. */
+function sameConsole(previous: PortInfo, port: PortInfo) {
+  if ((previous.serialNumber && port.serialNumber) || (previous.locationId && port.locationId))
+    return sameDevice(previous, port);
+  return (
+    !different(previous.vendorId, port.vendorId) &&
+    !different(previous.productId, port.productId) &&
+    !different(previous.pnpId, port.pnpId) &&
+    calloutPath(previous.path) === calloutPath(port.path)
+  );
+}
+
 /** @brief Resolve a unique matching device without reusing a reassigned port. */
-function reconnectPort(previous: PortInfo, ports: PortInfo[]) {
-  const original = ports.find((port) => calloutPath(port.path) === calloutPath(previous.path));
-  // The old path can be reassigned to a different USB device. Check known identifiers
-  // before using it, and require a unique serial number or USB location for another path.
-  if (original) {
-    if (previous.serialNumber || previous.locationId) {
-      if (sameDevice(previous, original)) return original;
-    } else if (
-      !different(previous.vendorId, original.vendorId) &&
-      !different(previous.productId, original.productId)
-    ) {
-      return original;
-    }
-  }
-  const candidates = ports.filter((port) => sameDevice(previous, port));
+function reconnectPort(previous: PortInfo, ports: PortInfo[], sharedSerials: ReadonlySet<string>) {
+  // The old path can now belong to a different board. A serial shared before
+  // flashing cannot become sufficient evidence just because one board is absent.
+  if (!previous.locationId && previous.serialNumber && sharedSerials.has(previous.serialNumber))
+    return null;
+  const candidates = ports.filter((port) => {
+    if (!previous.locationId && !previous.serialNumber) return sameConsole(previous, port);
+    if (previous.locationId && previous.locationId !== port.locationId) return false;
+    return sameDevice(previous, port);
+  });
   return candidates.length === 1 ? candidates[0] : null;
 }
 
 /** @brief Stop waiting for the current I/O operation when a session closes. */
-async function untilAborted(operation: Promise<void>, signal: AbortSignal) {
+async function untilAborted<T>(operation: Promise<T>, signal: AbortSignal) {
   let abort!: () => void;
   const cancelled = new Promise<never>((resolve, reject) => {
     abort = () => reject(signal.reason);
@@ -147,9 +174,15 @@ async function untilAborted(operation: Promise<void>, signal: AbortSignal) {
 /** @brief Coordinate serial monitor ownership with the firmware writer. */
 class SerialService {
   PortClass: Driver;
+  private readonly timeoutMs: number;
   onData: (data: string) => void;
   onState: (state: SerialState) => void;
   session: Session | null;
+  // Closing an OS handle does not necessarily clear the PLC's USB line editor.
+  private readonly blockedInputs = new Set<PortInfo>();
+  private readonly sharedSerials = new Set<string>();
+  private readonly inputFile?: string;
+  private inputsLoaded = false;
   nextSessionId: number;
   request: Request | null;
   operations: Promise<void>;
@@ -157,14 +190,20 @@ class SerialService {
 
   /** @brief Inject the native driver and notifications used by the Electron host. */
   constructor({
+    timeoutMs = 12000,
+    inputFile,
     onData = () => {},
     onState = () => {},
     PortClass = (require('serialport') as typeof import('serialport')).SerialPort,
   }: {
+    timeoutMs?: number;
+    inputFile?: string;
     onData?: (data: string) => void;
     onState?: (state: SerialState) => void;
     PortClass?: Driver;
   } = {}) {
+    this.timeoutMs = timeoutMs;
+    this.inputFile = inputFile;
     this.PortClass = PortClass;
     this.onData = onData;
     this.onState = onState;
@@ -180,31 +219,60 @@ class SerialService {
     return Boolean(this.session?.ready && this.session.port.isOpen);
   }
 
+  /** @brief Bound the caller's wait without surrendering the queue or a late native handle. */
+  private async bounded<T>(
+    operation: Promise<T>,
+    controller = new AbortController(),
+    cancel?: AbortSignal,
+  ): Promise<T> {
+    const signal = cancel ? AbortSignal.any([controller.signal, cancel]) : controller.signal;
+    const timer = setTimeout(
+      () => controller.abort(new Error('Драйвер USB не ответил вовремя. Повторите позже.')),
+      this.timeoutMs,
+    );
+    try {
+      return await untilAborted(operation, signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** @brief Enumerate ports, preferring macOS callout aliases and natural numeric ordering. */
-  async list() {
-    const ports = (await this.PortClass.list()).map(portInfo);
+  async list(signal?: AbortSignal): Promise<PortInfo[]> {
+    signal?.throwIfAborted();
+    const ports = (await this.bounded(this.PortClass.list(), undefined, signal)).map(portInfo);
     const paths = new Set(ports.map(({ path }) => path));
-    return ports
+    const visible = ports
       .filter(({ path }) => calloutPath(path) === path || !paths.has(calloutPath(path)))
       .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+    const seen = new Set<string>();
+    for (const { serialNumber } of visible) {
+      if (!serialNumber) continue;
+      if (seen.has(serialNumber)) this.sharedSerials.add(serialNumber);
+      seen.add(serialNumber);
+    }
+    return visible;
   }
 
   /** @brief Replace an existing connection with an explicit user selection. */
-  async open(path: string, baud: number, verifySelection?: () => Promise<void>) {
+  async open(path: string, baud: number, verifySelection?: () => Promise<PortInfo>) {
     checkPort(path, baud);
     const request = this.begin('manual');
     this.updateState({ port: path, baud, connecting: true });
     try {
-      return await this.enqueue(async () => {
+      const pending = this.enqueue(async () => {
         request.signal.throwIfAborted();
         await this.closeSession();
         // A queued open can outlive the selected device while the old handle closes.
         request.signal.throwIfAborted();
-        await verifySelection?.();
-        return this.connect(path, baud, request);
+        const device = verifySelection
+          ? await untilAborted(verifySelection(), request.signal)
+          : { path };
+        return this.connect(device, baud, request);
       });
+      return await this.bounded(pending, request.controller);
     } catch (error) {
-      if (!request.signal.aborted)
+      if (this.request === request)
         this.updateState({ port: path, baud, error: errorMessage(error) });
       throw error;
     } finally {
@@ -217,7 +285,7 @@ class SerialService {
     this.request?.controller.abort();
     this.request = null;
     try {
-      await this.enqueue(() => this.closeSession());
+      await this.bounded(this.enqueue(() => this.closeSession()));
       return this.updateState({});
     } catch (error) {
       this.updateState({
@@ -227,6 +295,68 @@ class SerialService {
       });
       throw error;
     }
+  }
+
+  /** @brief Keep the monitor readable on disk errors, but refuse input until recovery. */
+  private loadInputs() {
+    if (!this.inputFile || this.inputsLoaded) return;
+    try {
+      const saved = JSON.parse(readFileSync(this.inputFile, 'utf8'));
+      if (!Array.isArray(saved)) throw new Error('Invalid serial input file');
+      for (const device of saved) {
+        if (!device?.path || !Object.values(device).every((value) => typeof value === 'string'))
+          throw new Error('Invalid serial device');
+      }
+      for (const device of saved) this.blockedInputs.add(device);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw new Error('Не удалось проверить незавершённый ввод. Проверьте данные Flasher.', {
+          cause: error,
+        });
+    }
+    this.inputsLoaded = true;
+  }
+
+  /** @brief Atomically record only USB identities at line boundaries, before any bytes can escape. */
+  private saveInputs(devices: PortInfo[]) {
+    if (!this.inputFile) return;
+    const temporary = this.inputFile + '.tmp';
+    // Some native drivers return null for missing optional identifiers.
+    const data = devices.map((device) => {
+      const marker: PortInfo = { path: device.path };
+      for (const key of ['serialNumber', 'vendorId', 'productId', 'locationId', 'pnpId'] as const) {
+        if (typeof device[key] === 'string') marker[key] = device[key];
+      }
+      return marker;
+    });
+    try {
+      mkdirSync(dirname(this.inputFile), { recursive: true });
+      writeFileSync(temporary, JSON.stringify(data), { mode: 0o600, flush: true });
+      renameSync(temporary, this.inputFile);
+    } catch (error) {
+      throw new Error('Не удалось сохранить состояние ввода. Проверьте доступ и место на диске.', {
+        cause: error,
+      });
+    }
+  }
+
+  /** @brief A shared USB serial can require cancellation on several ports. Only retire the
+   * marker belonging to this console; an ambiguous Ctrl+C clears just the current handle.
+   */
+  private cancelledInput(session: Session, blocked: PortInfo[]) {
+    const { device } = session;
+    if (blocked.includes(device)) return device;
+    const located = blocked.find(
+      (entry) => entry.locationId && entry.locationId === device.locationId,
+    );
+    if (located) return located;
+    // A driver snapshot can briefly omit a second port with the same serial.
+    // Without a location match, do not retire a marker from a different path.
+    return blocked.find(
+      (entry) =>
+        (!entry.locationId || !device.locationId) &&
+        calloutPath(entry.path) === calloutPath(device.path),
+    );
   }
 
   /** @brief Queue input for the selected session and discard stale keystrokes after reconnect. */
@@ -250,7 +380,36 @@ class SerialService {
     }
     // Keep the queue on the handle. Drop pending input on failure so a trailing
     // Enter can't execute a truncated command.
-    const write = () => this.writeInput(session, text + endings[ending]);
+    const bytes = text + endings[ending];
+    const recovery = 'Нажмите Ctrl+C, чтобы отменить незавершённую строку.';
+    this.loadInputs();
+    const blocked = session.inputCancelled
+      ? []
+      : [...this.blockedInputs].filter((device) => sameConsole(device, session.device));
+    if (blocked.length && bytes !== '\x03') throw new Error(recovery);
+    const write = async () => {
+      session.lifetime.signal.throwIfAborted();
+      // The process may exit mid-paste, even when the last byte would submit the line.
+      if (!blocked.length && session.lineLength === 0)
+        this.saveInputs([...this.blockedInputs, session.device]);
+      try {
+        const cancelled = blocked.length ? this.cancelledInput(session, blocked) : undefined;
+        await this.writeInput(session, bytes);
+        session.lifetime.signal.throwIfAborted();
+        trackInput(session, bytes);
+        if (session.lineLength === 0) {
+          this.saveInputs([...this.blockedInputs].filter((device) => device !== cancelled));
+          if (cancelled) this.blockedInputs.delete(cancelled);
+          if (blocked.length) session.inputCancelled = true;
+        }
+      } catch (error) {
+        // Even a write interrupted by close() may have reached the device in part.
+        session.inputCancelled = false;
+        if (!blocked.length) this.blockedInputs.add(session.device);
+        if (session.lifetime.signal.aborted) throw error;
+        throw new Error(`${errorMessage(error)} ${recovery}`, { cause: error });
+      }
+    };
     const pending = session.writeTail ? session.writeTail.then(write) : write();
     session.writeTail = pending;
     try {
@@ -292,15 +451,29 @@ class SerialService {
     this.updateState({ port: previous.path, baud, connecting: true });
     const deadline = Date.now() + timeoutMs;
     let lastError;
+    const timeout = new Error('Не удалось восстановить подключение к последовательному порту.');
+    const timer = setTimeout(() => request.controller.abort(timeout), timeoutMs);
     try {
-      await this.enqueue(() => this.closeSession());
+      await untilAborted(
+        this.enqueue(() => this.closeSession()),
+        request.signal,
+      );
       while (Date.now() < deadline) {
         request.signal.throwIfAborted();
         try {
-          const port = reconnectPort(previous, await this.list());
+          const port = reconnectPort(
+            previous,
+            await untilAborted(this.list(request.signal), request.signal),
+            this.sharedSerials,
+          );
           request.signal.throwIfAborted();
           if (port) {
-            return await this.enqueue(() => this.connect(port.path, baud, request));
+            // Return on timeout even if the native open cannot be interrupted. The queue
+            // retains ownership until connect() closes a handle delivered after cancellation.
+            return await untilAborted(
+              this.enqueue(() => this.connect(port, baud, request)),
+              request.signal,
+            );
           }
         } catch (error) {
           request.signal.throwIfAborted();
@@ -311,14 +484,15 @@ class SerialService {
         });
       }
       request.signal.throwIfAborted();
-      const details = lastError ? ' ' + errorMessage(lastError) : '';
-      throw new Error('Не удалось восстановить подключение к последовательному порту.' + details);
+      throw timeout;
     } catch (error) {
-      if (!request.signal.aborted) {
-        this.updateState({ port: previous.path, baud, error: errorMessage(error) });
-      }
+      if (request.signal.aborted && request.signal.reason !== timeout) throw request.signal.reason;
+      if (request.signal.reason === timeout) error = timeout;
+      if (error === timeout && lastError) timeout.message += ' ' + errorMessage(lastError);
+      this.updateState({ port: previous.path, baud, error: errorMessage(error) });
       throw error;
     } finally {
+      clearTimeout(timer);
       if (this.request === request) this.request = null;
     }
   }
@@ -342,6 +516,9 @@ class SerialService {
 
   /** @brief Serialize port changes and keep the queue usable after a failed transition. */
   enqueue<T>(operation: () => Promise<T>) {
+    // Never queue a writer or a window close behind a cancelled, still pending native open.
+    if (this.session?.reconnectSignal?.aborted)
+      return Promise.reject<T>(new Error('Драйвер ещё не освободил USB-порт. Повторите позже.'));
     const pending = this.operations.then(operation);
     this.operations = pending.then(
       () => {},
@@ -366,7 +543,8 @@ class SerialService {
   }
 
   /** @brief Claim the device and disable control lines before accepting terminal input. */
-  async connect(path: string, baud: number, request: Request) {
+  async connect(device: PortInfo, baud: number, request: Request) {
+    const { path } = device;
     request.signal.throwIfAborted();
     // A previous attempt can fail to close. Never open a second handle in that case.
     await this.closeSession();
@@ -385,6 +563,9 @@ class SerialService {
     const session: Session = {
       id: ++this.nextSessionId,
       writeTail: null,
+      lineLength: 0,
+      device,
+      reconnectSignal: request.kind === 'reconnect' ? request.signal : undefined,
       port,
       path,
       baud,
@@ -411,7 +592,10 @@ class SerialService {
       // Some UART drivers do not expose modem-control lines. When available, leave both
       // inactive, disable hangup-on-close and avoid any deliberate bootloader/reset pulse.
       try {
-        await invoke((done) => port.set({ dtr: false, rts: false }, done));
+        await untilAborted(
+          invoke((done) => port.set({ dtr: false, rts: false }, done)),
+          request.signal,
+        );
       } catch {
         // The data interface can still work without modem-control support.
       }
@@ -430,6 +614,9 @@ class SerialService {
         );
       }
       throw error;
+    } finally {
+      // If the driver reported a close error, allow the user to retry that close.
+      session.reconnectSignal = undefined;
     }
   }
 
@@ -453,6 +640,8 @@ class SerialService {
   /** @brief Invalidate queued writes and detach the session after the port closes. */
   releaseSession(session: Session) {
     if (this.session !== session) return;
+    // A read failure or manual close between keys has no pending write to reject.
+    if (session.lineLength !== 0) this.blockedInputs.add(session.device);
     this.session = null;
     const tail = session.decoder.end();
     if (tail) this.onData(tail);

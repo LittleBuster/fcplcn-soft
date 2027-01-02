@@ -127,6 +127,7 @@ export function createFirmwareUI(context: T.UI) {
       !file ||
       !status?.supported ||
       Boolean(status.pendingReboot) ||
+      status.state === 'ready' ||
       status.state === 'receiving';
     byId<HTMLButtonElement>('firmware-upload').setAttribute('aria-busy', String(busy));
     byId<HTMLButtonElement>('firmware-refresh').disabled = busy;
@@ -188,21 +189,27 @@ export function createFirmwareUI(context: T.UI) {
       }
       if (uncertain) {
         if (result.pendingReboot || result.state === 'ready') {
-          accepted = true;
           uncertain = false;
           uploadId = '';
+          // A different uploader can take over after our session expires. Never
+          // derive our expected boot from the PLC's current pending operation.
           if (
-            /^[a-f0-9]{64}$/i.test(result.targetImageId || '') &&
-            typeof result.targetPartition === 'string'
-          )
-            expectedBoot = {
-              imageId: result.targetImageId,
-              targetPartition: result.targetPartition,
-            };
-          message(
-            'Контроллер подтвердил готовую прошивку. После перезагрузки проверьте её версию.',
-            'success',
-          );
+            expectedBoot &&
+            result.targetImageId === expectedBoot.imageId &&
+            result.targetPartition === expectedBoot.targetPartition
+          ) {
+            accepted = true;
+            message(
+              'Контроллер подтвердил готовую прошивку. После перезагрузки проверьте её версию.',
+              'success',
+            );
+          } else {
+            expectedBoot = null;
+            message(
+              'Обновление выбранным файлом не подтверждено. После перезагрузки проверьте версию прошивки.',
+              'error',
+            );
+          }
         } else if (result.state !== 'receiving') {
           uncertain = false;
           uploadId = '';
@@ -266,6 +273,10 @@ export function createFirmwareUI(context: T.UI) {
   async function uploadFirmware(event: Event) {
     if (busy || !file || !status?.supported || uncertain || accepted) return;
     const selected = file;
+    const target = {
+      expectedBootId: status.expectedBootId,
+      expectedConnectionGeneration: status.expectedConnectionGeneration,
+    };
     const version = generation;
     if (
       !(await context.confirmAction(
@@ -300,7 +311,7 @@ export function createFirmwareUI(context: T.UI) {
         message('Передача отменена до отправки файла.', 'warning');
         return;
       }
-      const started = await post('/firmware/begin', { size: bytes.length, sha256 });
+      const started = await post('/firmware/begin', { size: bytes.length, sha256, ...target });
       if (token !== generation) return;
       if (started.ok !== true || typeof started.uploadId !== 'string' || !started.uploadId)
         throw new Error('Контроллер не подтвердил начало передачи.');
@@ -319,7 +330,12 @@ export function createFirmwareUI(context: T.UI) {
         const chunk = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
         let binary = '';
         for (const byte of chunk) binary += String.fromCharCode(byte);
-        const reply = await post('/firmware/chunk', { uploadId, offset, data: btoa(binary) });
+        const reply = await post('/firmware/chunk', {
+          uploadId,
+          offset,
+          data: btoa(binary),
+          ...target,
+        });
         if (token !== generation) return;
         const received = offset + chunk.length;
         if (reply.ok !== true || reply.received !== received)
@@ -343,23 +359,23 @@ export function createFirmwareUI(context: T.UI) {
         !received.targetPartition
       )
         throw new Error('Контроллер не подтвердил целиком переданное приложение.');
-      expectedBoot = { imageId: received.targetImageId, targetPartition: received.targetPartition };
       if (cancelRequested) {
         await abortUpload();
         return;
       }
+      expectedBoot = { imageId: image.imageId, targetPartition: received.targetPartition };
       activating = true;
       render();
-      const finished = await post('/firmware/finish', { uploadId });
+      const finished = await post('/firmware/finish', { uploadId, ...target });
       if (token !== generation) return;
-      if (finished.ok !== true || finished.rebootRequired !== true)
+      if (
+        finished.ok !== true ||
+        finished.rebootRequired !== true ||
+        finished.imageId !== expectedBoot.imageId ||
+        finished.targetPartition !== expectedBoot.targetPartition
+      )
         throw new Error('Контроллер не подтвердил принятие прошивки.');
       accepted = true;
-      expectedBoot =
-        /^[a-f0-9]{64}$/i.test(finished.imageId || '') &&
-        typeof finished.targetPartition === 'string'
-          ? { imageId: finished.imageId, targetPartition: finished.targetPartition }
-          : null;
       uploadId = '';
       byId('firmware-progress-label').textContent = 'Файл проверен и принят';
       message(

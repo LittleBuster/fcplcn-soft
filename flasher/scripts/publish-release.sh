@@ -100,8 +100,9 @@ else
     gh release upload "$tag" "${paths[@]}" --clobber
 fi
 
-release=$(find_release)
-if [[ "$release" == null || "$(jq -r '.draft' <<< "$release")" != true ]]; then
+# A successful upload can precede the draft appearing in the release list.
+release=$(node "$(dirname "$0")/release.cts" wait-for-draft "$version")
+if [[ "$(jq -r '.draft' <<< "$release")" != true ]]; then
     printf 'Expected an unpublished release draft.\n' >&2
     exit 1
 fi

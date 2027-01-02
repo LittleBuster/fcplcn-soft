@@ -15,6 +15,7 @@ const moduleFields = [
   'revision',
   'enabled',
   'commandSequence',
+  'commandRevisionVersion',
   'error',
 ];
 const securityFields = [
@@ -69,6 +70,8 @@ const controllerFields: Record<ControllerKind, readonly string[]> = {
     'sensorName',
     'sensorAvailable',
     'temperatureC',
+    'minOnSeconds',
+    'minOffSeconds',
     'minimumOnSeconds',
     'minimumOffSeconds',
   ],
@@ -94,7 +97,7 @@ const controllerFields: Record<ControllerKind, readonly string[]> = {
     'waterAvailable',
     'remainingSeconds',
   ],
-  leaks: ['relayId', 'latched', 'valveOpen'],
+  leaks: ['relayId', 'latched', 'valveOpen', 'closeSequence'],
 };
 
 /** @brief Select public fields for one controller item. */

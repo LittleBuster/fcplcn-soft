@@ -14,6 +14,7 @@ import { IrrigationCard } from './irrigation-card';
 import { LeakCard } from './leak-card';
 import { TankCard } from './tank-card';
 import { Icon, type IconName } from '../icons';
+import { thermostatCaptions, thermostatState } from '../thermostat';
 import { number, temperature, text, thermostatTemperature, type Row } from '../model';
 import type { CommandAction, ConfigureIrrigation } from './types';
 
@@ -136,7 +137,10 @@ export function ItemCard({
   const thermistor = sensor && isNtcSensor(item);
   const thermostat = kind === 'thermostats';
   const known = fresh && item.available === true;
-  const active = known && (sensor || item.actual === true);
+  const regulation = thermostat ? thermostatState(item, fresh, enabled) : undefined;
+  const active = regulation
+    ? regulation === 'heating' || regulation === 'cooling'
+    : known && (sensor || item.actual === true);
   const icon: IconName =
     kind === 'lights'
       ? 'light'
@@ -170,14 +174,8 @@ export function ItemCard({
           ? 'Температура и влажность'
           : 'Температура'
         : 'Датчик недоступен'
-      : thermostat
-        ? value
-          ? item.actual === true
-            ? item.mode === 'cooling'
-              ? 'Охлаждение'
-              : 'Нагрев'
-            : 'Поддержание'
-          : 'Выключен'
+      : regulation
+        ? thermostatCaptions[regulation]
         : !known
           ? 'Выход недоступен'
           : active
@@ -185,7 +183,7 @@ export function ItemCard({
             : 'Выключено';
   const art = (
     <>
-      <Icon name={icon} className="equipment-icon" />
+      <Icon name={icon} className="equipment-icon" thermostat={regulation} />
       {sensor || thermostat ? (
         <div class="reading">
           <strong>

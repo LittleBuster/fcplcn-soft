@@ -112,10 +112,10 @@ bool security_sync_receive(std::string_view payload,
 
 /**
  * @brief Remove one fresh physical touch for immediate asynchronous MQTT submission.
- * @param nowMs Current monotonic uptime.
+ * @note The sender samples monotonic time while holding the queue lock.
  * @return Owned JSON, or nullptr; delete with cJSON_Delete. Popped events are never retried.
  */
-cJSON* security_sync_take_event(std::int64_t nowMs);
+cJSON* security_sync_take_event();
 
 /**
  * @brief Copy non-secret local/global authority diagnostics for the security status page.

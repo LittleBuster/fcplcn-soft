@@ -2,7 +2,7 @@
  * @file renderer-selection.test.cts
  * @brief Exercise Flasher controls through simulated browser events and USB snapshots.
  */
-import type { ListedPort, RunOptions } from '../src/contracts.cjs';
+import type { ListedPort, RunOptions, SerialState } from '../src/contracts.cjs';
 
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const fs: typeof import('node:fs') = require('node:fs');
@@ -13,6 +13,7 @@ const vm: typeof import('node:vm') = require('node:vm');
 /** @brief Supply only the DOM operations used by the firmware selection panel. */
 class Control {
   value = '';
+  options = [];
   hidden = false;
   disabled = false;
   textContent = '';
@@ -55,8 +56,12 @@ async function panel(portInvalid = false) {
   });
   const runs: RunOptions[] = [];
   const opens: unknown[][] = [];
+  let serialState!: (state: SerialState) => void;
   const fcplcn = {
-    serialOpen: async (...args: unknown[]) => opens.push(args),
+    serialOpen: async (...args: unknown[]) => {
+      opens.push(args);
+    },
+    serialClose: async () => {},
     ports: async () => ports,
     info: async () => ({
       source: '/project',
@@ -75,7 +80,9 @@ async function panel(portInvalid = false) {
     onOutput() {},
     onOperation() {},
     onSerialData() {},
-    onSerialState() {},
+    onSerialState(handler: typeof serialState) {
+      serialState = handler;
+    },
     onFlashed() {},
   };
   let scan!: () => Promise<void>;
@@ -91,6 +98,8 @@ async function panel(portInvalid = false) {
   return {
     field,
     first,
+    fcplcn,
+    serialState,
     runs,
     opens,
     async refresh(next: ListedPort[]) {
@@ -106,6 +115,43 @@ test('the monitor forwards the selected identity along with the USB path', async
   assert.equal(opens.length, 1);
   assert.equal(opens[0][0], first.path);
   assert.equal(opens[0][2], first.identity);
+});
+
+test('a pending manual open can be cancelled once and cannot overwrite a retry', async () => {
+  const { field, first, fcplcn, serialState } = await panel();
+  const connect = field('#connect');
+  const open = Promise.withResolvers<void>();
+  const close = Promise.withResolvers<void>();
+  const state = { connected: false, connecting: true, port: first.path, baud: 115200 };
+  let closes = 0;
+  fcplcn.serialOpen = async () => {
+    serialState(state);
+    await open.promise;
+  };
+  fcplcn.serialClose = async () => {
+    closes++;
+    await close.promise;
+    serialState({ connected: false, connecting: false, port: null, baud: null });
+  };
+  const opening = connect.handlers.click();
+  assert.equal(connect.querySelector('span').textContent, 'Отменить');
+  assert.equal(connect.disabled, false);
+  const closing = connect.handlers.click();
+  assert.equal(connect.disabled, true);
+  await connect.handlers.click();
+  assert.equal(closes, 1);
+  close.resolve();
+  await closing;
+  assert.equal(field('#serial-status').textContent, 'Отключён');
+  assert.equal(connect.disabled, false);
+
+  fcplcn.serialOpen = async () => serialState({ ...state, connected: true, connecting: false });
+  await connect.handlers.click();
+  open.reject(new Error('Cancelled open'));
+  await opening;
+  assert.equal(connect.querySelector('span').textContent, 'Отключить');
+  assert.equal(connect.disabled, false);
+  assert.equal(field('#serial-status').dataset.level, 'ok');
 });
 
 test('a different controller on the same USB path needs explicit selection, even after another scan', async () => {

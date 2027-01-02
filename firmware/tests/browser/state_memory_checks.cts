@@ -8,6 +8,7 @@ import type { SimRecord as Fixture } from '../../simulator/model.ts';
 
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const fs: typeof import('node:fs') = require('node:fs');
+const os: typeof import('node:os') = require('node:os');
 const path: typeof import('node:path') = require('node:path');
 const {
   canonicalBoardId,
@@ -17,6 +18,173 @@ const {
   waveshareLcd4BoardId,
 } = require('../../simulator/board_profiles_mock.cts');
 const { demoRoms } = require('../../simulator/meteo_mock.cts');
+
+/** @brief Exercise journal failures through assigned relay commands and autonomous permissions. */
+async function checkOperativeMemory(createMock: import('../../simulator/service.cts').CreateMock) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-journal-'));
+  try {
+    // The shipped NVS-only display has no relays. Give a test profile one manual output.
+    const { defaultProfiles } = require('../../simulator/service.cts');
+    const profiles = structuredClone(defaultProfiles);
+    const display = profiles.find((row: Fixture) => row.boardId === waveshareLcd4BoardId);
+    display.capabilities.relays = 1;
+    const nvs = createMock({ profiles, boardId: waveshareLcd4BoardId });
+    try {
+      assert.equal(nvs.hardware.stateStorageSnapshot().type, 'none');
+      const saved = await nvs.lights.save({
+        baseRevision: 1,
+        enabled: true,
+        items: [{ id: 'one', name: 'One', relayId: 'rly-0/1', inputId: '' }],
+      });
+      assert.equal(saved.status, 200, saved.data.error);
+      assert.equal((await nvs.controllers.relay({ id: 'rly-0/1', value: true })).status, 200);
+      nvs.hardware.reboot();
+      nvs.controllers.reboot();
+      assert.equal(nvs.lights.snapshot().items[0].actual, true);
+    } finally {
+      nvs.controllers.close();
+    }
+    for (const boardId of [canonicalBoardId, eepromBoardId]) {
+      const statePath = path.join(directory, boardId + '.json');
+      const mock = createMock({ boardId, statePath });
+      const { controllers, hardware, security } = mock;
+      const { lights, sockets, thermostats, tanks, irrigation, leaks } = controllers.modules;
+      const permissions = [thermostats, tanks, irrigation];
+      const save = async (module: Fixture, item: Fixture) => {
+        const reply = await module.save({ baseRevision: 1, enabled: true, items: [item] });
+        assert.equal(reply.status, 200, reply.data.error);
+      };
+      const outputs = () => hardware.snapshot().relays.map((relay: Fixture) => relay.value);
+      const flags = () => permissions.map((module) => module.snapshot().items[0].enabled);
+      const permit = (value: boolean) =>
+        Promise.all(permissions.map((module) => module.enabled({ id: 'one', value })));
+      const start = Date.parse('2026-11-30T06:00:00Z');
+      try {
+        const item = { id: 'one', name: 'One' };
+        await save(lights, { ...item, relayId: 'rly-0/1', inputId: '' });
+        mock.setHardwareFaults({ fram: 'missing' });
+        const free = await controllers.relay({ id: 'rly-0/2', value: true });
+        assert.equal(free.status, 200);
+        assert.equal(outputs()[1], true);
+        hardware.reboot();
+        controllers.reboot();
+        assert.equal(outputs()[1], false);
+        mock.setHardwareFaults({ fram: '' });
+        await save(sockets, { ...item, relayId: 'rly-0/2', inputId: '' });
+        await save(thermostats, {
+          ...item,
+          relayId: 'rly-0/3',
+          inputId: '',
+          meteoId: 'fcplcn-garage/outside',
+          mode: 'heating',
+          setpointC: 22,
+          hysteresisC: 1,
+          minOnSeconds: 0,
+          minOffSeconds: 0,
+        });
+        await save(tanks, {
+          ...item,
+          levelInputs: ['in-0/1', 'in-0/2'],
+          pumpRelayId: 'rly-0/4',
+          valveRelayId: 'rly-0/5',
+          fillLevel: 2,
+        });
+        controllers.setIrrigationTime(start - 500, 1000);
+        await save(irrigation, {
+          ...item,
+          relayId: 'rly-0/6',
+          tankId: '',
+          days: [1],
+          startTime: '06:00',
+          durationMinutes: 1,
+        });
+        await save(leaks, {
+          ...item,
+          relayId: 'rly-0/7',
+          sensors: [{ id: 'floor', name: 'Floor', inputId: 'in-0/3', contact: 'no' }],
+        });
+        const guard = await security.save({
+          baseRevision: 1,
+          enabled: true,
+          sirenRelayId: 'rly-0/8',
+          readerPortId: '',
+          entryDelaySeconds: 15,
+          exitDelaySeconds: 0,
+          keys: [],
+          items: [{ ...item, inputId: 'in-0/4', sensorType: 'motion', entryDelay: true }],
+        });
+        assert.equal(guard.status, 200, guard.data.error);
+        for (let i = 0; i < 4; i++) controllers.advanceSecurityTime(30);
+        controllers.advanceSecurityTime(350);
+        const confirmed = fs.readFileSync(statePath, 'utf8');
+        mock.setHardwareFaults({ fram: 'missing' });
+        const relay = await controllers.relay({ id: 'rly-0/1', value: true });
+        assert.equal(relay.status, 503, boardId + ' accepted ON without a journal');
+        assert.match(relay.data.error, /FRAM|EEPROM/);
+        assert.equal((await sockets.state({ id: 'one', value: true })).status, 503);
+        assert.equal((await security.armed({ value: true })).status, 503);
+        for (const reply of await permit(true)) assert.equal(reply.status, 503);
+        assert.deepEqual(flags(), [false, false, false]);
+        assert.ok(outputs().every((value: boolean) => !value));
+        assert.equal(fs.readFileSync(statePath, 'utf8'), confirmed);
+        mock.setHardwareFaults({ fram: '' });
+        assert.equal((await security.armed({ value: true })).status, 200);
+        for (const reply of await permit(true)) assert.equal(reply.status, 200);
+        controllers.setRemoteMeteo([
+          {
+            id: 'fcplcn-garage/outside',
+            name: 'Outside',
+            deviceName: 'Garage',
+            temperatureC: 18,
+            validForMs: 3000,
+          },
+        ]);
+        controllers.simulateTankLevel({ id: 'one', wet: [true, false] });
+        for (let i = 0; i < 2; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          controllers.tick();
+        }
+        controllers.setIrrigationTime(start, 1500);
+        assert.deepEqual(outputs().slice(2, 6), [true, true, true, true]);
+        mock.setHardwareFaults({ fram: 'corrupt' });
+        for (const reply of await permit(false)) assert.equal(reply.status, 503);
+        controllers.tick();
+        assert.deepEqual(outputs().slice(2, 6), [false, false, false, false]);
+        assert.deepEqual(flags(), [true, true, true]);
+        controllers.simulateLeak({ id: 'one', sensorId: 'floor', wet: true });
+        controllers.simulateLeak({ id: 'one', sensorId: 'floor', wet: false });
+        await controllers.simulateSecurityZone({ id: 'one', active: true });
+        for (let i = 0; i < 4; i++) controllers.advanceSecurityTime(30);
+        assert.equal(
+          security.snapshot().sirenActual,
+          true,
+          'An alarm needs a healthy journal for entry grace',
+        );
+        assert.equal((await security.armed({ value: false })).status, 503);
+        assert.equal(security.snapshot().sirenActual, false);
+      } finally {
+        controllers.close();
+      }
+      const restarted = createMock({ boardId, statePath });
+      try {
+        assert.equal(restarted.lights.snapshot().items[0].actual, false);
+        assert.equal(restarted.sockets.snapshot().items[0].actual, false);
+        assert.equal(restarted.security.snapshot().items[0].latched, true);
+        assert.equal(restarted.security.snapshot().sirenActual, true);
+        assert.equal(restarted.controllers.modules.leaks.snapshot().items[0].latched, true);
+        assert.equal((await restarted.security.armed({ value: false })).status, 200);
+        assert.equal(
+          (await restarted.controllers.relay({ id: 'rly-0/1', value: true })).status,
+          200,
+        );
+      } finally {
+        restarted.controllers.close();
+      }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
 
 /** @brief Exercise the display capability, board-specific slots and compatible restore. */
 async function checkDisplaySettings(
@@ -170,6 +338,7 @@ async function checkStateMemory({
   createMock: import('../../simulator/service.cts').CreateMock;
   artifacts: string;
 }) {
+  await checkOperativeMemory(createMock);
   const mock = createMock({ interactive: true });
   await new Promise<void>((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(mock.server.address() as import('node:net').AddressInfo).port}`;
@@ -666,4 +835,4 @@ async function checkStateMemory({
     await new Promise((resolve) => mock.server.close(resolve));
   }
 }
-module.exports = { checkStateMemory };
+module.exports = { checkStateMemory, checkOperativeMemory };

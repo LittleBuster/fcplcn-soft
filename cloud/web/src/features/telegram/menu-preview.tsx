@@ -19,7 +19,10 @@ import {
   telegramTankChoiceLabel,
   type TelegramMonitoringKind,
 } from '../../../../../hub/shared/telegram-controller-status.js';
-import { formatTelegramMessage } from '../../../../../hub/shared/telegram-format.js';
+import {
+  formatTelegramMessage,
+  telegramSceneShortcuts,
+} from '../../../../../hub/shared/telegram-format.js';
 import type { ControllerKind, HubSnapshot } from '../../../../../hub/shared/types.js';
 import { Icon } from '../../../../../hub/web/src/icons';
 import { deviceName, kinds, rows, text, titles } from '../../../../../hub/web/src/model';
@@ -180,11 +183,8 @@ export function MenuPreview({ snapshot }: { snapshot: HubSnapshot | null }) {
       if (!visible.length) lines.push('Сценариев пока нет.');
     }
   } else if (!device) {
-    keyboard.push([
-      demoAction('home', '🏠 Я дома'),
-      demoAction('away', '🚪 Ушел'),
-      demoAction('prepare', '🚗 Готовлюсь'),
-    ]);
+    const shortcuts = telegramSceneShortcuts(scenes);
+    if (shortcuts.length) keyboard.push(shortcuts.map(({ id, label }) => demoAction(id, label)));
     paginate(
       devices,
       (entry) => link(entry.id, `🏡 ${deviceName(entry)}`, { view: 'device', deviceId: entry.id }),

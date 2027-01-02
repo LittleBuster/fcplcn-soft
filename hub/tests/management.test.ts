@@ -61,6 +61,45 @@ function fixture(timeout = 1000) {
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test('a slow snapshot or admission cannot renew the management deadline', async () => {
+  for (const delay of ['snapshot', 'admit']) {
+    let now = 0;
+    const { snapshot } = fixture();
+    const sent: ManagementRequest[] = [];
+    const client = new ManagementClient(
+      () => {
+        if (delay === 'snapshot') now = 350;
+        return snapshot;
+      },
+      async (_, packet) => {
+        sent.push(packet);
+      },
+      1000,
+      () => now,
+    );
+    const promise = client.request(
+      'fcplcn-unit',
+      'POST',
+      '/controllers/lights',
+      {},
+      undefined,
+      300,
+      () => {
+        if (delay === 'admit') now = 350;
+      },
+    );
+    const rejected = assert.rejects(
+      promise,
+      (error: unknown) =>
+        error instanceof ManagementError && !error.unknown && /истёк/.test(error.message),
+    );
+    if (sent.length) client.disconnect();
+    await rejected;
+    assert.equal(sent.length, 0, delay);
+    assert.equal(client.busy('fcplcn-unit'), false);
+  }
+});
+
 test('management rejects unsupported/offline devices and non-service paths without publishing', async () => {
   const f = fixture();
   await assert.rejects(
@@ -148,6 +187,38 @@ test('disconnect or reboot cancels active and queued work with no replay on a ne
   f.client.observe(() => f.snapshot.devices[0].bootId ?? undefined);
   await rejected;
   assert.equal(f.sent.length, 2);
+});
+
+test('a same-boot generation change cancels pending and queued management work', async () => {
+  const f = fixture();
+  f.snapshot.devices[0].connectionGeneration = 3;
+  const pending = Promise.allSettled([
+    f.client.request('fcplcn-unit', 'POST', '/config', { baseRevision: 1 }),
+    f.client.request('fcplcn-unit', 'POST', '/user', { username: 'next' }),
+  ]);
+  f.snapshot.devices[0].connectionGeneration = 4;
+  f.client.observe((_id, generation) =>
+    generation === f.snapshot.devices[0].connectionGeneration ? 'boot-one' : undefined,
+  );
+  const replies = await pending;
+  assert.deepEqual(
+    replies.map((reply) => reply.status === 'rejected' && reply.reason.unknown),
+    [true, false],
+  );
+  assert.equal(f.sent.length, 1);
+});
+
+test('queued management writes cannot follow a heartbeat outage on the same boot', async () => {
+  const f = fixture();
+  f.snapshot.devices[0].connectionGeneration = 1;
+  const first = f.client.request('fcplcn-unit', 'GET', '/config');
+  const queued = f.client.request('fcplcn-unit', 'POST', '/config', { baseRevision: 1 });
+  const rejected = assert.rejects(queued, /недоступен|связь/i);
+  f.reply();
+  f.snapshot.devices[0].connectionGeneration = 2;
+  await first;
+  await rejected;
+  assert.equal(f.sent.length, 1);
 });
 
 test('observing telemetry checks only queued PLCs once each without reading a snapshot', async () => {
