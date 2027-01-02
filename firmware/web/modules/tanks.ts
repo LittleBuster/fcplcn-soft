@@ -341,8 +341,14 @@ export function createTanksUI(context: T.UI) {
     )
       return;
     const target = !saved.enabled;
+    const baseRevision = model.snapshot!.revision;
     context.controllerCommand(model, 'item-enabled', id, async (sessionVersion) => {
-      const response = await context.post('/controllers/tanks/enabled', { id, value: target });
+      const response = await context.post('/controllers/tanks/enabled', {
+        expectedBootId: model.snapshot!.expectedBootId,
+        id,
+        value: target,
+        ...(model.snapshot!.commandRevisionVersion === 1 && { baseRevision }),
+      });
       if (!state.authenticated || state.sessionVersion !== sessionVersion) return;
       if (response.ok !== true) throw new Error('PLC не подтвердил режим мониторинга бака.');
       context.acceptControllerSnapshot(model, response);

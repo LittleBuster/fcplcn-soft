@@ -275,7 +275,7 @@ export function hero(s: State) {
 /** @brief Render the action for a quick scenario. */
 function sceneCard(scene: Scene, i: number, compact = false) {
   const art = sceneArtwork(scene);
-  return `<button data-scene="${i}" data-scene-color="${art.color}" data-scene-icon="${art.icon}" class="scene${compact ? ' quick' : ''}" ${!scene.writable ? 'disabled' : ''}>
+  return `<button data-scene="${i}" data-command-base="${esc(scene.commandBase || '')}" data-scene-color="${art.color}" data-scene-icon="${art.icon}" class="scene${compact ? ' quick' : ''}" ${!scene.writable ? 'disabled' : ''}>
  ${art.svg}<strong>${esc(scene.name)}</strong>
  ${compact ? '' : `<span class="desc">${esc(scene.description)}</span>`}
  <span class="run">${compact ? '' : 'Запустить сценарий'}${icon(scene.writable ? 'play' : 'lock', 16)}</span></button>`;
@@ -332,6 +332,19 @@ export function tone(d: Channel) {
 }
 export const symbol = (d: Channel) =>
   d.icon || (d.controller === 'security' ? 'shield' : d.controller);
+/** @brief Drop filters whose options disappeared after a room rename or device removal. */
+export function reconcileFilters(s: State) {
+  if (!s.data?.online) return;
+  const { devices } = s.data;
+  if (s.room && !devices.some((device) => device.room === s.room)) {
+    s.room = '';
+    s.filteredPosition = 0;
+  }
+  if (s.filter !== 'Все' && !devices.some((device) => family[device.controller] === s.filter)) {
+    s.filter = 'Все';
+    s.filteredPosition = 0;
+  }
+}
 /** @brief Apply the active room and category filters. */
 export function visibleDevices(s: State) {
   return orderedTiles(

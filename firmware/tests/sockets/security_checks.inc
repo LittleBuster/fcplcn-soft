@@ -232,12 +232,13 @@ void security_hub_fence()
                        unsigned lease,
                        unsigned revision,
                        bool value,
-                       const std::string& epoch = "hub-one") {
+                       unsigned baseRevision = 0) {
         const auto payload =
             "{\"bootId\":\"boot-hub-test\",\"sequence\":" + std::to_string(sequence)
             + ",\"expiresAtUptimeMs\":" + std::to_string(esp_timer_get_time() / 1000 + 3000)
             + ",\"id\":\"alarm\",\"value\":" + (value ? "true" : "false") + ",\"hubEpoch\":\""
-            + epoch + "\",\"modeRevision\":" + std::to_string(revision)
+            + "hub-one\",\"modeRevision\":" + std::to_string(revision)
+            + (baseRevision ? ",\"baseRevision\":" + std::to_string(baseRevision) : "")
             + ",\"leaseSequence\":" + std::to_string(lease) + "}";
         return Json(controller_mqtt_command(ControllerKind::Security,
                                             payload,
@@ -246,15 +247,18 @@ void security_hub_fence()
                                             esp_timer_get_time() / 1000),
                     cJSON_Delete);
     };
-    auto initial = command(1, 1, 0, true);
+    const auto localRevision = module_revision(ControllerKind::Security);
+    auto initial = command(1, 1, 0, true, localRevision);
     REQUIRE(initial && boolean(initial.get(), "ok") && security_flag("armed"));
     REQUIRE(hub_pulse_receive(hub_pulse(false, 2, 1)));
     auto old = command(2, 1, 0, false);
     REQUIRE(old && !boolean(old.get(), "ok") && security_flag("armed"));
-    auto next = command(3, 2, 1, false);
+    auto stale = command(3, 2, 1, false, localRevision + 1);
+    REQUIRE(stale && !boolean(stale.get(), "ok") && security_flag("armed"));
+    auto next = command(4, 2, 1, false);
     REQUIRE(next && boolean(next.get(), "ok") && !security_flag("armed"));
     step(4'100'000);
-    auto expired = command(4, 2, 1, true);
+    auto expired = command(5, 2, 1, true);
     REQUIRE(expired && !boolean(expired.get(), "ok") && !security_flag("armed"));
 }
 

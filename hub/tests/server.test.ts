@@ -9,6 +9,7 @@ import { request as httpRequest } from 'node:http';
 import type { HubEngine } from '../src/engine-types.js';
 import type { HeatingHistory } from '../shared/heating-history.js';
 import { createEngine } from '../src/engine.js';
+import { ManagementClient } from '../src/protocol/management.js';
 import type { PlcScanResult } from '../shared/plc-discovery.js';
 import type { Product } from '../shared/types.js';
 import { createHubServer } from '../server/http.js';
@@ -50,6 +51,269 @@ test('LAN listener supports the default account and malformed broker settings fa
   const config = loadConfig({}, ['--demo']);
   assert.equal(config.host, '127.0.0.1');
   assert.equal(config.mode, 'demo');
+});
+
+test('operative permissions retain the displayed PLC boot and binding through the hub route', async (t) => {
+  const engine = fixtureEngine();
+  const command = engine.command;
+  const target = { bootId: 'original-boot', baseRevision: 7 };
+  const sent: string[] = [];
+  engine.command = (...args) => {
+    assert.deepEqual(args[6], target);
+    sent.push(args[1]);
+    return command(...args);
+  };
+  const control = new HubControl({ engine, scenes: new Scenes(engine), product, mode: 'mqtt' });
+  t.after(() => control.close());
+  const kinds = ['thermostats', 'tanks', 'irrigation'];
+  for (const controller of kinds) {
+    const send = (baseRevision: number) =>
+      dispatchHubRoute(control, 'POST', '/devices/fcplcn-test/commands', {
+        controller,
+        itemId: 'one',
+        value: true,
+        target: { ...target, baseRevision },
+      });
+    await assert.rejects(send(0), { statusCode: 400 });
+    assert.equal((await send(7)).status, 200);
+  }
+  assert.deepEqual(sent, kinds);
+});
+
+test('PLC service dispatch spends the original cloud budget even if the abort timer is late', async (t) => {
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const engine = fixtureEngine();
+  const sent: (number | undefined)[] = [];
+  engine.service = async (_id, _method, _path, _body, _signal, budget) => {
+    sent.push(budget);
+    return {
+      schemaVersion: 1,
+      requestId: 'reply',
+      bootId: 'boot',
+      sequence: 1,
+      status: 200,
+      data: {},
+    };
+  };
+  const control = new HubControl({
+    engine,
+    scenes: new Scenes(engine),
+    product,
+    mode: 'mqtt',
+    onBusy: (busy) => {
+      if (busy) now += 350;
+    },
+  });
+  t.after(() => control.close());
+  const send = (remainingMs: number) =>
+    dispatchHubRoute(
+      control,
+      'POST',
+      '/devices/fcplcn-test/service/controllers/lights',
+      {},
+      { remainingMs, deadline: now + remainingMs, signal: new AbortController().signal },
+    );
+  assert.equal((await send(300)).status, 408);
+  assert.equal((await send(900)).status, 200);
+  assert.deepEqual(sent, [550]);
+});
+
+test('PLC module snapshots carry the reply boot through reads, saves and state changes', async (t) => {
+  const engine = fixtureEngine();
+  const id = 'fcplcn-test';
+  const sockets = Object.freeze({ revision: 3, items: [{ id: 'desk', state: true }] });
+  const lights = Object.freeze({ revision: 7, items: [] });
+  const modules = Object.freeze({ sockets, lights });
+  const expectedBootId = 'boot-at-reply';
+  engine.service = async (_id, _method, path) => ({
+    schemaVersion: 1,
+    requestId: 'reply',
+    bootId: expectedBootId,
+    sequence: 1,
+    status: 200,
+    data: path === '/controllers' ? modules : sockets,
+  });
+  const control = new HubControl({ engine, scenes: new Scenes(engine), product, mode: 'mqtt' });
+  t.after(() => control.close());
+  const bound = { ...sockets, expectedBootId };
+  assert.deepEqual((await control.service(id, 'GET', '/controllers')).data, {
+    sockets: bound,
+    lights: { ...lights, expectedBootId },
+  });
+  const path = '/controllers/sockets';
+  assert.deepEqual((await control.service(id, 'GET', path)).data, bound);
+  const save = { baseRevision: 2, enabled: true, items: sockets.items };
+  assert.deepEqual((await control.service(id, 'POST', path, save)).data, bound);
+  const state = { id: 'desk', value: true, baseRevision: 3 };
+  assert.deepEqual((await control.service(id, 'POST', path + '/state', state)).data, bound);
+});
+
+test('security editor rejects a delayed disarm or module reset after a same-boot MQTT reconnect', async (t) => {
+  const engine = fixtureEngine();
+  const id = 'fcplcn-test';
+  const expectedBootId = 'same-boot';
+  const device = {
+    id,
+    bootId: expectedBootId,
+    connectionGeneration: 0,
+    name: 'Дом',
+    room: '',
+    boardId: '',
+    firmwareVersion: '',
+    status: 'online' as const,
+    online: true,
+    uptimeSec: 100,
+    lastSeenAt: null,
+    controllers: {},
+    management: { supported: true, version: 1, sequence: 0, busy: false },
+  };
+  engine.snapshot = () => ({
+    broker: { connected: true, error: null },
+    devices: [device],
+    commands: [],
+  });
+  const security = { revision: 3, armed: true, triggered: false };
+  const writes: unknown[] = [];
+  const client = new ManagementClient(engine.snapshot, async (_, request) => {
+    if (request.method === 'POST') {
+      writes.push(request.body);
+      security.armed = request.body?.value === true;
+      security.triggered = false;
+    }
+    client.receive(
+      id,
+      JSON.stringify({
+        schemaVersion: 1,
+        requestId: request.requestId,
+        bootId: request.bootId,
+        sequence: request.sequence,
+        status: 200,
+        data: request.path === '/controllers' ? { security } : security,
+      }),
+    );
+  });
+  engine.service = client.request.bind(client);
+  const control = new HubControl({ engine, scenes: new Scenes(engine), product, mode: 'mqtt' });
+  t.after(() => control.close());
+  const path = `/devices/${id}/service/controllers`;
+  const read = dispatchHubRoute(control, 'GET', path);
+  // The PLC reconnects after its reply, before the editor receives the response.
+  device.connectionGeneration++;
+  security.triggered = true;
+  const snapshot = (await read).data as { security: { expectedConnectionGeneration?: number } };
+  const disarm = (expectedConnectionGeneration: unknown) =>
+    dispatchHubRoute(control, 'POST', path + '/security/armed', {
+      value: false,
+      expectedBootId,
+      expectedConnectionGeneration,
+    });
+  const reset = { enabled: false, baseRevision: security.revision, items: [], keys: [] };
+  const disable = (expectedConnectionGeneration: unknown) =>
+    dispatchHubRoute(control, 'POST', path + '/security', {
+      ...reset,
+      expectedBootId,
+      expectedConnectionGeneration,
+    });
+  for (const stale of [snapshot.security.expectedConnectionGeneration, null, '1', -1]) {
+    await assert.rejects(disarm(stale), { statusCode: 409 });
+    await assert.rejects(disable(stale), { statusCode: 409 });
+  }
+  assert.deepEqual(writes, []);
+  assert.equal(security.armed, true);
+  assert.equal(security.triggered, true);
+  assert.deepEqual(snapshot, {
+    security: {
+      revision: 3,
+      armed: true,
+      triggered: false,
+      expectedBootId,
+      expectedConnectionGeneration: 0,
+    },
+  });
+  const current = { expectedBootId, expectedConnectionGeneration: 1 };
+  assert.deepEqual((await dispatchHubRoute(control, 'GET', path + '/security')).data, {
+    ...security,
+    ...current,
+  });
+  const applied = await disarm(1);
+  assert.deepEqual(applied.data, { ...security, ...current });
+  assert.equal(security.armed, false);
+  assert.deepEqual(writes, [{ value: false }]);
+  // An older editor still sends only the boot, and the PLC only receives the explicit value.
+  await dispatchHubRoute(control, 'POST', path + '/security/armed', {
+    expectedBootId,
+    value: true,
+  });
+  assert.deepEqual(writes, [{ value: false }, { value: true }]);
+  // A fresh reset still works. Only PLC fields reach MQTT and its reply carries the new generation.
+  assert.deepEqual((await disable(1)).data, { ...security, ...current });
+  assert.equal(security.armed, false);
+  assert.deepEqual(writes.at(-1), reset);
+});
+
+test('PLC module writes reject a changed or invalid boot before forwarding only PLC fields', async (t) => {
+  const engine = fixtureEngine();
+  const id = 'fcplcn-test';
+  const bootId = 'current-boot';
+  engine.snapshot = () => ({
+    broker: { connected: true, error: null },
+    devices: [
+      {
+        id,
+        bootId,
+        name: 'Дом',
+        room: '',
+        boardId: '',
+        firmwareVersion: '',
+        status: 'online',
+        online: true,
+        uptimeSec: 1,
+        lastSeenAt: null,
+        controllers: {},
+      },
+    ],
+    commands: [],
+  });
+  const sent: unknown[] = [];
+  engine.service = async (deviceId, method, path, body) => {
+    sent.push({ deviceId, method, path, body });
+    return { schemaVersion: 1, requestId: 'reply', bootId, sequence: 1, status: 200, data: {} };
+  };
+  const control = new HubControl({ engine, scenes: new Scenes(engine), product, mode: 'mqtt' });
+  t.after(() => control.close());
+  const state = { id: 'desk', value: true, baseRevision: 3 };
+  const writes = [
+    ['/controllers/sockets/state', state],
+    ['/controllers/sockets', { baseRevision: 3, enabled: true, items: [] }],
+    ['/controllers/lights/state', state],
+    ['/controllers/thermostats/enabled', state],
+    ['/controllers/thermostats', { enabled: true, baseRevision: 3, items: [] }],
+    ['/controllers/tanks/enabled', state],
+    ['/controllers/irrigation/enabled', state],
+    ['/controllers/heating/enabled', { value: true, baseRevision: 3 }],
+    ['/controllers/security/armed', { value: true, baseRevision: 3 }],
+    ['/controllers/security', { enabled: false, baseRevision: 3, items: [] }],
+    ['/hardware/relay', { id: 'rly-0/1', value: true }],
+    ['/config', { baseRevision: 3, hardware: { boardId: 'fcplc-080806-3v1' } }],
+    ['/config/restore', { baseRevision: 3, document: {} }],
+    ['/config/factory-reset', { confirm: true }],
+    ['/config-storage', { target: 'nvs', saveCurrent: true }],
+  ] as const;
+  for (const [path, body] of writes) {
+    for (const expectedBootId of ['previous-boot', '', null, 123]) {
+      await assert.rejects(
+        control.service(id, 'POST', path, { ...body, expectedBootId }),
+        { statusCode: 409 },
+        `${path} with expectedBootId=${expectedBootId}`,
+      );
+    }
+    assert.deepEqual(sent, [], path);
+    const request = Object.freeze({ ...body, expectedBootId: bootId });
+    assert.equal((await control.service(id, 'POST', path, request)).status, 200);
+    assert.deepEqual(sent, [{ deviceId: id, method: 'POST', path, body }]);
+    sent.length = 0;
+  }
 });
 
 test('Managed PLC discovery uses a fresh host address, never the Docker bridge or client IP', async (t) => {

@@ -66,11 +66,102 @@ async function fixture(t: TestContext) {
         store.claim({ tokenHash, chatIds: grants }, at),
     };
   }
-  return { db, home, ingress };
+  async function subscriber(homeId: string) {
+    const user = randomUUID();
+    await db.query(
+      "INSERT INTO cloud_users (id,username,name,password_hash) VALUES ($1,'owner','Владелец','test')",
+      [user],
+    );
+    await db.query("INSERT INTO cloud_members (home_id,user_id,role) VALUES ($1,$2,'owner')", [
+      homeId,
+      user,
+    ]);
+    return user;
+  }
+  return { db, home, ingress, subscriber };
 }
 
 /** @brief Build a sample alarm event for the delivery queue. */
 const event = (message: string) => ({ id: randomUUID(), at: new Date().toISOString(), message });
+
+test(
+  'Home and Telegram preserve the hub batch order across a clock rollback and a page boundary',
+  options,
+  async (t) => {
+    const { home, ingress, subscriber } = await fixture(t);
+    const a = await home(['201']);
+    const user = await subscriber(a.homeId);
+    const now = Date.now();
+    const messages = ['Пропало питание', 'Питание восстановлено', 'Повторное отключение'];
+    const batch = messages.map((message, index) => ({
+      ...event(message),
+      at: new Date(now - [60_000, 0, 30_000][index]).toISOString(),
+      telegram: true,
+      metadata: { kind: 'power', recovered: index === 1 },
+    }));
+    await a.receive(batch);
+    await a.receive(batch);
+    for (const message of messages) {
+      const deliveries = await a.claim();
+      assert.equal(deliveries.length, 1);
+      assert.ok(deliveries[0].message.includes(message));
+      await a.store.finish(deliveries[0], 'delivered', now);
+    }
+    assert.deepEqual(await a.claim(), []);
+
+    // Home reads newest first, then reverses the inbox for live delivery.
+    const inbox = await ingress.list(user);
+    assert.deepEqual(
+      inbox.notifications.map(({ message }) => message),
+      messages.toReversed(),
+    );
+    assert.deepEqual(
+      inbox.notifications.map(({ at }) => at),
+      batch.map(({ at }) => at).reverse(),
+    );
+    // Fill 79 slots so the last outage is the cursor, with the recovery on page two.
+    for (let remaining = 79; remaining > 0; remaining -= 8)
+      await a.receive(Array.from({ length: Math.min(8, remaining) }, () => event('Позже')));
+    const first = await ingress.list(user);
+    assert.ok(first.nextBefore);
+    const second = await ingress.list(user, first.nextBefore);
+    assert.deepEqual([first.notifications.at(-1), ...second.notifications], inbox.notifications);
+  },
+);
+
+test(
+  'an inbox cursor from before the batch order migration still resumes at the next tied row',
+  options,
+  async (t) => {
+    const { db, home, ingress, subscriber } = await fixture(t);
+    const a = await home([]);
+    const user = await subscriber(a.homeId);
+    // Recreate the previous schema and an inbox with ties on both sides of the cursor.
+    await db.query('ALTER TABLE cloud_notifications DROP COLUMN batch_position');
+    await db.query(
+      `WITH legacy AS (
+         INSERT INTO cloud_notifications(home_id,hub_id,event_id,observed_at,message)
+         SELECT $1,$2,gen_random_uuid(),now() - (i % 2) * interval '1 minute','Архив'
+           FROM generate_series(1,83) AS i RETURNING id,home_id
+       )
+       INSERT INTO cloud_notification_receipts (notification_id,home_id,user_id)
+       SELECT id,home_id,$3 FROM legacy`,
+      [a.homeId, a.hubId, user],
+    );
+    const { rows } = await db.query<{ id: string }>(
+      'SELECT id FROM cloud_notifications ORDER BY received_at DESC,observed_at DESC,id',
+    );
+    await db.migrate();
+    await a.receive([event('Новое событие')]);
+    await db.migrate();
+    const next = await ingress.list(user, rows[79].id);
+    assert.deepEqual(
+      next.notifications.map(({ id }) => id),
+      rows.slice(80).map(({ id }) => id),
+    );
+    assert.equal(next.unread, 84);
+  },
+);
 
 test(
   'only confirmed, active and previously seen hub links produce one outage and one recovery',
@@ -203,17 +294,9 @@ test(
   'expired hub events never block or reach Telegram, including after legacy import',
   options,
   async (t) => {
-    const { db, home, ingress } = await fixture(t);
+    const { db, home, ingress, subscriber } = await fixture(t);
     const a = await home(['201']);
-    const user = randomUUID();
-    await db.query(
-      "INSERT INTO cloud_users (id,username,name,password_hash) VALUES ($1,'owner','Владелец','test')",
-      [user],
-    );
-    await db.query("INSERT INTO cloud_members (home_id,user_id,role) VALUES ($1,$2,'owner')", [
-      a.homeId,
-      user,
-    ]);
+    const user = await subscriber(a.homeId);
     const expired = new Date(Date.now() - 8 * 86400_000).toISOString();
     const delayed = { ...event('Задержано'), at: expired, telegram: true };
     await a.receive([delayed]);
@@ -327,17 +410,9 @@ test(
   'cutover imports only named pending recipients and retries remain idempotent',
   options,
   async (t) => {
-    const { db, home, ingress } = await fixture(t);
+    const { db, home, ingress, subscriber } = await fixture(t);
     const a = await home(['200', '201']);
-    const owner = randomUUID();
-    await db.query(
-      `INSERT INTO cloud_users (id,username,name,password_hash) VALUES ($1,'owner','Владелец','test')`,
-      [owner],
-    );
-    await db.query(`INSERT INTO cloud_members (home_id,user_id,role) VALUES ($1,$2,'owner')`, [
-      a.homeId,
-      owner,
-    ]);
+    const owner = await subscriber(a.homeId);
     const old = event('Пришло до переноса');
     const waiting = event('Ожидало отправки на хабе');
     await a.receive([old]);

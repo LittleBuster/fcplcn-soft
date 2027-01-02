@@ -6,12 +6,16 @@ import { randomUUID } from 'node:crypto';
 import { HISTORY_WINDOW_MS } from '../../shared/history-retention.js';
 import { alarmMetadata } from '../../shared/notification.js';
 import type { HubDatabase, HubSql } from '../database.js';
+import type { ActivityJournal } from '../activity-journal.js';
+import type { DeviceOutage } from '../../shared/activity.js';
 import { enqueueCloudNotifications, type CloudNotificationTarget } from '../cloud/notifications.js';
 import {
   alarmClaimLimit,
   alarmLeaseMs,
   alarmTokenHash,
   deviceAlarmSources,
+  matchRestoredLatches,
+  needsLatchLookup,
   newAlarmDeliveries,
   recoveredAlarmDeliveries,
   type TelegramAlarm,
@@ -24,6 +28,7 @@ import {
 /** Expire old deliveries even when their incident is still active. Its key prevents repeat alerts. */
 export async function pruneAlarmHistory(sql: HubSql) {
   const cutoff = new Date(Date.now() - HISTORY_WINDOW_MS);
+  await sql.query('DELETE FROM hub_alarm_receipts WHERE observed_at <= $1', [cutoff]);
   await sql.query(
     `DELETE FROM hub_telegram_alarm_deliveries d USING hub_telegram_alarms a
      WHERE d.event_id = a.id AND a.observed_at <= $1`,
@@ -63,6 +68,7 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     private readonly database: HubDatabase,
     private readonly deliverLocally = true,
     private readonly onQueued?: () => void,
+    private readonly journal?: ActivityJournal,
   ) {}
 
   /** @brief Save an alarm transition and its eligible deliveries. */
@@ -75,19 +81,30 @@ export class PostgresTelegramAlarmStore implements TelegramAlarmStore {
     recovered: TelegramAlarm[] = [],
     cloudTarget?: CloudNotificationTarget,
     cameraId?: string,
+    receipt?: { id: string; outage?: DeviceOutage },
   ) {
     const queued = await this.database.transaction(async (sql) => {
       // A pairing upgrade keeps the old observation journal and all active incident keys.
       await sql.query('SELECT pg_advisory_xact_lock(646345)');
+      if (receipt) {
+        const inserted = await sql.query(
+          'INSERT INTO hub_alarm_receipts(id, observed_at) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [receipt.id, new Date(at)],
+        );
+        if (!inserted.rowCount) return 0;
+        if (receipt.outage) await this.journal?.persistConnection(sql, receipt.outage);
+      }
       if (this.deliverLocally)
         await sql.query('SELECT id FROM hub_telegram_settings WHERE id = 1 FOR NO KEY UPDATE');
       let previous: Set<string> | undefined;
-      if (recovered.length || active.some(({ group }) => group)) {
+      const restore = needsLatchLookup(source, active);
+      if (restore || recovered.length || active.some(({ group }) => group)) {
         const { rows } = await sql.query<{ alarm_key: string }>(
           'SELECT alarm_key FROM hub_telegram_alarms WHERE source = $1 AND resolved_at IS NULL',
           [source],
         );
         previous = new Set(rows.map(({ alarm_key }) => alarm_key));
+        if (restore) active = matchRestoredLatches(active, previous);
       }
       const stillActive = new Set([...active.map(({ key }) => key), ...held]);
       const recoveries = recoveredAlarmDeliveries(

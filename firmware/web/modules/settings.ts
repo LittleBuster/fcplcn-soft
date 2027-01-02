@@ -69,7 +69,11 @@ export function createSettingsUI(context: T.UI) {
     }
     try {
       const result = saving
-        ? await post('/config-storage', saveCurrent ? { target, saveCurrent: true } : { target })
+        ? await post('/config-storage', {
+            target,
+            ...(saveCurrent && { saveCurrent: true }),
+            expectedBootId: state.config?.expectedBootId,
+          })
         : await api('/config-storage');
       if (!current()) return;
       if (

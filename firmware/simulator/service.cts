@@ -91,10 +91,13 @@ function createMock({
   deviceId,
   mac = 'AA:BB:CC:11:22:33',
   managementToken,
+  managementCurrent,
   initialBackup,
   initialFirmware,
+  onReboot,
   onFactoryReset,
   sessionNow = Date.now,
+  waterUptimeMs,
   exchangeRs485Coil,
 }: SimulatorOptions = {}) {
   const registry = JSON.parse(JSON.stringify(profiles));
@@ -158,13 +161,17 @@ function createMock({
   let restorePending = false;
   let factoryResetPending = false;
   let bootTime = Date.now();
+  let bootId = crypto.randomBytes(8).toString('hex');
   let clockOffset = 0;
   let clockSource = 'ntp';
-  let chipTemperatureC: number | null = 43.5;
+  // An injected register value must remain identical across separate status and UI polls.
+  let chipTemperatureOverride: number | null | undefined;
   const readChipTemperature = () =>
-    interactive && chipTemperatureC !== null && Number.isFinite(chipTemperatureC)
-      ? Number((chipTemperatureC + Math.sin((Date.now() - bootTime) / 45000) * 1.2).toFixed(1))
-      : chipTemperatureC;
+    chipTemperatureOverride !== undefined
+      ? chipTemperatureOverride
+      : interactive
+        ? Number((43.5 + Math.sin((Date.now() - bootTime) / 45000) * 1.2).toFixed(1))
+        : 43.5;
   const firmware = createFirmwareMock({
     product: product.name,
     version: interactive ? '0.1.0-base-sim' : '0.1.0-base',
@@ -265,6 +272,7 @@ function createMock({
     profile: activeProfile,
     hasRs485: () => activeProfile()?.driversImplemented?.rs485 === true,
     uptimeMs: () => Math.max(0, Date.now() - bootTime),
+    waterUptimeMs,
     readChipTemperature,
     exchangeRs485Coil,
     normalizeId: (id: string) => normalizeBoardId(id, registry),
@@ -284,7 +292,14 @@ function createMock({
   function configStorage() {
     const sdAvailable = hardware.snapshot().sdCard?.state === 'mounted';
     const effectiveTarget = saveTarget === 'auto' ? (sdAvailable ? 'sd' : 'nvs') : saveTarget;
-    return { target: saveTarget, effectiveTarget, source: bootSource, sdAvailable };
+    const { stateFileError } = controllers;
+    return {
+      target: saveTarget,
+      effectiveTarget,
+      source: bootSource,
+      sdAvailable,
+      ...(stateFileError && { stateFileError }),
+    };
   }
 
   /** @brief Check explicit card saves before modifying any running configuration. */
@@ -336,6 +351,7 @@ function createMock({
   function saveStartup(target = configStorage().effectiveTarget) {
     const document = backupDocument();
     const revisions = { config: config.revision, ...controllers.configurationRevisions() };
+    const localState = controllers.bindStartup();
     const generation = String(++startupGeneration);
     if (target === 'sd') {
       // The hardware profile and web account belong to internal storage.
@@ -345,6 +361,7 @@ function createMock({
       delete settings.display;
       if (activeDisplay) settings.display = activeDisplay;
       cardStartup.set(activeBoardId, {
+        localState,
         portableVersion: document.version,
         file: {
           format: 'fcplcn-startup',
@@ -356,7 +373,7 @@ function createMock({
         },
       });
     } else {
-      nvsStartup = { document, revisions };
+      nvsStartup = { document, revisions, localState };
     }
     runningSource = target;
   }
@@ -381,7 +398,7 @@ function createMock({
     };
     return validateBackup(document, activeBoardId, controllers, registry)
       ? null
-      : { document, revisions };
+      : { document, revisions, localState: stored.localState };
   }
 
   /** @brief Replace settings once a portable configuration has been validated and staged. */
@@ -410,6 +427,7 @@ function createMock({
     applySettingsDocument(document);
     activeBoardId = config.hardware.boardId;
     bootTime = Date.now();
+    bootId = crypto.randomBytes(8).toString('hex');
     hardware.reboot();
     controllers.reboot();
     revokeSessions();
@@ -420,35 +438,48 @@ function createMock({
   /** @brief Select the profile and then load the boot snapshot, preferring a mounted card. */
   async function restartFromStartup(resetSessions = interactive) {
     const previousBoard = activeBoardId;
+    // Drop old requests before a change of medium can wait on their mutation queue.
+    controllers.cancelCommands();
     bootTime = Date.now();
+    bootId = crypto.randomBytes(8).toString('hex');
     activeBoardId = config.hardware.boardId;
     firmware.reboot();
     hardware.reboot();
-    controllers.reboot(activeBoardId);
+    // On a media change, never drive the previous source's outputs during boot.
+    if (previousBoard !== activeBoardId) {
+      controllers.selectBoard(activeBoardId);
+      // The hardware selection was written while the old profile was still running.
+      // Pair the new profile with its own local controller settings before loading SD.
+      saveStartup('nvs');
+    }
     if (resetSessions) revokeSessions();
     saveTarget = 'auto';
     try {
       const card = loadCardStartup();
-      bootSource = 'nvs';
+      bootSource = runningSource;
       for (const [source, snapshot] of [
         ['sd', card],
         ['nvs', nvsStartup],
       ] as const) {
         if (!snapshot || snapshot.document.config.hardware.boardId !== activeBoardId) continue;
         const { document, revisions } = snapshot;
-        if (source !== runningSource || (source === 'sd' && previousBoard !== activeBoardId)) {
+        if (source !== runningSource) {
           try {
-            await controllers.stageRestore(backupControllers(document), revisions);
+            await controllers.stageStartup(snapshot.localState);
           } catch {
             continue;
           }
           applySettingsDocument({ ...document, user: { ...account } }, revisions.config);
-          controllers.reboot(activeBoardId);
         }
         bootSource = source;
         break;
       }
+      // The selected virtual medium is authoritative. A failed disk copy must
+      // never select another set of outputs. Retry even on a same-medium reboot.
+      if (bootSource !== runningSource || controllers.stateFileError) controllers.syncStateFile();
       runningSource = bootSource;
+      controllers.reboot(activeBoardId);
+      onReboot?.();
     } finally {
       rebootTimer = undefined;
     }
@@ -596,6 +627,24 @@ function createMock({
         ) {
           return json({ error: 'Требуется вход' }, 401);
         }
+        // The loopback client may have timed out while this request waits behind
+        // another mutation. Use the same PLC clock as its original envelope.
+        const targetBoot = String(request.headers['x-fcplcn-demo-boot'] ?? '');
+        const deadline = Number(request.headers['x-fcplcn-demo-deadline']);
+        const check = () =>
+          trustedManagement &&
+          managementCurrent &&
+          request.method === 'POST' &&
+          !managementCurrent(targetBoot, deadline)
+            ? 'Сервисная команда устарела'
+            : '';
+        const run = (dispatch: () => Promise<SimRecord>) =>
+          controllers.withCommandGuard(check, dispatch);
+        const stale = check();
+        if (stale) return json({ error: stale }, 409);
+        const observedBoot = request.headers['x-fcplcn-boot'];
+        if (observedBoot !== undefined && observedBoot !== bootId)
+          return json({ error: 'ПЛК перезапущен. Обновите страницу и проверьте настройки.' }, 409);
         if (restorePending && request.method === 'POST')
           return json({ error: 'Восстановление принято, ожидается перезагрузка' }, 503);
         if (factoryResetPending && request.method === 'POST')
@@ -666,7 +715,10 @@ function createMock({
           const result = controllers.simulateTemperature(data);
           return json(result.data, result.status);
         }
-        if (request.url === '/api/v1/config' && request.method === 'GET') return json(config);
+        if (request.url === '/api/v1/config' && request.method === 'GET') {
+          response.setHeader('X-FCPLCn-Boot', bootId);
+          return json(config);
+        }
         if (request.url === '/api/v1/config-storage') {
           if (request.method === 'GET') return json(configStorage());
           if (request.method === 'POST') {
@@ -680,6 +732,8 @@ function createMock({
               return json({ error: 'Карта microSD недоступна.' }, 409);
             if (data.saveCurrent) {
               if (faults.config) return json({ error: faults.config }, 503);
+              if (controllers.stateFileError && controllers.syncStateFile())
+                return json({ error: controllers.stateFileError }, 503);
               saveStartup(data.target === 'auto' ? (sdAvailable ? 'sd' : 'nvs') : data.target);
             }
             saveTarget = data.target;
@@ -706,7 +760,7 @@ function createMock({
           const document = { config: settings, user: verifier('admin', '') };
           factoryResetPending = true;
           try {
-            await controllers.stageFactoryReset();
+            await run(() => controllers.stageFactoryReset());
           } catch (error) {
             if (!(error instanceof Error)) throw error;
             factoryResetPending = false;
@@ -738,7 +792,7 @@ function createMock({
           document.config.hardware.boardId = activeBoardId;
           restorePending = true;
           try {
-            await controllers.stageRestore(backupControllers(document));
+            await run(() => controllers.stageRestore(backupControllers(document)));
           } catch (error) {
             if (!(error instanceof Error)) throw error;
             restorePending = false;
@@ -776,14 +830,14 @@ function createMock({
           if (controllerRoute[2] === '/armed') {
             if (controllerRoute[1] !== 'security' || request.method !== 'POST')
               return json({ error: 'Not found' }, 404);
-            const result = await security.armed(data);
+            const result = await run(() => security.armed(data));
             return json(result.data, result.status);
           }
           const module = controllers.modules[controllerRoute[1]];
           if (controllerRoute[2] === '/valve') {
             if (controllerRoute[1] !== 'leaks' || request.method !== 'POST')
               return json({ error: 'Not found' }, 404);
-            const result = await module.valve(data, trustedManagement);
+            const result = await run(() => module.valve(data, trustedManagement));
             return json(result.data, result.status);
           }
           if (controllerRoute[2] === '/enabled') {
@@ -797,13 +851,20 @@ function createMock({
               request.method !== 'POST'
             )
               return json({ error: 'Not found' }, 404);
-            const result = await module.enabled(data);
+            if (controllerRoute[1] !== 'heating' && data && Object.hasOwn(data, 'baseRevision')) {
+              const { baseRevision, ...command } = data;
+              if (!Number.isInteger(baseRevision) || baseRevision < 1 || baseRevision > 0xffffffff)
+                return json({ error: 'Проверьте ревизию канала' }, 400);
+              const result = await run(() => module.enabled(command, baseRevision));
+              return json(result.data, result.status);
+            }
+            const result = await run(() => module.enabled(data));
             return json(result.data, result.status);
           }
           if (controllerRoute[2] === '/scan') {
             if (!['meteo', 'security'].includes(controllerRoute[1]) || request.method !== 'POST')
               return json({ error: 'Not found' }, 404);
-            const result = await module.scan(data);
+            const result = await run(() => module.scan(data));
             return json(result.data, result.status);
           }
           if (
@@ -825,9 +886,9 @@ function createMock({
           if (storageError) return json({ error: storageError }, 503);
           const result =
             controllerRoute[2] && request.method === 'POST'
-              ? await module.state(data)
+              ? await run(() => module.state(data))
               : request.method === 'POST'
-                ? await module.save(data)
+                ? await run(() => module.save(data))
                 : module.get();
           if (saving && result.status === 200) saveStartup();
           return json(result.data, result.status);
@@ -837,7 +898,7 @@ function createMock({
           return json(result.data, result.status);
         }
         if (request.url === '/api/v1/hardware/relay' && request.method === 'POST') {
-          const result = await controllers.relay(data);
+          const result = await run(() => controllers.relay(data));
           return json(result.data, result.status);
         }
         if (request.url === '/api/v1/hardware/scan' && request.method === 'POST')
@@ -1098,9 +1159,9 @@ function createMock({
     setFaults(value: SimRecord) {
       Object.assign(faults, value);
     },
-    /** @brief Inject a chip temperature or simulate a missing reading with null. */
-    setChipTemperature(value: number | null) {
-      chipTemperatureC = value;
+    /** @brief Pin the test value, simulate a missing reading with null or resume normal sampling. */
+    setChipTemperature(value?: number | null) {
+      chipTemperatureOverride = value;
     },
     hardware,
     controllers,

@@ -21,6 +21,7 @@ function fixture(t: TestContext, finish: 'ok' | 'unknown' | 'reject' = 'ok') {
   const image = cloudAppImage(32768),
     imageId = image.subarray(176, 208).toString('hex');
   let epoch = 'epoch-one',
+    generation = 11,
     boot = 'boot-one',
     received = 0,
     open = false,
@@ -33,7 +34,13 @@ function fixture(t: TestContext, finish: 'ok' | 'unknown' | 'reject' = 'ok') {
     snapshot: () =>
       ({
         devices: [
-          { id: 'fcplcn-test', online: true, bootId: boot, management: { supported: true } },
+          {
+            id: 'fcplcn-test',
+            online: true,
+            bootId: boot,
+            connectionGeneration: generation,
+            management: { supported: true },
+          },
         ],
       }) as HubSnapshot,
     overview: () => ({ product: { name: 'FCPLCn' } }) as HubSnapshot,
@@ -133,6 +140,9 @@ function fixture(t: TestContext, finish: 'ok' | 'unknown' | 'reject' = 'ok') {
     body,
     calls,
     held: () => held,
+    reconnect() {
+      generation++;
+    },
     corrupt() {
       fetchImage = Buffer.from(image);
       fetchImage[500] ^= 1;
@@ -172,6 +182,30 @@ test('Cloud firmware downloads via the paired origin, installs sequentially and 
   assert.equal(existsSync(join(f.directory, 'cloud-ota', job.id + '.bin')), false);
 });
 
+test('A cloud upload cannot start installation on a new PLC connection', async (t) => {
+  const f = fixture(t);
+  const installer = new CloudFirmwareInstaller(f.options);
+  const confirmed = { ...f.body, expectedBootId: 'boot-one', expectedConnectionGeneration: 11 };
+  assert.throws(() => installer.start('fcplcn-test', { ...confirmed, expectedBootId: 'older' }), {
+    statusCode: 409,
+  });
+  f.reconnect();
+  assert.throws(() => installer.start('fcplcn-test', confirmed), { statusCode: 409 });
+  assert.equal(f.held(), 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test('A PLC reconnect while downloading the approved file prevents OTA even on the same boot', async (t) => {
+  const f = fixture(t);
+  const installer = new CloudFirmwareInstaller(f.options);
+  const { jobId } = installer.start('fcplcn-test', f.body).data as { jobId: string };
+  f.reconnect();
+  const job = await settled(installer, jobId);
+  assert.equal(job.state, 'failed');
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.held(), 0);
+});
+
 test('A corrupted cached binary never opens a PLC OTA session', async (t) => {
   const f = fixture(t);
   f.corrupt();
@@ -183,6 +217,28 @@ test('A corrupted cached binary never opens a PLC OTA session', async (t) => {
   assert.equal(job.state, 'failed');
   assert.match(job.error || '', /SHA-256/);
   assert.deepEqual(f.calls, []);
+  assert.equal(f.held(), 0);
+});
+
+test('A reconnect between verification and activation cancels the inactive upload', async (t) => {
+  const f = fixture(t);
+  const service = f.options.control.service;
+  f.options.control.service = async (...args) => {
+    const result = await service(...args);
+    if (args[1] === 'GET' && args[2] === '/firmware') f.reconnect();
+    return result;
+  };
+  const installer = new CloudFirmwareInstaller(f.options);
+  const { jobId } = installer.start('fcplcn-test', {
+    ...f.body,
+    expectedBootId: 'boot-one',
+    expectedConnectionGeneration: 11,
+  }).data as { jobId: string };
+  const job = await settled(installer, jobId);
+  assert.equal(job.state, 'failed');
+  assert.ok(f.calls.includes('POST /firmware/begin'));
+  assert.equal(f.calls.includes('POST /firmware/finish'), false);
+  assert.equal(f.calls.at(-1), 'POST /firmware/abort');
   assert.equal(f.held(), 0);
 });
 

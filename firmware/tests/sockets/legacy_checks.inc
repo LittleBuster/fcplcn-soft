@@ -27,6 +27,7 @@ void legacy_buttons()
     for (unsigned i = 0; i < 3; ++i)
         step(20'000);
     REQUIRE(!state());
+    button_between_steps(true);
 }
 
 void legacy_button_recovery()

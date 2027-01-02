@@ -34,7 +34,26 @@ using namespace fcplcn::controllers::detail;
 
 namespace {
 esp_err_t startup_configuration_result = ESP_ERR_INVALID_STATE;  // Guarded by controller_mutex.
+
+/**
+ * @brief Bind hardware actions to all controller modules, including currently disabled owners.
+ * @pre Hold controller_mutex throughout capture or comparison.
+ * @return Controller revisions in fixed slot order, separated to preserve field boundaries.
+ */
+std::string relay_config_locked()
+{
+    constexpr auto max_bytes = kControllerCount * 11 - 1;  // Ten decimal digits per uint32_t.
+    static_assert(max_bytes <= kRelayConfigMaxBytes);
+    std::string token;
+    token.reserve(max_bytes);
+    for (const auto& module : configurations) {
+        if (!token.empty())
+            token += '.';
+        token += std::to_string(module.revision);
+    }
+    return token;
 }
+}  // namespace
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
@@ -218,6 +237,7 @@ ControllerResult controller_set_state_until(ControllerKind kind,
  * @brief Confirm a thermostat's durable operative flag without writing its heat/cool demand.
  * @param id Configured thermostat ID.
  * @param enabled Permission for autonomous regulation; master OFF still prevents output ON.
+ * @param baseRevision Expected configuration revision, or zero for a legacy request.
  * @param[out] error Failure diagnostic.
  * @return Confirmation or I/O/storage failure; config revision is unchanged.
  * @details I/O/storage failure inhibits output OFF in RAM, retaining the last
@@ -226,10 +246,12 @@ ControllerResult controller_set_state_until(ControllerKind kind,
  * constitute a manual relay override or an enabled-flag lease.
  * @endcond
  */
-ControllerResult
-controller_thermostat_set_enabled(std::string_view id, bool enabled, std::string& error)
+ControllerResult controller_thermostat_set_enabled(std::string_view id,
+                                                   bool enabled,
+                                                   std::string& error,
+                                                   std::uint32_t baseRevision)
 {
-    return thermostat_enabled_command(id, enabled, error, false, 0);
+    return thermostat_enabled_command(id, enabled, error, false, 0, baseRevision);
 }
 
 /**
@@ -257,16 +279,32 @@ ControllerResult controller_thermostat_set_enabled_until(std::string_view id,
 
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
+ * @brief Capture the current controller revisions before sampling relay levels.
+ * @return Opaque token to return unchanged with a manual relay request.
+ * @endcond
+ */
+std::string controllers_relay_config()
+{
+    std::lock_guard lock(controller_mutex);
+    return relay_config_locked();
+}
+
+/**
+ * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Route a raw relay request through its owner while holding the ownership lock.
  * @param relayId Profile relay name.
  * @param on Logical target state.
  * @param[out] error Failure diagnostic.
- * @return Switch persistence result, Conflict for thermostat ownership, or driver result.
+ * @param relayConfig Token from the displayed hardware snapshot, empty for legacy callers.
+ * @return Conflict on changed assignments or protected ownership, otherwise the write result.
  * @details Thermostat-owned relays reject manual writes even when disabled.
  * Unowned manual outputs have RAM recovery intent but no durable controller state.
  * @endcond
  */
-ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::string& error)
+ControllerResult controllers_set_relay(std::string_view relayId,
+                                       bool on,
+                                       std::string& error,
+                                       std::string_view relayConfig)
 {
     SettingsWriteGuard mutation;
     if (!mutation) {
@@ -279,6 +317,10 @@ ControllerResult controllers_set_relay(std::string_view relayId, bool on, std::s
         return expired(error);
     if (!initialized)
         return unavailable(error, "Контроллеры ещё не запущены");
+    if (!relayConfig.empty() && relayConfig != relay_config_locked()) {
+        error = "Настройки изменились. Проверьте назначение реле перед повтором.";
+        return SocketResult::Conflict;
+    }
     if (relayId == configurations[index(ControllerKind::Security)].security.sirenRelayId) {
         error = "Реле принадлежит сирене охраны: ручное управление запрещено";
         return SocketResult::Conflict;
@@ -501,14 +543,18 @@ ControllerResult update_heating(const cJSON* request,
  * @brief Commit alarms detected while the settings writer had released the controller lock.
  * @param result Result after publishing or rejecting the settings change.
  * @param[out] error Additional diagnostic when the settings were saved but a latch was not.
- * @return Original result or a storage error if leak protection could not be confirmed.
+ * @return Original result or a storage error for unconfirmed alarm evidence.
  * @pre Hold controller_mutex and the settings writer guard with the final configuration active.
  */
 ControllerResult finish_settings_write(ControllerResult result, std::string& error)
 {
-    flush_security_state_locked();
-    if (leak_latch_commit_pending && !flush_leak_state_locked() && result == SocketResult::Ok) {
-        error = "Настройки сохранены, но запись блокировки протечки не подтверждена";
+    const bool security_saved = flush_security_state_locked();
+    const bool leaks_saved = !leak_latch_commit_pending || flush_leak_state_locked();
+    if (result == SocketResult::Ok && (!security_saved || !leaks_saved)) {
+        error =
+            !security_saved
+                ? "Настройки сохранены, но запись тревоги охраны в память состояний не подтверждена"
+                : "Настройки сохранены, но запись блокировки протечки не подтверждена";
         return SocketResult::StorageError;
     }
     return result;

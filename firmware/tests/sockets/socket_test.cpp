@@ -3,6 +3,7 @@
  * @brief Controller behavior across hardware faults, MQTT commands and restarts.
  */
 #include "controllers/socket_controller.h"
+#include "controllers/controller_internal.h"
 #include "controllers/meteo_readings.h"
 #include "controllers/irrigation_water.h"
 #include "controllers/boiler_power.h"
@@ -19,6 +20,7 @@
 #include "chip_temperature_fake.h"
 #include "ibutton_fake.h"
 #include "platform/checksum.h"
+#include "platform/operation_context.h"
 #include "platform/plc_log.h"
 #include "esp_timer.h"
 #include <array>
@@ -505,12 +507,35 @@ void storage_failure()
     REQUIRE(!state());
     REQUIRE(!socket_test::relay(0));
     REQUIRE(revision() == rev);
+    {
+        const auto deadline = esp_timer_get_time() / 1000 + 100;
+        const OperationContext request{deadline * 1000};
+        ScopedOperationContext scope(request);
+        std::string error;
+        socket_test::fail_fram_commit();
+        socket_test::advance_on_commit(150'000);
+        REQUIRE(socket_controller_set_state_until("socket-1", true, deadline, error)
+                == SocketResult::StorageError);
+        REQUIRE(!operation_permitted());
+        REQUIRE(!socket_test::relay(0));
+        REQUIRE(hardware_io_set_relay("rly-0/1", true) == ESP_ERR_TIMEOUT);
+    }
     REQUIRE(command(true) == SocketResult::Ok);
     socket_test::fail_commit();
     REQUIRE(update(one, false) == SocketResult::StorageError);
     REQUIRE(state());
     REQUIRE(socket_test::relay(0));
     REQUIRE(revision() == rev);
+    {
+        const OperationContext request{esp_timer_get_time() + 100'000};
+        ScopedOperationContext scope(request);
+        socket_test::fail_commit();
+        socket_test::advance_on_commit(150'000);
+        REQUIRE(update(one, false) == SocketResult::StorageError);
+        REQUIRE(!operation_permitted());
+        REQUIRE(socket_test::relay(0));
+        REQUIRE(hardware_io_set_relay("rly-0/1", false) == ESP_ERR_TIMEOUT);
+    }
     reboot();
     REQUIRE(state() && socket_test::relay(0));
 }
@@ -556,8 +581,13 @@ void recovery()
     REQUIRE(!state());
     REQUIRE(command(true) == SocketResult::Ok);
     socket_test::reboot_hardware();
+    socket_test::fail_write();
     step();
+    REQUIRE(state() && !socket_test::relay(0));
+    REQUIRE(!std::string(field(item(status().get()), "error")->valuestring).empty());
+    step(1'100'000);
     REQUIRE(state() && socket_test::relay(0));
+    REQUIRE(std::string(field(item(status().get()), "error")->valuestring).empty());
     step(500'000, false);
     socket_test::input(0, true);
     socket_controller_test_step();
@@ -2552,11 +2582,15 @@ void thermostat_recovery_policy()
  * @param on Minimum active interval in seconds.
  * @param off Minimum inactive interval in seconds.
  * @param mode Requested operating mode.
+ * @param source Local or remote Meteo binding.
  * @return Thermostat configuration with minimum switching intervals.
  */
-std::string dwell_row(unsigned on, unsigned off, const std::string& mode = "heating")
+std::string dwell_row(unsigned on,
+                      unsigned off,
+                      const std::string& mode = "heating",
+                      const std::string& source = "room")
 {
-    auto row = parse(thermostat_row("heat", "rly-0/1", "room", mode));
+    auto row = parse(thermostat_row("heat", "rly-0/1", source, mode));
     cJSON_AddNumberToObject(row.get(), "minOnSeconds", on);
     cJSON_AddNumberToObject(row.get(), "minOffSeconds", off);
     char* text = cJSON_PrintUnformatted(row.get());
@@ -2713,6 +2747,141 @@ void thermostat_cached_sample()
             == SocketResult::Ok);
     step(20'000);
     REQUIRE(!demand());  // Cache may not cross a physical binding change.
+}
+
+/** @brief Revalidate the exact journal after an outage before resuming fresh boiler demand. */
+void heating_storage_recheck()
+{
+    const auto requestHeat = [] {
+        raw_temperature(19);
+        for (unsigned i = 0; i < 30; ++i)
+            step();
+    };
+    thermostat_start();
+    REQUIRE(module_update(ControllerKind::Lights,
+                          R"([{"id":"light-1","name":"Свет","relayId":"rly-0/3"}])")
+            == SocketResult::Ok);
+    REQUIRE(thermostat_update("[" + dwell_row(0, 0) + "]") == SocketResult::Ok);
+    const auto body = parse(R"({"baseRevision":1,"enabled":true,"boilerRelayId":"rly-0/2",
+        "pumpRelayId":"","floorThermostatIds":[],"airThermostatIds":["heat"],
+        "valveOpenDelaySeconds":1,"restartRelayId":""})");
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Heating, body.get(), error) == SocketResult::Ok);
+    requestHeat();
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1));
+    // An unsuccessful configuration write also invalidates the previously ready circuit.
+    socket_test::fail_fram_commit();
+    REQUIRE(module_update(ControllerKind::Lights,
+                          R"([{"id":"light-1","name":"Lamp","relayId":"rly-0/3"}])")
+            == SocketResult::StorageError);
+    for (unsigned i = 0; i < 10; ++i) {
+        step();
+        REQUIRE(socket_test::relay(0) && !socket_test::relay(1));
+    }
+    requestHeat();
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1));
+    const auto commits = socket_test::fram_commits();
+    socket_test::set_fram_present(false);
+    Json missing(controllers_probe_state_storage_json(), cJSON_Delete);
+    REQUIRE(!boolean(missing.get(), "valid"));
+    requestHeat();
+    REQUIRE(!socket_test::relay(1));
+    socket_test::set_fram_present(true);
+    step(16'000'000);
+    step(2'000'000);
+    REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
+    raw_temperature(19);
+    REQUIRE(!socket_test::relay(1));
+    requestHeat();
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1));
+    REQUIRE(socket_test::fram_commits() == commits);
+
+    // Even a confirmed write before the next worker tick cannot preserve the
+    // boiler demand or valve readiness acquired before a transient memory fault.
+    socket_test::set_fram_present(false);
+    Json outage(controllers_probe_state_storage_json(), cJSON_Delete);
+    REQUIRE(!boolean(outage.get(), "valid"));
+    socket_test::set_fram_present(true);
+    REQUIRE(module_command(ControllerKind::Lights, true) == SocketResult::Ok);
+    step();
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(1) && socket_test::relay(2));
+    for (unsigned i = 0; i < 9; ++i) {
+        step();
+        REQUIRE(!socket_test::relay(1));
+    }
+    requestHeat();
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1) && socket_test::relay(2));
+    const auto recovered = socket_test::fram_commits();
+    socket_test::corrupt_fram();
+    Json corrupt(controllers_probe_state_storage_json(), cJSON_Delete);
+    REQUIRE(!boolean(corrupt.get(), "valid"));
+    requestHeat();
+    REQUIRE(!socket_test::relay(1) && socket_test::fram_commits() == recovered);
+}
+
+/** @brief Lose the valve, pump or entire heating bank immediately before an ON write.
+ * @param target Output whose preflight read triggers the simulated bank repair.
+ * @param pump Pump identifier, or empty for a radiator-only circuit.
+ */
+void heating_reset_before_start(const std::string& target, const std::string& pump)
+{
+    thermostat_start();
+    REQUIRE(thermostat_update("[" + dwell_row(0, 0) + "]") == SocketResult::Ok);
+    const auto boiler = target == pump ? "rly-0/3" : target;
+    const auto body =
+        parse(R"({"baseRevision":1,"enabled":true,"boilerRelayId":")" + boiler
+              + R"(","pumpRelayId":")" + pump + R"(","valveOpenDelaySeconds":1,)"
+              + (pump.empty() ? R"("floorThermostatIds":[],"airThermostatIds":["heat"]})"
+                              : R"("floorThermostatIds":["heat"],"airThermostatIds":[]})"));
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Heating, body.get(), error) == SocketResult::Ok);
+    step();
+    raw_temperature(19);
+    for (unsigned i = 0; i < 9; ++i)
+        step();
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(1) && !socket_test::relay(2)
+            && !socket_test::relay(8));
+
+    // The first read checks drift. The second returns the last pre-write snapshot.
+    // Repair just the bank of the relevant prerequisite, leaving the other bank intact.
+    static constexpr auto repair = [](unsigned first) {
+        for (unsigned i = first; i < first + 8; ++i) {
+            socket_test::relay_valid(i, false);
+            socket_test::physical_relay(i, false);
+            socket_test::relay_valid(i, true);
+        }
+    };
+    const bool pumpOnly = target != pump && pump == "rly-0/9";
+    if (pumpOnly)
+        socket_test::on_relay_read(target, [] {
+            socket_test::on_relay_read("rly-0/3", [] {
+                repair(8);
+            });
+        });
+    else if (target == "rly-0/9")
+        socket_test::on_relay_read(target, [] {
+            socket_test::on_relay_read("rly-0/9", [] {
+                repair(0);
+            });
+        });
+    else
+        socket_test::on_relay_read(target, [] {
+            socket_test::on_relay_read("rly-0/3", [] {
+                repair(0);
+            });
+        });
+    const auto before = socket_test::events().size();
+    step();
+    REQUIRE(socket_test::relay(0) == pumpOnly);
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin() + before, events.end(), "relay:" + target + ":on")
+            == events.end());
+    REQUIRE(!socket_test::relay(1) && !socket_test::relay(2) && !socket_test::relay(8));
+    for (unsigned i = 0; i < 15; ++i)
+        step();
+    REQUIRE(socket_test::relay(0) && socket_test::relay(boiler == "rly-0/3" ? 2 : 8));
+    if (!pump.empty())
+        REQUIRE(socket_test::relay(pump == "rly-0/2" ? 1 : 8));
 }
 
 /** @brief Check boiler demand from independent heating zones. */
@@ -3470,6 +3639,46 @@ void power_monitoring()
     REQUIRE(cJSON_GetArraySize(field(item(status.get()), "inputIds")) == 3);
 }
 
+/**
+ * @brief Verify hidden contact changes after a confirmed press, for either board polarity.
+ * @param pressed Electrical input level while the contact is pressed.
+ */
+void button_between_steps(bool pressed)
+{
+    const bool previous = state();
+    const auto excursion = [](bool level) {
+        socket_test::input(0, !level);
+        socket_test::advance(20'000, true);  // Driver samples while the controller is busy.
+        socket_test::input(0, level);
+        step(20'000);
+    };
+    step(320'000);  // Held beyond lockout.
+    socket_test::input(0, !pressed);
+    step(20'000);
+    step(50'000);
+    socket_test::input(0, pressed);
+    step(20'000);
+    step(20'000);
+    excursion(pressed);
+    REQUIRE(state() == previous && socket_test::relay(0) == previous);
+    step(20'000);
+    REQUIRE(state() == previous);
+    step(20'000);
+    REQUIRE(state() != previous);  // The first sample after the excursion counted.
+
+    step(320'000);
+    socket_test::input(0, !pressed);
+    step(20'000);
+    step(20'000);
+    excursion(!pressed);  // Two release intervals shorter than 50 ms cannot rearm.
+    socket_test::input(0, pressed);
+    for (unsigned i = 0; i < 4; ++i)
+        step(20'000);
+    REQUIRE(state() != previous);
+    reboot(!pressed);
+    REQUIRE(state() != previous && socket_test::relay(0) != previous);
+}
+
 /** @brief Check confirmation of a local button operation. */
 void button_confirmation()
 {
@@ -3494,6 +3703,7 @@ void button_confirmation()
     for (unsigned i = 0; i < 30; ++i)
         step(20'000);
     REQUIRE(state());  // Held LOW triggers once.
+    button_between_steps(false);
 }
 
 /** @brief Check restoration of controller state from FRAM. */
@@ -3829,6 +4039,41 @@ void tank_levels()
             == ControllerResult::InvalidInput);
 }
 
+/** @brief A verified excursion resets debounce and drops only its dependent running output. */
+void tank_between_steps()
+{
+    start();
+    REQUIRE(module_update(ControllerKind::Tanks, tank_two) == ControllerResult::Ok);
+    socket_test::input(0, false);
+    std::string error;
+    REQUIRE(controller_tank_set_enabled("tank", true, error) == ControllerResult::Ok);
+    step(25'000);
+    step(25'000);
+    socket_test::input(0, true);
+    socket_test::advance(20'000);
+    socket_test::input(0, false);
+    step(25'000);
+    step(25'000);
+    REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/1:on") == events.end());
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/2:on") == events.end());
+    step(25'000);
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1));
+
+    socket_test::input(1, false);
+    socket_test::advance(20'000);
+    socket_test::input(1, true);
+    REQUIRE(!boolean(item(module(ControllerKind::Tanks).get()), "available"));
+    step(25'000);
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(1));
+    step(25'000);
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(1));
+    step(25'000);
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1));
+    tank_percent(50);
+}
+
 /** @brief Check intermediate readings with a third tank sensor. */
 void tank_three_levels()
 {
@@ -3866,6 +4111,42 @@ void tank_three_levels()
     tank_settle();
     tank_percent(33);
     REQUIRE(socket_test::relay(0) && !socket_test::relay(1));
+}
+
+/**
+ * @brief Change a level between the last tank sample and an attempted relay write.
+ * @param settings Tank with one to three level inputs.
+ * @param relay Output whose first ON must be rejected.
+ * @param change Contact or epoch change during relay feedback.
+ */
+void tank_guarded_start(const std::string& settings, const char* relay, void (*change)())
+{
+    socket_controller_test_reset();
+    start();
+    REQUIRE(module_update(ControllerKind::Tanks, settings) == ControllerResult::Ok);
+    std::string error;
+    REQUIRE(controller_tank_set_enabled("tank", true, error) == ControllerResult::Ok);
+    socket_test::input(0, false);
+    step(25'000);
+    step(25'000);
+    socket_test::on_relay_read(relay, change);
+    step(25'000);
+    const auto events = socket_test::events();
+    const auto on = std::string("relay:") + relay + ":on";
+    REQUIRE(std::find(events.begin(), events.end(), on) == events.end());
+    REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
+    REQUIRE(!boolean(item(module(ControllerKind::Tanks).get()), "available"));
+
+    // Even an immediate return to the original levels requires a new debounce period.
+    socket_test::input(0, false);
+    socket_test::input(1, true);
+    socket_test::input(2, true);
+    step(25'000);
+    step(25'000);
+    REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
+    step(25'000);
+    REQUIRE(socket_test::relay(0));
+    REQUIRE(boolean(item(module(ControllerKind::Tanks).get()), "available"));
 }
 
 /** @brief Check tank enable state and contradictory level feedback. */
@@ -3942,6 +4223,42 @@ void tank_flags_faults()
     REQUIRE(!socket_test::relay(0) && !socket_test::relay(1));
     tank_settle();
     tank_percent(50);
+
+    const std::string tank_one =
+        R"([{"id":"tank","name":"Бак","pumpRelayId":"rly-0/1","valveRelayId":"","levelInputs":["in-0/1"],"fillLevel":1}])";
+    tank_guarded_start(tank_one, "rly-0/1", [] {
+        socket_test::input(0, true);
+    });
+    // A write can energize the pump before its readback fails. Stop it in the same step.
+    socket_test::input(0, true);
+    step();
+    REQUIRE(!socket_test::relay(0));
+    socket_test::input(0, false);
+    step(25'000);
+    step(25'000);
+    socket_test::fail_write_after_apply();
+    const auto first = socket_test::events().size();
+    step(25'000);
+    const auto events = socket_test::events();
+    REQUIRE(events.size() >= first + 2 && events[first] == "relay:rly-0/1:on"
+            && events[first + 1] == "relay:rly-0/1:off");
+    REQUIRE(!socket_test::relay(0));
+    REQUIRE(!boolean(item(module(ControllerKind::Tanks).get()), "available"));
+
+    tank_guarded_start(tank_two, "rly-0/2", [] {
+        // The pump has started by the time the valve checks its own guards.
+        socket_test::on_relay_read("rly-0/2", [] {
+            REQUIRE(socket_test::relay(0));
+            socket_test::input(1, false);
+        });
+    });
+    tank_guarded_start(tank_three, "rly-0/1", [] {
+        socket_test::input(2, false);  // Wet top with a dry middle is inconsistent.
+    });
+    tank_guarded_start(tank_three, "rly-0/1", [] {
+        socket_test::input(1, true, false);
+        socket_test::input(1, true);  // Same level, different input epoch.
+    });
 }
 
 /** @brief Check validation of tank inputs and actuator bindings. */
@@ -3996,6 +4313,179 @@ void tank_legacy_profile()
 #include "thermostat_remote_checks.inc"
 #include "buttons_checks.inc"
 #include "leaks_checks.inc"
+
+/**
+ * @brief Disconnect MQTT after the ready path was chosen, just before a heating relay starts.
+ * @param boiler Drop the remote reading on the boiler's final read, or on the pump's.
+ */
+void heating_remote_loss(bool boiler)
+{
+    thermostat_start();
+    const std::string source = "fcplcn-thermometer";
+    const auto reference = source + "/room";
+    REQUIRE(thermostat_update("[" + dwell_row(0, 0, "heating", reference) + "]")
+            == SocketResult::Ok);
+    const auto body = parse(R"({"baseRevision":1,"enabled":true,"boilerRelayId":"rly-0/3",)"
+                            R"("pumpRelayId":"rly-0/2","valveOpenDelaySeconds":1,)"
+                            R"("floorThermostatIds":["heat"],"airThermostatIds":[]})");
+    std::string error;
+    REQUIRE(controller_update(ControllerKind::Heating, body.get(), error) == SocketResult::Ok);
+    step();
+    const auto prepare = [&] {
+        thermostat_temperature_connection(true);
+        REQUIRE(temperature_reply(request_temperature(reference), source, "room", "19"));
+        step(20'000);
+        for (unsigned i = 0; i < 9; ++i)
+            step();
+        REQUIRE(socket_test::relay(0) && !socket_test::relay(1) && !socket_test::relay(2));
+    };
+    prepare();
+    static constexpr auto disconnect = [] {
+        thermostat_temperature_connection(false);
+    };
+    // The first read checks drift, the second is the last read before the ON write.
+    if (boiler)
+        socket_test::on_relay_read("rly-0/3", [] {
+            socket_test::on_relay_read("rly-0/3", disconnect);
+        });
+    else
+        socket_test::on_relay_read("rly-0/2", [] {
+            socket_test::on_relay_read("rly-0/2", disconnect);
+        });
+    const auto before = socket_test::events().size();
+    step();
+    const auto events = socket_test::events();
+    const auto* target = boiler ? "relay:rly-0/3:on" : "relay:rly-0/2:on";
+    REQUIRE(std::find(events.begin() + before, events.end(), target) == events.end());
+    REQUIRE(!socket_test::relay(1) && !socket_test::relay(2));
+    step();
+    REQUIRE(!socket_test::relay(0));
+    prepare();
+    step();
+    REQUIRE(socket_test::relay(0) && socket_test::relay(1) && socket_test::relay(2));
+}
+
+/**
+ * @brief A repaired relay must complete a new OFF interval before accepting a heat request.
+ * @param remote Use a continuously refreshed remote reading instead of the local sensor.
+ */
+void thermostat_relay_before_start(bool remote)
+{
+    thermostat_start();
+    const std::string source = "fcplcn-thermometer";
+    const std::string reference = remote ? source + "/room" : "room";
+    REQUIRE(thermostat_update("[" + thermostat_row("heat", "rly-0/1", reference) + "]")
+            == SocketResult::Ok);
+    if (remote)
+        thermostat_temperature_connection(true);
+    const auto sample = [&](int value) {
+        if (remote) {
+            REQUIRE(temperature_reply(
+                request_temperature(reference), source, "room", std::to_string(value)));
+            step(1'000'000);
+        } else {
+            hold_temperature(value, 1'000'000);
+        }
+    };
+    for (unsigned i = 0; i <= kThermostatMinimumCycleSeconds; ++i)
+        sample(23);
+    // The controller sees the old, healthy OFF snapshot, then the I/O worker repairs the bank.
+    socket_test::on_relay_read("rly-0/1", [] {
+        socket_test::relay_valid(0, false);
+        socket_test::relay_valid(0, true);
+    });
+    sample(19);
+    for (unsigned i = 0; i < kThermostatMinimumCycleSeconds; ++i)
+        sample(19);
+    for (const auto& event : socket_test::events())
+        REQUIRE(event != "relay:rly-0/1:on");
+    REQUIRE(!demand() && !socket_test::relay(0));
+    sample(19);
+    REQUIRE(demand() && socket_test::relay(0));
+}
+
+/** @brief Identify each guard or leak alarm once, across overlapping contacts and retries. */
+void alarm_identity()
+{
+    const auto alarm = [](const cJSON* row, bool restored = false) {
+        if (restored)
+            REQUIRE(boolean(row, "alarmRestored"));
+        else
+            REQUIRE(!field(row, "alarmRestored"));
+        const auto* id = field(row, "alarmId");
+        REQUIRE(cJSON_IsString(id));
+        const std::string value = id->valuestring;
+        REQUIRE(!value.empty() && value.size() <= 64);
+        REQUIRE(value.find_first_not_of(
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+                == std::string::npos);
+        return value;
+    };
+    security_start(0, 30);
+    REQUIRE(security_arm(true) == ControllerResult::Ok);
+    REQUIRE(!field(security_status().get(), "alarmId"));
+    socket_test::input(0, true);
+    security_samples();
+    REQUIRE(security_phase() == "entry_delay");
+    const auto guard = alarm(security_status().get());
+    socket_test::input(1, false);
+    security_samples();
+    REQUIRE(security_phase() == "alarm");
+    REQUIRE(alarm(security_status().get()) == guard);
+    socket_test::input(0, false);
+    socket_test::input(1, true);
+    security_samples();
+    socket_test::fail_fram_commit();
+    REQUIRE(security_arm(false) == ControllerResult::StorageError);
+    REQUIRE(alarm(security_status().get()) == guard);
+    REQUIRE(security_arm(false) == ControllerResult::Ok);
+    REQUIRE(!field(security_status().get(), "alarmId"));
+    REQUIRE(security_arm(true) == ControllerResult::Ok);
+    socket_test::input(1, false);
+    security_samples();
+    const auto nextGuard = alarm(security_status().get());
+    REQUIRE(nextGuard != guard);
+    security_reboot();
+    const auto restoredGuard = alarm(security_status().get(), true);
+    REQUIRE(security_flag("triggered") && restoredGuard != nextGuard);
+    REQUIRE(alarm(security_status().get(), true) == restoredGuard);
+    REQUIRE(security_arm(false) == ControllerResult::Ok);
+    REQUIRE(!field(security_status().get(), "alarmRestored"));
+
+    socket_controller_test_reset();
+    start();
+    REQUIRE(module_update(ControllerKind::Leaks, leak_one) == ControllerResult::Ok);
+    REQUIRE(!field(item(leak_status().get()), "alarmId"));
+    socket_test::input(0, false);
+    step();
+    const auto leak = alarm(item(leak_status().get()));
+    REQUIRE(leak != guard);
+    REQUIRE(module_update(ControllerKind::Leaks, leak_two) == ControllerResult::Ok);
+    step();
+    REQUIRE(alarm(item(leak_status().get())) == leak);
+    socket_test::input(0, true);
+    socket_test::input(1, false);
+    leak_settle();
+    std::string error;
+    REQUIRE(leak_valve(false, error) == ControllerResult::Ok);
+    REQUIRE(alarm(item(leak_status().get())) == leak);
+    REQUIRE(leak_valve(true, error) == ControllerResult::Ok);
+    REQUIRE(!field(item(leak_status().get()), "alarmId"));
+    socket_test::input(1, true);
+    step();
+    const auto nextLeak = alarm(item(leak_status().get()));
+    REQUIRE(nextLeak != leak);
+    socket_controller_test_reset();
+    socket_test::reboot_hardware();
+    socket_test::input(1, false);
+    REQUIRE(socket_controller_init() == ESP_OK);
+    const auto restoredLeak = alarm(item(leak_status().get()), true);
+    REQUIRE(restoredLeak != nextLeak);
+    leak_settle();
+    REQUIRE(alarm(item(leak_status().get()), true) == restoredLeak);
+    REQUIRE(leak_valve(true, error) == ControllerResult::Ok);
+    REQUIRE(!field(item(leak_status().get()), "alarmRestored"));
+}
 
 /** @brief Check Modbus access to controller channel states. */
 void modbus_controller_server()
@@ -4186,26 +4676,49 @@ int main(int argc, char** argv)
         {"irrigation_clock", irrigation_clock},
         {"irrigation_clock_rollback", irrigation_clock_rollback},
         {"irrigation_tank_off", irrigation_tank_off},
+        {"irrigation_dry_before_open", irrigation_dry_before_open},
+        {"irrigation_bounce_before_open", irrigation_bounce_before_open},
+        {"irrigation_between_steps", irrigation_between_steps},
+        {"irrigation_peer_interruption", irrigation_peer_interruption},
+        {"irrigation_peer_upper_level", irrigation_peer_upper_level},
+        {"irrigation_peer_guard_top", irrigation_peer_guard<false>},
+        {"irrigation_peer_source_read", irrigation_peer_source_read},
+        {"irrigation_peer_source_continuity", irrigation_peer_source_continuity},
+        {"irrigation_peer_guard_bottom", irrigation_peer_guard<true>},
+        {"irrigation_peer_write_failure", irrigation_peer_write_failure},
+        {"irrigation_during_save", irrigation_during_save},
+        {"irrigation_deferred_grant", irrigation_deferred_grant},
+        {"irrigation_deferred_relay", irrigation_deferred_relay},
+        {"irrigation_relay_before_open", irrigation_relay_before_open},
         {"irrigation_run", irrigation_run},
         {"irrigation_water", irrigation_water},
         {"irrigation_validation", irrigation_validation},
         {"irrigation_eeprom", irrigation_eeprom},
         {"tank_levels", tank_levels},
+        {"tank_between_steps", tank_between_steps},
         {"tank_three_levels", tank_three_levels},
         {"tank_flags_faults", tank_flags_faults},
         {"tank_validation", tank_validation},
         {"tank_legacy_profile", tank_legacy_profile},
         {"tank_mqtt", tank_mqtt},
         {"automation_mqtt_revision_fence", automation_mqtt_revision_fence},
+        {"alarm_identity", alarm_identity},
         {"leaks_trip", leaks_trip},
+        {"leaks_close_sequence", leaks_close_sequence},
         {"leaks_validation", leaks_validation},
         {"leaks_nc", leaks_nc},
         {"leaks_staggered", leaks_staggered},
         {"leaks_reboot", leaks_reboot},
         {"leaks_faults", leaks_faults},
         {"leaks_storage", leaks_storage},
+        {"leaks_storage_recheck", leaks_storage_recheck},
+        {"leaks_between_steps", leaks_between_steps},
         {"leaks_claims", leaks_claims},
         {"leaks_confirmation", leaks_confirmation},
+        {"leaks_wet_during_feedback", leaks_wet_during_feedback},
+        {"leaks_input_wait", leaks_input_wait},
+        {"leaks_wet_during_preflight", leaks_wet_during_preflight},
+        {"leaks_automatic_deadline", leaks_automatic_deadline},
         {"leaks_revision", leaks_revision},
         {"leaks_board_change", leaks_board_change},
         {"defaults", defaults},
@@ -4255,6 +4768,14 @@ int main(int argc, char** argv)
         {"thermostat_validation", thermostat_validation},
         {"thermostat_safe_config", thermostat_safe_config},
         {"thermostat_hardware_recovery", thermostat_hardware_recovery},
+        {"thermostat_local_relay_before_start",
+         [] {
+             thermostat_relay_before_start(false);
+         }},
+        {"thermostat_remote_relay_before_start",
+         [] {
+             thermostat_relay_before_start(true);
+         }},
         {"thermostat_expiry", thermostat_expiry},
         {"thermostat_failed_update_expiry", thermostat_failed_update_expiry},
         {"thermostat_item_switch", thermostat_item_switch},
@@ -4269,6 +4790,31 @@ int main(int argc, char** argv)
         {"thermostat_dwell_settings", thermostat_dwell_settings},
         {"thermostat_cached_sample", thermostat_cached_sample},
         {"heating_branches", heating_branches},
+        {"heating_storage_recheck", heating_storage_recheck},
+        {"heating_remote_pump_loss",
+         [] {
+             heating_remote_loss(false);
+         }},
+        {"heating_remote_boiler_loss",
+         [] {
+             heating_remote_loss(true);
+         }},
+        {"heating_boiler_reset",
+         [] {
+             heating_reset_before_start("rly-0/3", "rly-0/2");
+         }},
+        {"heating_pump_valve_reset",
+         [] {
+             heating_reset_before_start("rly-0/9", "rly-0/9");
+         }},
+        {"heating_boiler_pump_reset",
+         [] {
+             heating_reset_before_start("rly-0/3", "rly-0/9");
+         }},
+        {"heating_radiator_reset",
+         [] {
+             heating_reset_before_start("rly-0/9", "");
+         }},
         {"heating_pump_delays", heating_pump_delays},
         {"heating_monitoring_bindings", heating_monitoring_bindings},
         {"heating_boiler_protection", heating_boiler_protection},

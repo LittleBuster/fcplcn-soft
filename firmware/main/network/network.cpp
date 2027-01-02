@@ -1788,6 +1788,14 @@ esp_err_t create_wifi_netif(esp_netif_t*& netif, bool access_point)
 }
 }  // namespace
 
+/** @brief Share the boot identity with HTTP without exposing the MQTT connection state.
+ * @return Identifier generated before any communication task starts.
+ */
+const char* network_boot_id()
+{
+    return boot_id.c_str();
+}
+
 /**
  * @cond FCPLCN_SOURCE_CONTRACTS
  * @brief Initialize network objects once and start the configuration manager.
@@ -1801,6 +1809,15 @@ esp_err_t network_init()
 {
     if (manager_task.load() != nullptr)
         return ESP_OK;
+    if (boot_id.empty()) {
+        char boot[24];
+        std::snprintf(boot,
+                      sizeof(boot),
+                      "%08lx%08lx",
+                      static_cast<unsigned long>(esp_random()),
+                      static_cast<unsigned long>(esp_random()));
+        boot_id = boot;
+    }
     state_mutex = xSemaphoreCreateMutex();
     if (state_mutex == nullptr)
         return ESP_ERR_NO_MEM;
@@ -1892,13 +1909,6 @@ esp_err_t network_init()
     button_press_topic = button_topic + "press";
     button_catalogue_topic = button_topic + "catalogue";
     button_catalogue_request_topic = button_catalogue_topic + "/request";
-    char boot[24];
-    std::snprintf(boot,
-                  sizeof(boot),
-                  "%08lx%08lx",
-                  static_cast<unsigned long>(esp_random()),
-                  static_cast<unsigned long>(esp_random()));
-    boot_id = boot;
     security_sync_connection(false, boot_id);
     if (xTaskCreate(management_worker, "fcplcn_management", 16 * 1024, nullptr, 3, &management_task)
         != pdPASS)

@@ -10,11 +10,42 @@
 
 #include <utility>
 
+#include "esp_random.h"
 #include "sensors/ibutton.h"
 #include "controllers/security_sync.h"
 
 /** @cond FCPLCN_CONTROLLER_INTERNALS */
 namespace fcplcn::controllers::detail {
+/**
+ * @brief Distinguish new guard and water alarms even when status polls miss a manual reset.
+ * @param restored Whether the latch was already active at startup.
+ * @return A nonzero event number from a random starting point for this boot.
+ * @pre Hold controller_mutex.
+ */
+AlarmIdentity AlarmIdentity::create(bool restored)
+{
+    static std::uint64_t sequence = [] {
+        std::uint64_t seed;
+        esp_fill_random(&seed, sizeof(seed));
+        return seed;
+    }();
+    if (++sequence == 0)
+        ++sequence;
+    return {sequence, restored};
+}
+
+/**
+ * @brief Add a stable event identifier and mark only latches restored at startup.
+ * @param target Guard status or leak zone status.
+ * @return True on success, including when there is no active alarm.
+ */
+bool AlarmIdentity::add_to(cJSON* target) const
+{
+    return !id
+           || (cJSON_AddStringToObject(target, "alarmId", std::to_string(id).c_str())
+               && (!restored || cJSON_AddTrueToObject(target, "alarmRestored")));
+}
+
 namespace {
 constexpr std::size_t kMaxSecurityZones = 16;
 constexpr std::size_t kMaxSecurityKeys = 16;
@@ -49,6 +80,7 @@ struct SecurityZoneRuntime {
 struct SecurityRuntime {
     std::vector<SecurityZoneRuntime> zones;
     std::uint16_t latchedZones = 0;
+    AlarmIdentity alarm;
     std::int64_t bootGraceUntilUs = 0;
     std::int64_t exitUntilUs = 0;
     std::int64_t entryUntilUs = 0;
@@ -244,24 +276,24 @@ std::string security_arm_block(bool allowActive)
 void persist_security_state(std::int64_t nowUs)
 {
     auto& config = security_configuration();
-    const bool alarm = security_runtime.pendingAlarm && !config.triggered;
+    const bool alarm = security_runtime.pendingAlarm;
     const auto latched = security_runtime.latchedZones;
-    if ((!alarm && latched == config.securityLatchedZones)
-        || nowUs < security_runtime.persistenceRetryAtUs)
+    if (latched == config.securityLatchedZones
+        && (!alarm || nowUs < security_runtime.persistenceRetryAtUs))
         return;
-    Configurations next = configurations;
-    auto& replacement = next[index(ControllerKind::Security)];
-    replacement.triggered = config.triggered || alarm;
-    replacement.securityLatchedZones = latched;
-    if (save_states(next) == ESP_OK) {
-        config.triggered = replacement.triggered;
-        config.securityLatchedZones = latched;
+    // An intrusion cannot be rolled back. Later writes by any module must include it,
+    // even while the journal is unavailable. A failed write still denies entry grace.
+    config.triggered |= alarm;
+    config.securityLatchedZones = latched;
+    if (save_protection_states(ControllerKind::Security) == ESP_OK) {
         security_runtime.pendingAlarm = false;
+        security_runtime.persistenceRetryAtUs = 0;
         if (!security_runtime.storageError.empty())
             fcplcn::log::write(
                 fcplcn::log::Level::Info, "security", "Сохранение состояния охраны подтверждено");
         security_runtime.storageError.clear();
     } else {
+        security_runtime.pendingAlarm = true;
         const bool firstFailure = security_runtime.storageError.empty();
         security_runtime.storageError =
             alarm ? "Тревога активна, но её сохранение в памяти состояний не подтверждено"
@@ -288,6 +320,7 @@ void begin_security_entry(const std::string& reason,
                           std::int64_t nowUs,
                           bool allowCommit)
 {
+    security_runtime.alarm = AlarmIdentity::create();
     security_runtime.alarmReason = reason;
     security_runtime.alarmZoneId = zoneId;
     security_runtime.pendingAlarm = true;
@@ -330,9 +363,10 @@ void trigger_security_alarm(const std::string& reason,
         security_runtime.alarmZoneId = zoneId;
     }
     if (newAlarm) {
+        security_runtime.alarm = AlarmIdentity::create();
         security_runtime.persistenceRetryAtUs = 0;
     }
-    security_runtime.pendingAlarm = !security_configuration().triggered;
+    security_runtime.pendingAlarm |= !security_configuration().triggered;
     security_runtime.entryUntilUs = 0;
     security_runtime.exitUntilUs = 0;
     if (allowCommit)
@@ -561,9 +595,25 @@ bool normalize_security_address(std::string& address)
 void reset_security_runtime()
 {
     security_runtime = SecurityRuntime{};
+    if (security_configuration().triggered)
+        security_runtime.alarm = AlarmIdentity::create(true);
     security_runtime.latchedZones = security_configuration().securityLatchedZones;
     security_runtime.bootGraceUntilUs = esp_timer_get_time() + kSecuritySettleUs;
     security_runtime.zones.assign(security_configuration().items.size(), SecurityZoneRuntime{});
+}
+
+/**
+ * @brief Retain the zones responsible for an existing alarm after temporary journal loss.
+ * @param recovered Same-identity guard record validated from the recovered memory.
+ * @pre Hold the controller mutex. Never restore a previous arm request or relay demand.
+ */
+void merge_security_evidence_locked(const Configuration& recovered)
+{
+    auto& config = security_configuration();
+    if (config.armed && recovered.armed) {
+        config.securityLatchedZones |= recovered.securityLatchedZones;
+        security_runtime.latchedZones |= recovered.securityLatchedZones;
+    }
 }
 
 /**
@@ -654,6 +704,14 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
             armed && config.armed ? security_runtime.latchedZones : 0;
         if (deadline_expired(deadlineUs))
             return expired(error);
+        // A previous alarm marker remains authoritative up to a confirmed disarm.
+        // Retire it only while disarmed so a failed disarm cannot erase evidence.
+        if (armed && !config.armed && clear_guard_fallback() != ESP_OK) {
+            error = "Не удалось подготовить память для нового цикла охраны";
+            return SocketResult::StorageError;
+        }
+        if (deadline_expired(deadlineUs))
+            return expired(error);
         if (save_states(next) != ESP_OK) {
             error =
                 armed
@@ -693,6 +751,7 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
     if (!armed) {
         security_runtime.entryUntilUs = 0;
         security_runtime.exitUntilUs = 0;
+        security_runtime.alarm = {};
         security_runtime.alarmReason.clear();
         security_runtime.alarmZoneId.clear();
     }
@@ -708,19 +767,39 @@ ControllerResult set_security_armed_locked(bool armed, std::string& error, std::
 }
 
 /**
+ * @brief Read evidence the guard could not journal during a settings write.
+ * @return The current zone mask (possibly zero for a fault), or no outstanding alarm.
+ * @pre Hold controller_mutex.
+ */
+std::optional<std::uint16_t> pending_security_evidence()
+{
+    const auto& config = security_configuration();
+    if (!config.enabled || !config.armed || security_runtime.disarmInhibited
+        || (!security_runtime.pendingAlarm
+            && (!config.triggered || security_runtime.latchedZones == config.securityLatchedZones)))
+        return std::nullopt;
+    return security_runtime.latchedZones;
+}
+
+/**
  * @brief Commit alarm evidence acquired while the configuration snapshot was being written.
+ * @return True if no alarm evidence remains pending in RAM.
  * @pre Hold controller_mutex and the settings writer guard after publishing a save result.
  * @note A local safety record must not inherit the deadline of an unrelated remote settings edit.
  */
-void flush_security_state_locked()
+bool flush_security_state_locked()
 {
     const auto& config = security_configuration();
     if (!config.enabled || !config.armed || config.boardId != board_profile_active().id
         || security_runtime.disarmInhibited)
-        return;
+        return true;
     const OperationContext localOperation{};
     const ScopedOperationContext localScope(localOperation);
+    // A new configuration identity cannot reuse an earlier retry window or fallback marker.
+    security_runtime.persistenceRetryAtUs = 0;
     persist_security_state(esp_timer_get_time());
+    return !security_runtime.pendingAlarm
+           && security_runtime.latchedZones == config.securityLatchedZones;
 }
 
 /**
@@ -1085,6 +1164,7 @@ cJSON* security_status_locked(bool withKeys)
             : 0;
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
+        || !cJSON_AddNumberToObject(root.get(), "commandRevisionVersion", 1)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled)
         || !cJSON_AddStringToObject(
             root.get(), "sirenRelayId", config.security.sirenRelayId.c_str())
@@ -1096,6 +1176,7 @@ cJSON* security_status_locked(bool withKeys)
             root.get(), "entryDelaySeconds", config.security.entryDelaySeconds)
         || !cJSON_AddBoolToObject(root.get(), "armed", config.armed)
         || !cJSON_AddBoolToObject(root.get(), "triggered", status.triggered)
+        || (status.triggered && !security_runtime.alarm.add_to(root.get()))
         || !cJSON_AddBoolToObject(root.get(), "pendingEntry", status.entering)
         || !cJSON_AddBoolToObject(root.get(), "inhibited", status.inhibited)
         || !cJSON_AddStringToObject(
@@ -1195,6 +1276,7 @@ namespace {
  * @param[in] timed True when uptimeMs is a bounded command-delivery deadline.
  * @param[in] uptimeMs Delivery deadline in milliseconds; ignored for untimed web/key operations.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Local guard configuration observed by the caller, zero when omitted.
  * @param fence Optional exact short hub authority for a coordinated SET.
  * @return The serialized security permission result.
  */
@@ -1202,6 +1284,7 @@ ControllerResult security_armed_command(bool armed,
                                         bool timed,
                                         std::int64_t uptimeMs,
                                         std::string& error,
+                                        std::uint32_t baseRevision,
                                         const SecurityCommandFence* fence = nullptr)
 {
     SettingsWriteGuard mutation;
@@ -1213,6 +1296,10 @@ ControllerResult security_armed_command(bool armed,
     std::lock_guard<std::mutex> lock(controller_mutex);
     if (timed && (uptimeMs < 0 || uptimeMs > std::numeric_limits<std::int64_t>::max() / 1000))
         return expired(error);
+    if (baseRevision != 0 && baseRevision != security_configuration().revision) {
+        error = "Настройки охраны изменились. Обновите данные ПЛК.";
+        return SocketResult::Conflict;
+    }
     SecuritySyncGuard sync;
     if (fence != nullptr) {
         std::int64_t leaseDeadline = 0;
@@ -1231,12 +1318,14 @@ ControllerResult security_armed_command(bool armed,
  * @brief Set the independent guard permission without commanding raw siren demand.
  * @param[in] armed True arms the guard; false clears entry/exit timing and the latched alarm.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmed state memory state or a typed readiness/storage failure.
  * @endcond
  */
-ControllerResult controller_security_set_armed(bool armed, std::string& error)
+ControllerResult
+controller_security_set_armed(bool armed, std::string& error, std::uint32_t baseRevision)
 {
-    return security_armed_command(armed, false, 0, error);
+    return security_armed_command(armed, false, 0, error, baseRevision);
 }
 
 /**
@@ -1245,13 +1334,16 @@ ControllerResult controller_security_set_armed(bool armed, std::string& error)
  * @param[in] armed Requested confirmed permission.
  * @param[in] expiresAtUptimeMs Deadline in uptime milliseconds, not a permission lease.
  * @param[out] error Failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmation or a typed expiry/readiness/storage failure.
  * @endcond
  */
-ControllerResult
-controller_security_set_armed_until(bool armed, std::int64_t expiresAtUptimeMs, std::string& error)
+ControllerResult controller_security_set_armed_until(bool armed,
+                                                     std::int64_t expiresAtUptimeMs,
+                                                     std::string& error,
+                                                     std::uint32_t baseRevision)
 {
-    return security_armed_command(armed, true, expiresAtUptimeMs, error);
+    return security_armed_command(armed, true, expiresAtUptimeMs, error, baseRevision);
 }
 
 /**
@@ -1261,15 +1353,17 @@ controller_security_set_armed_until(bool armed, std::int64_t expiresAtUptimeMs, 
  * @param expiresAtUptimeMs Delivery deadline in local monotonic milliseconds.
  * @param fence Exact hub epoch, house revision and lease sequence.
  * @param[out] error Typed failure diagnostic.
+ * @param baseRevision Expected local configuration revision, zero for an unbound command.
  * @return Confirmation or freshness/readiness/storage refusal.
  * @endcond
  */
 ControllerResult controller_security_set_hub_armed_until(bool armed,
                                                          std::int64_t expiresAtUptimeMs,
                                                          const SecurityCommandFence& fence,
-                                                         std::string& error)
+                                                         std::string& error,
+                                                         std::uint32_t baseRevision)
 {
-    return security_armed_command(armed, true, expiresAtUptimeMs, error, &fence);
+    return security_armed_command(armed, true, expiresAtUptimeMs, error, baseRevision, &fence);
 }
 
 /**

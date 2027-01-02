@@ -1,7 +1,7 @@
 /** @file Full PLC management uses one shared virtual state, including claims, accounts and restores. */
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -10,7 +10,8 @@ import { createEngine } from '../src/engine.js';
 import type { EngineOptions, HubEngine } from '../src/engine-types.js';
 import type { ManagementReply, ManagementRequest } from '../shared/types.js';
 import { DemoPLC, demoRoms } from '../src/protocol/demo-plc.js';
-import { demoPresets } from '../src/protocol/demo-presets.js';
+import { demoEntryPreset, demoPresets } from '../src/protocol/demo-presets.js';
+import { withLookupFailure } from './storage-fault.js';
 
 type Data = Record<string, unknown>;
 const product = { name: 'FCPLCn', id: 'fcplcn', fullName: 'Future City PLC Next' };
@@ -20,6 +21,13 @@ const record = (reply: Pick<ManagementReply, 'data'>): Data => {
   return reply.data as Data;
 };
 const items = (data: Data): Data[] => data.items as Data[];
+/** @brief Check the runtime alarm identity and distinguish a boot recovery from a new incident. */
+function alarmId(data: Data, restored = false) {
+  assert.ok(typeof data.alarmId === 'string');
+  assert.match(data.alarmId, /^[a-zA-Z0-9_-]{1,64}$/);
+  assert.equal(data.alarmRestored, restored ? true : undefined);
+  return data.alarmId;
+}
 const settings = (data: Data) =>
   items(data).map(({ id, name, relayId, inputId }) => ({ id, name, relayId, inputId }));
 const options = (directory: string): EngineOptions => ({
@@ -63,6 +71,21 @@ async function fixture(t: TestContext, presets?: EngineOptions['demoPresets']) {
   });
   return { engine, directory };
 }
+
+test('demo PLC startup refuses to seed settings after a failed file lookup', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-demo-lookup-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const preset = demoPresets(product, demoRoms)[0];
+  for (const name of ['controllers.json', 'config.json']) {
+    const file = join(directory, name);
+    writeFileSync(file, 'previous data');
+    assert.throws(
+      () => withLookupFailure(t, file, () => new DemoPLC(preset, directory, () => {})),
+      { code: 'EIO' },
+    );
+    assert.equal(readFileSync(file, 'utf8'), 'previous data');
+  }
+});
 
 test('a custom demo exposes only its selected PLCs and starts with their own level readings', async (t) => {
   const [, utility] = demoPresets(product, demoRoms);
@@ -451,6 +474,207 @@ test('the demo discovers and follows a temperature sensor on another PLC', async
   assert.equal(missing.actual, false);
 });
 
+/** @brief Move only PLC uptime to a request boundary without advancing the host timeout. */
+function queuedPLC(t: TestContext, preset = demoPresets(product, demoRoms)[1]) {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-queue-'));
+  const plc = new DemoPLC(preset, directory, () => {});
+  t.after(async () => {
+    await plc.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  let now = plc.uptimeMs();
+  t.mock.method(plc, 'uptimeMs', () => now);
+  const modules = plc.fixture.controllers.modules;
+  const packet = (id: string, value: boolean, sequence: number) => ({
+    bootId: plc.bootId,
+    id,
+    value,
+    sequence,
+    expiresAtUptimeMs: now + 2000,
+    baseRevision: 1,
+  });
+  return {
+    plc,
+    modules,
+    packet,
+    expire() {
+      now += 2000;
+    },
+  };
+}
+
+test('demo button commands compare the current relay or automation state for every target', async (t) => {
+  const { plc, packet } = queuedPLC(t);
+  for (const [kind, id, current] of [
+    ['lights', 'light-utility', false],
+    ['sockets', 'socket-pump', true],
+    ['thermostats', 'thermo-room', true],
+    ['irrigation', 'irrigation-garden', false],
+    ['tanks', 'tank-water', true],
+  ] as const) {
+    const stale = await plc.command(kind, { ...packet(id, current, 1), expected: !current });
+    assert.equal(stale.status, 409, kind);
+    assert.equal(record(stale).error, 'Состояние изменилось до выполнения команды кнопки');
+    const toggle = await plc.command(kind, { ...packet(id, !current, 2), expected: current });
+    assert.equal(toggle.status, 200, kind);
+    assert.equal((await plc.command(kind, packet(id, !current, 3))).status, 200, kind);
+  }
+});
+
+test('demo button commands reject invalid expectations without sending a relay command', async (t) => {
+  const { plc, modules, packet } = queuedPLC(t);
+  const request = packet('light-utility', true, 1);
+  const invalid = await plc.command('lights', { ...request, expected: true });
+  assert.equal(invalid.status, 400);
+  assert.equal(record(invalid).error, 'Некорректное действие кнопки');
+  const malformed = await plc.command('lights', { ...request, ...JSON.parse('{"expected":null}') });
+  assert.equal(malformed.status, 400);
+  assert.equal(record(malformed).error, 'invalid_expected_state');
+  assert.equal(modules.lights.counts.state, 0);
+});
+
+test('demo button commands recheck state after a local press during the driver delay', async (t) => {
+  const preset = demoPresets(product, demoRoms)[1];
+  items(preset.controllers.lights)[0].inputId = 'in-0/15';
+  const { plc, modules, packet } = queuedPLC(t, preset);
+  modules.lights.setFaults({ stateDelayMs: 500 });
+  const pending = plc.command('lights', { ...packet('light-utility', true, 1), expected: false });
+  await until(() => modules.lights.counts.state === 1);
+  assert.equal((await plc.buttonPress('in-0/15')).status, 200);
+  assert.equal(plc.fixture.controllers.snapshot().lights.items[0].actual, true);
+  const result = await pending;
+  assert.equal(result.status, 409);
+  assert.equal(record(result).error, 'Состояние изменилось до выполнения команды кнопки');
+});
+
+test('demo SET checks expiry after the driver delay and on dequeue for each kind', async (t) => {
+  const { plc, modules, packet, expire } = queuedPLC(t);
+  modules.lights.setFaults({ stateDelayMs: 100 });
+  const lamp = packet('light-utility', true, 1);
+  const delayed = plc.command('lights', lamp);
+  await until(() => modules.lights.counts.state === 1);
+  const queued = [
+    plc.command('sockets', packet('socket-pump', false, 1)),
+    plc.command('tanks', packet('tank-water', false, 1)),
+    plc.command('irrigation', packet('irrigation-garden', true, 1)),
+  ];
+  expire();
+  const results = await Promise.all([delayed, ...queued]);
+  assert.deepEqual(
+    results.map(({ status }) => status),
+    [409, 409, 409, 409],
+  );
+  const after = plc.fixture.controllers.snapshot();
+  assert.equal(after.lights.items[0].actual, false);
+  assert.equal(after.sockets.items[0].actual, true);
+  assert.equal(after.tanks.items[0].enabled, true);
+  assert.equal(after.irrigation.items[0].enabled, false);
+  assert.equal(items(plc.fixture.controllers.exportSettings().lights)[0].state, false);
+  modules.lights.setFaults({ stateDelayMs: 0 });
+  assert.equal((await plc.command('lights', packet('light-utility', true, 2))).status, 200);
+});
+
+test('demo SET rechecks the thermostat deadline and boot after its delay', async (t) => {
+  const { plc, modules, packet, expire } = queuedPLC(t);
+  modules.thermostats.setFaults({ enabledDelayMs: 100 });
+  for (const sequence of [1, 2]) {
+    const delayed = plc.command('thermostats', packet('thermo-room', false, sequence));
+    await until(() => modules.thermostats.counts.enabled === sequence);
+    if (sequence === 1) expire();
+    else plc.bootId += '-new';
+    assert.equal((await delayed).status, 409);
+    assert.equal(plc.fixture.controllers.snapshot().thermostats.items[0].enabled, true);
+  }
+});
+
+test('demo SET cannot disarm using a replaced lease while another controller is busy', async (t) => {
+  const { plc, modules, packet } = queuedPLC(t, demoPresets(product, demoRoms)[2]);
+  const fence = { hubEpoch: 'hub-1', modeRevision: 1, leaseSequence: 1 };
+  const lease = {
+    ...fence,
+    schemaVersion: 1,
+    bootId: plc.bootId,
+    expiresAtUptimeMs: plc.uptimeMs() + 3000,
+    touchArmed: false,
+    busy: false,
+  };
+  plc.receiveSecurityLease(lease);
+  modules.lights.setFaults({ stateDelayMs: 100 });
+  const first = plc.command('lights', packet('light-garage', false, 1));
+  const disarm = plc.command('security', { ...packet('alarm', false, 1), ...fence });
+  plc.receiveSecurityLease({ ...lease, leaseSequence: 2 });
+  assert.equal((await first).status, 200);
+  assert.equal((await disarm).status, 409);
+  assert.equal(plc.fixture.controllers.snapshot().security.armed, true);
+  assert.equal(
+    (await plc.command('security', { ...packet('alarm', false, 2), ...fence, leaseSequence: 2 }))
+      .status,
+    200,
+  );
+});
+
+test('demo service POST checks PLC uptime again before writing a delayed light', async (t) => {
+  const { plc, modules, packet, expire } = queuedPLC(t);
+  modules.lights.setFaults({ stateDelayMs: 100 });
+  const { bootId, expiresAtUptimeMs, sequence, ...body } = packet('light-utility', true, 1);
+  const delayed = plc.service({
+    schemaVersion: 1,
+    requestId: 'demo-queue',
+    method: 'POST',
+    path: '/controllers/lights/state',
+    bootId,
+    sequence,
+    expiresAtUptimeMs,
+    body,
+  });
+  await until(() => modules.lights.counts.state === 1);
+  expire();
+  assert.equal((await delayed).status, 409);
+  assert.equal(plc.fixture.controllers.snapshot().lights.items[0].actual, false);
+  assert.equal(items(plc.fixture.controllers.exportSettings().lights)[0].state, false);
+});
+
+test('demo service checks the deadline after waiting on a free hardware relay', async (t) => {
+  const { plc, packet, expire } = queuedPLC(t);
+  const hardware = plc.fixture.hardware;
+  hardware.setFaults({ relayDelayMs: 100 });
+  const { bootId, expiresAtUptimeMs, sequence, id, value } = packet('rly-0/12', true, 1);
+  const delayed = plc.service({
+    schemaVersion: 1,
+    requestId: 'demo-hardware',
+    method: 'POST',
+    path: '/hardware/relay',
+    bootId,
+    sequence,
+    expiresAtUptimeMs,
+    body: { id, value },
+  });
+  await until(() => hardware.relayRequests === 1);
+  expire();
+  assert.equal((await delayed).status, 409);
+  assert.equal(hardware.snapshot().relays.find((relay) => relay.id === id)?.value, false);
+});
+
+test('demo PLC retires the old command boot at the controller reboot itself', async (t) => {
+  const { plc, packet } = queuedPLC(t);
+  const old = packet('light-utility', true, 1);
+  const reboot = t.mock.method(plc.fixture.controllers, 'reboot');
+  const restart = await plc.service({
+    schemaVersion: 1,
+    requestId: 'demo-restart',
+    method: 'POST',
+    path: '/reboot',
+    bootId: old.bootId,
+    sequence: 1,
+    expiresAtUptimeMs: old.expiresAtUptimeMs,
+  });
+  assert.equal(restart.status, 200);
+  await until(() => reboot.mock.callCount() > 0);
+  assert.equal((await plc.command('lights', old)).status, 409);
+  assert.notEqual(plc.bootId, old.bootId);
+  assert.equal(plc.fixture.controllers.snapshot().lights.items[0].actual, false);
+});
+
 test('the virtual PLC forces a running remote thermostat off when its request expires', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'fcplcn-demo-remote-meteo-'));
   const preset = demoPresets(product, demoRoms)[0];
@@ -475,6 +699,14 @@ test('the virtual PLC forces a running remote thermostat off when its request ex
   };
   controllers.setRemoteMeteo([reading], 1000);
   assert.equal(state().temperatureC, 12.3);
+  assert.equal(state().actual, false, 'The first fresh grant starts a new minimum OFF interval');
+  assert.equal(state().holdReason, 'minimum_off');
+  const dwell = 60;
+  assert.equal(state().minOffSeconds, dwell);
+  for (let second = 0; second < dwell; second++) {
+    controllers.advanceThermostatTime(1000);
+    controllers.setRemoteMeteo([reading], 1000);
+  }
   assert.equal(state().actual, true);
   controllers.advanceThermostatTime(2100);
   assert.equal(state().temperatureC, null);
@@ -557,6 +789,103 @@ test('demo supports CRC-valid OneWire and iButton enrollment without touching an
     409,
   );
   assert.equal(record(await service(engine, '/controllers/security')).armed, true);
+});
+
+for (const [boardId, activeHigh] of [
+  ['fcplc-080806-3v1', true],
+  ['fcplcn-161608-1v0', false],
+] as const) {
+  for (const sensorType of ['motion', 'reed']) {
+    test(`demo guard keeps an idle ${sensorType} contact quiet when arming ${boardId}`, async (t) => {
+      const preset = demoEntryPreset(product);
+      preset.boardId = boardId;
+      const inputId = 'in-0/1';
+      preset.controllers.security = {
+        ...preset.controllers.security,
+        enabled: true,
+        sirenRelayId: 'rly-0/2',
+        exitDelaySeconds: 0,
+        entryDelaySeconds: 0,
+        items: [{ id: 'zone', name: 'Зона', inputId, sensorType, entryDelay: false }],
+      };
+      const { plc, packet } = queuedPLC(t, preset);
+      const { controllers, hardware } = plc.fixture;
+      const settle = () => {
+        for (let i = 0; i < 3; i++) controllers.advanceSecurityTime(25);
+        return controllers.snapshot().security;
+      };
+      assert.equal(settle().readyToArm, true);
+      assert.equal((await plc.command('security', packet('alarm', true, 1))).status, 200);
+      const armed = settle();
+      assert.equal(armed.phase, 'armed');
+      assert.equal(armed.items[0].active, false);
+      assert.equal(armed.sirenActual, false);
+      assert.equal(armed.triggered, false);
+      hardware.setInputLevel(inputId, sensorType === 'motion' ? activeHigh : !activeHigh);
+      const alarm = settle();
+      assert.equal(alarm.phase, 'alarm');
+      assert.equal(alarm.alarmZoneId, 'zone');
+      assert.equal(alarm.sirenActual, true);
+    });
+  }
+}
+
+test('the virtual guard retains one alarm ID through entry delay and issues another after disarming', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-guard-alarm-'));
+  const preset = demoPresets(product, demoRoms).find(({ alarm }) => alarm)!;
+  preset.alarm = false;
+  const guard = preset.controllers.security;
+  guard.triggered = false;
+  guard.exitDelaySeconds = 0;
+  items(guard)[0].entryDelay = true;
+  const plc = new DemoPLC(preset, directory, () => {});
+  let restored: DemoPLC | undefined;
+  t.after(async () => {
+    await plc.stop();
+    await restored?.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const { hardware, controllers } = plc.fixture;
+  const state = () => controllers.snapshot().security;
+  const contact = (input: string, active: boolean) => {
+    hardware.setInputLevel(input, active);
+    for (let i = 0; i < 3; i++) controllers.advanceSecurityTime(25);
+  };
+  const arm = async (value: boolean) => {
+    assert.equal((await controllers.modules.security.armed!({ value })).status, 200);
+  };
+  contact('in-0/1', false);
+  assert.equal('alarmId' in state(), false);
+  contact('in-0/1', true);
+  const first = state();
+  assert.equal(first.phase, 'entry_delay');
+  const firstId = alarmId(first);
+  controllers.advanceSecurityTime(16_000);
+  assert.equal(state().phase, 'alarm');
+  contact('in-0/3', true);
+  assert.equal(alarmId(state()), firstId);
+  contact('in-0/3', false);
+  contact('in-0/1', false);
+  await arm(true);
+  assert.equal(alarmId(state()), firstId);
+  assert.equal(state().triggered, true);
+  await arm(false);
+  assert.equal('alarmId' in state(), false);
+  await arm(true);
+  contact('in-0/3', true);
+  const nextId = alarmId(state());
+  assert.notEqual(nextId, firstId);
+  assert.equal('alarmId' in controllers.exportSettings().security, false);
+  await plc.stop();
+  restored = new DemoPLC(preset, directory, () => {});
+  const rebooted = restored.fixture.controllers;
+  const recoveredId = alarmId(rebooted.snapshot().security, true);
+  assert.notEqual(recoveredId, nextId);
+  rebooted.advanceSecurityTime(100);
+  assert.equal(alarmId(rebooted.snapshot().security, true), recoveredId);
+  assert.equal((await rebooted.modules.security.armed!({ value: false })).status, 200);
+  assert.equal('alarmId' in rebooted.snapshot().security, false);
+  assert.equal('alarmRestored' in rebooted.snapshot().security, false);
 });
 
 test('demo management rejects wrong boot, expired envelopes and stale sequences without mutation', async (t) => {
@@ -702,6 +1031,45 @@ test('demo physical buttons toggle a named local or remote light through the con
   );
 });
 
+test('the hub records a rejected demo button command when a local change wins in transit', async (t) => {
+  const [source, target] = demoPresets(product, demoRoms);
+  const buttons = {
+    revision: 1,
+    enabled: true,
+    items: [
+      {
+        id: 'remote-button',
+        name: 'Свет в котельной',
+        inputId: 'in-0/16',
+        targetDeviceId: target.id,
+        targetKind: 'lights',
+        targetItemId: 'light-utility',
+      },
+    ],
+  };
+  Object.assign(source.controllers, { buttons });
+  const { engine } = await fixture(t, [source, target]);
+  const command = DemoPLC.prototype.command;
+  const delivery = t.mock.method(
+    DemoPLC.prototype,
+    'command',
+    async function (this: DemoPLC, ...args: Parameters<typeof command>) {
+      // Apply the local change after dispatch but before the PLC receives the packet.
+      const lights = this.fixture.controllers.modules.lights;
+      await lights.state!({ id: 'light-utility', value: true });
+      return command.apply(this, args);
+    },
+  );
+  assert.equal((await engine.demoButtonPress!(source.id, 'in-0/16')).status, 200);
+  const latest = () => engine.snapshot().commands.find((row) => row.deviceId === target.id);
+  await until(() => latest()?.status === 'rejected');
+  assert.equal(latest()?.error, 'Состояние изменилось до выполнения команды кнопки');
+  assert.equal(delivery.mock.calls[0].arguments[1].expected, false);
+  const plc = delivery.mock.calls[0].this as DemoPLC;
+  assert.equal(plc.fixture.controllers.modules.lights.counts.state, 1);
+  assert.equal(plc.fixture.controllers.snapshot().lights.items[0].actual, true);
+});
+
 test('a demo button sends a direct RS-485 command to its peer instead of routing through the hub', async (t) => {
   const { engine } = await fixture(t);
   const garage = 'fcplcn-demo-garage';
@@ -769,6 +1137,7 @@ test('demo leak protection publishes confirmed valve state through private manag
   const view = () => engine.snapshot().devices.find(({ id }) => id === deviceId)?.controllers.leaks;
   const current = record(await read());
   assert.equal(items(current)[0].valveOpen, false);
+  assert.equal(items(current)[0].closeSequence, 0);
   assert.equal(items(current)[0].latched, false);
   assert.equal(view()?.data.commandSequence, undefined);
   await until(async () => items(record(await read()))[0].available === true);
@@ -777,6 +1146,25 @@ test('demo leak protection publishes confirmed valve state through private manag
   const opened = await valve(true, current.revision);
   assert.equal(opened.status, 200, JSON.stringify(opened.data));
   await until(() => items(view()!.data)[0].valveOpen === true);
+
+  const automatic = (closeSequence?: unknown) =>
+    engine.service!(deviceId, 'POST', route + '/valve', {
+      id: zoneId,
+      open: true,
+      baseRevision: current.revision,
+      automatic: true,
+      ...(closeSequence !== undefined && { closeSequence }),
+    });
+  assert.equal(items(record(await valve(false)))[0].closeSequence, 1);
+  assert.equal(items(record(await valve(false)))[0].closeSequence, 2);
+  await until(() => items(view()!.data)[0].closeSequence === 2);
+  assert.equal((await valve(true, current.revision)).status, 409);
+  for (const invalid of [undefined, -1, 0x1_0000_0000, 1.5, '2'])
+    assert.equal((await automatic(invalid)).status, 400);
+  for (const stale of [0, 1]) assert.equal((await automatic(stale)).status, 409);
+  assert.equal(items(record(await read()))[0].valveOpen, false);
+  assert.equal((await automatic(2)).status, 200);
+  assert.equal(items(record(await read()))[0].valveOpen, true);
 
   const bindings = items(current).map(({ id, name, relayId, sensors }) => ({
     id,
@@ -834,14 +1222,14 @@ test('a simulated PLC closes on water and preserves the sensor latch across a fr
       path,
       body,
     });
-  const valve = async (device: DemoPLC, open: boolean) =>
-    query(
-      device,
-      route + '/valve',
-      open
-        ? { id: zoneId, open, baseRevision: record(await query(device)).revision }
-        : { id: zoneId, open },
-    );
+  const valve = async (device: DemoPLC, open: boolean) => {
+    const data = record(await query(device));
+    return query(device, route + '/valve', {
+      id: zoneId,
+      open,
+      ...(open && { baseRevision: data.revision, closeSequence: items(data)[0].closeSequence }),
+    });
+  };
   await new Promise((resolve) => setTimeout(resolve, 75));
   assert.equal((await valve(plc, true)).status, 200);
   assert.equal(
@@ -850,7 +1238,9 @@ test('a simulated PLC closes on water and preserves the sensor latch across a fr
   );
   const wet = items(record(await query(plc)))[0];
   assert.equal(wet.valveOpen, false);
+  assert.equal(wet.closeSequence, 1);
   assert.equal(wet.latched, true);
+  const firstId = alarmId(wet);
   assert.deepEqual(
     (wet.sensors as Data[]).map(({ wet, latched }) => [wet, latched]),
     [
@@ -863,23 +1253,69 @@ test('a simulated PLC closes on water and preserves the sensor latch across a fr
     plc.fixture.controllers.simulateLeak({ id: zoneId, sensorId: sensor, wet: false }).status,
     200,
   );
+  await until(async () => items(record(await query(plc)))[0].available === true);
+  const pending = {
+    id: zoneId,
+    open: true,
+    baseRevision: record(await query(plc)).revision,
+    closeSequence: 1,
+  };
+  for (const wet of [true, true, false])
+    plc.fixture.controllers.simulateLeak({ id: zoneId, sensorId: sensor, wet });
+  await until(async () => items(record(await query(plc)))[0].available === true);
+  assert.equal((await query(plc, route + '/valve', pending)).status, 409);
+  const protectedZone = items(record(await query(plc)))[0];
+  assert.equal(protectedZone.closeSequence, 2);
+  assert.equal(protectedZone.latched, true);
+  assert.equal(protectedZone.valveOpen, false);
+  assert.equal(alarmId(protectedZone), firstId);
   assert.equal((await valve(plc, false)).status, 200);
-  assert.equal(items(record(await query(plc)))[0].latched, true);
+  assert.equal(alarmId(items(record(await query(plc)))[0]), firstId);
+  for (const wet of [true, false])
+    plc.fixture.controllers.simulateLeak({ id: zoneId, sensorId: 'leak-plant', wet });
+  const both = items(record(await query(plc)))[0];
+  assert.ok((both.sensors as Data[]).every(({ latched }) => latched));
+  assert.equal(alarmId(both), firstId);
+  await until(async () => items(record(await query(plc)))[0].available === true);
+  const cleared = await valve(plc, true);
+  assert.equal(cleared.status, 200);
+  assert.equal('alarmId' in items(record(cleared))[0], false);
+  plc.fixture.controllers.simulateLeak({ id: zoneId, sensorId: sensor, wet: true });
+  const next = items(record(await query(plc)))[0];
+  const nextId = alarmId(next);
+  assert.notEqual(nextId, firstId);
+  assert.equal(next.latched, true);
   await plc.stop();
 
   restored = new DemoPLC(preset, directory, () => {});
   const rebooted = items(record(await query(restored)))[0];
   assert.equal(rebooted.valveOpen, false);
   assert.equal(rebooted.latched, true);
+  assert.equal(rebooted.closeSequence, 0);
+  const recoveredId = alarmId(rebooted, true);
+  assert.notEqual(recoveredId, nextId);
   assert.deepEqual(
     (rebooted.sensors as Data[]).map(({ wet }) => wet),
     [false, false],
   );
   await new Promise((resolve) => setTimeout(resolve, 75));
   assert.equal(items(record(await query(restored)))[0].valveOpen, false);
+  assert.equal(alarmId(items(record(await query(restored)))[0], true), recoveredId);
+  assert.equal(
+    (
+      await query(restored, route + '/valve', {
+        id: zoneId,
+        open: true,
+        baseRevision: record(await query(restored)).revision,
+      })
+    ).status,
+    409,
+  );
   const reopened = await valve(restored, true);
   assert.equal(reopened.status, 200, JSON.stringify(reopened.data));
   assert.equal(items(record(reopened))[0].latched, false);
+  assert.equal('alarmId' in items(record(reopened))[0], false);
+  assert.equal('alarmRestored' in items(record(reopened))[0], false);
   const backup = record(await query(restored, '/config/backup'));
   assert.equal(backup.version, 13);
   assert.equal('latched' in items((backup.controllers as Data).leaks as Data)[0], false);

@@ -3,7 +3,7 @@
  * @brief Private reply-keyboard navigation over verified PLC states and explicit SET operations.
  */
 import { irrigationDays } from '../../shared/irrigation.js';
-import { leakStatus, validLeakRevision } from '../../shared/leaks.js';
+import { leakStatus, validLeakRevision, valveCommand } from '../../shared/leaks.js';
 import { createHash } from 'node:crypto';
 import type { MeteoHistoryPeriod } from '../../shared/meteo-history.js';
 import type { HistoryPeriod } from '../../shared/history-routes.js';
@@ -22,7 +22,13 @@ import {
   text,
   type TelegramMonitoringKind,
 } from '../../shared/telegram-controller-status.js';
-import { formatTelegramMessage } from '../../shared/telegram-format.js';
+import {
+  formatTelegramMessage,
+  matchesTelegramScene,
+  telegramSceneShortcuts,
+  telegramSceneTarget,
+  type TelegramSceneTarget,
+} from '../../shared/telegram-format.js';
 import type { TelegramControllerSettingsActions } from './controller-settings.js';
 import {
   handleTelegramSettings,
@@ -40,6 +46,7 @@ import type {
   HouseSecurityView,
   SceneRun,
   ScenesSnapshot,
+  SwitchCommandTarget,
   WritableControllerKind,
 } from '../../shared/types.js';
 import type { TelegramPhoto, TelegramReply } from './client.js';
@@ -53,8 +60,9 @@ export interface TelegramActions {
     kind: WritableControllerKind,
     itemId: string,
     value: boolean,
+    target?: SwitchCommandTarget,
   ): Promise<CommandView>;
-  runScene(id: string, signal?: AbortSignal): SceneRun | Promise<SceneRun>;
+  runScene(id: string, signal?: AbortSignal, revision?: number): SceneRun | Promise<SceneRun>;
   houseStatus?(): HouseSecurityView | undefined;
   setSceneSchedule?(id: string, revision: number, enabled: boolean): Promise<void>;
   meteoChart?(
@@ -91,38 +99,34 @@ type Page = {
   itemId?: string;
   page: number;
 };
+type CommandAction = {
+  deviceId: string;
+  bootId: string | null;
+  connectionGeneration?: number;
+  revision: number;
+  value: boolean;
+} & (
+  | { type: 'set'; kind: WritableControllerKind; itemId: string }
+  | { type: 'batch'; kind: 'sockets' | 'lights' }
+);
 type Action =
+  | CommandAction
   | SettingsAction
-  | { type: 'schedule'; id: string; revision: number; enabled: boolean }
+  | ({ type: 'schedule'; enabled: boolean } & TelegramSceneTarget)
   | { type: 'meteo-chart'; deviceId: string; itemId: string; period: MeteoHistoryPeriod }
   | { type: 'history-chart'; route: TelegramHistoryRoute; period: HistoryPeriod }
   | { type: 'camera-photo'; camera: CameraEntry }
   | { type: 'page'; page: Page }
-  | { type: 'scene'; id: string }
+  | ({ type: 'scene' } & TelegramSceneTarget)
   | {
       type: 'leak-valve';
       deviceId: string;
       itemId: string;
       open: boolean;
       confirmed?: boolean;
+      closeSequence?: unknown;
+      latched?: boolean;
       revision: number;
-      bootId: string | null;
-      connectionGeneration?: number;
-    }
-  | {
-      type: 'set';
-      deviceId: string;
-      kind: WritableControllerKind;
-      itemId: string;
-      value: boolean;
-      bootId: string | null;
-      connectionGeneration?: number;
-    }
-  | {
-      type: 'batch';
-      deviceId: string;
-      kind: 'sockets' | 'lights';
-      value: boolean;
       bootId: string | null;
       connectionGeneration?: number;
     };
@@ -173,6 +177,8 @@ const home = (): Page => ({ view: 'home', page: 0 });
 /** @brief Derive a stable selection tag from the complete target identity. */
 const tag = (...parts: string[]) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8);
+const sceneTag = ({ id, revision, content }: TelegramSceneTarget) =>
+  tag(id, String(revision), content);
 /** @brief Resolve an operator-facing device name. */
 const deviceName = (device: DeviceView) => text(device.name, device.id);
 /** @brief Describe the confirmed outcome of a controller command. */
@@ -214,12 +220,7 @@ export class TelegramMenu {
   }
 
   /** @brief Reject stale boot evidence and unavailable modules before any shared control callback. */
-  private commandable(
-    deviceId: string,
-    kind: WritableControllerKind,
-    bootId: string | null,
-    connectionGeneration?: number,
-  ): DeviceView {
+  private commandable({ deviceId, kind, bootId, connectionGeneration, revision }: CommandAction) {
     const snapshot = this.actions.snapshot();
     const device = snapshot.devices.find((entry) => entry.id === deviceId);
     if (
@@ -228,14 +229,27 @@ export class TelegramMenu {
       device.status !== 'online' ||
       !bootId ||
       device.bootId !== bootId ||
-      (connectionGeneration !== undefined &&
-        device.connectionGeneration !== connectionGeneration) ||
+      device.connectionGeneration !== connectionGeneration ||
       !device.controllers[kind]?.fresh
     )
       throw new Error('Нет свежей связи с PLC. Обновите меню; команда не отправлена.');
+    if (
+      !Number.isInteger(revision) ||
+      revision < 1 ||
+      revision > 0xffff_ffff ||
+      device.controllers[kind]?.data.revision !== revision
+    )
+      throw new Error('Настройки модуля изменились или ревизия недоступна. Обновите меню.');
     if (device.controllers[kind]?.data.enabled !== true)
       throw new Error('Контроллер выключен. Включите его в настройках PLC.');
-    return device;
+    return {
+      device,
+      target: {
+        bootId,
+        baseRevision: revision,
+        ...(kind === 'security' && { connectionGeneration }),
+      },
+    };
   }
 
   /** @brief Handle only current keyboard actions; free-form or old buttons never become commands. */
@@ -246,11 +260,12 @@ export class TelegramMenu {
     signal?: AbortSignal,
   ): Promise<TelegramReply> {
     const session = this.session(chatId);
+    // The confirmation belongs only to the exact button on the preceding keyboard.
+    session.confirmLeak = false;
     let notice = '';
     if (/^\/(?:start|menu)(?:@[A-Za-z0-9_]+)?(?:\s.*)?$/.test(input) || input === '🏠 Главное') {
       session.page = home();
       session.editor = undefined;
-      session.confirmLeak = false;
       return this.render(session);
     }
     if (input === '/id') return this.render(session, `Ваш Chat ID: ${chatId}`);
@@ -274,7 +289,6 @@ export class TelegramMenu {
         'Используйте актуальные кнопки меню. Старые команды не повторяются.',
       );
     }
-    session.confirmLeak = false;
     if (action.type === 'page') {
       session.page = action.page;
       session.editor = undefined;
@@ -324,6 +338,12 @@ export class TelegramMenu {
           throw new Error('Настройки зоны изменились. Подтвердите открытие заново.');
         if (action.open && !leakStatus(item, true, module.data.enabled === true).canOpen)
           throw new Error('Открытие заблокировано. Проверьте датчики и кран.');
+        if (
+          action.open &&
+          (action.closeSequence !== item.closeSequence ||
+            action.latched !== (item.latched === true))
+        )
+          throw new Error('Состояние защиты изменилось. Подтвердите открытие заново.');
         if (action.open && !action.confirmed) {
           session.confirmLeak = true;
           return this.render(
@@ -332,11 +352,18 @@ export class TelegramMenu {
           );
         }
         session.actions.delete(input);
-        const result = await this.actions.service(device.id, 'POST', '/controllers/leaks/valve', {
-          id: action.itemId,
-          open: action.open,
-          ...(action.open ? { baseRevision: action.revision } : {}),
-        });
+        const result = await this.actions.service(
+          device.id,
+          'POST',
+          '/controllers/leaks/valve',
+          valveCommand(
+            action.itemId,
+            action.open,
+            action.revision,
+            action.bootId,
+            action.closeSequence,
+          ),
+        );
         const data = result.data as Row | undefined;
         if (result.status !== 200 || data?.ok !== true)
           throw new Error(text(data?.error, 'PLC не подтвердил операцию.'));
@@ -367,6 +394,8 @@ export class TelegramMenu {
       if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');
       try {
         if (!this.actions.setSceneSchedule) throw new Error('Изменение расписания недоступно.');
+        if (!matchesTelegramScene(this.actions.scenes().definitions, action))
+          throw new Error('Сценарий изменён или удалён. Обновите меню.');
         await this.actions.setSceneSchedule(action.id, action.revision, action.enabled);
         notice = action.enabled ? '✅ Расписание включено.' : '✅ Расписание приостановлено.';
       } catch (error) {
@@ -386,7 +415,9 @@ export class TelegramMenu {
     } else if (action.type === 'scene') {
       if (!permitted()) return this.render(session, 'Запрос устарел или доступ отозван.');
       try {
-        const run = await this.actions.runScene(action.id, signal);
+        if (!matchesTelegramScene(this.actions.scenes().definitions, action))
+          throw new Error('Сценарий изменён или удалён. Обновите меню.');
+        const run = await this.actions.runScene(action.id, signal, action.revision);
         session.lastRun = run.id;
         const deadline = Date.now() + this.settleMs;
         while (
@@ -403,12 +434,7 @@ export class TelegramMenu {
       }
     } else {
       try {
-        const device = this.commandable(
-          action.deviceId,
-          action.kind,
-          action.bootId,
-          action.connectionGeneration,
-        );
+        const { device, target } = this.commandable(action);
         const module = device.controllers[action.kind]!;
         if (action.type === 'batch') {
           const candidates = rows(module.data.items);
@@ -419,12 +445,7 @@ export class TelegramMenu {
           for (const item of candidates) {
             if (!permitted()) break;
             processed++;
-            const current = this.commandable(
-              action.deviceId,
-              action.kind,
-              action.bootId,
-              action.connectionGeneration,
-            );
+            const { device: current } = this.commandable(action);
             const fresh: Row | undefined = rows(current.controllers[action.kind]?.data.items).find(
               (row) => row.id === item.id,
             );
@@ -432,15 +453,13 @@ export class TelegramMenu {
               refused++;
               continue;
             }
-            if (fresh.actual === action.value) {
-              applied++;
-              continue;
-            }
+            // A fresh report can predate a local switch. Count only the PLC's ACK for this batch.
             const result = await this.actions.command(
               action.deviceId,
               action.kind,
               String(item.id),
               action.value,
+              target,
             );
             if (result.status === 'applied') applied++;
             else if (result.status === 'unknown') {
@@ -477,7 +496,13 @@ export class TelegramMenu {
               throw new Error('Канал недоступен. Команда не отправлена.');
           }
           notice = commandResult(
-            await this.actions.command(action.deviceId, action.kind, action.itemId, action.value),
+            await this.actions.command(
+              action.deviceId,
+              action.kind,
+              action.itemId,
+              action.value,
+              target,
+            ),
           );
         }
       } catch (error) {
@@ -666,11 +691,13 @@ export class TelegramMenu {
             : []),
         );
       }
-      keyboard.push([
-        add('🏠 Я дома', { type: 'scene', id: 'home' }),
-        add('🚪 Ушел', { type: 'scene', id: 'away' }),
-        add('🚗 Готовлюсь', { type: 'scene', id: 'prepare' }),
-      ]);
+      const shortcuts = telegramSceneShortcuts(this.actions.scenes().definitions);
+      if (shortcuts.length)
+        keyboard.push(
+          shortcuts.map(({ label, ...target }) =>
+            add(label + '.' + sceneTag(target), { type: 'scene', ...target }),
+          ),
+        );
       for (const entry of paginate(snapshot.devices)) {
         lines.push(
           `${entry.online ? '🟢' : '⚫'} ${deviceName(entry)}${entry.room ? ' · ' + text(entry.room) : ''}`,
@@ -714,12 +741,13 @@ export class TelegramMenu {
         .definitions.filter((scene) => Boolean(scene.schedule?.enabled) === scheduled);
       split(
         paginate(all).map((scene) => {
-          const label = `${scheduled ? (scene.schedule?.paused ? '⏸' : '🗓') : '🎬'} ${text(scene.name).slice(0, 55)} · ${tag(scene.id)}`;
+          const target = telegramSceneTarget(scene);
+          const label = `${scheduled ? (scene.schedule?.paused ? '⏸' : '🗓') : '🎬'} ${text(scene.name).slice(0, 55)} · ${sceneTag(target)}`;
           if (scheduled) {
             lines.push(`${text(scene.name)} · ${scene.schedule?.paused ? 'на паузе' : 'включён'}`);
             return nav(label, { view: 'scene', sceneId: scene.id, page: 0 });
           }
-          return add(label, { type: 'scene', id: scene.id });
+          return add(label, { type: 'scene', ...target });
         }),
       );
       if (!all.length) lines.push('Сценариев пока нет.');
@@ -731,6 +759,7 @@ export class TelegramMenu {
       if (!scene) lines.push('Сценарий удалён.');
       else {
         lines.push(`🗓 ${text(scene.name)}`);
+        const target = telegramSceneTarget(scene);
         const schedule = scene.schedule;
         if (schedule?.enabled) {
           lines.push(`${irrigationDays(schedule.days)} · ${schedule.time} · ${schedule.timeZone}`);
@@ -740,11 +769,10 @@ export class TelegramMenu {
               add(
                 (schedule.paused ? '▶️ Включить расписание' : '⏸ Приостановить расписание') +
                   ' · ' +
-                  tag(scene.id, String(scene.revision)),
+                  sceneTag(target),
                 {
                   type: 'schedule',
-                  id: scene.id,
-                  revision: scene.revision,
+                  ...target,
                   enabled: Boolean(schedule.paused),
                 },
               ),
@@ -752,7 +780,10 @@ export class TelegramMenu {
           }
         }
         keyboard.push([
-          add('▶️ Запустить сейчас · ' + tag(scene.id), { type: 'scene', id: scene.id }),
+          add('▶️ Запустить сейчас · ' + sceneTag(target), {
+            type: 'scene',
+            ...target,
+          }),
         ]);
       }
     } else if (device) {
@@ -837,18 +868,19 @@ export class TelegramMenu {
           this.actions.service &&
           Number.isSafeInteger(revision) &&
           revision >= 1;
-        const liveTarget = {
+        const target = {
           deviceId: device.id,
           bootId: device.bootId,
           connectionGeneration: device.connectionGeneration,
+          revision,
         };
-        const target = { ...liveTarget, revision };
         const stateTag = (...parts: string[]) =>
           tag(
             device.id,
             kind,
             device.bootId || '',
             String(device.connectionGeneration ?? ''),
+            String(revision),
             ...parts,
           );
         const binary = kind === 'sockets' || kind === 'lights';
@@ -866,12 +898,12 @@ export class TelegramMenu {
           );
           if (canConfigure) {
             keyboard.push([
-              add(
-                (enabled ? '⚙️ Выключить модуль' : '⚙️ Включить модуль') +
-                  ' · ' +
-                  stateTag(String(revision)),
-                { type: 'module-enabled', kind, target, enabled: !enabled },
-              ),
+              add((enabled ? '⚙️ Выключить модуль' : '⚙️ Включить модуль') + ' · ' + stateTag(), {
+                type: 'module-enabled',
+                kind,
+                target,
+                enabled: !enabled,
+              }),
             ]);
           }
         } else if (session.page.view === 'item') {
@@ -907,12 +939,14 @@ export class TelegramMenu {
                     add(
                       (session.confirmLeak ? 'Подтвердить открытие воды' : '🔓 Открыть воду') +
                         ' · ' +
-                        stateTag(itemId, String(revision)),
+                        stateTag(itemId, String(item.closeSequence), String(item.latched)),
                       {
                         type: 'leak-valve',
                         ...target,
                         itemId,
                         open: true,
+                        closeSequence: item.closeSequence,
+                        latched: item.latched === true,
                         confirmed: session.confirmLeak,
                       },
                     ),
@@ -936,7 +970,7 @@ export class TelegramMenu {
                 keyboard.push([
                   add((item.actual ? '⚪ Выключить' : '🟢 Включить') + suffix, {
                     type: 'set',
-                    ...liveTarget,
+                    ...target,
                     kind,
                     itemId,
                     value: !item.actual,
@@ -950,14 +984,14 @@ export class TelegramMenu {
                   keyboard.push([
                     add('🟢 Включить' + targetName + suffix, {
                       type: 'set',
-                      ...liveTarget,
+                      ...target,
                       kind,
                       itemId,
                       value: true,
                     }),
                     add('⚪ Выключить' + targetName + suffix, {
                       type: 'set',
-                      ...liveTarget,
+                      ...target,
                       kind,
                       itemId,
                       value: false,
@@ -982,14 +1016,14 @@ export class TelegramMenu {
             keyboard.push([
               add('🛡 Поставить на охрану' + suffix, {
                 type: 'set',
-                ...liveTarget,
+                ...target,
                 kind,
                 itemId: 'alarm',
                 value: true,
               }),
               add('🔓 Снять охрану' + suffix, {
                 type: 'set',
-                ...liveTarget,
+                ...target,
                 kind,
                 itemId: 'alarm',
                 value: false,
@@ -999,13 +1033,13 @@ export class TelegramMenu {
             keyboard.push([
               add('🟢 Вкл все · ' + stateTag(), {
                 type: 'batch',
-                ...liveTarget,
+                ...target,
                 kind,
                 value: true,
               }),
               add('⚪ Выкл все · ' + stateTag(), {
                 type: 'batch',
-                ...liveTarget,
+                ...target,
                 kind,
                 value: false,
               }),
@@ -1030,7 +1064,7 @@ export class TelegramMenu {
                 typeof item.actual === 'boolean'
                 ? add(label, {
                     type: 'set',
-                    ...liveTarget,
+                    ...target,
                     kind,
                     itemId: String(item.id),
                     value: !item.actual,

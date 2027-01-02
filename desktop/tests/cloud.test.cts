@@ -3,7 +3,7 @@
  * @brief Cloud protocol, permissions and command consistency tests.
  */
 'use strict';
-import type { WireObject, Channel, Scene } from '../model.js';
+import type { WireObject, Channel, Scene, Dashboard } from '../model.js';
 import type { mountTiles } from '../renderer/tiles.js';
 
 const { test }: typeof import('node:test') = require('node:test');
@@ -35,6 +35,19 @@ const base = '/homes/' + homeId + '/hub';
 const device = base + '/devices/' + plcId;
 const light = plcId + '/lights/kitchen';
 const thermostat = plcId + '/thermostats/floor';
+/** @brief Capture the same target the user would see in a dashboard card. */
+function selected(view: Dashboard, id: string) {
+  const entry = [...view.devices, ...view.scenes].find((item) => item.id === id);
+  assert.ok(entry?.commandBase);
+  return entry.commandBase;
+}
+/** @brief Keep the close button's displayed target across background refreshes. */
+function closeTap(view: Dashboard) {
+  const id = plcId + '/leaks/tap';
+  const entry = view.devices.find((item) => item.id === id);
+  assert.ok(entry);
+  return { id, open: false, commandBase: entry.closeBase };
+}
 const layoutPath = '/homes/' + homeId + '/tile-layout';
 const moduleView = (items: WireObject[], data?: WireObject) => ({
   fresh: true,
@@ -738,11 +751,114 @@ test('security uses the PLC phase during entry and still prioritizes an alarm on
   assert.equal(await label(), 'Тревога'); // Legacy PLC with triggered only.
 });
 
+test('a background poll cannot redirect a pending water, heating, relay or security confirmation', async () => {
+  const { api, calls, plc, heat, snapshot } = heatingFixture();
+  const leak = plc.controllers.leaks.data;
+  const tap = leak.items[0];
+  Object.assign(tap, {
+    relayId: 'rly-0/1',
+    error: null,
+    sensors: [{ id: 'floor', inputId: 'in-0/1', contact: 'no', name: 'Пол', wet: false }],
+  });
+  const security = plc.controllers.security.data;
+  snapshot.houseSecurity = { desiredArmed: false, revision: 1, devices: [] };
+  await api.login(credentials);
+  const original = await api.snapshot(homeId);
+  const guard = plcId + '/security/alarm';
+  const valve = plcId + '/leaks/tap';
+  for (const [id, change, key, value] of [
+    [valve, leak, 'revision', 12],
+    [valve, tap, 'relayId', 'rly-0/3'],
+    [valve, plc, 'bootId', 'boot2'],
+    [light, plc.controllers.lights.data, 'revision', 12],
+    [guard, plc, 'connectionGeneration', 4],
+    [guard, security, 'revision', 12],
+    [guard, snapshot.houseSecurity, 'revision', 2],
+    [heatingId, heat, 'revision', 13],
+  ] as const) {
+    const channel = original.devices.find((d: Channel) => d.id === id);
+    const action = {
+      id,
+      commandBase: channel.commandBase,
+      ...(id === valve ? { open: true } : { value: !channel.value }),
+    };
+    const previous = change[key];
+    change[key] = value;
+    await api.snapshot(homeId);
+    await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+    change[key] = previous;
+  }
+  const away = original.scenes.find((s: Scene) => s.id === 'away');
+  snapshot.houseSecurity.revision++;
+  await api.snapshot(homeId);
+  await assert.rejects(api.command(homeId, { sceneId: 'away', commandBase: away.commandBase }), {
+    code: 'STALE',
+  });
+  assert.ok(calls.every(({ key }) => !key.startsWith('POST /homes/')));
+});
+
+test('a single PLC disarm carries its displayed boot and generation on supporting hubs', async () => {
+  const { api, routes, calls, plc } = fixture({ securityControl: true });
+  const alarm = plc.controllers.security.data;
+  Object.assign(alarm, { armed: true, triggered: true, phase: 'alarm' });
+  plc.connectionGeneration = 3;
+  const id = plcId + '/security/alarm';
+  routes['POST ' + device + '/commands'] = (body) => ({
+    status: 200,
+    data: { ...body, deviceId: plcId, status: 'applied' },
+  });
+  await api.login(credentials);
+  for (const version of [undefined, 1]) {
+    alarm.commandRevisionVersion = version;
+    const commandBase = selected(await api.snapshot(homeId), id);
+    await api.command(homeId, { id, value: false, commandBase });
+    assert.deepEqual(calls.at(-1)!.body, {
+      controller: 'security',
+      itemId: 'alarm',
+      value: false,
+      ...(version && {
+        target: { bootId: 'boot1', baseRevision: 11, connectionGeneration: 3 },
+      }),
+    });
+  }
+});
+
+test('automation switches send the displayed target only when the PLC supports revision checks', async () => {
+  for (const controller of ['thermostats', 'tanks', 'irrigation']) {
+    const { api, routes, calls, plc } = fixture();
+    const data = moduleView([{ id: 'zone', enabled: false }]);
+    plc.controllers[controller] = data;
+    routes['POST ' + device + '/commands'] = (body) => ({
+      status: 200,
+      data: { ...body, deviceId: plcId, status: 'applied' },
+    });
+    await api.login(credentials);
+    for (const version of [undefined, 1]) {
+      plc.controllers[controller].data.commandRevisionVersion = version;
+      const id = plcId + '/' + controller + '/zone';
+      const view = await api.snapshot(homeId);
+      const channel = view.devices.find((d: Channel) => d.id === id);
+      const action = { id, value: true, commandBase: channel.commandBase };
+      assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+      assert.deepEqual(calls.at(-1)!.body, {
+        controller,
+        itemId: 'zone',
+        value: true,
+        ...(version && { target: { bootId: 'boot1', baseRevision: 11 } }),
+      });
+      plc.controllers[controller].data.revision++;
+      await api.snapshot(homeId);
+      await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+      plc.controllers[controller].data.revision--;
+    }
+  }
+});
+
 test('only an admin can reopen a dry valve, with fresh readings and relay confirmation', async () => {
   const { api, calls, routes, plc } = fixture({ isAdmin: true, role: 'owner' });
   const controller = plc.controllers.leaks;
   const item = controller.data.items[0];
-  const action = { id: plcId + '/leaks/tap', open: true };
+  const id = plcId + '/leaks/tap';
   item.relayId = 'rly-0/1';
   item.error = null;
   const sensor = { id: 'floor', inputId: 'in-0/1', contact: 'no', name: 'Пол', wet: false };
@@ -754,7 +870,8 @@ test('only an admin can reopen a dry valve, with fresh readings and relay confir
   });
   routes[route] = () => reply(false);
   await api.login(credentials);
-  await api.snapshot(homeId);
+  const action = { id, open: true, commandBase: selected(await api.snapshot(homeId), id) };
+  await assert.rejects(api.command(homeId, { id, open: true }), { code: 'STALE' });
   sensor.wet = true;
   await assert.rejects(api.command(homeId, action), { code: 'FORBIDDEN' });
   sensor.wet = false;
@@ -765,7 +882,26 @@ test('only an admin can reopen a dry valve, with fresh readings and relay confir
   await assert.rejects(api.command(homeId, action), { code: 'UNCONFIRMED' });
   routes[route] = () => reply(true);
   assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
-  assert.deepEqual(calls.at(-1)!.body, { id: 'tap', open: true, baseRevision: 11 });
+  assert.deepEqual(calls.at(-1)!.body, {
+    id: 'tap',
+    open: true,
+    baseRevision: 11,
+    expectedBootId: 'boot1',
+  });
+  item.latched = true;
+  item.closeSequence = 0;
+  const pending = { id, open: true, commandBase: selected(await api.snapshot(homeId), id) };
+  item.closeSequence++;
+  await assert.rejects(api.command(homeId, pending), { code: 'STALE' });
+  const fresh = { id, open: true, commandBase: selected(await api.snapshot(homeId), id) };
+  assert.deepEqual(await api.command(homeId, fresh), { status: 'applied' });
+  assert.deepEqual(calls.at(-1)!.body, {
+    id: 'tap',
+    open: true,
+    baseRevision: 11,
+    closeSequence: 1,
+    expectedBootId: 'boot1',
+  });
 });
 
 test('operators can close water on a wet alarm, viewers cannot move the valve', async () => {
@@ -778,17 +914,90 @@ test('operators can close water on a wet alarm, viewers cannot move the valve', 
       data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
     });
     await api.login(credentials);
-    await api.snapshot(homeId);
+    const displayed = closeTap(await api.snapshot(homeId));
     await assert.rejects(api.command(homeId, { id, open: true }), { code: 'FORBIDDEN' });
-    const closing = api.command(homeId, { id, open: false });
+    const closing = api.command(homeId, displayed);
     if (role === 'viewer') {
       await assert.rejects(closing, { code: 'FORBIDDEN' });
       assert.ok(!calls.some((call) => call.key === route));
     } else {
       assert.deepEqual(await closing, { status: 'applied' });
-      assert.deepEqual(calls.at(-1)!.body, { id: 'tap', open: false });
+      assert.deepEqual(calls.at(-1)!.body, { id: 'tap', open: false, expectedBootId: 'boot1' });
     }
   }
+});
+
+test('a background refresh cannot retarget the displayed emergency close button', async () => {
+  const { api, calls, routes, plc } = fixture();
+  const leaks = plc.controllers.leaks.data;
+  const tap = leaks.items[0];
+  const route = 'POST ' + device + '/service/controllers/leaks/valve';
+  routes[route] = () => ({
+    status: 200,
+    data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
+  });
+  plc.connectionGeneration = 3;
+  tap.relayId = 'rly-0/1';
+  await api.login(credentials);
+  const displayed = closeTap(await api.snapshot(homeId));
+  // The main process has cached the new overview, but the renderer still awaits tile layout.
+  for (const [object, key, replacement] of [
+    [plc, 'bootId', 'boot2'],
+    [plc, 'connectionGeneration', 4],
+    [leaks, 'revision', 12],
+    [tap, 'relayId', 'rly-0/3'],
+  ] as const) {
+    const saved = object[key];
+    object[key] = replacement;
+    await api.snapshot(homeId);
+    await assert.rejects(api.command(homeId, displayed), { code: 'STALE' }, key);
+    object[key] = saved;
+  }
+  plc.bootId = 'boot2';
+  const updated = closeTap(await api.snapshot(homeId));
+  await assert.rejects(api.command(homeId, { id: updated.id, open: false }), { code: 'STALE' });
+  assert.ok(!calls.some((call) => call.key === route));
+  assert.deepEqual(await api.command(homeId, updated), { status: 'applied' });
+  assert.deepEqual(calls.at(-1)!.body, { id: 'tap', open: false, expectedBootId: 'boot2' });
+});
+
+test('emergency close survives a scene opening the same valve and changing leak readings', async () => {
+  const { api, calls, routes, plc, snapshot } = fixture();
+  const leaks = plc.controllers.leaks.data;
+  const tap = leaks.items[0];
+  const route = 'POST ' + device + '/service/controllers/leaks/valve';
+  routes[route] = () => ({
+    status: 200,
+    data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
+  });
+  plc.connectionGeneration = 3;
+  tap.relayId = 'rly-0/1';
+  tap.sensors[0].wet = false;
+  await api.login(credentials);
+  const displayed = closeTap(await api.snapshot(homeId));
+  const close = () => api.command(homeId, displayed);
+  snapshot.scenes.activeRun = { id: 'r1', status: 'running' };
+  tap.valveOpen = true;
+  assert.deepEqual(await close(), { status: 'applied' });
+  assert.deepEqual(calls.at(-1)!.body, { id: 'tap', open: false, expectedBootId: 'boot1' });
+
+  await api.snapshot(homeId);
+  tap.sensors[0].wet = true;
+  tap.latched = true;
+  tap.closeSequence = 1;
+  assert.deepEqual(await close(), { status: 'applied' });
+  for (const [object, key, replacement] of [
+    [plc, 'bootId', 'boot2'],
+    [plc, 'connectionGeneration', 4],
+    [leaks, 'revision', 12],
+    [tap, 'relayId', 'rly-0/3'],
+  ] as const) {
+    const saved = object[key];
+    object[key] = replacement;
+    await assert.rejects(close(), { code: 'STALE' });
+    object[key] = saved;
+  }
+  assert.equal(calls.filter((call) => call.key === route).length, 2);
 });
 
 test('during a scene only valve closing remains available with a valid PLC and role', async () => {
@@ -817,7 +1026,7 @@ test('during a scene only valve closing remains available with a valid PLC and r
     assert.equal(valve.canOpen, false);
     await assert.rejects(api.command(homeId, { id, open: true }), { code: 'FORBIDDEN' });
     await assert.rejects(api.command(homeId, { id: light, value: true }), { code: 'FORBIDDEN' });
-    const close = () => api.command(homeId, { id, open: false });
+    const close = () => api.command(homeId, { id, open: false, commandBase: valve.closeBase });
     if (role === 'viewer') await assert.rejects(close(), { code: 'FORBIDDEN' });
     else assert.deepEqual(await close(), { status: 'applied' });
     controller.fresh = false;
@@ -833,45 +1042,106 @@ test('during a scene only valve closing remains available with a valid PLC and r
   }
 });
 
-test('a scene launched here allows one concurrent emergency close and holds both write locks', async () => {
-  for (const sceneFirst of [true, false]) {
-    const { api, routes, snapshot } = fixture();
-    const action = { id: plcId + '/leaks/tap', open: false };
-    const submitted = Promise.withResolvers<void>();
-    const sceneReply = Promise.withResolvers();
-    const valveReply = Promise.withResolvers();
-    routes['POST ' + base + '/scenes/light/run'] = () => {
-      snapshot.scenes.activeRun = { id: 'r1', status: 'running' };
-      submitted.resolve();
-      return sceneReply.promise;
-    };
-    routes['POST ' + device + '/service/controllers/leaks/valve'] = () => valveReply.promise;
-    await api.login(credentials);
-    await api.snapshot(homeId);
-    const scene = api.command(homeId, { sceneId: 'light' });
-    await submitted.promise;
-    const close = api.command(homeId, action);
-    await assert.rejects(api.command(homeId, action), /предыдущей команды/);
-    const finishScene = () => {
-      snapshot.scenes.activeRun = null;
-      sceneReply.resolve({
-        status: 200,
-        data: { id: 'r1', sceneId: 'light', status: 'completed' },
-      });
-      return scene;
-    };
-    const finishClose = () => {
-      valveReply.resolve({
-        status: 200,
-        data: { ok: true, items: [{ id: 'tap', valveOpen: false }] },
-      });
-      return close;
-    };
-    await (sceneFirst ? finishScene() : finishClose());
-    await assert.rejects(api.command(homeId, { id: light, value: true }), /предыдущей команды/);
-    await (sceneFirst ? finishClose() : finishScene());
-    assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+test('editor, controller and dashboard share the emergency close slot during a dashboard scene', async () => {
+  const valve = '/devices/' + plcId + '/service/controllers/leaks/valve';
+  for (const source of ['dashboard', 'controller', 'editor', 'legacy-panel']) {
+    const panel = source !== 'dashboard';
+    for (const sceneFirst of [true, false]) {
+      const { api, calls, routes, snapshot, plc } = fixture({ isAdmin: panel });
+      const body = {
+        id: 'tap',
+        open: false,
+        ...(source !== 'legacy-panel' && { expectedBootId: plc.bootId }),
+      };
+      const submitted = Promise.withResolvers<void>();
+      const sceneReply = Promise.withResolvers();
+      const valveReply = Promise.withResolvers();
+      routes['POST ' + base + '/scenes/light/run'] = () => {
+        snapshot.scenes.activeRun = { id: 'r1', status: 'running' };
+        submitted.resolve();
+        return sceneReply.promise;
+      };
+      routes['POST ' + base + valve] = () => valveReply.promise;
+      await api.login(credentials);
+      const displayed = await api.snapshot(homeId);
+      const commandBase = selected(displayed, 'light');
+      const action = closeTap(displayed);
+      const scene = api.command(homeId, { sceneId: 'light', commandBase });
+      await submitted.promise;
+      const post = (path: string, value: WireObject) =>
+        api.portal(homeId, 'hub', path, 'POST', value);
+      const blocked = /предыдущей команды/;
+      if (panel) {
+        await assert.rejects(post(valve, { ...body, open: true }), blocked);
+        await assert.rejects(post(valve, { ...body, extra: true }), blocked);
+        await assert.rejects(post(valve, { ...body, expectedBootId: '' }), blocked);
+        await assert.rejects(post('/devices/' + plcId + '/commands', body), blocked);
+      }
+      const close = panel ? post(valve, body) : api.command(homeId, action);
+      await assert.rejects(post(valve, body), blocked);
+      await assert.rejects(api.command(homeId, action), blocked);
+      const finishScene = () => {
+        snapshot.scenes.activeRun = null;
+        sceneReply.resolve({
+          status: 200,
+          data: { id: 'r1', sceneId: 'light', status: 'completed' },
+        });
+        return scene;
+      };
+      const finishClose = async () => {
+        const data = { ok: true, items: [{ id: 'tap', valveOpen: false }] };
+        valveReply.resolve({ status: 200, data });
+        assert.deepEqual(await close, panel ? data : { status: 'applied' });
+      };
+      await (sceneFirst ? finishScene() : finishClose());
+      await assert.rejects(api.command(homeId, { id: light, value: true }), blocked);
+      await (sceneFirst ? finishClose() : finishScene());
+      assert.deepEqual(
+        calls.filter((call) => call.key.endsWith(valve)).map((c) => c.body),
+        [body],
+      );
+      assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
+    }
   }
+});
+
+test('a scene in one home does not change emergency close permissions or targets in another', async () => {
+  const { api, calls, routes, home, snapshot, plc } = fixture();
+  const other = { ...home, id: '6601db2f-b5ab-4ea6-92ad-0a0a9a7ce708', role: 'viewer' };
+  const otherBase = '/homes/' + other.id + '/hub';
+  const valve = '/devices/' + plcId + '/service/controllers/leaks/valve';
+  const body = { id: 'tap', open: false, expectedBootId: plc.bootId };
+  const fromPanel = () => api.portal(other.id, 'hub', valve, 'POST', body);
+  const sceneReply = Promise.withResolvers();
+  routes['GET /homes'] = () => ({ status: 200, data: { homes: [home, other] } });
+  routes['GET ' + otherBase + '/overview'] = () => ({ status: 200, data: snapshot });
+  routes['POST ' + base + '/scenes/light/run'] = () => sceneReply.promise;
+  const data = { ok: true, items: [{ id: 'tap', valveOpen: false }] };
+  routes['POST ' + otherBase + valve] = () => ({ status: 200, data });
+  await api.login(credentials);
+  const displayed = await api.snapshot(homeId);
+  const commandBase = selected(displayed, 'light');
+  const scene = api.command(homeId, { sceneId: 'light', commandBase });
+  const viewer = closeTap(await api.snapshot(other.id));
+  await assert.rejects(fromPanel(), { code: 'FORBIDDEN' });
+  await assert.rejects(api.command(other.id, viewer), { code: 'FORBIDDEN' });
+  await assert.rejects(api.portal(homeId, 'hub', otherBase + valve, 'POST', body), {
+    code: 'FORBIDDEN',
+  });
+  other.role = 'operator';
+  await api.homes();
+  const operator = closeTap(await api.snapshot(other.id));
+  await assert.rejects(api.command(other.id, closeTap(displayed)), { code: 'STALE' });
+  assert.deepEqual(await fromPanel(), data);
+  assert.deepEqual(await api.command(other.id, operator), { status: 'applied' });
+  const writes = calls.filter((call) => call.key.endsWith(valve));
+  assert.equal(writes.length, 2);
+  for (const write of writes) {
+    assert.equal(write.key, 'POST ' + otherBase + valve);
+    assert.deepEqual(write.body, body);
+  }
+  sceneReply.resolve({ status: 200, data: { id: 'r1', sceneId: 'light', status: 'completed' } });
+  await scene;
 });
 
 test('projection respects security and owner-only actions and omits stale measurements', async () => {
@@ -901,6 +1171,7 @@ test('projection respects security and owner-only actions and omits stale measur
 });
 
 const heatingId = plcId + '/heating/automation';
+const heatingRead = 'GET ' + device + '/service/controllers/heating';
 const heatingCommand = 'POST ' + device + '/service/controllers/heating/enabled';
 /** @brief Start with a writable heating module and known revision. */
 function heatingFixture(access: Access = { role: 'owner', isAdmin: true }) {
@@ -908,8 +1179,43 @@ function heatingFixture(access: Access = { role: 'owner', isAdmin: true }) {
   instance.plc.connectionGeneration = 3;
   const heat: WireObject = instance.plc.monitoring.heating;
   Object.assign(heat, { sceneControl: true, revision: 12, pumpActual: false });
+  instance.routes[heatingRead] = () => ({ status: 200, data: heat });
   return { ...instance, heat };
 }
+
+test('Home rejects a different boot behind a cached overview and pins both service writes', async () => {
+  for (const id of [heatingId, thermostat]) {
+    const { api, heat, plc, routes, calls } = heatingFixture();
+    const read =
+      id === heatingId ? heatingRead : 'GET ' + device + '/service/controllers/thermostats';
+    const write =
+      id === heatingId ? heatingCommand : 'POST ' + device + '/service/controllers/thermostats';
+    const config = id === heatingId ? heat : plc.controllers.thermostats.data;
+    if (id === heatingId) heat.enabled = false;
+    await api.login(credentials);
+    const commandBase = selected(await api.snapshot(homeId), id);
+    const action =
+      id === heatingId ? { id, commandBase, value: true } : { id, commandBase, setpointC: 23 };
+    const live = { ...config, expectedBootId: plc.bootId };
+    routes[read] = () => ({ status: 200, data: live });
+    routes[write] = () => ({ status: 409, data: { error: 'Перезапуск после чтения' } });
+    for (const change of [
+      { expectedBootId: 'boot2' },
+      { revision: config.revision + 1 },
+      { enabled: !config.enabled },
+    ]) {
+      Object.assign(live, change);
+      await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+      Object.assign(live, config, { expectedBootId: plc.bootId });
+    }
+    assert.equal(calls.filter(({ key }) => key === write).length, 0);
+    await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+    const writes = calls.filter(({ key }) => key === write);
+    assert.equal(writes.length, 1, 'never retry without the boot after a conflict');
+    assert.equal(writes[0].body.expectedBootId, 'boot1');
+    assert.equal(writes[0].body.baseRevision, config.revision);
+  }
+});
 
 test('heating switches automation even while idle, independently of boiler demand', async () => {
   const { api, heat, routes, calls } = heatingFixture();
@@ -928,7 +1234,8 @@ test('heating switches automation even while idle, independently of boiler deman
     assert.equal(channel.tile.module.enabled, !value);
     if (!value) heat.boilerActual = true; // Demand may change between display and click.
     const baseRevision = heat.revision;
-    assert.deepEqual(await api.command(homeId, { id: heatingId, value }), { status: 'applied' });
+    const action = { id: heatingId, value, commandBase: channel.commandBase };
+    assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
     assert.equal(calls.at(-1)!.key, heatingCommand);
     assert.deepEqual(calls.at(-1)!.body, { value, baseRevision });
   }
@@ -957,10 +1264,12 @@ test('heating requires administrative control and an unchanged, fresh PLC config
     [plc.management, 'supported', false],
     [snapshot.scenes, 'activeRun', { id: 'run' }],
   ] as const) {
-    await api.snapshot(homeId);
+    const commandBase = selected(await api.snapshot(homeId), heatingId);
     const previous = object[key];
     object[key] = value;
-    await assert.rejects(api.command(homeId, action), { code: code || 'FORBIDDEN' });
+    await assert.rejects(api.command(homeId, { ...action, commandBase }), {
+      code: code || 'FORBIDDEN',
+    });
     object[key] = previous;
   }
   assert.equal(calls.filter(({ key }) => key.startsWith('POST /homes/')).length, 0);
@@ -969,8 +1278,8 @@ test('heating requires administrative control and an unchanged, fresh PLC config
 test('heating shutdown needs confirmed automation and outputs, without retrying', async () => {
   const { api, heat, calls, routes } = heatingFixture();
   await api.login(credentials);
-  await api.snapshot(homeId);
-  const shutdown = () => api.command(homeId, { id: heatingId, value: false });
+  let commandBase = selected(await api.snapshot(homeId), heatingId);
+  const shutdown = () => api.command(homeId, { id: heatingId, value: false, commandBase });
   const response = {
     ok: true,
     enabled: false,
@@ -993,7 +1302,7 @@ test('heating shutdown needs confirmed automation and outputs, without retrying'
   }
   assert.equal(calls.filter(({ key }) => key === heatingCommand).length, failures.length);
   heat.pumpAssigned = false;
-  await api.snapshot(homeId);
+  commandBase = selected(await api.snapshot(homeId), heatingId);
   assert.deepEqual(await shutdown(), { status: 'applied' });
 });
 
@@ -1014,14 +1323,15 @@ for (const [first, second] of [
       };
       Object.assign(snapshot, { product: { name: 'FCPLCn' }, commands: [] });
       const old = structuredClone(snapshot);
+      plc.controllers.lights.data.revision = 12;
+      plc.controllers.lights.data.items[0].actual = true;
+      const commandBase = selected(await api.snapshot(homeId), light);
       const overview = 'GET ' + base + '/overview';
       const normal = routes[overview];
       const delayed = Promise.withResolvers();
       routes[overview] = () => delayed.promise;
       const pending = read[first]();
       routes[overview] = normal;
-      plc.controllers.lights.data.revision = 12;
-      plc.controllers.lights.data.items[0].actual = true;
       await read[second]();
       delayed.resolve({ status: 200, data: old });
       await pending;
@@ -1030,7 +1340,7 @@ for (const [first, second] of [
         status: 200,
         data: { ...body, deviceId: plcId, status: 'applied' },
       });
-      await api.command(homeId, { id: light, value: false });
+      await api.command(homeId, { id: light, value: false, commandBase });
       assert.deepEqual(calls.at(-1)!.body.target, { bootId: 'boot1', baseRevision: 12 });
     },
   );
@@ -1062,9 +1372,9 @@ test('overview reads and failures for one home preserve confirmed data for the o
 test('a relay command uses the selected boot and revision, with no silent retry or optimistic success', async () => {
   const { api, routes, calls, plc } = fixture();
   await api.login(credentials);
-  await api.snapshot(homeId);
+  const commandBase = selected(await api.snapshot(homeId), light);
   const command = 'POST ' + device + '/commands';
-  const action = { id: light, value: true };
+  const action = { id: light, value: true, commandBase };
   routes[command] = (body: WireObject) => ({
     status: 200,
     data: { ...body, deviceId: plcId, status: 'applied' },
@@ -1090,6 +1400,38 @@ test('a relay command uses the selected boot and revision, with no silent retry 
   plc.bootId = 'boot2';
   await assert.rejects(api.command(homeId, action), { code: 'STALE' });
   assert.equal(calls.filter((c) => c.key === command).length, 3);
+});
+
+test('a background poll cannot rebase an open thermostat editor onto a different PLC state', async () => {
+  const { api, routes, calls, plc } = fixture({ role: 'owner', isAdmin: true });
+  plc.connectionGeneration = 3;
+  const config = plc.controllers.thermostats.data;
+  const path = device + '/service/controllers/thermostats';
+  routes['GET ' + path] = () => ({ status: 200, data: config });
+  routes['POST ' + path] = (body: WireObject) => ({
+    status: 200,
+    data: { ...body, ok: true, revision: config.revision + 1 },
+  });
+  await api.login(credentials);
+  const original = (await api.snapshot(homeId)).devices.find((d: Channel) => d.id === thermostat);
+  const action = {
+    id: thermostat,
+    setpointC: 23,
+    commandBase: original.commandBase,
+  };
+  for (const [object, key, value] of [
+    [config, 'revision', 12],
+    [config.items[0], 'setpointC', 18],
+    [plc, 'bootId', 'boot2'],
+    [plc, 'connectionGeneration', 4],
+  ] as const) {
+    const previous = object[key];
+    object[key] = value;
+    await api.snapshot(homeId);
+    await assert.rejects(api.command(homeId, action), { code: 'STALE' });
+    object[key] = previous;
+  }
+  assert.equal(calls.filter((c) => c.key === 'POST ' + path).length, 0);
 });
 
 test('only an administrator can save the fresh thermostat configuration without replacing sibling channels', async () => {
@@ -1127,7 +1469,7 @@ test('only an administrator can save the fresh thermostat configuration without 
     status: 200,
     data: { ...body, ok: true, revision: 12 },
   });
-  const action = { id: thermostat, setpointC: 22.5 };
+  const action = { id: thermostat, setpointC: 22.5, commandBase: selected(snapshot, thermostat) };
   assert.deepEqual(await api.command(homeId, action), { status: 'applied' });
   const saved = calls.at(-1)!.body;
   assert.equal(saved.baseRevision, 11);
@@ -1153,10 +1495,35 @@ test('only an administrator can save the fresh thermostat configuration without 
   assert.equal(calls.filter((c) => c.key === 'POST ' + path).length, 1);
 });
 
+test('scene runs use the displayed revision, reject a refreshed definition and never retry', async () => {
+  const { api, routes, calls, snapshot } = fixture();
+  await api.login(credentials);
+  const sceneId = 'light';
+  const start = 'POST ' + base + '/scenes/light/run';
+  const entry = snapshot.scenes.definitions[0];
+  snapshot.scenes.runRevisionVersion = 1;
+  const commandBase = selected(await api.snapshot(homeId), sceneId);
+  const run = () => api.command(homeId, { sceneId, commandBase });
+  routes[start] = () => ({ status: 409, data: { error: 'Сценарий изменился.' } });
+  await assert.rejects(run());
+  assert.deepEqual(calls.at(-1)!.body, { baseRevision: 4 });
+  entry.revision++;
+  await api.snapshot(homeId);
+  await assert.rejects(run(), { code: 'STALE' });
+  entry.revision = 0;
+  const invalid = await api.snapshot(homeId);
+  assert.equal(invalid.scenes.find((s: Scene) => s.id === sceneId).writable, false);
+  entry.revision = 4;
+  delete snapshot.scenes.runRevisionVersion;
+  await api.snapshot(homeId);
+  await assert.rejects(run(), { code: 'STALE' });
+  assert.equal(calls.filter(({ key }) => key === start).length, 1);
+});
+
 test('scenes are confirmed by matching the run ID, never by acceptance alone', async () => {
   const { api, routes, calls } = fixture();
   await api.login(credentials);
-  await api.snapshot(homeId);
+  const commandBase = selected(await api.snapshot(homeId), 'light');
   const start = 'POST ' + base + '/scenes/light/run';
   routes[start] = () => ({ status: 202, data: { sceneId: 'light', id: 'r1', status: 'running' } });
   routes['GET ' + base + '/scenes'] = () => ({
@@ -1168,19 +1535,58 @@ test('scenes are confirmed by matching the run ID, never by acceptance alone', a
       ],
     },
   });
-  await assert.rejects(api.command(homeId, { sceneId: 'light' }), /частично/);
+  await assert.rejects(api.command(homeId, { sceneId: 'light', commandBase }), /частично/);
   assert.equal(calls.filter((c) => c.key === start).length, 1);
+  assert.deepEqual(calls.find((c) => c.key === start)!.body, {});
+});
+
+test('skipped configured actions cannot confirm a quick scene on older or current hubs', async () => {
+  const { api, routes, calls, snapshot } = fixture({ isAdmin: true });
+  const sceneId = 'prepare';
+  const start = 'POST ' + base + '/scenes/prepare/run';
+  const lamp = { deviceId: plcId, controller: 'lights', itemId: 'kitchen', value: true };
+  const guard = { deviceId: plcId, controller: 'security', itemId: 'alarm', value: true };
+  const valve = { deviceId: plcId, controller: 'leaks', itemId: 'tap', value: true };
+  const scene = { id: sceneId, actions: [lamp, valve, guard] };
+  snapshot.scenes.definitions.push(scene);
+  await api.login(credentials);
+  const run = async (status: string) => {
+    const commandBase = selected(await api.snapshot(homeId), sceneId);
+    const results = scene.actions.map((action) => ({
+      ...action,
+      source: 'configured',
+      status: action === lamp ? 'applied' : 'skipped',
+    }));
+    routes[start] = () => ({ status: 202, data: { id: 'r1', sceneId, status, results } });
+    return api.command(homeId, { sceneId, commandBase });
+  };
+  for (const status of ['completed', 'partial'])
+    await assert.rejects(run(status), {
+      code: 'UNCONFIRMED',
+      message: /частично.*Постановка на охрану не подтверждена/,
+    });
+  scene.actions = [{ ...guard, value: false }];
+  for (const status of ['empty', 'failed'])
+    await assert.rejects(run(status), {
+      code: 'UNCONFIRMED',
+      message: /не выполнен.*Снятие с охраны не подтверждено/,
+    });
+  scene.actions = [lamp, valve];
+  await assert.rejects(run('completed'), /частично/);
+  scene.actions = [valve];
+  await assert.rejects(run('empty'), /не выполнен/);
+  assert.equal(calls.filter(({ key }) => key === start).length, 6);
 });
 
 test('house modes require the matching security acknowledgement, including with older hubs', async () => {
   const { api, routes, calls, snapshot } = fixture({ securityControl: true });
   snapshot.scenes.definitions.push({ id: 'home', actions: [] });
   await api.login(credentials);
-  await api.snapshot(homeId);
+  const view = await api.snapshot(homeId);
   for (const sceneId of ['home', 'away']) {
     const data: WireObject = { sceneId, id: 'r1', status: 'empty', results: [] };
     routes['POST ' + base + '/scenes/' + sceneId + '/run'] = () => ({ status: 202, data });
-    const command = () => api.command(homeId, { sceneId });
+    const command = () => api.command(homeId, { sceneId, commandBase: selected(view, sceneId) });
     await assert.rejects(command(), /Хаб не видит ПЛК с охраной/);
     data.status = 'failed';
     await assert.rejects(command(), /Хаб не видит ПЛК с охраной/);
@@ -1198,22 +1604,30 @@ test('house modes require the matching security acknowledgement, including with 
     await assert.rejects(command(), { code: 'UNCONFIRMED' });
     guard.value = !guard.value;
     assert.equal((await command()).status, 'applied');
+    data.results.push({ ...guard, source: 'security', status: 'skipped' });
+    if (sceneId === 'home')
+      data.results.push({ source: 'water', controller: 'leaks', status: 'skipped' });
+    assert.equal((await command()).status, 'applied');
   }
   assert.ok(calls.every((c) => !c.key.endsWith('/commands')));
+  assert.ok(calls.filter((c) => c.key.endsWith('/run')).every((c) => !Object.keys(c.body).length));
   routes['POST ' + base + '/scenes/light/run'] = () => ({
     status: 202,
     data: { id: 'r2', sceneId: 'light', status: 'empty', results: [] },
   });
-  await assert.rejects(api.command(homeId, { sceneId: 'light' }), /нет действий/);
+  await assert.rejects(
+    api.command(homeId, { sceneId: 'light', commandBase: selected(view, 'light') }),
+    /нет действий/,
+  );
 });
 
 test('signing out during the preflight cannot send the pending action under a new session', async () => {
   const { api, routes, calls, snapshot } = fixture();
   await api.login(credentials);
-  await api.snapshot(homeId);
+  const commandBase = selected(await api.snapshot(homeId), light);
   const { promise, resolve } = Promise.withResolvers();
   routes['GET ' + base + '/overview'] = () => promise;
-  const command = api.command(homeId, { id: light, value: true });
+  const command = api.command(homeId, { id: light, value: true, commandBase });
   await api.logout();
   await api.login(credentials);
   resolve({ status: 200, data: snapshot });

@@ -49,6 +49,8 @@ export interface ControllerView {
 export interface SwitchCommandTarget {
   bootId: string;
   baseRevision: number;
+  /** Manual security commands also bind the lease to the observed connection. */
+  connectionGeneration?: number;
 }
 
 export interface DeviceView extends DeviceLabel {
@@ -215,6 +217,8 @@ export interface SceneRun {
   trigger?: 'manual' | 'schedule';
 }
 export interface ScenesSnapshot {
+  /** Supports an optional baseRevision on a manual scene run. */
+  runRevisionVersion?: 1;
   definitions: SceneDefinition[];
   activeRun: SceneRun | null;
   runs: SceneRun[];

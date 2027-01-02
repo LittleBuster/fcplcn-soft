@@ -9,6 +9,86 @@ const os: typeof import('node:os') = require('node:os');
 const path: typeof import('node:path') = require('node:path');
 const { demoKeys } = require('../../simulator/security_mock.cts');
 
+/** @brief Recover an alarm after storage returns, even if no contact was active. */
+async function checkAlarmRetry(createMock: import('../../simulator/service.cts').CreateMock) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-alarm-retry-'));
+  try {
+    for (const cause of ['input-fault', 'motion', 'delayed-entry', 'additional-zone']) {
+      const statePath = path.join(directory, cause + '.json');
+      const mock = createMock({ statePath });
+      const { security, controllers } = mock;
+      const settle = () => {
+        for (let i = 0; i < 4; ++i) controllers.advanceSecurityTime(30);
+      };
+      const pulse = async (id: string) => {
+        for (const active of [true, false]) {
+          assert.equal((await controllers.simulateSecurityZone({ id, active })).status, 200);
+          settle();
+        }
+      };
+      try {
+        const saved = await security.save({
+          baseRevision: 1,
+          enabled: true,
+          sirenRelayId: 'rly-0/2',
+          readerPortId: '',
+          entryDelaySeconds: 15,
+          exitDelaySeconds: 0,
+          keys: [],
+          items: ['hall', 'room'].map((id, index) => ({
+            id,
+            name: id,
+            inputId: 'in-0/' + (index + 1),
+            sensorType: 'motion',
+            entryDelay: cause === 'delayed-entry',
+          })),
+        });
+        assert.equal(saved.status, 200);
+        settle();
+        controllers.advanceSecurityTime(350);
+        assert.equal((await security.armed({ value: true })).status, 200);
+        if (cause === 'additional-zone') await pulse('room');
+        security.setFaults({ state: 'write failed' });
+        if (cause === 'input-fault') {
+          mock.setHardwareFaults({ inputs: 'offline' });
+          settle();
+          mock.setHardwareFaults({ inputs: '' });
+          settle();
+        } else await pulse('hall');
+        const pending = security.snapshot();
+        assert.equal(pending.triggered, true);
+        assert.equal(pending.sirenActual, true);
+        assert.equal(pending.items[0].latched, cause !== 'input-fault');
+        assert.equal(pending.error, 'write failed');
+        assert.equal(security.exportSettings().triggered, cause === 'additional-zone');
+        security.setFaults({ state: '' });
+        controllers.advanceSecurityTime(1100);
+        assert.equal(security.snapshot().alarmId, pending.alarmId);
+        assert.equal(security.snapshot().error, '');
+      } finally {
+        controllers.close();
+      }
+      const restarted = createMock({ statePath });
+      try {
+        const alarm = restarted.security.snapshot();
+        assert.equal(
+          alarm.triggered,
+          true,
+          cause + ' alarm lost on restart after storage recovery',
+        );
+        assert.equal(alarm.alarmRestored, true);
+        assert.equal(alarm.sirenActual, true);
+        assert.equal(alarm.items[0].latched, cause !== 'input-fault');
+        assert.equal(alarm.items[1].latched, cause === 'additional-zone');
+      } finally {
+        restarted.controllers.close();
+      }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 /** @brief Drive the shipped alarm UI and verify outputs through an isolated virtual PLC. */
 async function checkSecurity({
   browser,
@@ -19,6 +99,7 @@ async function checkSecurity({
   createMock: import('../../simulator/service.cts').CreateMock;
   artifacts: string;
 }) {
+  await checkAlarmRetry(createMock);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fcplcn-security-'));
   const statePath = path.join(directory, 'state.json');
   const mock = createMock({ interactive: true, statePath });
@@ -67,6 +148,7 @@ async function checkSecurity({
         response.url().endsWith('/security/armed') && response.request().method() === 'POST',
     );
     await visual().click();
+    assert.equal((await response).request().postDataJSON().baseRevision, alarm().revision);
     assert.equal((await response).status(), 200);
     await settled(() => alarm().armed === value);
   }
@@ -138,6 +220,12 @@ async function checkSecurity({
     await save();
     await toggleModule('#security-enabled');
     await settled(() => alarm().readyToArm);
+    const stale = await post('/controllers/security/armed', {
+      value: true,
+      baseRevision: alarm().revision + 1,
+    });
+    assert.equal(stale.status(), 409);
+    assert.equal(alarm().armed, false);
     const zoneState = () => alarm().items.find((item: Fixture) => item.id === webOnlyZone);
     assert.equal(
       (await post('/__simulator/security-zone', { id: webOnlyZone, active: true })).status(),
@@ -639,4 +727,4 @@ async function checkSecurity({
     'FCPLCn security checks passed: independent module enable/arming, key discovery/allowlist/one-touch, distinct door/window/hatch/motion visuals, NC/NO zone polarity, entry/exit timing, latched alarm/reboot, resource exclusivity, backup, responsive layout and confirmed reset during an alarm.',
   );
 }
-module.exports = { checkSecurity };
+module.exports = { checkAlarmRetry, checkSecurity };

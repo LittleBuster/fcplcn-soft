@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { log } from '../../shared/node/service-log.js';
 import type { Product } from '../../shared/types.js';
 import type { HubConfig } from '../config.js';
 import { BackupError, checkSpace, maxBytes, pack, unpack, type ArchiveInfo } from './archive.js';
@@ -28,6 +29,7 @@ import {
   lockAccounts,
   recordingsPath,
   recordingsReady,
+  refreshEditorRevisions,
   snapshotFiles,
   syncDir,
   syncTree,
@@ -39,10 +41,14 @@ type State = {
   restoredAt?: string;
   recordingsPaused?: boolean;
   enableRecordings?: boolean;
+  recordingStorage?: string;
+  pendingRecordingStorage?: string;
 };
 /** @brief Remove temporary backup resources after an operation. */
 const remove = (path: string) => rm(path, { force: true, recursive: true });
 const ttl = 15 * 60_000;
+const cleanupPending =
+  'Хаб восстановлен. Очистка после восстановления не завершена. Хаб повторит её при запуске, проверке ZIP или подготовке к переносу.';
 
 /** @brief Coordinate consistent export, staged restore and rollback. */
 export class HubBackups {
@@ -78,7 +84,13 @@ export class HubBackups {
   }
   /** @brief Report whether camera recording is paused for restore. */
   get recordingsPaused() {
-    return Boolean(this.state.recordingsPaused);
+    // A lost CLI reply can leave the previous volume mounted with the new
+    // retention policy. Recording and pruning need consent for this mount.
+    const storage = this.state.recordingStorage;
+    return (
+      Boolean(this.state.recordingsPaused) ||
+      (storage !== undefined && storage !== recordingsPath(this.config))
+    );
   }
   /** @brief Describe backup availability and recovery progress. */
   async status() {
@@ -90,11 +102,16 @@ export class HubBackups {
       recordingsReady: await recordingsReady(this.config),
       recordingsPaused: this.recordingsPaused,
       restoredAt: this.state.restoredAt,
+      ...(this.state.phase === 'committed' && { error: cleanupPending }),
     };
   }
   /** @brief Persist the recovery checkpoint. */
   private async save(next: State) {
-    await atomic(this.marker, JSON.stringify(next) + '\n');
+    // Enter maintenance as soon as the marker is visible. Keep the previous
+    // recording consent and restore time for undo until the commit is durable.
+    await atomic(this.marker, JSON.stringify(next) + '\n', 0o600, () => {
+      if (next.phase !== 'committed' && next.phase !== 'active') this.state = next;
+    });
     this.state = next;
   }
   /** @brief Recover the last backup state during startup. */
@@ -106,7 +123,7 @@ export class HubBackups {
         throw new BackupError('Не удалось определить этап восстановления хаба.');
       this.state = saved;
     }
-    if (this.state.phase === 'committed') await this.finish();
+    await this.finish();
     await remove(join(this.root, 'saving'));
     if (!this.recovery) await this.discard();
     for (const name of await readdir(this.root))
@@ -117,7 +134,8 @@ export class HubBackups {
   async discard() {
     clearTimeout(this.preview?.timeout);
     this.preview = undefined;
-    if (!this.recovery) await remove(this.incoming);
+    // A pending post-commit cleanup owns this path even in the caller's finally block.
+    if (!this.recovery && this.state.phase !== 'committed') await remove(this.incoming);
   }
   /** @brief Collect a consistent filesystem and database snapshot. */
   private async snapshot(folder: string) {
@@ -151,6 +169,7 @@ export class HubBackups {
     offline?: <T>(task: () => Promise<T>) => Promise<T>,
   ) {
     if (this.maintenance) throw new BackupError('Сначала завершите обслуживание хаба.', 409);
+    if (transfer) await this.finish(true);
     const folder = await dir(join(this.root, 'export-' + randomUUID()));
     const file = folder + '.zip';
     try {
@@ -205,6 +224,7 @@ export class HubBackups {
     if (this.maintenance) throw new BackupError('Сначала завершите обслуживание хаба.', 409);
     if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes))
       throw new BackupError('Недопустимый размер ZIP.', 413);
+    await this.finish(true);
     await this.discard();
     const id = randomUUID();
     const path = join(this.root, 'upload-' + id + '.zip');
@@ -314,13 +334,19 @@ export class HubBackups {
         await checkSpace(this.root, await this.safetyBytes());
         await this.snapshot(await dir(safe));
         await syncTree(safe);
+        await refreshEditorRevisions(this.incoming, safe);
         await syncTree(this.incoming);
         await remove(this.previous);
         await rename(safe, this.previous);
         await syncDir(this.root);
         const url = this.config.databaseUrl;
         if (url) await stageDatabase(url, join(this.incoming, 'db'), schema);
-        await this.save({ ...this.state, phase: 'switching', enableRecordings });
+        await this.save({
+          ...this.state,
+          phase: 'switching',
+          enableRecordings,
+          pendingRecordingStorage: enableRecordings ? recordingsPath(this.config) : undefined,
+        });
         await this.apply();
       });
     } finally {
@@ -331,7 +357,10 @@ export class HubBackups {
   /** @brief Apply staged files and database changes. */
   private async apply() {
     try {
-      if (this.state.enableRecordings && !(await recordingsReady(this.config)))
+      const enableRecordings =
+        this.state.enableRecordings &&
+        this.state.pendingRecordingStorage === recordingsPath(this.config);
+      if (enableRecordings && !(await recordingsReady(this.config)))
         throw new BackupError('Диск видеозаписей недоступен.');
       await validateFiles(this.config, this.product, this.incoming);
       await installFiles(this.config, this.incoming, true);
@@ -339,7 +368,8 @@ export class HubBackups {
       await this.save({
         phase: 'committed',
         restoredAt: new Date().toISOString(),
-        recordingsPaused: !this.state.enableRecordings,
+        recordingsPaused: !enableRecordings,
+        recordingStorage: enableRecordings ? this.state.pendingRecordingStorage : undefined,
       });
     } catch (error) {
       await this.undo();
@@ -347,18 +377,30 @@ export class HubBackups {
     }
     await this.finish();
   }
-  /** @brief Finalize restoration and discard rollback data. */
-  private async finish() {
-    if (this.config.databaseUrl) await finishDatabase(this.config.databaseUrl);
-    await this.save({ ...this.state, phase: 'active' });
-    await this.discard();
+  /** @brief A committed restore is usable. Only a new transfer or import requires the old slot. */
+  private async finish(required = false) {
+    if (this.state.phase !== 'committed') return;
+    try {
+      await remove(this.incoming);
+      if (this.config.databaseUrl) await finishDatabase(this.config.databaseUrl);
+      await this.save({ ...this.state, phase: 'active' });
+    } catch {
+      // Keep the checkpoint until cleanup succeeds, including across a service restart.
+      log.warn('BACKUP', cleanupPending);
+      if (required) throw new BackupError(cleanupPending, 503);
+    }
   }
   /** @brief Roll back a failed restore to its previous state. */
   private async undo() {
     await this.save({ ...this.state, phase: 'reverting' });
     if (this.config.databaseUrl) await rollbackDatabase(this.config.databaseUrl);
     await installFiles(this.config, this.previous, false);
-    await this.save({ ...this.state, phase: 'active', enableRecordings: undefined });
+    await this.save({
+      ...this.state,
+      phase: 'active',
+      enableRecordings: undefined,
+      pendingRecordingStorage: undefined,
+    });
     await this.discard();
   }
   /** @brief Continue or reverse an interrupted maintenance operation. */
@@ -367,7 +409,11 @@ export class HubBackups {
     if (action === 'recordings' && !this.maintenance && this.recordingsPaused) {
       if (!(await recordingsReady(this.config)))
         throw new BackupError('Хранилище записей недоступно.');
-      return this.save({ ...this.state, recordingsPaused: false });
+      return this.save({
+        ...this.state,
+        recordingsPaused: false,
+        recordingStorage: recordingsPath(this.config),
+      });
     }
     if (this.recovery && (action === 'rollback' || action === 'continue'))
       return lockAccounts(this.config, () =>

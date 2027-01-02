@@ -63,23 +63,40 @@ function validateTank(module: SimModule, ports: SimRecord, states = false) {
 /** @brief Model discrete water levels and drive the virtual pump and inlet relay. */
 function createTanksMock({
   hardware,
+  uptimeMs,
   configuration,
   resources,
-  inhibited,
+  inhibitReason,
 }: {
   hardware: SimHardware;
+  uptimeMs: () => number;
   configuration: () => SimModule;
   resources: () => SimRecord[];
-  inhibited: (id: string) => boolean;
+  inhibitReason: (id: string) => string | null;
 }) {
   const runtime = new Map();
   const binding = (item: SimRecord) =>
     JSON.stringify([item.pumpRelayId, item.valveRelayId, item.levelInputs, item.fillLevel]);
-  /** @brief Clear transient tank state after a reboot or configuration change. */
-  function reset() {
-    for (const row of runtime.values())
-      for (const id of row.outputs) if (id) hardware.driveRelay(id, false);
+  /** @brief Revoke tank demand and verify both outputs before changing monitoring permission. */
+  function resetItem(item: SimRecord) {
+    let stopped = true;
+    const relays = hardware.snapshot().relays;
+    for (const id of [item.pumpRelayId, item.valveRelayId]) {
+      if (!id) continue;
+      const relay = relays.find((entry) => entry.id === id);
+      if (relay?.valid && relay.value === false) continue;
+      if (hardware.driveRelay(id, false)) stopped = false;
+    }
+    runtime.delete(item.id);
+    return stopped;
+  }
+  /** @brief Stop the old and proposed outputs even before the first tank sample. */
+  function reset(replacement: SimRecord[] = []) {
+    let stopped = true;
+    for (const item of [...configuration().items, ...replacement])
+      if (!resetItem(item)) stopped = false;
     runtime.clear();
+    return stopped;
   }
   /** @brief Evaluate one tank cycle using the current virtual clock and inputs. */
   function step() {
@@ -132,9 +149,9 @@ function createTanksMock({
         (relay: SimRecord, index: number) =>
           !row.outputs[index] || (relay?.valid && typeof relay.value === 'boolean'),
       );
-      let error = inhibited(item.id)
-        ? 'Режим не сохранён; выходы заблокированы'
-        : clash
+      let error =
+        inhibitReason(item.id) ??
+        (clash
           ? 'Конфликт назначений портов'
           : !contactsKnown
             ? 'Цифровой вход уровня недоступен'
@@ -142,7 +159,7 @@ function createTanksMock({
               ? 'Неверная последовательность датчиков: верхний в воде, нижний сухой'
               : !outputsKnown
                 ? 'Нет свежих данных реле бака'
-                : null;
+                : null);
       const resetBaseline = () => {
         row.candidate = '';
         row.since = null;
@@ -169,6 +186,9 @@ function createTanksMock({
         if (error) drive([false, false]);
       } else {
         const now = Date.now();
+        // A dry bottom revokes the last wet confirmation until fresh samples settle.
+        // Changes to the upper contacts alone must not interrupt irrigation.
+        if (row.acceptedWet && !wet[0]) row.acceptedWet[0] = false;
         const candidate = JSON.stringify(wet);
         if (candidate !== row.candidate || row.since === null) {
           row.candidate = candidate;
@@ -199,6 +219,9 @@ function createTanksMock({
           resetBaseline();
           drive([false, false]);
         } else if (stable) {
+          // A dry interval can be shorter than the gap between two remote reports.
+          // Only a new confirmation of the bottom contact starts a new wet period.
+          if (wet[0] && !row.acceptedWet?.[0]) row.waterSinceMs = uptimeMs();
           row.acceptedWet = [...wet];
           healthy = true;
         } else error = 'Ожидается подтверждение датчиков уровня';
@@ -208,9 +231,9 @@ function createTanksMock({
         const relay = after.relays.find((entry: SimRecord) => entry.id === id);
         return relay?.valid && typeof relay.value === 'boolean' ? relay.value : null;
       };
-      // An upper contact changing leaves an already-confirmed wet bottom usable.
-      // A dry bottom cuts permission immediately, before the level has settled.
-      row.irrigationWater = row.acceptedWet ? Boolean(row.acceptedWet[0] && wet[0]) : null;
+      row.irrigationWater = row.acceptedWet?.[0] ?? null;
+      // The demo transport can start its new boot just after the service model restarts.
+      if (row.irrigationWater && row.waterSinceMs > uptimeMs()) row.waterSinceMs = 0;
       row.value = {
         available: Boolean(healthy && !error),
         levelsWet: healthy && !error ? wet : wet.map(() => null),
@@ -242,6 +265,15 @@ function createTanksMock({
     step();
     return new Map([...runtime].map(([id, row]) => [id, row.irrigationWater]));
   }
-  return { step, snapshot, reset, waterForIrrigation };
+  /** @brief Include the start of each uninterrupted wet interval in the source PLC's uptime. */
+  function irrigationWaterSource() {
+    step();
+    return configuration().items.map(({ id, name }) => {
+      const row = runtime.get(id);
+      const water = row.irrigationWater;
+      return { id, name, water, ...(water === true && { waterSinceMs: row.waterSinceMs }) };
+    });
+  }
+  return { step, snapshot, reset, resetItem, waterForIrrigation, irrigationWaterSource };
 }
 module.exports = { createTanksMock, validateTank };

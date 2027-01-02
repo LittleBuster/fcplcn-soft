@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cloudPermitted, type CloudHubView } from '../../hub/shared/cloud.js';
 import { MAX_CAMERA_JPEG_BYTES } from '../../hub/shared/cameras.js';
+import { projectPublicScenes } from '../../hub/shared/public-snapshot.js';
 import type { HubSnapshot } from '../../hub/shared/types.js';
 import type { StoredTelegram } from '../../hub/server/telegram/store.js';
 import type { CloudBridgeAPI } from '../server/application/hub-operations.js';
@@ -345,6 +346,183 @@ test('Telegram dispatch checks the current home and live PLC again at send and r
   ]);
   await gateway.withChat(context, async () => {});
   assert.equal(reset, 2);
+});
+
+test('Telegram preserves the selected binding until the final send check', async () => {
+  const id = 'fcplcn-boiler';
+  const data = { revision: 7, enabled: true, commandRevisionVersion: 1 };
+  const snapshot: HubSnapshot = {
+    broker: { connected: true, error: null },
+    devices: [
+      {
+        id,
+        name: 'Котельная',
+        room: '',
+        boardId: '',
+        firmwareVersion: '',
+        bootId: 'original-boot',
+        status: 'online',
+        online: true,
+        connectionGeneration: 1,
+        lastSeenAt: null,
+        uptimeSec: 1,
+        controllers: {
+          thermostats: { kind: 'thermostats', fresh: true, receivedAt: '', data },
+          sockets: { kind: 'sockets', fresh: true, receivedAt: '', data },
+          security: { kind: 'security', fresh: true, receivedAt: '', data },
+        },
+      },
+    ],
+    commands: [],
+    product: { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' },
+    mode: 'mqtt',
+    now: '',
+    scenes: { definitions: [], activeRun: null, runs: [] },
+  };
+  let rebind = false;
+  const scene = {
+    id: 'custom',
+    name: 'Утро',
+    description: '',
+    actions: [
+      { id: 'a', deviceId: id, controller: 'sockets' as const, itemId: 'one', value: true },
+    ],
+    revision: 1,
+  };
+  let restored = false;
+  snapshot.scenes.definitions.push(scene);
+  const published: unknown[] = [];
+  const gateway = new CloudTelegramActions('home-a', {
+    activeHub: async () => 'hub-a',
+    bridge: {
+      snapshot: () => ({
+        online: true,
+        sessionId: 's1',
+        lastSeenAt: null,
+        snapshot: structuredClone(snapshot),
+      }),
+      revoke() {},
+      async request(_hubId, _method, _path, body, _actor, _signal, authorize) {
+        if (rebind) {
+          data.revision++;
+          scene.revision++;
+        }
+        if (restored) scene.actions[0].itemId = 'two';
+        await authorize!();
+        published.push(body?.target ?? body);
+        return { status: 200, data: { status: 'applied' } };
+      },
+    },
+  });
+  const chat = {
+    chatId,
+    name: 'Хозяин',
+    permitted: () => true,
+    signal: new AbortController().signal,
+    resetMenus() {},
+  };
+  await gateway.withChat(chat, async () => {
+    const target = { bootId: 'original-boot', baseRevision: 7 };
+    const send = (kind: 'sockets' | 'thermostats') =>
+      gateway.actions.command(id, kind, 'one', true, target);
+    await send('sockets');
+    await send('thermostats');
+    const alarmTarget = { ...target, connectionGeneration: 1 };
+    await gateway.actions.command(id, 'security', 'alarm', false, alarmTarget);
+    snapshot.devices[0].connectionGeneration = 2;
+    await assert.rejects(
+      gateway.actions.command(id, 'security', 'alarm', false, alarmTarget),
+      /Настройки модуля изменились/,
+    );
+    await gateway.actions.runScene('custom', undefined, 1);
+    snapshot.scenes.runRevisionVersion = 1;
+    await gateway.actions.runScene('custom', undefined, 1);
+    rebind = true;
+    await assert.rejects(
+      async () => gateway.actions.runScene('custom', undefined, 1),
+      /Сценарий изменён/,
+    );
+    data.revision = 7;
+    await assert.rejects(send('sockets'), /Настройки модуля изменились/);
+    rebind = false;
+    await assert.rejects(send('thermostats'), /Настройки модуля изменились/);
+    restored = true;
+    await assert.rejects(
+      async () => gateway.actions.runScene('custom', undefined, scene.revision),
+      /Сценарий изменён/,
+    );
+    scene.actions[0].itemId = 'one';
+    await assert.rejects(
+      gateway.actions.setSceneSchedule!('custom', scene.revision, true),
+      /Сценарий изменён/,
+    );
+    assert.deepEqual(published, [target, target, alarmTarget, {}, { baseRevision: 1 }]);
+  });
+});
+
+test('Telegram rechecks the restored schedule before sending a pause or resume', async () => {
+  const schedule = { enabled: true, paused: true, days: [1], time: '08:00', timeZone: 'UTC' };
+  const scene = { id: 'custom', name: 'Утро', description: '', actions: [], revision: 3, schedule };
+  const snapshot: HubSnapshot = {
+    broker: { connected: true, error: null },
+    devices: [],
+    commands: [],
+    product: { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' },
+    mode: 'mqtt',
+    now: '',
+    scenes: { definitions: [scene], activeRun: null, runs: [] },
+  };
+  const published: unknown[] = [];
+  let restore = () => {
+    schedule.time = '02:00';
+  };
+  const gateway = new CloudTelegramActions('home-a', {
+    activeHub: async () => 'hub-a',
+    bridge: {
+      snapshot: () => ({
+        online: true,
+        sessionId: 's1',
+        lastSeenAt: null,
+        snapshot: { ...snapshot, scenes: projectPublicScenes(snapshot.scenes, true) },
+      }),
+      revoke() {},
+      async request(_hubId, _method, _path, body, _actor, _signal, authorize) {
+        restore();
+        await authorize!();
+        published.push(body);
+        return { status: 200, data: {} };
+      },
+    },
+  });
+  const chat = {
+    chatId,
+    name: 'Хозяин',
+    permitted: () => true,
+    signal: new AbortController().signal,
+    resetMenus() {},
+  };
+  await gateway.withChat(chat, async () => {
+    const set = (enabled: boolean) =>
+      gateway.actions.setSceneSchedule!(scene.id, scene.revision, enabled);
+    await assert.rejects(set(true), /Сценарий изменён/);
+    restore = () => {
+      schedule.paused = false;
+    };
+    await assert.rejects(set(true), /Сценарий изменён/);
+    restore = () => {
+      schedule.timeZone = 'Europe/Moscow';
+    };
+    await assert.rejects(set(false), /Сценарий изменён/);
+    restore = () => {
+      schedule.enabled = false;
+    };
+    await assert.rejects(set(false), /Сценарий изменён/);
+    assert.deepEqual(published, []);
+    schedule.enabled = true;
+    restore = () => {};
+    await set(false);
+    assert.deepEqual(published, [{ baseRevision: 3, enabled: false }]);
+  });
 });
 
 test('Telegram cameras use read-only home-scoped RPC and check access before returning JPEGs', async () => {

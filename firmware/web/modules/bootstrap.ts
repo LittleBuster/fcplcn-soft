@@ -110,7 +110,11 @@ export function createBootstrapUI(context: T.UI) {
         proposed.wifi.enabled && (proposed.wifi.ap.enabled || proposed.wifi.sta.enabled);
       if (ethernetAvailable && !proposed.ethernet.enabled && !wifiUsable)
         throw new Error('Оставьте включённым хотя бы один сетевой интерфейс.');
-      const response = await post('/config', { baseRevision: state.config!.revision, ...patch });
+      const response = await post('/config', {
+        baseRevision: state.config!.revision,
+        expectedBootId: state.config!.expectedBootId,
+        ...patch,
+      });
       if (!currentSession(sessionVersion)) return;
       if (response.ok !== true || !Number.isSafeInteger(response.revision))
         throw new Error('Контроллер не подтвердил сохранение настроек.');
@@ -143,7 +147,7 @@ export function createBootstrapUI(context: T.UI) {
   /** @brief Request a controller restart and report the expected loss of connectivity. */
   async function requestReboot(message: string) {
     const sessionVersion = state.sessionVersion;
-    await post('/reboot', {});
+    await post('/reboot', { expectedBootId: state.config?.expectedBootId });
     if (currentSession(sessionVersion)) notice(message, 'warning', 'reboot');
   }
 
@@ -174,7 +178,11 @@ export function createBootstrapUI(context: T.UI) {
       if (!state.profilesLoaded || !state.profiles.some((profile) => profile.boardId === boardId))
         throw new Error('Выберите доступную модель платы.');
       const patch = { hardware: { boardId } };
-      const response = await post('/config', { baseRevision: state.config!.revision, ...patch });
+      const response = await post('/config', {
+        baseRevision: state.config!.revision,
+        expectedBootId: state.config!.expectedBootId,
+        ...patch,
+      });
       if (!currentSession(sessionVersion)) return;
       if (response.ok !== true || !Number.isSafeInteger(response.revision))
         throw new Error('Контроллер не подтвердил сохранение модели платы.');
@@ -555,7 +563,7 @@ export function createBootstrapUI(context: T.UI) {
           payload.newPassword = byId<HTMLInputElement>('user-new-password').value;
         } else if (username === state.config!.user.username)
           throw new Error('Измените логин или выберите смену пароля.');
-        await post('/user', payload);
+        await post('/user', { ...payload, expectedBootId: state.config?.expectedBootId });
         if (!currentSession(sessionVersion)) return;
         context.showLogin('Учётные данные сохранены. Войдите с новым логином и паролем.', username);
       });
@@ -571,7 +579,11 @@ export function createBootstrapUI(context: T.UI) {
           new Date(byId<HTMLInputElement>('manual-time').value).getTime() / 1000,
         );
         if (!Number.isFinite(unixTime)) throw new Error('Укажите корректную дату и время.');
-        await post('/time', { unixTime, timezone: state.config!.time.timezone });
+        await post('/time', {
+          unixTime,
+          timezone: state.config!.time.timezone,
+          expectedBootId: state.config!.expectedBootId,
+        });
         if (!currentSession(sessionVersion)) return;
         notice(
           'Время контроллера установлено. При включённом NTP оно будет уточнено сервером времени.',
@@ -608,6 +620,7 @@ export function createBootstrapUI(context: T.UI) {
     byId<HTMLButtonElement>('factory-reset').addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
       const sessionVersion = state.sessionVersion;
+      const expectedBootId = state.config?.expectedBootId;
       if (
         !(await confirmAction(
           button,
@@ -621,7 +634,8 @@ export function createBootstrapUI(context: T.UI) {
       button.disabled = true;
       button.setAttribute('aria-busy', 'true');
       try {
-        const response = await post('/config/factory-reset', { confirm: true });
+        if (!currentSession(sessionVersion)) return;
+        const response = await post('/config/factory-reset', { confirm: true, expectedBootId });
         if (!currentSession(sessionVersion)) return;
         if (response.ok !== true || response.rebootRequired !== true)
           throw new Error('ПЛК не подтвердил сброс и перезагрузку.');

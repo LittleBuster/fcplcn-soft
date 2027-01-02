@@ -22,6 +22,7 @@ const {
   validLeakRevision,
   validLeakTelemetry,
   leakStatus,
+  valveCommand,
   projectSecurity,
   securityPhase,
   houseSecurityAction,
@@ -91,6 +92,7 @@ const flag = (value: unknown) => (typeof value === 'boolean' ? value : null);
 const number = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
 const itemId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(value);
+const validBootId = (value: unknown) => typeof value === 'string' && /^[\w-]{1,96}$/.test(value);
 const uuid = (value: unknown) =>
   typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(value);
 const revision = (value: number) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
@@ -304,6 +306,19 @@ function beginSnapshot(session: CloudSession, homeId: string) {
   const slot = { data: session.snapshots.get(homeId)?.data };
   session.snapshots.set(homeId, slot);
   return slot;
+}
+
+/** @brief Keep one emergency close available during a scene, from either Home control surface. */
+function beginWrite(session: CloudSession, action: 'scene' | 'close' | 'command') {
+  const busy = (session.busy ??= {});
+  if (busy.command || (busy.scene && action !== 'close'))
+    throw new ClientError('Дождитесь завершения предыдущей команды.');
+  const slot = action === 'scene' ? 'scene' : 'command';
+  busy[slot] = true;
+  return () => {
+    delete busy[slot];
+    if (!busy.scene && !busy.command) session.busy = undefined;
+  };
 }
 
 // Check the private export envelope, including fields omitted from normal
@@ -533,6 +548,11 @@ function projectTemperatureSettings(settings: WireObject) {
   };
 }
 
+/** @brief Bind a click to the displayed selection without sending PLC configuration to the renderer. */
+function commandBase(...selection: unknown[]) {
+  return createHash('sha256').update(JSON.stringify(selection)).digest('base64url');
+}
+
 /** @brief Build a dashboard snapshot for the current access level. */
 function project(snapshot: WireObject, home: Home, user: User, includeTiles = false) {
   if (!Array.isArray(snapshot.devices) || !record(snapshot.scenes)) invalid();
@@ -546,7 +566,7 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
   for (const plc of rows(snapshot.devices)) {
     if (typeof plc.id !== 'string' || !/^fcplcn-[\w-]{1,96}$/.test(plc.id)) continue;
     const active = online && plc.online === true && plc.status === 'online';
-    const validBoot = typeof plc.bootId === 'string' && /^[\w-]{1,96}$/.test(plc.bootId);
+    const validBoot = validBootId(plc.bootId);
     const canControl = control && validBoot;
     const name = text(plc.name, plc.id);
     const room = text(plc.room, name);
@@ -583,6 +603,34 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
       devices.push(device);
       return device;
     }
+    // Omit live measurements and output demand. Changing those does not reassign the control.
+    function bind(device: Channel, data: WireObject, item?: WireObject) {
+      if (!device.writable && !device.canOpen) return;
+      device.commandBase = commandBase(
+        home.id,
+        device.id,
+        device.name,
+        device.room,
+        device.deviceName,
+        plc.bootId,
+        plc.connectionGeneration,
+        data.revision,
+        data.commandRevisionVersion,
+        data.commandSequence,
+        device.value,
+        device.setpointC,
+        device.valveOpen,
+        item?.closeSequence,
+        item?.relayId,
+        item?.pumpRelayId,
+        item?.valveRelayId,
+        device.controller === 'security' && [
+          device.phase,
+          data.hubSync?.modeRevision,
+          snapshot.houseSecurity?.revision,
+        ],
+      );
+    }
     for (const kind of controllers) {
       const module = plc.controllers?.[kind],
         data = module?.data;
@@ -599,6 +647,7 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
           alarm.value !== null &&
           !snapshot.houseSecurity?.busy &&
           (alarm.value || data.readyToArm === true);
+        bind(alarm, data);
         if (includeTiles) {
           alarm.siren = fresh ? flag(data.sirenActual) : null;
           alarm.remaining = fresh ? inRange(data.remainingSeconds, 0, 3600) : null;
@@ -639,6 +688,16 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
           device.valveOpen = fresh ? flag(item.valveOpen) : null;
           // HubControl explicitly allows closing the water during a scene.
           device.canClose = operator && validBoot && fresh && plc.management?.supported === true;
+          // A new alarm or a scene moving the valve must not invalidate an emergency close.
+          if (device.canClose)
+            device.closeBase = commandBase(
+              home.id,
+              device.id,
+              plc.bootId,
+              plc.connectionGeneration,
+              data.revision,
+              item.relayId,
+            );
           device.canOpen =
             canControl &&
             device.canClose &&
@@ -648,7 +707,10 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
             leakStatus(item, fresh, data.enabled).canOpen;
         } else if (kind !== 'meteo') {
           device.value = fresh ? flag(item.enabled) : null;
-          device.writable = canControl && device.value !== null;
+          device.writable =
+            canControl &&
+            device.value !== null &&
+            (data.commandRevisionVersion !== 1 || revision(data.revision));
           device.actual = fresh ? flag(item.actual) : null;
         }
         if (kind === 'meteo' || kind === 'thermostats') {
@@ -677,6 +739,7 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
             device.pumpActual = fresh ? flag(item.pumpActual) : null;
           }
         }
+        bind(device, data, item);
         if (includeTiles) device.tile = tileEntry(device, tileDevice, module, item);
       }
     }
@@ -724,6 +787,7 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
         heat.pumpAssigned ? device.pumpActual : false,
       ];
       device.actual = outputs.includes(true) ? true : outputs.includes(null) ? null : false;
+      bind(device, heat);
       for (const key of probeKeys) device[key] = fresh ? temperature(heat[key]) : null;
       if (includeTiles) device.tile = tileEntry(device, tileDevice, heat);
     }
@@ -736,8 +800,18 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
     );
     const security =
       houseSecurityAction(scene.id) !== null || actions.some((a) => a.controller === 'security');
+    const versioned = snapshot.scenes.runRevisionVersion === 1;
+    const valid = !versioned || revision(scene.revision);
     scenes.push({
       id: scene.id,
+      commandBase: commandBase(
+        home.id,
+        scene.id,
+        versioned,
+        scene.revision,
+        actions.map((a) => [a.deviceId, a.controller, a.itemId, a.value]),
+        security && snapshot.houseSecurity?.revision,
+      ),
       name: text(scene.name, scene.id),
       description: text(scene.description),
       appearance: {
@@ -745,7 +819,7 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
         color: text(scene.appearance?.color),
       },
       schedule: { enabled: scene.schedule?.enabled === true },
-      writable: control && (admin || (!restricted && (!security || home.securityControl))),
+      writable: valid && control && (admin || (!restricted && (!security || home.securityControl))),
     });
   }
   return {
@@ -762,19 +836,34 @@ function project(snapshot: WireObject, home: Home, user: User, includeTiles = fa
   };
 }
 
+/** @brief Check the live service reply against the card even when the cloud overview lags. */
+function serviceBinding(config: WireObject, observed: WireObject, bootId: string) {
+  if (
+    !revision(observed.revision) ||
+    config.revision !== observed.revision ||
+    config.enabled !== observed.enabled ||
+    (config.expectedBootId !== undefined && config.expectedBootId !== bootId)
+  )
+    stale();
+  // Only older hubs omit the boot from GET and accept the revision alone.
+  return {
+    baseRevision: observed.revision,
+    ...(config.expectedBootId !== undefined && { expectedBootId: bootId }),
+  };
+}
+
 /** @brief Prepare a setpoint change against the observed thermostat revision. */
 function thermostatPayload(
   config: WireObject,
   target: WireObject,
   observed: WireObject,
+  bootId: string,
   setpointC: number,
 ) {
   // The service saves the whole module. Preserve every channel and send only configuration fields.
-  const baseRevision = observed.revision;
+  const binding = serviceBinding(config, observed, bootId);
   if (
-    !revision(baseRevision) ||
     config.enabled !== true ||
-    config.revision !== baseRevision ||
     !Array.isArray(config.items) ||
     config.items.length > 16 ||
     config.items.length !== observed.items.length
@@ -822,7 +911,7 @@ function thermostatPayload(
   });
   if (!ids.has(target.itemId) || !observed.items.every((item: WireObject) => ids.has(item?.id)))
     stale();
-  return { enabled: config.enabled, baseRevision, items };
+  return { enabled: config.enabled, ...binding, items };
 }
 
 /** @brief Normalize a timestamp for history data. */
@@ -1205,13 +1294,13 @@ class HomeCloud {
         session.busy
       )
         deny();
-      session.busy = true;
+      const release = beginWrite(session, 'command');
       try {
         const { homeId } = await this.#request(session, '/invites/accept', { token });
         const homes = await this.#loadHomes(session);
         return { homeId, user: session.user, homes };
       } finally {
-        session.busy = false;
+        release();
       }
     }
     if (input.existing) expired();
@@ -1620,8 +1709,21 @@ class HomeCloud {
     check();
     const changingAccount = request.path === '/auth/account';
     const writing = method !== 'GET' || request.download || backup;
-    if (writing && session.busy) throw new ClientError('Дождитесь завершения предыдущей команды.');
-    if (writing) session.busy = true;
+    // portalRoute has checked this home's role and built the hub path from its membership.
+    const closing =
+      method === 'POST' &&
+      scope === 'hub' &&
+      request.path.endsWith('/service/controllers/leaks/valve') &&
+      payload?.open === false &&
+      itemId(payload.id) &&
+      // The embedded PLC editor also sends the displayed boot for the hub to verify.
+      Object.keys(payload).every(
+        (key) =>
+          key === 'id' ||
+          key === 'open' ||
+          (key === 'expectedBootId' && validBootId(payload.expectedBootId)),
+      );
+    const release = writing ? beginWrite(session, closing ? 'close' : 'command') : undefined;
     if (changingAccount) session.updatingAccount = true;
     try {
       // If the server replaces the cookie we must consume its reply, even after
@@ -1677,7 +1779,7 @@ class HomeCloud {
       return data;
     } finally {
       if (changingAccount) session.updatingAccount = false;
-      if (writing) session.busy = false;
+      release?.();
     }
   }
 
@@ -1786,7 +1888,10 @@ class HomeCloud {
   async command(homeId: string, action: WireObject) {
     const { session, home, base } = this.#access(homeId);
     if (!record(action)) deny();
-    const keys = Object.keys(action).sort().join(',');
+    const keys = Object.keys(action)
+      .filter((key) => key !== 'commandBase')
+      .sort()
+      .join(',');
     const scene = keys === 'sceneId' && typeof action.sceneId === 'string';
     const valve = keys === 'id,open' && typeof action.open === 'boolean';
     const setting =
@@ -1800,18 +1905,7 @@ class HomeCloud {
       !(setting || (keys === 'id,value' && typeof action.value === 'boolean'))
     )
       deny();
-    // A scene may take seconds to finish. Permit one concurrent close in its
-    // own home, keeping the lock until both requests have settled, in any order.
-    const closingDuringScene =
-      valve &&
-      !action.open &&
-      typeof session.busy === 'object' &&
-      session.busy?.sceneHome === homeId &&
-      !session.busy.command;
-    if (session.busy && !closingDuringScene)
-      throw new ClientError('Дождитесь завершения предыдущей команды.');
-    const previous = session.snapshots.get(homeId)?.data;
-    if (!previous) stale();
+    const closing = valve && !action.open;
     function target(data: WireObject) {
       if (
         !sameAccess(
@@ -1824,6 +1918,7 @@ class HomeCloud {
       if (scene) {
         const entry = view.scenes.find((row) => row.id === action.sceneId);
         if (!entry?.writable) deny();
+        if (entry.commandBase !== action.commandBase) stale();
         const definition = data.scenes.definitions.find((row: WireObject) => row.id === entry.id);
         return { entry, baseRevision: definition.revision };
       }
@@ -1832,6 +1927,9 @@ class HomeCloud {
       if (valve) {
         if (entry.controller !== 'leaks' || !(action.open ? entry.canOpen : entry.canClose)) deny();
       } else if (!(setting ? entry.setpointWritable : entry.writable)) deny();
+      // The displayed button may predate both the cached snapshot and the preflight request.
+      const displayedBase = closing ? entry.closeBase : entry.commandBase;
+      if (!displayedBase || displayedBase !== action.commandBase) stale();
       const plc = data.devices.find((row: WireObject) => row.id === entry.deviceId);
       const observed =
         entry.controller === 'heating'
@@ -1842,24 +1940,26 @@ class HomeCloud {
         bootId: plc.bootId,
         generation: plc.connectionGeneration,
         observed,
+        zone: valve ? rows(observed.items).find((row) => row.id === entry.itemId) : undefined,
         baseRevision: observed.revision,
       };
     }
-    const before = target(previous);
-    const lock: Exclude<CloudSession['busy'], boolean | undefined> =
-      typeof session.busy === 'object' ? session.busy : {};
-    session.busy = lock;
-    if (scene) lock.sceneHome = homeId;
-    else lock.command = true;
+    const release = beginWrite(session, scene ? 'scene' : closing ? 'close' : 'command');
     try {
+      const previous = session.snapshots.get(homeId)?.data;
+      if (!previous) stale();
+      const before = target(previous);
       // Re-read before sending. Never silently retarget a click after reconnection or edits.
       const current = await this.#request(session, base + '/overview');
-      const { entry, bootId, generation, baseRevision, observed } = target(current);
+      const { entry, bootId, generation, baseRevision, observed, zone } = target(current);
       if (
         before.bootId !== bootId ||
         before.generation !== generation ||
         before.baseRevision !== baseRevision ||
-        ('controller' in entry &&
+        before.zone?.relayId !== zone?.relayId ||
+        // A scene may have opened this same valve, or a sensor may have just gone wet.
+        (!closing &&
+          'controller' in entry &&
           (!('controller' in before.entry) ||
             before.entry.valveOpen !== entry.valveOpen ||
             before.entry.value !== entry.value ||
@@ -1867,19 +1967,18 @@ class HomeCloud {
       )
         stale();
       if (!('controller' in entry)) {
-        await this.#runScene(session, base, entry.id);
+        const selected = current.scenes.runRevisionVersion === 1 ? baseRevision : undefined;
+        await this.#runScene(session, base, entry.id, selected);
       } else {
         const { deviceId, controller, itemId } = entry;
         const device = base + '/devices/' + deviceId;
         if (controller === 'heating') {
-          const result = await this.#request(
-            session,
-            device + '/service/controllers/heating/enabled',
-            {
-              value: action.value,
-              baseRevision,
-            },
-          );
+          const path = device + '/service/controllers/heating';
+          const config = await this.#request(session, path);
+          const result = await this.#request(session, path + '/enabled', {
+            value: action.value,
+            ...serviceBinding(config, observed, bootId),
+          });
           const stopped =
             result.boilerActual === false &&
             (result.pumpActual === false || (!observed.pumpAssigned && result.pumpRelayId === ''));
@@ -1895,7 +1994,7 @@ class HomeCloud {
           const result = await this.#request(
             session,
             device + '/service/controllers/leaks/valve',
-            action.open ? { id: itemId, open: true, baseRevision } : { id: itemId, open: false },
+            valveCommand(itemId, action.open, baseRevision, bootId, zone?.closeSequence),
           );
           if (
             result.ok !== true ||
@@ -1906,7 +2005,7 @@ class HomeCloud {
         } else if (setting) {
           const path = device + '/service/controllers/thermostats';
           const config = await this.#request(session, path);
-          const body = thermostatPayload(config, entry, observed, action.setpointC);
+          const body = thermostatPayload(config, entry, observed, bootId, action.setpointC);
           const result = await this.#request(session, path, body);
           if (
             result.ok !== true ||
@@ -1915,7 +2014,12 @@ class HomeCloud {
             unconfirmed();
         } else {
           const body: WireObject = { controller, itemId, value: action.value };
-          if (switches.has(controller)) body.target = { bootId, baseRevision };
+          if (switches.has(controller) || observed.commandRevisionVersion === 1)
+            body.target = {
+              bootId,
+              baseRevision,
+              ...(controller === 'security' && { connectionGeneration: generation }),
+            };
           const result = await this.#request(session, device + '/commands', body);
           if (result.status === 'rejected')
             throw new ClientError('Контроллер отклонил команду.', 'REJECTED');
@@ -1931,15 +2035,14 @@ class HomeCloud {
       }
       return { status: 'applied' };
     } finally {
-      if (scene) delete lock.sceneHome;
-      else delete lock.command;
-      if (!lock.sceneHome && !lock.command) session.busy = false;
+      release();
     }
   }
 
   /** @brief Start a scenario and await its terminal status. */
-  async #runScene(session: CloudSession, base: string, sceneId: string) {
-    let run = await this.#request(session, base + '/scenes/' + sceneId + '/run', {});
+  async #runScene(session: CloudSession, base: string, sceneId: string, baseRevision?: number) {
+    const payload = baseRevision === undefined ? {} : { baseRevision };
+    let run = await this.#request(session, base + '/scenes/' + sceneId + '/run', payload);
     if (!text(run.id) || run.sceneId !== sceneId) unconfirmed();
     const id = run.id;
     const until = Date.now() + 25000;
@@ -1955,6 +2058,20 @@ class HomeCloud {
       const results = rows(run.results);
       const issue = missingHouseSecurity(sceneId, results);
       if (issue) throw new ClientError(issue, 'UNCONFIRMED');
+      // Older hubs can report completed or empty even when an explicit action was skipped.
+      // Disabled devices discovered automatically by a house mode are optional.
+      const skipped = results.filter((r) => r.source === 'configured' && r.status === 'skipped');
+      if (skipped.length) {
+        const partial = run.status === 'partial' || results.some((r) => r.status === 'applied');
+        const summary = partial ? 'Сценарий выполнен частично.' : 'Сценарий не выполнен.';
+        const guard = skipped.find((r) => r.controller === 'security');
+        const detail = !guard
+          ? 'Проверьте устройства.'
+          : guard.value
+            ? 'Постановка на охрану не подтверждена.'
+            : 'Снятие с охраны не подтверждено.';
+        throw new ClientError(summary + ' ' + detail, 'UNCONFIRMED');
+      }
       const security = houseSecurityAction(sceneId);
       if (security) {
         const guards = results.filter((r) => r.controller === 'security' && r.status !== 'skipped');

@@ -839,8 +839,18 @@ export function createHardwareUI(context: T.UI) {
     )
       return;
     const target = !relay.value;
+    const { expectedBootId, relayConfig } = state.ioSnapshot!;
     hardwareCommand(id, async (sessionVersion) => {
-      const response = await post('/hardware/relay', { id, value: target });
+      if (expectedBootId !== state.ioSnapshot?.expectedBootId)
+        throw new Error('ПЛК перезапущен. Проверьте назначение реле перед повтором.');
+      if (relayConfig !== state.ioSnapshot?.relayConfig)
+        throw new Error('Настройки изменились. Проверьте назначение реле перед повтором.');
+      const response = await post('/hardware/relay', {
+        id,
+        value: target,
+        expectedBootId,
+        relayConfig,
+      });
       if (!state.authenticated || sessionVersion !== state.sessionVersion) return;
       if (response.ok !== true || !response.hardware)
         throw new Error('Контроллер не подтвердил изменение выхода.');

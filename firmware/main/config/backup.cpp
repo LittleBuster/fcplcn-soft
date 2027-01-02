@@ -677,6 +677,8 @@ BackupResult backup_stage_restore(const cJSON* request, std::string& error, bool
         return BackupResult::InvalidInput;
     const auto result =
         settings_store_stage(replacement, current.generation, prepare_restore_states);
+    if (result != ESP_OK)
+        controllers_flush_after_failed_restore();
     if (result == ESP_ERR_INVALID_STATE)
         return conflict(error, "Настройки изменились или импорт уже ожидает перезагрузки");
     if (result == ESP_ERR_INVALID_SIZE)
@@ -734,6 +736,8 @@ BackupResult backup_stage_factory_reset(const cJSON* request, std::string& error
     }
     const auto result = settings_store_stage(
         replacement, current.generation, prepare_restore_states, SettingsStageMode::FactoryReset);
+    if (result != ESP_OK)
+        controllers_flush_after_failed_restore();
     if (result == ESP_ERR_INVALID_STATE)
         return conflict(error, "Настройки изменились или уже ожидается перезагрузка");
     if (result != ESP_OK) {

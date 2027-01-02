@@ -7,6 +7,7 @@ import type { EngineSnapshot } from '../src/engine-types.js';
 import type { CommandView, SceneRun } from '../shared/types.js';
 import { TelegramMenu, type TelegramActions } from '../server/telegram/menu.js';
 import type { TelegramReply } from '../server/telegram/client.js';
+import { fixedDefinitions } from '../server/scenes/definition.js';
 
 const buttons = (reply: TelegramReply) => reply.reply_markup.keyboard!.flat();
 /** @brief Create an isolated telegram menu fixture for this test. */
@@ -32,6 +33,7 @@ function fixture() {
             fresh: true,
             receivedAt: '',
             data: {
+              revision: 1,
               enabled: true,
               items: [
                 { id: 'one', name: 'Розетка', actual: false, available: true },
@@ -45,6 +47,7 @@ function fixture() {
             fresh: true,
             receivedAt: '',
             data: {
+              revision: 1,
               enabled: true,
               items: [
                 {
@@ -66,6 +69,7 @@ function fixture() {
             fresh: true,
             receivedAt: '',
             data: {
+              revision: 1,
               enabled: true,
               armed: false,
               readyToArm: true,
@@ -84,7 +88,7 @@ function fixture() {
   let result: CommandView['status'] = 'applied';
   const actions: TelegramActions = {
     snapshot: () => structuredClone(snapshot),
-    scenes: () => ({ definitions: [], activeRun: null, runs }),
+    scenes: () => ({ definitions: fixedDefinitions(false), activeRun: null, runs }),
     async command(deviceId, kind, itemId, value) {
       calls.push([deviceId, kind, itemId, value]);
       if (result === 'applied' && kind === 'sockets') {
@@ -458,6 +462,7 @@ test('tank reply menu reports discrete level and toggles monitoring rather than 
     fresh: true,
     receivedAt: '',
     data: {
+      revision: 1,
       enabled: true,
       items: [
         {
@@ -529,6 +534,7 @@ test('irrigation reply buttons toggle tankless schedules even when a shared valv
     fresh: true,
     receivedAt: '',
     data: {
+      revision: 1,
       enabled: true,
       items: [
         {
@@ -570,7 +576,11 @@ test('irrigation reply buttons toggle tankless schedules even when a shared valv
 test('native reply keyboard starts with three hot scenes and navigates unique duplicate-name channels', async () => {
   const f = fixture();
   const root = await f.menu.handle('42', '/start', () => true);
-  assert.deepEqual(root.reply_markup.keyboard![0], ['🏠 Я дома', '🚪 Ушел', '🚗 Готовлюсь']);
+  const shortcuts = root.reply_markup.keyboard![0];
+  assert.deepEqual(
+    shortcuts.map((label) => label.replace(/\.[a-f0-9]{8}$/, '')),
+    ['🏠 Я дома · 1', '🚪 Ушел · 1', '🚗 Готовлюсь · 1'],
+  );
   assert.equal('inline_keyboard' in root.reply_markup, false);
   assert.equal(root.reply_markup.is_persistent, true);
   const list = await sockets(f.menu);
@@ -609,6 +619,256 @@ test('stale boot, revoked authorization and unknown text never actuate', async (
   assert.equal(f.calls.length, 0);
 });
 
+test('Telegram rejects a remapped channel even with the same boot, ID, name and state', async (t) => {
+  for (const mode of ['quick', 'detail', 'batch'] as const) {
+    await t.test(mode, async () => {
+      const f = fixture();
+      const press = (label: string) => f.menu.handle('42', label, () => true);
+      const data = f.snapshot.devices[0].controllers.sockets!.data;
+      const first = (data.items as Record<string, unknown>[])[0];
+      first.relayId = 'rly-0/1';
+      let reply = await sockets(f.menu);
+      if (mode === 'detail') {
+        reply = await press('ℹ️ Подробности каналов');
+        reply = await press(buttons(reply).find((key) => key.includes('Розетка'))!);
+      }
+      const prefix =
+        mode === 'detail' ? '🟢 Включить' : mode === 'batch' ? '🟢 Вкл все' : '⚪ Розетка';
+      const old = buttons(reply).find((key) => key.startsWith(prefix));
+      assert.ok(old);
+      data.revision = 2;
+      first.relayId = 'rly-0/8';
+      const refreshed = await press(old);
+      assert.match(refreshed.text, /Настройки модуля изменились/);
+      assert.ok(!buttons(refreshed).includes(old));
+      await press(old);
+      assert.deepEqual(f.calls, []);
+      const sent: unknown[] = [];
+      const command = f.actions.command;
+      f.actions.command = (...args) => {
+        sent.push(args[4]);
+        return command(...args);
+      };
+      await press(buttons(refreshed).find((key) => key.startsWith(prefix))!);
+      assert.deepEqual(
+        sent,
+        Array(mode === 'batch' ? 3 : 1).fill({ bootId: 'boot-1', baseRevision: 2 }),
+      );
+    });
+  }
+});
+
+test('Telegram does not run changed scenes from an earlier keyboard', async (t) => {
+  for (const [mode, title] of [
+    ['instant', 'Утро'],
+    ['scheduled', 'Запустить сейчас'],
+    ['home', 'Я дома'],
+    ['away', 'Ушел'],
+    ['prepare', 'Готовлюсь'],
+  ]) {
+    await t.test(mode, async () => {
+      const f = fixture();
+      const scene = {
+        id: mode === 'instant' || mode === 'scheduled' ? 'custom' : mode,
+        revision: 1,
+        name: 'Утро',
+        description: '',
+        actions: [],
+        schedule: { enabled: mode === 'scheduled', days: [1], time: '08:00', timeZone: 'UTC' },
+      };
+      f.actions.scenes = () => ({ definitions: [scene], activeRun: null, runs: f.runs });
+      const run = f.actions.runScene;
+      f.actions.runScene = (id, signal, revision) => {
+        assert.equal(revision, scene.revision);
+        return run(id, signal, revision);
+      };
+      const press = (label: string) => f.menu.handle('42', label, () => true);
+      let reply = await press('/start');
+      if (mode === 'instant') reply = await press('🎬 Сценарии');
+      if (mode === 'scheduled') {
+        reply = await press('🗓 По расписанию');
+        reply = await press(buttons(reply).find((key) => key.includes('Утро'))!);
+      }
+      const old = buttons(reply).find((key) => key.includes(title));
+      assert.ok(old);
+      scene.revision++;
+      const refreshed = await press(old);
+      assert.match(refreshed.text, /Сценарий изменён/);
+      assert.equal(f.runs.length, 0);
+      // Another tap may already be queued before Telegram displays the rejection.
+      await press(old);
+      assert.equal(f.runs.length, 0);
+      assert.ok(!buttons(refreshed).includes(old));
+      await press(buttons(refreshed).find((key) => key.includes(title))!);
+      assert.equal(f.runs.length, 1);
+      assert.equal(f.runs[0].sceneId, scene.id);
+    });
+  }
+});
+
+test('Telegram rejects restored scenes with new actions and the same revision', async (t) => {
+  for (const mode of ['shortcut', 'instant', 'scheduled']) {
+    await t.test(mode, async () => {
+      const f = fixture();
+      const scene = fixedDefinitions(false).find(({ id }) => id === 'prepare')!;
+      scene.revision = 2;
+      scene.actions = [
+        { id: 'relay', deviceId: 'fcplcn-one', controller: 'sockets', itemId: 'one', value: true },
+      ];
+      if (mode === 'scheduled')
+        scene.schedule = { enabled: true, days: [1], time: '08:00', timeZone: 'UTC' };
+      f.actions.scenes = () => ({ definitions: [scene], activeRun: null, runs: f.runs });
+      const press = (label: string) => f.menu.handle('42', label, () => true);
+      const button = (reply: TelegramReply) =>
+        buttons(reply).find((key) =>
+          key.includes(mode === 'scheduled' ? 'Запустить сейчас' : 'Готовлюсь'),
+        )!;
+      const open = async () => {
+        const home = await press('/start');
+        if (mode === 'shortcut') return home;
+        if (mode === 'instant') return press('🎬 Сценарии');
+        const list = await press('🗓 По расписанию');
+        return press(buttons(list).find((key) => key.includes('Готовлюсь'))!);
+      };
+      const old = button(await open());
+      assert.ok(old);
+      scene.actions[0].itemId = 'two';
+      // Reconnecting the restored hub clears bot state, but Telegram retains its old keyboard.
+      f.menu.clear();
+      if (mode !== 'shortcut') await open();
+      const refreshed = await press(old);
+      await press(old);
+      assert.equal(f.runs.length, 0);
+      const current = button(refreshed);
+      assert.ok(current && current !== old);
+      assert.equal(button(await open()), current);
+      // Recheck the selected actions even before another keyboard has been rendered.
+      scene.actions[0].value = false;
+      const changed = await press(current);
+      assert.equal(f.runs.length, 0);
+      await press(button(changed));
+      assert.equal(f.runs.length, 1);
+    });
+  }
+});
+
+test('Telegram rejects schedule buttons after a restore reuses the scene revision and actions', async (t) => {
+  for (const change of [{ days: [7] }, { time: '02:00' }, { timeZone: 'Europe/Moscow' }]) {
+    await t.test(Object.keys(change)[0], async () => {
+      const f = fixture();
+      const scene = fixedDefinitions(false).find(({ id }) => id === 'prepare')!;
+      const schedule = { enabled: true, paused: true, days: [1], time: '08:00', timeZone: 'UTC' };
+      scene.schedule = schedule;
+      f.actions.scenes = () => ({ definitions: [scene], activeRun: null, runs: [] });
+      f.actions.setSceneSchedule = async (id, revision, enabled) => {
+        f.calls.push([id, revision, enabled]);
+      };
+      const press = (label: string) => f.menu.handle('42', label, () => true);
+      const open = async () => {
+        await press('/start');
+        const list = await press('🗓 По расписанию');
+        const card = await press(buttons(list).find((key) => key.includes('Готовлюсь'))!);
+        return buttons(card).find((key) => key.includes('Включить расписание'))!;
+      };
+      const old = await open();
+      assert.ok(old);
+      scene.schedule = { ...schedule, ...change };
+      f.menu.clear();
+      // Another client in the same chat may still have the earlier keyboard.
+      const current = await open();
+      await press(old);
+      await press(old);
+      assert.deepEqual(f.calls, []);
+      assert.ok(current && current !== old);
+      await press(current);
+      assert.deepEqual(f.calls, [[scene.id, scene.revision, true]]);
+      scene.schedule = schedule;
+      assert.match((await press(current)).text, /Сценарий изменён/);
+      assert.equal(f.calls.length, 1);
+    });
+  }
+});
+
+test('Telegram never accepts an unversioned shortcut from a missing or legacy keyboard', async () => {
+  const f = fixture();
+  const press = (label: string) => f.menu.handle('42', label, () => true);
+  const current = f.actions.scenes;
+  f.actions.scenes = () => ({ definitions: [], activeRun: null, runs: [] });
+  assert.ok(!buttons(await press('/start')).some((label) => label.includes('Я дома')));
+  f.actions.scenes = current;
+  await press('🏠 Я дома');
+  await press('🏠 Я дома');
+  await press('🏠 Я дома · 1');
+  await press('🏠 Я дома · 1');
+  assert.equal(f.runs.length, 0);
+});
+
+test('Telegram batches require a PLC ACK even when the last report matches the request', async (t) => {
+  for (const [label, value] of [
+    ['⚪ Выкл все', false],
+    ['🟢 Вкл все', true],
+  ] as const) {
+    await t.test(label, async () => {
+      const f = fixture();
+      const outputs = f.snapshot.devices[0].controllers.sockets!.data.items as {
+        actual: boolean;
+      }[];
+      for (const output of outputs) output.actual = value;
+      const report = f.actions.snapshot();
+      f.actions.snapshot = () => structuredClone(report);
+      const list = await sockets(f.menu);
+      // Local control changed the relays before the next status reached the cloud.
+      for (const output of outputs) output.actual = !value;
+      const reply = await f.menu.handle(
+        '42',
+        buttons(list).find((key) => key.startsWith(label))!,
+        () => true,
+      );
+      assert.deepEqual(
+        outputs.map((output) => output.actual),
+        [value, value, value],
+      );
+      assert.match(reply.text, /Подтверждено: 3\/3/);
+    });
+  }
+});
+
+test('a Telegram batch stops when the controller report expires during an ACK', async () => {
+  const f = fixture();
+  const list = await sockets(f.menu);
+  const command = f.actions.command;
+  f.actions.command = async (...args) => {
+    const result = await command(...args);
+    f.snapshot.devices[0].controllers.sockets!.fresh = false;
+    return result;
+  };
+  const reply = await f.menu.handle(
+    '42',
+    buttons(list).find((key) => key.startsWith('⚪ Выкл все'))!,
+    () => true,
+  );
+  assert.deepEqual(f.calls, [['fcplcn-one', 'sockets', 'one', false]]);
+  assert.match(reply.text, /Нет свежей связи/);
+});
+
+test('a Telegram batch stops before the next relay when settings change during an ACK', async () => {
+  const f = fixture();
+  const list = await sockets(f.menu);
+  const command = f.actions.command;
+  f.actions.command = async (...args) => {
+    const result = await command(...args);
+    f.snapshot.devices[0].controllers.sockets!.data.revision = 2;
+    return result;
+  };
+  const reply = await f.menu.handle(
+    '42',
+    buttons(list).find((key) => key.startsWith('🟢 Вкл все'))!,
+    () => true,
+  );
+  assert.deepEqual(f.calls, [['fcplcn-one', 'sockets', 'one', true]]);
+  assert.match(reply.text, /Настройки модуля изменились/);
+});
+
 test('unknown batch outcome stops later channels and reports unprocessed targets', async () => {
   const f = fixture();
   const list = await sockets(f.menu);
@@ -641,6 +901,28 @@ test('removing or reordering equally named channels cannot retarget an old reply
     () => true,
   );
   assert.deepEqual(f.calls, [['fcplcn-one', 'sockets', 'two', true]]);
+});
+
+test('Telegram sends the selected security generation only for the current button', async () => {
+  const f = fixture();
+  const plc = f.snapshot.devices[0];
+  plc.connectionGeneration = 2;
+  const invoke = f.actions.command;
+  f.actions.command = (...args) => {
+    assert.deepEqual(args[4], { bootId: 'boot-1', baseRevision: 1, connectionGeneration: 3 });
+    return invoke(...args);
+  };
+  const press = (label: string) => f.menu.handle('42', label, () => true);
+  const root = await press('/start');
+  const device = await press(buttons(root).find((label) => label.startsWith('🏡'))!);
+  const guard = await press(buttons(device).find((label) => label.includes('Охрана'))!);
+  const disarm = (page: TelegramReply) =>
+    buttons(page).find((label) => label.includes('Снять охрану'))!;
+  plc.connectionGeneration++;
+  const current = await press(disarm(guard));
+  assert.equal(f.calls.length, 0);
+  await press(disarm(current));
+  assert.deepEqual(f.calls, [['fcplcn-one', 'security', 'alarm', false]]);
 });
 
 test('unavailable security zones and stale thermostat temperatures never appear healthy', async () => {

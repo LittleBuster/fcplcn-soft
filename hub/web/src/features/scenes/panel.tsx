@@ -50,7 +50,6 @@ export function ScenesPanel(props: ScenesPanelProps) {
           run={run}
           edit={edit}
           busy={busy}
-          storageError={storageError}
         />
       ) : null}
       {expanded ? (
@@ -62,7 +61,6 @@ export function ScenesPanel(props: ScenesPanelProps) {
           setGroup={setGroup}
           create={create}
           busy={busy}
-          storageError={storageError}
           grouped={grouped}
           edit={edit}
           blocked={blocked}
@@ -119,7 +117,7 @@ export function ScenesPanel(props: ScenesPanelProps) {
             snapshot.definitions.find((entry) => entry.id === editing.id)?.revision ||
             editing.revision
           }
-          disabled={busy || Boolean(storageError)}
+          disabled={busy}
           onClose={() => setEditing(null)}
           onSaved={(definition) => {
             if (!mounted.current) return;

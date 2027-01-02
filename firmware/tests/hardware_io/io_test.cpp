@@ -283,6 +283,221 @@ void relay_rmw()
     CHECK(hardware_io_set_relay("rly-missing", true) == ESP_ERR_NOT_FOUND);
 }
 
+/**
+ * @brief Reject an opening if water appears after the last dry sample.
+ * @param acrossMcp Guard a U5 output with contacts from both U5 and U6 on the 161608.
+ */
+void guarded_relay(bool acrossMcp)
+{
+    constexpr auto id = "rly-0/1";
+    const auto& board = board_profile_active();
+    const auto& valve = board.relays[0];
+    const auto& output = board.expanders[valve.expanderIndex];
+    const auto& sensor = board.inputs[acrossMcp ? 8 : 0];
+    const auto& contact = board.expanders[sensor.expanderIndex];
+    const bool pcf = output.kind == BoardIoExpanderKind::Pcf8575;
+    hardware_io_init();
+    CHECK(hardware_io_set_relay_recovery(id, HardwareRelayRecovery::Controller) == ESP_OK);
+    HardwareIoChannelState relay;
+    CHECK(hardware_io_read_relay(id, relay) == ESP_OK && relay.valid && relay.fresh
+          && !relay.value);
+    // Rules without local contacts still require the same relay since scheduling.
+    const auto before = io_test::transfers().size();
+    CHECK(hardware_io_set_relay_guarded(id, esp_timer_get_time() + 100'000, relay.generation + 1)
+          == ESP_ERR_INVALID_STATE);
+    CHECK(io_test::transfers().size() == before);
+    CHECK(hardware_io_set_relay_guarded(id, esp_timer_get_time() + 100'000, relay.generation)
+          == ESP_OK);
+    CHECK(hardware_io_set_relay(id, false) == ESP_OK);
+    const auto dry = [](const char* input) {
+        HardwareIoChannelState state;
+        CHECK(hardware_io_read_input(input, state) == ESP_OK && state.valid && state.fresh);
+        CHECK(state.level);
+        return HardwareInputGuard{input, state.generation, state.level, state.transitions};
+    };
+    const auto& bottom = board.inputs[1];
+    const auto& top = board.inputs[acrossMcp ? 9 : 2];
+    std::array guards{dry(bottom.name), dry(sensor.name), dry(top.name)};
+    const auto open = [&](std::uint32_t generation, std::int64_t windowUs = 100'000) {
+        return hardware_io_set_relay_guarded(
+            id, esp_timer_get_time() + windowUs, generation, guards.data(), guards.size());
+    };
+    const bool separate = contact.address != output.address;
+    if (acrossMcp)
+        CHECK(hardware_io_set_relay("rly-0/9", true) == ESP_OK);
+    const auto start = io_test::transfers().size();
+    CHECK(open(relay.generation) == ESP_OK);
+    // One relay pre-read, one poll per additional input bank, ON and readback.
+    // Multiple dry guards on the same bank must not cause another transaction.
+    const auto accepted = io_test::transfers();
+    const auto read = pcf ? "raw-read" : "read";
+    CHECK(accepted.size() == start + (separate ? 4 : 3));
+    CHECK(accepted[start].address == output.address && accepted[start].operation == read);
+    if (separate)
+        CHECK(accepted[start + 1].address == contact.address
+              && accepted[start + 1].operation == read);
+    CHECK(accepted.back().address == output.address && accepted.back().operation == read);
+    if (acrossMcp)
+        confirmed("rly-0/9", true);
+    confirmed(id, true);
+    CHECK(hardware_io_set_relay(id, false) == ESP_OK);
+
+    // Irrigation keeps the bottom contact fixed. The two higher contacts are active LOW.
+    guards[1].orderedActiveLevel = false;
+    guards[2].orderedActiveLevel = false;
+    // Only the guarded transaction sees the middle contact close.
+    io_test::input_levels(0, contact.address, static_cast<std::uint16_t>(~(1u << sensor.pin)));
+    CHECK(open(relay.generation) == ESP_OK);
+    CHECK(!guards[0].mismatch && !guards[1].mismatch && !guards[2].mismatch);
+    HardwareIoChannelState middle;
+    CHECK(hardware_io_read_input(sensor.name, middle) == ESP_OK && !middle.level);
+    confirmed(id, true);
+    CHECK(hardware_io_set_relay(id, false) == ESP_OK);
+
+    const auto first = io_test::transfers().size();
+    // A wet top above a dry middle must block ON before the latch write.
+    io_test::input_levels(0, contact.address, static_cast<std::uint16_t>(~(1u << top.pin)));
+    CHECK(open(relay.generation) == ESP_ERR_INVALID_STATE);
+    CHECK(!guards[0].mismatch && !guards[1].mismatch && guards[2].mismatch);
+    confirmed(id, false);
+    io_test::input_levels(0, contact.address, 0xffff);
+    step(20);
+    // Even with both upper contacts dry, losing the bottom contact blocks ON.
+    const auto bottomAddress = board.expanders[bottom.expanderIndex].address;
+    io_test::input_levels(0, bottomAddress, static_cast<std::uint16_t>(~(1u << bottom.pin)));
+    CHECK(open(relay.generation) == ESP_ERR_INVALID_STATE);
+    CHECK(guards[0].mismatch && !guards[1].mismatch && !guards[2].mismatch);
+    io_test::input_levels(0, bottomAddress, 0xffff);
+    step(20);
+    guards[0] = dry(bottom.name);
+    guards[1] = dry(sensor.name);
+    guards[2] = dry(top.name);
+
+    CHECK(open(relay.generation + 1) != ESP_OK);
+    ++guards[1].generation;
+    CHECK(open(relay.generation) != ESP_OK);
+    --guards[1].generation;
+    io_test::elapse_next_read_ms(10);
+    CHECK(open(relay.generation, 5'000) == ESP_ERR_TIMEOUT);
+    CHECK(!guards[0].mismatch && !guards[1].mismatch);
+    if (separate) {
+        io_test::elapse_next_read_ms(10, contact.address);
+        CHECK(open(relay.generation, 5'000) == ESP_ERR_TIMEOUT);
+    }
+
+    // Both samples arrive while a different task is waiting to open the valve.
+    // A fresh dry level alone must not make its old authorization valid again.
+    io_test::input_levels(0, contact.address, static_cast<std::uint16_t>(~(1u << sensor.pin)));
+    step(20);
+    io_test::input_levels(0, contact.address, 0xffff);
+    step(20);
+    const auto again = dry(sensor.name);
+    CHECK(again.transitions == guards[1].transitions + 2);
+    CHECK(open(relay.generation) == ESP_ERR_INVALID_STATE);
+    CHECK(!guards[0].mismatch && guards[1].mismatch && !guards[2].mismatch);
+    confirmed(id, false);
+    guards[1] = again;
+
+    if (pcf || acrossMcp) {
+        // Change only the physical contact. No background poll runs before the requested ON.
+        io_test::input_levels(0, contact.address, static_cast<std::uint16_t>(~(1u << sensor.pin)));
+    } else {
+        // Only the pre-write GPIOB byte is wet. A later read misses it.
+        io_test::corrupt_next_read(0, contact.address, 0x13, 0x01);
+    }
+    CHECK(open(relay.generation) != ESP_OK);
+    CHECK(!guards[0].mismatch && guards[1].mismatch && !guards[2].mismatch);
+    confirmed(id, false);
+    if (separate) {
+        io_test::input_levels(0, contact.address, 0xffff);
+        step(20);
+        guards[1] = dry(sensor.name);
+        // A failed sensor read invalidates its bank only. Keep any wet contact
+        // sampled on the relay bank even if the other bank fails afterwards.
+        if (acrossMcp)
+            io_test::input_levels(0, output.address, 0xfdff);
+        io_test::fail_next_read(0, contact.address);
+        CHECK(open(relay.generation) == ESP_ERR_TIMEOUT);
+        CHECK(guards[0].mismatch == acrossMcp && !guards[1].mismatch && !guards[2].mismatch);
+        HardwareIoChannelState input;
+        CHECK(hardware_io_read_input(sensor.name, input) == ESP_OK && !input.valid);
+        confirmed(id, false);
+    } else if (pcf) {
+        // A LOW caused by a damaged PCF input latch vanishes when released.
+        // This uncertain sample cannot authorize ON or confirm a wet contact.
+        io_test::input_levels(0, contact.address, 0xffff);
+        step(20);
+        guards[1] = dry("in-0/1");
+        io_test::corrupt_pair(0, contact.address, 0, 0xfffe);
+        CHECK(open(relay.generation) != ESP_OK);
+        CHECK(!guards[1].mismatch);
+    }
+    const auto& history = io_test::transfers();
+    for (auto i = first; i < history.size(); ++i) {
+        const auto& transfer = history[i];
+        if (transfer.address != output.address)
+            continue;
+        // A PCF may release its inputs with a safe write. Never pulse the valve.
+        if (transfer.operation == "raw-write"
+            || (transfer.operation == "write" && transfer.reg == 0x14)) {
+            CHECK(transfer.data.size() == 2);
+            const auto latch = transfer.data[0] | (transfer.data[1] << 8);
+            CHECK(((latch & (1 << valve.pin)) != 0) != valve.activeHigh);
+        }
+    }
+}
+
+/** @brief A boiler start requires fresh valve and pump feedback through the latch write. */
+void relay_interlock()
+{
+    const auto& board = board_profile_active();
+    const auto& boiler = board.relays[0];
+    const auto& valve = board.relays[1];
+    const auto& pump = board.relays[board.relayCount - 1];
+    const auto& output = board.expanders[boiler.expanderIndex];
+    const auto& source = board.expanders[pump.expanderIndex];
+    hardware_io_init();
+    const auto observe = [](const char* id) {
+        HardwareIoChannelState state;
+        CHECK(hardware_io_read_relay(id, state) == ESP_OK && state.fresh);
+        return HardwareRelayGuard{id, state.generation};
+    };
+    auto target = observe(boiler.name);
+    CHECK(hardware_io_set_relay(valve.name, true) == ESP_OK);
+    std::array required{observe(valve.name), observe(pump.name)};
+    const auto start = [&](std::int64_t windowUs = 100'000) {
+        return hardware_io_set_relay_interlocked(boiler.name,
+                                                 esp_timer_get_time() + windowUs,
+                                                 target.generation,
+                                                 required.data(),
+                                                 required.size());
+    };
+    CHECK(start() == ESP_ERR_INVALID_STATE);
+    CHECK(hardware_io_set_relay(pump.name, true) == ESP_OK);
+    CHECK(start() == ESP_OK);
+    confirmed(boiler.name, true);
+    CHECK(hardware_io_set_relay(boiler.name, false) == ESP_OK);
+
+    const auto before = io_test::transfers().size();
+    ++target.generation;
+    CHECK(start() == ESP_ERR_INVALID_STATE);
+    --target.generation;
+    ++required[1].generation;
+    CHECK(start() == ESP_ERR_INVALID_STATE);
+    --required[1].generation;
+    CHECK(io_test::transfers().size() == before);
+    io_test::elapse_next_read_ms(10, source.address);
+    CHECK(start(5'000) == ESP_ERR_TIMEOUT);
+    // Drop pump feedback without a worker sample. A cache-only check would accept this.
+    const auto mask = static_cast<std::uint16_t>(1u << pump.pin);
+    io_test::force_gpio(0, source.address, mask, pump.activeHigh ? 0 : mask);
+    CHECK(start() == ESP_ERR_INVALID_RESPONSE);
+    const auto history = io_test::transfers();
+    for (auto i = before; i < history.size(); ++i)
+        if (history[i].address == output.address)
+            CHECK(history[i].operation != "write" && history[i].operation != "raw-write");
+}
+
 /** @brief Check decoding of unprocessed input levels. */
 void raw_inputs()
 {
@@ -1876,6 +2091,12 @@ int main(int argc, char** argv)
         safe_init();
     else if (name == "relay_rmw")
         relay_rmw();
+    else if (name == "relay_interlock" || name == "b8_relay_interlock"
+             || name == "b16_relay_interlock")
+        relay_interlock();
+    else if (name == "guarded_relay" || name == "guarded_relay_banks" || name == "b8_guarded_relay"
+             || name == "b16_guarded_relay")
+        guarded_relay(name == "guarded_relay_banks");
     else if (name == "raw_inputs")
         raw_inputs();
     else if (name == "failures")

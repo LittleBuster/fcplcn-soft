@@ -53,6 +53,135 @@ const { chromium, expect }: typeof import('@playwright/test') = require('@playwr
 const camerasBrowser = require('../../hub/tests/cameras.browser.cts');
 const { checkBuiltinAppearance } = require('../../hub/tests/scenes.browser.cts');
 
+/** @brief Distinguish identically named PLCs and cancel before an installation is requested. */
+async function checkFirmwareSelection(
+  page: Page,
+  homeId: string,
+  artifacts: {
+    upload(request: import('node:http').IncomingMessage, home: string): Promise<unknown>;
+  },
+  image: Buffer,
+) {
+  const panel = page.locator('[data-cloud-firmware]');
+  const overview = `**/homes/${homeId}/hub/overview`;
+  const upload = `**/homes/${homeId}/firmware`;
+  const ids = ['fcplcn-demo-living', 'fcplcn-demo-utility'];
+  const release = Promise.withResolvers<void>();
+  const installs: string[] = [];
+  const recordInstall = (request: Request) => {
+    if (request.url().endsWith('/install')) installs.push(request.url());
+  };
+  await page.route(overview, async (route) => {
+    const response = await route.fetch();
+    const data: HubSnapshot = await response.json();
+    for (const device of data.devices) if (ids.includes(device.id)) device.name = 'Щит';
+    await route.fulfill({ json: data });
+  });
+  // Pause the real upload response. Aborting XHR can consume a Playwright route
+  // before its handler is resumed, so do not intercept the cancelled request.
+  const originalUpload = artifacts.upload;
+  artifacts.upload = async function (request, home) {
+    const result = await originalUpload.call(this, request, home);
+    await release.promise;
+    return result;
+  };
+  page.on('request', recordInstall);
+  try {
+    await panel.getByRole('button', { name: 'Проверить статус' }).click();
+    for (const id of ids)
+      await expect(panel.locator(`option[value="${id}"]`)).toHaveText(`Щит (${id})`);
+    await panel.getByRole('combobox').selectOption({ label: 'Щит (fcplcn-demo-utility)' });
+    await panel.getByLabel('Файл приложения').setInputFiles({
+      name: 'FCPLCn.bin',
+      mimeType: 'application/octet-stream',
+      buffer: image,
+    });
+    let confirmation = '';
+    page.once('dialog', (dialog) => {
+      confirmation = dialog.message();
+      return dialog.accept();
+    });
+    const started = page.waitForRequest(upload);
+    await panel.getByRole('button', { name: 'Загрузить и обновить' }).click();
+    await started;
+    assert.ok(confirmation.includes('Щит (fcplcn-demo-utility)'));
+    await panel.getByRole('button', { name: 'Отменить загрузку' }).click();
+    await expect(panel.getByRole('alert')).toContainText('Загрузка файла отменена');
+    await expect(panel.getByRole('combobox')).toBeEnabled();
+    assert.deepEqual(installs, []);
+  } finally {
+    artifacts.upload = originalUpload;
+    release.resolve();
+    await page.unroute(overview);
+    page.off('request', recordInstall);
+  }
+}
+
+/** @brief A reboot discards in-memory OTA jobs. Recover the active one without resending the file. */
+async function checkLostFirmware(
+  page: Page,
+  homeId: string,
+  expectHttpError: (url: string, status: number) => void,
+) {
+  const panel = page.locator('[data-cloud-firmware]');
+  const key = 'fcplcn-cloud-firmware:' + homeId;
+  const saved = () => page.evaluate((name) => sessionStorage.getItem(name), key);
+  const controller = panel.getByRole('combobox', { name: 'Контроллер', exact: true });
+  await controller.selectOption('fcplcn-demo-utility');
+  const active = {
+    id: randomUUID(),
+    deviceId: 'fcplcn-demo-living',
+    state: 'uploading',
+    progress: 47,
+  };
+  let job: typeof active | null = active;
+  let offline = false;
+  const jobs = `**/homes/${homeId}/firmware/jobs/*`;
+  await page.route(jobs, async (route) => {
+    const url = route.request().url();
+    if (offline) {
+      expectHttpError(url, 503);
+      await route.fulfill({ status: 503, json: { error: 'Хаб не в сети' } });
+      return;
+    }
+    if (url.endsWith('/active') || url.endsWith('/' + job?.id)) {
+      await route.fulfill({ json: { job } });
+      return;
+    }
+    expectHttpError(url, 404);
+    await route.fulfill({ status: 404, json: { error: 'Задание обновления не найдено' } });
+  });
+  try {
+    const file = panel.getByLabel('Файл приложения');
+    const refresh = panel.getByRole('button', { name: 'Проверить статус' });
+    await refresh.click();
+    await expect(file).toBeDisabled();
+    await expect(controller).toHaveValue('fcplcn-demo-utility');
+    await expect(panel.getByRole('status')).toContainText('Гостиная');
+    await expect(panel.getByRole('status')).toContainText(active.deviceId);
+    assert.equal(await saved(), active.id);
+    offline = true;
+    await refresh.click();
+    await expect(panel.getByRole('alert')).toContainText('Хаб не в сети');
+    await expect(file).toBeDisabled();
+    assert.equal(await saved(), active.id);
+    offline = false;
+    job = { ...active, id: randomUUID(), deviceId: 'fcplcn-demo-garage', progress: 8 };
+    await refresh.click();
+    await expect(panel.locator('progress')).toHaveJSProperty('value', 8);
+    await expect(panel.getByRole('status')).toContainText(job.deviceId);
+    await expect(panel.getByRole('status')).not.toContainText(active.deviceId);
+    assert.equal(await saved(), job.id);
+    job = null;
+    await refresh.click();
+    await expect(file).toBeEnabled();
+    await expect(panel.getByRole('alert')).toContainText('Результат обновления неизвестен');
+    assert.equal(await saved(), null);
+  } finally {
+    await page.unroute(jobs);
+  }
+}
+
 /** @brief Discover and pair a virtual PLC through the selected home's hub, without a second login. */
 async function checkHubPlcDiscovery(
   page: Page,
@@ -176,7 +305,14 @@ async function checkLeaks({
   const detail = portal.locator(`[data-module="leaks"] [data-item-id="${id}"]`);
   const current = await request(route);
   assert.equal(current.status(), 200, await current.text());
-  const baseRevision = (await current.json()).revision;
+  const { revision: baseRevision, items } = await current.json();
+  const { closeSequence } = items.find((zone: { id: string }) => zone.id === id);
+  const overview = await request(`/homes/${homeId}/hub/overview`);
+  assert.equal(overview.status(), 200);
+  const { bootId: expectedBootId } = (await overview.json()).devices.find(
+    (device: { id: string }) => device.id === deviceId,
+  );
+  assert.ok(expectedBootId && Number.isInteger(closeSequence));
 
   /** @brief Check the displayed valve state against the confirmed cloud response. */
   async function setValve(open: boolean) {
@@ -197,7 +333,9 @@ async function checkLeaks({
     assert.equal(result.status(), 200, await result.text());
     assert.deepEqual(
       result.request().postDataJSON(),
-      open ? { id, open, baseRevision } : { id, open },
+      open
+        ? { id, open, baseRevision, closeSequence, expectedBootId }
+        : { id, open, expectedBootId },
     );
     const response = await result.json();
     assert.equal(response.ok, true);
@@ -221,10 +359,27 @@ async function checkLeaks({
   await expect(zone.locator('[data-leak-valve]')).toHaveText('Реле крана выключено');
   const saved = await request(route);
   assert.equal(saved.status(), 200, await saved.text());
-  assert.equal(
-    (await saved.json()).items.find((item: { id: string }) => item.id === id).valveOpen,
-    false,
+  const savedZone = (await saved.json()).items.find((item: { id: string }) => item.id === id);
+  assert.equal(savedZone.valveOpen, false);
+  assert.equal(savedZone.closeSequence, closeSequence + 1);
+  // The embedded service panel must use the boot displayed at confirmation, too.
+  const opened = page.waitForResponse(
+    (reply) => reply.url() === valveUrl && reply.request().method() === 'POST',
   );
+  page.once('dialog', (dialog) => dialog.accept());
+  await zone.locator('[data-leak-open]').click();
+  const confirmed = await opened;
+  assert.equal(confirmed.status(), 200, await confirmed.text());
+  assert.deepEqual(confirmed.request().postDataJSON(), {
+    id,
+    open: true,
+    baseRevision,
+    closeSequence: savedZone.closeSequence,
+    expectedBootId,
+  });
+  await expect(zone.locator('[data-leak-valve]')).toHaveText('Реле крана включено');
+  await zone.locator('[data-leak-close]').click();
+  await expect(zone.locator('[data-leak-valve]')).toHaveText('Реле крана выключено');
   await portal.locator('[data-plc-settings-back]').click();
   console.log(
     'FCPLCn cloud leak browser passed: Pult valve status, confirmed open/close from device detail, NO/NC settings in the embedded PLC editor.',
@@ -580,6 +735,7 @@ async function run() {
       online = true;
     const revoked = new Set<string>();
     const cameraTransportStarts = new Map<string, number>();
+    let beforeInstall: (() => Promise<void>) | undefined;
     const bridge = {
       snapshot(id: string) {
         return {
@@ -597,6 +753,7 @@ async function run() {
         actor: CloudActor,
       ) {
         assert.equal(id, linkedId);
+        if (method === 'POST' && route.endsWith('/firmware/install')) await beforeInstall?.();
         if (
           method === 'POST' &&
           /^\/cameras\/[^/]+\/stream$/.test(route) &&
@@ -1300,9 +1457,11 @@ async function run() {
       await page.locator('[data-cloud-nav="firmware"]').click();
       const firmware = page.locator('[data-cloud-firmware]');
       await expect(firmware.getByRole('heading', { name: 'Прошивка PLC' })).toBeVisible();
+      await checkLostFirmware(page, homeId, expectHttpError);
+      await checkFirmwareSelection(page, homeId, serverOptions.artifacts, cloudAppImage(32768));
       await expect(
         firmware.getByRole('combobox', { name: 'Контроллер', exact: true }),
-      ).toContainText('Гостиная');
+      ).toContainText('Гостиная (fcplcn-demo-living)');
       await firmware
         .getByRole('combobox', { name: 'Контроллер', exact: true })
         .selectOption('fcplcn-demo-living');
@@ -1318,7 +1477,9 @@ async function run() {
         buffer: Buffer.alloc(300),
       });
       await firmware.getByRole('button', { name: 'Загрузить и обновить' }).click();
-      await expect(firmware.getByRole('alert')).toContainText('Выберите бинарник приложения');
+      await expect(
+        firmware.getByRole('alert').filter({ hasText: 'Выберите бинарник приложения' }),
+      ).toBeVisible();
       assert.equal(uploads.length, 0, 'Invalid files are rejected before upload');
       const image = cloudAppImage(32768);
       await firmware.getByLabel('Файл приложения').setInputFiles({
@@ -1333,11 +1494,31 @@ async function run() {
         (reply) =>
           reply.request().method() === 'POST' && /\/firmware\/[^/]+\/install$/.test(reply.url()),
       );
-      page.once('dialog', (dialog) => dialog.accept());
-      await firmware.getByRole('button', { name: 'Загрузить и обновить' }).click();
-      assert.equal((await uploaded).status(), 201);
+      const releaseInstall = Promise.withResolvers<void>();
+      let installStarted = false;
+      beforeInstall = () => {
+        installStarted = true;
+        return releaseInstall.promise;
+      };
+      try {
+        page.once('dialog', (dialog) => dialog.accept());
+        await firmware.getByRole('button', { name: 'Загрузить и обновить' }).click();
+        assert.equal((await uploaded).status(), 201);
+        await expect(firmware.getByRole('status')).toContainText('Ждём ответа хаба');
+        await expect.poll(() => installStarted).toBe(true);
+        await expect(firmware.getByRole('button', { name: 'Отменить загрузку' })).toHaveCount(0);
+        await expect(firmware.getByRole('button', { name: 'Загрузить и обновить' })).toBeDisabled();
+        await expect(firmware.getByRole('combobox')).toBeDisabled();
+      } finally {
+        beforeInstall = undefined;
+        releaseInstall.resolve();
+      }
       const installation = await installed;
       assert.equal(installation.status(), 202, await installation.text());
+      const target = installation.request().postDataJSON();
+      assert.equal(target.deviceId, 'fcplcn-demo-living');
+      assert.equal(target.expectedBootId, saved.expectedBootId);
+      assert.ok(Number.isSafeInteger(target.expectedConnectionGeneration));
       await expect(firmware.getByRole('status')).toContainText('Новая прошивка запущена', {
         timeout: 30000,
       });
@@ -1353,11 +1534,26 @@ async function run() {
       const afterFirmware = await request(
         '/homes/' + homeId + '/hub/devices/fcplcn-demo-living/service/config',
       ).then((reply) => reply.json());
-      assert.deepEqual(afterFirmware, saved, 'Cloud OTA preserves the complete PLC configuration');
+      const { expectedBootId: previousBoot, ...beforeSettings } = saved;
+      const { expectedBootId: runningBoot, ...afterSettings } = afterFirmware;
+      assert.ok(
+        previousBoot && runningBoot && previousBoot !== runningBoot,
+        'Cloud OTA starts a new PLC boot before accepting editor commands',
+      );
+      assert.deepEqual(
+        afterSettings,
+        beforeSettings,
+        'Cloud OTA preserves the complete PLC configuration',
+      );
       await shot('cloud-firmware-desktop');
       await page.setViewportSize({ width: 390, height: 900 });
       await shot('cloud-firmware-mobile');
       await page.setViewportSize({ width: 1440, height: 1050 });
+      await expect(firmware.getByRole('status')).toContainText('fcplcn-demo-living');
+      await firmware.getByRole('combobox').selectOption('fcplcn-demo-utility');
+      await firmware.getByRole('button', { name: 'Проверить статус' }).click();
+      await expect(firmware.getByRole('status')).toHaveCount(0);
+      await expect(firmware.locator('.notice.success')).toHaveCount(0);
       page.off('request', recordUpload);
     }
     const viewer = await browser.newContext({ viewport: { width: 390, height: 900 } });

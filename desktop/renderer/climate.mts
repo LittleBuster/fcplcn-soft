@@ -36,6 +36,7 @@ function controls(s: State, d: Channel) {
     d.online &&
     d.setpointWritable &&
     valid(d.setpointC);
+  const commandBase = esc(d.commandBase || '');
   return `<div class="climate-readings row">
   <div class="climate-current">
    <div><h2>${esc(d.room || d.name)}</h2>
@@ -45,9 +46,9 @@ function controls(s: State, d: Channel) {
   <div class="climate-target">
    <span>${writable ? '' : icon('lock', 14)} Заданная температура</span>
    <div class="climate-adjust">
-    ${writable ? `<button type="button" data-adjust="-1" aria-label="Уменьшить заданную температуру">${icon('minus')}</button>` : ''}
+    ${writable ? `<button type="button" data-adjust="-1" data-command-base="${commandBase}" aria-label="Уменьшить заданную температуру">${icon('minus')}</button>` : ''}
     <strong>${d.online && valid(d.setpointC) ? fmtSetpoint(d.setpointC) + ' °C' : '—'}</strong>
-    ${writable ? `<button type="button" data-adjust="1" aria-label="Увеличить заданную температуру">${icon('plus')}</button>` : ''}
+    ${writable ? `<button type="button" data-adjust="1" data-command-base="${commandBase}" aria-label="Увеличить заданную температуру">${icon('plus')}</button>` : ''}
    </div>
   </div>
  </div>`;

@@ -11,6 +11,7 @@ export interface PlannedTarget {
   bootId: string | null;
   connectionGeneration?: number;
   revision?: unknown;
+  valve?: { wasOpen: boolean; closeSequence: unknown };
 }
 
 export type TargetBlock = { status: 'rejected' | 'unavailable' | 'skipped'; error: string };

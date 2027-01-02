@@ -11,6 +11,12 @@
 namespace backup_test {
 /** @brief Restore the fixture to its initial state for an independent case. */
 void reset();
+/** @brief Freeze committed NVS and external memory until the next hardware reboot. */
+void cut_power();
+/** @brief Count all external-memory operations, including attempts while disconnected. */
+unsigned memory_accesses();
+/** @brief Count successful NVS opens, including read-only access. */
+unsigned nvs_opens();
 /** @brief Reset volatile I/O state without erasing persisted configuration. */
 void reboot_hardware();
 /**
@@ -74,6 +80,8 @@ unsigned nvs_commits();
 unsigned fram_commits();
 /** @brief Inject a FRAM persistence error. */
 void fail_fram_commit();
+/** @brief Time out the next read of the journal's guard-zone extension. */
+void timeout_guard_extension();
 /**
  * @brief Attach or detach the simulated external memory.
  * @param value Sample or setting supplied to the fixture.

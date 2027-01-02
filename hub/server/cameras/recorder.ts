@@ -197,7 +197,7 @@ export class CameraRecorder {
 
   /** @brief Return available recording intervals. */
   async archive(camera: StoredCamera, from: number, to: number): Promise<CameraArchive> {
-    const clips = (await this.storage?.clips(camera.id, from, to)) ?? [];
+    const clips = await this.archiveStorage.clips(camera.id, from, to);
     const intervals = clips.map(({ startAt, endAt }) => ({
       startAt: Math.max(from, startAt),
       endAt: Math.min(to, endAt),

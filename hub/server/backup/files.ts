@@ -2,7 +2,7 @@
  * @file files.ts
  * @brief The portable state boundary. No blind recursive copies of mounts, caches or sessions.
  */
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
   access,
@@ -29,6 +29,7 @@ import { readMonitorFile } from '../cameras/monitor.js';
 import { HubCloudStore } from '../cloud/store.js';
 import type { HubConfig } from '../config.js';
 import { CredentialStore } from '../credentials.js';
+import { recoverReplacement } from '../durable-replace.js';
 import { decodeStoredHouse } from '../house-security.js';
 import { PlcMqttAccounts } from '../plc-mqtt.js';
 import { PultSettingsStore, TileLayoutStore, tileLayoutBytes } from '../pult-settings.js';
@@ -39,6 +40,7 @@ import { readTelegramFile } from '../telegram/store.js';
 import { BackupError, maxBytes } from './archive.js';
 import { databaseFiles } from './database.js';
 
+const recoverableFiles = new Set(['devices.json', 'scenes.json', 'house-security.json']);
 const common = [
   'devices.json',
   'pult.json',
@@ -125,8 +127,8 @@ export async function syncDir(path: string) {
     await parent.close();
   }
 }
-/** @brief Write a replacement file through a temporary path. */
-export async function atomic(path: string, value: string, mode = 0o600) {
+/** @brief Notify the caller when the replacement becomes visible, before directory sync. */
+export async function atomic(path: string, value: string, mode = 0o600, onRenamed?: () => void) {
   const temporary = path + '.' + randomUUID();
   const file = await open(temporary, 'wx', mode);
   try {
@@ -138,6 +140,7 @@ export async function atomic(path: string, value: string, mode = 0o600) {
       await file.close();
     }
     await rename(temporary, path);
+    onRenamed?.();
     await syncDir(dirname(path));
   } finally {
     await rm(temporary, { force: true });
@@ -184,6 +187,7 @@ async function collect(
   paths: string[],
 ) {
   const path = join(config.dataDir, name);
+  if (recoverableFiles.has(name)) recoverReplacement(path);
   if (!(await exists(path))) return;
   const info = await lstat(path);
   if (info.isDirectory()) {
@@ -301,6 +305,69 @@ async function brokerFiles(config: HubConfig, root: string) {
     ),
   };
 }
+/** @brief Separate restores even when the previous hub's edits and clock are unavailable. */
+function restoredRevision(highest: number, limit: number, file: string) {
+  // Skip at least the first edit after the ZIP and leave room for a subsequent save.
+  // A bounded random gap reduces collisions with unseen edits on the old installation.
+  // Spend at most 1/256 of the remaining range per restore until only small gaps fit.
+  const remaining = limit - highest - 1;
+  if (remaining < 2) throw new BackupError('Исчерпан счётчик версий в ' + file);
+  const gap = Math.max(2, Math.floor(remaining / 256));
+  return highest + randomInt(Math.max(2, Math.floor(gap / 2)), gap + 1);
+}
+
+/** @brief Fence clients that stay connected through the cloud across a restore.
+ * Change only the staged settings, once, before the recoverable switch. Keep
+ * historical runs, the original ZIP and the rollback copy at their old revisions.
+ */
+export async function refreshEditorRevisions(incoming: string, previous: string) {
+  // A replacement hub may have no local counters. Reserve the upper half of the
+  // 32-bit scene range for edits even if the system clock is far in the future.
+  const floor = Math.min(Math.floor(Date.now() / 1000), 0x7fff_ffff);
+  for (const [file, collection] of [
+    ['scenes.json', 'definitions'],
+    ['cameras.json', 'cameras'],
+    ['camera-monitor.json', 'screens'],
+    ['pult.json', null],
+  ] as const) {
+    const staged = join(incoming, 'app', file);
+    const saved = join(previous, 'app', file);
+    const present = await exists(staged);
+    if (!present && collection && collection !== 'screens') continue;
+    const document = present
+      ? await json(staged)
+      : collection === 'screens'
+        ? { version: 1, screens: [] }
+        : { version: 1, revision: 0, temperatureSource: null };
+    const limit = collection === 'definitions' ? 0xffff_ffff : Number.MAX_SAFE_INTEGER;
+    const rows = (data: Record<string, unknown> | undefined): { revision: number }[] => {
+      const entries = collection ? data?.[collection] : [data];
+      return Array.isArray(entries) ? entries : [];
+    };
+    let highest = floor;
+    if (await exists(saved)) {
+      // A damaged old preference file must not prevent recovery from a valid copy.
+      const old = await json(saved).catch((error) => {
+        if (!(error instanceof SyntaxError)) throw error;
+      });
+      if (collection === 'screens' && Number.isSafeInteger(old?.revisionFloor))
+        highest = Math.max(highest, old.revisionFloor);
+      for (const row of rows(old))
+        if (Number.isSafeInteger(row?.revision) && row.revision <= limit)
+          highest = Math.max(highest, row.revision);
+    }
+    const restored = rows(document);
+    if (!restored.length && collection !== 'screens') continue;
+    if (collection === 'screens') highest = Math.max(highest, document.revisionFloor ?? 0);
+    for (const row of restored) highest = Math.max(highest, row.revision);
+    const revision = restoredRevision(highest, limit, file);
+    // Missing monitor slots start at revisionFloor + 1 when they are recreated.
+    if (collection === 'screens') document.revisionFloor = revision - 1;
+    for (const row of restored) row.revision = revision;
+    await atomic(staged, JSON.stringify(document) + '\n');
+  }
+}
+
 /** @brief Validate restored files against the target installation. */
 export async function validateFiles(config: HubConfig, product: Product, root: string) {
   const app = join(root, 'app');
@@ -325,7 +392,7 @@ export async function validateFiles(config: HubConfig, product: Product, root: s
     if (cloud.error) throw bad();
     const cameras = new CameraStore(app).cameras.length;
     const screens = (await exists(path('camera-monitor.json')))
-      ? readMonitorFile(await json(path('camera-monitor.json'))).length
+      ? readMonitorFile(await json(path('camera-monitor.json'))).screens.length
       : 0;
     readTelegramFile(path('telegram.json'));
     const devices = new Set(Object.keys(labels));
@@ -402,6 +469,7 @@ export async function installFiles(config: HubConfig, root: string, importing: b
   const auth = config.mode === 'mqtt' ? await brokerFiles(config, root) : undefined;
   for (const name of roots(config)) {
     const target = join(app, name);
+    if (recoverableFiles.has(name)) recoverReplacement(target);
     const from = join(source, name);
     if (await exists(from)) {
       const next = target + '.restore';

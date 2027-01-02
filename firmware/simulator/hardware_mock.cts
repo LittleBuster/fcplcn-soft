@@ -4,6 +4,7 @@
  */
 'use strict';
 import type { SimRecord } from './model.ts';
+const { setTimeout: wait }: typeof import('node:timers/promises') = require('node:timers/promises');
 const {
   framProfile,
   eepromBoardId,
@@ -56,6 +57,13 @@ function createHardwareMock({
   const currentSensorGpios = [39, 40, 17, 18, 1, 2, 38, 44];
   const channelCount = (relay: boolean) =>
     profile()?.capabilities?.[relay ? 'relays' : 'inputs'] ?? 16;
+  /** @brief Commit a validated manual or controller write only with relay feedback. */
+  function writeRelay(index: number, value: boolean) {
+    const error = faults.relayWrite || faults.relays;
+    if (error) return error;
+    relayValues[index] = value;
+    return '';
+  }
   const startedAt = Date.now();
   let inputOverride: boolean[] | undefined;
   let analogOverride: number[] | undefined;
@@ -69,6 +77,7 @@ function createHardwareMock({
   let activeRequests = 0;
   let maxActiveRequests = 0;
   let stateStorageSource = () => ({});
+  let relayConfig = () => '';
   let stateStorageSignature = '';
   let stateStorageGeneration = 0;
   const currentPinMap = [
@@ -122,8 +131,8 @@ function createHardwareMock({
     ['usb-dm', 19, 'usb'],
     ['usb-dp', 20, 'usb'],
   ].map(([name, gpio, direction]) => ({ name, gpio, direction }));
-  const delay = (ms: number) =>
-    new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(Number(ms) || 0, 0), 3000)));
+  const delay = (ms: number, signal?: AbortSignal) =>
+    wait(Math.min(Math.max(Number(ms) || 0, 0), 3000), undefined, { signal });
   /** @brief Report the active profile memory and saved states without accessing a device. */
   function stateStorageSnapshot() {
     const activeProfile = profile();
@@ -281,6 +290,7 @@ function createHardwareMock({
         appPartitionBytes: 6 * 1024 ** 2,
         appPartitionLabel: 'ota_0',
       },
+      relayConfig: relayConfig(),
       relays: channels(relayValues.slice(0, channelCount(true)), true),
       inputs: channels(inputs, false),
       ...(analogInputs.length && faults.analog !== 'legacy' ? { analogInputs } : {}),
@@ -402,9 +412,10 @@ function createHardwareMock({
     },
     stateStorageSnapshot,
     /** @brief Read saved controller settings lazily after all virtual services are initialized. */
-    setStateStorageSource(read: () => SimRecord) {
+    setStateStorageSource(read: () => SimRecord, bindings: () => string) {
       if (typeof read !== 'function') throw new TypeError('Expected a state storage source');
       stateStorageSource = read;
+      relayConfig = bindings;
     },
     // Internal mock adapter for autonomous controllers, never an HTTP route.
     /** @brief Write a simulated relay and return an empty diagnostic only on success. */
@@ -412,9 +423,7 @@ function createHardwareMock({
       const index = relayValues.findIndex((_, i) => id === `rly-0/${i + 1}`);
       if (index < 0 || index >= channelCount(true) || typeof value !== 'boolean')
         return 'Неизвестное реле';
-      if (faults.relayWrite || faults.relays) return faults.relayWrite || faults.relays;
-      relayValues[index] = value;
-      return '';
+      return writeRelay(index, value);
     },
     /** @brief Reserve a digital input for its controller so manual operations respect ownership. */
     lockInput(id: string) {
@@ -422,8 +431,10 @@ function createHardwareMock({
         id,
       );
       if (index < 0) throw new Error('Unknown simulated input');
-      if (!inputLocks.has(index))
-        inputLocks.set(index, inputOverride ? inputOverride[index] : true);
+      if (!inputLocks.has(index)) {
+        const idleLevel = profile()?.boardId !== eepromBoardId;
+        inputLocks.set(index, inputOverride?.[index] ?? idleLevel);
+      }
     },
     /** @brief Release the digital input when its controller binding is removed. */
     unlockInput(id: string) {
@@ -509,7 +520,7 @@ function createHardwareMock({
       });
     },
     /** @brief Access the assigned virtual relay using the simulator hardware contract. */
-    async relay(data: SimRecord) {
+    async relay(data: SimRecord, signal?: AbortSignal, checkCommand?: () => void) {
       return request(async () => {
         relayRequests++;
         const index =
@@ -521,11 +532,13 @@ function createHardwareMock({
         if (index < 0 || index >= channelCount(true))
           return { status: 404, data: { error: 'Неизвестное реле' } };
         const requestedBoardId = profile()?.boardId;
-        await delay(faults.relayDelayMs);
+        await delay(faults.relayDelayMs, signal);
+        signal?.throwIfAborted();
+        checkCommand?.();
         if (requestedBoardId !== profile()?.boardId)
           return { status: 409, data: { error: 'Аппаратный профиль изменился' } };
-        if (faults.relayWrite) return { status: 503, data: { error: faults.relayWrite } };
-        relayValues[index] = data.value;
+        const error = writeRelay(index, data.value);
+        if (error) return { status: 503, data: { error } };
         return { status: 200, data: { ok: true, hardware: snapshot() } };
       });
     },

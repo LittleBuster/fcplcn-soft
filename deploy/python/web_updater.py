@@ -199,6 +199,12 @@ class WebUpdater:
             "currentVersion": stack.record.get(self.version_key),
         }
         self.view.pop("nonce", None)
+        try:
+            require_recovered(self.state)
+        except DeploymentError as error:
+            self.publish("error", message=str(error), checkedAt=timestamp())
+            self.next_check = time.monotonic() + 60
+            return
         if last.get("version") == current:
             self.publish("done", progress=100, message=self.done)
         elif last["status"] == "updating":

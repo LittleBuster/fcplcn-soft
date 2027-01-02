@@ -25,6 +25,7 @@
 namespace management_test {
 extern unsigned scans;
 extern std::int64_t unix_time;
+extern std::function<void()> during_hardware_read;
 }  // namespace management_test
 
 namespace {
@@ -103,8 +104,11 @@ void step()
     socket_controller_test_step();
 }
 
-/** @brief Initialize real config/auth/controllers on isolated fake NVS and FRAM. */
-void boot()
+/**
+ * @brief Initialize real config/auth/controllers on isolated fake NVS and FRAM.
+ * @param fresh Erase storage for a new case or preserve it across a simulated restart.
+ */
+void boot(bool fresh = true)
 {
     socket_controller_test_reset();
     auth_test_reset();
@@ -112,7 +116,10 @@ void boot()
     meteo_fake::reset();
     ibutton_fake::reset();
     backup_test::clear_pending();
-    backup_test::reset();
+    if (fresh)
+        backup_test::reset();
+    else
+        backup_test::reboot_hardware();
     REQUIRE(settings_store_init() == ESP_OK);
     REQUIRE(config_init() == ESP_OK);
     REQUIRE(board_profile_activate(config_get().hardware.boardId));
@@ -379,6 +386,21 @@ void controllers()
             "thermostats",
             R"([{"id":"heat","name":"Heat","relayId":"rly-0/3","meteoId":"room","inputId":"","mode":"heating","setpointC":22,"hysteresisC":1}])"))
         == 200);
+    const auto check_binding = [&](const std::string& module, const std::string& id) {
+        const auto revision = f.revision(module);
+        const auto enable = [&](unsigned base) {
+            return status(f.call("POST",
+                                 "/controllers/" + module + "/enabled",
+                                 "{\"id\":\"" + id + "\",\"value\":true,\"baseRevision\":"
+                                     + std::to_string(base) + "}"));
+        };
+        REQUIRE(enable(0) == 400);
+        REQUIRE(enable(revision + 1) == 409);
+        REQUIRE(enable(revision) == 200);
+        auto current = parse(f.call("GET", "/controllers/" + module).payload);
+        REQUIRE(field(field(current.get(), "data"), "commandRevisionVersion")->valuedouble == 1);
+    };
+    check_binding("thermostats", "heat");
     REQUIRE(
         status(f.call("POST", "/controllers/thermostats/enabled", R"({"id":"heat","value":false})"))
         == 200);
@@ -393,13 +415,22 @@ void controllers()
     step();
     step();
     step();
-    REQUIRE(status(f.call("POST", "/controllers/security/armed", R"({"value":true})")) == 200);
+    const auto guardRevision = f.revision("security");
+    const auto arm = [&](unsigned expected) {
+        return status(f.call("POST",
+                             "/controllers/security/armed",
+                             R"({"value":true,"baseRevision":)" + std::to_string(expected) + "}"));
+    };
+    REQUIRE(arm(0) == 400);
+    REQUIRE(arm(guardRevision + 1) == 409);
+    REQUIRE(arm(guardRevision) == 200);
     REQUIRE(status(f.call("POST", "/controllers/security/armed", R"({"value":false})")) == 200);
     REQUIRE(
         status(f.configure(
             "tanks",
             R"([{"id":"tank","name":"Tank","pumpRelayId":"rly-0/4","valveRelayId":"rly-0/5","levelInputs":["in-0/4","in-0/5"],"fillLevel":2}])"))
         == 200);
+    check_binding("tanks", "tank");
     REQUIRE(status(f.call("POST", "/controllers/tanks/enabled", R"({"id":"tank","value":true})"))
             == 200);
     backup_test::input(3, false);
@@ -416,6 +447,7 @@ void controllers()
             "irrigation",
             R"([{"id":"garden","name":"Garden","relayId":"rly-0/6","tankId":"tank","days":[1,5],"startTime":"07:30","durationMinutes":15}])"))
         == 200);
+    check_binding("irrigation", "garden");
     REQUIRE(
         status(f.call("POST", "/controllers/irrigation/enabled", R"({"id":"garden","value":true})"))
         == 200);
@@ -472,6 +504,69 @@ void ownership()
             == 409);
     REQUIRE(status(f.call("POST", "/hardware/relay", R"({"id":"rly-0/4","value":true})")) == 200);
     REQUIRE(backup_test::relay(3));
+}
+
+/** @brief A manual ON captured before a socket claimed the relay cannot become its saved state. */
+void relay_binding()
+{
+    Fixture f;
+    const auto snapshot = [&] {
+        const auto reply = f.call("GET", "/hardware");
+        REQUIRE(status(reply) == 200);
+        const auto root = parse(reply.payload);
+        const auto* token = field(field(root.get(), "data"), "relayConfig");
+        return token ? print(token) : std::string();
+    };
+    const auto command = [&](const std::string& token) {
+        auto body = std::string(R"({"id":"rly-0/1","value":true)");
+        if (!token.empty())
+            body += R"(,"relayConfig":)" + token;
+        return f.call("POST", "/hardware/relay", body + "}");
+    };
+    const auto before = snapshot();
+    REQUIRE(status(f.configure("sockets",
+                               R"([{"id":"plug","name":"Plug","relayId":"rly-0/1","inputId":""}])"))
+            == 200);
+    REQUIRE(!backup_test::relay(0));
+    const auto events = backup_test::events();
+    const auto commits = backup_test::commits();
+    const auto stale = status(command(before));
+    const bool on = backup_test::relay(0);
+    const bool unchanged = events == backup_test::events() && commits == backup_test::commits();
+    boot(false);
+    std::cout << "Stale ON: status=" << stale << ", relay=" << on
+              << ", after reboot=" << backup_test::relay(0) << '\n';
+    REQUIRE(stale == 409);
+    REQUIRE(!on && unchanged && !backup_test::relay(0));
+
+    const auto current = snapshot();
+    REQUIRE(!before.empty() && before != current);
+    REQUIRE(status(command("null")) == 400);
+    REQUIRE(status(command(R"("")")) == 400);
+    REQUIRE(status(command("\"" + std::string(161, 'x') + "\"")) == 400);
+    REQUIRE(!backup_test::relay(0));
+    const auto confirmed = command(current);
+    REQUIRE(status(confirmed) == 200);
+    const auto root = parse(confirmed.payload);
+    REQUIRE(print(field(field(field(root.get(), "data"), "hardware"), "relayConfig")) == current);
+    REQUIRE(backup_test::relay(0));
+    boot(false);
+    REQUIRE(backup_test::relay(0));
+
+    // A settings writer may release the socket between I/O sampling and building the response.
+    const auto assigned = snapshot();
+    const auto release = parse(R"({"enabled":true,"items":[],"baseRevision":)"
+                               + std::to_string(f.revision("sockets")) + "}");
+    management_test::during_hardware_read = [&] {
+        std::string error;
+        REQUIRE(socket_controller_update(release.get(), error) == SocketResult::Ok);
+    };
+    const auto interrupted = snapshot();
+    management_test::during_hardware_read = {};
+    REQUIRE(assigned == interrupted);
+    REQUIRE(!backup_test::relay(0));
+    REQUIRE(status(command(interrupted)) == 409);
+    REQUIRE(!backup_test::relay(0));
 }
 
 /** @brief Queue bounded hardware and sensor searches without synchronous physical bus scans. */
@@ -751,13 +846,23 @@ void leaks()
                           + extra + "}");
     };
     const auto automatic = [&]() {
-        return open(revision, "water", R"(,"automatic":true)");
+        return open(revision, "water", R"(,"automatic":true,"closeSequence":0)");
     };
     REQUIRE(status(f.call("POST", "/controllers/leaks/valve", R"({"id":"water","open":true})"))
             == 400);
     for (const auto* invalid : {"0", "-1", "1.5", "4294967296", "true", "\"2\"", "null"})
         REQUIRE(status(open(invalid)) == 400);
     REQUIRE(status(open(revision, "water", R"(,"automatic":"true")")) == 400);
+    REQUIRE(status(open(revision, "water", R"(,"automatic":true)")) == 400);
+    REQUIRE(status(f.call("POST",
+                          "/controllers/leaks/valve",
+                          R"({"id":"water","open":false,"closeSequence":0})"))
+            == 400);
+    for (const auto* invalid : {"-1", "1.5", "4294967296", "true", "\"2\"", "null"})
+        REQUIRE(status(open(revision,
+                            "water",
+                            std::string(R"(,"automatic":true,"closeSequence":)") + invalid))
+                == 400);
     REQUIRE(status(f.call("POST",
                           "/controllers/leaks/valve",
                           R"({"id":"water","open":false,"automatic":true})"))
@@ -772,9 +877,17 @@ void leaks()
     for (unsigned n = 0; n < 4; ++n)
         step();
 
+    // The scene check saw the utility sensor go offline between worker ticks.
+    const auto manual = [&](unsigned sequence) {
+        return open(revision, "utility", R"(,"closeSequence":)" + std::to_string(sequence));
+    };
+    REQUIRE(status(open(revision, "utility")) == 409 && !backup_test::relay(1));
+    REQUIRE(status(manual(0)) == 409 && !backup_test::relay(1));
+    REQUIRE(status(manual(1)) == 200 && backup_test::relay(1));
+    // The opening check is the only observer of this short wet sample.
     backup_test::input(1, false);
     REQUIRE(status(automatic()) == 409 && !backup_test::relay(0));
-    step();
+    REQUIRE(!backup_test::relay(1));
     backup_test::input(1, true);
     for (unsigned n = 0; n < 4; ++n)
         step();
@@ -783,7 +896,17 @@ void leaks()
     const auto* reason = cJSON_GetStringValue(field(field(latched.get(), "data"), "error"));
     REQUIRE(reason
             && std::string_view(reason).find("Зафиксирована протечка") != std::string_view::npos);
-    REQUIRE(status(open(revision, "utility")) == 200 && backup_test::relay(1));
+    // A delayed confirmation made before the incident cannot acknowledge the new alarm.
+    REQUIRE(status(open(revision, "utility")) == 409 && !backup_test::relay(1));
+    REQUIRE(status(manual(1)) == 409 && !backup_test::relay(1));
+    backup_test::input(1, false);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    backup_test::input(1, true);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    REQUIRE(status(manual(2)) == 409 && !backup_test::relay(1));
+    REQUIRE(status(manual(3)) == 200 && backup_test::relay(1));
 
     const auto commits = backup_test::fram_commits();
     const auto opened = automatic();
@@ -793,16 +916,35 @@ void leaks()
     const auto* data = field(value.get(), "data");
     REQUIRE(cJSON_IsTrue(field(data, "ok")) && field(data, "ports"));
     REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(field(data, "items"), 0), "valveOpen")));
+    std::string error;
+    const auto close = parse(R"({"id":"water","open":false})");
+    REQUIRE(controller_leak_set_valve(close.get(), error) == ControllerResult::Ok);
+    REQUIRE(status(automatic()) == 409 && !backup_test::relay(0));
+    REQUIRE(controller_leak_set_valve(close.get(), error) == ControllerResult::Ok);
+    REQUIRE(status(open(revision, "water", R"(,"automatic":true,"closeSequence":1)")) == 409);
+    REQUIRE(!backup_test::relay(0));
+    const auto after = parse(f.call("GET", "/controllers/leaks").payload);
+    const auto* zones = field(field(after.get(), "data"), "items");
+    REQUIRE(field(cJSON_GetArrayItem(zones, 0), "closeSequence")->valueint == 2);
+    REQUIRE(field(cJSON_GetArrayItem(zones, 1), "closeSequence")->valueint == 3);
+    REQUIRE(status(open(revision, "water", R"(,"automatic":true,"closeSequence":2)")) == 200);
+    REQUIRE(backup_test::relay(0));
     REQUIRE(status(f.call("POST", "/controllers/leaks/state", R"({"id":"water","value":true})"))
             == 404);
     REQUIRE(status(f.call("POST", "/hardware/relay", R"({"id":"rly-0/1","value":true})")) == 409);
     REQUIRE(status(f.call(
                 "POST", "/controllers/leaks/valve", R"({"id":"water","open":false,"value":true})"))
             == 400);
+    // A manual open must also latch an intervening pulse, even with no worker tick.
+    const auto beforePulse = backup_test::fram_commits();
     backup_test::input(0, false);
-    step();
+    REQUIRE(status(open(revision, "water", R"(,"closeSequence":2)")) == 503);
     REQUIRE(!backup_test::relay(0));
-    REQUIRE(status(open(revision)) == 503);
+    REQUIRE(backup_test::fram_commits() > beforePulse);
+    backup_test::input(0, true);
+    REQUIRE(status(open(revision)) == 409);
+    REQUIRE(status(open(revision, "water", R"(,"closeSequence":2)")) == 409);
+    REQUIRE(status(open(revision, "water", R"(,"closeSequence":3)")) == 503);
     REQUIRE(status(f.call("POST", "/controllers/leaks/valve", R"({"id":"water","open":false})"))
             == 200);
     const auto read = f.call("GET", "/controllers/leaks");
@@ -952,6 +1094,7 @@ int main(int argc, char** argv)
         {"config", config},
         {"controllers", controllers},
         {"ownership", ownership},
+        {"relay_binding", relay_binding},
         {"scans", scans},
         {"user", user},
         {"time", clock_case},

@@ -4,18 +4,12 @@
  */
 import { createRequire } from 'node:module';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
 import { performance } from 'node:perf_hooks';
+import { storedFileInfo } from '../../shared/node/stored-file.js';
 import type { ControllerKind, ManagementReply, ManagementRequest } from '../../shared/types.js';
 import { controllerKinds } from '../../shared/types.js';
 import type { BoilerProtectionReport, PowerAlarmStatus } from '../engine-types.js';
@@ -60,6 +54,14 @@ interface Fixture {
   config: Data & { revision: number; device: { name: string }; hardware: { boardId: string } };
   activeBoardId: string;
   controllers: {
+    reboot(boardId?: string): void;
+    withCommandGuard<T>(check: () => string, dispatch: () => T): T;
+    checkButtonTarget(
+      kind: ControllerKind,
+      id: string,
+      expected: boolean,
+      baseRevision?: number,
+    ): string;
     snapshot(): Record<ControllerKind, ModuleData> & {
       heating: {
         enabled: boolean;
@@ -88,7 +90,13 @@ interface Fixture {
       power: Pick<PowerAlarmStatus, 'enabled' | 'items'>;
     };
     exportSettings(): Record<ControllerKind, Data>;
-    irrigationWaterSource(): { id: string; name: string; water: boolean | null }[];
+    irrigationWaterSource(): {
+      id: string;
+      name: string;
+      water: boolean | null;
+      waterSinceMs?: number;
+    }[];
+    setIrrigationTime(wall: number, monotonic: number): void;
     setRemoteIrrigationTanks(
       rows: { id: string; name: string; deviceName: string; waterAvailable: boolean | null }[],
       ttlMs: number,
@@ -123,6 +131,8 @@ interface Fixture {
     modules: Record<
       ControllerKind,
       {
+        setFaults(values: Data): void;
+        counts: Record<string, number>;
         state?(body: Data): Promise<Result>;
         enabled?(body: Data, baseRevision?: number): Promise<Result>;
         armed?(body: Data): Promise<Result>;
@@ -151,7 +161,12 @@ interface Fixture {
     }): void;
     close(): void;
   };
-  hardware: { setInputLevel(id: string, level: boolean): void };
+  hardware: {
+    setInputLevel(id: string, level: boolean): void;
+    setFaults(values: Data): void;
+    readonly relayRequests: number;
+    snapshot(): { relays: Data[]; inputs: { id: string; activeHigh: boolean }[] };
+  };
   firmware: { snapshot(): { version: string; imageId: string; runningPartition: string } };
   setMeteoTemperature(id: string, value: number): void;
 }
@@ -171,9 +186,13 @@ export function demoBoard(id = defaultProfiles[0].boardId) {
 export const { demoRoms } = require(
   fileURLToPath(new URL('../../firmware/simulator/meteo_mock.cts', import.meta.url)),
 ) as { demoRoms(port: string): string[] };
-export const { demoKeys } = require(
+const { demoKeys, securityInputLevel } = require(
   fileURLToPath(new URL('../../firmware/simulator/security_mock.cts', import.meta.url)),
-) as { demoKeys: string[] };
+) as {
+  demoKeys: string[];
+  securityInputLevel(sensorType: string, active: boolean, activeHigh: boolean): boolean;
+};
+export { demoKeys };
 const { emptyHeating } = require(
   fileURLToPath(new URL('../../firmware/simulator/heating_mock.cts', import.meta.url)),
 ) as { emptyHeating(): Data };
@@ -231,7 +250,7 @@ export class DemoPLC {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.file = join(directory, 'config.json');
     let stored: { backup: Data; revision: number; firmware?: Data } | undefined;
-    if (existsSync(this.file)) {
+    if (storedFileInfo(this.file)) {
       const bytes = readFileSync(this.file);
       if (bytes.length > 131_072) throw new Error('Слишком большой конфиг виртуального PLC');
       stored = JSON.parse(bytes.toString('utf8')) as typeof stored;
@@ -240,7 +259,7 @@ export class DemoPLC {
     }
     const { boardId } = demoBoard(preset.boardId);
     const controllerFile = join(directory, 'controllers.json');
-    const seeded = !existsSync(controllerFile);
+    const seeded = !storedFileInfo(controllerFile);
     if (seeded) {
       const settings = stored?.backup.controllers as Record<ControllerKind, Data> | undefined;
       const controllers = settings
@@ -284,8 +303,12 @@ export class DemoPLC {
       statePath: controllerFile,
       boardId,
       deviceId: preset.id,
+      waterUptimeMs: () => this.uptimeMs(),
       mac: 'AA:BB:CC:11:22:' + preset.macSuffix,
       managementToken: this.token,
+      onReboot: () => this.didReboot(),
+      managementCurrent: (boot: string, deadline: number) =>
+        !this.stopped && boot === this.bootId && this.uptimeMs() < deadline,
       initialBackup: stored?.backup,
       initialFirmware: stored?.firmware,
       exchangeRs485Coil,
@@ -502,32 +525,57 @@ export class DemoPLC {
   /** @brief Pass one high-level command to the virtual controller. */
   private async applyCommand(kind: ControllerKind, packet: CommandPacket): Promise<Result> {
     if (this.stopped) throw new Error('Demo stopped');
-    if (packet.bootId !== this.bootId || packet.expiresAtUptimeMs <= this.uptimeMs())
-      return { status: 409, data: { error: 'Команда устарела' } };
-    if (
-      kind === 'security' &&
-      ('hubEpoch' in packet || 'modeRevision' in packet || 'leaseSequence' in packet)
-    ) {
-      const lease = this.freshSecurityLease();
-      if (
-        !lease ||
-        packet.hubEpoch !== lease.hubEpoch ||
-        packet.modeRevision !== lease.modeRevision ||
-        packet.leaseSequence !== lease.leaseSequence
-      )
-        return { status: 409, data: { error: 'Сессия охраны устарела' } };
+    const { expected } = packet;
+    if (expected !== undefined) {
+      if (typeof expected !== 'boolean' || kind === 'security')
+        return { status: 400, data: { error: 'invalid_expected_state' } };
+      if (expected === packet.value)
+        return { status: 400, data: { error: 'Некорректное действие кнопки' } };
     }
-    const module = this.fixture.controllers.modules[kind];
-    const result =
+    const check = () => {
+      if (
+        this.stopped ||
+        packet.bootId !== this.bootId ||
+        !Number.isSafeInteger(packet.expiresAtUptimeMs) ||
+        this.uptimeMs() >= packet.expiresAtUptimeMs
+      )
+        return 'Команда устарела';
+      if (
+        kind === 'security' &&
+        ('hubEpoch' in packet || 'modeRevision' in packet || 'leaseSequence' in packet)
+      ) {
+        const lease = this.freshSecurityLease();
+        if (
+          !lease ||
+          packet.hubEpoch !== lease.hubEpoch ||
+          packet.modeRevision !== lease.modeRevision ||
+          packet.leaseSequence !== lease.leaseSequence
+        )
+          return 'Сессия охраны устарела';
+      }
+      return '';
+    };
+    const stale = check();
+    if (stale) return { status: 409, data: { error: stale } };
+    const controllers = this.fixture.controllers;
+    const module = controllers.modules[kind];
+    const guard =
+      expected === undefined
+        ? check
+        : () =>
+            check() ||
+            controllers.checkButtonTarget(kind, packet.id, expected, packet.baseRevision);
+    const result = await controllers.withCommandGuard(guard, () =>
       kind === 'security'
-        ? await module.armed!({ value: packet.value })
+        ? module.armed!({ value: packet.value, baseRevision: packet.baseRevision })
         : kind === 'thermostats' || kind === 'tanks' || kind === 'irrigation'
-          ? await module.enabled!({ id: packet.id, value: packet.value }, packet.baseRevision)
-          : await module.state!({
+          ? module.enabled!({ id: packet.id, value: packet.value }, packet.baseRevision)
+          : module.state!({
               id: packet.id,
               value: packet.value,
               ...(packet.baseRevision !== undefined && { baseRevision: packet.baseRevision }),
-            });
+            }),
+    );
     if (result.status === 200) {
       if (kind === 'security') this.normalContacts();
       await this.persist();
@@ -568,6 +616,7 @@ export class DemoPLC {
           request.method,
           request.body,
           request.expiresAtUptimeMs,
+          request.bootId,
         );
         if (
           result.status === 200 &&
@@ -583,14 +632,12 @@ export class DemoPLC {
         }
         if (result.status === 200 && request.method === 'POST') {
           if (request.path === '/controllers/security/armed') this.normalContacts();
+          // Restarting operations persist the newly loaded configuration in didReboot().
           if (
-            request.path === '/reboot' ||
-            request.path === '/config/restore' ||
-            request.path === '/config/factory-reset' ||
-            request.path === '/firmware/finish'
+            !['/reboot', '/config/restore', '/config/factory-reset'].includes(request.path) &&
+            !request.path.startsWith('/firmware/') &&
+            !rs485Service.has(request.path)
           )
-            this.scheduleReboot();
-          else if (!request.path.startsWith('/firmware/') && !rs485Service.has(request.path))
             await this.persist();
         }
         if (result.status === 200 && request.path === '/status' && !Array.isArray(result.data))
@@ -612,43 +659,46 @@ export class DemoPLC {
   /** Release the virtual contacts after a key/web action, matching the original demo interaction. */
   private normalContacts(): void {
     const security = this.fixture.controllers.snapshot().security;
-    for (const item of security.items)
-      this.fixture.hardware.setInputLevel(String(item.inputId), item.sensorType === 'motion');
+    const { inputs } = this.fixture.hardware.snapshot();
+    for (const item of security.items) {
+      const input = inputs.find(({ id }) => id === item.inputId);
+      if (input)
+        this.fixture.hardware.setInputLevel(
+          input.id,
+          securityInputLevel(String(item.sensorType), false, input.activeHigh),
+        );
+    }
     for (let i = 0; i < 3; i++) this.fixture.controllers.advanceSecurityTime(25);
   }
 
-  /** @brief Queue a simulated device restart. */
-  private scheduleReboot(): void {
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      if (this.stopped) return;
-      this.bootId = this.preset.bootId + '-' + randomBytes(6).toString('hex');
-      this.began = performance.now();
-      this.baseUptime = 0;
-      this.heartbeatSequence = 0;
-      this.managementSequence = 0;
-      this.lastRequest = null;
-      this.securityLease = null;
-      this.retiredSecurityEpochs.clear();
-      this.securityEventSequence = 0;
-      this.buttonPressSequence = 0;
-      this.buttonCatalogueSequence = 0;
-      for (const kind of [
-        'sockets',
-        'lights',
-        'thermostats',
-        'security',
-        'tanks',
-        'irrigation',
-      ] as const)
-        this.sequences[kind] = 0;
-      void this.persist()
-        .then(() => {
-          if (!this.stopped) this.changed();
-        })
-        .catch(() => {});
-    }, 1200).unref();
-    this.timers.add(timer);
+  /** @brief Retire the transport identity in the same turn as the controller reset. */
+  private didReboot(): void {
+    if (this.stopped) return;
+    this.bootId = this.preset.bootId + '-' + randomBytes(6).toString('hex');
+    this.began = performance.now();
+    this.baseUptime = 0;
+    this.heartbeatSequence = 0;
+    this.managementSequence = 0;
+    this.lastRequest = null;
+    this.securityLease = null;
+    this.retiredSecurityEpochs.clear();
+    this.securityEventSequence = 0;
+    this.buttonPressSequence = 0;
+    this.buttonCatalogueSequence = 0;
+    for (const kind of [
+      'sockets',
+      'lights',
+      'thermostats',
+      'security',
+      'tanks',
+      'irrigation',
+    ] as const)
+      this.sequences[kind] = 0;
+    void this.persist()
+      .then(() => {
+        if (!this.stopped) this.changed();
+      })
+      .catch(() => {});
   }
 
   /** Bind only loopback; this random-token HTTP transport is never reachable through the hub UI. */
@@ -676,6 +726,7 @@ export class DemoPLC {
     method: 'GET' | 'POST' = 'GET',
     body?: Data,
     deadline?: number,
+    bootId = this.bootId,
   ): Promise<Result> {
     const base = await this.listen();
     if (this.stopped) throw new Error('Виртуальный PLC остановлен');
@@ -683,7 +734,14 @@ export class DemoPLC {
     if (remaining <= 0) throw new Error('Срок сервисного запроса истёк');
     const response = await fetch(base + '/api/v1' + path, {
       method,
-      headers: { 'x-fcplcn-management-token': this.token, 'Content-Type': 'application/json' },
+      headers: {
+        'x-fcplcn-management-token': this.token,
+        'Content-Type': 'application/json',
+        ...(deadline !== undefined && {
+          'x-fcplcn-demo-boot': bootId,
+          'x-fcplcn-demo-deadline': String(deadline),
+        }),
+      },
       ...(method === 'POST' ? { body: JSON.stringify(body || {}) } : {}),
       signal: AbortSignal.timeout(remaining),
     });

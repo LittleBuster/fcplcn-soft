@@ -37,6 +37,7 @@ import {
   footer,
   dashboard,
   visibleDevices,
+  reconcileFilters,
   homePicker,
   hero,
   canEditIllustration,
@@ -60,12 +61,18 @@ const preview = cloud.config.preview ? await import('./demo.mjs') : undefined;
 const root = document.querySelector<HTMLElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#dialog')!;
 const toast = document.querySelector<HTMLElement>('#toast')!;
+type ChannelDetails = Pick<Channel, 'id' | 'commandBase' | 'closeBase'> & {
+  home: string;
+  title: string;
+  body: string;
+};
 let state: State | null,
   pager: TilePages<Channel> | undefined,
   poll: ReturnType<typeof setTimeout>,
   notice: ReturnType<typeof setTimeout>,
   lastOrigin = '',
   confirmAction: (() => unknown) | undefined,
+  details: ChannelDetails | undefined,
   generation = 0,
   working = false;
 const pages: Record<string, (s: State) => string> = {
@@ -233,6 +240,7 @@ function notify(text: string, failed = false) {
 }
 /** @brief Show an application dialog with an optional confirmation action. */
 function modal(title: string, body: string, handler?: () => unknown) {
+  details = undefined;
   confirmAction = handler;
   dialog.innerHTML = `<div class="row modal-head"><h2 id="modal-title">${esc(title)}</h2><button class="bare" data-action="close" aria-label="Закрыть">${icon('close')}</button></div>${body}`;
   if (!dialog.open) dialog.showModal();
@@ -604,6 +612,7 @@ function render(automatic = false) {
   const s = state;
   if (!s) return;
   refreshSecurity(s);
+  refreshDetails(s);
   if (panel && !s.problem && !s.loading && panel.key === panelIdentity(s)) {
     // Keep editors, pending confirmations and selected periods alive across account polls.
     root.querySelector<HTMLElement>('.top')!.outerHTML = heading(s);
@@ -740,7 +749,7 @@ async function refresh(force = false, requestedHome?: string, automatic = false)
   try {
     if (
       !s.demo &&
-      (!dialog.open || dialog.querySelector<HTMLElement>('[data-sensor-cameras]')!) &&
+      (!dialog.open || details || dialog.querySelector<HTMLElement>('[data-sensor-cameras]')!) &&
       (force || Date.now() - s.homesStamp >= 60000)
     ) {
       const { user, homes } = await s.api.refreshAccount();
@@ -809,6 +818,7 @@ async function refresh(force = false, requestedHome?: string, automatic = false)
       ]);
       if (!current()) return;
       s.data = data;
+      reconcileFilters(s);
       s.objects?.set(home, data);
       if (s.tab === 'analytics') {
         await loadReport(s, current, force);
@@ -1124,25 +1134,29 @@ async function execute(action: WireObject, message: string) {
       root.classList.remove('waiting');
       s.pendingId = undefined;
     }
-    if (current()) {
+    // A quick scene can finish after navigation. A forced refresh would unmount
+    // the new panel and abort its requests, including an emergency valve close.
+    if (current() && (!action.sceneId || s.tab === 'dashboard')) {
       clearHistory(s);
       await refresh(true, undefined, s.tab === 'dashboard');
     }
   }
 }
 /** @brief Start the selected quick scenario. */
-function scene(i: number) {
+function scene(i: number, commandBase?: string) {
   if (!state?.data) return;
   const item = state.data.scenes[i];
   if (!item?.writable || state.home.role === 'viewer' || !state.data.online) return;
-  return execute({ sceneId: item.id }, 'Сценарий выполнен');
+  if (!state.demo && item.commandBase !== commandBase)
+    return notify('Сценарий изменился. Проверьте его перед запуском.', true);
+  return execute({ sceneId: item.id, commandBase }, 'Сценарий выполнен');
 }
 /** @brief Request a change in the selected device state. */
 function toggle(item: Channel) {
   if (!state?.data) return;
   if (!item.writable || !item.online || typeof item.value !== 'boolean' || !state.data.online)
     return;
-  const action = { id: item.id, value: !item.value };
+  const action = { id: item.id, value: !item.value, commandBase: item.commandBase };
   const send = () => {
     const current = state?.data?.devices.find((device: Channel) => device.id === item.id);
     if (!current?.writable || !current.online || current.value !== item.value)
@@ -1158,7 +1172,7 @@ function toggle(item: Channel) {
   );
 }
 /** @brief Change the requested thermostat setpoint. */
-function adjust(item: Channel, by: number) {
+function adjust(item: Channel, by: number, displayedBase?: string) {
   if (
     !item?.online ||
     !item.setpointWritable ||
@@ -1167,15 +1181,21 @@ function adjust(item: Channel, by: number) {
     state.home.role === 'viewer'
   )
     return;
+  // While history loads, the same zone ID can already refer to a different relay or boot.
+  if (!state.demo && (!item.commandBase || item.commandBase !== displayedBase)) {
+    render();
+    return notify('Настройки термостата изменились. Проверьте зону и повторите действие.', true);
+  }
   // The first step from a legacy fraction goes to the adjacent integer in that direction.
   const step = (value: number, direction: number) =>
     direction > 0 ? Math.min(125, Math.floor(value) + 1) : Math.max(-55, Math.ceil(value) - 1);
   let n = step(item.setpointC!, by);
+  const { id, commandBase } = item;
   modal(
     'Заданная температура',
     `<p>${esc(item.name)} · ${esc(item.room)}</p>
  <div class="stepper"><button data-step="-1" aria-label="Уменьшить">${icon('minus')}</button><strong>${n} °C</strong><button data-step="1" aria-label="Увеличить">${icon('plus')}</button></div>${buttonRow('Применить')}`,
-    () => execute({ id: item.id, setpointC: n }, 'Температура изменена'),
+    () => execute({ id, setpointC: n, commandBase }, 'Температура изменена'),
   );
   for (const b of dialog.querySelectorAll<HTMLElement>('[data-step]'))
     b.onclick = () => {
@@ -1195,6 +1215,17 @@ function valveActions(item: Channel) {
     <button data-valve="close" ${item.canClose ? '' : 'disabled'}>Перекрыть воду</button>
     ${canConfigure ? `<button class="primary" data-valve="open" ${item.canOpen ? '' : 'disabled'}>Открыть воду</button>` : ''}
   </div>`;
+}
+/** @brief Keep channel readings live without replacing confirmations or draft setpoints. */
+function refreshDetails(s: State) {
+  if (!dialog.open || !details) return;
+  const { home, id } = details;
+  const item = s.home?.id === home && s.data?.devices.find((channel) => channel.id === id);
+  if (!item || s.problem || s.tab !== 'dashboard') {
+    dialog.close();
+    return;
+  }
+  inspect(item);
 }
 /** @brief Open details for the selected channel. */
 function inspect(item: Channel) {
@@ -1236,24 +1267,50 @@ function inspect(item: Channel) {
         : 'Включить'
       : '';
   const artwork = thermostat ? thermostatDisplay(item).svg : icon(symbol(item), 42);
-  modal(
-    item.name,
-    `<div class="big-symbol ${tone(item)}">${artwork}</div>${rows.join('')}${item.controller === 'leaks' ? valveActions(item) : ''}${button ? `<div class="actions"><button data-action="confirm" class="primary">${button}</button></div>` : ''}`,
-    () => {
-      if (thermostat) {
-        if (!state) return;
-        state.selected = item.id;
-        navigate('thermo');
-      } else if (canSwitch) toggle(item);
-    },
-  );
-  const home = state!.home.id;
+  const home = state.home.id;
+  const body = `<div class="big-symbol ${tone(item)}">${artwork}</div>${rows.join('')}${item.controller === 'leaks' ? valveActions(item) : ''}${button ? `<div class="actions"><button data-action="confirm" class="primary">${button}</button></div>` : ''}`;
+  const { id, name: title, commandBase, closeBase } = item;
+  const updating = dialog.open && details?.id === id && details.home === home;
+  if (
+    updating &&
+    details?.title === title &&
+    details.body === body &&
+    details.commandBase === commandBase &&
+    details.closeBase === closeBase
+  )
+    return;
+  const focus =
+    updating && document.activeElement instanceof HTMLButtonElement
+      ? document.activeElement
+      : undefined;
+  modal(title, body, () => {
+    if (thermostat) {
+      if (!state) return;
+      state.selected = item.id;
+      navigate('thermo');
+    } else if (canSwitch) toggle(item);
+  });
+  details = { home, id, title, body, commandBase, closeBase };
+  if (focus) {
+    const buttons = [...dialog.querySelectorAll('button')];
+    const same = buttons.find(
+      (button) =>
+        !button.disabled &&
+        button.dataset.action === focus.dataset.action &&
+        button.dataset.valve === focus.dataset.valve &&
+        button.textContent === focus.textContent,
+    );
+    (same ?? buttons[0])?.focus({ preventScroll: true });
+  }
   dialog.querySelectorAll<HTMLElement>('[data-valve]').forEach((button) => {
     button.onclick = () => {
       const open = button.dataset.valve === 'open';
       const send = () => {
         if (state?.home?.id === home)
-          void execute({ id: item.id, open }, open ? 'Вода открыта' : 'Вода перекрыта');
+          void execute(
+            { id, open, commandBase: open ? commandBase : closeBase },
+            open ? 'Вода открыта' : 'Вода перекрыта',
+          );
       };
       if (open)
         modal(
@@ -1394,8 +1451,8 @@ document.addEventListener('click', async (event) => {
     render();
     return refresh();
   }
-  if (data.adjust !== undefined) return adjust(zone(s), Number(data.adjust));
-  if (data.scene !== undefined) return scene(Number(data.scene));
+  if (data.adjust !== undefined) return adjust(zone(s), Number(data.adjust), data.commandBase);
+  if (data.scene !== undefined) return scene(Number(data.scene), data.commandBase);
 });
 root.addEventListener('change', (e) => {
   if (state && e.target instanceof HTMLSelectElement && e.target.id === 'room') {

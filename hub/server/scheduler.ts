@@ -162,6 +162,7 @@ export class SceneScheduler {
   /** Observe a UTC-minute transition; late, interrupted and unavailable work is consumed, never queued. */
   tick(): void {
     if (!this.running) return;
+    const observedAt = performance.now();
     const now = this.now();
     const milliseconds = now.getTime();
     if (!Number.isFinite(milliseconds)) {
@@ -170,6 +171,12 @@ export class SceneScheduler {
     }
     const minute = minuteOf(milliseconds);
     if (minute === this.lastMinute) return;
+    // Both the claim and the initial plan commit can stall. Check the original
+    // slot again at admission, even if a clock change precedes the next tick.
+    const deadline = observedAt + ((minute + 1) * 60_000 - milliseconds);
+    const timer = this.timer;
+    const scheduleCurrent = () =>
+      this.running && this.timer === timer && minuteOf(this.now().getTime()) === minute;
     const previous = this.lastMinute;
     this.lastMinute = minute;
     const skip: string | null =
@@ -251,11 +258,13 @@ export class SceneScheduler {
       }
       if (blocked) continue;
       launched = true;
-      void this.scenes.startRun(scene.id, 'schedule').catch((error: unknown) => {
-        event.status = 'error';
-        event.reason = 'Сценарий не запущен: ' + reason(error);
-        this.persist();
-      });
+      void this.scenes
+        .startRun(scene.id, 'schedule', undefined, deadline, scheduleCurrent)
+        .catch((error: unknown) => {
+          event.status = 'error';
+          event.reason = 'Сценарий не запущен: ' + reason(error);
+          this.persist();
+        });
     }
   }
 

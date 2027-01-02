@@ -1,6 +1,11 @@
 /** @file Irrigation rules crossing the local MQTT and cloud control boundaries. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DemoPLC } from '../src/protocol/demo-plc.js';
+import { demoKinconyPreset } from '../src/protocol/demo-presets.js';
 import { setImmediate } from 'node:timers/promises';
 import {
   irrigationDays,
@@ -179,9 +184,8 @@ test('Enabling a dry watering schedule requires a fresh matching PLC and a SET a
   }
 });
 
-test('Hub lists all PLC tanks and relays only current non-retained water observations', () => {
+function waterHub(now: () => number) {
   const relays: { topic: string; reply: Record<string, unknown>; expiry: number }[] = [];
-  let now = 0;
   const hub = new HubRegistry(
     {
       product: { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' },
@@ -198,7 +202,7 @@ test('Hub lists all PLC tanks and relays only current non-retained water observa
         relays.push({ topic, reply: JSON.parse(payload), expiry });
       },
     },
-    () => now,
+    now,
   );
   const target = 'fcplcn-target',
     source = 'fcplcn-source',
@@ -220,6 +224,23 @@ test('Hub lists all PLC tanks and relays only current non-retained water observa
       thermostatCommandSequence: 0,
       securityCommandSequence: 0,
     });
+  const ask = (sequence: number, kept?: string[], bootId = target + '-boot', retained = false) => {
+    relays.length = 0;
+    send(target, 'irrigation-water/request', { bootId, sequence, sources: kept }, retained);
+    return relays.map(({ reply }) => reply);
+  };
+  const rain = (water: boolean, uptimeMs = 100_000 + now()) =>
+    send(source, 'irrigation-water/source', {
+      bootId: source + '-boot',
+      uptimeMs,
+      items: [{ id: 'rain', name: 'Запас', water }],
+    });
+  return { hub, relays, target, source, legacy, send, heartbeat, ask, rain };
+}
+
+test('Hub lists all PLC tanks and relays only current non-retained water observations', () => {
+  let now = 0;
+  const { hub, relays, target, source, legacy, send, heartbeat, ask } = waterHub(() => now);
   const tank = { id: 'rain', name: 'Запас', water: true };
   const report = (
     uptimeMs: number,
@@ -233,11 +254,6 @@ test('Hub lists all PLC tanks and relays only current non-retained water observa
       { bootId, uptimeMs, items: [{ ...tank, water }] },
       retained,
     );
-  const ask = (sequence: number, kept?: string[], bootId = target + '-boot', retained = false) => {
-    relays.length = 0;
-    send(target, 'irrigation-water/request', { bootId, sequence, sources: kept }, retained);
-    return relays.map(({ reply }) => reply);
-  };
   const known = (sequence: number) =>
     ask(sequence, [source + '/rain', 'fcplcn-unavailable/rain'])[0]?.water;
 
@@ -328,7 +344,7 @@ test('Hub lists all PLC tanks and relays only current non-retained water observa
   assert.equal(known(7), null, 'Online heartbeat alone does not revive an earlier wet sample');
   now = 6500;
   report(106_500, true);
-  assert.equal(known(8), true);
+  assert.equal(known(8), null, 'The source reconnected before its last water grant expired');
   hub.setConnection(false);
   hub.setConnection(true);
   now = 7000;
@@ -344,4 +360,292 @@ test('Hub lists all PLC tanks and relays only current non-retained water observa
   report(1500, true, false, 'new-source-boot');
   assert.equal(known(11), true);
   hub.close();
+});
+
+for (const interruption of [false, null, 'removed', 'expired'] as const) {
+  test(`A remote tank interruption (${interruption}) between requests breaks the grant`, (t) => {
+    let now = 0;
+    const { hub, source, target, send, heartbeat, ask } = waterHub(() => now);
+    t.after(() => hub.close());
+    hub.setConnection(true);
+    heartbeat(source);
+    heartbeat(target);
+    const report = (water: boolean | null | 'removed') =>
+      send(source, 'irrigation-water/source', {
+        bootId: source + '-boot',
+        uptimeMs: 100_000 + now,
+        items: [
+          ...(water === 'removed' ? [] : [{ id: 'rain', name: 'Запас', water }]),
+          { id: 'other', name: 'Бочка', water: true },
+        ],
+      });
+    const water = (sequence: number) =>
+      ask(sequence, [source + '/rain']).map((reply) => reply.water);
+    report(true);
+    assert.deepEqual(water(1), [true, true]);
+    // The target misses a QoS 0 round. Its original three-second grant is still valid.
+    if (interruption !== 'expired') {
+      now = 100;
+      report(interruption);
+      now = 1100;
+      report(true);
+    }
+    now = 2000;
+    report(true);
+    const other = interruption === 'expired' ? null : true;
+    assert.deepEqual(water(3), [null, other]);
+    now = 2500;
+    report(true);
+    assert.deepEqual(water(4), [null, other]);
+    now = 3000;
+    assert.deepEqual(water(5), [true, true], 'A withheld reply must not extend the block');
+  });
+}
+
+test('A dry interval between two wet source reports breaks only that tank’s grant', (t) => {
+  let now = 0;
+  const { hub, source, target, send, heartbeat, ask } = waterHub(() => now);
+  t.after(() => hub.close());
+  hub.setConnection(true);
+  heartbeat(source);
+  heartbeat(target);
+  const report = (waterSinceMs: number) =>
+    send(source, 'irrigation-water/source', {
+      bootId: source + '-boot',
+      uptimeMs: 100_000 + now,
+      items: [
+        { id: 'rain', name: 'Запас', water: true, waterSinceMs },
+        { id: 'other', name: 'Бочка', water: true, waterSinceMs: 0 },
+      ],
+    });
+  const water = (sequence: number) => {
+    const replies = ask(sequence);
+    assert.ok(replies.every((reply) => !('waterSinceMs' in reply)));
+    return replies.map((reply) => reply.water);
+  };
+  report(100_000);
+  assert.deepEqual(water(1), [true, true]);
+  now = 1000;
+  report(100_700);
+  assert.deepEqual(water(2), [null, true]);
+  now = 2000;
+  report(100_700);
+  assert.deepEqual(water(3), [null, true]);
+  now = 3000;
+  assert.deepEqual(water(4), [true, true]);
+});
+
+test('A brief dry contact between virtual PLC reports stops only its remote irrigation valve', (t) => {
+  let now = 0;
+  const wall = Date.parse('2026-11-30T06:59:59Z');
+  t.mock.method(Date, 'now', () => wall + now);
+  t.mock.method(performance, 'now', () => now);
+  const { hub, source, target, send, heartbeat, ask } = waterHub(() => now);
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-remote-tanks-'));
+  t.after(() => {
+    hub.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  function controller(id: string, kind: 'tanks' | 'irrigation', items: object[]) {
+    const preset = demoKinconyPreset({
+      name: 'FCPLCn',
+      id: 'fcplcn',
+      fullName: 'Future City PLC Next',
+    });
+    preset.controllers[kind] = { revision: 1, enabled: true, items };
+    const device = new DemoPLC({ ...preset, id }, join(directory, id), () => {});
+    t.after(() => device.stop());
+    return device;
+  }
+  const ids = ['rain', 'other'];
+  const tankDevice = controller(
+    source,
+    'tanks',
+    ids.map((id, n) => ({
+      id,
+      name: id,
+      enabled: true,
+      pumpRelayId: '',
+      valveRelayId: '',
+      levelInputs: ['in-0/' + (2 * n + 1), 'in-0/' + (2 * n + 2)],
+      fillLevel: 1,
+    })),
+  );
+  const tanks = tankDevice.fixture.controllers;
+  const garden = controller(
+    target,
+    'irrigation',
+    ids.map((id, n) => ({
+      id,
+      name: id,
+      enabled: true,
+      tankId: source + '/' + id,
+      relayId: 'rly-0/' + (n + 1),
+      days: [1],
+      startTime: '07:00',
+      durationMinutes: 10,
+    })),
+  ).fixture.controllers;
+  hub.setConnection(true);
+  const started = tankDevice.uptimeMs();
+  for (const id of [source, target]) heartbeat(id, id + '-boot', 1, Math.floor(started / 1000));
+  function exchange(sequence: number) {
+    const items = tanks.irrigationWaterSource();
+    assert.deepEqual(
+      items.map((item) => item.water),
+      [true, true],
+    );
+    send(source, 'irrigation-water/source', {
+      bootId: source + '-boot',
+      uptimeMs: tankDevice.uptimeMs(),
+      items,
+    });
+    garden.setRemoteIrrigationTanks(
+      ask(sequence).map((reply) => ({
+        id: source + '/' + reply.id,
+        name: String(reply.name),
+        deviceName: String(reply.sourceName),
+        waterAvailable: reply.water as boolean | null,
+      })),
+      3000,
+    );
+    return items;
+  }
+  const valves = () => garden.snapshot().irrigation.items.map((row) => row.valveActual);
+  now = 10;
+  for (const id of ids) void tanks.simulateTankLevel({ id, wet: [true, false] });
+  now = 30;
+  tanks.tick();
+  now = 50;
+  tanks.tick();
+  now = 100;
+  garden.setIrrigationTime(wall + now, now);
+  const first = exchange(1);
+  now = 1000;
+  garden.setIrrigationTime(wall + now, now);
+  assert.deepEqual(valves(), [true, true]);
+  now = 1100;
+  exchange(2);
+  now = 1200;
+  void tanks.simulateTankLevel({ id: 'rain', wet: [false, false] });
+  void tanks.simulateTankLevel({ id: 'other', wet: [true, true] });
+  const dry = tanks.irrigationWaterSource()[0];
+  assert.equal(dry.water, false);
+  assert.equal('waterSinceMs' in dry, false);
+  now = 1400;
+  void tanks.simulateTankLevel({ id: 'rain', wet: [true, false] });
+  now = 1430;
+  tanks.tick();
+  now = 2100;
+  garden.setIrrigationTime(wall + now, now);
+  const second = exchange(3);
+  assert.deepEqual(valves(), [false, true]);
+  assert.equal(first[0].waterSinceMs, started + 100);
+  assert.equal(second[0].waterSinceMs, started + 2100);
+  assert.equal(second[1].waterSinceMs, first[1].waterSinceMs);
+  for (now = 3100; now <= 4100; now += 1000) {
+    garden.setIrrigationTime(wall + now, now);
+    exchange(now === 3100 ? 4 : 5);
+    assert.deepEqual(valves(), [false, true]);
+  }
+  // The service model can finish restarting before the demo boot clock resets.
+  t.mock.method(tankDevice, 'uptimeMs', () => 10);
+  assert.deepEqual(
+    tanks.irrigationWaterSource().map((row) => row.waterSinceMs),
+    [0, 0],
+  );
+});
+
+test('Invalid water start times cannot authorize a remote tank', (t) => {
+  let now = 0;
+  const { hub, source, target, send, heartbeat, ask } = waterHub(() => now);
+  t.after(() => hub.close());
+  hub.setConnection(true);
+  heartbeat(source);
+  heartbeat(target);
+  let sequence = 0;
+  for (const waterSinceMs of [-1, 0.5, '0', null, 200_000]) {
+    send(source, 'irrigation-water/source', {
+      bootId: source + '-boot',
+      uptimeMs: 100_000 + now,
+      items: [{ id: 'rain', name: 'Запас', water: true, waterSinceMs }],
+    });
+    assert.equal(ask(++sequence, [source + '/rain'])[0].water, null);
+    now += 1000;
+  }
+});
+
+test('Only an issued wet reply needs to expire after an interruption', (t) => {
+  let now = 0;
+  const { hub, source, target, rain: report, heartbeat, ask } = waterHub(() => now);
+  t.after(() => hub.close());
+  hub.setConnection(true);
+  heartbeat(source);
+  heartbeat(target);
+  report(true);
+  now = 1000;
+  report(false);
+  for (let sequence = 1; sequence <= 4; sequence++) {
+    now += 1000;
+    report(true);
+    report(false, 100_000 + now - 1); // An older packet cannot break current evidence.
+    assert.equal(ask(sequence)[0].water, true);
+  }
+  now = 5100;
+  report(false);
+  now = 6100;
+  report(true);
+  assert.equal(ask(6)[0].water, null, 'The last renewal still applies');
+  now = 7100;
+  report(true);
+  now = 8000;
+  assert.equal(ask(8)[0].water, true);
+});
+
+test('A quick source re-enrollment cannot renew an outstanding tank grant', (t) => {
+  let now = 0;
+  const { hub, source, target, rain, heartbeat, ask } = waterHub(() => now);
+  t.after(() => hub.close());
+  hub.setConnection(true);
+  heartbeat(source);
+  heartbeat(target);
+  rain(true);
+  assert.equal(ask(1)[0].water, true);
+  hub.forgetDevice(source);
+  hub.completeDeviceCleanup(source);
+  hub.permitDevice(source);
+  now = 1000;
+  heartbeat(source, source + '-boot', 2, 101);
+  rain(true);
+  assert.equal(ask(2)[0].water, null);
+  now = 2500;
+  rain(true);
+  assert.equal(ask(3)[0].water, null);
+  now = 3000;
+  assert.equal(ask(4)[0].water, true);
+});
+
+test('After a hub restart a running consumer must outlive grants from the previous process', (t) => {
+  let now = 0;
+  const { hub, source, target, rain, heartbeat, ask } = waterHub(() => now);
+  t.after(() => hub.close());
+  hub.setConnection(true);
+  heartbeat(source);
+  heartbeat(target);
+  now = 500;
+  rain(true);
+  assert.equal(ask(31)[0].water, null);
+  now = 1500;
+  hub.setConnection(false);
+  hub.setConnection(true);
+  heartbeat(source, source + '-boot', 2, 101);
+  heartbeat(target, target + '-boot', 2, 101);
+  rain(true);
+  assert.deepEqual(ask(1), [], 'A reconnect does not restart the request sequence');
+  assert.equal(ask(32)[0].water, null);
+  now = 2500;
+  rain(true);
+  assert.equal(ask(33)[0].water, null);
+  now = 3000;
+  assert.equal(ask(34)[0].water, true);
 });

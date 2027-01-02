@@ -48,6 +48,7 @@ std::vector<io_test::GpioCall> gpioHistory;
 std::mutex mutex;
 std::atomic<std::int64_t> timeUs{1000000};
 std::atomic<std::int64_t> nextReadElapsedUs{0};
+int delayedReadAddress = -1;
 std::atomic<unsigned> workers{0}, busCount{0}, delayMs{0};
 std::array<std::atomic<unsigned>, 2> active{}, peak{};
 std::array<unsigned, 2> busCreateFailures{}, busResetFailures{}, busResetAttempts{};
@@ -501,11 +502,14 @@ void advance(std::uint32_t ms)
 }
 
 /**
- * @brief Advance the clock during the next simulated register read.
+ * @brief Advance the clock during the next matching simulated read.
  * @param ms Duration in milliseconds.
+ * @param address Peripheral to delay, or -1 for any address.
  */
-void elapse_next_read_ms(std::uint32_t ms)
+void elapse_next_read_ms(std::uint32_t ms, int address)
 {
+    std::lock_guard<std::mutex> lock(mutex);
+    delayedReadAddress = address;
     nextReadElapsedUs = static_cast<std::int64_t>(ms) * 1000;
 }
 
@@ -905,7 +909,8 @@ i2c_master_receive(i2c_master_dev_handle_t handle, std::uint8_t* out, std::size_
     }
     if (device.readCountdown > 0)
         --device.readCountdown;
-    timeUs += nextReadElapsedUs.exchange(0);
+    if (delayedReadAddress < 0 || delayedReadAddress == handle->address)
+        timeUs += nextReadElapsedUs.exchange(0);
     std::copy_n(device.regs.begin(), len, out);
     const auto port = static_cast<std::uint16_t>(pair(device, 0) & device.inputs);
     const auto levels = static_cast<std::uint16_t>(
@@ -953,7 +958,8 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t handle,
     }
     if (d.readCountdown > 0)
         --d.readCountdown;
-    timeUs += nextReadElapsedUs.exchange(0);
+    if (delayedReadAddress < 0 || delayedReadAddress == handle->address)
+        timeUs += nextReadElapsedUs.exchange(0);
     if (d.adc) {
         const auto mux = (d.adcConfig >> 12) & 7;
         if (outlen != 2 || offset > 1 || (offset == 0 && mux < 4))

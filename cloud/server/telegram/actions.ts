@@ -7,7 +7,18 @@ import { cameraRoute, MAX_CAMERA_JPEG_BYTES } from '../../../hub/shared/cameras.
 import type { CloudActor, CloudMethod } from '../../../hub/shared/cloud.js';
 import type { HistoryPeriod, HistoryRoute } from '../../../hub/shared/history-routes.js';
 import type { MeteoHistory } from '../../../hub/shared/meteo-history.js';
-import type { CommandView, HubSnapshot, SceneRun } from '../../../hub/shared/types.js';
+import {
+  matchesTelegramScene,
+  telegramSceneTarget,
+  type TelegramSceneTarget,
+} from '../../../hub/shared/telegram-format.js';
+import type {
+  CommandView,
+  HubSnapshot,
+  SceneRun,
+  SwitchCommandTarget,
+  WritableControllerKind,
+} from '../../../hub/shared/types.js';
 import type { EngineSnapshot } from '../../../hub/src/engine-types.js';
 import type { TelegramActions, TelegramChatContext } from '../../../hub/server/telegram/bot.js';
 import { createTelegramHistoryChart } from '../../../hub/server/telegram/history.js';
@@ -109,13 +120,24 @@ export class CloudTelegramActions {
       : undefined;
   }
 
+  /** Capture the menu selection before the asynchronous cloud authorization and audit. */
+  private selectedScene(id: string, revision: number) {
+    const scene = this.live()?.scenes.definitions.find((entry) => entry.id === id);
+    if (scene?.revision !== revision)
+      throw new CloudError('Сценарий изменён или удалён. Обновите меню.', 409);
+    return telegramSceneTarget(scene);
+  }
+
   /** @brief Send the requested operation using the bot actor’s permissions. */
   private async request(
     method: CloudMethod,
     path: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
+    selection?:
+      { controller: WritableControllerKind; target?: SwitchCommandTarget } | TelegramSceneTarget,
   ) {
+    const startedAt = performance.now();
     const session = this.chat.getStore();
     if (!session?.permitted()) throw new CloudError('Доступ Telegram отозван', 403);
     const { hubId } = session;
@@ -137,6 +159,12 @@ export class CloudTelegramActions {
       const current = this.live(session);
       if (currentHub !== hubId || !current)
         throw new CloudError('Связь с хабом изменилась. Команда не отправлена.', 503);
+      if (
+        selection &&
+        'content' in selection &&
+        !matchesTelegramScene(current.scenes.definitions, selection)
+      )
+        throw new CloudError('Сценарий изменён или удалён. Обновите меню.', 409);
       if (method !== 'GET' && deviceId) {
         const plc = current.devices.find(({ id }) => id === deviceId);
         if (
@@ -146,6 +174,18 @@ export class CloudTelegramActions {
           plc.connectionGeneration !== device.connectionGeneration
         )
           throw new CloudError('Связь с ПЛК изменилась. Команда не отправлена.', 503);
+        if (selection && 'controller' in selection) {
+          const module = plc.controllers[selection.controller];
+          if (
+            !selection.target ||
+            !module?.fresh ||
+            plc.bootId !== selection.target.bootId ||
+            (selection.target.connectionGeneration !== undefined &&
+              plc.connectionGeneration !== selection.target.connectionGeneration) ||
+            module.data.revision !== selection.target.baseRevision
+          )
+            throw new CloudError('Настройки модуля изменились. Обновите меню.', 409);
+        }
       }
       return actor;
     };
@@ -176,6 +216,7 @@ export class CloudTelegramActions {
           ? AbortSignal.any([signal, session.signal])
           : session.signal,
         authorize,
+        { sessionId: session.sessionId, startedAt },
       );
       await finish(auditOutcome(result));
       if (camera) await authorize();
@@ -216,31 +257,65 @@ export class CloudTelegramActions {
       if (!image) throw new CloudError('Хаб вернул некорректный снимок камеры', 502);
       return image;
     },
-    command: async (deviceId, controller, itemId, value) => {
+    command: async (deviceId, controller, itemId, value, selected) => {
       const device = this.live()?.devices.find(({ id }) => id === deviceId);
-      const revision = device?.controllers[controller]?.data.revision;
+      const data = device?.controllers[controller]?.data;
+      const revision = data?.revision;
+      // A reply keyboard selects the binding at render time. Never replace it with a newer one.
       const target =
-        (controller === 'lights' || controller === 'sockets') &&
-        device?.bootId &&
+        selected ??
+        (device?.bootId &&
         typeof revision === 'number' &&
         Number.isInteger(revision) &&
         revision >= 1 &&
         revision <= 0xffff_ffff
-          ? { bootId: device.bootId, baseRevision: revision }
-          : undefined;
+          ? {
+              bootId: device.bootId,
+              baseRevision: revision,
+              ...(controller === 'security' && {
+                connectionGeneration: device.connectionGeneration,
+              }),
+            }
+          : undefined);
+      const supportsTarget =
+        controller === 'lights' || controller === 'sockets' || data?.commandRevisionVersion === 1;
       return requireReply<CommandView>(
-        await this.request('POST', `/devices/${deviceId}/commands`, {
-          controller,
-          itemId,
-          value,
-          ...(target && { target }),
-        }),
+        await this.request(
+          'POST',
+          `/devices/${deviceId}/commands`,
+          {
+            controller,
+            itemId,
+            value,
+            ...(supportsTarget && target && { target }),
+          },
+          undefined,
+          { controller, target },
+        ),
       );
     },
-    runScene: async (id, signal) =>
-      requireReply<SceneRun>(await this.request('POST', `/scenes/${id}/run`, {}, signal)),
+    runScene: async (id, signal, revision) =>
+      requireReply<SceneRun>(
+        await this.request(
+          'POST',
+          `/scenes/${id}/run`,
+          revision !== undefined && this.live()?.scenes.runRevisionVersion === 1
+            ? { baseRevision: revision }
+            : {},
+          signal,
+          revision === undefined ? undefined : this.selectedScene(id, revision),
+        ),
+      ),
     setSceneSchedule: async (id, baseRevision, enabled) => {
-      requireReply(await this.request('PUT', `/scenes/${id}/schedule`, { baseRevision, enabled }));
+      requireReply(
+        await this.request(
+          'PUT',
+          `/scenes/${id}/schedule`,
+          { baseRevision, enabled },
+          undefined,
+          this.selectedScene(id, baseRevision),
+        ),
+      );
     },
     service: (deviceId, method, path, body) =>
       this.request(method, `/devices/${deviceId}/service${path}`, body),

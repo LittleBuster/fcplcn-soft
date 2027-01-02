@@ -181,7 +181,10 @@ export function cloudPermitted(
       actor.role === 'owner' &&
       actor.source !== 'telegram' &&
       cloudObject(body) &&
-      Object.keys(body).length === 2 &&
+      Object.keys(body).every((key) => ['value', 'baseRevision', 'expectedBootId'].includes(key)) &&
+      (!Object.hasOwn(body, 'expectedBootId') ||
+        (typeof body.expectedBootId === 'string' &&
+          /^[a-zA-Z0-9_-]{1,96}$/.test(body.expectedBootId))) &&
       typeof body.value === 'boolean' &&
       typeof body.baseRevision === 'number' &&
       Number.isInteger(body.baseRevision) &&

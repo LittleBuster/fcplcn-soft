@@ -41,12 +41,21 @@ export function useHubCommands(auth: HubSession, data: HubSnapshotState, notices
     setClearSceneNoticeToken((value) => value + 1);
     try {
       const device = snapshot?.devices.find((entry) => entry.id === deviceId);
-      const baseRevision = device?.controllers[controller]?.data.revision;
+      const observed = device?.controllers[controller]?.data;
+      const baseRevision = observed?.revision;
       const target =
-        (controller === 'sockets' || controller === 'lights') &&
+        (controller === 'sockets' ||
+          controller === 'lights' ||
+          observed?.commandRevisionVersion === 1) &&
         device?.bootId &&
         typeof baseRevision === 'number'
-          ? { bootId: device.bootId, baseRevision }
+          ? {
+              bootId: device.bootId,
+              baseRevision,
+              ...(controller === 'security' && {
+                connectionGeneration: device.connectionGeneration,
+              }),
+            }
           : undefined;
       const result = await api<CommandView>(`/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: 'POST',

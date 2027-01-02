@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { TelegramBot } from '../server/telegram/bot.js';
 import { TelegramStore } from '../server/telegram/store.js';
+import { fixedDefinitions } from '../server/scenes/definition.js';
 import type { TelegramAlarmDeliveryStore, TelegramAlarmResult } from '../server/telegram/alerts.js';
 import {
   TelegramAPIError,
@@ -13,7 +14,7 @@ import {
   type TelegramReply,
   type TelegramTransport,
 } from '../server/telegram/client.js';
-import type { TelegramActions } from '../server/telegram/menu.js';
+import { TelegramMenu, type TelegramActions } from '../server/telegram/menu.js';
 import type { CommandView, SceneRun } from '../shared/types.js';
 import type { HeatingAlarmStatus } from '../src/engine-types.js';
 
@@ -102,6 +103,7 @@ function fixture(alarms?: TelegramAlarmDeliveryStore) {
   const transport = new Transport();
   const calls: unknown[][] = [];
   const runs: SceneRun[] = [];
+  const definitions = fixedDefinitions(false);
   let commandHook: (() => Promise<void>) | null = null;
   const device = {
     id: 'fcplcn-test',
@@ -120,6 +122,7 @@ function fixture(alarms?: TelegramAlarmDeliveryStore) {
         fresh: true,
         receivedAt: '',
         data: {
+          revision: 1,
           enabled: true,
           items: [
             { id: 'one', name: 'Первая', actual: false, available: true },
@@ -135,7 +138,7 @@ function fixture(alarms?: TelegramAlarmDeliveryStore) {
       commands: [],
       devices: [structuredClone(device)],
     }),
-    scenes: () => ({ definitions: [], activeRun: null, runs }),
+    scenes: () => ({ definitions, activeRun: null, runs }),
     async command(deviceId, kind, itemId, value) {
       calls.push([deviceId, kind, itemId, value]);
       if (commandHook) await commandHook();
@@ -188,6 +191,11 @@ function fixture(alarms?: TelegramAlarmDeliveryStore) {
     transport,
     calls,
     runs,
+    definitions,
+    async homeShortcut() {
+      const reply = await new TelegramMenu(actions, 0).handle('42', '/start', () => true);
+      return reply.reply_markup.keyboard![0][0];
+    },
     bot,
     close,
     send,
@@ -284,6 +292,62 @@ test('security notifications require a full alarm and preserve the current chat 
   }
 });
 
+test('Telegram distinguishes new latch cycles when the hub missed the local reset', async () => {
+  const f = fixture();
+  const report = async (alarmId?: string, additional = false, alarmRestored = false) => {
+    const items = [{ id: 'door', name: 'Вход', latched: true }];
+    if (additional) items.push({ id: 'gate', name: 'Ворота', latched: true });
+    await f.bot.notifySecurityAlarm('fcplcn-test', 'Дом', {
+      enabled: true,
+      armed: true,
+      triggered: true,
+      phase: 'alarm',
+      alarmId,
+      alarmRestored,
+      items,
+    });
+    await f.bot.notifyLeaks('fcplcn-test', 'Дом', {
+      items: [
+        {
+          id: 'water',
+          name: 'Кран',
+          latched: true,
+          alarmId,
+          alarmRestored,
+          closeSequence: additional ? 3 : 1,
+          sensors: items,
+        },
+      ],
+    });
+  };
+  try {
+    f.bot.start();
+    await until(() => f.bot.snapshot().state === 'running');
+    await report('first');
+    await report('first', true);
+    assert.equal(f.transport.sent.length, 2, 'extra sensor and repeated close are not new alarms');
+    await report('second');
+    await report('second');
+    assert.equal(f.transport.sent.length, 4, 'the same sensors triggered after a local reset');
+    await report();
+    assert.equal(f.transport.sent.length, 4, 'legacy reports without IDs preserve active latches');
+    await report('reboot', false, true);
+    await report('reboot', true, true);
+    assert.equal(f.transport.sent.length, 6);
+    const restored = f.transport.sent.slice(4).map(({ reply }) => reply.text);
+    assert.match(restored[0], /Охрана/);
+    assert.match(restored[1], /Кран/);
+    for (const text of restored) {
+      assert.match(text, /После перезапуска ПЛК тревога остаётся активной\. Проверьте датчики/);
+      assert.doesNotMatch(text, /Обнаружена протечка|Тревога охраны/);
+    }
+    await report('third');
+    assert.equal(f.transport.sent.length, 8);
+  } finally {
+    await f.close();
+  }
+});
+
 test('Telegram retries a rejected security photo as text in the same leased delivery', async () => {
   const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0xff, 0xd9]);
   const results: TelegramAlarmResult[] = [];
@@ -322,6 +386,44 @@ test('Telegram retries a rejected security photo as text in the same leased deli
     assert.equal(submissions[1].alarmPhoto, undefined);
     assert.equal(submissions[1].text, '<b>Тревога &amp; вход</b>');
     assert.equal(f.transport.sent.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Telegram retries a timed-out photo as text on the next lease before the next alarm', async () => {
+  const results: TelegramAlarmResult[] = [];
+  const alarm = {
+    eventId: 'incident',
+    chatId: '42',
+    message: 'Охрана',
+    jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0xff, 0xd9]),
+  };
+  let due = 1;
+  const f = fixture({
+    async claim() {
+      if (results.length >= due) return [];
+      if (results.length === 2)
+        return [{ eventId: 'leak', chatId: '42', message: 'Протечка', lease: '3', attempts: 1 }];
+      return [{ ...alarm, lease: String(due), attempts: results.length + 1 }];
+    },
+    async finish(_delivery, result) {
+      results.push(result);
+    },
+  });
+  const sent: string[] = [];
+  f.transport.send = async (_chatId, reply) => {
+    sent.push(reply.alarmPhoto ? 'photo' : reply.text);
+    if (reply.alarmPhoto) throw new TelegramAPIError('Upload timed out');
+  };
+  try {
+    f.bot.start();
+    await until(() => results.length === 1);
+    assert.deepEqual(results, [stamp + 30_000]);
+    assert.deepEqual(sent, ['photo']);
+    for (due = 2; due <= 3; due++) await f.bot.notifyLeaks('fcplcn-test', 'Дом', { items: [] });
+    assert.deepEqual(results, [stamp + 30_000, 'delivered', 'delivered']);
+    assert.deepEqual(sent, ['photo', 'Охрана', 'Протечка']);
   } finally {
     await f.close();
   }
@@ -493,10 +595,11 @@ test('private last-contact pairing is visible before authorization; groups and f
     assert.equal(f.store.snapshot().lastContact?.chatId, '99');
     assert.equal(f.store.snapshot().lastContact?.username, 'sergey');
     assert.equal(f.store.allowed('99'), false);
-    const group = message(2, '🏠 Я дома');
+    const home = await f.homeShortcut();
+    const group = message(2, home);
     group.message.chat.type = 'group';
     f.transport.push(group);
-    const forged = message(3, '🏠 Я дома');
+    const forged = message(3, home);
     forged.message.from.id = 100;
     f.transport.push(forged);
     await until(() => f.store.cursor() === 3);
@@ -510,21 +613,46 @@ test('private last-contact pairing is visible before authorization; groups and f
 test('bootstrap drops pending actions, checkpoints precede live action, duplicate and stale updates never replay', async () => {
   const f = fixture();
   try {
-    f.transport.bootstrap = [message(10, '🏠 Я дома')];
+    f.transport.bootstrap = [message(10, await f.homeShortcut())];
     f.bot.start();
     await until(() => f.bot.snapshot().state === 'running');
     assert.equal(f.runs.length, 0);
     assert.equal(f.store.cursor(), 10);
-    await f.send(11, '/start');
-    await f.send(12, '🏠 Я дома');
+    const root = await f.send(11, '/start');
+    const home = root.reply_markup.keyboard![0][0];
+    await f.send(12, home);
     assert.equal(f.runs.length, 1);
     assert.equal(f.store.cursor(), 12);
-    f.transport.push(message(12, '🏠 Я дома'));
-    f.transport.push(message(13, '🏠 Я дома', 42, stamp / 1000 - 31));
-    f.transport.push(message(14, '🏠 Я дома', 42, stamp / 1000 + 1));
+    f.transport.push(message(12, home));
+    f.transport.push(message(13, home, 42, stamp / 1000 - 31));
+    f.transport.push(message(14, home, 42, stamp / 1000 + 1));
     await until(() => f.store.cursor() === 14);
     assert.equal(f.runs.length, 1);
     assert.equal(f.transport.sent.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a lost keyboard update cannot retarget a second tap on the old scene shortcut', async () => {
+  const f = fixture();
+  try {
+    f.bot.start();
+    await until(() => f.bot.snapshot().state === 'running');
+    const root = await f.send(1, '/start');
+    const old = root.reply_markup.keyboard![0][2];
+    f.definitions.find(({ id }) => id === 'prepare')!.revision++;
+    f.transport.sendError = new TelegramAPIError('Нет связи с Telegram');
+    f.transport.push(message(2, old));
+    const refreshed = await f.send(3, old);
+    assert.equal(f.runs.length, 0);
+    const current = refreshed.reply_markup.keyboard![0][2];
+    assert.notEqual(current, old);
+    await f.send(4, current);
+    assert.deepEqual(
+      f.runs.map(({ sceneId }) => sceneId),
+      ['prepare'],
+    );
   } finally {
     await f.close();
   }
@@ -597,7 +725,8 @@ test('network recovery discards a pending old command and rebases a weekly lower
   const f = fixture();
   try {
     f.store.bootstrapCheckpoint(5000);
-    f.transport.bootstrap = [message(50, '🏠 Я дома')];
+    const home = await f.homeShortcut();
+    f.transport.bootstrap = [message(50, home)];
     f.bot.start();
     await until(() => f.bot.snapshot().state === 'running');
     assert.equal(f.store.cursor(), 50);
@@ -611,7 +740,7 @@ test('network recovery discards a pending old command and rebases a weekly lower
       }
       return updates(offset, timeout, signal);
     };
-    f.transport.bootstrap = [message(52, '🏠 Я дома')];
+    f.transport.bootstrap = [message(52, home)];
     await f.send(51, '/start');
     await until(() => f.transport.polls.filter((offset) => offset === -1).length === 2);
     await until(() => f.bot.snapshot().state === 'running');
@@ -810,11 +939,11 @@ test('failed durable checkpoint disables access before any command callback', as
   try {
     f.bot.start();
     await until(() => f.bot.snapshot().state === 'running');
-    await f.send(1, '/start');
+    const root = await f.send(1, '/start');
     renameSync(directory, saved);
     writeFileSync(directory, 'not a directory');
     sabotaged = true;
-    f.transport.push(message(2, '🏠 Я дома'));
+    f.transport.push(message(2, root.reply_markup.keyboard![0][0]));
     await until(() => f.store.error !== null);
     assert.equal(f.bot.snapshot().state, 'error');
     assert.equal(f.store.allowed('42'), false);

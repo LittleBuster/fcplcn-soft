@@ -244,6 +244,28 @@ async function checkHeating({
     await expectOutput('boiler', 'on');
     await expectOutput('pump', 'on');
     assert.equal(contactorValue(), false);
+    // Losing the journal must withdraw the existing heat request and all valve timing.
+    mock.setHardwareFaults({ fram: 'missing' });
+    mock.controllers.tick();
+    const blocked = await get(`${controller}heating`);
+    assert.equal(blocked.boilerActual, false);
+    assert.equal(blocked.pumpActual, false);
+    assert.match(blocked.error, /отопления временно заблокирована/);
+    await expectOutput('boiler', 'off');
+    await expectOutput('pump', 'off');
+    mock.setHardwareFaults({ fram: 'corrupt' });
+    mock.controllers.advanceHeatingTime(2000);
+    assert.equal((await get(`${controller}heating`)).boilerActual, false);
+    mock.setHardwareFaults({ fram: '' });
+    mock.controllers.tick();
+    const recovered = await get(`${controller}heating`);
+    assert.equal(recovered.error, null);
+    assert.equal(recovered.boilerActual, false);
+    assert.equal(recovered.pumpActual, false);
+    assert.equal(recovered.pumpDelayState, 'waiting-on');
+    mock.controllers.advanceHeatingTime(1001);
+    await expectOutput('boiler', 'on');
+    await expectOutput('pump', 'on');
     const nativeSvg = page.locator(
       '#thermostats-items [data-thermostat-id="floor"] .thermostat-visual .controller-visual-icon use',
     );
@@ -679,6 +701,12 @@ async function checkBoilerProtection({
   assert.equal(contactorValue(), true);
   assert.equal((await getHeating()).boilerActual, false);
   assert.equal((await getHeating()).boilerProtectionRestartOutcome, 'pulsing');
+  // An existing bounded contactor pulse completes independently of the heat request.
+  mock.setHardwareFaults({ fram: 'missing' });
+  mock.controllers.tick();
+  assert.equal(contactorValue(), true);
+  assert.equal((await getHeating()).boilerActual, false);
+  mock.setHardwareFaults({ fram: '' });
 
   const reopened = createMock({ statePath });
   try {

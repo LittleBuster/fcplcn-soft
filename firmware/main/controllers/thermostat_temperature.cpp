@@ -121,27 +121,38 @@ TemperatureSample remote_temperature_sample(std::string_view id)
 }
 
 /**
- * @brief Energize a relay if its remote temperature observation is still valid.
- * @param[in] sourceId Qualified identifier of the bound temperature source.
- * @param[in] sample Observation whose sequence authorized the requested action.
+ * @brief Energize a thermostat, pump or boiler only while its temperature permit is current.
  * @param[in] relayId Logical identifier of the relay to energize.
+ * @param[in] expiresAtUs Earliest expiry of the temperature and supporting relay observations.
+ * @param[in] relayGeneration Expected output hardware epoch.
+ * @param[in] temperature Source and remote response sequence used for the ON decision.
+ * @param[in] requiredOn Optional prerequisite valve and pump feedback.
+ * @param[in] count Number of prerequisite relays.
  * @return ESP_OK after a successful relay write, ESP_ERR_TIMEOUT for an invalidated or expired
  * observation, or the hardware error.
- * @note Hold temperature_mutex during the final check and hardware write. The hardware also
- * checks the deadline after acquiring its I/O lock.
+ * @pre Hold controller_mutex. For remote sources acquire temperature_mutex before the hardware
+ * lock, and retain it through the write. MQTT invalidation never acquires the controller lock.
  */
-esp_err_t set_remote_temperature_relay(std::string_view sourceId,
-                                       const TemperatureSample& sample,
-                                       std::string_view relayId)
+esp_err_t set_temperature_relay(std::string_view relayId,
+                                std::int64_t expiresAtUs,
+                                std::uint32_t relayGeneration,
+                                TemperatureGuard temperature,
+                                const HardwareRelayGuard* requiredOn,
+                                std::size_t count)
 {
-    // Serialize final ON authorization with invalidation on MQTT loss or a newer reply.
-    // Hardware also checks the hard deadline after waiting for its own I/O lock.
-    std::lock_guard<std::mutex> lock(temperature_mutex);
-    const auto row = find_sensor(sourceId);
-    if (row == catalogue.end() || row->sequence != sample.remoteSequence
-        || !is_fresh(*row, esp_timer_get_time()))
-        return ESP_ERR_TIMEOUT;
-    return hardware_io_set_relay_until(relayId, true, row->expiresUs);
+    std::unique_lock lock(temperature_mutex, std::defer_lock);
+    if (temperature.remoteSequence) {
+        lock.lock();
+        const auto row = find_sensor(temperature.sourceId);
+        if (row == catalogue.end() || row->sequence != temperature.remoteSequence
+            || !is_fresh(*row, esp_timer_get_time()))
+            return ESP_ERR_TIMEOUT;
+        expiresAtUs = std::min(expiresAtUs, row->expiresUs);
+    }
+    if (count)
+        return hardware_io_set_relay_interlocked(
+            relayId, expiresAtUs, relayGeneration, requiredOn, count);
+    return hardware_io_set_relay_guarded(relayId, expiresAtUs, relayGeneration);
 }
 
 /**

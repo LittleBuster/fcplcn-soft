@@ -2144,6 +2144,39 @@ void configure_dry_zone()
     REQUIRE(controller_update(ControllerKind::Leaks, zone.get(), error) == ControllerResult::Ok);
 }
 
+/**
+ * @brief Open a valve with the revision and close counter from one fresh PLC snapshot.
+ * @param[out] error Operation diagnostic.
+ * @param zone Valve identifier in the current configuration.
+ * @param automatic Whether to submit a timed scenario request instead of a human acknowledgement.
+ * @return Result of the selected PLC command.
+ */
+ControllerResult
+open_leak_valve(std::string& error, const char* zone = "water", bool automatic = false)
+{
+    Json snapshot(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+    const auto* revision = field(snapshot.get(), "revision");
+    REQUIRE(cJSON_IsNumber(revision));
+    const cJSON* row;
+    cJSON_ArrayForEach(row, field(snapshot.get(), "items"))
+    {
+        if (text(row, "id") != zone)
+            continue;
+        const auto* sequence = field(row, "closeSequence");
+        REQUIRE(cJSON_IsNumber(sequence));
+        auto request = parse(R"({"open":true})");
+        REQUIRE(cJSON_AddStringToObject(request.get(), "id", zone));
+        REQUIRE(cJSON_AddNumberToObject(request.get(), "baseRevision", revision->valuedouble));
+        REQUIRE(cJSON_AddNumberToObject(request.get(), "closeSequence", sequence->valuedouble));
+        if (!automatic)
+            return controller_leak_set_valve(request.get(), error);
+        REQUIRE(cJSON_AddBoolToObject(request.get(), "automatic", true));
+        return controller_leak_set_valve_until(
+            request.get(), esp_timer_get_time() / 1000 + 10000, error);
+    }
+    throw std::runtime_error(std::string("Missing leak zone: ") + zone);
+}
+
 /** @brief Verify protective OFF while an actual settings transaction waits for the card. */
 void slow_card_safety()
 {
@@ -2156,6 +2189,7 @@ void slow_card_safety()
 
     const Scenario cases[] = {{false, true, false},
                               {true, true, false},
+                              {true, true, true},
                               {false, false, false},
                               {false, false, true},
                               {false, false, false, kFcplc080806BoardProfileId},
@@ -2170,8 +2204,7 @@ void slow_card_safety()
         std::string error;
         for (unsigned n = 0; n < 4; ++n)
             step();
-        const auto open = parse(R"({"id":"water","open":true,"baseRevision":2})");
-        REQUIRE(controller_leak_set_valve(open.get(), error) == ControllerResult::Ok);
+        REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
         REQUIRE(backup_test::relay(0));
         const auto revision = snapshot().generation;
 
@@ -2224,13 +2257,10 @@ void slow_card_safety()
         REQUIRE(!settings_restore_pending() && snapshot().generation == revision + (fail ? 0 : 1));
         // A successful settings response must already cover the leak, even if power is
         // lost before the next worker tick. A failed import keeps the old identity.
-        if (fail)
-            step();
         if (scenario.fail_latch) {
             REQUIRE(!backup_test::relay(0));
+            // Simulate loss of power before the next retry on the published identity.
             backup_test::set_fram_present(true);
-            for (unsigned n = 0; n < 15; ++n)
-                step();
         }
         REQUIRE(!backup_test::relay(0));
         boot(false, 0x112233, nullptr, fail ? nullptr : &fake_card());
@@ -2248,13 +2278,10 @@ void leak_boot_memory_failure()
         sockets(R"([{"id":"socket","name":"Socket","relayId":"rly-0/2","inputId":""}])");
         configure_dry_zone();
         std::string error;
-        const auto automatic =
-            parse(R"({"id":"water","open":true,"baseRevision":2,"automatic":true})");
         const auto try_open = [&] {
             for (unsigned n = 0; n < 6; ++n)
                 step();
-            return controller_leak_set_valve_until(
-                automatic.get(), esp_timer_get_time() / 1000 + 10000, error);
+            return open_leak_valve(error, "water", true);
         };
         REQUIRE(try_open() == ControllerResult::Ok);
         backup_test::input(0, false);
@@ -2274,10 +2301,134 @@ void leak_boot_memory_failure()
         sockets("[]");
         boot();
         REQUIRE(try_open() == ControllerResult::Conflict);
-        const auto manual = parse(R"({"id":"water","open":true,"baseRevision":2})");
-        REQUIRE(controller_leak_set_valve(manual.get(), error) == ControllerResult::Ok);
+        REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
         boot();
         REQUIRE(try_open() == ControllerResult::Ok);
+    }
+}
+
+/** @brief A manual acknowledgement can recover a dry zone without writes from other modules. */
+void leak_boot_memory_recovery()
+{
+    for (const auto* board : {kCurrentBoardProfileId, kFcplc080806BoardProfileId}) {
+        board_profile_test_reset();
+        boot(true, 0x112233, board);
+        configure_dry_zone();
+        std::string error;
+        backup_test::set_fram_present(false);
+        boot();
+        for (unsigned n = 0; n < 6; ++n)
+            step();
+        REQUIRE(open_leak_valve(error) != ControllerResult::Ok);
+        REQUIRE(!backup_test::relay(0));
+        backup_test::set_fram_present(true);
+        for (unsigned n = 0; n < 60; ++n)
+            step();
+        REQUIRE(open_leak_valve(error, "water", true) != ControllerResult::Ok);
+        REQUIRE(!backup_test::relay(0));
+        backup_test::fail_fram_commit();
+        REQUIRE(open_leak_valve(error) == ControllerResult::StorageError);
+        REQUIRE(!backup_test::relay(0));
+        REQUIRE(open_leak_valve(error, "water", true) != ControllerResult::Ok);
+        REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
+        REQUIRE(backup_test::relay(0));
+        boot();
+        REQUIRE(!backup_test::relay(0));
+    }
+}
+
+/** @brief A real wet edge during a failed startup read must supersede the old dry journal. */
+void leak_boot_during_outage()
+{
+    for (const auto* board : {kCurrentBoardProfileId, kFcplc080806BoardProfileId}) {
+        board_profile_test_reset();
+        boot(true, 0x112233, board);
+        configure_dry_zone();
+        std::string error;
+        backup_test::set_fram_present(false);
+        boot();
+        const auto commits = backup_test::nvs_commits();
+        for (unsigned n = 0; n < 6; ++n)
+            step();
+        REQUIRE(backup_test::nvs_commits() == commits);
+        backup_test::input(0, false);
+        for (unsigned n = 0; n < 60; ++n)
+            step();
+        backup_test::input(0, true);
+        step();
+        backup_test::set_fram_present(true);
+        boot();
+        for (unsigned n = 0; n < 6; ++n)
+            step();
+        REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Conflict);
+        REQUIRE(!backup_test::relay(0));
+        REQUIRE(backup_test::nvs_commits() == commits + 1);
+        REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
+        boot();
+        for (unsigned n = 0; n < 6; ++n)
+            step();
+        REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Ok);
+    }
+}
+
+/** @brief Preserve both wet contacts across a journal outage and acknowledge each separately. */
+void leak_journal_outage()
+{
+    for (const auto* board : {kCurrentBoardProfileId, kFcplc080806BoardProfileId}) {
+        board_profile_test_reset();
+        boot(true, 0x112233, board);
+        const auto contact = board_profile_active().inputs[0].activeHigh ? "nc" : "no";
+        auto zones = parse(
+            std::string(
+                R"({"baseRevision":1,"enabled":true,"items":[{"id":"a","name":"A","relayId":"rly-0/1","sensors":[{"id":"s1","name":"A","inputId":"in-0/1","contact":")")
+            + contact
+            + R"("}]},{"id":"b","name":"B","relayId":"rly-0/2","sensors":[{"id":"s2","name":"B","inputId":"in-0/2","contact":")"
+            + contact + R"("}]}]})");
+        std::string error;
+        REQUIRE(controller_update(ControllerKind::Leaks, zones.get(), error)
+                == ControllerResult::Ok);
+        const auto restart = [] {
+            boot();
+            for (unsigned n = 0; n < 6; ++n)
+                step();
+            REQUIRE(!backup_test::relay(0) && !backup_test::relay(1));
+        };
+        const auto latched = [](int row) {
+            Json status(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+            return cJSON_IsTrue(
+                field(cJSON_GetArrayItem(field(status.get(), "items"), row), "latched"));
+        };
+        restart();
+        REQUIRE(open_leak_valve(error, "a", true) == ControllerResult::Ok);
+        REQUIRE(open_leak_valve(error, "b", true) == ControllerResult::Ok);
+        const auto writes = backup_test::nvs_commits();
+        backup_test::set_fram_present(false);
+        backup_test::input(0, false);
+        backup_test::input(1, false);
+        step();
+        REQUIRE(!backup_test::relay(0) && !backup_test::relay(1));
+        backup_test::input(0, true);
+        backup_test::input(1, true);
+        for (unsigned n = 0; n < 30; ++n)
+            step();
+        backup_test::set_fram_present(true);
+        restart();
+        REQUIRE(open_leak_valve(error, "a", true) == ControllerResult::Conflict);
+        REQUIRE(!backup_test::relay(0) && latched(0) && latched(1));
+        REQUIRE(backup_test::nvs_commits() == writes + 1);
+        backup_test::fail_commit();
+        REQUIRE(open_leak_valve(error, "a") == ControllerResult::StorageError);
+        REQUIRE(!backup_test::relay(0));
+        restart();
+        REQUIRE(latched(0) && latched(1));
+        REQUIRE(open_leak_valve(error, "a") == ControllerResult::Ok);
+        restart();
+        REQUIRE(!latched(0) && latched(1));
+        REQUIRE(open_leak_valve(error, "a", true) == ControllerResult::Conflict);
+        REQUIRE(open_leak_valve(error, "b") == ControllerResult::Ok);
+        restart();
+        REQUIRE(!latched(0) && !latched(1));
+        REQUIRE(open_leak_valve(error, "a", true) == ControllerResult::Ok);
     }
 }
 
@@ -2294,10 +2445,7 @@ void leaks_clone()
     REQUIRE(controller_update(ControllerKind::Leaks, request.get(), error) == ControllerResult::Ok);
     for (unsigned n = 0; n < 4; ++n)
         step();
-    Json leak_state(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
-    const auto open = parse("{\"id\":\"water\",\"open\":true,\"baseRevision\":"
-                            + std::to_string(field(leak_state.get(), "revision")->valueint) + "}");
-    REQUIRE(controller_leak_set_valve(open.get(), error) == ControllerResult::Ok);
+    REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
     REQUIRE(backup_test::relay(0));
     backup_test::input(0, false);
     step();
@@ -2317,7 +2465,7 @@ void leaks_clone()
     const auto* leaks = field(field(saved.get(), "controllers"), "leaks");
     REQUIRE(leaks);
     const auto* row = cJSON_GetArrayItem(field(leaks, "items"), 0);
-    REQUIRE(!field(row, "valveOpen") && !field(row, "latched"));
+    REQUIRE(!field(row, "valveOpen") && !field(row, "latched") && !field(row, "closeSequence"));
     REQUIRE(!field(cJSON_GetArrayItem(field(row, "sensors"), 0), "latched"));
     const auto bytes = snapshot().sections[2];
     REQUIRE(std::string(bytes.begin(), bytes.begin() + 8) == "FCCTRL14");
@@ -3821,14 +3969,470 @@ void trigger_security()
     REQUIRE(backup_test::relay(15));
 }
 
+/** @brief Alarm evidence survives an outage or failed commit before the worker retries. */
+void alarm_journal_outage()
+{
+    for (const bool outage : {true, false}) {
+        boot(true);
+        configure_security(5, true);
+        arm_security(true);
+        const auto writes = backup_test::nvs_commits();
+        if (outage)
+            backup_test::set_fram_present(false);
+        else
+            backup_test::fail_fram_commit();
+        trigger_security();
+        backup_test::input(15, false);
+        if (outage) {
+            // New evidence must reach the marker inside the ordinary retry interval.
+            backup_test::input(14, false);
+            for (unsigned n = 0; n < 3; ++n)
+                step();
+            REQUIRE(backup_test::nvs_commits() == writes + 2);
+            backup_test::input(14, true);
+            for (unsigned n = 0; n < 30; ++n)
+                step();
+        }
+        backup_test::set_fram_present(true);
+        boot();
+        const auto status = security_status();
+        REQUIRE(cJSON_IsTrue(field(status.get(), "armed")));
+        REQUIRE(cJSON_IsTrue(field(status.get(), "triggered")));
+        REQUIRE(
+            cJSON_IsTrue(field(cJSON_GetArrayItem(field(status.get(), "items"), 0), "latched")));
+        REQUIRE(backup_test::relay(15));
+        REQUIRE(bool(cJSON_IsTrue(
+                    field(cJSON_GetArrayItem(field(status.get(), "items"), 1), "latched")))
+                == outage);
+        REQUIRE(backup_test::nvs_commits() == writes + (outage ? 2 : 0));
+        backup_test::input(15, false);
+        for (unsigned n = 0; n < 6; ++n)
+            step();
+        arm_security(false);
+        if (outage) {
+            std::string error;
+            backup_test::fail_commit();
+            REQUIRE(controller_security_set_armed(true, error) == ControllerResult::StorageError);
+            REQUIRE(cJSON_IsFalse(field(security_status().get(), "armed")));
+        }
+        arm_security(true);
+        boot();
+        REQUIRE(!backup_test::relay(15));
+        REQUIRE(cJSON_IsFalse(field(security_status().get(), "triggered")));
+    }
+}
+
+/** @brief Simultaneous alarms are independent, and a fresh import cannot inherit stale markers. */
+void simultaneous_journal_outage()
+{
+    boot(true);
+    configure_dry_zone();
+    configure_security();
+    arm_security(true);
+    const auto clean = document();
+    backup_test::set_fram_present(false);
+    backup_test::input(0, false);
+    trigger_security();
+    backup_test::set_fram_present(true);
+    boot();
+    const auto latched = [] {
+        Json status(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+        return cJSON_IsTrue(field(cJSON_GetArrayItem(field(status.get(), "items"), 0), "latched"));
+    };
+    REQUIRE(latched() && backup_test::relay(15));
+    REQUIRE(restore(clean.get()) == BackupResult::Ok);
+    boot();
+    REQUIRE(!latched() && !backup_test::relay(15));
+    REQUIRE(cJSON_IsTrue(field(security_status().get(), "armed")));
+    REQUIRE(cJSON_IsFalse(field(security_status().get(), "triggered")));
+}
+
+/**
+ * @brief An unrelated first write after a failed boot read must retain the alarm zones.
+ * @param settings Replace the controller record instead of updating an operative switch.
+ */
+void guard_boot_memory_recovery(bool settings)
+{
+    boot(true);
+    sockets(
+        R"([{"id":"a","name":"A","relayId":"rly-0/1","inputId":""},{"id":"b","name":"B","relayId":"rly-0/2","inputId":""}])");
+    configure_security();
+    arm_security(true);
+    std::string error;
+    REQUIRE(socket_controller_set_state("a", true, error) == SocketResult::Ok);
+    backup_test::input(14, false);
+    for (unsigned n = 0; n < 6; ++n)
+        step();
+    const auto check_alarm = [] {
+        const auto status = security_status();
+        REQUIRE(backup_test::relay(15) && cJSON_IsTrue(field(status.get(), "triggered")));
+        REQUIRE(
+            cJSON_IsTrue(field(cJSON_GetArrayItem(field(status.get(), "items"), 1), "latched")));
+    };
+    check_alarm();
+    backup_test::set_fram_present(false);
+    boot();
+    backup_test::input(15, false);
+    REQUIRE(!backup_test::relay(0));
+    backup_test::set_fram_present(true);
+    if (settings)
+        sockets(R"([{"id":"a","name":"A","relayId":"rly-0/1","inputId":""}])");
+    else
+        REQUIRE(socket_controller_set_state("b", true, error) == SocketResult::Ok);
+    check_alarm();
+    REQUIRE(!backup_test::relay(0));
+    boot();
+    check_alarm();
+    REQUIRE(!backup_test::relay(0) && backup_test::relay(1) == !settings);
+}
+
+/** @brief Retry a lost zone-mask read before an unrelated switch can commit an empty mask. */
+void guard_boot_extension_timeout()
+{
+    boot(true);
+    sockets(R"([{"id":"a","name":"A","relayId":"rly-0/1","inputId":""}])");
+    configure_security();
+    arm_security(true);
+    backup_test::input(14, false);
+    for (unsigned n = 0; n < 6; ++n)
+        step();
+    backup_test::input(14, true);
+    const auto check_motion_alarm = [] {
+        const auto status = security_status();
+        REQUIRE(backup_test::relay(15) && cJSON_IsTrue(field(status.get(), "triggered")));
+        const auto* zones = field(status.get(), "items");
+        REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(zones, 1), "latched")));
+        REQUIRE(cJSON_IsFalse(field(cJSON_GetArrayItem(zones, 0), "latched")));
+    };
+    check_motion_alarm();
+    backup_test::timeout_guard_extension();
+    boot();
+    check_motion_alarm();
+    std::string error;
+    REQUIRE(socket_controller_set_state("a", true, error) == SocketResult::Ok);
+    boot();
+    REQUIRE(backup_test::relay(0));
+    check_motion_alarm();
+}
+
+/** @brief A second contact during an outage cannot replace the first contact's NVS marker. */
+void guard_boot_during_outage()
+{
+    boot(true);
+    configure_security();
+    arm_security(true);
+    backup_test::set_fram_present(false);
+    trigger_security();
+    boot();
+    backup_test::input(15, false);
+    backup_test::input(14, false);
+    for (unsigned n = 0; n < 6; ++n)
+        step();
+    backup_test::set_fram_present(true);
+    boot();
+    const auto status = security_status();
+    REQUIRE(backup_test::relay(15) && cJSON_IsTrue(field(status.get(), "triggered")));
+    for (int i = 0; i < 2; ++i)
+        REQUIRE(
+            cJSON_IsTrue(field(cJSON_GetArrayItem(field(status.get(), "items"), i), "latched")));
+    // A failed disarm must still be retryable after the device comes back.
+    backup_test::set_fram_present(false);
+    boot();
+    std::string error;
+    REQUIRE(controller_security_set_armed(false, error) == ControllerResult::StorageError);
+    backup_test::set_fram_present(true);
+    arm_security(false);
+    boot();
+    REQUIRE(!backup_test::relay(15) && cJSON_IsFalse(field(security_status().get(), "armed")));
+}
+
+/** @brief A manual valve acknowledgement must not erase the guard zone behind a prior alarm. */
+void leak_recovery_preserves_alarm()
+{
+    boot(true);
+    configure_dry_zone();
+    configure_security();
+    arm_security(true);
+    backup_test::input(14, false);
+    for (unsigned n = 0; n < 6; ++n)
+        step();
+    backup_test::input(14, true);
+    const auto motion_latched = [] {
+        const auto status = security_status();
+        return cJSON_IsTrue(field(cJSON_GetArrayItem(field(status.get(), "items"), 1), "latched"));
+    };
+    REQUIRE(motion_latched());
+    backup_test::set_fram_present(false);
+    boot();
+    backup_test::input(15, false);
+    backup_test::set_fram_present(true);
+    for (unsigned n = 0; n < 6; ++n)
+        step();
+    std::string error;
+    REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
+    REQUIRE(motion_latched());
+    boot();
+    REQUIRE(motion_latched());
+}
+
+/** @brief Exercise a short contact pulse on the worker before the SD callback can return. */
+void pulse_during_power_cut()
+{
+    const auto operations = backup_test::memory_accesses();
+    const auto opens = backup_test::nvs_opens();
+    const auto writes = backup_test::nvs_commits();
+    backup_test::set_fram_present(false);
+    // Both contacts are normally closed. Only the configured one is observed.
+    for (const bool level : {false, true}) {
+        backup_test::input(0, level);
+        backup_test::input(7, level);
+        for (unsigned n = 0; n < 3; ++n)
+            step();
+    }
+    // The alarm stays latched past several retry intervals while SD remains blocked.
+    REQUIRE(backup_test::nvs_commits() == writes + 1);
+    for (unsigned n = 0; n < 35; ++n)
+        step();
+    REQUIRE(backup_test::nvs_opens() == opens + 1);
+    REQUIRE(backup_test::nvs_commits() == writes + 1);
+    REQUIRE(backup_test::memory_accesses() == operations);
+    backup_test::cut_power();
+}
+
+/** @brief Configure two normally closed guard contacts on the board with a card slot. */
+void configure_card_guard()
+{
+    std::string error;
+    const auto zones = parse(R"({
+            "baseRevision":1,"enabled":true,"sirenRelayId":"rly-0/8","readerPortId":"",
+            "entryDelaySeconds":5,"exitDelaySeconds":0,"keys":[],"items":[
+                {"id":"hall","name":"Hall","inputId":"in-0/7","sensorType":"reed","entryDelay":false},
+                {"id":"door","name":"Door","inputId":"in-0/8","sensorType":"reed","entryDelay":true}
+            ]})");
+    REQUIRE(controller_update(ControllerKind::Security, zones.get(), error)
+            == ControllerResult::Ok);
+}
+
+/**
+ * @brief Configure two leak contacts on the board with a card slot.
+ * @return The applied request for tests that also edit the sensor order.
+ */
+Json configure_card_leaks()
+{
+    std::string error;
+    auto edit = parse(R"({"baseRevision":1,"enabled":true,"items":[
+            {"id":"water","name":"Water","relayId":"rly-0/1","sensors":[
+                {"id":"floor","name":"Floor","inputId":"in-0/1","contact":"nc"},
+                {"id":"spare","name":"Spare","inputId":"in-0/3","contact":"nc"}
+            ]}]})");
+    REQUIRE(controller_update(ControllerKind::Leaks, edit.get(), error) == ControllerResult::Ok);
+    return edit;
+}
+
+/**
+ * @brief Keep independent emergency markers when switching between card and internal settings.
+ * @param cardFirst Whether the first alarms belong to the card configuration.
+ */
+void alarm_storage_switch(bool cardFirst)
+{
+    board_profile_test_reset();
+    boot(true, 0x112233, kFcplc080806BoardProfileId);
+    configure_card_guard();
+    configure_card_leaks();
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    arm_security(true);
+    // Keep the same sensors, but create a separate controller identity on the card.
+    install_card_writer();
+    sockets(R"([{"id":"card","name":"Card","relayId":"rly-0/2","inputId":""}])");
+    const auto card = fake_card();
+    const auto restart = [&](bool useCard) {
+        backup_test::set_fram_present(true);
+        boot(false, 0x112233, nullptr, useCard ? &card : nullptr);
+        for (unsigned n = 0; n < 4; ++n)
+            step();
+        REQUIRE(cJSON_IsTrue(field(security_status().get(), "armed")));
+        REQUIRE(!backup_test::relay(0));
+    };
+    std::string error;
+    const auto alarm = [&](bool useCard) {
+        restart(useCard);
+        REQUIRE(!backup_test::relay(7));
+        REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Ok);
+        REQUIRE(backup_test::relay(0));
+        backup_test::set_fram_present(false);
+        for (const bool level : {false, true}) {
+            backup_test::input(useCard ? 7 : 6, level);
+            backup_test::input(useCard ? 2 : 0, level);
+            for (unsigned n = 0; n < 4; ++n)
+                step();
+        }
+        REQUIRE(backup_test::relay(7) && !backup_test::relay(0));
+    };
+    alarm(cardFirst);
+    alarm(!cardFirst);
+
+    // Acknowledge the second alarm first. Neither its sensor bits nor its reset
+    // may replace the first configuration's pending emergency records.
+    for (const bool useCard : {!cardFirst, cardFirst}) {
+        restart(useCard);
+        const auto guard = security_status();
+        Json leaks(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+        const auto* zone = cJSON_GetArrayItem(field(leaks.get(), "items"), 0);
+        REQUIRE(cJSON_IsTrue(field(guard.get(), "triggered")) && backup_test::relay(7));
+        REQUIRE(cJSON_IsTrue(field(zone, "latched")));
+        for (const auto* rows : {field(guard.get(), "items"), field(zone, "sensors")}) {
+            REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(rows, useCard ? 1 : 0), "latched")));
+            REQUIRE(cJSON_IsFalse(field(cJSON_GetArrayItem(rows, useCard ? 0 : 1), "latched")));
+        }
+        REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Conflict);
+        REQUIRE(!backup_test::relay(0));
+        arm_security(false);
+        arm_security(true);
+        REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
+        restart(useCard);
+        REQUIRE(!backup_test::relay(7));
+        REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Ok);
+    }
+}
+
+/** @brief Protective input and settings change to exercise during the interrupted write. */
+enum class CardCutCase { Guard, Leak, Reorder };
+
+/**
+ * @brief Lose power after a short alarm while a card write is still blocked.
+ * @param scenario Observe the guard or leak during a light edit or a leak contact reorder.
+ * @param newCard Whether the replacement startup file reached the card before power failed.
+ */
+void card_alarm_power_cut(CardCutCase scenario, bool newCard)
+{
+    const bool guard = scenario == CardCutCase::Guard;
+    const bool reorder = scenario == CardCutCase::Reorder;
+    board_profile_test_reset();
+    boot(true, 0x112233, kFcplc080806BoardProfileId);
+    std::string error;
+    auto edit = parse(R"({"baseRevision":1,"enabled":true,"items":[
+        {"id":"lamp","name":"Lamp","relayId":"rly-0/2","inputId":""}]})");
+    if (guard) {
+        configure_card_guard();
+    } else if (reorder) {
+        edit = configure_card_leaks();
+        auto* sensors = mutable_field(mutable_field(edit.get(), "items")->child, "sensors");
+        REQUIRE(cJSON_AddItemToArray(sensors, cJSON_DetachItemFromArray(sensors, 0)));
+        cJSON_SetNumberValue(mutable_field(edit.get(), "baseRevision"), 2);
+    } else
+        configure_dry_zone();
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    if (guard)
+        arm_security(true);
+    else
+        REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
+    REQUIRE(!backup_test::relay(7) && backup_test::relay(0) == !guard);
+    install_card_writer();
+    REQUIRE(settings_store_set_target(SettingsSaveTarget::Sd, true) == ESP_OK);
+    const auto oldCard = fake_card();
+
+    // Hold the writer inside the card callback and run the worker on its own thread.
+    // The active and staged journal records are already durable at this point.
+    const auto write = [](const SettingsSnapshot& next) {
+        fake_card() = next;
+        std::async(std::launch::async, pulse_during_power_cut).get();
+        return ESP_FAIL;
+    };
+    settings_store_configure_card({[] {
+                                       return true;
+                                   },
+                                   write});
+    // Discard the return value. The simulated power cut already froze all persistent writes.
+    controller_update(reorder ? ControllerKind::Leaks : ControllerKind::Lights, edit.get(), error);
+    REQUIRE(fake_card().generation == oldCard.generation + 1);
+    REQUIRE(!backup_test::relay(0) && backup_test::relay(7) == guard);
+    backup_test::set_fram_present(true);
+    const auto* startup = newCard ? &fake_card() : &oldCard;
+    boot(false, 0x112233, nullptr, startup);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    Json lights(controller_status_json(ControllerKind::Lights), cJSON_Delete);
+    REQUIRE(field(lights.get(), "revision")->valueint == (newCard && !reorder ? 2 : 1));
+    if (guard) {
+        const auto status = security_status();
+        REQUIRE(cJSON_IsTrue(field(status.get(), "armed")));
+        REQUIRE(cJSON_IsTrue(field(status.get(), "triggered")));
+        const auto* zones = field(status.get(), "items");
+        REQUIRE(cJSON_IsFalse(field(cJSON_GetArrayItem(zones, 0), "latched")));
+        REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(zones, 1), "latched")));
+        REQUIRE(backup_test::relay(7));
+        arm_security(false);
+        arm_security(true);
+    } else {
+        Json leaks(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+        const auto* zone = cJSON_GetArrayItem(field(leaks.get(), "items"), 0);
+        REQUIRE(cJSON_IsTrue(field(zone, "latched")));
+        if (reorder) {
+            const auto* sensors = field(zone, "sensors");
+            const auto* floor = cJSON_GetArrayItem(sensors, newCard ? 1 : 0);
+            const auto* spare = cJSON_GetArrayItem(sensors, newCard ? 0 : 1);
+            REQUIRE(text(floor, "inputId") == "in-0/1" && cJSON_IsTrue(field(floor, "latched")));
+            REQUIRE(text(spare, "inputId") == "in-0/3" && cJSON_IsFalse(field(spare, "latched")));
+        }
+        REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Conflict);
+        REQUIRE(!backup_test::relay(0));
+        REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
+    }
+    // A confirmed acknowledgement retires the emergency marker for this configuration.
+    boot(false, 0x112233, nullptr, startup);
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    REQUIRE(!backup_test::relay(0) && !backup_test::relay(7));
+    if (guard) {
+        const auto status = security_status();
+        REQUIRE(cJSON_IsTrue(field(status.get(), "armed")));
+        REQUIRE(cJSON_IsFalse(field(status.get(), "triggered")));
+    } else
+        REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Ok);
+
+    if (newCard) {
+        // The pre-edit internal configuration remains a valid fallback. Confirming
+        // the card copy must leave its independently owned evidence untouched.
+        boot();
+        for (unsigned n = 0; n < 4; ++n)
+            step();
+        if (guard) {
+            const auto fallback = security_status();
+            const auto* zones = field(fallback.get(), "items");
+            REQUIRE(cJSON_IsTrue(field(fallback.get(), "triggered")) && backup_test::relay(7));
+            REQUIRE(cJSON_IsTrue(field(cJSON_GetArrayItem(zones, 1), "latched")));
+        } else {
+            Json fallback(controller_status_json(ControllerKind::Leaks), cJSON_Delete);
+            const auto* zone = cJSON_GetArrayItem(field(fallback.get(), "items"), 0);
+            const auto* floor = cJSON_GetArrayItem(field(zone, "sensors"), 0);
+            REQUIRE(text(floor, "inputId") == "in-0/1" && cJSON_IsTrue(field(floor, "latched")));
+            REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Conflict);
+            REQUIRE(!backup_test::relay(0));
+        }
+    }
+}
+
 /** @brief Check handling of a short alarm input while saving to the card. */
 void security_pulse_during_card_save()
 {
-    const std::pair<bool, bool> cases[] = {
-        {false, false}, {false, true}, {true, false}, {true, true}};
-    for (const auto& [import_case, fail_case] : cases) {
-        const bool importing = import_case;
-        const bool fail = fail_case;
+    struct Case {
+        bool importing;
+        bool failCard;
+        bool failJournal;
+    };
+
+    const Case cases[] = {{false, false, false},
+                          {false, true, false},
+                          {true, false, false},
+                          {true, true, false},
+                          {true, true, true},
+                          {false, false, true}};
+    for (const auto& test : cases) {
+        const bool importing = test.importing;
+        const bool fail = test.failCard;
+        const bool fail_journal = test.failJournal;
         boot(true);
         const auto unarmed_backup = document();
         // A delayed zone cannot receive a silent entry grace while its intrusion is RAM-only.
@@ -3859,8 +4463,11 @@ void security_pulse_during_card_save()
             const auto draft = parse(
                 R"({"baseRevision":1,"enabled":true,"items":[{"id":"lamp","name":"Lamp","relayId":"rly-0/2","inputId":""}]})");
             std::string error;
-            return controller_update(ControllerKind::Lights, draft.get(), error)
-                   == (fail ? ControllerResult::StorageError : ControllerResult::Ok);
+            const auto result = controller_update(ControllerKind::Lights, draft.get(), error);
+            if (fail_journal)
+                return result == ControllerResult::StorageError
+                       && error.find("охран") != std::string::npos;
+            return result == (fail ? ControllerResult::StorageError : ControllerResult::Ok);
         });
         const auto entered_result = entered_card.wait_for(std::chrono::seconds(3));
         bool siren_during = false, original_visible = false, writer_idle = false;
@@ -3882,15 +4489,17 @@ void security_pulse_during_card_save()
                                && snapshot().generation == original.generation;
             writer_idle = backup_test::fram_commits() == staged_writes;
         }
+        if (fail_journal)
+            backup_test::set_fram_present(false);
         resume.set_value();
-        REQUIRE(save.get());
+        const bool acknowledged = save.get();
+        backup_test::set_fram_present(true);
         REQUIRE(entered_result == std::future_status::ready);
         REQUIRE(siren_during && original_visible && writer_idle);
         REQUIRE(snapshot().generation == original.generation + (fail ? 0 : 1));
 
-        if (importing)
-            step();  // A failed import releases its staging gate before the next local persistence.
         if (importing && !fail) {
+            REQUIRE(acknowledged);
             REQUIRE(settings_restore_pending() && backup_test::relay(15));
             boot(false, 0x112233, nullptr, &fake_card());
             REQUIRE(cJSON_IsFalse(field(security_status().get(), "armed")));
@@ -3907,6 +4516,18 @@ void security_pulse_during_card_save()
         REQUIRE(
             cJSON_IsTrue(field(cJSON_GetArrayItem(field(restored.get(), "items"), 0), "latched")));
         REQUIRE(backup_test::relay(15));
+        REQUIRE(acknowledged);
+        if (fail_journal) {
+            backup_test::input(15, false);
+            for (unsigned n = 0; n < 6; ++n)
+                step();
+            arm_security(false);
+            arm_security(true);
+            boot(false, 0x112233, nullptr, fail ? nullptr : &fake_card());
+            REQUIRE(cJSON_IsTrue(field(security_status().get(), "armed")));
+            REQUIRE(cJSON_IsFalse(field(security_status().get(), "triggered")));
+            REQUIRE(!backup_test::relay(15));
+        }
     }
 }
 
@@ -4111,6 +4732,25 @@ void fram_export_fault_recovery()
 /** @brief Check rollback after external-memory failure during restore. */
 void fram_restore_failure()
 {
+    // Restore staging runs under the settings writer, outside the ordinary controller lock.
+    boot(true);
+    configure_dry_zone();
+    const auto active = document();
+    for (unsigned n = 0; n < 4; ++n)
+        step();
+    std::string error;
+    REQUIRE(open_leak_valve(error) == ControllerResult::Ok);
+    backup_test::set_fram_present(false);
+    REQUIRE(restore(active.get()) == BackupResult::StorageError);
+    REQUIRE(!settings_restore_pending());
+    step();
+    REQUIRE(!backup_test::relay(0));
+    backup_test::set_fram_present(true);
+    for (unsigned n = 0; n < 15; ++n)
+        step();
+    REQUIRE(!backup_test::relay(0));
+    REQUIRE(open_leak_valve(error, "water", true) == ControllerResult::Ok);
+
     source();
     auto saved = document();
     auto before = snapshot();
@@ -4359,6 +4999,54 @@ int main(int argc, char** argv)
         {"irrigation_clone", irrigation_clone},
         {"leaks_clone", leaks_clone},
         {"leak_boot_memory_failure", leak_boot_memory_failure},
+        {"leak_boot_memory_recovery", leak_boot_memory_recovery},
+        {"leak_boot_during_outage", leak_boot_during_outage},
+        {"leak_journal_outage", leak_journal_outage},
+        {"alarm_journal_outage", alarm_journal_outage},
+        {"simultaneous_journal_outage", simultaneous_journal_outage},
+        {"guard_boot_switch",
+         [] {
+             guard_boot_memory_recovery(false);
+         }},
+        {"guard_boot_settings",
+         [] {
+             guard_boot_memory_recovery(true);
+         }},
+        {"guard_boot_extension_timeout", guard_boot_extension_timeout},
+        {"guard_boot_during_outage", guard_boot_during_outage},
+        {"leak_recovery_preserves_alarm", leak_recovery_preserves_alarm},
+        {"alarm_card_first",
+         [] {
+             alarm_storage_switch(true);
+         }},
+        {"alarm_nvs_first",
+         [] {
+             alarm_storage_switch(false);
+         }},
+        {"guard_card_cut_old",
+         [] {
+             card_alarm_power_cut(CardCutCase::Guard, false);
+         }},
+        {"guard_card_cut_new",
+         [] {
+             card_alarm_power_cut(CardCutCase::Guard, true);
+         }},
+        {"leak_card_cut_old",
+         [] {
+             card_alarm_power_cut(CardCutCase::Leak, false);
+         }},
+        {"leak_card_cut_new",
+         [] {
+             card_alarm_power_cut(CardCutCase::Leak, true);
+         }},
+        {"leak_card_cut_reorder_old",
+         [] {
+             card_alarm_power_cut(CardCutCase::Reorder, false);
+         }},
+        {"leak_card_cut_reorder_new",
+         [] {
+             card_alarm_power_cut(CardCutCase::Reorder, true);
+         }},
         {"slow_card_safety", slow_card_safety},
         {"defaults", defaults},
         {"clone", clone},

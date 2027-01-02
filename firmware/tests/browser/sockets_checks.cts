@@ -223,12 +223,19 @@ async function checkSockets({
     mock.sockets.tick(now + 10051);
     rawInput(false);
     mock.sockets.tick(now + 10052);
+    mock.sockets.tick(now + 10072);
+    assert.equal(
+      mock.sockets.snapshot().items[1].state,
+      true,
+      'A second press needs three samples',
+    );
+    mock.sockets.tick(now + 10092);
     await waitState(second!, false);
     await waitState(third!, false);
     rawInput(true);
-    mock.sockets.tick(now + 10053);
-    mock.sockets.tick(now + 10352);
-    mock.sockets.tick(now + 10402);
+    mock.sockets.tick(now + 10093);
+    mock.sockets.tick(now + 10392);
+    mock.sockets.tick(now + 10442);
     assert.deepEqual(
       mock.sockets.snapshot().items.map((item: Fixture) => item.state),
       [true, false, false],

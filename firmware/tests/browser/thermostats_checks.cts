@@ -62,6 +62,19 @@ async function checkThermostats({
     );
     await modeButton(id).click();
     assert.equal((await response).status(), 200);
+    const revision = mock.thermostats.snapshot().revision;
+    assert.equal((await response).request().postDataJSON().baseRevision, revision);
+    assert.equal(
+      (
+        await post('/controllers/thermostats/enabled', {
+          id,
+          value: !value,
+          baseRevision: revision + 1,
+        })
+      ).status(),
+      409,
+    );
+    assert.equal(state(id).enabled, value);
     await page.waitForFunction(
       ({ id, value }) =>
         document
@@ -935,6 +948,13 @@ async function checkThermostats({
     assert.equal(settings().items.find(({ id }: Fixture) => id === heat).meteoId, remoteId);
     mock.controllers.advanceThermostatTime(60001);
     mock.controllers.setRemoteMeteo([remote]);
+    assert.equal(state(heat!).actual, false);
+    assert.equal(state(heat!).holdReason, 'minimum_off');
+    // Keep every reply inside the preceding grant while the recovered source is monitored.
+    for (let second = 0; second < 60; second += 2) {
+      mock.controllers.advanceThermostatTime(2000);
+      mock.controllers.setRemoteMeteo([remote]);
+    }
     await page.waitForFunction(
       (id) =>
         document

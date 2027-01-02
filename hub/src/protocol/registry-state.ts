@@ -23,11 +23,18 @@ export interface Observation<T = Record<string, unknown>> {
   sampleAt?: number;
 }
 
+export type AlarmObservation =
+  | { kind: 'heating'; observation: Observation<HeatingAlarmStatus> }
+  | { kind: 'power'; observation: Observation<PowerAlarmStatus> }
+  | { kind: 'security' | 'leaks'; observation: Observation };
+
 export interface Device {
   id: string;
   heartbeat?: Observation;
   heatingAlarm?: Observation<HeatingAlarmStatus>;
   powerAlarm?: Observation<PowerAlarmStatus>;
+  /** Live reports awaiting boot and uptime confirmation, separate from control targets. */
+  deferredAlarms: AlarmObservation[];
   controllers: Map<ControllerKind, Observation & { retained: boolean }>;
   /** Latest confirmed tick by topic, independent of candidates for an unconfirmed boot. */
   sampleTicks: Map<ControllerKind | 'heating' | 'power', number>;

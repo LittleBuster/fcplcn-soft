@@ -123,6 +123,7 @@ async function checkPultScenes({
     run.tap(),
   ]);
   assert.equal(started.status(), 202, await started.text());
+  assert.deepEqual(started.request().postDataJSON(), { baseRevision: manual.revision + 1 });
   const accepted = await started.json();
   assert.equal(accepted.trigger, 'manual');
   await expect

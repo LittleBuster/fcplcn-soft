@@ -3,7 +3,7 @@
  * @brief Управление краном и отображение состояний датчиков одной зоны протечки.
  */
 import { useState } from 'preact/hooks';
-import { leakStatus, validLeakRevision } from '../../../shared/leaks.js';
+import { leakStatus, validLeakRevision, valveCommand } from '../../../shared/leaks.js';
 import type { ControllerView, DeviceView } from '../../../shared/types.js';
 import { api, jsonBody } from '../api';
 import { useConfirmAction } from '../hooks/use-confirm-action';
@@ -39,12 +39,15 @@ export function LeakCard({
   const fresh = connected && device.online && module.fresh;
   const enabled = module.data.enabled === true;
   const baseRevision = module.data.revision;
+  const { closeSequence, latched } = item;
   const observation = JSON.stringify([
     device.id,
     device.bootId,
     device.connectionGeneration,
     module.receivedAt,
     baseRevision,
+    closeSequence,
+    latched,
     id,
   ]);
   const relayFeedback =
@@ -60,6 +63,8 @@ export function LeakCard({
     device.bootId,
     device.connectionGeneration,
     baseRevision,
+    closeSequence,
+    latched,
     id,
     canSend,
     canOpen,
@@ -94,7 +99,7 @@ export function LeakCard({
         `/devices/${encodeURIComponent(device.id)}/service/controllers/leaks/valve`,
         {
           method: 'POST',
-          ...jsonBody(open ? { id, open, baseRevision } : { id, open }),
+          ...jsonBody(valveCommand(id, open, baseRevision, device.bootId, closeSequence)),
         },
       );
       const confirmed = Array.isArray(reply?.items)

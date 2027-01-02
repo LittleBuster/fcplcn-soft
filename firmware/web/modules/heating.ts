@@ -278,10 +278,11 @@ export function createHeatingUI(context: T.UI) {
     if (replaceDraft || !state.dirty.has(model.dirtyKey)) {
       model.draft = config;
       model.baseItems = key;
+      model.baseBootId = snapshot.expectedBootId;
       model.baseRevision = snapshot.revision;
       model.conflict = false;
       context.dirty(model.dirtyKey, false);
-    } else if (model.baseItems === key) {
+    } else if (model.baseItems === key && model.baseBootId === snapshot.expectedBootId) {
       model.baseRevision = snapshot.revision;
       model.conflict = false;
     } else {
@@ -430,12 +431,17 @@ export function createHeatingUI(context: T.UI) {
       : heatingSettings(toggle ? model.snapshot : model.draft);
     const config = { ...settings, enabled };
     const baseRevision = toggle ? model.snapshot!.revision : model.baseRevision;
+    const expectedBootId = toggle ? model.snapshot.expectedBootId : model.baseBootId;
     context.controllerCommand(model, toggle ? 'enabled' : 'save', '', async (sessionVersion) => {
       // Stopping the module must remain possible when another controller invalidated a binding.
       if (toggle && enabled && state.dirty.has(model.dirtyKey))
         throw new Error('Сохраните изменения в отоплении перед включением модуля.');
       if (!reset) validateBindings(model, config, context.controllerClaims());
-      const result = await context.post('/controllers/heating', { ...config, baseRevision });
+      const result = await context.post('/controllers/heating', {
+        ...config,
+        baseRevision,
+        expectedBootId,
+      });
       if (!context.currentSession(sessionVersion)) return;
       if (result.ok !== true || result.enabled !== enabled)
         throw new Error('ПЛК не подтвердил сохранение настроек отопления.');

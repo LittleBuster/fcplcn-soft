@@ -21,10 +21,44 @@ async function pruneJournal(sql: HubSql, cutoff: Date) {
   await sql.query('DELETE FROM hub_device_outages WHERE online_at <= $1', [cutoff]);
 }
 
+/** @brief Load all open connection incidents even if the recent history is full. */
+async function loadOutages(sql: HubSql) {
+  const outages = await sql.query<{ entry: DeviceOutage }>(
+    `SELECT entry FROM (
+       (SELECT id, offline_at, entry FROM hub_device_outages WHERE online_at IS NOT NULL
+         ORDER BY offline_at DESC, id DESC LIMIT $1)
+       UNION ALL
+       (SELECT id, offline_at, entry FROM hub_device_outages WHERE online_at IS NULL)
+     ) AS observed ORDER BY offline_at DESC, id DESC`,
+    [recent],
+  );
+  return outages.rows.map(({ entry }) => entry);
+}
+
+/** @brief Replaying a lost write or an older open event must never reopen a closed outage. */
+async function writeOutages(sql: HubSql, frame: DeviceOutage[]) {
+  await sql.query(
+    `WITH changes(id, offline_at, online_at, entry) AS (
+       SELECT (entry->>'id')::uuid, (entry->>'offlineAt')::timestamptz,
+         (entry->>'onlineAt')::timestamptz, entry
+       FROM jsonb_array_elements($1::jsonb) AS batch(entry)
+     ), expired AS (
+       DELETE FROM hub_device_outages AS saved USING changes
+       WHERE saved.id = changes.id AND saved.online_at IS NULL AND changes.online_at <= $2
+     )
+     INSERT INTO hub_device_outages (id, offline_at, online_at, entry)
+       SELECT * FROM changes WHERE online_at IS NULL OR online_at > $2
+     ON CONFLICT (id) DO UPDATE SET online_at = excluded.online_at, entry = excluded.entry
+       WHERE hub_device_outages.online_at IS NULL`,
+    [JSON.stringify(frame), new Date(Date.now() - HISTORY_WINDOW_MS)],
+  );
+}
+
 /** @brief Persist device activity, command outcomes and connection outages. */
 export class ActivityJournal {
   private readonly queued = new Map<string, DeviceOutage>();
   private readonly pendingResults = new Map<string, CommandView>();
+  private readonly reservedResults = new Set<string>();
   private readonly finalWrites = new Map<string, Set<Promise<void>>>();
   private readonly retry: ReturnType<typeof setInterval>;
   private readonly stopCleanup: () => Promise<void>;
@@ -63,18 +97,9 @@ export class ActivityJournal {
         'SELECT entry FROM hub_command_journal ORDER BY created_at DESC, id DESC LIMIT $1',
         [recent],
       );
-      const outages = await client.query<{ entry: DeviceOutage }>(
-        `SELECT entry FROM (
-           (SELECT id, offline_at, entry FROM hub_device_outages WHERE online_at IS NOT NULL
-             ORDER BY offline_at DESC, id DESC LIMIT $1)
-           UNION ALL
-           (SELECT id, offline_at, entry FROM hub_device_outages WHERE online_at IS NULL)
-         ) AS observed ORDER BY offline_at DESC, id DESC`,
-        [recent],
-      );
       return {
         commands: commands.rows.map(({ entry }) => entry),
-        outages: outages.rows.map(({ entry }) => entry),
+        outages: await loadOutages(client),
       };
     });
     return new ActivityJournal(database, commands, outages);
@@ -82,10 +107,19 @@ export class ActivityJournal {
 
   /** @brief Record an operation awaiting confirmation. */
   async commandStarted(command: CommandView): Promise<void> {
-    await this.database.query(
-      'INSERT INTO hub_command_journal (id, created_at, entry) VALUES ($1, $2, $3)',
-      [command.id, command.createdAt, command],
-    );
+    // Reserve room for the eventual result before publication, including during the INSERT.
+    if (this.pendingResults.size + this.reservedResults.size >= maxQueued)
+      throw new Error('Очередь подтверждений ПЛК заполнена');
+    this.reservedResults.add(command.id);
+    try {
+      await this.database.query(
+        'INSERT INTO hub_command_journal (id, created_at, entry) VALUES ($1, $2, $3)',
+        [command.id, command.createdAt, command],
+      );
+    } catch (error) {
+      this.reservedResults.delete(command.id);
+      throw error;
+    }
   }
 
   /** @brief Associate a completed operation with its journal entry. */
@@ -97,6 +131,7 @@ export class ActivityJournal {
     try {
       await write;
     } finally {
+      this.reservedResults.delete(command.id);
       writes.delete(write);
       if (!writes.size) this.finalWrites.delete(command.deviceId);
     }
@@ -110,9 +145,12 @@ export class ActivityJournal {
       if (!this.commandError)
         log.error('DATABASE', 'Не удалось сохранить подтверждение команды PLC.');
       this.commandError = true;
-      if (this.pendingResults.size >= maxQueued)
-        this.pendingResults.delete(this.pendingResults.keys().next().value!);
-      this.pendingResults.set(command.id, command);
+      // Rejections before publication can use spare slots, never an in-flight PLC's slot.
+      if (
+        this.reservedResults.has(command.id) ||
+        this.pendingResults.size + this.reservedResults.size < maxQueued
+      )
+        this.pendingResults.set(command.id, command);
     }
   }
 
@@ -130,6 +168,21 @@ export class ActivityJournal {
        WHERE hub_command_journal.entry->>'status' = 'pending'`,
       [JSON.stringify(fresh)],
     );
+  }
+
+  /** @brief Apply the last pending transition per UUID before the registry takes its snapshot. */
+  async recoverConnections(pending: DeviceOutage[]): Promise<void> {
+    if (!pending.length) return;
+    const restored = await this.database.transaction(async (sql) => {
+      await writeOutages(sql, pending);
+      return loadOutages(sql);
+    });
+    this.outages.splice(0, this.outages.length, ...restored);
+  }
+
+  /** @brief Confirm a spooled incident before dropping its durable notification record. */
+  async persistConnection(sql: HubSql, outage: DeviceOutage): Promise<void> {
+    await writeOutages(sql, [outage]);
   }
 
   /** @brief Track a newly opened or resolved connection outage. */
@@ -201,21 +254,7 @@ export class ActivityJournal {
     while (this.queued.size) {
       const frame = [...this.queued.values()].slice(0, recent);
       try {
-        await this.database.query(
-          `WITH changes(id, offline_at, online_at, entry) AS (
-             SELECT (entry->>'id')::uuid, (entry->>'offlineAt')::timestamptz,
-               (entry->>'onlineAt')::timestamptz, entry
-             FROM jsonb_array_elements($1::jsonb) AS batch(entry)
-           ), expired AS (
-             DELETE FROM hub_device_outages AS saved USING changes
-             WHERE saved.id = changes.id AND saved.online_at IS NULL AND changes.online_at <= $2
-           )
-           INSERT INTO hub_device_outages (id, offline_at, online_at, entry)
-             SELECT * FROM changes WHERE online_at IS NULL OR online_at > $2
-           ON CONFLICT (id) DO UPDATE SET online_at = excluded.online_at, entry = excluded.entry
-             WHERE hub_device_outages.online_at IS NULL`,
-          [JSON.stringify(frame), new Date(Date.now() - HISTORY_WINDOW_MS)],
-        );
+        await writeOutages(this.database, frame);
         this.outageError = false;
       } catch {
         if (!this.outageError) log.error('DATABASE', 'Не удалось сохранить журнал связи с PLC.');

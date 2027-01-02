@@ -88,7 +88,9 @@ async function checkTanks({
     submitted = resolve;
   });
   const hold = async (route: Route) => {
-    assert.deepEqual(route.request().postDataJSON(), {
+    const { target, ...command } = route.request().postDataJSON();
+    assert.ok(target.bootId && Number.isInteger(target.baseRevision));
+    assert.deepEqual(command, {
       controller: 'tanks',
       itemId: 'tank-water',
       value: false,

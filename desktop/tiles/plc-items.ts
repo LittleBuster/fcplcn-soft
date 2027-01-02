@@ -15,6 +15,8 @@ interface Model {
   title: string;
   singular: string;
   dirtyKey: string;
+  baseBootId?: string;
+  baseRevision: number | null;
   baseItems: string;
   draft: unknown;
   snapshot: unknown;
@@ -37,7 +39,7 @@ interface Editor {
   dirty(key: string, value: boolean): void;
   renderControllers(): void;
   acceptControllerSnapshot(model: Model, snapshot: unknown, replaceDraft: boolean): void;
-  controllerNotice(model: Model, message: string): void;
+  controllerNotice(model: Model, message: string, kind?: string): void;
 }
 const byId = (id: string) => document.getElementById(id)!;
 const gear =
@@ -236,7 +238,8 @@ export function setupItems(service: object, layout: (card: HTMLElement) => void)
         event.stopImmediatePropagation();
         const button = event.currentTarget as HTMLButtonElement;
         const editing = before;
-        const baseline = model.baseItems;
+        // A poll can replace a clean draft while the dialog is open, even with identical items.
+        const { baseBootId, baseRevision, baseItems } = model;
         if (!editing || ui.state.controllersBusy || model.conflict || !model.fresh) return;
         if (
           !(await ui.confirmAction(
@@ -248,13 +251,23 @@ export function setupItems(service: object, layout: (card: HTMLElement) => void)
           before !== editing ||
           active !== card ||
           card.parentElement !== grid ||
-          model.baseItems !== baseline ||
           ui.state.controllersBusy ||
           model.conflict ||
           !model.fresh ||
           savingCamera
         )
           return;
+        if (
+          model.baseBootId !== baseBootId ||
+          model.baseRevision !== baseRevision ||
+          model.baseItems !== baseItems
+        ) {
+          const reason =
+            model.baseBootId !== baseBootId ? 'ПЛК перезапущен.' : 'Настройки изменились.';
+          ui.controllerNotice(model, reason + ' Проверьте элемент перед удалением.', 'error');
+          update();
+          return;
+        }
         nextCard = card.nextElementSibling;
         removing = true;
         try {

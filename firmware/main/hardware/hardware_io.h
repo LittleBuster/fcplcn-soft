@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "esp_err.h"
@@ -29,6 +30,7 @@ struct HardwareIoChannelState {
     std::int64_t updatedAtUs = -1;  ///< Monotonic sample time in microseconds; -1 if unknown.
     std::uint32_t generation = 0;  ///< Epoch for loss, recovery and transparent repairs.
     esp_err_t error = ESP_ERR_INVALID_STATE;  ///< Driver, freshness or verification error.
+    std::uint32_t transitions = 0;  ///< Changes between confirmed levels of this input only.
 };
 
 /**
@@ -89,6 +91,85 @@ esp_err_t hardware_io_set_relay(std::string_view id, bool on);
  * does not become recovery intent. I/O-failed OFF still cancels buffered ON.
  */
 esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t expiresAtUs);
+
+/** @brief One required electrical level from the observation authorizing ON. */
+struct HardwareInputGuard {
+    std::string_view id;  ///< Borrowed input identifier.
+    std::uint32_t generation;  ///< Required uninterrupted input epoch.
+    bool expectedLevel;  ///< Required raw GPIO level.
+    std::uint32_t transitions;  ///< Input changes at capture, updated on a mismatch.
+    bool mismatch = false;  ///< A valid conflicting observation, retained for the caller.
+    /// Optional ordered group. Active contacts must precede all inactive ones.
+    std::optional<bool> orderedActiveLevel = std::nullopt;
+
+    /**
+     * @brief Verify a fixed contact or a member of an ordered group within a single scan.
+     * @param input Fresh channel observation under the driver lock.
+     * @param[in,out] inactiveSeen True after the first inactive ordered contact in this scan.
+     * @return True if the contact satisfies its constraint and retained its generation.
+     */
+    bool matches(const HardwareIoChannelState& input, bool& inactiveSeen)
+    {
+        if (orderedActiveLevel.has_value()) {
+            const bool active = input.level == *orderedActiveLevel;
+            mismatch |= active && inactiveSeen;
+            inactiveSeen |= !active;
+        } else {
+            mismatch |= input.level != expectedLevel || input.transitions != transitions;
+        }
+        if (mismatch)
+            transitions = input.transitions;
+        return !mismatch && input.generation == generation;
+    }
+};
+
+/**
+ * @brief Require matching input levels and epochs under the relay write lock.
+ * @param id Profile relay name.
+ * @param expiresAtUs Earliest expiry of the command and its authorizing observations.
+ * @param relayGeneration Relay epoch observed by the caller.
+ * @param[in,out] guards Required levels. Inspect mismatch even on failure and after readback.
+ * @param count Number of entries in guards, at least one.
+ * @return ESP_OK for confirmed ON, or an expiry, guard or hardware error.
+ * @note A mismatch first observed in post-write readback requires immediate OFF by the owner.
+ */
+esp_err_t hardware_io_set_relay_guarded(std::string_view id,
+                                        std::int64_t expiresAtUs,
+                                        std::uint32_t relayGeneration,
+                                        HardwareInputGuard* guards,
+                                        std::size_t count);
+
+/** @brief Energize a relay without local contacts only while its observed epoch is current.
+ * @param id Logical relay identifier.
+ * @param expiresAtUs Latest permissible write time in monotonic microseconds.
+ * @param relayGeneration Required output epoch.
+ * @return ESP_OK for confirmed ON, otherwise an epoch, expiry or hardware error.
+ */
+esp_err_t hardware_io_set_relay_guarded(std::string_view id,
+                                        std::int64_t expiresAtUs,
+                                        std::uint32_t relayGeneration);
+
+/** @brief An output whose uninterrupted ON state is required to start another output. */
+struct HardwareRelayGuard {
+    std::string_view id;  ///< Borrowed relay identifier.
+    std::uint32_t generation;  ///< Epoch of the confirmed ON observation.
+};
+
+/**
+ * @brief Verify the target epoch and all prerequisite outputs under the relay write lock.
+ * @param id Logical relay identifier.
+ * @param expiresAtUs Earliest monotonic expiry of the observations in microseconds.
+ * @param relayGeneration Required target epoch.
+ * @param requiredOn Relays that must still be physically ON in their observed epochs.
+ * @param count Number of prerequisites, at least one.
+ * @return ESP_OK for confirmed ON, otherwise an interlock, deadline or hardware error.
+ */
+esp_err_t hardware_io_set_relay_interlocked(std::string_view id,
+                                            std::int64_t expiresAtUs,
+                                            std::uint32_t relayGeneration,
+                                            const HardwareRelayGuard* requiredOn,
+                                            std::size_t count);
+
 /** @brief Energize a controller-owned relay for a bounded interval handled by the I/O worker.
  * @param[in] id Controller-owned relay assigned to the pulse.
  * @param[in] expiresAtUs Latest monotonic time in microseconds at which ON may start.

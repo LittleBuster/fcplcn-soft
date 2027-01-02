@@ -4,9 +4,13 @@
  */
 'use strict';
 import type { SimRecord, SimModule, SimHardware } from './model.ts';
+const { AsyncLocalStorage }: typeof import('node:async_hooks') = require('node:async_hooks');
 const fs: typeof import('node:fs') = require('node:fs');
 const path: typeof import('node:path') = require('node:path');
 const crypto: typeof import('node:crypto') = require('node:crypto');
+const {
+  setTimeout: delay,
+}: typeof import('node:timers/promises') = require('node:timers/promises');
 const {
   canonicalBoardId,
   isKinconyBoardId,
@@ -96,6 +100,7 @@ function createControllersMock({
   profile = () => undefined,
   hasRs485 = () => boardId === canonicalBoardId,
   uptimeMs = () => Math.floor(process.uptime() * 1000),
+  waterUptimeMs = uptimeMs,
   readChipTemperature = () => null,
   exchangeRs485Coil,
 }: {
@@ -108,6 +113,7 @@ function createControllersMock({
   profile?: () => SimRecord | undefined;
   hasRs485?: () => boolean;
   uptimeMs?: () => number;
+  waterUptimeMs?: () => number;
   readChipTemperature?: () => number | null;
   exchangeRs485Coil?: (request: SimRecord) => SimRecord;
 }) {
@@ -144,10 +150,24 @@ function createControllersMock({
     security: emptySecurity(),
     heating: emptyHeating(),
   });
-  const inactiveBoards = new Map();
+  // Only the local boot selector holds this record. Portable exports never include
+  // the alarm masks, and a new configuration always gets a separate state owner.
+  type StartupState = {
+    boardId: string;
+    settings: SimRecord;
+    securityLatchedZoneIds: string[];
+    leakLatchedSensors: Record<string, string[]>;
+    heatingIncident: SimRecord | null;
+  };
+  const inactiveBoards = new Map<string, StartupState>();
+  let activeStartup: StartupState | undefined;
+  let stateFileError = '';
   let settings = emptySettings(),
-    stagedRestore: SimRecord | undefined;
-  hardware.setStateStorageSource?.(() => settings);
+    stagedRestore: StartupState | undefined;
+  // Keep the same order as ControllerKind in the firmware.
+  const revisionIds = [...beforePowerIds, 'heating', 'power'];
+  const relayConfig = () => revisionIds.map((id) => settings[id].revision).join('.');
+  hardware.setStateStorageSource?.(() => settings, relayConfig);
   let securityLatchedZoneIds: string[] = [];
   let leakLatchedSensors: Record<string, string[]> = {};
   let heatingIncident: SimRecord | null = null;
@@ -174,14 +194,40 @@ function createControllersMock({
   );
   let queue: Promise<unknown> = Promise.resolve(),
     busy = false;
+  let boot = new AbortController();
+  /** @brief Interrupt writes already waiting on a driver and invalidate queued requests. */
+  function cancelCommands() {
+    boot.abort();
+    boot = new AbortController();
+  }
   const fail = (error: string, status = 400) => ({ status, data: { error } });
   const key = (moduleId: string, itemId: string) => `${moduleId}/${itemId}`;
+  // Only the operation that received a command inherits its guard. Autonomous ticks
+  // and subsequent requests must never inherit the deadline of an earlier command.
+  const commandContext = new AsyncLocalStorage<() => string>();
+  class RejectedCommand extends Error {}
+  function checkCommand() {
+    const error = commandContext.getStore()?.();
+    if (error) throw new RejectedCommand(error);
+  }
   /** @brief Serialize mutations while keeping a rejected operation from poisoning the queue. */
-  function exclusive<T>(operation: () => T | Promise<T>) {
+  function exclusive<T>(
+    operation: (signal: AbortSignal) => T | Promise<T>,
+    mode: 'command' | 'staging' = 'command',
+  ) {
+    const { signal } = boot;
     const run = queue.then(async () => {
       busy = true;
       try {
-        return await operation();
+        signal.throwIfAborted();
+        checkCommand();
+        return await operation(signal);
+      } catch (error) {
+        // A cancelled staging operation must reject so the caller cannot publish it.
+        if (mode === 'command' && error instanceof RejectedCommand) return fail(error.message, 409);
+        if (mode === 'command' && signal.aborted)
+          return fail('ПЛК перезапущен. Обновите состояние перед повтором команды.', 409);
+        throw error;
       } finally {
         busy = false;
       }
@@ -421,6 +467,36 @@ function createControllersMock({
     });
   }
   const conflict = (bundle: SimRecord) => resources(bundle).find((resource) => resource.conflict);
+  /** @brief Require OFF on released and newly claimed relays, without interrupting retained rows. */
+  function prepareBindings(id: string, next: SimModule, rollback: string[]) {
+    const current = settings[id];
+    const retained = (a: SimRecord, b: SimRecord) =>
+      current.enabled === next.enabled &&
+      a.id === b.id &&
+      a.relayId === b.relayId &&
+      (id === 'thermostats'
+        ? a.meteoId === b.meteoId && a.mode === b.mode
+        : a.inputId === b.inputId);
+    const changed = new Set<string>();
+    for (const [from, to] of [
+      [current, next],
+      [next, current],
+    ])
+      for (const item of from.items)
+        if (!to.items.some((other: SimRecord) => retained(item, other))) changed.add(item.relayId);
+    if (!changed.size) return;
+    const relays = hardware.snapshot().relays;
+    for (const relayId of changed) {
+      const relay = relays.find((channel) => channel.id === relayId);
+      if (!relay?.valid || typeof relay.value !== 'boolean')
+        throw new Error('Нельзя подтвердить состояние реле перед изменением назначения');
+      if (!relay.value) continue;
+      const error = hardware.driveRelay(relayId, false);
+      if (error) throw new Error(`Выключение реле ${relayId} не подтверждено: ${error}`);
+      // Only a static switch or manual relay may recover ON without fresh sensor evidence.
+      if (id !== 'thermostats') rollback.push(relayId);
+    }
+  }
   /** @brief Detect references to local water supplies that no longer exist. */
   function hasMissingTank(rules: SimRecord[], tanks: SimRecord[]) {
     return rules.some(
@@ -469,11 +545,41 @@ function createControllersMock({
         flag: 'wx',
         mode: 0o600,
       });
+      // The rename commits the command. Complete all fallible preparation first.
+      fs.chmodSync(temporary, 0o600);
       fs.renameSync(temporary, target);
-      fs.chmodSync(target, 0o600);
-    } finally {
+      stateFileError = '';
+    } catch (error) {
       if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+      throw error;
     }
+  }
+  /** @brief Update the selected startup record after a journal or emergency NVS write. */
+  function persistLocalState(
+    bundle: SimRecord,
+    zones = securityLatchedZoneIds,
+    sensors = leakLatchedSensors,
+    incident = heatingIncident,
+  ) {
+    persist(bundle, zones, sensors, incident);
+    if (activeStartup?.settings === settings)
+      Object.assign(activeStartup, {
+        settings: bundle,
+        securityLatchedZoneIds: zones,
+        leakLatchedSensors: sensors,
+        heatingIncident: incident,
+      });
+  }
+  /** @brief Boards without a journal store their operative states directly in NVS. */
+  function journalError() {
+    const storage = hardware.stateStorageSnapshot();
+    return storage.type === 'none' || storage.valid ? '' : storage.error;
+  }
+  /** @brief Confirm a command only after its assigned state memory accepts the write. */
+  function persistState(bundle: SimRecord, zones = securityLatchedZoneIds) {
+    const error = journalError();
+    if (error) throw new Error(error);
+    persistLocalState(bundle, zones);
   }
   if (statePath && fs.existsSync(statePath)) {
     const record = JSON.parse(fs.readFileSync(statePath, 'utf8')),
@@ -682,13 +788,11 @@ function createControllersMock({
       .map((id) => {
         const input = inputs.find((channel: SimRecord) => channel.id === id);
         const power = powerInputLabel(id);
-        const modular =
-          power || settings.buttons.items.some((item: SimRecord) => item.inputId === id);
         return {
           id,
           ...(power && { power }),
           level: input?.value ?? null,
-          pressed: modular ? input?.active === true : input?.value === false,
+          pressed: input?.active === true,
         };
       });
   }
@@ -759,10 +863,16 @@ function createControllersMock({
         ...(includeCatalogue ? { targets: availableButtonTargets() } : {}),
       };
     }
-    if (id === 'irrigation') return irrigationDriver.snapshot(includeCatalogue, refreshRuntime);
-    if (id === 'tanks') return tankDriver.snapshot(refreshRuntime);
+    if (id === 'irrigation')
+      return {
+        ...irrigationDriver.snapshot(includeCatalogue, refreshRuntime),
+        commandRevisionVersion: 1,
+      };
+    if (id === 'tanks')
+      return { ...tankDriver.snapshot(refreshRuntime), commandRevisionVersion: 1 };
     if (id === 'security') return securityDriver.snapshot();
-    if (id === 'thermostats') return thermostatDriver.snapshot(includeCatalogue);
+    if (id === 'thermostats')
+      return { ...thermostatDriver.snapshot(includeCatalogue), commandRevisionVersion: 1 };
     if (id === 'meteo') {
       const inventoriedPorts = new Set();
       return {
@@ -880,7 +990,7 @@ function createControllersMock({
   /** @brief Apply a controller state transition through its assigned outputs and persistence path. */
   function transition(id: string, items: SimRecord[]) {
     const next = { ...settings, [id]: { ...settings[id], items } };
-    persist(next);
+    persistState(next);
     settings = next;
     drive();
   }
@@ -891,9 +1001,8 @@ function createControllersMock({
       return fail('Некорректная команда режима термостата');
     const item = settings.thermostats.items.find((item: SimRecord) => item.id === data.id);
     if (!item) return fail('Термостат не найден', 404);
-    if (item.enabled === data.value && !inhibitedThermostats.has(item.id))
+    if (item.enabled && data.value && !inhibitedThermostats.has(item.id) && !journalError())
       return { status: 200, data: { ok: true, ...snapshot('thermostats') } };
-    thermostatDriver.resetItem(item.id);
     const next = {
       ...settings,
       thermostats: {
@@ -904,8 +1013,10 @@ function createControllersMock({
       },
     };
     try {
+      if (!thermostatDriver.resetItem(item.id))
+        throw new Error('Выключение реле термостата не подтверждено');
       if (faults.thermostats.enabled) throw new Error(faults.thermostats.enabled);
-      persist(next);
+      persistState(next);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       inhibitedThermostats.add(item.id);
@@ -942,6 +1053,11 @@ function createControllersMock({
       return fail(error.message, 503);
     }
     return { status: 200, data: { ok: true, ...snapshot(id) } };
+  }
+
+  /** @brief Buttons toggle the stored relay state or the automation permission. */
+  function buttonTargetState(kind: string, target: SimRecord): boolean {
+    return actuatorIds.includes(kind) ? target.state : target.enabled;
   }
 
   /** @brief Resolve the configured action against the target's current state. */
@@ -1017,20 +1133,28 @@ function createControllersMock({
       (candidate: SimRecord) => candidate.id === item.targetItemId,
     );
     if (!target || !settings[kind].enabled) return 'Назначенное устройство недоступно';
-    const result = setButtonTarget(
-      kind,
-      target,
-      !(actuatorIds.includes(kind) ? target.state : target.enabled),
-    );
+    const result = setButtonTarget(kind, target, !buttonTargetState(kind, target));
     return result.status === 200 ? '' : result.data.error;
   }
   /** @brief Advance virtual buttons and regulation without persisting transient thermostat demand. */
-  function tick(now = Date.now(), initial = false) {
+  function tick(now = Date.now()) {
     powerDriver.step();
-    if (stagedRestore || (busy && !initial)) {
+    if (stagedRestore) {
       heatingDriver.enforcePulseDeadline();
       return;
     }
+    // Mutations commit synchronously. Keep sampling during I/O waits so a release
+    // between two short presses cannot disappear from the debounce filter.
+    pollSwitches(now);
+    thermostatDriver.step();
+    heatingDriver.step();
+    securityDriver.step();
+    tankDriver.step();
+    irrigationDriver.step();
+    leaksDriver.step(now);
+  }
+  /** @brief Retry confirmed switch states and apply debounced button commands. */
+  function pollSwitches(now: number) {
     if (errors.size) drive();
     const inputs = hardware.snapshot().inputs,
       conflicted = new Set(
@@ -1055,7 +1179,7 @@ function createControllersMock({
           filters.delete(filterKey);
           continue;
         }
-        const released = moduleId === 'buttons' ? input.active === false : input.value;
+        const released = input.active === false;
         const filter = filters.get(filterKey);
         if (!filter) {
           filters.set(filterKey, {
@@ -1063,17 +1187,20 @@ function createControllersMock({
             lockoutUntil: 0,
             releaseSince: null,
             releaseSamples: 0,
-            lowSamples: 0,
-            lowSampleAt: null,
+            pressSamples: 0,
+            pressSampleAt: null,
           });
           continue;
         }
         if (filter.armed && !released) {
-          if (filter.lowSampleAt === null || now - filter.lowSampleAt >= 20) {
-            filter.lowSamples++;
-            filter.lowSampleAt = now;
+          if (filter.pressSampleAt === null || now - filter.pressSampleAt >= 20) {
+            filter.pressSamples++;
+            filter.pressSampleAt = now;
           }
-          if (filter.lowSamples < 3) continue;
+          if (filter.pressSamples < 3) continue;
+          // Consume the press even if the relay rejects it. A new press starts from zero.
+          filter.pressSamples = 0;
+          filter.pressSampleAt = null;
           filter.armed = false;
           filter.lockoutUntil = now + 300;
           filter.releaseSince = null;
@@ -1082,20 +1209,17 @@ function createControllersMock({
             if (moduleId === 'buttons') filter.error = applyPhysicalButton(item);
             else if (moduleId === 'thermostats')
               setThermostatEnabled({ id: item.id, value: !item.enabled });
-            else
-              transition(
-                moduleId,
-                settings[moduleId].items.map((entry: SimRecord) =>
-                  entry.id === item.id ? { ...entry, state: !entry.state } : entry,
-                ),
-              );
+            else {
+              const result = setSwitchState(moduleId, item, !item.state);
+              if (result.status !== 200) errors.set(filterKey, result.data.error);
+            }
           } catch (error) {
             if (!(error instanceof Error)) throw error;
             errors.set(filterKey, error.message);
           }
         } else if (filter.armed) {
-          filter.lowSamples = 0;
-          filter.lowSampleAt = null;
+          filter.pressSamples = 0;
+          filter.pressSampleAt = null;
         } else if (!filter.armed) {
           if (now < filter.lockoutUntil || !released) {
             filter.releaseSince = null;
@@ -1107,12 +1231,6 @@ function createControllersMock({
           }
         }
       }
-    thermostatDriver.step();
-    heatingDriver.step();
-    securityDriver.step();
-    tankDriver.step();
-    irrigationDriver.step();
-    leaksDriver.step(now);
   }
   const meteoDriver = createMeteoMock({
     sensors: () => ports.sensors,
@@ -1141,13 +1259,19 @@ function createControllersMock({
       enabled: settings.meteo.enabled,
     };
   }
+  // Status reads and remote sensor updates also run the drivers outside tick().
+  // Keep the old bindings off until the staged configuration takes over at boot.
+  const pendingRebootReason = () => (stagedRestore ? 'Ожидается перезагрузка ПЛК' : null);
   const thermostatDriver = createThermostatsMock({
     deviceId,
     hardware,
     configuration: () => settings.thermostats,
     observation,
-    inhibited: (id: string) => inhibitedThermostats.has(id),
-    persistenceError: (id: string) => errors.get(key('thermostats', id)),
+    inhibitReason: (id: string) =>
+      pendingRebootReason() ??
+      (inhibitedThermostats.has(id)
+        ? errors.get(key('thermostats', id)) || 'Режим не сохранён. Выход заблокирован'
+        : null),
   });
   const heatingDriver = createHeatingMock({
     hardware,
@@ -1160,7 +1284,7 @@ function createControllersMock({
     incident: () => heatingIncident,
     /** @brief Persist boiler protection evidence independently of normal output transitions. */
     saveIncident(value: SimRecord) {
-      persist(settings, securityLatchedZoneIds, leakLatchedSensors, value);
+      persistLocalState(settings, securityLatchedZoneIds, leakLatchedSensors, value);
       heatingIncident = value;
     },
   });
@@ -1176,14 +1300,16 @@ function createControllersMock({
   const securityDriver = createSecurityMock({
     hardware,
     ports,
+    journalError,
     faults: faults.security,
     configuration: () => settings.security,
     savedLatchedZoneIds: () => securityLatchedZoneIds,
     /** @brief Publish the staged configuration only after the backing operation succeeds. */
-    commit(module: SimModule, latchedZoneIds: string[]) {
+    commit(module: SimModule, latchedZoneIds: string[], source: 'alarm' | 'command') {
       if (stagedRestore) throw new Error('Перезагрузка после восстановления');
       const next = { ...settings, security: module };
-      persist(next, latchedZoneIds);
+      if (source === 'alarm') persistLocalState(next, latchedZoneIds);
+      else persistState(next, latchedZoneIds);
       settings = next;
       securityLatchedZoneIds = latchedZoneIds;
     },
@@ -1197,16 +1323,21 @@ function createControllersMock({
   });
   const tankDriver = createTanksMock({
     hardware,
+    uptimeMs: waterUptimeMs,
     configuration: () => settings.tanks,
     resources,
-    inhibited: (id: string) => inhibitedTanks.has(id),
+    inhibitReason: (id: string) =>
+      pendingRebootReason() ??
+      (inhibitedTanks.has(id) ? 'Режим не сохранён. Выходы заблокированы' : null),
   });
   const irrigationDriver = createIrrigationMock({
     hardware,
     configuration: () => settings.irrigation,
     waterForIrrigation: tankDriver.waterForIrrigation,
     localClock: irrigationClock,
-    inhibited: (id: string) => inhibitedIrrigation.has(id),
+    inhibitReason: (id: string) =>
+      pendingRebootReason() ??
+      (inhibitedIrrigation.has(id) ? 'Правило заблокировано после ошибки сохранения' : null),
   });
   const leaksDriver = createLeaksMock({
     hardware,
@@ -1216,7 +1347,7 @@ function createControllersMock({
     latches: () => leakLatchedSensors,
     /** @brief Store the active leak latches so a reboot cannot silently re-open the valve. */
     saveLatches(value: SimRecord) {
-      persist(settings, securityLatchedZoneIds, value);
+      persistLocalState(settings, securityLatchedZoneIds, value);
       leakLatchedSensors = value;
     },
   });
@@ -1226,27 +1357,85 @@ function createControllersMock({
   tick();
   const timer = setInterval(() => tick(), 10).unref();
 
-  /** @brief Hold a replacement controller configuration for the next simulated reboot. */
-  function stageConfiguration(next: SimRecord, incident: SimRecord | null) {
+  /** @brief Confirm a live import or factory reset before accepting it for the next reboot. */
+  function stageConfiguration(next: StartupState) {
+    if (next.boardId !== boardId) throw new Error('Состояния относятся к другой плате');
     const closeError = leaksDriver.prepareConfig({ enabled: false, items: [] });
     if (closeError) throw new Error(closeError);
     if (!heatingDriver.reset()) throw new Error('Выключение отопления не подтверждено');
-    persist(next, [], {}, incident);
+    if (!thermostatDriver.reset()) throw new Error('Выключение реле термостата не подтверждено');
+    if (!tankDriver.reset()) throw new Error('Выключение реле бака не подтверждено');
+    if (!irrigationDriver.reset()) throw new Error('Закрытие крана не подтверждено');
+    persist(
+      next.settings,
+      next.securityLatchedZoneIds,
+      next.leakLatchedSensors,
+      next.heatingIncident,
+    );
     leaksDriver.reset();
-    thermostatDriver.reset();
-    tankDriver.reset();
-    irrigationDriver.reset();
     stagedRestore = next;
     powerDriver.step();
   }
 
   const engine: SimRecord = {
+    cancelCommands,
+    /** @brief Keep transport checks outside editable data and persisted controller settings. */
+    withCommandGuard<T>(check: () => string, dispatch: () => T) {
+      return commandContext.run(check, dispatch);
+    },
+    /** @brief Re-read the live target on dequeue and after any simulated driver delay. */
+    checkButtonTarget(kind: string, id: string, expected: boolean, baseRevision?: number) {
+      if (!buttonTargets.includes(kind)) return 'Некорректное действие кнопки';
+      const module = settings[kind];
+      if (baseRevision !== undefined && module.revision !== baseRevision)
+        return 'Привязка канала изменилась. Обновите состояние';
+      if (!module.enabled) return 'Целевой контроллер выключен';
+      const target = module.items.find((item: SimRecord) => item.id === id);
+      // The setter handles missing items with its usual 404 response.
+      if (target && buttonTargetState(kind, target) !== expected)
+        return 'Состояние изменилось до выполнения команды кнопки';
+      return '';
+    },
     modules: {},
     resources,
     tick,
     exportSettings,
+    /** @brief Bind immutable settings and their confirmed states to this exact startup copy. */
+    bindStartup() {
+      activeStartup = {
+        boardId,
+        settings,
+        securityLatchedZoneIds,
+        leakLatchedSensors,
+        heatingIncident,
+      };
+      return activeStartup;
+    },
+    /** @brief Load a saved virtual medium after hardware reset, independently of host disk I/O. */
+    stageStartup(record: StartupState) {
+      return exclusive(() => {
+        if (record.boardId !== boardId) throw new Error('Состояния относятся к другой плате');
+        stagedRestore = record;
+      }, 'staging');
+    },
+    get stateFileError() {
+      return stateFileError;
+    },
+    /** @brief Copy the active medium to disk for the next simulator process. */
+    syncStateFile() {
+      try {
+        persist(settings);
+      } catch (error) {
+        if (!stateFileError) {
+          stateFileError =
+            'Не удалось сохранить состояния ПЛК в файл симулятора. Повторите сохранение.';
+          console.warn(stateFileError, error instanceof Error ? error.message : error);
+        }
+      }
+      return stateFileError;
+    },
     configurationRevisions: () =>
-      Object.fromEntries([...ids, 'heating'].map((id) => [id, settings[id].revision])),
+      Object.fromEntries(revisionIds.map((id) => [id, settings[id].revision])),
     modbusServerRegisters: (request: SimRecord) =>
       meteoDriver.serverRegisters(settings.meteo, request, (kind: string) =>
         snapshot(kind, false, false),
@@ -1260,10 +1449,10 @@ function createControllersMock({
         sockets: snapshot('sockets'),
         lights: snapshot('lights'),
         meteo: snapshot('meteo', false),
-        thermostats: thermostatDriver.snapshot(false),
+        thermostats: snapshot('thermostats', false),
         security: snapshot('security'),
         tanks: snapshot('tanks'),
-        irrigation: irrigationDriver.snapshot(false),
+        irrigation: snapshot('irrigation', false),
         buttons: snapshot('buttons', false),
         leaks: snapshot('leaks'),
         heating: heatingDriver.snapshot(),
@@ -1353,26 +1542,35 @@ function createControllersMock({
         const nextIncident = sameBoilerProtectionCriteria(settings.heating, next.heating)
           ? heatingIncident
           : null;
-        stageConfiguration(next, nextIncident);
-      });
+        stageConfiguration({
+          boardId,
+          settings: next,
+          securityLatchedZoneIds: [],
+          leakLatchedSensors: {},
+          heatingIncident: nextIncident,
+        });
+      }, 'staging');
     },
     /** @brief Schedule empty settings and clear saved protection incidents at restart. */
     stageFactoryReset() {
       return exclusive(() => {
-        stageConfiguration(emptySettings(), null);
+        stageConfiguration({
+          boardId,
+          settings: emptySettings(),
+          securityLatchedZoneIds: [],
+          leakLatchedSensors: {},
+          heatingIncident: null,
+        });
         heatingIncident = null;
         inactiveBoards.clear();
-      });
+      }, 'staging');
     },
     /** @brief Activate the pending replacement and rebuild derived controller state. */
     applyRestore() {
       if (stagedRestore) {
-        if (!sameBoilerProtectionCriteria(settings.heating, stagedRestore.heating))
-          heatingIncident = null;
-        settings = stagedRestore;
+        activeStartup = stagedRestore;
+        ({ settings, securityLatchedZoneIds, leakLatchedSensors, heatingIncident } = stagedRestore);
         stagedRestore = undefined;
-        securityLatchedZoneIds = [];
-        leakLatchedSensors = {};
         filters.clear();
         errors.clear();
         inhibitedThermostats.clear();
@@ -1399,25 +1597,19 @@ function createControllersMock({
         thermostatSource(item, observation(item.id)),
       );
     },
-    /** @brief Report tank availability to the simulated irrigation controller. */
-    irrigationWaterSource() {
-      const water = tankDriver.waterForIrrigation();
-      return settings.tanks.items.map(({ id, name }: SimRecord) => ({
-        id,
-        name,
-        water: water.get(id) ?? null,
-      }));
-    },
-    /** @brief Reinitialize the virtual device from its retained state. */
-    reboot(nextBoardId = boardId) {
+    irrigationWaterSource: tankDriver.irrigationWaterSource,
+    /** @brief Switch profiles without driving any outputs until the boot source is selected. */
+    selectBoard(nextBoardId: string) {
       if (nextBoardId !== boardId) {
         inactiveBoards.set(boardId, {
+          boardId,
           settings,
           securityLatchedZoneIds,
           leakLatchedSensors,
           heatingIncident,
         });
         const saved = inactiveBoards.get(nextBoardId);
+        activeStartup = saved;
         inactiveBoards.delete(nextBoardId);
         boardId = nextBoardId;
         settings = saved?.settings || emptySettings();
@@ -1428,6 +1620,11 @@ function createControllersMock({
         lockedInputs.clear();
         configureInputs();
       }
+    },
+    /** @brief Reinitialize the virtual device from its retained state. */
+    reboot(nextBoardId = boardId) {
+      cancelCommands();
+      engine.selectBoard(nextBoardId);
       heatingClockOffset = 0;
       powerClockOffset = 0;
       leaksDriver.reset();
@@ -1437,9 +1634,8 @@ function createControllersMock({
       powerDriver.clearRemote();
       remoteButtonTargets = [];
       remoteButtonTargetsUntil = 0;
-      irrigationDriver.setRemoteTanks([]);
-      irrigationDriver.reset();
-      thermostatDriver.setRemoteMeteo([]);
+      irrigationDriver.reboot();
+      thermostatDriver.clearRemote();
       filters.clear();
       errors.clear();
       inhibitedThermostats.clear();
@@ -1512,8 +1708,20 @@ function createControllersMock({
     },
     /** @brief Access the assigned virtual relay using the simulator hardware contract. */
     relay(data: SimRecord) {
-      return exclusive(() => {
+      return exclusive((signal) => {
         if (stagedRestore) return fail('Перезагрузка после восстановления', 409);
+        if (typeof data?.id !== 'string' || typeof data.value !== 'boolean')
+          return fail('Некорректная команда реле');
+        if (data.relayConfig !== undefined) {
+          if (
+            typeof data.relayConfig !== 'string' ||
+            !data.relayConfig ||
+            data.relayConfig.length > 160
+          )
+            return fail('Некорректная версия назначений реле');
+          if (data.relayConfig !== relayConfig())
+            return fail('Настройки изменились. Проверьте назначение реле перед повтором.', 409);
+        }
         const { boilerRelayId, pumpRelayId, restartRelayId } = settings.heating;
         if ([boilerRelayId, pumpRelayId, restartRelayId].includes(data?.id))
           return fail('Реле принадлежит автоматике отопления', 409);
@@ -1531,7 +1739,15 @@ function createControllersMock({
           return fail('Реле принадлежит баку', 409);
         if (settings.thermostats.items.some((item: SimRecord) => item.relayId === data?.id))
           return fail('Реле принадлежит термостату', 409);
-        return hardware.relay(data);
+        for (const id of actuatorIds) {
+          const item = settings[id].items.find((row: SimRecord) => row.relayId === data.id);
+          if (!item) continue;
+          if (!settings[id].enabled) return fail('Модуль выключен', 409);
+          const result = setSwitchState(id, item, data.value);
+          if (result.status !== 200) return result;
+          return { status: 200, data: { ok: true, hardware: hardware.snapshot() } };
+        }
+        return hardware.relay(data, signal, checkCommand);
       });
     },
     simulatedInputs,
@@ -1568,16 +1784,14 @@ function createControllersMock({
       if (!simulatedInputs().some(({ id }) => id === data?.id))
         return fail('Вход не назначен кнопке', 404);
       if (typeof data.pressed !== 'boolean') return fail('Некорректное состояние кнопки');
-      const modular =
-        powerInputLabel(data.id) ||
-        settings.buttons.items.some((item: SimRecord) => item.inputId === data.id);
       const input = hardware.snapshot().inputs.find(({ id }: SimRecord) => id === data.id);
-      hardware.setInputLevel(data.id, modular && input?.activeHigh ? data.pressed : !data.pressed);
+      hardware.setInputLevel(data.id, input?.activeHigh ? data.pressed : !data.pressed);
       tick();
       return { status: 200, data: { ok: true, inputs: simulatedInputs() } };
     },
     /** @brief Stop the controller service and release its local resources. */
     close() {
+      cancelCommands();
       clearInterval(timer);
       heatingDriver.reset();
       leaksDriver.reset();
@@ -1781,7 +1995,14 @@ function createControllersMock({
             for (const rule of settings.irrigation.items) inhibitedIrrigation.add(rule.id);
             return fail('Нельзя подтвердить закрытие крана перед изменением правила', 503);
           }
-          if (id === 'tanks') tankDriver.reset();
+          if (
+            id === 'tanks' &&
+            nextModule.revision !== settings.tanks.revision &&
+            !tankDriver.reset(nextModule.items)
+          ) {
+            for (const item of settings.tanks.items) inhibitedTanks.add(item.id);
+            return fail('Выключение реле бака не подтверждено', 503);
+          }
           let nextLeakLatches = leakLatchedSensors;
           const changeLeaks = id === 'leaks' && nextModule.revision !== settings.leaks.revision;
           if (changeLeaks) {
@@ -1798,9 +2019,13 @@ function createControllersMock({
               }),
             );
           }
+          const rollback: string[] = [];
           try {
+            if (actuatorIds.includes(id) || id === 'thermostats')
+              prepareBindings(id, nextModule, rollback);
             persist(next, securityLatchedZoneIds, nextLeakLatches);
           } catch (error) {
+            for (const relayId of rollback) hardware.driveRelay(relayId, true);
             if (!(error instanceof Error)) throw error;
             if (id === 'irrigation') {
               for (const row of settings.irrigation.items) inhibitedIrrigation.add(row.id);
@@ -1820,16 +2045,6 @@ function createControllersMock({
             powerDriver.step();
             return { status: 200, data: { ok: true, ...powerDriver.snapshot() } };
           }
-          for (const old of settings[id].items)
-            if (
-              id !== 'meteo' &&
-              id !== 'buttons' &&
-              id !== 'leaks' &&
-              !nextModule.items.some(
-                (item: SimRecord) => item.id === old.id && item.relayId === old.relayId,
-              )
-            )
-              hardware.driveRelay(old.relayId, false);
           for (const item of [...settings[id].items, ...nextModule.items]) {
             const sameBinding = (entry: SimRecord) =>
               id === 'buttons'
@@ -1843,10 +2058,9 @@ function createControllersMock({
               nextModule.items.some(sameBinding);
             if (!unchanged) filters.delete(key(id, item.id));
           }
-          if (id === 'tanks') tankDriver.reset();
           settings = next;
           leakLatchedSensors = nextLeakLatches;
-          if (changeLeaks) leaksDriver.reset();
+          if (changeLeaks) leaksDriver.reset(nextLeakLatches);
           for (const itemId of inhibitedThermostats)
             if (!settings.thermostats.items.some((item: SimRecord) => item.id === itemId))
               inhibitedThermostats.delete(itemId);
@@ -1859,13 +2073,13 @@ function createControllersMock({
           configureInputs();
           drive();
           meteoDriver.configure(settings.meteo);
-          tick(Date.now(), true);
+          tick();
           return { status: 200, data: { ok: true, ...snapshot(id) } };
         });
       },
       /** @brief Apply an explicit state command to the selected simulated item. */
       state(data: SimRecord) {
-        return exclusive(async () => {
+        return exclusive(async (signal) => {
           counts[id].state++;
           if (stagedRestore) return fail('Перезагрузка после восстановления', 503);
           if (typeof data?.id !== 'string' || typeof data.value !== 'boolean')
@@ -1883,11 +2097,9 @@ function createControllersMock({
           const item = settings[id].items.find((item: SimRecord) => item.id === data.id);
           if (!item) return fail('Элемент не найден', 404);
           if (!settings[id].enabled) return fail('Модуль выключен', 409);
-          const requestedBoardId = boardId;
-          await new Promise((resolve) =>
-            setTimeout(resolve, Math.min(Number(faults[id].stateDelayMs) || 0, 3000)),
-          );
-          if (requestedBoardId !== boardId) return fail('Аппаратный профиль изменился', 409);
+          await delay(Math.min(Number(faults[id].stateDelayMs) || 0, 3000), undefined, { signal });
+          signal.throwIfAborted();
+          checkCommand();
           return setSwitchState(id, item, data.value);
         });
       },
@@ -1933,7 +2145,7 @@ function createControllersMock({
           heating.revision++;
           const next = { ...settings, heating };
           try {
-            persist(next);
+            persistState(next);
           } catch (error) {
             if (!(error instanceof Error)) throw error;
             heatingDriver.latchInhibit(error.message);
@@ -2063,14 +2275,18 @@ function createControllersMock({
         const next = { ...settings, security: nextModule },
           clash = conflict(next);
         if (clash) return fail(`Порт ${clash.id} уже занят: ${clash.ownerName}`, 409);
+        const previousSiren = settings.security.sirenRelayId;
+        if (!nextModule.enabled || previousSiren !== nextModule.sirenRelayId) {
+          for (const relay of new Set([previousSiren, nextModule.sirenRelayId]))
+            if (relay && hardware.driveRelay(relay, false))
+              return fail('Выключение реле сирены не подтверждено', 503);
+        }
         try {
           persist(next, []);
         } catch (error) {
           if (!(error instanceof Error)) throw error;
           return fail(error.message, 503);
         }
-        if (settings.security.sirenRelayId)
-          hardware.driveRelay(settings.security.sirenRelayId, false);
         settings = next;
         securityLatchedZoneIds = [];
         configureInputs();
@@ -2086,11 +2302,13 @@ function createControllersMock({
         : meteoDriver.scan(data),
     );
   engine.modules.thermostats.enabled = (data: SimRecord, baseRevision: number) =>
-    exclusive(async () => {
+    exclusive(async (signal) => {
       counts.thermostats.enabled++;
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(Number(faults.thermostats.enabledDelayMs) || 0, 3000)),
-      );
+      await delay(Math.min(Number(faults.thermostats.enabledDelayMs) || 0, 3000), undefined, {
+        signal,
+      });
+      signal.throwIfAborted();
+      checkCommand();
       if (baseRevision !== undefined && settings.thermostats.revision !== baseRevision)
         return fail('Привязка канала изменилась. Обновите состояние', 409);
       return setThermostatEnabled(data);
@@ -2107,7 +2325,7 @@ function createControllersMock({
       return fail('Некорректная команда правила');
     const rule = settings.irrigation.items.find((row: SimRecord) => row.id === data.id);
     if (!rule) return fail('Правило не найдено', 404);
-    if (rule.enabled && data.value && !inhibitedIrrigation.has(rule.id))
+    if (rule.enabled && data.value && !inhibitedIrrigation.has(rule.id) && !journalError())
       return { status: 200, data: { ok: true, ...snapshot('irrigation') } };
     if (!irrigationDriver.resetRule(rule.id)) {
       inhibitedIrrigation.add(rule.id);
@@ -2125,7 +2343,7 @@ function createControllersMock({
     };
     try {
       if (faults.irrigation.enabled) throw new Error(faults.irrigation.enabled);
-      persist(next);
+      persistState(next);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       inhibitedIrrigation.add(data.id);
@@ -2145,6 +2363,7 @@ function createControllersMock({
     });
   /** @brief Change tank monitoring permission while preserving the configured level inputs. */
   function setTankEnabled(data: SimRecord) {
+    if (stagedRestore) return fail('Перезагрузка после восстановления', 503);
     if (
       typeof data?.id !== 'string' ||
       typeof data.value !== 'boolean' ||
@@ -2153,10 +2372,12 @@ function createControllersMock({
       return fail('Некорректный режим бака');
     const item = settings.tanks.items.find((entry: SimRecord) => entry.id === data.id);
     if (!item) return fail('Бак не найден', 404);
-    if (faults.tanks.enabled) {
+    if (item.enabled && data.value && !inhibitedTanks.has(item.id) && !journalError())
+      return { status: 200, data: { ok: true, ...snapshot('tanks') } };
+    if (!tankDriver.resetItem(item) || faults.tanks.enabled) {
       inhibitedTanks.add(item.id);
       tankDriver.step();
-      return fail(faults.tanks.enabled, 503);
+      return fail(faults.tanks.enabled || 'Выключение реле бака не подтверждено', 503);
     }
     const next = {
       ...settings,
@@ -2168,7 +2389,7 @@ function createControllersMock({
       },
     };
     try {
-      persist(next);
+      persistState(next);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       inhibitedTanks.add(item.id);

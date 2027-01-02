@@ -315,6 +315,31 @@ class FirmwareOperationsTests(unittest.TestCase):
             flash_firmware(self.source, "universal", "/dev/cu.usbmodem1", True, baud=460800)
         self.runner.run.assert_called_once()
 
+    def test_macos_reused_serial_does_not_override_selected_usb_location(self):
+        device = "/dev/cu.usbserial-A"
+        os.environ["FCPLCN_FLASH_PORT_IDENTITY"] = json.dumps(
+            {
+                "path": device,
+                "locationId": "81120000",
+                "vendorId": "303A",
+                "productId": "1001",
+                "serialNumber": "A",
+            }
+        )
+        for location in ("129-1.3", None):
+            with self.subTest(location=location):
+                self.runner.output.return_value = json.dumps(
+                    [dict(self.board, device=device, location=location)]
+                )
+                with self.assertRaisesRegex(DeploymentError, "Выберите плату"):
+                    flash_firmware(self.source, "universal", device, True, baud=115200)
+                self.runner.run.assert_not_called()
+        self.runner.output.return_value = json.dumps(
+            [dict(self.board, device=device, location="129-1.2")]
+        )
+        flash_firmware(self.source, "universal", device, True, baud=115200)
+        self.runner.run.assert_called_once()
+
     def test_reassigned_port_stops_flasher_and_standalone_retries(self):
         for selection in (None, {"path": "/dev/ttyUSB0", "serialNumber": "A"}):
             with self.subTest(selection=selection):

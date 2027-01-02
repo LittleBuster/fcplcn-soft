@@ -29,6 +29,8 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
     document.querySelector<HTMLMetaElement>('meta[name="fcplcn-hub-embedded"]')?.content === 'true';
 
   const backupSizeLimit = 32 * 1024;
+  // The initial configuration pins the local page to a single PLC boot, even across tabs.
+  let localBootId = '';
 
   /** @brief Session-scoped UI state; runtime freshness and unsaved settings are independent. */
   const state: T.State = {
@@ -253,6 +255,7 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
         ...options,
         headers: {
           Accept: 'application/json',
+          ...(authRequired && localBootId && { 'X-FCPLCn-Boot': localBootId }),
           ...(options.body ? { 'Content-Type': 'application/json' } : {}),
           ...(options.method &&
           options.method !== 'GET' &&
@@ -284,6 +287,13 @@ export function createCoreUI(context: { showLogin: (message: string) => void }) 
         }
         throw new ApiError(data.error || `Ошибка HTTP ${response.status}`, response.status);
       }
+      if (
+        !hubEmbedded &&
+        !authRequired &&
+        path === '/config' &&
+        sessionVersion === state.sessionVersion
+      )
+        localBootId = response.headers.get('X-FCPLCn-Boot') || '';
       if (hubEmbedded && path === '/user' && options.method === 'POST') {
         // A PLC account change ends its service session; hub authorization remains independent.
         window.setTimeout(() => window.location.reload(), 0);

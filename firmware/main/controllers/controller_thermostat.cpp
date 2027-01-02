@@ -311,8 +311,8 @@ ControllerResult set_thermostat_enabled_locked(std::size_t item_index,
  * @details Heating turns ON at T<=S-H and OFF at T>=S; cooling turns ON at
  * T>=S+H and OFF at T<=S. Healthy samples inside the band hold demand. Startup,
  * generation/source changes, stale data or drift reset OFF; only a fresh sample
- * at the ON threshold can restart. ON uses the sample's absolute expiry under
- * the final hardware mutex; OFF is never prevented by that delivery deadline.
+ * at the ON threshold can restart. The final ON write checks both the sample expiry
+ * and the relay epoch under the hardware mutex. Neither check prevents safety OFF.
  * @param allow_start Allow new ON transitions and button commands with stable bindings.
  * @pre Hold controller_mutex and, for button writes, an outer settings write guard.
  * @note Each ON/OFF minimum starts at the confirmed physical transition. Disabled
@@ -479,10 +479,11 @@ void thermostats_step_locked(bool allow_start)
             esp_err_t result;
             if (!desired)
                 result = hardware_io_set_relay(item.relayId, false);
-            else if (sample.remoteSequence)
-                result = set_remote_temperature_relay(item.meteoId, sample, item.relayId);
             else
-                result = hardware_io_set_relay_until(item.relayId, true, sample.expiresAtUs);
+                result = set_temperature_relay(item.relayId,
+                                               sample.expiresAtUs,
+                                               relay.generation,
+                                               {item.meteoId, sample.remoteSequence});
             if (result != ESP_OK) {
                 runtime.thermostatDemand = false;
                 runtime.sensorHealthy = false;
@@ -580,6 +581,7 @@ cJSON* thermostats_status_locked()
     const auto& config = configurations[module];
     Json root(cJSON_CreateObject(), cJSON_Delete);
     if (!root || !cJSON_AddNumberToObject(root.get(), "revision", config.revision)
+        || !cJSON_AddNumberToObject(root.get(), "commandRevisionVersion", 1)
         || !cJSON_AddBoolToObject(root.get(), "enabled", config.enabled))
         return nullptr;
     auto* items = cJSON_AddArrayToObject(root.get(), "items");
@@ -897,6 +899,7 @@ ControllerResult update_thermostats_locked(const cJSON* request,
                     next_runtime[i].lockoutUntilUs = previous.lockoutUntilUs;
                     next_runtime[i].lastInputUs = previous.lastInputUs;
                     next_runtime[i].inputGeneration = previous.inputGeneration;
+                    next_runtime[i].inputTransitions = previous.inputTransitions;
                 }
             }
             if (module_change || replacement.items[i].inputId != config.items[j].inputId) {

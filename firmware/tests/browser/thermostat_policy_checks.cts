@@ -71,6 +71,44 @@ async function checkThermostatPolicy({
     mock.setMeteoTemperature('room', 20);
     advance(60001);
     assert.equal(state().actual, true);
+    for (const recoveryTemperature of [24, 20]) {
+      mock.setHardwareFaults({ relayWrite: 'fault' });
+      mock.setMeteoTemperature('room', 20, { ageMs: 15001 });
+      assert.equal(state().actual, true, 'Failed safety OFF leaves the contact energised');
+      assert.equal(state().state, false);
+      mock.setHardwareFaults({ relayWrite: '' });
+      mock.setMeteoTemperature('room', recoveryTemperature);
+      assert.equal(state().actual, false, 'Finish safety OFF before resuming the ordinary cycle');
+      mock.setMeteoTemperature('room', 20);
+      assert.equal(state().holdReason, 'minimum_off');
+      advance(58000);
+      assert.equal(state().actual, false);
+      advance(2100);
+      assert.equal(state().actual, true);
+    }
+    // Let a different actuator hold the command queue across a complete sensor outage.
+    const lamp = { id: 'lamp', name: 'Light', relayId: 'rly-0/3', inputId: '' };
+    assert.equal(
+      (await mock.lights.save({ baseRevision: 1, enabled: true, items: [lamp] })).status,
+      200,
+    );
+    mock.setLightsFaults({ stateDelayMs: 200 });
+    const pending = mock.lights.state({ id: lamp.id, value: true });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(mock.lights.counts.state, 1);
+    assert.equal(mock.lights.snapshot().items[0].actual, false);
+    assert.equal(state().actual, true);
+    mock.setMeteoTemperature('room', 20, { ageMs: 15001 });
+    assert.equal(state().actual, false, 'A stale sample forces OFF while a light command waits');
+    assert.equal(state().sensorAvailable, false);
+    mock.setMeteoTemperature('room', 20);
+    assert.equal(state().actual, false);
+    assert.equal(state().holdReason, 'minimum_off');
+    assert.equal((await pending).status, 200);
+    assert.equal(mock.lights.snapshot().items[0].actual, true);
+    mock.setLightsFaults({ stateDelayMs: 0 });
+    advance(60001);
+    assert.equal(state().actual, true);
     mock.controllers.setMeteoReadFailure('room', true);
     mock.controllers.tick();
     assert.equal(state().actual, true, 'Transient snapshot failure reuses a fresh prior sample');
@@ -159,6 +197,26 @@ async function checkThermostatPolicy({
     mock.setMeteoTemperature('room', 21.5);
     assert.equal(state().actual, true);
 
+    // A final OFF snapshot would hide a pulse from a sample taken before reboot.
+    mock.setMeteoTemperature('room', 20);
+    assert.equal(state().actual, true);
+    const drive = mock.hardware.driveRelay;
+    const writes: boolean[] = [];
+    mock.hardware.driveRelay = (id: string, value: boolean) => {
+      if (id === item.relayId) writes.push(value);
+      return drive(id, value);
+    };
+    try {
+      mock.hardware.reboot();
+      mock.controllers.reboot();
+      assert.equal(state().actual, false);
+      assert.ok(!writes.includes(true), 'Do not energise the thermostat on a pre-boot sample');
+      mock.setMeteoTemperature('room', 20);
+      assert.equal(state().actual, true, 'A fresh sample allows immediate heating again');
+    } finally {
+      mock.hardware.driveRelay = drive;
+    }
+
     const reordered = await module.save({
       baseRevision: module.snapshot().revision,
       enabled: true,
@@ -179,6 +237,40 @@ async function checkThermostatPolicy({
       ],
       'Settings follow thermostat IDs, while new rows use defaults',
     );
+
+    const remote = {
+      id: 'fcplcn-garage/outside',
+      name: 'Outside',
+      deviceName: 'Garage',
+      temperatureC: 18,
+      validForMs: 3000,
+    };
+    const refresh = (elapsedMs = 0) => mock.controllers.setRemoteMeteo([remote], elapsedMs);
+    const remoteSettings = await module.save({
+      baseRevision: module.snapshot().revision,
+      enabled: true,
+      items: [{ ...item, meteoId: remote.id, minOffSeconds: 5, minOnSeconds: 30 }],
+    });
+    assert.equal(remoteSettings.status, 200);
+    refresh();
+    advance(6000);
+    assert.equal(state().sensorAvailable, false);
+    refresh(3000);
+    assert.equal(state().sensorAvailable, false, 'A reply expired in transit grants no time');
+    refresh();
+    assert.equal(state().actual, false, 'Recovery starts a new OFF interval even if already OFF');
+    assert.equal(state().holdRemainingSeconds, 5);
+    advance(2000);
+    refresh();
+    advance(2000);
+    refresh();
+    assert.equal(state().actual, false);
+    assert.equal(state().holdReason, 'minimum_off');
+    advance(1100);
+    assert.equal(state().actual, true, 'Continuous fresh replies preserve elapsed OFF time');
+    advance(2000);
+    assert.equal(state().actual, false, 'Grant expiry overrides minimum ON');
+    assert.equal(state().sensorAvailable, false);
   } finally {
     mock.controllers.close();
   }

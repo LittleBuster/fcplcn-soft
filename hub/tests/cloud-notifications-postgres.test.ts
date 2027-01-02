@@ -1,7 +1,8 @@
 /** @file Exercise the paired alarm outbox against isolated PostgreSQL and HTTPS responses. */
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import fs, { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +19,8 @@ import {
   readLegacyTelegramDeliveries,
 } from '../server/cloud/telegram-deliveries.js';
 import { HubDatabase } from '../server/database.js';
+import { ActivityJournal } from '../server/activity-journal.js';
+import { DurableQueue } from '../shared/durable-queue.js';
 import { MAX_ALARM_PHOTOS } from '../shared/history-retention.js';
 import { alarmTokenHash } from '../server/telegram/alerts.js';
 import { PostgresTelegramAlarmStore } from '../server/telegram/postgres-alerts.js';
@@ -68,7 +71,7 @@ async function outboxFixture(t: TestContext, request: typeof fetch) {
   });
   await admin.query(`CREATE SCHEMA "${schema}"`);
   outbox = await HubCloudNotifications.open(database, store, request);
-  const enqueue = (kind: 'offline' | 'security', id = randomUUID(), jpeg?: string) =>
+  const enqueue = (kind: 'offline' | 'security' | 'leak', id = randomUUID(), jpeg?: string) =>
     enqueueCloudNotifications(
       database,
       target,
@@ -78,10 +81,319 @@ async function outboxFixture(t: TestContext, request: typeof fetch) {
     );
   const count = async () =>
     (await database.query('SELECT 1 FROM hub_cloud_notification_outbox')).rowCount;
-  return { outbox, enqueue, count };
+  return { outbox, enqueue, count, database, target };
 }
 
-for (const failure of ['413', 'timeout']) {
+test(
+  'an undeletable committed alarm cannot block direct writes or replay after a restart',
+  { skip: !databaseUrl },
+  async (t) => {
+    const { count, database, target } = await outboxFixture(t, async () =>
+      Response.json({ ok: true }),
+    );
+    const directory = await mkdtemp(join(tmpdir(), 'fcplcn-read-only-alarms-'));
+    const spool = join(directory, 'pending-telegram-alarms');
+    let journal = await ActivityJournal.open(database);
+    const open = () =>
+      HubAlarmPublisher.open(database, directory, () => target, undefined, { journal });
+    let publisher = await open();
+    const lost = {
+      id: randomUUID(),
+      deviceId: 'fcplcn-hall',
+      deviceName: 'Прихожая',
+      offlineAt: new Date(Date.now() - 15000).toISOString(),
+      onlineAt: null,
+      reason: 'timeout' as const,
+    };
+    const restored = { ...lost, onlineAt: new Date().toISOString() };
+    const unlink = fs.unlink;
+    const fail = async () => {
+      throw Object.assign(new Error('read-only spool'), { code: 'EROFS' });
+    };
+    const cleanup = t.mock.method(fs, 'unlink', async (file: Parameters<typeof unlink>[0]) => {
+      if (String(file).startsWith(spool) && String(file).endsWith('.json')) return fail();
+      return unlink(file);
+    });
+    syncBuiltinESMExports();
+    try {
+      await publisher.notifyConnection(lost);
+      assert.equal(await count(), 1);
+      assert.equal((await readdir(spool)).length, 1);
+      const disk = t.mock.method(DurableQueue.prototype, 'append', fail);
+      await publisher.notifyConnection(restored);
+      await publisher.stop();
+      assert.equal(await count(), 2);
+      disk.mock.restore();
+      await publisher.forgetDeviceAlarms(lost.deviceId);
+      await journal.forgetDevice(lost.deviceId);
+      await journal.close();
+      cleanup.mock.restore();
+      syncBuiltinESMExports();
+
+      journal = await ActivityJournal.open(database);
+      publisher = await open();
+      await publisher.stop();
+      assert.equal(await count(), 2);
+      assert.deepEqual(journal.outages, []);
+      assert.deepEqual(await readdir(spool), []);
+      assert.equal((await database.query('SELECT id FROM hub_telegram_alarms')).rowCount, 0);
+    } finally {
+      cleanup.mock.restore();
+      syncBuiltinESMExports();
+      await publisher.stop();
+      await journal.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+for (const recovered of [false, true]) {
+  test(
+    `restart restores the spooled PLC connection transition before live reports (closed=${recovered})`,
+    { skip: !databaseUrl },
+    async (t) => {
+      const { count, database, target } = await outboxFixture(t, async () =>
+        Response.json({ ok: true }),
+      );
+      const directory = await mkdtemp(join(tmpdir(), 'fcplcn-connection-'));
+      const lost = {
+        id: randomUUID(),
+        deviceId: 'fcplcn-hall',
+        deviceName: 'Прихожая',
+        offlineAt: new Date(Date.now() - 15000).toISOString(),
+        onlineAt: null,
+        reason: 'timeout' as const,
+      };
+      const restored = { ...lost, onlineAt: new Date().toISOString() };
+      const openJournal = () => ActivityJournal.open(database);
+      let journal = await openJournal();
+      const openPublisher = () =>
+        HubAlarmPublisher.open(database, directory, () => target, undefined, { journal });
+      let publisher = await openPublisher();
+      try {
+        if (recovered) {
+          journal.outageChanged(lost);
+          await publisher.notifyConnection(lost);
+          await publisher.stop();
+          await journal.close();
+          journal = await openJournal();
+          publisher = await openPublisher();
+        }
+        const outage = recovered ? restored : lost;
+        const fail = async () => {
+          throw new Error('test database offline');
+        };
+        const query = t.mock.method(database, 'query', fail);
+        const transaction = t.mock.method(database, 'transaction', fail);
+        journal.outageChanged(outage);
+        await publisher.notifyConnection(outage);
+        await publisher.stop();
+        await journal.close();
+        query.mock.restore();
+        transaction.mock.restore();
+
+        journal = await openJournal();
+        publisher = await openPublisher();
+        assert.deepEqual(journal.outages, [outage]);
+        if (!recovered) {
+          journal.outageChanged(restored);
+          await publisher.notifyConnection(restored);
+        }
+        await publisher.stop();
+        assert.equal(await count(), 2);
+        await journal.close();
+        journal = await openJournal();
+        assert.deepEqual(journal.outages, [restored]);
+        await journal.recoverConnections([lost]);
+        assert.deepEqual(journal.outages, [restored]);
+      } finally {
+        await publisher.stop();
+        await journal.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+test(
+  'an unavailable alarm spool still allows both alarm edges to reach PostgreSQL across restart',
+  { skip: !databaseUrl },
+  async (t) => {
+    const { database, target, count } = await outboxFixture(t, async () =>
+      Response.json({ ok: true }),
+    );
+    const directory = await mkdtemp(join(tmpdir(), 'fcplcn-connection-'));
+    const journal = await ActivityJournal.open(database);
+    const open = () =>
+      HubAlarmPublisher.open(database, directory, () => target, undefined, { journal });
+    try {
+      await writeFile(join(directory, 'pending-telegram-alarms'), 'unavailable');
+      const publisher = await open();
+      for (const alarm of [true, false]) {
+        await publisher.notifyPowerAlarm('fcplcn-test', 'Дом', {
+          bootId: 'live',
+          uptimeMs: 1000,
+          enabled: true,
+          items: [
+            {
+              id: 'mains',
+              name: 'Ввод',
+              notify: true,
+              inputIds: ['in-0/1'],
+              phasePresent: [!alarm],
+              phaseAlarms: [alarm],
+            },
+          ],
+        });
+      }
+      await publisher.stop();
+      const restarted = await open();
+      await restarted.stop();
+      assert.equal(await count(), 2);
+    } finally {
+      await journal.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'outbox preserves alarm order across equal timestamps and a backward clock step',
+  { skip: !databaseUrl },
+  async (t) => {
+    const sent: string[] = [];
+    const { outbox, count, database, target } = await outboxFixture(t, async (_url, init) => {
+      for (const event of JSON.parse(String(init?.body)).events) sent.push(event.message);
+      return Response.json({ ok: true });
+    });
+    const now = Date.now() - 60_000;
+    const events = ['outage', 'restored', 'outage again', 'restored again'];
+    for (const [index, message] of events.entries()) {
+      const id = '00000000-0000-4000-8000-00000000000' + (4 - index);
+      const at = new Date(now + [0, 60_000, 31_000, 31_000][index]);
+      await enqueueCloudNotifications(database, target, at, [{ id, message }], true);
+    }
+    outbox.start();
+    await until(async () => (await count()) === 0);
+    assert.deepEqual(sent, events);
+  },
+);
+
+test(
+  'outbox retains one delivery per leak and security incident across missed resets and reboots',
+  { skip: !databaseUrl },
+  async (t) => {
+    const { database, target, count } = await outboxFixture(t, async () =>
+      Response.json({ ok: true }),
+    );
+    const directory = await mkdtemp(join(tmpdir(), 'fcplcn-incident-'));
+    let captures = 0;
+    const open = () =>
+      HubAlarmPublisher.open(
+        database,
+        directory,
+        () => target,
+        async () => {
+          captures++;
+          return undefined;
+        },
+      );
+    let publisher: HubAlarmPublisher | undefined;
+    t.after(async () => {
+      await publisher?.stop();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const report = async (alarmId?: string, alarmRestored = false) => {
+      await publisher!.notifyLeaks('fcplcn-flat', 'Дом', {
+        items: [
+          { id: 'a', name: 'Кухня', latched: true, alarmId, alarmRestored },
+          { id: 'ab', name: 'Ванная', latched: true, alarmId: 'unchanged' },
+        ],
+      });
+      await publisher!.notifySecurityAlarm('fcplcn-flat', 'Дом', {
+        enabled: true,
+        armed: true,
+        triggered: true,
+        phase: 'alarm',
+        alarmId,
+        alarmRestored,
+        alarmZoneId: 'door',
+        items: [{ id: 'door', name: 'Вход', latched: true }],
+      });
+    };
+    publisher = await open();
+    await report('first');
+    assert.equal(await count(), 3);
+    await publisher.stop();
+    publisher = await open();
+    await report('second');
+    assert.equal(await count(), 5, 'the hub missed both local resets while stopped');
+    await publisher.stop();
+    publisher = await open();
+    await report('second');
+    await report();
+    assert.equal(await count(), 5, 'legacy reports must not trigger another delivery');
+    const beforeReboot = captures;
+    await report('reboot', true);
+    await publisher.stop();
+    publisher = await open();
+    await report('reboot', true);
+    assert.equal(captures, beforeReboot, 'a restored alarm is not a new camera trigger');
+    assert.equal(await count(), 7);
+    const restored = await database.query(
+      "SELECT message FROM hub_cloud_notification_outbox WHERE message LIKE '%После перезапуска ПЛК%'",
+    );
+    assert.equal(restored.rowCount, 2);
+    await report('third');
+    assert.equal(await count(), 9);
+    const active = await database.query(
+      'SELECT id FROM hub_telegram_alarms WHERE resolved_at IS NULL',
+    );
+    assert.equal(active.rowCount, 3);
+  },
+);
+
+test(
+  'an unreadable camera binding cannot drop a security alarm before the PLC disarms',
+  { skip: !databaseUrl },
+  async (t) => {
+    const { database, target } = await outboxFixture(t, async () => Response.json({ ok: true }));
+    const directory = await mkdtemp(join(tmpdir(), 'fcplcn-alarm-binding-'));
+    const publisher = await HubAlarmPublisher.open(database, directory, () => target, undefined, {
+      securityCameraId() {
+        throw new Error('Camera store unavailable');
+      },
+    });
+    t.after(async () => {
+      await publisher.stop();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const alarm = {
+      enabled: true,
+      armed: true,
+      triggered: true,
+      phase: 'alarm',
+      alarmId: 'incident',
+      alarmZoneId: 'door',
+      items: [{ id: 'door', name: 'Вход', latched: true }],
+    };
+    await publisher.notifySecurityAlarm('fcplcn-flat', 'Дом', alarm);
+    await publisher.notifySecurityAlarm('fcplcn-flat', 'Дом', alarm);
+    await publisher.notifySecurityAlarm('fcplcn-flat', 'Дом', { armed: false });
+    const { rows } = await database.query(
+      `SELECT a.resolved_at, n.message, n.telegram, n.metadata, n.jpeg
+       FROM hub_telegram_alarms a JOIN hub_cloud_notification_outbox n ON n.event_id = a.id`,
+    );
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0].resolved_at);
+    assert.match(rows[0].message, /Вход/);
+    assert.equal(rows[0].telegram, true);
+    assert.deepEqual(rows[0].metadata, { kind: 'security', deviceId: 'fcplcn-flat' });
+    assert.equal(rows[0].jpeg, null);
+  },
+);
+
+for (const failure of ['408', '413', 'timeout', '502', 'reset', 'transport', 'truncated receipt']) {
   test(
     `photo ${failure} followed by legacy text rejection preserves IDs and drains the outbox`,
     { skip: !databaseUrl },
@@ -92,7 +404,10 @@ for (const failure of ['413', 'timeout']) {
         attempts.push(events);
         if (events[0].jpeg) {
           if (failure === 'timeout') throw new DOMException('Test timeout', 'TimeoutError');
-          return new Response(null, { status: 413 });
+          if (failure === 'reset') throw new TypeError('fetch failed');
+          if (failure === 'transport') throw new Error('upload interrupted');
+          if (failure === 'truncated receipt') return new Response('{"ok":');
+          return new Response(null, { status: Number(failure) });
         }
         if (events.some((event: Record<string, unknown>) => event.metadata))
           return new Response(null, { status: 400 });
@@ -120,6 +435,81 @@ for (const failure of ['413', 'timeout']) {
     },
   );
 }
+
+test(
+  'photo fallback honors pairing failures, rate limits and the text receipt',
+  { skip: !databaseUrl },
+  async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    let status = 401;
+    const attempts: string[] = [];
+    const { outbox, enqueue, count } = await outboxFixture(t, async (_url, init) => {
+      const { events } = JSON.parse(String(init?.body));
+      attempts.push(events[0].jpeg ? 'photo' : events[0].message);
+      if (events[0].message === 'offline') return Response.json({ ok: true });
+      if (!events[0].jpeg) return new Response('{"ok":');
+      return new Response(null, { status, headers: { 'Retry-After': '60' } });
+    });
+    const jpeg = Buffer.from('ffd8ffe00000ffd9', 'hex').toString('base64');
+    await enqueue('security', randomUUID(), jpeg);
+    for (status of [401, 403, 429]) {
+      outbox.start();
+      await until(() => attempts.length > 0);
+      await outbox.stop();
+      assert.deepEqual(attempts.splice(0), ['photo']);
+      assert.equal(await count(), 1);
+    }
+    status = 408;
+    await enqueue('offline');
+    outbox.start();
+    await until(async () => (await count()) === 1);
+    await outbox.stop();
+    assert.deepEqual(attempts.splice(0), ['offline']);
+    now = 60_001;
+    outbox.start();
+    await until(() => attempts.length >= 2);
+    await outbox.stop();
+    assert.deepEqual(attempts, ['photo', 'security']);
+    assert.equal(await count(), 1);
+  },
+);
+
+test(
+  'a lost photo receipt retries the same incidents without blocking a leak or duplicating alerts',
+  { skip: !databaseUrl },
+  async (t) => {
+    const attempts: { id: string; jpeg?: string }[][] = [];
+    const received = new Set<string>();
+    const { outbox, enqueue, count } = await outboxFixture(t, async (_url, init) => {
+      const { events } = JSON.parse(String(init?.body));
+      attempts.push(events);
+      for (const { id } of events) received.add(id);
+      if (attempts.length === 1)
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+        );
+      return Response.json({ ok: true });
+    });
+    const first = randomUUID();
+    const leak = randomUUID();
+    await enqueue('security', first, Buffer.from('ffd8ffe00000ffd9', 'hex').toString('base64'));
+    await enqueue('leak', leak);
+    outbox.start();
+    await until(async () => (await count()) === 0);
+    assert.equal(attempts.length, 2);
+    assert.ok(attempts[0].some(({ jpeg }) => jpeg));
+    assert.deepEqual(
+      attempts[1],
+      attempts[0].map(({ jpeg: _, ...event }) => event),
+    );
+    assert.deepEqual(received, new Set([first, leak]));
+  },
+);
 
 test(
   'outbox batches link changes, respects Retry-After and bypasses link backoff for alarms',

@@ -10,7 +10,184 @@ const assert: typeof import('node:assert/strict') = require('node:assert/strict'
 const fs: typeof import('node:fs') = require('node:fs');
 const os: typeof import('node:os') = require('node:os');
 const path: typeof import('node:path') = require('node:path');
-const { legacyBoardId } = require('../../simulator/board_profiles_mock.cts');
+const { mock: testMock }: typeof import('node:test') = require('node:test');
+const { eepromBoardId, legacyBoardId } = require('../../simulator/board_profiles_mock.cts');
+
+/** @brief Check both electrical samples and the simulator panel on active-HIGH inputs. */
+async function checkActiveHighButtons(
+  createMock: import('../../simulator/service.cts').CreateMock,
+) {
+  const mock = createMock({ boardId: eepromBoardId });
+  const { controllers, hardware } = mock;
+  const inputIds = ['in-0/1', 'in-0/2', 'in-0/3'];
+  const checkContacts = (pressed: boolean) => {
+    for (const id of inputIds) {
+      const channel = hardware.snapshot().inputs.find((row: Fixture) => row.id === id);
+      assert.equal(channel?.value, pressed, `${id} electrical level`);
+      assert.equal(channel?.active, pressed, `${id} contact`);
+      const button = controllers.simulatedInputs().find((row: Fixture) => row.id === id);
+      assert.equal(button?.pressed, pressed, `${id} panel`);
+    }
+  };
+  const checkOutputs = (on: boolean) => {
+    assert.equal(mock.lights.snapshot().items[0].actual, on);
+    assert.equal(mock.sockets.snapshot().items[0].actual, on);
+    assert.equal(mock.thermostats.snapshot().items[0].enabled, on);
+  };
+  try {
+    const save = async (module: Fixture, item: Fixture) => {
+      const result = await module.save({ baseRevision: 1, enabled: true, items: [item] });
+      assert.equal(result.status, 200, result.data.error);
+    };
+    await save(mock.lights, { id: 'lamp', name: 'Lamp', inputId: inputIds[0], relayId: 'rly-0/1' });
+    await save(mock.sockets, {
+      id: 'plug',
+      name: 'Plug',
+      inputId: inputIds[1],
+      relayId: 'rly-0/2',
+    });
+    await save(mock.meteo, {
+      id: 'room',
+      name: 'Room',
+      portId: 'sens-0/1',
+      sensorType: 'dht22',
+      address: '',
+    });
+    await save(mock.thermostats, {
+      id: 'heat',
+      name: 'Heat',
+      inputId: inputIds[2],
+      relayId: 'rly-0/3',
+      meteoId: 'room',
+      mode: 'heating',
+      setpointC: 22,
+      hysteresisC: 1,
+    });
+    checkContacts(false);
+    checkOutputs(false);
+    const now = Date.now();
+    mock.setHardwareInputs(Array(8).fill(true));
+    controllers.tick(now);
+    controllers.tick(now + 25);
+    checkOutputs(false);
+    controllers.tick(now + 50);
+    checkContacts(true);
+    checkOutputs(true);
+    mock.setHardwareInputs(Array(8).fill(false));
+    for (const offset of [400, 425, 450]) controllers.tick(now + offset);
+    checkContacts(false);
+    checkOutputs(true);
+    for (const id of inputIds)
+      assert.equal(controllers.simulateInput({ id, pressed: true }).status, 200);
+    checkContacts(true);
+    controllers.tick(now + 500);
+    controllers.tick(now + 525);
+    checkOutputs(false);
+    for (const id of inputIds)
+      assert.equal(controllers.simulateInput({ id, pressed: false }).status, 200);
+    checkContacts(false);
+    checkOutputs(false);
+  } finally {
+    controllers.close();
+  }
+}
+
+/** @brief A rejected button press must not become a saved or deferred switch command. */
+async function checkSwitchButtons(
+  createMock: import('../../simulator/service.cts').CreateMock,
+  statePath: string,
+) {
+  const mock = createMock({ statePath });
+  const kinds = ['lights', 'sockets'] as const;
+  const sample = (released: boolean, start: number) => {
+    mock.setHardwareInputs(Array(16).fill(released));
+    for (const offset of [0, 25, 50]) mock.controllers.tick(start + offset);
+  };
+  const check = (expected: boolean) => {
+    const saved = JSON.parse(fs.readFileSync(statePath, 'utf8')).controllers;
+    for (const kind of kinds) {
+      const { state, actual } = mock[kind].snapshot().items[0];
+      assert.equal(actual, expected, `${kind} relay`);
+      assert.equal(state, expected, `${kind} confirmed state`);
+      assert.equal(saved[kind].items[0].state, expected, `${kind} saved state`);
+    }
+  };
+  try {
+    mock.setHardwareInputs(Array(16).fill(true));
+    for (const [i, kind] of kinds.entries()) {
+      const inputId = `in-0/${i + 1}`,
+        relayId = `rly-0/${i + 1}`;
+      const result = await mock[kind].save({
+        baseRevision: 1,
+        enabled: true,
+        items: [{ id: kind, name: kind, inputId, relayId }],
+      });
+      assert.equal(result.status, 200);
+    }
+    // Reopen the actual disk image. A virtual reboot alone may reuse the in-memory copy.
+    const permissions = testMock.method(fs, 'chmodSync', () => {
+      throw Object.assign(new Error('Cannot prepare state file'), { code: 'EIO' });
+    });
+    try {
+      assert.equal((await mock.lights.state({ id: 'lights', value: true })).status, 503);
+    } finally {
+      permissions.mock.restore();
+    }
+    const reopened = createMock({ statePath });
+    try {
+      assert.equal(
+        reopened.lights.snapshot().items[0].actual,
+        false,
+        'Rejected ON must not survive restart',
+      );
+      check(false);
+    } finally {
+      reopened.controllers.close();
+    }
+    let now = Date.now();
+    for (const previous of [false, true]) {
+      mock.setHardwareFaults({ relayWrite: 'Write failed' });
+      sample(false, now);
+      check(previous);
+      for (const kind of kinds) assert.equal(mock[kind].snapshot().items[0].error, 'Write failed');
+      mock.setHardwareFaults({ relayWrite: '' });
+      sample(false, now + 400);
+      check(previous);
+      sample(true, now + 500);
+      // Re-arming after a failed write must not carry LOW samples into a short glitch.
+      mock.setHardwareInputs(Array(16).fill(false));
+      mock.controllers.tick(now + 560);
+      check(previous);
+      mock.setHardwareInputs(Array(16).fill(true));
+      mock.controllers.tick(now + 580);
+      mock.controllers.reboot();
+      check(previous);
+      sample(false, now + 600);
+      check(!previous);
+      sample(true, now + 1000);
+      now += 1100;
+    }
+    // A release observed during an unrelated I/O wait separates two short pulses.
+    mock.setHardwareInputs(Array(16).fill(false));
+    mock.controllers.tick(now);
+    mock.controllers.tick(now + 25);
+    mock.setLightsFaults({ stateDelayMs: 100 });
+    const pending = mock.lights.state({ id: 'lights', value: false });
+    await Promise.resolve();
+    mock.setHardwareInputs(Array(16).fill(true));
+    mock.controllers.tick(now + 50);
+    assert.equal((await pending).status, 200);
+    mock.setHardwareInputs(Array(16).fill(false));
+    mock.controllers.tick(now + 100);
+    check(false);
+    mock.controllers.tick(now + 125);
+    check(false);
+    mock.controllers.tick(now + 150);
+    check(true);
+  } finally {
+    mock.controllers.close();
+  }
+}
 
 /** @brief Verify relay and input ownership across the socket and lighting editors. */
 async function checkControllers({
@@ -107,6 +284,8 @@ async function checkControllers({
     if (owner) assert.match((await option.textContent())!, new RegExp(owner));
   }
   try {
+    await checkSwitchButtons(createMock, path.join(directory, 'buttons.json'));
+    await checkActiveHighButtons(createMock);
     await page.goto(url);
     await page.locator('#login-form button').click();
     await page.locator('#app-view').waitFor({ state: 'visible' });
@@ -235,7 +414,13 @@ async function checkControllers({
     levels[4] = false;
     mock.setHardwareInputs(levels);
     mock.controllers.tick(now + 10052);
+    assert.equal(mock.lights.snapshot().items[0].state, false, 'A new press needs fresh samples');
     mock.controllers.tick(now + 10072);
+    assert.equal(
+      mock.lights.snapshot().items[0].state,
+      false,
+      'Two fresh samples are insufficient',
+    );
     mock.controllers.tick(now + 10092);
     assert.equal(mock.lights.snapshot().items[0].state, true);
     mock.setHardwareInputs(Array(16).fill(true));
@@ -512,4 +697,4 @@ async function checkControllers({
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
-module.exports = { checkControllers };
+module.exports = { checkControllers, checkSwitchButtons };

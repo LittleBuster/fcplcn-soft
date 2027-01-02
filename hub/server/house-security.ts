@@ -5,24 +5,26 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { join, dirname } from 'node:path';
-import type { EngineSnapshot, HubEngine } from '../src/engine-types.js';
-import type { CommandView, DeviceView, HouseSecurityView, SceneRun } from '../shared/types.js';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { storedFileInfo } from '../shared/node/stored-file.js';
+import type { CommandGuard, EngineSnapshot, HubEngine, ServiceReply } from '../src/engine-types.js';
+import type {
+  CommandView,
+  DeviceView,
+  HouseSecurityView,
+  SceneRun,
+  SwitchCommandTarget,
+} from '../shared/types.js';
 import type { SecurityTouchEvent } from '../shared/security-sync.js';
 import { Scenes } from './scenes.js';
 import { withActivity } from './activity-context.js';
+import {
+  durableReplace,
+  isUncertainReplacement,
+  recoverReplacement,
+  UncertainReplacement,
+} from './durable-replace.js';
 
 interface KnownDevice {
   deviceId: string;
@@ -132,7 +134,8 @@ export class HouseSecurity {
       inventory: (snapshot, trigger) => this.inventory(snapshot, trigger),
       accept: (run) => this.accept(run),
       command: (deviceId, value) => this.synchronize(deviceId, value),
-      singleCommand: (deviceId, value) => this.commandSingle(deviceId, value),
+      singleCommand: (deviceId, value, target, signal) =>
+        this.commandSingle(deviceId, value, undefined, { signal }, target),
     });
   }
   /** @brief Start observing security reports and lease timing. */
@@ -179,7 +182,8 @@ export class HouseSecurity {
       consumed: this.store.consumed.filter((id) => !id.startsWith(`${deviceId}:`)),
       lastEvent: this.store.lastEvent?.deviceId === deviceId ? null : this.store.lastEvent,
     };
-    if (!this.commit(next)) throw failure(this.storageError!, 503);
+    const error = this.commit(next);
+    if (error) throw error;
     this.runtime.delete(deviceId);
   }
 
@@ -278,24 +282,107 @@ export class HouseSecurity {
     };
   }
   /** Regular per-PLC commands remain local overrides and do not create a new whole-house mode. */
-  async commandSingle(deviceId: string, value: boolean, timeoutMs?: number): Promise<CommandView> {
+  async commandSingle(
+    deviceId: string,
+    value: boolean,
+    timeoutMs?: number,
+    guard?: CommandGuard,
+    target?: SwitchCommandTarget,
+  ): Promise<CommandView> {
+    // A lease authorizes the current PLC. Do not acquire one for a different selection.
+    const snapshot = this.engine.snapshot();
+    const device = snapshot.devices.find((entry) => entry.id === deviceId);
+    if (target) {
+      if (
+        device?.bootId !== target.bootId ||
+        device.connectionGeneration !== target.connectionGeneration ||
+        device.controllers.security?.data.revision !== target.baseRevision
+      )
+        throw failure('Состояние охраны изменилось. Обновите данные ПЛК.');
+    }
     if (!this.engine.sendSecurityLease)
-      return this.engine.command(deviceId, 'security', 'alarm', value, timeoutMs);
-    if (this.pending.has(deviceId) || this.leaseReservations.has(deviceId))
-      throw failure('PLC уже ожидает подтверждения охраны');
-    this.leaseReservations.add(deviceId);
-    try {
-      const fence = await this.engine.sendSecurityLease(deviceId, this.leaseInput());
-      const result = await this.engine.command(
+      return this.engine.command(
         deviceId,
         'security',
         'alarm',
         value,
-        Math.min(timeoutMs ?? SECURITY_COMMAND_TIMEOUT_MS, SECURITY_COMMAND_TIMEOUT_MS),
-        fence,
+        timeoutMs,
+        undefined,
+        target,
+        guard,
       );
+    // The lease and the SET share one request window, including time spent waiting on the broker.
+    const deadline =
+      timeoutMs === undefined
+        ? guard?.deadline
+        : Math.min(guard?.deadline ?? Infinity, this.now() + timeoutMs);
+    const remaining = () => {
+      const budget =
+        deadline === undefined ? SECURITY_COMMAND_TIMEOUT_MS : Math.floor(deadline - this.now());
+      if (guard?.signal?.aborted || !Number.isFinite(budget) || budget < 250)
+        throw failure('Срок запроса истёк до отправки команды охраны', 408);
+      return Math.min(budget, SECURITY_COMMAND_TIMEOUT_MS);
+    };
+    remaining();
+    return this.individual(
+      deviceId,
+      snapshot,
+      async () => {
+        const fence = await this.engine.sendSecurityLease!(deviceId, this.leaseInput());
+        return this.engine.command(
+          deviceId,
+          'security',
+          'alarm',
+          value,
+          remaining(),
+          fence,
+          target,
+          { deadline, signal: guard?.signal },
+        );
+      },
+      (result) => result.status === 'applied',
+    );
+  }
+
+  /** @brief Reserve the same guard for an editor write while retaining the full management reply. */
+  serviceSingle(deviceId: string, value: boolean, send: () => Promise<ServiceReply>) {
+    return this.individual(
+      deviceId,
+      this.engine.snapshot(),
+      send,
+      (reply, device) =>
+        reply.status === 200 &&
+        reply.bootId === device.bootId &&
+        reply.connectionGeneration === device.connectionGeneration &&
+        object(reply.data) &&
+        reply.data.ok === true &&
+        reply.data.armed === value,
+    );
+  }
+
+  /** @brief A confirmed individual override supersedes recovery only on its own connection. */
+  private async individual<T>(
+    deviceId: string,
+    snapshot: EngineSnapshot,
+    send: () => Promise<T>,
+    applied: (result: T, device: DeviceView) => boolean,
+  ): Promise<T> {
+    if (this.pending.has(deviceId) || this.leaseReservations.has(deviceId))
+      throw failure('PLC уже ожидает подтверждения охраны');
+    // The operator can see a reconnect before the next coordinator poll.
+    this.observe(snapshot);
+    const device = snapshot.devices.find((entry) => entry.id === deviceId);
+    this.leaseReservations.add(deviceId);
+    try {
+      const result = await send();
       const runtime = this.runtime.get(deviceId);
-      if (runtime && result.status === 'applied') {
+      if (
+        runtime &&
+        device?.bootId &&
+        runtime.bootId === device.bootId &&
+        runtime.connectionGeneration === (device.connectionGeneration ?? 0) &&
+        applied(result, device)
+      ) {
         runtime.needs = false;
         runtime.error = null;
         runtime.status = 'unknown';
@@ -358,7 +445,7 @@ export class HouseSecurity {
   /** @brief Incorporate the outcome of an executed security scene. */
   private accept(run: SceneRun): void {
     if (this.storageError) throw failure(this.storageError, 503);
-    if (this.stopped || this.pending.size || this.options.isBusy?.())
+    if (this.stopped || this.hasPendingControl || this.options.isBusy?.())
       throw failure('Охрана занята; повторите действие после завершения текущей операции');
     if (this.store.revision >= MAX_REVISION) throw failure('Исчерпан счётчик режимов охраны', 503);
     const touch = this.touchContext.getStore();
@@ -400,7 +487,8 @@ export class HouseSecurity {
           }
         : this.store.lastEvent,
     };
-    if (!this.commit(next)) throw failure(this.storageError!, 503);
+    const error = this.commit(next);
+    if (error) throw error;
     for (const [deviceId, state] of this.runtime) {
       if (next.awaitingMode.includes(deviceId)) continue;
       state.needs = true;
@@ -470,7 +558,8 @@ export class HouseSecurity {
         !known.enabled ||
         !state?.live ||
         !state.needs ||
-        this.pending.has(device.id)
+        this.pending.has(device.id) ||
+        this.leaseReservations.has(device.id)
       )
         continue;
       const currentSample = sample(device),
@@ -652,18 +741,11 @@ export class HouseSecurity {
       const device = snapshot.devices.find((row) => row.id === known.deviceId),
         state = this.runtime.get(known.deviceId);
       if (!state) continue;
-      const live = Boolean(
-        snapshot.broker.connected &&
-        device?.online &&
-        device.bootId &&
-        device.controllers.security?.fresh,
-      );
-      if (
-        live &&
-        (!state.live ||
-          state.bootId !== device!.bootId ||
-          state.connectionGeneration !== (device!.connectionGeneration ?? 0))
-      ) {
+      // Only a PLC connection transition can reapply the house mode. A guard report can
+      // arrive late, expire or appear for the first time on an uninterrupted connection.
+      const bootId = snapshot.broker.connected && device?.online ? device.bootId : null;
+      const generation = bootId ? (device?.connectionGeneration ?? 0) : null;
+      if (bootId && (state.bootId !== bootId || state.connectionGeneration !== generation)) {
         state.needs =
           this.store.desiredArmed !== null && !this.store.awaitingMode.includes(known.deviceId);
         state.reason = 'recovery';
@@ -673,9 +755,11 @@ export class HouseSecurity {
         state.error = null;
         state.status = 'unknown';
       }
-      state.live = live;
-      state.bootId = device?.bootId || null;
-      if (live) state.connectionGeneration = device!.connectionGeneration ?? 0;
+      state.bootId = bootId;
+      state.connectionGeneration = generation;
+      state.live = Boolean(bootId && device?.controllers.security?.fresh);
+      // After a real reconnect, wait for the first report before checking eligibility.
+      if (!state.live && state.reason === 'recovery') continue;
       // Enabling a continuously online module is configuration, never an implicit arming action.
       if (!known.configured || !known.enabled) {
         state.needs = false;
@@ -686,50 +770,36 @@ export class HouseSecurity {
     }
   }
   /** @brief Persist a mode change before exposing the new state. */
-  private commit(next: StoredHouse): boolean {
-    if (this.storageError) return false;
-    let descriptor: number | undefined,
-      temporary = '';
+  private commit(next: StoredHouse): Error | undefined {
+    if (this.storageError) return failure(this.storageError, 503);
     try {
       if (this.file) {
         const encoded = JSON.stringify(next, null, 2) + '\n';
         if (Buffer.byteLength(encoded) > MAX_STORE_BYTES) throw new Error('Файл слишком большой');
-        temporary = this.file + '.' + randomUUID() + '.tmp';
-        descriptor = openSync(temporary, 'wx', 0o600);
-        writeFileSync(descriptor, encoded);
-        fsyncSync(descriptor);
-        closeSync(descriptor);
-        descriptor = undefined;
-        renameSync(temporary, this.file);
-        const parent = openSync(dirname(this.file), 'r');
-        try {
-          fsyncSync(parent);
-        } finally {
-          closeSync(parent);
-        }
+        // A rejected mode must never become the startup intent after a failed directory sync.
+        durableReplace(this.file, encoded, {
+          document: JSON.stringify(this.store, null, 2) + '\n',
+        });
       }
       this.store = next;
-      return true;
     } catch (error) {
+      if (isUncertainReplacement(error)) {
+        this.storageError =
+          'Результат сохранения охраны неизвестен. Синхронизация остановлена. До перезапуска проверьте настройки на диске. При запуске хаб может применить новый режим охраны.';
+        return new UncertainReplacement(this.storageError, error);
+      }
       this.storageError = 'Не удалось сохранить общее намерение охраны: ' + readable(error);
-      return false;
-    } finally {
-      if (descriptor !== undefined) closeSync(descriptor);
-      if (temporary)
-        try {
-          unlinkSync(temporary);
-        } catch {
-          /* Successful rename consumed it. */
-        }
+      return failure(this.storageError, 503);
     }
   }
   /** @brief Restore previously confirmed house security settings. */
   private load(): void {
-    if (!this.file || !existsSync(this.file)) return;
+    if (!this.file) return;
     try {
-      const stat = lstatSync(this.file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES)
-        throw new Error('Некорректный файл');
+      recoverReplacement(this.file);
+      const stat = storedFileInfo(this.file);
+      if (!stat) return;
+      if (!stat.isFile() || stat.size > MAX_STORE_BYTES) throw new Error('Некорректный файл');
       const value: unknown = JSON.parse(readFileSync(this.file, 'utf8'));
       this.store = decodeStoredHouse(value);
     } catch {

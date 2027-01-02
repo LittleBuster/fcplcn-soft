@@ -21,16 +21,7 @@ function actionCount(count: number) {
 
 interface SceneLibraryProps extends Pick<
   ScenesPanelModel,
-  | 'group'
-  | 'setGroup'
-  | 'create'
-  | 'busy'
-  | 'storageError'
-  | 'grouped'
-  | 'edit'
-  | 'blocked'
-  | 'restriction'
-  | 'run'
+  'group' | 'setGroup' | 'create' | 'busy' | 'grouped' | 'edit' | 'blocked' | 'restriction' | 'run'
 > {
   snapshot: ScenesSnapshot;
   devices: ScenesPanelProps['devices'];
@@ -46,7 +37,6 @@ export function SceneLibrary({
   setGroup,
   create,
   busy,
-  storageError,
   grouped,
   edit,
   blocked,
@@ -65,7 +55,7 @@ export function SceneLibrary({
           data-scene-create
           hidden={!canConfigure}
           onClick={create}
-          disabled={busy || Boolean(storageError) || snapshot.definitions.length >= 32}
+          disabled={busy || snapshot.definitions.length >= 32}
         >
           <span>+</span>Создать сценарий
         </button>
@@ -127,7 +117,7 @@ export function SceneLibrary({
                   data-scene-settings={definition.id}
                   data-scene-settings-again={builtin ? definition.id : undefined}
                   onClick={() => edit(definition)}
-                  disabled={busy || Boolean(storageError)}
+                  disabled={busy}
                   title={`Настроить сценарий «${definition.name}»`}
                   aria-label={`Настроить сценарий ${definition.name}`}
                 >

@@ -192,7 +192,8 @@ test('Telegram edits a PLC schedule and controls a hub schedule through their no
     {
       snapshot: () => controls.snapshot(),
       scenes: () => controls.scenes(),
-      command: (...args) => controls.command(...args),
+      command: (deviceId, kind, itemId, value, target) =>
+        controls.command(deviceId, kind, itemId, value, undefined, target),
       runScene: (id) => controls.runScene(id),
       service: (...args) => controls.service(...args),
       async setSceneSchedule(id, revision, enabled) {

@@ -349,7 +349,27 @@ async function checkIrrigation({
       [false, false],
       'A Monday rule does not open on Tuesday',
     );
-    const followingMonday = Date.parse('2026-12-14T05:59:00Z');
+    const bounceMonday = Date.parse('2026-12-14T05:59:00Z');
+    controllers.setIrrigationTime(bounceMonday, 290_000_000);
+    await waitForWater(true);
+    const valveWrites: boolean[] = [];
+    const driveRelay = mock.hardware.driveRelay;
+    try {
+      mock.hardware.driveRelay = (id: string, value: boolean) => {
+        if (id === relayId) valveWrites.push(value);
+        return driveRelay(id, value);
+      };
+      expectOk(controllers.simulateTankLevel({ id: tankId, wet: [false, false] }));
+      expectOk(controllers.simulateTankLevel({ id: tankId, wet: [true, false] }));
+      controllers.setIrrigationTime(bounceMonday + 60_000, 290_060_000);
+      assert.equal(readings()[0].valveActual, false, 'A bouncing bottom contact blocks the start');
+      await waitForWater(true);
+      assert.equal(readings()[0].actual, false, 'Fresh water cannot replay a missed start');
+      assert.deepEqual(valveWrites, [], 'No brief ON during the missed minute');
+    } finally {
+      mock.hardware.driveRelay = driveRelay;
+    }
+    const followingMonday = Date.parse('2026-12-21T05:59:00Z');
     controllers.setIrrigationTime(followingMonday, 300_000_000);
     controllers.setIrrigationTime(followingMonday + 60_000, 300_060_000);
     assert.equal(readings()[0].actual, true);
@@ -406,6 +426,21 @@ async function checkIrrigation({
         (row: Fixture) => !row.actual && row.waterAvailable === null && row.error === null,
       ),
     );
+    // A clock correction can revisit a missed minute or an unused earlier Monday.
+    let elapsed = 400_000_000;
+    const visit = (day: string, late = 0) => {
+      const start = Date.parse(day + 'T06:00:00Z');
+      controllers.setIrrigationTime(start - 60_000, (elapsed += 180_000));
+      controllers.setIrrigationTime(start + late, (elapsed += 60_000 + late));
+      return readings()[0].actual;
+    };
+    assert.equal(visit('2027-01-18', 3000), false);
+    assert.equal(visit('2027-01-18'), false, 'A missed window remains consumed after rollback');
+    assert.equal(visit('2027-01-11'), true, 'An unused earlier date can still run');
+    assert.equal(visit('2027-01-04'), true);
+    assert.equal(visit('2027-01-11'), false, 'Each date is consumed once across clock changes');
+    controllers.reboot();
+    assert.equal(visit('2027-01-11'), true, 'Reboot resets the volatile PLC calendar');
     assert.deepEqual(errors, []);
     console.log(
       'Irrigation editor passed: optional and remote tanks, qualified IDs, freshness expiry, offline edits, safe rebinding, shared rules, weekly calendar, dry stop, no refill restart, direct link and backup.',

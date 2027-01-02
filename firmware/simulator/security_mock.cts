@@ -1,6 +1,7 @@
 /** @file security_mock.cts @brief Model autonomous alarm zones, iButton contacts and durable permissions. */
 'use strict';
 import type { SimRecord, SimModule, SimHardware } from './model.ts';
+const { randomUUID }: typeof import('node:crypto') = require('node:crypto');
 const { performance }: typeof import('node:perf_hooks') = require('node:perf_hooks');
 
 const clone = (value: SimRecord) => JSON.parse(JSON.stringify(value));
@@ -134,6 +135,7 @@ function validateSecurity(module: SimModule, ports: SimRecord, states = false) {
 function createSecurityMock({
   hardware,
   configuration,
+  journalError,
   savedLatchedZoneIds,
   commit,
   ports,
@@ -142,8 +144,9 @@ function createSecurityMock({
 }: {
   hardware: SimHardware;
   configuration: () => SimModule;
+  journalError: () => string;
   savedLatchedZoneIds: () => string[];
-  commit: (module: SimModule, ids: string[]) => void;
+  commit: (module: SimModule, ids: string[], source: 'alarm' | 'command') => void;
   ports: SimRecord;
   faults: SimRecord;
   claim: (port: string) => boolean;
@@ -151,7 +154,11 @@ function createSecurityMock({
   let touchHandlers: SimRecord | null = null;
   const filters = new Map();
   const latchedZones = new Set(savedLatchedZoneIds());
+  const bootAlarm = () =>
+    configuration().triggered ? { alarmId: randomUUID(), alarmRestored: true } : undefined;
+  let alarm: { alarmId: string; alarmRestored?: boolean } | undefined = bootAlarm();
   let latchRetryAt = 0;
+  let latchError = '';
   let pendingEntry = false;
   let offset = 0,
     phase = 'disarmed',
@@ -214,14 +221,37 @@ function createSecurityMock({
     });
   }
   /** @brief Store arming and alarm flags together with the latched zone IDs. */
-  function persistFlags(armed: boolean, triggered: boolean, zoneIds = [...latchedZones]) {
+  function persistFlags(
+    source: 'alarm' | 'command',
+    armed: boolean,
+    triggered: boolean,
+    zoneIds = [...latchedZones],
+  ) {
+    // A new local latch has one identity, including entry grace and failed storage retries.
+    if (triggered) alarm ??= { alarmId: randomUUID() };
     if (faults.state) throw new Error(faults.state);
-    commit({ ...configuration(), armed, triggered }, zoneIds);
+    commit({ ...configuration(), armed, triggered }, zoneIds, source);
+    latchRetryAt = 0;
+    latchError = '';
+    if (!triggered) alarm = undefined;
+  }
+  /** @brief Retry unsaved alarm evidence at most once per second while the siren stays active. */
+  function persistAlarm() {
+    if (now() < latchRetryAt) return false;
+    try {
+      persistFlags('alarm', true, true);
+      return true;
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      latchError = error.message;
+      latchRetryAt = now() + 1000;
+      return false;
+    }
   }
   /** @brief Apply the alarm output to the configured virtual siren relay. */
   function output() {
     const config = configuration();
-    if (!config.sirenRelayId) return;
+    if (!config.sirenRelayId) return '';
     const error = hardware.driveRelay(
       config.sirenRelayId,
       Boolean(
@@ -232,22 +262,17 @@ function createSecurityMock({
       ),
     );
     if (error) lastError = error;
+    return error;
   }
-  /** @brief Latch an alarm for the triggering zone and update the siren output. */
-  function trigger(id = '') {
+  /** @brief Grant entry grace only after the alarm is durable. */
+  function trigger(id = '', delayed = false) {
     const config = configuration();
+    const stored = config.triggered || persistAlarm();
     alarmZone = id;
-    pendingEntry = false;
-    phase = 'alarm';
-    deadline = 0;
-    if (!config.triggered) {
-      try {
-        persistFlags(true, true);
-      } catch (error) {
-        if (!(error instanceof Error)) throw error;
-        lastError = error.message;
-      }
-    }
+    // An emergency NVS marker preserves the alarm but does not permit a silent entry delay.
+    pendingEntry = delayed && stored && !journalError();
+    phase = pendingEntry ? 'entry_delay' : 'alarm';
+    deadline = pendingEntry ? now() + config.entryDelaySeconds * 1000 : 0;
     output();
   }
   /** @brief Explain why the current zone state prevents an arming transition. */
@@ -271,17 +296,30 @@ function createSecurityMock({
   function setArmed(data: SimRecord) {
     if (typeof data?.value !== 'boolean') return fail('Укажите value для постановки или снятия');
     const config = configuration();
-    const clearLatch = !data.value || !config.armed || inhibited;
+    if (data.baseRevision !== undefined) {
+      if (
+        !Number.isInteger(data.baseRevision) ||
+        data.baseRevision < 1 ||
+        data.baseRevision > 0xffffffff
+      )
+        return fail('Некорректная ревизия охраны');
+      if (data.baseRevision !== config.revision)
+        return fail('Настройки охраны изменились. Обновите данные ПЛК.', 409);
+    }
+    if (data.value && config.armed && !inhibited && !journalError())
+      return { status: 200, data: { ok: true, ...snapshot() } };
+    const clearLatch = !data.value || !config.armed;
+    const keepAlarm = !clearLatch && (config.triggered || phase === 'alarm');
     if (data.value) {
       const reason = blockReason();
       if (reason) return fail(reason, 409);
     }
     if (!data.value) {
       inhibited = true;
-      output();
+      if (output()) return fail('Выключение реле сирены не подтверждено', 503);
     }
     try {
-      persistFlags(data.value, false, clearLatch ? [] : [...latchedZones]);
+      persistFlags('command', data.value, keepAlarm, clearLatch ? [] : [...latchedZones]);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       lastError = data.value
@@ -291,14 +329,13 @@ function createSecurityMock({
     }
     inhibited = false;
     pendingEntry = false;
-    if (clearLatch) {
-      latchedZones.clear();
-      latchRetryAt = 0;
-    }
+    if (clearLatch) latchedZones.clear();
     lastError = '';
-    alarmZone = '';
-    phase = data.value ? (config.exitDelaySeconds ? 'exit_delay' : 'armed') : 'disarmed';
-    deadline = data.value && config.exitDelaySeconds ? now() + config.exitDelaySeconds * 1000 : 0;
+    if (!keepAlarm) alarmZone = '';
+    if (keepAlarm) phase = 'alarm';
+    else if (!data.value) phase = 'disarmed';
+    else phase = config.exitDelaySeconds ? 'exit_delay' : 'armed';
+    deadline = phase === 'exit_delay' ? now() + config.exitDelaySeconds * 1000 : 0;
     output();
     return { status: 200, data: { ok: true, ...snapshot() } };
   }
@@ -353,19 +390,12 @@ function createSecurityMock({
     }
     if (!inhibited && (phase !== 'exit_delay' || time >= deadline)) {
       for (const row of rows) if (row.available && row.active) latchedZones.add(row.id);
+      // Input faults can trigger an alarm without adding a single active zone.
       if (
         (config.triggered || phase === 'alarm') &&
-        latchedZones.size > savedLatchedZoneIds().length &&
-        time >= latchRetryAt
-      ) {
-        try {
-          persistFlags(true, true);
-        } catch (error) {
-          if (!(error instanceof Error)) throw error;
-          lastError = error.message;
-          latchRetryAt = time + 1000;
-        }
-      }
+        (!config.triggered || latchedZones.size > savedLatchedZoneIds().length)
+      )
+        persistAlarm();
     }
     if ((config.triggered && !pendingEntry) || phase === 'alarm') {
       phase = 'alarm';
@@ -404,18 +434,8 @@ function createSecurityMock({
     }
     const delayed = rows.find((row: SimRecord) => row.active);
     if (phase === 'armed' && delayed) {
-      try {
-        persistFlags(true, true);
-      } catch (error) {
-        if (!(error instanceof Error)) throw error;
-        lastError = error.message;
-        trigger(delayed.id);
-        return;
-      }
-      pendingEntry = true;
-      phase = 'entry_delay';
-      deadline = time + config.entryDelaySeconds * 1000;
-      alarmZone = delayed.id;
+      trigger(delayed.id, true);
+      return;
     }
     if (phase === 'entry_delay' && time >= deadline) {
       trigger(alarmZone);
@@ -431,6 +451,9 @@ function createSecurityMock({
     const reason = blockReason();
     return {
       ...clone(config),
+      commandRevisionVersion: 1,
+      triggered: config.triggered || phase === 'alarm',
+      ...alarm,
       pendingEntry,
       phase: pendingEntry
         ? 'entry_delay'
@@ -455,16 +478,18 @@ function createSecurityMock({
       enrollmentRemainingSeconds: Math.max(0, Math.ceil((enrollmentUntil - now()) / 1000)),
       items: zoneRows(),
       ports: clone(ports),
-      error: lastError,
+      error: latchError || lastError,
     };
   }
   /** @brief Clear transient security zone state after a reboot or configuration change. */
   function reset() {
+    alarm = bootAlarm();
     pendingEntry = false;
     filters.clear();
     latchedZones.clear();
     for (const id of savedLatchedZoneIds()) latchedZones.add(id);
     latchRetryAt = 0;
+    latchError = '';
     deadline = 0;
     alarmZone = '';
     inhibited = false;

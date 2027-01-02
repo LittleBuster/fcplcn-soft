@@ -54,7 +54,7 @@ type Events = {
 let window: BrowserWindow | undefined;
 let firmware: FirmwareService;
 let activeRun: Promise<Result> | undefined;
-let currentRequest: { action: Action; cancelled: boolean } | undefined;
+let currentRequest: { action: Action; controller: AbortController } | undefined;
 let selectingSource = false;
 let selectedBinary: { file: string; sha256: BinaryInfo['sha256'] } | undefined;
 let reconnecting = false;
@@ -80,6 +80,7 @@ function emit<K extends keyof Events>(channel: K, value: Events[K]) {
 }
 
 const serial = new SerialService({
+  inputFile: path.join(app.getPath('userData'), 'unfinished-input.json'),
   onData: (data) => emit('serial-data', data),
   onState: (state) => emit('serial-state', state),
 });
@@ -311,7 +312,9 @@ function portIdentity({ path, serialNumber, vendorId, productId, locationId, pnp
 
 /** @brief Require a unique match for the selected device before opening the monitor or writer. */
 async function verifyPort(path: string | undefined, identity: string | undefined) {
-  const matches = (await serial.list()).filter((entry) => entry.path === path);
+  const matches = (await serial.list(currentRequest?.controller.signal)).filter(
+    (entry) => entry.path === path,
+  );
   if (!matches.length)
     throw new PortSelectionError(
       'Выбранный порт недоступен. Подключите контроллер и обновите список.',
@@ -333,7 +336,7 @@ async function runOperation(action: Action, options: RunOptions & { binary?: Fir
     ('binaryId' in options && (action !== 'flash' || 'profile' in options))
   )
     throw new Error('Некорректный источник прошивки.');
-  const request = { action, cancelled: false };
+  const request = { action, controller: new AbortController() };
   currentRequest = request;
   const run = async (): Promise<Result> => {
     emit('operation', { action, running: true });
@@ -363,7 +366,8 @@ async function runOperation(action: Action, options: RunOptions & { binary?: Fir
           }
         } else await firmware.verifyBundle(options);
         port = await verifyPort(options.port, options.portIdentity);
-        if (request.cancelled) return { ok: false, code: 130, error: 'Операция прервана.' };
+        if (request.controller.signal.aborted)
+          return { ok: false, code: 130, error: 'Операция прервана.' };
         if (options.binary)
           emit('progress', { action: 'flash', label: 'Освобождение USB-порта', percent: 0 });
         emit('output', '\nОстанавливаю монитор и освобождаю USB-порт…\n');
@@ -375,9 +379,16 @@ async function runOperation(action: Action, options: RunOptions & { binary?: Fir
         }
         emit('output', 'USB-порт освобождён.\n');
       }
-      if (request.cancelled) return { ok: false, code: 130, error: 'Операция прервана.' };
+      if (request.controller.signal.aborted)
+        return { ok: false, code: 130, error: 'Операция прервана.' };
       const result = await firmware.execute(action, options);
-      if (action === 'flash' && port && monitorBaud && result.ok && !request.cancelled) {
+      if (
+        action === 'flash' &&
+        port &&
+        monitorBaud &&
+        result.ok &&
+        !request.controller.signal.aborted
+      ) {
         reconnecting = true;
         emit('flashed', { port: port.path, monitorBaud });
         try {
@@ -391,6 +402,8 @@ async function runOperation(action: Action, options: RunOptions & { binary?: Fir
       }
       return result;
     } catch (error) {
+      if (request.controller.signal.aborted)
+        return { ok: false, code: 130, error: 'Операция прервана.' };
       emit('output', `\n${errorMessage(error)}\n`);
       return {
         ok: false,
@@ -414,7 +427,7 @@ async function runOperation(action: Action, options: RunOptions & { binary?: Fir
 /** @brief Forward cancellation to the currently active firmware operation. */
 function stopOperation() {
   if (currentRequest?.action === 'clean') return firmware.stop();
-  if (currentRequest) currentRequest.cancelled = true;
+  currentRequest?.controller.abort();
   serial.cancelReconnect();
   return firmware.stop();
 }
@@ -490,8 +503,9 @@ function registerHandlers() {
   handle('serial-open', async (port: string, baud: number, identity: string) => {
     requireIdle();
     return serial.open(port, baudRate(baud), async () => {
-      await verifyPort(port, identity);
+      const device = await verifyPort(port, identity);
       requireIdle();
+      return device;
     });
   });
   handle('serial-close', () => {

@@ -59,8 +59,10 @@ export interface Channel {
   boilerActual?: boolean | null;
   phasePresent?: (boolean | null)[];
   canClose?: boolean;
+  closeBase?: string;
   canOpen?: boolean;
   setpointWritable?: boolean;
+  commandBase?: string;
   temperatureC?: number | null;
   setpointC?: number | null;
   humidityPct?: number | null;
@@ -77,6 +79,7 @@ export interface Scene {
   name: string;
   description: string;
   writable: boolean;
+  commandBase?: string;
   appearance?: { icon: string; color: string };
   schedule?: { enabled: boolean };
 }
@@ -119,6 +122,7 @@ export interface ChannelCommand {
   id?: string;
   value?: boolean;
   setpointC?: number;
+  commandBase?: string;
   sceneId?: string;
   open?: boolean;
 }
@@ -272,7 +276,7 @@ export interface CloudSession {
   notificationSinceUs?: number;
   passwordPrompt?: boolean;
   updatingAccount?: boolean;
-  busy?: boolean | { sceneHome?: string; command?: boolean };
+  busy?: { scene?: boolean; command?: boolean };
   savingImage?: boolean;
   notifications?: { reconnect(): void; stop(): void };
 }

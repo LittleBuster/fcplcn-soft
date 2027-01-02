@@ -241,15 +241,28 @@ async function stageMacDmg(file: string, destination: string, version: string, a
     await validateLinks(source);
     await execute('/usr/bin/ditto', [source, bundle], { timeout: 300000 });
   } finally {
-    // Even a timed-out attach can leave the read-only volume mounted.
-    if ((await fs.lstat(volume)).dev !== original.dev) {
+    // A detach can report a late error after macOS already unmounted the image.
+    // Retry only while the temporary path is still a separate filesystem.
+    const mounted = async () => {
       try {
-        await execute('/usr/bin/hdiutil', ['detach', volume], { timeout: 30000 });
-      } catch {
-        await execute('/usr/bin/hdiutil', ['detach', '-force', volume], { timeout: 30000 });
+        return (await fs.lstat(volume)).dev !== original.dev;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      }
+    };
+    for (const flags of [[], ['-force']]) {
+      if (!(await mounted())) break;
+      try {
+        await execute('/usr/bin/hdiutil', ['detach', ...flags, volume], { timeout: 30000 });
+        break;
+      } catch (error) {
+        if (flags.length && (await mounted())) throw error;
       }
     }
-    await fs.rmdir(volume);
+    await fs.rmdir(volume).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
   }
   await validateLinks(bundle);
   const { executable, version: actualVersion } = await macBundle(bundle);

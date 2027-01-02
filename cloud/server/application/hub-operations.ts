@@ -14,13 +14,13 @@ import { historyRoute } from '../../../hub/shared/history-routes.js';
 import { systemMetricsPath } from '../../../hub/shared/system-metrics.js';
 import { cameraRoute } from '../../../hub/shared/cameras.js';
 import { projectPublicMonitoring } from '../../../hub/shared/monitoring.js';
-import { sceneRequiresOwner } from '../../../hub/shared/scene-targets.js';
+import { sceneRequiresOwner, validSceneRunBody } from '../../../hub/shared/scene-targets.js';
 import type { HubSnapshot } from '../../../hub/shared/types.js';
 import { parsePublicSnapshot } from '../../../hub/shared/public-snapshot.js';
 import type { CloudRole, HomeView } from '../../shared/api.js';
 import type { Authenticated } from '../auth.js';
 import type { CloudArtifacts } from '../artifacts.js';
-import { CloudBridgeError } from '../bridge.js';
+import { CloudBridgeError, type HubIntent } from '../bridge.js';
 import type { HubLinkEvidence } from '../hub-links.js';
 import { CloudError, object } from '../errors.js';
 import type { CloudPairing } from '../pairing.js';
@@ -45,6 +45,7 @@ export interface CloudBridgeAPI {
     actor: CloudActor,
     signal?: AbortSignal,
     authorizeAtSend?: () => Promise<CloudActor>,
+    intent?: HubIntent,
   ): Promise<HubResult>;
   revoke(hubId: string): void;
 }
@@ -96,9 +97,9 @@ export class HubOperations {
   /** @brief Connect the hub transport to home permissions, pairing and audit storage. */
   constructor(
     private readonly bridge: CloudBridgeAPI,
-    private readonly homes: CloudHomes,
-    private readonly pairing: CloudPairing,
-    private readonly auditResults: CloudAuditResults,
+    private readonly homes: Pick<CloudHomes, 'membership' | 'audit'>,
+    private readonly pairing: Pick<CloudPairing, 'active' | 'cached'>,
+    private readonly auditResults: Pick<CloudAuditResults, 'record'>,
   ) {}
 
   /** @brief Resolve the current hub view for one home. */
@@ -136,6 +137,7 @@ export class HubOperations {
     signal?: AbortSignal,
     expectedHubId?: string,
   ): Promise<HubResult> {
+    const startedAt = performance.now();
     if (!cloudRoute(method, path)) throw new CloudError('Удалённый метод не поддерживается', 404);
     const actor = actorFor(current, membership);
     if (!cloudPermitted(actor, method, path, payload))
@@ -159,13 +161,19 @@ export class HubOperations {
       );
     }
     const run = /^\/scenes\/([a-zA-Z0-9_-]{1,64})\/run$/.exec(path);
+    const sceneBody = payload ?? {};
+    if (run && !validSceneRunBody(sceneBody))
+      throw new CloudError('Укажите только корректную версию сценария', 400);
+    const baseRevision = run ? sceneBody.baseRevision : undefined;
     const authorize = (candidate: CloudActor) => {
       if (!cloudPermitted(candidate, method, path, payload))
         throw new CloudError('Недостаточно прав для этого действия', 403);
-      if (run && candidate.role === 'operator') {
-        const definition = this.bridge
-          .snapshot(hubId)
-          .snapshot?.scenes.definitions.find((item) => item.id === run[1]);
+      if (run && (candidate.role === 'operator' || baseRevision !== undefined)) {
+        const scenes = this.bridge.snapshot(hubId).snapshot?.scenes;
+        const definition = scenes?.definitions.find((item) => item.id === run[1]);
+        if (baseRevision !== undefined && definition?.revision !== baseRevision)
+          throw new CloudError('Сценарий изменён или удалён. Обновите список сценариев.', 409);
+        if (candidate.role !== 'operator') return candidate;
         if (!definition) throw new CloudError('Сценарий недоступен', 403);
         if (sceneRequiresOwner(definition.actions))
           throw new CloudError(
@@ -189,13 +197,12 @@ export class HubOperations {
       path,
       payload,
       actor,
+      { sessionId: live.sessionId, startedAt },
       async () => {
-        const authorized = authorize(
-          actorFor(current, await this.homes.membership(current.user.id, membership.id)),
-        );
+        const member = await this.homes.membership(current.user.id, membership.id);
         if (expectedHubId && (await this.pairing.active(membership.id)) !== expectedHubId)
           throw new CloudError('Подключение хаба изменилось во время запроса', 409);
-        return authorized;
+        return authorize(actorFor(current, member));
       },
       undefined,
       signal,
@@ -218,13 +225,16 @@ export class HubOperations {
   async installFirmware(
     current: Authenticated,
     homeId: string,
-    artifacts: CloudArtifacts,
+    artifacts: Pick<CloudArtifacts, 'issue'>,
     artifactId: string,
     deviceId: string,
+    target?: { expectedBootId: string; expectedConnectionGeneration?: number },
   ): Promise<HubResult> {
+    const startedAt = performance.now();
     const membership = await this.homes.membership(current.user.id, homeId, true);
     const hubId = await this.pairing.active(homeId);
-    if (!hubId || !this.bridge.snapshot(hubId).online)
+    const live = hubId && this.bridge.snapshot(hubId);
+    if (!hubId || !live || !live.online)
       throw new CloudError('Хаб не в сети. Обновление не отправлено.', 503);
     const { artifact, ticket } = artifacts.issue(artifactId, homeId, hubId);
     const result = await this.dispatch(
@@ -232,8 +242,9 @@ export class HubOperations {
       hubId,
       'POST',
       `/devices/${deviceId}/firmware/install`,
-      { artifactId: artifact.id, ticket, size: artifact.size, sha256: artifact.sha256 },
+      { artifactId: artifact.id, ticket, size: artifact.size, sha256: artifact.sha256, ...target },
       actorFor(current, membership),
+      { sessionId: live.sessionId, startedAt },
       async () => actorFor(current, await this.homes.membership(current.user.id, homeId, true)),
       { operation: 'firmware.install', target: deviceId },
     );
@@ -268,6 +279,7 @@ export class HubOperations {
     path: string,
     payload: Record<string, unknown> | undefined,
     actor: CloudActor,
+    intent: HubIntent,
     authorizeAtSend: () => Promise<CloudActor>,
     audit = { operation: method + ' ' + path, target: hubId },
     signal?: AbortSignal,
@@ -286,6 +298,7 @@ export class HubOperations {
         actor,
         signal,
         authorizeAtSend,
+        intent,
       );
     } catch (error) {
       if (auditId)

@@ -363,11 +363,17 @@ async function run() {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.locator('[data-nav="overview"]').click();
     await screenshot('hub-overview-narrow');
-    await require('./scenes.browser.cts').checkScenes({ page, context, base, engine, artifacts });
+    await require('./scenes.browser.cts').checkScenes({
+      page,
+      context,
+      base,
+      engine,
+      artifacts,
+      directory,
+    });
     const restoredScenes = new Scenes(engine, { directory, demo: true });
     assert.deepEqual(restoredScenes.snapshot().definitions, scenes.snapshot().definitions);
-    await page.locator('[data-nav="cloud"]').click();
-    await page.locator('[data-cloud-settings]').waitFor();
+    // Install the cloud fixture before navigating, including the first polling request.
     await require('./cloud.browser.cts').checkCloudSettings({
       page,
       base,
@@ -377,7 +383,13 @@ async function run() {
     await require('./plc-mqtt.browser.cts').checkPlcMqtt({ page, base });
     await require('./new-devices.browser.cts').checkNewDevices({ page, base, expectHttpError });
     await require('./device-unlink.browser.cts').checkDeviceUnlink({ page, base, expectHttpError });
-    await require('./management.browser.cts').checkManagement({ page, context, base, artifacts });
+    await require('./management.browser.cts').checkManagement({
+      page,
+      context,
+      base,
+      artifacts,
+      expectHttpError,
+    });
     await require('./firmware.browser.cts').checkHubFirmware({
       page,
       context,

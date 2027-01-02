@@ -2,7 +2,8 @@
 import { dispatchHubRoute } from '../server/control-routes.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -108,6 +109,39 @@ test('version-one labels load unchanged; selected illustrations survive reload a
     assert.throws(() => new LabelStore(directory).load(), /Повреждены/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('device labels are not acknowledged if flushing the file or its directory fails', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fcplcn-label-sync-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = new LabelStore(directory);
+  const previous = { [id]: { name: 'Дом', room: 'Холл' } };
+  const next = { [id]: { name: 'Дом', room: 'Спальня' } };
+  store.save(previous);
+  const sync = fs.fsyncSync;
+  let fault: 'file' | 'directory' | null = 'file';
+  const flush = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+    if (fault === (fs.fstatSync(fd).isDirectory() ? 'directory' : 'file'))
+      throw Object.assign(new Error('Writeback failed'), { code: 'EIO' });
+    sync(fd);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => store.save(next), { code: 'EIO' });
+    assert.deepEqual({ ...store.load() }, previous);
+    if (process.platform !== 'win32') {
+      fault = 'directory';
+      assert.throws(() => store.save(next), { code: 'EIO' });
+      assert.deepEqual({ ...new LabelStore(directory).load() }, previous);
+    }
+    fault = null;
+    store.save(next);
+    assert.deepEqual({ ...new LabelStore(directory).load() }, next);
+    assert.deepEqual(readdirSync(directory), ['devices.json']);
+  } finally {
+    flush.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 

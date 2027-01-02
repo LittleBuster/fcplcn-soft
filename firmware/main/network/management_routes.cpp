@@ -300,36 +300,37 @@ controller_route(const ManagementRequest& request, ControllerKind kind, std::str
                    && (kind == ControllerKind::Thermostats || kind == ControllerKind::Tanks
                        || kind == ControllerKind::Irrigation))) {
         std::uint32_t base_revision;
-        const bool valid_fields =
-            suffix == "/state" ? settings_json_fields(body, {"id", "value"}, {"baseRevision"})
-                               : settings_json_fields(body, {"id", "value"});
+        const bool valid_fields = settings_json_fields(body, {"id", "value"}, {"baseRevision"});
         if (!valid_fields || !string_field(body, "id", id, kSocketMaxIdBytes)
             || !cJSON_IsBool(value) || !settings_json_optional_revision(body, base_revision))
             return failure(400, "Проверьте ID, состояние и ревизию канала");
-        result = kind == ControllerKind::Irrigation
-                     ? controller_irrigation_set_enabled_until(
-                           id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message)
-                 : kind == ControllerKind::Tanks
-                     ? controller_tank_set_enabled_until(
-                           id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message)
-                 : kind == ControllerKind::Thermostats
-                     ? controller_thermostat_set_enabled_until(
-                           id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message)
-                     : controller_set_state_until(kind,
-                                                  id,
-                                                  cJSON_IsTrue(value),
-                                                  request.expiresAtUptimeMs,
-                                                  message,
-                                                  base_revision);
+        result =
+            kind == ControllerKind::Irrigation
+                ? controller_irrigation_set_enabled_until(
+                      id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message, base_revision)
+            : kind == ControllerKind::Tanks
+                ? controller_tank_set_enabled_until(
+                      id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message, base_revision)
+            : kind == ControllerKind::Thermostats
+                ? controller_thermostat_set_enabled_until(
+                      id, cJSON_IsTrue(value), request.expiresAtUptimeMs, message, base_revision)
+                : controller_set_state_until(kind,
+                                             id,
+                                             cJSON_IsTrue(value),
+                                             request.expiresAtUptimeMs,
+                                             message,
+                                             base_revision);
     } else if (suffix == "/enabled" && kind == ControllerKind::Heating) {
         result = controller_heating_set_enabled(body, message);
     } else if (suffix == "/valve" && kind == ControllerKind::Leaks) {
         result = controller_leak_set_valve_until(body, request.expiresAtUptimeMs, message);
     } else if (suffix == "/armed" && kind == ControllerKind::Security) {
-        if (!settings_json_fields(body, {"value"}) || !cJSON_IsBool(value))
+        std::uint32_t base_revision;
+        if (!settings_json_fields(body, {"value"}, {"baseRevision"}) || !cJSON_IsBool(value)
+            || !settings_json_optional_revision(body, base_revision))
             return failure(400, "Укажите режим охраны true/false");
         result = controller_security_set_armed_until(
-            cJSON_IsTrue(value), request.expiresAtUptimeMs, message);
+            cJSON_IsTrue(value), request.expiresAtUptimeMs, message, base_revision);
     } else if (suffix == "/scan"
                && (kind == ControllerKind::Meteo || kind == ControllerKind::Security)) {
         std::string port, item;
@@ -513,10 +514,13 @@ ManagementRouteResult management_dispatch(const ManagementRequest& request,
     if (request.path == "/hardware/relay") {
         std::string id, error;
         const auto* value = cJSON_GetObjectItemCaseSensitive(body, "value");
-        if (!settings_json_fields(body, {"id", "value"}) || !string_field(body, "id", id, 64)
-            || !cJSON_IsBool(value))
+        if (!settings_json_fields(body, {"id", "value"}, {"relayConfig"})
+            || !string_field(body, "id", id, 64) || !cJSON_IsBool(value))
             return failure(400, "Укажите имя реле и состояние true/false");
-        const auto result = controllers_set_relay(id, cJSON_IsTrue(value), error);
+        std::string_view relay_config;
+        if (!fcplcn::read_relay_config(body, relay_config))
+            return failure(400, "Некорректная версия назначений реле");
+        const auto result = controllers_set_relay(id, cJSON_IsTrue(value), error, relay_config);
         if (result != ControllerResult::Ok)
             return controller_failure(result, error);
         auto* response = success();

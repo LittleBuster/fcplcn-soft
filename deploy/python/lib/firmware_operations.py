@@ -337,8 +337,9 @@ def _flasher_selection(raw, port):
                     raise ValueError
                 expected.update(serial=None, instance=instance)
         # macOS encodes the bus and port chain as eight hex digits in IOKit.
+        # A USB adapter serial can be shared. Pin the selected location as well.
         location = selected.get("locationId")
-        if port.startswith(("/dev/cu.", "/dev/tty.")) and location and not expected["serial"]:
+        if port.startswith(("/dev/cu.", "/dev/tty.")) and location:
             if not re.fullmatch(r"[a-fA-F0-9]{8}", location):
                 raise ValueError
             chain = ".".join(str(int(digit, 16)) for digit in location[2:].split("0")[0])

@@ -5,11 +5,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ActivityActor, DeviceOutage } from '../shared/activity.js';
-import type { EngineOptions } from '../src/engine-types.js';
+import type { EngineOptions, HubEngine } from '../src/engine-types.js';
 import type { CommandView } from '../shared/types.js';
+import { rows } from '../shared/controller-items.js';
 import { projectPublicDevice } from '../shared/public-device.js';
 import { createEngine } from '../src/engine.js';
 import { HubRegistry } from '../src/protocol/registry.js';
+import { HouseSecurity } from '../server/house-security.js';
+import { Scenes } from '../server/scenes.js';
+import { SceneStore } from '../server/scenes/store.js';
 
 const id = 'fcplcn-test-plc';
 const boot = 'boot-a';
@@ -261,6 +265,209 @@ test('a later heartbeat delivers deferred alarms and controller reports once on 
     assert.deepEqual(power, [true, false]);
     assert.deepEqual(heating, [true, false]);
     assert.deepEqual(reports.sort(), ['leaks', 'meteo', 'output', 'security', 'thermostats']);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('one live heartbeat confirms each deferred alarm and recovery in arrival order only once', () => {
+  for (const beforeFirstHeartbeat of [true, false]) {
+    const events: string[] = [];
+    const f = fixture({
+      onPowerAlarm: (_id, _name, data) => events.push('power ' + data.items[0].phaseAlarms[0]),
+      onHeatingAlarm: (_id, _name, data) => events.push('heating ' + data.alarm),
+      onSecurityAlarm: (_id, _name, data) => events.push('security ' + data.phase),
+      onLeaks: (_id, _name, data) => events.push('leaks ' + rows(data.items)[0].latched),
+    });
+    const report = (uptimeMs: number, active: boolean) => {
+      const base = { bootId: boot, uptimeMs, enabled: true };
+      f.receive('controllers/power/status', {
+        ...base,
+        items: [
+          {
+            id: 'line',
+            name: 'Ввод',
+            notify: true,
+            phaseCount: 1,
+            inputIds: ['in-0/1'],
+            phasePresent: [!active],
+            phaseAlarms: [active],
+          },
+        ],
+      });
+      f.receive('controllers/heating/status', { ...base, alarm: active, notify: true });
+      f.receive('controllers/security/status', {
+        ...base,
+        armed: active,
+        triggered: active,
+        phase: active ? 'alarm' : 'disarmed',
+        commandSequence: 4,
+        items: [],
+      });
+      f.receive('controllers/leaks/status', {
+        ...base,
+        items: [
+          {
+            id: 'sink',
+            name: 'Мойка',
+            relayId: 'rly-0/1',
+            latched: active,
+            available: true,
+            valveOpen: false,
+            error: null,
+            sensors: [{ id: 'floor', name: 'Пол', inputId: 'in-0/2', contact: 'no', wet: active }],
+          },
+        ],
+      });
+    };
+    try {
+      f.receive('system/status', heartbeat(), beforeFirstHeartbeat);
+      f.advance(1000);
+      report(104_100, true);
+      report(104_100, true);
+      f.advance(1000);
+      report(105_100, false);
+      assert.deepEqual(events, []);
+      f.advance(5900);
+      f.receive('system/status', { ...heartbeat(2), uptimeSec: 110 });
+      f.receive('system/status', { ...heartbeat(3), uptimeSec: 110 });
+      assert.deepEqual(events, [
+        'power true',
+        'heating true',
+        'security alarm',
+        'leaks true',
+        'power false',
+        'heating false',
+        'security disarmed',
+        'leaks false',
+      ]);
+      const security = f.registry.snapshot().devices[0].controllers.security!;
+      assert.equal(security.fresh, true);
+      assert.equal(security.data.phase, 'disarmed');
+      assert.equal(f.publications.length, 0);
+    } finally {
+      f.registry.close();
+    }
+  }
+});
+
+test('a later live report cannot overtake an earlier alarm awaiting uptime confirmation', () => {
+  const alarms: boolean[] = [];
+  const f = fixture({ onHeatingAlarm: (_id, _name, data) => alarms.push(data.alarm) });
+  const report = (uptimeMs: number, alarm: boolean) =>
+    f.receive('controllers/heating/status', { bootId: boot, uptimeMs, alarm, notify: true });
+  try {
+    f.receive('system/status', heartbeat());
+    f.advance(1000);
+    report(103_100, true);
+    assert.deepEqual(alarms, []);
+    f.advance(3100);
+    report(104_100, false);
+    assert.deepEqual(alarms, [true, false]);
+    f.receive('system/status', { ...heartbeat(2), uptimeSec: 105 });
+    assert.deepEqual(alarms, [true, false]);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('a report on another topic cannot authorize a deferred security snapshot', () => {
+  const phases: unknown[] = [];
+  const f = fixture({ onSecurityAlarm: (_id, _name, data) => phases.push(data.phase) });
+  try {
+    f.receive('system/status', heartbeat());
+    f.receive('controllers/security/status', {
+      ...sockets(),
+      phase: 'alarm',
+      uptimeMs: 103_100,
+      items: [],
+    });
+    f.advance(3100);
+    f.receive('controllers/heating/status', {
+      bootId: boot,
+      uptimeMs: 103_100,
+      alarm: false,
+      notify: true,
+    });
+    assert.deepEqual(phases, []);
+    assert.equal(f.registry.snapshot().devices[0].controllers.security!.fresh, false);
+    f.receive('system/status', { ...heartbeat(2), uptimeSec: 104 });
+    assert.deepEqual(phases, ['alarm']);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('deferred alarms cannot cross a broker, availability, boot or freshness boundary', () => {
+  for (const boundary of ['broker', 'availability', 'boot', 'age', 'timeout']) {
+    const alarms: boolean[] = [];
+    const f = fixture({ onHeatingAlarm: (_id, _name, data) => alarms.push(data.alarm) });
+    const report = (uptimeMs: number, alarm: boolean, bootId = boot) =>
+      f.receive('controllers/heating/status', { bootId, uptimeMs, alarm, notify: true });
+    try {
+      if (boundary !== 'age') f.receive('system/status', heartbeat());
+      report(103_100, true);
+      report(104_100, true);
+      if (boundary === 'broker') {
+        f.registry.setConnection(false);
+        f.registry.setConnection(true);
+      }
+      if (boundary === 'availability') f.registry.receive(`fcplcn/${id}/availability`, 'offline');
+      if (boundary === 'age' || boundary === 'timeout') f.advance(f.options.staleAfterMs + 1);
+      if (boundary === 'timeout') f.registry.checkOutages();
+      const bootId = boundary === 'boot' ? 'boot-b' : boot;
+      const uptimeSec = boundary === 'timeout' ? 136 : 105;
+      f.receive('system/status', { ...heartbeat(2, bootId), uptimeSec });
+      assert.deepEqual(alarms, [], boundary);
+      report(uptimeSec * 1000, false, bootId);
+      assert.deepEqual(alarms, [false], boundary);
+    } finally {
+      f.registry.close();
+    }
+  }
+});
+
+test('a late outage check discards old evidence but preserves post-timeout alarm edges', () => {
+  const alarms: number[] = [];
+  const f = fixture({ onHeatingAlarm: (_id, _name, data) => alarms.push(data.uptimeMs) });
+  const report = (uptimeMs: number, alarm: boolean) =>
+    f.receive('controllers/heating/status', { bootId: boot, uptimeMs, alarm, notify: true });
+  try {
+    f.receive('system/status', heartbeat());
+    f.advance(34_000);
+    report(136_000, true);
+    f.advance(2100);
+    report(136_100, true);
+    report(136_200, false);
+    assert.deepEqual(alarms, []);
+    f.receive('system/status', { ...heartbeat(2), uptimeSec: 137 });
+    assert.deepEqual(alarms, [136_100, 136_200]);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('the deferred alarm buffer keeps the last report of every topic under pressure', () => {
+  const ticks: number[] = [];
+  const f = fixture({
+    onHeatingAlarm: (_id, _name, data) => ticks.push(data.uptimeMs),
+    onSecurityAlarm: (_id, _name, data) => ticks.push(Number(data.uptimeMs)),
+  });
+  try {
+    f.receive('controllers/security/status', { ...sockets(), phase: 'alarm', items: [] });
+    for (let i = 1; i <= 500; i++)
+      f.receive('controllers/heating/status', {
+        bootId: boot,
+        uptimeMs: 100_000 + i,
+        alarm: i % 2 === 1,
+        notify: true,
+      });
+    f.receive('system/status', heartbeat());
+    f.receive('system/status', heartbeat(2));
+    assert.equal(ticks.length, 384);
+    assert.equal(ticks[0], 100_000);
+    assert.equal(ticks.at(-1), 100_500);
+    assert.equal(new Set(ticks).size, ticks.length);
   } finally {
     f.registry.close();
   }
@@ -867,6 +1074,62 @@ test('duplicate and out-of-order heartbeats do not extend freshness', async () =
   }
 });
 
+test('heartbeat expiry fences commands awaiting their journal even on the same boot', async (t) => {
+  for (const poll of [true, false]) {
+    await t.test(poll ? 'outage timer' : 'heartbeat arrives before the timer', async () => {
+      const gate = deferred();
+      const f = fixture({
+        staleAfterMs: 45000,
+        commandTimeoutMs: 8000,
+        activity: { commandStarted: () => gate.promise },
+      });
+      try {
+        f.live();
+        const generation = f.registry.snapshot().devices[0].connectionGeneration!;
+        f.advance(43000);
+        const pending = f.registry.command(id, 'sockets', 'socket-1', true);
+        await Promise.resolve();
+        f.advance(3000);
+        if (poll) {
+          f.registry.checkOutages();
+          f.registry.checkOutages();
+          assert.equal(f.registry.snapshot().devices[0].status, 'stale');
+        }
+        f.advance(1000);
+        f.receive('system/status', { ...heartbeat(2), uptimeSec: 147 });
+        f.receive('controllers/sockets/status', { ...sockets(), uptimeMs: 147000 });
+        gate.resolve();
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.deepEqual(f.publications, []);
+        const device = f.registry.snapshot().devices[0];
+        assert.equal(device.online, true);
+        assert.equal(device.connectionGeneration, generation + 1);
+        assert.equal((await pending).status, 'rejected');
+      } finally {
+        gate.resolve();
+        f.registry.close();
+      }
+    });
+  }
+});
+
+test('heartbeat expiry finishes already published work as unknown before a late ACK', async () => {
+  const f = fixture({ commandTimeoutMs: 8000 });
+  try {
+    f.live();
+    f.advance(33000);
+    const pending = f.registry.command(id, 'sockets', 'socket-1', true);
+    f.advance(3000);
+    f.registry.checkOutages();
+    f.receive('system/status', { ...heartbeat(2), uptimeSec: 136 });
+    f.receive('controllers/sockets/ack', { ...f.publications[0].payload, ok: true, applied: true });
+    assert.equal(f.registry.snapshot().commands[0].status, 'unknown');
+    assert.equal((await pending).status, 'unknown');
+  } finally {
+    f.registry.close();
+  }
+});
+
 test('outages record heartbeat expiry and reconnect only on a fresh validated PLC heartbeat', () => {
   const updates: DeviceOutage[] = [];
   const f = fixture({ activity: { outageChanged: (row) => updates.push(row) } });
@@ -1043,6 +1306,51 @@ test('journal records actor before dispatch and records only acknowledged PLC re
   }
 });
 
+test('the original command deadline and cancellation survive journal admission', async (t) => {
+  for (const step of ['cancel', 'expire', 'sent']) {
+    await t.test(step, async () => {
+      const start = deferred();
+      const abort = new AbortController();
+      const f = fixture({ activity: { commandStarted: () => start.promise } });
+      try {
+        f.live();
+        const command = f.registry.command(
+          id,
+          'sockets',
+          'socket-1',
+          true,
+          1000,
+          undefined,
+          undefined,
+          undefined,
+          { deadline: 1600, signal: abort.signal },
+        );
+        await Promise.resolve();
+        if (step === 'cancel') {
+          abort.abort();
+          assert.equal(f.registry.snapshot().commands[0].status, 'rejected');
+        }
+        f.advance(step === 'expire' ? 600 : 100);
+        start.resolve();
+        await new Promise((resolve) => setImmediate(resolve));
+        if (step === 'sent') {
+          const { payload } = f.publications[0];
+          assert.equal(payload.expiresAtUptimeMs, 100600);
+          abort.abort();
+          f.receive('controllers/sockets/ack', { ...payload, ok: true });
+          assert.equal((await command).status, 'applied');
+        } else {
+          assert.deepEqual(f.publications, []);
+          assert.equal((await command).status, 'rejected');
+        }
+      } finally {
+        start.resolve();
+        f.registry.close();
+      }
+    });
+  }
+});
+
 test('waiting on the journal cannot publish a command across broker reconnection', async () => {
   const events: string[] = [];
   const start = deferred();
@@ -1138,6 +1446,65 @@ test('command sequences start above both firmware counters and ACKs match every 
   }
 });
 
+test('a scene journal failure cancels a queued SET and keeps the accepted house mode', async (t) => {
+  const gate = deferred();
+  const f = fixture({
+    activity: {
+      async commandStarted(command) {
+        if (command.controller === 'sockets') await gate.promise;
+      },
+    },
+  });
+  f.live();
+  f.receive('controllers/security/status', {
+    ...sockets(),
+    armed: false,
+    readyToArm: true,
+    triggered: false,
+  });
+  const engine: HubEngine = {
+    async start() {},
+    async stop() {
+      f.registry.close();
+    },
+    rename() {},
+    snapshot: () => f.registry.snapshot(),
+    sendSecurityLease: (device, input) => f.registry.sendSecurityLease(device, input),
+    command: (device, kind, item, value, timeout, fence, target, guard) =>
+      f.registry.command(device, kind, item, value, timeout, fence, undefined, target, guard),
+  };
+  const store = new SceneStore({});
+  const scenes = new Scenes(engine, {}, store);
+  const house = new HouseSecurity(engine, scenes);
+  t.after(async () => {
+    gate.resolve();
+    house.stop();
+    await scenes.stop();
+    await engine.stop();
+  });
+  scenes.update('away', 1, [
+    { id: 'power', deviceId: id, controller: 'sockets', itemId: 'socket-1', value: true },
+  ]);
+  t.mock.method(store, 'persistRun', async () => {
+    throw new Error('Journal unavailable');
+  });
+  scenes.run('away');
+  await new Promise((resolve) => setImmediate(resolve));
+  const armed = f.publications.find(({ topic }) => topic.endsWith('/security/set'));
+  assert.ok(armed);
+  const socket = () =>
+    f.registry.snapshot().commands.find(({ controller }) => controller === 'sockets');
+  assert.equal(socket()?.status, 'pending');
+  f.receive('controllers/security/ack', { ...armed.payload, ok: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(scenes.snapshot().runs[0].status, 'interrupted');
+  assert.equal(house.snapshot().desiredArmed, true);
+  gate.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!f.publications.some(({ topic }) => topic.endsWith('/sockets/set')));
+  assert.equal(socket()?.status, 'rejected');
+});
+
 test('switch commands reject stale UI targets and a revision changed during journal writes', async () => {
   const started = deferred();
   const f = fixture({ activity: { commandStarted: () => started.promise } });
@@ -1167,6 +1534,137 @@ test('switch commands reject stale UI targets and a revision changed during jour
     f.registry.close();
   }
 });
+
+test('a hub restart invalidates a pending disarm selection even when the PLC stays powered', async () => {
+  const observe = (hub: ReturnType<typeof fixture>, sequence: number) => {
+    hub.receive('system/status', heartbeat(sequence));
+    hub.receive('controllers/security/status', {
+      ...sockets(),
+      commandRevisionVersion: 1,
+      armed: true,
+      triggered: true,
+      items: [],
+    });
+    const plc = projectPublicDevice(hub.registry.snapshot().devices[0]);
+    return {
+      bootId: plc.bootId!,
+      baseRevision: 3,
+      connectionGeneration: plc.connectionGeneration!,
+    };
+  };
+  const first = fixture({ knownPlcIds: [id] });
+  const selected = observe(first, 1);
+  first.registry.close();
+
+  const second = fixture({ knownPlcIds: [id] });
+  try {
+    const current = observe(second, 2);
+    const fence = await second.registry.sendSecurityLease(id, {
+      hubEpoch: 'hub-2',
+      modeRevision: 0,
+      touchArmed: false,
+      busy: true,
+    });
+    second.publications.shift();
+    const disarm = (target: typeof selected) =>
+      second.registry.command(id, 'security', 'alarm', false, undefined, fence, undefined, target);
+    await assert.rejects(disarm(selected), /Привязка канала изменилась/);
+    assert.equal(second.publications.length, 0);
+    assert.ok(
+      Number.isSafeInteger(current.connectionGeneration) && current.connectionGeneration > 0,
+    );
+    const pending = disarm(current);
+    const { payload } = second.publications[0];
+    assert.equal(payload.sequence, 8);
+    assert.equal('connectionGeneration' in payload, false);
+    second.receive('controllers/security/ack', { ...payload, ok: true });
+    assert.equal((await pending).status, 'applied');
+  } finally {
+    second.registry.close();
+  }
+});
+
+/** @brief Exercise a targeted security command and a whole-house command on the same PLC. */
+async function checkSecurityCommandRevision(supported: boolean) {
+  const started = deferred();
+  const f = fixture({ activity: { commandStarted: () => started.promise } });
+  try {
+    const topic = 'controllers/security/status';
+    const alarm = {
+      ...sockets(),
+      armed: true,
+      triggered: true,
+      items: [],
+      ...(supported && { commandRevisionVersion: 1 }),
+    };
+    f.receive('system/status', heartbeat());
+    f.receive(topic, alarm);
+    const plc = projectPublicDevice(f.registry.snapshot().devices[0]);
+    assert.equal(plc.controllers.security!.data.commandRevisionVersion, 1);
+    const target = {
+      bootId: boot,
+      baseRevision: 3,
+      connectionGeneration: plc.connectionGeneration!,
+    };
+    const fence = await f.registry.sendSecurityLease(id, {
+      hubEpoch: 'hub-1',
+      modeRevision: 0,
+      touchArmed: false,
+      busy: true,
+    });
+    assert.equal(f.publications.shift()!.topic, `fcplcn/${id}/controllers/security/hub`);
+    const command = () =>
+      f.registry.command(id, 'security', 'alarm', false, undefined, fence, undefined, target);
+    target.connectionGeneration++;
+    await assert.rejects(command(), /Привязка канала изменилась/);
+    target.connectionGeneration--;
+    const pending = command();
+    f.receive(topic, { ...alarm, revision: 4, uptimeMs: 100_001 });
+    started.resolve();
+    assert.equal((await pending).status, 'rejected');
+    assert.equal(f.publications.length, 0);
+    target.baseRevision = 4;
+    const changed = command();
+    f.receive(topic, {
+      ...alarm,
+      revision: 4,
+      uptimeMs: 100_002,
+      commandRevisionVersion: supported ? undefined : 1,
+    });
+    assert.equal((await changed).status, 'rejected');
+    assert.equal(f.publications.length, 0);
+    f.receive(topic, { ...alarm, revision: 4, uptimeMs: 100_003 });
+    const current = command();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const { payload } = f.publications.shift()!;
+    assert.equal(payload.bootId, boot);
+    assert.equal(payload.leaseSequence, fence.leaseSequence);
+    assert.equal(payload.modeRevision, fence.modeRevision);
+    assert.equal(payload.hubEpoch, fence.hubEpoch);
+    if (supported) assert.equal(payload.baseRevision, 4);
+    else assert.equal('baseRevision' in payload, false);
+    assert.equal('connectionGeneration' in payload, false);
+    f.receive('controllers/security/ack', { ...payload, ok: true });
+    assert.equal((await current).status, 'applied');
+
+    const house = f.registry.command(id, 'security', 'alarm', false, undefined, fence);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const packet = f.publications.shift()!.payload;
+    assert.equal('baseRevision' in packet, false);
+    assert.equal(packet.leaseSequence, fence.leaseSequence);
+    f.receive('controllers/security/ack', { ...packet, ok: true });
+    assert.equal((await house).status, 'applied');
+  } finally {
+    started.resolve();
+    f.registry.close();
+  }
+}
+
+test('manual guard binding survives the journal wait on legacy firmware without changing SET', () =>
+  checkSecurityCommandRevision(false));
+
+test('revision-aware firmware receives baseRevision only for individual security SET', () =>
+  checkSecurityCommandRevision(true));
 
 test('thermostat scene commands require PLC revision support and send the planned binding', async () => {
   const f = fixture();

@@ -67,6 +67,7 @@ async function run() {
     const cookie = '__Host-fcplcn_cloud=' + 'c'.repeat(43),
       csrfToken = 'a'.repeat(43);
     const commands: [string, string, boolean][] = [];
+    const valveCommands: WireObject[] = [];
     const socketReply = Promise.withResolvers<void>();
     const controllers: Record<string, WireObject> = {
       lights: {
@@ -108,6 +109,7 @@ async function run() {
       leaks: {
         fresh: true,
         data: {
+          revision: 1,
           enabled: true,
           items: [
             {
@@ -160,6 +162,7 @@ async function run() {
     const meteoHistory: string[] = [];
     const thermostatHistory: string[] = [];
     const airHistoryReply = Promise.withResolvers<void>();
+    let delayedHistory: PromiseWithResolvers<void> | undefined;
     const guard = {
       deviceId: id,
       name: device.name,
@@ -283,6 +286,10 @@ async function run() {
       }
       if (pathname.endsWith('/notifications')) return json({ notifications: [], unread: 0 });
       if (pathname.endsWith('/tile-layout')) return json({ revision: 0, order: [] });
+      if (req.method === 'POST' && pathname.endsWith('/service/controllers/leaks/valve')) {
+        valveCommands.push(JSON.parse(text));
+        return json({ ok: true, items: [{ id: 'tap', valveOpen: false }] });
+      }
       if (
         req.method === 'POST' &&
         pathname === `/api/v1/homes/${homes[0].id}/hub/devices/${id}/commands`
@@ -369,6 +376,7 @@ async function run() {
             await airHistoryReply.promise;
             return res.writeHead(503, { 'Content-Type': 'application/json' }).end('{}');
           }
+          if (delayedHistory) await delayedHistory.promise;
         }
         const points = Array.from({ length: n + 1 }, (_, i) => ({
           at: at(i),
@@ -603,6 +611,75 @@ async function run() {
       await expect.poll(() => meteoHistory.at(-1)).toBe(sensor);
       await p.locator('.meteo-history-dialog button').first().click();
     }
+    const resume = () => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    Object.assign(device, { management: { supported: true, busy: false } });
+    await resume();
+    // A live dashboard must not leave the detail dialog reporting a dry, open valve.
+    await p.locator('[data-filter="Контроль"]').click();
+    await p.locator('.pult-kind-leaks .pult-tile-source').click();
+    const details = p.locator('#dialog[open]');
+    const leak = controllers.leaks.data.items[0];
+    await expect(details).toContainText('Сухо');
+    await expect(details).toContainText('Открыт');
+    const closeValve = details.locator('[data-valve=close]');
+    await expect(closeValve).toBeEnabled();
+    await closeValve.focus();
+    leak.sensors[0].wet = true;
+    leak.valveOpen = false;
+    await resume();
+    await expect(p.locator('.pult-kind-leaks')).toContainText('Обнаружена протечка');
+    await expect(details).toContainText('Протечка');
+    await expect(details).toContainText('Закрыт');
+    await expect(closeValve).toBeFocused();
+    const openValve = details.locator('[data-valve=open]');
+    await expect(openValve).toBeDisabled();
+    // The alarm dialog looks identical after reboot. Use humidity to observe the new poll.
+    device.bootId = 'boot-after-leak';
+    living.humidityPct = 48;
+    await resume();
+    await expect(humidity).toHaveText(['48 %', '82 %']);
+    await expect(closeValve).toBeFocused();
+    await closeValve.click();
+    await expect(p.locator('#toast')).toHaveText('Вода перекрыта');
+    assert.deepEqual(valveCommands, [{ id: 'tap', open: false, expectedBootId: device.bootId }]);
+    living.humidityPct = 47;
+    await p.locator('.pult-kind-leaks .pult-tile-source').click();
+    await expect(details).toContainText('Протечка');
+    leak.sensors[0].wet = false;
+    await resume();
+    await expect(openValve).toBeEnabled();
+    controllers.leaks.fresh = false;
+    await resume();
+    await expect(details).toContainText('Нет связи');
+    await expect(details).not.toContainText('Закрыт');
+    await expect(openValve).toBeDisabled();
+    await expect(closeValve).toBeDisabled();
+    controllers.leaks.fresh = true;
+    controllers.leaks.data.items = [];
+    await resume();
+    await expect(details).toHaveCount(0);
+    leak.sensors[0].wet = false;
+    leak.valveOpen = true;
+    controllers.leaks.data.items = [leak];
+    await p.locator('[data-filter="Все"]').click();
+    await action('refresh');
+    await expect(p.locator('.toolbar h2 b')).toHaveText('8');
+    // A room rename and removal of the final light invalidate both active filters.
+    await p.locator('#room').selectOption(device.room);
+    await p.locator('[data-filter="Свет"]').click();
+    await expect(p.locator('.toolbar h2 b')).toHaveText('1');
+    const lights = controllers.lights.data.items;
+    controllers.lights.data.items = [];
+    device.room = 'Зал';
+    await resume();
+    await expect(p.locator('#room option[value="Зал"]')).toHaveCount(1);
+    await expect(p.locator('#room')).toHaveValue('');
+    await expect(p.locator('.toolbar h2 b')).toHaveText('7');
+    await expect(p.locator('[data-filter="Все"]')).toHaveAttribute('aria-pressed', 'true');
+    controllers.lights.data.items = lights;
+    device.room = 'Гостиная';
+    await resume();
+    await expect(p.locator('.toolbar h2 b')).toHaveText('8');
     const roomPicker = await p.locator('#room').elementHandle();
     houseSecurity.desiredArmed = false;
     guard.status = 'pending';
@@ -883,11 +960,9 @@ async function run() {
     }
     await expect(p.locator('#toast')).toHaveText('Состояние изменено');
     // Resume without forcing a history reload, well inside the normal one-minute cache lifetime.
-    const resume = () => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     const zones = controllers.thermostats.data;
     const floor = zones.items[0];
     zones.revision = 1;
-    Object.assign(device, { management: { supported: true, busy: false } });
     await p.locator('nav [data-tab=thermo]').click();
     await expect(p.locator('[data-zone$="/floor"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(p.locator('.climate-status')).toHaveText('Выключен');
@@ -896,7 +971,14 @@ async function run() {
     await expect(p.locator('.climate-plot')).toBeVisible();
     await expect(p.locator('.climate-adjust strong')).toHaveText('25 °C');
     assert.equal(thermostatHistory.at(-1), 'floor');
-    const air = { ...floor, id: 'air', name: 'Воздух', setpointC: 20, enabled: true };
+    const air = {
+      ...floor,
+      id: 'air',
+      name: 'Воздух',
+      setpointC: 20,
+      enabled: true,
+      relayId: 'rly-0/3',
+    };
     zones.items = [air];
     await resume();
     // The displayed setpoint and its controls must switch together before history arrives.
@@ -927,6 +1009,30 @@ async function run() {
     await expect(p.locator('[data-zone$="/air"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(p.locator('.climate-plot')).toBeVisible();
     assert.equal(thermostatHistory.length, count + 1);
+    // The label, zone ID and setpoint are unchanged. Only the displayed command binding is old.
+    for (const step of [1, -1]) {
+      if (step === 1) {
+        zones.revision++;
+        air.relayId = 'rly-0/4';
+      } else device.bootId = 'another-boot';
+      const before = thermostatHistory.length;
+      delayedHistory = Promise.withResolvers<void>();
+      try {
+        await action('refresh');
+        await expect.poll(() => thermostatHistory.length).toBe(before + 1);
+        const button = p.locator(`[data-adjust="${step}"]`);
+        await button.click();
+        await expect(p.locator('#dialog[open]')).toHaveCount(0);
+        await expect(p.locator('#toast')).toContainText('Настройки термостата изменились');
+        // The rejected click refreshes the controls even if history is still unavailable.
+        await button.click();
+        await expect(p.locator('#dialog .stepper strong')).toHaveText(`${20 + step} °C`);
+        await p.keyboard.press('Escape');
+      } finally {
+        delayedHistory.resolve();
+        delayedHistory = undefined;
+      }
+    }
     await logout();
     assert.deepEqual(errors, []);
     console.log(

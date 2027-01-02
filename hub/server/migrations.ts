@@ -10,7 +10,11 @@ const migrations = {
   activity: ['002_activity.sql'],
   scenes: ['003_scene_journal.sql'],
   telegram: ['004_telegram.sql'],
-  telegramAlarms: ['007_telegram_alarms.sql', '011_telegram_alarm_order.sql'],
+  telegramAlarms: [
+    '007_telegram_alarms.sql',
+    '011_telegram_alarm_order.sql',
+    '019_alarm_receipts.sql',
+  ],
   meteo: ['005_meteo.sql', '006_meteo_sensor_names.sql'],
   thermostatHistory: ['008_thermostat_history.sql'],
   heatingHistory: ['009_heating_history.sql'],
@@ -22,6 +26,7 @@ const migrations = {
     '012_cloud_notification_telegram.sql',
     '013_cloud_notification_jpeg.sql',
     '015_cloud_notification_metadata.sql',
+    '018_cloud_notification_order.sql',
   ],
 };
 

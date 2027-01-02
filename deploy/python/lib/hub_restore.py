@@ -14,7 +14,7 @@ import sys
 import tempfile
 import warnings
 
-from .common import DeploymentError, atomic_json, read_json, sync_directory
+from .common import DeploymentError, atomic_json, sync_directory
 from .console_style import truncate
 from .docker import HUB_RECORDINGS_OVERRIDE, HUB_RECORDINGS_VOLUME
 from .progress import DeploymentProgress
@@ -272,15 +272,6 @@ def _select_storage(stack):
     }
 
 
-## @brief Reinstate the previous recording override after a failed transfer.
-def _restore_storage(path, previous):
-    if previous is None:
-        path.unlink(missing_ok=True)
-    else:
-        atomic_json(path, previous)
-    sync_directory(path.parent)
-
-
 ## @brief Preview and confirm the transfer, then restore through the hub's offline CLI.
 def restore_hub_zip(stack, path):
     if not stack.uses_hub_database:
@@ -292,10 +283,14 @@ def restore_hub_zip(stack, path):
         raise DeploymentError("Укажите существующий файл резервной копии .zip.")
     storage = _select_storage(stack)
     override = stack.state / HUB_RECORDINGS_OVERRIDE
-    previous = read_json(override) if override.is_file() else None
     progress = DeploymentProgress(4)
     print(f"\nХаб {stack.project} в {stack.state} будет временно остановлен для проверки ZIP.")
-    with path.open("rb") as archive:
+    with path.open("rb") as archive, tempfile.TemporaryDirectory(dir=stack.state) as staging:
+        # Both offline calls see the proposed disk. An interrupted or rejected
+        # restore must never expose it to the old hub's retention policy.
+        trial = Path(staging) / "recordings.compose.json" if storage else None
+        if trial:
+            atomic_json(trial, storage)
         fields = {
             "password": _password("Пароль архива ZIP: "),
             "adminPassword": _password("Текущий пароль администратора целевого хаба: "),
@@ -307,21 +302,16 @@ def restore_hub_zip(stack, path):
                 ["ps", "--services", "--status", "running", "--status", "restarting"]
             ).splitlines()
         )
-        restored = False
-        changed = False
+        start_hub = "hub" in running
+        recreate = False
         try:
             with progress.stage("Подготовка установленного хаба"):
                 # Stop even a crash-looping process before the offline CLI can open its stores.
                 stack.compose(["stop", "--timeout", "60", "hub"], label="Остановка хаба")
                 _start(stack, "db", "broker")
             with progress.stage("Проверка архива и совместимости"):
-                # Preview must not create the old bind path on a replacement machine.
-                with tempfile.TemporaryDirectory(dir=stack.state) as staging:
-                    trial = Path(staging) / "recordings.compose.json" if storage else None
-                    if trial:
-                        atomic_json(trial, storage)
-                    with progress.activity("Проверяю ZIP в контейнере хаба"):
-                        info = _invoke(stack, archive, "preview", fields, trial)
+                with progress.activity("Проверяю ZIP в контейнере хаба"):
+                    info = _invoke(stack, archive, "preview", fields, trial)
                 _preview(info)
             if info["cameras"]:
                 answer = input("Включить запись с настроенных камер после переноса? [да/Нет]: ")
@@ -335,31 +325,36 @@ def restore_hub_zip(stack, path):
                     mount = storage["services"]["hub"]["volumes"][0]
                     if mount["type"] == "bind":
                         _external_directory(stack, mount["source"])
-                    atomic_json(override, storage)
-                    changed = True
-                    sync_directory(override.parent)
                 with progress.activity("Восстанавливаю проверенную копию"):
                     _invoke(
                         stack,
                         archive,
                         "restore",
                         {**fields, "sha256": info["sha256"], "confirm": True},
+                        trial,
                     )
-                    restored = True
-        finally:
-            # A failed or cancelled transfer must not strand a previously running hub.
-            if changed and not restored:
-                _restore_storage(override, previous)
-            if restored or "hub" in running:
-                with progress.stage("Запуск хаба и проверка готовности"):
+                    # The import is committed. A previous attempt can have replaced the
+                    # override but left a stopped container with the old mount.
+                    start_hub = False
                     try:
-                        _start(stack, "hub", recreate=changed and restored)
-                    except BaseException:
-                        if changed and restored:
-                            _restore_storage(override, previous)
-                            if "hub" in running:
-                                _start(stack, "hub", recreate=True)
-                        raise
+                        recreate = storage is not None or override.is_file()
+                        if storage:
+                            atomic_json(override, storage)
+                        if recreate:
+                            sync_directory(override.parent)
+                    except OSError as error:
+                        raise DeploymentError(
+                            "Данные из ZIP восстановлены. Хаб остановлен, поскольку не удалось "
+                            "подтвердить сохранение настроек диска видеозаписей. "
+                            f"Проверьте место и права на запись в {override.parent}, затем "
+                            "повторите восстановление из того же ZIP. Выберите тот же диск "
+                            "и введите пароль администратора из копии."
+                        ) from error
+                    start_hub = True
+        finally:
+            if start_hub:
+                with progress.stage("Запуск хаба и проверка готовности"):
+                    _start(stack, "hub", recreate=recreate)
             else:
                 temporary = sorted({"db", "broker"} - running)
                 if temporary:

@@ -14,9 +14,46 @@ import { loadConfig, engineOptions } from '../server/config.js';
 import { createHubServer } from '../server/http.js';
 import { Scenes } from '../server/scenes.js';
 import { SceneScheduler } from '../server/scheduler.js';
+import type { HubControl } from '../server/control.js';
+import { dispatchHubRoute } from '../server/control-routes.js';
+import { UncertainReplacement } from '../server/durable-replace.js';
 
 const product: Product = { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' };
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('LAN and cloud distinguish an indeterminate disk commit from a rejected scene change', async () => {
+  const ambiguous = new UncertainReplacement();
+  const control = {
+    async startScene() {
+      throw ambiguous;
+    },
+    setSceneSchedule() {
+      throw ambiguous;
+    },
+  } as unknown as HubControl;
+  for (const actor of [undefined, { userId: 'owner', role: 'owner' as const }]) {
+    const expected = { status: 503, data: { unknown: true, error: ambiguous.message } };
+    const body = { baseRevision: 1 };
+    assert.deepEqual(
+      await dispatchHubRoute(control, 'POST', '/scenes/home/run', body, { actor }),
+      expected,
+    );
+    assert.deepEqual(
+      await dispatchHubRoute(
+        control,
+        'PUT',
+        '/scenes/home/schedule',
+        { ...body, enabled: true },
+        { actor },
+      ),
+      expected,
+    );
+    await assert.rejects(
+      dispatchHubRoute(control, 'PUT', '/scenes/home/schedule', body, { actor }),
+      { statusCode: 400 },
+    );
+  }
+});
 
 test('HTTP persists editable actions and schedules, protects builtins and serializes scenes with manual commands', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'fcplcn-scenes-api-'));

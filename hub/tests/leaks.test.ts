@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { cloudPermitted, cloudRoute } from '../shared/cloud.js';
-import { leakStatus, validLeakTelemetry } from '../shared/leaks.js';
+import { leakStatus, validLeakTelemetry, valveCommand } from '../shared/leaks.js';
 import { projectPublicDevice } from '../shared/public-device.js';
 import { serviceRoute } from '../src/protocol/management.js';
 import { TelegramBot } from '../server/telegram/bot.js';
@@ -13,6 +13,7 @@ import { TelegramMenu, type TelegramActions } from '../server/telegram/menu.js';
 import { TelegramStore } from '../server/telegram/store.js';
 import type { TelegramReply } from '../server/telegram/client.js';
 import { HubControl } from '../server/control.js';
+import { dispatchHubRoute } from '../server/control-routes.js';
 import { Scenes } from '../server/scenes.js';
 import type { HubEngine } from '../src/engine-types.js';
 import type { DeviceView } from '../shared/types.js';
@@ -98,6 +99,7 @@ test('leak reads are public and valve operations require the explicit, scoped ro
 
   const { device, item } = fixture();
   item.latched = true;
+  Object.assign(item, { closeSequence: 0 });
   assert.equal(
     leakStatus(item, true, true).canOpen,
     true,
@@ -107,11 +109,13 @@ test('leak reads are public and valve operations require the explicit, scoped ro
   assert.equal(leakStatus(item, true, true).canOpen, false);
   assert.equal(leakStatus(item, false, true).canOpen, false);
   const projected = projectPublicDevice(device).controllers.leaks!.data.items;
-  assert.deepEqual(projected, [{ ...zone, latched: true, sensors: [{ ...sensor, wet: true }] }]);
+  assert.deepEqual(projected, [
+    { ...zone, latched: true, closeSequence: 0, sensors: [{ ...sensor, wet: true }] },
+  ]);
 });
 
-test('a concurrent ordinary command does not block explicit valve closure', async () => {
-  const { actions } = fixture();
+test('emergency close bypasses busy commands but all valve actions respect the displayed boot', async (t) => {
+  const { actions, device } = fixture();
   const calls: unknown[] = [];
   let releaseCommand!: () => void;
   const commandDone = new Promise<void>((resolve) => {
@@ -155,19 +159,79 @@ test('a concurrent ordinary command does not block explicit valve closure', asyn
     mode: 'demo',
     product: { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' },
   });
+  t.after(() => control.close());
   const ordinary = control.command(id, 'sockets', 'relay', true);
   try {
     await assert.rejects(
       control.service(id, 'POST', service, { id: zone.id, open: true, baseRevision: 1 }),
       /текущей команды/,
     );
-    await control.service(id, 'POST', service, { id: zone.id, open: false });
+    const close = valveCommand(zone.id, false, 1, device.bootId, 0);
+    device.controllers.leaks!.data.revision = 2;
+    await dispatchHubRoute(control, 'POST', cloudPath, close);
     assert.deepEqual(calls, [{ id: zone.id, open: false }]);
   } finally {
     releaseCommand();
     await ordinary;
-    control.close();
   }
+  const body = { id: zone.id, open: true, baseRevision: 1, closeSequence: 0 };
+  const captured = [true, false].flatMap((open) =>
+    [0, undefined].map((sequence) => valveCommand(zone.id, open, 1, device.bootId, sequence)),
+  );
+  // A stale overview can refer to an SD zone while NVS owns the same ID and revision.
+  device.bootId = 'boot2';
+  device.controllers.leaks!.data.revision = 1;
+  for (const command of captured) {
+    await assert.rejects(dispatchHubRoute(control, 'POST', cloudPath, command), {
+      statusCode: 409,
+    });
+  }
+  assert.deepEqual(calls, [{ id: zone.id, open: false }]);
+  await dispatchHubRoute(control, 'POST', cloudPath, { ...body, expectedBootId: device.bootId });
+  assert.deepEqual(calls.at(-1), body);
+});
+
+test('the embedded PLC editor binds leak state to the verified reply boot, including after writes', async (t) => {
+  const { actions } = fixture();
+  const leaks = Object.freeze({ revision: 1, items: [{ ...zone, closeSequence: 0 }] });
+  const controllers = Object.freeze({ leaks, lights: { enabled: true } });
+  let bootId = 'boot-at-reply';
+  let data: Record<string, unknown> = controllers;
+  const engine: HubEngine = {
+    snapshot: actions.snapshot,
+    async start() {},
+    async stop() {},
+    rename() {},
+    async command() {
+      throw new Error('Unexpected SET');
+    },
+    async service() {
+      return { schemaVersion: 1, requestId: 'reply', bootId, sequence: 1, status: 200, data };
+    },
+  };
+  const control = new HubControl({
+    engine,
+    scenes: new Scenes(engine),
+    mode: 'demo',
+    product: { id: 'fcplcn', name: 'FCPLCn', fullName: 'Future City PLC Next' },
+  });
+  t.after(() => control.close());
+  const bound = { ...leaks, expectedBootId: bootId };
+  const all = await control.service(id, 'GET', '/controllers');
+  assert.deepEqual(all.data, { ...controllers, leaks: bound });
+  data = leaks;
+  for (const method of ['GET', 'POST'] as const) {
+    const single = await control.service(id, method, '/controllers/leaks');
+    assert.deepEqual(single.data, bound);
+  }
+  const closed = await control.service(id, 'POST', service, { id: zone.id, open: false });
+  assert.deepEqual(closed.data, bound);
+  assert.ok(!Object.hasOwn(leaks, 'expectedBootId'));
+  data = { items: [zone] };
+  assert.deepEqual((await control.service(id, 'GET', '/controllers/leaks')).data, data);
+  bootId = '';
+  data = controllers;
+  assert.deepEqual((await control.service(id, 'GET', '/controllers')).data, controllers);
 });
 
 test('Telegram requires a separate confirmation and rechecks the sensors and wiring revision', async () => {
@@ -200,7 +264,22 @@ test('Telegram requires a separate confirmation and rechecks the sensors and wir
   );
   assert.deepEqual(calls, []);
   const updated = await open('🔄 Обновить');
-  const ready = await open(button(updated, 'Открыть воду'));
+  const pending = await open(button(updated, 'Открыть воду'));
+  plc.controllers.leaks!.data.revision = 3;
+  const changed = await open('🔄 Обновить');
+  assert.ok(
+    !changed.reply_markup.keyboard?.flat().some((key) => key.includes('Подтвердить открытие')),
+  );
+  await open(button(pending, 'Подтвердить открытие'));
+  assert.deepEqual(calls, []);
+  Object.assign(item, { closeSequence: 0, latched: true });
+  const firstAlarm = await open('🔄 Обновить');
+  const previous = await open(button(firstAlarm, 'Открыть воду'));
+  Object.assign(item, { closeSequence: 1 });
+  const stale = await open(button(previous, 'Подтвердить открытие'));
+  assert.deepEqual(calls, []);
+  const ready = await open(button(stale, 'Открыть воду'));
+  assert.notEqual(button(ready, 'Подтвердить открытие'), button(previous, 'Подтвердить открытие'));
   const opened = await open(button(ready, 'Подтвердить открытие'));
   assert.match(opened.text, /PLC подтвердил включение реле крана/);
   assert.deepEqual(calls, [
@@ -208,7 +287,7 @@ test('Telegram requires a separate confirmation and rechecks the sensors and wir
       deviceId: id,
       method: 'POST',
       path: service,
-      body: { id: zone.id, open: true, baseRevision: 2 },
+      body: { id: zone.id, open: true, baseRevision: 3, closeSequence: 1, expectedBootId: 'boot' },
     },
   ]);
 

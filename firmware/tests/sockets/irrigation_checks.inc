@@ -74,6 +74,267 @@ void irrigation_water()
     REQUIRE(!socket_test::relay(2));  // No recovery of derived valve ON.
 }
 
+/** @brief A tank emptying between the tank tick and valve write cancels this watering cycle. */
+void irrigation_dry_before_open()
+{
+    setup_irrigation();
+    controller_irrigation_test_clock(mondayStart);
+    socket_test::on_relay_read("rly-0/3", [] {
+        socket_test::input(0, !board_profile_active().inputs[0].activeHigh);
+    });
+    step();
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/3:on") == events.end());
+    REQUIRE(!socket_test::relay(0) && !socket_test::relay(2));
+    socket_test::input(0, board_profile_active().inputs[0].activeHigh);
+    tank_settle();
+    REQUIRE(!socket_test::relay(2));
+}
+
+/** @brief Two verified changes on the bottom contact between controller observations. */
+void tank_water_interruption()
+{
+    const bool wet = board_profile_active().inputs[0].activeHigh;
+    socket_test::input(0, !wet);
+    socket_test::advance(20'000);
+    socket_test::input(0, wet);
+}
+
+/** @brief A returned wet contact cannot authorize an ON using the earlier tank sample. */
+void irrigation_bounce_before_open()
+{
+    setup_irrigation();
+    controller_irrigation_test_clock(mondayStart);
+    socket_test::on_relay_read("rly-0/3", tank_water_interruption);
+    step();
+    REQUIRE(!socket_test::relay(2) && !socket_test::relay(0));
+    REQUIRE(!boolean(item(module(ControllerKind::Tanks).get()), "available"));
+    tank_settle();
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(2));
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/3:on") == events.end());
+}
+
+/** @brief Report a known loss of water even before the next controller tick. */
+void irrigation_peer_source_read()
+{
+    setup_irrigation();
+    socket_test::input(0, !board_profile_active().inputs[0].activeHigh);
+    Json report(irrigation_water_source("boot"), cJSON_Delete);
+    REQUIRE(!cJSON_IsTrue(field(item(report.get()), "water")));
+}
+
+/** @brief Two wet reports must distinguish a bottom interruption from an upper-level change. */
+void irrigation_peer_source_continuity()
+{
+    setup_irrigation();
+    const auto since = [] {
+        Json report(irrigation_water_source("boot"), cJSON_Delete);
+        const auto* row = item(report.get());
+        REQUIRE(boolean(row, "water"));
+        const auto* stamp = field(row, "waterSinceMs");
+        REQUIRE(cJSON_IsNumber(stamp) && stamp->valuedouble >= 0);
+        REQUIRE(stamp->valuedouble <= field(report.get(), "uptimeMs")->valuedouble);
+        return stamp->valuedouble;
+    };
+    const auto start = since();
+    socket_test::input(1, board_profile_active().inputs[1].activeHigh);
+    tank_settle();
+    REQUIRE(since() == start);
+    socket_test::input(1, !board_profile_active().inputs[1].activeHigh);
+    tank_water_interruption();
+    step(25'000);
+    tank_settle();
+    REQUIRE(since() > start);
+}
+
+/** @brief A dry observation interrupts both pending and active local watering. */
+void irrigation_between_steps()
+{
+    setup_irrigation("fcplc-080806-3v1");
+    using fcplcn::controllers::detail::controller_save_active;
+    controller_save_active = true;
+    controller_irrigation_test_clock(mondayStart);
+    step();
+    REQUIRE(!socket_test::relay(2));
+    tank_water_interruption();
+    controller_save_active = false;
+    step(25'000);
+    REQUIRE(!socket_test::relay(2) && !socket_test::relay(0));
+    tank_settle();
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(2));
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/3:on") == events.end());
+
+    // The following rule starts normally. Filling is independent of the bottom contact.
+    controller_irrigation_test_clock(mondayStart + 60);
+    step();
+    REQUIRE(socket_test::relay(2));
+    tank_water_interruption();
+    step(25'000);
+    REQUIRE(!socket_test::relay(2) && !socket_test::relay(0) && socket_test::relay(1));
+    REQUIRE(!boolean(item(module(irrigation).get(), 1), "actual"));
+    REQUIRE(!boolean(item(module(irrigation).get(), 1), "waterAvailable"));
+    tank_settle();
+    REQUIRE(socket_test::relay(0) && !socket_test::relay(2));
+    const auto history = socket_test::events();
+    REQUIRE(std::count(history.begin(), history.end(), "relay:rly-0/3:on") == 1);
+}
+
+/** @brief Change one contact between the tank tick and a second valve's physical start. */
+void irrigation_peer_start(void (*change)())
+{
+    setup_irrigation();
+    auto other = overlap;
+    other.replace(other.find("rly-0/3"), 7, "rly-0/4");
+    REQUIRE(module_update(irrigation, "[" + morning + "," + other + "]") == ControllerResult::Ok);
+    std::string error;
+    REQUIRE(controller_irrigation_set_enabled("second", true, error) == ControllerResult::Ok);
+    step();
+    controller_irrigation_test_clock(mondayStart);
+    step();
+    REQUIRE(socket_test::relay(2) && !socket_test::relay(3));
+    controller_irrigation_test_clock(mondayStart + 60);
+    socket_test::on_relay_read("rly-0/4", change);
+    step();
+}
+
+/** @brief Water reaching the top leaves the confirmed bottom and both schedules valid. */
+void irrigation_peer_upper_level()
+{
+    irrigation_peer_start([] {
+        socket_test::input(1, board_profile_active().inputs[1].activeHigh);
+    });
+    REQUIRE(socket_test::relay(2) && socket_test::relay(3));
+    tank_settle();
+    tank_percent(100);
+    REQUIRE(socket_test::relay(2) && socket_test::relay(3));
+    const auto events = socket_test::events();
+    const auto first = std::find(events.begin(), events.end(), "relay:rly-0/3:on");
+    REQUIRE(first != events.end());
+    REQUIRE(std::find(first, events.end(), "relay:rly-0/3:off") == events.end());
+}
+
+/** @brief A failed water recheck on one valve also revokes the active run on its peer. */
+void irrigation_peer_interruption()
+{
+    irrigation_peer_start(tank_water_interruption);
+    REQUIRE(!socket_test::relay(2) && !socket_test::relay(3));
+    const auto status = module(irrigation);
+    for (unsigned i = 0; i < 2; ++i) {
+        REQUIRE(!boolean(item(status.get(), i), "actual"));
+        REQUIRE(cJSON_IsNull(field(item(status.get(), i), "waterAvailable")));
+    }
+    tank_settle();
+    const auto events = socket_test::events();
+    REQUIRE(std::count(events.begin(), events.end(), "relay:rly-0/3:on") == 1);
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/4:on") == events.end());
+}
+
+/** @brief Change a contact at the last guarded read, after scheduling and valve aggregation.
+ * @tparam Bottom Bounce the bottom contact instead of filling the top level.
+ */
+template <bool Bottom> void irrigation_peer_guard()
+{
+    irrigation_peer_start([] {
+        socket_test::on_relay_read("rly-0/4", [] {
+            socket_test::on_relay_read("rly-0/4", [] {
+                if constexpr (Bottom)
+                    tank_water_interruption();
+                else
+                    socket_test::input(1, board_profile_active().inputs[1].activeHigh);
+            });
+        });
+    });
+    REQUIRE(socket_test::relay(2) == !Bottom);
+    REQUIRE(socket_test::relay(3) == !Bottom);
+    tank_settle();
+    tank_percent(Bottom ? 50 : 100);
+    const auto history = socket_test::events();
+    REQUIRE(std::count(history.begin(), history.end(), "relay:rly-0/4:on") == (Bottom ? 0 : 1));
+    REQUIRE(socket_test::relay(2) == !Bottom && socket_test::relay(3) == !Bottom);
+}
+
+/** @brief A failed write to one valve does not mean the tank or its peer lost water. */
+void irrigation_peer_write_failure()
+{
+    irrigation_peer_start(socket_test::fail_write);
+    REQUIRE(socket_test::relay(0) && socket_test::relay(2) && !socket_test::relay(3));
+    tank_settle();
+    const auto status = module(irrigation);
+    REQUIRE(boolean(item(status.get()), "actual"));
+    REQUIRE(boolean(item(status.get()), "waterAvailable"));
+    REQUIRE(!boolean(item(status.get(), 1), "actual"));
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/4:on") == events.end());
+}
+
+/** @brief A dry minute edge observed during a settings write consumes the day's opportunity. */
+void irrigation_during_save()
+{
+    setup_irrigation("fcplc-080806-3v1");
+    const bool wet = board_profile_active().inputs[0].activeHigh;
+    REQUIRE(boolean(item(module(irrigation).get()), "waterAvailable"));
+
+    // Model the worker ticks while the settings writer has released the controller lock.
+    using fcplcn::controllers::detail::controller_save_active;
+    controller_save_active = true;
+    controller_irrigation_test_clock(mondayStart);
+    socket_test::input(0, !wet);
+    tank_settle();
+    REQUIRE(!boolean(item(module(irrigation).get()), "waterAvailable"));
+    REQUIRE(!socket_test::relay(0) && !socket_test::relay(2));
+    socket_test::input(0, wet);
+    tank_settle();
+    REQUIRE(boolean(item(module(irrigation).get()), "waterAvailable"));
+    controller_save_active = false;
+
+    controller_irrigation_test_clock(mondayStart + 1);
+    step();
+    REQUIRE(!socket_test::relay(2));
+    controller_irrigation_test_clock(mondayStart - 1);
+    step();
+    controller_irrigation_test_clock(mondayStart);
+    step();
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/3:on") == events.end());
+
+    // The independent rule can still start inside its window if water stayed available.
+    controller_save_active = true;
+    controller_irrigation_test_clock(mondayStart + 60);
+    step();
+    REQUIRE(!socket_test::relay(2));
+    controller_save_active = false;
+    controller_irrigation_test_clock(mondayStart + 62);
+    step();
+    REQUIRE(socket_test::relay(2));
+    controller_save_active = true;
+    step();
+    REQUIRE(socket_test::relay(2));
+    socket_test::input(0, !wet);
+    step();
+    REQUIRE(!socket_test::relay(2));
+    controller_save_active = false;
+
+    // A long save misses Wednesday's window, including after a wall-clock correction.
+    const auto wednesday = mondayStart + 2 * 86'400;
+    controller_irrigation_test_clock(wednesday - 1);
+    socket_test::input(0, wet);
+    tank_settle();
+    controller_save_active = true;
+    controller_irrigation_test_clock(wednesday);
+    step();
+    controller_save_active = false;
+    controller_irrigation_test_clock(wednesday + 3);
+    step();
+    REQUIRE(!socket_test::relay(2));
+    controller_irrigation_test_clock(wednesday - 1);
+    step();
+    controller_irrigation_test_clock(wednesday);
+    step();
+    REQUIRE(!socket_test::relay(2));
+}
+
 void irrigation_validation()
 {
     setup_irrigation();
@@ -283,12 +544,88 @@ bool water_reply(unsigned sequence,
                  std::string_view source = waterControllerId,
                  std::string_view id = "tank")
 {
-    const auto body = "{\"bootId\":\"" + std::string(boot) + "\",\"sequence\":"
-                      + std::to_string(sequence) + ",\"source\":\"" + std::string(source)
-                      + "\",\"sourceName\":\"Насосная\",\"id\":\"" + std::string(id)
-                      + "\",\"name\":\"Запас воды\",\"water\":" + std::string(water) + "}";
+    const auto body =
+        "{\"bootId\":\"" + std::string(boot) + "\",\"sequence\":" + std::to_string(sequence)
+        + ",\"source\":\"" + std::string(source) + "\",\"sourceName\":\"Насосная\",\"id\":\""
+        + std::string(id) + "\",\"name\":\"Запас воды\",\"water\":" + std::string(water) + "}";
     return irrigation_water_receive(
         body, retained, ownIrrigationId, irrigationBoot, esp_timer_get_time());
+}
+
+void irrigation_deferred_grant()
+{
+    setup_irrigation();
+    const std::string reference = std::string(waterControllerId) + "/tank";
+    auto rule = morning;
+    rule.replace(rule.find("\"tankId\":\"tank\""), 15, "\"tankId\":\"" + reference + "\"");
+    REQUIRE(module_update(irrigation, "[" + rule + "]") == ControllerResult::Ok);
+    irrigation_water_connection(true);
+    step();
+    REQUIRE(water_reply(request_water(reference), "true"));
+    using fcplcn::controllers::detail::controller_save_active;
+    controller_save_active = true;
+    controller_irrigation_test_clock(mondayStart);
+    step(2'990'000);
+    REQUIRE(!socket_test::relay(2));
+    // The old grant expired before its replacement, between worker ticks.
+    socket_test::advance(15'000);
+    REQUIRE(water_reply(request_water(reference), "true"));
+    controller_save_active = false;
+    step();
+    REQUIRE(boolean(item(module(irrigation).get()), "waterAvailable"));
+    REQUIRE(!socket_test::relay(2));
+    controller_irrigation_test_clock(mondayStart - 1);
+    step();
+    controller_irrigation_test_clock(mondayStart);
+    step();
+    REQUIRE(!socket_test::relay(2));
+
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/3:on") == events.end());
+
+    // A continuous renewal still permits a healthy deferred start.
+    const auto wednesday = mondayStart + 2 * 86'400;
+    controller_irrigation_test_clock(wednesday - 1);
+    step();
+    controller_save_active = true;
+    controller_irrigation_test_clock(wednesday);
+    step();
+    REQUIRE(!socket_test::relay(2));
+    REQUIRE(water_reply(request_water(reference), "true"));
+    controller_save_active = false;
+    step();
+    REQUIRE(socket_test::relay(2));
+}
+
+void irrigation_deferred_relay()
+{
+    setup_irrigation();
+    using fcplcn::controllers::detail::controller_save_active;
+    controller_save_active = true;
+    controller_irrigation_test_clock(mondayStart);
+    step();
+    socket_test::relay_valid(2, false);
+    socket_test::relay_valid(2, true);
+    step();
+    controller_save_active = false;
+    step();
+    REQUIRE(!socket_test::relay(2));
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/3:on") == events.end());
+}
+
+void irrigation_relay_before_open()
+{
+    setup_irrigation();
+    controller_irrigation_test_clock(mondayStart);
+    socket_test::on_relay_read("rly-0/3", [] {
+        socket_test::relay_valid(2, false);
+        socket_test::relay_valid(2, true);
+    });
+    step();
+    step();
+    const auto events = socket_test::events();
+    REQUIRE(std::find(events.begin(), events.end(), "relay:rly-0/3:on") == events.end());
 }
 
 void irrigation_remote_grant()

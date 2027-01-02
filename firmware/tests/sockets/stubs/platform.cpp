@@ -6,6 +6,7 @@
 #include "hardware/hardware_io.h"
 #include "hardware/board_profile.h"
 #include "hardware/state_memory.h"
+#include "platform/operation_context.h"
 #include "nvs.h"
 #include "freertos/task.h"
 #include <array>
@@ -17,6 +18,8 @@
 namespace {
 std::mutex mutex;
 std::int64_t now = 1'000'000;
+std::int64_t input_read_advance = 0;
+bool input_read_level = true;
 std::int64_t relay_read_advance = 0, relay_write_advance = 0, commit_advance = 0;
 std::string relay_read_hook_id;
 void (*relay_read_hook)() = nullptr;
@@ -96,6 +99,14 @@ esp_err_t read_channel(std::string_view id, HardwareIoChannelState& output, bool
     const int i = index(id, relay);
     if (i < 0)
         return ESP_ERR_NOT_FOUND;
+    if (!relay && input_read_advance) {
+        now += input_read_advance;
+        input_read_advance = 0;
+        if (inputs[i].level != input_read_level)
+            ++inputs[i].transitions;
+        inputs[i].value = inputs[i].level = input_read_level;
+        inputs[i].updatedAtUs = now;
+    }
     if (relay && relay_read_advance) {
         now += relay_read_advance;
         relay_read_advance = 0;
@@ -119,6 +130,7 @@ void reset()
     next_handle = 1;
     commit_error = write_error = write_after_apply_error = false;
     off_write_error = false;
+    input_read_advance = 0;
     relay_read_advance = relay_write_advance = commit_advance = 0;
     relay_read_hook_id.clear();
     relay_read_hook = nullptr;
@@ -189,10 +201,24 @@ void input(unsigned i, bool value, bool valid)
     auto& c = inputs.at(i);
     if (c.valid != valid)
         ++c.generation;
+    if (valid && c.level != value)
+        ++c.transitions;
     c.valid = valid;
     c.value = c.level = value;
     c.updatedAtUs = now;
     c.error = valid ? ESP_OK : ESP_FAIL;
+}
+
+/**
+ * @brief Publish a fresh sample while the next discrete input read waits for the I/O lock.
+ * @param us Simulated wait in microseconds.
+ * @param level Electrical level returned by the read.
+ */
+void sample_on_input_read(std::int64_t us, bool level)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    input_read_advance = us;
+    input_read_level = level;
 }
 
 /**
@@ -533,6 +559,8 @@ esp_err_t hardware_io_set_relay_recovery(std::string_view id, HardwareRelayRecov
  */
 esp_err_t hardware_io_set_relay(std::string_view id, bool on)
 {
+    if (!operation_permitted())
+        return ESP_ERR_TIMEOUT;
     std::lock_guard<std::mutex> lock(mutex);
     const int i = index(id, true);
     if (i < 0)
@@ -589,6 +617,8 @@ esp_err_t hardware_io_set_relay_until(std::string_view id, bool on, std::int64_t
     }
     return hardware_io_set_relay(id, on);
 }
+
+#include "../../stubs/guarded_relay.inc"
 
 /**
  * @brief Simulate a bounded relay pulse.

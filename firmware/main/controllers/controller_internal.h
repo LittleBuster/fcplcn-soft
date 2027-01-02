@@ -322,13 +322,23 @@ struct Configuration {
     HeatingSettings heating;
     bool armed = false;
     bool triggered = false;
-    std::uint16_t securityLatchedZones = 0;  ///< Confirmed state-memory bits in zone order.
+    std::uint16_t securityLatchedZones =
+        0;  ///< Alarm evidence in zone order, including pending writes.
 };
 
 /** @brief One bit per local day with a consumed schedule edge, only for years seen since boot. */
 struct IrrigationYear {
     int year;
     std::bitset<366> days;
+};
+
+/** @brief One active guard or leak alarm, scoped to this boot and never written to flash. */
+struct AlarmIdentity {
+    std::uint64_t id = 0;
+    bool restored = false;
+
+    static AlarmIdentity create(bool restored = false);
+    bool add_to(cJSON* target) const;
 };
 
 /**
@@ -339,13 +349,20 @@ struct IrrigationYear {
  */
 struct Runtime {
     bool leakOpen = false;  ///< RAM-only human permission, always false after boot/fault.
+    std::uint32_t leakCloseSequence = 0;  ///< Closes, wet edges and outages in this boot/revision.
+    bool leakFeedbackReady = false;  ///< Arm loss detection only after valid inputs and relay.
+    AlarmIdentity leakAlarm;
     bool leakLatchDirty = false;
+    bool leakStorageFault = false;  ///< Invalidate outstanding opens once per memory outage.
     std::array<std::uint32_t, kLeakMaxSensors> leakGeneration{};
+    std::array<std::uint32_t, kLeakMaxSensors> leakTransitions{};
+    std::uint16_t leakWetPending = 0;  ///< Wet samples seen by a status read before the worker.
     std::array<std::int64_t, kLeakMaxSensors> leakSampleAt{};
     std::int64_t leakDrySinceUs = -1;
     unsigned leakDrySamples = 0;
     std::int64_t irrigationStopUs = 0;
     std::int64_t irrigationLastMinute = -1;
+    bool irrigationStartPending = false;
     std::vector<IrrigationYear> irrigationHistory;
     int irrigationWater = -1;
     std::uint32_t irrigationRelayGeneration = 0;
@@ -353,8 +370,10 @@ struct Runtime {
     std::uint64_t irrigationWaterGeneration = 0;
     std::array<bool, 3> tankCandidate{}, tankWet{};
     std::array<std::uint32_t, 3> tankGeneration{};
+    std::array<std::uint32_t, 3> tankTransitions{};
     std::array<std::int64_t, 3> tankSampleAt{{-1, -1, -1}};
     std::int64_t tankStableSinceUs = -1;
+    std::int64_t tankWaterSinceMs = 0;  ///< Start of the current confirmed wet interval.
     unsigned tankSamples = 0;
     bool tankHealthy = false;
     bool tankAccepted = false;
@@ -364,6 +383,7 @@ struct Runtime {
     bool armed = false;
     std::int64_t highSinceUs = -1;  ///< Logical release interval, independent of raw GPIO polarity.
     unsigned lowSamples = 0;  ///< Distinct pressed-contact samples after profile normalization.
+    std::uint32_t inputTransitions = 0;  ///< Verified edges at the last button sample.
     std::int64_t lockoutUntilUs = 0;
     std::int64_t lastInputUs = -1;
     std::uint32_t inputGeneration = 0;
@@ -437,6 +457,12 @@ struct TemperatureSample {
     std::int64_t expiresAtUs = 0;
     std::uint32_t remoteSequence = 0;
     std::string name, signature, error;
+};
+
+/** @brief Borrowed temperature authorization for a single controller cycle. Zero means local. */
+struct TemperatureGuard {
+    std::string_view sourceId;
+    std::uint32_t remoteSequence = 0;
 };
 
 /**
@@ -548,6 +574,8 @@ extern std::mutex controller_mutation_mutex;
 extern bool
     controller_save_active;  ///< True during settings persistence; guarded by controller_mutex.
 extern bool leak_latch_commit_pending;  ///< New latches carried forward to a committed config.
+extern bool leak_storage_shutdown_pending;  ///< Valve shutdown owed for a detected memory fault.
+extern bool heating_storage_shutdown_pending;  ///< Heating must discard pre-fault readiness.
 extern Configurations configurations;
 extern std::array<std::vector<Runtime>, kControllerCount> runtimes;
 extern bool initialized;
@@ -619,7 +647,13 @@ cJSON* irrigation_item_json(const Item& item);
 cJSON* irrigation_status_locked();
 void irrigation_step_locked(bool allow_start = true);
 void irrigation_off_locked();
-int irrigation_tank_water(const std::string& id, std::int64_t& expiry);
+int irrigation_tank_water(const std::string& id,
+                          std::int64_t& expiry,
+                          std::int64_t* waterSinceMs = nullptr);
+esp_err_t open_local_water_valve(std::string_view tankId,
+                                 std::string_view relayId,
+                                 std::uint32_t relayGeneration,
+                                 std::int64_t deadlineUs);
 int remote_tank_water(std::string_view id,
                       std::int64_t nowUs,
                       std::int64_t& expiry,
@@ -627,6 +661,7 @@ int remote_tank_water(std::string_view id,
 esp_err_t open_remote_water_valve(std::string_view tankId,
                                   std::uint64_t generation,
                                   std::string_view relayId,
+                                  std::uint32_t relayGeneration,
                                   std::int64_t deadlineUs);
 bool add_remote_tanks(cJSON* root);
 ControllerResult update_irrigation_locked(const cJSON* request,
@@ -685,7 +720,9 @@ ControllerResult update_security_locked(const cJSON* request,
                                         std::unique_lock<std::mutex>& lock);
 
 void security_step_locked(bool allowCommit = true);
-void flush_security_state_locked();
+bool flush_security_state_locked();
+
+void merge_security_evidence_locked(const Configuration& recovered);
 
 void apply_security_config();
 
@@ -755,7 +792,21 @@ esp_err_t apply_states(const StateJournalPayload& payload,
 
 void clear_states(Configurations& configs);
 
-esp_err_t save_states(const Configurations& configs);
+esp_err_t recover_guard_zones_locked(Configurations& proposed);
+
+esp_err_t save_states(Configurations& configs);
+
+esp_err_t save_protection_states(ControllerKind source);
+
+void prepare_alarm_handoff(const SettingsBytes& record, const Configurations& replacement);
+
+std::optional<std::uint16_t> pending_security_evidence();
+
+void preserve_pending_alarms();
+
+esp_err_t clear_guard_fallback();
+
+bool confirm_leak_recovery_locked();
 
 esp_err_t stage_states(const SettingsBytes& replacement,
                        const SettingsBytes& current,
@@ -765,6 +816,10 @@ esp_err_t stage_states(const SettingsBytes& replacement,
 esp_err_t load_states(Configurations& configs);
 
 bool state_storage_healthy();
+
+void consume_staging_error_locked();
+
+bool recheck_state_storage_locked(bool manual = false);
 
 void activate_state_record(const SettingsBytes& record);
 
@@ -832,9 +887,12 @@ TemperatureSample temperature_sample(std::string_view id);
 
 TemperatureSample remote_temperature_sample(std::string_view id);
 
-esp_err_t set_remote_temperature_relay(std::string_view sourceId,
-                                       const TemperatureSample& sample,
-                                       std::string_view relayId);
+esp_err_t set_temperature_relay(std::string_view relayId,
+                                std::int64_t expiresAtUs,
+                                std::uint32_t relayGeneration,
+                                TemperatureGuard temperature,
+                                const HardwareRelayGuard* requiredOn = nullptr,
+                                std::size_t count = 0);
 
 bool add_remote_meteo(cJSON* root);
 

@@ -2,9 +2,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs, {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import type { EngineSnapshot, HubEngine } from '../src/engine-types.js';
 import type { CloudActor } from '../shared/cloud.js';
 import type {
@@ -17,11 +26,17 @@ import type {
   WritableControllerKind,
 } from '../shared/types.js';
 import { HubControl } from '../server/control.js';
+import { dispatchHubRoute } from '../server/control-routes.js';
+import { HouseSecurity } from '../server/house-security.js';
 import { Scenes } from '../server/scenes.js';
+import { SceneStore } from '../server/scenes/store.js';
+import { isUncertainReplacement } from '../server/durable-replace.js';
+import { SceneScheduler } from '../server/scheduler.js';
 import { currentActivity, withActivity } from '../server/activity-context.js';
 import { ActivityJournal } from '../server/activity-journal.js';
 import { HubDatabase } from '../server/database.js';
 import { ManagementClient } from '../src/protocol/management.js';
+import { withLookupFailure, withReadOnlyCommit } from './storage-fault.js';
 
 /** @brief Build a PLC snapshot with the fields required by this scenario. */
 function device(id: string, enabled = true): DeviceView {
@@ -255,6 +270,205 @@ async function idle(scenes: Scenes): Promise<SceneRun> {
   assert.fail('Scene did not complete');
 }
 
+test('manual scene runs pin the displayed revision before dispatch and preserve legacy requests', async (t) => {
+  const engine = new FakeEngine();
+  const scenes = new Scenes(engine);
+  const control = new HubControl({
+    engine,
+    scenes,
+    mode: 'mqtt',
+    product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+  });
+  t.after(async () => {
+    await control.close();
+    await scenes.stop();
+  });
+  const first = scenes.create('Свет', '', [action()]);
+  assert.equal(control.overview().scenes.runRevisionVersion, 1);
+  assert.equal(control.overview(true).scenes.runRevisionVersion, 1);
+  const run = (body: Record<string, unknown>) =>
+    dispatchHubRoute(control, 'POST', '/scenes/' + first.id + '/run', body);
+  const current = scenes.update(first.id, first.revision, [action('new', 'fcplcn-b')]);
+  for (const body of [{ baseRevision: 0 }, { baseRevision: '2' }, { baseRevision: 2, retry: true }])
+    await assert.rejects(run(body), { statusCode: 400 });
+  await assert.rejects(run({ baseRevision: first.revision }), { statusCode: 409 });
+  assert.deepEqual(engine.calls, []);
+  assert.deepEqual(scenes.snapshot().runs, []);
+  const accepted = run({ baseRevision: current.revision });
+  assert.throws(() => scenes.update(current.id, current.revision, [action()]), { statusCode: 409 });
+  assert.equal((await accepted).status, 202);
+  await idle(scenes);
+  assert.equal((await run({})).status, 202);
+  await idle(scenes);
+  assert.deepEqual(
+    engine.calls.map(({ deviceId }) => deviceId),
+    ['fcplcn-b', 'fcplcn-b'],
+  );
+});
+
+for (const journal of ['file', 'database']) {
+  test(`a scheduled home plan cannot disarm after its minute during a ${journal} commit`, async (t) => {
+    const engine = new FakeEngine();
+    const store = new SceneStore({});
+    const scenes = new Scenes(engine, {}, store);
+    const house = new HouseSecurity(engine, scenes);
+    let now = new Date('2026-11-20T11:29:00Z');
+    const scheduler = new SceneScheduler(scenes, { now: () => now });
+    t.after(async () => {
+      scheduler.stop();
+      house.stop();
+      await scenes.stop();
+    });
+    scenes.update('home', 1, [action()], { schedule });
+    const advance = () => {
+      now = new Date('2026-11-20T11:31:01Z');
+    };
+    if (journal === 'database') {
+      t.mock.getter(store, 'hasJournal', () => true);
+      t.mock.method(store, 'persistRun', async (_: SceneRun, starting = false) => {
+        if (starting) advance();
+      });
+    } else {
+      const save = store.savePlan.bind(store);
+      t.mock.method(store, 'savePlan', (runs: SceneRun[]) => {
+        save(runs);
+        advance();
+      });
+    }
+    scheduler.start();
+    now = new Date('2026-11-20T11:30:01Z');
+    scheduler.tick();
+    const run = await idle(scenes);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(house.snapshot().desiredArmed, null);
+    assert.deepEqual(engine.calls, []);
+    assert.equal(run.status, 'interrupted');
+    assert.equal(scheduler.snapshot().events[0].status, 'error');
+    assert.equal(scenes.snapshot().activeRun, null);
+  });
+
+  test(`a late ${journal} plan commit cannot start a cloud scene before the timeout callback`, async (t) => {
+    const path = directory();
+    const engine = new FakeEngine();
+    const store = new SceneStore({ directory: path });
+    const scenes = new Scenes(engine, {}, store);
+    const house = new HouseSecurity(engine, scenes, { directory: path });
+    const control = new HubControl({
+      engine,
+      scenes,
+      houseSecurity: house,
+      mode: 'mqtt',
+      product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+    });
+    t.after(async () => {
+      await control.close();
+      await scenes.stop();
+      rmSync(path, { recursive: true, force: true });
+    });
+    scenes.update('home', 1, [action()]);
+    let now = 1000;
+    t.mock.method(performance, 'now', () => now);
+    const deadline = now + 300;
+    let saved: SceneRun | undefined;
+    if (journal === 'database') {
+      t.mock.getter(store, 'hasJournal', () => true);
+      t.mock.method(store, 'persistRun', async (run: SceneRun, starting = false) => {
+        saved = structuredClone(run);
+        if (starting) now = deadline;
+      });
+    } else {
+      const save = store.savePlan.bind(store);
+      t.mock.method(store, 'savePlan', (runs: SceneRun[]) => {
+        save(runs);
+        now = deadline;
+      });
+    }
+
+    // Completing a synchronous write or draining promises may precede the timeout callback.
+    const signal = new AbortController().signal;
+    const request = {
+      actor: { role: 'owner' as const, userId: 'owner' },
+      signal,
+      remainingMs: 300,
+      deadline,
+    };
+    await assert.rejects(dispatchHubRoute(control, 'POST', '/scenes/home/run', {}, request), {
+      statusCode: 408,
+    });
+    assert.equal(signal.aborted, false);
+    assert.equal(house.snapshot().desiredArmed, null);
+    assert.deepEqual(engine.calls, []);
+    assert.equal(scenes.snapshot().activeRun, null);
+    const interrupted = scenes.snapshot().runs[0];
+    assert.equal(interrupted.status, 'interrupted');
+    assert.ok(interrupted.results.every(({ status }) => status === 'unavailable'));
+    if (journal === 'file') saved = new SceneStore({ directory: path }).runs[0];
+    assert.deepEqual(saved, interrupted);
+  });
+}
+
+for (const interruption of ['restart', 'clock freeze']) {
+  test(`schedule admission expires during a scheduler ${interruption}`, async (t) => {
+    const engine = new FakeEngine();
+    const store = new SceneStore({});
+    const scenes = new Scenes(engine, {}, store);
+    let now = new Date('2026-11-20T11:29:00Z');
+    let elapsed = 0;
+    t.mock.method(performance, 'now', () => elapsed);
+    const scheduler = new SceneScheduler(scenes, { now: () => now });
+    t.after(async () => {
+      scheduler.stop();
+      await scenes.stop();
+    });
+    scenes.update('prepare', 1, [action()], { schedule });
+    const commit = deferred<void>();
+    t.mock.getter(store, 'hasJournal', () => true);
+    t.mock.method(store, 'persistRun', async (_: SceneRun, starting = false) => {
+      if (starting) await commit.promise;
+    });
+    scheduler.start();
+    now = new Date('2026-11-20T11:30:01Z');
+    scheduler.tick();
+    assert.ok(scenes.snapshot().activeRun);
+    if (interruption === 'restart') {
+      scheduler.stop();
+      scheduler.start();
+    } else elapsed = 59000;
+    commit.resolve();
+    assert.equal((await idle(scenes)).status, 'interrupted');
+    assert.deepEqual(engine.calls, []);
+  });
+}
+
+test('expiry after scene acceptance does not cancel the remaining actions', async (t) => {
+  const engine = new FakeEngine();
+  const scenes = new Scenes(engine);
+  const control = new HubControl({
+    engine,
+    scenes,
+    mode: 'mqtt',
+    product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+  });
+  t.after(async () => {
+    await control.close();
+    await scenes.stop();
+  });
+  scenes.update('prepare', 1, [action(), action('other', 'fcplcn-b')]);
+  const first = deferred<'applied'>();
+  engine.hook = async () => first.promise;
+  const abort = new AbortController();
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const request = { signal: abort.signal, remainingMs: 300, deadline: now + 300 };
+  const result = await dispatchHubRoute(control, 'POST', '/scenes/prepare/run', {}, request);
+  assert.equal(result.status, 202);
+  now += 300;
+  abort.abort();
+  first.resolve('applied');
+  assert.equal((await idle(scenes)).status, 'completed');
+  assert.equal(engine.calls.length, 2);
+});
+
 test('forgetting a PLC removes its actions and pauses only affected schedules', async (t) => {
   const engine = new FakeEngine(),
     path = directory();
@@ -295,6 +509,25 @@ test('forgetting a PLC removes its actions and pauses only affected schedules', 
   const reloaded = new Scenes(engine, { directory: path });
   assert.deepEqual(reloaded.snapshot().definitions, definitions);
   await reloaded.stop();
+});
+
+test('a scene metadata read failure preserves confirmed actions and schedules on restart', async (t) => {
+  const engine = new FakeEngine();
+  const path = directory();
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const file = join(path, 'scenes.json');
+  const open = () => new Scenes(engine, { directory: path });
+  const scenes = open();
+  scenes.create('Полив', '', [action()], schedule);
+  const expected = scenes.snapshot().definitions;
+  await scenes.stop();
+  const original = readFileSync(file);
+  assert.throws(() => withLookupFailure(t, file, open), /Metadata read failed/);
+  assert.deepEqual(readFileSync(file), original);
+  const restarted = open();
+  assert.deepEqual(restarted.snapshot().definitions, expected);
+  assert.equal(engine.calls.length, 0);
+  await restarted.stop();
 });
 
 test('exact legacy builtin descriptions migrate without changing actions or accepting arbitrary edits', async () => {
@@ -513,6 +746,25 @@ test('a known PLC missing after restart prevents opening water and does not prev
   const away = await idle(scenes);
   assert.equal(away.results.find(({ source }) => source === 'water')?.status, 'applied');
   assert.equal(engine.zones[0].zone.valveOpen, false);
+  assert.equal(away.status, 'partial');
+  assert.match(away.error ?? '', /fcplcn-b/);
+});
+
+test('missing water inventory is reported even without any known valve targets', async (t) => {
+  const engine = new FakeEngine();
+  const scenes = new Scenes(engine);
+  t.after(() => scenes.stop());
+  for (const id of ['away', 'home'] as const) {
+    for (const missing of [['fcplcn-b'], null, []]) {
+      engine.state.unconfirmedLeakPlcs = missing;
+      scenes.run(id);
+      const run = await idle(scenes);
+      assert.equal(run.status, missing?.length === 0 ? 'completed' : 'partial');
+      assert.equal(run.results.length, 2, 'No invented valve targets');
+      assert.ok(run.results.every((result) => result.status === 'applied'));
+      if (missing?.length !== 0) assert.match(run.error ?? '', /протечек/);
+    }
+  }
 });
 
 test('away closes independent known valves with a leak and never replays an offline close', async (t) => {
@@ -590,7 +842,7 @@ test('home stops opening other valves after the first PLC refuses or fails to co
   }
 });
 
-test('queued home opening is rechecked for leak, revision and reconnection just before dispatch', async (t) => {
+test('queued home opening rechecks leaks, wiring, local closes and connection just before dispatch', async (t) => {
   const cases = {
     leak: (engine: WaterEngine) => {
       engine.zones[1].sensor.wet = true;
@@ -601,10 +853,14 @@ test('queued home opening is rechecked for leak, revision and reconnection just 
     reconnect: (engine: WaterEngine) => {
       engine.state.devices[0].connectionGeneration = 2;
     },
+    'local close': (engine: WaterEngine) => {
+      Object.assign(engine.zones[0].zone, { closeSequence: 1 });
+    },
   };
   for (const [name, mutate] of Object.entries(cases)) {
     await t.test(name, async () => {
       const engine = new WaterEngine();
+      Object.assign(engine.zones[0].zone, { closeSequence: 0 });
       const scenes = new Scenes(engine);
       let blocker: ManagementRequest | undefined;
       engine.hold = (_deviceId, request) => {
@@ -627,10 +883,148 @@ test('queued home opening is rechecked for leak, revision and reconnection just 
       const first = run.results.find(
         ({ source, deviceId }) => source === 'water' && deviceId === 'fcplcn-a',
       );
-      assert.equal(first?.status, name === 'reconnect' ? 'unavailable' : 'rejected');
+      assert.equal(
+        first?.status,
+        name === 'reconnect' || name === 'local close' ? 'unavailable' : 'rejected',
+      );
       await scenes.stop();
     });
   }
+});
+
+test('a later manual close cancels pending automatic openings only for the current run', async (t) => {
+  for (const mode of ['home', 'custom']) {
+    for (const source of ['hub', 'PLC', 'legacy PLC']) {
+      await t.test(mode + ' via ' + source, async (t) => {
+        const engine = new WaterEngine();
+        const scenes = new Scenes(engine);
+        const control = new HubControl({
+          engine,
+          scenes,
+          mode: 'mqtt',
+          product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+        });
+        t.after(async () => {
+          await control.close();
+          await scenes.stop();
+        });
+        const id =
+          mode === 'home'
+            ? mode
+            : scenes.create('Открыть воду', '', [
+                action('a', 'fcplcn-a', 'leaks', 'water', true),
+                action('b', 'fcplcn-b', 'leaks', 'water', true),
+              ]).id;
+        const { zone } = engine.zones[1];
+        // On a current PLC, another close must count even when the valve is already closed.
+        if (source === 'PLC') Object.assign(zone, { closeSequence: 0 });
+        else zone.valveOpen = true;
+        let first: ManagementRequest | undefined;
+        engine.hold = (deviceId, request) => {
+          if (deviceId !== 'fcplcn-a') return false;
+          first = request;
+          return true;
+        };
+        await control.startScene(id);
+        assert.ok(first);
+        if (source === 'hub') {
+          const closed = await control.service('fcplcn-b', 'POST', '/controllers/leaks/valve', {
+            id: 'water',
+            open: false,
+          });
+          assert.equal(closed.status, 200);
+        } else {
+          // The local PLC web UI bypasses HubControl. Only telemetry reaches the hub.
+          zone.valveOpen = false;
+          if (source === 'PLC') Object.assign(zone, { closeSequence: 1 });
+        }
+        assert.equal(zone.valveOpen, false);
+        engine.hold = undefined;
+        engine.zones[0].zone.valveOpen = true;
+        engine.reply('fcplcn-a', first, { ok: true, ...engine.zones[0].data });
+        const run = await idle(scenes);
+        assert.deepEqual(
+          engine.valveRequests,
+          source === 'hub' ? [{ deviceId: 'fcplcn-b', body: { id: 'water', open: false } }] : [],
+        );
+        const cancelled = run.results.find(
+          (r) => r.deviceId === 'fcplcn-b' && r.controller === 'leaks',
+        );
+        assert.equal(cancelled?.status, 'unavailable');
+        assert.match(cancelled?.error ?? '', /перекрыт/i);
+        assert.equal(zone.valveOpen, false);
+        await control.startScene(id);
+        await idle(scenes);
+        assert.equal(zone.valveOpen, true);
+        assert.deepEqual(engine.valveRequests.at(-1)?.body, {
+          id: 'water',
+          open: true,
+          baseRevision: 3,
+          automatic: true,
+          ...(source === 'PLC' && { closeSequence: 1 }),
+        });
+      });
+    }
+  }
+});
+
+test('a close reported only by the PLC at dispatch rejects the old opening without a retry', async (t) => {
+  const engine = new WaterEngine();
+  const scenes = new Scenes(engine);
+  t.after(() => scenes.stop());
+  Object.assign(engine.zones[0].zone, { closeSequence: 0 });
+  engine.valveFeedback = () => ({
+    status: 409,
+    data: { error: 'Кран перекрыт после запуска сценария' },
+  });
+  await scenes.startRun('home');
+  const run = await idle(scenes);
+  assert.deepEqual(engine.valveRequests, [
+    {
+      deviceId: 'fcplcn-a',
+      body: { id: 'water', open: true, baseRevision: 3, automatic: true, closeSequence: 0 },
+    },
+  ]);
+  const first = run.results.find(({ source }) => source === 'water');
+  assert.equal(first?.status, 'rejected');
+  assert.match(first?.error ?? '', /перекрыт/i);
+  assert.equal(engine.zones[0].zone.valveOpen, false);
+});
+
+test('a manual close revokes an opening already queued behind another PLC request', async (t) => {
+  const engine = new WaterEngine();
+  const scenes = new Scenes(engine);
+  const control = new HubControl({
+    engine,
+    scenes,
+    mode: 'mqtt',
+    product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+  });
+  t.after(async () => {
+    await control.close();
+    await scenes.stop();
+  });
+  let blocker: ManagementRequest | undefined;
+  engine.hold = (_id, request) => {
+    if (request.path !== '/config') return false;
+    blocker = request;
+    return true;
+  };
+  const earlier = engine.service('fcplcn-a', 'GET', '/config');
+  assert.ok(blocker);
+  await control.startScene('home');
+  assert.equal(engine.valveSubmissions, 1);
+  const closing = control.service('fcplcn-a', 'POST', '/controllers/leaks/valve', {
+    id: 'water',
+    open: false,
+  });
+  engine.reply('fcplcn-a', blocker, { ok: true });
+  await earlier;
+  assert.equal((await closing).status, 200);
+  await idle(scenes);
+  assert.deepEqual(engine.valveRequests, [
+    { deviceId: 'fcplcn-a', body: { id: 'water', open: false } },
+  ]);
 });
 
 test('custom scenes run selected valves in saved order and keep the confirmed results after restart', async (t) => {
@@ -659,7 +1053,7 @@ test('custom scenes run selected valves in saved order and keep the confirmed re
   assert.deepEqual(events, ['lights', 'valve:fcplcn-a', 'valve:fcplcn-b', 'thermostats']);
   assert.deepEqual(engine.valveRequests, [
     { deviceId: 'fcplcn-a', body: { id: 'water', open: true, baseRevision: 3, automatic: true } },
-    { deviceId: 'fcplcn-b', body: { id: 'water', open: false } },
+    { deviceId: 'fcplcn-b', body: { id: 'water', open: false, baseRevision: 3, automatic: true } },
   ]);
   assert.equal(run.status, 'completed');
   assert.ok(
@@ -679,6 +1073,81 @@ test('custom scenes run selected valves in saved order and keep the confirmed re
   assert.deepEqual(restored.snapshot().runs[0], run);
   assert.equal(engine.valveRequests.length, 2);
   await restored.stop();
+});
+
+test('a configured close cannot follow a zone ID to a different relay while waiting', async (t) => {
+  const engine = new WaterEngine();
+  const scenes = new Scenes(engine);
+  t.after(() => scenes.stop());
+  const { data, zone } = engine.zones[1];
+  const plc = engine.state.devices[1].id;
+  const close = action('close', plc, 'leaks', zone.id, false);
+  scenes.update('prepare', 1, [action(), close]);
+  engine.hook = async () => {
+    data.revision++;
+    zone.relayId = 'rly-0/4';
+    zone.valveOpen = true;
+    return 'applied';
+  };
+  scenes.run('prepare');
+  const stale = await idle(scenes);
+  assert.deepEqual(
+    stale.results.map(({ status }) => status),
+    ['applied', 'rejected'],
+  );
+  assert.equal(engine.valveSubmissions, 0);
+  assert.equal(zone.valveOpen, true);
+
+  // The same check must run again when the service queue actually releases the request.
+  scenes.update('prepare', 2, [close]);
+  let blocker: ManagementRequest | undefined;
+  engine.hold = (_, request) => {
+    if (request.path !== '/config') return false;
+    blocker = request;
+    return true;
+  };
+  const earlier = engine.service(plc, 'GET', '/config');
+  assert.ok(blocker);
+  scenes.run('prepare');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(engine.valveSubmissions, 1);
+  data.revision++;
+  zone.relayId = 'rly-0/5';
+  engine.reply(plc, blocker, { ok: true });
+  await earlier;
+  assert.equal((await idle(scenes)).results[0].status, 'rejected');
+  assert.deepEqual(engine.valveRequests, []);
+  assert.equal(zone.valveOpen, true);
+});
+
+test('a configured close requires the selected revision on the wire and in the reply', async (t) => {
+  const engine = new WaterEngine();
+  const scenes = new Scenes(engine);
+  t.after(() => scenes.stop());
+  const { zone, data } = engine.zones[0];
+  Object.assign(zone, { closeSequence: 6, valveOpen: true });
+  scenes.update('prepare', 1, [action('close', 'fcplcn-a', 'leaks', zone.id, false)]);
+  engine.valveFeedback = () => ({
+    status: 409,
+    data: { error: 'Настройки зоны изменились' },
+  });
+  scenes.run('prepare');
+  assert.equal((await idle(scenes)).results[0].status, 'rejected');
+  assert.deepEqual(engine.valveRequests, [
+    { deviceId: 'fcplcn-a', body: { id: 'water', open: false, baseRevision: 3, automatic: true } },
+  ]);
+  assert.equal(zone.valveOpen, true);
+
+  engine.valveFeedback = () => ({
+    status: 200,
+    data: { ok: true, revision: 4, items: [{ id: zone.id, valveOpen: false }] },
+  });
+  scenes.run('prepare');
+  assert.equal((await idle(scenes)).results[0].status, 'unknown');
+  data.revision = 0;
+  scenes.run('prepare');
+  assert.equal((await idle(scenes)).results[0].status, 'rejected');
+  assert.equal(engine.valveRequests.length, 2);
 });
 
 test('a later scene action is rejected when a thermostat keeps its ID but changes revision', async () => {
@@ -704,6 +1173,71 @@ test('a later scene action is rejected when a thermostat keeps its ID but change
   await scenes.stop();
 });
 
+test('a skipped explicit guard never counts as success or an empty scene', async (t) => {
+  const engine = new FakeEngine();
+  const plc = engine.state.devices[1];
+  const scenes = new Scenes(engine);
+  t.after(() => scenes.stop());
+  const arm = action('arm', plc.id, 'security', 'alarm', true);
+  scenes.update('prepare', 1, [arm]);
+  const evening = scenes.create('Вечер', '', [action(), arm]);
+  plc.controllers.security!.data.enabled = false;
+
+  const skipped = scenes.run('prepare');
+  assert.equal(skipped.results[0].status, 'skipped');
+  assert.equal(skipped.status, 'failed');
+  assert.equal(engine.calls.length, 0);
+
+  scenes.run(evening.id);
+  const mixed = await idle(scenes);
+  assert.deepEqual(
+    mixed.results.map(({ status }) => status),
+    ['applied', 'skipped'],
+  );
+  assert.equal(mixed.status, 'partial');
+  assert.equal(engine.calls.length, 1);
+});
+
+test('a configured security action keeps its selection while an earlier PLC responds', async (t) => {
+  const sendSecurityLease = t.mock.fn(async () => ({
+    hubEpoch: 'scene',
+    modeRevision: 0,
+    leaseSequence: 1,
+  }));
+  const engine = Object.assign(new FakeEngine(), { sendSecurityLease });
+  const plc = engine.state.devices[1];
+  plc.connectionGeneration = 7;
+  const scenes = new Scenes(engine);
+  const house = new HouseSecurity(engine, scenes);
+  t.after(() => {
+    house.stop();
+    return scenes.stop();
+  });
+  const command = t.mock.method(engine as HubEngine, 'command');
+  scenes.update('prepare', 1, [action(), action('arm', plc.id, 'security', 'alarm', true)]);
+  engine.hook = async () => {
+    plc.controllers.security!.data.revision = 2;
+    return 'applied';
+  };
+  scenes.run('prepare');
+  const stale = await idle(scenes);
+  assert.deepEqual(
+    stale.results.map(({ status }) => status),
+    ['applied', 'rejected'],
+  );
+  assert.equal(command.mock.callCount(), 1);
+  assert.equal(sendSecurityLease.mock.callCount(), 0);
+
+  scenes.run('prepare');
+  assert.equal((await idle(scenes)).status, 'completed');
+  assert.equal(sendSecurityLease.mock.callCount(), 1);
+  assert.deepEqual(command.mock.calls.at(-1)!.arguments[6], {
+    bootId: plc.bootId,
+    connectionGeneration: 7,
+    baseRevision: 2,
+  });
+});
+
 test('a latched alarm on another PLC blocks opening in a custom scene while closing is still allowed', async () => {
   const engine = new WaterEngine();
   engine.zones[1].zone.latched = true;
@@ -722,7 +1256,7 @@ test('a latched alarm on another PLC blocks opening in a custom scene while clos
   );
   assert.match(run.results[0].error ?? '', /протечка/i);
   assert.deepEqual(engine.valveRequests, [
-    { deviceId: 'fcplcn-b', body: { id: 'water', open: false } },
+    { deviceId: 'fcplcn-b', body: { id: 'water', open: false, baseRevision: 3, automatic: true } },
   ]);
   assert.equal(engine.zones[0].zone.valveOpen, false);
   assert.equal(engine.zones[1].zone.valveOpen, false);
@@ -1216,7 +1750,289 @@ test('restoring a running journal marks pending results unknown without dispatch
   }
 });
 
+for (const restart of [false, true]) {
+  test(
+    `a failed scene POST cannot activate its schedule after ${restart ? 'restart' : 'a corrected POST'}`,
+    { skip: process.platform === 'win32' },
+    async (t) => {
+      const path = directory();
+      const engine = new FakeEngine();
+      const open = () => {
+        const scenes = new Scenes(engine, { directory: path });
+        const control = new HubControl({
+          engine,
+          scenes,
+          mode: 'mqtt',
+          product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+        });
+        return { scenes, control };
+      };
+      let hub = open();
+      t.after(async () => {
+        await hub.control.close();
+        await hub.scenes.stop();
+        rmSync(path, { recursive: true, force: true });
+      });
+      // The editor never received an ID and submits the corrected draft as a new POST.
+      const post = (time: string) =>
+        dispatchHubRoute(hub.control, 'POST', '/scenes', {
+          name: 'Свет',
+          actions: [action()],
+          schedule: { ...schedule, time, timeZone: 'UTC' },
+        });
+      const { fsyncSync } = fs;
+      let failed = false;
+      const sync = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+        if (
+          !failed &&
+          fs.fstatSync(fd).isDirectory() &&
+          readFileSync(join(path, 'scenes.json'), 'utf8').includes('08:00')
+        ) {
+          failed = true;
+          throw Object.assign(new Error('Directory sync failed'), { code: 'EIO' });
+        }
+        fsyncSync(fd);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(post('08:00'), { statusCode: 503 });
+        assert.ok(failed);
+      } finally {
+        sync.mock.restore();
+        syncBuiltinESMExports();
+      }
+
+      if (restart) {
+        await hub.control.close();
+        await hub.scenes.stop();
+        hub = open();
+      } else {
+        assert.equal((await post('08:01')).status, 201);
+      }
+      let now = new Date('2026-11-20T07:59:00Z');
+      const scheduler = new SceneScheduler(hub.scenes, { now: () => now });
+      t.after(() => scheduler.stop());
+      scheduler.start();
+      now = new Date('2026-11-20T08:00:00Z');
+      scheduler.tick();
+      await idle(hub.scenes);
+      assert.deepEqual(engine.calls, [], 'The schedule rejected with 503 must stay inactive');
+
+      if (restart) assert.equal((await post('08:01')).status, 201);
+      now = new Date('2026-11-20T08:01:00Z');
+      scheduler.tick();
+      assert.equal((await idle(hub.scenes)).status, 'completed');
+      assert.equal(engine.calls.length, 1);
+      const restored = new Scenes(engine, { directory: path });
+      const active = restored
+        .snapshot()
+        .definitions.filter(({ schedule }) => schedule?.enabled && !schedule.paused);
+      await restored.stop();
+      assert.deepEqual(
+        active.map((scene) => scene.schedule?.time),
+        ['08:01'],
+      );
+    },
+  );
+}
+
+test(
+  'an uncertain schedule save blocks automatic and manual runs until a confirmed save',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const path = directory();
+    const engine = new FakeEngine();
+    const scenes = new Scenes(engine, { directory: path });
+    t.after(async () => {
+      await scenes.stop();
+      rmSync(path, { recursive: true, force: true });
+    });
+    const scene = scenes.create('Свет', '', [action()], schedule);
+    await withReadOnlyCommit(t, () => {
+      assert.throws(
+        () =>
+          scenes.update(scene.id, scene.revision, [action()], {
+            schedule: { ...schedule, time: '08:15' },
+          }),
+        (error) => {
+          assert.ok(isUncertainReplacement(error));
+          assert.equal(error.message, scenes.snapshot().storageError);
+          assert.match(error.message, /до перезапуска хаба/);
+          return true;
+        },
+      );
+    });
+    const paused = scenes.snapshot().definitions.at(-1)!;
+    assert.equal(paused.schedule?.paused, true);
+    assert.equal(paused.schedule?.time, schedule.time);
+    assert.ok(readFileSync(join(path, 'scenes.json'), 'utf8').includes('08:15'));
+    for (const trigger of ['schedule', 'manual'] as const) {
+      await assert.rejects(scenes.startRun(scene.id, trigger), { statusCode: 503 });
+    }
+    assert.deepEqual(engine.calls, []);
+    assert.deepEqual(scenes.snapshot().runs, []);
+    scenes.setScheduleEnabled(scene.id, paused.revision, false);
+    assert.equal(scenes.snapshot().storageError, null);
+    const restored = new Scenes(engine, { directory: path });
+    assert.deepEqual(restored.snapshot().definitions.at(-1), paused);
+    await restored.stop();
+  },
+);
+
+test(
+  'an interrupted rollback is recovered before reading a rejected schedule on restart',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const path = directory();
+    const engine = new FakeEngine();
+    const file = join(path, 'scenes.json');
+    let scenes = new Scenes(engine, { directory: path });
+    t.after(async () => {
+      await scenes.stop();
+      rmSync(path, { recursive: true, force: true });
+    });
+    const { fsyncSync, renameSync } = fs;
+    let failed = false;
+    let rollbackFailed = false;
+    const sync = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+      if (fs.fstatSync(fd).isDirectory() && readFileSync(file, 'utf8').includes('08:15')) {
+        failed = true;
+        throw Object.assign(new Error('Directory sync failed'), { code: 'EIO' });
+      }
+      fsyncSync(fd);
+    });
+    const rename = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (failed && to === file) {
+        rollbackFailed = true;
+        throw Object.assign(new Error('Rollback failed'), { code: 'EIO' });
+      }
+      renameSync(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => scenes.create('Свет', '', [action()], { ...schedule, time: '08:15' }), {
+        statusCode: 503,
+      });
+      assert.ok(rollbackFailed);
+    } finally {
+      rename.mock.restore();
+      sync.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await scenes.stop();
+    scenes = new Scenes(engine, { directory: path });
+    assert.ok(scenes.snapshot().storageError);
+    assert.equal(scenes.snapshot().definitions.length, 3);
+    scenes.create('Исправлено', '', [action()], { ...schedule, time: '08:16' });
+    await scenes.stop();
+    scenes = new Scenes(engine, { directory: path });
+    assert.equal(scenes.snapshot().definitions.length, 4);
+    assert.equal(scenes.snapshot().definitions.at(-1)?.schedule?.time, '08:16');
+  },
+);
+
+test(
+  'an unconfirmed resume stays paused after restart and an unrelated edit',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const path = directory();
+    const engine = new FakeEngine();
+    let scenes = new Scenes(engine, { directory: path });
+    t.after(async () => {
+      await scenes.stop();
+      rmSync(path, { recursive: true, force: true });
+    });
+    const original = scenes.create('Свет', '', [action()], schedule);
+    const paused = scenes.setScheduleEnabled(original.id, original.revision, false);
+    const { fsyncSync } = fs;
+    const sync = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+      if (fs.fstatSync(fd).isDirectory())
+        throw Object.assign(new Error('Directory sync failed'), { code: 'EIO' });
+      fsyncSync(fd);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => scenes.setScheduleEnabled(paused.id, paused.revision, true), {
+        statusCode: 503,
+      });
+    } finally {
+      sync.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await scenes.stop();
+    scenes = new Scenes(engine, { directory: path });
+    assert.ok(scenes.snapshot().storageError);
+    await assert.rejects(scenes.startRun(paused.id), { statusCode: 503 });
+    scenes.create('Другой', '', [action()]);
+    assert.equal(
+      scenes.snapshot().definitions.find((item) => item.id === paused.id)?.schedule?.paused,
+      true,
+    );
+    assert.deepEqual(engine.calls, []);
+  },
+);
+
 const databaseUrl = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
+
+for (const postgres of [false, true]) {
+  test(
+    `a failed scene directory sync blocks dispatch until a confirmed save (${postgres ? 'PostgreSQL' : 'file'})`,
+    { skip: process.platform === 'win32' || (postgres && !databaseUrl) },
+    async (t) => {
+      const path = directory();
+      const engine = new FakeEngine();
+      const schema = 'scenes_test_' + randomUUID().replaceAll('-', '');
+      const database =
+        postgres && databaseUrl ? new HubDatabase(databaseUrl, { schema }) : undefined;
+      t.after(async () => {
+        await database?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await database?.close();
+        rmSync(path, { recursive: true, force: true });
+      });
+      await database?.query(`CREATE SCHEMA "${schema}"`);
+      const scenes = await Scenes.open(engine, { directory: path, database });
+      t.after(() => scenes.stop());
+      const scene = scenes.create('Свет', '', [action()], schedule);
+      const { fsyncSync } = fs;
+      const sync = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+        if (fs.fstatSync(fd).isDirectory())
+          throw Object.assign(new Error('Directory sync failed'), { code: 'EIO' });
+        fsyncSync(fd);
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.throws(() => scenes.setScheduleEnabled(scene.id, scene.revision, false), {
+          statusCode: 503,
+        });
+        const published = JSON.parse(readFileSync(join(path, 'scenes.json'), 'utf8'));
+        const paused = scenes.snapshot().definitions.at(-1)!;
+        assert.equal(paused.schedule?.paused, true);
+        assert.deepEqual(published.definitions.at(-1), paused);
+        assert.ok(scenes.snapshot().storageError);
+        // A no-op retry must not falsely confirm the visible but unsynced schedule.
+        assert.throws(() => scenes.setScheduleEnabled(scene.id, paused.revision, false), {
+          statusCode: 503,
+        });
+      } finally {
+        sync.mock.restore();
+        syncBuiltinESMExports();
+      }
+      await assert.rejects(scenes.startRun(scene.id, 'schedule'), { statusCode: 503 });
+      await assert.rejects(scenes.startRun(scene.id), { statusCode: 503 });
+      assert.deepEqual(engine.calls, []);
+      assert.deepEqual(scenes.snapshot().runs, []);
+      const paused = scenes.snapshot().definitions.at(-1)!;
+      assert.deepEqual(scenes.setScheduleEnabled(scene.id, paused.revision, false), paused);
+      assert.equal(scenes.snapshot().storageError, null);
+      await scenes.startRun(scene.id);
+      assert.equal((await idle(scenes)).status, 'completed');
+      assert.equal(engine.calls.length, 1);
+      const restored = new Scenes(engine, { directory: path });
+      assert.deepEqual(restored.snapshot().definitions.at(-1), paused);
+      await restored.stop();
+    },
+  );
+}
 
 test(
   'PostgreSQL commits scene plans before dispatch and preserves actors, acknowledgements, and interruptions',
@@ -1285,6 +2101,7 @@ test(
       const expired = opened.startRun(scene.id, 'manual', controller.signal);
       try {
         await assert.rejects(opened.startRun(scene.id), /выполняется/);
+        assert.throws(() => opened.update(scene.id, scene.revision, []), /выполняется/);
         controller.abort();
       } finally {
         release.resolve();
@@ -1382,6 +2199,15 @@ test(
       await database.query('ALTER TABLE hub_scene_runs RENAME TO unavailable_scene_runs');
       await assert.rejects(scenes.startRun(scene.id), /PostgreSQL/);
       assert.equal(engine.calls.length, 4, 'A failed insert must prevent dispatch');
+      assert.match(scenes.snapshot().storageError ?? '', /PostgreSQL/);
+      await database.query('ALTER TABLE unavailable_scene_runs RENAME TO hub_scene_runs');
+      assert.equal(scenes.snapshot().activeRun, null);
+      assert.equal(engine.calls.length, 4, 'Restoring journal access must not replay a failed run');
+      const retry = await scenes.startRun(scene.id);
+      assert.equal((await idle(scenes)).status, 'completed');
+      assert.equal((await readRun(retry.id)).status, 'completed');
+      assert.equal(scenes.snapshot().storageError, null);
+      assert.equal(engine.calls.length, 5, 'Only the new explicit request is dispatched');
     } finally {
       await scenes?.stop();
       await activity?.close();

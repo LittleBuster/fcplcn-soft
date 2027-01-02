@@ -6,6 +6,7 @@
 /* Панель обновления: контейнер и заголовок. */
 .cloud-firmware {
   padding: 28px;
+  overflow-wrap: anywhere;
 }
 
 .cloud-firmware-heading {

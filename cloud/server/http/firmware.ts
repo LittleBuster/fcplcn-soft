@@ -61,17 +61,29 @@ export async function homeFirmwareRoutes(
     if (!artifacts) throw new CloudError('Служба прошивок недоступна', 503);
     const value = await body(request);
     if (
-      !only(value, ['deviceId']) ||
+      !only(value, ['deviceId', 'expectedBootId', 'expectedConnectionGeneration']) ||
       typeof value.deviceId !== 'string' ||
       !/^fcplcn-[a-zA-Z0-9_-]{1,96}$/.test(value.deviceId)
     )
       throw new CloudError('Выберите PLC');
+    const { expectedBootId, expectedConnectionGeneration } = value;
+    if (
+      (expectedBootId !== undefined &&
+        (typeof expectedBootId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(expectedBootId))) ||
+      (expectedConnectionGeneration !== undefined &&
+        (!expectedBootId ||
+          typeof expectedConnectionGeneration !== 'number' ||
+          !Number.isSafeInteger(expectedConnectionGeneration) ||
+          expectedConnectionGeneration < 0))
+    )
+      throw new CloudError('Проверьте выбранное подключение ПЛК');
     const result = await operations.installFirmware(
       current,
       homeId,
       artifacts,
       install[1],
       value.deviceId,
+      expectedBootId ? { expectedBootId, expectedConnectionGeneration } : undefined,
     );
     reply(response, result.status, result.data);
     return true;

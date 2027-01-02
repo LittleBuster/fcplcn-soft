@@ -18,6 +18,13 @@
  */
 esp_err_t network_init();
 
+/**
+ * @brief Identify the PLC boot observed by MQTT and the local HTTP editor.
+ * @return Immutable boot identifier valid for the remaining lifetime of the process.
+ * @pre Call after network_init().
+ */
+const char* network_boot_id();
+
 /** @brief Coalesce a request to apply the latest saved settings after the HTTP reply.
  * @note Thread-safe task-context notification; the manager delays apply by about one second.
  * A pending board-profile change is applied only at reboot.

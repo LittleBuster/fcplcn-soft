@@ -24,7 +24,7 @@ import { HubControl } from './control.js';
 import { HubCloudStore } from './cloud/store.js';
 import { HubCloud } from './cloud/uplink.js';
 import { cloudNotificationTarget, HubCloudNotifications } from './cloud/notifications.js';
-import { HubAlarmPublisher } from './cloud/alarm-publisher.js';
+import { HubAlarmPublisher, stopEngineAndAlarms } from './cloud/alarm-publisher.js';
 import type { SecurityAlarmCapture } from './telegram/alarm-photos.js';
 import { HubTelegramMigration } from './cloud/telegram-migration.js';
 import {
@@ -213,6 +213,7 @@ async function startHub(
       () => cloudNotificationTarget(cloudStore.privateConfig()),
       async (...arguments_) => captureAlarmPhoto?.(...arguments_),
       {
+        journal,
         onQueued: () => cloudNotifications?.flush(),
         securityCameraId: (deviceId, zoneId) => controls.cameras.securityCameraId(deviceId, zoneId),
       },
@@ -304,7 +305,7 @@ async function startHub(
       canRun: () => !manualBusy,
     });
   } catch (error) {
-    await engine.stop();
+    await stopEngineAndAlarms(engine, alarmPublisher);
     throw error;
   }
   let brokerOnline: boolean | undefined;
@@ -347,7 +348,11 @@ async function startHub(
     await engine.start();
     observeHistory();
   } catch (error) {
-    await Promise.all([controls.close(), alarmPublisher?.stop(), engine.stop(), scenes.stop()]);
+    await Promise.all([
+      controls.close(),
+      stopEngineAndAlarms(engine, alarmPublisher),
+      scenes.stop(),
+    ]);
     throw error;
   }
   if (history instanceof MeteoHistoryStore) {
@@ -397,8 +402,8 @@ async function startHub(
       await heatingHistory.removeDevice(deviceId);
       await powerHistory?.removeDevice(deviceId);
       await runtimeHistory.removeDevice(deviceId);
-      await journal?.forgetDevice(deviceId);
       await alarmPublisher?.forgetDeviceAlarms(deviceId);
+      await journal?.forgetDevice(deviceId);
     },
     onManualCommandBusy: (busy) => {
       manualBusy = busy;
@@ -412,8 +417,7 @@ async function startHub(
     });
   }).catch(async (error) => {
     await scenes.stop();
-    await engine.stop();
-    await alarmPublisher?.stop();
+    await stopEngineAndAlarms(engine, alarmPublisher);
     throw error;
   });
   announceHub(server, config, product);
@@ -451,11 +455,10 @@ async function startHub(
     await cloudNotifications?.stop();
     await cloud.stop();
     await migration.stop();
-    await alarmPublisher?.stop();
     if (!reloading) server.closeAllConnections();
     await Promise.all([
       camerasClosed,
-      engine.stop(),
+      stopEngineAndAlarms(engine, alarmPublisher),
       scenes.stop(),
       reloading ? undefined : closed,
     ]);

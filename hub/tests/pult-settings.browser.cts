@@ -222,6 +222,83 @@ async function checkPultSettings({
   isSource(await save(), primary);
   await editor.waitFor({ state: 'hidden' });
 
+  // A replacement hub can restore the same ZIP with a smaller revision than the
+  // previous installation. Keep the tab (and its last successful save) open.
+  const restored = {
+    revision: 1,
+    temperatureSource: {
+      deviceId: alternate.device.id,
+      itemId: alternate.item.id,
+      deviceName: alternate.device.name,
+      itemName: alternate.item.name,
+    },
+  };
+  const resume = Promise.withResolvers<void>();
+  let hold = false;
+  const replacement = async (route: Route) => {
+    if (!hold) return route.fulfill({ json: { ...snapshot, pult: restored } });
+    await resume.promise;
+    await route.continue();
+  };
+  await page.route(overviewEndpoint, replacement);
+  try {
+    await refresh();
+    await expectSelected(alternate);
+    // The settings endpoint may already belong to another replacement while
+    // the overview is still showing an older installation's high revision.
+    restored.revision = 100;
+    await refresh();
+    await expect(
+      page.getByRole('button', { name: 'Обновить состояния', exact: true }),
+    ).toBeEnabled();
+    hold = true;
+    await open();
+    await choose(primary);
+    const saved = await save();
+    assert.ok(saved.revision < restored.revision);
+    await editor.waitFor({ state: 'hidden' });
+    await expectSelected(primary);
+  } finally {
+    resume.resolve();
+    await page.unroute(overviewEndpoint, replacement);
+  }
+
+  // A delayed PUT response must not undo the newer choice already visible in a poll.
+  await open();
+  await choose(alternate);
+  const delayed = Promise.withResolvers<void>();
+  const committed = Promise.withResolvers<number>();
+  const delaySave = async (route: Route) => {
+    const response = await route.fetch();
+    committed.resolve((await response.json()).revision);
+    await delayed.promise;
+    await route.fulfill({ response });
+  };
+  await page.route(endpoint, delaySave);
+  try {
+    const pending = save();
+    const newer = await context.request.put(endpoint, {
+      data: {
+        baseRevision: await committed.promise,
+        temperatureSource: { deviceId: primary.device.id, itemId: primary.item.id },
+      },
+    });
+    assert.equal(newer.status(), 200, await newer.text());
+    await refresh();
+    await expect(
+      page.getByRole('button', { name: 'Обновить состояния', exact: true }),
+    ).toBeEnabled();
+    delayed.resolve();
+    isSource(await pending, alternate);
+    await editor.waitFor({ state: 'hidden' });
+    assert.ok((await card.innerText()).includes(primary.item.name));
+  } finally {
+    delayed.resolve();
+    await page.unroute(endpoint, delaySave);
+  }
+  await refresh();
+  await expectSelected(primary);
+
   let projection = 'both';
   const projectReadings = async (route: Route) => {
     const response = await route.fetch();

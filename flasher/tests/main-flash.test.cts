@@ -26,6 +26,7 @@ type WindowOptions = WindowSize & Electron.BrowserWindowConstructorOptions;
 type MenuItems = Electron.MenuItemConstructorOptions[] | null;
 type FilePicker = Required<Pick<Electron.OpenDialogOptions, 'properties' | 'filters'>>;
 type FixtureOptions = {
+  serialDriver?: typeof import('../src/serial.cjs').SerialService;
   workArea?: Electron.Rectangle;
   outerSize?: WindowSize;
   closeResponse?: number;
@@ -98,6 +99,7 @@ async function fixture(
     chooseFile,
     readBinary,
     listPorts = () => [port],
+    serialDriver,
     userData,
     rename = fs.rename,
   }: FixtureOptions = {},
@@ -122,8 +124,8 @@ async function fixture(
       return listPorts();
     }
     /** @brief Mark the monitor connected before a flash request. */
-    async open(_path: string, _baud: number, verifySelection: () => Promise<void>) {
-      await verifySelection();
+    async open(path: string, _baud: number, verifySelection: () => Promise<PortInfo>) {
+      assert.equal((await verifySelection()).path, path);
       connected = true;
     }
     /** @brief Accept cancellation without scheduling a mock reconnect. */
@@ -327,7 +329,7 @@ async function fixture(
     './errors.cjs': require('../.build/src/errors.cjs'),
     './firmware.cjs': { FirmwareService },
     './binary.cjs': { readBinary },
-    './serial.cjs': { SerialService },
+    './serial.cjs': { SerialService: serialDriver ?? SerialService },
     './project.cjs': {
       checkProject: async (source: string) => source,
       bundledProject: async () => '/unused',
@@ -577,6 +579,82 @@ test('binary selection exposes metadata only and reopens the selected file befor
   assert.ok(
     events.indexOf(progress[1]) < events.findIndex(({ channel }) => channel === 'flasher:flashed'),
   );
+});
+
+for (const heldScan of [1, 2]) {
+  test(`cancel and quit interrupts USB verification ${heldScan} before flashing`, async () => {
+    const {
+      SerialService,
+    }: typeof import('../src/serial.cjs') = require('../.build/src/serial.cjs');
+    const { SerialPortMock }: typeof import('serialport') = require('serialport');
+    const searching = Promise.withResolvers<void>();
+    const devices = Promise.withResolvers<PortInfo[]>();
+    let scans = 0;
+    const Driver: typeof SerialService.prototype.PortClass = SerialPortMock;
+    class Port extends Driver {
+      static async list() {
+        if (++scans !== heldScan) return [port];
+        searching.resolve();
+        return devices.promise;
+      }
+    }
+    class Serial extends SerialService {
+      constructor() {
+        super({ PortClass: Port });
+      }
+    }
+    const { invoke, window, flashed, quit } = await fixture(undefined, null, {
+      serialDriver: Serial,
+      closeResponse: 1,
+    });
+    const result = invoke('run', 'flash', options);
+    await searching.promise;
+    window.close();
+    try {
+      await Promise.race([quit, new Promise((resolve) => setTimeout(resolve, 300))]);
+      assert.ok(window.isDestroyed());
+      assert.equal((await result).code, 130);
+    } finally {
+      devices.resolve([port]);
+      await result;
+    }
+    assert.equal(flashed.length, 0);
+  });
+}
+
+test('closing after a successful flash interrupts a stalled USB search and preserves success', async () => {
+  const { SerialService }: typeof import('../src/serial.cjs') = require('../.build/src/serial.cjs');
+  const { SerialPortMock }: typeof import('serialport') = require('serialport');
+  const searching = Promise.withResolvers<void>();
+  const devices = Promise.withResolvers<PortInfo[]>();
+  let scans = 0;
+  class Serial extends SerialService {
+    constructor() {
+      super({ PortClass: SerialPortMock });
+    }
+    async list() {
+      if (++scans <= 2) return [port];
+      searching.resolve();
+      return devices.promise;
+    }
+  }
+  const { invoke, window, events, quit } = await fixture(undefined, null, {
+    serialDriver: Serial,
+    closeResponse: 1,
+  });
+  const result = invoke('run', 'flash', options);
+  await searching.promise;
+  window.close();
+  try {
+    await Promise.race([quit, new Promise((resolve) => setTimeout(resolve, 300))]);
+    assert.ok(window.isDestroyed());
+    const flashed = await result;
+    assert.equal(flashed.ok, true);
+    assert.ok(flashed.monitorError);
+    assert.equal(events.filter((e) => e.channel === 'flasher:flashed').length, 1);
+  } finally {
+    devices.resolve([]);
+  }
 });
 
 test('unselected, injected, changed or invalid binary files never release the USB port', async () => {

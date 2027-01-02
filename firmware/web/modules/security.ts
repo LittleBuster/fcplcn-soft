@@ -211,7 +211,14 @@ export function createSecurityUI(context: T.UI) {
     const target = !saved.armed;
     context.controllerCommand(entry, 'armed', 'armed', async (sessionVersion) => {
       try {
-        const response = await context.post('/controllers/security/armed', { value: target });
+        if (saved.expectedConnectionGeneration !== entry.snapshot?.expectedConnectionGeneration)
+          throw new Error('Связь с ПЛК изменилась. Обновите состояние охраны.');
+        const response = await context.post('/controllers/security/armed', {
+          value: target,
+          ...(saved.commandRevisionVersion === 1 && { baseRevision: saved.revision }),
+          expectedBootId: saved.expectedBootId,
+          expectedConnectionGeneration: saved.expectedConnectionGeneration,
+        });
         if (!state.authenticated || sessionVersion !== state.sessionVersion) return;
         if (response.ok !== true) throw new Error('PLC не подтвердил изменение охраны.');
         context.acceptControllerSnapshot(entry, response);

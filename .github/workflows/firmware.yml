@@ -18,6 +18,8 @@ on:
       - 'tools/firmware/release*.cts'
       - 'tools/release/github.cts'
       - 'hub/shared/node/firmware-image.ts'
+      - 'flasher/src/binary-image.cts'
+      - 'flasher/tests/binary-fixture.cts'
   workflow_dispatch:
 
 permissions:

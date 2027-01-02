@@ -123,7 +123,18 @@ export function createLeaksUI(context: T.UI) {
     const draft = () => model.draft.find((item) => item.id === id);
     const item = draft();
     if (state.controllersBusy || !item || !canOperate(model, item, open)) return;
-    const baseRevision = model.snapshot!.revision;
+    // Keep the displayed protection state across polls, including a PLC reboot behind the hub.
+    const { revision: baseRevision, expectedBootId } = model.snapshot!;
+    const closeSequence = savedZone(model, item)?.closeSequence;
+    const command = open
+      ? {
+          id,
+          open,
+          baseRevision,
+          ...(closeSequence !== undefined && { closeSequence }),
+          ...(expectedBootId !== undefined && { expectedBootId }),
+        }
+      : { id, open, expectedBootId };
     if (
       open &&
       !(await context.confirmAction(
@@ -142,10 +153,7 @@ export function createLeaksUI(context: T.UI) {
         (open && model.snapshot!.revision !== baseRevision)
       )
         throw new Error('Состояние зоны изменилось. Проверьте датчики и сохранённые назначения.');
-      const reply = await context.post(
-        '/controllers/leaks/valve',
-        open ? { id, open, baseRevision } : { id, open },
-      );
+      const reply = await context.post('/controllers/leaks/valve', command);
       if (!state.authenticated || state.sessionVersion !== version) return;
       if (
         reply.ok !== true ||
@@ -155,7 +163,6 @@ export function createLeaksUI(context: T.UI) {
       )
         throw new Error('PLC не подтвердил состояние реле крана.');
       context.acceptControllerSnapshot(model, reply);
-      model.errors.delete(id);
       context.controllerNotice(
         model,
         open ? 'Реле крана включено. Срабатывание защиты сброшено.' : 'Реле крана выключено.',

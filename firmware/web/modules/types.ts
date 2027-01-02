@@ -365,6 +365,7 @@ export interface Reading extends Item {
   levelsWet: boolean[];
   pumpActual: boolean;
   valveOpen: boolean;
+  closeSequence?: number;
   waterAvailable: boolean;
   wet: boolean;
   minOnSeconds: number;
@@ -374,6 +375,8 @@ export interface Reading extends Item {
 }
 export interface Snapshot extends Heating, Security {
   revision: number;
+  expectedBootId?: string;
+  expectedConnectionGeneration?: number;
   commandRevisionVersion: number;
   enabled: boolean;
   supported: boolean;
@@ -442,6 +445,7 @@ export interface Controller {
   remotePowerLines?: Pick<Remote, 'name' | 'id' | 'deviceName'>[];
   buttonTargets?: Target[];
   snapshot: Snapshot | null;
+  baseBootId?: string;
   baseRevision: number | null;
   baseItems: string;
   loaded: boolean;
@@ -540,6 +544,7 @@ export interface HardwareStatus extends Profile {
   peripherals: Peripherals;
 }
 export interface Config {
+  expectedBootId?: string;
   revision: number;
   device: Named & { mac: string };
   wifi: Wifi;
@@ -580,6 +585,8 @@ export interface ConfigStorage {
   sdAvailable: boolean;
 }
 export interface Firmware {
+  expectedBootId?: string;
+  expectedConnectionGeneration?: number;
   supported: boolean;
   maxSize: number;
   state: string;
@@ -690,6 +697,8 @@ export interface Peripherals {
   can: { model: string; txGpio: number; rxGpio: number };
 }
 export interface Hardware {
+  expectedBootId?: string;
+  relayConfig?: string;
   sensors: { id: string; gpio: number; error: string }[];
   leds: (Channel & { gpio: number })[];
   pinMap: { name: string; direction: string; gpio: number }[];

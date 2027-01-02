@@ -161,8 +161,7 @@ cJSON* controller_mqtt_command(ControllerKind kind,
     if (deadline <= uptimeMs || deadline > uptimeMs + 60'000)
         return reject("expired_or_invalid_deadline");
     std::uint32_t baseRevision;
-    if (!settings_json_optional_revision(json.get(), baseRevision)
-        || (baseRevision != 0 && kind == ControllerKind::Security))
+    if (!settings_json_optional_revision(json.get(), baseRevision))
         return reject("invalid_base_revision");
     const auto sequence = static_cast<std::uint32_t>(next);
     if (kind == ControllerKind::Security && std::string_view(id->valuestring) != "alarm")
@@ -222,9 +221,9 @@ cJSON* controller_mqtt_command(ControllerKind kind,
                                                  baseRevision)
         : kind == ControllerKind::Security
             ? (fenced ? controller_security_set_hub_armed_until(
-                            on, static_cast<std::int64_t>(deadline), fence, error)
+                            on, static_cast<std::int64_t>(deadline), fence, error, baseRevision)
                       : controller_security_set_armed_until(
-                            on, static_cast<std::int64_t>(deadline), error))
+                            on, static_cast<std::int64_t>(deadline), error, baseRevision))
         : kind == ControllerKind::Irrigation
             ? controller_irrigation_set_enabled_until(
                   id->valuestring, on, static_cast<std::int64_t>(deadline), error, baseRevision)
@@ -283,9 +282,7 @@ cJSON* controller_mqtt_status_json(ControllerKind kind)
     Json snapshot(controller_status_json(kind, false), cJSON_Delete);
     if (!snapshot || !cJSON_AddNumberToObject(snapshot.get(), "commandSequence", state->sequence))
         return nullptr;
-    if (kind != ControllerKind::Security
-        && !cJSON_AddNumberToObject(snapshot.get(), "commandRevisionVersion", 1))
-        return nullptr;
+    // The local and MQTT views share the same command revision capability.
     return snapshot.release();
 }
 

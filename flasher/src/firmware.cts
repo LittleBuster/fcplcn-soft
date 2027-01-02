@@ -624,6 +624,7 @@ class FirmwareService {
         outcome.code ?? 1,
       );
     } catch (error) {
+      if (operation.cancelled) return failure('Операция прервана.', 130);
       if (error instanceof PortSelectionError)
         return { ...failure(error.message), portInvalid: true };
       return failed(errorMessage(error));

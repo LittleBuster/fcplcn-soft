@@ -46,13 +46,18 @@ function packageChanged(previous: string) {
   );
 }
 
+/** @brief Permit both stable releases and explicit prerelease tags. */
+function validateVersion(version: string) {
+  assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+  parts(version.split('-')[0]);
+}
+
 /** @brief Require the manifest and lockfile to agree on a valid version. */
 function checkVersion(
   version: string,
   lock: { version: string; packages: { '': { version: string } } },
 ) {
-  assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
-  parts(version.split('-')[0]);
+  validateVersion(version);
   assert.equal(lock.version, version);
   assert.equal(lock.packages[''].version, version);
 }
@@ -122,7 +127,10 @@ if (require.main === module) {
     const expected = fixedVersion(process.env.GITHUB_REF!, base) ?? channel.remotePlan().version;
     assert.equal(version, expected, 'Flasher release tags changed during packaging');
     stamp(version);
-  } else throw new Error('Choose prepare, stamp, asset or verify-publish');
+  } else if (action === 'wait-for-draft') {
+    validateVersion(version);
+    channel.waitForDraft(version).then((draft) => console.log(JSON.stringify(draft)));
+  } else throw new Error('Choose prepare, stamp, asset, verify-publish or wait-for-draft');
 }
 
 const commands = { plan: channel.plan, stamp, fixedVersion, packageChanged, nativeAsset };

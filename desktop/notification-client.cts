@@ -71,7 +71,10 @@ function watchNotifications(
   },
 ) {
   const life = new AbortController();
-  const seen = new Set<string>();
+  let seen = new Set<string>();
+  let lastUnread: number | undefined;
+  let nextReconciliation = 0;
+  const recheckReceipts = new Set<string>();
   const subscribedAt = Date.now();
   const since = session.notificationSinceUs;
   let started = false,
@@ -100,8 +103,12 @@ function watchNotifications(
         [401, 403, 404].includes((error as { status: number }).status) ||
         (error as { code: string }).code === 'ABORTED'
       ) {
-        // A future read can retry if only the cookie changed or the attachment was pruned.
-        seen.delete(event.id);
+        // Reconfirm the receipt before delivering text without a pruned attachment.
+        // Its page may be behind newer notifications already in seen.
+        if (allowed(event)) {
+          recheckReceipts.add(event.id);
+          void read();
+        }
         return;
       }
       // A network failure fetching an optional image must not suppress the alarm.
@@ -109,6 +116,83 @@ function watchNotifications(
       loadingPhotos--;
     }
     if (allowed(event)) onEvent(event);
+  }
+
+  /** @brief Reconcile late commits against the current session without replaying older alerts. */
+  async function inbox(recheck: Set<string>, restart = true): Promise<WireObject[] | undefined> {
+    const rows: WireObject[] = [];
+    const cursors = new Set<string>();
+    const missing = new Set(recheck);
+    let stopAfter = Infinity;
+    let path = '/notifications';
+    let total = 0;
+    let counted = 0;
+    let changed = false;
+    let reconcile = false;
+    while (alive()) {
+      const result = await request(path, life.signal, { timeout: 12000 });
+      if (!alive()) return;
+      const page: WireObject[] = result?.notifications;
+      if (!Array.isArray(page) || page.length > 80) throw Error('Invalid notification page');
+      // Revoking another home can delete the cursor between requests. Discard the
+      // partial scan and restart once. Further changes wait for the next wake-up.
+      if (cursors.size && !page.length) {
+        if (restart) return inbox(recheck, false);
+        throw Error('Notification cursor disappeared');
+      }
+      if (!cursors.size) {
+        total = result.unread;
+        if (Number.isSafeInteger(total) && total >= 0) onUnread?.(total);
+        // A transaction may commit behind any number of already displayed pages.
+        // Also reconcile periodically when reads and new arrivals cancel each other out.
+        reconcile =
+          since !== undefined && (total !== lastUnread || Date.now() >= nextReconciliation);
+      } else if (result.unread !== total && since !== undefined) {
+        changed = true;
+        stopAfter = Infinity;
+      }
+      const pageNumber = cursors.size + 1;
+      if (
+        !reconcile &&
+        !changed &&
+        stopAfter === Infinity &&
+        page.some((row) => seen.has(row?.id))
+      ) {
+        stopAfter = pageNumber + (since === undefined ? 0 : 1);
+      }
+      for (const row of page) {
+        const retry = missing.delete(row?.id);
+        if (pageNumber <= stopAfter || retry) rows.push(row);
+      }
+      counted += page.filter((row) => row?.read === false).length;
+      const cursor = result.nextBefore;
+      const oldest = page.at(-1);
+      // The unread count is a snapshot from page one. A late commit can consume
+      // that count and move the specific receipt being verified to the next page.
+      if (
+        !cursor ||
+        (!started && since === undefined && !initialReadFailed) ||
+        (!changed && !missing.size && (counted >= total || pageNumber >= stopAfter)) ||
+        (typeof since === 'number' &&
+          oldest &&
+          Number.isSafeInteger(oldest.receivedUs) &&
+          oldest.receivedUs < since)
+      )
+        break;
+      if (!uuid(cursor) || cursor !== oldest?.id || cursors.has(cursor))
+        throw Error('Invalid notification cursor');
+      cursors.add(cursor);
+      path = '/notifications?before=' + cursor;
+    }
+    // Only prune the delivery index after a complete, stable traversal. Keep IDs
+    // for the active inbox instead of evicting earlier alarms from large bursts.
+    if (changed) lastUnread = undefined;
+    else if (reconcile) {
+      lastUnread = total;
+      nextReconciliation = Date.now() + 5 * 60_000;
+      seen = new Set(rows.filter((row) => seen.has(row?.id)).map((row) => row.id));
+    }
+    return rows;
   }
 
   async function read() {
@@ -119,28 +203,26 @@ function watchNotifications(
     }
     reading = true;
     try {
-      const result = await request('/notifications', life.signal, { timeout: 12000 });
-      if (!alive()) return;
-      if (!Array.isArray(result?.notifications) || result.notifications.length > 80) {
-        if (!started) initialReadFailed = true;
-        return;
-      }
-      if (Number.isSafeInteger(result.unread) && result.unread >= 0) onUnread?.(result.unread);
+      // Do not advance seen until all pages succeeded. A failed tail must be retried.
+      const recheck = new Set(recheckReceipts);
+      const rows = await inbox(recheck);
+      if (!rows || !alive()) return;
+      for (const id of recheck) recheckReceipts.delete(id);
       // The session and receipts share the cloud DB clock, regardless of the PLC or desktop clock.
       // Older clouds only provide the observation time, used on recovery from a failed first read.
-      const fresh = [];
-      for (const row of result.notifications.slice().reverse()) {
+      const fresh: [WireObject, WireObject][] = [];
+      for (const row of rows.reverse()) {
         const event = incident(row);
-        if (!event || seen.has(event.id) || !allowed(event)) continue;
+        if (!event || (seen.has(event.id) && !recheck.has(event.id)) || !allowed(event)) continue;
         seen.add(event.id);
-        if (seen.size > 512) seen.delete(seen.values().next().value!);
+        if (since === undefined && seen.size > 512) seen.delete(seen.values().next().value!);
         const newArrival =
           typeof since === 'number' &&
           Number.isSafeInteger(since) &&
           Number.isSafeInteger(row.receivedUs)
             ? row.receivedUs >= since
-            : initialReadFailed && Date.parse(event.at) >= subscribedAt;
-        if (!row.read && (started || newArrival)) fresh.push([row, event]);
+            : started || (initialReadFailed && Date.parse(event.at) >= subscribedAt);
+        if (!row.read && newArrival) fresh.push([row, event]);
       }
       if (!started && session.notificationSinceUs === since) delete session.notificationSinceUs;
       started = true;
@@ -148,7 +230,7 @@ function watchNotifications(
       // the inbox retains the remaining photos for viewing on demand.
       for (const [row, event] of fresh) {
         if (!allowed(event)) continue;
-        if (row.hasPhoto === true && loadingPhotos < 4)
+        if (row.hasPhoto === true && !recheck.has(event.id) && loadingPhotos < 4)
           void deliverWithPhoto(event).catch(() => {});
         else onEvent(event);
       }

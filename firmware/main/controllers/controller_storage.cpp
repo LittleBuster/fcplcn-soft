@@ -532,6 +532,9 @@ SettingsBytes encode_record(const Configurations& configs)
  */
 esp_err_t save(Configurations& configs, std::unique_lock<std::mutex>* lock)
 {
+    const auto recovered = recover_guard_zones_locked(configs);
+    if (recovered != ESP_OK)
+        return recovered;
     const auto bytes = encode_record(configs);
     if (bytes.empty())
         return ESP_ERR_INVALID_ARG;
@@ -547,9 +550,12 @@ esp_err_t save(Configurations& configs, std::unique_lock<std::mutex>* lock)
         return fallback_error;
     const auto prepared = stage_states(
         bytes, previous, fallback, configs[index(ControllerKind::Security)].securityLatchedZones);
-    if (prepared != ESP_OK)
+    if (prepared != ESP_OK) {
+        consume_staging_error_locked();
         return prepared;
+    }
     if (lock) {
+        prepare_alarm_handoff(bytes, configs);
         controller_save_active = true;
         lock->unlock();
     }

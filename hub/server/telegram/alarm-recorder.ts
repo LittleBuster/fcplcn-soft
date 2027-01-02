@@ -2,6 +2,7 @@
  * @file alarm-recorder.ts
  * @brief Decode PLC alarms and spool observations independently of Telegram transport.
  */
+import { createHash, randomUUID } from 'node:crypto';
 import { log } from '../../shared/node/service-log.js';
 import { join } from 'node:path';
 import { DurableQueue } from '../../shared/durable-queue.js';
@@ -25,6 +26,7 @@ export interface AlarmRecorderOptions {
   observationDirectory?: string;
   cloudNotificationTarget?: () => CloudNotificationTarget | undefined;
   publishConnections?: boolean;
+  durableReceipts?: boolean;
   audience?: () => TelegramAlarmAudience;
   captureSecurityAttachment?: SecurityAlarmCapture;
   securityCameraId?: (deviceId: string, zoneId: string) => string | undefined;
@@ -37,7 +39,9 @@ interface Alarm {
   group?: { key: string; size: number; lines: string[] };
 }
 interface AlarmObservation {
+  id?: string;
   source: string;
+  outage?: DeviceOutage;
   events: TelegramAlarm[];
   held?: string[];
   recovered?: TelegramAlarm[];
@@ -47,12 +51,23 @@ interface AlarmObservation {
   photoId?: string;
   cameraId?: string;
 }
+/** @brief Older queued observations predate persisted identifiers. */
+const observationId = (value: AlarmObservation) =>
+  value.id ?? createHash('sha256').update(JSON.stringify(value)).digest('hex');
 /** @brief Clean external values before including them in an alarm. */
 const safeText = (value: unknown, limit: number) =>
   typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, limit) : '';
 /** @brief Format the reported alarm temperature. */
 const temperature = (value: number) =>
   `${value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} °C`;
+const restoredAlarm = 'После перезапуска ПЛК тревога остаётся активной. Проверьте датчики.';
+
+/** @brief A new latch can arrive without a report of the intervening local reset. */
+function latchKey(zone: string, alarmId: unknown) {
+  return typeof alarmId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(alarmId)
+    ? `${zone}/${alarmId}`
+    : zone;
+}
 
 /** Observe each edge and retain it across PostgreSQL or cloud outages. */
 export class AlarmObservationRecorder {
@@ -60,6 +75,8 @@ export class AlarmObservationRecorder {
   private readonly alarmObservations: DurableQueue<AlarmObservation>;
   private readonly photos: SecurityAlarmPhotos;
   private readonly observedAlarms = new Map<string, string>();
+  // Only needed while both the disk spool and the database are unavailable.
+  private readonly unwritten: AlarmObservation[] = [];
   private alarmWrites: Promise<void> = Promise.resolve();
   private alarmObservationTask?: Promise<void>;
   private alarmTimer?: ReturnType<typeof setInterval>;
@@ -76,11 +93,28 @@ export class AlarmObservationRecorder {
       options.observationDirectory && join(options.observationDirectory, 'pending-telegram-alarms'),
       // Re-evaluate the next live statuses. PostgreSQL still deduplicates open incidents.
       () => this.observedAlarms.clear(),
+      options.durableReceipts,
     );
     this.photos = new SecurityAlarmPhotos(
       options.observationDirectory,
       options.captureSecurityAttachment,
     );
+  }
+
+  /** @brief Seed the registry before the first live report, without consuming notifications. */
+  protected async pendingConnections() {
+    const pending = new Map<string, { id: string; outage: DeviceOutage }>();
+    try {
+      await this.alarmObservations.visitPending((entry) => {
+        const { outage, source } = entry;
+        if (outage && source === `${outage.deviceId}/connection`)
+          pending.set(outage.id, { id: observationId(entry), outage });
+      });
+    } catch {
+      // The hub can still run from PostgreSQL while the spool is unavailable.
+      this.reportAlarmStorageError();
+    }
+    return [...pending.values()];
   }
 
   /** @brief Start recording confirmed alarm transitions. */
@@ -97,7 +131,7 @@ export class AlarmObservationRecorder {
     clearInterval(this.alarmTimer);
     this.alarmTimer = undefined;
     await this.alarmWrites;
-    await this.retryAlarms();
+    await this.retryAlarms(true);
   }
 
   /** @brief Report failed persistence through the technical journal. */
@@ -117,9 +151,16 @@ export class AlarmObservationRecorder {
         );
         const relay =
           item.valveOpen === false ? 'Реле крана отключено' : 'Перекрытие воды не подтверждено';
+        const restored = item.alarmRestored === true;
         return {
-          id: String(item.id),
-          lines: [itemName(item), ...sensors.map((sensor) => '💧 ' + itemName(sensor)), relay],
+          id: latchKey(String(item.id), item.alarmId),
+          ...(restored && { heading: '⚠️ Защита от протечек' }),
+          lines: [
+            itemName(item),
+            ...(restored ? [restoredAlarm] : []),
+            ...sensors.map((sensor) => '💧 ' + itemName(sensor)),
+            relay,
+          ],
         };
       });
     return this.notifyAlarms(`${deviceId}/leaks`, deviceName, '🚨 Обнаружена протечка', active);
@@ -155,9 +196,10 @@ export class AlarmObservationRecorder {
         (zone.available === true && zone.active === true) ||
         (typeof data.alarmZoneId === 'string' && zone.id === data.alarmZoneId),
     );
+    const restored = data.alarmRestored === true;
     const reason = text(data.alarmReason);
     const lines = [
-      ...(reason ? [`Причина тревоги: ${reason}`] : []),
+      ...(restored ? [restoredAlarm] : reason ? [`Причина тревоги: ${reason}`] : []),
       ...zones.map((zone) =>
         zone.available === true || zone.latched === true
           ? `🔴 ${itemName(zone)}`
@@ -181,12 +223,12 @@ export class AlarmObservationRecorder {
     return this.notifyAlarms(
       source,
       deviceName,
-      '🚨 Тревога охраны',
-      [{ id: 'alarm', lines }],
+      restored ? '⚠️ Охрана' : '🚨 Тревога охраны',
+      [{ id: latchKey('alarm', data.alarmId), lines }],
       [],
       [],
       {
-        ...(actualZone && { photo: { deviceId, zoneId: actualZone } }),
+        ...(!restored && actualZone && { photo: { deviceId, zoneId: actualZone } }),
       },
     );
   }
@@ -275,7 +317,7 @@ export class AlarmObservationRecorder {
         ],
         [],
         [],
-        { at: Date.parse(outage.offlineAt), cloud: false },
+        { at: Date.parse(outage.offlineAt), cloud: false, outage: { ...outage } },
       );
 
     const onlineAt = Date.parse(outage.onlineAt);
@@ -298,7 +340,7 @@ export class AlarmObservationRecorder {
           lines: [`Без связи: ${duration}`],
         },
       ],
-      { at: onlineAt, cloud: false },
+      { at: onlineAt, cloud: false, outage: { ...outage } },
     );
   }
 
@@ -359,7 +401,8 @@ export class AlarmObservationRecorder {
   /** @brief Discard alarm history for an unlinked PLC. */
   async forgetDeviceAlarms(deviceId: string): Promise<void> {
     const pending = this.alarmWrites.then(async () => {
-      await this.flushAlarmObservations();
+      await this.persistUnwritten();
+      await this.drainThroughWrites();
       await this.alarms.forgetDevice(deviceId);
       for (const source of deviceAlarmSources(deviceId)) this.observedAlarms.delete(source);
     });
@@ -375,7 +418,12 @@ export class AlarmObservationRecorder {
     active: Alarm[],
     held: string[] = [],
     recovered: Alarm[] = [],
-    timing: { at?: number; cloud?: boolean; photo?: { deviceId: string; zoneId: string } } = {},
+    timing: {
+      at?: number;
+      cloud?: boolean;
+      photo?: { deviceId: string; zoneId: string };
+      outage?: DeviceOutage;
+    } = {},
   ) {
     if (!this.acceptingAlarms) return;
     const at = timing.at ?? this.now();
@@ -404,15 +452,22 @@ export class AlarmObservationRecorder {
     ]);
     await this.writeAlarms(async () => {
       if (keys === this.observedAlarms.get(source)) return;
-      const photoId =
-        cloudTarget && timing.photo
-          ? this.photos.start(timing.photo.deviceId, timing.photo.zoneId)
-          : undefined;
+      if (this.unwritten.length >= 4096) throw new Error('Исчерпан лимит очереди тревог');
+      let cameraId: string | undefined;
+      let photoId: string | undefined;
+      if (cloudTarget && timing.photo) {
+        const { deviceId, zoneId } = timing.photo;
+        try {
+          cameraId = this.options.securityCameraId?.(deviceId, zoneId);
+          photoId = this.photos.start(deviceId, zoneId);
+        } catch {
+          // Camera settings can be unreadable. Journal the alarm even without an attachment.
+        }
+      }
       const observation = {
-        cameraId:
-          cloudTarget && timing.photo
-            ? this.options.securityCameraId?.(timing.photo.deviceId, timing.photo.zoneId)
-            : undefined,
+        id: randomUUID(),
+        outage: timing.outage,
+        cameraId,
         source,
         events,
         held,
@@ -422,30 +477,41 @@ export class AlarmObservationRecorder {
         cloudTarget,
         photoId,
       };
-      try {
-        await this.alarmObservations.append(observation);
-      } catch {
-        // A local write failure should still allow journaling to a reachable database.
-        await this.flushAlarmObservations();
-        await this.recordObservation(observation);
-      }
+      this.unwritten.push(observation);
       this.observedAlarms.set(source, keys);
+      await this.persistUnwritten();
     });
     await this.retryAlarms();
   }
 
+  /** Called by the serialized writer. Never let a later edge overtake a failed fallback. */
+  private async persistUnwritten() {
+    while (this.unwritten.length) {
+      const observation = this.unwritten[0];
+      try {
+        await this.alarmObservations.append(observation);
+      } catch {
+        await this.drainThroughWrites();
+        await this.recordObservation(observation);
+      }
+      this.unwritten.shift();
+    }
+  }
+
   /** @brief Store an observation with its intended recipients. */
-  private async recordObservation({
-    source,
-    events,
-    audience,
-    at,
-    held,
-    recovered,
-    cloudTarget,
-    photoId,
-    cameraId,
-  }: AlarmObservation) {
+  private async recordObservation(observation: AlarmObservation) {
+    const {
+      outage,
+      source,
+      events,
+      audience,
+      at,
+      held,
+      recovered,
+      cloudTarget,
+      photoId,
+      cameraId,
+    } = observation;
     if (at <= this.now() - HISTORY_WINDOW_MS) {
       // Do not republish a stale spool entry after a prolonged database outage.
       this.observedAlarms.delete(source);
@@ -463,24 +529,33 @@ export class AlarmObservationRecorder {
       recovered,
       cloudTarget,
       cameraId,
+      { id: observationId(observation), outage },
     );
     if (photoId) await this.photos.remove(photoId);
   }
 
-  /** @brief Flush outstanding observations before delivery. */
+  /** An active drain has already copied its file list. Queue a fresh pass behind it. */
+  private drainThroughWrites(): Promise<void> {
+    return this.alarmObservations.drain((observation) => this.recordObservation(observation));
+  }
+
+  /** @brief Coalesce background attempts while the database is busy. */
   private flushAlarmObservations(): Promise<void> {
-    this.alarmObservationTask ??= this.alarmObservations
-      .drain((observation) => this.recordObservation(observation))
-      .finally(() => {
-        this.alarmObservationTask = undefined;
-      });
+    this.alarmObservationTask ??= this.drainThroughWrites().finally(() => {
+      this.alarmObservationTask = undefined;
+    });
     return this.alarmObservationTask;
   }
 
   /** @brief Retry alarm writes retained after a storage error. */
-  private async retryAlarms(): Promise<void> {
+  private async retryAlarms(final = false): Promise<void> {
     try {
-      await Promise.all([this.flushAlarmObservations(), this.photos.prune()]);
+      if (this.unwritten.length) await this.writeAlarms(() => this.persistUnwritten());
+      await Promise.all([
+        final ? this.drainThroughWrites() : this.flushAlarmObservations(),
+        this.photos.prune(),
+      ]);
+      if (this.unwritten.length) return;
       this.alarmStorageError = false;
     } catch {
       this.reportAlarmStorageError();

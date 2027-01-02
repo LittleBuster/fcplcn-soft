@@ -14,6 +14,61 @@ import type { CommandView } from '../shared/types.js';
 
 const url = process.env.FCPLCN_HUB_TEST_DATABASE_URL;
 
+test(
+  'rejections during a database outage cannot displace an acknowledged or in-flight command',
+  { skip: !url },
+  async (t) => {
+    const schema = 'activity_test_' + randomBytes(8).toString('hex');
+    const admin = new HubDatabase(url!);
+    const database = new HubDatabase(url!, { schema });
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    const journal = await ActivityJournal.open(database);
+    t.after(async () => {
+      await journal.close();
+      await database.close();
+      await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+      await admin.close();
+    });
+    const command = (): CommandView => ({
+      id: randomUUID(),
+      deviceId: 'fcplcn-house',
+      controller: 'lights',
+      itemId: 'door',
+      sequence: 1,
+      value: true,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+      completedAt: null,
+      error: null,
+    });
+    const first = command();
+    const last = command();
+    await journal.commandStarted(first);
+    await journal.commandStarted(last);
+    const outage = t.mock.method(database, 'query', async () => {
+      throw new Error('test database offline');
+    });
+    const completedAt = new Date().toISOString();
+    await journal.commandFinished({ ...first, completedAt, status: 'applied' });
+    for (let i = 0; i < 1024; i++) {
+      const failed = command();
+      await assert.rejects(journal.commandStarted(failed));
+      await journal.commandFinished({ ...failed, completedAt, status: 'rejected' });
+    }
+    await journal.commandFinished({ ...last, completedAt, status: 'applied' });
+    outage.mock.restore();
+    await journal.close();
+    const { rows } = await database.query(
+      'SELECT entry FROM hub_command_journal WHERE id = ANY($1::uuid[])',
+      [[first.id, last.id]],
+    );
+    assert.deepEqual(
+      rows.map(({ entry }) => entry.status),
+      ['applied', 'applied'],
+    );
+  },
+);
+
 test('PostgreSQL purges the selected PLC journal', { skip: !url }, async () => {
   if (!url) return;
   const schema = 'activity_test_' + randomBytes(8).toString('hex');

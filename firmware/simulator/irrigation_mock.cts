@@ -79,16 +79,16 @@ function createIrrigationMock({
   configuration,
   waterForIrrigation,
   localClock,
-  inhibited,
+  inhibitReason,
 }: {
   hardware: SimHardware;
   configuration: () => SimModule;
   waterForIrrigation: () => SimRecord;
   localClock: () => number;
-  inhibited: (id: string) => boolean;
+  inhibitReason: (id: string) => string | null;
 }) {
   const runtime = new Map();
-  const lastRunDate = new Map();
+  const consumedDays = new Map<string, Set<string>>();
   let remoteTanks = new Map();
   let remoteExpiry = 0;
   let testClock: { wall: number; monotonic: number } | null = null;
@@ -138,9 +138,19 @@ function createIrrigationMock({
     runtime.clear();
     return closed;
   }
+  /** @brief As on the PLC, only a reboot discards all daily history and remote observations. */
+  function reboot() {
+    remoteTanks.clear();
+    remoteExpiry = 0;
+    consumedDays.clear();
+    reset();
+  }
   /** @brief Evaluate one irrigation cycle using the current virtual clock and inputs. */
   function step() {
     const module = configuration();
+    // A settings update clears runtime before the new rules are committed.
+    for (const id of consumedDays.keys())
+      if (!module.items.some((item: SimRecord) => item.id === id)) consumedDays.delete(id);
     if (!module.items.length && !runtime.size) return;
     const wall = testClock ? testClock.wall : localClock();
     const now = monotonicNow();
@@ -161,7 +171,6 @@ function createIrrigationMock({
       if (!module.items.some((item: SimRecord) => item.id === id)) {
         demand.set(row.relayId, false);
         runtime.delete(id);
-        lastRunDate.delete(id);
       }
     for (const item of module.items) {
       let row = runtime.get(item.id);
@@ -187,9 +196,8 @@ function createIrrigationMock({
       const enabled = module.enabled && item.enabled;
       row.waterAvailable = water;
       row.error = enabled
-        ? inhibited(item.id)
-          ? 'Правило заблокировано после ошибки сохранения'
-          : !relay?.valid
+        ? (inhibitReason(item.id) ??
+          (!relay?.valid
             ? 'Нет подтверждения реле крана'
             : minute === null
               ? 'Не установлено время PLC'
@@ -197,20 +205,23 @@ function createIrrigationMock({
                 ? 'Нет подтверждённых данных бака'
                 : item.tankId && !water
                   ? 'В баке нет воды'
-                  : null
+                  : null))
         : null;
       const due =
         minute !== null &&
         row.previousMinute !== null &&
         minute === row.previousMinute + 1 &&
-        date.getUTCSeconds() < 3 &&
-        localDay > (lastRunDate.get(item.id) || '') &&
+        !consumedDays.get(item.id)?.has(localDay) &&
         item.days.includes(date.getUTCDay() || 7) &&
         item.startTime === date.toISOString().slice(11, 16);
       row.previousMinute = minute;
-      if (due) lastRunDate.set(item.id, localDay);
+      if (due) {
+        const days = consumedDays.get(item.id) ?? new Set<string>();
+        days.add(localDay);
+        consumedDays.set(item.id, days);
+      }
       if (!enabled || row.error) row.until = 0;
-      else if (due) row.until = now + item.durationMinutes * 60000;
+      else if (due && date.getUTCSeconds() < 3) row.until = now + item.durationMinutes * 60000;
       else if (now >= row.until || !relay?.value) row.until = 0;
       demand.set(row.relayId, Boolean(demand.get(row.relayId) || row.until > now));
     }
@@ -276,6 +287,6 @@ function createIrrigationMock({
     );
     return sharedDemand || closeValve(row.relayId);
   }
-  return { step, reset, resetRule, snapshot, setTime, setRemoteTanks };
+  return { step, reset, reboot, resetRule, snapshot, setTime, setRemoteTanks };
 }
 module.exports = { createIrrigationMock, validateIrrigation, fixedUtcOffsetMinutes, isRemoteTank };

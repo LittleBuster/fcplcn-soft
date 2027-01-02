@@ -94,6 +94,68 @@ async function exerciseUploader({
   await frame.locator('#tab-system').click();
   await expect(frame.locator('#firmware-file')).toBeEnabled();
   assert.equal(await frame.locator('#firmware-title [data-icon="firmware"]').count(), 1);
+  // The status endpoint describes the PLC, not necessarily this tab's upload.
+  const endpoint = service + '/firmware';
+  const idle = await context.request.get(endpoint).then((reply) => reply.json());
+  const imageId = binary.buffer.subarray(176, 208).toString('hex');
+  const otherImage = crypto.createHash('sha256').update('second upload').digest('hex');
+  const notice = frame.locator('#firmware-notice');
+  const refresh = frame.locator('#firmware-refresh');
+  for (const [interrupted, nextImage, nextSlot, matches] of [
+    ['chunk', otherImage, 'ota_1', false],
+    ['chunk', imageId, 'ota_1', false],
+    ['finish', otherImage, 'ota_1', false],
+    ['finish', imageId, 'ota_0', false],
+    ['finish', imageId, 'ota_1', true],
+  ] as const) {
+    let status = { ...idle, received: 512, targetImageId: imageId, targetPartition: 'ota_1' };
+    const writes: string[] = [];
+    const simulate = async (route: import('playwright-core').Route) => {
+      const step = route
+        .request()
+        .url()
+        .slice(endpoint.length + 1);
+      if (!step) return route.fulfill({ json: status });
+      writes.push(step);
+      if (step === interrupted) return route.fulfill({ json: {} });
+      return route.fulfill({ json: { ok: true, uploadId: 'original', received: 512 } });
+    };
+    await page.route(endpoint + '**', simulate);
+    try {
+      // Only the descriptor is needed for this simulated one-block transfer.
+      await frame.locator('#firmware-file').setInputFiles({
+        ...binary,
+        buffer: binary.buffer.subarray(0, 512),
+      });
+      page.once('dialog', (dialog) => dialog.accept());
+      await frame.locator('#firmware-upload').click();
+      await expect(notice).toHaveClass(/error/);
+      status = {
+        ...idle,
+        state: 'ready',
+        pendingReboot: true,
+        targetImageId: nextImage,
+        targetPartition: nextSlot,
+      };
+      await refresh.click();
+      await expect(notice).toContainText(matches ? 'готовую прошивку' : 'не подтверждено');
+      await expect(notice).toHaveClass(matches ? /success/ : /error/);
+      status = { ...idle, imageId: nextImage, runningPartition: nextSlot };
+      await refresh.click();
+      await expect(frame.locator('#firmware-file')).toBeEnabled();
+      if (matches) await expect(notice).toContainText('Новая прошивка запущена');
+      else {
+        await expect(frame.locator('#firmware-upload')).toBeEnabled();
+        await expect(notice).toHaveClass(/error/);
+      }
+      assert.deepEqual(
+        writes,
+        interrupted === 'chunk' ? ['begin', 'chunk'] : ['begin', 'chunk', 'finish'],
+      );
+    } finally {
+      await page.unroute(endpoint + '**', simulate);
+    }
+  }
   let begins = 0,
     finishes = 0;
   const countBegin = (request: import('playwright-core').Request) => {
@@ -101,11 +163,28 @@ async function exerciseUploader({
     if (request.url() === service + '/firmware/finish') finishes++;
   };
   page.on('request', countBegin);
-  const response = (operation: 'abort' | 'finish') =>
-    page.waitForResponse(
-      (reply) =>
-        reply.url() === service + '/firmware/' + operation && reply.request().method() === 'POST',
-    );
+  // Keep the normal timeout for each step. A real release needs hundreds of sequential requests.
+  const response = async (operation: 'abort' | 'finish') => {
+    let received = 0;
+    for (;;) {
+      const reply = await page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === 'POST' &&
+          (candidate.url() === service + '/firmware/' + operation ||
+            (operation === 'finish' && candidate.url() === service + '/firmware/chunk')),
+      );
+      if (reply.url().endsWith('/' + operation)) {
+        if (operation === 'finish') assert.equal(received, binary.buffer.length);
+        return reply;
+      }
+      assert.equal(reply.status(), 200);
+      const { offset, data } = reply.request().postDataJSON();
+      assert.equal(offset, received, 'Every chunk advances from the last confirmed offset');
+      const size = Buffer.from(data, 'base64').length;
+      assert.ok(size > 0 && received + size <= binary.buffer.length);
+      received += size;
+    }
+  };
   const upload = async () => {
     page.once('dialog', (dialog) => dialog.accept());
     await frame.locator('#firmware-upload').click();
@@ -234,6 +313,11 @@ async function exerciseUploader({
     const finishReply = await completed;
     await page.unroute(service + '/firmware/finish', pauseActivation);
     assert.equal(finishReply.status(), 200, await finishReply.text());
+    if (service.endsWith('/service')) {
+      const target = finishReply.request().postDataJSON();
+      assert.equal(target.expectedBootId, configBefore.expectedBootId);
+      assert.ok(Number.isSafeInteger(target.expectedConnectionGeneration));
+    }
     const finished = await finishReply.json();
     await expect(frame.locator('#firmware-notice')).toContainText('принята');
     await expect(frame.locator('#firmware-notice')).toContainText(

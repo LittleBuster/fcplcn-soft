@@ -3,6 +3,51 @@
  * @brief Render bounded Telegram HTML using only built-in tags and escaped text.
  */
 import { telegramSettingLabels } from './telegram-controller-status.js';
+import { sceneIds, type SceneDefinition } from './types.js';
+
+const shortcutLabels = { home: '🏠 Я дома', away: '🚪 Ушел', prepare: '🚗 Готовлюсь' };
+
+/** A restored revision can carry different operations or a different weekly schedule. */
+export function telegramSceneTarget(scene: SceneDefinition) {
+  const { id, revision, actions, schedule } = scene;
+  const operations = actions.map(({ deviceId, controller, itemId, value }) => [
+    deviceId,
+    controller,
+    itemId,
+    value,
+  ]);
+  // Keep the existing keyboard labels for manual scenes, including inactive schedule drafts.
+  const content = JSON.stringify(
+    schedule?.enabled
+      ? [operations, schedule.days, schedule.time, schedule.timeZone, schedule.paused === true]
+      : operations,
+  );
+  return { id, revision, content };
+}
+
+export type TelegramSceneTarget = ReturnType<typeof telegramSceneTarget>;
+
+/** Compare the full selection, independently of the short tag displayed on the keyboard. */
+export function matchesTelegramScene(
+  definitions: readonly SceneDefinition[],
+  target: TelegramSceneTarget,
+) {
+  const scene = definitions.find(({ id }) => id === target.id);
+  return (
+    scene !== undefined &&
+    scene.revision === target.revision &&
+    telegramSceneTarget(scene).content === target.content
+  );
+}
+
+/** Telegram returns only the displayed text, even for taps queued before a keyboard refresh. */
+export function telegramSceneShortcuts(definitions: readonly SceneDefinition[]) {
+  return sceneIds.flatMap((id) => {
+    const scene = definitions.find((entry) => entry.id === id);
+    if (!scene || !Number.isInteger(scene.revision) || scene.revision < 1) return [];
+    return [{ ...telegramSceneTarget(scene), label: `${shortcutLabels[id]} · ${scene.revision}` }];
+  });
+}
 
 const headingLines = new Set([
   'Устройства:',

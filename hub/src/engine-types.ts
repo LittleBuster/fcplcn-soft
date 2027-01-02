@@ -63,6 +63,17 @@ export interface EngineSnapshot {
   unconfirmedLeakPlcs?: string[] | null;
 }
 
+/** @brief Bound publication to the original request's monotonic clock and connection lifetime. */
+export interface CommandGuard {
+  deadline?: number;
+  signal?: AbortSignal;
+}
+
+/** Hub-local evidence from the queue, separate from the PLC's MQTT reply. */
+export interface ServiceReply extends ManagementReply {
+  connectionGeneration?: number;
+}
+
 export interface HubEngine {
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -75,6 +86,7 @@ export interface HubEngine {
     timeoutMs?: number,
     fence?: SecurityCommandFence,
     target?: SwitchCommandTarget,
+    guard?: CommandGuard,
   ): Promise<CommandView>;
   sendSecurityLease?(deviceId: string, input: SecurityLeaseInput): Promise<SecurityCommandFence>;
   onSecurityTouch?(handler: (event: SecurityTouchEvent) => void): () => void;
@@ -97,7 +109,7 @@ export interface HubEngine {
     signal?: AbortSignal,
     timeoutMs?: number,
     admit?: (snapshot: EngineSnapshot) => void,
-  ): Promise<ManagementReply>;
+  ): Promise<ServiceReply>;
 }
 
 export interface EngineOptions {

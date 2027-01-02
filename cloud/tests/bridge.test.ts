@@ -11,7 +11,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import mqtt from 'mqtt';
 import { BrokerAdmin } from '../server/broker.js';
-import { CloudBridge } from '../server/bridge.js';
+import { CloudBridge, CloudBridgeError } from '../server/bridge.js';
+import { HubOperations } from '../server/application/hub-operations.js';
+import type { Authenticated } from '../server/auth.js';
+import type { HomeView } from '../shared/api.js';
 import { HubCloudStore } from '../../hub/server/cloud/store.js';
 import { HubCloud } from '../../hub/server/cloud/uplink.js';
 import { HubControl } from '../../hub/server/control.js';
@@ -28,6 +31,216 @@ import { deferred } from './deferred.js';
 
 /** @brief Delay the next broker observation. */
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** @brief Exercise real authorization and dispatch, substituting only the MQTT transport and DB. */
+function operationFixture(timeoutMs = 10000) {
+  const hubId = randomUUID();
+  const options = {
+    brokerUrl: 'mqtts://cloud.invalid',
+    username: '',
+    password: '',
+    requestTimeoutMs: timeoutMs,
+    authorizeHub: async () => true,
+  };
+  const bridge = new CloudBridge(options);
+  const published: CloudRequest[] = [];
+  Object.assign(bridge, {
+    ready: true,
+    client: {
+      connected: true,
+      publish(_topic: string, encoded: string) {
+        const request: CloudRequest = JSON.parse(encoded);
+        published.push(request);
+        bridge['reply'](hubId, { ...request, status: 202, data: {} });
+      },
+    },
+  });
+  /** @brief Deliver one real projected frame to the bridge without opening a socket. */
+  async function hello(sessionId: string, sequence = 1, revision?: number) {
+    const wall = new Date().toISOString();
+    const state = {
+      version: 1,
+      hubId,
+      sessionId,
+      sequence,
+      uptimeMs: 1000,
+      requestSequence: 0,
+      snapshot: {
+        product: { name: 'FCPLCn', fullName: 'Future City PLC Next', id: 'fcplcn' },
+        mode: 'demo',
+        now: wall,
+        broker: { connected: true, error: null },
+        devices: [],
+        commands: [],
+        scenes: {
+          runs: [],
+          activeRun: null,
+          definitions: revision
+            ? [{ id: 'away', name: 'Ушел', description: '', actions: [], revision }]
+            : [],
+          ...(revision && { runRevisionVersion: 1 }),
+        },
+      },
+    } as CloudState;
+    bridge['receive'](hubId, {
+      state,
+      at: performance.now(),
+      bytes: 123,
+      wall,
+      generation: bridge['generation'],
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(bridge.snapshot(hubId).sessionId, sessionId);
+  }
+  const gate = deferred<void>(),
+    auditing = deferred<void>(),
+    results: string[] = [];
+  const home = {
+    id: randomUUID(),
+    role: 'owner',
+    canConfigure: true,
+    securityControl: true,
+  } as HomeView;
+  const current = { user: { id: randomUUID(), name: 'test' } } as Authenticated;
+  const operations = new HubOperations(
+    bridge,
+    {
+      membership: async () => home,
+      audit: async () => {
+        auditing.resolve();
+        await gate.promise;
+        return 'intent';
+      },
+    },
+    { active: async () => hubId, cached: async () => null },
+    {
+      record: async (_id, result) => {
+        results.push(result);
+      },
+    },
+  );
+  const artifacts = {
+    issue: () => ({
+      artifact: {
+        id: randomUUID(),
+        size: 1024,
+        sha256: 'a'.repeat(64),
+        version: 'test',
+        imageId: 'test',
+        expiresAt: new Date().toISOString(),
+      },
+      ticket: 'ticket',
+    }),
+  };
+  return {
+    bridge,
+    hello,
+    options,
+    published,
+    results,
+    auditing,
+    gate,
+    run: (body: Record<string, unknown> = {}) =>
+      operations.forward(current, home, 'POST', '/scenes/away/run', body),
+    heating: (body: Record<string, unknown>) =>
+      operations.forward(
+        current,
+        home,
+        'POST',
+        '/devices/fcplcn-test/service/controllers/heating/enabled',
+        body,
+      ),
+    install: () =>
+      operations.installFirmware(current, home.id, artifacts, randomUUID(), 'fcplcn-test'),
+  };
+}
+
+for (const operation of ['run', 'install'] as const) {
+  test(`a delayed ${operation} intent cannot cross a hub session while audit commits`, async () => {
+    const f = operationFixture();
+    await f.hello('first');
+    const pending = f[operation]();
+    await f.auditing.promise;
+    await f.hello('second');
+    f.gate.resolve();
+    await assert.rejects(pending, CloudBridgeError);
+    assert.deepEqual(f.published, []);
+    assert.deepEqual(f.results, ['rejected']);
+  });
+}
+
+test('a scene edit while an audit commits cannot change the actions of a pending run', async () => {
+  const f = operationFixture();
+  await f.hello('first', 1, 7);
+  await assert.rejects(f.run({ baseRevision: '7' }), { statusCode: 400 });
+  await assert.rejects(f.run({ baseRevision: 6 }), { statusCode: 409 });
+  const pending = f.run({ baseRevision: 7 });
+  await f.auditing.promise;
+  await f.hello('first', 2, 8);
+  f.gate.resolve();
+  await assert.rejects(pending, { statusCode: 409 });
+  assert.deepEqual(f.published, []);
+  assert.equal((await f.run({ baseRevision: 8 })).status, 202);
+  assert.deepEqual(
+    f.published.map(({ body }) => body),
+    [{ baseRevision: 8 }],
+  );
+});
+
+test('a heating operation retains the boot selected by Home through the cloud audit and MQTT envelope', async () => {
+  const f = operationFixture();
+  await f.hello('first');
+  const body = { value: true, baseRevision: 7, expectedBootId: 'original-boot' };
+  const pending = f.heating(body);
+  await f.auditing.promise;
+  f.gate.resolve();
+  assert.equal((await pending).status, 202);
+  assert.deepEqual(
+    f.published.map((request) => request.body),
+    [body],
+  );
+});
+
+test('a broker reconnect with the same hub session invalidates an authorizing operation', async () => {
+  const f = operationFixture();
+  await f.hello('first');
+  const authorizing = deferred<void>();
+  const resume = deferred<boolean>();
+  f.options.authorizeHub = () => {
+    f.options.authorizeHub = async () => true;
+    authorizing.resolve();
+    return resume.promise;
+  };
+  f.gate.resolve();
+  const pending = f.run();
+  await authorizing.promise;
+  f.bridge['invalidateLink']('offline');
+  Object.assign(f.bridge, { ready: true });
+  await f.hello('first', 2);
+  resume.resolve(true);
+  await assert.rejects(pending, CloudBridgeError);
+  assert.deepEqual(f.published, []);
+});
+
+test('audit time counts toward the command deadline, but fresh frames keep the session', async () => {
+  const f = operationFixture(300);
+  await f.hello('first');
+  const pending = f.run();
+  await f.auditing.promise;
+  await sleep(80);
+  f.gate.resolve();
+  await assert.rejects(pending, CloudBridgeError);
+  assert.deepEqual(f.published, []);
+  const live = operationFixture();
+  await live.hello('first');
+  const next = live.run();
+  await live.auditing.promise;
+  await live.hello('first', 2);
+  live.gate.resolve();
+  assert.equal((await next).status, 202);
+  assert.equal(live.published.length, 1);
+});
+
 /** @brief Poll until the requested bridge condition is satisfied. */
 async function until(check: () => boolean, timeout = 5000) {
   const end = Date.now() + timeout;

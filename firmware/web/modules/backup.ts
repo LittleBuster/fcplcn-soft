@@ -521,6 +521,7 @@ export function createBackupUI(context: T.UI) {
     );
     try {
       const response = await post('/config/restore', {
+        expectedBootId: state.config!.expectedBootId,
         baseRevision: state.config!.revision,
         document,
       });
